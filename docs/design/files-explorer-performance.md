@@ -653,3 +653,55 @@ place). On the host the engine's CPU for deleting one member is 13 ms for 4,000 
 797 MB archive reads and writes it once: about 2 x 797,000 KB x 93.4 us, some 150 s on the T23, under the progress
 dialog with Cancel (the archive unchanged when cancelled). A change to an archive of a few megabytes takes well under
 a second. Adding files costs zlib's deflate (level 6) on top.
+
+## Round 6 (2026-11-30, lead decisions after round 5; finished by the lead)
+
+The lane stopped at its account's weekly limit with most of the round written; the lead finished it (owner,
+2026-11-30: "finish them yourself, without lanes"): the build and test fixes, the drag between folders of one archive
+and the drop on a `.zip` icon of the desktop are the lead's.
+
+### Sources (round 6)
+
+- PKWARE APPNOTE.TXT: 4.4.4 general purpose flag bit 11 (UTF-8 names) and Appendix D (the code page of names without
+  it: IBM 437); 4.4.6 MS-DOS date and time; 6.1 traditional PKWARE encryption (6.1.3 the 12-byte header, 6.1.5 and
+  6.1.6 the keys and the stream).
+- Microsoft KB 306531, "How to use compressed (zipped) folders in Windows XP": File > Add a Password, Remove Password,
+  Password Needed, moving and copying items in and out of a compressed folder as with any folder.
+- SHFILEOPSTRUCT / SHFileOperation, FOF_ALLOWUNDO: Explorer's Undo records the shell's file operations; a compressed
+  folder's own namespace changes are not among them, so Windows XP offers no Undo for an archive change.
+- Win32 clipboard, delayed rendering (WM_RENDERFORMAT): a format whose owner renders nothing stays listed.
+
+### Decisions and what changed (round 6)
+
+- Names written into an archive use the OEM code page 437 when every character is in it (Windows XP and DOS PKUNZIP
+  read them), else UTF-8 with bit 11; reading keeps both (`apps/files/zip_names.inc`).
+- Explorer's replace question is asked per item inside the change, with Yes, Yes to All, No and Cancel ("Confirm
+  Folder Replace": Yes merges, the files inside asked one by one); the delete question uses the Windows terms
+  ("Confirm File Delete", "Confirm Folder Delete", "Confirm Multiple File Delete"), our own wording.
+- A declined delayed render keeps the format listed; the next request asks the owner again (`clipstore.c`).
+- File > Add a Password protects every file of the archive with the traditional PKWARE encryption; Remove Password
+  removes it; a protected member asks Password Needed when it is opened, copied out or extracted, and the password is
+  kept for the session as Windows XP does. Random header bytes come from `getentropy`.
+- A small addition to a large archive is appended (`zw_append`): when the new members, the new central directory and
+  the end record fit one write of the volume, they are written in that one write after the old data, and the old bytes
+  never change; otherwise, and for every change that is not a pure addition (a removal, a rename, a move, a replace),
+  the archive is rewritten beside itself and replaced by one rename as in round 5. Host twin:
+  adding one file to a 4,000-member archive reads 4 times and writes once, against 8,004 reads and 9 writes for the
+  rewrite.
+- Archive changes record no Undo, as in Windows XP (SHFileOperation's FOF_ALLOWUNDO does not cover a compressed
+  folder's namespace).
+- A drag between folders of the same archive in its window moves the members in one rewrite (Ctrl: copies them), the
+  compressed bytes as they are, with nothing extracted; a folder cannot go into itself or into its own folder. The
+  desktop delivers such a drop to the window directly (it needs no data), and the window withdraws the drag's promise.
+- A `.zip` icon on the desktop takes dropped items as a folder does (a move on its volume, Ctrl a copy, no shortcut).
+  The desktop hands them to Files (`files --zip-drop=<c|m>:@<manifest>:<archive>`, the selection handoff Copy To and
+  Send To use): a Files window opens on the archive's folder with the archive selected, and the items are compressed
+  into it with the progress dialog and the replace question. Windows XP's desktop compresses them in the desktop
+  process itself; CiukiOS's desktop does not link the ZIP writer, so a Files window shows the operation.
+
+### Verification (round 6)
+
+`tests.host.zip.test_zipwrite` (encryption, append, OEM names, relocate, replace answers), `tests.host.zip.test_zipindex`
+(a protected archive is listed), `tests.host.desktop.test_files_explorerperf` (the T23 twin, 0 failures, with the drag
+inside an archive and `--zip-drop`), `tests.host.desktop.test_system_clipboard`, `tests.host.desktop.test_window_model`
+(the `.zip` icon drop target), and the i686 compiles of every touched file with the 4 KiB frame limit.

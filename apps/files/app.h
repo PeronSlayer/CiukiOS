@@ -160,11 +160,19 @@ struct files_app {
     struct files_zip_stats zip_stats; int zip_memory;
     /* fx-explorerperf round 5: compressed folders are writable (files_zip_update, zip_edit.inc): Delete, Rename, New
      * Folder, Paste and drops into an archive, Cut and Shift-drag out of it, Send To > Compressed (zipped) Folder. One
-     * change at a time (zip_edit_job); zip_edit_retry waits for the replace question's answer; zip_delete_* for the
+     * change at a time (zip_edit_job); zip_delete_* for the
      * delete confirmation's; zip_watch the copies of a Cut or a Shift-drag out (delete-on-paste); zip_drag_effect the
      * effect the drop of this window's compressed-folder drag asked for. NULL zip_update: read-only, as before. */
     int (*zip_update)(const struct fm_vfs *, const char *, struct files_zip_edit *, const struct files_zip_progress *);
-    struct files_zip_edit_job *zip_edit_job, *zip_edit_retry;
+    struct files_zip_edit_job *zip_edit_job;
+    /* fx-explorerperf round 6 (zip_edit.inc): zip_password (files_zip_password) and zip_protected (files_zip_protected)
+     * are the protected-archive hooks (NULL: no File > Add a Password); zip_question is the worker's question shown
+     * (Explorer's replace question per item, Password Needed); zip_secret the password typed in a dialog (cleared once
+     * used); zip_password_for what that dialog was for, zip_password_target its archive or member. */
+    int (*zip_password)(const char *, const char *);
+    int (*zip_protected)(const char *);
+    struct files_zip_question *zip_question;
+    char zip_secret[FM_NAME]; int zip_password_for; char zip_password_target[FM_PATH];
     char **zip_delete_names; unsigned zip_delete_count; char zip_delete_location[FM_PATH];
     struct files_zip_watch *zip_watch; uint64_t zip_watch_at; unsigned zip_drag_effect;
     /* fx-extractprogress: how long a job runs before its progress dialog appears (Explorer: about a second);
@@ -359,6 +367,9 @@ struct files_app {
     struct files_operations *operations;
     int shell_action; char shell_action_path[FM_PATH];
     char **shell_paths; unsigned shell_count;
+    /* fx-explorerperf round 6: items dropped on a .zip icon of the desktop (files --zip-drop): compressed into the
+     * archive once its folder is shown (zip_drop_location: "zip:<archive>|"); move removes the originals. */
+    char **zip_drop_paths; unsigned zip_drop_count; int zip_drop_move; char zip_drop_location[FM_PATH + 8], zip_drop_name[FM_NAME];
     int (*shell_open)(struct files_app *, const char *);
     int (*folder_open)(struct files_app *, const char *);
     int (*target_open)(struct files_app *, const char *);
@@ -537,6 +548,7 @@ struct files_app {
 /* G8 shell actions can be requested by desktop icons without duplicating UI. */
 
 void files_shell_action(struct files_app *, int action, const char *path);
+int files_zip_drop(struct files_app *, const char *archive, char **paths, unsigned count, int move);   /* round 6 */
 void files_open_document(struct files_app *,const char *);
 int files_select_target(struct files_app *,const char *);
 

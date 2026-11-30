@@ -543,6 +543,8 @@ int main(int argc, char **argv)
     const char *network_password=NULL;
     const char *shell_path=NULL,*open_document=NULL,*select_target=NULL; char shell_parent[FM_PATH];
     char **shell_paths=NULL; unsigned shell_count=0;
+    char **zip_drop_paths=NULL; unsigned zip_drop_count=0; int zip_drop_move=0; const char *zip_drop_archive=NULL;
+    static char zip_drop_manifest[FM_PATH], zip_drop_parent[FM_PATH];   /* round 6 (main runs once: off the 4 KiB stack) */
     const char *builtin_program=NULL,*builtin_argument="",*builtin_label=NULL; int builtin=0;
     char builtin_source[260];
     const char *path = FM_COMPUTER, *property=NULL;
@@ -597,6 +599,19 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "people:")) people=1;
         else if (!strcmp(argv[i], "computer:")) computer=1;
         else if (!strcmp(argv[i], "dialup:")) dialup=1;
+        else if (!strncmp(argv[i],"--zip-drop=",11)) {
+            /* fx-explorerperf round 6: --zip-drop=<c|m>:@<manifest>:<archive>, a drop on a .zip icon of the desktop */
+            const char *v=argv[i]+11;
+            if ((v[0]!='c' && v[0]!='m') || v[1]!=':' || v[2]!='@' || zip_drop_paths) return 2;
+            const char *colon=strchr(v+3,':');
+            if (!colon || colon==v+3 || (size_t)(colon-(v+3))>=sizeof(zip_drop_manifest) || colon[1]!='/') return 2;
+            memcpy(zip_drop_manifest,v+3,(size_t)(colon-(v+3))); zip_drop_manifest[colon-(v+3)]=0;
+            zip_drop_archive=colon+1; zip_drop_move=v[0]=='m';
+            if (!desk_session_handoff(zip_drop_manifest,"selection-") || fm_shell_selection_read(fm_native_vfs(),zip_drop_manifest,&zip_drop_paths,&zip_drop_count)) return 2;
+            (void)unlink(zip_drop_manifest);
+            if (fm_parent(zip_drop_parent,zip_drop_archive)) { fm_drag_free(zip_drop_paths,NULL,zip_drop_count); return 2; }
+            path=zip_drop_parent;
+        }
         else if (!strncmp(argv[i],"--file-action=",14)) {
             char *end; long action=strtol(argv[i]+14,&end,10);
             if (*end!=':' || action<FILES_UNDO || action>FILES_NEW_REGISTERED) return 2;
@@ -688,6 +703,7 @@ int main(int argc, char **argv)
     a->disk_tool_request=disk_tool; a->disk_tool_drive=disk_tool_drive;
     if (documents_properties) files_documents_properties(a);
     if (shell_action) files_shell_action(a,shell_action,shell_path);
+    if (zip_drop_paths && files_zip_drop(a,zip_drop_archive,zip_drop_paths,zip_drop_count,zip_drop_move)) fm_drag_free(zip_drop_paths,NULL,zip_drop_count);
     if (open_document) files_open_document(a,open_document);
     if (select_target) (void)files_select_target(a,select_target);
     /* Fixed placement keeps the scripted desktop case deterministic. */

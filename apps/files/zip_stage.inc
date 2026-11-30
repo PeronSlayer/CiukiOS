@@ -53,6 +53,7 @@ struct files_zip_stage_job {
     uint32_t token, promise;             /* the clipboard promise (copy) or the drag's pending data object, 0: none */
     int paste_pending; char paste[FM_PATH];
     struct transfer_view view;           /* fm_progress_dialog scratch */
+    struct files_zip_question q;         /* round 6: Password Needed (zip_ui.inc) */
 };
 static int zip_view(const struct files_app *a) { return !strncmp(a->model.path, "zip:/", 5) && strchr(a->model.path + 4, '|'); }
 static void zip_stage_free(struct files_zip_stage_job *j)
@@ -79,10 +80,12 @@ static int zip_stage_cancelled(void *ctx)
 {
     struct files_zip_stage_job *j = ctx; pthread_mutex_lock(&j->lock); int c = j->cancel; pthread_mutex_unlock(&j->lock); return c;
 }
+static int zip_stage_password(void *ctx, const char *member)
+{ struct files_zip_stage_job *j = ctx; return zip_question_ask(&j->q, ZIP_ASK_PASSWORD, member, 0, NULL, NULL); }
 static void *zip_stage_thread(void *ctx)
 {
     struct files_zip_stage_job *j = ctx;
-    const struct files_zip_progress progress = {j, zip_stage_update, zip_stage_cancelled, zip_stage_member};
+    const struct files_zip_progress progress = {j, zip_stage_update, zip_stage_cancelled, zip_stage_member, NULL, zip_stage_password};
     uint64_t t0 = mono_ns();
     char **paths = NULL; char *types = NULL;
     int error = j->stage(&j->fs, j->location, j->names, j->count, j->temp, &progress, &paths, &types);
@@ -172,6 +175,7 @@ static int zip_stage_launch(struct files_app *a, int purpose, int button, const 
     j->token = drag_token ? drag_token : zip_stage_token();
     int rc = pthread_mutex_init(&j->lock, NULL);
     if (rc) { zip_stage_free(j); return -rc; }
+    if ((rc = -zip_question_init(&j->q, &j->lock, &j->cancel, a->ui, j->archive))) { pthread_mutex_destroy(&j->lock); zip_stage_free(j); return -rc; }
     /* round 3: the clipboard or the drag says "these files" at once (delayed rendering); without it (the clipboard is
      * open elsewhere, the session folder refuses the object) the files go there when ready, as in round 2 */
     if (purpose == ZIP_STAGE_COPY || purpose == ZIP_STAGE_CUT) {
@@ -192,7 +196,7 @@ static int zip_stage_launch(struct files_app *a, int purpose, int button, const 
     if (rc) {
         if (j->promise && (purpose == ZIP_STAGE_COPY || purpose == ZIP_STAGE_CUT)) (void)fm_clipboard_withdraw(m);
         if (j->promise && purpose == ZIP_STAGE_DRAG) (void)fm_drag_withdraw(&m->fs, j->token);
-        pthread_mutex_destroy(&j->lock); zip_stage_free(j); return -rc;
+        zip_question_destroy(&j->q); pthread_mutex_destroy(&j->lock); zip_stage_free(j); return -rc;
     }
     a->zip_stage_job = j;
     snprintf(a->note, sizeof(a->note), "%s", _("Extracting..."));
@@ -331,8 +335,14 @@ static void zip_stage_tick(struct files_app *a)
     struct files_zip_stage_job *j = a->zip_stage_job;
     if (!j) return;
     pthread_mutex_lock(&j->lock); int done = j->done; pthread_mutex_unlock(&j->lock);
-    if (!done) { zip_stage_progress(a, 0); return; }
-    pthread_join(j->thread, NULL); pthread_mutex_destroy(&j->lock);
+    if (!done) {
+        zip_question_show(a, &j->q, D_ZIP_STAGE);   /* round 6: Password Needed */
+        if (a->zip_question != &j->q) zip_stage_progress(a, 0);
+        return;
+    }
+    pthread_join(j->thread, NULL);
+    if (a->zip_question == &j->q) { du_dialog_close(a->ui); a->zip_question = NULL; }
+    zip_question_destroy(&j->q); pthread_mutex_destroy(&j->lock);
     a->zip_stage_job = NULL;
     if (du_dialog_id(a->ui) == D_ZIP_STAGE) du_dialog_close(a->ui);
     if (!strcmp(a->note, _("Extracting..."))) a->note[0] = 0;
@@ -349,7 +359,7 @@ static int zip_stage_dialog_result(struct files_app *a, const struct du_event *e
 {
     if (e->id != D_ZIP_STAGE) return 0;
     struct files_zip_stage_job *j = a->zip_stage_job;
-    if (j) { pthread_mutex_lock(&j->lock); j->cancel = 1; pthread_mutex_unlock(&j->lock); zip_stage_progress(a, 1); }
+    if (j) { pthread_mutex_lock(&j->lock); j->cancel = 1; pthread_mutex_unlock(&j->lock); zip_question_wake(a, &j->q); zip_stage_progress(a, 1); }
     return 1;
 }
 /* files_destroy: a request in flight is cancelled and ends before the window's state goes (its partial copy goes). */
@@ -359,7 +369,8 @@ static void zip_stage_stop(struct files_app *a)
     struct files_zip_stage_job *j = a->zip_stage_job;
     if (!j) return;
     pthread_mutex_lock(&j->lock); j->cancel = 1; pthread_mutex_unlock(&j->lock);
-    pthread_join(j->thread, NULL); pthread_mutex_destroy(&j->lock);
+    zip_question_wake(a, &j->q);   /* round 6 */
+    pthread_join(j->thread, NULL); zip_question_destroy(&j->q); pthread_mutex_destroy(&j->lock);
     if (j->error) zip_stage_withdraw(a, j);
     else if (j->purpose == ZIP_STAGE_DRAG && j->promise) (void)fm_drag_publish(&a->model.fs, j->token, j->paths, j->types, j->count);
     a->zip_stage_job = NULL; zip_stage_free(j);

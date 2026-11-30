@@ -126,6 +126,16 @@ static void test_async_render(struct desktop *d)
     from=waiting_get(d,0,1,&serial);
     assert(!submit(d,0,DESK_CLIP_PUT,DESK_CF_HDROP,DESK_CLIP_RENDERED,NULL,0).result);   /* the owner declines (a cancelled copy) */
     assert(reply_for(from,serial,&p,NULL) && p.clip.result==-ENOENT);
+    /* round 6 (lead decision 3, follow Windows): the declined format stays listed; the next GET asks the owner again */
+    { struct desk_clip_wire q=submit(d,1,DESK_CLIP_QUERY,0,0,NULL,0); int listed=0;
+      for (unsigned i=0;i<q.count;i++) if (q.formats[i]==DESK_CF_HDROP) listed=1;
+      assert(!q.result && listed);
+      unsigned before=count; int render=0; (void)submit(d,1,DESK_CLIP_GET,DESK_CF_HDROP,0,NULL,0);
+      for (unsigned i=before;i<count;i++) { assert(desk_parse(&received[i],0,NULL,&p)); if (p.clip.kind==DESK_CLIP_RENDER && p.clip.format==DESK_CF_HDROP) render=1; }
+      assert(render);
+      before=count; assert(!submit(d,0,DESK_CLIP_PUT,DESK_CF_HDROP,DESK_CLIP_RENDERED,NULL,0).result);
+      int declined=0; for (unsigned i=before;i<count;i++) { assert(desk_parse(&received[i],0,NULL,&p)); if (p.clip.kind==DESK_CLIP_REPLY && p.clip.result==-ENOENT) declined=1; }
+      assert(declined); }
     assert(!submit(d,1,DESK_CLIP_CLOSE,0,0,NULL,0).result);
     d->clients[2].channel=12; d->clients[2].version=2;
     from=waiting_get(d,2,1,&serial);
@@ -147,6 +157,7 @@ static void test_async_render(struct desktop *d)
     assert(timed && !submit(d,1,DESK_CLIP_CLOSE,0,0,NULL,0).result);
     puts("PASS fx-explorerperf round 4 asynchronous render: WAIT to the reader, no limit while the owner renders, data, decline, owner end; a silent owner still times out");
     puts("PASS fx-explorerperf round 5 a silent owner is waited for 30 s (Windows' clipboard manager), not 2 s, then the reader gets -ETIMEDOUT");
+    puts("PASS fx-explorerperf round 6 a declined render keeps the format listed; the next GET asks the owner again");
 }
 static void test_owner_display(struct desktop *d)
 {

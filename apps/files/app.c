@@ -2947,9 +2947,20 @@ void files_update(struct files_app *a)
     }
     W(a, C_PROPERTIES)->disabled = (uint8_t)(a->loading || (!tree_focus && (shell || m->searching) && !selected));
     /* G2: the File menu is the Recycle Bin's while it is shown. */
-    if (bin != a->bin_menu) {
+    /* fx-explorerperf round 6: a compressed folder's File menu adds Extract All..., Add a Password... and Remove
+     * Password... (KB 306531), after the items every window has (their places stay) */
+    int zip_menu = !bin && zip_writable(a) && a->zip_password && a->zip_protected;
+    if (bin != a->bin_menu || zip_menu != (a->menus[0].count > sizeof(file_template)/sizeof(*file_template))) {
         a->bin_menu = bin;
-        a->menus[0].items = bin ? a->bin_items : a->file_items; a->menus[0].count = bin ? BIN_ITEMS : sizeof(file_template)/sizeof(*file_template);
+        a->menus[0].items = bin ? a->bin_items : a->file_items;
+        a->menus[0].count = bin ? BIN_ITEMS : sizeof(file_template)/sizeof(*file_template) + (zip_menu ? FILES_ZIP_FILE_ITEMS : 0u);
+    }
+    if (zip_menu) {
+        int state = a->zip_protected(a->model.path), busy = a->loading || a->zip_edit_job || a->zip_stage_job || a->job_active;
+        unsigned all = sizeof(file_template)/sizeof(*file_template) + FILES_ZIP_FILE_ITEMS;
+        set_flag(a->file_items, all, C_ZIP_EXTRACT, DU_ITEM_DISABLED, busy || !a->zip_extract);
+        set_flag(a->file_items, all, C_ZIP_ADD_PASSWORD, DU_ITEM_DISABLED, busy || state < 0 || !(state & FILES_ZIP_HAS_FILES) || (state & FILES_ZIP_HAS_PASSWORD));
+        set_flag(a->file_items, all, C_ZIP_REMOVE_PASSWORD, DU_ITEM_DISABLED, busy || state < 0 || !(state & FILES_ZIP_HAS_PASSWORD));
     }
     if (bin) {
         set_flag(a->bin_items, BIN_ITEMS, C_RESTORE, DU_ITEM_DISABLED, !selected);
@@ -4786,7 +4797,8 @@ static void scan_poll(struct files_app *a)
         scan_free(s); return;
     }
     if (s->kind == SCAN_ZIP_OPEN) {   /* fx-explorerperf: the member's copy opens as any file does */
-        if (s->error) zip_error_box(a, s->error);
+        if (s->error == -EACCES && zip_open_denied(a, s->target)) { }   /* round 6: Password Needed, then it opens again */
+        else if (s->error) zip_error_box(a, s->error);
         else if (a->shell_open) {
             snprintf(a->open_path, sizeof(a->open_path), "%s", b->open_path);
             int r = a->shell_open(a, b->open_path); if (r < 0) files_launch_failed(a, r);
@@ -5074,6 +5086,15 @@ merged:         /* fx-bigfolders round 3: resumed with the merge complete (a->me
         }
         a->select_request[0]=0;
         if (tree_action && select_ready && selected>=0) command(a,tree_action);
+    }
+    if (a->zip_drop_count && !a->loading) {
+        /* fx-explorerperf round 6: the items dropped on the desktop's .zip icon go into the archive (zip_edit_add: the
+         * copy progress dialog, the replace question); the archive is selected in its folder meanwhile */
+        char **paths=a->zip_drop_paths; unsigned n=a->zip_drop_count; a->zip_drop_paths=NULL; a->zip_drop_count=0;
+        fm_select_none(&a->model); fm_select_name(&a->model,a->zip_drop_name,0); files_update(a);
+        job_record("[files] zip-drop items=%u move=%d", n, a->zip_drop_move);
+        (void)zip_edit_add(a,paths,n,a->zip_drop_location,a->zip_drop_move);   /* it reports its own errors */
+        fm_drag_free(paths,NULL,n);
     }
     if (a->shell_action) {
         int action=a->shell_action; a->shell_action=0;
@@ -7683,6 +7704,36 @@ static int drag_destination(struct files_app *a, int x, int y, char destination[
     }
     return -ENOENT;
 }
+/* fx-explorerperf round 6: 1 when this window's compressed-folder drag (zip_drag_begin) can be dropped in `folder` of
+ * `archive`: the same archive, another folder, not inside one of the dragged folders. */
+static int zip_relocate_drop(const struct files_app *a, const char *archive, const char *folder)
+{
+    char from_archive[FM_PATH], from_folder[FM_PATH];
+    if (!a->zip_drag_token || !a->zip_drag_count || zip_edit_split(a->zip_drag_location, from_archive, from_folder) ||
+        !fm_same_path(from_archive, archive) || !strcmp(from_folder, folder)) return 0;
+    size_t fl = strlen(from_folder);
+    for (unsigned i = 0; i < a->zip_drag_count; i++) {
+        size_t nl = strlen(a->zip_drag_names[i]);
+        if (!strncmp(folder, from_folder, fl) && !strncmp(folder + fl, a->zip_drag_names[i], nl) && folder[fl + nl] == '/') return 0;
+    }
+    return 1;
+}
+/* round 6: the drop of zip_relocate_drop: the members (the drag's folder + each name) move (or are copied) into
+ * `destination`; the drag's promise is withdrawn, nothing is extracted. */
+static __attribute__((noinline)) void zip_relocate_finish(struct files_app *a, const char *destination, unsigned effect)
+{
+    unsigned n = a->zip_drag_count; char **members = calloc(n ? n : 1, sizeof(*members)); char *split = malloc(2 * FM_PATH);
+    int e = members && split ? zip_edit_split(a->zip_drag_location, split, split + FM_PATH) : -ENOMEM;
+    for (unsigned i = 0; !e && i < n; i++) {
+        if (!(members[i] = malloc(FM_PATH))) e = -ENOMEM;
+        else if (snprintf(members[i], FM_PATH, "%s%s", split + FM_PATH, a->zip_drag_names[i]) >= FM_PATH) e = -ENAMETOOLONG;
+    }
+    zip_drag_clear(a, 1);
+    if (!e) (void)zip_edit_relocate(a, members, n, destination, effect == FM_EFFECT_COPY);   /* it reports its own errors */
+    else zip_error_box(a, e);
+    if (members) for (unsigned i = 0; i < n; i++) free(members[i]);
+    free(members); free(split);
+}
 static unsigned drag_evaluate(struct files_app *a, int x, int y, unsigned keys, char destination[FM_PATH], unsigned *allowed)
 {
     int widget, index; *allowed = 0;
@@ -7692,7 +7743,16 @@ static unsigned drag_evaluate(struct files_app *a, int x, int y, unsigned keys, 
         /* fx-explorerperf round 5: into a compressed folder (zip_edit.inc): a copy, or a move on the archive's volume or with
          * Shift, as into any folder (KB 306531); no shortcut; never an archive's own items, nor the archive into itself */
         char archive[FM_PATH], folder[FM_PATH];
-        if (a->drag_promised || zip_edit_split(destination, archive, folder) || read_only_volume(a, fm_volume(archive))) { drag_highlight(a, 0, -1); return FM_EFFECT_NONE; }
+        if (zip_edit_split(destination, archive, folder) || read_only_volume(a, fm_volume(archive))) { drag_highlight(a, 0, -1); return FM_EFFECT_NONE; }
+        if (a->drag_promised) {
+            /* round 6: this window's own items, dragged to another folder of the same archive, move there inside it (Ctrl:
+             * copy), as a drag between two folders of one volume; never a folder into itself or into its own folder */
+            if (!zip_relocate_drop(a, archive, folder)) { drag_highlight(a, 0, -1); return FM_EFFECT_NONE; }
+            *allowed = FM_EFFECT_COPY | FM_EFFECT_MOVE;
+            unsigned effect = keys & FM_KEY_CTRL ? FM_EFFECT_COPY : FM_EFFECT_MOVE;
+            drag_highlight(a, widget, index);
+            return effect;
+        }
         *allowed = read_only_volume(a, source) ? FM_EFFECT_COPY : FM_EFFECT_COPY | FM_EFFECT_MOVE;
         for (unsigned i = 0; i < a->drag_count && *allowed; i++)
             if (a->drag_types[i] == 'S' || rb_stored_path(a->drag_paths[i]) || fm_same_path(a->drag_paths[i], archive) || fm_beneath(archive, a->drag_paths[i])) *allowed = 0;
@@ -7809,6 +7869,14 @@ void files_drag_over(struct files_app *a, uint32_t serial, int phase, int x, int
 void files_drag_drop(struct files_app *a, uint32_t serial, int x, int y, unsigned effect)
 {
     char destination[FM_PATH]; unsigned allowed = 0;
+    if (a->zip_drag_token && (effect == FM_EFFECT_MOVE || effect == FM_EFFECT_COPY) && !drag_data(a, serial) && a->drag_promised) {
+        /* round 6: this window's own compressed-folder items dropped in another folder of the same archive: the members
+         * move there (copy: Ctrl) in one rewrite, without extracting them; the drag's promise is withdrawn */
+        unsigned keys = effect == FM_EFFECT_COPY ? FM_KEY_CTRL : 0;
+        unsigned chosen = drag_evaluate(a, x, y, keys, destination, &allowed);
+        drag_highlight(a, 0, -1);
+        if (chosen == effect) { zip_relocate_finish(a, destination, effect); return; }
+    }
     if (a->drag_promised) {   /* round 4: the copies have replaced the promise's items by now */
         fm_drag_free(a->drag_paths, a->drag_types, a->drag_count); a->drag_paths = NULL; a->drag_types = NULL; a->drag_count = 0;
     }
@@ -8123,7 +8191,15 @@ int files_setup(struct files_app *a, struct du_ui *u, const struct fm_vfs *fs, c
         yes_no[0] = _(yes_no[0]); yes_no[1] = _(yes_no[1]);
         translate_pages(script_pages, 2); translate_pages(option_pages, 3);
     }
-    copy_menu(a->file_items, file_template, sizeof(file_template)/sizeof(*file_template), "menu:files-file"); copy_menu(a->bin_items, bin_template, BIN_ITEMS, "menu:files-bin"); copy_menu(a->edit_items, edit_template, sizeof(edit_template)/sizeof(*edit_template), "menu:files-edit");
+    copy_menu(a->file_items, file_template, sizeof(file_template)/sizeof(*file_template), "menu:files-file");
+    {   /* fx-explorerperf round 6: a compressed folder's own File items (zip_ui.inc), shown after the template's */
+        unsigned fc = sizeof(file_template)/sizeof(*file_template);
+        _Static_assert(sizeof(file_template)/sizeof(*file_template) + FILES_ZIP_FILE_ITEMS <= sizeof(a->file_items)/sizeof(*a->file_items), "File menu room");
+        a->file_items[fc] = (struct du_menu_item){NULL, 0, 0, 0, DU_ITEM_SEPARATOR};
+        a->file_items[fc + 1] = (struct du_menu_item){C_("menu:files-file", "E&xtract All..."), C_ZIP_EXTRACT, 0, 0, 0};
+        a->file_items[fc + 2] = (struct du_menu_item){C_("menu:files-file", "Add a &Password..."), C_ZIP_ADD_PASSWORD, 0, 0, 0};
+        a->file_items[fc + 3] = (struct du_menu_item){C_("menu:files-file", "Remo&ve Password..."), C_ZIP_REMOVE_PASSWORD, 0, 0, 0};
+    } copy_menu(a->bin_items, bin_template, BIN_ITEMS, "menu:files-bin"); copy_menu(a->edit_items, edit_template, sizeof(edit_template)/sizeof(*edit_template), "menu:files-edit");
     copy_menu(a->view_items, view_template, sizeof(view_template)/sizeof(*view_template), "menu:files-view"); copy_menu(a->go_items, go_template, 15, "menu:files-go"); copy_menu(a->help_items, help_template, 3, "menu:files-help");
     a->menus[0] = (struct du_menu){C_("menu:files-bar", "&File"), a->file_items, sizeof(file_template)/sizeof(*file_template)};
     a->menus[1] = (struct du_menu){C_("menu:files-bar", "&Edit"), a->edit_items, sizeof(edit_template)/sizeof(*edit_template)};
@@ -8242,6 +8318,16 @@ int files_setup(struct files_app *a, struct du_ui *u, const struct fm_vfs *fs, c
     return 0;
 }
 
+/* fx-explorerperf round 6: files --zip-drop (the desktop's .zip icon took a drop). 0: the paths are kept and freed here. */
+int files_zip_drop(struct files_app *a, const char *archive, char **paths, unsigned count, int move)
+{
+    if (!archive || archive[0] != '/' || !count) return -EINVAL;
+    int n = snprintf(a->zip_drop_location, sizeof(a->zip_drop_location), "zip:%s|", archive);
+    if (n < 0 || (size_t)n >= sizeof(a->zip_drop_location) || strlen(fm_basename(archive)) >= sizeof(a->zip_drop_name)) return -ENAMETOOLONG;
+    snprintf(a->zip_drop_name, sizeof(a->zip_drop_name), "%s", fm_basename(archive));
+    a->zip_drop_paths = paths; a->zip_drop_count = count; a->zip_drop_move = move;
+    return 0;
+}
 void files_destroy(struct files_app *a)
 {
     zip_stage_stop(a);   /* fx-explorerperf round 2 */
@@ -8249,11 +8335,13 @@ void files_destroy(struct files_app *a)
     if (a->zip_job) {
         zip_cancel(a);   /* a closing window never waits for the rest of a long extraction */
         pthread_join(a->zip_job->thread,NULL);
+        zip_question_destroy(&a->zip_job->q);   /* fx-explorerperf round 6 */
         pthread_mutex_destroy(&a->zip_job->lock);
         free(a->zip_job); a->zip_job=NULL;
     }
     free(a->find_type_items); free(a->find_type_labels); free(a->find_type_values); a->find_type_items=NULL; a->find_type_labels=NULL; a->find_type_values=NULL; a->find_type_count=0;
     fm_drag_free(a->shell_paths,NULL,a->shell_count); a->shell_paths=NULL; a->shell_count=0;
+    fm_drag_free(a->zip_drop_paths,NULL,a->zip_drop_count); a->zip_drop_paths=NULL; a->zip_drop_count=0;   /* round 6 */
     disk_stop(a);
     removal_stop(a);   /* fx-ejectui */
     a->ui->service=NULL;

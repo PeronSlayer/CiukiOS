@@ -75,9 +75,45 @@ static int w_cancelled(void *ctx) { struct watch *w = ctx; return w->cancel_afte
 static void w_member(void *ctx, const char *name, uint64_t size) { struct watch *w = ctx; (void)name; (void)size; w->members++; }
 static int update(const char *archive, struct files_zip_edit *e, struct watch *w)
 {
-    const struct files_zip_progress p = {w, w_update, w_cancelled, w_member};
+    const struct files_zip_progress p = {w, w_update, w_cancelled, w_member, NULL, NULL};
     if (w) w->monotone = 1;
     return files_zip_update(fm_native_vfs(), archive, e, w ? &p : NULL);
+}
+/* round 6: Explorer's replace question, answered from a script (one answer per question; the questions are kept) */
+struct script { const int *answers; unsigned count, asked; char names[8][64]; int folder[8]; uint64_t existing[8], incoming[8]; };
+static int s_replace(void *ctx, const char *name, int folder, const struct fm_meta *existing, const struct fm_meta *incoming)
+{
+    struct script *s = ctx; unsigned i = s->asked++;
+    if (i < 8) { snprintf(s->names[i], sizeof(s->names[i]), "%s", name); s->folder[i] = folder; s->existing[i] = existing->size; s->incoming[i] = incoming->size; }
+    return i < s->count ? s->answers[i] : FM_CANCEL;
+}
+static int update_asking(const char *archive, struct files_zip_edit *e, struct script *s)
+{
+    const struct files_zip_progress p = {s, NULL, NULL, NULL, s_replace, NULL};
+    return files_zip_update(fm_native_vfs(), archive, e, &p);
+}
+/* The first n bytes of x and y are equal (an append leaves the old archive as it was). */
+static int same_prefix(const char *x, const char *y, long n)
+{
+    FILE *a = fopen(x, "rb"), *b = fopen(y, "rb"); int same = a && b;
+    for (long i = 0; same && i < n; i++) { int p = fgetc(a), q = fgetc(b); if (p != q || p == EOF) same = 0; }
+    if (a) fclose(a);
+    if (b) fclose(b);
+    return same;
+}
+static long file_size(const char *path) { struct stat st; return stat(path, &st) ? -1 : (long)st.st_size; }
+/* One member of an archive extracted through the window's path (files_zip_open_member) and compared with text. */
+static int member_is(const char *archive, const char *member, const char *text)
+{
+    char location[FM_PATH], got[FM_PATH], temp[FM_PATH];
+    int n = snprintf(location, sizeof(location), "zip:%s|%s", archive, member); assert(n > 0 && n < FM_PATH);
+    path_of(temp, scratch, "temp"); mkdir(temp, 0755);
+    int e = files_zip_open_member(fm_native_vfs(), location, temp, got);
+    if (e) return e;
+    FILE *f = fopen(got, "rb"); if (!f) return -EIO;
+    char buf[256]; size_t r = fread(buf, 1, sizeof(buf) - 1, f); fclose(f); buf[r] = 0;
+    chmod(got, 0644); unlink(got);
+    return strcmp(buf, text) ? -EILSEQ : 0;
 }
 
 int main(int argc, char **argv)
@@ -246,13 +282,145 @@ int main(int argc, char **argv)
     { start(archive, "stub.zip", "stub.zip"); char *rm[] = {"inner.txt"}; struct files_zip_edit ed = {.remove = rm, .remove_count = 1};
       e = update(archive, &ed, NULL); CHECK(e == -ENOTSUP || e == -EILSEQ, "an archive behind a stub is not rewritten (%d)", e); }
     { start(archive, "encrypted.zip", "encrypted.zip"); char *rm[] = {"secret"}; struct files_zip_edit ed = {.remove = rm, .remove_count = 1};
-      e = update(archive, &ed, NULL); CHECK(e == -EACCES, "an encrypted archive is refused as the reader refuses it (%d)", e); }
+      e = update(archive, &ed, NULL); CHECK(!e && ed.written && ed.removed == 1, "round 6: a protected member is removed without its password (%d)", e); }
     /* the kept index follows the new archive */
     { start(archive, "nested.zip", "index.zip"); CHECK(!list(archive, "", &r), "listed"); char where[FM_PATH]; snprintf(where, sizeof(where), "zip:%s|", archive);
       CHECK(files_zip_known(where), "the index is kept");
       struct files_zip_edit ed = {.mkdir = "Fresh"}; e = update(archive, &ed, NULL);
       CHECK(!e && !files_zip_known(where), "an update drops the kept index (%d)", e);
       CHECK(!list(archive, "", &r) && has(&r, "Fresh", 1), "the next listing reads the new archive"); }
+
+    /* ---- round 6 (lead decision 4): names in the system's OEM code page, UTF-8 with bit 11 only when they are not there ---- */
+    files_zip_codepage(437);
+    { start(archive, "oem.zip", "oem_read.zip");
+      CHECK(!list(archive, "", &r) && has(&r, "Caffè.txt", 0) && has(&r, "Città", 1) && has(&r, "日本.txt", 0), "OEM code page names (no bit 11) and a UTF-8 one (bit 11) are both read (%u rows)", r.count);
+      CHECK(!list(archive, "Città/", &r) && has(&r, "più.txt", 0), "a folder with an OEM name");
+      CHECK(member_is(archive, "Città/più.txt", "oem member") == 0, "an OEM-named member opens");
+      struct files_zip_edit ed = {.rename_from = "Caffè.txt", .rename_to = "Tè.txt"};
+      e = update(archive, &ed, NULL);
+      CHECK(!e && !list(archive, "", &r) && has(&r, "Tè.txt", 0) && has(&r, "日本.txt", 0), "a rename in an OEM archive (%d)", e); }
+    path_of(path, src, "Più è.txt"); write_file(path, "cp437 name\n");
+    char euro[FM_PATH]; path_of(euro, src, "Prezzo €.txt"); write_file(euro, "utf-8 name\n");
+    char oem_name[FM_PATH]; snprintf(oem_name, sizeof(oem_name), "%s", path);
+    { start(archive, "nested.zip", "names437.zip"); char *add[] = {oem_name, euro}; struct files_zip_edit ed = {.add = add, .add_count = 2};
+      e = update(archive, &ed, NULL);
+      CHECK(!e && ed.added == 2 && !list(archive, "", &r) && has(&r, "Più è.txt", 0) && has(&r, "Prezzo €.txt", 0), "added names read back (%d)", e); }
+    path_of(path, src, "Søren.txt"); write_file(path, "cp850 name\n");
+    { files_zip_codepage(850); start(archive, "nested.zip", "names850.zip"); char *add[] = {path}; struct files_zip_edit ed = {.add = add, .add_count = 1};
+      e = update(archive, &ed, NULL);
+      CHECK(!e && !list(archive, "", &r) && has(&r, "Søren.txt", 0), "an Italian system writes code page 850 (%d)", e);
+      files_zip_codepage(437); }
+
+    /* ---- round 6 (lead decision 5): Explorer's replace question per item: Yes, Yes to All, No, Cancel ---- */
+    char clash_dir[FM_PATH]; path_of(clash_dir, scratch, "clash6"); mkdir(clash_dir, 0755);
+    char g_new[FM_PATH], h_new[FM_PATH], a_new[FM_PATH]; path_of(g_new, clash_dir, "g.txt"); write_file(g_new, "new g\n");
+    path_of(path, clash_dir, "A"); mkdir(path, 0755); snprintf(a_new, sizeof(a_new), "%s", path);
+    path_of(h_new, clash_dir, "A/d.txt"); write_file(h_new, "new d\n");
+    { start(archive, "nested.zip", "ask_no_yes.zip"); char *add[] = {g_new, a_new}; static const int answers[] = {FM_NO, FM_YES, FM_YES};
+      struct script s = {answers, 3, 0, {{0}}, {0}, {0}, {0}}; struct files_zip_edit ed = {.add = add, .add_count = 2};
+      e = update_asking(archive, &ed, &s);
+      CHECK(!e && ed.written && ed.skipped == 1 && s.asked == 3 && !strcmp(s.names[0], "g.txt") && !s.folder[0] && s.existing[0] == 200 && s.incoming[0] == 6 &&
+            !strcmp(s.names[1], "A") && s.folder[1] && !strcmp(s.names[2], "d.txt") && !s.folder[2],
+            "No keeps g.txt; Confirm Folder Replace Yes merges A and asks for A/d.txt, Yes replaces it (%d skipped=%u asked=%u %s %s %s)", e, ed.skipped, s.asked, s.names[0], s.names[1], s.names[2]); }
+    { start(archive, "nested.zip", "ask_all.zip"); char *add[] = {g_new, a_new}; static const int answers[] = {FM_YES_ALL};
+      struct script s = {answers, 1, 0, {{0}}, {0}, {0}, {0}}; struct files_zip_edit ed = {.add = add, .add_count = 2};
+      e = update_asking(archive, &ed, &s);
+      CHECK(!e && ed.written && !ed.skipped && s.asked == 1, "Yes to All answers every later question (%d asked=%u)", e, s.asked); }
+    { start(archive, "nested.zip", "ask_cancel.zip"); char *add[] = {notes, g_new}; static const int answers[] = {FM_CANCEL};
+      struct script s = {answers, 1, 0, {{0}}, {0}, {0}, {0}}; struct files_zip_edit ed = {.add = add, .add_count = 2};
+      char before[FM_PATH]; path_of(before, fixtures, "nested.zip");
+      e = update_asking(archive, &ed, &s);
+      CHECK(e == -ECANCELED && !ed.written && same_file(archive, before) && no_temp(out), "Cancel: nothing is written (%d)", e); }
+    { start(archive, "nested.zip", "ask_folder_no.zip"); char *add[] = {a_new}; static const int answers[] = {FM_NO};
+      struct script s = {answers, 1, 0, {{0}}, {0}, {0}, {0}}; struct files_zip_edit ed = {.add = add, .add_count = 1, .flags = FILES_ZIP_MOVE};
+      char before[FM_PATH]; path_of(before, fixtures, "nested.zip"); struct stat st;
+      e = update_asking(archive, &ed, &s);
+      CHECK(!e && !ed.written && ed.skipped == 1 && same_file(archive, before) && !stat(h_new, &st), "No to Confirm Folder Replace: nothing moves in (%d)", e); }
+
+    /* ---- round 6: a move (or a copy) between folders of the archive ---- */
+    { start(archive, "nested.zip", "rel_file.zip"); char *rel[] = {"g.txt"}; struct files_zip_edit ed = {.folder = "A/", .relocate = rel, .relocate_count = 1};
+      e = update(archive, &ed, NULL);
+      CHECK(!e && ed.written && !ed.appended && !list(archive, "A/", &r) && has(&r, "g.txt", 0) && !list(archive, "", &r) && !has(&r, "g.txt", 0), "a file moves into a folder (%d)", e); }
+    { start(archive, "nested.zip", "rel_folder.zip"); char *rel[] = {"E"}; struct files_zip_edit ed = {.folder = "H/", .relocate = rel, .relocate_count = 1};
+      e = update(archive, &ed, NULL);
+      CHECK(!e && !list(archive, "H/E/", &r) && has(&r, "f.txt", 0) && !list(archive, "", &r) && !has(&r, "E", 1), "a folder moves with its members (%d)", e); }
+    { start(archive, "nested.zip", "rel_out.zip"); char *rel[] = {"E/f.txt", "A/B"}; struct files_zip_edit ed = {.folder = "", .relocate = rel, .relocate_count = 2};
+      e = update(archive, &ed, NULL);
+      CHECK(!e && !list(archive, "", &r) && has(&r, "f.txt", 0) && has(&r, "B", 1) && has(&r, "E", 1) && !list(archive, "E/", &r) && r.count == 0 &&
+            !list(archive, "A/", &r) && !has(&r, "B", 1), "items move up to the root; the folder they left stays (%d)", e); }
+    { start(archive, "nested.zip", "rel_copy.zip"); char *rel[] = {"A/B"}; struct files_zip_edit ed = {.folder = "H/", .relocate = rel, .relocate_count = 1, .flags = FILES_ZIP_COPY};
+      e = update(archive, &ed, NULL);
+      CHECK(!e && !list(archive, "H/B/", &r) && has(&r, "c.txt", 0) && !list(archive, "A/B/", &r) && has(&r, "c.txt", 0), "Ctrl: a copy inside the archive (%d)", e); }
+    { start(archive, "nested.zip", "rel_self.zip"); char *rel[] = {"A"}; struct files_zip_edit ed = {.folder = "A/B/", .relocate = rel, .relocate_count = 1};
+      char before[FM_PATH]; path_of(before, fixtures, "nested.zip");
+      CHECK(update(archive, &ed, NULL) == -EINVAL && same_file(archive, before), "a folder into its own subfolder is refused"); }
+    { start(archive, "nested.zip", "rel_clash.zip"); char *rel[] = {"A/d.txt"}; static const int answers[] = {FM_YES};
+      char mk[FM_PATH]; path_of(mk, scratch, "d.txt"); write_file(mk, "root d\n"); char *add[] = {mk};
+      struct files_zip_edit put = {.add = add, .add_count = 1}; CHECK(!update(archive, &put, NULL), "a root d.txt");
+      struct script s = {answers, 1, 0, {{0}}, {0}, {0}, {0}}; struct files_zip_edit ed = {.folder = "", .relocate = rel, .relocate_count = 1};
+      e = update_asking(archive, &ed, &s);
+      CHECK(!e && s.asked == 1 && !strcmp(s.names[0], "d.txt") && !list(archive, "", &r) && has(&r, "d.txt", 0) && !list(archive, "A/", &r) && !has(&r, "d.txt", 0),
+            "a clash inside the archive asks, Yes replaces (%d)", e); }
+
+    /* ---- round 6: File > Add a Password / Remove Password (APPNOTE 6.1), Password Needed ---- */
+    { start(archive, "nested.zip", "encrypt.zip"); struct files_zip_edit ed = {.password = "Ciuki", .flags = FILES_ZIP_ENCRYPT};
+      e = update(archive, &ed, NULL);
+      CHECK(!e && ed.written && files_zip_password(archive, NULL) == 1, "Add a Password protects every file and keeps the password (%d)", e);
+      CHECK(!list(archive, "A/B/", &r) && has(&r, "c.txt", 0), "a protected archive is listed");
+      CHECK(member_is(archive, "A/B/c.txt", "deep c\n") == 0, "a protected member opens with the kept password");
+      files_zip_password(archive, "");
+      CHECK(member_is(archive, "A/B/c.txt", "deep c\n") == -EACCES, "without the password: -EACCES (Password Needed)");
+      files_zip_password(archive, "wrong");
+      CHECK(member_is(archive, "A/B/c.txt", "deep c\n") == -EACCES, "a wrong password: -EACCES");
+      files_zip_password(archive, "Ciuki");
+      char dest[FM_PATH]; path_of(dest, scratch, "extracted6");
+      CHECK(!files_zip_extract(fm_native_vfs(), archive, dest), "Extract All with the password");
+      path_of(path, dest, "A/B/c.txt"); FILE *f = fopen(path, "rb"); char got[32] = ""; if (f) { size_t n = fread(got, 1, sizeof(got) - 1, f); got[n] = 0; fclose(f); }
+      CHECK(!strcmp(got, "deep c\n"), "the extracted protected file");
+      struct files_zip_edit again = {.password = "x", .flags = FILES_ZIP_ENCRYPT};
+      CHECK(update(archive, &again, NULL) == -EEXIST, "a second Add a Password is refused while one is set"); }
+    { path_of(archive, out, "decrypt_wrong.zip"); path_of(other, out, "encrypt.zip"); copy_file(other, archive); files_zip_cache_clear();
+      struct files_zip_edit ed = {.password = "nope", .flags = FILES_ZIP_DECRYPT};
+      e = update(archive, &ed, NULL);
+      CHECK(e == -EACCES && !ed.written && same_file(archive, other) && no_temp(out), "Remove Password with a wrong password: the archive as it was (%d)", e);
+      path_of(path, out, "decrypt.zip"); copy_file(other, path); files_zip_cache_clear();
+      struct files_zip_edit ok = {.password = "Ciuki", .flags = FILES_ZIP_DECRYPT};
+      e = update(path, &ok, NULL);
+      char g200[201]; memset(g200, 'g', 200); g200[200] = 0;
+      CHECK(!e && ok.written && files_zip_password(path, NULL) == 0 && member_is(path, "g.txt", g200) == 0, "Remove Password: the members open without one (%d)", e); }
+    { start(archive, "protected.zip", "protected_delete.zip"); char *rm[] = {"plain.txt"}; struct files_zip_edit ed = {.remove = rm, .remove_count = 1};
+      e = update(archive, &ed, NULL);
+      CHECK(!e && ed.written, "an archive with protected members is rewritten without its password (%d)", e);
+      path_of(other, out, "protected_decrypt.zip"); copy_file(archive, other); files_zip_cache_clear();
+      struct files_zip_edit dec = {.password = "pw", .flags = FILES_ZIP_DECRYPT};
+      e = update(other, &dec, NULL);
+      CHECK(!e && dec.written, "Remove Password of members whose check byte is their time's (bit 3) (%d)", e); }
+
+    /* ---- round 6: a small addition to a large archive is appended (the old bytes never change) ---- */
+    { start(archive, "flat.zip", "append.zip"); long before = file_size(archive); char original[FM_PATH]; path_of(original, fixtures, "flat.zip");
+      char *add[] = {notes}; struct files_zip_edit ed = {.add = add, .add_count = 1};
+      e = update(archive, &ed, NULL);
+      CHECK(!e && ed.written && ed.appended && ed.writes == 1 && same_prefix(archive, original, before) && file_size(archive) > before,
+            "an addition is appended in one write after the old archive (%d appended=%d writes=%u)", e, ed.appended, ed.writes);
+      CHECK(!list(archive, "", &r) && r.count == 4001 && member_is(archive, "notes.txt", "notes from disk\n") == 0, "the appended archive lists 4,001 members (%u)", r.count);
+      printf("INFO append to flat.zip (%ld bytes, 4000 members): reads=%u read_bytes=%llu writes=%u write_bytes=%llu\n", before, ed.reads,
+             (unsigned long long)ed.read_bytes, ed.writes, (unsigned long long)ed.write_bytes);
+      path_of(other, out, "append_rewrite.zip"); copy_file(original, other); files_zip_cache_clear();
+      struct files_zip_edit full = {.add = add, .add_count = 1, .flags = FILES_ZIP_NO_APPEND};
+      e = update(other, &full, NULL);
+      CHECK(!e && full.written && !full.appended, "the whole rewrite, for comparison (%d)", e);
+      printf("INFO rewrite of flat.zip for the same addition: reads=%u read_bytes=%llu writes=%u write_bytes=%llu\n", full.reads,
+             (unsigned long long)full.read_bytes, full.writes, (unsigned long long)full.write_bytes); }
+    { start(archive, "flat.zip", "append_cancel.zip"); char original[FM_PATH]; path_of(original, fixtures, "flat.zip");
+      char *add[] = {notes}; struct files_zip_edit ed = {.add = add, .add_count = 1}; struct watch w = {.cancel_after = 1};
+      e = update(archive, &ed, &w);
+      CHECK(e == -ECANCELED && !ed.written && same_file(archive, original) && no_temp(out), "Cancel of an append: the archive as it was (%d)", e); }
+    { start(archive, "nested.zip", "append_large.zip"); char big[FM_PATH]; path_of(big, scratch, "large.bin");
+      FILE *f = fopen(big, "wb"); assert(f); unsigned x = 777; for (unsigned i = 0; i < (3u << 20); i++) { x = x * 1103515245u + 12345u; fputc((int)(x >> 16) & 0xff, f); } assert(!fclose(f));
+      char *add[] = {big}; struct files_zip_edit ed = {.add = add, .add_count = 1};
+      e = update(archive, &ed, NULL);
+      CHECK(!e && ed.written && !ed.appended && !list(archive, "", &r) && has(&r, "large.bin", 0), "an addition larger than one write rewrites the archive (%d)", e);
+      unlink(big); }
 
     files_zip_cache_clear();
     if (failures) { printf("FAIL zip write (%u failures)\n", failures); return 1; }

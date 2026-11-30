@@ -94,8 +94,14 @@ int main(int argc,char **argv)
     /* Each refusal goes through the production asynchronous scan and UI message. */
     for (unsigned i=1;i<4;i++) {
         assert(!files_navigate(&app,folder));
-        event(DU_EV_OPEN,107,find(names[i]),NULL); assert(du_dialog_id(&ui)==202);
-        frame(i==1 ? "zip-encrypted" : i==2 ? "zip-invalid" : "zip-unsafe"); du_dialog_close(&ui);
+        event(DU_EV_OPEN,107,find(names[i]),NULL);
+        if (i==1) {   /* fx-explorerperf round 6: a protected archive opens as in Windows XP (its files are listed; Password
+                       * Needed is asked when one of them is opened or extracted) */
+            files_test_wait(&app); assert(du_dialog_id(&ui)!=202 && !strncmp(app.model.path,"zip:",4) && app.model.count>=1);
+            frame("zip-encrypted"); continue;
+        }
+        assert(du_dialog_id(&ui)==202);
+        frame(i==2 ? "zip-invalid" : "zip-unsafe"); du_dialog_close(&ui);
     }
     assert(!files_navigate(&app,folder)); event(DU_EV_OPEN,107,find("zip64.zip"),NULL);
     assert(app.model.count==1 && find("SETUP.EXE")>=0);

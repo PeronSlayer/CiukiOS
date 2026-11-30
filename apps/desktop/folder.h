@@ -85,6 +85,9 @@ void desk_folder_media_update(struct desktop *);
 const struct fm_vfs *desk_folder_storage(struct desktop *);
 int desk_folder_validate_items(struct desktop *,const struct desk_file_item *,unsigned);
 int desk_folder_transfer_items(struct desktop *,const struct desk_file_item *,unsigned,const struct desk_file_item *,unsigned,int,int,int32_t,int32_t);
+/* fx-explorerperf round 6: items dropped on a .zip icon go to Files, which compresses them into the archive (move: the
+ * originals are removed once compressed). 0, -EBUSY or -errno. */
+int desk_folder_zip_handoff(struct desktop *,const struct desk_file_item *,unsigned,const char *archive,int move);
 int desk_folder_delete_items(struct desktop *,const struct desk_file_item *,unsigned,unsigned);
 /* fx-extractprogress: how long a desktop file operation runs before its Copying/Moving/Deleting window opens
  * (Explorer: about a second; a prompt opens it at once). 0, the default, opens it with the job; the desktop

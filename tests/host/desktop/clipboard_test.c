@@ -332,7 +332,8 @@ static void test_files_render(void)
     client=4; assert(!fm_system_clipboard_load(&c) && !c.clipboard_pending && c.clipboard_count==2);
     struct desk_clip_wire q; assert(!du_clip_query(&q)); int marker=du_clip_register(FM_CLIP_PENDING);
     for (unsigned i=0;i<q.count;i++) assert(q.formats[i]!=(unsigned)marker);
-    /* a cancel while a reader waits: declined (the format goes, the GET answers -ENOENT), the marker after */
+    /* a cancel while a reader waits: declined (the GET answers -ENOENT; round 6: the format stays listed until Files
+     * empties the clipboard of its promise), the marker after */
     client=2; fm_clipboard_clear(&a); assert(!fm_system_clipboard_promise(&a,82));
     assert(!raw(5,DESK_CLIP_OPEN,0,0,NULL,0) && clip_request(&store,5,&w,NULL,&r,&out)==-EAGAIN);
     du_clip_event(&render); assert(a.clipboard_render_asked);

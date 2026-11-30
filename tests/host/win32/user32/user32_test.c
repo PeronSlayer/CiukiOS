@@ -2938,7 +2938,7 @@ static void test_paint(void) {
  * here 40 s of the harness clock, past Windows' 30 s and every reply limit; (2) an owner that never answers is waited
  * for as long as Windows waits (DESK_CLIP_RENDER_NS, 30 s) and the call then gives up; (3) a WM_RENDERFORMAT handler
  * that returns without SetClipboardData declines the format at once (the reader does not wait 30 s), as Windows'
- * GetClipboardData returns NULL then. */
+ * GetClipboardData returns NULL then; round 6: the format stays listed and is asked for again. */
 static unsigned r5_polls; static int r5_answered, r5_rendered, r5_silent;
 static void r5_native_owner(void) {
   if (!delayed_client || r5_silent) return;
@@ -2996,11 +2996,16 @@ static void test_clip_render_waits(void) {
   HANDLE silent=GetClipboardData(g5_silent_format);
   waited=u32_ticks()-start;
   CHECK(!silent && g5_silent_renders==renders+1 && waited<(DWORD)(DESK_CLIP_REPLY_NS/1000000u));
-  CHECK(!IsClipboardFormatAvailable(g5_silent_format) && CloseClipboard());
+  /* fx-explorerperf round 6 (lead decision 3, follow Windows): the declined format stays listed and the next
+   * GetClipboardData sends WM_RENDERFORMAT again */
+  CHECK(IsClipboardFormatAvailable(g5_silent_format));
+  CHECK(!GetClipboardData(g5_silent_format) && g5_silent_renders==renders+2);
+  CHECK(CloseClipboard());
   ui_kernel_switch(0); ui_kernel_schedule(0); peer=1;
   CHECK(OpenClipboard(windows[0]) && EmptyClipboard() && CloseClipboard());
   g5_silent_format=0;
   printf("PASS fx-explorerperf round 5 USER: a WM_RENDERFORMAT that renders nothing declines the format at once (%u ms)\n",(unsigned)waited);
+  puts("PASS fx-explorerperf round 6 USER: the declined format stays listed and the next GetClipboardData asks the owner again");
 }
 static void test_clipboard(void) {
   CHECK(OpenClipboard(windows[0]));
