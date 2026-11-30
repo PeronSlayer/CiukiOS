@@ -303,10 +303,23 @@ static void write_chunks_policy(const char *path, bool removable_write_behind)
     /* fx-acc26 round 3, with the removable option on: ordinary writes
      * complete into the write-behind cache and C2 barriers close whole
      * batches (Windows 98 VCACHE lazy writer), so the application chunk no
-     * longer sets the barrier count: within 4 per MiB, identical. */
+     * longer sets the barrier count: identical for both chunk sizes.
+     * Bound per checkpoint (fx-integfix11 round 2, lead decision D1;
+     * fat-metadata-write-behind.md "Dirty-budget wakeup versus pressure"),
+     * replacing fx-acc26's "4 per MiB", which predates fx-vcache's phase
+     * split:
+     * - Checkpoints: one per 1 MiB of initialized data (the dirty budget is
+     *   1 MiB on this cache, so its wakeup coincides), the commit closes the
+     *   tail: ceil(COPY_BYTES/MiB) = 6.
+     * - Per checkpoint: DATA, detached CHAIN, live LINK, DIRECTORY sharing
+     *   the final flush with HINT = 4 SYNCHRONIZE CACHE.
+     * - Once: NAMES, the new entry's LFN slots before the owning entry, in
+     *   the batch that publishes CHUNK.BIN.
+     * Measured 25 = 5 + 5*4. */
     assert(flushes[0]==flushes[1] && commands[0]==commands[1] && ms[0]==ms[1]);
-    assert((uint64_t)flushes[0]*1024u*1024u<=4ull*COPY_BYTES);
-    puts("PASS fx-17 removable write-behind on: 64 KiB and 1 MiB application writes issue the same batched write-behind barriers, at most 4 SYNCHRONIZE CACHE per MiB");
+    unsigned checkpoints=(COPY_BYTES+(1u<<20)-1)/(1u<<20);
+    assert(flushes[0]<=4*checkpoints+1);
+    puts("PASS fx-17 removable write-behind on: 64 KiB and 1 MiB application writes issue the same batched write-behind barriers, at most 4 SYNCHRONIZE CACHE per 1 MiB checkpoint plus the entry's NAMES flush");
 }
 static void write_chunks(const char *path) { write_chunks_policy(path,false); write_chunks_policy(path,true); }
 /* fx-17: T23 e831e685 read 7 MB from the stick at 192 KB/s overall with

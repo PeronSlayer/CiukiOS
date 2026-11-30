@@ -310,6 +310,20 @@ static void schedule_writeback(struct block_cache *c, uint32_t due) {
 static void request_writeback(struct block_cache *c, struct cache_device *s) {
     s->requested=true; schedule_writeback(c,fs_now_ms()); fs_event_wake(&c->changed);
 }
+/* The C1 dirty-budget threshold is a lazy-writer wakeup, not pressure
+ * (fx-integfix11 round 2, lead decision D1 option B, as the Windows 98 VCACHE
+ * lazy writer; fat-metadata-write-behind.md "Dirty-budget wakeup versus
+ * pressure"). With an ordered batch open, `requested` would make ordered_due
+ * take a full checkpoint, one device flush per used phase, at every crossing
+ * (with a 2 MiB cache's 256 KiB budget an 8 MiB Save issued 133 device
+ * flushes instead of 37). The writer
+ * writes the eligible DATA now; the batch checkpoints at its 1 MiB
+ * initialized-data, age or explicit boundary, or early under pressure:
+ * producers past 2x the budget, readers and reclaim still request it. */
+static void budget_wake(struct block_cache *c, struct cache_device *s) {
+    if (!s->ordered_pending) { request_writeback(c,s); return; }
+    schedule_writeback(c,fs_now_ms()); fs_event_wake(&c->changed);
+}
 static void lru_unlink(struct block_cache *, struct cache_block *);
 static void lru_newest(struct block_cache *, struct cache_block *);
 /* Phase images use clean, exclusively pinned slots of the existing data pool.
@@ -1842,7 +1856,7 @@ int cache_publish(struct cache_reservation *r, const struct cache_image *images,
         }
         s->accepted+=count; s->buffered_completions+=count;
         r->published=s->accepted; r->group=group; r->dependency=dependency;
-        if (s->dirty_bytes+s->phase_bytes>=c->dirty_budget) request_writeback(c,s);
+        if (s->dirty_bytes+s->phase_bytes>=c->dirty_budget) budget_wake(c,s);
     }
     fs_lock_drop(&c->lock); return e;
 }
@@ -1959,7 +1973,7 @@ retry_slot:
             schedule_writeback(c,b->since+cache_dirty_age());
         }
         mark_dirty(c,b);
-        if (s->dirty_bytes+s->phase_bytes>=c->dirty_budget) request_writeback(c,s);
+        if (s->dirty_bytes+s->phase_bytes>=c->dirty_budget) budget_wake(c,s);
     }
     fs_lock_drop(&c->lock); return e;
 }

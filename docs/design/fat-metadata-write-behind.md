@@ -727,3 +727,74 @@ Sources (Linux v6.12, read from the tagged tree
 
 Write ordering is unchanged (O1-O4): residency only changes which clean
 blocks may be reused, never what is written or when.
+
+## Dirty-budget wakeup versus pressure (fx-integfix11 round 2)
+
+Decision D1 of `docs/directives/fx-integfix11.md` round 2 (lead, 2026-11-30),
+option B, following the Windows 98 VCACHE model the owner chose on
+2026-11-27. It settles a conflict between two merged contracts: fx-acc26
+round 3 (one ordered checkpoint per MiB of a download) and the round 2
+implementation above, which made every C1 dirty-budget crossing a full
+ordered checkpoint.
+
+Sources. RK10b (`wrkc10_7.htm`, the paragraph after table 10.8): “VFAT also
+supports lazy-write throughput, so applications can write immediately to the
+cache, and VFAT can write the information to disk later.” RK26
+(`wrkc26_4.htm`, “Optimizing File System Performance”) names the cache's
+“lazy writing” as ordinary background disk activity and describes the
+optional removable-disk write-behind; RK10a (`wrkc10_6.htm`, “VCACHE and CDFS
+Supplemental Cache”) the dynamic cache pool. None of them publishes a dirty
+threshold or says that crossing one forces metadata to stable storage. This
+document's “Lazy writer scheduling and pressure” section (the paragraphs
+starting “The writer must wake at the earliest age deadline, existing
+dirty-budget threshold, ...” and “Retain the current C1 thresholds, writer
+wakeups, ...”) lists the budget threshold among the writer **wakeups** and
+reserves the early checkpoint for **pressure** (“Pressure requests an early
+checkpoint”). The thresholds stay CiukiOS policy; no Windows 98 number is
+claimed.
+
+Rule.
+
+1. Crossing the dirty budget (`dirty_bytes+phase_bytes >= dirty_budget`) on
+   a device with an open ordered batch wakes the shared writer, which writes
+   the eligible DATA (stage <= DATA) and leaves the batch open: no
+   `requested` flag, no ordered checkpoint, no device flush. Without an open
+   ordered batch the wakeup keeps its previous meaning (write and flush the
+   dirty set). `cache.c` `budget_wake`.
+2. An open batch checkpoints at its 1 MiB initialized-data boundary
+   (`CACHE_ORDERED_BYTES`), its age deadline, an explicit flush/commit, or
+   pressure. Pressure is unchanged: a producer past twice the budget (the
+   throttle boundary in `write_cached`), a reader or writer evicting a slot
+   that depends on the batch, and adaptive reclaim still request the early
+   checkpoint.
+3. Crash consistency is unchanged: the writer's DATA writes before a
+   checkpoint are not flushed and the batch's flush debt is retained
+   (completion stays incomplete) until the checkpoint; phase order, prefix
+   images and sticky flush failures are as in round 2.
+
+Flush bounds, derived per checkpoint (the phase split above: DATA, detached
+CHAIN, live LINK, DIRECTORY sharing the final flush with HINT = 4 flushes per
+extending checkpoint; empty phases issue none):
+
+| Case | Checkpoints | Bound | Measured |
+| --- | --- | --- | --- |
+| NetSurf receive, 2 MiB cache (`download_throughput_test.c`) | ceil(payload/MiB): 1 MiB boundary, the completion commit closes the tail | 4 per checkpoint + at most 4 publication flushes once (RETIRE, NAMES, RECLAIM, DIRECTORY apart from HINT) + 1 completion sync | 1 MiB+7: 9; 32 MiB: 133 = 8 + 31x4 + 1 |
+| NetSurf modal Save, 2 MiB cache (`modal_save_test.c`) | same | same | 8 MiB+4093: 37 = 9x4 + 1 (NAMES) |
+| USB stick copy with removable write-behind on (`tests/host/usb/f1_96_test.c`) | ceil(5458058/MiB) = 6 (the 1 MiB budget wakeup coincides with the 1 MiB boundary) | 4 per checkpoint + 1 NAMES flush for the new entry = 25 | 25 for 64 KiB and 1 MiB application writes |
+
+fx-acc26's “one ordered pair per MiB” and “at most 4 SYNCHRONIZE CACHE per
+MiB” predate the phase split and are replaced by these per-checkpoint
+bounds. Before this decision the 2 MiB cache's 256 KiB budget made every
+crossing a checkpoint: 133 device flushes for the 8 MiB Save (16 per MiB);
+with it, 37. The USB copy is 25 either way (its budget is 1 MiB), so its
+bound changes only because of the phase split.
+
+Tests that encoded the earlier reading now state the decided semantics:
+`tests/host/fs/test_ordered_write.c` `pressure_debt` (a budget wakeup writes
+DATA without a flush, keeps the flush debt to the age checkpoint, and a
+flush failure there stays sticky) and the new `pressure_boundary` (a
+producer past twice the budget waits for the live writer, which checkpoints
+before any age deadline; a flush failure fails the waiting producer and
+stays sticky). `tests/host/fs/test_cache_adaptive.c` C4's occasional failure
+at line 518 is not related to this decision: it fails the same way without
+it (see the fx-integfix11 report).
