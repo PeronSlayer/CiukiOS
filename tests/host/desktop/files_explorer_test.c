@@ -326,13 +326,14 @@ static void favorites_bar_depth_tests(void)
         assert(app.bar_open_count==DU_SUBMENU_DEPTH && !app.favorites_pending && bar_find("(Loading...)")<0);
         for (unsigned i=0;i<FILES_FAVDIRS;i++) assert(!app.favdirs[i] || !fm_same_path(app.favdirs[i]->path,path));
         if (!mode) frame("fm1-favorites-bar-depth-open");
-        /* Both the leaf shortcut and a still deeper folder are reachable. */
-        du_focus(&ui,LIST); widget(LIST)->active=(unsigned)find("Inside.lnk"); key(DU_KEY_ENTER);
+        /* Both the leaf shortcut and a still deeper folder are reachable (fx-explorerkeys: Enter opens the selected
+         * item, Windows 98 Keyboard Guide 1.6.1, so each row is selected first). */
+        du_focus(&ui,LIST); fm_select(&app.model,(unsigned)find("Inside.lnk"),0); files_update(&app); key(DU_KEY_ENTER);
         assert(!strcmp(app.model.path,"/Games"));
         assert(!files_navigate(&app,path)); settle();
-        du_focus(&ui,LIST); widget(LIST)->active=(unsigned)find("L18"); key(DU_KEY_ENTER);
+        du_focus(&ui,LIST); fm_select(&app.model,(unsigned)find("L18"),0); files_update(&app); key(DU_KEY_ENTER);
         assert(!strcmp(app.model.path,deeper) && find("Deeper.lnk")>=0);
-        du_focus(&ui,LIST); widget(LIST)->active=(unsigned)find("Deeper.lnk"); key(DU_KEY_ENTER);
+        du_focus(&ui,LIST); fm_select(&app.model,(unsigned)find("Deeper.lnk"),0); files_update(&app); key(DU_KEY_ENTER);
         assert(!strcmp(app.model.path,"/System"));
         /* Collapsing/reopening the boundary's parent still works in place. */
         du_focus(&ui,BAR); widget(BAR)->active=(unsigned)row;

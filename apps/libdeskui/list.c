@@ -809,28 +809,124 @@ void du_list_ensure(struct du_widget *w, unsigned index)
     }
 }
 
+/* fx-explorerkeys: keyboard navigation as the Windows 98 list and tree views (Windows 98 Keyboard Guide 1.6.1 and 1.6.2;
+ * Wine comctl32 listview.c LISTVIEW_GetNextItem/LISTVIEW_KeyDown and treeview.c TREEVIEW_KeyDown):
+ * - Details and trees: Up/Down by one row; Page Up/Down first to the top/bottom visible row, then a screen further.
+ * - List (columns): Up/Down by one item, Left/Right by one column, no move where the next column has no such row.
+ * - Large/Small Icons, Thumbnails, Tiles arranged in rows: Up/Down by one row and Left/Right within the row (no wrap,
+ *   no move past the first or last row); freely positioned icons move to the nearest item in that direction
+ *   (LVFI_NEARESTXY from the point one cell away). Page keys move by visible rows in the same column.
+ * - Home/End: the first/last item. A list whose owner says no item has the focus (DU_LIST_NO_FOCUS) goes to the first
+ *   item (End: the last). A key that cannot move returns -1 (*nav set): the selection is left alone, as GetNextItem -1. */
+static int nav_key(unsigned code)
+{
+    return code == DU_KEY_UP || code == DU_KEY_DOWN || code == DU_KEY_LEFT || code == DU_KEY_RIGHT ||
+           code == DU_KEY_PGUP || code == DU_KEY_PGDN || code == DU_KEY_HOME || code == DU_KEY_END;
+}
+static int nearest_toward(const struct du_widget *w, unsigned from, unsigned code, int cw, int ch)
+{
+    const struct du_icon_position *p = w->icon_positions;
+    int x0 = p[from].x, y0 = p[from].y;
+    long tx = x0 + (code == DU_KEY_RIGHT ? cw : code == DU_KEY_LEFT ? -cw : 0);
+    long ty = y0 + (code == DU_KEY_DOWN ? ch : code == DU_KEY_UP ? -ch : 0);
+    int best = -1; long long best_d = 0;
+    for (unsigned i = 0; i < w->count; i++) {
+        if (i == from) continue;
+        int dx = p[i].x - x0, dy = p[i].y - y0;
+        if ((code == DU_KEY_UP && dy >= 0) || (code == DU_KEY_DOWN && dy <= 0) ||
+            (code == DU_KEY_LEFT && dx >= 0) || (code == DU_KEY_RIGHT && dx <= 0)) continue;
+        long long ex = p[i].x - tx, ey = p[i].y - ty, d = ex * ex + ey * ey;
+        if (best < 0 || d < best_d) { best = (int)i; best_d = d; }
+    }
+    return best;
+}
+/* Freely positioned icons: the item in the rows (lo, hi] (Page Down) or [lo, hi) (Page Up) farthest from the start,
+ * nearest in x; -1 when none. */
+static int band_pick(const struct du_widget *w, unsigned from, long lo, long hi, int down)
+{
+    const struct du_icon_position *p = w->icon_positions;
+    int best = -1;
+    for (unsigned i = 0; i < w->count; i++) {
+        if (i == from) continue;
+        long y = p[i].y;
+        if (down ? (y <= lo || y > hi) : (y < lo || y >= hi)) continue;
+        if (best < 0) { best = (int)i; continue; }
+        long by = p[best].y; int dx = abs(p[i].x - p[from].x), bdx = abs(p[best].x - p[from].x);
+        if ((down ? y > by : y < by) || (y == by && dx < bdx)) best = (int)i;
+    }
+    return best;
+}
+static int list_navigate(const struct du_widget *w, unsigned code, int *nav)
+{
+    *nav = nav_key(code);
+    if (!*nav || !w->count) return -1;
+    struct layout l = compute(w);
+    int a = (int)w->active, last = (int)w->count - 1;
+    if (a > last) a = last;
+    if (code == DU_KEY_HOME) return 0;
+    if (code == DU_KEY_END) return last;
+    if (w->kind == DU_LISTVIEW && (w->list_options & DU_LIST_NO_FOCUS)) {
+        /* No focused item: an arrow goes to the first item; Page Up and Page Down go to the top and bottom item on the
+         * screen (Keyboard Guide 1.6.1; Wine LISTVIEW_KeyDown VK_PRIOR/VK_NEXT from nFocusedItem -1), so they start
+         * from the first item shown. */
+        if (code != DU_KEY_PGUP && code != DU_KEY_PGDN) return 0;
+        int cols = l.cols > 0 ? l.cols : 1, rows = l.rows > 0 ? l.rows : 1;
+        a = w->view == DU_DETAILS ? (w->scroll > 0 ? w->scroll : 0) :
+            w->view == DU_LIST ? (w->hscroll > 0 ? w->hscroll : 0) * rows :
+            (w->view == DU_ICONS || w->view == DU_SMALL) && w->icon_positions ? 0 : (w->scroll > 0 ? w->scroll : 0) * cols;
+        if (a > last) a = last;
+        if (code == DU_KEY_PGUP) return a;
+    }
+    int down = code == DU_KEY_DOWN || code == DU_KEY_PGDN;
+    if (w->kind == DU_TREE || w->view == DU_DETAILS) {
+        if (code == DU_KEY_LEFT || code == DU_KEY_RIGHT) return -1;
+        int page = l.visible > 1 ? l.visible - 1 : 1, top = w->scroll < 0 ? 0 : w->scroll;
+        int bottom = top + l.visible - 1; if (bottom > last) bottom = last;
+        int n = code == DU_KEY_UP ? a - 1 : code == DU_KEY_DOWN ? a + 1 :
+                code == DU_KEY_PGDN ? (a < bottom ? bottom : a + page) : (a > top ? top : a - page);
+        if (code == DU_KEY_PGDN && n > last) n = last;
+        if (code == DU_KEY_PGUP && n < 0) n = 0;
+        return n < 0 || n > last || n == a ? -1 : n;
+    }
+    if (w->view == DU_LIST) {
+        int rows = l.rows > 0 ? l.rows : 1, screen = rows * (l.visible > 0 ? l.visible : 1);
+        int first = (w->hscroll > 0 ? w->hscroll : 0) * rows, end = first + screen - 1; if (end > last) end = last;
+        int n = code == DU_KEY_UP ? a - 1 : code == DU_KEY_DOWN ? a + 1 : code == DU_KEY_LEFT ? a - rows : code == DU_KEY_RIGHT ? a + rows :
+                code == DU_KEY_PGDN ? (a < end ? end : a + screen) : (a > first ? first : a - screen);
+        if (code == DU_KEY_PGDN && n > last) n = last;
+        if (code == DU_KEY_PGUP && n < 0) n = 0;
+        return n < 0 || n > last || n == a ? -1 : n;
+    }
+    /* Rows of cells: Large/Small Icons, Thumbnails, Tiles. */
+    int positioned = (w->view == DU_ICONS || w->view == DU_SMALL) && w->icon_positions;
+    int cw = 0, ch = 0;
+    if (du_list_cell(w, &cw, &ch)) { cw = cell_w(w); ch = cell_h(w); }
+    if (positioned) {
+        if (code == DU_KEY_UP || code == DU_KEY_DOWN || code == DU_KEY_LEFT || code == DU_KEY_RIGHT) return nearest_toward(w, (unsigned)a, code, cw, ch);
+        long y = w->icon_positions[a].y, top = (long)(w->scroll > 0 ? w->scroll : 0) * ch;
+        long bottom = top + (long)(l.visible > 1 ? l.visible - 1 : 0) * ch, page = (long)(l.visible > 1 ? l.visible - 1 : 1) * ch;
+        int n = down ? (y < bottom ? band_pick(w, (unsigned)a, y, bottom, 1) : -1) : (y > top ? band_pick(w, (unsigned)a, top, y, 0) : -1);
+        if (n < 0) n = down ? band_pick(w, (unsigned)a, y, y + page, 1) : band_pick(w, (unsigned)a, y - page, y, 0);
+        if (n < 0) n = down ? last : 0;   /* no row in the page: the end of the list (Wine clamps the page move) */
+        return n == a ? -1 : n;
+    }
+    int cols = l.cols > 0 ? l.cols : 1, row = a / cols, column = a % cols;
+    int top = w->scroll > 0 ? w->scroll : 0, bottom = top + (l.visible > 1 ? l.visible - 1 : 0), page = l.visible > 1 ? l.visible - 1 : 1;
+    int n;
+    switch (code) {
+    case DU_KEY_UP: n = a - cols; break;
+    case DU_KEY_DOWN: n = a + cols; break;
+    case DU_KEY_LEFT: n = column ? a - 1 : -1; break;
+    case DU_KEY_RIGHT: n = column < cols - 1 ? a + 1 : -1; break;
+    case DU_KEY_PGDN: n = (row < bottom ? bottom : row + page) * cols + column; if (n > last) n = last; break;
+    default: n = (row > top ? top : row - page) * cols + column; if (n < 0) n = 0; break;   /* a page past the first row: item 0, as Page Down's last */
+    }
+    return n < 0 || n > last || n == a ? -1 : n;
+}
 int du_list_target(const struct du_widget *w, unsigned code)
 {
-    if (!w->count) return -1;
-    struct layout l = compute(w);
-    int n = (int)w->active, last = (int)w->count - 1, page = du_list_page(w);
-    int step = 0;
-    int icons = w->kind == DU_LISTVIEW && (grid(w->view) || w->view == DU_SMALL), list = w->kind == DU_LISTVIEW && w->view == DU_LIST;
-    switch (code) {
-    case DU_KEY_UP: step = icons ? -l.cols : -1; break;
-    case DU_KEY_DOWN: step = icons ? l.cols : 1; break;
-    case DU_KEY_LEFT: if (!icons && !list) return -1; step = icons ? -1 : -l.rows; break;
-    case DU_KEY_RIGHT: if (!icons && !list) return -1; step = icons ? 1 : l.rows; break;
-    case DU_KEY_PGUP: step = -(page > 1 ? page - 1 : 1); break;
-    case DU_KEY_PGDN: step = page > 1 ? page - 1 : 1; break;
-    case DU_KEY_HOME: return 0;
-    case DU_KEY_END: return last;
-    default: return -1;
-    }
-    n += step;
-    if (n < 0) n = code == DU_KEY_PGUP || !(icons || list) ? 0 : (int)w->active;
-    if (n > last) n = code == DU_KEY_PGDN || !(icons || list) || (list && code == DU_KEY_RIGHT) ? last : (int)w->active;
-    return n;
+    int nav, n = list_navigate(w, code, &nav);
+    return n >= 0 ? n : nav && w->count ? (int)(w->active < w->count ? w->active : w->count - 1) : -1;
 }
 
 /* ---- drawing ---- */
@@ -957,7 +1053,7 @@ void du_draw_list(struct du_canvas *c, struct du_widget *w, int focused, int win
         if (visible.w<=0 || visible.h<=0) continue;
         shown(w, i);
         const struct du_item *it = &w->items[i];
-        int act = i == w->active;
+        int act = i == w->active && !(w->list_options & DU_LIST_NO_FOCUS);   /* fx-explorerkeys: no focused item, no focus rectangle */
         int sel = it->selected || (!w->selection_external && w->selection_active && act);
         unsigned tint = w->tints ? w->tints[i] : DU_TINT_NONE;
         if (tint && tint <= DU_TINT_ENCRYPTED && !tints_ready) {
@@ -1151,9 +1247,15 @@ int du_list_key(struct du_ui *u, struct du_widget *w, unsigned code)
         du_invalidate(u,w->box); return 1;
     }
     if (w->kind==DU_TREE && (u->modifiers&DU_CTRL) &&
-        (code==DU_KEY_UP || code==DU_KEY_DOWN || code==DU_KEY_LEFT || code==DU_KEY_RIGHT)) {
+        (code==DU_KEY_UP || code==DU_KEY_DOWN || code==DU_KEY_LEFT || code==DU_KEY_RIGHT ||
+         code==DU_KEY_PGUP || code==DU_KEY_PGDN || code==DU_KEY_HOME || code==DU_KEY_END)) {
+        /* Ctrl with the navigation keys scrolls without moving the selection (RK Appendix G; Wine TREEVIEW_ScrollKeyDown). */
         struct layout l=compute(w);
-        if (code==DU_KEY_UP || code==DU_KEY_DOWN)
+        if (code==DU_KEY_PGUP || code==DU_KEY_PGDN || code==DU_KEY_HOME || code==DU_KEY_END) {
+            int page=l.visible>1 ? l.visible-1 : 1;
+            int to=code==DU_KEY_HOME ? 0 : code==DU_KEY_END ? (int)w->count : w->scroll+(code==DU_KEY_PGUP ? -page : page);
+            w->scroll=du_sb_clamp(to,(int)w->count,l.visible);
+        } else if (code==DU_KEY_UP || code==DU_KEY_DOWN)
             w->scroll=du_sb_clamp(w->scroll+(code==DU_KEY_UP ? -1 : 1),(int)w->count,l.visible);
         else if (l.has_h) w->hscroll=du_sb_clamp(w->hscroll+(code==DU_KEY_LEFT ? -16 : 16),l.h.total,l.h.page);
         du_invalidate(u,w->box); return 1;
@@ -1173,12 +1275,25 @@ int du_list_key(struct du_ui *u, struct du_widget *w, unsigned code)
         }
         return 1;
     }
-    int target = du_list_target(w, code);
+    if (w->kind==DU_LISTVIEW && w->view==DU_DETAILS && (w->list_options & DU_LIST_SCROLL_COLUMNS) &&
+        (code==DU_KEY_LEFT || code==DU_KEY_RIGHT)) {
+        /* fx-explorerkeys: Details has no columns of items; Left and Right scroll the window a small amount and leave
+         * the focus and the selection alone (Windows 98 Keyboard Guide 1.6.1, arrow keys). */
+        struct layout l=compute(w);
+        if (l.has_h) {
+            int old_v=w->scroll,old_h=w->hscroll;
+            w->hscroll=du_sb_clamp(w->hscroll+(code==DU_KEY_LEFT ? -16 : 16),l.h.total,l.h.page);
+            du_list_scrolled(u,w,old_v,old_h);
+        }
+        return 1;
+    }
+    int nav, target = list_navigate(w, code, &nav);
     if (target >= 0) {
         w->active = (unsigned)target; du_list_ensure(w, w->active);
         select_event(u, w, target, 1, code);
         return 1;
     }
+    if (nav) { if (w->count) du_list_ensure(w, w->active); return 1; }   /* fx-explorerkeys: no move, the selection is kept */
     if (!w->count) return 0;
     if (!w->own_find && !(u->modifiers & (DU_CTRL | DU_ALT))) {
         unsigned ch = u->input_text_ready && u->input_text_count ? u->input_text[0] : du_key_char(u, code);
@@ -1189,6 +1304,7 @@ int du_list_key(struct du_ui *u, struct du_widget *w, unsigned code)
         }
     }
     if (code == DU_KEY_ENTER && !(u->modifiers & DU_ALT)) { du_emit(u, (struct du_event){.type = DU_EV_OPEN, .id = w->id, .index = (int)w->active, .keyboard = 1}); return 1; }
+    if (code == DU_KEY_SPACE && w->kind == DU_LISTVIEW && (w->list_options & DU_LIST_NO_FOCUS)) return 1;   /* fx-explorerkeys: no focused item to select */
     if (code == DU_KEY_SPACE && ((u->modifiers & DU_CTRL) || w->marquee)) { select_event(u, w, (int)w->active, 1, code); return 1; }
     return 0;
 }

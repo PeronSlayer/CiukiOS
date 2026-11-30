@@ -1146,6 +1146,9 @@ static int load(struct fm_model *m, const char *path)
 /* Going up selects the folder that was left, as Explorer does. */
 static void select_left_folder(struct fm_model *m, const char *previous, const char *canonical)
 {
+    /* fx-explorerkeys: the first folder a window shows was not reached from another (fm_init's "/" is no folder
+     * left): opening My Computer chooses nothing, as Windows 98. */
+    if (!m->history_count) return;
     if (!canonical[0] && previous[0]) {
         char drive[FM_PATH];
         if (!fm_display_path(drive, previous)) { drive[2] = 0; fm_select_name(m, drive, 0); }
@@ -1153,6 +1156,13 @@ static void select_left_folder(struct fm_model *m, const char *previous, const c
         const char *rest = previous + strlen(canonical) + (strlen(canonical) > 1);
         char child[FM_NAME]; size_t n = strcspn(rest, "/");
         if (n < sizeof(child)) { memcpy(child, rest, n); child[n] = 0; fm_select_name(m, child, 0); }
+    } else if (!fm_same_path(previous, canonical)) {
+        /* fx-explorerkeys: Up from a shell object (My Computer, Network Neighborhood, a server) selects that object
+         * in the folder shown (its namespace item), as Explorer does for any folder left. */
+        for (unsigned i = 0; i < m->count; i++) {
+            const struct fm_shell_item *item = fm_entry_shell(m, i);
+            if (item && item->folder && fm_same_path(item->target, previous)) { fm_select(m, i, 0); break; }
+        }
     }
 }
 static void history_push(struct fm_model *m, const char *canonical)

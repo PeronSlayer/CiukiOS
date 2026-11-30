@@ -80,7 +80,7 @@ enum {
     C_GO_HOME=910, C_NEW_MENU=950,
     C_TREE_MENU_OPEN=840, C_TREE_MENU_EXPLORE, C_TREE_CUT, C_TREE_COPY, C_TREE_PASTE, C_TREE_DELETE, C_TREE_RENAME, C_TREE_PROPERTIES, C_TREE_FORMAT,
     C_HISTORY_BASE = 600, /* 400..491 belong to Send To / New templates */
-    T_JOB = 1, T_MEDIA, T_BROWSER, T_DRAG_REFRESH, T_SAVE, T_TREE_EDIT
+    T_JOB = 1, T_MEDIA, T_BROWSER, T_DRAG_REFRESH, T_SAVE, T_TREE_EDIT, T_TREE_NAV
 };
 #define STATUS_H 20
 /* fx-bc-fm1 round 2: Favorites cascade and Links popup item ids (slot, entry). */
@@ -172,6 +172,7 @@ static void disk_allocation_completed(struct files_app *);
 static int disk_target(const struct files_app *);
 static int disk_close_request(struct files_app *);
 static void navigation_flush(struct files_app *);
+static void keys_release(struct files_app *);   /* fx-explorerkeys */
 /* fx-bc-fm1 round 2 (explorer_bars.inc). */
 static void bar_rows(struct files_app *);
 static void bar_open_row(struct files_app *,unsigned,int);
@@ -2773,6 +2774,10 @@ void files_update(struct files_app *a)
     if (labels_changed && !hold && cacheable && !lazy && a->label_key && list->count) du_list_labels_seed(list, a->label_key, label_seed_width, a);   /* filesperf5: widths kept with the rows */
     list->list_options=(uint8_t)((list->list_options&~DU_LIST_SINGLE_CLICK)|((a->navigation.options&FM_SINGLE_CLICK)?DU_LIST_SINGLE_CLICK:0));
     list->active = m->active < count ? m->active : 0;
+    /* fx-explorerkeys: a listing nothing was chosen in has no focused item (fm_find_begin's rule): the first arrow
+     * goes to the first row (deskui.h DU_LIST_NO_FOCUS). */
+    int no_focus = !a->list_focused && count && !m->active && !m->anchor && !m->entries[0].selected;
+    list->list_options = (uint8_t)(no_focus ? list->list_options | DU_LIST_NO_FOCUS : list->list_options & ~DU_LIST_NO_FOCUS);
     list->sort = bin ? bin_header_of_key[m->sort < 6 ? m->sort : 0] :
         m->sort == FM_SORT_LOCATION ? 4 + show_attributes :
         m->searching && !show_attributes && m->sort == 4 ? -1 : (int)m->sort; list->descending = m->descending;
@@ -2810,6 +2815,14 @@ void files_update(struct files_app *a)
         selected++;
         if (e->meta.type == FM_FILE) { bytes += e->meta.size; if (i < count) selected_files++; }
         if (i < count) { if (!first_selected) first_selected = e; if (e->shell) shell_selected = 1; }
+    }
+    /* fx-explorerkeys: the selection holds shell objects only (Control Panel applets, network computers, My Computer):
+     * the file commands have nothing to act on. A mixed Desktop selection keeps them for its files and folders. Tested
+     * only when a shell object is selected, up to the first selected file or folder. */
+    int shell_only = 0;
+    if (shell_selected) {
+        shell_only = 1;
+        for (unsigned i = 0; i < count && i < m->count; i++) if (m->entries[i].selected && !m->entries[i].shell) { shell_only = 0; break; }
     }
     char size[48] = "", left[200];
     /* Only the selection's size: a folder total would tie the status bar
@@ -2892,11 +2905,11 @@ void files_update(struct files_app *a)
         a->file_items[i].label=removal_label(a,target,C_("menu:files-file", "Safely r&emove"),
             C_("menu:files-file", "Safely r&emove %.32s%s%c:"),C_("menu:files-file", "&Eject disc %.32s%s%c:"));
     set_flag(a->file_items, sizeof(file_template)/sizeof(*file_template), C_OPEN, DU_ITEM_DISABLED, !selected);
-    set_flag(a->file_items, sizeof(file_template)/sizeof(*file_template), FILES_OPEN_WITH, DU_ITEM_DISABLED, computer || !selected);
-    set_flag(a->file_items, sizeof(file_template)/sizeof(*file_template), C_DELETE, DU_ITEM_DISABLED, tree_focus ? !tree_file : computer || !selected);
-    set_flag(a->file_items, sizeof(file_template)/sizeof(*file_template), C_RENAME, DU_ITEM_DISABLED, tree_focus ? !tree_file : computer || selected != 1);
-    set_flag(a->file_items, sizeof(file_template)/sizeof(*file_template), C_NEW_FOLDER, DU_ITEM_DISABLED, a->loading || computer || m->searching);
-    set_flag(a->file_items, sizeof(file_template)/sizeof(*file_template), C_NEW_TEXT, DU_ITEM_DISABLED, a->loading || computer || m->searching);
+    set_flag(a->file_items, sizeof(file_template)/sizeof(*file_template), FILES_OPEN_WITH, DU_ITEM_DISABLED, computer || shell || shell_only || !selected);
+    set_flag(a->file_items, sizeof(file_template)/sizeof(*file_template), C_DELETE, DU_ITEM_DISABLED, tree_focus ? !tree_file : computer || shell || shell_only || !selected);
+    set_flag(a->file_items, sizeof(file_template)/sizeof(*file_template), C_RENAME, DU_ITEM_DISABLED, tree_focus ? !tree_file : computer || shell || shell_only || selected != 1);
+    set_flag(a->file_items, sizeof(file_template)/sizeof(*file_template), C_NEW_FOLDER, DU_ITEM_DISABLED, a->loading || computer || shell || m->searching);
+    set_flag(a->file_items, sizeof(file_template)/sizeof(*file_template), C_NEW_TEXT, DU_ITEM_DISABLED, a->loading || computer || shell || m->searching);
     set_flag(a->file_items, sizeof(file_template)/sizeof(*file_template), C_PROPERTIES, DU_ITEM_DISABLED, a->loading || (!tree_focus && (computer || m->searching) && !selected));
     unsigned file_count=sizeof(file_template)/sizeof(*file_template), edit_count=sizeof(edit_template)/sizeof(*edit_template);
     set_flag(a->edit_items,edit_count,FILES_UNDO,DU_ITEM_DISABLED,!a->undo_available || a->loading || a->job_active);
@@ -2907,15 +2920,15 @@ void files_update(struct files_app *a)
     set_flag(a->find_sub_items,3,C_FIND_PEOPLE,DU_ITEM_DISABLED,!a->spawn);
     const int selection_actions[]={FILES_SHORTCUT,FILES_SEND_TO};
     for (unsigned i=0;i<2;i++) set_flag(a->file_items,file_count,selection_actions[i],DU_ITEM_DISABLED,computer || bin || !selected);
-    set_flag(a->file_items,file_count,C_NEW_MENU,DU_ITEM_DISABLED,a->loading || computer || bin || m->searching);
+    set_flag(a->file_items,file_count,C_NEW_MENU,DU_ITEM_DISABLED,a->loading || computer || shell || bin || m->searching);
     const int new_actions[]={FILES_NEW_SHORTCUT,FILES_NEW_BITMAP,FILES_NEW_REGISTERED};
-    for (unsigned i=0;i<3;i++) set_flag(a->file_items,file_count,new_actions[i],DU_ITEM_DISABLED,a->loading || computer || bin || m->searching);
-    set_flag(a->edit_items,edit_count,FILES_COPY_TO,DU_ITEM_DISABLED,computer || bin || !selected);
-    set_flag(a->edit_items,edit_count,FILES_MOVE_TO,DU_ITEM_DISABLED,computer || bin || !selected);
-    set_flag(a->edit_items,edit_count,FILES_PASTE_SHORTCUT,DU_ITEM_DISABLED,a->loading || computer || bin || m->searching || !m->clipboard_count);
-    set_flag(a->edit_items, edit_count, C_CUT, DU_ITEM_DISABLED, tree_focus ? !tree_file : computer || bin || !selected);
-    set_flag(a->edit_items, edit_count, C_COPY, DU_ITEM_DISABLED, tree_focus ? !tree_file : computer || bin || !selected);
-    set_flag(a->edit_items, edit_count, C_PASTE, DU_ITEM_DISABLED, computer || bin || m->searching || !m->clipboard_count);
+    for (unsigned i=0;i<3;i++) set_flag(a->file_items,file_count,new_actions[i],DU_ITEM_DISABLED,a->loading || computer || shell || bin || m->searching);
+    set_flag(a->edit_items,edit_count,FILES_COPY_TO,DU_ITEM_DISABLED,computer || shell || shell_only || bin || !selected);
+    set_flag(a->edit_items,edit_count,FILES_MOVE_TO,DU_ITEM_DISABLED,computer || shell || shell_only || bin || !selected);
+    set_flag(a->edit_items,edit_count,FILES_PASTE_SHORTCUT,DU_ITEM_DISABLED,a->loading || computer || shell || bin || m->searching || !m->clipboard_count);
+    set_flag(a->edit_items, edit_count, C_CUT, DU_ITEM_DISABLED, tree_focus ? !tree_file : computer || shell || shell_only || bin || !selected);
+    set_flag(a->edit_items, edit_count, C_COPY, DU_ITEM_DISABLED, tree_focus ? !tree_file : computer || shell || shell_only || bin || !selected);
+    set_flag(a->edit_items, edit_count, C_PASTE, DU_ITEM_DISABLED, computer || shell || bin || m->searching || !m->clipboard_count);
     set_flag(a->go_items, 15, C_BACK, DU_ITEM_DISABLED, !m->history_at);
     set_flag(a->go_items, 15, C_FORWARD, DU_ITEM_DISABLED, m->history_at + 1 >= m->history_count);
     set_flag(a->go_items, 15, C_UP, DU_ITEM_DISABLED, root);
@@ -4099,6 +4112,8 @@ static int scan_submit(struct files_app *a, enum scan_kind kind, const char *pat
     a->reading = 1;
     a->find_running = kind == SCAN_SEARCH || (kind == SCAN_REFRESH && a->model.searching);
     a->loading_hold = 0;
+    if (kind == SCAN_NAVIGATE || kind == SCAN_HISTORY || kind == SCAN_ADDRESS || kind == SCAN_SEARCH || kind == SCAN_NETWORK)
+        a->list_focused = 0;   /* fx-explorerkeys: a new listing starts without a focused item */
     if (kind == SCAN_NAVIGATE || kind == SCAN_HISTORY) {
         a->folder_t0 = mono_ns(); a->folder_pending = 1; a->folder_cached = revalidate; a->folder_loading_shown = 0;
     }
@@ -4527,6 +4542,7 @@ static void scan_poll(struct files_app *a)
         scan_free(s); return;
     }
     a->loading = 0;
+    if (s->error) { a->held_count = 0; a->held_dropped = 0; }   /* fx-explorerkeys: the rows the held keys waited for never came */
     if (s->error && s->revalidate && (s->error == -ENOENT || s->error == -ENOTDIR)) {
         /* filesperf: the folder shown from the cache is gone (deleted or renamed since it was left). */
         folder_cache_clear(a);
@@ -5854,6 +5870,7 @@ static void files_service(struct du_ui *u,void *ctx)
         else { a->icon_generation=icons; a->icon_refresh_ns=a->ui->now ? a->ui->now : 1; icons_refresh(a); }
     }
     disk_service(a); single_hover(a); types_service(a);
+    keys_release(a);   /* fx-explorerkeys */
     navigation_flush(a);
     if (a->navigation_closing && !a->reading && !a->navigation_dirty) {
         a->navigation_closing=0; if (a->close) a->close(a); return;
@@ -6908,7 +6925,7 @@ static void command(struct files_app *a, int id)
     case C_NEW_FOLDER: create(a, 1); break;
     case C_NEW_TEXT: create(a, 0); break;
     case C_RENAME: if (fm_selected(m, NULL) == 1 && m->active < m->count && m->entries[m->active].selected) rename_start(a, m->active, 0); break;
-    case C_SELECT_ALL: fm_select_all(m, 0); a->note[0] = 0; files_update(a); du_focus(a->ui, W_LIST); break;
+    case C_SELECT_ALL: fm_select_all(m, 0); a->list_focused = 1; a->note[0] = 0; files_update(a); du_focus(a->ui, W_LIST); break;
     case C_INVERT: fm_select_all(m, 1); a->note[0] = 0; files_update(a); break;
     case C_CLOSE: if (files_close_request(a) && a->close) a->close(a); break;   /* a job is modal: idle here */
     case C_HELP: help(a); break;
@@ -7051,12 +7068,19 @@ static void list_select(struct files_app *a, const struct du_event *e)
         files_update(a); return;
     }
     unsigned i = (unsigned)e->index, shift = (e->modifiers & DU_SHIFT) != 0, ctrl = (e->modifiers & DU_CTRL) != 0;
+    a->list_focused = 1;
     /* fx-19: a press on a selected item only moves the focus, so the whole
      * selection can be dragged; the click applies at release (Explorer). */
     if (!e->keyboard && e->key == DU_SELECT_PENDING) { fm_focus(m, i); files_update(a); return; }
     if (e->keyboard) {
+        /* fx-explorerkeys (Windows 98 Keyboard Guide 1.6.1; Wine LISTVIEW_KeySelection): an arrow alone selects only
+         * the new item, Shift extends from the anchor (Ctrl+Shift adds that range), Ctrl moves the focus alone;
+         * Space selects the focused item (one click), Ctrl+Space toggles it (the anchor when it becomes selected),
+         * Shift+Space extends the selection to it. */
         m->find_length = 0;
-        if (e->key == DU_KEY_SPACE) fm_select(m, i, 2);
+        if (e->key == DU_KEY_SPACE && ctrl && !shift) {
+            if (i < m->count) { m->active = i; m->entries[i].selected = !m->entries[i].selected; if (m->entries[i].selected) m->anchor = i; }
+        }
         else if (shift) fm_select(m, i, ctrl ? 3 : 1);
         else if (ctrl) fm_focus(m, i);
         else fm_select(m, i, 0);
@@ -7086,6 +7110,89 @@ static void find_service(struct files_app *a)
     list->active = a->model.active; du_list_ensure(list, list->active);
     files_update(a);
 }
+/* ---- fx-explorerkeys: Windows 98 Explorer keyboard ----
+ * Sources: Windows 98 Resource Kit Appendix G (build/rskt/wrkappg_1.htm: "F6 (TAB) In Windows Explorer, move focus
+ * between panes", "F4 ... display combo box and move input focus to list"); Microsoft Windows 98 Keyboard Guide
+ * (learn.microsoft.com/previous-versions/cc751408, 1.6.1 View Control Keys and 1.6.2 Tree View Control Keys: "F6 or
+ * Tab: switches between panes and the toolbar", "F4 ... Pressing F4 again returns focus to the previous item",
+ * "Ctrl+F or F3: Find", Alt+Backspace undo in 1.1). */
+static const int files_panes[] = {W_LIST, W_PLACES, W_TREE, W_BAR, W_ADDRESS};
+static void pane_cycle(struct files_app *a, int back)
+{
+    const int n = (int)(sizeof(files_panes) / sizeof(*files_panes));
+    int focus = du_focused(a->ui), at = -1;
+    for (int i = 0; i < n; i++) if (files_panes[i] == focus) at = i;
+    if (at < 0) at = back ? 1 : n - 1;   /* from another control: the contents pane comes next */
+    for (int i = 0; i < n; i++) {
+        at = (at + (back ? n - 1 : 1)) % n;
+        struct du_widget *w = W(a, files_panes[at]);
+        if (w && !w->hidden && !w->disabled) { du_focus(a->ui, files_panes[at]); files_update(a); return; }
+    }
+}
+/* A key for the rows of a folder still loading waits for them (Windows: the key stays in the thread's queue while
+ * Explorer fills the view, then applies to the new rows). Keys for the window, the panes and the menus act at once;
+ * Back, Forward and Up (Alt+arrows) wait from any pane, as they go from the folder being opened. */
+static int key_waits_for_rows(const struct files_app *a, unsigned code, unsigned mods, int focus)
+{
+    if (!a->loading || a->find_window || a->dos_updating) return 0;
+    if (mods == DU_ALT && (code == DU_KEY_LEFT || code == DU_KEY_RIGHT || code == DU_KEY_UP)) return focus != W_ADDRESS && focus != W_RENAME;
+    if (focus != W_LIST) return 0;
+    if (code == DU_KEY_TAB || code == 0x40 /* F6 */ || code == DU_KEY_F4 || code == DU_KEY_ESC || code == DU_KEY_F5 ||
+        code == DU_KEY_F1 || code == DU_KEY_F10 || code == FM_FIND_KEY) return 0;
+    if (mods == DU_CTRL && (code == 0x21 /* F */ || code == 0x22 /* G */)) return 0;
+    if ((mods & DU_ALT) && !(mods & DU_CTRL) && code != DU_KEY_ENTER && code != DU_KEY_BACKSPACE) return 0;   /* menus, Alt+F4 */
+    return 1;
+}
+static void key_hold(struct files_app *a, const struct du_ui *u, unsigned code, unsigned mods)
+{
+    if (a->held_count >= FILES_HELD_KEYS) { a->held_dropped++; return; }
+    struct files_held_key *k = &a->held[a->held_count++];
+    k->code = (uint16_t)code; k->modifiers = (uint8_t)mods; k->altgr = u->keys[DU_KEY_RALT] ? 1 : 0; k->count = 0;
+    if (u->input_text_ready) {
+        k->count = (uint8_t)(u->input_text_count > 2 ? 2 : u->input_text_count);
+        for (unsigned i = 0; i < k->count; i++) k->text[i] = u->input_text[i];
+    }
+}
+/* The held keys go to the rows now shown, in order; a key that opens another folder holds the rest again. */
+static void keys_release(struct files_app *a)
+{
+    if (!a->held_count || a->held_replaying || a->loading) return;
+    a->held_replaying = 1;
+    unsigned done = 0;
+    while (done < a->held_count && !a->loading) {
+        struct files_held_key k = a->held[done++];
+        du_key_replay(a->ui, k.code, k.modifiers, k.altgr, k.text, k.count);
+    }
+    memmove(a->held, a->held + done, (size_t)(a->held_count - done) * sizeof(*a->held));
+    a->held_count -= done; a->held_replaying = 0;
+}
+static int files_key_filter(struct du_ui *u, unsigned code, void *ctx)
+{
+    struct files_app *a = ctx;
+    if (u->key_wait || du_dialog_active(u) || u->menu >= 0 || u->popup || a->navigation_closing) return 0;
+    int focus = du_focused(u); unsigned mods = u->modifiers & (DU_SHIFT | DU_CTRL | DU_ALT);
+    if (focus == W_RENAME) return 0;
+    if (u->combo_open) {
+        if (code == DU_KEY_F4 && !mods && u->combo_open == W(a, W_ADDRESS) && a->f4_return) {
+            int back = a->f4_return; a->f4_return = 0;
+            du_combo_drop(u, W(a, W_ADDRESS), 0);
+            if (!W(a, back)->hidden) { du_focus(u, back); files_update(a); }
+            return 1;
+        }
+        return 0;
+    }
+    if (key_waits_for_rows(a, code, mods, focus)) { key_hold(a, u, code, mods); return 1; }
+    if (a->find_window) return 0;
+    if ((code == DU_KEY_TAB || code == 0x40) && !(mods & (DU_CTRL | DU_ALT))) { pane_cycle(a, (mods & DU_SHIFT) != 0); return 1; }
+    if (code == DU_KEY_F4 && !mods) {
+        if (focus != W_ADDRESS) a->f4_return = focus;
+        command(a, C_ADDRESS); address_history(a); du_combo_drop(u, W(a, W_ADDRESS), 1);
+        return 1;
+    }
+    if (code == 0x21 && mods == DU_CTRL) { files_find(a); return 1; }
+    if (code == DU_KEY_BACKSPACE && mods == DU_ALT && focus != W_ADDRESS) { command(a, FILES_UNDO); return 1; }
+    return 0;
+}
 static void key(struct files_app *a, const struct du_event *e)
 {
     if (e->key == FM_FIND_KEY && !e->modifiers) { files_find(a); return; }
@@ -7100,10 +7207,8 @@ static void key(struct files_app *a, const struct du_event *e)
     }
 
     if (e->key==0x40 && !(e->modifiers&(DU_CTRL|DU_ALT))) {
-        /* F6 / Shift+F6: contents, the Explorer Bar's panes, the Address Bar. */
-        const int panes[]={W_LIST,W_PLACES,W_TREE,W_BAR,W_ADDRESS}; int at=0;
-        for (int i=0;i<5;i++) if (panes[i]==focus) at=i;
-        for (int i=0;i<5;i++) { at=(at+((e->modifiers&DU_SHIFT)?4:1))%5; if (!W(a,panes[at])->hidden) { du_focus(a->ui,panes[at]); files_update(a); break; } }
+        /* F6 / Shift+F6: contents, the Explorer Bar's panes, the Address Bar (files_key_filter outside Find). */
+        pane_cycle(a,(e->modifiers&DU_SHIFT)!=0);
         return;
     }
     if (e->key==DU_KEY_ESC && a->sort_task.active) {   /* fx-bigfolders round 3: Esc stops a sort in progress */
@@ -7130,6 +7235,19 @@ static void key(struct files_app *a, const struct du_event *e)
         command(a, C_DELETE_NOW); return;
     }
     if (focus != W_LIST && focus != W_TREE && focus != W_PLACES) return;
+    if (focus == W_TREE && e->key == DU_KEY_BACKSPACE && !(e->modifiers & (DU_CTRL | DU_ALT))) {
+        /* fx-explorerkeys: Backspace in the tree chooses the parent folder (Keyboard Guide 1.6.2; Wine TREEVIEW_KeyDown
+         * VK_BACK selects the parent, none at the root), browsed like any keyboard choice. */
+        struct du_widget *t = W(a, W_TREE); unsigned at = t->active;
+        if (at < a->tree_count && a->tree[at].depth) {
+            unsigned up = at;
+            while (up > 0 && a->tree[up].depth >= a->tree[at].depth) up--;
+            t->active = up; du_list_ensure(t, up);
+            struct du_event choose = {.type = DU_EV_SELECT, .id = W_TREE, .index = (int)up, .keyboard = 1, .key = DU_KEY_BACKSPACE};
+            files_event(a->ui, &choose, a);
+        }
+        return;
+    }
     if (e->key == DU_KEY_BACKSPACE && !(e->modifiers & (DU_CTRL | DU_ALT))) { command(a, C_UP); return; }
     if (focus == W_LIST && e->ch > 32 && e->ch != 127 && e->ch<=0x10ffff && !(e->modifiers & (DU_CTRL | DU_ALT))) {
         uint64_t now = a->ui->now;
@@ -7175,7 +7293,7 @@ static void marquee(struct files_app *a, const struct du_event *e)
         /* Without modifiers the press already cleared the selection. Ctrl
          * toggles the items the band covers, Shift adds them (Windows 98). */
         a->band_modifiers = e->modifiers & (DU_CTRL | DU_SHIFT);
-        a->band_active=m->active; a->band_anchor=m->anchor;
+        a->band_active=m->active; a->band_anchor=m->anchor; a->list_focused=1;
         for (unsigned i = 0; i < m->count; i++) a->band_original[i] = (uint8_t)(m->entries[i].selected != 0);
         a->note[0] = 0; return;
     }
@@ -7518,9 +7636,41 @@ void files_drag_end(struct files_app *a, unsigned effect)
     }
 }
 
+/* fx-explorerkeys: the folder chosen with the keys in the tree is browsed now (its delay ran out, or Enter). */
+static void tree_nav_flush(struct files_app *a)
+{
+    if (!a->tree_nav_pending) return;
+    a->tree_nav_pending = 0; du_timer_stop(a->ui, T_TREE_NAV);
+    if (!a->tree_focus[0]) return;
+    char p[FM_PATH]; strcpy(p, a->tree_focus); int branch = a->tree_focus_branch;
+    if (a->model.searching || !fm_same_path(p, a->model.path) || a->loading) files_navigate(a, p);
+    strcpy(a->tree_focus, p); a->tree_focus_branch = branch;
+    files_update(a);
+}
+/* Enter on several selected items opens each, as Explorer's default command on a multiple selection: folders in
+ * their own windows (the window keeps its folder), files and objects with their programs. At most
+ * FILES_OPEN_MANY items, so a selection of a whole folder does not start hundreds of programs at once. */
+#define FILES_OPEN_MANY 16u
+static void open_selection(struct files_app *a)
+{
+    unsigned opened = 0;
+    for (unsigned i = 0; i < a->model.count && opened < FILES_OPEN_MANY && !a->loading; i++) {
+        const struct fm_entry *e = &a->model.entries[i];
+        if (!e->selected) continue;
+        opened++;
+        if (e->meta.type == FM_DIR && !e->shell && !e->bin) {
+            char path[FM_PATH];
+            int r = fm_entry_path(&a->model, i, path);
+            if (!r) r = a->folder_open ? a->folder_open(a, path) : a->shell_open ? a->shell_open(a, path) : -ENOSYS;
+            if (r < 0) { files_launch_failed(a, r); return; }
+        } else open_item(a, i, 0);
+        if (du_dialog_id(a->ui)) return;   /* an error or question stops the rest */
+    }
+}
 void files_event(struct du_ui *u, const struct du_event *e, void *arg)
 {
     struct files_app *a = arg;
+    struct du_event opened;   /* fx-explorerkeys: keyboard Enter on the selected item */
     (void)u;
     if (a->navigation_closing && e->type!=DU_EV_TICK && e->type!=DU_EV_FOCUS) return;
     /* fx-areafix-life2: the deferred close of a CiukiDOS update/restore. */
@@ -7541,6 +7691,7 @@ void files_event(struct du_ui *u, const struct du_event *e, void *arg)
         else if (e->id == T_DRAG_REFRESH) drag_refresh(a);
         else if (e->id == T_BROWSER) { scan_poll(a); thumb_service(a); favorites_service(a); single_hover(a); types_service(a); removal_service(a); }
         else if (e->id == T_SAVE) { loading_grace(a); navigation_flush(a); }   /* filesperf: the deferred history save; filesperf2: the Loading grace */
+        else if (e->id == T_TREE_NAV) tree_nav_flush(a);   /* fx-explorerkeys */
         else if (e->id == T_TREE_EDIT) {   /* fx-renameedit round 2: the slow second click's double-click time ran out */
             unsigned row = (unsigned)a->tree_edit_armed - 1u; a->tree_edit_armed = 0; du_timer_stop(a->ui, T_TREE_EDIT);
             if (row < a->tree_count && row == W(a, W_TREE)->active && du_focused(a->ui) == W_TREE && a->rename_index < 0)
@@ -7626,6 +7777,17 @@ void files_event(struct du_ui *u, const struct du_event *e, void *arg)
             a->tree_edit_armed = again ? e->index + 1 : 0;
             if (again) du_timer_start(a->ui, T_TREE_EDIT, (uint64_t)a->ui->input_double_ms * 1000000ull, 0);
             else du_timer_stop(a->ui, T_TREE_EDIT);
+            if (e->keyboard) {
+                /* fx-explorerkeys: a folder chosen with the keys in the tree is browsed once the keys pause (TVN_SELCHANGED
+                 * with TVC_BYKEYBOARD; Explorer waits before it fills the contents pane), so arrows run through the tree
+                 * without opening every folder on the way; a click browses at once. */
+                strcpy(a->tree_focus,p); a->tree_focus_branch=branch;
+                a->tree_nav_pending = 1;
+                du_timer_start(a->ui, T_TREE_NAV, (uint64_t)(a->ui->input_double_ms ? a->ui->input_double_ms : 500) * 1000000ull, 0);
+                du_focus(a->ui, W_TREE); files_update(a);
+                break;
+            }
+            a->tree_nav_pending = 0; du_timer_stop(a->ui, T_TREE_NAV);
             if (a->model.searching || !fm_same_path(p,a->model.path)) files_navigate(a,p);
             strcpy(a->tree_focus,p); a->tree_focus_branch=branch;
             du_focus(a->ui, W_TREE); files_update(a);
@@ -7636,6 +7798,17 @@ void files_event(struct du_ui *u, const struct du_event *e, void *arg)
         break;
     case DU_EV_OPEN:
         if (e->id == W_TREE && a->tree_edit_armed) { a->tree_edit_armed = 0; du_timer_stop(a->ui, T_TREE_EDIT); }   /* a double click */
+        if (e->id == W_TREE && e->keyboard) tree_nav_flush(a);   /* fx-explorerkeys: Enter browses the folder chosen at once */
+        /* fx-explorerkeys: Enter opens the selected items (Windows 98 Keyboard Guide 1.6.1 "Enter: opens the selected
+         * item"; Explorer invokes the default command on the selection): nothing without a selection, the selected
+         * item rather than the focused one, every selected item when there are several. */
+        if (e->id == W_LIST && e->keyboard && !a->loading && !(e->modifiers & DU_ALT)) {
+            unsigned chosen = UINT_MAX, many = 0;
+            for (unsigned i = 0; i < a->model.count; i++) if (a->model.entries[i].selected) { many++; if (chosen == UINT_MAX || i == a->model.active) chosen = i; }
+            if (!many) break;
+            if (many > 1) { open_selection(a); break; }
+            opened = *e; opened.index = (int)chosen; e = &opened;
+        }
         /* RK Appendix G: Alt+double-click inspects the object. It takes
          * precedence over Explore, separate windows and drive AutoPlay. */
         if (e->id==W_LIST && e->index>=0 && !a->loading &&
@@ -7687,6 +7860,7 @@ void files_event(struct du_ui *u, const struct du_event *e, void *arg)
     case DU_EV_KEY: key(a, e); break;
     default: break;
     }
+    keys_release(a);   /* fx-explorerkeys: keys held for rows that are now shown */
     navigation_flush(a);
 }
 
@@ -7791,6 +7965,9 @@ int files_setup(struct files_app *a, struct du_ui *u, const struct fm_vfs *fs, c
         b->icon_size = 22;
         snprintf(b->tip, sizeof(b->tip), "%s", _(toolbar[i].label));   /* G15: tooltip after the pointer rests on the button */
         if (toolbar[i].id == C_VIEWS || toolbar[i].id==C_BACK || toolbar[i].id==C_FORWARD) b->dropdown = 12;
+        /* fx-explorerkeys: Tab and F6 move between the panes and the Address box (Windows 98 Keyboard Guide 1.6.1
+         * "F6 or TAB: Switches between panes and the toolbar"); the buttons stay for the pointer and the menus. */
+        b->no_tabstop = 1;
     }
     uint64_t toolbar_done=setup_clock();
     du_add(u, DU_SEPARATOR, W_TSEP1, zero, ""); du_add(u, DU_SEPARATOR, W_TSEP2, zero, ""); du_add(u, DU_SEPARATOR, W_TSEP3, zero, "");
@@ -7803,9 +7980,9 @@ int files_setup(struct files_app *a, struct du_ui *u, const struct fm_vfs *fs, c
     du_add(u, DU_SEPARATOR, W_BAND3, zero, "");
     /* fx-bc-fm1 round 2: the Links toolbar (hidden until View > Toolbars > Links). */
     du_add(u, DU_LABEL, W_LINKS_LABEL, zero, _("Links"))->hidden = 1;
-    for (int i = 0; i < FILES_LINKS; i++) du_add(u, DU_TOOLBUTTON, W_LINK0 + i, zero, "")->hidden = 1;
+    for (int i = 0; i < FILES_LINKS; i++) { struct du_widget *link = du_add(u, DU_TOOLBUTTON, W_LINK0 + i, zero, ""); link->hidden = 1; link->no_tabstop = 1; }
     struct du_widget *more = du_add(u, DU_TOOLBUTTON, W_LINK_MORE, zero, ">>");
-    more->hidden = 1; snprintf(more->tip, sizeof(more->tip), "%s", _("More links"));
+    more->hidden = 1; more->no_tabstop = 1; snprintf(more->tip, sizeof(more->tip), "%s", _("More links"));
     du_add(u, DU_SEPARATOR, W_BAND4, zero, "")->hidden = 1;
     for (unsigned i = 0; i < FILES_FAV_SLOTS; i++) a->fav_slot_dir[i] = -1;
     du_add(u, DU_HEADER, W_PLACES_HEADER, zero, _("Places"));
@@ -7823,7 +8000,7 @@ int files_setup(struct files_app *a, struct du_ui *u, const struct fm_vfs *fs, c
     du_add(u,DU_GROUP,W_WEB_INFO,zero,_("Information"))->hidden=1;
     for (int i=W_WEB_NAME;i<=W_WEB_DATE;i++) du_add(u,DU_LABEL,i,zero,"")->hidden=1;
     struct du_widget *rename = du_add(u, DU_EDIT, W_RENAME, zero, "");
-    rename->hidden = 1; rename->def = 1;
+    rename->hidden = 1; rename->def = 1; rename->no_tabstop = 1;   /* fx-explorerkeys: the label editor is no pane */
     uint64_t widgets=setup_clock();
     if (a->portrait) {
         uint32_t *pixels = malloc(256 * 256 * 4);
@@ -7845,6 +8022,7 @@ int files_setup(struct files_app *a, struct du_ui *u, const struct fm_vfs *fs, c
     files_layout(a);
     du_focus(u, W_LIST);
     u->service=files_service;
+    u->key_filter=files_key_filter; u->key_filter_ctx=a;   /* fx-explorerkeys */
     uint64_t layout=setup_clock();
     int worker_error = scan_start(a);
     if (worker_error) return worker_error;
@@ -7873,6 +8051,8 @@ int files_setup(struct files_app *a, struct du_ui *u, const struct fm_vfs *fs, c
 
 void files_destroy(struct files_app *a)
 {
+    if (a->ui && a->ui->key_filter_ctx==a) { a->ui->key_filter=NULL; a->ui->key_filter_ctx=NULL; }
+    a->held_count=0;
     if (a->zip_job) {
         zip_cancel(a);   /* a closing window never waits for the rest of a long extraction */
         pthread_join(a->zip_job->thread,NULL);

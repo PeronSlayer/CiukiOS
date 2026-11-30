@@ -23,6 +23,7 @@
 #define FILES_FAVDIR_MAX 256    /* entries kept per listing; more: "More..." opens the folder */
 #define FILES_FAV_SLOTS (DU_SUBMENU_DEPTH+1)   /* 0: a Links popup, k+1: cascade level k */
 #define FILES_LINKS 12          /* Links toolbar buttons; the rest go to the >> menu */
+#define FILES_HELD_KEYS 64      /* fx-explorerkeys: keys held while a folder loads */
 #define FILES_BAR_OPEN 32       /* expanded Favorites bar folders */
 struct files_favent { char *name, *label; uint8_t dir; };
 struct files_favdir {
@@ -487,6 +488,13 @@ struct files_app {
     int bin_menu, bin_scope, delete_flags, show_bin_properties, bin_op,show_folder_options;
     int show_network_drive;   /* fx-bc-ux1 (DT-7): 1 Map, 2 Disconnect Network Drive from a desktop icon's menu */
     char **drop_paths; unsigned drop_count;   /* items dropped on the bin window, awaiting the confirmation */
+    /* fx-explorerkeys: keys for the rows pressed while a folder loads are held in order and fed back once its rows are
+     * shown (Windows keeps them in the thread's queue while Explorer fills the view); dropped when the load fails. */
+    struct files_held_key { uint16_t code; uint8_t modifiers, altgr, count; unsigned text[2]; } held[FILES_HELD_KEYS];
+    unsigned held_count, held_dropped; int held_replaying;
+    int list_focused;     /* a row of this listing was chosen (keyboard or mouse): there is a focused item */
+    int f4_return;        /* the control F4 left for the address list: a second F4 returns there */
+    int tree_nav_pending; /* a keyboard move in the folder tree waiting to browse (T_TREE_NAV) */
     void *user;
 };
 /* G8 shell actions can be requested by desktop icons without duplicating UI. */

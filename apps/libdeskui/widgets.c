@@ -2423,6 +2423,8 @@ static void key_down(struct du_ui *u, unsigned code)
         if (u->modifiers & DU_SHIFT) { du_context_help(u, 1); return; }
         if (help_key(u)) return;
     }
+    /* fx-explorerkeys: the application's own translation first (deskui.h key_filter). */
+    if (u->key_filter && u->key_filter(u, code, u->key_filter_ctx)) return;
     if (u->combo_open) { du_combo_overlay_key(u, code); return; }
     if (u->menu >= 0 || u->popup) {
         if (u->popup && du_dialog_active(u)) du_dialog_menu_key(u, code); else du_menu_key(u, code);
@@ -2484,6 +2486,21 @@ static void key_down(struct du_ui *u, unsigned code)
     for(unsigned k=0;k<characters;k++)
         du_emit(u,(struct du_event){.type=DU_EV_KEY,.id=f ? f->id : 0,.key=code,
             .ch=u->input_text_ready ? u->input_text[k] : du_key_char(u,code)});
+}
+
+void du_key_replay(struct du_ui *u, unsigned code, unsigned modifiers, int altgr, const unsigned *text, unsigned count)
+{
+    if (!u || code > 0x200 || count > 2 || (!code && !count)) return;
+    unsigned saved_modifiers = u->modifiers, saved_ready = u->input_text_ready, saved_count = u->input_text_count;
+    unsigned saved_text[2] = {u->input_text[0], u->input_text[1]};
+    uint8_t saved_altgr = u->keys[DU_KEY_RALT];
+    u->modifiers = modifiers & (DU_SHIFT | DU_CTRL | DU_ALT); u->keys[DU_KEY_RALT] = (uint8_t)(altgr != 0);
+    u->input_text_ready = count != 0; u->input_text_count = count;
+    for (unsigned k = 0; k < count; k++) u->input_text[k] = text[k];
+    key_down(u, code);
+    u->modifiers = saved_modifiers; u->keys[DU_KEY_RALT] = saved_altgr;
+    u->input_text_ready = saved_ready; u->input_text_count = saved_count;
+    u->input_text[0] = saved_text[0]; u->input_text[1] = saved_text[1];
 }
 
 void du_input(struct du_ui *u, const struct ciuki_input_event *e)
