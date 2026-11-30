@@ -712,6 +712,10 @@ static void coinst_kill(void *ctx,intptr_t child) { (void)ctx;(void)kill((ciuki_
 /* fx-ndis round 31: the installed packages a notify object's INetCfg shows,
  * and its component list file (private folder, the administrator's only). */
 static int coinst_installed(void *ctx,struct ndp_manifest ***out) { (void)ctx;return dp_installed_all(NDP_ROOT,out); }
+/* fx-ndis round 32 (agent I): another installed component's notify object
+ * DLL, verified from its store copy, for RaisePropertyUi on that component. */
+static int coinst_extract_installed(void *ctx,const struct ndp_manifest *m,unsigned i,const char *dir,const char *name)
+{ (void)ctx;return dp_extract_installed(m,i,NDP_ROOT,dir,name); }
 static int coinst_write(void *ctx,const char *path,const void *data,size_t bytes)
 {
     (void)ctx;int fd=open(path,O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0600);if(fd<0) return -errno;
@@ -722,20 +726,42 @@ static int coinst_write(void *ctx,const char *path,const void *data,size_t bytes
     return e;
 }
 /* fx-ndis round 28 (lead decision 1): removal names the devnode: the
- * function and the installed package's kind (struct ndp_removal). */
-static int pack_transaction(const struct dp_plan *plan,const char *root,const struct ndp_removal *removal,const int *cancel,char reason[160])
+ * function and the installed package's kind (struct ndp_removal). Round
+ * 32: it names the package itself (struct ndp_removal_v2, version 2); a
+ * version-1 record (no package found to name) is sent as the 36-byte
+ * round-28 request. */
+/* fx-ndis round 32: mode 2 reconfigures an installed component package
+ * (dp_configure with verb and target instead of the co-installer run). */
+static int pack_transaction_mode(const struct dp_plan *plan,const char *root,const struct ndp_removal_v2 *removal,unsigned mode,
+                                 unsigned verb,const char *target,const int *cancel,char reason[160]);
+static int pack_transaction(const struct dp_plan *plan,const char *root,const struct ndp_removal_v2 *removal,const int *cancel,char reason[160])
+{ return pack_transaction_mode(plan,root,removal,plan?0u:1u,0,NULL,cancel,reason); }
+/* The installed package a v2 removal names (its folder), or NULL. */
+static struct ndp_manifest *installed_named(const char *package)
+{
+    struct ndp_manifest **all=NULL,*found=NULL;int n=dp_installed_all(NDP_ROOT,&all);
+    for(int i=0;i<n;i++) {
+        if(!found && package && !strncmp(all[i]->package,package,sizeof(all[i]->package))) found=all[i];
+        else free(all[i]);
+    }
+    free(all);return found;
+}
+static int pack_transaction_mode(const struct dp_plan *plan,const char *root,const struct ndp_removal_v2 *removal,unsigned mode,
+                                 unsigned verb,const char *target,const int *cancel,char reason[160])
 {
     size_t root_bytes=plan && root?strlen(root)+1:0;
     if((plan && (!root || !ndp_manifest_valid(&plan->manifest) || root_bytes>256 || root[0]!='/')) || (!plan && !removal)) {
         snprintf(reason,160,_("Invalid driver package location or selection."));return -EINVAL;
     }
-    const struct ndp_device *device=plan?&plan->manifest.device:&removal->device;
-    uint32_t manifest_bytes=plan?plan->manifest.size:sizeof(*removal),source_bytes=plan?plan->manifest.file_count*192:0;
+    const struct ndp_device *device=plan?&plan->manifest.device:&removal->devnode.device;
+    const int named=!plan && removal->version==NDP_REMOVAL_VERSION;
+    uint32_t manifest_bytes=plan?plan->manifest.size:named?(uint32_t)sizeof(*removal):(uint32_t)sizeof(removal->devnode),
+             source_bytes=plan?plan->manifest.file_count*192:0;
     uint32_t total=32+manifest_bytes+source_bytes+(uint32_t)root_bytes;
     uint8_t *input=calloc(1,total),*message=malloc(RB_BODY_MAX);
     if(!input || !message) { free(input);free(message);snprintf(reason,160,_("Not enough memory to install the package."));return -ENOMEM; }
-    rb_put32(input,1);rb_put32(input+4,plan?0:1);rb_put32(input+8,manifest_bytes);rb_put32(input+12,source_bytes);
-    memcpy(input+32,plan?(const void *)&plan->manifest:(const void *)removal,manifest_bytes);
+    rb_put32(input,1);rb_put32(input+4,mode);rb_put32(input+8,manifest_bytes);rb_put32(input+12,source_bytes);
+    memcpy(input+32,plan?(const void *)&plan->manifest:named?(const void *)removal:(const void *)&removal->devnode,manifest_bytes);
     if(plan) { memcpy(input+32+manifest_bytes,plan->source,source_bytes);memcpy(input+32+manifest_bytes+source_bytes,root,root_bytes); }
     struct pack_link link={.remote={.fd=-1,.deadline_ms=REG_RPC_BACKGROUND_MS},.input=input,.total=total,.message=message,.cancel=cancel};
     uint8_t reply[64];int e=0;char helper_reason[160]="";
@@ -744,8 +770,8 @@ static int pack_transaction(const struct dp_plan *plan,const char *root,const st
     if(plan && plan->manifest.version>=7 && plan->manifest.helper_count) {
         const char *temp=getenv("TMPDIR");if(!temp || temp[0]!='/') temp="/tmp";
         const struct dp_coinst_ops ops={&link,coinst_request,coinst_extract,coinst_make_dir,coinst_remove,coinst_spawn,coinst_wait,coinst_kill,
-                                        coinst_installed,coinst_write};
-        e=dp_coinstall(&ops,plan,root,temp,helper_reason);
+                                        coinst_installed,coinst_write,coinst_extract_installed};
+        e=mode==2?dp_configure(&ops,plan,root,temp,verb,target,helper_reason):dp_coinstall(&ops,plan,root,temp,helper_reason);
         /* A Cancel after the helper ended still undoes the installation:
          * the ended capture is dropped before EXECUTE. */
         if(!e && cancel && __atomic_load_n(cancel,__ATOMIC_ACQUIRE)) {
@@ -757,10 +783,11 @@ static int pack_transaction(const struct dp_plan *plan,const char *root,const st
      * co-installers for DIF_REMOVE first (the broker refuses the removal of
      * such a package without that run). */
     if(!plan) {
-        int read_error=0;struct ndp_manifest *installed=dp_installed_manifest_kind(device,removal->kind,NDP_ROOT,&read_error);
+        int read_error=0;struct ndp_manifest *installed=named?installed_named(removal->package):
+                                                       dp_installed_manifest_kind(device,removal->devnode.kind,NDP_ROOT,&read_error);
         if(installed && installed->version>=7 && installed->helper_count) {
             const struct dp_coinst_ops ops={&link,coinst_request,coinst_extract,coinst_make_dir,coinst_remove,coinst_spawn,coinst_wait,coinst_kill,
-                                            coinst_installed,coinst_write};
+                                            coinst_installed,coinst_write,coinst_extract_installed};
             /* Round 31: a protocol's notify object for its removal. */
             const char *temp=getenv("TMPDIR");if(!temp || temp[0]!='/') temp="/tmp";
             e=ndp_notify_helper(installed)>=0?dp_notify_remove(&ops,installed,temp,helper_reason):dp_coinstall_remove(&ops,installed,helper_reason);
@@ -774,8 +801,24 @@ static int pack_transaction(const struct dp_plan *plan,const char *root,const st
     if(!e) e=pack_upload(&link,RB_NDP_EXECUTE,reply);
     reg_remote_close(&link.remote);memset(input,0,total);free(input);free(message);
     if(helper_reason[0]) { snprintf(reason,160,"%s",helper_reason);return e; }
+    /* fx-ndis round 32 (hot binding): a network component's change applies
+     * at once: the running NDIS hosts unbind and unload a removed or
+     * replaced protocol and load and bind a new one (NDIS 5 binds a
+     * protocol to every running adapter as it registers); the kernel is
+     * busy only while a component is loading or leaving. */
+    const int component=ndp_root_kind(plan?plan->manifest.tail.kind:removal->devnode.kind);
+    /* Protocols and virtual adapters bind adapters; clients and services
+     * bind protocols (NetCfg's UpperRange/LowerRange rule). */
+    const int binds=component && (!plan || plan->manifest.tail.kind==NDP_KIND_VIRTUAL ||
+                                  !strncmp(plan->manifest.class_name,NDP_NETTRANS_CLASS,sizeof(plan->manifest.class_name)));
     snprintf(reason,160,"%s",e==-EPERM || e==-EACCES?_("You must be an administrator to change driver packages."):
+        e==-EBUSY && (mode==2 || component)?_("A network component is starting or stopping. Try again in a moment."):
         e?_("The driver package transaction failed. Refresh the installed driver before retrying."):
+        mode==2 && verb==DP_CONFIGURE_DEINSTALL?_("The virtual adapter was removed."):
+        mode==2?_("The component's new settings are saved. Its driver restarts with them on the running network adapters."):
+        binds && plan?_("Network component installed. Its driver is bound to the running network adapters."):
+        component && plan?_("Network component installed."):
+        component?_("Network component removed. Its driver was unbound from the network adapters and unloaded."):
         plan?_("Driver package installed. Restart the computer to use the new driver."):_("Driver package removed. Native driver remains the default."));
     return e;
 }
@@ -830,17 +873,58 @@ static int child_stop(const struct ndp_device *d,const int *cancel)
     }
     return -EBUSY;
 }
-static int pack_remove(void *ctx,const struct ndp_device *d,int child,char reason[160])
+/* fx-ndis round 32: a row's ID (a multi-sz of the devnode's hardware and
+ * compatible IDs, or its device ID) names the devnode a bus package is
+ * installed on (its MatchingDeviceId; device IDs compare case-insensitively). */
+static int row_lists(const char *list,size_t cap,const char *id)
+{
+    for(size_t at=0;at<cap && list[at];) {
+        size_t n=strnlen(list+at,cap-at);
+        if(n<cap-at && !strcasecmp(list+at,id)) return 1;
+        at+=n+1;
+    }
+    return 0;
+}
+static struct ndp_manifest *installed_devnode_bus(const struct ndp_device *d,const struct ciuki_bus_child *row,int *error)
+{
+    struct ndp_manifest **all=NULL,*found=NULL;int n=dp_installed_all(NDP_ROOT,&all);*error=n<0?n:-ENOENT;
+    for(int i=0;i<n;i++) {
+        const struct ndp_manifest *m=all[i];
+        const int match=!found && !memcmp(&m->device,d,sizeof(*d)) && ndp_child_bus(m->tail.kind,m->hardware_id) &&
+                        (!strcasecmp(m->hardware_id,row->device_id) || row_lists(row->hardware_ids,sizeof(row->hardware_ids),m->hardware_id) ||
+                         row_lists(row->compatible_ids,sizeof(row->compatible_ids),m->hardware_id)) &&
+                        (!row->service[0] || !strcasecmp(m->service,row->service));
+        if(match) { found=all[i];*error=0; }
+        else free(all[i]);
+    }
+    free(all);return found;
+}
+static int pack_remove_exact(void *ctx,const struct ndp_device *d,int child,const char *package,const struct ciuki_bus_child *row,char reason[160])
 {
     /* fx-ndis round 31: child NDP_KIND_PROTOCOL/NDP_KIND_VIRTUAL removes that
-     * network component (the all-zero device; the kernel refuses it while a
-     * host has the protocol loaded). */
+     * network component (the all-zero device). Round 32: hot binding unbinds
+     * and unloads it from the running hosts after the transaction. */
     const int component=ndp_root_kind((uint32_t)child);
     if(!component && !pack_present(d)) { snprintf(reason,160,_("Device changed or is quarantined. Refresh the inventory.")); return -EBUSY; }
-    /* fx-ndis round 28: the installed package's kind names the devnode. */
-    int read_error=0;struct ndp_manifest *installed=dp_installed_manifest_child(d,child,NDP_ROOT,&read_error);
-    if(!installed && read_error==-ENOENT) { snprintf(reason,160,_("No removable package found.")); return -ENOENT; }
-    struct ndp_removal removal={*d,installed?installed->tail.kind:NDP_KIND_MINIPORT};free(installed);
+    /* fx-ndis round 28: the installed package's kind names the devnode.
+     * Round 32: the package itself (a component's, a bus devnode's). */
+    int read_error=0;struct ndp_manifest *installed=NULL;
+    if(package) {
+        installed=installed_named(package);read_error=-ENOENT;
+        if(installed && (memcmp(&installed->device,d,sizeof(*d)) || (component && installed->tail.kind!=(uint32_t)child))) { free(installed);installed=NULL; }
+    } else if(row) installed=installed_devnode_bus(d,row,&read_error);
+    else installed=dp_installed_manifest_child(d,child,NDP_ROOT,&read_error);
+    if(!installed && (read_error==-ENOENT || package || row)) { snprintf(reason,160,_("No removable package found.")); return -ENOENT; }
+    struct ndp_removal_v2 removal;memset(&removal,0,sizeof(removal));
+    removal.devnode=(struct ndp_removal){*d,installed?installed->tail.kind:NDP_KIND_MINIPORT};
+    removal.size=sizeof(removal);removal.version=1;
+    if(installed) {
+        removal.version=NDP_REMOVAL_VERSION;
+        memcpy(removal.package,installed->package,sizeof(removal.package));removal.package[sizeof(removal.package)-1]=0;
+        memcpy(removal.hardware_id,installed->hardware_id,sizeof(removal.hardware_id));removal.hardware_id[sizeof(removal.hardware_id)-1]=0;
+        if(!ndp_removal_v2_valid(&removal)) { removal.version=1;memset(removal.package,0,sizeof(removal.package));memset(removal.hardware_id,0,sizeof(removal.hardware_id)); }
+    }
+    free(installed);
     /* The service checks the host as SYSTEM: an unreadable host state counts as busy. */
     struct cp_main *m=ctx;
     if(child==1) {
@@ -851,6 +935,8 @@ static int pack_remove(void *ctx,const struct ndp_device *d,int child,char reaso
     }
     return pack_transaction(NULL,NULL,&removal,m?&m->pack_cancel:NULL,reason);
 }
+static int pack_remove(void *ctx,const struct ndp_device *d,int child,char reason[160])
+{ return pack_remove_exact(ctx,d,child,NULL,NULL,reason); }
 /* fx-ndis round 31 (lead decision 3): the Network control panel's components. */
 static int pack_component_models(void *ctx,const char *root,const char *inf,const char *class_name,struct dp_model *out,unsigned cap,char reason[160])
 { (void)ctx;return dp_folder_component_models(root,inf,class_name,out,cap,reason); }
@@ -868,9 +954,14 @@ static int pack_components(void *ctx,struct cp_netc_component *out,unsigned cap)
     (void)ctx;struct ndp_manifest **all=NULL;int n=dp_installed_all(NDP_ROOT,&all);unsigned kept=0;
     for(int i=0;i<n;i++) {
         if(kept<cap && ndp_root_kind(all[i]->tail.kind)) {
+            memset(&out[kept],0,sizeof(out[kept]));
             out[kept].kind=all[i]->tail.kind;
             snprintf(out[kept].id,sizeof(out[kept].id),"%s",all[i]->hardware_id);
-            snprintf(out[kept].name,sizeof(out[kept].name),"%s",all[i]->name);kept++;
+            snprintf(out[kept].name,sizeof(out[kept].name),"%s",all[i]->name);
+            /* Round 32: the package, its class, whether it has a notify object. */
+            snprintf(out[kept].package,sizeof(out[kept].package),"%s",all[i]->package);
+            snprintf(out[kept].class_name,sizeof(out[kept].class_name),"%.31s",all[i]->class_name);
+            out[kept].notify=ndp_notify_helper(all[i])>=0;kept++;
         }
         free(all[i]);
     }
@@ -908,12 +999,20 @@ static int pack_virtual_adapters(void *ctx,struct cp_virtual_adapter *out,unsign
             struct cp_virtual_adapter *a=&out[kept];memset(a,0,sizeof(*a));
             memcpy(a->guid,v.key+9,38);a->guid[38]=0;
             snprintf(a->protocol,sizeof(a->protocol),"%s",m->name);
+            snprintf(a->package,sizeof(a->package),"%s",m->package);a->notify=ndp_notify_helper(m)>=0;
+            a->characteristics=0x1u;              /* NCF_VIRTUAL, unless its record says more */
             for(unsigned j=0;j<m->parameter_count;j++) {
                 struct ndp_value_view w;if(!ndp_value_at(m,j,&w)) continue;
                 if(!strcmp(w.key,v.key) && !strcasecmp(w.name,"DriverDesc")) value_text(&w,a->name,sizeof(a->name));
                 else if(!strcmp(w.key,v.key) && !strcasecmp(w.name,"ComponentId")) value_text(&w,a->component,sizeof(a->component));
                 else if(!strncmp(w.key,NDP_VIEW_BINDING,8) && !strcasecmp(w.name,"UpperBindings") && lists_device(&w,a->guid)) a->bound=1;
+                else if(!strcmp(w.key,v.key) && !strcasecmp(w.name,"Characteristics") && w.type==NDP_DWORD && w.bytes==4)
+                    a->characteristics=(uint32_t)w.data[0]|(uint32_t)w.data[1]<<8|(uint32_t)w.data[2]<<16|(uint32_t)w.data[3]<<24;
             }
+            /* Its virtual package's own record (round 32) when the instance has none. */
+            if(a->characteristics==0x1u) for(int q=0;q<n;q++)
+                if(all[q]->tail.kind==NDP_KIND_VIRTUAL && a->component[0] && !strcasecmp(all[q]->hardware_id,a->component))
+                    a->characteristics=dp_component_characteristics(all[q],a->characteristics);
             for(int q=0;q<n && !a->name[0];q++)
                 if(all[q]->tail.kind==NDP_KIND_VIRTUAL && a->component[0] && !strcasecmp(all[q]->hardware_id,a->component))
                     snprintf(a->name,sizeof(a->name),"%s",all[q]->name);
@@ -924,6 +1023,59 @@ static int pack_virtual_adapters(void *ctx,struct cp_virtual_adapter *out,unsign
     for(int i=0;i<n;i++) free(all[i]);
     free(all);
     return n<0?n:(int)kept;
+}
+/* fx-ndis round 32: the installed adapter packages (a miniport or a bus
+ * child's network package), named by their INF and their bind name
+ * ("{GUID}", ndp_adapter_guid), for a component's Properties on a binding. */
+static int pack_adapters(void *ctx,struct cp_netc_adapter *out,unsigned cap)
+{
+    (void)ctx;struct ndp_manifest **all=NULL;int n=dp_installed_all(NDP_ROOT,&all);unsigned found=0;
+    for(int i=0;i<n;i++) {
+        const struct ndp_manifest *m=all[i];
+        if(m->tail.kind==NDP_KIND_MINIPORT || m->tail.kind==NDP_KIND_CHILD) {
+            /* Round 32 (agent I): every adapter counted, those that fit written. */
+            if(out && found<cap) {
+                memset(&out[found],0,sizeof(out[found]));
+                snprintf(out[found].name,sizeof(out[found].name),"%s",m->name);
+                char guid[39];ndp_adapter_guid(&m->device,guid);snprintf(out[found].guid,sizeof(out[found].guid),"%s",guid);
+            }
+            found++;
+        }
+        free(all[i]);
+    }
+    free(all);
+    return n<0?n:(int)found;
+}
+/* fx-ndis round 32: an installed component's reconfiguration by its notify
+ * object: its own package re-staged from the store (dp_preview_installed)
+ * and uploaded as mode 2, the notify object run in ndhelper.exe inside the
+ * capture (Properties, or the removal of a virtual adapter it installed),
+ * then the update transaction with the captured configuration. */
+static int pack_configure(void *ctx,const char *package,unsigned verb,const char *target,char reason[160])
+{
+    struct cp_main *main_ctx=ctx;struct ndp_manifest **all=NULL,*installed=NULL;
+    int n=dp_installed_all(NDP_ROOT,&all);
+    for(int i=0;i<n;i++) {
+        if(!installed && ndp_root_kind(all[i]->tail.kind) && package && !strcmp(all[i]->package,package)) installed=all[i];
+        else free(all[i]);
+    }
+    free(all);
+    if(!installed) { snprintf(reason,160,"%s",_("No removable package found."));return n<0?n:-ENOENT; }
+    if(ndp_notify_helper(installed)<0) {
+        snprintf(reason,160,"%s",_("This network component has no properties to set."));free(installed);return -ENOENT;
+    }
+    struct dp_plan *plan=calloc(1,sizeof(*plan));
+    if(!plan) { free(installed);snprintf(reason,160,"%s",_("Not enough memory to install the package."));return -ENOMEM; }
+    int e=dp_preview_installed(plan,NDP_ROOT,installed,reason);
+    if(!e) {
+        /* The component stays as enabled as it is (its driver starts in the
+         * adapters' hosts, round 31). */
+        struct ndp_manifest *m=&plan->manifest;
+        m->enabled=installed->enabled;snprintf(m->reason,sizeof(m->reason),"%s",m->enabled?NDP_QUALIFIED:NDP_DISABLED);ndp_seal(m);
+        e=pack_transaction_mode(plan,plan->root,NULL,2,verb,target,main_ctx?&main_ctx->pack_cancel:NULL,reason);
+    }
+    free(plan);free(installed);
+    return e;
 }
 /* The id database is intentionally opened on first Device Manager lookup.
  * Its generator emits a flat, deterministic JSON object with no escaped
@@ -2355,8 +2507,9 @@ static int control_init(struct cp_main *m,int channel,int page,unsigned game,con
 #endif
     h->menu_begin=menu_begin_io;h->menu_poll=menu_poll_io;h->menu_explore=menu_explore;
     h->pack_scan=pack_scan; h->pack_preview=pack_preview; h->pack_preview_child=pack_preview_child; h->device_children=device_children; h->device_children_page=device_children_page;
-    h->pack_install=pack_install; h->pack_cancel=pack_cancel; h->pack_remove=pack_remove; h->pack_details=pack_details; h->pack_service_deleted=pack_service_deleted; h->network_adapter_name=network_adapter_name; h->pack_control=pack_control;
+    h->pack_install=pack_install; h->pack_cancel=pack_cancel; h->pack_remove=pack_remove; h->pack_remove_exact=pack_remove_exact; h->pack_details=pack_details; h->pack_service_deleted=pack_service_deleted; h->network_adapter_name=network_adapter_name; h->pack_control=pack_control;
     h->pack_component_models=pack_component_models; h->pack_preview_component=pack_preview_component; h->pack_components=pack_components; h->pack_virtual_adapters=pack_virtual_adapters; /* fx-ndis round 31 */
+    h->pack_configure=pack_configure; h->pack_adapters=pack_adapters; /* fx-ndis round 32 */
     h->startup_list=startup_list; h->startup_enable=startup_enable;
     h->programs_page=programs_page; h->programs_refresh=programs_refresh; h->programs_scanning=programs_scanning; h->uninstall_list=win32_uninstall_list; h->program_remove=program_remove; h->log=program_log;
     h->dos_programs_state=dos_programs_state;h->windows_programs_state=windows_programs_state;

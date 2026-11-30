@@ -1,8 +1,18 @@
 /* fx-ndis round 31 (lead decision 4): call 108 (CIUKI_SYS_NDIS_DEVICE), the
  * kernel binding of control_device.c: the installed NDIS hosts
  * (installed.c), the caller's privilege (administrators and SYSTEM, as call
- * 106), the user copies and the process-exit closes. One request at a time
- * system-wide (each bounded by NDIS_CONTROL_CALL_US per IRP).
+ * 106), the user copies and the process-exit closes.
+ *
+ * fx-ndis round 32 (lead decision 2): the table's mutex is released while a
+ * caller waits (a dispatch routine's return, a pended IRP, a file object's
+ * lock), so other requests proceed; a pended IRP is waited for without a
+ * time bound on a kwait the IRP's completion wakes (nt_services.c
+ * irp_finish), and the wait ends when the caller's process stops or its
+ * thread exits (the request is then cancelled as IoCancelThreadIo cancels
+ * it). A kernel task ("ndis-ctldev") runs the background pass
+ * (control_device.h ndis_control_service): cancels owed by exited threads
+ * and processes, the 5-minute disassociation, CLEANUP and CLOSE of closed
+ * file objects. Version 1 records (120 bytes) are served as before.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include "control_device.h"
 #include "installed.h"
@@ -17,9 +27,13 @@
 #include <ciuki/mm.h>
 #include <ciuki/desktop.h>
 #include <ciuki/abi.h>
+#include <ciuki/cpu.h>
 bool sysvc_admin(const struct security_subject *);
 static struct kmutex lock = KMUTEX_CLASS("ndis.control", KMUTEX_LEVEL_OUTER);
 static struct ndis_control table;
+static struct kwait changed;                 /* waiters' predicates and the background's kick */
+static struct task *background;
+static volatile bool kicked;
 static struct ndis_native *native_at(unsigned h)
 {
     struct ndis_native *n=ndis_installed_native(h);
@@ -45,7 +59,77 @@ static void stop(void *c,unsigned h,const char *why,uint32_t routine)
 }
 static uint64_t now(void *c) { (void)c;return ndis_execution_now(); }
 static void nap(void *c) { (void)c;task_sleep_ms(1); }
-static const struct ndis_control_env env={0,NDIS_HOST_MAX,services,call,result,poll,stop,now,nap};
+static void unlock_table(void *c) { (void)c;kmutex_unlock(&lock); }
+static void lock_table(void *c) { (void)c;kmutex_lock(&lock); }
+/* The caller's thread is being torn down: its process stops, or the
+ * thread exits. A signal does not end the wait (a synchronous, non-alertable
+ * I/O wait on Windows). */
+static bool interrupted(void)
+{
+    struct proc_thread *t=proc_thread_for(g_current);
+    return t && (t->process->state==PROC_STOPPING || t->exiting);
+}
+struct waiting { bool (*ready)(void *);void *arg; };
+static bool wait_ready(void *p) { struct waiting *w=p;return w->ready(w->arg) || interrupted(); }
+static int wait(void *c,bool (*ready)(void *),void *arg,uint64_t due)
+{
+    (void)c;
+    struct waiting w={ready,arg};
+    for(;;) {
+        if(interrupted()) return 0;
+        if(ready(arg)) return 1;
+        const uint64_t current=ndis_execution_now();
+        if(due!=UINT64_MAX && current>=due) return 1;
+        /* Woken by the completion; a one-second re-check covers a lost wake. */
+        uint64_t ms=1000;
+        if(due!=UINT64_MAX && (due-current)/1000u<ms) ms=(due-current)/1000u+1u;
+        (void)kwait_wait_until(&changed,wait_ready,&w,deadline_after_ms((uint32_t)ms));
+    }
+}
+static void wake(void *c) { (void)c;kwait_wake_all(&changed); }
+static void kick(void *c) { (void)c;kicked=true;kwait_wake_all(&changed); }
+static void record(void *c,unsigned h,const char *what)
+{
+    (void)c;struct ndis_native *n=ndis_installed_native(h);
+    /* IO_DRIVER_CANCEL_TIMEOUT: the error is logged for the device that
+     * owns the IRP (Microsoft "Canceling IRPs"). */
+    klog("[ndis] %s: %s: a cancelled IRP was not completed within 5 minutes; disassociated from its thread",
+         n && n->owner?n->owner:"ndis",what);
+}
+static const struct ndis_control_env env={.context=0,.hosts=NDIS_HOST_MAX,.services=services,.call=call,.result=result,
+    .poll=poll,.stop=stop,.now=now,.sleep=nap,.unlock=unlock_table,.lock=lock_table,.wait=wait,.wake=wake,.kick=kick,
+    .record=record};
+/* nt_services.c irp_finish: a control request's IRP completed (or the
+ * host's NT services stopped). Never blocks. */
+void ndis_nt_control_completed(void *context)
+{ (void)context;kicked=true;kwait_wake_all(&changed); }
+static bool kicked_ready(void *arg) { (void)arg;return kicked; }
+static void service(void *arg)
+{
+    (void)arg;
+    for(;;) {
+        uint64_t due=UINT64_MAX;
+        kmutex_lock(&lock);
+        kicked=false;
+        int work=ndis_control_service(&table,&env,&due);
+        kmutex_unlock(&lock);
+        uint64_t ticks=UINT64_MAX;
+        if(work && due!=UINT64_MAX) {
+            const uint64_t current=ndis_execution_now();
+            uint64_t ms=due>current?(due-current)/1000u+1u:1u;
+            if(ms>60000u) ms=60000u;
+            ticks=deadline_after_ms((uint32_t)ms);
+        }
+        (void)kwait_wait_until(&changed,kicked_ready,0,ticks);
+    }
+}
+/* The background task, started with the first request (table mutex held). */
+static void background_start(void)
+{
+    if(background) return;
+    background=task_create_kernel("ndis-ctldev",service,0,P_DEVICE);
+    if(background) task_start(background);
+}
 /* nt_services.h link_taken: the \\.\ name space is global across hosts. */
 bool ndis_control_link_owned(void *ctx,const char *leaf)
 {
@@ -57,59 +141,107 @@ int32_t ndis_device_syscall(uint32_t address,uint32_t bytes)
     struct process *p=proc_current();
     if(!p) return -EFAULT;
     if(!sysvc_admin(p->subject)) return -EPERM;                     /* before the caller's record is read */
-    if(bytes!=sizeof(struct ciuki_ndis_device)) return -EINVAL;
+    if(bytes!=sizeof(struct ciuki_ndis_device) && bytes!=CIUKI_NDIS_DEVICE_SIZE1) return -EINVAL;
     if(address>UINT32_MAX-bytes || !ua_range(p->memory,address,bytes,PROT_READ|PROT_WRITE)) return -EFAULT;
     struct ciuki_ndis_device d;
-    int e=copy_from_user(&d,address,sizeof(d));
+    memset(&d,0,sizeof(d));
+    int e=copy_from_user(&d,address,bytes);
     if(e) return e;
-    if(d.version!=CIUKI_NDIS_DEVICE_VERSION || d.size!=sizeof(d) ||
-       d.operation<CIUKI_NDIS_DEVICE_OPEN || d.operation>CIUKI_NDIS_DEVICE_CLOSE) return -EINVAL;
-    const bool ioctl=d.operation==CIUKI_NDIS_DEVICE_IOCTL;
+    const bool v1=bytes==CIUKI_NDIS_DEVICE_SIZE1;
+    if(d.version!=(v1?CIUKI_NDIS_DEVICE_VERSION1:CIUKI_NDIS_DEVICE_VERSION) || d.size!=bytes ||
+       d.operation<CIUKI_NDIS_DEVICE_OPEN || d.operation>(v1?CIUKI_NDIS_DEVICE_CLOSE:CIUKI_NDIS_DEVICE_CANCEL_SYNC)) return -EINVAL;
+    if(v1) d.flags=d.request=d.thread=d.reserved=0;
+    if(d.reserved) return -EINVAL;
+    const bool ioctl=d.operation==CIUKI_NDIS_DEVICE_IOCTL,wait_op=d.operation==CIUKI_NDIS_DEVICE_WAIT;
     if(!ioctl) d.input_bytes=d.output_bytes=0;
     if(d.input_bytes>CIUKI_NDIS_DEVICE_BUFFER_MAX || d.output_bytes>CIUKI_NDIS_DEVICE_BUFFER_MAX) return -E2BIG;
     if((d.input_bytes && (d.input>UINT32_MAX-d.input_bytes || !ua_range(p->memory,d.input,d.input_bytes,PROT_READ))) ||
        (d.output_bytes && (d.output>UINT32_MAX-d.output_bytes || !ua_range(p->memory,d.output,d.output_bytes,PROT_WRITE))))
         return -EFAULT;
+    struct proc_thread *thread=proc_thread_for(g_current);
     struct ndis_control_io io={.operation=d.operation,.owner=p->pid,.handle=d.handle,.access=d.access,.share=d.share,
-                               .code=d.code,.input_bytes=d.input_bytes,.output_bytes=d.output_bytes};
+                               .code=d.code,.input_bytes=d.input_bytes,.output_bytes=d.output_bytes,
+                               .thread=thread?thread->tid:0,.request=d.request,.target=d.thread,.user_output=d.output};
+    if(d.operation==CIUKI_NDIS_DEVICE_OPEN) io.flags=d.flags&CIUKI_NDIS_DEVICE_OVERLAPPED;
+    if(d.operation==CIUKI_NDIS_DEVICE_CANCEL) io.flags=d.flags&CIUKI_NDIS_DEVICE_CANCEL_THREAD;
     memcpy(io.name,d.name,sizeof(io.name));
+    /* WAIT writes the output to the buffer its IOCTL named. */
+    uint32_t out_address=d.output,out_bytes=d.output_bytes;
+    if(wait_op) {
+        kmutex_lock(&lock);
+        e=ndis_control_request_output(&table,p->pid,d.request,&out_address,&out_bytes);
+        kmutex_unlock(&lock);
+        if(e) return e;
+        io.output_bytes=out_bytes;
+    }
     /* Staging copies (at most 64 KiB each; the kernel heap's classes are
      * smaller): network-owned pages, as the NDIS hosts' other buffers. */
-    void *in=d.input_bytes?desktop_buffer_alloc(d.input_bytes,MM_NET):0,*out=d.output_bytes?desktop_buffer_alloc(d.output_bytes,MM_NET):0;
-    if((d.input_bytes && !in) || (d.output_bytes && !out)) {
+    void *in=d.input_bytes?desktop_buffer_alloc(d.input_bytes,MM_NET):0,*out=out_bytes?desktop_buffer_alloc(out_bytes,MM_NET):0;
+    if((d.input_bytes && !in) || (out_bytes && !out)) {
         if(in) desktop_buffer_free(in,d.input_bytes,MM_NET);
-        if(out) desktop_buffer_free(out,d.output_bytes,MM_NET);
+        if(out) desktop_buffer_free(out,out_bytes,MM_NET);
         return -ENOMEM;
     }
     io.input=in;io.output=out;
     /* METHOD_IN_DIRECT/OUT_DIRECT/NEITHER: the driver sees the caller's
      * output buffer as it is (Windows maps those pages). */
-    e=(in && copy_from_user(in,d.input,d.input_bytes)) || (out && (d.code&3u) && copy_from_user(out,d.output,d.output_bytes))?-EFAULT:0;
-    if(!e && out && !(d.code&3u)) memset(out,0,d.output_bytes);
+    e=(in && copy_from_user(in,d.input,d.input_bytes)) || (ioctl && out && (d.code&3u) && copy_from_user(out,d.output,d.output_bytes))?-EFAULT:0;
+    if(!e && out && !(ioctl && (d.code&3u))) memset(out,0,out_bytes);
     if(!e) {
         kmutex_lock(&lock);
+        background_start();
         e=ndis_control_execute(&table,&env,&io);
         kmutex_unlock(&lock);
     }
-    if(!e && io.written) e=copy_to_user(d.output,out,io.written);
+    if(!e && io.written) e=copy_to_user(out_address,out,io.written<out_bytes?io.written:out_bytes);
     if(in) desktop_buffer_free(in,d.input_bytes,MM_NET);
-    if(out) desktop_buffer_free(out,d.output_bytes,MM_NET);
+    if(out) desktop_buffer_free(out,out_bytes,MM_NET);
     if(e) return e;
     d.handle=io.handle;d.status=io.status;d.information=io.information;d.output_written=io.written;
-    return copy_to_user(address,&d,sizeof(d));
+    if(!v1) d.request=io.request;
+    return copy_to_user(address,&d,bytes);
 }
-/* A process's handles close as Windows closes them at exit: IRP_MJ_CLEANUP
- * and IRP_MJ_CLOSE, sent from the module worker (the exit path does not
- * wait for a driver). */
-static void close_orphans(void *arg)
+/* A process's handles close as Windows closes them at exit (after
+ * IoCancelThreadIo): marked here from the module worker (the exit path does
+ * not wait for the table), carried out by the background task. */
+static void process_exit(void *arg)
 {
-    (void)arg;
+    const uint32_t pid=(uint32_t)(uintptr_t)arg;
     kmutex_lock(&lock);
-    unsigned n=ndis_control_close_orphans(&table,&env);
+    unsigned n=ndis_control_process_exit(&table,&env,pid);
     kmutex_unlock(&lock);
-    if(n) klog("[ndis] closed %u control device handle(s) of exited processes",n);
+    if(n) klog("[ndis] process %u exited with %u control device handle(s)/request(s): cancelling and closing",pid,n);
 }
 void ndis_device_process_exit(struct process *p)
 {
-    if(p && ndis_control_process_exit(&table,p->pid)) (void)kmod_worker_queue(close_orphans,0);
+    if(p && background) (void)kmod_worker_queue(process_exit,(void *)(uintptr_t)p->pid);
+}
+/* A thread's exit cancels the IRPs it issued (Microsoft "Canceling IRPs":
+ * "The system cancels unprocessed IRPs if the thread that initiated the I/O
+ * request exits"): the (process, thread) pairs wait in a small ring for the
+ * module worker. A full ring leaves them to the process's exit. */
+#define EXITS 16u
+static struct { uint32_t pid,tid; } exits[EXITS];
+static unsigned exit_count;
+static void thread_exits(void *arg)
+{
+    (void)arg;
+    for(;;) {
+        uint32_t flags=irq_save();
+        if(!exit_count) { irq_restore(flags);return; }
+        const uint32_t pid=exits[exit_count-1].pid,tid=exits[exit_count-1].tid;exit_count--;
+        irq_restore(flags);
+        kmutex_lock(&lock);
+        (void)ndis_control_thread_exit(&table,&env,pid,tid);
+        kmutex_unlock(&lock);
+    }
+}
+void ndis_device_thread_exit(struct proc_thread *t)
+{
+    if(!t || !t->process || !background) return;
+    uint32_t flags=irq_save();
+    bool queue=exit_count<EXITS;
+    if(queue) { exits[exit_count].pid=t->process->pid;exits[exit_count].tid=t->tid;exit_count++; }
+    irq_restore(flags);
+    if(queue) (void)kmod_worker_queue(thread_exits,0);
 }

@@ -15,6 +15,7 @@ struct security_subject;
 struct ndp_manifest;
 struct ndp_device;
 struct ndp_removal;
+struct ndp_removal_v2;
 struct ciuki_file;
 
 /* fx-folderids: the machine folders are named by their folder IDs
@@ -62,6 +63,13 @@ struct sysvc_pack_ops {
      * 1 not active (ERROR_SERVICE_NOT_ACTIVE), <0 the stop failed. NULL:
      * no host can run (the stop is reported as not active). */
     int (*stop)(void *ctx, const struct ndp_device *);
+    /* fx-ndis round 32 (agent H, F's decision 1), optional: a bus package
+     * installed on a devnode below the function (package.h ndp_child_bus)
+     * is busy only when that devnode's own driver is in transition or must
+     * be replaced while it drives the devnode; the function's other
+     * devnodes (its network child) keep running, as Windows changes one
+     * devnode's driver without stopping its siblings. NULL: busy above. */
+    int (*busy_devnode)(void *ctx, const struct ndp_device *, const char *devnode_id);
 };
 int sysvc_pack_install(struct security_subject *, const struct sysvc_pack_ops *, const struct ndp_manifest *,
                        const char (*sources)[192], char reason[SYSVC_REASON]);
@@ -81,7 +89,7 @@ int sysvc_pack_config_load(const char *package, const uint8_t seal[32], void *ou
 struct nds_request;
 int sysvc_pack_snapshot_open(struct security_subject *service,struct security_subject *initiator,
                              const struct sysvc_pack_ops *,const struct ndp_manifest *,
-                             const struct ndp_removal *,const char (*)[192],struct nds_request *);
+                             const struct ndp_removal_v2 *,const char (*)[192],struct nds_request *);
 int sysvc_pack_snapshot_read(struct security_subject *,struct security_subject *,struct nds_request *,void *);
 int sysvc_pack_snapshot_close(struct security_subject *,struct security_subject *,const struct nds_request *);
 int sysvc_pack_checkpoint(struct security_subject *,struct security_subject *,struct nds_request *,const void *);

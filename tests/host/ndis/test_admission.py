@@ -20,9 +20,15 @@ class AdmissionTests(unittest.TestCase):
         result = subprocess.run([binary], cwd=ROOT, capture_output=True, text=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('PASS round 26 bus packages', result.stdout)
+        self.assertIn('PASS round 32 children tree', result.stdout)   # fx-ndis round 32: recursive buses
         # fx-ndis round 30 (Intel ANS stage (b)): the protocol driver in its adapter's host.
         self.assertIn('PASS round 30 protocol in the adapter', result.stdout)
         self.assertIn('PASS round 31 protocols per host', result.stdout)
+        # fx-ndis round 32 (hot binding).
+        self.assertIn('PASS round 32 hot binding in the installed worker', result.stdout)
+        # fx-ndis round 32 (teams, round 31 lead decision 1).
+        self.assertIn('PASS round 32 teams in the installed worker', result.stdout)
+        self.assertIn('PASS round 32 teams regrouped while running', result.stdout)   # agent H
 
     def model(self, sanitizer):
         OUT.mkdir(parents=True, exist_ok=True)

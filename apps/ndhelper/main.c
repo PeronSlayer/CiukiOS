@@ -22,7 +22,9 @@
  * for remove, DIF_REMOVE);
  * 1 a co-installer or default handler failed the installation; 2 the
  * command line, the join, a DLL or its entry point could not be used;
- * 3 the device or its driver could not be opened. Each run logs its
+ * 3 the device or its driver could not be opened; 4 (round 32, properties
+ * only) the user cancelled the pages or the component has none: nothing
+ * changed. Each run logs its
  * outcome as a Win32 diagnostic, "ndhelper check=ended|failed module=<step>"
  * (step: install, remove, command-line, join, load-dll, entry-point,
  * device-set, device-open). A crash ends the process: Device Manager
@@ -162,6 +164,16 @@ extern int W32API WideCharToMultiByte(uint32_t,DWORD,const uint16_t *,int,char *
 extern HANDLE W32API CreateFileA(const char *,DWORD,DWORD,void *,DWORD,DWORD,HANDLE);
 extern BOOL W32API ReadFile(HANDLE,void *,DWORD,DWORD *,void *);
 extern BOOL W32API CloseHandle(HANDLE);
+/* fx-ndis round 32: the property sheet (comctl32, Wine's reused builtin),
+ * the selection dialog (user32) and recursive key removal (advapi32). */
+extern intptr_t W32API PropertySheetW(const void *);
+extern BOOL W32API DestroyPropertySheetPage(void *);
+extern intptr_t W32API DialogBoxIndirectParamA(HANDLE,const void *,HANDLE,void *,intptr_t);
+extern BOOL W32API EndDialog(HANDLE,intptr_t);
+extern intptr_t W32API SendDlgItemMessageA(HANDLE,int,uint32_t,uintptr_t,intptr_t);
+extern int W32API MessageBoxA(HANDLE,const char *,const char *,uint32_t);
+extern int32_t W32API RegOpenKeyExA(HKEY,const char *,DWORD,DWORD,HKEY *);
+extern int32_t W32API RegEnumKeyExA(HKEY,DWORD,char *,DWORD *,DWORD *,char *,DWORD *,void *);
 static struct ncx_list notify_list;
 static struct ncx_session notify_session;
 static char list_text[NCX_LIST_MAX+1];
@@ -204,18 +216,181 @@ static ncx_hresult n_install(void *ctx,unsigned cls,const char *id,struct ncx_co
     w32_diag("ndhelper","notify-install",e?"failed":"ended");
     return e?NCX_E_FAIL:NCX_S_OK;
 }
+/* Round 32: the component's driver key and everything below it, as
+ * SetupDiRemoveDevice removes a devnode's driver key (Microsoft
+ * "DIF_REMOVE"); RegDeleteKey removes only a key without subkeys. The
+ * depth and the names are bounded by the registry's own limits. */
+static int32_t delete_tree(const char *path,unsigned depth)
+{
+    HKEY k=0;
+    if(depth>16) return 1010;                         /* ERROR_BADKEY: deeper than any driver key */
+    int32_t e=RegOpenKeyExA(HKEY_LOCAL_MACHINE,path,0,KEY_READ_WRITE,&k);
+    if(e==2) return 0;                                /* already gone */
+    if(e) return e;
+    for(;;) {
+        char name[256];DWORD n=sizeof(name);
+        e=RegEnumKeyExA(k,0,name,&n,0,0,0,0);
+        if(e==259) { e=0;break; }                     /* ERROR_NO_MORE_ITEMS */
+        if(e) break;
+        char child[NCX_TEXT+260];size_t at=0;
+        while(path[at] && at<NCX_TEXT) { child[at]=path[at];at++; }
+        child[at++]='\\';
+        for(DWORD i=0;i<n && at+1<sizeof(child);i++) child[at++]=name[i];
+        child[at]=0;
+        if((e=delete_tree(child,depth+1))) break;
+    }
+    RegCloseKey(k);
+    return e?e:RegDeleteKeyA(HKEY_LOCAL_MACHINE,path);
+}
 static ncx_hresult n_deinstall(void *ctx,const struct ncx_component_desc *d)
-{ (void)ctx;return RegDeleteKeyA(HKEY_LOCAL_MACHINE,d->param_key)?NCX_E_FAIL:NCX_S_OK; }
+{ (void)ctx;return delete_tree(d->param_key,0)?NCX_E_FAIL:NCX_S_OK; }
+/* PROPSHEETHEADERW (commctrl.h; 32-bit layout, the version-2 size). */
+typedef struct {
+    DWORD dwSize, dwFlags; HANDLE hwndParent, hInstance; const void *pszIcon; const uint16_t *pszCaption;
+    uint32_t nPages; const uint16_t *pStartPage; void *const *phpage; void *pfnCallback;
+    HANDLE hbmWatermark, hplWatermark, hbmHeader;
+} PROPSHEETHEADERW_32;
+_Static_assert(sizeof(PROPSHEETHEADERW_32)==52,"PROPSHEETHEADERW layout");
+#define PSH_PROPTITLE 0x1u
+#define PSH_USEPSTARTPAGE 0x40u
+#define PSH_NOAPPLYNOW 0x80u
+#define PSH_NOCONTEXTHELP 0x2000000u
+/* The sheet NetCfg shows (ReactOS 0.4.15 INetCfgComponent_fnRaisePropertyUi:
+ * PSH_NOCONTEXTHELP | PSH_PROPTITLE | PSH_NOAPPLYNOW, the component's
+ * display name as caption, the notify object's pages). */
+static int n_sheet(void *ctx,void *window,const char *caption,void *const *pages,unsigned count,const ncx_wchar *start)
+{
+    (void)ctx;static uint16_t title[NCX_TEXT];
+    if(MultiByteToWideChar(0,0,caption,-1,title,NCX_TEXT)<=0) title[0]=0;
+    PROPSHEETHEADERW_32 h;fill(&h,0,sizeof(h));
+    h.dwSize=sizeof(h);h.dwFlags=PSH_NOCONTEXTHELP|PSH_PROPTITLE|PSH_NOAPPLYNOW|(start?PSH_USEPSTARTPAGE:0);
+    h.hwndParent=window;h.pszCaption=title;h.nPages=count;h.pStartPage=start;h.phpage=pages;
+    intptr_t r=PropertySheetW(&h);
+    w32_diag("ndhelper","properties-sheet",r>0?"ok":r?"failed":"cancel");
+    return r>0?1:r<0?-1:0;
+}
+static void n_destroy(void *ctx,void *page) { (void)ctx;DestroyPropertySheetPage(page); }
+/* INetCfgClassSetup::SelectAndInstall's "Select Network Component": the
+ * components of the class the list offers for installation (its I lines),
+ * in a list box with OK and Cancel. "Have Disk" belongs to the Control
+ * Panel's own Add path; the helper offers what the installation prepared. */
+static struct { unsigned count; int chosen; const struct ncx_component_desc *item[NCX_COMPONENTS]; } selection;
+#define SELECT_LIST 100
+static intptr_t W32API select_proc(HANDLE dialog,uint32_t message,uintptr_t wparam,intptr_t lparam)
+{
+    (void)lparam;
+    if(message==0x110) {                              /* WM_INITDIALOG */
+        for(unsigned i=0;i<selection.count;i++)
+            SendDlgItemMessageA(dialog,SELECT_LIST,0x180,0,(intptr_t)(selection.item[i]->display[0]?selection.item[i]->display:selection.item[i]->id));
+        SendDlgItemMessageA(dialog,SELECT_LIST,0x186,0,0);   /* LB_SETCURSEL */
+        return 1;
+    }
+    if(message==0x111) {                              /* WM_COMMAND */
+        unsigned id=(unsigned)(wparam&0xffffu);
+        if(id==1) { intptr_t at=SendDlgItemMessageA(dialog,SELECT_LIST,0x188,0,0);EndDialog(dialog,at>=0?at+1:0);return 1; }
+        if(id==2) { EndDialog(dialog,0);return 1; }
+    }
+    return 0;
+}
+static size_t put_word(uint8_t *out,size_t at,uint16_t v) { out[at]=(uint8_t)v;out[at+1]=(uint8_t)(v>>8);return at+2; }
+static size_t put_dword(uint8_t *out,size_t at,uint32_t v) { at=put_word(out,at,(uint16_t)v);return put_word(out,at,(uint16_t)(v>>16)); }
+static size_t put_text(uint8_t *out,size_t at,const char *s) { while(*s) at=put_word(out,at,(uint8_t)*s++);return put_word(out,at,0); }
+static size_t put_item(uint8_t *out,size_t at,uint32_t style,int16_t x,int16_t y,int16_t cx,int16_t cy,uint16_t id,uint16_t atom,const char *text)
+{
+    at=(at+3u)&~(size_t)3u;
+    at=put_dword(out,at,style|0x50000000u);at=put_dword(out,at,0);      /* WS_CHILD|WS_VISIBLE */
+    at=put_word(out,at,(uint16_t)x);at=put_word(out,at,(uint16_t)y);at=put_word(out,at,(uint16_t)cx);at=put_word(out,at,(uint16_t)cy);
+    at=put_word(out,at,id);at=put_word(out,at,0xffffu);at=put_word(out,at,atom);at=put_text(out,at,text);
+    return put_word(out,at,0);
+}
+static int n_select(void *ctx,unsigned cls,void *window,char id[NCX_TEXT])
+{
+    (void)ctx;selection.count=0;selection.chosen=0;
+    for(unsigned i=0;i<notify_list.slots;i++) {
+        if(notify_list.used[i] || notify_list.slot[i].cls!=cls) continue;
+        int seen=0;
+        for(unsigned k=0;k<selection.count;k++) {
+            const char *a=selection.item[k]->id,*b=notify_list.slot[i].id;size_t n=0;
+            while(a[n] && a[n]==b[n]) n++;
+            if(!a[n] && !b[n]) seen=1;
+        }
+        if(!seen) selection.item[selection.count++]=&notify_list.slot[i];
+    }
+    if(!selection.count) {
+        MessageBoxA(window,"No network component of this type can be installed here.","Select Network Component",0x40u);
+        return 0;
+    }
+    static uint8_t dialog[1024];size_t at=0;
+    at=put_dword(dialog,at,0x80c80080u);at=put_dword(dialog,at,0);         /* WS_POPUP|WS_CAPTION|WS_SYSMENU|DS_MODALFRAME */
+    at=put_word(dialog,at,3);at=put_word(dialog,at,20);at=put_word(dialog,at,20);at=put_word(dialog,at,220);at=put_word(dialog,at,120);
+    at=put_word(dialog,at,0);at=put_word(dialog,at,0);at=put_text(dialog,at,"Select Network Component");
+    at=put_item(dialog,at,0x00a10001u,8,8,204,84,SELECT_LIST,0x0083,"");    /* LBS_NOTIFY|WS_VSCROLL|WS_BORDER */
+    at=put_item(dialog,at,0x00010001u,104,98,50,14,1,0x0080,"OK");          /* BS_DEFPUSHBUTTON|WS_TABSTOP */
+    at=put_item(dialog,at,0x00010000u,162,98,50,14,2,0x0080,"Cancel");
+    intptr_t r=DialogBoxIndirectParamA(0,dialog,window,(void *)select_proc,0);
+    if(r<0) return -1;
+    if(!r || (uintptr_t)r>selection.count) return 0;
+    const char *chosen=selection.item[r-1]->id;size_t n=0;
+    while(chosen[n] && n+1<NCX_TEXT) { id[n]=chosen[n];n++; }
+    id[n]=0;return 1;
+}
+static void *notify_factory;
+typedef int32_t (W32API *create_fn)(void *,void *,const GUID *,void **);
+typedef int32_t (W32API *class_object_fn)(const GUID *,const GUID *,void **);
+typedef uint32_t (W32API *release_fn)(void *);
+/* A new instance of the notify object's class (CoCreateInstance). */
+static void *n_create(void *ctx)
+{
+    (void)ctx;void *object=0;
+    if(!notify_factory || ((create_fn)(*(void *const *const *)notify_factory)[3])(notify_factory,0,(const GUID *)(const void *)&NCX_IID_IUnknown,&object)<0) return 0;
+    return object;
+}
+/* fx-ndis round 32 (agent I): another listed component's own notify object
+ * (the list's N line: its verified DLL and Ndi\ClsID), created as
+ * CoCreateInstance creates an in-process server and as the round-31 run
+ * creates component 0's: LoadLibrary, DllGetClassObject,
+ * IClassFactory::CreateInstance. Each DLL loads once (its class factory is
+ * kept until the helper ends, as COM keeps a server loaded while it is
+ * referenced); a step that fails is logged by name (load-dll, entry-point,
+ * class-object, create-instance) and the component has no property UI. */
+static struct { HMODULE module; void *factory; uint8_t tried; } other_notify[NCX_COMPONENTS];
+static void *n_create_for(void *ctx,unsigned index)
+{
+    if(!index) return n_create(ctx);
+    if(index>=NCX_COMPONENTS || index>=notify_list.count || !notify_list.notify[index].present) return 0;
+    if(!other_notify[index].tried) {
+        other_notify[index].tried=1;
+        HMODULE module=LoadLibraryA(notify_list.notify[index].dll);
+        if(!module) { w32_diag("ndhelper","component-load-dll","failed");return 0; }
+        class_object_fn get=(class_object_fn)GetProcAddress(module,"DllGetClassObject");
+        void *factory=0;
+        if(!get) { w32_diag("ndhelper","component-entry-point","failed");FreeLibrary(module);return 0; }
+        if(get((const GUID *)(const void *)&notify_list.notify[index].clsid,(const GUID *)(const void *)&NCX_IID_IClassFactory,&factory)<0 || !factory) {
+            w32_diag("ndhelper","component-class-object","failed");FreeLibrary(module);return 0;
+        }
+        other_notify[index].module=module;other_notify[index].factory=factory;
+    }
+    void *factory=other_notify[index].factory,*object=0;
+    if(!factory || ((create_fn)(*(void *const *const *)factory)[3])(factory,0,(const GUID *)(const void *)&NCX_IID_IUnknown,&object)<0 || !object) {
+        if(factory) w32_diag("ndhelper","component-create-instance","failed");
+        return 0;
+    }
+    return object;
+}
 /* The driver is not running during its installation: the reconfiguration
  * is recorded; the protocol reads the new values when it binds. */
 static ncx_hresult n_reconfig(void *ctx,uint32_t layer,const char *upper,const char *lower,const void *data,uint32_t bytes)
 { (void)ctx;(void)layer;(void)upper;(void)lower;(void)data;(void)bytes;w32_diag("ndhelper","notify-reconfig","ended");return NCX_S_OK; }
-typedef int32_t (W32API *class_object_fn)(const GUID *,const GUID *,void **);
-typedef int32_t (W32API *create_fn)(void *,void *,const GUID *,void **);
-typedef uint32_t (W32API *release_fn)(void *);
 static void notify_finish(const char *what,uint32_t status,HMODULE module,int com)
 {
-    w32_diag("ndhelper",what,status?"failed":"ended");
+    w32_diag("ndhelper",what,status==4?"cancel":status?"failed":"ended");
+    if(notify_factory) { ((release_fn)(*(void *const *const *)notify_factory)[2])(notify_factory);notify_factory=0; }
+    /* Round 32 (agent I): the other components' servers. */
+    for(unsigned i=0;i<NCX_COMPONENTS;i++) {
+        if(other_notify[i].factory) ((release_fn)(*(void *const *const *)other_notify[i].factory)[2])(other_notify[i].factory);
+        if(other_notify[i].module) FreeLibrary(other_notify[i].module);
+        other_notify[i].factory=0;other_notify[i].module=0;
+    }
     if(module) FreeLibrary(module);
     if(com) CoUninitialize();
     ExitProcess(status);
@@ -226,7 +401,9 @@ static void notify_run(void)
     if(!f || f==INVALID_HANDLE_VALUE) notify_finish("notify-list",3,0,0);
     DWORD got=0;BOOL ok=ReadFile(f,list_text,NCX_LIST_MAX+1,&got,0);CloseHandle(f);
     if(!ok || got>NCX_LIST_MAX || ncx_list_parse(list_text,got,&notify_list)) notify_finish("notify-list",3,0,0);
-    struct ncx_ops ops={0,n_alloc,n_free,n_open,n_widen,n_narrow,n_install,n_deinstall,n_reconfig};
+    struct ncx_ops ops={.alloc=n_alloc,.free=n_free,.open_key=n_open,.widen=n_widen,.narrow=n_narrow,.install=n_install,
+                        .deinstall=n_deinstall,.reconfig=n_reconfig,.sheet=n_sheet,.destroy_page=n_destroy,.select=n_select,
+                        .create=n_create,.create_for=n_create_for};
     if(ncx_session_init(&notify_session,&ops,notify_list.component,notify_list.count)) notify_finish("notify-list",3,0,0);
     if(capture(W32R_CAPTURE_JOIN,0,run.command.token,NDH_TOKEN)) notify_finish("join",2,0,0);
     /* The class installer's own part first (the INF's registry), then the
@@ -244,9 +421,30 @@ static void notify_run(void)
     if(!ncx_guid_parse(run.command.clsid,&clsid) || get((const GUID *)(const void *)&clsid,(const GUID *)(const void *)&NCX_IID_IClassFactory,&factory)<0 || !factory)
         notify_finish("class-object",2,module,com);
     int32_t made=((create_fn)(*(void *const *const *)factory)[3])(factory,0,(const GUID *)(const void *)&NCX_IID_IUnknown,&object);
-    ((release_fn)(*(void *const *const *)factory)[2])(factory);
+    notify_factory=factory;                          /* round 32: RaisePropertyUi's new instances */
     if(made<0 || !object) notify_finish("create-instance",2,module,com);
     struct ncx_trace trace;
+    /* Round 32: the component's properties, or the removal of a component
+     * it installed (a virtual adapter), named by its instance GUID. */
+    if(run.command.notify>=3) {
+        struct ncx_guid target;int index=-1;
+        if(run.command.target[0]) {
+            if(!ncx_guid_parse(run.command.target,&target)) notify_finish("notify-list",3,module,com);
+            for(unsigned i=1;i<notify_session.count;i++) if(ncx_guid_equal(&notify_session.desc[i].instance,&target)) index=(int)i;
+            if(index<0) notify_finish("notify-target",3,module,com);
+        }
+        uint32_t status;const char *what;
+        if(run.command.notify==3) {
+            struct ncx_property_trace pages;
+            ncx_hresult r=ncx_run_properties(&notify_session,object,0,index,&pages);
+            status=r<0 || pages.result<0?1u:pages.result==1?0u:4u;what="properties";
+        } else {
+            ncx_hresult r=ncx_run_component_removal(&notify_session,object,(unsigned)index,&trace);
+            status=r<0?1u:0u;what="deinstall";
+        }
+        ((release_fn)(*(void *const *const *)object)[2])(object);
+        notify_finish(what,status,module,com);
+    }
     ncx_hresult outcome=run.command.removal?ncx_run_remove(&notify_session,object,&trace):
                                             ncx_run_install(&notify_session,object,NCX_NSF_POSTSYSINSTALL,&trace);
     ((release_fn)(*(void *const *const *)object)[2])(object);

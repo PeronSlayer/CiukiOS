@@ -1587,8 +1587,31 @@ static uint64_t io_build_synchronous(struct ndis_nt_services *s,const uint32_t *
  * GUID_PCMCIA_INTERFACE_STANDARD and any other); other minor functions keep
  * the status the sender set (STATUS_NOT_SUPPORTED by the WDM rule).
  * Other major functions: STATUS_INVALID_DEVICE_REQUEST. */
-static uint32_t pdo_capabilities(struct ndis_nt_services *s,uint32_t at,uint32_t *status);
-static uint32_t pdo_dispatch(struct ndis_nt_services *s,const uint8_t *stack,uint32_t *status,uint32_t *information)
+/* fx-ndis round 32 (agent H, teams): a team member's own PCI PDO (-1: the
+ * host's PDO or none), and the configuration space of the function a PDO
+ * stands for (member -1: the host's first adapter). */
+static int member_pdo_of(const struct ndis_nt_services *s,uint32_t device)
+{
+    if(!device) return -1;
+    for(unsigned i=0;i<NDIS_NT_MEMBER_PDOS;i++) if(s->member_pdo[i].live && s->member_pdo[i].pdo==device) return (int)i;
+    return -1;
+}
+static unsigned pdo_pci(struct ndis_nt_services *s,int member,bool write,unsigned offset,void *data,unsigned bytes)
+{
+    if(member<0) return s->pci?s->pci(s->context,write,offset,data,bytes):0;
+    return s->member_pci?s->member_pci(s->context,s->member_pdo[member].index,write,offset,data,bytes):0;
+}
+int ndis_nt_member_pdo(struct ndis_nt_services *s,uint32_t pdo,unsigned index,uint8_t bus,uint8_t slot,uint8_t function)
+{
+    if(!s || !pdo) return 0;
+    int at=member_pdo_of(s,pdo);
+    if(at<0) for(unsigned i=0;i<NDIS_NT_MEMBER_PDOS && at<0;i++) if(!s->member_pdo[i].live) at=(int)i;
+    if(at<0) return 0;
+    s->member_pdo[at]=(__typeof__(s->member_pdo[0])){.pdo=pdo,.bus=bus,.slot=slot,.function=function,.index=(uint8_t)index,.live=true};
+    return 1;
+}
+static uint32_t pdo_capabilities(struct ndis_nt_services *s,uint32_t at,uint32_t *status,int member);
+static uint32_t pdo_dispatch(struct ndis_nt_services *s,const uint8_t *stack,uint32_t *status,uint32_t *information,int member)
 {
     /* Round 23: IRP_MJ_POWER at the PCI PDO (ReactOS 0.4.15 drivers/bus/pci
      * pdo.c PdoPower): SET_POWER and QUERY_POWER succeed; WAIT_WAKE and
@@ -1602,12 +1625,12 @@ static uint32_t pdo_dispatch(struct ndis_nt_services *s,const uint8_t *stack,uin
      * the device's decode stays the host's. QUERY_CAPABILITIES fills the
      * caller's DEVICE_CAPABILITIES. */
     case 0x00:case 0x01:case 0x02:case 0x03:case 0x04:case 0x05:case 0x06:case 0x17:*status=0;return 1;
-    case 0x09:return pdo_capabilities(s,which,status);
+    case 0x09:return pdo_capabilities(s,which,status,member);
     case 0x0f:case 0x10: {                                               /* IRP_MN_READ_CONFIG, WRITE_CONFIG */
         bool write=stack[1]==0x10;uint8_t data[256];unsigned done=0;
-        if(which==0 && s->pci && offset<256 && length<=256-offset) {
+        if(which==0 && (member>=0 || s->pci) && offset<256 && length<=256-offset) {
             if(write && length && !rd(s,buffer,data,length)) return 0;
-            done=s->pci(s->context,write,offset,data,length);
+            done=pdo_pci(s,member,write,offset,data,length);
             if(!write && done && done<=length && !wr(s,buffer,data,done)) return 0;
         }
         if(done!=length || !length) { *status=0xc0000001u;*information=0; }
@@ -1630,14 +1653,15 @@ static uint32_t pdo_dispatch(struct ndis_nt_services *s,const uint8_t *stack,uin
  * and every sleeping, hibernate and off state -> D3, wake states
  * unspecified. A record smaller than 0x40 or another version keeps the
  * sender's status. */
-static uint32_t pdo_capabilities(struct ndis_nt_services *s,uint32_t at,uint32_t *status)
+static uint32_t pdo_capabilities(struct ndis_nt_services *s,uint32_t at,uint32_t *status,int member)
 {
     uint8_t c[0x40];
     if(!rd(s,at,c,sizeof(c))) return 0;
     if(pe_u16(c)<0x40 || pe_u16(c+2)!=1) return 1;
     uint8_t config[256]={0};uint16_t pmc=0;
-    if(s->pci && s->pci(s->context,false,0,config,64)==64 && (config[6]&0x10)) {
-        unsigned n=s->pci(s->context,false,64,config+64,192);
+    const uint32_t slot=member<0?s->pci_slot:s->member_pdo[member].slot,function=member<0?s->pci_function:s->member_pdo[member].function;
+    if(pdo_pci(s,member,false,0,config,64)==64 && (config[6]&0x10)) {
+        unsigned n=pdo_pci(s,member,false,64,config+64,192);
         for(unsigned p=config[0x34]&0xfcu,hops=0;p>=0x40 && p+4<=64u+n && hops<48;hops++) {
             if(config[p]==1) { pmc=pe_u16(config+p+2);break; }
             p=config[p+1]&0xfcu;
@@ -1650,7 +1674,7 @@ static uint32_t pdo_capabilities(struct ndis_nt_services *s,uint32_t at,uint32_t
     if(pmc&0x1000u) flags|=0x4000u;
     if(pmc&0x2000u) flags|=0x8000u;
     if(pmc&0x4000u || pmc&0x8000u) flags|=0x10000u;                            /* WakeFromD3 (hot or cold) */
-    pe_put32(c+4,flags);pe_put32(c+8,(uint32_t)s->pci_slot<<16|s->pci_function);pe_put32(c+0xc,s->pci_slot);
+    pe_put32(c+4,flags);pe_put32(c+8,slot<<16|function);pe_put32(c+0xc,slot);
     pe_put32(c+0x10,0);pe_put32(c+0x14,1);
     for(unsigned i=2;i<7;i++) pe_put32(c+0x10+i*4,4);
     pe_put32(c+0x2c,0);pe_put32(c+0x30,0);
@@ -1683,6 +1707,10 @@ static int completing_index(struct ndis_nt_services *s,uint32_t irp)
  * status), the system buffer and output MDL released, UserIosb written,
  * UserEvent set, the IRP freed. An IoAllocateIrp IRP stays the driver's
  * (IoFreeIrp). 0 after a contained fault. */
+/* fx-ndis round 32: the kernel's control-device layer learns that a
+ * request's IRP completed (control_syscall.c wakes its waiters); absent in
+ * host models. */
+extern void ndis_nt_control_completed(void *context) __attribute__((weak));
 static int irp_finish(struct ndis_nt_services *s,int b,uint32_t irp)
 {
     struct ndis_nt_runtime *r=s->runtime;
@@ -1706,7 +1734,13 @@ static int irp_finish(struct ndis_nt_services *s,int b,uint32_t irp)
     if(user_iosb && !wr(s,user_iosb,iosb,8)) return 0;
     if(s->built[b].pnp) { s->pnp_call.status=iosb[0];s->pnp_call.information=iosb[1];s->pnp_call.done=true; }   /* round 25 */
     if(s->built[b].control) {                                            /* round 31: a control-device request */
-        s->control_call.status=iosb[0];s->control_call.information=iosb[1];s->control_call.done=true;s->control_call.irp=0;
+        for(unsigned i=0;i<NDIS_NT_CONTROL_CALLS;i++) {                  /* round 32: one of several */
+            struct ndis_nt_control_call *k=&s->control_call[i];
+            if(!k->live || k->done || k->irp!=irp) continue;
+            k->status=iosb[0];k->information=iosb[1];k->irp=0;
+            __atomic_store_n(&k->done,true,__ATOMIC_RELEASE);
+        }
+        if(ndis_nt_control_completed) ndis_nt_control_completed(s->context);
     }
     int32_t previous;
     if(user_event && !ndis_nt_event_set(r,user_event,1,&previous)) return 0;
@@ -1900,10 +1934,11 @@ static uint64_t irp_step(struct ndis_nt_services *s,int w,uint32_t arguments)
 static uint64_t irp_send(struct ndis_nt_services *s,uint32_t device,uint32_t irp,uint32_t arguments,bool request)
 {
     struct ndis_nt_runtime *r=s->runtime;
-    int b=built_index(s,irp),d=device_index(s,device);
+    int b=built_index(s,irp),d=device_index(s,device),member=member_pdo_of(s,device);
     if(b<0) return fault(s,"nt-irp-not-built");
-    /* Round 21: the file system's device (file objects) takes no IRP. */
-    if(!device || (device!=r->device_pdo && d<0 && (!s->fs_device || device!=s->fs_device)) || r->host->irql>2)
+    /* Round 21: the file system's device (file objects) takes no IRP.
+     * Round 32 (agent H): a team member's PDO is a PCI PDO too. */
+    if(!device || (device!=r->device_pdo && d<0 && member<0 && (!s->fs_device || device!=s->fs_device)) || r->host->irql>2)
         return fault(s,"nt-irp-device");
     if(completing_index(s,irp)>=0) return fault(s,"nt-irp-completion-reentry");
     uint8_t head[NDIS_NT_IRP];
@@ -1933,8 +1968,8 @@ static uint64_t irp_send(struct ndis_nt_services *s,uint32_t device,uint32_t irp
     /* Round 25: a NULL dispatch entry is IopInvalidDeviceRequest (ReactOS
      * 0.4.15 io/iomgr/driver.c): STATUS_INVALID_DEVICE_REQUEST, completed. */
     uint32_t status=pe_u32(head+0x18),information=pe_u32(head+0x1c);
-    if(device!=r->device_pdo) { status=0xc0000010u;information=0; }
-    else if(!pdo_dispatch(s,stack,&status,&information)) return fault(s,"nt-irp-buffer");
+    if(device!=r->device_pdo && member<0) { status=0xc0000010u;information=0; }
+    else if(!pdo_dispatch(s,stack,&status,&information,member)) return fault(s,"nt-irp-buffer");
     uint32_t iosb[2]={status,information};
     if(!wr(s,irp+0x18,iosb,8)) return fault(s,"nt-irp-status");
     /* The PDO completes it: IofCompleteRequest from its location. */
@@ -2139,11 +2174,11 @@ static uint32_t key_attributes(struct ndis_nt_services *s,uint32_t attributes,ch
     if(attrs[1]) { int root=key_index(s,attrs[1]);if(root<0) return 0xc0000008u;base=s->key[root].path; } /* STATUS_INVALID_HANDLE */
     return key_resolve(s,base,ansi,representable,path);
 }
-static uint32_t key_handle(struct ndis_nt_services *s,const char *path,uint32_t *handle)
+static uint32_t key_handle(struct ndis_nt_services *s,const char *path,uint32_t access,uint32_t *handle)
 {
     unsigned slot=0;while(slot<NDIS_NT_OBJECTS && s->key[slot].live) slot++;
     if(slot==NDIS_NT_OBJECTS || s->next_handle==UINT32_MAX) return 0xc000009au;
-    *handle=++s->next_handle;s->key[slot].value=*handle;s->key[slot].live=true;
+    *handle=++s->next_handle;s->key[slot].value=*handle;s->key[slot].access=access;s->key[slot].live=true;
     memcpy(s->key[slot].path,path,strlen(path)+1);return 0;
 }
 static uint64_t zw_open_key(struct ndis_nt_services *s,const uint32_t *a)
@@ -2153,7 +2188,7 @@ static uint64_t zw_open_key(struct ndis_nt_services *s,const uint32_t *a)
     uint32_t status=key_attributes(s,a[2],path,&faulted),handle=0;
     if(faulted) return fault(s,"nt-registry-arguments");
     if(!status && !key_exists(s,path)) status=NT_NAME_NOT_FOUND;
-    if(!status) status=key_handle(s,path,&handle);
+    if(!status) status=key_handle(s,path,a[1],&handle);
     if(!wr(s,a[0],&handle,4)) return fault(s,"nt-registry-output");
     return status;
 }
@@ -2189,7 +2224,7 @@ static uint64_t zw_create_key(struct ndis_nt_services *s,const uint32_t *a)
         else if(volatile_key && !key_volatile(s,path,NDIS_CONFIG_KEY_MARK)) status=0xc000009au;
         else { memcpy(s->created[slot].path,path,strlen(path)+1);s->created[slot].live=true;disposition=1; }
     }
-    if(!status) status=key_handle(s,path,&handle);
+    if(!status) status=key_handle(s,path,a[1],&handle);
     if(!wr(s,a[0],&handle,4) || (!status && a[6] && !wr(s,a[6],&disposition,4))) return fault(s,"nt-registry-output");
     return status;
 }
@@ -2562,13 +2597,64 @@ static uint32_t fs_device(struct ndis_nt_services *s)
  * ZwOpenFile's: the FILE_OBJECT (Type 5, Size 0x70, DeviceObject the file
  * system's) is made at the first reference, with one reference per call;
  * ObfDereferenceObject releases it. A type other than IoFileObjectType (or
- * NULL) is STATUS_OBJECT_TYPE_MISMATCH, an unknown handle (registry keys
- * included: no key object is modelled) STATUS_INVALID_HANDLE, *Object NULL. */
+ * NULL) is STATUS_OBJECT_TYPE_MISMATCH, an unknown handle
+ * STATUS_INVALID_HANDLE, *Object NULL.
+ * fx-ndis round 32 (agent G): ZwOpenKey/ZwCreateKey handles name key
+ * objects: ReactOS 0.4.15 ntoskrnl/include/internal/cm.h CM_KEY_BODY {Type
+ * CM_KEY_BODY_TYPE 'ky02', KeyControlBlock, NotifyBlock, ProcessID,
+ * KeyBodyList} (24 bytes, the x86 free-build layout; ReactOS's own
+ * KcbLocked flag is not part of it), made at the first reference (the
+ * KeyControlBlock is not modelled: NULL; ProcessID the System process, 4;
+ * KeyBodyList an empty list), one reference per call, the handle's granted
+ * access in HandleInformation. Its type is CmKeyObjectType, which no driver
+ * of the owner's pack imports (round 32 census): any non-NULL ObjectType is
+ * another type, STATUS_OBJECT_TYPE_MISMATCH, as ReactOS ob/obref.c
+ * ObReferenceObjectByHandle answers a type that is not the object's. */
+static uint64_t key_reference_by_handle(struct ndis_nt_services *s,const uint32_t *a,int k)
+{
+    struct ndis_nt_runtime *r=s->runtime;uint32_t none=0;
+    if(a[2]) return wr(s,a[4],&none,4)?0xc0000024u:fault(s,"nt-object-output");
+    int o=-1;
+    for(unsigned i=0;i<NDIS_NT_OBJECTS;i++) if(s->key_object[i].live && !s->key_object[i].closed && s->key_object[i].handle==a[0]) o=(int)i;
+    if(o<0) {
+        unsigned slot=0;while(slot<NDIS_NT_OBJECTS && s->key_object[slot].live) slot++;
+        uint32_t at=slot<NDIS_NT_OBJECTS?ndis_nt_pool(r,0,24,0x2079654bu):0;    /* 'Key ' */
+        if(!ndis_host_live(r->host)) return NDIS_NT_CANCELLED;
+        if(!at) return wr(s,a[4],&none,4)?NT_STATUS_INSUFFICIENT_RESOURCES:fault(s,"nt-object-output");
+        uint32_t body[6]={0x6b793032u,0,0,4,at+16,at+16};
+        if(!wr(s,at,body,sizeof(body))) return fault(s,"nt-object-write");
+        s->key_object[slot]=(__typeof__(s->key_object[0])){.address=at,.handle=a[0],.live=true};o=(int)slot;
+    }
+    if(s->key_object[o].references==UINT32_MAX) return fault(s,"nt-object-overflow");
+    s->key_object[o].references++;
+    uint32_t info[2]={0,s->key[k].access};
+    if(!wr(s,a[4],&s->key_object[o].address,4) || (a[5] && !wr(s,a[5],info,8))) return fault(s,"nt-object-output");
+    return 0;
+}
+/* A key object's last reference after its handle closed frees it. */
+static int key_object_release(struct ndis_nt_services *s,int o)
+{
+    s->key_object[o].live=false;return ndis_nt_free(s->runtime,s->key_object[o].address)?1:-1;
+}
+/* ObfDereferenceObject/ObfReferenceObject of a key object; as
+ * file_object_reference. */
+static int key_object_reference(struct ndis_nt_services *s,uint32_t object,bool add,uint32_t *count)
+{
+    int o=-1;for(unsigned i=0;i<NDIS_NT_OBJECTS;i++) if(s->key_object[i].live && s->key_object[i].address==object) o=(int)i;
+    if(o<0) return 0;
+    if(add) { if(s->key_object[o].references==UINT32_MAX) return -1;s->key_object[o].references++; }
+    else {
+        if(!s->key_object[o].references) return -1;
+        if(!--s->key_object[o].references && s->key_object[o].closed && key_object_release(s,o)<0) return -1;
+    }
+    *count=s->key_object[o].live?s->key_object[o].references:0;return 1;
+}
 static uint64_t ob_reference_by_handle(struct ndis_nt_services *s,const uint32_t *a)
 {
     struct ndis_nt_runtime *r=s->runtime;uint32_t none=0;
     if(r->host->irql>1 || !a[4]) return fault(s,"nt-object-reference-arguments");
     int h=-1;for(unsigned i=0;i<NDIS_NT_OBJECTS;i++) if(s->handle[i].live && s->handle[i].value==a[0]) h=(int)i;
+    if(h<0) for(unsigned i=0;i<NDIS_NT_OBJECTS;i++) if(s->key[i].live && s->key[i].value==a[0]) return key_reference_by_handle(s,a,(int)i);
     uint32_t status=h<0?0xc0000008u:a[2] && a[2]!=s->file_type?0xc0000024u:0;
     if(!status && !s->file_type) status=0xc0000024u;
     int f=-1;
@@ -2784,10 +2870,14 @@ static uint64_t io_device_property(struct ndis_nt_services *s,const uint32_t *a)
     if(a[0] && a[0]==s->child.pdo && a[0]==r->device_child) return child_property(s,a);   /* round 27 */
     /* Round 27: a device object without a devnode (NDIS's FDO, the file
      * system's, one a driver created: ReactOS "Only PDOs can call this"). */
-    if(a[0]!=r->device_pdo) return a[0] && (a[0]==r->device_fdo || a[0]==s->fs_device || device_index(s,a[0])>=0)?NT_STATUS_INVALID_DEVICE_REQUEST:
+    /* Round 32 (agent H): a team member's own PDO answers for its function. */
+    const int member=member_pdo_of(s,a[0]);
+    if(a[0]!=r->device_pdo && member<0) return a[0] && (a[0]==r->device_fdo || a[0]==s->fs_device || device_index(s,a[0])>=0)?NT_STATUS_INVALID_DEVICE_REQUEST:
                                                                                             fault(s,"nt-device-property-device");
+    const uint32_t pci_bus=member<0?s->pci_bus:s->member_pdo[member].bus,pci_slot=member<0?s->pci_slot:s->member_pdo[member].slot,
+                   pci_function=member<0?s->pci_function:s->member_pdo[member].function;
     uint8_t config[64]={0},out[1024];unsigned bytes=0;char text[96];
-    if(!s->pci || s->pci(s->context,false,0,config,64)!=64) return fault(s,"nt-device-property-config");
+    if(pdo_pci(s,member,false,0,config,64)!=64) return fault(s,"nt-device-property-config");
     unsigned vendor=pe_u16(config),device=pe_u16(config+2),revision=config[8],sub_vendor=pe_u16(config+0x2c),sub_id=pe_u16(config+0x2e);
     unsigned base=config[0xb],sub=config[0xa],prog=config[9];
     static const char net_guid[]="{4D36E972-E325-11CE-BFC1-08002BE10318}";
@@ -2819,10 +2909,11 @@ static uint64_t io_device_property(struct ndis_nt_services *s,const uint32_t *a)
     case 6:bytes=wide_ascii(out,0,net_guid,sizeof(out));break;
     case 7:case 10:case 11: {
         struct nt_text t={text,sizeof(text),0};
-        if(a[1]==7) { tx_s(&t,net_guid);tx_s(&t,"\\0000"); }
-        else if(a[1]==10) { tx_s(&t,"PCI bus ");tx_u(&t,s->pci_bus);tx_s(&t,", device ");tx_u(&t,s->pci_slot);
-                            tx_s(&t,", function ");tx_u(&t,s->pci_function); }
-        else { unsigned number=(unsigned)s->pci_bus*256u+s->pci_slot*8u+s->pci_function;tx_s(&t,"\\Device\\NTPNP_PCI");
+        /* Round 32 (agent H): every adapter its own driver key (a member: NNNN after the first adapter's). */
+        if(a[1]==7) { tx_s(&t,net_guid);tx_s(&t,"\\");tx_x(&t,member<0?0u:s->member_pdo[member].index+1u,4); }
+        else if(a[1]==10) { tx_s(&t,"PCI bus ");tx_u(&t,pci_bus);tx_s(&t,", device ");tx_u(&t,pci_slot);
+                            tx_s(&t,", function ");tx_u(&t,pci_function); }
+        else { unsigned number=(unsigned)pci_bus*256u+pci_slot*8u+pci_function;tx_s(&t,"\\Device\\NTPNP_PCI");
                for(unsigned d=1000;d;d/=10) { char c[2]={(char)('0'+number/d%10),0};tx_s(&t,c); } }
         bytes=wide_ascii(out,0,text,sizeof(out));break;
     }
@@ -2831,9 +2922,9 @@ static uint64_t io_device_property(struct ndis_nt_services *s,const uint32_t *a)
         memcpy(out,pci,16);bytes=16;break;
     }
     case 13:pe_put32(out,5);bytes=4;break;                              /* PCIBus */
-    case 14:pe_put32(out,s->pci_bus);bytes=4;break;
+    case 14:pe_put32(out,pci_bus);bytes=4;break;
     case 15:bytes=wide_ascii(out,0,"PCI",sizeof(out));break;
-    case 16:pe_put32(out,(uint32_t)s->pci_slot<<16|s->pci_function);bytes=4;break;
+    case 16:pe_put32(out,pci_slot<<16|pci_function);bytes=4;break;
     case 18:pe_put32(out,0);bytes=4;break;                              /* InstallStateInstalled */
     case 19:pe_put32(out,1);bytes=4;break;                              /* CM_REMOVAL_POLICY_EXPECT_NO_REMOVAL */
     case 8:case 9:case 17:return 0xc0000034u;                           /* Manufacturer, FriendlyName, UINumber */
@@ -2941,7 +3032,7 @@ static uint64_t get_dma_adapter(struct ndis_nt_services *s,const uint32_t *a)
     struct ndis_nt_runtime *r=s->runtime;uint8_t d[40];
     if(r->host->irql || !a[1] || !a[2] || !rd(s,a[1],d,sizeof(d))) return fault(s,"nt-dma-arguments");
     const uint32_t version=pe_u32(d),maximum=pe_u32(d+32)&0x7fffffffu;
-    if(!a[0] || a[0]!=r->device_pdo) {
+    if(!a[0] || (a[0]!=r->device_pdo && member_pdo_of(s,a[0])<0)) {               /* round 32: a member's PDO too */
         if(s->debug) s->debug(s->context,"IoGetDmaAdapter: not the PCI device's PDO");
         return 0;
     }
@@ -3537,6 +3628,38 @@ static int device_reference(struct ndis_nt_services *s,uint32_t device,bool add,
     if(!references && d>=0 && s->device[d].delete_pending && !device_free(s,d)) return -1;
     *count=references;return 1;
 }
+/* fx-ndis round 32 (agent G): nt_services.h ndis_nt_driver_devices /
+ * _forget / ndis_nt_pending_operations. */
+unsigned ndis_nt_driver_devices(struct ndis_nt_services *s,uint32_t driver,bool busy)
+{
+    unsigned count=0;
+    if(!s || !driver) return 0;
+    for(unsigned i=0;i<NDIS_NT_DEVICES;i++) {
+        if(!s->device[i].live || s->device[i].driver!=driver) continue;
+        uint32_t references=0,above=0;
+        /* An unreadable record counts as busy: the image is not released under it. */
+        if(busy && s->runtime && rd(s,s->device[i].address+4,&references,4) && rd(s,s->device[i].address+0x10,&above,4) &&
+           !references && !above) continue;
+        count++;
+    }
+    return count;
+}
+int ndis_nt_driver_forget(struct ndis_nt_services *s,uint32_t driver)
+{
+    if(!s || !driver || ndis_nt_driver_devices(s,driver,false)) return 0;
+    for(unsigned i=0;i<NDIS_NT_DRIVERS;i++) if(s->driver[i]==driver) s->driver[i]=0;
+    return 1;
+}
+int ndis_nt_pending_operations(struct ndis_nt_services *s,uint32_t base,uint32_t bytes,const char **what,uint32_t *address)
+{
+    if(!s || !s->runtime || !what || !address) return 0;
+    const int kind=ndis_nt_pending_in(s->runtime,base,bytes,what,address);
+    if(kind) return kind;
+    for(unsigned i=0;i<NDIS_NT_OBJECTS;i++) if(s->pnp[i].live && s->pnp[i].callback>=base && s->pnp[i].callback-base<bytes) {
+        *what="PnP notification";*address=s->pnp[i].callback;return 2;
+    }
+    return 0;
+}
 static uint64_t io_attached_reference(struct ndis_nt_services *s,uint32_t device)
 {
     uint32_t top=attached_top(s,device),count;
@@ -3662,6 +3785,12 @@ static uint64_t io_invalidate_relations(struct ndis_nt_services *s,const uint32_
 {
     if(!device_known(s,a[0]) || a[1]>6 || s->runtime->host->irql>2) return fault(s,"nt-relations");
     s->relations|=1u<<a[1];
+    if(!a[1] && !s->relations_all) {                                    /* round 32 (agent H): BusRelations, by device */
+        bool kept=false;
+        for(unsigned i=0;i<s->relations_devices;i++) kept=kept || s->relations_device[i]==a[0];
+        if(!kept && s->relations_devices<NDIS_NT_INVALIDATED) s->relations_device[s->relations_devices++]=a[0];
+        else if(!kept) s->relations_all=true;
+    }
     if(s->invalidate) s->invalidate(s->context,a[0],a[1]);
     return 0;
 }
@@ -3670,10 +3799,10 @@ static uint64_t io_invalidate_relations(struct ndis_nt_services *s,const uint32_
  * PoSetPowerState; ReactOS 0.4.15 returns D0/S0 without recording). */
 static uint64_t po_set_state(struct ndis_nt_services *s,const uint32_t *a)
 {
-    int d=device_index(s,a[0]);
-    if(a[1]>1 || s->runtime->host->irql>2 || (d<0 && a[0]!=s->runtime->device_pdo && a[0]!=s->runtime->device_fdo))
+    int d=device_index(s,a[0]),member=member_pdo_of(s,a[0]);
+    if(a[1]>1 || s->runtime->host->irql>2 || (d<0 && member<0 && a[0]!=s->runtime->device_pdo && a[0]!=s->runtime->device_fdo))
         return fault(s,"nt-power-state");
-    uint32_t *state=d>=0?&s->device[d].power[a[1]]:&s->pdo_power[a[1]];
+    uint32_t *state=d>=0?&s->device[d].power[a[1]]:member>=0?&s->member_pdo[member].power[a[1]]:&s->pdo_power[a[1]];
     if(!*state) *state=1;
     uint32_t previous=*state;*state=a[2];return previous;
 }
@@ -3799,7 +3928,17 @@ uint64_t ndis_nt_service(struct ndis_nt_services *s,uint32_t op,uint32_t argumen
     case 16: {
         if(r->host->irql) return fault(s,"nt-file-irql");
         for(unsigned i=0;i<NDIS_NT_OBJECTS;i++) if(s->handle[i].live && s->handle[i].value==a[0]) { s->handle[i].live=false;return 0; }
-        for(unsigned i=0;i<NDIS_NT_OBJECTS;i++) if(s->key[i].live && s->key[i].value==a[0]) { s->key[i].live=false;return 0; }
+        for(unsigned i=0;i<NDIS_NT_OBJECTS;i++) if(s->key[i].live && s->key[i].value==a[0]) {
+            s->key[i].live=false;
+            /* Round 32 (agent G): its key object, if one was referenced,
+             * stays while references remain (ObpCloseHandle drops the
+             * handle's own reference only). */
+            for(unsigned o=0;o<NDIS_NT_OBJECTS;o++) if(s->key_object[o].live && !s->key_object[o].closed && s->key_object[o].handle==a[0]) {
+                s->key_object[o].closed=true;
+                if(!s->key_object[o].references && key_object_release(s,(int)o)<0) return NDIS_NT_INVALID;
+            }
+            return 0;
+        }
         int section=section_index(s,a[0]); /* views outlive their section handle */
         if(section>=0) { s->section[section].live=false;return 0; }
         return 0xc0000008u;
@@ -3890,6 +4029,9 @@ uint64_t ndis_nt_service(struct ndis_nt_services *s,uint32_t op,uint32_t argumen
         uint32_t count;int file=file_object_reference(s,a[0],op==45,&count); /* round 21: FILE_OBJECTs */
         if(file<0) return fault(s,"nt-file-object-count");
         if(file) return count;
+        int key=key_object_reference(s,a[0],op==45,&count);                 /* round 32 (agent G): key objects */
+        if(key<0) return fault(s,"nt-key-object-count");
+        if(key) return count;
         int device=device_reference(s,a[0],op==45,&count);                  /* round 23: DEVICE_OBJECTs */
         if(device<0) return fault(s,"nt-device-object-count");
         if(device) return count;
@@ -4172,7 +4314,7 @@ int ndis_nt_pnp_begin(struct ndis_nt_services *s,uint32_t device,uint8_t major,u
     uint32_t status=0xc0000010u,information=0;                           /* IopInvalidDeviceRequest */
     if(target==r->device_pdo) {
         status=0xc00000bbu;
-        if(!pdo_dispatch(s,stack,&status,&information)) { (void)fault(s,"nt-pnp-pdo");return 0; }
+        if(!pdo_dispatch(s,stack,&status,&information,-1)) { (void)fault(s,"nt-pnp-pdo");return 0; }
     }
     if(!pnp_complete_here(s,irp,location,status,information)) { (void)fault(s,"nt-pnp-complete");return 0; }
     s->pnp_call.irp=0;return 1;                                               /* answered: the IoStatusBlock is the result */
@@ -4332,12 +4474,13 @@ void ndis_nt_services_stop(struct ndis_nt_services *s)
 {
     if(!s) return;
     for(unsigned i=0;i<NDIS_NT_SECTIONS;i++) s->section[i].live=false;
-    for(unsigned i=0;i<NDIS_NT_OBJECTS;i++) s->built[i].live=s->key[i].live=false; /* pool records, freed with the pool */
+    for(unsigned i=0;i<NDIS_NT_OBJECTS;i++) s->built[i].live=s->key[i].live=s->key_object[i].live=false; /* pool records, freed with the pool */
     for(unsigned i=0;i<NDIS_NT_COMPLETING;i++) s->completing[i].live=s->dma_call[i].live=false;
     s->pnp_call.live=false;                                              /* round 25: the PnP IRP is pool */
     /* Round 31: control devices, their opens and request are host pool. */
     memset(s->control,0,sizeof(s->control));memset(s->control_open,0,sizeof(s->control_open));
-    memset(&s->control_call,0,sizeof(s->control_call));
+    memset(s->control_call,0,sizeof(s->control_call));
+    if(ndis_nt_control_completed) ndis_nt_control_completed(s->context);   /* round 32: their waiters see the host gone */
     /* Round 23: the interrupt object, DMA adapters, scatter/gather lists and
      * query blocks are host pool, released with it; the native owner drains
      * and unbinds the line when the host stops. Created keys hold no value. */
@@ -4533,13 +4676,13 @@ static int control_release_open(struct ndis_nt_services *s,unsigned o)
     if(c->deleted && !ndis_nt_control_opens(s,ci)) memset(c,0,sizeof(*c));
     return 1;
 }
-static void control_stage_free(struct ndis_nt_services *s)
+static void control_stage_free(struct ndis_nt_services *s,struct ndis_nt_control_call *k)
 {
     struct ndis_nt_runtime *r=s->runtime;
-    if(s->control_call.mdl) (void)ndis_nt_free_mdl(r,s->control_call.mdl);
-    if(s->control_call.system) ndis_nt_host_free(r,s->control_call.system);
-    if(s->control_call.stage) ndis_nt_host_free(r,s->control_call.stage);
-    s->control_call.mdl=s->control_call.system=s->control_call.stage=0;
+    if(k->mdl) (void)ndis_nt_free_mdl(r,k->mdl);
+    if(k->system) ndis_nt_host_free(r,k->system);
+    if(k->stage) ndis_nt_host_free(r,k->stage);
+    k->mdl=k->system=k->stage=0;
 }
 /* A zeroed host-pool block holding bytes of data (NULL: zeros). */
 static uint32_t control_block(struct ndis_nt_services *s,uint32_t bytes,const void *data,uint32_t data_bytes)
@@ -4559,18 +4702,24 @@ static uint32_t control_block(struct ndis_nt_services *s,uint32_t bytes,const vo
 static int control_fault(struct ndis_nt_services *s,const char *why) { (void)fault(s,why);return 0; }
 /* The kernel's answer without a dispatch routine (NdisGenericIrpHandler on a
  * NULL entry, or no memory for the request): the request is complete. */
-static int control_answer(struct ndis_nt_services *s,uint32_t status)
+static int control_answer(struct ndis_nt_control_call *k,uint32_t status)
 {
-    s->control_call.status=status;s->control_call.information=0;s->control_call.done=true;s->control_call.dispatched=false;
+    k->status=status;k->information=0;k->dispatched=false;
+    __atomic_store_n(&k->done,true,__ATOMIC_RELEASE);
     return 1;
 }
+static struct ndis_nt_control_call *control_call_at(const struct ndis_nt_services *s,unsigned call)
+{ return call<NDIS_NT_CONTROL_CALLS && s->control_call[call].live?(struct ndis_nt_control_call *)&s->control_call[call]:0; }
 int ndis_nt_control_begin(struct ndis_nt_services *s,const struct ndis_nt_control_request *q,unsigned *open,
-                          uint32_t *routine,uint32_t args[2])
+                          unsigned *call,uint32_t *routine,uint32_t args[2])
 {
-    if(!s || !s->runtime || !q || !open || !routine || !args) return 0;
+    if(!s || !s->runtime || !q || !open || !call || !routine || !args) return 0;
     struct ndis_nt_runtime *r=s->runtime;
-    *routine=0;args[0]=args[1]=0;
-    if(s->control_call.live || r->host->irql || !ndis_host_live(r->host)) return 0;
+    *routine=0;args[0]=args[1]=0;*call=NDIS_NT_CONTROL_CALLS;
+    if(!ndis_host_live(r->host)) return 0;
+    /* The request is built from the kernel; the host pool serves it at any
+     * IRQL up to DISPATCH_LEVEL (an ISR in progress: try again). */
+    if(r->host->irql>2) return 3;
     const uint8_t major=q->major;
     if(major!=NDIS_NT_IRP_MJ_CREATE && major!=NDIS_NT_IRP_MJ_CLOSE && major!=NDIS_NT_IRP_MJ_DEVICE_CONTROL &&
        major!=NDIS_NT_IRP_MJ_CLEANUP) return 0;
@@ -4585,86 +4734,99 @@ int ndis_nt_control_begin(struct ndis_nt_services *s,const struct ndis_nt_contro
         o=q->open;
         if(o>=NDIS_NT_CONTROL_OPENS || !s->control_open[o].live) return 0;
         ci=s->control_open[o].control;
+        /* IRP_MJ_CLOSE goes when the file object's last reference does
+         * (ReactOS 0.4.15 io/iomgr/file.c IopDeleteFile): every IRP on it
+         * holds one, so none may be in progress (a completed request whose
+         * results wait for their reader holds none). */
+        if(major==NDIS_NT_IRP_MJ_CLOSE)
+            for(unsigned i=0;i<NDIS_NT_CONTROL_CALLS;i++)
+                if(s->control_call[i].live && s->control_call[i].open==o && !s->control_call[i].done) return 0;
     }
+    unsigned slot=0;while(slot<NDIS_NT_CONTROL_CALLS && s->control_call[slot].live) slot++;
+    if(slot==NDIS_NT_CONTROL_CALLS) return 2;
     struct ndis_nt_control *c=&s->control[ci];
-    memset(&s->control_call,0,sizeof(s->control_call));
-    s->control_call.live=true;s->control_call.control=(uint8_t)ci;s->control_call.major=major;
-    s->control_call.input_bytes=q->input_bytes;s->control_call.output_bytes=q->output_bytes;
-    s->control_call.method=major==NDIS_NT_IRP_MJ_DEVICE_CONTROL?(uint8_t)(q->code&3u):0;
+    struct ndis_nt_control_call *k=&s->control_call[slot];
+    memset(k,0,sizeof(*k));
+    k->live=true;k->control=(uint8_t)ci;k->major=major;
+    k->input_bytes=q->input_bytes;k->output_bytes=q->output_bytes;
+    k->method=major==NDIS_NT_IRP_MJ_DEVICE_CONTROL?(uint8_t)(q->code&3u):0;
+    *call=slot;
     if(major==NDIS_NT_IRP_MJ_CREATE) {
-        if(o==NDIS_NT_CONTROL_OPENS) { s->control_call.open=NDIS_NT_CONTROL_OPENS;return control_answer(s,NT_STATUS_INSUFFICIENT_RESOURCES); }
+        if(o==NDIS_NT_CONTROL_OPENS) { k->open=NDIS_NT_CONTROL_OPENS;return control_answer(k,NT_STATUS_INSUFFICIENT_RESOURCES); }
         /* IopParseDevice: the FILE_OBJECT (Type 5, Size 0x70, its device, the
-         * access granted and the sharing asked, FO_SYNCHRONOUS_IO, the Lock
-         * synchronization and Event notification events, both not
-         * signalled), the IO_SECURITY_CONTEXT {SecurityQos, AccessState,
-         * DesiredAccess, FullCreateOptions} and a reference on the device. */
+         * access granted and the sharing asked, FO_SYNCHRONOUS_IO unless the
+         * caller asked for overlapped I/O, the Lock synchronization and
+         * Event notification events, both not signalled), the
+         * IO_SECURITY_CONTEXT {SecurityQos, AccessState, DesiredAccess,
+         * FullCreateOptions} and a reference on the device. */
         uint32_t count;
         uint32_t file=control_block(s,NT_FILE_OBJECT,0,0),security=file?control_block(s,16,0,0):0;
-        if(!ndis_host_live(r->host)) return 0;
+        if(!ndis_host_live(r->host)) { memset(k,0,sizeof(*k));return 0; }
         if(!file || !security) {
             if(file) ndis_nt_host_free(r,file);
-            s->control_call.open=NDIS_NT_CONTROL_OPENS;return control_answer(s,NT_STATUS_INSUFFICIENT_RESOURCES);
+            k->open=NDIS_NT_CONTROL_OPENS;return control_answer(k,NT_STATUS_INSUFFICIENT_RESOURCES);
         }
         const uint32_t a=q->access;
         const bool all=(a&0x10000000u)!=0,read=all || (a&0x80000001u),write=all || (a&0x40000006u),erase=all || (a&0x00010000u);
         uint8_t f[NT_FILE_OBJECT]={0};
         pe_put16(f,5);pe_put16(f+2,NT_FILE_OBJECT);pe_put32(f+4,c->device);
         f[0x26]=read;f[0x27]=write;f[0x28]=erase;f[0x29]=(q->share&1u)!=0;f[0x2a]=(q->share&2u)!=0;f[0x2b]=(q->share&4u)!=0;
-        pe_put32(f+0x2c,0x2u);                                            /* FO_SYNCHRONOUS_IO */
+        pe_put32(f+0x2c,q->overlapped?0u:0x2u);                          /* FO_SYNCHRONOUS_IO */
         f[0x4c]=1;f[0x4e]=4;pe_put32(f+0x54,file+0x54);pe_put32(f+0x58,file+0x54);
         f[0x5c]=0;f[0x5e]=4;pe_put32(f+0x64,file+0x64);pe_put32(f+0x68,file+0x64);
         uint32_t context[4]={0,0,a,0};
-        if(!wr(s,file,f,sizeof(f)) || !wr(s,security,context,sizeof(context))) return control_fault(s,"nt-control-file");
-        if(device_reference(s,c->device,true,&count)!=1) return control_fault(s,"nt-control-reference");
+        if(!wr(s,file,f,sizeof(f)) || !wr(s,security,context,sizeof(context))) { memset(k,0,sizeof(*k));return control_fault(s,"nt-control-file"); }
+        if(device_reference(s,c->device,true,&count)!=1) { memset(k,0,sizeof(*k));return control_fault(s,"nt-control-reference"); }
         s->control_open[o]=(__typeof__(s->control_open[0])){.file=file,.security=security,.control=(uint8_t)ci,.live=true};
     }
-    s->control_call.open=o;*open=o;
+    k->open=o;*open=o;
     const uint32_t file=s->control_open[o].file;
     uint8_t stacks=0;
     if(!rd(s,c->device+0x30,&stacks,1) || !stacks || stacks>8) return control_fault(s,"nt-control-stack-size");
     const uint32_t dispatch=c->major[major];
-    if(!dispatch) return control_answer(s,NT_STATUS_INVALID_DEVICE_REQUEST);   /* NdisGenericIrpHandler */
+    if(!dispatch) return control_answer(k,NT_STATUS_INVALID_DEVICE_REQUEST);   /* NdisGenericIrpHandler */
     if(!dispatch_routine(s,dispatch)) return control_fault(s,"nt-control-dispatch-routine");
     /* The buffers by TransferType, staged in host pool. */
     uint32_t flags=0,system=0,stage=0,mdl=0,user=0,type3=0;
     const uint32_t in=q->input_bytes,out=q->output_bytes;
     if(major==NDIS_NT_IRP_MJ_DEVICE_CONTROL) {
-        const uint8_t method=s->control_call.method;
+        const uint8_t method=k->method;
         if(method==0) {                                                   /* METHOD_BUFFERED */
             const uint32_t n=in>out?in:out;
             if(n) {
                 system=control_block(s,n,q->input,in);
-                if(!system) return ndis_host_live(r->host)?control_answer(s,NT_STATUS_INSUFFICIENT_RESOURCES):0;
+                if(!system) return ndis_host_live(r->host)?control_answer(k,NT_STATUS_INSUFFICIENT_RESOURCES):0;
                 flags=0x30u|(out?0x40u:0);                               /* IRP_BUFFERED_IO|IRP_DEALLOCATE_BUFFER|IRP_INPUT_OPERATION */
             }
         } else {
             if(in) {
                 system=control_block(s,in,q->input,in);
-                if(!system) return ndis_host_live(r->host)?control_answer(s,NT_STATUS_INSUFFICIENT_RESOURCES):0;
+                if(!system) return ndis_host_live(r->host)?control_answer(k,NT_STATUS_INSUFFICIENT_RESOURCES):0;
                 if(method!=3) flags=0x30u;
             }
             if(out) {
                 stage=control_block(s,out,q->output,q->output?out:0);
                 if(stage && method!=3) mdl=ndis_nt_mdl(r,stage,out);
                 if(!stage || (method!=3 && !mdl)) {
-                    s->control_call.system=system;s->control_call.stage=stage;control_stage_free(s);
-                    return ndis_host_live(r->host)?control_answer(s,NT_STATUS_INSUFFICIENT_RESOURCES):0;
+                    k->system=system;k->stage=stage;control_stage_free(s,k);
+                    return ndis_host_live(r->host)?control_answer(k,NT_STATUS_INSUFFICIENT_RESOURCES):0;
                 }
             }
-            if(method==3) { type3=system;user=stage;system=0;s->control_call.system=type3; }
+            if(method==3) { type3=system;user=stage;system=0;k->system=type3; }
         }
     }
-    if(!s->control_call.system) s->control_call.system=system;
-    s->control_call.stage=stage;s->control_call.mdl=mdl;
+    if(!k->system) k->system=system;
+    k->stage=stage;k->mdl=mdl;
     unsigned b=0;
     const uint32_t irp=irp_new(s,stacks,&b);
     if(!ndis_host_live(r->host)) return 0;
-    if(!irp) { control_stage_free(s);return control_answer(s,NT_STATUS_INSUFFICIENT_RESOURCES); }
-    s->built[b].control=true;s->control_call.irp=irp;
+    if(!irp) { control_stage_free(s,k);return control_answer(k,NT_STATUS_INSUFFICIENT_RESOURCES); }
+    s->built[b].control=true;k->irp=irp;
     uint8_t head[NDIS_NT_IRP],stack[NDIS_NT_STACK_LOCATION]={0};
     if(!rd(s,irp,head,NDIS_NT_IRP)) return control_fault(s,"nt-control-irp");
     if(major==NDIS_NT_IRP_MJ_CREATE) flags|=0x84u;                       /* IRP_CREATE_OPERATION|IRP_SYNCHRONOUS_API */
     if(major==NDIS_NT_IRP_MJ_CLOSE) flags|=0x404u;                       /* IRP_CLOSE_OPERATION|IRP_SYNCHRONOUS_API */
+    if(major==NDIS_NT_IRP_MJ_CLEANUP) flags|=0x404u;                     /* IopCloseFile: the same flags */
     pe_put32(head+4,mdl);pe_put32(head+8,flags);pe_put32(head+0xc,system);head[0x20]=1;   /* RequestorMode UserMode */
     pe_put32(head+0x3c,user);pe_put32(head+0x64,file);                   /* UserBuffer, Tail.Overlay.OriginalFileObject */
     const uint8_t location=stacks;const uint32_t at=irp+NDIS_NT_IRP+(location-1u)*NDIS_NT_STACK_LOCATION;
@@ -4672,45 +4834,108 @@ int ndis_nt_control_begin(struct ndis_nt_services *s,const struct ndis_nt_contro
     stack[0]=major;
     if(major==NDIS_NT_IRP_MJ_CREATE) {
         pe_put32(stack+4,s->control_open[o].security);
-        pe_put32(stack+8,(1u<<24)|0x60u);                                 /* FILE_OPEN, FILE_NON_DIRECTORY_FILE|FILE_SYNCHRONOUS_IO_NONALERT */
+        /* FILE_OPEN, FILE_NON_DIRECTORY_FILE and, for a synchronous open,
+         * FILE_SYNCHRONOUS_IO_NONALERT (kernelbase CreateFile). */
+        pe_put32(stack+8,(1u<<24)|(q->overlapped?0x40u:0x60u));
         pe_put16(stack+0xc,0x80u);pe_put16(stack+0xe,(uint16_t)(q->share&7u));
     } else if(major==NDIS_NT_IRP_MJ_DEVICE_CONTROL) {
         pe_put32(stack+4,out);pe_put32(stack+8,in);pe_put32(stack+0xc,q->code);pe_put32(stack+0x10,type3);
     }
     pe_put32(stack+0x14,c->device);pe_put32(stack+0x18,file);
     if(!wr(s,irp,head,NDIS_NT_IRP) || !wr(s,at,stack,sizeof(stack))) return control_fault(s,"nt-control-irp");
-    s->control_call.dispatched=true;
+    k->dispatched=true;
     *routine=dispatch;args[0]=c->device;args[1]=irp;return 1;
 }
-int ndis_nt_control_end(struct ndis_nt_services *s,uint32_t returned,uint32_t *status,uint32_t *information,
+int ndis_nt_control_done(const struct ndis_nt_services *s,unsigned call)
+{
+    const struct ndis_nt_control_call *k=s?control_call_at(s,call):0;
+    if(!k) return -1;
+    return !k->cancel && __atomic_load_n(&k->done,__ATOMIC_ACQUIRE)?1:0;
+}
+int ndis_nt_control_end(struct ndis_nt_services *s,unsigned call,uint32_t returned,uint32_t *status,uint32_t *information,
                         void *output,uint32_t output_capacity,uint32_t *output_bytes)
 {
     if(!s || !s->runtime || !status || !information || !output_bytes) return -1;
     *status=*information=*output_bytes=0;
-    if(!s->control_call.live) return -1;
-    if(!s->control_call.done) {
+    struct ndis_nt_control_call *k=control_call_at(s,call);
+    if(!k) return -1;
+    if(k->cancel) return 0;                  /* the I/O manager's cancel routine call has not returned */
+    if(!__atomic_load_n(&k->done,__ATOMIC_ACQUIRE)) {
         if(returned==NDIS_NT_PENDING) return 0;
         (void)fault(s,"nt-control-irp-not-completed");return -1;
     }
     /* The caller sees the dispatch routine's status unless it pended (then
      * the IoStatusBlock's, as NtDeviceIoControlFile waits for it). */
-    const uint32_t iosb=s->control_call.status;
-    *status=(s->control_call.dispatched && returned!=NDIS_NT_PENDING)?returned:iosb;
-    *information=s->control_call.information;
+    const uint32_t iosb=k->status;
+    *status=(k->dispatched && returned!=NDIS_NT_PENDING)?returned:iosb;
+    *information=k->information;
     uint32_t copy=0,from=0;
-    if(s->control_call.major==NDIS_NT_IRP_MJ_DEVICE_CONTROL && s->control_call.dispatched) {
-        const uint8_t method=s->control_call.method;const uint32_t out=s->control_call.output_bytes;
-        if(method==0 && !nt_error(iosb)) { copy=*information<out?*information:out;from=s->control_call.system; }
-        else if(method==2 || method==3) { copy=out;from=s->control_call.stage; }
+    if(k->major==NDIS_NT_IRP_MJ_DEVICE_CONTROL && k->dispatched) {
+        const uint8_t method=k->method;const uint32_t out=k->output_bytes;
+        if(method==0 && !nt_error(iosb)) { copy=*information<out?*information:out;from=k->system; }
+        else if(method==2 || method==3) { copy=out;from=k->stage; }
         if(copy>output_capacity) copy=output_capacity;
         if(copy && (!output || !from || !rd(s,from,output,copy))) { (void)fault(s,"nt-control-output");return -1; }
     }
     *output_bytes=copy;
-    control_stage_free(s);
-    const uint8_t major=s->control_call.major;const unsigned o=s->control_call.open;
+    control_stage_free(s,k);
+    const uint8_t major=k->major;const unsigned o=k->open;
     const bool failed_create=major==NDIS_NT_IRP_MJ_CREATE && (int32_t)*status<0;
-    memset(&s->control_call,0,sizeof(s->control_call));
+    memset(k,0,sizeof(*k));
     if(o<NDIS_NT_CONTROL_OPENS && s->control_open[o].live && (failed_create || major==NDIS_NT_IRP_MJ_CLOSE) &&
        !control_release_open(s,o)) { (void)fault(s,"nt-control-release");return -1; }
+    return 1;
+}
+/* ---- fx-ndis round 32 (lead decision 2): the I/O manager's IoCancelIrp of
+ * a control request (NtCancelIoFile for CancelIo/CancelIoEx, IoCancelThreadIo
+ * when the issuing thread or process ends). ReactOS 0.4.15 ntoskrnl/io/iomgr/
+ * irp.c IoCancelIrp: under the cancel spin lock Irp->Cancel = TRUE and
+ * CancelRoutine exchanged with NULL; a routine of an IRP already completed
+ * is CANCEL_STATE_IN_COMPLETED_IRP; otherwise CancelIrql records the IRQL the
+ * lock was acquired from (APC_LEVEL: file.c NtCancelIoFile and irp.c
+ * IoCancelThreadIo raise to it first) and CancelRoutine(DeviceObject of the
+ * current location, Irp) runs holding the lock, which it releases with
+ * IoReleaseCancelSpinLock(Irp->CancelIrql). Without a routine the lock is
+ * released and the IRP stays with its driver, Cancel set (the driver's
+ * queueing logic sees it). */
+int ndis_nt_control_cancel(struct ndis_nt_services *s,unsigned call,uint32_t *routine,uint32_t args[2])
+{
+    if(!s || !s->runtime || !routine || !args) return -1;
+    *routine=0;args[0]=args[1]=0;
+    struct ndis_nt_control_call *k=control_call_at(s,call);
+    if(!k || k->cancel || !ndis_host_live(s->runtime->host)) return -1;
+    if(__atomic_load_n(&k->done,__ATOMIC_ACQUIRE) || !k->dispatched || !k->irp) return 0;
+    if(s->cancel_lock) return 2;
+    const uint32_t irp=k->irp;
+    uint32_t handler=0,zero=0;uint8_t cancel=1,apc=1,head[NDIS_NT_IRP];
+    if(built_index(s,irp)<0) { (void)fault(s,"nt-control-cancel-irp");return -1; }
+    if(!wr(s,irp+0x24,&cancel,1) || !rd(s,irp+0x38,&handler,4) || !wr(s,irp+0x38,&zero,4) || !rd(s,irp,head,NDIS_NT_IRP))
+        { (void)fault(s,"nt-control-cancel");return -1; }
+    if(!handler) return 0;
+    if(head[0x23]>head[0x22]+1u || head[0x23]<1) { (void)fault(s,"nt-irp-cancel-completed");return -1; }
+    uint32_t device=0;
+    if(!wr(s,irp+0x25,&apc,1) || !rd(s,pe_u32(head+0x60)+0x14,&device,4)) { (void)fault(s,"nt-control-cancel");return -1; }
+    if(!ntimage_executable(s->runtime->host->image,handler)) { (void)fault(s,"nt-control-cancel-routine");return -1; }
+    k->cancel=true;k->cancel_token=0;
+    *routine=handler;args[0]=device;args[1]=irp;return 1;
+}
+int ndis_nt_control_cancel_queued(struct ndis_nt_services *s,unsigned call,uint32_t token)
+{
+    struct ndis_nt_control_call *k=s && s->runtime?control_call_at(s,call):0;
+    if(!k || !k->cancel || k->cancel_token || !token) return 0;
+    if(!ndis_nt_call_raised(s->runtime,token,1,2,&s->cancel_lock)) return 0;
+    k->cancel_token=token;return 1;
+}
+int ndis_nt_control_cancel_end(struct ndis_nt_services *s,unsigned call)
+{
+    struct ndis_nt_control_call *k=s && s->runtime?control_call_at(s,call):0;
+    if(!k || !k->cancel) return -1;
+    bool started=false,conflict=false;
+    ndis_nt_call_raised_end(s->runtime,k->cancel_token,&started,&conflict);
+    k->cancel=false;k->cancel_token=0;
+    /* "A Cancel routine cannot be holding the system cancel spin lock when
+     * it returns control" (Microsoft, Implementing a Cancel Routine). */
+    if(!started || conflict) { (void)fault(s,"nt-control-cancel-start");return -1; }
+    if(s->cancel_lock) { (void)fault(s,"nt-cancel-lock-kept");return -1; }
     return 1;
 }

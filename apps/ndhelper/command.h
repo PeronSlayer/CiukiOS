@@ -32,6 +32,16 @@
  * ("{XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX}"); LIST: the Win32 path of the
  * component list (netcfg_list.h). notify runs the installation sequence,
  * unnotify the removal (netcfg.h).
+ *
+ * fx-ndis round 32: the same object for the Network control panel's
+ * Properties and for Device Manager's removal of a component it installed:
+ *
+ *   ndhelper.exe properties TOKEN DLL CLSID LIST [ADAPTER]
+ *   ndhelper.exe deinstall TOKEN DLL CLSID LIST COMPONENT
+ *
+ * ADAPTER: the instance GUID of the adapter whose LAN connection the pages
+ * are shown for (optional); COMPONENT: the instance GUID of the component
+ * (a virtual adapter of the list) being removed.
  * SPDX-License-Identifier: GPL-2.0-only */
 #ifndef CIUKI_NDHELPER_COMMAND_H
 #define CIUKI_NDHELPER_COMMAND_H
@@ -49,9 +59,11 @@ struct ndh_command {
     unsigned count, removal;
     char dll[NDH_HELPERS][NDH_PATH], entry[NDH_HELPERS][NDH_ENTRY];
     uint32_t phase[NDH_HELPERS];                  /* NDP_HELPER_* bits, 1-3 */
-    /* Round 31: 1 notify, 2 unnotify (dll[0], count 1); 0 a co-installer run. */
+    /* Round 31: 1 notify, 2 unnotify (dll[0], count 1); 0 a co-installer run.
+     * Round 32: 3 properties (target: the adapter GUID or empty), 4
+     * deinstall (target: the component GUID). */
     unsigned notify;
-    char clsid[40], list[NDH_PATH];
+    char clsid[40], list[NDH_PATH], target[40];
 };
 /* Parse a whole command line (its first argument is the program). 0, or a
  * nonzero NDH_BAD_* reason; the record is complete only on 0. */

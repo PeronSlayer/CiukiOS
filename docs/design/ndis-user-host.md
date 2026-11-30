@@ -2469,3 +2469,518 @@ the bytes written, an NT_ERROR status as RtlNtStatusToDosError's error (STATUS_B
 ERROR_MORE_DATA and the partial data); with an OVERLAPPED the result is stored in it and its event set (the
 request completed synchronously; ERROR_IO_PENDING is never returned). `CloseHandle` → CLOSE (the handle goes
 whatever the driver answers). Test: `tests/host/ndis/ndisdev_test.c` (`test_ndisdev.py`, -m32 host model).
+
+### Round 32: pended control IRPs, cancellation, overlapped I/O
+
+**Sources** (copies in `build/codex/r32/a/`): ReactOS 0.4.15 `ntoskrnl/io/iomgr/irp.c` (IoCancelIrp,
+IoCancelThreadIo: 3000 waits of 100 ms, then IopDisassociateThreadIrp, which logs IO_DRIVER_CANCEL_TIMEOUT for the
+device that owns the IRP), `file.c` (IopCloseFile: a synchronous file object's lock, then IRP_MJ_CLEANUP; IopDeleteFile:
+IRP_MJ_CLOSE when the last reference goes; NtCancelIoFile: IoCancelIrp of the calling thread's IRPs on the file object at
+APC_LEVEL, then a wait in 10 ms steps until they completed), `iofunc.c` (IopDeviceFsIoControl: a synchronous file object's
+requests take its lock; NtDeviceIoControlFile clears the caller's event; IopPerformSynchronousRequest waits without a time
+bound), `ps/kill.c`; Microsoft "IRP_MJ_CLEANUP", "DispatchCleanup Routines", "Canceling IRPs" ("If a canceled IRP is not
+completed within 5 minutes, the I/O manager considers the IRP timed out. Such IRPs are disassociated from the thread, and an
+error is logged for the device that currently owns the IRP"; "The system cancels unprocessed IRPs if the thread that
+initiated the I/O request exits"), "Implementing a Cancel Routine" ("A Cancel routine cannot be holding the system cancel
+spin lock when it returns control"), CancelIo, CancelIoEx, CancelSynchronousIo, GetOverlappedResult, DeviceIoControl,
+"Synchronous and Asynchronous I/O", "Canceling Pending I/O Operations".
+
+**Behaviour.**
+
+* *No bound on a pended IRP.* A dispatch routine (and a cancel routine) must still return within
+  `NDIS_CONTROL_CALL_US` = 2 s: one that does not is a hang and stops the host as a fault with its attempt record
+  (`control-device-dispatch-hang`, `control-device-cancel-hang`). An IRP the routine pended (STATUS_PENDING) is waited for
+  without a time bound; round 31's `control-device-irp-pending` stop is gone.
+* *Several requests per host.* `struct ndis_nt_services` holds `NDIS_NT_CONTROL_CALLS` = 16 requests in flight per host
+  (pended ones included); beyond that a request is answered STATUS_INSUFFICIENT_RESOURCES without reaching the driver, as a
+  failed IRP allocation. The table's mutex is released whenever a caller waits (for a dispatch routine's return, a pended
+  IRP, a file object's lock), so another thread's request, close or cancel proceeds; an IRP's completion
+  (`nt_services.c irp_finish`) and a host's stop wake the waiters (`ndis_nt_control_completed`, a kwait; a one-second
+  re-check covers a lost wake).
+* *The file object.* A handle opened without FILE_FLAG_OVERLAPPED is a synchronous file object (FO_SYNCHRONOUS_IO,
+  FILE_SYNCHRONOUS_IO_NONALERT): its requests run one at a time (the file object's lock, as IopLockFileObject) and the
+  caller waits for each. With FILE_FLAG_OVERLAPPED (call 108 OPEN flag `CIUKI_NDIS_DEVICE_OVERLAPPED`) the FILE_OBJECT has
+  no FO_SYNCHRONOUS_IO, a request the driver pended returns STATUS_PENDING with a request number, and its result is
+  collected with WAIT (below).
+* *Close.* CloseHandle ends the handle at once; on a synchronous file object it first waits for the lock (as IopCloseFile:
+  a CloseHandle racing a synchronous request waits for it, the reason CancelSynchronousIo exists), then sends
+  IRP_MJ_CLEANUP and waits for it. The I/O manager itself cancels nothing at close: the driver's DispatchCleanup completes
+  the file object's queued IRPs (Microsoft "IRP_MJ_CLEANUP": "the driver must cancel and complete only the currently queued
+  IRPs that are associated with the file object handle that is being released"). IRP_MJ_CLOSE goes when the file object's
+  last IRP has completed (every IRP holds a reference; IopDeleteFile): at once when none is outstanding, otherwise from the
+  background pass when the last completes. A completed overlapped request whose result waits for WAIT holds no reference.
+* *IoCancelIrp from the I/O manager* (`nt_services.c ndis_nt_control_cancel`): Irp->Cancel set and CancelRoutine exchanged
+  with NULL; without a routine the IRP stays with its driver (IoCancelIrp's FALSE); with one, CancelIrql = APC_LEVEL (the
+  IRQL NtCancelIoFile and IoCancelThreadIo raise to before acquiring the cancel spin lock) and the routine is queued in the
+  host with (DeviceObject of the current location, Irp). The NT runtime's new start hook (`ndis_nt_call_raised`,
+  applied in `ndis_nt_dpc_started` when the host takes the call) starts it holding the cancel spin lock at DISPATCH_LEVEL
+  with APC_LEVEL on the IRQL stack, so the routine's `IoReleaseCancelSpinLock(Irp->CancelIrql)` restores APC_LEVEL; a
+  routine that returns holding the lock leaves the IRQL stack unbalanced and the host stops (contained). One I/O-manager
+  cancel per host runs at a time; while the host is inside a cancel section the cancel is retried (100 ms).
+* *User cancellation.* CancelIo (CANCEL with `CIUKI_NDIS_DEVICE_CANCEL_THREAD`): the calling thread's requests on the
+  handle, and the call returns once they completed (NtCancelIoFile); it always succeeds. CancelIoEx (CANCEL with the
+  request, or request 0 for every request of the process on the handle, synchronous ones of other threads included):
+  returns at once; STATUS_NOT_FOUND (ERROR_NOT_FOUND) when nothing was cancelable. CANCEL_SYNC (CancelSynchronousIo's
+  kernel half): the synchronous request a thread of the caller's process waits for; STATUS_NOT_FOUND when none. A request
+  still in its dispatch routine is cancelled as soon as the routine returns.
+* *Thread and process exit (IoCancelThreadIo).* A thread waiting in call 108 whose process stops (or which exits) leaves
+  at once (EINTR); its request is abandoned (its result discarded) and cancelled. When a thread exits
+  (`process.c proc_task_exiting` hook) its other requests are cancelled; their results stay collectable. When a process
+  exits its requests are cancelled and abandoned and its handles orphaned. A cancelled IRP not completed 5 minutes
+  (`NDIS_CONTROL_CANCEL_US`) after its thread's exit is disassociated: logged for the driver
+  (`[ndis] <owner>: control-device-cancel-timeout: ...`, IO_DRIVER_CANCEL_TIMEOUT), the file object's lock released, the
+  host kept running. An exited process's file objects get IRP_MJ_CLEANUP once their IRPs completed or were disassociated
+  (IoCancelThreadIo precedes the handle table's rundown), and IRP_MJ_CLOSE when no IRP holds them. ReactOS disassociates one
+  IRP after the 5 minutes and then waits again for 2^32 more steps; CiukiOS disassociates each IRP at its own deadline,
+  as Microsoft's text describes.
+* *The background pass* (`ndis_control_service`, kernel task `ndis-ctldev`): cancels owed (exits, retries), the 5-minute
+  deadlines, results of abandoned requests discarded, CLEANUP/CLOSE of closed and orphaned file objects (as background
+  requests that may themselves pend), records of stopped hosts released. It runs on every kick (an IRP completion, an exit,
+  a close) and at the next deadline; idle otherwise.
+* *Host stop / Disable.* Every waiter is woken and fails with EIO; the host's requests, opens and file objects go with
+  its pool.
+
+**Call 108, version 2** (abi.h; 136 bytes; version 1 records of 120 bytes are still served, synchronously): new fields
+`flags`, `request`, `thread`, `reserved`; new operations WAIT (4), CANCEL (5), CANCEL_SYNC (6); flags
+`CIUKI_NDIS_DEVICE_OVERLAPPED` (OPEN) and `CIUKI_NDIS_DEVICE_CANCEL_THREAD` (CANCEL). WAIT blocks until the request
+completes, then writes the output to the buffer its IOCTL named (address and length recorded at the IOCTL; the caller's
+own `output` fields are ignored), returning status, information and output_written; ENOENT for no such request of the
+caller, EBUSY when another thread already waits for it. EINTR: the calling thread is being torn down. No new syscall
+number (107 stays reserved for fx-cardbus; 108 extended).
+
+**Win32** (`sdk/win32/kernel32/ndisdev.c`): CreateFile passes FILE_FLAG_OVERLAPPED to OPEN. DeviceIoControl sets
+OVERLAPPED.Internal to STATUS_PENDING and clears hEvent first (kernelbase, NtDeviceIoControlFile); on an overlapped handle a
+pended request returns FALSE/ERROR_IO_PENDING and a worker thread blocked in WAIT stores Internal = the NTSTATUS,
+InternalHigh = Information and sets hEvent (the pattern npipe.c and comm.c use for their overlapped I/O); without an
+OVERLAPPED, or when no thread can be created, the call waits in place. lpBytesReturned and InternalHigh are
+IoStatus.Information (round 31 reported the bytes copied back, which differs for METHOD_*_DIRECT). CancelIo and CancelIoEx
+(npipe.c) reach `k32_ndisdev_cancel`; GetOverlappedResult maps an NTSTATUS in Internal with RtlNtStatusToDosError
+(`k32_ndisdev_status_error`, e.g. STATUS_CANCELLED -> ERROR_OPERATION_ABORTED), kernel32's own 0xc007xxxx encoding as
+before. CancelSynchronousIo is not exported: CiukiOS's kernel32 cannot map another thread's handle to its id (GetThreadId
+answers only the current-thread pseudo handle); call 108's CANCEL_SYNC is ready for it.
+
+**Tests.** `tests/host/ndis/r32_control_device.inc` (in the `test_miniport` model; "another thread" is the wait hook running
+one scripted request while the caller waits, the table released as the kernel's mutex is): a synchronous request pended
+10 s of model time without a stop; another handle's IOCTL and close while one waits; a second request on the same
+synchronous handle waiting for the lock (never dispatched); CancelSynchronousIo (cancel routine at DISPATCH_LEVEL, lock
+held, CancelIrql APC_LEVEL, released to APC_LEVEL); overlapped STATUS_PENDING and WAIT with the output; CancelIoEx with a
+request and with none (NOT_FOUND); CancelIo of the calling thread only, returning after completion; close with a pended
+IRP (CLEANUP completes it, CLOSE after); a driver ignoring cancel and CLEANUP (close returns, CLOSE only after the late
+completion, no stop); thread exit cancelling with the result still collectable; all 16 call slots in use; host stop with a
+pended request; process exit (cancel routines, then CLEANUP and CLOSE); the 5-minute disassociation (logged, CLEANUP then,
+CLOSE at the late completion); hung dispatch and cancel routines and a cancel routine keeping the lock (host stopped).
+`r31_control_device.inc`: the round-31 "IRP never completed stops the host" case became "pended past 2 s is waited for".
+`tests/host/ndis/ndisdev_test.c`: the overlapped Win32 path (ERROR_IO_PENDING, event reset/set, the worker's WAIT,
+CancelIoEx by OVERLAPPED, CancelIo/CancelIoEx(h, NULL), a refused WAIT, no OVERLAPPED, no worker thread, the NTSTATUS
+mapping).
+
+**Gaps.** CancelSynchronousIo in kernel32 (thread handle to id); a thread killed individually while blocked in call 108 is
+noticed through `exiting` at the next one-second re-check (CiukiOS has no per-thread wake for it); the kernel-initiated
+cancel relies, as the NT DPC queue does, on the host not taking a call between its enqueue and the next kernel step.
+
+### Round 32: ProtocolUnload and hot binding
+
+#### Sources
+
+* Microsoft, NDIS 5.1, "Registering the ProtocolXxx Functions of a Connectionless Protocol Driver"
+  (https://msdn.microsoft.com/en-us/library/windows/hardware/ff563324(v=vs.85)): "UnloadHandler: This is an optional
+  function. NDIS calls ProtocolUnload in response to a user request to uninstall a protocol driver. NDIS calls
+  ProtocolUnload after calling ProtocolUnbindAdapter once for each bound adapter."
+* Microsoft, "Porting Protocol Driver Unload Operations to NDIS 6.0"
+  (https://learn.microsoft.com/en-us/previous-versions/windows/hardware/network/porting-protocol-driver-unload-operations-to-ndis-6-0)
+  and "ProtocolUninstall" (Windows Embedded Compact 2013,
+  https://learn.microsoft.com/en-us/previous-versions/windows/embedded/gg159478(v=winembedded.80)): the NDIS 6 successor
+  keeps the order (ProtocolUnbindAdapterEx once per binding, then ProtocolUninstall) and adds that it runs "before the
+  system actually unloads the driver", i.e. before the DriverUnload the driver stored in its DRIVER_OBJECT (an IM
+  driver's MiniportDriverUnload).
+* Microsoft, NT 4.0 DDK NdisRegisterProtocol (mirror https://techshelps.github.io/MSDN/NTDDK/native/ddk/nr/src/103ndisx_185.htm)
+  and Windows Embedded CE 6.0 NDIS_PROTOCOL_CHARACTERISTICS
+  (https://learn.microsoft.com/en-us/previous-versions/windows/embedded/ee482046(v=winembedded.60)): "UnloadHandler: Set
+  to NULL by Windows NT protocol drivers" (NT 4.0 did not call it). The pack's protocol drivers are NDIS 4.0/5.x and
+  follow the 5.1 page; both are recorded.
+* Microsoft, NdisRegisterProtocol (https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ndis/nf-ndis-ndisregisterprotocol):
+  "After a successful call to NdisRegisterProtocol, the DriverEntry function of a PnP-aware ... protocol returns control
+  because such a driver's ProtocolBindAdapter function will be called subsequently one or more times to set up bindings
+  to underlying NIC(s)." (The page's UnloadHandler row names "ProtocolUnbind", a typo for ProtocolUnload.)
+* ReactOS 0.4.15 `drivers/network/ndis/ndis/miniport.c` NdisMRegisterUnloadHandler stores the routine as
+  `DriverObject->DriverUnload` (lines 3151-3165 of the copy in `build/codex/r29/reactos/`); its `protocol.c` never calls
+  UnloadHandler (ReactOS does not implement ProtocolUnload). ReactOS `ntoskrnl/io/iomgr/driver.c` IopUnloadDriver
+  (DriverUnload, then MmUnloadSystemImage) and `ntoskrnl/mm/ARM3/sysldr.c` MmLoadSystemImage / MiDereferenceImports
+  (cited since rounds 24-25) give the image side.
+* Copies of the Microsoft pages: `build/codex/r32/b/`.
+
+#### ProtocolUnload (lead decision 4)
+
+The binding engine records which driver registered each protocol (`struct ndis_bind_protocol.owner`: 0 the host's own
+image, 1+c component c) and the layered miniport (`im.owner`), from the DriverEntry running at registration
+(`ndis_services.c`: `component_entry` when NdisRegisterProtocol / NdisIMRegisterLayeredMiniport returns). When a driver
+of the host unloads (`native_ndis.c` UNLOAD_COMPONENTS, the components in order, then the host's own image):
+
+1. its bindings must be gone (`ndis_bind_owner_quiet`; the halt queued their ProtocolUnbindAdapter; a binding still
+   going after NDIS_BIND_PENDING_US + NDIS_BIND_CALL_US stops the host as `component-unbind-hang`);
+2. the UnloadHandler of each of its protocols still registered (NDIS 4.0+ characteristics, 76 bytes or more; an NDIS
+   3.0 protocol has none; a protocol that deregistered itself gets none), no arguments, PASSIVE_LEVEL, bounded by
+   NDIS_UNLOAD_BOUND_US (`protocol-unload-hang`);
+3. its DriverUnload with its DRIVER_OBJECT: the NdisMRegisterUnloadHandler routine (ReactOS stores it as
+   `DriverObject->DriverUnload`), else the DriverUnload the driver stored at DRIVER_OBJECT+0x34 itself (NDIS protocol
+   drivers set it in DriverEntry; round 31 called only the NdisM routine); the host's own image last, the miniport's
+   handler after its own protocols' ProtocolUnload;
+4. the DllUnload walk and the bus removal as in rounds 25-26.
+
+#### Hot binding (round-32 lead decision; remaining item 3 of round 31)
+
+A protocol or intermediate driver package installed, enabled, disabled, updated or removed while its adapter's host
+runs takes effect at once (Windows 2000/XP NetCfg behaviour, which NDIS 5 drivers expect; Windows 98 asked for a restart):
+
+* **Trigger.** Every SYSTEM-store transaction ends in the kmod rescan (`ndis_installed_schedule`); it now marks every
+  installed host (`components_dirty`). The installed worker compares the components running in a host with the
+  protocols its adapter's installed packages bind now (`ndis_package_protocols_for`, enabled packages only), by package
+  name and seal (the virtual package too): a component whose package is gone, disabled or replaced is removed first,
+  then each new one is loaded, one at a time (each DriverEntry before the next load). A load that fails is kept as a
+  failed component and not retried until its package changes.
+* **Load into the running host** (`native.c ndis_native_modules_load`, `installed.c component_load`): the protocol's
+  image and the export drivers it imports that the host lacks (`ndis_module_plan`), while the host task is blocked
+  between calls; each into a free module slot (an emptied one first, else the next, at most NDIS_HOST_MODULES-1) at its
+  slot's execution base, imports bound against the host's module set and export table, its own flag table and sealed
+  code, the unload graph grown (`ndis_unload_walk_grow`; the driver's root index moves up); pages from the host's
+  reservation rest, at most the F6 network budget left now. A failed image rolls back every image of that call. The new
+  export drivers' DllInitialize runs as at start; a failure status undoes that load (MmLoadSystemImage unloads an export
+  driver whose DllInitialize fails) without stopping the host; no answer in 2 s is a hang. The prepared host's driver
+  image now always carries the module set (empty without export drivers), so later images are found by address
+  (`ndis_host_image_at`, flag sites) and as executable code. Then the component's record is restored, its DriverEntry
+  runs through `protocol_step`, NdisRegisterProtocol binds every running adapter at once (binding.c bind_pass), and an
+  IM driver's UpperBindings virtual miniports start (root_instances).
+* **Removal from the running host** (`native_ndis.c ndis_native_component_remove`, polled by the installed worker in
+  every live state; an adapter stop's unload waits for it): ProtocolUnbindAdapter for each of the component's bindings
+  and its virtual miniports halted as NdisIMDeInitializeDeviceInstance does (`ndis_bind_owner_release`; no new bind is
+  queued for it meanwhile, not even on an arriving adapter), bounded as above (`component-unbind-hang`); ProtocolUnload
+  of each protocol it still has registered; its DriverUnload; registrations it left are dropped with a log line
+  (`ndis_bind_owner_drop`); the DllUnload walk from its image (`ndis_unload_walk_from`: MiDereferenceImports of that image
+  alone); then its image and the export drivers that walk unloaded leave the address space between two host calls
+  (`ndis_native_module_unload`: pages revoked and freed, pins released, reservation returned, slot emptied). Each routine
+  is bounded by NDIS_UNLOAD_BOUND_US. A component whose DriverEntry failed only has its imports released and its image
+  unloaded. Its written values are persisted (the store refuses them when the package is gone) and cleared from the
+  host (`ndis_native_config_part_clear`), its slot freed. The Device Manager control path and service stops answer busy
+  while a removal runs (`control_busy`).
+* **New adapter arrival.** `ndis_bind_adapter_running` already queued ProtocolBindAdapter for every registered protocol
+  configured for the new adapter (round 29); it now skips a protocol whose driver is leaving.
+* **SYSTEM store.** `ndis_installed_components_busy` (pack_busy for component packages) now answers busy only during a
+  transition (image loading, DriverEntry running, removal running): installing a second protocol while another runs,
+  and updating or removing a running one, no longer require disabling the adapter first.
+
+#### Gaps
+
+* A component that leaves control devices (NdisMRegisterDevice) or armed timers/DPCs behind after its DriverUnload:
+  Windows keeps the image while device objects remain (IopUnloadDriver) and bugchecks on armed timers
+  (DRIVER_UNLOADED_WITHOUT_CANCELLING_PENDING_OPERATIONS); here the image is unmapped and a later call into it faults
+  and stops the host (contained). Keeping the image until its control devices close needs a per-driver device count
+  from the NT services (agent A's area).
+* One layered miniport per host (round 29 limit): a second IM driver hot-loaded into a host that has one fails its
+  NdisIMRegisterLayeredMiniport.
+* Removal follows the transaction (the files are already replaced when the driver unloads; the image is resident, so
+  nothing is read from them); Windows' NetCfg unloads before deleting files.
+
+### Round 32: teams (several physical adapters in one host)
+
+#### Sources
+
+* Microsoft, "NDIS Intermediate Drivers" (MicrosoftDocs/windows-driver-docs, `network/ndis-intermediate-drivers.md`,
+  copy in `build/codex/r32/e/msdocs/`): an intermediate driver can "balance packet transmission across more than one
+  NIC. A load balancing driver exposes one virtual adapter to overlying transport protocols and distributes send
+  packets across more than one NIC" (Intel ANS teaming).
+* Microsoft, "Initializing a Miniport Adapter" (`network/initializing-a-miniport-adapter.md`, same folder): for each
+  networking device the PnP manager starts, NDIS calls the (already loaded) miniport driver's MiniportInitialize;
+  until it returns NDIS submits no request for that adapter.
+* ReactOS 0.4.15 `drivers/network/ndis/ndis/miniport.c` (copy in `build/codex/r29/reactos/`): `NdisIAddDevice`
+  (line 2420: one device object and LOGICAL_ADAPTER per PDO the driver receives), `NdisIPnPStartDevice` (line 1885;
+  MiniportInitialize through the driver's single `MiniportCharacteristics.InitializeHandler` with that adapter's
+  handle, lines 2093-2097; the adapter joins its driver's `DeviceList`, line 2193).
+* Intel ANS INFs in the owner's pack (ANSP2KXP.INF / ANSM2KXP.INF, read only): the protocol binds the physical
+  adapters, its virtual miniports sit above; the notify object writes each physical adapter's
+  `Services\iANSProtocol\Parameters\Adapters\{GUID}\UpperBindings` (round 30/31 per-binding view `binding/{GUID}`).
+
+#### Formation (installed.c)
+
+A team is the set of functions whose installed miniport package is the same record (package name and seal: one
+driver image, NdisMRegisterMiniport once) and whose protocol package's `binding/{GUID}` key (the function's
+`\Device\{GUID}`, `ndis_native_adapter_name`) names the same virtual miniport first in `UpperBindings`, with the
+protocol's virtual-miniport package installed (`team_name`). `ndis_installed_start` now creates the records of every
+new function first, forms the teams (`teams_form`), then starts the leaders and the stand-alone functions: the first
+eligible function in PCI order leads and runs the host; each member's record points to it. A function whose previous
+boot's attempt is open does not join (it is skipped on its own, as Windows skips a device that hung). At most
+`NDIS_TEAM_MEMBERS` (4) adapters per host: the bound of what one host describes (six I/O port ranges,
+`NDIS_HOST_MAPS` memory views, the engine's adapters beside the virtual miniports). Functions are grouped only when
+they are found in one pass: a team configured while its adapters already run forms at their next start.
+
+#### The host (native.c, native_ndis.c)
+
+* The leader's `start()` claims every member's BARs (ports join the host's ranges, memory BARs its grants) and, for a
+  member on another interrupt line, that line; `ndis_native_member_join` records each member (PCI function, its
+  resource description, its line's claim; INTx masked, decode without bus mastering) before `ndis_native_bind`, which
+  validates the members' claims (owner, line, generation) and ranges as it validates the first adapter's.
+* The host's hardware duties cover the group as one isolation unit: the delivery mask and cause (a member's INTx is
+  unmasked only once its MiniportISR is connected), the stop fence (`ndis_pci_disable` of every member function) and
+  the quarantine of every claim.
+* Interrupts: one NDIS MiniportISR entry per adapter on the host's chain (told apart by MiniportAdapterContext;
+  `NDIS_NATIVE_ISRS` raised to 8). A member's NdisMRegisterInterrupt connects its entry
+  (`ndis_native_member_irq`); a member on a line of its own joins that line's kernel chain with the host's handler.
+  Its interrupt is part of the host's one delivery (its pending accounting carries its own claim and is resolved
+  with it at the end of the walk).
+* Each member is its own NDIS_MINIPORT_BLOCK (`upper.c` member k): its MiniportInitialize runs through the driver's
+  registered characteristics (`ndis_mp_adapter`) once the first adapter runs, one adapter at a time, as the PnP manager
+  starts devices. The driver's INIT sections stay until the last adapter's MiniportInitialize returned (round 6 lead
+  decision extended to the group).
+* The NdisM calls that name an adapter (by MiniportAdapterHandle or the interrupt object it registered) reach that
+  adapter's block; the hardware operations they make (PCI configuration, I/O port and memory ranges, resource lists,
+  NdisMGetDeviceProperty's device objects and CM_RESOURCE_LISTs, bus mastering) act on its own function
+  (`ndis_services_adapter`, valid for the duration of one call). A member cannot register the first adapter's ranges
+  nor the reverse.
+* Each running member is published to the binding engine as its own adapter under its own `\Device\{GUID}`; the
+  protocols (the teaming IM driver) bind it; the netif stays with the first adapter or follows the first running
+  virtual miniport, as before.
+
+#### Lifecycle and containment
+
+* A member's failed MiniportInitialize is that adapter's problem (Device Manager: `team_member_initialize_failed`,
+  problem state); the group keeps running; Enable retries it. A hang or a crash of any adapter stops the group's host
+  (the isolation unit), and the attempt record of every member function, opened with the group's start, stays open:
+  the next boot skips each of them.
+* Disable of a member (Device Manager, `ndis_installed_control` on its function): its protocols are unbound
+  (ProtocolUnbindAdapter), MiniportHalt runs, the engine adapter goes; the other adapters and the virtual miniport keep
+  running. Enable runs MiniportInitialize again on a new block. A member's NdisMRemoveMiniport halts that adapter alone.
+* The host's stop (service stop, netif stop, unload): the members halt first; the driver unloads after its last
+  adapter. A member's service stop or package update is the group's (one driver, one service).
+* Device Manager: a member's row reports its own adapter's state from the group host (`team_member_waiting`,
+  `_starting`, `_running`, `_initialize_failed`, `disabled`, or the group host's fault).
+
+#### Gaps
+
+* DMA map registers are one set per host (`nt_runtime.c` `ndis_nt_dma_reserve`): a second adapter's
+  NdisMAllocateMapRegisters / NdisMInitializeScatterGatherDma gets NDIS_STATUS_RESOURCES and that member fails its
+  start (contained). Shared-memory drivers are unaffected. Per-adapter DMA adapter objects need an `nt_runtime` change.
+* A member reads the package's adapter values and writes to the group host's written-value store (one store per
+  host); Windows gives each adapter its own driver key (`Class\{4D36E972-...}\NNNN`).
+* NT-level services that assume one device stack (the PCI PDO's IRP_MN_READ_CONFIG, IoGetDeviceProperty on the
+  host's PDO) answer for the first adapter.
+* Members of different miniport drivers (an Intel ANS team mixing e100 and e1000) are not grouped: each keeps its
+  own host (two driver images in one host is a separate item).
+* A team configured while its adapters run takes effect at their next start (no regrouping of running hosts).
+
+### Round 32: images held by their device objects, key objects, system DMA
+
+#### Sources
+
+* ReactOS 0.4.15 `ntoskrnl/io/iomgr/device.c` (IoCreateDevice references the DRIVER_OBJECT; IopDeleteDevice
+  dereferences it; IopUnloadDevice calls DriverUnload once the last device of a driver whose unload was deferred
+  goes), `driver.c` (IopUnloadDriver: while one of the driver's devices is referenced or has a device attached it is
+  "not safe to unload": DOE_UNLOAD_PENDING, DriverUnload not called; IopDeleteDriver calls MmUnloadSystemImage at the
+  driver object's last reference), `mm/ARM3/sysldr.c` (MmUnloadSystemImage -> MiDereferenceImports),
+  `ob/obref.c` (ObReferenceObjectByHandle: STATUS_OBJECT_TYPE_MISMATCH for another type),
+  `include/internal/cm.h` (CM_KEY_BODY, CM_KEY_BODY_TYPE 'ky02'), `drivers/network/ndis/ndis/io.c`
+  (NdisMRegisterDmaChannel, NdisMSetupDmaTransfer, NdisMCompleteDmaTransfer, NdisMReadDmaCounter,
+  NdisMDeregisterDmaChannel), `drivers/network/ndis/ndis/40stubs.c` (NdisIMSwitchToMiniport, NdisIMRevertBack,
+  NdisIMQueueMiniportCallback: unimplemented there), `hal/halx86/generic/dma.c` (HalpDmaInitializeEisaAdapter,
+  IoMapTransfer, HalReadDmaCounter, IoFlushAdapterBuffers) and `hal/halx86/include/haldma.h` (DMA_MODE).
+* Microsoft "Bug Check 0xC7 TIMER_OR_DPC_INVALID" and "Bug Check 0xCE
+  DRIVER_UNLOADED_WITHOUT_CANCELLING_PENDING_OPERATIONS" (MicrosoftDocs/windows-driver-docs, debugger);
+  windows-driver-docs-ddi `ndis` NdisMRegisterDmaChannel, NdisMSetupDmaTransfer, NdisMCompleteDmaTransfer,
+  NdisMReadDmaCounter, NdisMDeregisterDmaChannel; the Windows NT 4.0 DDK reference pages (NDIS 4.0)
+  NdisIMSwitchToMiniport, NdisIMRevertBack, NdisIMQueueMiniportCallback (techshelps mirror of the NT DDK,
+  `103ndisx_71/73/74`).
+* Intel 8237A datasheet and the IBM PC AT Technical Reference (controller ports, page registers, the 16-bit
+  controller's A16-A1 addressing).
+* Copies: `build/codex/r32/g/`.
+
+#### A driver image held by its device objects (agent B's decision 2)
+
+As Windows: every device object references its DRIVER_OBJECT and the image unloads at the driver object's last
+reference. A component leaving a running host (round 32 hot binding, `native_ndis.c`
+`ndis_native_component_remove`):
+
+* DriverUnload is deferred while one of the driver's device objects is referenced (an open control-device handle,
+  an `ObReferenceObject`) or has a device attached (`ndis_nt_driver_devices(..., busy)`), as IopUnloadDriver
+  defers it; the host calls it once none is (IopUnloadDevice's automatic unload).
+* When device objects of the driver remain after its unload, the component's slot is freed but its image stays
+  (`struct ndis_native` `held[]`: the module slot, the driver object, a DriverUnload owed); the log says how many
+  device objects hold it.
+* When the last device object goes (IoDeleteDevice, or the last reference of a deletion-pending one), the image is
+  released as MmUnloadSystemImage releases it: the DllUnload walk from it (MiDereferenceImports), then its pages
+  and those of the export drivers the walk unloaded, between two host calls; the DRIVER_OBJECT leaves the host's
+  drivers (`ndis_nt_driver_forget`, IopDeleteDriver). Each routine is bounded by `NDIS_UNLOAD_BOUND_US`.
+* Before any image leaves (the hot path and the held path), Windows' unload-time check: an armed timer whose object
+  or DPC lies in the image, a queued or running DPC whose object or routine lies there (0xC7 TIMER_OR_DPC_INVALID),
+  a queued work item, miniport callback, callback registration or PnP notification whose routine lies there (0xCE
+  DRIVER_UNLOADED_WITHOUT_CANCELLING_PENDING_OPERATIONS). Windows bug-checks; here the host stops as
+  `driver-unloaded-pending-operations` with its attempt record (`nt_runtime.c ndis_nt_pending_in`,
+  `nt_services.c ndis_nt_pending_operations`).
+* The release is driven from `ndis_native_poll`; a component removal and the driver's own unload wait for a
+  release in progress, and a component load (`ndis_native_modules_load`) first drives it to its end (bounded),
+  so the unload graph is never walked by two machines at once.
+
+#### Key objects for ObReferenceObjectByHandle (carried item)
+
+A handle from ZwOpenKey/ZwCreateKey names a key object: CM_KEY_BODY (24 bytes, x86 free build: Type
+`CM_KEY_BODY_TYPE` 'ky02', KeyControlBlock NULL (not modelled), NotifyBlock NULL, ProcessID 4 (System),
+KeyBodyList an empty list), made at the first ObReferenceObjectByHandle, one reference per call, the handle's
+granted access in HandleInformation. ObfReferenceObject/ObfDereferenceObject count it; ZwClose drops the handle,
+and the body is freed at its last reference (at once if none). CmKeyObjectType is not exported: no NDIS driver of
+the owner's pack imports it (round 32 census: only the Novatel `nw01ndis.sys`, `NWU530.sys`, `NWVNdis.sys` import
+ObReferenceObjectByHandle, on file handles); any non-NULL ObjectType on a key handle is therefore another type,
+STATUS_OBJECT_TYPE_MISMATCH, as ReactOS answers.
+
+#### System DMA (carried item: smcirda.sys)
+
+`src/kernel/ndis/sysdma.c/.h` (freestanding), `sysdma_kernel.c` (kernel), the NDIS services in
+`ndis_services.c`, eight exports appended to `ndis_exports.def`:
+
+* NdisMRegisterDmaChannel: the channel from NDIS_DMA_DESCRIPTION (the DmaChannel argument is ignored, as Microsoft
+  documents and ReactOS does); HalpDmaInitializeEisaAdapter's rule for a subordinate device (8-bit channels 0-3,
+  16-bit channels 5-7, channel 4 cascades, an MCA DmaPort refused): otherwise NDIS_STATUS_RESOURCES (no adapter).
+  The channel is claimed in the resource registry for the host (RES_DMA); a channel another owner holds is
+  NDIS_STATUS_RESOURCE_CONFLICT with an error-log entry EVENT_NDIS_RESOURCE_CONFLICT (0xC000138C), as Microsoft
+  documents. A map buffer is allocated from the ISA DMA zone below 16 MiB, aligned to its size (the NIC's
+  MaximumLength rounded up to a power of two, at most the channel's 64 KiB / 128 KiB block, so no transfer crosses
+  it), pinned for the device. The handle is a host-owned pool block ('NDma'). Two channels per host.
+* NdisSetupDmaTransfer: NDIS_STATUS_RESOURCES when the channel is busy, the length is 0, larger than the map
+  buffer, odd on a word channel, or the range is outside the NDIS_BUFFER; outbound data is copied into the map
+  buffer, then the controller is programmed: mask, clear byte pointer, mode (single or demand request,
+  auto-initialize, memory read for WriteToDevice else memory write, the channel), address (A15-A0, or A16-A1 for
+  16-bit channels), page (A23-A16, or A23-A17), count less one (bytes or words), unmask. Unlike ReactOS's
+  IoMapTransfer, the 16-bit address is the AT form (ReactOS writes `(phys & 0xffff) >> 1` and the full page,
+  which drops A16).
+* NdisCompleteDmaTransfer: the channel masked; inbound data copied from the map buffer into the NDIS_BUFFER;
+  NDIS_STATUS_RESOURCES ("released, possibly incoherent") when no transfer or another buffer, offset, length or
+  direction is named.
+* NdisMReadDmaCounter: HalReadDmaCounter (count read until stable, +1, modulo 64 Ki, words doubled).
+* NdisMDeregisterDmaChannel: masked, the claim quiesced (masked channel as the idle proof) and released, the map
+  buffer freed.
+* A host stop masks every channel in the fence (the DMA idle proof) and quarantines the claims, keeping the map
+  buffers pinned, as the host's IRQ and BAR claims are quarantined.
+* The host never receives the controllers' ports; only its own channel is programmed, by the kernel.
+
+NdisIMSwitchToMiniport / NdisIMRevertBack / NdisIMQueueMiniportCallback (NDIS 4.0, also imported by smcirda.sys):
+the switch raises the caller to DISPATCH_LEVEL (the NDIS spin lock that holds off the driver's other MiniportXxx
+functions) and returns TRUE with a SwitchHandle; a host runs one routine at a time, so only a switch already in
+effect makes it FALSE; NdisIMRevertBack restores the IRQL, and without the preceding switch's handle it is the
+documented fatal error (contained). NdisIMQueueMiniportCallback queues MiniportCallback(MiniportAdapterContext,
+CallbackContext) at DISPATCH_LEVEL in the host (a new deferred kind of `nt_runtime.c`) and returns
+NDIS_STATUS_PENDING ("will be run asynchronously"), or NDIS_STATUS_FAILURE when it cannot be queued now.
+
+#### Gaps
+
+* smcirda.sys is an LPC/ISA device (SMC FIR, PnP IDs such as `*SMCF010`): it has no PCI function, so no NDIS host
+  starts it until CiukiOS has a non-PCI (ACPI/ISA PnP) device path for NDIS packages (its resources would then carry
+  the DMA channel the RES_DMA claim takes). Loader census on the owner's pack (test_loader, 2026-11-30): 112 of
+  118 NDIS images load (110 before; both smcirda.sys copies now load); the 6 refused are the two USB images
+  (USBD.SYS) and the four IA-64 images.
+* The "fatal error" of the NdisIM context calls from a MiniportXxx code path is not detected.
+* A component reinstalled while its previous image is still held is not loaded (IopLoadDriver's
+  STATUS_IMAGE_ALREADY_LOADED, logged); installed.c then marks it failed until its package changes or the adapter
+  starts again (Windows asks for a restart in that case).
+
+### Round 32: team follow-ups, invalidated buses, NdisIMQueueMiniportCallback
+
+#### Sources
+
+* Microsoft, "Network adapter (driver) key" layout: every adapter instance its own
+  `HKLM\System\CurrentControlSet\Control\Class\{4D36E972-E325-11CE-BFC1-08002BE10318}\NNNN` key (the value
+  `NdisReadConfiguration`/`NdisWriteConfiguration` act on, `NdisOpenConfiguration`'s WrapperConfigurationContext).
+* ReactOS 0.4.15 `drivers/network/ndis/ndis/miniport.c` (copy in `build/codex/r29/reactos/`): `NdisIAddDevice`
+  (one LOGICAL_ADAPTER and device object per PDO), `NdisIPnPStartDevice` (MiniportInitialize per adapter),
+  `NdisMAllocateMapRegisters` (per adapter: `Adapter->NdisMiniportBlock.SystemAdapterObject`, a DMA adapter per
+  adapter from `IoGetDmaAdapter(Adapter->NdisMiniportBlock.PhysicalDeviceObject, ...)`).
+* ReactOS 0.4.15 `ntoskrnl/io/pnpmgr/pnpmgr.c` `IoInvalidateDeviceRelations` (queues an enumeration of the devnode
+  of the DeviceObject passed, a PDO: `PiQueueDeviceAction(DeviceObject, PiActionEnumDeviceTree)`).
+* NT 4.0 DDK, NDIS 4.0 intermediate-driver functions (copies in `build/codex/r32/g/ntddk-103ndisx_71.htm`,
+  `_73.htm`, `_74.htm`): `NdisIMQueueMiniportCallback` returns NDIS_STATUS_SUCCESS when "the function at
+  CallbackRoutine has been run", NDIS_STATUS_PENDING when it "will be run asynchronously"; "A call to any of these
+  NdisIMXxx functions from a MiniportXxx code path is a fatal error" (`NdisIMSwitchToMiniport`).
+* Microsoft, "Dynamic Binding in an Intermediate Driver" (`build/codex/r31/msdocs/`): binding changes of an IM
+  driver's notify object take effect without a restart.
+* Windows Device Manager behaviour for one devnode's driver change: the function's other devnodes keep running
+  (each devnode its own stack; ReactOS `devaction.c` acts per devnode).
+
+#### Each team member its own driver key (agent E's decision 3)
+
+`NdisOpenConfiguration` with a team member's WrapperConfigurationContext opens view 5 (`ndis_services.c`): its
+reads take the package's `adapter/` values (the INF's defaults) and the member's own writes, kept as
+`@<bus>:<dev>.<fn>/adapter/<path>` (`native.h ndis_native_member_tag`, through the new optional service operation
+`instance`); subkeys stay in the member's key. The first adapter's keys are unchanged (`adapter/...`), so every
+record written before round 32 stays the first adapter's. Member values travel in the package's sealed record
+beside the first adapter's (the host writes one record; restore keeps them; values of a function not in this host
+are kept as they are). Gaps: two hosts of the same package that are not one team still share one record (the last
+host to store it wins, as before); a group whose first adapter changes (its previous boot hung) sees the
+unprefixed values as the new first adapter's.
+
+#### Disabling the team's first adapter (agent E's decision 2)
+
+Device Manager's Disable of the group's first adapter (`installed.c team_first_admin`, upper.h
+`ndis_upper_first_disable`) unbinds its protocols (ProtocolUnbindAdapter), runs MiniportHalt and removes it from
+the binding engine once quiet; the host, its claims and fence, the members and the virtual miniport stay. The
+driver's registration (NdisMRegisterMiniport) stays valid for the members (`ndis_mp_adapter` accepts a first
+adapter halted alone), so a member can restart meanwhile. Enable rebuilds the first adapter's block in place
+(`ndis_mp_readapt`: the driver-level fields, the block and wrapper handles, the channel cursors and protocol-send
+arrays kept; every instance field reset; map registers it did not free released) and runs MiniportInitialize; it is
+published and bound again. A failed restart is that adapter's own problem (`team_first_initialize_failed`), the
+group keeps running. The netif's transmit follows the miniport that feeds it (the virtual miniport above a team), so
+the team keeps sending while its first adapter is off. The driver unloads only after its last adapter (the service
+stop waits for the members).
+
+#### Per-adapter map registers and PDOs (agent E's remaining item)
+
+Map registers are per adapter (`nt_runtime.h map_range`, at most 64 per adapter, four adapters' sets per host):
+`NdisMAllocateMapRegisters` / `NdisMInitializeScatterGatherDma` reserve the calling adapter's own set
+(`ndis_nt_dma_reserve_for`, once per adapter), PhysicalMapRegister indices are the adapter's own from 0,
+`NdisMFreeMapRegisters` releases only its set. Each member's PDO (made by `NdisMGetDeviceProperty`) is recorded with
+the NT services (`ndis_nt_member_pdo`): IRP_MN_READ_CONFIG/WRITE_CONFIG and QUERY_CAPABILITIES sent to it,
+`IoGetDeviceProperty` (IDs, location, address, its own driver key `...\000N`), `PoSetPowerState` and
+`IoGetDmaAdapter` answer for the member's function.
+
+#### Teams regrouped while running (agent E's remaining item)
+
+After every package transaction (the rescan), `teams_regroup` compares, for the running records, the team each
+function's protocol per-binding `UpperBindings` now names (`team_wanted`, from the installed packages) with the
+groups the hosts run. A change stops the hosts involved in order (each group's service stop: members halt first,
+the driver unloads after its last adapter; bounded, a hang is a fault), refreshes the records, forms the groups
+again (`teams_form`) and starts each group in one host; a dissolved team's adapters start in their own hosts.
+Records whose host is starting, failed, skipped or disabled are left alone; a host that does not stop is left to the
+fault path. Bound: `NDIS_HOST_MAX` (2) records.
+
+#### A devnode's bus package while the function runs (agent F's decision 1)
+
+The SYSTEM service asks about the devnode alone for a bus package installed on a devnode below the function
+(`sysvc.h busy_devnode`, `syscalls_sysvc.c pack_busy_devnode`, `installed.c ndis_installed_devnode_busy`): busy
+only while the host's control path is busy, a tree walk or re-enumeration runs, or that devnode is driven now
+(replacing a running devnode driver needs its stack removed: not done while it runs). A devnode without a driver
+takes the package while the function's network child runs, at once: after the transaction the worker
+(`installed.c child_buses_hot`) loads the package's image and the export drivers it needs into the running host
+(`image_hot_load`, the hot-load path of the protocols, now shared), registers it with the bus
+(`ndis_bus_add_driver`) and runs the tree walk again (`bus.h ndis_bus_host_walk`: DriverEntry, AddDevice on the
+devnode, START, BusRelations; devnodes already driven are left as they are). A load failure leaves the host running
+and the package waits for the next start. Gap: replacing or removing a devnode driver that runs takes effect when
+the host starts again (Windows removes and restarts that devnode's stack alone).
+
+#### Invalidated buses queried alone (agent C's item 5)
+
+`IoInvalidateDeviceRelations(DeviceObject, BusRelations)` records the device (`nt_services.h relations_device`,
+eight kept, `relations_all` beyond); the next re-enumeration queries only the bus devnodes named (their PDO, or a
+device stacked on it: a driver naming its FDO), as the PnP manager enumerates the devnode of the PDO passed.
+Requests without a recorded device query every started bus, as before.
+
+#### NdisIMQueueMiniportCallback (agent G's remaining item)
+
+The callback runs at once, nested in the caller's host call at DISPATCH_LEVEL (`ndis_mp_inline_callback`, parked and
+resumed like NdisMSynchronizeWithInterrupt on the host's first block), and the caller resumes with
+NDIS_STATUS_SUCCESS, when no `NdisIMSwitchToMiniport` is in effect and a nested call is available; otherwise it is
+queued (NDIS_STATUS_PENDING). Any of the three NdisIMXxx context calls made while a routine of the named adapter's
+characteristics runs in the host's call chain is the documented fatal error (`ndis-im-context-from-miniport`,
+contained). The code check accepts a module's code (the binding engine's executable test) for the run-in-place path.
+
+#### Tests
+
+`tests/host/ndis/r32h_team.inc` (miniport model: member driver keys, the first adapter halted alone, member map
+registers and PDOs, NdisIMQueueMiniportCallback), `native_test.c config_member_keys`, `r32_bus_tree.inc`
+(invalidated bus queried alone; a bus package added to a running bus), `r32_teams_installed.inc` (first adapter's admin path and Device Manager row,
+teams regrouped while running), `system_services_test.c` (a devnode bus package installed while the function is
+busy, refused while its devnode is busy); required PASS lines in `test_miniport.py`, `test_userhost.py`,
+`test_admission.py`; the H16 suite's round-32 line counts the new cases.

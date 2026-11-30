@@ -31,6 +31,8 @@ class RegistryParticipantTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
         self.assertIn('PASS SYSTEM registry participant', result.stdout)
         self.assertIn('PASS fx-ndis round 31 notify-object capture', result.stdout)
+        # fx-ndis round 32: the reconfiguration capture (Properties, a virtual adapter's removal).
+        self.assertIn('PASS fx-ndis round 32 reconfiguration capture', result.stdout)
 
 
 if __name__ == '__main__':

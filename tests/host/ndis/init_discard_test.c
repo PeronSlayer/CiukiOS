@@ -45,6 +45,9 @@ static int discard(void *c,struct pe_image *p)
     assert(!ndis_host_take(&native.host,100,&event));
     return discard_ok && pe_discard(p,c,release_page);
 }
+/* fx-ndis round 32 (teams): no team member in this fixture. */
+bool ndis_upper_members_initializing(const struct ndis_upper *u) { (void)u;return false; }
+struct ndis_miniport *ndis_upper_member(struct ndis_upper *u,unsigned k) { (void)u;(void)k;return 0; }
 #include "src/kernel/ndis/native_ndis.c"
 static void setup(void)
 {

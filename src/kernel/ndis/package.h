@@ -362,6 +362,16 @@ static inline int ndp_child_id(const char *id)
 #define NDP_KIND_VIRTUAL 4u
 #define NDP_NETTRANS_CLASS "NetTrans"
 #define NDP_NETTRANS_CLASS_GUID "{4D36E975-E325-11CE-BFC1-08002BE10318}"
+/* fx-ndis round 32: network clients and services install without a device
+ * as protocols do (Microsoft "INF DDInstall Section in a Network INF File";
+ * devguid.h GUID_DEVCLASS_NETCLIENT / GUID_DEVCLASS_NETSERVICE): the same
+ * NDP_KIND_PROTOCOL record with its own setup class recorded. NetCfg binds
+ * every class by the same UpperRange/LowerRange rule, so a client (LowerRange
+ * "netbios") never binds an adapter and never loads into an adapter's host. */
+#define NDP_NETCLIENT_CLASS "NetClient"
+#define NDP_NETCLIENT_CLASS_GUID "{4D36E973-E325-11CE-BFC1-08002BE10318}"
+#define NDP_NETSERVICE_CLASS "NetService"
+#define NDP_NETSERVICE_CLASS_GUID "{4D36E974-E325-11CE-BFC1-08002BE10318}"
 /* NCF_* characteristics (ReactOS 0.4.15 sdk/include/psdk/netcfgx.h). */
 #define NDP_NCF_VIRTUAL 0x1u
 #define NDP_NCF_PHYSICAL 0x4u
@@ -390,6 +400,36 @@ static inline int ndp_component_id(const char *id)
 struct ndp_removal { struct ndp_device device; uint32_t kind; };
 _Static_assert(sizeof(struct ndp_removal)==36,"package removal request layout");
 static inline int ndp_removal_kind(uint32_t kind) { return kind<=NDP_KIND_VIRTUAL; }
+/* fx-ndis round 32: a bus package installed on a devnode below the
+ * function (agent C's devnode tree): NDP_KIND_BUS whose hardware_id is a
+ * child-form device ID (the devnode ID its INF matched), not the PCI ID of
+ * the function's own bus package. One per devnode, as Windows keeps one
+ * function driver per devnode. */
+static inline int ndp_child_bus(uint32_t kind,const char *hardware_id) { return kind==NDP_KIND_BUS && ndp_child_id(hardware_id); }
+/* fx-ndis round 32 (lead decision): the removal request's successor names
+ * the package exactly, as Windows uninstalls the driver of one devnode
+ * (SetupDiCallClassInstaller(DIF_REMOVE) on that device information
+ * element; Microsoft "DIF_REMOVE") or one network component
+ * (INetCfgClassSetup::DeInstall of that component): the v1 devnode (device
+ * and kind), then the installed package's folder name (ndp_manifest.package)
+ * and the ID it is installed on (ndp_manifest.hardware_id: the devnode's
+ * MatchingDeviceId, the component's ComponentId). Both names are required
+ * and NUL terminated. The 36-byte v1 record stays accepted and served as
+ * round 28 serves it (the devnode's package of that kind). */
+#define NDP_REMOVAL_VERSION 2u
+struct ndp_removal_v2 {
+    struct ndp_removal devnode;
+    uint32_t version, size;
+    char package[64], hardware_id[96];
+};
+_Static_assert(sizeof(struct ndp_removal_v2)==204,"package removal request v2 layout");
+static inline int ndp_removal_text(const char *text,unsigned cap)
+{ for(unsigned i=0;i<cap;i++) if(!text[i]) return i!=0;return 0; }
+static inline int ndp_removal_v2_valid(const struct ndp_removal_v2 *r)
+{
+    return r && r->version==NDP_REMOVAL_VERSION && r->size==sizeof(*r) && ndp_removal_kind(r->devnode.kind) &&
+           ndp_removal_text(r->package,sizeof(r->package)) && ndp_removal_text(r->hardware_id,sizeof(r->hardware_id));
+}
 struct ndp_value { char key[128], name[64]; uint32_t type, bytes, offset, reserved; };
 struct ndp_effect { uint32_t root, operation, flags, line; char inf[64], section[96]; struct ndp_value value; };
 /* v11 (fx-ndis round 30, round 29 lead decision 2): the INF's RenFiles,

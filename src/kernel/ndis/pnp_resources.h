@@ -52,6 +52,12 @@ enum { NDIS_PNP_NULL=0,NDIS_PNP_PORT=1,NDIS_PNP_INTERRUPT=2,NDIS_PNP_MEMORY=3,ND
 #define NDIS_PNP_PROBLEM_HARDWARE_DISABLED 29u
 #define NDIS_PNP_PROBLEM_FAILED_DRIVER_ENTRY 37u
 #define NDIS_PNP_PROBLEM_FAILED_POST_START 43u
+/* fx-ndis round 32: a child bus's driver (ReactOS 0.4.15 devaction.c
+ * PiAttachFilterDriversCallback, PiCallDriverAddDevice; cfg.h):
+ * OUT_OF_MEMORY (its DRIVER_OBJECT could not be made), FAILED_ADD (its
+ * AddDevice failed, or it has none). */
+#define NDIS_PNP_PROBLEM_OUT_OF_MEMORY 3u
+#define NDIS_PNP_PROBLEM_FAILED_ADD 31u
 /* The PCI function's resources: memory and port ranges, the interrupt line
  * (0: none), the bus number for the lists' full descriptor. */
 struct ndis_pnp_function {

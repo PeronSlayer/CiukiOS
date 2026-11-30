@@ -176,3 +176,16 @@ ND(CiukiOpenSendPackets,3,12,true)
 ND(CiukiOpenTransferData,6,24,true)
 ND(CiukiOpenReset,1,4,true)
 ND(CiukiOpenRequest,2,8,true)
+/* fx-ndis round 32 (agent G): system DMA (sysdma.h) and the NDIS 4.0
+ * intermediate-driver context switch the SMC IrDA miniport smcirda.sys
+ * imports (NT 4.0 DDK reference: NdisIMSwitchToMiniport, NdisIMRevertBack,
+ * NdisIMQueueMiniportCallback). Appended after the open-block handlers so
+ * binding_service's range stays as it is. */
+ND(NdisMRegisterDmaChannel,6,24,true)
+ND(NdisMDeregisterDmaChannel,1,4,true)
+ND(NdisSetupDmaTransfer,6,24,true)
+ND(NdisCompleteDmaTransfer,6,24,true)
+ND(NdisMReadDmaCounter,1,4,true)
+ND(NdisIMSwitchToMiniport,2,8,true)
+ND(NdisIMRevertBack,2,8,true)
+ND(NdisIMQueueMiniportCallback,3,12,true)

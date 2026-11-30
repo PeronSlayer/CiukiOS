@@ -22,6 +22,8 @@ class NdisDeviceWin32Tests(unittest.TestCase):
                                 env=dict(os.environ, ASAN_OPTIONS='detect_leaks=1'))
         self.assertEqual(result.returncode, 0, result.stdout[-4000:] + result.stderr[-4000:])
         self.assertIn('PASS fx-ndis round 31 kernel32 NDIS control devices', result.stdout)
+        # fx-ndis round 32: overlapped handles, CancelIo/CancelIoEx, NTSTATUS results.
+        self.assertIn('PASS fx-ndis round 32 kernel32 overlapped control I/O', result.stdout)
 
 
 if __name__ == '__main__':

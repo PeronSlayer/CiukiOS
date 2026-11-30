@@ -264,6 +264,118 @@ static void round30_components(struct dp_plan *p)
     printf("PASS fx-ndis round 30 components: NetTrans protocol and NCF_VIRTUAL Net components by component ID "
            "(NDP_KIND_PROTOCOL/VIRTUAL, no device, staged reverification by ID, refusals), NetCfg UpperRange/LowerRange binding\n");
 }
+/* fx-ndis round 32: NetClient and NetService components (authored NT INFs shaped like Windows XP's
+ * netclient/netservice INFs: Ndi\Service, Ndi\Interfaces ranges, AddService flags 0, an optional notify
+ * object), and a Windows 98-only client ($Chicago$, DeviceVxDs) refused with its VxD named. */
+static const char client_inf[]=
+    "[Version]\nSignature=\"$Windows NT$\"\nClass=%s\nClassGUID=%s\nProvider=Model\nDriverVer=01/01/2004,1.0\n"
+    "[Manufacturer]\nModel=Model,NT.5.1\n[Model.NT.5.1]\n\"Model Network Client\"=C.ndi,ms_modelclient\n"
+    "[C.ndi]\nAddReg=C.reg%s\nCharacteristics=0x80\nCopyFiles=C.files\n[C.files]\nmodelcl.sys,,,2\n"
+    "[C.reg]\nHKR,Ndi,Service,,\"ModelCl\"\nHKR,Ndi\\Interfaces,UpperRange,,\"winnet5\"\nHKR,Ndi\\Interfaces,LowerRange,,\"netbios\"\n"
+    "[C.notify]\nHKR,Ndi,ClsID,,{11111111-2222-3333-4444-555555555555}\nHKR,Ndi,ComponentDll,,modelno.dll\n"
+    "[C.ndi.Services]\nAddService=ModelCl,0,C.svc\n"
+    "[C.svc]\nServiceType=1\nStartType=3\nErrorControl=1\nServiceBinary=%%12%%\\modelcl.sys\n"
+    "[DestinationDirs]\nDefaultDestDir=11\nC.files=12\n[SourceDisksNames]\n1=Disk,,,\n[SourceDisksFiles]\nmodelcl.sys=1\nmodelno.dll=1\n";
+static const char client98_inf[]=
+    "[version]\nsignature=\"$CHICAGO$\"\nClass=NetClient\nClassGUID={4d36e973-e325-11ce-bfc1-08002be10318}\nprovider=Model\n"
+    "[Manufacturer]\nModel=MS\n[MS]\n\"Model Redirector\"=VREDIR.ndi,VREDIR\n"
+    "[VREDIR.ndi]\nAddReg=VREDIR.ndi.reg\nDeviceID=VREDIR\n"
+    "[VREDIR.ndi.reg]\nHKR,Ndi,DeviceID,,VREDIR\nHKR,Ndi\\Install,,,\"VREDIR.Install\"\n"
+    "HKR,Ndi\\Interfaces,UpperRange,,\"winnet4,vredir\"\nHKR,Ndi\\Interfaces,LowerRange,,\"netbios,ipxDHost\"\n"
+    "[VREDIR.Install]\nAddReg=VREDIR.AddReg\nCopyFiles=VREDIR.Files\n"
+    "[VREDIR.AddReg]\nHKR,,DevLoader,,*ndis\nHKR,,DeviceVxDs,,vredir.vxd\n[VREDIR.Files]\nvredir.vxd\n";
+static void round32_components(struct dp_plan *p)
+{
+    char reason[160];const struct ndp_manifest *m=&p->manifest;static const struct ndp_device none;
+    const char *classes[][3]={{"NetClient","{4D36E973-E325-11CE-BFC1-08002BE10318}",NDP_NETCLIENT_CLASS_GUID},
+                              {"NetService","{4d36e974-e325-11ce-bfc1-08002be10318}",NDP_NETSERVICE_CLASS_GUID}};
+    for(unsigned c=0;c<2;c++) for(unsigned notify=0;notify<2;notify++) {
+        assert(snprintf(input,sizeof(input),client_inf,classes[c][0],classes[c][1],notify?",C.notify":"")<(int)sizeof(input));
+        int e=parse_component(p,"MS_ModelClient",reason);
+        if(e) fprintf(stderr,"%s parse: %d %s\n",classes[c][0],e,reason);
+        assert(!e && m->tail.kind==NDP_KIND_PROTOCOL && !strcmp(m->service,"ModelCl") && !memcmp(&m->device,&none,sizeof(none)));
+        assert(!strcmp(m->class_name,classes[c][0]) && !strcmp(m->class_guid,classes[c][2]));
+        assert(!strcmp(m->package,"model-ms_modelclient") && !strcmp(m->files[m->binary].name,"modelcl.sys"));
+        /* Its driver key's Characteristics, as the network class installer writes it (0x80 NCF_HAS_UI). */
+        unsigned found=0;
+        for(unsigned i=0;i<m->parameter_count;i++) {
+            struct ndp_value_view v;assert(ndp_value_at(m,i,&v));
+            if(!strcmp(v.key,"adapter/") && !strcmp(v.name,"Characteristics")) { assert(v.type==NDP_DWORD && v.bytes==4 && v.data[0]==0x80 && !v.data[1]);found++; }
+        }
+        assert(found==1);
+        /* A notify object is the component's helper, whatever its class. */
+        assert(notify?ndp_notify_helper(m)>=0:ndp_notify_helper(m)<0);
+        stage(&p->manifest);assert(!dp_verify_staged(m,staged_read,&p->manifest,reason));
+        /* The record keeps its class: another class, or NetTrans's GUID under its name, is invalid. */
+        struct ndp_manifest *copy=malloc(m->size);assert(copy);
+        memcpy(copy,m,m->size);memcpy(copy->class_guid,NDP_NETTRANS_CLASS_GUID,sizeof(NDP_NETTRANS_CLASS_GUID));ndp_seal(copy);
+        assert(!ndp_manifest_valid(copy));
+        memcpy(copy,m,m->size);memset(copy->class_name,0,sizeof(copy->class_name));strcpy(copy->class_name,"Net");
+        memcpy(copy->class_guid,NDP_NET_CLASS_GUID,sizeof(NDP_NET_CLASS_GUID));ndp_seal(copy);assert(!ndp_manifest_valid(copy));
+        free(copy);checks+=2;
+        /* Listed by the Network panel for its own class only. */
+        struct dp_model models[4];
+        assert(dp_component_models("model.inf",classes[c][0],2,fetch,NULL,models,4,reason)==1 && !strcmp(models[0].id,"ms_modelclient"));
+        assert(!dp_component_models("model.inf","NetTrans",2,fetch,NULL,models,4,reason));checks++;
+        /* A client never binds an adapter (LowerRange netbios meets no adapter's UpperRange). */
+        struct ndp_manifest *adapter=adapter_record("ndis5");
+        assert(!ndp_binds(adapter,m));free(adapter);checks++;
+    }
+    /* A class GUID that is not the class's own. */
+    assert(snprintf(input,sizeof(input),client_inf,"NetClient",NDP_NETSERVICE_CLASS_GUID,"")<(int)sizeof(input));
+    assert(parse_component(p,"ms_modelclient",reason)==-EINVAL);
+    /* Another class still installs only on a device. */
+    assert(snprintf(input,sizeof(input),client_inf,"Modem","{4D36E96D-E325-11CE-BFC1-08002BE10318}","")<(int)sizeof(input));
+    assert(parse_component(p,"ms_modelclient",reason)==-EINVAL && strstr(reason,"clients, services"));
+    /* Windows 98 only: the VxD its install loads is named. */
+    assert(snprintf(input,sizeof(input),"%s",client98_inf)<(int)sizeof(input));
+    assert(parse_component(p,"VREDIR",reason)==-EINVAL && strstr(reason,"vredir.vxd") && strstr(reason,"Model Redirector"));
+    {
+        struct dp_model models[4];
+        assert(dp_component_models("model.inf","NetClient",2,fetch,NULL,models,4,reason)==1 && !strcmp(models[0].id,"VREDIR"));
+    }
+    checks+=4;
+    printf("PASS fx-ndis round 32 client and service components: NetClient/NetService by component ID as NDP_KIND_PROTOCOL "
+           "with their class recorded, notify objects, class refusals, Windows 98-only client refused naming its VxD\n");
+}
+/* fx-ndis round 32: Windows 98 SE's own network component INFs (ignored input, read only:
+ * <win98se>/inf netcli.inf, netcli3.inf, netservr.inf, ndscli.inf, nettrans.inf, netbw.inf, netfam.inf).
+ * Every model is listed for its class and refused at install with its VxD named, or with the missing NT
+ * install where its Windows 98 install names none. */
+static const char *win98_folder;
+static int fetch_win98(void *ctx,const char *name,uint8_t **out,size_t *bytes)
+{
+    (void)ctx;char path[1024];snprintf(path,sizeof(path),"%s/%s",win98_folder,name);
+    FILE *f=fopen(path,"rb");if(!f) return -ENOENT;
+    fseek(f,0,SEEK_END);long n=ftell(f);fseek(f,0,SEEK_SET);
+    if(n<=0 || n>4194304) { fclose(f);return -EIO; }
+    *out=malloc((size_t)n);if(!*out) { fclose(f);return -ENOMEM; }
+    *bytes=fread(*out,1,(size_t)n,f);fclose(f);return *bytes==(size_t)n?0:-EIO;
+}
+static void win98se(struct dp_plan *p)
+{
+    static const char *const infs[][2]={{"netcli.inf","NetClient"},{"netcli3.inf","NetClient"},{"netbw.inf","NetClient"},
+        {"netfam.inf","NetClient"},{"netservr.inf","NetService"},{"ndscli.inf","NetService"},{"nettrans.inf","NetTrans"}};
+    unsigned listed=0,vxd=0,other=0;char reason[160];int vredir=0,vserver=0,mstcp=0;
+    for(unsigned i=0;i<sizeof(infs)/sizeof(infs[0]);i++) {
+        struct dp_model models[32];
+        int n=dp_component_models(infs[i][0],infs[i][1],2,fetch_win98,NULL,models,32,reason);
+        if(n<0) { fprintf(stderr,"win98se %s: models %d %s\n",infs[i][0],n,reason);assert(n>=0); }
+        for(int k=0;k<n;k++) {
+            listed++;
+            int e=dp_parse_component_media(p,infs[i][0],models[k].id,2,0x0409u,"D:\\WIN98",0,fetch_win98,NULL,reason);
+            fprintf(stderr,"win98se %s %s (%s): %d %s\n",infs[i][0],models[k].id,models[k].name,e,reason);
+            assert(e==-EINVAL);
+            if(strstr(reason,"virtual device driver")) vxd++;else other++;
+            if(!strcmp(models[k].id,"VREDIR")) vredir=strstr(reason,"vredir.vxd")!=NULL;
+            if(!strcmp(models[k].id,"VSERVER")) vserver=strstr(reason,"vserver.vxd")!=NULL;
+            if(!strcmp(models[k].id,"MSTCP")) mstcp=strstr(reason,"vtdi.386")!=NULL;
+        }
+    }
+    printf("PASS fx-ndis round 32 Windows 98 SE components: %u models listed, %u refused naming their VxD, %u without an NT install\n",
+           listed,vxd,other);
+    assert(listed && vredir && vserver && mstcp);
+}
 #define CLASS_KEY "System\\CurrentControlSet\\Control\\Class\\{1A3E09BE-1E45-494B-9174-D7385B45BBF5}"
 static void round27(struct dp_plan *p)
 {
@@ -366,12 +478,62 @@ static void round27(struct dp_plan *p)
            "unsupported directives refused, invalid classes refused, staged reverification, v10-only effect flag; round 28 "
            "BitReg on the class key after the additions, CopyFiles/DelFiles flagged as the class's; round 30 RenFiles/UpdateInis/UpdateIniFields flagged as the class's\n");
 }
+/* fx-ndis round 32: a bus driver's INF matched on a child row is the bus
+ * package of that devnode (agent C's devnode tree): NDP_KIND_BUS with the
+ * devnode's ID, its folder suffixed by the ID's hash, reverified against
+ * that ID; its class installation as a function bus's; another class on a
+ * child row is still refused. */
+static int parse_child_bus(struct dp_plan *p,const char *klass,const char *extra,const char *hardware,char reason[160])
+{
+    assert(snprintf(input,sizeof(input),
+        "[Version]\nSignature=\"$WINDOWS NT$\"\n%s"
+        "Provider=Model\nDriverVer=05/17/2004,1.0\n"
+        "[DestinationDirs]\nDefaultDestDir=12\n[SourceDisksNames]\n1=Disk,,,\n[SourceDisksFiles]\ncbus.sys=1\n"
+        "[Manufacturer]\nModel=Standard\n"
+        "[Standard]\n\"Model Child Bus\"=cbus_Device," CHILD_GUID "\\NVBUS_DEV\n"
+        "[cbus_Device.NT]\nCopyFiles=Drivers_Dir\n[Drivers_Dir]\ncbus.sys\n"
+        "[cbus_Device.NT.Services]\nAddService=cbus,0x00000002,cbus_Service_Inst\n"
+        "[cbus_Service_Inst]\nDisplayName=\"Model Child Bus\"\nServiceType=1\nStartType=3\nErrorControl=1\n"
+        "ServiceBinary=%%12%%\\cbus.sys\n%s",klass,extra)<(int)sizeof(input));checks++;
+    return dp_parse_child_media(p,"model.inf",&nforce,hardware,NULL,2,0x0409u,NULL,0,fetch,NULL,reason);
+}
+static void round32_child_bus(struct dp_plan *p)
+{
+    char reason[160];const struct ndp_manifest *m=&p->manifest;
+    const char hw[]=CHILD_GUID "\\NVBUS_DEV\0";
+    int e=parse_child_bus(p,"Class=System\nClassGuid={4D36E97D-E325-11CE-BFC1-08002BE10318}\n","",hw,reason);
+    if(e) fprintf(stderr,"child bus parse: %d %s\n",e,reason);
+    assert(!e && m->tail.kind==NDP_KIND_BUS && ndp_child_bus(m->tail.kind,m->hardware_id) &&
+           !strcmp(m->hardware_id,CHILD_GUID "\\NVBUS_DEV") && !strcmp(m->service,"cbus") &&
+           !strcmp(m->class_name,"System") && !memcmp(&m->device,&nforce,sizeof(nforce)));
+    /* The folder: the function's form plus the devnode ID's FNV-1a hash (upper case). */
+    uint32_t hash=2166136261u;
+    for(const char *c=m->hardware_id;*c;c++) { unsigned char x=(unsigned char)*c;if(x>='a' && x<='z') x=(unsigned char)(x-32);hash=(hash^x)*16777619u; }
+    char expected[64];snprintf(expected,sizeof(expected),"model-00-0a-0-%08x",hash);
+    assert(!strcmp(m->package,expected));
+    /* Staged verification reparses it on its devnode ID; another ID is a mismatch. */
+    stage(&p->manifest);assert(!dp_verify_staged(m,staged_read,&p->manifest,reason));
+    struct ndp_manifest *copy=malloc(m->size);assert(copy);memcpy(copy,m,m->size);
+    strcpy(copy->hardware_id,CHILD_GUID "\\OTHERBUS");ndp_seal(copy);
+    assert(ndp_manifest_valid(copy) && dp_verify_staged(copy,staged_read,copy,reason));free(copy);checks++;
+    /* The same INF on the function (no child IDs) matches no PCI ID. */
+    assert(dp_parse_media(p,"model.inf",&nforce,2,0x0409u,NULL,0,fetch,NULL,reason)==-EINVAL);
+    /* A vendor class with its ClassInstall32 too; another class without one is refused on a child row. */
+    assert(!parse_child_bus(p,"Class=\"Model Bus\"\nClassGuid=" CHILD_GUID "\n","[ClassInstall32]\nAddreg=ClassReg\n[ClassReg]\nHKR,,,,\"Model Bus\"\n",
+                            hw,reason) && m->tail.kind==NDP_KIND_BUS && class_effect_count(m));
+    assert(parse_child_bus(p,"Class=Display\nClassGuid={4D36E968-E325-11CE-BFC1-08002BE10318}\n","",hw,reason)==-EINVAL);
+    printf("PASS fx-ndis round 32 bus package on a devnode: a System-class or vendor-class bus INF matched on a child row as "
+           "NDP_KIND_BUS with the devnode ID, its folder hashed by that ID, staged reverification, other classes refused\n");
+}
 int main(int argc,char **argv)
 {
     struct dp_plan *p=malloc(sizeof(*p));assert(p);char reason[160];
+    if(argc>2 && !strcmp(argv[1],"--win98se")) { win98_folder=argv[2];win98se(p);free(p);return 0; }
     if(argc>1) { pack_folder=argv[1];pack(p);free(p);puts("PASS fx-ndis round 26 pack bus packages (nvnetbus.inf, nvenetfd.inf); round 30 ANSP2KXP.INF iANSProtocol, ANSM2KXP.INF iANSMiniport");return 0; }
     round27(p);
     round30_components(p);
+    round32_components(p);
+    round32_child_bus(p);
     const struct ndp_manifest *m=&p->manifest;
     /* The vendor-class bus INF (ClassInstall32) installs as a bus package on the PCI function it names. */
     int e=parse_bus(p,"Class=\"NVIDIA Network Bus Enumerator\"\nClassGuid=" CHILD_GUID "\n\n[ClassInstall32]\nAddreg=ClassReg\n[ClassReg]\nHKR,,,,\"NVIDIA Network Bus Enumerator\"\n",reason);
@@ -408,6 +570,8 @@ int main(int argc,char **argv)
     assert(!parse_child(p,"Net",xp,only_hw,compat,reason) && !strcmp(m->hardware_id,"{1A3E09BE-1E45-494B-9174-D7385B45BBF5}\\NVNET_DEV00DF"));
     /* No model for the child; a non-Net INF for a child; ID lists that are not child IDs. */
     assert(parse_child(p,"Net",xp,only_hw,NULL,reason)==-EINVAL && strstr(reason,"child device"));
+    /* Round 32: a System-class INF on a child row is that devnode's bus
+     * package (round32_child_bus); this one names Net's class GUID. */
     assert(parse_child(p,"System",xp,child_hw,NULL,reason)==-EINVAL);
     assert(parse_child(p,"Net",xp,"PCI\\VEN_10DE&DEV_00DF\0",NULL,reason)==-EINVAL);
     assert(parse_child(p,"Net",xp,"\0",NULL,reason)==-EINVAL);

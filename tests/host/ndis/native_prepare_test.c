@@ -100,6 +100,7 @@ void klog(const char *fmt,...) { va_list ap;va_start(ap,fmt);vsnprintf(last_log,
 int ksnprintf(char *out,size_t capacity,const char *format,...)
 { va_list ap;va_start(ap,format);int n=vsnprintf(out,capacity,format,ap);va_end(ap);return n; }
 uint64_t ndis_execution_now(void) { return 0; }
+void task_sleep_ms(uint32_t ms) { (void)ms; }   /* fx-ndis round 32 (agent G): the held-release wait */
 /* Referenced by the bound host's interrupt path (kept by ASan builds); never reached here. */
 bool irq_chain_pending(unsigned i,int h,gen_t g,uint32_t t) { (void)i;(void)h;(void)g;(void)t;assert(0);return false; }
 int irq_chain_remove(unsigned i,irq_chain_handler_t fn,const char *o) { (void)i;(void)fn;(void)o;assert(0);return -1; }
@@ -180,6 +181,71 @@ static uint32_t user_word(uint32_t va)
     assert(p && (pte&PTE_U));uint32_t v;memcpy(&v,ram+p,4);return v;
 }
 static bool exported_any(void *c,unsigned m) { const struct ndis_native *x=c;return x->module_unload[m]!=0; }
+/* fx-ndis round 32 (hot binding): images loaded into and unloaded from the
+ * running host in the same production address space. C.SYS (DllUnload,
+ * Helper2) and P.SYS (a protocol image importing C!Helper2, B!Helper and
+ * NDIS.SYS) join the host at slots 2 and 3; P leaves alone (the walk from
+ * P releases C, whose DllUnload is due), and both give back every page,
+ * pin, slot and the reservation; a failed load and an exhausted budget
+ * change nothing; an emptied slot is reused at its own base; a running
+ * host task loads nothing. */
+static struct ndis_native_module hot[3];
+static uint32_t pages_now(void) { return frames_live; }
+static void round32_hot(uint32_t b_helper,uint32_t reserved)
+{
+    (void)reserved;
+    const uint32_t slot2=IMAGE_BASE+NDIS_MODULE_OFFSET+2*NDIS_MODULE_STRIDE,slot3=IMAGE_BASE+NDIS_MODULE_OFFSET+3*NDIS_MODULE_STRIDE;
+    const struct pe_spec c_spec={.base=slot2,.exports={"DllUnload","Helper2"}};
+    const struct pe_spec p_spec={.base=slot3,.import_module={"C.SYS","B.SYS","NDIS.SYS"},.import_name={"Helper2","Helper","NdisInitializeWrapper"}};
+    const struct pe_spec bad_spec={.base=slot3,.import_module={"C.SYS"},.import_name={"Missing"}};
+    uint8_t *c=build(&c_spec),*pp=build(&p_spec),*bad=build(&bad_spec);
+    const uint32_t frames=pages_now(),pins_before=pin_count,left=n.memory.reserved_bytes;
+    unsigned index[2]={9,9};
+    /* A running host task: nothing loads. */
+    struct ndis_native_module_source sources[2]={{"C.SYS",c,FILE_BYTES,&hot[0]},{"P.SYS",pp,FILE_BYTES,&hot[1]}};
+    host_task.state=T_READY;assert(!ndis_native_modules_load(&n,sources,2,UINT32_MAX,index) && pages_now()==frames);
+    host_task.state=T_BLOCKED;
+    /* Both load, dependencies first, at their slots' bases, against the host's modules and exports. */
+    assert(ndis_native_modules_load(&n,sources,2,UINT32_MAX,index) && index[0]==2 && index[1]==3);
+    assert(n.module_count==4 && n.modules[2]==&hot[0] && n.modules[3]==&hot[1] && n.module_set.count==4);
+    assert(hot[0].image.loaded && hot[0].image.pe.base==slot2 && hot[1].image.loaded && hot[1].image.pe.base==slot3);
+    const uint32_t c_helper=slot2+0x1020;
+    assert(user_word(slot3+0x2200)==c_helper && user_word(slot3+0x2220)==b_helper);
+    uint32_t veneer=user_word(slot3+0x2240);assert(veneer>=RUNTIME_BASE+256 && veneer<RUNTIME_BASE+NDIS_VENEER_END);
+    assert(ndis_host_image_at(&n.host,c_helper)==&hot[0].image && ndis_host_image_at(&n.host,slot3+0x1000)==&hot[1].image);
+    assert(ntimage_executable(&driver,slot3+0x1000) && hot[1].image.platform.flag_table==&hot[1].flags && hot[1].flags.base==slot3);
+    uint32_t pte=0;assert(as_lookup(&host_task.as,slot3+0x1000,&pte) && (pte&PTE_U) && !(pte&PTE_W));
+    assert(n.memory.reserved_bytes==left-2*0x4000 && pages_now()==frames+8 && n.module_unload[2]==slot2+0x1010 && !n.module_unload[3]);
+    /* The graph grew: the driver is image 4 now (A then B), P imports C and B. */
+    assert(n.unload_walk.count==4 && n.unload_walk.imports[4]==2 && n.unload_walk.import[4][0]==1 && n.unload_walk.import[4][1]==0);
+    assert(n.unload_walk.imports[3]==2 && n.unload_walk.import[3][0]==2 && n.unload_walk.import[3][1]==0);
+    assert(n.unload_walk.load_count[0]==3 && n.unload_walk.load_count[2]==1 && !n.unload_walk.load_count[3]);
+    /* P leaves: the walk from P reaches C's DllUnload; B keeps the driver's and A's references. */
+    assert(!ndis_native_module_unload(&n,2));                                   /* C is still imported */
+    assert(ndis_unload_walk_from(&n.unload_walk,3) && !ndis_native_module_unload(&n,3));   /* not during the walk */
+    assert(ndis_unload_walk_next(&n.unload_walk,exported_any,&n)==2 && ndis_unload_walk_result(&n.unload_walk,true));
+    assert(ndis_unload_walk_next(&n.unload_walk,exported_any,&n)==-1 && !n.unload_walk.started && n.unload_walk.load_count[0]==2);
+    assert(ndis_native_module_unload(&n,3) && ndis_native_module_unload(&n,2));
+    assert(!n.modules[2] && !n.modules[3] && n.module_count==4 && n.module_set.count==2 && !hot[0].image.loaded && !hot[1].image.loaded);
+    assert(pages_now()==frames && pin_count==pins_before && n.memory.reserved_bytes==left && n.unload_walk.load_count[0]==2);
+    assert(!ndis_host_image_at(&n.host,c_helper) && !ndis_native_module_unload(&n,3));
+    /* A failed load rolls back what it loaded: C loads, the bad image does not. */
+    sources[1].file=bad;
+    assert(!ndis_native_modules_load(&n,sources,2,UINT32_MAX,index) && pages_now()==frames && pin_count==pins_before);
+    assert(!n.modules[2] && !n.modules[3] && n.module_set.count==2 && n.memory.reserved_bytes==left && n.unload_walk.load_count[0]==2);
+    /* The budget covers one image only. */
+    sources[1].file=pp;
+    assert(!ndis_native_modules_load(&n,sources,2,0x4000,index) && pages_now()==frames && n.module_set.count==2);
+    /* An emptied slot is reused at its own base. */
+    struct ndis_native_module_source again={"C.SYS",c,FILE_BYTES,&hot[2]};unsigned slot=9;
+    assert(ndis_native_modules_load(&n,&again,1,UINT32_MAX,&slot) && slot==2 && n.modules[2]==&hot[2] && hot[2].image.pe.base==slot2);
+    assert(n.unload_walk.count==4 && pages_now()==frames+4);
+    assert(ndis_native_module_unload(&n,2) && pages_now()==frames);
+    free(c);free(pp);free(bad);
+    puts("PASS round 32 hot images: loaded into the running host at their slots (imports bound to its modules and exports, "
+         "own flag tables, sealed code, the graph grown), the walk from a leaving image, unloaded with every page, pin "
+         "and reservation back; rollback, budget, slot reuse, a running task refused");
+}
 int main(void)
 {
     /* B.SYS: DllInitialize, DllUnload, Helper; no imports. A.SYS: DllUnload,
@@ -246,6 +312,7 @@ int main(void)
     assert(ndis_unload_walk_next(&w,exported_any,&n)==1 && ndis_unload_walk_result(&w,true));   /* A first */
     assert(ndis_unload_walk_next(&w,exported_any,&n)==0 && ndis_unload_walk_result(&w,true));   /* then B */
     assert(ndis_unload_walk_next(&w,exported_any,&n)==-1 && w.unloaded[0] && w.unloaded[1]);
+    round32_hot(b_helper,reserved);
     /* Discard: every image unloaded, every frame, pin and the task given back. */
     assert(ndis_native_discard(&n) && !n.module_count && !n.task && tasks_killed==1 && !driver.loaded && !modules[0].image.loaded);
     assert(!frames_live && !pin_count);

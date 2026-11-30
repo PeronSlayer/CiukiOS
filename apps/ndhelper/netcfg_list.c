@@ -45,6 +45,26 @@ static int line(const char *s,size_t n,struct ncx_component_desc *d)
            field(f[6],len[6],d->upper,sizeof(d->upper)) && field(f[7],len[7],d->lower,sizeof(d->lower)) &&
            hex_value(f[8],len[8],&d->characteristics) && field(f[9],len[9],d->display,sizeof(d->display));
 }
+/* fx-ndis round 32 (agent I): an N line's fields (index, CLSID, DLL path). */
+static int notify_line(const char *s,size_t n,struct ncx_list *out)
+{
+    const char *f[3];size_t len[3];unsigned k=0;size_t start=0;
+    for(size_t i=0;i<=n;i++) if(i==n || s[i]=='\t') {
+        if(k>=3) return 0;
+        f[k]=s+start;len[k]=i-start;k++;start=i+1;
+    }
+    if(k!=3 || !len[0] || len[0]>2) return 0;
+    unsigned index=0;
+    for(size_t i=0;i<len[0];i++) { if(f[0][i]<'0' || f[0][i]>'9') return 0;index=index*10+(unsigned)(f[0][i]-'0'); }
+    if(len[0]>1 && f[0][0]=='0') return 0;
+    if(index>=out->count || out->notify[index].present) return 0;     /* an earlier C line, once */
+    char clsid[40];
+    struct ncx_list_notify *d=&out->notify[index];
+    if(!field(f[1],len[1],clsid,sizeof(clsid)) || !ncx_guid_parse(clsid,&d->clsid)) return 0;
+    if(len[2]==1 && f[2][0]=='-') return 0;                            /* a DLL is required */
+    if(!field(f[2],len[2],d->dll,sizeof(d->dll))) return 0;
+    d->present=1;return 1;
+}
 int ncx_list_parse(const char *text,size_t bytes,struct ncx_list *out)
 {
     if(!text || !out || bytes>NCX_LIST_MAX) return -1;
@@ -55,9 +75,15 @@ int ncx_list_parse(const char *text,size_t bytes,struct ncx_list *out)
         if(end==bytes) return -1;                    /* every line ends with LF */
         size_t n=end-at;if(n && text[at+n-1]=='\r') n--;
         const char *s=text+at;at=end+1;
-        if(first) { if(n!=length(NCX_LIST_MAGIC) || !same_n(s,n,NCX_LIST_MAGIC)) return -1;first=0;continue; }
-        if(n<3 || s[1]!='\t' || (s[0]!='C' && s[0]!='I')) return -1;
+        if(first) {
+            if(n==length(NCX_LIST_MAGIC) && same_n(s,n,NCX_LIST_MAGIC)) out->version=2;
+            else if(n==length(NCX_LIST_MAGIC_V1) && same_n(s,n,NCX_LIST_MAGIC_V1)) out->version=1;
+            else return -1;
+            first=0;continue;
+        }
+        if(n<3 || s[1]!='\t' || (s[0]!='C' && s[0]!='I' && s[0]!='N')) return -1;
         if(s[0]=='C') { if(out->count>=NCX_COMPONENTS || !line(s+2,n-2,&out->component[out->count])) return -1;out->count++; }
+        else if(s[0]=='N') { if(out->version<2 || !notify_line(s+2,n-2,out)) return -1; }
         else { if(out->slots>=NCX_COMPONENTS || !line(s+2,n-2,&out->slot[out->slots])) return -1;out->slots++; }
     }
     return !first && out->count?0:-1;
@@ -86,6 +112,19 @@ size_t ncx_list_line(char *out,size_t used,size_t cap,char kind,const struct ncx
     const char *const fields[10]={class_names[d->cls],guid,d->id,d->bind_name,d->devnode,d->param_key,d->upper,d->lower,chars,d->display};
     if(!put(out,&at,cap,head,0)) return 0;
     for(unsigned i=0;i<10;i++) if(!put(out,&at,cap,fields[i],1) || !put(out,&at,cap,i<9?"\t":"\n",0)) return 0;
+    return at;
+}
+size_t ncx_list_notify_line(char *out,size_t used,size_t cap,unsigned index,const struct ncx_guid *clsid,const char *dll)
+{
+    if(!out || !clsid || !dll || !dll[0] || used>=cap || !used || index>=NCX_COMPONENTS || length(dll)>=NCX_PATH) return 0;
+    for(const char *c=dll;*c;c++) if((unsigned char)*c<0x20 || *c==0x7f) return 0;
+    if(dll[0]=='-' && !dll[1]) return 0;
+    char number[4],guid[39];size_t at=used;unsigned k=0;
+    if(index>=10) number[k++]=(char)('0'+index/10);
+    number[k++]=(char)('0'+index%10);number[k]=0;
+    ncx_guid_format(clsid,guid);
+    if(!put(out,&at,cap,"N\t",0) || !put(out,&at,cap,number,0) || !put(out,&at,cap,"\t",0) || !put(out,&at,cap,guid,0) ||
+       !put(out,&at,cap,"\t",0) || !put(out,&at,cap,dll,0) || !put(out,&at,cap,"\n",0)) return 0;
     return at;
 }
 int ncx_list_take(struct ncx_list *l,unsigned cls,const char *id)

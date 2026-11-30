@@ -127,9 +127,12 @@ static int pack_open(void *ctx, const char *relative, struct ciuki_file *out)
 }
 /* fx-ndis round 30 (Intel ANS stage (b)): a network component installed
  * without a device (package.h NDP_KIND_PROTOCOL/VIRTUAL) names the all-zero
- * device: it is root-enumerated, so present; it is busy while an NDIS host
- * has a protocol loaded (its adapters must be disabled first, as Windows
- * unbinds a protocol before updating it); no device evidence applies. */
+ * device: it is root-enumerated, so present; no device evidence applies.
+ * Round 32 (hot binding): it is busy only while a component is in
+ * transition in an NDIS host (loading, DriverEntry, leaving); a loaded
+ * protocol that the transaction removes, disables or replaces leaves its
+ * running hosts right after it (unbinds, ProtocolUnload, DriverUnload:
+ * installed.c), and a new one is loaded into them, without a restart. */
 static bool component_device(const struct ndp_device *d)
 { static const struct ndp_device none; return d && !memcmp(d, &none, sizeof(none)); }
 extern bool ndis_installed_components_busy(void) __attribute__((weak));
@@ -141,6 +144,16 @@ static int pack_busy(void *ctx, const struct ndp_device *d)
     const struct pci_func *f = adapter(d);
     /* Fail closed: an unobservable host counts as busy. */
     return !f || !ndis_package_busy ? 1 : ndis_package_busy(f) ? 1 : 0;
+}
+/* fx-ndis round 32 (agent H, F's decision 1): a bus package on a devnode
+ * below the function is busy only for its own devnode (installed.c
+ * ndis_installed_devnode_busy); without the NDIS host, the function's answer. */
+extern int ndis_installed_devnode_busy(const struct pci_func *, const char *) __attribute__((weak));
+static int pack_busy_devnode(void *ctx, const struct ndp_device *d, const char *devnode)
+{
+    const struct pci_func *f = adapter(d);
+    if (!f) return 1;                                                    /* fail closed */
+    return ndis_installed_devnode_busy ? (ndis_installed_devnode_busy(f, devnode) ? 1 : 0) : pack_busy(ctx, d);
 }
 /* ControlService(SERVICE_CONTROL_STOP) for a DelService STOPSERVICE: an
  * absent adapter or no NDIS host is ERROR_SERVICE_NOT_ACTIVE (1). */
@@ -190,13 +203,21 @@ static int driver_snapshot(struct process *p,struct security_subject *service,st
     if(!e && r.action==NDS_OPEN) {
         if(r.token_lo || r.token_hi || r.which || r.offset || r.buffer || r.bytes || r.name[0] ||
            (r.flags!=0 && r.flags!=NDS_REMOVE)) e=-EINVAL;
-        char root[256];struct ndp_removal device;
+        char root[256];struct ndp_removal_v2 device;
         memset(root,0,sizeof(root));memset(&device,0,sizeof(device));
-        /* fx-ndis round 28: a removal names the devnode (function + kind). */
+        /* fx-ndis round 28: a removal names the devnode (function + kind).
+         * Round 32: or, as struct ndp_removal_v2, the package itself; a v1
+         * record is carried as version 1 with both names empty. */
         if(!e && r.flags==NDS_REMOVE) {
-            if(r.root || r.root_bytes || r.sources || r.source_bytes || r.manifest_bytes!=sizeof(device)) e=-EINVAL;
-            else e=copy_from_user(&device,r.manifest,sizeof(device));
-            if(!e && !ndp_removal_kind(device.kind)) e=-EINVAL;
+            if(r.root || r.root_bytes || r.sources || r.source_bytes ||
+               (r.manifest_bytes!=sizeof(device.devnode) && r.manifest_bytes!=sizeof(device))) e=-EINVAL;
+            else if(r.manifest_bytes==sizeof(device.devnode)) {
+                e=copy_from_user(&device.devnode,r.manifest,sizeof(device.devnode));
+                device.version=1;device.size=sizeof(device);
+            } else e=copy_from_user(&device,r.manifest,sizeof(device));
+            if(!e && (!ndp_removal_kind(device.devnode.kind) || device.size!=sizeof(device) ||
+                      (device.version!=1 && !ndp_removal_v2_valid(&device)) ||
+                      (device.version==1 && r.manifest_bytes!=sizeof(device.devnode)))) e=-EINVAL;
         } else if(!e) {
             if(!ndp_manifest_extent(r.manifest_bytes) ||
                !r.source_bytes || r.source_bytes%192 || r.source_bytes>NDP_FILES*192 ||
@@ -221,7 +242,7 @@ static int driver_snapshot(struct process *p,struct security_subject *service,st
             else { cwd=origin->cwd;release=origin->cwd_release;origin->cwd_retain(cwd); }
         }
         struct pack_caller caller={.s=peer,.root=root,.cwd=cwd};
-        struct sysvc_pack_ops ops={&caller,pack_open,pack_present,pack_busy,pack_qualified,pack_stop};
+        struct sysvc_pack_ops ops={&caller,pack_open,pack_present,pack_busy,pack_qualified,pack_stop,pack_busy_devnode};
         if(!e) { e=sysvc_pack_snapshot_open(service,peer,&ops,m,m?0:&device,(const char (*)[192])sources,&r);opened=!e; }
         if(cwd) release(cwd);
     } else if(!e && (r.action==NDS_CHECKPOINT || r.action==NDS_SEAL)) {
@@ -236,7 +257,7 @@ static int driver_snapshot(struct process *p,struct security_subject *service,st
     } else if(!e && (r.action==NDS_APPLY || r.action==NDS_COMMIT || r.action==NDS_FINISH)) {
         if(r.flags || r.manifest || r.manifest_bytes || r.sources || r.source_bytes || r.root || r.root_bytes ||
            r.which || r.offset || r.buffer || r.bytes || r.name[0]) e=-EINVAL;
-        struct sysvc_pack_ops ops={0,0,pack_present,pack_busy,pack_qualified,pack_stop};
+        struct sysvc_pack_ops ops={0,0,pack_present,pack_busy,pack_qualified,pack_stop,pack_busy_devnode};
         if(!e) e=sysvc_pack_live(service,peer,&ops,&r);
         if(!e && r.action==NDS_FINISH && ndis_installed_schedule) ndis_installed_schedule();
     } else if(!e && (r.action==NDS_READ || r.action==NDS_CLOSE)) {
@@ -264,7 +285,7 @@ static int driver_pack(struct process *p, struct security_subject *s, struct tra
     if (!e && (r->version != CIUKI_DRIVER_PACK_JOB_VERSION || r->size != sizeof(*r) || r->reserved)) e = -EINVAL;
     r->root[sizeof(r->root) - 1] = 0;
     struct pack_caller caller = { .p=p, .s=s, .root=r->root };
-    struct sysvc_pack_ops ops = { &caller, pack_open, pack_present, pack_busy, pack_qualified, pack_stop };
+    struct sysvc_pack_ops ops = { &caller, pack_open, pack_present, pack_busy, pack_qualified, pack_stop, pack_busy_devnode };
     struct ndp_manifest *m = 0; char (*sources)[192] = 0; size_t record = 0;
     if (!e && r->action == CIUKI_DRIVER_PACK_INSTALL) {
         if (!ndp_manifest_extent(r->manifest_bytes) || !r->source_bytes || r->source_bytes % CIUKI_DRIVER_PACK_SOURCE_BYTES ||

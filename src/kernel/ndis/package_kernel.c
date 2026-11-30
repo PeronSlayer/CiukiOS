@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: GPL-2.0-only */
 #include "package.h"
 #include "native.h"
+#include "bus.h"            /* fx-ndis round 32: ndis_package_child_buses */
 #include <ciuki/kernel.h>
 #include <ciuki/storage.h>
 #include <ciuki/net.h>
@@ -108,7 +109,10 @@ int ndis_package_admit(const char *path,const uint8_t hash[32],const struct pci_
     }
     /* A child package's hardware ID is its child's (matched at run time
      * against the IDs the bus driver reports), not a PCI ID. */
-    if(m->tail.kind==NDP_KIND_CHILD?!ndp_child_id(m->hardware_id):!ndp_id_rank(m->hardware_id,&m->device,0)) goto close;
+    /* fx-ndis round 32: a bus package installed on a devnode below the
+     * function names that devnode's ID as a child package does. */
+    if(m->tail.kind==NDP_KIND_CHILD || (m->tail.kind==NDP_KIND_BUS && ndp_child_id(m->hardware_id))?!ndp_child_id(m->hardware_id):
+       !ndp_id_rank(m->hardware_id,&m->device,0)) goto close;
     int present=p ? system_admit(system_pci_id(p->bus,p->dev,p->fn),m->service) && match_device(&m->device,p,m->tail.kind) : 0;
     if(!p) for(unsigned i=0;i<pci_count();i++) {
         const struct pci_func *candidate=pci_get(i);
@@ -244,6 +248,67 @@ unsigned ndis_package_protocols_for(const struct ndp_manifest *adapter,struct nd
         for(unsigned k=0;k<found;k++) { ndis_package_release(out[k].protocol);ndis_package_release(out[k].virtual_package);out[k].protocol=out[k].virtual_package=0; }
         found=0;
     }
+    return found;
+}
+/* fx-ndis round 32 (bus.h): the WDM bus packages installed on devnodes
+ * below the function (NDP_KIND_BUS records whose hardware ID is a child's
+ * device ID: ndis_package_find_kind's bus is the function's own, a PCI
+ * ID), read and admitted as ndis_package_find_kind admits a device's
+ * package, in package-name order (stable across boots), at most cap. Two of
+ * them naming the same devnode ID contradict each other as two packages
+ * of one kind on a function do: neither is returned. */
+unsigned ndis_package_child_buses(const struct pci_func *p,struct ndis_child_bus_package *out,unsigned cap)
+{
+    struct storage *s=storage_get();
+    if(!p || !out || !cap || !s || !s->ready || s->stopped) return 0;
+    for(unsigned i=0;i<cap;i++) out[i].package=0;
+    struct search { struct package_reader reader;struct vfs_find find;struct fat_entry entry; };
+    struct search *q=desktop_buffer_alloc(sizeof(*q),MM_IO_REQUEST);
+    if(!q) return 0;
+    memset(q,0,sizeof(*q));unsigned found=0;bool failed=false;struct ndp_manifest *m=0;
+    if(vfs_table_init(&s->vfs,&q->reader.table,2)) goto done;
+    char pattern[180];
+    if(!catalog_idle(&q->reader,true) || !folder_path(pattern,sizeof(pattern),"C:",FOLDER_ID_DRIVERS,"*")) failed=true;
+    int e=failed?-FS_ENOENT:vfs_find_first(&q->reader.table,pattern,FAT_ATTR_DIR|FAT_ATTR_HIDDEN|FAT_ATTR_SYSTEM,&q->find,&q->entry);
+    unsigned scanned=0;
+    while(!failed && !e && scanned++<4096) {
+        const char *name=q->entry.name;size_t n=strlen(name);
+        if(m) { ndis_package_release(m);m=0; }
+        if((q->entry.attr&FAT_ATTR_DIR) && ndp_component(name) && n<64 &&
+           !(n>=6 && !strncmp(name+n-6,".stage",7)) && !(n>=7 && !strncmp(name+n-7,".remove",8)) &&
+           folder_path(q->reader.directory,sizeof(q->reader.directory),"C:",FOLDER_ID_DRIVERS,name) &&
+           (m=package_load(&q->reader)) && ndp_manifest_valid(m) && m->enabled && !strncmp(name,m->package,sizeof(m->package)) &&
+           m->tail.kind==NDP_KIND_BUS && ndp_child_id(m->hardware_id) && match_device(&m->device,p,NDP_KIND_BUS)) {
+            char candidate[240];
+            ksnprintf(candidate,sizeof(candidate),NDP_ROOT "/%s/%s",name,m->files[m->binary].name);
+            if(service_deleted(&q->reader))
+                klog("[ndis] package %s not loaded: its driver service was deleted by another driver installation",name);
+            else if(ndis_package_admit(candidate,m->files[m->binary].hash,p,m->seal)) {
+                int same=-1;
+                for(unsigned k=0;k<found;k++) if(!strncmp(out[k].package->hardware_id,m->hardware_id,sizeof(m->hardware_id))) same=(int)k;
+                if(same>=0) {
+                    klog("[ndis] bus packages %s and %s are both installed on device %s; neither starts",out[same].package->package,name,m->hardware_id);
+                    ndis_package_release(out[same].package);
+                    for(unsigned k=(unsigned)same;k+1<found;k++) out[k]=out[k+1];
+                    out[--found].package=0;
+                } else {
+                    unsigned at=found;
+                    while(at && strncmp(out[at-1].package->package,m->package,sizeof(m->package))>0) at--;
+                    if(at>=cap || found==cap) klog("[ndis] bus package %s: the host holds %u child bus drivers; not loaded",name,cap);
+                    else {
+                        for(unsigned k=found;k>at;k--) out[k]=out[k-1];
+                        out[at].package=m;memcpy(out[at].path,candidate,sizeof(candidate));m=0;found++;
+                    }
+                }
+            }
+        }
+        e=vfs_find_next(&q->reader.table,&q->find,&q->entry);
+    }
+    if(e && e!=-FS_ENOENT && e!=-FS_ENOTDIR) failed=true;
+    if(!failed && !catalog_idle(&q->reader,false)) failed=true;
+    vfs_table_destroy(&q->reader.table);
+ done:desktop_buffer_free(q,sizeof(*q),MM_IO_REQUEST);ndis_package_release(m);
+    if(failed) { for(unsigned k=0;k<found;k++) { ndis_package_release(out[k].package);out[k].package=0; }found=0; }
     return found;
 }
 /* Round 30: the first of them (package.h). */

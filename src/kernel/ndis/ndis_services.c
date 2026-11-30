@@ -10,10 +10,17 @@
 #include "../../../sdk/private/ndis_names.h"
 #include "nt_services.h"
 #include "pnp_resources.h"
+#include "sysdma.h"
 #ifndef CIUKI_NDIS_HOST_MODEL
 #include "native.h"
 static bool dma_enable(struct ndis_services *s)
-{ return s->miniport->nt->host->native && ndis_native_pci_decode(s->miniport->nt->host->native,true); }
+{
+    struct ndis_native *n=s->miniport->nt->host->native;
+    if(!n) return false;
+    /* fx-ndis round 32 (teams): a member's own function gets bus mastering. */
+    struct ndis_miniport *m=ndis_services_adapter(s);
+    return m->team_member?ndis_native_member_decode(n,m):ndis_native_pci_decode(n,true);
+}
 #else
 static bool dma_enable(struct ndis_services *s) { (void)s;return true; }
 #endif
@@ -81,6 +88,8 @@ int ndis_services_init(struct ndis_services *s,struct ndis_miniport *m,const str
     s->resource_list=pool_alloc(s,count);
     return s->resource_list && wr(s,s->resource_list,resources,count);
 }
+struct ndis_miniport *ndis_services_adapter(const struct ndis_services *s)
+{ return s->adapter_call?s->adapter_call:s->miniport; }
 int ndis_services_attach(struct ndis_services *s,struct ndis_miniport *m)
 {
     struct ndis_block32 block;
@@ -234,7 +243,12 @@ static int config_handle(struct ndis_services *s,uint32_t handle)
  *           "virtual/") values alone;
  *   view 3  component c's per-binding key, Services\<protocol>\Parameters\
  *           Adapters\<adapter> (its "binding/<adapter>" values);
- *   view 4  component c's own service key ("service/" of its record).
+ *   view 4  component c's own service key ("service/" of its record);
+ *   view 5  round 32 (teams): a team member's own driver key: the package's
+ *           "adapter/" values (its INF defaults), its writes kept as
+ *           "@<bus>:<dev>.<fn>/adapter/<path>" (binding holds the tag),
+ *           as Windows gives every adapter instance its own driver key
+ *           (Class\{4D36E972-E325-11CE-BFC1-08002BE10318}\NNNN).
  *
  * A component's writes are kept as "#<c>/<view>/<path>" (written values,
  * native_ndis.c), persisted in that protocol package's own record without
@@ -274,6 +288,7 @@ static void config_view_of(struct ndis_services *s,unsigned handle,struct config
         else config_text3(v->tag,NDP_VIEW_BINDING,binding,0);
         break;
     case 4:v->m[0]=k?k->protocol:0;config_text3(v->root[0],"service/",0,0);config_text3(v->tag,prefix,"service/",0);break;
+    case 5:v->m[0]=s->parameters;config_text3(v->root[0],"adapter/",0,0);config_text3(v->tag,binding,"/adapter/",0);break;
     default:v->m[0]=s->parameters;config_text3(v->root[0],"adapter/",0,0);config_text3(v->tag,"adapter/",0,0);break;
     }
     v->count=v->m[0]?1:0;
@@ -579,7 +594,7 @@ static uint32_t write_configuration(struct ndis_services *s,const uint32_t *a)
  * allocated; 0 return: the host faulted. */
 static int shared_allocate(struct ndis_services *s,uint32_t bytes,uint32_t cached,uint32_t *at,uint32_t physical[2])
 {
-    struct ndis_miniport *m=s->miniport;struct ndis_nt_runtime *r=m->nt;
+    struct ndis_miniport *m=ndis_services_adapter(s);struct ndis_nt_runtime *r=m->nt;
     unsigned i=0;while(i<16 && s->shared[i].live) i++;
     *at=0;physical[0]=physical[1]=0;
     if(m->attributes_set && (m->attributes&NDIS_BUS_MASTER) && i<16 && bytes) {
@@ -608,10 +623,13 @@ static int shared_allocate(struct ndis_services *s,uint32_t bytes,uint32_t cache
  * interrupt line L to vector 0x30+L at IRQL 27-L (ReactOS hal/halx86
  * PRIMARY_VECTOR_BASE and VECTOR2IRQL). The records stay in the host's pool
  * for its lifetime, as the miniport block's do. */
+static uint32_t member_property(struct ndis_services *s,struct ndis_miniport *m,const uint32_t *a);
 static uint32_t device_property(struct ndis_services *s,const uint32_t *a)
 {
-    struct ndis_miniport *m=s->miniport;struct ndis_nt_runtime *r=m->nt;
+    struct ndis_miniport *m=ndis_services_adapter(s);struct ndis_nt_runtime *r=m->nt;
     if(a[0]!=m->adapter || r->host->irql) return fault(s,"ndis-device-property");
+    if(m->team_member) return member_property(s,m,a);                   /* round 32: its own device objects */
+    m=s->miniport;
     /* fx-ndis round 25: below a bus driver, the child PDO it enumerated is
      * the miniport's PDO and next device; NDIS's FDO is attached above it
      * (StackSize one more), as NDIS's AddDevice attaches it on Windows. */
@@ -650,6 +668,37 @@ static uint32_t device_property(struct ndis_services *s,const uint32_t *a)
     }
     const uint32_t pdo=r->device_child?r->device_child:r->device_pdo;
     const uint32_t values[5]={pdo,r->device_fdo,pdo,s->resources_raw,s->resources_translated};
+    for(unsigned i=0;i<5;i++) if(a[1+i] && output(s,a[1+i],values[i])) return NDIS_FAILURE;
+    return 0;
+}
+/* fx-ndis round 32 (teams): a team member's own PDO (the PCI bus driver's)
+ * and NDIS FDO above it, and the CM_RESOURCE_LISTs of its own function, as
+ * NdisMGetDeviceProperty answers for each adapter of a driver (one device
+ * stack per adapter). Kept for the member block's lifetime. */
+static uint32_t member_property(struct ndis_services *s,struct ndis_miniport *m,const uint32_t *a)
+{
+    if(!m->member_pdo) {
+        uint8_t object[NDIS_NT_DEVICE_OBJECT];
+        uint32_t pdo=pool_alloc(s,NDIS_NT_DEVICE_OBJECT),fdo=pool_alloc(s,NDIS_NT_DEVICE_OBJECT);
+        if(!pdo || !fdo) return fault(s,"ndis-device-property-pool");
+        ndis_nt_device_object(object,1,0x04,0x1000,fdo);if(!wr(s,pdo,object,sizeof(object))) return NDIS_FAILURE;
+        ndis_nt_device_object(object,2,0x17,0,0);if(!wr(s,fdo,object,sizeof(object))) return NDIS_FAILURE;
+        m->member_pdo=pdo;m->member_fdo=fdo;
+        if(s->ops.member_pdo) s->ops.member_pdo(s->ops.context,pdo);   /* round 32 (agent H): its own PCI PDO */
+    }
+    if(!m->member_raw) {
+        uint8_t partial[128],raw_list[160],translated_list[160];uint32_t bytes=0;
+        unsigned n=s->ops.resources(s->ops.context,partial,sizeof(partial));
+        const uint32_t bus=s->ops.bus?s->ops.bus(s->ops.context):s->bus_number;   /* the member's own PCI bus */
+        if(n<8 || n>sizeof(partial) || (n-8)%16 ||
+           !ndis_pnp_function_lists(partial,n,bus,raw_list,translated_list,sizeof(raw_list),&bytes))
+            return fault(s,"ndis-resource-list");
+        uint32_t raw=pool_alloc(s,bytes),translated=pool_alloc(s,bytes);
+        if(!raw || !translated || !wr(s,raw,raw_list,bytes)) return fault(s,"ndis-device-property-pool");
+        if(!wr(s,translated,translated_list,bytes)) return NDIS_FAILURE;
+        m->member_raw=raw;m->member_translated=translated;
+    }
+    const uint32_t values[5]={m->member_pdo,m->member_fdo,m->member_pdo,m->member_raw,m->member_translated};
     for(unsigned i=0;i<5;i++) if(a[1+i] && output(s,a[1+i],values[i])) return NDIS_FAILURE;
     return 0;
 }
@@ -729,7 +778,7 @@ static uint32_t open_protocol_configuration(struct ndis_services *s,const uint32
         static const char adapters[]="\\PARAMETERS\\ADAPTERS";
         int component=-1;size_t pn=0;
         for(unsigned c=0;c<s->component_count && c<NDIS_BIND_PROTOCOLS && component<0;c++) {
-            const struct ndp_manifest *pm=s->component[c].protocol?s->component[c].protocol:s->parameters;
+            const struct ndp_manifest *pm=s->component[c].protocol;    /* round 32: a slot a removal emptied has none */
             const char *protocol=pm?pm->service:"";pn=strlen(protocol);
             if(pn && ciuki_ndis_ansi_compare(rest,protocol,1) && ciuki_ndis_ansi_compare(rest+pn,adapters,1)) component=(int)c;
         }
@@ -765,7 +814,7 @@ static uint32_t open_protocol_configuration(struct ndis_services *s,const uint32
  * with PCCARD_ATTRIBUTE_MEMORY, which the PCI PDO fails the same way). */
 static uint32_t attribute_memory(struct ndis_services *s,const uint32_t *a,bool write)
 {
-    if(a[0]!=s->miniport->adapter || s->miniport->nt->host->irql>2) return fault(s,"ndis-attribute-memory");
+    if(a[0]!=ndis_services_adapter(s)->adapter || s->miniport->nt->host->irql>2) return fault(s,"ndis-attribute-memory");
     if(!s->ops.attribute || !a[3]) return 0;
     uint32_t done=0;uint8_t chunk[256];
     while(done<a[3]) {
@@ -867,7 +916,15 @@ static uint32_t binding_service(struct ndis_services *s,uint32_t op,const uint32
     }
     uint32_t status;
     switch(op) {
-    case NDIS_OP_NdisRegisterProtocol:return ndis_bind_register_protocol(e,a[0],a[1],a[2],a[3]);
+    case NDIS_OP_NdisRegisterProtocol: {
+        /* Round 32: the registration belongs to the DriverEntry running
+         * (a component's, else the host's own image), whose unload later
+         * calls its ProtocolUnload (binding.h ndis_bind_owner_*). */
+        uint32_t r=ndis_bind_register_protocol(e,a[0],a[1],a[2],a[3]),handle=0;
+        if(s->component_entry && e->live && a[1] && rd(s,a[1],&handle,4) && handle)
+            (void)ndis_bind_protocol_owner(e,handle,s->component_entry);
+        return r;
+    }
     case NDIS_OP_NdisDeregisterProtocol:return ndis_bind_deregister_protocol(e,a[0],a[1]);
     case NDIS_OP_NdisOpenAdapter:return ndis_bind_open_adapter(e,a);
     case NDIS_OP_NdisCloseAdapter:return ndis_bind_close_adapter(e,a[0],a[1]);
@@ -890,7 +947,12 @@ static uint32_t binding_service(struct ndis_services *s,uint32_t op,const uint32
     case NDIS_OP_NdisReturnPackets:return ndis_bind_return_packets(e,a[0],a[1]);
     case NDIS_OP_NdisGetReceivedPacket:return ndis_bind_get_received_packet(e,a[0],a[1]);
     case NDIS_OP_NdisReEnumerateProtocolBindings:return ndis_bind_reenumerate(e,a[0]);
-    case NDIS_OP_NdisIMRegisterLayeredMiniport:return ndis_bind_im_register(e,a[0],a[1],a[2],a[3]);
+    case NDIS_OP_NdisIMRegisterLayeredMiniport: {
+        uint32_t r=ndis_bind_im_register(e,a[0],a[1],a[2],a[3]),handle=0;
+        if(!r && s->component_entry && e->live && a[3] && rd(s,a[3],&handle,4) && handle)
+            (void)ndis_bind_im_owner(e,handle,s->component_entry);       /* round 32: as NdisRegisterProtocol */
+        return r;
+    }
     case NDIS_OP_NdisIMDeregisterLayeredMiniport:return ndis_bind_im_deregister(e,a[0]);
     case NDIS_OP_NdisIMAssociateMiniport:return ndis_bind_im_associate(e,a[0],a[1]);
     case NDIS_OP_NdisIMInitializeDeviceInstanceEx:return ndis_bind_im_initialize(e,a[0],a[1],a[2]);
@@ -902,7 +964,163 @@ static uint32_t binding_service(struct ndis_services *s,uint32_t op,const uint32
     default:return fault(s,"ndis-binding-service");
     }
 }
+static uint32_t service_call(struct ndis_services *s,uint32_t op,uint32_t arguments);
+/* fx-ndis round 32 (teams): the adapter a call names is the hardware
+ * context of that call only (a later operation outside a service call, such
+ * as the bus driver's resource query, addresses the host's first adapter). */
+/* ---- fx-ndis round 32 (agent G): system DMA (sysdma.h) and the NDIS 4.0
+ * intermediate-driver context switch. ---- */
+/* The miniport an adapter handle names: the host's own, or a virtual or
+ * team miniport (upper.h); NULL for none. */
+static struct ndis_miniport *named_adapter(struct ndis_services *s,uint32_t handle)
+{
+    if(handle && s->miniport && handle==s->miniport->adapter) return s->miniport;
+    return s->upper && handle?ndis_upper_miniport(s->upper,handle,false):0;
+}
+/* A transfer's buffer: an MDL the host made (NdisAllocateBuffer), whose
+ * [offset, offset+length) lies in it; its mapped address in *va. 0: not
+ * the host's (a contained fault), -1: outside the buffer. */
+static int dma_buffer(struct ndis_services *s,uint32_t mdl,uint32_t offset,uint32_t length,uint32_t *va)
+{
+    struct ndis_nt_runtime *r=s->miniport->nt;
+    unsigned i=0;while(i<NDIS_NT_OBJECTS && (!r->mdl[i].live || r->mdl[i].address!=mdl)) i++;
+    struct ndis_nt_mdl32 b;
+    if(i==NDIS_NT_OBJECTS || !rd(s,mdl,&b,sizeof(b)) || b.bytes>r->mdl[i].bytes || b.mapped!=r->mdl[i].buffer) {
+        fault(s,"ndis-dma-buffer-owned");return 0;
+    }
+    if(offset>b.bytes || length>b.bytes-offset) return -1;
+    *va=b.mapped+offset;return 1;
+}
+#define NDIS_EVENT_RESOURCE_CONFLICT 0xc000138cu       /* netevent.h EVENT_NDIS_RESOURCE_CONFLICT */
+static uint32_t system_dma(struct ndis_services *s,uint32_t op,const uint32_t *a)
+{
+    struct ndis_nt_runtime *r=s->miniport->nt;
+    if(r->host->irql>2) return fault(s,"ndis-dma-irql");
+    switch(op) {
+    case NDIS_OP_NdisMRegisterDmaChannel: {
+        /* MiniportDmaHandle, MiniportAdapterHandle, DmaChannel (ignored:
+         * Microsoft; ReactOS takes DmaDescription->DmaChannel),
+         * Dma32BitAddresses, DmaDescription, MaximumLength. PASSIVE_LEVEL. */
+        if(r->host->irql || !a[0] || !a[4] || !named_adapter(s,a[1])) return fault(s,"ndis-dma-register-arguments");
+        struct ndis_sysdma_description q;
+        if(output(s,a[0],0) || !rd(s,a[4],&q,sizeof(q))) return NDIS_FAILURE;
+        if(!s->sysdma) return NDIS_RESOURCES;
+        const uint32_t handle=ndis_nt_host_pool(r,16,0x616d444eu);          /* 'NDma' */
+        if(!live(s)) return NDIS_FAILURE;
+        if(!handle) return NDIS_RESOURCES;
+        unsigned index;const uint32_t status=ndis_sysdma_register(s->sysdma,&q,a[5],handle,&index);
+        if(status) {
+            ndis_nt_host_free(r,handle);
+            if(status==NDIS_SYSDMA_RESOURCE_CONFLICT && s->ops.log) { const uint32_t v[1]={q.channel};s->ops.log(s->ops.context,NDIS_EVENT_RESOURCE_CONFLICT,v,1); }
+            return status;
+        }
+        const uint32_t block[4]={0x616d444eu,q.channel,a[1],0};
+        if(!wr(s,handle,block,sizeof(block)) || output(s,a[0],handle)) { ndis_sysdma_deregister(s->sysdma,index);return NDIS_FAILURE; }
+        return NDIS_SUCCESS;
+    }
+    case NDIS_OP_NdisMDeregisterDmaChannel: {
+        const int i=ndis_sysdma_find(s->sysdma,a[0]);
+        if(i<0 || r->host->irql) return fault(s,"ndis-dma-handle");
+        ndis_sysdma_deregister(s->sysdma,(unsigned)i);ndis_nt_host_free(r,a[0]);return 0;
+    }
+    case NDIS_OP_NdisSetupDmaTransfer:case NDIS_OP_NdisCompleteDmaTransfer: {
+        /* Status, MiniportDmaHandle, Buffer, Offset, Length, WriteToDevice. */
+        const int i=ndis_sysdma_find(s->sysdma,a[1]);
+        if(i<0 || !a[0]) return fault(s,"ndis-dma-handle");
+        const bool write=(a[5]&255u)!=0;uint32_t va=0;
+        const int in=dma_buffer(s,a[2],a[3],a[4],&va);
+        if(!in) return NDIS_FAILURE;
+        struct ndis_sysdma_channel *k=&s->sysdma->channel[i];
+        if(op==NDIS_OP_NdisSetupDmaTransfer) {
+            if(in<0 || k->busy || !a[4] || a[4]>k->bytes) return output(s,a[0],NDIS_RESOURCES);
+            /* IoMapTransfer through the map buffer: outbound data in first. */
+            if(write && !rd(s,va,k->buffer,a[4])) return NDIS_FAILURE;
+            return output(s,a[0],ndis_sysdma_setup(s->sysdma,(unsigned)i,a[2],a[3],a[4],write));
+        }
+        uint32_t copy=0;const uint32_t status=ndis_sysdma_complete(s->sysdma,(unsigned)i,a[2],a[3],a[4],write,&copy);
+        /* IoFlushAdapterBuffers: inbound data out of the map buffer. */
+        if(in>0 && copy && !wr(s,va,k->buffer,copy)) return NDIS_FAILURE;
+        return output(s,a[0],status);
+    }
+    case NDIS_OP_NdisMReadDmaCounter: {
+        const int i=ndis_sysdma_find(s->sysdma,a[0]);
+        return i<0?fault(s,"ndis-dma-handle"):ndis_sysdma_counter(s->sysdma,(unsigned)i);
+    }
+    default:return fault(s,"ndis-dma-operation");
+    }
+}
+/* NT 4.0 DDK (NDIS 4.0) NdisIMSwitchToMiniport: TRUE when the caller may
+ * call miniport-only NdisMXxx functions until NdisIMRevertBack, the other
+ * MiniportXxx functions of the driver held off meanwhile (a spin lock: the
+ * caller runs at DISPATCH_LEVEL until it reverts; a host runs one routine
+ * at a time, so only a switch already in effect makes it FALSE);
+ * NdisIMRevertBack without the handle of the preceding switch is a fatal
+ * error (contained); NdisIMQueueMiniportCallback runs the MiniportCallback
+ * (MiniportAdapterContext, CallbackContext) in a MiniportXxx context at
+ * DISPATCH_LEVEL, asynchronously here (NDIS_STATUS_PENDING), or answers
+ * NDIS_STATUS_FAILURE when it cannot be queued now. */
+static bool im_from_miniport(struct ndis_services *s,const struct ndis_miniport *named)
+{
+    const struct ndis_user_host *h=named->nt->host;const struct ndis_chars32 *c=&named->chars;
+    const uint32_t handlers[]={c->initialize,c->halt,c->query,c->set,c->reset,c->send,c->send_packets,c->transfer,
+                               c->return_packet,c->check_hang,c->isr,c->handle_irq};
+    (void)s;
+    for(unsigned d=0;d<h->depth && d<NDIS_HOST_DEPTH;d++)
+        for(unsigned i=0;i<sizeof(handlers)/sizeof(handlers[0]);i++) if(handlers[i] && h->active[d].address==handlers[i]) return true;
+    return false;
+}
+static uint32_t im_context(struct ndis_services *s,uint32_t op,const uint32_t *a)
+{
+    struct ndis_nt_runtime *r=s->miniport->nt;
+    struct ndis_miniport *named=named_adapter(s,a[0]);
+    if(!named || r->host->irql>2) return fault(s,"ndis-im-context-arguments");
+    /* Round 32 (agent H): "A call to any of these NdisIMXxx functions from a
+     * MiniportXxx code path is a fatal error" (NT 4.0 DDK,
+     * NdisIMSwitchToMiniport): a routine of the named adapter's
+     * characteristics running in this host call chain. */
+    if(im_from_miniport(s,named)) return fault(s,"ndis-im-context-from-miniport");
+    switch(op) {
+    case NDIS_OP_NdisIMSwitchToMiniport: {
+        if(!a[1]) return fault(s,"ndis-im-switch-arguments");
+        if(s->im_switch.live) return output(s,a[1],0)?NDIS_FAILURE:0;  /* FALSE */
+        uint8_t old=0;
+        if(!ndis_nt_raise(r,2,&old)) return NDIS_FAILURE;
+        if(!++s->im_switch.serial) s->im_switch.serial=1;
+        const uint32_t handle=s->im_switch.serial<<8|old;
+        if(output(s,a[1],handle)) return NDIS_FAILURE;
+        s->im_switch.handle=handle;s->im_switch.irql=old;s->im_switch.live=true;
+        return 1;                                                        /* TRUE */
+    }
+    case NDIS_OP_NdisIMRevertBack:
+        if(!s->im_switch.live || a[1]!=s->im_switch.handle) return fault(s,"ndis-im-revert-without-switch");
+        s->im_switch.live=false;
+        return ndis_nt_lower(r,s->im_switch.irql)?0:NDIS_FAILURE;
+    case NDIS_OP_NdisIMQueueMiniportCallback: {
+        /* Round 32 (agent H): run at once when the miniport can take it,
+         * as NDIS does when no other MiniportXxx function of the driver
+         * holds the miniport (NT 4.0 DDK: NDIS_STATUS_SUCCESS "the function
+         * at CallbackRoutine has been run"), i.e. no NdisIMSwitchToMiniport
+         * in effect and a nested call available (ndis_mp_inline_callback,
+         * on the host's first block: the host's one inline record); else
+         * queued (NDIS_STATUS_PENDING). */
+        const uint32_t args[2]={named->context,a[2]};
+        const bool code=s->binding && s->binding->ops.executable?s->binding->ops.executable(s->binding->ops.context,a[1]):
+                                                                ntimage_executable(r->host->image,a[1]);   /* a module's code too */
+        if(!s->im_switch.live && code && ndis_mp_inline_callback(s->miniport,a[1],args)) return NDIS_PENDING;
+        if(!ndis_nt_deferred_call(r,a[1],2,args,true)) return NDIS_FAILURE;
+        return NDIS_PENDING;
+    }
+    default:return fault(s,"ndis-im-context-operation");
+    }
+}
 uint32_t ndis_service(struct ndis_services *s,uint32_t op,uint32_t arguments)
+{
+    if(s) s->adapter_call=0;
+    uint32_t r=service_call(s,op,arguments);
+    if(s) s->adapter_call=0;
+    return r;
+}
+static uint32_t service_call(struct ndis_services *s,uint32_t op,uint32_t arguments)
 {
     if(!live(s)) return NDIS_FAILURE;
     if(op>=NDIS_SERVICE_COUNT || !specs[op].implemented) return fault(s,"ndis-unsupported-service");
@@ -911,6 +1129,8 @@ uint32_t ndis_service(struct ndis_services *s,uint32_t op,uint32_t arguments)
     if(specs[op].argc>sizeof(a)/4) return fault(s,"ndis-service-arguments");
     if(specs[op].argc && !rd(s,arguments,a,specs[op].argc*4)) return NDIS_FAILURE;
     if(op>=NDIS_OP_NdisRegisterProtocol && op<=NDIS_OP_CiukiOpenRequest) return binding_service(s,op,a);
+    if(op>=NDIS_OP_NdisMRegisterDmaChannel && op<=NDIS_OP_NdisMReadDmaCounter) return system_dma(s,op,a);   /* round 32 (agent G) */
+    if(op>=NDIS_OP_NdisIMSwitchToMiniport && op<=NDIS_OP_NdisIMQueueMiniportCallback) return im_context(s,op,a);
     struct ndis_miniport *m=s->miniport;struct ndis_nt_runtime *r=m->nt;uint8_t old=0;
     /* Round 30: the calls that name an adapter by its handle (a[0]) or by
      * its WrapperConfigurationContext (a[2]) reach the miniport it names:
@@ -927,10 +1147,31 @@ uint32_t ndis_service(struct ndis_services *s,uint32_t op,uint32_t arguments)
         case NDIS_OP_NdisMRegisterAdapterShutdownHandler:case NDIS_OP_NdisMDeregisterAdapterShutdownHandler:
             named=ndis_upper_miniport(s->upper,a[0],false);break;
         case NDIS_OP_NdisOpenConfiguration:named=ndis_upper_miniport(s->upper,a[2],true);break;
+        /* fx-ndis round 32 (teams): the calls that name one adapter of a
+         * driver with several (by MiniportAdapterHandle, or by the
+         * interrupt object NdisMRegisterInterrupt filled for it). */
+        case NDIS_OP_NdisMRemoveMiniport:case NDIS_OP_NdisMGetDeviceProperty:case NDIS_OP_NdisMAllocateMapRegisters:
+        case NDIS_OP_NdisMInitializeScatterGatherDma:case NDIS_OP_NdisMFreeMapRegisters:
+        case NDIS_OP_NdisMStartBufferPhysicalMapping:case NDIS_OP_NdisMCompleteBufferPhysicalMapping:
+        case NDIS_OP_NdisMAllocateSharedMemory:case NDIS_OP_NdisMAllocateSharedMemoryAsync:case NDIS_OP_NdisMFreeSharedMemory:
+        case NDIS_OP_NdisMGetDmaAlignment:case NDIS_OP_NdisReadPciSlotInformation:case NDIS_OP_NdisWritePciSlotInformation:
+        case NDIS_OP_NdisMDeregisterIoPortRange:case NDIS_OP_NdisMUnmapIoSpace:case NDIS_OP_NdisMPciAssignResources:
+        case NDIS_OP_NdisReadPcmciaAttributeMemory:case NDIS_OP_NdisWritePcmciaAttributeMemory:
+            named=ndis_upper_miniport(s->upper,a[0],false);break;
+        case NDIS_OP_NdisMRegisterInterrupt:case NDIS_OP_NdisMInitializeTimer:case NDIS_OP_NdisMRegisterIoPortRange:
+        case NDIS_OP_NdisMMapIoSpace:case NDIS_OP_NdisMQueryAdapterResources:case NDIS_OP_NdisMQueryAdapterInstanceName:
+            named=ndis_upper_miniport(s->upper,a[1],false);break;
+        case NDIS_OP_NdisMDeregisterInterrupt:case NDIS_OP_NdisMSynchronizeWithInterrupt:
+            for(unsigned k=0;k<s->upper->member_count && !named;k++) {
+                struct ndis_miniport *x=s->upper->member[k].miniport;
+                if(x && a[0] && x->interrupt_object==a[0]) named=x;
+            }
+            break;
         default:break;
         }
         if(named) m=named;
     }
+    s->adapter_call=m;
     switch(op) {
     case NDIS_OP_NdisEqualString: {
         bool equal;
@@ -1252,18 +1493,27 @@ uint32_t ndis_service(struct ndis_services *s,uint32_t op,uint32_t arguments)
         if(!stack) return fault(s,"ndis-packet-stack");
         return wr(s,a[1],&remaining,1)?stack:NDIS_FAILURE;
     }
-    case NDIS_OP_NdisMAllocateMapRegisters:
-        return a[0]==m->adapter && m->attributes_set && (m->attributes&NDIS_BUS_MASTER) && !a[1] &&
-            (a[2]==1 || a[2]==2) && ndis_nt_dma_reserve(r,a[3],a[4])?NDIS_SUCCESS:NDIS_RESOURCES;
-    case NDIS_OP_NdisMInitializeScatterGatherDma:
+    /* Round 32 (agent H, teams): each adapter its own map registers (its own
+     * DMA adapter object on Windows); PhysicalMapRegister indices are the
+     * adapter's own, from 0. */
+    case NDIS_OP_NdisMAllocateMapRegisters: {
+        unsigned base=0;
+        if(a[0]!=m->adapter || !m->attributes_set || !(m->attributes&NDIS_BUS_MASTER) || a[1] || (a[2]!=1 && a[2]!=2) ||
+           !ndis_nt_dma_reserve_for(r,m->adapter,a[3],a[4],&base)) return NDIS_RESOURCES;
+        m->map_base=base;m->map_count=a[3];return NDIS_SUCCESS;
+    }
+    case NDIS_OP_NdisMInitializeScatterGatherDma: {
+        unsigned base=0;
         if(a[0]!=m->adapter || !m->attributes_set || !(m->attributes&NDIS_BUS_MASTER) || a[1]>1 || !a[2]) return NDIS_NOT_SUPPORTED;
-        if(!ndis_nt_dma_reserve(r,NDIS_RING_SLOTS,NDIS_RING_FRAME)) return NDIS_RESOURCES;
-        m->sg=true;return NDIS_SUCCESS;
+        if(!ndis_nt_dma_reserve_for(r,m->adapter,NDIS_RING_SLOTS,NDIS_RING_FRAME,&base)) return NDIS_RESOURCES;
+        m->map_base=base;m->map_count=NDIS_RING_SLOTS;m->sg=true;return NDIS_SUCCESS;
+    }
     case NDIS_OP_NdisMFreeMapRegisters:
-        return a[0]==m->adapter && ndis_nt_dma_release(r)?0:fault(s,"ndis-map-registers-live");
+        if(a[0]!=m->adapter || !ndis_nt_dma_release_for(r,m->adapter)) return fault(s,"ndis-map-registers-live");
+        m->map_base=m->map_count=0;return 0;
     case NDIS_OP_NdisMStartBufferPhysicalMapping: {
         struct ndis_nt_segment segments[NDIS_NT_MAP_REGISTERS];unsigned count=NDIS_NT_MAP_REGISTERS;
-        if(a[0]!=m->adapter || a[3]>1 || !ndis_nt_dma_start(r,a[2],a[1],a[3]?MM_PIN_TO_DEVICE:MM_PIN_FROM_DEVICE,
+        if(a[0]!=m->adapter || a[3]>1 || a[2]>=m->map_count || !ndis_nt_dma_start(r,m->map_base+a[2],a[1],a[3]?MM_PIN_TO_DEVICE:MM_PIN_FROM_DEVICE,
             UINT32_MAX,1,0,UINT32_MAX,segments,&count)) return fault(s,"ndis-dma-map");
         if(!dma_enable(s)) return fault(s,"ndis-bus-master-enable");
         for(unsigned i=0;i<count;i++) { uint32_t unit[4]={segments[i].physical,0,segments[i].bytes,0};
@@ -1271,8 +1521,8 @@ uint32_t ndis_service(struct ndis_services *s,uint32_t op,uint32_t arguments)
         return output(s,a[5],count);
     }
     case NDIS_OP_NdisMCompleteBufferPhysicalMapping:
-        return a[0]==m->adapter && a[2]<r->map_registers && r->dma[a[2]].mdl==a[1] &&
-            ndis_nt_dma_complete(r,a[2],m->generation,r->dma[a[2]].pin.ticket)?0:fault(s,"ndis-dma-complete");
+        return a[0]==m->adapter && a[2]<m->map_count && r->dma[m->map_base+a[2]].mdl==a[1] &&
+            ndis_nt_dma_complete(r,m->map_base+a[2],m->generation,r->dma[m->map_base+a[2]].pin.ticket)?0:fault(s,"ndis-dma-complete");
     case NDIS_OP_NdisMAllocateSharedMemory: {
         uint32_t at=0,physical[2]={0};
         if(a[0]==m->adapter && !shared_allocate(s,a[1],a[2],&at,physical)) return NDIS_FAILURE;
@@ -1332,7 +1582,7 @@ uint32_t ndis_service(struct ndis_services *s,uint32_t op,uint32_t arguments)
     case NDIS_OP_NdisMQueryAdapterResources: {
         uint8_t data[NDIS_PNP_LIST_BYTES];uint32_t capacity;if(a[1]!=m->adapter || !rd(s,a[3],&capacity,4)) return fault(s,"ndis-resource-handle");
         unsigned n;
-        if(s->child_resources) {                                     /* round 26: List[0]'s partial list of START's list */
+        if(s->child_resources && !m->team_member) {                  /* round 26: List[0]'s partial list of START's list */
             uint32_t offset=0,size=0;
             if(!s->child_bytes) return output(s,a[0],NDIS_FAILURE);
             if(!rd(s,s->resources_raw,data,s->child_bytes) || !ndis_pnp_partial_of(data,s->child_bytes,&offset,&size))
@@ -1344,16 +1594,27 @@ uint32_t ndis_service(struct ndis_services *s,uint32_t op,uint32_t arguments)
         wr(s,a[2],data,n);return output(s,a[0],NDIS_SUCCESS);
     }
     case NDIS_OP_NdisMPciAssignResources:
-        if(s->child_resources && a[0]==m->adapter) {                 /* round 26: &AllocatedResources->List[0].PartialResourceList */
+        if(s->child_resources && a[0]==m->adapter && !m->team_member) {  /* round 26: &AllocatedResources->List[0].PartialResourceList */
             output(s,a[2],s->child_bytes?s->resources_raw+12u:0);return s->child_bytes?NDIS_SUCCESS:NDIS_FAILURE;
         }
+        if(m->team_member && a[0]==m->adapter && !m->member_resource_list) {   /* round 32: its own function's list */
+            uint8_t list[128];unsigned count=s->ops.resources(s->ops.context,list,sizeof(list));
+            if(!count || count>sizeof(list) || !(m->member_resource_list=pool_alloc(s,count)) ||
+               !wr(s,m->member_resource_list,list,count)) return fault(s,"ndis-resource-list");
+        }
+        if(m->team_member) { output(s,a[2],a[0]==m->adapter?m->member_resource_list:0);return a[0]==m->adapter && !a[1]?NDIS_SUCCESS:NDIS_FAILURE; }
         output(s,a[2],a[0]==m->adapter?s->resource_list:0);return a[0]==m->adapter && !a[1]?NDIS_SUCCESS:NDIS_FAILURE;
     case NDIS_OP_NdisOpenConfiguration: {
         if(r->host->irql) return fault(s,"ndis-configuration-irql");
         /* Round 31: a virtual miniport's instance names its own key. */
-        char instance[NDIS_BIND_NAME]="";unsigned component=0;
+        char instance[NDIS_BIND_NAME]="";unsigned component=0,view=m->virtual_adapter?2u:0u;
         if(a[2]==m->config && m->virtual_adapter) virtual_instance(s,m,instance,&component);
-        uint32_t handle=a[2]==m->config?config_open(s,m->virtual_adapter?2u:0u,component,"",instance,0):0;
+        /* Round 32 (agent H): a team member's own driver key (view 5). */
+        if(a[2]==m->config && m->team_member && s->ops.instance) {
+            char tag[16]="";s->ops.instance(s->ops.context,tag);
+            if(tag[0]=='@') { memcpy(instance,tag,sizeof(tag));view=5; }
+        }
+        uint32_t handle=a[2]==m->config?config_open(s,view,component,"",instance,0):0;
         output(s,a[1],handle);return output(s,a[0],handle?NDIS_SUCCESS:NDIS_FAILURE);
     }
     case NDIS_OP_NdisOpenConfigurationKeyByName:return config_subkey(s,a,false);

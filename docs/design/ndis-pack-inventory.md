@@ -493,3 +493,5 @@ load structurally. The six Intel ANS copies (`ianswxp.sys`,
 `NdisCompleteDmaTransfer`), USB `AEIWLUSB`/`AVWLPUSB.SYS` (2; `USBD.SYS`)
 and the IA-64 3Com `EL99XN5A`/`EL99XN5I.sys` (4; `machine-not-i386`).
 Loading is not running: no adapter is offered to protocols yet.
+
+Round 32 (system DMA and the NdisIM context calls; [the user host](ndis-user-host.md), "Round 32"): 112 of 118 NDIS images load structurally: both SMC `smcirda.sys` copies now load (the 8237 slave-DMA family NdisMRegisterDmaChannel/NdisMSetupDmaTransfer/NdisMCompleteDmaTransfer and NdisIMSwitchToMiniport/NdisIMRevertBack/NdisIMQueueMiniportCallback). The 6 refusals left: USB `AEIWLUSB`/`AVWLPUSB.SYS` (2; `USBD.SYS`) and the IA-64 3Com `EL99XN5A`/`EL99XN5I.sys` (4; `machine-not-i386`). `smcirda.sys` drives an LPC/ISA device (`*SMCF010`): nothing starts it until NDIS has a non-PCI device path.

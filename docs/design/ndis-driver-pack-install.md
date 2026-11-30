@@ -3175,3 +3175,425 @@ dp_coinstall's notify run and its aborts; dp_notify_remove), `registry_participa
 effect, the capture applies), `bus_inf_test.c` (models of an authored INF; on the owner's pack ANSP2KXP.INF's
 notify helper PRONtObj.dll at DIRID 11 and the model lists of ANSP2KXP.INF and ANSM2KXP.INF). The Win32 run
 of PRONtObj.dll itself (an MFC DLL with property pages) is the lead's runtime step.
+
+## Round 32: a bus child's own children (the devnode tree)
+
+### Sources
+
+* ReactOS 0.4.15 `ntoskrnl/io/pnpmgr/devaction.c` (copy `build/codex/r25/reactos/ntoskrnl_io_pnpmgr_devaction.c`):
+  `PiDevNodeStateMachine` (depth-first walk, each devnode advanced as far as it goes before its first child, then
+  its siblings, then up; devnodes with a problem skipped), `PiEnumerateDevice` (a PDO without a devnode becomes the
+  bus's last child through `PipAllocateDeviceNode`/`PiInsertDevNode`; a PDO that already has one is only marked
+  enumerated and its reference dropped; a child no longer reported becomes `DNF_DEVICE_GONE` and
+  `DeviceNodeAwaitingQueuedRemoval`), `PiCallDriverAddDevice` (`CM_PROB_FAILED_ADD` and queued removal after a failed
+  AddDevice), `PiAttachFilterDriversCallback` (load failures: `CM_PROB_OUT_OF_MEMORY`, `CM_PROB_FAILED_DRIVER_ENTRY`,
+  `CM_PROB_DRIVER_FAILED_LOAD`), `IopPrepareDeviceForRemoval` / `IopQueryRemoveChildDevices` /
+  `IopSendRemoveChildDevices` / `IopRemoveDevice` (a device's children removed before it), and
+  `ntoskrnl/io/pnpmgr/pnpmgr.c` (`IoInvalidateDeviceRelations`: `PNP_DETECTED_FATAL_ERROR` 0xCA, 2 for an object that is
+  not a PDO; `PiInitializeDevNode`: 0xCA, 1 for a duplicate instance).
+* Microsoft windows-driver-docs (copies in `build/codex/r32/c/`): "Device Tree" (a bus device is configured before
+  any of its child devices; no other order may be assumed), "IRP_MN_QUERY_DEVICE_RELATIONS" (BusRelations on a
+  started bus device, at enumeration "and at other times while the device is active"; RemovalRelations order
+  undefined), "Adding a PnP Device to a Running System" (the PnP manager compares the new BusRelations with the
+  recorded children, creates devnodes for new ones and removes vanished ones), "Removing a Device in a Function
+  Driver" ("the PnP manager ensures that any function and filter drivers have been removed from the child device …
+  before it sends a remove IRP to the parent bus device"), "Understanding When Remove IRPs Are Issued" (a failed START
+  is followed by IRP_MN_REMOVE_DEVICE on Windows 2000 and later), "IRP_MN_SURPRISE_REMOVAL" / "Handling an
+  IRP_MN_SURPRISE_REMOVAL Request", "IRP_MN_QUERY_REMOVE_DEVICE", "IRP_MN_REMOVE_DEVICE", "PnP Driver's Unload
+  Routine" (Unload "can be called at any time after all the driver's devices have been removed").
+
+### Behaviour
+
+* **Bus packages on devnodes.** A WDM bus package (`NDP_KIND_BUS`) whose hardware ID is a devnode's ID
+  (`ndp_child_id` form, as a child package's) is that devnode's function driver. `package_kernel.c
+  ndis_package_child_buses` lists them for a function (verified and admitted as every installed package; package-name
+  order; two naming the same devnode ID contradict each other and neither loads); `ndis_package_find_kind(…,
+  NDP_KIND_BUS)` keeps finding only the function's own (PCI-ID) bus package. `installed.c` keeps them with the host
+  (`child_bus[]`, at most `NDIS_BUS_CHILD_PACKAGES` = 4, bounded by the host's module table), plans each image and
+  its export drivers into the host's modules (`child_bus_plan`, as round 26's bus driver) and registers each with the
+  bus host (`ndis_bus_add_driver`: matching ID, image, service, INF name).
+* **The walk** (`bus.c`, phase `NDIS_BUS_SUBTREE`), after the function's bus enumerated its children: depth first, a
+  devnode before its children, children in report order (`ndis_bus_preorder_next`). A devnode without a problem whose
+  IDs a registered bus package matches (best identifier score; a network child package that matches it at least as
+  well leaves it to NDIS when better, and makes it contradictory, `CM_PROB_FAILED_INSTALL`, when equal) gets:
+  DriverEntry once per driver (`DRIVER_OBJECT` through `ndis_nt_driver_create`, RegistryPath its service key; failure
+  `CM_PROB_FAILED_DRIVER_ENTRY` 37, no DRIVER_OBJECT `CM_PROB_OUT_OF_MEMORY` 3), AddDevice on its PDO (failure or none
+  `CM_PROB_FAILED_ADD` 31 and the stack's queued removal), FILTER/assignment/START from the function's resources (a
+  failed START removes the stack), PiStartDeviceFinal's pass, then BusRelations on its stack: every fresh PDO becomes
+  its child (parent link, depth), gets PiInitializeDevNode's queries, and the walk continues into it.
+* **Tree records.** `struct ndis_bus_child` gains `parent` (0 below the function's bus, else 1 + the parent's index,
+  always lower than the child's), `depth`, `driver`, `added`, `enumerated`; the flat table keeps its indices (devnodes
+  are appended) and grows with the reports (round 30). No depth or width bound: a devnode is only made for a fresh PDO,
+  so a bus reporting itself, an ancestor or another branch's PDO adds nothing (ReactOS; counted in `foreign`), and an
+  FDO or filter reported as a child is a contained fault (`bus-relations-not-pdo`; Windows stops with 0xCA, 2). The
+  host's device table (`NDIS_NT_DEVICES` = 64) bounds the tree.
+* **Problems stay in their subtree.** A devnode's problem (37, 31, conflict, failed START, post-start state) stops
+  only its own subtree; its parent bus and the function's bus keep running (round 27 decision 3 generalized).
+* **The network child** may be any devnode of the tree not driven by a bus package and without a problem
+  (`ndis_bus_host_poll`: best score, the first in the PnP manager's order on a tie); its AddDevice, START, resources
+  and `IoGetDeviceProperty` view work on a grandchild as on a child. The view is refreshed when a re-enumeration
+  grows (moves) the child table (a latent round-30 issue: the pointers could dangle).
+* **Removal** walks the tree bottom-up: QUERY_REMOVE to every devnode after its descendants, the function's bus device
+  last; a veto sends CANCEL_REMOVE to every device queried (in that order); then REMOVE in the same order. Children
+  are queried before their parent, as rounds 25-28 did for one level (ReactOS queries the parent first; Microsoft only
+  fixes the REMOVE order). Then each child bus's DriverUnload (registration order reversed), then the function's bus
+  driver's.
+* **Re-enumeration** (`IoInvalidateDeviceRelations(BusRelations)`): BusRelations to every started bus of the tree, the
+  function's first, then each child bus in walk order (`IoInvalidateDeviceRelations` records only the relation type
+  in `nt_services.c`, not the device; Microsoft lets the PnP manager query BusRelations at any time while the device
+  is active). A vanished devnode and everything below it are gone: SURPRISE_REMOVAL then REMOVE, bottom-up; the bound
+  network child and any bus above it stay until the bus removal (NDIS leaves first). New devnodes are initialized and
+  the walk runs again for new bus devnodes.
+* **Device Manager data.** The children page v2 (call 76, `struct ciuki_device_children_page`, unchanged ABI) lists
+  the whole tree in the PnP manager's order (`first` counts positions in it), `parent` is the parent devnode's index
+  (`CIUKI_BUS_CHILD_ROOT` below the function's bus), `reported` the devnodes it reported; a child bus's record
+  carries `CIUKI_BUS_CHILD_DRIVER`, its package's INF name and service, its own problem and reason. Version 1 answers
+  the first four in the same order.
+* **Driver lifetime.** A child bus's driver is loaded once per host and stays until the bus is removed: the host
+  cannot load its image afresh while running, and Microsoft allows the Unload routine at any time after the driver's
+  devices are gone. A child bus driver whose DriverEntry failed is not entered again in that host (the image's data
+  may already be modified).
+* **Restart on install/removal.** A bus package installed on or removed from a devnode below a bus with no running
+  network function restarts that host in order (`child_installed`, as round 27 does for a child package). While a
+  network child runs, the new package takes effect at the next start (hot loading a bus driver into a running host is
+  agent B's module hot-load, see the report's interfaces).
+
+### Tests
+
+* `tests/host/ndis/r32_bus_tree.inc` (in `miniport_test.c`; "PASS NT round 32 bus devnode tree", required by
+  `test_miniport.py`): a model function bus A reporting C0 and C1, C0 driven by a second bus package B reporting G0
+  (network) and G1 (no driver): DriverEntry once with B's RegistryPath, AddDevice on C0, START, BusRelations, G0/G1
+  initialized before the walk enters them, the PnP manager's order (C0, G0, G1, C1), NDIS on the grandchild (START with
+  its boot configuration, the property view), re-enumeration (G1 leaving: SURPRISE+REMOVE; G2 arriving below C0, the
+  view following the moved table), removal bottom-up (`qgqiqcqdqargrircrdra`) with both DriverUnloads, a veto inside the
+  subtree (`qgqhqcxgxhxc`), G0's failed START keeping both buses running, B's DriverEntry failure (37), AddDevice
+  failure (31 with `qcrc`), self and foreign reports ignored, an FDO report contained, contradictory packages, no bus
+  package (C0 a leaf), and the bus allocations returned (ASan leak check).
+* `tests/host/ndis/installed_test.c round32_children_tree` ("PASS round 32 children tree", required by
+  `test_admission.py`): the children page in tree order with parents and reported counts, paging from a middle
+  position, version 1's order, a child bus named by its package with its own problem, the network child on a
+  grandchild, `lookup` keeping and releasing the bus packages below the function.
+
+## Round 32: stage (c) gaps on the application side
+
+### Decision 1: PRONtObj.dll, the PROSet step the copy replaces
+
+The importer keeps the round-31 behaviour: a NetTrans INF whose notify object DLL (`Ndi\ComponentDll`) is not copied
+by the INF gets the DLL from the INF's folder, copied to the system directory (DIRID 11). This reproduces the step of
+Intel's PROSet II setup that the INF leaves out (driver rule 2: copy the vendor's working sequence). Evidence in the
+owner's pack (read only):
+
+* `Driver/D/ANSP2KXP.INF` (Revision 7, (c) 1999-2004): lines 62-63 and 117-118 write `Ndi\ClsId`
+  `{B9849E51-3495-11D3-883A-0004AC066F24}` and `Ndi\ComponentDll` `"PRONtObj.dll"`, but its CopyFiles sections
+  (`[iANSProtocol.ndi.CopyFiles.w2k]`, `.wxp`) copy only `iansw2k.sys`/`ianswxp.sys` and `iansmsg.dll` to DIRID 12
+  (`[DestinationDirs]`, lines 160-163) and `[SourceDisksFiles]` does not list the DLL. `A0200/ANSPXP.INF` and
+  `A0500/ANSPXP.INF` (XP-only copies, line 74) do the same.
+* `Driver/D/PRONtObj.dll`'s version resource: ProductName "Intel(R) PROSet II", FileDescription "PRONtObj Module",
+  Comments "Configures and tests Intel(R) Virtual Network adapters.", and the names `PROSETP.CPL`/`PROSETP.DLL` (the
+  PROSet control panel the DLL belongs to). The pack holds PROSet's uninstaller (`Driver/D/PROUnstl.exe`, which imports
+  SETUPAPI and names `\system32`) but not the PROSet setup itself, so no setup script naming the destination exists;
+  the destination follows from Microsoft's rule that a bare `ComponentDll` name is resolved in the system directory.
+* Microsoft "Adding Registry Values for a Notify Object": "The ComponentDll must specify the complete path to the DLL if
+  the DLL is not in the Windows\System32 directory", and the DDInstall section "must also contain a CopyFiles
+  directive ... that copies the notify object DLL" (the requirement ANSP2KXP.INF does not meet; PROSet meets it).
+
+The record is the comment at `notify_object` in `apps/control/driver_pack.c`.
+
+### Network clients and services (NetClient, NetService)
+
+Sources: Microsoft "INF DDInstall Section in a Network INF File" (Characteristics, NCF_* table); devguid.h class
+GUIDs (`{4D36E973-...}` NetClient, `{4D36E974-...}` NetService); ReactOS 0.4.15 `dll/win32/netcfgx/installer.c`
+`InstallNetDevice` (writes `Characteristics` REG_DWORD into the component's driver key); the Windows 98 Resource Kit
+("Windows 98 INF Files": `HKR,Ndi\Install`, `DeviceVxDs`, `StaticVxD`); Windows 98 SE `netcli.inf`, `netcli3.inf`,
+`netbw.inf`, `netfam.inf`, `netservr.inf`, `ndscli.inf`, `nettrans.inf` (ignored input).
+
+* `dp_parse_component_media` installs a NetClient or NetService INF by component ID as it installs a NetTrans one:
+  the same `NDP_KIND_PROTOCOL` record, with the INF's class recorded in `class_name`/`class_guid` (v10 fields; no new
+  kind and no manifest format change: NetCfg binds every class with the same UpperRange/LowerRange rule, so a client
+  whose LowerRange is `netbios` never binds an adapter and never loads into an adapter's host). `ndp_manifest_valid`
+  accepts the three classes for that kind (`package.c`), each only with its own GUID. Notify objects (`Ndi\ClsID`,
+  `ComponentDll`) are accepted for all three classes ("Notify Objects for Network Components").
+* Every component record now carries `adapter/` `Characteristics` (REG_DWORD, the DDInstall section's value), as the
+  network class installer writes it; Device Manager and NetCfg read `NCF_NOT_USER_REMOVABLE` there.
+* A Windows 4 component INF without an NT install (Windows 98's own clients, services and protocols are VxDs) is listed
+  by the Network panel and refused at install with the driver named: the model's Windows 98 install section, its AddReg
+  sections and the section `HKR,Ndi\Install` names are read as SetupX reads them, and the first `DeviceVxDs` or
+  `StaticVxD` value (else the first `.vxd`/`.386` file its CopyFiles copies) names the VxD: "Client per reti Microsoft
+  is a Windows 98 network component: its driver vredir.vxd is a virtual device driver (VxD), which CiukiOS does not
+  load." Windows 98 SE: 26 models listed, 15 refused naming their VxD, 11 (real-mode NETX/VLM, Banyan, BW-NFS, PC-NFS,
+  the family logon, IPX ODI) with the missing NT install. Windows 98's own INFs have no `DriverVer`; the reason that
+  matters is still given.
+* The Network panel's "Select Network Component Type" offers Client, Adapter, Protocol and Service, as Windows 98 does.
+
+### Properties of a component (INetCfgComponentPropertyUi, RaisePropertyUi)
+
+Sources: Microsoft "Creating Property Pages for the Component", "Installing, Upgrading, and Removing the Component",
+"Removing Network Components", "Intermediate Driver Notify Object" (windows-driver-docs, copies in
+`build/codex/r32/d/`); ReactOS 0.4.15 `dll/win32/netcfgx/inetcfgcomp_iface.c` (`CreateNotificationObject`,
+`INetCfgComponent_fnRaisePropertyUi`) and `dll/shellext/netshell/lanconnectui.cpp`; Windows-driver-samples
+`network/ndis/mux/notifyob/notify.cpp` (the MUX notify object: MergePropPages with CoTaskMemAlloc, ApplyProperties
+removing virtual miniports); mingw-w64 `netcfgn.idl` (INetLanConnectionUiInfo `c08956a6-1cd3-11d1-b1c5-00805fc1270e`).
+
+* `ncx_run_properties` (`apps/ndhelper/netcfg.c`): the object's INetCfgComponentPropertyUi and Control;
+  `QueryPropertyUi(context)` (S_FALSE: no properties); `Initialize(component, INetCfg, FALSE)`; `SetContext`;
+  `MergePropPages`; the sheet (`PropertySheetW`, caption the component's name, `PSH_NOCONTEXTHELP | PSH_PROPTITLE |
+  PSH_NOAPPLYNOW` as ReactOS); on OK `ValidateProperties`, then `ApplyProperties` and the subsystem's apply
+  (`ApplyRegistryChanges`, `ApplyPnpChanges`); on Cancel `CancelProperties`. Windows keeps the sheet open when
+  validation fails; the helper shows freshly merged pages again (at most 16 times). Pages a failed sheet did not show
+  are destroyed (`DestroyPropertySheetPage`). The context is an INetLanConnectionUiInfo naming an adapter's instance
+  GUID, or none.
+* `INetCfgComponent::RaisePropertyUi` on the notify object's own component: NCRP_QUERY_PROPERTY_UI asks the object's
+  PropertyUi; NCRP_SHOW_PROPERTY_UI shows the pages of a new instance of the object's class (as
+  `CreateNotificationObject` creates one). Another component's object is not loaded in the helper (S_FALSE).
+* `ndhelper.exe properties TOKEN DLL CLSID LIST [ADAPTER]`; exit status 4 when the user cancels or there are no
+  pages (nothing to record).
+* The Network panel's Properties button (beside Add... and Remove) lists the installed components with a notify
+  object and runs the chosen one's pages.
+
+### SelectAndInstall
+
+`INetCfgClassSetup::SelectAndInstall` shows "Select Network Component" (a list box with OK and Cancel, built from an
+in-memory dialog template in ndhelper.exe) over the components of the class the session can install (its `I` lines),
+then installs the choice as Install does; Cancel answers HRESULT_FROM_WIN32(ERROR_CANCELLED). Have Disk is the Network
+panel's own Add path; the helper offers what the installation prepared (a notify object that needs a component no
+installed package provides fails as Install fails, NETCFG_E_ADAPTER_NOT_FOUND).
+
+### A virtual adapter's removal from Device Manager
+
+* A virtual adapter whose characteristics include `NCF_NOT_USER_REMOVABLE` (0x20; Intel ANSM2KXP.INF declares 0x80a1)
+  is not removed: "Component cannot be removed by the user (for example, through Control Panel or Device Manager)"
+  (Microsoft, DDInstall Characteristics table); its intermediate driver's own configuration removes it (PRONtObj's pages:
+  "Remove teams and VLANs configured on Intel PRO Network Connections before removing drivers", PROUnstl.exe).
+* Otherwise Remove runs `ncx_run_component_removal`: the protocol's notify object initialized, NotifyBindingPath
+  (NCN_REMOVE) for its paths to the adapter, SysNotifyComponent(NCN_REMOVE|NCN_NET) when it asked for them,
+  SysNotifyBindingPath for other components' paths, the adapter's driver key removed with everything below it (as
+  SetupDiRemoveDevice removes a devnode's driver key), ApplyRegistryChanges, ApplyPnpChanges.
+  `ndhelper.exe deinstall TOKEN DLL CLSID LIST COMPONENT`.
+* The component list (`dp_netcfg_list`) lists a slot the protocol's notify object already filled as an installed
+  component (a `C` line: ComponentId, DriverDesc and Characteristics from its `instance/{GUID}` record) instead of a free
+  slot, so INetCfg enumerates the installed virtual adapters and a notify object may DeInstall them (a MUX object does
+  so from ApplyProperties).
+
+### Reconfiguration transaction (mode 2)
+
+Properties and a virtual adapter's removal change an installed protocol package's own configuration (its private
+`instance/` and `binding/` values and its notify object's global writes). They run as an update of the same package:
+
+* `dp_preview_installed` re-stages the package from its store folder (`/System/drivers/<package>`): the INF reparsed with
+  the installed record's language, media (DIRID 1 unchanged) and component ID, every file read flat from the store and
+  identical to the installed one (else refused: "Install it again from its media").
+* The upload's mode word is 2 (`apps/registry/driver_pack.c store_prepare`): an installation everywhere, but only over
+  the installed record of the same component package. The capture session (`rb_ndp_capture_build_from`) seeds the view
+  at DIF_INSTALLDEVICE with the installed configuration (every private value of the installed record where SetupAPI and
+  NetCfg keep it; INF values the installed record no longer has removed), so the notify object reads what it wrote
+  before; the reference holds only the INF's defaults, so the new capture is the complete configuration relative to the
+  INF (dp_verify_staged_capture reproduces it from the INF). The installed record's captured global effects are carried
+  into the new record before the session's own changes (`dp_capture_carry_effects`), so the update keeps owning them.
+* The EXECUTE is the ordinary update transaction (configuration values written with NdisWriteConfiguration are carried
+  by the kernel as for any update, round 22 decision 4).
+
+Kernel interface still needed (not this agent's files): `sysvc_drivers.c` refuses a component update while
+`ops->busy` reports the component loaded in a live host ("Disable the adapter before updating its driver"). A
+reconfiguration of a running protocol therefore needs either its hot unload/reload (agent B's hot binding) or an
+acceptance of the update while it runs with the new record used at its next load (Windows 98 asks for a restart after
+network changes; Windows 2000/XP reconfigure through ApplyPnpChanges/SendPnpReconfig). The Control Panel reports the
+refusal with its own text.
+
+## Round 32: removal naming the package, bus packages on devnodes, the two Device Manager views
+
+### Sources
+
+* Microsoft "DIF_REMOVE" (windows-driver-docs `install/dif-remove.md`, copy in `build/codex/r32/f/msdocs/`): sent
+  "when a user removes a device in Device Manager", for one device information element (DeviceInfoData) of the
+  set; the removal concerns that devnode's driver only.
+* Microsoft "Device Tree" (`kernel/device-tree.md`, copy in `build/codex/r32/f/msdocs/`): one devnode per device stack;
+  the PnP manager asks a bus driver for its children with IRP_MN_QUERY_DEVICE_RELATIONS; "You can see the hierarchy
+  of devices in the device tree using Device Manager and choosing the view option that allows you to view devices by
+  connection".
+* Windows 98 Resource Kit (`build/rskt`): chapter 24 `wrkc24_1.htm` "Displaying Hardware Tree Information in Device
+  Manager" (Device Manager represents the active hardware tree) and "The Hardware Tree"; chapter 28 `wrkc28_6.htm`
+  "Bus enumerators" and Figure 28.11 (the hierarchical representation of all buses and devices).
+* ReactOS 0.4.15 `dll/win32/devmgr/devmgmt/DeviceView.cpp` (copy in `build/codex/r32/f/`): `ListDevicesByType`
+  (devices grouped under their class), `ListDevicesByConnection` / `RecurseChildDevices` (CM_Get_Child /
+  CM_Get_Sibling from the root devnode).
+* devguid.h / Microsoft "System-Defined Device Setup Classes": System is {4D36E97D-E325-11CE-BFC1-08002BE10318};
+  Net, NetTrans, NetClient and NetService have their own fixed GUIDs (`package.h`).
+
+### The removal request names the package (lead decision, round 32)
+
+`struct ndp_removal` (36 bytes: device and kind, round 28) cannot tell apart two installed packages of one kind
+(two protocols; the function's bus package and the bus packages of its devnodes). Its successor
+`struct ndp_removal_v2` (`src/kernel/ndis/package.h`, 204 bytes, static-asserted) is the v1 record followed by
+`version` (`NDP_REMOVAL_VERSION` 2), `size`, `package[64]` (the installed folder, `ndp_manifest.package`) and
+`hardware_id[96]` (the ID it is installed on: the devnode's MatchingDeviceId or the component's ComponentId), both
+required and NUL terminated. As DIF_REMOVE concerns one device information element, the request names exactly one
+package.
+
+* Producers: the Control Panel (`apps/control/main.c pack_remove_exact`, new host op `pack_remove_exact`) always
+  sends v2 when it finds the package it removes: the Network panel names the component's package (two protocols
+  are no longer ambiguous), a bus devnode row names the bus package installed on that devnode (matched by the row's
+  hardware/compatible/device IDs and service), any other row the package the round-28 selection finds. It falls
+  back to the 36-byte v1 record only when it finds no package to name for a reason other than "none installed".
+  DIF_REMOVE's co-installer lookup reads the named package itself.
+* Relay: the REGISTRY broker (`apps/registry/driver_pack.c`) accepts 36 or 204 bytes for a removal and refuses an
+  invalid v2 record before the kernel is called; it relays it as uploaded.
+* Kernel binding (`src/kernel/proc/syscalls_sysvc.c`): 36 bytes are carried as version 1 with empty names; 204 bytes
+  must be a valid v2 record (a version-1 field in a v2-sized record is refused).
+* Consumer (`src/kernel/fs/sysvc_drivers.c sysvc_pack_snapshot_open`): v1 is served exactly as round 28 serves it; v2
+  selects only that package's folder (or its importer tombstone `<package>.remove`) of the package's own group
+  and ID, and the installed record must carry that package name, kind and ID; a tombstone/stage name, an
+  unterminated name, a component kind naming a device or a child kind naming a non-child ID are refused (EINVAL).
+
+### Bus packages on devnodes (agent C's devnode tree, end to end)
+
+* **Store groups** (`sysvc_drivers.c package_group`): group 4 is a bus package installed on a devnode below the
+  function (`NDP_KIND_BUS` whose hardware_id is a child-form device ID, `package.h ndp_child_bus`), keyed by the
+  devnode ID (compared case-insensitively, as the PnP manager compares device IDs; component IDs keep round 30's exact
+  comparison). It is no longer the function's own package (group 0): the function's package, and the bus packages
+  of several devnodes, coexist; a new package for the same devnode replaces that devnode's driver (a renamed update),
+  as Windows installs a new driver on a devnode.
+* **Importer** (`apps/control/driver_pack.c`): a System-class INF (or one with its own class and ClassInstall32)
+  matched on a child row is that devnode's bus package (`NDP_KIND_BUS`, hardware_id the matched devnode ID), its
+  class installation processed as a function bus's; its folder adds the FNV-1a hash of the upper-cased devnode ID
+  (`<inf>-BB-SS-F-xxxxxxxx`), as each Windows devnode has its own driver key, so two devnodes' bus packages never share
+  a folder. Staged verification reparses it against that ID. The class GUID now names the class as
+  SetupDiGetINFClass returns it: a "System" class must carry System's GUID, and a network class GUID (Net, NetTrans,
+  NetClient, NetService) is never a bus INF's class.
+* **Installed lookups** (`apps/control/driver_pack_io.c`): the function's package and a child's network package never
+  select a devnode's bus package (they had answered EEXIST when one was installed).
+* The install of a devnode's bus package is still refused while the function's host runs a network child (the
+  SYSTEM service's device-level busy observation); with the bus alone or a child with a problem it installs and the
+  host restarts in order (agent C's `child_installed`). A devnode-level busy observation is a remaining item.
+
+### Device Manager
+
+* `abi.h CIUKI_BUS_CHILD_BUS` (16, set with `CIUKI_BUS_CHILD_DRIVER` by `installed.c child_record`): a bus package's
+  driver drives the devnode. No layout change (a flag value of the existing field; row in `abi_layout_test.c`).
+* **View devices by type** (the default, as Windows 98): a devnode a bus package drives is listed under System
+  devices (its INF's System class), a devnode with its network package under Network adapters, one without a driver
+  under Other devices, whatever its depth.
+* **View devices by connection** (new, Windows 98's second view; the two radio buttons above the tree): the computer,
+  each device below it, and below a bus function its devnodes nested by the devnode that reported them
+  (`parent[]` of the children page v2, kept per devnode), in the PnP manager's order; root-enumerated virtual adapters
+  directly below the computer.
+* A devnode's Properties name its class and its real parent: the devnode that reported it (name and instance ID), or
+  the function's bus driver for the function bus's own children.
+* Remove on a bus devnode row removes that devnode's bus package (v2 request, "Remove this bus device's driver? The
+  devices it found are removed with it; the parent bus driver keeps running").
+
+### Network components after hot binding
+
+* A running protocol is no longer busy (busy only while a component loads, enters or leaves a host): a mode-2
+  reconfiguration (Properties, a virtual adapter's removal) is accepted while it runs, and the replaced component is
+  reloaded by hot binding. The Control Panel's texts no longer ask to disable adapters or restart for a component
+  change (installed, removed, reconfigured, virtual adapter removed); the transition answer is "A network component is
+  starting or stopping. Try again in a moment."
+* Properties for one binding: the Network panel offers "<protocol> -> <adapter>" for the installed adapter packages
+  (at most two shown, as the panel's other choice dialogs) and "All adapters"; the chosen adapter's bind name
+  (`ndp_adapter_guid`) goes to `ndhelper properties … [ADAPTER]` as the LAN connection context (agent D's helper verb),
+  as Windows 98 lists "<protocol> -> <adapter>" bindings and Windows 2000/XP pass the connection
+  (INetLanConnectionUiInfo) to SetContext.
+
+### Tests
+
+* `tests/host/security/system_services_test.c test_driver_pack_round32` (driver-pack files suite, required line
+  "fx-ndis round 32 H16 driver pack exact removal" in `test_driver_pack_files.py`): two protocols (v1 EEXIST, v2 each
+  exactly, the frozen OLD inventory read back), refusals (other ID, other kind, tombstone name, unterminated name,
+  version 1 in the v2 size, device on a component, wrong size), a running component's update open and EBUSY while a
+  component is in transition (`ndis_installed_components_busy` modelled), exact live removal leaving the other
+  protocol, v1 still served with one protocol, bus packages on two devnodes beside the function's package, a
+  case-insensitive replacement and a renamed update of one devnode's package, v1 of the function slot never
+  selecting them, each removed alone through the live path.
+* `tests/host/ndis/bus_inf_test.c round32_child_bus` (required line "PASS fx-ndis round 32 bus package on a devnode"
+  in `test_package.py`): System-class and vendor-class bus INFs matched on a child row, the hashed folder, staged
+  reverification and its mismatch, Display class refused; the round-26 case of a System-named INF carrying Net's GUID
+  stays refused (now by the class GUID rule).
+* `tests/host/ndis/registry_participant_test.c`: the broker relays a v2 removal as uploaded and refuses invalid ones
+  before the kernel.
+* `tests/host/ndis/installed_test.c`: the child bus record carries `CIUKI_BUS_CHILD_DRIVER|CIUKI_BUS_CHILD_BUS`.
+* No render test: `tests.host.test_devices` does not build since before round 31 (`voodoo_settings.inc` needs
+  `sdk/win32/include` on its include path); when it builds again, the Devices page frames change (the two view radio
+  buttons; the tree starts 22 pixels lower).
+
+## Round 32: RaisePropertyUi on another component's notify object, every binding in Properties
+
+### Sources
+
+* Microsoft, "INetCfgComponent::RaisePropertyUi method"
+  (https://learn.microsoft.com/en-us/previous-versions/windows/hardware/network/ff547895(v=vs.85), copy in
+  `build/codex/r32/i/ff547895.txt`): NCRP_QUERY_PROPERTY_UI answers S_OK when the component supports a property
+  sheet and S_FALSE when it does not; NCRP_SHOW_PROPERTY_UI answers S_OK when changes were applied and S_FALSE when
+  none were made.
+* Microsoft, "INetCfgComponentPropertyUi::QueryPropertyUi method" (ff547749, copy `ff547749.txt`): called before any
+  other method of the interface, for the component that owns the notify object.
+* Microsoft, "Displaying and Changing Properties" (copy `displaying-and-changing-properties.txt`): the network
+  configuration subsystem "creates an instance of the notify object" of the component whose properties are shown,
+  Initialize, then RaisePropertyUi calls QueryPropertyUi, SetContext, MergePropPages, ApplyProperties, and the
+  subsystem calls ApplyRegistryChanges and ApplyPnpChanges.
+* ReactOS 0.4.15 `dll/win32/netcfgx/inetcfgcomp_iface.c` (`build/codex/r29/reactos/`): `CreateNotificationObject`
+  reads the component's own `Ndi\ClsID` and creates that class with CoCreateInstance (QueryPropertyUi, Initialize
+  with that component, SetContext); `INetCfgComponent_fnRaisePropertyUi` creates it on the first call.
+  `netcfg_iface.c` `EnumClientServiceProtocol` lists every installed protocol, client and service.
+
+### Behaviour
+
+* **Each component's own object.** `INetCfgComponent::RaisePropertyUi` on any component now drives that component's
+  own notify object (`apps/ndhelper/netcfg.c` `component_property_ui`): component 0 as before (the run's object for the
+  query, a new instance for SHOW), any other component through the new optional `ncx_ops.create_for(index)`. The
+  query creates the object, asks its INetCfgComponentPropertyUi::QueryPropertyUi and releases it; SHOW creates a new
+  instance and runs the property sequence with **that** component (`Initialize(component[index], INetCfg, FALSE)`,
+  the sheet captioned with its display name). A component without a notify object, or one the helper cannot load,
+  shows no property UI (S_FALSE), as the method's documentation says.
+* **The component list, version 2** (`apps/ndhelper/netcfg_list.h/.c`): `CiukiOS-NetCfg 2` adds
+  `N <component> <clsid> <dll>` lines (the C line index, its Ndi\ClsID, the Win32 path of a verified copy of its
+  Ndi\ComponentDll, at most MAX_PATH-1 bytes, one per component, after its C line). Version-1 lists are still read;
+  an N line in a version-1 list, before its C line, twice, or without a DLL is refused.
+* **ndhelper.exe** (`apps/ndhelper/main.c` `n_create_for`): LoadLibraryA, DllGetClassObject(CLSID,
+  IID_IClassFactory), IClassFactory::CreateInstance, as the round-31 run creates component 0's object and as
+  CoCreateInstance loads an in-process server; each DLL loads once and its factory is kept until the helper ends; a
+  failed step is logged (`component-load-dll`, `component-entry-point`, `component-class-object`,
+  `component-create-instance`).
+* **Every installed component is listed** (`apps/control/driver_pack_coinst.c` `dp_netcfg_list_ex`): after the
+  adapters and the virtual slots, every other installed NetTrans/NetClient/NetService package (C lines with their
+  own class, service, Parameters key, ranges and recorded Characteristics), as INetCfg enumerates every installed
+  component; component 0's own class is now its INF's class (a NetClient or NetService package was listed as
+  NetTrans). For each that has a notify object, `notify_run` copies its DLL from that package's store folder, verified
+  against its record's size and SHA-256 (`dp_extract_installed`, `driver_pack_io.c`; the store copy
+  `dp_preview_installed` verifies), into its own subfolder of the private folder (`c<line>\<name>`: two components
+  may ship a DLL of the same name) and writes its N line; the copies go with the folder after the helper. A DLL that
+  cannot be verified or copied gives no N line (that component has no property UI); the run goes on.
+* **Binding paths of other components** (`ncx_session_init`, `run`): the paths between other installed components
+  (another protocol above an adapter) exist already, so no notify object is told of them at install (only a path the
+  session creates, such as another protocol's path to a new virtual adapter, is reported through
+  SysNotifyBindingPath), and a removal reports only the paths through the component that goes.
+* **Every binding in Properties** (`apps/control/driver_pack_ui.c`, `netc_choice.h`): the Network panel's choice of
+  a component (Remove, Properties) and of a binding (`<component> -> <adapter>` for every installed adapter, then
+  "All adapters") is no longer bounded at three components / two adapters: three entries or fewer show as before;
+  more show two per message box with "More..." (the next two, wrapping) and Cancel. The adapter list is allocated for
+  as many adapters as are installed (`pack_adapters` now returns the full count, as snprintf does).
+
+### Gap (capture model)
+
+The notify object of another component writes through the same REGISTRY capture as the run's own component: its
+writes below its own keys (e.g. `Services\<its service>\Parameters`) are outside the run's package's private views
+and are recorded as **global effects of the run's package** (applied by its transaction; reverted at that package's
+removal where it still owns them). Windows keeps them with the component they belong to. Attributing them to the
+other package needs a capture session that knows a second package's views (its service, binding and instance roots)
+and a SYSTEM transaction that applies two package records atomically (or a follow-up mode-2 update of the other
+package carrying them); neither exists in the current capture model (`apps/registry/driver_pack_capture.c` holds one
+base manifest per session; `sysvc_drivers.c` applies one package per transaction).
+
+### Tests
+
+* `tests/host/ndis/netcfg_test.c` `other_components` and `list_v2` ("PASS fx-ndis round 32 RaisePropertyUi on
+  another component's notify object, component list v2", required in `test_coinstallers.py`): a model notify object
+  raising a NetClient component's property UI from its Install (QUERY: the client's object created, asked, released;
+  SHOW: Initialize with the client, its caption, its own parameter key; Cancel; no object; no create_for; component 0
+  through create_for(0)); the other component's existing paths not announced at install nor removed at the protocol's
+  removal; EnumComponents(NetClient); the N-line writer and reader with every refusal, the longest path, version 1.
+* `tests/host/ndis/coinstall_run_test.c` `other_component_run`, `choice_paging` and the `restage` addition ("PASS
+  fx-ndis round 32 another component's notify object listed", required): line indexes, the client's class and key,
+  the run's order (`m`, `Y`, the N line, removal after the helper, also after a helper failure), a DLL that cannot be
+  verified or a folder that cannot be made, an older caller without the seam; the paged choice over seven adapters
+  and "All adapters"; `dp_extract_installed` on the host file system (verified copy, existing name, bad index,
+  relative store, unsafe names, a changed hash leaves nothing, a traversal package name).

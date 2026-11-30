@@ -13,6 +13,11 @@
  * the host's whole quota, the F6 network ceiling (NDIS_IMAGE_LIMIT). */
 #define NDIS_NT_POOL_WINDOW_LIMIT (4u*1024u*1024u)
 #define NDIS_NT_MAP_REGISTERS 64u
+/* fx-ndis round 32 (agent H, teams): map registers are per adapter (each
+ * adapter its own DMA adapter object on Windows, at most
+ * NDIS_NT_MAP_REGISTERS each); a host's table holds four adapters' sets. */
+#define NDIS_NT_MAP_RANGES 4u
+#define NDIS_NT_MAP_POOL (NDIS_NT_MAP_REGISTERS*NDIS_NT_MAP_RANGES)
 #define NDIS_NT_DMA_RESERVATION (128u*1024u)
 #define NDIS_NT_SUCCESS 0u
 #define NDIS_NT_TIMEOUT 0x102u
@@ -26,6 +31,8 @@
 #define NDIS_NT_CALLBACKS 8u
 #define NDIS_NT_REGISTRATIONS 16u
 #define NDIS_NT_DEFERRED 32u
+/* fx-ndis round 32: kernel-queued calls starting at a raised IRQL at once. */
+#define NDIS_NT_RAISED 4u
 #define NDIS_NT_CALLBACK_NAME 64u /* UTF-16 units */
 /* System callback objects (Microsoft "Using a System-Defined Callback Object"). */
 enum ndis_nt_system_callback { NDIS_NT_CALLBACK_DRIVER=0, NDIS_NT_CALLBACK_POWER_STATE=1,
@@ -39,7 +46,8 @@ enum ndis_nt_system_callback { NDIS_NT_CALLBACK_DRIVER=0, NDIS_NT_CALLBACK_POWER
  * STATUS_INSUFFICIENT_RESOURCES. */
 #define NDIS_NT_GLOBAL_CALLBACKS 16u
 enum ndis_nt_deferred_kind { NDIS_NT_DEFERRED_FREE=0, NDIS_NT_DEFERRED_WORK=1, NDIS_NT_DEFERRED_NOTIFY=2,
-                             NDIS_NT_DEFERRED_REMOTE=3 /* another host's ExNotifyCallback step */ };
+                             NDIS_NT_DEFERRED_REMOTE=3 /* another host's ExNotifyCallback step */,
+                             NDIS_NT_DEFERRED_CALL=4 /* round 32 (agent G): ndis_nt_deferred_call */ };
 enum ndis_nt_deferred_state { NDIS_NT_DEFERRED_PENDING=1, NDIS_NT_DEFERRED_QUEUED=2, NDIS_NT_DEFERRED_RUNNING=3 };
 struct ndis_nt_string { uint16_t length,maximum; uint32_t buffer; };
 struct ndis_nt_mdl32 {
@@ -129,8 +137,14 @@ struct ndis_nt_runtime {
     struct { uint32_t address,dpc; uint64_t due,period; bool live,armed; } timer[NDIS_NT_OBJECTS];
     uint8_t irql_stack[NDIS_HOST_DEPTH];unsigned irql_depth;
     unsigned callback_irql_depth[NDIS_HOST_DEPTH];
-    struct { struct mm_pin pin;uint32_t mdl,bytes;bool active; } dma[NDIS_NT_MAP_REGISTERS];
-    unsigned map_registers;uint32_t dma_bytes,map_maximum_buffer;
+    /* fx-ndis round 32: calls that start at a raised IRQL (ndis_nt_call_raised). */
+    struct { uint32_t token;uint8_t below,level;bool live,started,conflict;bool *hold; } raised[NDIS_NT_RAISED];
+    struct { struct mm_pin pin;uint32_t mdl,bytes;bool active; } dma[NDIS_NT_MAP_POOL];
+    /* map_registers: every adapter's reserved count together (0: none);
+     * map_range: each adapter's set (owner: its adapter handle, 0 the
+     * single-adapter callers), base/count in dma[] and its maximum buffer. */
+    unsigned map_registers;uint32_t dma_bytes;
+    struct { uint32_t owner,maximum;unsigned base,count;bool live; } map_range[NDIS_NT_MAP_RANGES];
     struct {
         struct trap_frame frame;
         uint32_t object[NDIS_NT_OBJECTS],token,generation,result;
@@ -199,6 +213,19 @@ int ndis_nt_dpc_init(struct ndis_nt_runtime *,uint32_t object,uint32_t function,
 int ndis_nt_dpc_insert(struct ndis_nt_runtime *,uint32_t object,uint32_t arg1,uint32_t arg2);
 int ndis_nt_dpc_remove(struct ndis_nt_runtime *,uint32_t object);
 void ndis_nt_dpc_started(struct ndis_nt_runtime *,uint32_t token);
+/* fx-ndis round 32: a queued call that starts holding a lock at a raised
+ * IRQL, as the I/O manager's IoCancelIrp calls a cancel routine (ReactOS
+ * 0.4.15 ntoskrnl/io/iomgr/irp.c: IoAcquireCancelSpinLock raises to
+ * DISPATCH_LEVEL from the caller's APC_LEVEL, NtCancelIoFile and
+ * IoCancelThreadIo; the routine releases the lock with
+ * IoReleaseCancelSpinLock(Irp->CancelIrql)). When the host takes the call
+ * whose token is registered, `below` is pushed on the IRQL stack (for the
+ * release to restore), the IRQL becomes `level` and *hold is set (a hold
+ * already set marks a conflict). raised_end reports whether the call
+ * started and whether it conflicted, and forgets it. 0 when the table is
+ * full or the arguments are invalid. */
+int ndis_nt_call_raised(struct ndis_nt_runtime *,uint32_t token,uint8_t below,uint8_t level,bool *hold);
+void ndis_nt_call_raised_end(struct ndis_nt_runtime *,uint32_t token,bool *started,bool *conflict);
 int ndis_nt_event_init(struct ndis_nt_runtime *,uint32_t object,bool notification,int32_t count,int32_t limit);
 int ndis_nt_event_set(struct ndis_nt_runtime *,uint32_t object,int32_t increment,int32_t *previous);
 int ndis_nt_event_reset(struct ndis_nt_runtime *,uint32_t object,int32_t *previous);
@@ -219,6 +246,12 @@ int ndis_nt_free_mdl(struct ndis_nt_runtime *,uint32_t mdl);
 uint32_t ndis_nt_unicode_append(struct ndis_nt_runtime *,uint32_t destination,uint32_t source,bool append);
 int ndis_nt_unicode_equal(struct ndis_nt_runtime *,uint32_t first,uint32_t second,bool ignore_case,bool *equal);
 int ndis_nt_dma_reserve(struct ndis_nt_runtime *,unsigned base_count,uint32_t maximum_buffer);
+/* fx-ndis round 32 (agent H): the map registers of one adapter (owner: its
+ * NDIS adapter handle; NdisMAllocateMapRegisters once per adapter), *base
+ * its first index in dma[]; ndis_nt_dma_reserve is owner 0. Release refuses
+ * while one of the set is mapped; an owner without a set releases nothing. */
+int ndis_nt_dma_reserve_for(struct ndis_nt_runtime *,uint32_t owner,unsigned base_count,uint32_t maximum_buffer,unsigned *base);
+int ndis_nt_dma_release_for(struct ndis_nt_runtime *,uint32_t owner);
 int ndis_nt_dma_start(struct ndis_nt_runtime *,unsigned index,uint32_t mdl,enum mm_direction,
                        uint32_t mask,uint32_t alignment,uint32_t boundary,uint32_t maximum_segment,
                        struct ndis_nt_segment *,unsigned *count);
@@ -251,6 +284,12 @@ int ndis_nt_callback_system(struct ndis_nt_runtime *,unsigned system,uint32_t ar
 bool ndis_nt_callback_idle(const struct ndis_nt_runtime *);
 /* NdisScheduleWorkItem: Routine(WorkItem, Context) at PASSIVE_LEVEL. */
 int ndis_nt_work_schedule(struct ndis_nt_runtime *,uint32_t item);
+/* fx-ndis round 32 (agent G): function(args[0..argc)) (argc <= 3) queued
+ * once in the host, at DISPATCH_LEVEL when dispatch, in FIFO order with
+ * the work items (NdisIMQueueMiniportCallback's MiniportCallback). 1
+ * queued; 0 when the backlog is full or the routine is not the host's code
+ * (nothing queued, no fault). */
+int ndis_nt_deferred_call(struct ndis_nt_runtime *,uint32_t function,unsigned argc,const uint32_t *args,bool dispatch);
 /* Host-owned pool memory (object identities, NdisOpenFile contents): the
  * driver can read it but NdisFreeMemory/ExFreePool on it is a fault. */
 uint32_t ndis_nt_host_pool(struct ndis_nt_runtime *,uint32_t bytes,uint32_t tag);
@@ -269,4 +308,16 @@ uint32_t ndis_nt_unicode_to_ansi(struct ndis_nt_runtime *,uint32_t dest,uint32_t
 uint32_t ndis_nt_initialize_string(struct ndis_nt_runtime *,uint32_t dest,uint32_t ansi_text,bool *ok);
 uint32_t ndis_nt_uptime_ms(struct ndis_nt_runtime *);
 int ndis_nt_unicode_free(struct ndis_nt_runtime *,uint32_t string);
+/* fx-ndis round 32 (agent G): what still refers to [base, base+bytes), an
+ * image about to leave the host, as Windows checks before it frees a
+ * driver image (Microsoft "Bug Check 0xC7 TIMER_OR_DPC_INVALID": a timer
+ * object, a DPC object or a DPC routine in memory being freed; "Bug Check
+ * 0xCE DRIVER_UNLOADED_WITHOUT_CANCELLING_PENDING_OPERATIONS": DPCs,
+ * worker threads and such items not cancelled before unload): an armed
+ * timer whose object or DPC (object or routine) lies there, a queued or
+ * running DPC whose object or routine lies there, a work item or callback
+ * notification whose routine lies there, a callback registration whose
+ * routine lies there. 1 for a timer or DPC (0xC7), 2 for the others
+ * (0xCE), with *what (a static name) and *address set; 0 when nothing does. */
+int ndis_nt_pending_in(const struct ndis_nt_runtime *,uint32_t base,uint32_t bytes,const char **what,uint32_t *address);
 #endif

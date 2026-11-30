@@ -23,7 +23,12 @@ DLLS = {'GetCommandLineA': 'kernel32', 'ExitProcess': 'kernel32', 'LoadLibraryA'
         'CoTaskMemAlloc': 'ole32', 'CoTaskMemFree': 'ole32', 'CoInitialize': 'ole32', 'CoUninitialize': 'ole32',
         'RegCreateKeyExA': 'advapi32', 'RegSetValueExA': 'advapi32', 'RegDeleteKeyA': 'advapi32',
         'RegCloseKey': 'advapi32', 'MultiByteToWideChar': 'kernel32', 'WideCharToMultiByte': 'kernel32',
-        'CreateFileA': 'kernel32', 'ReadFile': 'kernel32', 'CloseHandle': 'kernel32'}
+        'CreateFileA': 'kernel32', 'ReadFile': 'kernel32', 'CloseHandle': 'kernel32',
+        # fx-ndis round 32: the property sheet (comctl32, Wine's reused
+        # builtin), the selection dialog (user32), recursive key removal.
+        'PropertySheetW': 'comctl32', 'DestroyPropertySheetPage': 'comctl32',
+        'DialogBoxIndirectParamA': 'user32', 'EndDialog': 'user32', 'SendDlgItemMessageA': 'user32',
+        'MessageBoxA': 'user32', 'RegOpenKeyExA': 'advapi32', 'RegEnumKeyExA': 'advapi32'}
 
 
 def build(out):
@@ -61,7 +66,8 @@ def build(out):
         libraries.append(str(library))
     image = out / 'ndhelper.exe'
     # A GUI-subsystem image: the helper owns no console; a co-installer may
-    # still open its own windows (property pages are not requested).
+    # still open its own windows; round 32: a notify object's property pages
+    # and the component selection are the helper's own windows.
     subprocess.run(['lld-link', '/machine:x86', '/entry:entry@0', '/nodefaultlib', '/safeseh:no',
                     '/timestamp:0', '/incremental:no', '/base:0x00400000', '/subsystem:windows,4.0',
                     '/stack:1048576,65536', '/osversion:4.0', '/out:' + str(image), *map(str, objects), *libraries],

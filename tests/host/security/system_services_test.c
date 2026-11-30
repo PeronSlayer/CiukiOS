@@ -380,6 +380,11 @@ static void test_driver_pack_files_suite(void);   /* fx-ndis round 11/12 */
 static int32_t sys_unlink_as(struct actor *,const char *);
 static int dev_present=1, dev_busy, dev_qualified;
 bool ndis_package_busy(const struct pci_func *f) { CHECK(f==&snapshot_pci);return dev_busy!=0; }
+/* fx-ndis round 32 (hot binding): the kernel reports a component busy only
+ * while one is loading, entering or leaving an NDIS host (installed.c);
+ * a loaded, running protocol is not busy. */
+static int component_transition;
+bool ndis_installed_components_busy(void) { return component_transition!=0; }
 bool ndis_qualified_package(const uint8_t hash[32],const struct pci_func *f,const uint8_t seal[32])
 { (void)hash;(void)seal;CHECK(f==&snapshot_pci);return dev_qualified!=0; }
 static const char *pack_cut_step;
@@ -436,13 +441,23 @@ static void make_manifest(int enabled)
 static int install(struct actor *a,const char *root,char reason[160])
 {
     as(a); struct pack_caller caller={.p=a->p,.s=a->p->subject,.root=root};
-    struct sysvc_pack_ops ops={&caller,pack_open,fake_present,fake_busy,fake_qualified,fake_stop};
+    struct sysvc_pack_ops ops={&caller,pack_open,fake_present,fake_busy,fake_qualified,fake_stop,0};
+    return sysvc_pack_install(a->p->subject,&ops,manifest,(const char (*)[192])sources,reason);
+}
+/* fx-ndis round 32 (agent H, F's decision 1): the devnode-level busy test. */
+static int devnode_busy;static unsigned devnode_asked;static char devnode_asked_id[128];
+static int fake_busy_devnode(void *ctx,const struct ndp_device *d,const char *id)
+{ (void)ctx;(void)d;devnode_asked++;snprintf(devnode_asked_id,sizeof(devnode_asked_id),"%s",id);return devnode_busy; }
+static int install_devnode(struct actor *a,const char *root,char reason[160])
+{
+    as(a); struct pack_caller caller={.p=a->p,.s=a->p->subject,.root=root};
+    struct sysvc_pack_ops ops={&caller,pack_open,fake_present,fake_busy,fake_qualified,fake_stop,fake_busy_devnode};
     return sysvc_pack_install(a->p->subject,&ops,manifest,(const char (*)[192])sources,reason);
 }
 static int uninstall(struct actor *a,char reason[160])
 {
     as(a); struct pack_caller caller={.p=a->p,.s=a->p->subject,.root=""};
-    struct sysvc_pack_ops ops={&caller,pack_open,fake_present,fake_busy,fake_qualified,fake_stop};
+    struct sysvc_pack_ops ops={&caller,pack_open,fake_present,fake_busy,fake_qualified,fake_stop,0};
     return sysvc_pack_remove(a->p->subject,&ops,&manifest->device,reason);
 }
 struct store_reader { struct vfs_table t; };
@@ -1688,6 +1703,7 @@ static void test_driver_pack_round30(void)
            cases,(unsigned)(sizeof(steps)/sizeof(steps[0])),(unsigned)(sizeof(remove_steps)/sizeof(remove_steps[0])));
 }
 static void test_driver_pack_round28(void);   /* defined with the live-path helpers */
+static void test_driver_pack_round32(void);   /* defined with the live-path helpers */
 static void test_driver_pack_files_suite(void)
 {
     manifest=calloc(1,NDP_MANIFEST_MAX); CHECK(manifest);   /* round 14: room for a v8 record */
@@ -1702,6 +1718,7 @@ static void test_driver_pack_files_suite(void)
     test_driver_pack_round22();
     test_driver_pack_round28();
     test_driver_pack_round30();
+    test_driver_pack_round32();
     free(manifest); manifest=0;
 }
 /* Frozen-store calls use real service CONNECT/ACCEPT, retained endpoint leases,
@@ -1755,6 +1772,9 @@ static void pack_put32(uint8_t *p,uint32_t n)
  * Here the bounded NDJ1 envelope has authored dummy plan/baseline contents;
  * the separate real participant test verifies all nested records and replay. */
 #define LIVE_PLAN_BYTES ((uint32_t)(sizeof(struct ndp_reg_plan)+NDP_REG_LEDGER_EMPTY+32u))
+/* fx-ndis round 32: the installed package whose manifest is the OLD part
+ * (NULL: the fixture's netpkg). */
+static const char *envelope_package;
 static uint8_t *checkpoint_envelope(const struct nds_request *opened,size_t *bytes)
 {
     size_t next=opened->flags&NDS_NEXT?manifest->size:0,old=opened->flags&NDS_OLD?manifest->size:0;
@@ -1768,7 +1788,8 @@ static uint8_t *checkpoint_envelope(const struct nds_request *opened,size_t *byt
     pack_put32(p+64,1000);
     if(next) memcpy(p+424,manifest,next);
     if(old) {
-        size_t n=0;CHECK(!kernel_read("C:/System/drivers/netpkg/manifest.ndp",p+424+next,old,&n) && n==old);
+        char path[128];snprintf(path,sizeof(path),"C:/System/drivers/%s/manifest.ndp",envelope_package?envelope_package:"netpkg");
+        size_t n=0;CHECK(!kernel_read(path,p+424+next,old,&n) && n==old);
     }
     sha256(p,*bytes-32,p+*bytes-32);return p;
 }
@@ -2045,6 +2066,170 @@ static void test_driver_pack_round28(void)
     snapshot_pci_visible=false;systemp.p->subject->role=0;
     puts("fx-ndis round 28 H16 driver pack class files: [ClassInstall32] CopyFiles/DelFiles applied only with NDS_CLASS, "
          "never owned (kept at removal), ignored for an installed class, rolled back with an interrupted install, unknown SEAL flags refused PASS");
+}
+/* ---- fx-ndis round 32: removal naming the package (struct ndp_removal_v2),
+ * bus packages on devnodes, a running component's update ---------------- */
+static void r32_component(const char *package,const char *id,const char *label)
+{
+    make_manifest(0);memset(&manifest->device,0,sizeof(manifest->device));manifest->tail.kind=NDP_KIND_PROTOCOL;
+    memset(manifest->class_name,0,sizeof(manifest->class_name));memset(manifest->class_guid,0,sizeof(manifest->class_guid));
+    strcpy(manifest->class_name,NDP_NETTRANS_CLASS);strcpy(manifest->class_guid,NDP_NETTRANS_CLASS_GUID);
+    strcpy(manifest->package,package);strcpy(manifest->hardware_id,id);strcpy(manifest->service,id);strcpy(manifest->name,label);
+    manifest->enabled=1;strcpy(manifest->reason,NDP_QUALIFIED);ndp_seal(manifest);CHECK(ndp_manifest_valid(manifest));
+}
+/* A bus package installed on the devnode id below the fixture's function. */
+static void r32_child_bus(const char *package,const char *id)
+{
+    make_manifest(0);manifest->tail.kind=NDP_KIND_BUS;
+    memset(manifest->class_name,0,sizeof(manifest->class_name));memset(manifest->class_guid,0,sizeof(manifest->class_guid));
+    strcpy(manifest->class_name,"System");strcpy(manifest->class_guid,"{4D36E97D-E325-11CE-BFC1-08002BE10318}");
+    strcpy(manifest->package,package);strcpy(manifest->hardware_id,id);strcpy(manifest->name,"Fixture child bus");
+    ndp_seal(manifest);CHECK(ndp_manifest_valid(manifest) && ndp_child_bus(manifest->tail.kind,manifest->hardware_id));
+}
+static int r32_open_removal(struct snapshot_link *link,const void *record,uint32_t bytes,struct nds_request *opened)
+{
+    *opened=snapshot_request(link,NDS_OPEN);opened->flags=NDS_REMOVE;
+    opened->manifest=systemp.data;opened->manifest_bytes=bytes;
+    as(&systemp);CHECK(!ua_write(systemp.p->memory,opened->manifest,record,bytes));
+    return service(&systemp,CIUKI_RECOVERY_DRIVER_PACK,opened,sizeof(*opened));
+}
+static struct ndp_removal_v2 r32_named(const struct ndp_device *d,uint32_t kind,const char *package,const char *id)
+{
+    struct ndp_removal_v2 r;memset(&r,0,sizeof(r));
+    r.devnode=(struct ndp_removal){*d,kind};r.version=NDP_REMOVAL_VERSION;r.size=sizeof(r);
+    snprintf(r.package,sizeof(r.package),"%s",package);snprintf(r.hardware_id,sizeof(r.hardware_id),"%s",id);return r;
+}
+/* The OLD inventory the open froze is package's (its manifest.ndp read
+ * through the snapshot, as the broker reads it). */
+static bool r32_old_is(struct snapshot_link *link,const struct nds_request *opened,const char *package)
+{
+    struct nds_request read=snapshot_access(link,opened,NDS_READ);read.which=1;read.bytes=1024;read.buffer=systemp.data;
+    strcpy(read.name,"manifest.ndp");
+    if(service(&systemp,CIUKI_RECOVERY_DRIVER_PACK,&read,sizeof(read)) || read.bytes!=1024) return false;
+    static uint8_t head[1024];as(&systemp);CHECK(!ua_read(systemp.p->memory,head,systemp.data,sizeof(head)));
+    const size_t at=offsetof(struct ndp_manifest,package);CHECK(at+64<=sizeof(head));
+    return !strncmp((const char *)head+at,package,64);
+}
+/* The whole live removal of the package the v2 record names (manifest is
+ * that package's record: the envelope's sizes). */
+static void r32_live_remove(struct snapshot_link *link,const struct ndp_removal_v2 *named)
+{
+    struct nds_request opened;CHECK(!r32_open_removal(link,named,sizeof(*named),&opened) && opened.flags==NDS_OLD);
+    CHECK(r32_old_is(link,&opened,named->package));
+    envelope_package=named->package;
+    size_t bytes=0;uint8_t *payload=live_envelope(&opened,&bytes,NULL);envelope_package=NULL;
+    CHECK(!checkpoint_upload_flags(link,&opened,payload,bytes,NDS_LIVE));
+    CHECK(!live_action(link,&opened,NDS_APPLY));CHECK(!live_action(link,&opened,NDS_COMMIT));
+    CHECK(!live_action(link,&opened,NDS_FINISH));CHECK(!snapshot_end(link,&opened));free(payload);
+}
+static void test_driver_pack_round32(void)
+{
+    char reason[160];unsigned cases=0;
+    systemp.p->subject->role=CIUKI_SECURITY_ROLE_REGISTRY;snapshot_pci_visible=true;
+    struct snapshot_link link=snapshot_link(&admin);
+    static const struct ndp_device none;
+    const int qualified=dev_qualified;dev_qualified=1;    /* enabled components (the direct path's fake observation) */
+    /* Two protocols (one group, one kind): a v1 removal naming only the
+     * kind is ambiguous (EEXIST); a v2 removal names each exactly. */
+    r32_component("ansp-iansprotocol","iANSProtocol","Intel ANS");CHECK(!install(&admin,"/Program Files/pack",reason));
+    r32_component("tcpip-ms_tcpip","MS_TCPIP","Fixture TCP/IP");CHECK(!install(&admin,"/Program Files/pack",reason));
+    struct nds_request opened;struct ndp_removal v1={none,NDP_KIND_PROTOCOL};
+    CHECK(r32_open_removal(&link,&v1,sizeof(v1),&opened)==-EEXIST);cases++;
+    struct ndp_removal_v2 named=r32_named(&none,NDP_KIND_PROTOCOL,"ansp-iansprotocol","iANSProtocol");
+    CHECK(!r32_open_removal(&link,&named,sizeof(named),&opened) && opened.flags==NDS_OLD && r32_old_is(&link,&opened,"ansp-iansprotocol"));
+    CHECK(!snapshot_end(&link,&opened));
+    named=r32_named(&none,NDP_KIND_PROTOCOL,"tcpip-ms_tcpip","MS_TCPIP");
+    CHECK(!r32_open_removal(&link,&named,sizeof(named),&opened) && r32_old_is(&link,&opened,"tcpip-ms_tcpip"));
+    CHECK(!snapshot_end(&link,&opened));cases+=2;
+    /* Refusals: another component's ID, another kind, a tombstone or
+     * unterminated name, a v1 version field in a v2-sized record, a device
+     * on a component (EINVAL before the store; ENOENT after the selection). */
+    named=r32_named(&none,NDP_KIND_PROTOCOL,"tcpip-ms_tcpip","iANSProtocol");
+    CHECK(r32_open_removal(&link,&named,sizeof(named),&opened)==-ENOENT);
+    named=r32_named(&none,NDP_KIND_VIRTUAL,"tcpip-ms_tcpip","MS_TCPIP");
+    CHECK(r32_open_removal(&link,&named,sizeof(named),&opened)==-ENOENT);
+    named=r32_named(&none,NDP_KIND_PROTOCOL,"tcpip-ms_tcpip.remove","MS_TCPIP");
+    CHECK(r32_open_removal(&link,&named,sizeof(named),&opened)==-EINVAL);
+    named=r32_named(&none,NDP_KIND_PROTOCOL,"tcpip-ms_tcpip","MS_TCPIP");memset(named.package,'x',sizeof(named.package));
+    CHECK(r32_open_removal(&link,&named,sizeof(named),&opened)==-EINVAL);
+    named=r32_named(&none,NDP_KIND_PROTOCOL,"tcpip-ms_tcpip","MS_TCPIP");named.version=1;
+    CHECK(r32_open_removal(&link,&named,sizeof(named),&opened)==-EINVAL);
+    named=r32_named(&manifest->device,NDP_KIND_PROTOCOL,"tcpip-ms_tcpip","MS_TCPIP");named.devnode.device.slot=3;
+    r32_component("tcpip-ms_tcpip","MS_TCPIP","Fixture TCP/IP");named.devnode.device=(struct ndp_device){0,3,0,0x10ec,0x8139,0x10ec,0x8139,0x10};
+    CHECK(r32_open_removal(&link,&named,sizeof(named),&opened)==-EINVAL);
+    CHECK(r32_open_removal(&link,&named,sizeof(named)-4,&opened)==-EINVAL);cases+=7;
+    /* Hot binding: a running protocol is not busy, so its update (a mode-2
+     * reconfiguration is an installation of its own package) opens; while
+     * a component is in transition the open is refused (EBUSY). */
+    r32_component("tcpip-ms_tcpip","MS_TCPIP","Fixture TCP/IP v2");
+    component_transition=1;CHECK(snapshot_begin(&link,"/Program Files/pack",&opened)==-EBUSY);
+    named=r32_named(&none,NDP_KIND_PROTOCOL,"tcpip-ms_tcpip","MS_TCPIP");
+    CHECK(r32_open_removal(&link,&named,sizeof(named),&opened)==-EBUSY);
+    component_transition=0;CHECK(!snapshot_begin(&link,"/Program Files/pack",&opened) && (opened.flags&(NDS_OLD|NDS_NEXT))==(NDS_OLD|NDS_NEXT));
+    CHECK(!snapshot_end(&link,&opened));cases+=3;
+    /* The exact removal of one protocol leaves the other installed. */
+    r32_component("ansp-iansprotocol","iANSProtocol","Intel ANS");
+    named=r32_named(&none,NDP_KIND_PROTOCOL,"ansp-iansprotocol","iANSProtocol");r32_live_remove(&link,&named);
+    CHECK(!kernel_exists("C:/System/drivers/ansp-iansprotocol") && kernel_exists("C:/System/drivers/tcpip-ms_tcpip/manifest.ndp"));
+    /* One protocol left: the v1 removal selects it again, as round 28. */
+    r32_component("tcpip-ms_tcpip","MS_TCPIP","Fixture TCP/IP");
+    CHECK(!r32_open_removal(&link,&v1,sizeof(v1),&opened) && r32_old_is(&link,&opened,"tcpip-ms_tcpip"));CHECK(!snapshot_end(&link,&opened));
+    named=r32_named(&none,NDP_KIND_PROTOCOL,"tcpip-ms_tcpip","MS_TCPIP");r32_live_remove(&link,&named);
+    CHECK(!kernel_exists("C:/System/drivers/tcpip-ms_tcpip"));cases+=3;
+    /* Bus packages on devnodes: beside the function's own package, one per
+     * devnode ID (case-insensitive), each replaced alone; a v1 removal of
+     * the function's slot never selects them; a v2 removal names each. */
+    make_manifest(0);CHECK(!install(&admin,"/Program Files/pack",reason));
+    r32_child_bus("cbus-00-03-0-11111111","NVENUM\\NVBUS");CHECK(!install(&admin,"/Program Files/pack",reason));
+    r32_child_bus("cbus-00-03-0-22222222","NVENUM\\OTHERBUS");CHECK(!install(&admin,"/Program Files/pack",reason));
+    CHECK(kernel_exists("C:/System/drivers/netpkg/manifest.ndp") && kernel_exists("C:/System/drivers/cbus-00-03-0-11111111/manifest.ndp") &&
+          kernel_exists("C:/System/drivers/cbus-00-03-0-22222222/manifest.ndp"));
+    r32_child_bus("cbus-00-03-0-11111111","nvenum\\nvbus");strcpy(manifest->name,"Fixture child bus v2");ndp_seal(manifest);
+    CHECK(!install(&admin,"/Program Files/pack",reason));
+    size_t n=0;struct ndp_manifest *observed=malloc(NDP_MANIFEST_MAX);CHECK(observed);
+    CHECK(!kernel_read("C:/System/drivers/cbus-00-03-0-11111111/manifest.ndp",observed,NDP_MANIFEST_MAX,&n) && !strcmp(observed->name,"Fixture child bus v2"));
+    CHECK(kernel_exists("C:/System/drivers/cbus-00-03-0-22222222/manifest.ndp") && kernel_exists("C:/System/drivers/netpkg/manifest.ndp"));
+    /* Another package for the same devnode replaces its driver, as Windows
+     * installs a new driver on a devnode (a renamed update). */
+    r32_child_bus("cbus-00-03-0-33333333","NVENUM\\NVBUS");CHECK(!install(&admin,"/Program Files/pack",reason));
+    CHECK(kernel_exists("C:/System/drivers/cbus-00-03-0-33333333/manifest.ndp") && !kernel_exists("C:/System/drivers/cbus-00-03-0-11111111"));
+    CHECK(kernel_exists("C:/System/drivers/cbus-00-03-0-22222222/manifest.ndp"));cases+=4;
+    /* Agent H (F's decision 1): an enabled devnode bus package installs while
+     * the function's host runs (its network child: the function is busy)
+     * when its own devnode is not busy, as Windows changes one devnode's
+     * driver without stopping its siblings; refused while that devnode's
+     * own driver is in transition or drives it. */
+    {
+        const int busy=dev_busy,qualified_now=dev_qualified;dev_busy=1;dev_qualified=1;
+        r32_child_bus("cbus-00-03-0-44444444","NVENUM\\HOTBUS");manifest->enabled=1;strcpy(manifest->reason,NDP_QUALIFIED);ndp_seal(manifest);
+        CHECK(install(&admin,"/Program Files/pack",reason)==-EBUSY);           /* no devnode test: the function's answer */
+        devnode_busy=0;devnode_asked=0;CHECK(!install_devnode(&admin,"/Program Files/pack",reason));
+        CHECK(devnode_asked && !strcmp(devnode_asked_id,"NVENUM\\HOTBUS") && kernel_exists("C:/System/drivers/cbus-00-03-0-44444444/manifest.ndp"));
+        strcpy(manifest->name,"Fixture child bus v3");ndp_seal(manifest);devnode_busy=1;
+        CHECK(install_devnode(&admin,"/Program Files/pack",reason)==-EBUSY);
+        dev_busy=busy;dev_qualified=qualified_now;devnode_busy=0;
+        named=r32_named(&manifest->device,NDP_KIND_BUS,"cbus-00-03-0-44444444","NVENUM\\HOTBUS");
+        r32_child_bus("cbus-00-03-0-44444444","NVENUM\\HOTBUS");r32_live_remove(&link,&named);
+        CHECK(!kernel_exists("C:/System/drivers/cbus-00-03-0-44444444"));cases+=4;
+    }
+    make_manifest(0);
+    struct ndp_removal fn={manifest->device,NDP_KIND_BUS};
+    CHECK(r32_open_removal(&link,&fn,sizeof(fn),&opened)==-ENOENT);            /* the function's own slot is a miniport */
+    fn.kind=NDP_KIND_MINIPORT;CHECK(!r32_open_removal(&link,&fn,sizeof(fn),&opened) && r32_old_is(&link,&opened,"netpkg"));
+    CHECK(!snapshot_end(&link,&opened));
+    named=r32_named(&manifest->device,NDP_KIND_BUS,"cbus-00-03-0-22222222","NVENUM\\OTHERBUS");
+    r32_child_bus("cbus-00-03-0-22222222","NVENUM\\OTHERBUS");r32_live_remove(&link,&named);
+    CHECK(!kernel_exists("C:/System/drivers/cbus-00-03-0-22222222") && kernel_exists("C:/System/drivers/cbus-00-03-0-33333333/manifest.ndp") &&
+          kernel_exists("C:/System/drivers/netpkg/manifest.ndp"));
+    named=r32_named(&manifest->device,NDP_KIND_BUS,"cbus-00-03-0-33333333","nvenum\\NVBUS");   /* device IDs compare case-insensitively */
+    r32_child_bus("cbus-00-03-0-33333333","NVENUM\\NVBUS");r32_live_remove(&link,&named);
+    CHECK(!kernel_exists("C:/System/drivers/cbus-00-03-0-33333333"));
+    make_manifest(0);CHECK(!uninstall(&admin,reason) && !kernel_exists("C:/System/drivers/netpkg"));cases+=4;
+    free(observed);snapshot_unlink(&link);dev_qualified=qualified;
+    snapshot_pci_visible=false;systemp.p->subject->role=0;
+    printf("fx-ndis round 32 H16 driver pack exact removal: %u cases (v2 record naming the package beside v1, two protocols, "
+           "refusals, a running component's update open and its transition EBUSY, bus packages on devnodes grouped by "
+           "devnode ID and removed alone) PASS\n",cases);
 }
 static void test_live_journal(struct snapshot_link *link)
 {

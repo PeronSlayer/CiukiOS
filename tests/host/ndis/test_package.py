@@ -71,6 +71,20 @@ class PackageTests(unittest.TestCase):
         self.assertIn('PASS fx-ndis round 26 bus packages', result.stdout)
         # Round 30 (Intel ANS stage (b)): NetTrans and virtual components by component ID, NetCfg binding.
         self.assertIn('PASS fx-ndis round 30 components', result.stdout)
+        # Round 32: NetClient and NetService components, Windows 98-only components refused naming their VxD.
+        self.assertIn('PASS fx-ndis round 32 client and service components', result.stdout)
+        self.assertIn('PASS fx-ndis round 32 bus package on a devnode', result.stdout)
+
+    def test_win98se_component_infs(self):
+        """Round 32: Windows 98 SE's own NetClient/NetService/NetTrans INFs (ignored input, read only, skipped without it)."""
+        folder = Path(os.environ.get('CIUKI_WIN98SE_INF', '/home/peronslayer/Desktop/CiukiOS/build/win98se/inf'))
+        if not (folder / 'netcli.inf').is_file():
+            self.skipTest('Windows 98 SE INFs not present')
+        result = subprocess.run([self.bus_inf_binary(), '--win98se', str(folder)], cwd=ROOT, capture_output=True, text=True,
+                                timeout=120, env=dict(os.environ, ASAN_OPTIONS='detect_leaks=1'))
+        self.assertEqual(result.returncode, 0, result.stdout[-4000:]+result.stderr[-4000:])
+        self.assertIn('PASS fx-ndis round 32 Windows 98 SE components', result.stdout)
+        print(result.stdout.strip())
 
     def test_pack_bus_packages(self):
         """Round 26: the owner's pack nvnetbus.inf / nvenetfd.inf (read-only, skipped without it)."""

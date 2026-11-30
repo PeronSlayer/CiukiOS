@@ -145,5 +145,10 @@ void rb_ndp_capture_destroy(struct rb_broker *);
  * build the session's view and reference copies. Internal. */
 int rb_ndp_capture_build(struct rb_broker *,unsigned slot,struct rb_ndp_participant *,
                          const struct ndp_manifest *base,const struct ndp_reg_plan *,int removal,uint8_t out[64]);
+/* fx-ndis round 32: the same for a reconfiguration of an installed
+ * component package (installed: its record; NULL: an ordinary capture). */
+int rb_ndp_capture_build_from(struct rb_broker *,unsigned slot,struct rb_ndp_participant *,
+                              const struct ndp_manifest *base,const struct ndp_reg_plan *,int removal,
+                              const struct ndp_manifest *installed,uint8_t out[64]);
 int rb_ndp_recovery_end(struct rb_ndp_store *,const struct nds_request *,int finish);
 #endif

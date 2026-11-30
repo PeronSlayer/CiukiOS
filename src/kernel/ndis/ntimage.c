@@ -380,7 +380,35 @@ int ndis_unload_walk_next(struct ndis_unload_walk *w,bool (*exported)(void *,uns
         if(exported(ctx,m)) { w->pending=(int)m;return (int)m; }
         w->kept[m]=true;       /* MiCallDllUnloadAndUnloadDll: no DllUnload, stays loaded */
     }
+    /* Round 32: a module's own walk is over: its imports are released and
+     * the graph is ready for the next load or walk. */
+    if(w->partial) {
+        unsigned root=w->frame[0].image;
+        w->partial=false;w->started=false;w->imports[root]=0;
+    }
     return -1;
+}
+int ndis_unload_walk_grow(struct ndis_unload_walk *w) {
+    if(!w || w->started || w->pending>=0 || w->count>=NDIS_HOST_MODULES-1u) return 0;
+    unsigned root=w->count;
+    memcpy(w->import[root+1],w->import[root],sizeof(w->import[root]));w->imports[root+1]=w->imports[root];
+    memset(w->import[root],0,sizeof(w->import[root]));w->imports[root]=0;
+    w->load_count[root]=0;w->unloaded[root]=w->kept[root]=false;
+    w->count=root+1;return 1;
+}
+int ndis_unload_walk_clear(struct ndis_unload_walk *w,unsigned module) {
+    if(!w || w->started || w->pending>=0 || module>=w->count || w->load_count[module]) return 0;
+    /* A module a walk unloaded released its imports in that walk already. */
+    if(!w->unloaded[module]) for(unsigned i=0;i<w->imports[module];i++) {
+        unsigned m=w->import[module][i];
+        if(m<w->count && w->load_count[m]) w->load_count[m]--;
+    }
+    memset(w->import[module],0,sizeof(w->import[module]));w->imports[module]=0;
+    w->unloaded[module]=w->kept[module]=false;return 1;
+}
+int ndis_unload_walk_from(struct ndis_unload_walk *w,unsigned module) {
+    if(!w || w->started || w->pending>=0 || module>=w->count || w->load_count[module]) return 0;
+    w->started=true;w->partial=true;w->depth=1;w->frame[0].image=(uint8_t)module;w->frame[0].next=0;return 1;
 }
 int ndis_unload_walk_result(struct ndis_unload_walk *w,bool success) {
     if(!w || w->pending<0 || w->depth>NDIS_HOST_MODULES) return 0;

@@ -534,8 +534,14 @@ int ndp_manifest_valid(const struct ndp_manifest *m)
      * record has none. */
     if(!ndp_class_name_valid(m->class_name) || !ndp_class_guid_valid(m->class_guid) ||
        !m->class_name[0]!=!m->class_guid[0]) return 0;
-    if(m->tail.kind==NDP_KIND_PROTOCOL?memcmp(m->class_name,NDP_NETTRANS_CLASS,sizeof(NDP_NETTRANS_CLASS)) ||
-                                       memcmp(m->class_guid,NDP_NETTRANS_CLASS_GUID,sizeof(NDP_NETTRANS_CLASS_GUID)):
+    /* Round 32: a component record is NetTrans, NetClient or NetService. */
+    if(m->tail.kind==NDP_KIND_PROTOCOL?
+       (memcmp(m->class_name,NDP_NETTRANS_CLASS,sizeof(NDP_NETTRANS_CLASS)) ||
+        memcmp(m->class_guid,NDP_NETTRANS_CLASS_GUID,sizeof(NDP_NETTRANS_CLASS_GUID))) &&
+       (memcmp(m->class_name,NDP_NETCLIENT_CLASS,sizeof(NDP_NETCLIENT_CLASS)) ||
+        memcmp(m->class_guid,NDP_NETCLIENT_CLASS_GUID,sizeof(NDP_NETCLIENT_CLASS_GUID))) &&
+       (memcmp(m->class_name,NDP_NETSERVICE_CLASS,sizeof(NDP_NETSERVICE_CLASS)) ||
+        memcmp(m->class_guid,NDP_NETSERVICE_CLASS_GUID,sizeof(NDP_NETSERVICE_CLASS_GUID))):
        m->tail.kind!=NDP_KIND_BUS?memcmp(m->class_name,NDP_NET_CLASS,sizeof(NDP_NET_CLASS)) ||
                                   memcmp(m->class_guid,NDP_NET_CLASS_GUID,sizeof(NDP_NET_CLASS_GUID)):
        !m->class_name[0] && m->origin.version!=9) return 0;

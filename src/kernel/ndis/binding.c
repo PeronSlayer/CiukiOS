@@ -193,7 +193,7 @@ static int queue_work(struct ndis_binding *e,unsigned p,unsigned a,bool unbind,u
 static int bind_pass(struct ndis_binding *e,unsigned p)
 {
     struct ndis_bind_protocol *q=&e->protocol[p];
-    if(!q->live || q->deregistered || !q->chars.bind) return 1;
+    if(!q->live || q->deregistered || q->unloading || !q->chars.bind) return 1;
     /* The Linkage\Bind order, else the adapters' order. */
     if(q->bind_count) {
         for(unsigned i=0;i<q->bind_count;i++) {
@@ -418,8 +418,11 @@ int ndis_bind_adapter_running(struct ndis_binding *e,unsigned index,bool running
     if(d->running==running) return 1;
     d->running=running;
     if(running) {
-        for(unsigned p=0;p<NDIS_BIND_PROTOCOLS;p++) if(e->protocol[p].live && configured(e,p,index) && !bound(e,p,index) &&
-            e->protocol[p].chars.bind && !queue_work(e,p,index,false,0)) return 0;
+        /* Round 32: a new adapter binds every registered protocol
+         * configured for it (NDIS calls ProtocolBindAdapter on each adapter
+         * arrival), except one whose driver is being unloaded. */
+        for(unsigned p=0;p<NDIS_BIND_PROTOCOLS;p++) if(e->protocol[p].live && !e->protocol[p].unloading && configured(e,p,index) &&
+            !bound(e,p,index) && e->protocol[p].chars.bind && !queue_work(e,p,index,false,0)) return 0;
         return 1;
     }
     /* Stopping: queued binds to it are dropped; every open gets an unbind. */
@@ -431,6 +434,17 @@ int ndis_bind_adapter_running(struct ndis_binding *e,unsigned index,bool running
         if(!queued && !queue_work(e,e->open[i].protocol,index,true,i)) return 0;
     }
     return 1;
+}
+/* fx-ndis round 32 (teams): a stopped physical adapter leaves the engine
+ * once nothing refers to it (its device was disabled or removed; NDIS
+ * frees the adapter's binding list when the device's stack goes). */
+int ndis_bind_adapter_remove(struct ndis_binding *e,unsigned index)
+{
+    if(!e || !e->live || index>=NDIS_BIND_ADAPTERS || !e->adapter[index].live || e->adapter[index].running ||
+       e->adapter[index].virtual_adapter || !ndis_bind_adapter_quiet(e,index)) return 0;
+    struct ndis_bind_adapter *d=&e->adapter[index];
+    release(e,&d->name_string);*d=(struct ndis_bind_adapter){.instance=-1};
+    record(e,"adapter-removed");return 1;
 }
 /* ---- NdisOpenAdapter / NdisCloseAdapter ---- */
 uint32_t ndis_bind_open_adapter(struct ndis_binding *e,const uint32_t a[11])
@@ -840,7 +854,7 @@ uint32_t ndis_bind_im_register(struct ndis_binding *e,uint32_t wrapper,uint32_t 
     if(!copy || !handle) { release(e,&copy);release(e,&handle);return NDIS_BIND_RESOURCES; }
     uint32_t block[4]={IM_TAG,wrapper,head[0],head[1]};
     if(!wr(e,copy,c,need) || !wr(e,handle,block,16)) return NDIS_BIND_FAILURE;
-    e->im.live=true;e->im.handle=handle;e->im.wrapper=wrapper;e->im.chars=copy;e->im.bytes=need;e->im.protocol=-1;
+    e->im.live=true;e->im.handle=handle;e->im.wrapper=wrapper;e->im.chars=copy;e->im.bytes=need;e->im.protocol=-1;e->im.owner=0;
     record(e,"im-registered");
     return put(e,handle_out,handle)?NDIS_BIND_SUCCESS:NDIS_BIND_FAILURE;
 }
@@ -1099,4 +1113,98 @@ bool ndis_bind_idle(const struct ndis_binding *e)
     for(unsigned i=0;i<NDIS_BIND_REQUESTS;i++) if(e->request[i].live) return false;
     for(unsigned i=0;i<NDIS_BIND_PACKETS;i++) if(e->packet[i].live || e->sent[i].live) return false;
     return true;
+}
+/* ---- fx-ndis round 32: one driver's protocols leave (binding.h) ---- */
+int ndis_bind_protocol_owner(struct ndis_binding *e,uint32_t handle,unsigned owner)
+{
+    if(!e || owner>NDIS_BIND_PROTOCOLS) return 0;
+    int p=protocol_of(e,handle);
+    if(p<0) return 0;
+    e->protocol[p].owner=(uint8_t)owner;return 1;
+}
+int ndis_bind_im_owner(struct ndis_binding *e,uint32_t handle,unsigned owner)
+{
+    if(!e || owner>NDIS_BIND_PROTOCOLS || !e->im.live || !handle || handle!=e->im.handle) return 0;
+    e->im.owner=(uint8_t)owner;return 1;
+}
+static bool owned_protocol(const struct ndis_binding *e,unsigned p,unsigned owner)
+{ return e->protocol[p].live && e->protocol[p].owner==owner; }
+static bool owned_im(const struct ndis_binding *e,unsigned owner) { return e->im.live && e->im.owner==owner; }
+int ndis_bind_owner_release(struct ndis_binding *e,unsigned owner)
+{
+    if(!e || !e->live || owner>NDIS_BIND_PROTOCOLS) return 0;
+    for(unsigned p=0;p<NDIS_BIND_PROTOCOLS;p++) {
+        if(!owned_protocol(e,p,owner)) continue;
+        e->protocol[p].unloading=true;
+        /* Queued binds never start; every open gets its unbind (once). */
+        for(unsigned i=0;i<NDIS_BIND_OPENS;i++) if(e->work[i].state==NDIS_BW_QUEUED && !e->work[i].unbind && e->work[i].protocol==p)
+            work_release(e,&e->work[i]);
+        for(unsigned i=0;i<NDIS_BIND_OPENS;i++) if(e->open[i].state==NDIS_OPEN_OPEN && e->open[i].protocol==p && !e->open[i].unbinding) {
+            bool queued=false;
+            for(unsigned k=0;k<NDIS_BIND_OPENS;k++) if(e->work[k].state!=NDIS_BW_FREE && e->work[k].unbind && e->work[k].open==i) queued=true;
+            if(!queued && !queue_work(e,p,e->open[i].adapter,true,i)) return 0;
+        }
+    }
+    /* Its virtual miniports go as NdisIMDeInitializeDeviceInstance takes
+     * them down (the virtual adapter's devnode is removed with the driver). */
+    if(owned_im(e,owner)) for(unsigned i=0;i<NDIS_BIND_INSTANCES && e->live;i++) {
+        struct ndis_bind_instance *v=&e->instance[i];
+        if(v->state!=NDIS_IM_RUNNING || v->adapter<0) continue;
+        if(!ndis_bind_adapter_running(e,(unsigned)v->adapter,false)) return 0;
+        v->state=NDIS_IM_HALTING;v->halt_queued=false;record(e,"im-instance-halting");
+        halt_try(e,i);
+    }
+    record(e,"protocol-driver-releasing");
+    return e->live;
+}
+bool ndis_bind_owner_quiet(const struct ndis_binding *e,unsigned owner)
+{
+    if(!e || owner>NDIS_BIND_PROTOCOLS) return false;
+    for(unsigned p=0;p<NDIS_BIND_PROTOCOLS;p++) {
+        if(!owned_protocol(e,p,owner)) continue;
+        for(unsigned i=0;i<NDIS_BIND_OPENS;i++) if((e->open[i].state!=NDIS_OPEN_FREE && e->open[i].protocol==p) ||
+            (e->work[i].state!=NDIS_BW_FREE && e->work[i].protocol==p)) return false;
+        for(unsigned i=0;i<NDIS_BIND_CALLS;i++) if(e->call[i].kind==NDIS_BC_PNP && e->call[i].index==p) return false;
+    }
+    if(owned_im(e,owner)) for(unsigned i=0;i<NDIS_BIND_INSTANCES;i++)
+        if(e->instance[i].state>=NDIS_IM_STARTING && e->instance[i].state<=NDIS_IM_HALTING) return false;
+    return true;
+}
+unsigned ndis_bind_owner_unloads(const struct ndis_binding *e,unsigned owner,uint32_t out[NDIS_BIND_PROTOCOLS])
+{
+    unsigned n=0;
+    if(!e || !out || owner>NDIS_BIND_PROTOCOLS) return 0;
+    for(unsigned p=0;p<NDIS_BIND_PROTOCOLS;p++)
+        if(owned_protocol(e,p,owner) && !e->protocol[p].deregistered && e->protocol[p].chars_bytes>=76u && e->protocol[p].chars.unload)
+            out[n++]=e->protocol[p].chars.unload;
+    return n;
+}
+unsigned ndis_bind_owner_drop(struct ndis_binding *e,unsigned owner)
+{
+    unsigned n=0;
+    if(!e || owner>NDIS_BIND_PROTOCOLS) return 0;
+    for(unsigned p=0;p<NDIS_BIND_PROTOCOLS;p++) {
+        if(!owned_protocol(e,p,owner)) continue;
+        /* NdisDeregisterProtocol's effect for a driver that left without
+         * it: the bindings are gone already (quiet), the block is freed;
+         * the service's linkage stays for its next load. */
+        struct ndis_bind_protocol *q=&e->protocol[p];
+        if(e->im.live && e->im.protocol==(int)p) e->im.protocol=-1;
+        release(e,&q->handle);
+        char name[NDIS_BIND_NAME];memcpy(name,q->name,sizeof(name));
+        char list[NDIS_BIND_ADAPTERS][NDIS_BIND_NAME];unsigned count=q->bind_count;memcpy(list,q->bind_list,sizeof(list));
+        *q=(struct ndis_bind_protocol){.im_driver=-1};
+        memcpy(q->name,name,sizeof(name));memcpy(q->bind_list,list,sizeof(list));q->bind_count=count;
+        n++;record(e,"protocol-dropped-at-unload");
+    }
+    if(owned_im(e,owner)) {
+        if(e->im.protocol>=0) e->protocol[e->im.protocol].im_driver=-1;
+        release(e,&e->im.chars);release(e,&e->im.handle);
+        e->im.live=false;e->im.protocol=-1;e->im.owner=0;
+        for(unsigned i=0;i<NDIS_BIND_INSTANCES;i++) if(e->instance[i].state==NDIS_IM_REQUESTED || e->instance[i].state==NDIS_IM_FAILED) {
+            e->instance[i].state=NDIS_IM_CONFIGURED;e->instance[i].device_context=0;
+        }
+        n++;record(e,"im-dropped-at-unload");
+    }
+    return n;
 }

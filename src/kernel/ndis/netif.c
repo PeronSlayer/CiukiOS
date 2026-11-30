@@ -14,6 +14,9 @@ static int stop(struct netif *d)
     ndis_native_poll(n);
     if(!ndis_host_live(&n->host)) return -5;
     if(n->miniport.state==NDIS_MP_RUNNING) {
+        /* fx-ndis round 32 (teams): the members' adapters halt first; the
+         * driver unloads after its last adapter. */
+        if(!ndis_native_members_halted(n)) return -EAGAIN;
         if(!ndis_mp_halt(&n->miniport)) return -EAGAIN;
         return -EAGAIN;
     }
@@ -28,10 +31,15 @@ static int stop(struct netif *d)
     ndis_host_stop(&n->host,"miniport-halted",0,0,ndis_execution_now());
     return n->host.idle_proved?0:-5;
 }
+/* fx-ndis round 32 (agent H): the miniport feeding the channel (the first
+ * adapter, or the IM's virtual miniport above a team, which keeps running
+ * while the team's first adapter is disabled alone). */
+static const struct ndis_miniport *feeding(struct ndis_native *n)
+{ const struct ndis_miniport *m=n->upper.live?ndis_upper_netif(&n->upper):0;return m?m:&n->miniport; }
 static int transmit(struct netif *d,const uint8_t *frame,unsigned length)
 {
     struct ndis_native *n=native(d);uint32_t token;
-    if(!ndis_host_live(&n->host) || n->miniport.state!=NDIS_MP_RUNNING) return -19;
+    if(!ndis_host_live(&n->host) || feeding(n)->state!=NDIS_MP_RUNNING) return -19;
     unsigned slot=n->channel.tx_published%NDIS_RING_SLOTS;
     int result=ndis_channel_send(&n->channel,frame,length,&token);
     if(result<=0) return result? -5:-EAGAIN;

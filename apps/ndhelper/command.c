@@ -73,6 +73,12 @@ static int parse_notify(const char *at,unsigned verb,struct ndh_command *out)
     if(next(&at,out->dll[0],sizeof(out->dll[0]))!=1 || !path_ok(out->dll[0])) return NDH_BAD_ARGUMENT;
     if(next(&at,out->clsid,sizeof(out->clsid))!=1 || !clsid_ok(out->clsid)) return NDH_BAD_ARGUMENT;
     if(next(&at,out->list,sizeof(out->list))!=1 || !path_ok(out->list)) return NDH_BAD_ARGUMENT;
+    /* Round 32: properties' optional adapter, deinstall's component. */
+    if(verb>=3) {
+        int r=next(&at,out->target,sizeof(out->target));
+        if(r<0 || (r && !clsid_ok(out->target))) return NDH_BAD_ARGUMENT;
+        if(!r && verb==4) return NDH_BAD_COUNT;
+    }
     if(next(&at,word,sizeof(word))) return NDH_BAD_COUNT;
     out->count=1;return NDH_OK;
 }
@@ -86,6 +92,8 @@ int ndh_parse(const char *line,struct ndh_command *out)
     if(next(&at,word,sizeof(word))!=1) return NDH_BAD_SYNTAX;
     /* Round 31: the notify-object verbs. */
     if(same(word,"notify") || same(word,"unnotify")) return parse_notify(at,word[0]=='u'?2u:1u,out);
+    if(same(word,"properties")) return parse_notify(at,3u,out);
+    if(same(word,"deinstall")) return parse_notify(at,4u,out);
     const char *install="install",*remove="remove";size_t i=0,k=0;
     while(install[i] && word[i]==install[i]) i++;
     while(remove[k] && word[k]==remove[k]) k++;
@@ -132,9 +140,12 @@ size_t ndh_format(const char *program,const struct ndh_command *c,char *out,size
         for(unsigned i=0;i<NDH_TOKEN;i++) { token[2*i]=hexd[c->token[i]>>4];token[2*i+1]=hexd[c->token[i]&15]; }
         token[2*NDH_TOKEN]=0;
         size_t at=0;
-        if(c->notify>2 || !path_ok(program) || !path_ok(c->dll[0]) || !clsid_ok(c->clsid) || !path_ok(c->list) ||
-           !put(out,cap,&at,program) || !put(out,cap,&at,c->notify==2?"unnotify":"notify") || !put(out,cap,&at,token) ||
-           !put(out,cap,&at,c->dll[0]) || !put(out,cap,&at,c->clsid) || !put(out,cap,&at,c->list)) { out[0]=0;return 0; }
+        static const char *const verbs[]={"","notify","unnotify","properties","deinstall"};
+        if(c->notify>4 || !path_ok(program) || !path_ok(c->dll[0]) || !clsid_ok(c->clsid) || !path_ok(c->list) ||
+           (c->notify<3 && c->target[0]) || (c->target[0] && !clsid_ok(c->target)) || (c->notify==4 && !c->target[0]) ||
+           !put(out,cap,&at,program) || !put(out,cap,&at,verbs[c->notify]) || !put(out,cap,&at,token) ||
+           !put(out,cap,&at,c->dll[0]) || !put(out,cap,&at,c->clsid) || !put(out,cap,&at,c->list) ||
+           (c->target[0] && !put(out,cap,&at,c->target))) { out[0]=0;return 0; }
         return at;
     }
     if(!path_ok(program) || !instance_ok(c->instance) || c->removal>1 || (!c->removal && !path_ok(c->inf)) ||

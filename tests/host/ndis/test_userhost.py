@@ -158,13 +158,19 @@ class UserHostTests(unittest.TestCase):
                      "src/kernel/ndis/userhost.c", "src/kernel/ndis/ntimage.c",
                      "src/kernel/ndis/nt_services.c", "src/kernel/ndis/exports.c",
                      "src/kernel/ndis/native_ndis.c", "src/kernel/ndis/miniport.c",
-                     "src/kernel/ndis/ndis_services.c", "src/kernel/ndis/binding.c", "src/kernel/ndis/upper.c", "src/kernel/ndis/pnp_resources.c", "src/kernel/ndis/bus.c",
+                     "src/kernel/ndis/ndis_services.c", "src/kernel/ndis/sysdma.c", "src/kernel/ndis/binding.c", "src/kernel/ndis/upper.c", "src/kernel/ndis/pnp_resources.c", "src/kernel/ndis/bus.c",
                      "src/kernel/ndis/netif.c",
                      "src/kernel/ndis/config_store.c", "src/kernel/lib/sha256.c",
                      "tests/host/ndis/native_test.c"], sanitizer)
         # fx-ndis round 31 (lead decision 5, protocol unload).
         self.assertIn('PASS round 31 component values', out)
+        self.assertIn('PASS round 32 member driver keys persist', out)   # agent H
         self.assertIn('PASS round 31 component unload', out)
+        # fx-ndis round 32 (lead decision 4, hot binding).
+        self.assertIn('PASS round 32 ProtocolUnload and component removal', out)
+        self.assertIn('PASS round 32 held driver images', out)
+        # fx-ndis round 32 (teams, round 31 lead decision 1).
+        self.assertIn('PASS round 32 team hardware', out)
 
     def test_native_undefined(self): self.native_binding("undefined")
     def test_native_sanitizers(self): self.native_binding("address,undefined")
@@ -182,15 +188,18 @@ class UserHostTests(unittest.TestCase):
     # user_memory.c, the loader and flag tables) over fake physical RAM.
     def prepare(self, sanitizer):
         self.vmm_user()
-        self.native("prepare-"+sanitizer.replace(",", "-"),
+        out = self.native("prepare-"+sanitizer.replace(",", "-"),
                     ["tests/host/ndis/native_prepare_test.c",
                      "src/kernel/ndis/channel.c", "src/kernel/ndis/packet_ring.c",
                      "src/kernel/ndis/userhost.c", "src/kernel/ndis/ntimage.c",
                      "src/kernel/ndis/nt_services.c", "src/kernel/ndis/exports.c",
                      "src/kernel/ndis/native_ndis.c", "src/kernel/ndis/miniport.c",
-                     "src/kernel/ndis/ndis_services.c", "src/kernel/ndis/binding.c", "src/kernel/ndis/upper.c", "src/kernel/ndis/pnp_resources.c", "src/kernel/ndis/bus.c",
+                     "src/kernel/ndis/ndis_services.c", "src/kernel/ndis/sysdma.c", "src/kernel/ndis/binding.c", "src/kernel/ndis/upper.c", "src/kernel/ndis/pnp_resources.c", "src/kernel/ndis/bus.c",
                      "src/kernel/ndis/netif.c",
                      "src/kernel/ndis/config_store.c", "src/kernel/lib/sha256.c"], sanitizer)
+
+        # fx-ndis round 32 (hot binding): images into and out of the running host.
+        self.assertIn('PASS round 32 hot images', out)
 
     def test_prepare_undefined(self): self.prepare("undefined")
     def test_prepare_sanitizers(self): self.prepare("address,undefined")

@@ -152,7 +152,7 @@ int k32_file(struct ciuki_w32_file_args *a) {
 #include "network_file.inc"
 /* fx-ndis round 31 (lead decision 4): NDIS control devices (ndisdev.c). */
 extern int k32_ndisdev_name(const char *) __attribute__((weak));
-extern HANDLE k32_ndisdev_open(const char *, DWORD, DWORD) __attribute__((weak));
+extern HANDLE k32_ndisdev_open(const char *, DWORD, DWORD, DWORD) __attribute__((weak));   /* round 32: + flags */
 extern int k32_ndisdev_handle(HANDLE) __attribute__((weak));
 extern BOOL k32_ndisdev_ioctl(HANDLE, DWORD, void *, DWORD, void *, DWORD, DWORD *, OVERLAPPED *) __attribute__((weak));
 HANDLE W32API CreateFileA(const char *name, DWORD access, DWORD share,
@@ -161,7 +161,7 @@ HANDLE W32API CreateFileA(const char *name, DWORD access, DWORD share,
   (void)template;
   /* A \\.\ name an NDIS driver registered; any other falls through. */
   if (k32_ndisdev_name && k32_ndisdev_name(name)) {
-    HANDLE device = k32_ndisdev_open(name, access, share);
+    HANDLE device = k32_ndisdev_open(name, access, share, flags);
     if (device != K32_INVALID || GetLastError() != 2) return device;
   }
   if (k32_npipe_name && k32_npipe_name(name)) return k32_npipe_open(name, access, sa, flags);

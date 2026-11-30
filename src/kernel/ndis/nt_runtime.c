@@ -48,6 +48,7 @@ void ndis_nt_stop(struct ndis_nt_runtime *r)
         if(r->deferred[i].state==NDIS_NT_DEFERRED_QUEUED) (void)r->ops.cancel(r->ops.context,r->deferred[i].token);
         r->deferred[i]=(struct ndis_nt_deferred){0};
     }
+    for(unsigned i=0;i<NDIS_NT_RAISED;i++) { r->raised[i].live=false;r->raised[i].hold=0; }   /* round 32 */
     r->irql_depth=0;r->host->irql=0;r->host->synchronized=false;r->ops.wake(r->ops.context);
     for(unsigned i=0;i<NDIS_HOST_DEPTH;i++) { r->wait[i].active=false;r->wait[i].notify=false; }
     /* Pool/MDL and original ledger pins deliberately survive quarantine. */
@@ -353,6 +354,36 @@ void ndis_nt_dpc_started(struct ndis_nt_runtime *r,uint32_t token)
     }
     for(unsigned i=0;i<NDIS_NT_DEFERRED;i++)
         if(r->deferred[i].state==NDIS_NT_DEFERRED_QUEUED && r->deferred[i].token==token) r->deferred[i].state=NDIS_NT_DEFERRED_RUNNING;
+    /* fx-ndis round 32: the I/O manager's cancel routine call starts with
+     * the cancel spin lock held at DISPATCH_LEVEL. */
+    for(unsigned i=0;i<NDIS_NT_RAISED;i++) if(r->raised[i].live && !r->raised[i].started && r->raised[i].token==token) {
+        r->raised[i].started=true;
+        if(!r->host || r->irql_depth>=NDIS_HOST_DEPTH || r->raised[i].level<r->host->irql || *r->raised[i].hold) {
+            r->raised[i].conflict=true;continue;
+        }
+        *r->raised[i].hold=true;
+        r->irql_stack[r->irql_depth++]=r->raised[i].below;r->host->irql=r->raised[i].level;
+    }
+}
+int ndis_nt_call_raised(struct ndis_nt_runtime *r,uint32_t token,uint8_t below,uint8_t level,bool *hold)
+{
+    if(!r || !token || !hold || below>level) return 0;
+    for(unsigned i=0;i<NDIS_NT_RAISED;i++) if(!r->raised[i].live) {
+        r->raised[i].token=token;r->raised[i].below=below;r->raised[i].level=level;r->raised[i].hold=hold;
+        r->raised[i].started=r->raised[i].conflict=false;r->raised[i].live=true;return 1;
+    }
+    return 0;
+}
+void ndis_nt_call_raised_end(struct ndis_nt_runtime *r,uint32_t token,bool *started,bool *conflict)
+{
+    if(started) *started=false;
+    if(conflict) *conflict=false;
+    if(!r || !token) return;
+    for(unsigned i=0;i<NDIS_NT_RAISED;i++) if(r->raised[i].live && r->raised[i].token==token) {
+        if(started) *started=r->raised[i].started;
+        if(conflict) *conflict=r->raised[i].conflict;
+        r->raised[i].live=false;r->raised[i].hold=0;
+    }
 }
 int ndis_nt_event_init(struct ndis_nt_runtime *r,uint32_t object,bool notification,int32_t count,int32_t limit)
 {
@@ -581,7 +612,7 @@ uint32_t ndis_nt_map_mdl(struct ndis_nt_runtime *r,uint32_t address,uint32_t mod
 int ndis_nt_free_mdl(struct ndis_nt_runtime *r,uint32_t address)
 {
     if(!live(r)) return 0;
-    for(unsigned i=0;i<r->map_registers;i++) if(r->dma[i].active && r->dma[i].mdl==address)
+    for(unsigned i=0;i<NDIS_NT_MAP_POOL;i++) if(r->dma[i].active && r->dma[i].mdl==address)
         return bad(r,"nt-mdl-dma-owned");
     for(unsigned i=0;i<NDIS_NT_OBJECTS;i++) if(r->mdl[i].live && r->mdl[i].address==address) {
         r->mdl[i].live=false;return ndis_nt_free(r,address);
@@ -639,27 +670,53 @@ uint32_t ndis_nt_unicode_append(struct ndis_nt_runtime *r,uint32_t destination,u
     if(!write_mem(r,destination,&d,8)) { bad(r,"nt-unicode-write");return NDIS_NT_INVALID; }
     return NDIS_NT_SUCCESS;
 }
-int ndis_nt_dma_reserve(struct ndis_nt_runtime *r,unsigned count,uint32_t maximum_buffer)
+/* fx-ndis round 32 (agent H): the set holding dma[] index i, or -1. */
+static int map_range_of(const struct ndis_nt_runtime *r,unsigned index)
 {
-    if(!live(r) || r->host->irql || !count || count>NDIS_NT_MAP_REGISTERS || r->map_registers ||
+    for(unsigned k=0;k<NDIS_NT_MAP_RANGES;k++)
+        if(r->map_range[k].live && index>=r->map_range[k].base && index-r->map_range[k].base<r->map_range[k].count) return (int)k;
+    return -1;
+}
+int ndis_nt_dma_reserve_for(struct ndis_nt_runtime *r,uint32_t owner,unsigned count,uint32_t maximum_buffer,unsigned *base)
+{
+    if(!live(r) || r->host->irql || !count || count>NDIS_NT_MAP_REGISTERS || !base ||
        !maximum_buffer || maximum_buffer>NDIS_NT_DMA_RESERVATION) return 0;
     /* NDIS's 64-register ceiling counts worst-case physical pages, not
      * just base send-buffer indices. An unaligned 1514-byte buffer needs 2. */
     uint32_t per_base=(maximum_buffer+8190u)/4096;
     if(count>NDIS_NT_MAP_REGISTERS/per_base) return 0;
-    r->map_registers=count;r->map_maximum_buffer=maximum_buffer;return 1;
+    int slot=-1;
+    for(unsigned k=0;k<NDIS_NT_MAP_RANGES;k++) {
+        if(r->map_range[k].live && r->map_range[k].owner==owner) return 0;   /* once per adapter */
+        if(!r->map_range[k].live && slot<0) slot=(int)k;
+    }
+    if(slot<0) return 0;
+    /* The lowest free run of count entries. */
+    for(unsigned at=0;at+count<=NDIS_NT_MAP_POOL;) {
+        unsigned clash=NDIS_NT_MAP_POOL;
+        for(unsigned i=at;i<at+count && clash==NDIS_NT_MAP_POOL;i++) if(map_range_of(r,i)>=0) clash=i;
+        if(clash==NDIS_NT_MAP_POOL) {
+            r->map_range[slot]=(__typeof__(r->map_range[0])){.owner=owner,.maximum=maximum_buffer,.base=at,.count=count,.live=true};
+            r->map_registers+=count;*base=at;return 1;
+        }
+        const int k=map_range_of(r,clash);at=r->map_range[k].base+r->map_range[k].count;
+    }
+    return 0;
 }
+int ndis_nt_dma_reserve(struct ndis_nt_runtime *r,unsigned count,uint32_t maximum_buffer)
+{ unsigned base;return ndis_nt_dma_reserve_for(r,0,count,maximum_buffer,&base); }
 int ndis_nt_dma_start(struct ndis_nt_runtime *r,unsigned index,uint32_t mdl,enum mm_direction direction,
                        uint32_t mask,uint32_t alignment,uint32_t boundary,uint32_t max_segment,
                        struct ndis_nt_segment *segments,unsigned *count)
 {
-    if(!live(r) || !mm_pin || !mm_unpin || index>=r->map_registers || r->dma[index].active ||
+    const int set=index<NDIS_NT_MAP_POOL?map_range_of(r,index):-1;
+    if(!live(r) || !mm_pin || !mm_unpin || set<0 || r->dma[index].active ||
        direction==MM_PIN_CPU || (unsigned)direction>MM_PIN_BIDIRECTIONAL || !segments || !count ||
        !*count || *count>NDIS_NT_MAP_REGISTERS || !alignment || (alignment&(alignment-1)) ||
        (boundary && (boundary&(boundary-1))) || (mask!=UINT32_MAX && (mask&(mask+1))) || !max_segment || r->host->irql>2) return 0;
     unsigned m=0;while(m<NDIS_NT_OBJECTS && (!r->mdl[m].live || r->mdl[m].address!=mdl)) m++;
     if(m==NDIS_NT_OBJECTS) return 0;
-    for(unsigned i=0;i<r->map_registers;i++) if(r->dma[i].active && r->dma[i].mdl==mdl) return 0;
+    for(unsigned i=0;i<NDIS_NT_MAP_POOL;i++) if(r->dma[i].active && r->dma[i].mdl==mdl) return 0;
     uint32_t base=0;
     if(!ndis_nt_pool_physical(r,r->mdl[m].buffer,r->mdl[m].bytes,&base,NULL)) return 0;
     uint64_t first=base;
@@ -668,7 +725,7 @@ int ndis_nt_dma_start(struct ndis_nt_runtime *r,unsigned index,uint32_t mdl,enum
        descriptor.offset!=(r->mdl[m].buffer&4095) || descriptor.start!=(r->mdl[m].buffer&~4095u) ||
        !descriptor.bytes || descriptor.bytes>r->mdl[m].bytes) return 0;
     uint32_t bytes=descriptor.bytes;
-    if(bytes>r->map_maximum_buffer) return 0;
+    if(bytes>r->map_range[set].maximum) return 0;
     if(bytes>NDIS_NT_DMA_RESERVATION-r->dma_bytes) return 0;
     if(first>UINT32_MAX || bytes-1>UINT32_MAX-first || (first&(alignment-1)) ||
        ((first+bytes-1)&~(uint64_t)mask)) return 0;
@@ -689,18 +746,22 @@ int ndis_nt_dma_start(struct ndis_nt_runtime *r,unsigned index,uint32_t mdl,enum
 }
 int ndis_nt_dma_complete(struct ndis_nt_runtime *r,unsigned index,uint32_t generation,uint32_t ticket)
 {
-    if(!live(r) || !mm_unpin || generation!=r->host->generation || index>=r->map_registers ||
+    if(!live(r) || !mm_unpin || generation!=r->host->generation || index>=NDIS_NT_MAP_POOL || map_range_of(r,index)<0 ||
        !r->dma[index].active || ticket!=r->dma[index].pin.ticket || !mm_pin_valid(&r->dma[index].pin,generation)) return 0;
     __atomic_thread_fence(__ATOMIC_ACQUIRE);
     if(mm_unpin(&r->dma[index].pin,generation)) return 0;
     r->dma[index].active=false;r->dma_bytes-=r->dma[index].bytes;return 1;
 }
-int ndis_nt_dma_release(struct ndis_nt_runtime *r)
+int ndis_nt_dma_release_for(struct ndis_nt_runtime *r,uint32_t owner)
 {
     if(!live(r) || r->host->irql) return 0;
-    for(unsigned i=0;i<r->map_registers;i++) if(r->dma[i].active) return 0;
-    r->map_registers=0;return 1;
+    for(unsigned k=0;k<NDIS_NT_MAP_RANGES;k++) if(r->map_range[k].live && r->map_range[k].owner==owner) {
+        for(unsigned i=0;i<r->map_range[k].count;i++) if(r->dma[r->map_range[k].base+i].active) return 0;
+        r->map_registers-=r->map_range[k].count;memset(&r->map_range[k],0,sizeof(r->map_range[k]));
+    }
+    return 1;
 }
+int ndis_nt_dma_release(struct ndis_nt_runtime *r) { return ndis_nt_dma_release_for(r,0); }
 
 /* NT callback objects: Microsoft ExCreateCallback, ExRegisterCallback,
  * ExUnregisterCallback, ExNotifyCallback and "Using a System-Defined Callback
@@ -1115,6 +1176,15 @@ int ndis_nt_work_schedule(struct ndis_nt_runtime *r,uint32_t item)
     e->arguments[0]=item;e->arguments[1]=header[0];e->argc=2;
     deferred_pump(r);return live(r);
 }
+int ndis_nt_deferred_call(struct ndis_nt_runtime *r,uint32_t function,unsigned argc,const uint32_t *args,bool dispatch)
+{
+    if(!live(r) || argc>3 || (argc && !args) || !r->ops.call || !ntimage_executable(r->host->image,function)) return 0;
+    struct ndis_nt_deferred *e=deferred_slot(r);
+    if(!e) return 0;
+    e->kind=NDIS_NT_DEFERRED_CALL;e->function=function;e->argc=(uint8_t)argc;e->dispatch=dispatch?1u:0u;
+    for(unsigned i=0;i<argc;i++) e->arguments[i]=args[i];
+    deferred_pump(r);return live(r);
+}
 int ndis_nt_callback_system(struct ndis_nt_runtime *r,unsigned system,uint32_t argument1,uint32_t argument2)
 {
     if(!live(r) || !system) return -1;
@@ -1278,4 +1348,32 @@ int ndis_nt_unicode_free(struct ndis_nt_runtime *r,uint32_t string)
     if(!u.buffer) return 1;
     static const uint8_t zero[8];
     return ndis_nt_free(r,u.buffer) && (write_mem(r,string,zero,8) || bad(r,"nt-unicode-free"));
+}
+/* fx-ndis round 32 (agent G): nt_runtime.h ndis_nt_pending_in. */
+static bool pending_range(uint32_t at,uint32_t base,uint32_t bytes) { return at && at>=base && at-base<bytes; }
+int ndis_nt_pending_in(const struct ndis_nt_runtime *r,uint32_t base,uint32_t bytes,const char **what,uint32_t *address)
+{
+    if(!r || !what || !address || !bytes) return 0;
+    *what=0;*address=0;
+    for(unsigned i=0;i<NDIS_NT_OBJECTS;i++) if(r->timer[i].live && r->timer[i].armed) {
+        uint32_t routine=0;
+        for(unsigned d=0;d<NDIS_NT_OBJECTS;d++) if(r->dpc[d].live && r->dpc[d].address==r->timer[i].dpc) routine=r->dpc[d].callback;
+        if(pending_range(r->timer[i].address,base,bytes) || pending_range(r->timer[i].dpc,base,bytes) || pending_range(routine,base,bytes)) {
+            *what="armed timer";*address=r->timer[i].address;return 1;
+        }
+    }
+    for(unsigned i=0;i<NDIS_NT_OBJECTS;i++) if(r->dpc[i].live && (r->dpc[i].queued || r->dpc[i].running_token) &&
+        (pending_range(r->dpc[i].address,base,bytes) || pending_range(r->dpc[i].callback,base,bytes))) {
+        *what=r->dpc[i].queued?"queued DPC":"running DPC";*address=r->dpc[i].address;return 1;
+    }
+    for(unsigned i=0;i<NDIS_NT_DEFERRED;i++) if(r->deferred[i].kind!=NDIS_NT_DEFERRED_FREE && r->deferred[i].state &&
+        pending_range(r->deferred[i].function,base,bytes)) {
+        *what=r->deferred[i].kind==NDIS_NT_DEFERRED_WORK?"queued work item":
+              r->deferred[i].kind==NDIS_NT_DEFERRED_CALL?"queued miniport callback":"callback notification";
+        *address=r->deferred[i].function;return 2;
+    }
+    for(unsigned i=0;i<NDIS_NT_REGISTRATIONS;i++) if(r->registration[i].live && pending_range(r->registration[i].function,base,bytes)) {
+        *what="callback registration";*address=r->registration[i].function;return 2;
+    }
+    return 0;
 }

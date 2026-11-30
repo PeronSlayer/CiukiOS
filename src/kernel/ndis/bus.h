@@ -49,6 +49,34 @@
  * child, its devnode reference dropped. NDIS, the child's function driver,
  * forwards the three IRPs down (CANCEL_REMOVE with NdisIForwardIrpAndWait)
  * and leaves the stack on REMOVE.
+ * Round 32 (the devnode tree): a devnode below the function may itself be
+ * a bus. A WDM bus package installed on it (ndis_bus_add_driver: its
+ * matching ID, its image already loaded in the host) is its function
+ * driver, as PiDevNodeStateMachine (ReactOS 0.4.15 devaction.c) runs it:
+ * the tree is walked depth first, a devnode before its children, each as
+ * far as it goes: DriverEntry once per driver (PiCallDriverAddDevice;
+ * CM_PROB_FAILED_DRIVER_ENTRY on failure), AddDevice on the devnode's PDO
+ * (CM_PROB_FAILED_ADD and the stack's queued removal on failure), the
+ * resource assignment and START (a failed START removes the stack: Microsoft
+ * "Understanding When Remove IRPs Are Issued", 8), PiStartDeviceFinal, then
+ * its BusRelations (PiEnumerateDevice): every PDO without a devnode becomes
+ * its last child, a PDO that already has one gets no second (ReactOS),
+ * an FDO or filter reported as a child is a contained fault (Windows'
+ * PNP_DETECTED_FATAL_ERROR 0xCA, 2). The new devnodes get PiInitializeDevNode's
+ * queries, then the walk goes on into them. No depth or width bound but
+ * memory and the host's device table (nt_services.h NDIS_NT_DEVICES): a
+ * devnode is made only for a fresh PDO, so a driver reporting itself or an
+ * ancestor cannot make a cycle. A devnode's problem stops only its own
+ * subtree; its parents keep running. Removal walks the tree bottom-up (a
+ * devnode after its descendants, the function's bus device last); a
+ * re-enumeration queries every started bus of the tree (the function's
+ * first), surprise-removes a vanished devnode with everything below it,
+ * bottom-up, and walks the tree again for new bus devnodes. The network
+ * child may be any devnode of the tree (ndis_bus_host_poll). A child bus's
+ * driver stays loaded until the bus is removed: its image cannot be loaded
+ * afresh inside a running host, and Microsoft's PnP contract lets the Unload
+ * routine run at any time after all the driver's devices are removed
+ * ("PnP Driver's Unload Routine"); the host's unload calls it then.
  * Every IRP is IopSynchronousCall's (nt_services.h ndis_nt_pnp_begin/end).
  * Each driver routine runs in the host at PASSIVE_LEVEL; a routine that does
  * not return, or an IRP it pends and never completes, within
@@ -138,12 +166,44 @@ struct ndis_bus_child {
      * bound to (NDIS leaves it first). */
     bool gone;
     bool reported;                            /* round 30: in the re-enumeration's BusRelations */
+    /* fx-ndis round 32: the devnode tree (bus.h "Round 32"). parent: 0 when
+     * the function's own bus driver reported the devnode, else 1 + the index
+     * of the devnode whose function driver reported it (always a lower
+     * index: a devnode is made after its parent); depth: 1 below the
+     * function's bus driver. driver: 0, or 1 + the index in drivers[] of
+     * the bus package's driver that is this devnode's function driver (a
+     * child bus); added: its AddDevice attached an FDO; enumerated: its
+     * BusRelations made devnodes (grandchildren counts them). */
+    unsigned parent,depth,driver;
+    bool added,enumerated;
+};
+/* fx-ndis round 32: a WDM bus package installed on a devnode below the
+ * function (its matching ID one of the devnode's IDs, the MatchingDeviceId
+ * Setup recorded), its image loaded in the host with the other modules.
+ * The PnP manager loads it for the first devnode it matches (DriverEntry
+ * once: object and path are made then), calls its AddDevice on each such
+ * devnode, and unloads it (DriverUnload) when the bus is removed. state:
+ * NDIS_BUS_DRIVER_*; failure: the failing DriverEntry's NTSTATUS; devices:
+ * devnodes whose stack it joined. */
+#define NDIS_BUS_DRIVER_LOADED 0u
+#define NDIS_BUS_DRIVER_ENTERED 1u
+#define NDIS_BUS_DRIVER_FAILED 2u
+#define NDIS_BUS_DRIVER_UNLOADED 3u
+struct ndis_bus_driver {
+    char matching_id[NDIS_BUS_ID_BYTES];
+    char service[64];
+    char name[128];                           /* the package's INF name (ANSI), for Device Manager */
+    uint32_t image_start,image_size,entry;
+    uint32_t object,path,failure;
+    uint8_t state;
+    unsigned devices;
 };
 enum ndis_bus_phase {
     NDIS_BUS_IDLE,NDIS_BUS_ENTRY,NDIS_BUS_ADD,NDIS_BUS_START,NDIS_BUS_RELATIONS,NDIS_BUS_CHILD,
     NDIS_BUS_ENUMERATED,NDIS_BUS_QUERY_REMOVE,NDIS_BUS_CANCEL_REMOVE,NDIS_BUS_REMOVE,NDIS_BUS_REMOVED,
     NDIS_BUS_VETOED,NDIS_BUS_FAILED,NDIS_BUS_CHILD_FILTER,NDIS_BUS_CHILD_START,
-    NDIS_BUS_POST,NDIS_BUS_CHILD_POST,NDIS_BUS_CHILD_REMOVAL,NDIS_BUS_REENUMERATE,NDIS_BUS_GONE
+    NDIS_BUS_POST,NDIS_BUS_CHILD_POST,NDIS_BUS_CHILD_REMOVAL,NDIS_BUS_REENUMERATE,NDIS_BUS_GONE,
+    NDIS_BUS_SUBTREE                          /* round 32: the devnode tree walk (child buses) */
 };
 struct ndis_bus {
     struct ndis_nt_services *services;
@@ -184,6 +244,32 @@ struct ndis_bus {
     /* Round 28: a re-enumeration's child kept from IRPs (the one NDIS is
      * bound to; NDIS_BUS_NO_CHILD none) and its first new child. */
     unsigned keep,first_new;
+    /* fx-ndis round 32: the child buses' drivers (ndis_bus_add_driver;
+     * ops.alloc, kept across starts like the child table); the removal
+     * order (descendants before their parent, the bus device last:
+     * NDIS_BUS_NO_CHILD); the tree walk (the devnode, its step, whether
+     * one runs); the phase a child's start or queued removal returns to;
+     * the NDIS child package's matching ID (a devnode it matches at least
+     * as well as a bus package's is left to NDIS); the bus devnode a
+     * re-enumeration queries (0 the function's, else 1 + its index); the
+     * PDOs a bus reported that already had a devnode (ignored, as
+     * ReactOS's PiEnumerateDevice ignores them). */
+    struct ndis_bus_driver *drivers;
+    unsigned driver_count,driver_capacity;
+    unsigned *order;
+    unsigned orders,order_capacity;
+    unsigned walk,walk_step;
+    bool walking;
+    enum ndis_bus_phase resume;
+    const char *exclude;
+    unsigned renum,foreign;
+    /* fx-ndis round 32 (agent H): the bus devices a re-enumeration queries
+     * (the PDOs IoInvalidateDeviceRelations named, or a device stacked on
+     * one); requery_all: every started bus (none was named, or more than
+     * nt_services.h kept). */
+    uint32_t requery[NDIS_NT_INVALIDATED];
+    unsigned requeries;
+    bool requery_all;
 };
 /* Begin the bring-up: driver is the bus driver's DRIVER_OBJECT
  * (ndis_nt_driver_create), path its RegistryPath UNICODE_STRING, pdo the PCI
@@ -197,8 +283,47 @@ int ndis_bus_start(struct ndis_bus *,struct ndis_nt_services *,const struct ndis
  * child.problem (a conflict, a failed START: not a fault). 0 when the bus
  * is not enumerated, the index is invalid or the child started already. */
 int ndis_bus_child_start(struct ndis_bus *,unsigned index,const struct ndis_pnp_function *);
-/* Begin the orderly removal of an enumerated (or failed-to-start) bus. */
+/* Begin the orderly removal of an enumerated (or failed-to-start) bus.
+ * Round 32: every devnode of the tree, descendants before their parent
+ * (Microsoft "Removing a Device in a Function Driver": the PnP manager
+ * removes the children's function and filter drivers before it sends the
+ * remove IRP to the parent bus device), the function's bus device last. 0
+ * also when the order list cannot be allocated. */
 int ndis_bus_remove(struct ndis_bus *);
+/* fx-ndis round 32: register a bus package's driver for devnodes below the
+ * function (struct ndis_bus_driver); index, or -1 (invalid, no memory). */
+int ndis_bus_add_driver(struct ndis_bus *,const char *matching_id,uint32_t image_start,uint32_t image_size,uint32_t entry,
+                        const char *service,const char *name);
+/* fx-ndis round 32: the devnode tree in the PnP manager's order (depth
+ * first, a devnode before its children, children in the order their bus
+ * reported them: ReactOS 0.4.15 devaction.c PiDevNodeStateMachine).
+ * ndis_bus_parent: the parent's index (NDIS_BUS_NO_CHILD: the function's
+ * bus driver). ndis_bus_preorder_next: the devnode after k
+ * (NDIS_BUS_NO_CHILD: the first), NDIS_BUS_NO_CHILD after the last. */
+static inline unsigned ndis_bus_parent(const struct ndis_bus *b,unsigned k)
+{ return k<b->children && b->child[k].parent && b->child[k].parent-1u<k?b->child[k].parent-1u:NDIS_BUS_NO_CHILD; }
+static inline unsigned ndis_bus_first_child(const struct ndis_bus *b,unsigned k)
+{
+    for(unsigned j=k==NDIS_BUS_NO_CHILD?0u:k+1u;j<b->children;j++) if(ndis_bus_parent(b,j)==k) return j;
+    return NDIS_BUS_NO_CHILD;
+}
+static inline unsigned ndis_bus_next_sibling(const struct ndis_bus *b,unsigned k)
+{
+    const unsigned up=ndis_bus_parent(b,k);
+    for(unsigned j=k+1u;j<b->children;j++) if(ndis_bus_parent(b,j)==up) return j;
+    return NDIS_BUS_NO_CHILD;
+}
+static inline unsigned ndis_bus_preorder_next(const struct ndis_bus *b,unsigned k)
+{
+    unsigned f=ndis_bus_first_child(b,k);
+    if(f!=NDIS_BUS_NO_CHILD || k==NDIS_BUS_NO_CHILD) return f;
+    for(unsigned guard=0;k!=NDIS_BUS_NO_CHILD && guard<=b->children;guard++) {
+        unsigned s=ndis_bus_next_sibling(b,k);
+        if(s!=NDIS_BUS_NO_CHILD) return s;
+        k=ndis_bus_parent(b,k);
+    }
+    return NDIS_BUS_NO_CHILD;
+}
 /* Round 30: the child table and relation list go back to ops.free. A new
  * start on the same record keeps them (cleared), so a child's record keeps
  * its address unless the bus reports more children than ever before. */
@@ -272,8 +397,24 @@ struct ndis_bus_host {
     const char *child_reason;
     /* Round 28: a re-enumeration in progress; the bound child vanished. */
     bool reenumerating,child_gone;
+    /* Round 32: the child buses' drivers still to unload (counting down
+     * drivers[]), and whether the DriverUnload in flight is one of theirs. */
+    unsigned unload_at;
+    bool unload_child;
 };
 struct ndis_services;
+/* fx-ndis round 32: the bus packages installed on devnodes below a PCI
+ * function (package_kernel.c), each with its image's store path; the
+ * caller releases each record (ndis_package_release). The host loads their
+ * images with its modules and registers each (ndis_bus_add_driver: its
+ * hardware ID is the devnode's matching ID). NDIS_BUS_CHILD_PACKAGES: the
+ * host's module table (ntimage.h NDIS_HOST_MODULES, the function's bus
+ * driver and the miniport beside them) bounds how many one host loads. */
+#define NDIS_BUS_CHILD_PACKAGES 4u
+struct ndp_manifest;
+struct pci_func;
+struct ndis_child_bus_package { struct ndp_manifest *package;char path[240]; };
+unsigned ndis_package_child_buses(const struct pci_func *,struct ndis_child_bus_package *,unsigned cap);
 int ndis_bus_host_begin(struct ndis_bus_host *,struct ndis_nt_services *,struct ndis_services *,const struct ndis_bus_ops *,
                         uint32_t image_start,uint32_t image_size,uint32_t entry,const char *service,
                         const uint8_t *partial,uint32_t partial_bytes,uint32_t bus_number);
@@ -281,7 +422,11 @@ int ndis_bus_host_begin(struct ndis_bus_host *,struct ndis_nt_services *,struct 
  *   poll: the bus's bring-up and enumeration, then the child the package's
  *     matching ID selects (best identifier score; none when matching_id is
  *     NULL or empty, as with no child package installed, or when nothing
- *     matches): 0 in NDIS_BUS_HOST_ENUMERATED (h->child set, or
+ *     matches; round 32: any devnode of the tree not driven by a bus
+ *     package and without a problem, the first in the PnP manager's order
+ *     on a tie; a devnode the matching ID scores exactly as well as a bus
+ *     package's is contradictory: CM_PROB_FAILED_INSTALL, neither binds;
+ *     better: left to NDIS): 0 in NDIS_BUS_HOST_ENUMERATED (h->child set, or
  *     NDIS_BUS_NO_CHILD with child_reason); -ENODEV when the bus itself has
  *     a problem (NDIS_BUS_HOST_PROBLEM); -EIO a fault; -EAGAIN.
  *   The caller then runs the miniport's DriverEntry, then attach (NDIS's
@@ -296,6 +441,14 @@ int ndis_bus_host_poll(struct ndis_bus_host *,uint64_t now,const char *matching_
 int ndis_bus_host_attach(struct ndis_bus_host *);
 int ndis_bus_host_child_start(struct ndis_bus_host *);
 int ndis_bus_host_child_failed(struct ndis_bus_host *,uint32_t problem,const char *why);
+/* fx-ndis round 32 (agent H): a bus package registered after the
+ * enumeration (ndis_bus_add_driver on a running bus) drives its devnodes:
+ * the tree walk runs again from ENUMERATED (DriverEntry, AddDevice, START,
+ * BusRelations of each devnode it matches; devnodes already driven, with a
+ * problem or removed are skipped); ndis_bus_host_service polls it as a
+ * re-enumeration. 1 started, 0 when the bus is busy or not running. */
+int ndis_bus_walk(struct ndis_bus *);
+int ndis_bus_host_walk(struct ndis_bus_host *);
 int ndis_bus_host_remove(struct ndis_bus_host *);
 /* Round 28: while the bus runs (READY, a bus without a bound child, or a
  * child with a problem), a pending IoInvalidateDeviceRelations(BusRelations)

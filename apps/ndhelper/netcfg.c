@@ -30,6 +30,7 @@ const struct ncx_guid NCX_IID_INetCfgComponentPropertyUi=NOTIFY(0x10);
 const struct ncx_guid NCX_IID_INetCfgComponentNotifyBinding=NOTIFY(0x11);
 const struct ncx_guid NCX_IID_INetCfgComponentNotifyGlobal=NOTIFY(0x12);
 const struct ncx_guid NCX_IID_INetCfgComponentSetup=NOTIFY(0x13);
+const struct ncx_guid NCX_IID_INetLanConnectionUiInfo={0xc08956a6,0x1cd3,0x11d1,{0xb1,0xc5,0x00,0x80,0x5f,0xc1,0x27,0x0e}};
 
 static size_t length(const char *s) { size_t n=0;while(s[n]) n++;return n; }
 static void zero(void *p,size_t n) { for(size_t i=0;i<n;i++) ((volatile unsigned char *)p)[i]=0; }
@@ -332,11 +333,56 @@ static ncx_hresult W32API component_param_key(void *self,void **out)
     if(!DESC(self)->param_key[0]) return NCX_E_FAIL;
     return s->ops.open_key(s->ops.ctx,DESC(self)->param_key,out)?NCX_E_FAIL:NCX_S_OK;
 }
-/* The component's own property pages are the notify object's
- * INetCfgComponentPropertyUi, shown by the Network control panel; asked
- * from inside a notify object, there is no UI to raise (S_FALSE). */
+/* fx-ndis round 32: RaisePropertyUi (ReactOS 0.4.15 inetcfgcomp_iface.c
+ * INetCfgComponent_fnRaisePropertyUi; Microsoft "INetCfgComponent::
+ * RaisePropertyUi": NCRP_QUERY_PROPERTY_UI answers S_OK when the
+ * component supports a property sheet, S_FALSE when it does not;
+ * NCRP_SHOW_PROPERTY_UI answers S_OK when changes were applied, S_FALSE
+ * when none were made). The object is the component's own notify object,
+ * as NetCfg creates it for whichever component the call names ("Displaying
+ * and Changing Properties"; ReactOS CreateNotificationObject: the
+ * component's Ndi\ClsID, CoCreateInstance): for component 0 the object the
+ * run holds (the query) or a new instance of its class (ops->create), for
+ * any other component a new instance of that component's own class
+ * (ops->create_for, round 32 agent I: the list's N lines name its DLL and
+ * CLSID). A component without a notify object, or one the process cannot
+ * create, has no property UI (S_FALSE). */
+static ncx_hresult property_run(struct ncx_session *s,unsigned index,void *object,void *window,void *context,struct ncx_property_trace *t);
+typedef ncx_hresult (W32API *raise_qi_fn)(void *,const struct ncx_guid *,void **);
+typedef uint32_t (W32API *raise_ref_fn)(void *);
+static void *new_object(struct ncx_session *s,unsigned index)
+{
+    if(s->ops.create_for) return s->ops.create_for(s->ops.ctx,index);
+    return !index && s->ops.create?s->ops.create(s->ops.ctx):0;
+}
 static ncx_hresult W32API component_property_ui(void *self,void *window,uint32_t flags,void *context)
-{ (void)self;(void)window;(void)flags;(void)context;return NCX_S_FALSE; }
+{
+    struct ncx_object *o=self;struct ncx_session *s=o->session;const unsigned index=o->index;
+    if((flags!=NCX_NCRP_QUERY_PROPERTY_UI && flags!=NCX_NCRP_SHOW_PROPERTY_UI) || index>=s->count || s->removed[index] ||
+       (!index && !s->object) || !s->ops.sheet) return NCX_S_FALSE;
+    struct ncx_property_trace trace;
+    if(flags==NCX_NCRP_SHOW_PROPERTY_UI) {
+        void *fresh=new_object(s,index);
+        if(!fresh) return NCX_S_FALSE;
+        void *saved=s->object;
+        ncx_hresult r=property_run(s,index,fresh,window,context,&trace);
+        s->object=saved;
+        ((raise_ref_fn)(*(void *const *const *)fresh)[2])(fresh);
+        return r<0?r:trace.result==1?NCX_S_OK:NCX_S_FALSE;
+    }
+    /* The query: the object's INetCfgComponentPropertyUi answers it (another
+     * component's object is created for it, as CreateNotificationObject
+     * creates it before QueryPropertyUi, and released). */
+    void *object=index?new_object(s,index):s->object,*out=0;
+    if(!object) return NCX_S_FALSE;
+    ncx_hresult q=NCX_S_FALSE;
+    if(((raise_qi_fn)(*(void *const *const *)object)[0])(object,&NCX_IID_INetCfgComponentPropertyUi,&out)>=0 && out) {
+        q=((ncx_hresult (W32API *)(void *,void *))(*(void *const *const *)out)[3])(out,context);
+        ((raise_ref_fn)(*(void *const *const *)out)[2])(out);
+    }
+    if(index) ((raise_ref_fn)(*(void *const *const *)object)[2])(object);
+    return q==NCX_S_OK?NCX_S_OK:NCX_S_FALSE;
+}
 static const struct {
     ncx_hresult (W32API *qi)(void *,const struct ncx_guid *,void **);uint32_t (W32API *add_ref)(void *);uint32_t (W32API *release)(void *);
     ncx_hresult (W32API *display)(void *,ncx_wchar **);ncx_hresult (W32API *set_display)(void *,const ncx_wchar *);
@@ -483,10 +529,26 @@ static ncx_hresult W32API setup_qi(void *self,const struct ncx_guid *iid,void **
     if(iid && ncx_guid_equal(iid,&NCX_IID_INetCfgClass)) return give(&o->session->classes[o->index],out);
     return NCX_E_NOINTERFACE;
 }
-/* SelectAndInstall shows Windows' "Select Network Component" dialog; the
- * isolated helper has no such dialog to offer a notify object. */
+static ncx_hresult install_id(struct ncx_session *s,unsigned cls,const char *want,void **out);
+/* fx-ndis round 32: SelectAndInstall (Microsoft "INetCfgClassSetup::
+ * SelectAndInstall": the "Select Network Component" dialog of the class;
+ * HRESULT_FROM_WIN32(ERROR_CANCELLED) when the user cancels it): the
+ * helper's selection of the class's installable components (ops->select),
+ * then the chosen one is installed as Install installs it. */
 static ncx_hresult W32API setup_select(void *self,void *window,void *obo,void **out)
-{ (void)self;(void)window;(void)obo;if(out) *out=0;return NCX_E_NOTIMPL; }
+{
+    struct ncx_object *o=self;struct ncx_session *s=o->session;char id[NCX_TEXT];
+    (void)obo;
+    if(out) *out=0;
+    if(!s->ops.select) return NCX_E_NOTIMPL;
+    zero(id,sizeof(id));
+    int r=s->ops.select(s->ops.ctx,o->index,window,id);
+    if(r<0) return NCX_E_FAIL;
+    if(!r) return NCX_E_CANCELLED;
+    id[NCX_TEXT-1]=0;
+    if(!id[0]) return NCX_E_INVALIDARG;
+    return install_id(s,o->index,id,out);
+}
 static ncx_hresult W32API setup_install(void *self,const ncx_wchar *id,void *obo,uint32_t flags,uint32_t build,
                                         const ncx_wchar *answer,const ncx_wchar *sections,void **out)
 {
@@ -495,6 +557,11 @@ static ncx_hresult W32API setup_install(void *self,const ncx_wchar *id,void *obo
     if(out) *out=0;
     if(!id) return NCX_E_POINTER;
     if(!narrow_copy(s,id,want,sizeof(want)) || !want[0]) return NCX_E_INVALIDARG;
+    return install_id(s,o->index,want,out);
+}
+static ncx_hresult install_id(struct ncx_session *s,unsigned cls,const char *want,void **out)
+{
+    struct ncx_object *o=&s->setups[cls];
     if(s->count>=NCX_COMPONENTS || !s->ops.install) return NCX_E_OUTOFMEMORY;
     struct ncx_component_desc *d=&s->desc[s->count];zero(d,sizeof(*d));
     ncx_hresult r=s->ops.install(s->ops.ctx,o->index,want,d);
@@ -513,9 +580,13 @@ static ncx_hresult W32API setup_deinstall(void *self,void *component,void *obo,n
     if(refs) *refs=0;
     int i=component_index(s,component);
     if(i<0 || s->desc[i].cls!=o->index) return NCX_E_INVALIDARG;
-    /* Only what this session installed: an installed component is removed
-     * by its own package's removal (Device Manager / Network panel). */
-    if((unsigned)i<s->installed_from) return NCX_NETCFG_S_STILL_REFERENCED;
+    /* Only what this session installed, or (round 32) a virtual adapter
+     * this component's notify object installed earlier (the session lists
+     * only its own: dp_netcfg_list), as a MUX notify object removes its
+     * virtual miniports with DeInstall (Microsoft "Installing, Upgrading,
+     * and Removing the Component"). Any other installed component is
+     * removed by its own package's removal (Device Manager / Network panel). */
+    if((unsigned)i<s->installed_from && !(s->desc[i].characteristics&NCX_NCF_VIRTUAL)) return NCX_NETCFG_S_STILL_REFERENCED;
     ncx_hresult r=s->ops.deinstall?s->ops.deinstall(s->ops.ctx,&s->desc[i]):NCX_E_NOTIMPL;
     if(r<0) return r;
     s->removed[i]=1;return NCX_S_OK;
@@ -608,6 +679,28 @@ static const struct {
     ncx_hresult (W32API *send)(void *,uint32_t,const ncx_wchar *,const ncx_wchar *,const void *,uint32_t);
 } callback_table={callback_qi,add_ref,release,callback_send};
 
+/* fx-ndis round 32: INetLanConnectionUiInfo, the LAN connection a
+ * property UI is raised for (ReactOS 0.4.15 dll/shellext/netshell/
+ * lanconnectui.cpp passes its connection object, whose GetDeviceGuid
+ * answers the adapter's NetCfgInstanceId). */
+static ncx_hresult W32API lan_qi(void *self,const struct ncx_guid *iid,void **out)
+{
+    if(!out) return NCX_E_POINTER;
+    *out=0;
+    if(!iid || (!ncx_guid_equal(iid,&NCX_IID_INetLanConnectionUiInfo) && !ncx_guid_equal(iid,&NCX_IID_IUnknown))) return NCX_E_NOINTERFACE;
+    return give(self,out);
+}
+static ncx_hresult W32API lan_guid(void *self,struct ncx_guid *out)
+{
+    struct ncx_session *s=OBJ(self)->session;
+    if(!out) return NCX_E_POINTER;
+    if(s->lan_adapter<0 || (unsigned)s->lan_adapter>=s->count) return NCX_E_UNEXPECTED;
+    *out=s->desc[s->lan_adapter].instance;return NCX_S_OK;
+}
+static const struct {
+    ncx_hresult (W32API *qi)(void *,const struct ncx_guid *,void **);uint32_t (W32API *add_ref)(void *);uint32_t (W32API *release)(void *);
+    ncx_hresult (W32API *guid)(void *,struct ncx_guid *);
+} lan_table={lan_qi,add_ref,release,lan_guid};
 static void object_init(struct ncx_object *o,const void *vtbl,struct ncx_session *s,unsigned index)
 { o->vtbl=vtbl;o->session=s;o->refs=0;o->index=index; }
 int ncx_session_init(struct ncx_session *s,const struct ncx_ops *ops,const struct ncx_component_desc *desc,unsigned count)
@@ -616,11 +709,17 @@ int ncx_session_init(struct ncx_session *s,const struct ncx_ops *ops,const struc
     zero(s,sizeof(*s));s->ops=*ops;
     for(unsigned i=0;i<count;i++) if(desc[i].cls>=NCX_CLASSES) return -1;
     object_init(&s->netcfg,&netcfg_table,s,0);object_init(&s->lock,&lock_table,s,0);object_init(&s->callback,&callback_table,s,0);
+    object_init(&s->lan_info,&lan_table,s,0);s->lan_adapter=-1;
     for(unsigned c=0;c<NCX_CLASSES;c++) { object_init(&s->classes[c],&class_table,s,c);object_init(&s->setups[c],&setup_table,s,c); }
     for(unsigned i=0;i<NCX_COMPONENTS;i++) { object_init(&s->component[i],&component_table,s,i);object_init(&s->bindings[i],&bindings_table,s,i); }
     for(unsigned k=0;k<NCX_PATHS;k++) { object_init(&s->path[k],&path_table,s,k);object_init(&s->binding_interface[k],&interface_table,s,k); }
     copy_bytes(s->desc,desc,count*sizeof(*desc));s->count=s->installed_from=count;
     paths_add(s);
+    /* fx-ndis round 32 (agent I): the binding paths between other installed
+     * components (another protocol, client or service above an adapter)
+     * exist already; they are no change of this session, so no notify
+     * object is told of them (SysNotifyBindingPath reports changes). */
+    for(unsigned k=0;k<s->path_count;k++) if(s->paths[k].owner && s->paths[k].lower) s->paths[k].notified=1;
     return 0;
 }
 void *ncx_component(struct ncx_session *s,unsigned i) { return s && i<s->count?&s->component[i]:0; }
@@ -685,6 +784,7 @@ static ncx_hresult run(struct ncx_session *s,void *object,int installing,uint32_
     if(!s || !object) { t->failed=1;return NCX_E_POINTER; }
     s->control=query(object,&NCX_IID_INetCfgComponentControl);
     if(!s->control) { t->failed=1;return NCX_E_NOINTERFACE; }
+    s->object=object;   /* round 32: RaisePropertyUi on component 0 during the run */
     s->setup=query(object,&NCX_IID_INetCfgComponentSetup);
     s->notify_binding=query(object,&NCX_IID_INetCfgComponentNotifyBinding);
     s->notify_global=query(object,&NCX_IID_INetCfgComponentNotifyGlobal);
@@ -705,7 +805,9 @@ static ncx_hresult run(struct ncx_session *s,void *object,int installing,uint32_
     } else {
         if(s->setup) t->install=((plain_fn)VT(s->setup)[6])(s->setup);
         if(t->install<0) { t->failed=3;outcome=t->install;goto cancel; }
-        for(unsigned k=0;k<s->path_count;k++) s->paths[k].notified=0;
+        /* The paths through the component that goes (round 32, agent I:
+         * other components' own paths stay). */
+        for(unsigned k=0;k<s->path_count;k++) s->paths[k].notified=s->paths[k].owner && s->paths[k].lower;
         notify_paths(s,NCX_NCN_REMOVE,t);
     }
     t->apply_registry=((plain_fn)VT(s->control)[4])(s->control);
@@ -720,7 +822,129 @@ cancel:
     t->cancel=((plain_fn)VT(s->control)[6])(s->control);
 done:
     drop(&s->notify_global);drop(&s->notify_binding);drop(&s->setup);drop(&s->control);
+    s->object=0;
     return outcome;
 }
 ncx_hresult ncx_run_install(struct ncx_session *s,void *object,uint32_t flags,struct ncx_trace *t) { return run(s,object,1,flags,t); }
+
+/* --- fx-ndis round 32: the property UI (netcfg.h ncx_run_properties) ---- */
+typedef ncx_hresult (W32API *merge_fn)(void *,uint32_t *,uint8_t **,uint32_t *,void *,const ncx_wchar **);
+static void pages_drop(struct ncx_session *s,void **pages,uint32_t count,int destroy)
+{
+    if(!pages) return;
+    if(destroy && s->ops.destroy_page) for(uint32_t i=0;i<count;i++) if(pages[i]) s->ops.destroy_page(s->ops.ctx,pages[i]);
+    s->ops.free(s->ops.ctx,pages);
+}
+static ncx_hresult property_run(struct ncx_session *s,unsigned index,void *object,void *window,void *context,struct ncx_property_trace *t)
+{
+    struct ncx_property_trace local;
+    if(!t) t=&local;
+    zero(t,sizeof(*t));t->result=-1;
+    if(!s || !object) return NCX_E_POINTER;
+    if(!s->ops.sheet) return NCX_E_NOTIMPL;
+    /* CreateNotificationObject: the object's PropertyUi, then its Control. */
+    void *ui=query(object,&NCX_IID_INetCfgComponentPropertyUi);
+    if(!ui) { t->result=2;return NCX_S_FALSE; }
+    void *control=query(object,&NCX_IID_INetCfgComponentControl);
+    ncx_hresult outcome=NCX_S_OK;
+    if(!control) { outcome=NCX_E_NOINTERFACE;goto done; }
+    t->query=((pointer_fn)VT(ui)[3])(ui,context);
+    if(t->query<0) { outcome=t->query;goto done; }
+    if(t->query!=NCX_S_OK) { t->result=2;outcome=NCX_S_FALSE;goto done; }
+    t->initialize=((initialize_fn)VT(control)[3])(control,&s->component[index],&s->netcfg,0);
+    if(t->initialize<0) { outcome=t->initialize;goto done; }
+    t->context=((pointer_fn)VT(ui)[4])(ui,context);
+    if(t->context<0) { outcome=t->context;goto done; }
+    for(unsigned round=0;round<NCX_PROPERTY_ROUNDS;round++) {
+        uint32_t defaults=0,count=0;uint8_t *raw=0;const ncx_wchar *start=0;
+        t->merge=((merge_fn)VT(ui)[5])(ui,&defaults,&raw,&count,window,&start);
+        if(t->merge<0) { outcome=t->merge;goto done; }
+        void **pages=(void **)raw;
+        if(!count || !pages) {
+            pages_drop(s,pages,0,0);
+            /* No page to show: nothing changes (CancelProperties). */
+            t->cancel=((plain_fn)VT(ui)[8])(ui);t->result=2;outcome=NCX_S_FALSE;goto done;
+        }
+        t->pages=count;
+        int shown=s->ops.sheet(s->ops.ctx,window,s->desc[index].display,(void *const *)pages,count,start);
+        t->sheets++;
+        /* PropertySheet destroys the pages it showed; a failed sheet may not have. */
+        pages_drop(s,pages,count,shown<0);
+        if(shown<0) { t->cancel=((plain_fn)VT(ui)[8])(ui);outcome=NCX_E_FAIL;goto done; }
+        if(!shown) { t->cancel=((plain_fn)VT(ui)[8])(ui);t->result=0;outcome=NCX_S_FALSE;goto done; }
+        /* OK: ValidateProperties, then ApplyProperties (Microsoft "Creating
+         * Property Pages for the Component"). */
+        t->validate=((pointer_fn)VT(ui)[6])(ui,window);t->validations++;
+        if(t->validate==NCX_S_OK) {
+            t->apply=((plain_fn)VT(ui)[7])(ui);
+            if(t->apply<0) { t->cancel=((plain_fn)VT(ui)[8])(ui);outcome=t->apply;goto done; }
+            /* The subsystem's Apply: the registry, then the PnP changes. */
+            t->apply_registry=((plain_fn)VT(control)[4])(control);
+            if(t->apply_registry<0) { t->cancel_changes=((plain_fn)VT(control)[6])(control);outcome=t->apply_registry;goto done; }
+            t->apply_pnp=((pointer_fn)VT(control)[5])(control,&s->callback);
+            t->result=1;outcome=t->apply_pnp<0?t->apply_pnp:NCX_S_OK;goto done;
+        }
+    }
+    /* Never valid within the bound: the changes are discarded. */
+    t->cancel=((plain_fn)VT(ui)[8])(ui);t->result=0;outcome=NCX_S_FALSE;
+done:
+    if(outcome<0) t->result=-1;
+    drop(&control);drop(&ui);
+    return outcome;
+}
+ncx_hresult ncx_run_properties(struct ncx_session *s,void *object,void *window,int context,struct ncx_property_trace *t)
+{
+    if(!s) return NCX_E_POINTER;
+    if(context>=0 && ((unsigned)context>=s->count || s->desc[context].cls!=NCX_CLASS_NET)) return NCX_E_INVALIDARG;
+    s->lan_adapter=context;s->object=object;
+    ncx_hresult r=property_run(s,0,object,window,context>=0?(void *)&s->lan_info:0,t);
+    s->object=0;
+    return r;
+}
+/* --- fx-ndis round 32: a component's removal (ncx_run_component_removal) - */
+ncx_hresult ncx_run_component_removal(struct ncx_session *s,void *object,unsigned index,struct ncx_trace *t)
+{
+    struct ncx_trace local;
+    if(!t) t=&local;
+    zero(t,sizeof(*t));
+    if(!s || !object) { t->failed=1;return NCX_E_POINTER; }
+    if(!index || index>=s->count || s->removed[index]) { t->failed=1;return NCX_E_INVALIDARG; }
+    s->control=query(object,&NCX_IID_INetCfgComponentControl);
+    if(!s->control) { t->failed=1;return NCX_E_NOINTERFACE; }
+    s->notify_binding=query(object,&NCX_IID_INetCfgComponentNotifyBinding);
+    s->notify_global=query(object,&NCX_IID_INetCfgComponentNotifyGlobal);
+    ncx_hresult outcome=NCX_S_OK;
+    s->global_mask=0;
+    t->initialize=((initialize_fn)VT(s->control)[3])(s->control,&s->component[0],&s->netcfg,0);
+    if(t->initialize<0) { t->failed=2;outcome=t->initialize;goto done; }
+    if(s->notify_global && ((out_dword_fn)VT(s->notify_global)[3])(s->notify_global,&s->global_mask)<0) s->global_mask=0;
+    /* The binding paths through the component, while it still exists. */
+    for(unsigned k=0;k<s->path_count;k++) {
+        if(s->paths[k].lower!=index && s->paths[k].owner!=index) continue;
+        void *path=&s->path[k];
+        uint32_t flags=NCX_NCN_REMOVE|(s->paths[k].enabled?NCX_NCN_ENABLE:NCX_NCN_DISABLE);
+        if(s->paths[k].owner==0 && s->notify_binding) { ((dword_pointer_fn)VT(s->notify_binding)[4])(s->notify_binding,flags,path);t->notified++; }
+        else if(s->paths[k].owner!=0 && s->notify_global && (s->global_mask&NCX_NCN_BINDING_PATH)) {
+            ((dword_pointer_fn)VT(s->notify_global)[5])(s->notify_global,flags,path);t->global_calls++;
+        }
+    }
+    const uint32_t kind=flag_of_class(s->desc[index].cls);
+    if(s->notify_global && (s->global_mask&kind) && (s->global_mask&NCX_NCN_REMOVE)) {
+        ((dword_pointer_fn)VT(s->notify_global)[6])(s->notify_global,NCX_NCN_REMOVE|kind,&s->component[index]);t->global_calls++;
+    }
+    /* The class installer removes the component: its key goes. */
+    ncx_hresult r=s->ops.deinstall?s->ops.deinstall(s->ops.ctx,&s->desc[index]):NCX_E_NOTIMPL;
+    if(r<0) { t->failed=3;outcome=r;goto cancel; }
+    s->removed[index]=1;
+    t->apply_registry=((plain_fn)VT(s->control)[4])(s->control);
+    if(t->apply_registry<0) { t->failed=4;outcome=t->apply_registry;goto cancel; }
+    t->apply_pnp=((pointer_fn)VT(s->control)[5])(s->control,&s->callback);
+    if(t->apply_pnp<0) { t->failed=5;outcome=t->apply_pnp; }
+    goto done;
+cancel:
+    t->cancel=((plain_fn)VT(s->control)[6])(s->control);
+done:
+    drop(&s->notify_global);drop(&s->notify_binding);drop(&s->control);
+    return outcome;
+}
 ncx_hresult ncx_run_remove(struct ncx_session *s,void *object,struct ncx_trace *t) { return run(s,object,0,0,t); }

@@ -149,6 +149,7 @@ struct ndis_unload_walk {
     struct { uint8_t image,next; } frame[NDIS_HOST_MODULES+1];
     int pending;
     bool started,unloaded[NDIS_HOST_MODULES],kept[NDIS_HOST_MODULES];
+    bool partial;                          /* round 32: a walk from a module (ndis_unload_walk_from) */
 };
 /* An empty walk over count export drivers (0 when count is over the host's
  * module limit). */
@@ -163,6 +164,19 @@ int ndis_unload_walk_import(struct ndis_unload_walk *,unsigned image,unsigned mo
 int ndis_unload_walk_next(struct ndis_unload_walk *,bool (*exported)(void *,unsigned),void *);
 /* The pending module's DllUnload status: success unloads it. */
 int ndis_unload_walk_result(struct ndis_unload_walk *,bool success);
+/* fx-ndis round 32 (hot binding): the graph follows images loaded into and
+ * unloaded from a running host. grow: one more module slot (the root's
+ * imports move up to the new root index). clear: slot module is empty again
+ * (no imports, no importers, no outcome), for a removed image or before a
+ * new image takes the slot; refused while another image imports it. from:
+ * the next ndis_unload_walk_next calls walk from module (an image unloading
+ * alone, which nothing imports: a protocol driver leaving a running host),
+ * dereferencing its imports as the root's are at the driver's unload; when
+ * that walk completes the graph accepts imports and walks again. All 0 when
+ * refused (a walk in progress, out of range). */
+int ndis_unload_walk_grow(struct ndis_unload_walk *);
+int ndis_unload_walk_clear(struct ndis_unload_walk *,unsigned module);
+int ndis_unload_walk_from(struct ndis_unload_walk *,unsigned module);
 /* Production gate is deliberately closed until ND12 independent exception,
  * nonreturn watchdog and per-profile fence evidence are cross-reviewed. */
 bool ndis_execution_available(void);

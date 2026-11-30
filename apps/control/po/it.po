@@ -1072,7 +1072,7 @@ msgstr "L'account viene rimosso dal computer. I suoi documenti e le impostazioni
 msgid "Close"
 msgstr "Chiudi"
 
-#: apps/control/accounts.inc apps/control/codecs_ui.inc apps/control/network_admin.inc
+#: apps/control/accounts.inc apps/control/codecs_ui.inc apps/control/network.inc apps/control/network_admin.inc
 msgid "Properties"
 msgstr "Proprietà"
 
@@ -2425,10 +2425,6 @@ msgid " (problem code %u)"
 msgstr " (codice problema %u)"
 
 #: apps/control/app.c
-msgid "Computer"
-msgstr "Computer"
-
-#: apps/control/app.c
 msgid " (quarantined)"
 msgstr " (in quarantena)"
 
@@ -2447,6 +2443,10 @@ msgstr " (rimossa)"
 #: apps/control/app.c
 msgid " (not bound)"
 msgstr " (non associata)"
+
+#: apps/control/app.c
+msgid "Computer"
+msgstr "Computer"
 
 #: apps/control/app.c
 msgid "Other devices"
@@ -2620,6 +2620,11 @@ msgstr "\nID compatibili:"
 
 #: apps/control/app.c
 #, c-format
+msgid "\nParent: %s (%s)"
+msgstr "\nPeriferica padre: %s (%s)"
+
+#: apps/control/app.c
+#, c-format
 msgid "\nParent: %s (PCI %02X:%02X.%u)"
 msgstr "\nPeriferica padre: %s (PCI %02X:%02X.%u)"
 
@@ -2732,6 +2737,14 @@ msgstr "Profili hardware"
 #: apps/control/app.c
 msgid "Startup"
 msgstr "Avvio"
+
+#: apps/control/app.c
+msgid "View devices by &type"
+msgstr "Visualizza periferiche per &tipo"
+
+#: apps/control/app.c
+msgid "View devices by &connection"
+msgstr "Visualizza periferiche per &connessione"
 
 #: apps/control/app.c apps/control/hardware.inc apps/control/multimedia.inc
 msgid "Properties..."
@@ -5404,6 +5417,11 @@ msgid "The INF's class installation uses %s, which CiukiOS does not apply."
 msgstr "L'installazione della classe dell'INF usa %s, che CiukiOS non applica."
 
 #: apps/control/driver_pack.c
+#, c-format
+msgid "%.60s is a Windows 98 network component: its driver %.40s is a virtual device driver (VxD), which CiukiOS does not load."
+msgstr "%.60s è un componente di rete di Windows 98: il suo driver %.40s è un driver di periferica virtuale (VxD), che CiukiOS non carica."
+
+#: apps/control/driver_pack.c
 msgid "A Net component without a device must be virtual (NCF_VIRTUAL)."
 msgstr "Un componente Net senza periferica deve essere virtuale (NCF_VIRTUAL)."
 
@@ -5412,8 +5430,8 @@ msgid "The component does not name its binding interfaces."
 msgstr "Il componente non indica le proprie interfacce di associazione."
 
 #: apps/control/driver_pack.c
-msgid "The protocol's Ndi Service is not the service its INF adds."
-msgstr "Il valore Ndi Service del protocollo non corrisponde al servizio aggiunto dal suo file INF."
+msgid "The component's Ndi Service is not the service its INF adds."
+msgstr "Il valore Ndi Service del componente non corrisponde al servizio aggiunto dal suo file INF."
 
 #: apps/control/driver_pack.c
 msgid "Unsafe or oversized source folder path."
@@ -5424,8 +5442,8 @@ msgid "Unsafe package directory."
 msgstr "Cartella del pacchetto non sicura."
 
 #: apps/control/driver_pack.c
-msgid "Only NetTrans protocols and virtual Net adapters install without a device."
-msgstr "Senza periferica si possono installare solo protocolli NetTrans e schede Net virtuali."
+msgid "Only network protocols, clients, services and virtual Net adapters install without a device."
+msgstr "Senza una periferica si installano solo protocolli, client e servizi di rete e schede di rete virtuali."
 
 #: apps/control/driver_pack.c
 msgid "DelService would delete the package's own miniport service."
@@ -5468,6 +5486,10 @@ msgid "The installation was cancelled. No change was made."
 msgstr "L'installazione è stata annullata. Non è stata apportata alcuna modifica."
 
 #: apps/control/driver_pack_coinst.c
+msgid "No change was made."
+msgstr "Non è stata apportata alcuna modifica."
+
+#: apps/control/driver_pack_coinst.c
 msgid "The device co-installer failed. No change was made."
 msgstr "Errore del co-installer della periferica. Non è stata apportata alcuna modifica."
 
@@ -5491,7 +5513,7 @@ msgstr "Impossibile preparare l'oggetto di notifica del protocollo. Non è stata
 msgid "The package location cannot be passed to the co-installer."
 msgstr "Impossibile passare il percorso del pacchetto al co-installer."
 
-#: apps/control/driver_pack_coinst.c apps/control/main.c
+#: apps/control/driver_pack_coinst.c apps/control/driver_pack_io.c apps/control/main.c
 msgid "Invalid driver package location or selection."
 msgstr "Percorso o selezione del pacchetto di driver non validi."
 
@@ -5514,6 +5536,14 @@ msgstr "Memoria insufficiente per installare il pacchetto."
 #: apps/control/driver_pack_coinst.c
 msgid "The co-installer files could not be read from the package location. No change was made."
 msgstr "Impossibile leggere i file dei co-installer dal percorso del pacchetto. Non è stata apportata alcuna modifica."
+
+#: apps/control/driver_pack_io.c
+msgid "The installed package no longer matches its INF. Install it again from its media."
+msgstr "Il pacchetto installato non corrisponde più al suo file INF. Installarlo di nuovo dal supporto originale."
+
+#: apps/control/driver_pack_io.c
+msgid "The installed package's files changed. Install it again from its media."
+msgstr "I file del pacchetto installato sono stati modificati. Installarlo di nuovo dal supporto originale."
 
 #: apps/control/driver_pack_io.c
 msgid "Select a local folder or mounted CD with safe INF paths."
@@ -5693,8 +5723,13 @@ msgstr "Impossibile installare il pacchetto."
 
 #: apps/control/driver_pack_ui.c
 #, c-format
-msgid "%.96s is installed. It starts with the network adapters it binds to."
-msgstr "%.96s è installato. Viene avviato con le schede di rete a cui è associato."
+msgid "%.96s is installed and bound to the running network adapters."
+msgstr "%.96s è installato e associato alle schede di rete in funzione."
+
+#: apps/control/driver_pack_ui.c
+#, c-format
+msgid "%.96s is installed."
+msgstr "%.96s è installato."
 
 #: apps/control/driver_pack_ui.c
 msgid "Network component installed"
@@ -5712,6 +5747,18 @@ msgstr "Il driver per questa periferica è installato. Gestione periferiche ne m
 #: apps/control/driver_pack_ui.c
 msgid "Device installed"
 msgstr "Periferica installata"
+
+#: apps/control/driver_pack_ui.c
+msgid "Network component"
+msgstr "Componente di rete"
+
+#: apps/control/driver_pack_ui.c
+msgid "Cancelling. The component's setup is being stopped; no change will be made."
+msgstr "Annullamento in corso. L'installazione del componente viene interrotta; non verrà apportata alcuna modifica."
+
+#: apps/control/driver_pack_ui.c
+msgid "The component's own setup is running and may show its settings in its own window.\n\nChoose Cancel to stop it; no change will be made."
+msgstr "È in corso l'installazione propria del componente, che può mostrare le sue impostazioni in una finestra separata.\n\nScegliere Annulla per interromperla; non verrà apportata alcuna modifica."
 
 #: apps/control/driver_pack_ui.c
 msgid "Remove driver package"
@@ -5738,6 +5785,10 @@ msgid "Select Network Component"
 msgstr "Selezione componente di rete"
 
 #: apps/control/driver_pack_ui.c
+msgid "Client"
+msgstr "Client"
+
+#: apps/control/driver_pack_ui.c
 msgid "Protocol"
 msgstr "Protocollo"
 
@@ -5750,8 +5801,8 @@ msgid "Select Network Component Type"
 msgstr "Selezione tipo di componente di rete"
 
 #: apps/control/driver_pack_ui.c
-msgid "Click the type of network component you want to install:\n\nAdapter: a virtual network adapter of an intermediate driver.\nProtocol: a network protocol, such as an intermediate driver's protocol.\nService: a network service."
-msgstr "Fare clic sul tipo di componente di rete da installare:\n\nScheda: una scheda di rete virtuale di un driver intermedio.\nProtocollo: un protocollo di rete, ad esempio il protocollo di un driver intermedio.\nServizio: un servizio di rete."
+msgid "Click the type of network component you want to install:\n\nClient: a network client.\nAdapter: a virtual network adapter of an intermediate driver.\nProtocol: a network protocol, such as an intermediate driver's protocol.\nService: a network service."
+msgstr "Fare clic sul tipo di componente di rete da installare:\n\nClient: un client di rete.\nScheda: una scheda di rete virtuale di un driver intermedio.\nProtocollo: un protocollo di rete, ad esempio il protocollo di un driver intermedio.\nServizio: un servizio di rete."
 
 #: apps/control/driver_pack_ui.c
 msgid "No more network components of this type in this location."
@@ -5780,16 +5831,40 @@ msgid "This location has no network component of the selected type."
 msgstr "In questo percorso non è presente alcun componente di rete del tipo selezionato."
 
 #: apps/control/driver_pack_ui.c
+msgid "More..."
+msgstr "Altro..."
+
+#: apps/control/driver_pack_ui.c
 msgid "Remove Network Component"
 msgstr "Rimozione componente di rete"
+
+#: apps/control/driver_pack_ui.c
+msgid "Select the network component to remove:"
+msgstr "Selezionare il componente di rete da rimuovere:"
 
 #: apps/control/driver_pack_ui.c
 msgid "No network protocol or virtual adapter is installed from a driver pack."
 msgstr "Nessun protocollo di rete o scheda virtuale è stato installato da un pacchetto di driver."
 
 #: apps/control/driver_pack_ui.c
-msgid "Select the network component to remove:"
-msgstr "Selezionare il componente di rete da rimuovere:"
+msgid "Network Component Properties"
+msgstr "Proprietà componente di rete"
+
+#: apps/control/driver_pack_ui.c
+msgid "Select the network component whose properties you want to set:"
+msgstr "Selezionare il componente di rete di cui impostare le proprietà:"
+
+#: apps/control/driver_pack_ui.c
+msgid "No installed network component from a driver pack has properties to set."
+msgstr "Nessun componente di rete installato da un pacchetto di driver ha proprietà da impostare."
+
+#: apps/control/driver_pack_ui.c
+msgid "All adapters"
+msgstr "Tutte le schede"
+
+#: apps/control/driver_pack_ui.c
+msgid "Select the binding whose properties you want to set:"
+msgstr "Selezionare l'associazione di cui impostare le proprietà:"
 
 #: apps/control/driver_pack_ui.c
 msgid "Install From Disk"
@@ -5804,12 +5879,28 @@ msgid "The location is too long."
 msgstr "Il percorso è troppo lungo."
 
 #: apps/control/driver_pack_ui.c
-msgid "Remove this network component? Its driver stops binding to the network adapters when they next start."
-msgstr "Rimuovere questo componente di rete? Il relativo driver non verrà più associato alle schede di rete al loro prossimo avvio."
+msgid "Remove this network component? Its driver is unbound from the network adapters and unloaded."
+msgstr "Rimuovere questo componente di rete? Il relativo driver viene dissociato dalle schede di rete e scaricato."
+
+#: apps/control/driver_pack_ui.c
+msgid "Not enough memory to list the network adapters."
+msgstr "Memoria insufficiente per elencare le schede di rete."
 
 #: apps/control/driver_pack_ui.c
 msgid "No installed driver package is available."
 msgstr "Nessun pacchetto di driver installato disponibile."
+
+#: apps/control/driver_pack_ui.c
+msgid "This virtual adapter cannot be removed here: its driver marks it as not removable by the user. Remove it with its intermediate driver's properties in the Network control panel."
+msgstr "Impossibile rimuovere qui questa scheda virtuale: il suo driver la indica come non rimovibile dall'utente. Rimuoverla dalle proprietà del suo driver intermedio nel Pannello di controllo Rete."
+
+#: apps/control/driver_pack_ui.c
+msgid "This virtual adapter's intermediate driver has no notify object to remove it."
+msgstr "Il driver intermedio di questa scheda virtuale non dispone di un oggetto di notifica per rimuoverla."
+
+#: apps/control/driver_pack_ui.c
+msgid "Remove this virtual adapter? Its intermediate driver's notify object removes it."
+msgstr "Rimuovere questa scheda virtuale? Viene rimossa dall'oggetto di notifica del suo driver intermedio."
 
 #: apps/control/driver_pack_ui.c
 msgid "Driver installation for this device is unavailable."
@@ -5822,6 +5913,10 @@ msgstr "Per questa periferica non è installato alcun driver."
 #: apps/control/driver_pack_ui.c
 msgid "Pack folder or mounted CD location:"
 msgstr "Cartella del pacchetto o percorso del CD montato:"
+
+#: apps/control/driver_pack_ui.c
+msgid "Remove this bus device's driver? The devices it found are removed with it; the parent bus driver keeps running."
+msgstr "Rimuovere il driver di questa periferica bus? Le periferiche da essa rilevate vengono rimosse insieme; il driver del bus padre resta in esecuzione."
 
 #: apps/control/driver_pack_ui.c
 msgid "Remove this device's driver? The device is stopped first; the bus driver keeps running and the device stays listed without a driver."
@@ -7493,8 +7588,32 @@ msgid "You must be an administrator to change driver packages."
 msgstr "Per modificare i pacchetti di driver è necessario essere amministratori."
 
 #: apps/control/main.c
+msgid "A network component is starting or stopping. Try again in a moment."
+msgstr "Un componente di rete è in fase di avvio o di arresto. Riprovare tra qualche istante."
+
+#: apps/control/main.c
 msgid "The driver package transaction failed. Refresh the installed driver before retrying."
 msgstr "Transazione del pacchetto di driver non riuscita. Aggiornare il driver installato prima di riprovare."
+
+#: apps/control/main.c
+msgid "The virtual adapter was removed."
+msgstr "La scheda virtuale è stata rimossa."
+
+#: apps/control/main.c
+msgid "The component's new settings are saved. Its driver restarts with them on the running network adapters."
+msgstr "Le nuove impostazioni del componente sono state salvate. Il relativo driver viene riavviato con queste impostazioni sulle schede di rete in funzione."
+
+#: apps/control/main.c
+msgid "Network component installed. Its driver is bound to the running network adapters."
+msgstr "Componente di rete installato. Il relativo driver è associato alle schede di rete in funzione."
+
+#: apps/control/main.c
+msgid "Network component installed."
+msgstr "Componente di rete installato."
+
+#: apps/control/main.c
+msgid "Network component removed. Its driver was unbound from the network adapters and unloaded."
+msgstr "Componente di rete rimosso. Il relativo driver è stato dissociato dalle schede di rete e scaricato."
 
 #: apps/control/main.c
 msgid "Driver package installed. Restart the computer to use the new driver."
@@ -7515,6 +7634,10 @@ msgstr "La rimozione è stata annullata. La periferica resta disattivata; attiva
 #: apps/control/main.c
 msgid "The device could not be stopped. Disable it in Device Manager, then remove its driver."
 msgstr "Impossibile arrestare la periferica. Disattivarla in Gestione periferiche, quindi rimuoverne il driver."
+
+#: apps/control/main.c
+msgid "This network component has no properties to set."
+msgstr "Questo componente di rete non ha proprietà da impostare."
 
 #: apps/control/main.c
 msgid "Multimedia Properties"

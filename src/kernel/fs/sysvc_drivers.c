@@ -754,14 +754,48 @@ enum found { FOUND_NONE, FOUND_INSTALLED, FOUND_REMOVING };
  * kind: a PCI function's own package (miniport or bus), a bus child's, or
  * a component installed without a device (protocol, virtual miniport),
  * each component kind its own group. */
-static unsigned kind_group(uint32_t kind)
-{ return kind == NDP_KIND_CHILD ? 1u : kind == NDP_KIND_PROTOCOL ? 2u : kind == NDP_KIND_VIRTUAL ? 3u : 0u; }
-/* component: for a component group, its component ID (NULL: any one, as a
- * removal request names only the kind). */
-static int find_package_group(struct store *st, const struct ndp_device *d, unsigned group, const char *component, enum found *found);
+/* fx-ndis round 32: group 4, a bus package installed on a devnode below
+ * the function (package.h ndp_child_bus), one per devnode ID: it is not
+ * the function's own package, and two devnodes' bus packages coexist. */
+#define GROUP_CHILD_BUS 4u
+static unsigned package_group(uint32_t kind, const char *hardware_id)
+{
+    return kind == NDP_KIND_CHILD ? 1u : kind == NDP_KIND_PROTOCOL ? 2u : kind == NDP_KIND_VIRTUAL ? 3u :
+           hardware_id && ndp_child_bus(kind, hardware_id) ? GROUP_CHILD_BUS : 0u;
+}
+/* The groups keyed by an ID (a component's ComponentId, a devnode's ID). */
+static bool group_keyed(unsigned group) { return group >= 2u; }
+/* Device IDs compare case-insensitively (Windows' PnP manager); component
+ * IDs keep round 30's exact comparison. */
+static bool group_id_equal(unsigned group, const char *a, const char *b, size_t cap)
+{
+    if (group != GROUP_CHILD_BUS) return !strncmp(a, b, cap);
+    for (size_t i = 0; i < cap; i++) {
+        char x = a[i], y = b[i];
+        if (x >= 'a' && x <= 'z') x = (char)(x - 32);
+        if (y >= 'a' && y <= 'z') y = (char)(y - 32);
+        if (x != y) return false;
+        if (!x) return true;
+    }
+    return true;
+}
+/* component: for a keyed group, its ID (NULL: any one, as a v1 removal
+ * request names only the kind). package (round 32, a v2 removal): only
+ * that package's folder (or its importer tombstone <package>.remove). */
+static int find_package_named(struct store *st, const struct ndp_device *d, unsigned group, const char *component,
+                              const char *package, enum found *found);
+static int find_package_group(struct store *st, const struct ndp_device *d, unsigned group, const char *component, enum found *found)
+{ return find_package_named(st, d, group, component, NULL, found); }
 static int find_package(struct store *st, const struct ndp_device *d, bool child, enum found *found)
 { return find_package_group(st, d, child ? 1u : 0u, NULL, found); }
-static int find_package_group(struct store *st, const struct ndp_device *d, unsigned group, const char *component, enum found *found)
+static bool package_folder(const char *name, const char *package)
+{
+    if (!package) return true;
+    size_t n = strlen(package);
+    return !strncmp(name, package, n) && (!name[n] || !strncmp(name + n, ".remove", 8));
+}
+static int find_package_named(struct store *st, const struct ndp_device *d, unsigned group, const char *component,
+                              const char *package, enum found *found)
 {
     unsigned installed = 0;
     *found = FOUND_NONE; st->found[0] = st->removing[0] = 0;
@@ -779,8 +813,8 @@ static int find_package_group(struct store *st, const struct ndp_device *d, unsi
             else if (!read_record(st, name, "remove.ndp", &st->scratch)) kind = FOUND_REMOVING;
             else if (!read_record(st, name, "manifest.ndp", &st->scratch)) kind = FOUND_INSTALLED;
             if (kind != FOUND_NONE && !memcmp(&st->scratch.m->device, d, sizeof(*d)) &&
-                kind_group(st->scratch.m->tail.kind) == group &&
-                (!component || !strncmp(st->scratch.m->hardware_id, component, sizeof(st->scratch.m->hardware_id)))) {
+                package_group(st->scratch.m->tail.kind, st->scratch.m->hardware_id) == group && package_folder(name, package) &&
+                (!component || group_id_equal(group, st->scratch.m->hardware_id, component, sizeof(st->scratch.m->hardware_id)))) {
                 if (kind == FOUND_INSTALLED && !installed++) memcpy(st->found, name, n + 1);
                 if (kind == FOUND_REMOVING && !st->removing[0]) memcpy(st->removing, name, n + 1);
             }
@@ -2307,6 +2341,13 @@ static int stage_free(struct store *st, const struct ndp_manifest *m)
                 !cleanup(st, st->stage, st->scratch.m);
     return same ? 0 : -EBUSY;
 }
+/* fx-ndis round 32 (agent H, F's decision 1): the busy test of a package:
+ * a devnode bus package asks about its devnode alone (sysvc.h busy_devnode). */
+static int package_busy(const struct sysvc_pack_ops *ops, const struct ndp_device *d, const struct ndp_manifest *m)
+{
+    if (ops->busy_devnode && m && ndp_child_bus(m->tail.kind, m->hardware_id)) return ops->busy_devnode(ops->ctx, d, m->hardware_id);
+    return ops->busy(ops->ctx, d);
+}
 int sysvc_pack_install(struct security_subject *s, const struct sysvc_pack_ops *ops, const struct ndp_manifest *m,
                        const char (*sources)[192], char reason[SYSVC_REASON])
 {
@@ -2328,7 +2369,7 @@ int sysvc_pack_install(struct security_subject *s, const struct sysvc_pack_ops *
         reason_set(reason, "Device changed or is quarantined. Refresh the inventory."); return -EBUSY;
     }
     if (m->enabled && (ops->qualified(ops->ctx, &m->device, m->files[m->binary].hash, m->seal) != 1 ||
-                       ops->busy(ops->ctx, &m->device) != 0)) {
+                       package_busy(ops, &m->device, m) != 0)) {
         reason_set(reason, "Device eligibility changed or the driver host is busy. Select the package again."); return -EBUSY;
     }
     struct store *st;
@@ -2339,7 +2380,8 @@ int sysvc_pack_install(struct security_subject *s, const struct sysvc_pack_ops *
     if (e) { reason_set(reason, "The system driver store is unavailable."); goto done; }
     if (!(e = store_lock(st))) e = journal_recover(st);
     if (e) { reason_set(reason, "Driver package recovery must finish before another installation."); goto done; }
-    e = find_package_group(st, &m->device, kind_group(m->tail.kind), ndp_root_kind(m->tail.kind) ? m->hardware_id : NULL, &found);
+    const unsigned group = package_group(m->tail.kind, m->hardware_id);
+    e = find_package_group(st, &m->device, group, group_keyed(group) ? m->hardware_id : NULL, &found);
     if (e) { reason_set(reason, "The installed packages could not be read."); goto done; }
     if (found == FOUND_REMOVING && cleanup(st, st->found, st->scratch.m)) {
         reason_set(reason, "An earlier removal needs to finish; remove the package again."); e = -EBUSY; goto done;
@@ -2351,7 +2393,7 @@ int sysvc_pack_install(struct security_subject *s, const struct sysvc_pack_ops *
     }
     char previous[64] = "", backup[64] = "";
     if (replacing) {
-        if (ops->busy(ops->ctx, &m->device) != 0) {
+        if (package_busy(ops, &m->device, m) != 0) {
             reason_set(reason, "Disable the adapter before updating its driver."); e = -EBUSY; goto done;
         }
         if ((e = record_set(&st->previous, st->scratch.m))) goto done;
@@ -2381,7 +2423,7 @@ int sysvc_pack_install(struct security_subject *s, const struct sysvc_pack_ops *
      * started just before this request created its first store lock. Recheck
      * observations under that lock before displacing any installed owner. */
     if (ops->present(ops->ctx, &m->device) != 1 ||
-        ((replacing || m->enabled) && ops->busy(ops->ctx, &m->device) != 0) ||
+        ((replacing || m->enabled) && package_busy(ops, &m->device, m) != 0) ||
         (m->enabled && ops->qualified(ops->ctx, &m->device, m->files[m->binary].hash, m->seal) != 1)) {
         e = -EBUSY;
         (void)cleanup(st, st->stage, m);
@@ -2603,15 +2645,30 @@ static bool removal_device_valid(const struct ndp_removal *removal)
     static const struct ndp_device none;
     return ndp_root_kind(removal->kind) == !memcmp(&removal->device, &none, sizeof(none));
 }
+/* fx-ndis round 32: the request as the kernel binding normalised it: a v2
+ * record naming the package (NDP_REMOVAL_VERSION), or a v1 record carried
+ * with version 1 and both names empty. A v2 package name is a store
+ * component name; a v2 ID names the package's own group (a devnode's bus
+ * package by its devnode ID, a component by its component ID). */
+static bool removal_valid(const struct ndp_removal_v2 *removal)
+{
+    if (!removal || removal->size != sizeof(*removal) || !ndp_removal_kind(removal->devnode.kind) ||
+        !removal_device_valid(&removal->devnode)) return false;
+    if (removal->version == 1) return !removal->package[0] && !removal->hardware_id[0];
+    return ndp_removal_v2_valid(removal) && ndp_component(removal->package) &&
+           !suffix(removal->package, ".remove") && !suffix(removal->package, ".stage") &&
+           (!ndp_root_kind(removal->devnode.kind) || ndp_component_id(removal->hardware_id)) &&
+           (removal->devnode.kind != NDP_KIND_CHILD || ndp_child_id(removal->hardware_id));
+}
 int sysvc_pack_snapshot_open(struct security_subject *service,struct security_subject *initiator,
                              const struct sysvc_pack_ops *ops,const struct ndp_manifest *m,
-                             const struct ndp_removal *removal,const char (*sources)[192],struct nds_request *r)
+                             const struct ndp_removal_v2 *removal,const char (*sources)[192],struct nds_request *r)
 {
     if(!snapshot_service(service) || !sysvc_admin(initiator) ||
        security_subject_check(initiator,(CIUKI_SECURITY_SERVICE_REGISTRY<<16)|1,0)) return -EPERM;
     if(!r || (r->flags!=0 && r->flags!=NDS_REMOVE) || !ops || !ops->present || !ops->busy || !ops->qualified ||
        (!r->flags && (!m || !sources || !ops->open || !ndp_manifest_valid(m))) ||
-       (r->flags && (!removal || !ndp_removal_kind(removal->kind) || !removal_device_valid(removal)))) return -EINVAL;
+       (r->flags && !removal_valid(removal))) return -EINVAL;
     sysvc_pack_snapshot_reap();
     if(snapshot_busy || snapshot) return -EBUSY;
     if(snapshot_serial==UINT64_MAX) return -EOVERFLOW;
@@ -2622,8 +2679,8 @@ int sysvc_pack_snapshot_open(struct security_subject *service,struct security_su
     memset(p,0,sizeof(*p));
     e=security_subject_get(service);if(e) goto fail;
     p->service=service;e=security_subject_get(initiator);if(e) goto fail;p->initiator=initiator;
-    const struct ndp_device *d=m?&m->device:&removal->device;
-    if(ops->present(ops->ctx,d)!=1 || ops->busy(ops->ctx,d)!=0) { e=-EBUSY;goto fail; }
+    const struct ndp_device *d=m?&m->device:&removal->devnode.device;
+    if(ops->present(ops->ctx,d)!=1 || package_busy(ops,d,m)!=0) { e=-EBUSY;goto fail; }
     if(m) {
         uint8_t zero[32]={0};
         if(!pack_current(m) || equal(m->package,PACK_JOURNAL) || equal(m->package,PACK_LOCK) || memcmp(m->ownership_hash,zero,32) ||
@@ -2637,10 +2694,19 @@ int sysvc_pack_snapshot_open(struct security_subject *service,struct security_su
     if(!e) e=journal_recover(st);
     enum found found=FOUND_NONE;
     /* fx-ndis round 28 (lead decision 1): a removal selects its devnode's
-     * package by kind, and the installed package must be of that kind. */
-    if(!e) e=find_package_group(st,d,kind_group(m?m->tail.kind:removal->kind),m && ndp_root_kind(m->tail.kind)?m->hardware_id:NULL,&found);
+     * package by kind, and the installed package must be of that kind.
+     * Round 32: a v2 removal selects exactly the package it names, of its
+     * group and ID (several components of one kind, the function's bus
+     * package beside the bus packages of its devnodes). */
+    const bool named=!m && removal->version==NDP_REMOVAL_VERSION;
+    const unsigned group=m?package_group(m->tail.kind,m->hardware_id):
+                           package_group(removal->devnode.kind,named?removal->hardware_id:NULL);
+    if(!e) e=find_package_named(st,d,group,!group_keyed(group)?NULL:m?m->hardware_id:named?removal->hardware_id:NULL,
+                                named?removal->package:NULL,&found);
     if(!e && found==FOUND_REMOVING) e=-EBUSY;
-    if(!e && !m && found==FOUND_INSTALLED && st->scratch.m->tail.kind!=removal->kind) e=-ENOENT;
+    if(!e && !m && found==FOUND_INSTALLED && (st->scratch.m->tail.kind!=removal->devnode.kind ||
+       (named && (strncmp(st->scratch.m->package,removal->package,sizeof(removal->package)) ||
+                  !group_id_equal(group,st->scratch.m->hardware_id,removal->hardware_id,sizeof(removal->hardware_id)))))) e=-ENOENT;
     if(e) goto fail;
     if(found==FOUND_INSTALLED) {
         e=record_set(&st->previous,st->scratch.m);if(e) goto fail;
@@ -2660,7 +2726,7 @@ int sysvc_pack_snapshot_open(struct security_subject *service,struct security_su
         e=frozen_open(p,0,st->stage,m);if(e) goto fail;p->flags|=NDS_NEXT;
     }
     if(!snapshot_service(service) || !sysvc_admin(initiator) || ops->present(ops->ctx,d)!=1 ||
-       ops->busy(ops->ctx,d)!=0 || (m && m->enabled && ops->qualified(ops->ctx,d,m->files[m->binary].hash,m->seal)!=1)) {
+       package_busy(ops,d,m)!=0 || (m && m->enabled && ops->qualified(ops->ctx,d,m->files[m->binary].hash,m->seal)!=1)) {
         e=-ESTALE;goto fail;
     }
     e=snapshot_current(p);if(e) goto fail;

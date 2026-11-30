@@ -34,7 +34,12 @@ class CoinstallerTests(unittest.TestCase):
         binary = OUT / 'netcfg'
         subprocess.run([*FLAGS, 'apps/ndhelper/netcfg.c', 'apps/ndhelper/netcfg_list.c', 'apps/ndhelper/command.c',
                         'tests/host/ndis/netcfg_test.c', '-o', str(binary)], cwd=ROOT, check=True)
-        self.assertIn('PASS fx-ndis round 31 netcfg notify object', self.run_binary(binary))
+        output = self.run_binary(binary)
+        self.assertIn('PASS fx-ndis round 31 netcfg notify object', output)
+        # fx-ndis round 32: RaisePropertyUi / Properties, SelectAndInstall, a virtual adapter's removal.
+        self.assertIn('PASS fx-ndis round 32 property UI, SelectAndInstall and component removal', output)
+        # fx-ndis round 32 (agent I): RaisePropertyUi on another component's own notify object, list v2.
+        self.assertIn("PASS fx-ndis round 32 RaisePropertyUi on another component's notify object, component list v2", output)
 
     def test_device_manager_run(self):
         OUT.mkdir(parents=True, exist_ok=True)
@@ -47,6 +52,10 @@ class CoinstallerTests(unittest.TestCase):
             output = self.run_binary(binary, temp)
             self.assertIn('PASS fx-ndis round 13 co-installer run', output)
             self.assertIn('PASS fx-ndis round 31 notify object run', output)
+            # fx-ndis round 32: reconfiguration (Properties, a virtual adapter's removal).
+            self.assertIn('PASS fx-ndis round 32 reconfiguration run', output)
+            # fx-ndis round 32 (agent I): other components' notify objects (N lines), the paged binding choice.
+            self.assertIn("PASS fx-ndis round 32 another component's notify object listed", output)
 
 
 if __name__ == '__main__':

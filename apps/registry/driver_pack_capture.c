@@ -63,13 +63,20 @@ struct rb_ndp_capture {
     char slot_guid[NDP_VIRTUAL_SLOTS][39],slot_key[NDP_VIRTUAL_SLOTS][112];
     uint32_t difs[NDC_DIF_MAX];
     struct ndp_capture *record;
+    /* fx-ndis round 32: a reconfiguration session (the Network panel's
+     * Properties, a virtual adapter's removal): the installed record of the
+     * same component package. Its private values are in the view from
+     * DIF_INSTALLDEVICE on (the configuration the notify object reads, as
+     * the driver key and the protocol's keys hold it on Windows), and its
+     * captured global effects are carried into the new record. */
+    struct ndp_manifest *installed;
 };
 static void session_drop(struct rb_ndp_capture *s)
 {
     if(!s) return;
     wr_ndp_drop(s->view);wr_ndp_drop(s->reference);
     if(s->record) { memset(s->record,0,s->record->size);free(s->record); }
-    free(s->plan);free(s->base);memset(s,0,sizeof(*s));free(s);
+    free(s->plan);free(s->base);free(s->installed);memset(s,0,sizeof(*s));free(s);
 }
 static int object(struct ndp_reg_object *o,uint32_t root,uint32_t uid,uint32_t kind,const char *key,const char *name)
 {
@@ -334,6 +341,36 @@ static int synth_installed(const struct rb_ndp_capture *s,const struct ndp_reg_i
 }
 /* A key and everything below it, deepest first (SetupDiRemoveDevice deletes
  * the device's instance key and its driver key). */
+/* fx-ndis round 32: the installed package's configuration over the INF's
+ * defaults: every private value of the installed record where SetupAPI and
+ * NetCfg keep it, and the INF-only values the installed record no longer
+ * has removed (a value its notify object deleted). The INF-only record
+ * (base) and the installed one name the same package. */
+static int private_same_view(const struct ndp_value_view *a,const struct ndp_value_view *b)
+{ return a->type==NDP_PRIVATE_KEY?b->type==NDP_PRIVATE_KEY && !strcmp(a->key,b->key):
+         b->type!=NDP_PRIVATE_KEY && !strcmp(a->key,b->key) && !strcmp(a->name,b->name); }
+static int seed_installed(const struct rb_ndp_capture *s,const struct ndp_reg_io *io)
+{
+    const struct ndp_manifest *m=s->installed,*base=s->base;int e=0;
+    for(unsigned i=0;!e && i<base->parameter_count;i++) {
+        struct ndp_value_view v,w;char key[128];int kept=0;
+        if(!ndp_value_at(base,i,&v)) return -EILSEQ;
+        if(v.type==NDP_PRIVATE_KEY) continue;
+        for(unsigned k=0;!kept && k<m->parameter_count;k++) { if(!ndp_value_at(m,k,&w)) return -EILSEQ;kept=private_same_view(&v,&w); }
+        if(kept) continue;
+        e=private_target(s,v.key,key);if(e) break;
+        struct ndp_reg_object o;e=object(&o,NDP_HKLM,0,NDP_OBJECT_VALUE,key,v.name);if(e) break;
+        struct ndp_reg_state gone={0};e=force(io,&o,&gone);
+    }
+    for(unsigned i=0;!e && i<m->parameter_count;i++) {
+        struct ndp_value_view v;char key[128];
+        if(!ndp_value_at(m,i,&v)) return -EILSEQ;
+        e=private_target(s,v.key,key);if(e) break;
+        if(v.type==NDP_PRIVATE_KEY) e=ensure_key(io,NDP_HKLM,0,key);
+        else e=put(io,key,v.name,v.type,v.data,v.bytes);
+    }
+    return e;
+}
 static int remove_tree(const struct ndp_reg_io *io,const char *key)
 {
     struct ndp_reg_object root;int e=object(&root,NDP_HKLM,0,NDP_OBJECT_KEY,key,NULL);if(e) return e;
@@ -372,8 +409,16 @@ static void shadow_subject(struct rb_broker *b,struct wr_ndp_batch *batch,const 
 }
 int rb_ndp_capture_build(struct rb_broker *b,unsigned slot,struct rb_ndp_participant *p,
                          const struct ndp_manifest *next,const struct ndp_reg_plan *plan,int removal,uint8_t out[64])
+{ return rb_ndp_capture_build_from(b,slot,p,next,plan,removal,NULL,out); }
+int rb_ndp_capture_build_from(struct rb_broker *b,unsigned slot,struct rb_ndp_participant *p,
+                              const struct ndp_manifest *next,const struct ndp_reg_plan *plan,int removal,
+                              const struct ndp_manifest *installed,uint8_t out[64])
 {
     if(!b || !p || !next || !plan || !out || slot>=RB_LINK_MAX) return -EINVAL;
+    /* Round 32: a reconfiguration names the installed record of the same
+     * component package (never a removal). */
+    if(installed && (removal || !ndp_root_kind(next->tail.kind) || installed->tail.kind!=next->tail.kind ||
+                     strcmp(installed->package,next->package) || strcmp(installed->hardware_id,next->hardware_id))) return -EINVAL;
     if(b->ndp_capture) return -EBUSY;
     if(!b->ndp || !b->ndp->entropy) return -EOPNOTSUPP;
     if(next->origin.version || !next->helper_count) return -EINVAL;
@@ -386,6 +431,7 @@ int rb_ndp_capture_build(struct rb_broker *b,unsigned slot,struct rb_ndp_partici
     int e=0;
     s->base=ndp_manifest_clone(next);s->plan=ndp_reg_plan_clone(plan);   /* round 14/15: whole variable-length records */
     if(!s->base || !s->plan) { e=-ENOMEM;goto fail; }
+    if(installed && !(s->installed=ndp_manifest_clone(installed))) { e=-ENOMEM;goto fail; }
     names(s);
     e=wr_ndp_stage(&p->view,&s->view,&s->view_io);
     if(!e) e=wr_ndp_stage(&p->view,&s->reference,&s->reference_io);
@@ -480,6 +526,8 @@ int rb_ndp_capture_w32(struct rb_broker *b,unsigned slot,const struct rb_identit
         } else if(q.type==DIF_INSTALLDEVICE) {
             if(!(s->phases&PHASE_REGISTERED)) { r.error=5;goto reply; }
             if(!(s->phases&PHASE_INSTALLED)) e=synth_install(s,&s->view_io);
+            /* Round 32: a reconfiguration's view holds the installed configuration. */
+            if(!e && !(s->phases&PHASE_INSTALLED) && s->installed) e=seed_installed(s,&s->view_io);
             if(!e) s->phases|=PHASE_INSTALLED;
         } else goto reply;
         r.error=e?win32_error(e):0;
@@ -553,7 +601,13 @@ int rb_ndp_capture_end(struct rb_broker *b,unsigned slot,uint8_t out[64])
     struct ndc_dif dif[NDC_DIF_MAX];memset(dif,0,sizeof(dif));
     for(unsigned i=0;i<s->dif_count;i++) dif[i].code=s->difs[i];
     struct emitter x={s,&builder,0};
-    int e=wr_ndp_batch_diff(s->view,s->reference,emit,&x);
+    int e=0;
+    /* Round 32: a reconfiguration keeps the installed record's captured
+     * global effects (they stand in the live registry, in both copies), in
+     * their order and before this session's own changes, which follow them
+     * and so prevail for the same value. */
+    if(s->installed) e=dp_capture_carry_effects(&builder,s->installed,s->base->inf);
+    if(!e) e=wr_ndp_batch_diff(s->view,s->reference,emit,&x);
     if(!e) e=dp_capture_finish(&builder,s->base->seal,s->removal?NDC_REMOVAL:0,dif,s->dif_count,&r);
     dp_capture_builder_free(&builder);
     /* A removal's effects were validated as they were emitted. */

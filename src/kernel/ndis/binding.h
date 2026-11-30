@@ -150,6 +150,11 @@ struct ndis_bind_protocol {
      * adapters to bind, in order; empty: every adapter (ReactOS). */
     char bind_list[NDIS_BIND_ADAPTERS][NDIS_BIND_NAME];
     unsigned bind_count;
+    /* fx-ndis round 32: the driver that registered it (0 the host's own
+     * image, 1+c component c: ndis_bind_protocol_owner), and its removal in
+     * progress (ndis_bind_owner_release: no new bind is queued). */
+    uint8_t owner;
+    bool unloading;
 };
 struct ndis_bind_adapter {
     bool live,running,virtual_adapter;
@@ -221,7 +226,7 @@ struct ndis_binding {
     struct ndis_bind_instance instance[NDIS_BIND_INSTANCES];
     /* The layered miniport (NdisIMRegisterLayeredMiniport): characteristics
      * copied to host memory for the instances' miniport blocks. */
-    struct { bool live;uint32_t handle,wrapper,chars,bytes;int protocol; } im;
+    struct { bool live;uint32_t handle,wrapper,chars,bytes;int protocol;uint8_t owner; } im;
     bool reset_live[NDIS_BIND_ADAPTERS];  /* a protocol's NdisReset in flight on the adapter */
 };
 int ndis_bind_init(struct ndis_binding *,const struct ndis_bind_ops *);
@@ -233,6 +238,9 @@ int ndis_bind_adapter_add(struct ndis_binding *,unsigned index,const char *devic
  * queues ProtocolBindAdapter for each registered protocol configured to
  * bind it; stopping queues ProtocolUnbindAdapter for every open on it. */
 int ndis_bind_adapter_running(struct ndis_binding *,unsigned index,bool running);
+/* fx-ndis round 32 (teams): a stopped, quiet physical adapter leaves the
+ * engine (its slot and name free for a later start). */
+int ndis_bind_adapter_remove(struct ndis_binding *,unsigned index);
 /* Linkage\Bind of a protocol service, before or after registration: the
  * adapters it binds, as a REG_MULTI_SZ in ASCII ("a\0b\0\0"). */
 int ndis_bind_protocol_linkage(struct ndis_binding *,const char *name,const char *multi_sz,unsigned bytes);
@@ -304,4 +312,35 @@ int ndis_bind_poll(struct ndis_binding *);
 bool ndis_bind_idle(const struct ndis_binding *);
 /* Index of the open behind a binding handle, -1 when it is none of ours. */
 int ndis_bind_open_index(const struct ndis_binding *,uint32_t binding);
+/* ---- fx-ndis round 32: unloading one driver's protocols (decision 4,
+ * hot binding) ----
+ * Microsoft, NDIS 5.1 "Registering the ProtocolXxx Functions of a
+ * Connectionless Protocol Driver": "NDIS calls ProtocolUnload in response
+ * to a user request to uninstall a protocol driver. NDIS calls
+ * ProtocolUnload after calling ProtocolUnbindAdapter once for each bound
+ * adapter." The NDIS 6 successor (ProtocolUninstall) keeps the order and
+ * adds that it runs "before the system actually unloads the driver", i.e.
+ * before DriverObject->DriverUnload (an IM driver's MiniportDriverUnload).
+ * The NT 4.0 DDK says NT 4 protocols set UnloadHandler to NULL (it was not
+ * called there); the pack's drivers are NDIS 4.0/5.x and follow 5.1.
+ *
+ * owner: 0 the host's own image, 1+c component c (ndis_services.h). The
+ * services record it from the DriverEntry running at registration
+ * (protocol_owner, im_owner). release: owner's protocols take no new bind,
+ * queued binds are dropped, every open gets ProtocolUnbindAdapter, and the
+ * running virtual miniports of owner's layered miniport are deinitialized
+ * as NdisIMDeInitializeDeviceInstance does (their bindings go first, then
+ * MiniportHalt). quiet: nothing of owner's remains bound, queued, called or
+ * starting. unloads: the UnloadHandler of each of owner's protocols still
+ * registered, in slot order (NDIS 4.0+ characteristics only; 0 entries
+ * skipped), the count. drop: after the driver's own unload routine, the
+ * registrations it left behind are removed (its code is going; NDIS
+ * cannot call it again) and its layered miniport forgotten; the count
+ * dropped. */
+int ndis_bind_protocol_owner(struct ndis_binding *,uint32_t handle,unsigned owner);
+int ndis_bind_im_owner(struct ndis_binding *,uint32_t handle,unsigned owner);
+int ndis_bind_owner_release(struct ndis_binding *,unsigned owner);
+bool ndis_bind_owner_quiet(const struct ndis_binding *,unsigned owner);
+unsigned ndis_bind_owner_unloads(const struct ndis_binding *,unsigned owner,uint32_t out[NDIS_BIND_PROTOCOLS]);
+unsigned ndis_bind_owner_drop(struct ndis_binding *,unsigned owner);
 #endif

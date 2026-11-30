@@ -1,5 +1,6 @@
 /* Device Manager local pack workflow. SPDX-License-Identifier: GPL-2.0-only */
 #include "control.h"
+#include "netc_choice.h"
 #include "../../sdk/private/system_ansi.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -32,6 +33,12 @@ void cp_pack_buttons(struct cp_app *a)
     const struct ciuki_bus_child *child=a->selected_child?cp_bus_child(a,(unsigned)a->selected_child-1,NULL):NULL;
     if(remove) remove->disabled=!eligible || !a->host.pack_remove || (a->selected_child && (!child || !(child->flags&CIUKI_BUS_CHILD_DRIVER)));
     if(install && a->selected_child && !a->host.pack_preview_child) install->disabled=1;
+    /* fx-ndis round 32: a virtual adapter row: Remove (its intermediate
+     * driver's notify object removes it, as Windows' Uninstall does). */
+    if(a->selected_virtual && (unsigned)a->selected_virtual<=a->virtual_count) {
+        if(install) install->disabled=1;
+        if(remove) remove->disabled=a->pack_busy || !a->host.pack_configure;
+    }
     struct du_widget *details=du_get(a->ui,CP_PACK_DETAILS);
     if(details) details->disabled=!d || !a->host.pack_details;
 }
@@ -141,7 +148,11 @@ static void installed(struct cp_app *a,int r)
     if(!r && a->host.notify && a->pack_component) {
         char body[192],name[384];
         ciuki_ansi_label_utf8(a->pack->manifest.name,sizeof(a->pack->manifest.name),name,sizeof(name));
-        snprintf(body,sizeof(body),_("%.96s is installed. It starts with the network adapters it binds to."),name);
+        /* Round 32 (hot binding): a protocol binds the running adapters at once. */
+        if(!strncmp(a->pack->manifest.class_name,NDP_NETTRANS_CLASS,sizeof(a->pack->manifest.class_name)) ||
+           a->pack->manifest.tail.kind==NDP_KIND_VIRTUAL)
+            snprintf(body,sizeof(body),_("%.96s is installed and bound to the running network adapters."),name);
+        else snprintf(body,sizeof(body),_("%.96s is installed."),name);
         a->host.notify(a->host.ctx,_("Network component installed"),body,"computer","device.added","network","Network"); /* l10n-ignore: notification identity */
     } else if(!r && a->host.notify) {
         const struct ciuki_device_record *d=selected(a);char body[160];
@@ -150,6 +161,17 @@ static void installed(struct cp_app *a,int r)
         a->host.notify(a->host.ctx,_("Device installed"),body,"computer","device.added","devices","Device Manager"); /* l10n-ignore: notification identity */
     }
     message(a,a->pack_reason);
+}
+/* fx-ndis round 32: a removal names the package exactly when the host can
+ * (struct ndp_removal_v2): a network component by its package, a bus
+ * devnode by its row, any other by the package of that kind. */
+static int remove_call(struct cp_app *a,char reason[160])
+{
+    if(a->host.pack_remove_exact)
+        return a->host.pack_remove_exact(a->host.ctx,&a->pack_device,a->pack_remove_child,
+                                         a->pack_remove_package[0]?a->pack_remove_package:NULL,
+                                         a->pack_remove_row?&a->pack_child:NULL,reason);
+    return a->host.pack_remove(a->host.ctx,&a->pack_device,a->pack_remove_child,reason);
 }
 /* fx-ndis round 14 (lead decision 2): the installation runs on a worker
  * behind a progress dialog. A device co-installer may show its own dialog
@@ -161,11 +183,20 @@ static void install_work(void *arg)
     struct cp_app *a=arg;
     /* Round 14 (lead decision 5): a removal runs the installed package's
      * co-installers for DIF_REMOVE the same way. */
-    a->pack_result=a->pack_removing?a->host.pack_remove(a->host.ctx,&a->pack_device,a->pack_remove_child,a->pack_job_reason):
+    /* Round 32: 2, a component's reconfiguration by its notify object. */
+    a->pack_result=a->pack_removing==2?a->host.pack_configure(a->host.ctx,a->pack_configure_package,a->pack_configure_verb,
+                                                              a->pack_configure_target[0]?a->pack_configure_target:NULL,a->pack_job_reason):
+                   a->pack_removing?remove_call(a,a->pack_job_reason):
                                     a->host.pack_install(a->host.ctx,a->pack,install_root(a),a->pack_job_reason);
 }
 static void install_progress(struct cp_app *a)
 {
+    if(a->pack_removing==2) {
+        du_progress(a->ui,CP_PACK_PROGRESS,_("Network component"),a->pack_cancelled?
+            _("Cancelling. The component's setup is being stopped; no change will be made."):
+            _("The component's own setup is running and may show its settings in its own window.\n\nChoose Cancel to stop it; no change will be made."),0,0);
+        return;
+    }
     if(a->pack_removing) {
         du_progress(a->ui,CP_PACK_PROGRESS,_("Remove driver package"),a->pack_cancelled?
             _("Cancelling the removal. The device co-installer is being stopped; no change will be made."):
@@ -207,14 +238,14 @@ static void netc_message(struct cp_app *a,const char *text)
 void cp_netc_add(struct cp_app *a)
 {
     if(!cp_netc_available(a)) return;
-    /* Windows 98's "Select Network Component Type" (Client is offered by
-     * no driver pack INF CiukiOS installs: protocols, virtual adapters and
-     * services are). */
-    const char *const buttons[]={_("Adapter"),_("Protocol"),_("Service"),_("Cancel")};
+    /* Windows 98's "Select Network Component Type": Client, Adapter,
+     * Protocol, Service (round 32: clients install like protocols). */
+    const char *const buttons[]={_("Client"),_("Adapter"),_("Protocol"),_("Service"),_("Cancel")};
     du_message(a->ui,CP_NETC_TYPE,_("Select Network Component Type"),
-               _("Click the type of network component you want to install:\n\nAdapter: a virtual network adapter of an intermediate driver.\n"
+               _("Click the type of network component you want to install:\n\nClient: a network client.\n"
+                 "Adapter: a virtual network adapter of an intermediate driver.\n"
                  "Protocol: a network protocol, such as an intermediate driver's protocol.\nService: a network service."),
-               DU_DLG_ICON_QUESTION,buttons,4,1,3);
+               DU_DLG_ICON_QUESTION,buttons,5,2,4);
 }
 static void netc_preview(struct cp_app *a)
 {
@@ -261,6 +292,30 @@ static void netc_scan(struct cp_app *a)
     if(!a->netc_count) { netc_message(a,_("This location has no network component of the selected type."));return; }
     netc_preview(a);
 }
+/* fx-ndis round 32 (agent I): a choice among any number of entries
+ * (netc_choice.h), from a->netc_page. */
+typedef void (*netc_label_fn)(struct cp_app *,unsigned,char *,size_t);
+static void netc_choose(struct cp_app *a,int id,const char *title,const char *prompt,unsigned total,netc_label_fn label)
+{
+    const char *buttons[4];char labels[3][160];
+    if(a->netc_page>=total) a->netc_page=0;
+    const unsigned more=netc_more(total),shown=netc_shown(total);
+    for(unsigned i=0;i<shown;i++) { label(a,netc_entry(a->netc_page,i,total),labels[i],sizeof(labels[i]));buttons[i]=labels[i]; }
+    if(more) buttons[shown]=_("More...");
+    buttons[shown+more]=_("Cancel");
+    du_message(a->ui,id,title,prompt,DU_DLG_ICON_QUESTION,buttons,shown+more+1,0,(int)(shown+more));
+}
+static int netc_chosen(struct cp_app *a,int button,unsigned total) { return netc_pick(&a->netc_page,button,total); }
+static void component_label(struct cp_app *a,unsigned i,char *out,size_t cap)
+{
+    char name[384];ciuki_ansi_label_utf8(a->netc_installed[i].name,sizeof(a->netc_installed[i].name),name,sizeof(name));
+    snprintf(out,cap,"%.60s",name);
+}
+static void remove_choice(struct cp_app *a)
+{
+    netc_choose(a,CP_NETC_REMOVE,_("Remove Network Component"),_("Select the network component to remove:"),a->netc_installed_count,
+                component_label);
+}
 void cp_netc_remove(struct cp_app *a)
 {
     if(!a->host.pack_components || !a->host.pack_remove || a->pack_busy) return;
@@ -271,22 +326,78 @@ void cp_netc_remove(struct cp_app *a)
                    DU_DLG_ICON_INFO,NULL,0,0,0);
         return;
     }
-    /* One button per installed component (at most three), then Cancel. */
-    const char *buttons[4];char labels[3][64];unsigned count=a->netc_installed_count<3?a->netc_installed_count:3;
-    for(unsigned i=0;i<count;i++) {
-        char name[384];ciuki_ansi_label_utf8(a->netc_installed[i].name,sizeof(a->netc_installed[i].name),name,sizeof(name));
-        snprintf(labels[i],sizeof(labels[i]),"%.60s",name);buttons[i]=labels[i];
+    /* One button per installed component, paged (round 32, agent I), then Cancel. */
+    a->netc_page=0;remove_choice(a);
+}
+/* fx-ndis round 32: the Network panel's Properties of an installed
+ * component, shown by its notify object's INetCfgComponentPropertyUi
+ * pages (Microsoft "Creating Property Pages for the Component"); a
+ * component without a notify object has none (Windows disables Properties). */
+static void configure_start(struct cp_app *a,const char *package,unsigned verb,const char *target)
+{
+    snprintf(a->pack_configure_package,sizeof(a->pack_configure_package),"%s",package);
+    snprintf(a->pack_configure_target,sizeof(a->pack_configure_target),"%s",target?target:"");
+    a->pack_configure_verb=verb;a->pack_reason[0]=0;a->pack_component=1;
+    if(!install_start(a,2)) return;
+    a->pack_removing=0;
+    (void)a->host.pack_configure(a->host.ctx,a->pack_configure_package,verb,target,a->pack_reason);message(a,a->pack_reason);
+}
+static void properties_choice(struct cp_app *a)
+{
+    netc_choose(a,CP_NETC_PROPERTIES,_("Network Component Properties"),_("Select the network component whose properties you want to set:"),
+                a->netc_installed_count,component_label);
+}
+void cp_netc_properties(struct cp_app *a)
+{
+    if(!a->host.pack_components || !a->host.pack_configure || a->pack_busy) return;
+    int n=a->host.pack_components(a->host.ctx,a->netc_installed,CP_COMPONENTS);
+    unsigned count=0;
+    for(int i=0;i<n;i++) if(a->netc_installed[i].notify && a->netc_installed[i].kind==NDP_KIND_PROTOCOL) a->netc_installed[count++]=a->netc_installed[i];
+    a->netc_installed_count=count;
+    if(!count) {
+        du_message(a->ui,CP_NETC_PROPERTIES,_("Network Component Properties"),
+                   _("No installed network component from a driver pack has properties to set."),DU_DLG_ICON_INFO,NULL,0,0,0);
+        return;
     }
-    buttons[count]=_("Cancel");
-    du_message(a->ui,CP_NETC_REMOVE,_("Remove Network Component"),_("Select the network component to remove:"),
-               DU_DLG_ICON_QUESTION,buttons,count+1,0,count);
+    a->netc_page=0;properties_choice(a);
+}
+/* Round 32 (agent I): the bindings of component netc_property, one entry
+ * per installed adapter ("<component> -> <adapter>", as Windows 98's
+ * Network list names a binding), then "All adapters" (no LAN connection
+ * context). */
+static void binding_label(struct cp_app *a,unsigned i,char *out,size_t cap)
+{
+    if(i>=a->netc_adapter_count) { snprintf(out,cap,"%s",_("All adapters"));return; }
+    char protocol[384],adapter[384];
+    ciuki_ansi_label_utf8(a->netc_installed[a->netc_property].name,sizeof(a->netc_installed[a->netc_property].name),protocol,sizeof(protocol));
+    ciuki_ansi_label_utf8(a->netc_adapters[i].name,sizeof(a->netc_adapters[i].name),adapter,sizeof(adapter));
+    snprintf(out,cap,"%.40s -> %.40s",protocol,adapter);
+}
+static void binding_choice(struct cp_app *a)
+{
+    netc_choose(a,CP_NETC_BINDING,_("Network Component Properties"),_("Select the binding whose properties you want to set:"),
+                a->netc_adapter_count+1,binding_label);
+}
+/* Every installed adapter (the list is as long as the store says, bounded
+ * only by memory, as the rest of the panel's lists): 0, or -errno. */
+static int binding_adapters(struct cp_app *a)
+{
+    free(a->netc_adapters);a->netc_adapters=NULL;a->netc_adapter_count=0;
+    int n=a->host.pack_adapters?a->host.pack_adapters(a->host.ctx,NULL,0):0;
+    if(n<=0) return n;
+    struct cp_netc_adapter *list=calloc((size_t)n,sizeof(*list));
+    if(!list) return -ENOMEM;
+    int got=a->host.pack_adapters(a->host.ctx,list,(unsigned)n);
+    if(got<0) { free(list);return got; }
+    a->netc_adapters=list;a->netc_adapter_count=(unsigned)(got<n?got:n);
+    return 0;
 }
 static int netc_event(struct cp_app *a,const struct du_event *e)
 {
     if(e->type!=DU_EV_DIALOG) return 1;
     if(e->id==CP_NETC_TYPE) {
-        static const char *const classes[]={"Net","NetTrans","NetService"}; /* l10n-ignore: INF class names */
-        if(e->index<0 || e->index>2) return 1;
+        static const char *const classes[]={"NetClient","Net","NetTrans","NetService"}; /* l10n-ignore: INF class names */
+        if(e->index<0 || e->index>3) return 1;
         a->netc_class=classes[e->index];
         du_input_box(a->ui,CP_NETC_DISK,_("Install From Disk"),_("Copy manufacturer's files from:"),a->pack_root[0]?a->pack_root:"/media");
     } else if(e->id==CP_NETC_DISK && !e->index && e->text) {
@@ -298,17 +409,45 @@ static int netc_event(struct cp_app *a,const struct du_event *e)
             if(!install_start(a,0)) return 1;
             installed(a,a->host.pack_install(a->host.ctx,a->pack,install_root(a),a->pack_reason));
         } else if((a->pack_valid && e->index==1) || (!a->pack_valid && !e->index)) { a->netc_index++;netc_preview(a); }
-    } else if(e->id==CP_NETC_REMOVE && e->index>=0 && (unsigned)e->index<a->netc_installed_count && e->index<3) {
-        a->netc_remove=(unsigned)e->index;
+    } else if(e->id==CP_NETC_REMOVE && a->netc_installed_count) {
+        /* Round 32 (agent I): the entry the paged choice names. */
+        const int k=netc_chosen(a,e->index,a->netc_installed_count);
+        if(k==-2) { remove_choice(a);return 1; }
+        if(k<0) return 1;
+        a->netc_remove=(unsigned)k;
         const char *const buttons[]={_("Remove"),_("Cancel")};
         du_message(a->ui,CP_NETC_CONFIRM,_("Remove Network Component"),
-                   _("Remove this network component? Its driver stops binding to the network adapters when they next start."),
+                   _("Remove this network component? Its driver is unbound from the network adapters and unloaded."),
                    DU_DLG_ICON_WARNING,buttons,2,1,1);
+    } else if(e->id==CP_NETC_PROPERTIES && a->netc_installed_count) {
+        /* Round 32: a protocol's Properties for one of its bindings, as
+         * Windows 98's Network panel lists "<protocol> -> <adapter>" and
+         * Windows 2000/XP open it from the adapter's LAN connection (the
+         * notify object's SetContext receives that connection,
+         * INetLanConnectionUiInfo); or for none (the component's own).
+         * Agent I: every component and every adapter, paged. */
+        const int k=netc_chosen(a,e->index,a->netc_installed_count);
+        if(k==-2) { properties_choice(a);return 1; }
+        if(k<0) return 1;
+        a->netc_property=(unsigned)k;
+        int r=a->netc_installed[k].kind==NDP_KIND_PROTOCOL?binding_adapters(a):0;
+        if(r) { netc_message(a,_("Not enough memory to list the network adapters."));return 1; }
+        if(!a->netc_adapter_count) { configure_start(a,a->netc_installed[k].package,DP_CONFIGURE_PROPERTIES,NULL);return 1; }
+        a->netc_page=0;binding_choice(a);
+    } else if(e->id==CP_NETC_BINDING && a->netc_property<a->netc_installed_count) {
+        const int k=netc_chosen(a,e->index,a->netc_adapter_count+1);
+        if(k==-2) { binding_choice(a);return 1; }
+        if(k<0) return 1;
+        configure_start(a,a->netc_installed[a->netc_property].package,DP_CONFIGURE_PROPERTIES,
+                        (unsigned)k<a->netc_adapter_count?a->netc_adapters[k].guid:NULL);
     } else if(e->id==CP_NETC_CONFIRM && !e->index && a->netc_remove<a->netc_installed_count) {
         memset(&a->pack_device,0,sizeof(a->pack_device));
         a->pack_remove_child=(int)a->netc_installed[a->netc_remove].kind;a->pack_component=1;a->pack_reason[0]=0;
+        /* Round 32: that component's package, even beside others of its kind. */
+        snprintf(a->pack_remove_package,sizeof(a->pack_remove_package),"%s",a->netc_installed[a->netc_remove].package);
+        a->pack_remove_row=0;
         if(!install_start(a,1)) return 1;
-        (void)a->host.pack_remove(a->host.ctx,&a->pack_device,a->pack_remove_child,a->pack_reason);message(a,a->pack_reason);
+        (void)remove_call(a,a->pack_reason);message(a,a->pack_reason);
     }
     return 1;
 }
@@ -333,9 +472,35 @@ int cp_pack_event(struct cp_app *a,const struct du_event *e)
         if(a->host.pack_service_deleted && a->host.pack_service_deleted(a->host.ctx,&device,a->pack_deleted_by)!=1) a->pack_deleted_by[0]=0;
         a->pack_valid=1;a->pack_show_installed=1;a->pack_file_page=0;files(a);return 1;
     }
+    /* fx-ndis round 32: Remove on a virtual adapter row. Windows refuses it
+     * for a component its INF marks NCF_NOT_USER_REMOVABLE ("Component
+     * cannot be removed by the user (for example, through Control Panel or
+     * Device Manager)", Microsoft "INF DDInstall Section in a Network INF
+     * File"); otherwise the network class installer removes it and its
+     * intermediate driver's notify object is told (ncx_run_component_removal). */
+    if(e->id==CP_PACK_REMOVE && e->type==DU_EV_ACTIVATE && a->selected_virtual && (unsigned)a->selected_virtual<=a->virtual_count) {
+        const struct cp_virtual_adapter *v=&a->virtual_adapters[a->selected_virtual-1];
+        if(v->characteristics&NDP_NCF_NOT_USER_REMOVABLE)
+            message(a,_("This virtual adapter cannot be removed here: its driver marks it as not removable by the user. "
+                        "Remove it with its intermediate driver's properties in the Network control panel."));
+        else if(!v->notify || !a->host.pack_configure) message(a,_("This virtual adapter's intermediate driver has no notify object to remove it."));
+        else {
+            const char *const buttons[]={_("Remove"),_("Cancel")};
+            du_message(a->ui,CP_PACK_CONFIRM_REMOVE,_("Remove driver package"),
+                       _("Remove this virtual adapter? Its intermediate driver's notify object removes it."),
+                       DU_DLG_ICON_WARNING,buttons,2,1,1);
+        }
+        return 1;
+    }
+    if(e->id==CP_PACK_CONFIRM_REMOVE && e->type==DU_EV_DIALOG && !e->index && a->selected_virtual && (unsigned)a->selected_virtual<=a->virtual_count) {
+        const struct cp_virtual_adapter *v=&a->virtual_adapters[a->selected_virtual-1];
+        configure_start(a,v->package,DP_CONFIGURE_DEINSTALL,v->guid);
+        return 1;
+    }
     if((e->id==CP_PACK_INSTALL || e->id==CP_PACK_REMOVE) && e->type==DU_EV_ACTIVATE) {
         const struct ciuki_device_record *d=selected(a); if(!d || d->state==CIUKI_DEVICE_QUARANTINED) return 1;
         a->pack_device=identity(d);a->pack_for_child=0;a->pack_remove_child=0;a->pack_component=0;
+        a->pack_remove_package[0]=0;a->pack_remove_row=0;
         const struct ciuki_bus_child *child=a->selected_child?cp_bus_child(a,(unsigned)a->selected_child-1,NULL):NULL;
         if(child && e->id==CP_PACK_INSTALL) {
             if(!a->host.pack_preview_child) { message(a,_("Driver installation for this device is unavailable."));return 1; }
@@ -343,14 +508,19 @@ int cp_pack_event(struct cp_app *a,const struct du_event *e)
         } else if(child) {
             /* Round 28: the child's own package (the bus package stays). */
             if(!(child->flags&CIUKI_BUS_CHILD_DRIVER)) { message(a,_("No driver is installed for this device."));return 1; }
-            a->pack_remove_child=1;
+            /* Round 32: a devnode a bus package drives: that package, named
+             * by the row's IDs (the function's bus package stays). */
+            if(child->flags&CIUKI_BUS_CHILD_BUS) { a->pack_child=*child;a->pack_remove_row=1; }
+            else a->pack_remove_child=1;
         }
         if(e->id==CP_PACK_INSTALL && a->host.pack_scan && a->host.pack_preview && a->host.pack_install) {
             a->pack_show_installed=0;
             du_input_box(a->ui,CP_PACK_LOCATION,_("Install driver from pack"),_("Pack folder or mounted CD location:"),a->pack_root[0]?a->pack_root:"/media");
         } else if(e->id==CP_PACK_REMOVE && a->host.pack_remove) {
             const char *const buttons[]={_("Remove"),_("Cancel")};
-            du_message(a->ui,CP_PACK_CONFIRM_REMOVE,_("Remove driver package"),a->pack_remove_child?
+            du_message(a->ui,CP_PACK_CONFIRM_REMOVE,_("Remove driver package"),a->pack_remove_row?
+                _("Remove this bus device's driver? The devices it found are removed with it; the parent bus driver keeps running."):
+                a->pack_remove_child?
                 _("Remove this device's driver? The device is stopped first; the bus driver keeps running and the device stays listed without a driver."):
                 _("Remove this adapter's imported package? The native driver remains the default."),DU_DLG_ICON_WARNING,buttons,2,1,1);
         }
@@ -382,7 +552,7 @@ int cp_pack_event(struct cp_app *a,const struct du_event *e)
     } else if(e->id==CP_PACK_CONFIRM_REMOVE && e->type==DU_EV_DIALOG && !e->index) {
         a->pack_reason[0]=0;
         if(!install_start(a,1)) return 1;
-        (void)a->host.pack_remove(a->host.ctx,&a->pack_device,a->pack_remove_child,a->pack_reason); message(a,a->pack_reason);
+        (void)remove_call(a,a->pack_reason); message(a,a->pack_reason);
     }
     return 1;
 }

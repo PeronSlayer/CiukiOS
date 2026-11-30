@@ -55,6 +55,16 @@ int ndis_mp_inline(struct ndis_miniport *m,uint32_t fn,unsigned argc,const uint3
     if(sync) { h->synchronized=true;h->irql=h->dirql; }
     return 1;
 }
+int ndis_mp_inline_callback(struct ndis_miniport *m,uint32_t fn,const uint32_t args[2])
+{
+    if(!live(m) || !fn || !m->nt->host->depth || m->nt->host->depth>=NDIS_HOST_DEPTH) return 0;
+    struct ndis_user_host *h=m->nt->host;unsigned d=h->depth-1;
+    if(m->call[d].active || h->synchronized || h->irql>2) return 0;
+    m->call[d].irql=h->irql;m->call[d].sync=false;m->call[d].callback=true;
+    if(!enqueue(m,NDIS_HOST_INLINE,fn,2,args,&m->call[d].token)) { m->call[d].callback=false;return 0; }
+    h->inline_token[d]=m->call[d].token;m->call[d].active=true;h->irql=2;   /* DISPATCH_LEVEL */
+    return 1;
+}
 int ndis_mp_park(struct ndis_miniport *m,struct trap_frame *tf)
 {
     if(!live(m) || !m->nt->host->depth) return 0;
@@ -70,7 +80,9 @@ int ndis_mp_resume(struct ndis_miniport *m,struct trap_frame *tf)
     uint32_t result;
     if(!m->ops.result(m->ops.context,m->call[d].token,&result)) return -1;
     *tf=m->call[d].frame;h->inline_token[d]=0;m->call[d].active=false;
-    if(m->call[d].sync) {
+    if(m->call[d].callback) {                                           /* round 32 (agent H) */
+        m->call[d].callback=false;h->irql=m->call[d].irql;tf->eax=NDIS_SUCCESS;
+    } else if(m->call[d].sync) {
         h->irql=m->call[d].irql;h->synchronized=false;tf->eax=!!result;
     } else {
         if(result==NDIS_PENDING) m->transfer.pending=true;
@@ -488,7 +500,7 @@ int ndis_mp_send_resources(struct ndis_miniport *m)
 static void release_tx(struct ndis_miniport *m,struct ndis_mp_tx *t)
 {
     if(t->sg) {
-        unsigned index=t->slot;
+        unsigned index=m->map_base+t->slot;                             /* round 32 (agent H): its own set */
         if(!ndis_nt_dma_complete(m->nt,index,m->generation,m->nt->dma[index].pin.ticket)) { ndis_mp_fault(m,"ndis-sg-unpin");return; }
         (void)ndis_nt_free(m->nt,t->sg);
     }
@@ -508,7 +520,8 @@ static int make_tx(struct ndis_miniport *m,unsigned slot,const struct ndis_ring_
         .valid=1,.packet_flags=0xc0,.oob=72,.status=NDIS_PENDING};
     if(m->sg) {
         struct ndis_nt_segment segment;unsigned count=1;
-        if(!ndis_nt_dma_start(m->nt,slot,t->mdl,MM_PIN_TO_DEVICE,UINT32_MAX,1,0,NDIS_RING_FRAME,&segment,&count)) return 0;
+        if(slot>=m->map_count ||
+           !ndis_nt_dma_start(m->nt,m->map_base+slot,t->mdl,MM_PIN_TO_DEVICE,UINT32_MAX,1,0,NDIS_RING_FRAME,&segment,&count)) return 0;
         uint32_t list[6]={1,0,segment.physical,0,segment.bytes,0};
         t->sg=alloc(m,sizeof(list));
         if(!t->sg || !wr(m,t->sg,list,sizeof(list))) return 0;
@@ -997,6 +1010,50 @@ int ndis_mp_layered(struct ndis_miniport *m,uint32_t address,uint32_t bytes)
      * marks it failed), not a host fault, as a child below a bus. */
     m->hold_initialize=true;m->entry_done=true;m->state=NDIS_MP_REGISTERED;
     record(m,"layered-registered");
+    return ndis_mp_initialize(m);
+}
+int ndis_mp_adapter(struct ndis_miniport *m,const struct ndis_miniport *driver)
+{
+    /* Round 32 (agent H): a first adapter halted alone by a Disable keeps
+     * the driver's registration (NdisMRegisterMiniport is per driver). */
+    const bool halted_alone=driver && driver->state==NDIS_MP_STOPPED && driver->admin_halted && driver->entry_done;
+    if(!live(m) || m->state!=NDIS_MP_NEW || !driver || driver==m || driver->nt!=m->nt || driver->virtual_adapter ||
+       driver->team_member || !driver->chars.initialize || !driver->driver_object ||
+       (driver->state!=NDIS_MP_RUNNING && driver->state!=NDIS_MP_INITIALIZING && driver->state!=NDIS_MP_REGISTERED &&
+        driver->state!=NDIS_MP_RESETTING && driver->state!=NDIS_MP_CONFIGURING && !halted_alone)) return 0;
+    m->chars=driver->chars;m->driver_object=driver->driver_object;m->team_member=true;m->netif=false;
+    m->hold_initialize=true;m->entry_done=true;m->state=NDIS_MP_REGISTERED;
+    record(m,"adapter-registered");
+    return ndis_mp_initialize(m);
+}
+int ndis_mp_readapt(struct ndis_miniport *m)
+{
+    if(!live(m) || m->state!=NDIS_MP_STOPPED || !m->halted || !m->admin_halted || m->team_member || m->virtual_adapter ||
+       !m->entry_done || m->lifecycle || m->control.live) return 0;
+    struct ndis_nt_runtime *nt=m->nt;struct ndis_channel *channel=m->channel;const struct ndis_mp_ops ops=m->ops;
+    const struct ndis_chars32 chars=m->chars;
+    const uint32_t generation=m->generation,wrapper=m->wrapper,adapter=m->adapter,config=m->config,scratch=m->scratch,
+                   control=m->control_buffer,driver=m->driver_object,unload=m->unload;
+    const unsigned raw_irq=m->raw_irq;struct ndis_binding *engine=m->engine;const bool netif=m->netif;
+    /* The channel's cursors (the netif's frames continue where they are)
+     * and the protocol-send arrays already in host pool are not the
+     * adapter's instance state. */
+    const uint32_t tx_consumed=m->tx_consumed,rx_published=m->rx_published;
+    uint32_t credit[NDIS_RING_SLOTS],arrays[NDIS_MP_PROTOCOL_SENDS];
+    memcpy(credit,m->rx_credit,sizeof(credit));
+    for(unsigned i=0;i<NDIS_MP_PROTOCOL_SENDS;i++) arrays[i]=m->ptx[i].array;
+    /* Map registers its MiniportHalt did not free go with the halted instance. */
+    if(!ndis_nt_dma_release_for(nt,adapter)) { ndis_mp_fault(m,"ndis-readapt-map-registers");return 0; }
+    memset(m,0,sizeof(*m));
+    m->tx_consumed=tx_consumed;m->rx_published=rx_published;memcpy(m->rx_credit,credit,sizeof(credit));
+    for(unsigned i=0;i<NDIS_MP_PROTOCOL_SENDS;i++) m->ptx[i].array=arrays[i];
+    m->nt=nt;m->channel=channel;m->ops=ops;m->chars=chars;m->generation=generation;m->wrapper=wrapper;m->adapter=adapter;
+    m->config=config;m->scratch=scratch;m->control_buffer=control;m->driver_object=driver;m->unload=unload;m->raw_irq=raw_irq;
+    m->engine=engine;m->engine_adapter=-1;m->netif=netif;m->serialized=true;
+    m->hold_initialize=true;m->entry_done=true;m->state=NDIS_MP_REGISTERED;
+    struct ndis_block32 block={0};block.filter[0]=adapter;
+    if(!wr(m,adapter,&block,sizeof(block))) { ndis_mp_fault(m,"ndis-readapt-block");return 0; }
+    record(m,"adapter-restarting");
     return ndis_mp_initialize(m);
 }
 int ndis_mp_netif_handover(struct ndis_miniport *from,struct ndis_miniport *to)

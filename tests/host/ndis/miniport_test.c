@@ -101,6 +101,14 @@ static int fake_file(void *ctx,const char *name,uint32_t offset,void *out,uint32
     if(bytes) { assert(offset<=length && bytes<=length-offset);memcpy(out,data+offset,bytes); }
     return 0;
 }
+/* fx-ndis round 32 (teams): a second adapter of the model driver (its
+ * MiniportInitialize, OIDs and sends answered for its own block) and the
+ * team IM model (r32_team.inc). */
+static struct ndis_upper r30u;
+static struct ndis_miniport *r32_member_mp;static uint32_t r32_member_context;
+static bool r32_team_execute(uint32_t fn,uint32_t *a,uint32_t *result);
+static struct ndis_miniport *r32_by_context(uint32_t context)
+{ return r32_member_mp && context && context==r32_member_context?r32_member_mp:&mp; }
 static uint32_t query_oid(const uint32_t *a)
 {
     uint32_t value=0,bytes=4;uint8_t data[256]={0};
@@ -116,12 +124,12 @@ static uint32_t query_oid(const uint32_t *a)
     case 0x1010c:value=0x8086;break;
     case 0x1010d:bytes=5;memcpy(data,"test",5);break;
     case 0x10110:bytes=2;data[1]=5;break;
-    case 0x01010101:case 0x01010102:bytes=6;data[0]=2;data[5]=7;break;
+    case 0x01010101:case 0x01010102:bytes=6;data[0]=2;data[5]=r32_by_context(a[0])==&mp?7:8;break;   /* round 32: its own MAC */
     default:break;
     }
     if(bytes==4) memcpy(data,&value,4);
     assert(bytes<=a[3] && wr(0,a[2],data,bytes) && wr(0,a[4],&bytes,4));
-    if(pending_oid) { assert(ndis_mp_oid_complete(&mp,false,NDIS_SUCCESS));return NDIS_PENDING; }
+    if(pending_oid) { assert(ndis_mp_oid_complete(r32_by_context(a[0]),false,NDIS_SUCCESS));return NDIS_PENDING; }
     return NDIS_SUCCESS;
 }
 /* fx-ndis round 30: the model IM driver's protocol and layered-miniport
@@ -140,22 +148,25 @@ static bool run_callback(void)
     }
     case INIT: {
         if(fail_initialize) { result=NDIS_FAILURE;break; }
-        uint32_t medium;assert(a[3]==1 && a[4]==mp.adapter && rd(0,a[2],&medium,4) && medium==0);
+        /* Round 32 (teams): a member's MiniportInitialize names its own block. */
+        struct ndis_miniport *im=a[4]==mp.adapter?&mp:ndis_upper_member_by_adapter(&r30u,a[4]);
+        uint32_t medium;assert(im && a[3]==1 && a[4]==im->adapter && rd(0,a[2],&medium,4) && medium==0);
         uint32_t selected=0;assert(wr(0,a[1],&selected,4));
         uint32_t context=ndis_nt_pool(&r,0,64,1);
+        if(im!=&mp) { r32_member_mp=im;r32_member_context=context; }
         if(mp.chars.major==3) {
-            uint32_t v[4]={mp.adapter,context,0xaabbcc01,5}; /* BOOLEAN is the low byte */
-            assert(!svc(NDIS_OP_NdisMSetAttributes,v,4) && mp.hang_seconds==2 && mp.serialized);
+            uint32_t v[4]={im->adapter,context,0xaabbcc01,5}; /* BOOLEAN is the low byte */
+            assert(!svc(NDIS_OP_NdisMSetAttributes,v,4) && im->hang_seconds==2 && im->serialized);
         } else {
-            uint32_t v[5]={mp.adapter,context,3,NDIS_BUS_MASTER|(deserialize?NDIS_DESERIALIZE:0),5};
-            assert(!svc(NDIS_OP_NdisMSetAttributesEx,v,5) && mp.hang_seconds==2);
+            uint32_t v[5]={im->adapter,context,3,NDIS_BUS_MASTER|(deserialize?NDIS_DESERIALIZE:0),5};
+            assert(!svc(NDIS_OP_NdisMSetAttributesEx,v,5) && im->hang_seconds==2);
         }
         /* A miniport that treats its optional control device as optional continues initialization. */
         uint32_t dev[6]={mp.wrapper,0x20d000,0x20d100,0x20d200,0x20d300,0x20d400},unchanged=0xa5a5a5a5;
         assert(wr(0,0x20d400,&unchanged,4));
         assert(svc(NDIS_OP_NdisMRegisterDevice,dev,6)==NDIS_NOT_SUPPORTED && mp.state!=NDIS_MP_FAILED);
         assert(rd(0,0x20d400,&unchanged,4) && unchanged==0xa5a5a5a5); /* no handle was produced */
-        uint32_t irq[7]={context,mp.adapter,11,11,1,1,0};assert(!svc(NDIS_OP_NdisMRegisterInterrupt,irq,7));break;
+        uint32_t irq[7]={context,im->adapter,im->raw_irq,im->raw_irq,1,1,0};assert(!svc(NDIS_OP_NdisMRegisterInterrupt,irq,7));break;
     }
     case QUERY:result=query_oid(a);break;
     case SET:assert(wr(0,a[4],a+3,4));break;
@@ -165,7 +176,7 @@ static bool run_callback(void)
             assert(a[2]==1 && rd(0,a[1],&packet,4));
             assert(wr(0,packet+100,&send_status,4));
         } else { assert(a[2]==0);result=send_status; }
-        if(inline_complete) assert(ndis_mp_send_complete(&mp,packet,NDIS_SUCCESS));break;
+        if(inline_complete) assert(ndis_mp_send_complete(r32_by_context(a[0]),packet,NDIS_SUCCESS));break;
     }
     case RETURN:assert(a[1]==rx_packet);returned++;break;
     case RESET:if(reset_async) result=NDIS_PENDING;else { uint32_t one=1;assert(wr(0,a[0],&one,4)); }break;
@@ -182,7 +193,7 @@ static bool run_callback(void)
         uint32_t pa[2];assert(rd(0,a[2],pa,8) && !pa[1]);allocated_physical=pa[0];break;
     }
     case HANG:case PNP:case SHUTDOWN:case ISR:case DPC:break;
-    default:assert(r30_execute(cq[i].fn,a,&result));
+    default:assert(r30_execute(cq[i].fn,a,&result) || r32_team_execute(cq[i].fn,a,&result));
     }
     assert(ndis_host_complete(&h,7,e.token,now/10));cq[i].value=result;cq[i].ready=true;return true;
 }
@@ -196,7 +207,7 @@ static void mp_setup(bool deserialized)
     memset(cq,0,sizeof(cq));memset(&ns,0,sizeof(ns));completed=returned=records=irqs=transferred=0;
     deserialize=deserialized;pending_oid=true;reset_async=inline_complete=false;send_status=NDIS_PENDING;
     struct ndis_mp_ops ops={0,mp_queue,mp_result,mp_irq,mp_link,mp_record};
-    struct ndis_service_ops so={0,fake_pci,fake_port,fake_mmio,fake_resources,fake_log,mp_refuse,fake_file,0,0,0,0,0};   /* round 31: no control-device services by default */
+    struct ndis_service_ops so={0,fake_pci,fake_port,fake_mmio,fake_resources,fake_log,mp_refuse,fake_file,0,0,0,0,0,0,0,0};   /* round 31: no control-device services by default */
     assert(ndis_channel_init(&channel,&shared,7,0,simple,simple,done));
     assert(ndis_mp_init(&mp,&r,&channel,&ops));mp.raw_irq=11;
     assert(ndis_services_init(&ns,&mp,&so,0x500000));
@@ -1338,6 +1349,29 @@ static void registry_services(void)
     uint16_t text16[5];assert(rd(0,buf+712,text16,10) && text16[0]=='C' && text16[3]==0xe9 && !text16[4]);
     assert(reg_query(buf,deep,"List",2,64,&result)==0 && rd(0,buf+700,v,12) && v[1]==7 && v[2]==10);
     uint32_t cafe;assert(reg_open(buf,root,"Caf\351",&cafe)==0 && reg_query(buf,cafe,"bin",2,64,&result)==0 && result==15);
+    {   /* fx-ndis round 32 (agent G): key objects for ObReferenceObjectByHandle (CM_KEY_BODY, ReactOS 0.4.15 cm.h),
+         * one reference per call, the handle's access; CmKeyObjectType is not exported (no pack driver imports it):
+         * any type pointer is another type; the body outlives ZwClose while referenced. */
+        const unsigned ob=117u,deref=46u;
+        uint32_t out=ndis_nt_pool(&r,0,16,11),object=0,again=0,info[2],body[6];
+        uint32_t ref[6]={cafe,0x20019,0,0,out,out+4};
+        assert(nt_op(ob,ref,6)==0 && rd(0,out,&object,4) && object && rd(0,out+4,info,8) && !info[0] && info[1]==0x20019);
+        assert(rd(0,object,body,24) && body[0]==0x6b793032u && !body[1] && !body[2] && body[3]==4 &&
+               body[4]==object+16 && body[5]==object+16);
+        assert(nt_op(ob,ref,6)==0 && rd(0,out,&again,4) && again==object);
+        ref[2]=0x5ff020;assert(nt_op(ob,ref,6)==0xc0000024u && rd(0,out,&again,4) && !again);   /* not its type */
+        ref[2]=0;
+        assert(nt_op(OP_ZW_CLOSE,&cafe,1)==0 && ndis_nt_allocation_at(&r,object));            /* still referenced */
+        assert(nt_op(ob,ref,6)==0xc0000008u);                                                  /* the handle is gone */
+        assert(nt_op(deref,&object,1)==1 && ndis_nt_allocation_at(&r,object));
+        assert(nt_op(deref,&object,1)==0 && !ndis_nt_allocation_at(&r,object));               /* the last reference */
+        /* Not referenced when its handle closes: the body goes with the handle. */
+        assert(reg_open(buf,root,"Caf\351",&cafe)==0);ref[0]=cafe;
+        assert(nt_op(ob,ref,6)==0 && rd(0,out,&object,4) && nt_op(deref,&object,1)==0 && ndis_nt_allocation_at(&r,object));
+        assert(nt_op(OP_ZW_CLOSE,&cafe,1)==0 && !ndis_nt_allocation_at(&r,object));
+        assert(reg_open(buf,root,"Caf\351",&cafe)==0);
+        puts("PASS round 32 key objects: ObReferenceObjectByHandle on a registry key handle, its type, ZwClose and the last reference");
+    }
     /* Buffer rules: below the fixed part, then cut data. */
     assert(reg_query(buf,root,"Text",2,11,&result)==0xc0000023u && result==22 && rd(0,buf+700,v,4) && v[0]==0xccccccccu);
     assert(reg_query(buf,root,"Text",2,16,&result)==0x80000005u && result==22 && rd(0,buf+700,v,12) && v[2]==10 &&
@@ -3124,6 +3158,7 @@ static void round28_bus(void)
            "to the bus removal and told to the host, a hang contained); round 30: eight children, past the old cap of four, "
            "in a table that grows with the bus's report\n");
 }
+#include "tests/host/ndis/r32_bus_tree.inc"   /* fx-ndis round 32: the devnode tree */
 static void round23_nt_services(void)
 {
     unsigned faults=0;
@@ -3136,6 +3171,8 @@ static void round23_nt_services(void)
     round26_host(&faults);
     round27_bus(&faults);
     round28_bus();
+    round32_bus_tree(&faults);
+    round32h_bus_walk();
     printf("PASS NT round 23 nvnetbus.sys: IoCreateDevice/IoDeleteDevice (deferred while referenced), IoAttachDeviceToDeviceStack/"
            "IoDetachDevice, IoGetAttachedDeviceReference, IofCallDriver into a driver's MajorFunction, PCI PDO START/QUERY_CAPABILITIES/"
            "power, PoRequestPowerIrp with PoCallDriver and the CompletionFunction, PoSetPowerState, device interfaces, "
@@ -3520,10 +3557,20 @@ static void round30_containment(void)
 }
 /* fx-ndis round 31 (lead decision 4): NdisMRegisterDevice and call 108. */
 #include "tests/host/ndis/r31_control_device.inc"
+/* fx-ndis round 32 (lead decision 2): pended IRPs, cancellation, overlapped I/O. */
+#include "tests/host/ndis/r32_control_device.inc"
+/* fx-ndis round 32 (teams, round 31 lead decision 1). */
+#include "tests/host/ndis/r32_team.inc"
+/* fx-ndis round 32 (agent H): team follow-ups. */
+#include "tests/host/ndis/r32h_team.inc"
+/* fx-ndis round 32 (agent G): system DMA and the NDIS 4.0 IM context switch. */
+#include "tests/host/ndis/r32_sysdma.inc"
 int main(void)
 {
-    round30_upper_edge();round30_containment();
+    round30_upper_edge();round30_containment();round32_team();round32h_member_keys();round32h_first_halt();round32h_member_dma_pdo();round32h_queue_callback();
     round31_register_device();round31_control_containment();
+    round32_pended_requests();round32_overlapped();round32_exit_and_containment();
+    round32_system_dma();
     legacy_registration();
     functional_admission();power_sleep_test(); census_resolution();refusal_paths();instance_names();configuration_values();configuration_subkeys();configuration_writes();irp_services();round21_nt_services();round22_nt_services();round23_nt_services();attribute_services();registry_services();shared_async();contiguous_services();wmi_services();per_packet_info();protocol_configuration();round30_component_views();round31_services();configuration_network_address();configuration_faults();original_package_services();list_time_work_services();file_and_packet_stack_services();shared_memory_growth();round19_services();
     mp_setup(false);uint8_t frame[60]={0};frame[12]=8;uint32_t token;

@@ -28,7 +28,7 @@ static uint32_t irq_save(void) { return 0x200; }
 static void irq_restore(uint32_t f) { assert(f==0x200); }
 #define P2V(p) ((void *)(uintptr_t)(p))
 #define V2P(p) ((uint32_t)(uintptr_t)(p))
-static struct ndis_native n,n2;
+static struct ndis_native n,n2,t;   /* t: round 32 team host */
 static struct ndis_channel_shared shared __attribute__((aligned(4096)));
 static struct task task,task2;
 static unsigned killed;static bool mask_success=true;
@@ -45,9 +45,9 @@ static struct pci_func pci={.vendor=0x8086,.device=0x100e,.irq_line=11,.irq_pin=
 static struct resource irq={.type=RES_IRQ,.start=11,.end=12,.generation=3,.state=RS_ACTIVE};
 static const char owner[]="fixture-ndis";
 static irq_chain_handler_t irq_handler;
-static bool masker(struct ndis_native *p,bool on) { assert(p==&n || p==&n2);(void)on;masks++;return mask_success; }
-static int source(struct ndis_native *p) { assert(p==&n || p==&n2);return device_pending; }
-static bool stop(struct ndis_native *p) { assert(p==&n || p==&n2);fences++;return false; }
+static bool masker(struct ndis_native *p,bool on) { assert(p==&n || p==&n2 || p==&t);(void)on;masks++;return mask_success; }
+static int source(struct ndis_native *p) { assert(p==&n || p==&n2 || p==&t);return device_pending; }
+static bool stop(struct ndis_native *p) { assert(p==&n || p==&n2 || p==&t);fences++;return false; }
 static const struct ndis_hardware q={.name="synthetic",
     .shared_mask=true,.config_write={[2]=1},.bar_bytes={[1]=32},.mask=masker,.cause=source,.stop=stop};
 const struct ndis_hardware *ndis_hardware_resources(const struct ntimage *i,const struct pci_func *p)
@@ -56,19 +56,33 @@ static struct pci_func bridge={.vendor=0x8086,.device=0x100e,.dev=0x1e,.header_t
 static unsigned pci_functions=1;
 unsigned pci_count(void) { return pci_functions; }
 const struct pci_func *pci_get(unsigned i) { assert(i<pci_functions);return i?&bridge:&pci; }
-bool pci_irq_routed(const struct pci_func *p) { return p==&pci; }
-bool registry_valid(int h,gen_t g) { return claim_live && h==2 && g==3; }
-const struct resource *registry_get(unsigned i) { assert(i==2);return &irq; }
-int registry_quarantine(int h,gen_t g) { assert(h==2 && g==3 && fences);claim_live=false;quarantines++;return 0; }
-int irq_chain_add(unsigned i,irq_chain_handler_t fn,const char *o) { assert(i==11 && o==owner);irq_handler=fn;return 0; }
+bool pci_irq_routed(const struct pci_func *p) { return p==&pci || p->dev>=4; }   /* round 32: team members at dev 4, 5 */
+/* Round 32 (teams): a member's own line 12, claim 5 generation 6. */
+static struct resource irq12={.type=RES_IRQ,.start=12,.end=13,.generation=6,.state=RS_ACTIVE};
+static bool line12_live=true;static irq_chain_handler_t irq12_handler;static unsigned resolved12,quarantines12,member_fences;
+bool registry_valid(int h,gen_t g) { return (claim_live && h==2 && g==3) || (line12_live && h==5 && g==6); }
+const struct resource *registry_get(unsigned i) { assert(i==2 || i==5);return i==2?&irq:&irq12; }
+int registry_quarantine(int h,gen_t g)
+{
+    if(h==5) { assert(g==6 && fences);line12_live=false;quarantines12++;return 0; }
+    assert(h==2 && g==3 && fences);claim_live=false;quarantines++;return 0;
+}
+int irq_chain_add(unsigned i,irq_chain_handler_t fn,const char *o)
+{ assert((i==11 || i==12) && o==owner);if(i==12) irq12_handler=fn;else irq_handler=fn;return 0; }
 int irq_chain_remove(unsigned i,irq_chain_handler_t fn,const char *o)
-{ assert(i==11 && o==owner && fn==irq_handler);detached++;irq_handler=0;return 0; }
-bool irq_chain_pending(unsigned i,int h,gen_t g,uint32_t t) { assert(i==11 && h==2 && g==3 && t && masks);return true; }
+{
+    if(i==12) { assert(o==owner && fn==irq12_handler);irq12_handler=0;return 0; }
+    assert(i==11 && o==owner && fn==irq_handler);detached++;irq_handler=0;return 0;
+}
+bool irq_chain_pending(unsigned i,int h,gen_t g,uint32_t t) { assert(((i==11 && h==2 && g==3) || (i==12 && h==5 && g==6)) && t && masks);return true; }
 static unsigned resolved;static bool resolved_recognized;
 bool irq_chain_resolve_pending(unsigned i,int h,gen_t g,uint32_t t,bool recognized)
-{ assert(i==11 && h==2 && g==3 && t);resolved++;resolved_recognized=recognized;return true; }
+{
+    if(i==12) { assert(h==5 && g==6 && t);resolved12++;return true; }
+    assert(i==11 && h==2 && g==3 && t);resolved++;resolved_recognized=recognized;return true;
+}
 bool ndis_pci_disable(const struct pci_func *p,uint16_t *a,uint16_t *b)
-{ assert(p==&n.pci || p==&n2.pci);*a=7;*b=0x400;return true; }
+{ assert(p==&n.pci || p==&n2.pci || p==&t.pci || p->dev>=4);if(p->dev>=4) member_fences++;*a=7;*b=0x400;return true; }
 bool ndis_user_image_owned(const struct ndis_user_memory *m) { return m && !m->retained; }
 bool ndis_user_mapping_owned(void *c,const struct ndis_host_map *m) { (void)c;(void)m;return true; }
 int ndis_user_mapping_apply(void *c,const struct ndis_host_map *m,bool on) { (void)c;(void)m;(void)on;return 0; }
@@ -83,6 +97,10 @@ bool task_alive(const struct task *t) { return t==&task || t==&task2; }
 void task_kill(struct task *t,int code)
 { assert(t==&task2 && !t->ndis_user_host && code==-1 && n2.retained && fences);t->state=T_ZOMBIE;killed++; }
 uint64_t ndis_execution_now(void) { return now; }
+/* fx-ndis round 32 (agent G): ndis_native_modules_load is reached (a held
+ * image refused before any image loads; the release wait sleeps). */
+void task_sleep_ms(uint32_t ms) { (void)ms; }
+void ntimage_user_platform(struct ntimage_platform *p,struct ndis_user_memory *m) { (void)p;(void)m;abort(); }
 bool as_range_ok(const struct aspace *a,uint32_t p,uint32_t b,bool write)
 { (void)a;(void)p;(void)b;(void)write;assert(0);return false; }
 int copy_user(void *d,const void *s,uint32_t b) { (void)d;(void)s;(void)b;assert(0);return -1; }
@@ -270,6 +288,26 @@ static bool has_value(struct ndis_native *h,const char *key,const char *name)
     for(unsigned i=0;ndis_native_config_value(h,i,&v);i++) if(!strcmp(v.key,key) && !strcmp(v.name,name)) return true;
     return false;
 }
+/* fx-ndis round 32 (agent H): a team member's own driver key ("@<bus>:<dev>.<fn>/adapter/")
+ * travels in the package's record beside the first adapter's values and comes back unchanged. */
+static struct ndis_native team_a,team_b;
+static void config_member_keys(void)
+{
+    const uint8_t seal[32]={12};uint8_t own[1024];size_t own_bytes=0;
+    char tag[16];static const struct pci_func f={.bus=0,.dev=0x0c,.fn=1};ndis_native_member_tag(&f,tag);
+    assert(!strcmp(tag,"@00:0c.1"));
+    assert(!ndis_native_config_write(&team_a,"adapter/","Speed",NDP_DWORD,4,copy_fill,"d\0\0\0"));
+    assert(!ndis_native_config_write(&team_a,"@00:0c.1/adapter/","Speed",NDP_DWORD,4,copy_fill,"\n\0\0\0"));
+    assert(!ndis_native_config_write(&team_a,"@00:0c.1/adapter/Ndi","Mode",NDP_DWORD,4,copy_fill,"\2\0\0\0"));
+    assert(team_a.config_sequence==3 && !team_a.config_bus_sequence && !team_a.config_component_sequence[0]);
+    assert(ndis_native_config_record_part(&team_a,NDIS_CONFIG_PART_OWN,seal,own,sizeof(own),&own_bytes));
+    part_count=0;assert(ndis_config_decode(own,own_bytes,seal,0,part_entry,0) && part_count==3);
+    assert(!strcmp(part_keys[1],"@00:0c.1/adapter/|Speed") && !strcmp(part_keys[2],"@00:0c.1/adapter/Ndi|Mode"));
+    assert(ndis_native_config_restore_part(&team_b,NDIS_CONFIG_PART_OWN,seal,own,own_bytes));
+    assert(has_value(&team_b,"adapter/","Speed") && has_value(&team_b,"@00:0c.1/adapter/","Speed") &&
+           has_value(&team_b,"@00:0c.1/adapter/Ndi","Mode") && team_b.config_sequence==3 && team_b.config_persisted==3);
+    puts("PASS round 32 member driver keys persist in the package record beside the first adapter's");
+}
 static void config_bus_part(void)
 {
     const uint8_t child_seal[32]={7},bus_seal[32]={8};uint8_t own[1024],bus[1024];size_t own_bytes=0,bus_bytes=0;
@@ -418,6 +456,7 @@ static void config_persistence(void)
     config_volatile_default();
     config_bus_part();
     config_component_part();
+    config_member_keys();
 }
 /* fx-ndis round 24 (lead decision 4): the PnP tree place of the function
  * (ReactOS IopGetParentIdPrefix, pcix PciQueryId). */
@@ -572,6 +611,150 @@ static void unload_sequence(void)
     puts("PASS round 25 unload: the unload handler with the DRIVER_OBJECT, then DllUnload in MiDereferenceImports order; "
          "a failure status or no DllUnload keeps the module and its imports; nothing at shutdown");
 }
+/* ---- fx-ndis round 32 (lead decision 4, hot binding) ----
+ * A host-test binding engine (no host memory is touched by these paths),
+ * protocol registrations entered directly, and a snapshot of the host so a
+ * contained hang's stop can be undone for the next case. */
+static char bind_fault_why[64];
+static int b_rw(void *c,uint32_t at,void *o,uint32_t n) { (void)c;(void)at;(void)o;(void)n;return 0; }
+static int b_w(void *c,uint32_t at,const void *i,uint32_t n) { (void)c;(void)at;(void)i;(void)n;return 0; }
+static uint32_t b_alloc(void *c,uint32_t n) { (void)c;(void)n;return 0; }
+static int b_free(void *c,uint32_t at) { (void)c;(void)at;return 1; }
+static uint64_t b_now(void *c) { (void)c;return now; }
+static bool b_exec(void *c,uint32_t f) { (void)c;(void)f;return true; }
+static int b_enqueue(void *c,enum ndis_host_kind k,uint32_t f,unsigned n,const uint32_t *a,uint32_t *t) { (void)c;(void)k;(void)f;(void)n;(void)a;(void)t;return 0; }
+static int b_result(void *c,uint32_t t,uint32_t *v) { (void)c;(void)t;(void)v;return 0; }
+static void b_fault(void *c,const char *w) { (void)c;snprintf(bind_fault_why,sizeof(bind_fault_why),"%s",w); }
+static uint32_t b_send(void *c,unsigned a,uint32_t p) { (void)c;(void)a;(void)p;return 0; }
+static uint32_t b_request(void *c,unsigned a,bool s,uint32_t o,uint32_t b,uint32_t n,uint32_t *d,uint32_t *x)
+{ (void)c;(void)a;(void)s;(void)o;(void)b;(void)n;(void)d;(void)x;return 0; }
+static uint32_t b_reset(void *c,unsigned a) { (void)c;(void)a;return 0; }
+static void b_returned(void *c,unsigned a,uint32_t p) { (void)c;(void)a;(void)p; }
+static int b_start(void *c,unsigned i,uint32_t x,uint32_t y,uint32_t z) { (void)c;(void)i;(void)x;(void)y;(void)z;return 0; }
+static int b_halt(void *c,unsigned i) { (void)c;(void)i;return 0; }
+static const struct ndis_bind_ops test_bind_ops={0,b_rw,b_w,b_alloc,b_free,b_now,b_exec,b_enqueue,b_result,b_fault,0,
+    b_send,b_request,b_reset,b_returned,b_start,b_halt,0x101f00,0x101f10,0x101f20,0x101f30,0x101f40};
+static void r32_protocol(unsigned slot,unsigned owner,unsigned bytes,uint32_t unload)
+{
+    struct ndis_bind_protocol *q=&n.binding.protocol[slot];
+    *q=(struct ndis_bind_protocol){.live=true,.owner=(uint8_t)owner,.chars_bytes=bytes,.im_driver=-1};
+    q->chars.major=bytes>=108?5:bytes>=76?4:3;q->chars.unload=unload;snprintf(q->name,sizeof(q->name),"P%u",slot);
+}
+static uint32_t driver_object_unload;
+static int object_read(void *c,uint32_t at,void *out,uint32_t bytes)
+{ (void)c;assert(at==0x57000+0x34 && bytes==4);memcpy(out,&driver_object_unload,4);return 1; }
+static struct ndis_native r32_saved;static struct ndis_channel_shared r32_shared;static irq_chain_handler_t r32_irq;
+static void r32_snapshot(void) { r32_saved=n;memcpy(&r32_shared,&shared,sizeof(shared));r32_irq=irq_handler; }
+static void r32_restore(void)
+{
+    assert(!ndis_host_live(&n.host));
+    n=r32_saved;memcpy(&shared,&r32_shared,sizeof(shared));irq_handler=r32_irq;claim_live=true;
+    n.host.image->quarantined=false;
+    for(unsigned i=0;i<n.module_count;i++) if(n.modules[i]) n.modules[i]->memory.retained=false;
+    assert(ndis_host_live(&n.host));
+}
+/* The P image (module 2) imports A (1), which imports B (0); the driver imports B. */
+static void r32_graph(void)
+{
+    assert(ndis_unload_walk_init(&n.unload_walk,3) && ndis_unload_walk_import(&n.unload_walk,3,0) &&
+           ndis_unload_walk_import(&n.unload_walk,2,1) && ndis_unload_walk_import(&n.unload_walk,1,0));
+    static struct ndis_native_module protocol_module;memset(&protocol_module,0,sizeof(protocol_module));
+    memset(unload_modules,0,sizeof(unload_modules));
+    strcpy(unload_modules[0].name,"B.SYS");strcpy(unload_modules[1].name,"A.SYS");strcpy(protocol_module.name,"P.SYS");
+    unload_modules[0].image.loaded=unload_modules[1].image.loaded=protocol_module.image.loaded=true;
+    n.modules[0]=&unload_modules[0];n.modules[1]=&unload_modules[1];n.modules[2]=&protocol_module;n.module_count=3;
+    n.module_unload[0]=0x101400;n.module_unload[1]=0x101300;n.module_unload[2]=0;n.unload_phase=0;
+    memset(&n.binding,0,sizeof(n.binding));assert(ndis_bind_init(&n.binding,&test_bind_ops));
+    memset(n.ndis.component,0,sizeof(n.ndis.component));n.ndis.component_count=1;
+    n.ndis.component[0]=(struct ndis_component){.entered=true,.unload=0x101500,.driver=0x56000};
+    for(unsigned c=0;c<NDIS_BIND_PROTOCOLS;c++) n.component_module[c]=-1;
+    n.component_module[0]=2;memset(&n.hot,0,sizeof(n.hot));
+}
+static void round32_unload(void)
+{
+    struct ndis_miniport saved=n.miniport;const enum task_state state=task.state;
+    /* Hot removal of component 0: ProtocolUnload, its DriverUnload, its leftover
+     * registration dropped, DllUnload of what only it imported (A), both images out. */
+    r32_graph();now=5000;
+    r32_protocol(0,1,108,0x101700);r32_protocol(1,0,108,0x101800);r32_protocol(2,1,56,0);
+    assert(ndis_native_component_remove(&n,1,now)==-EIO);                  /* no such component */
+    assert(ndis_native_component_remove(&n,0,now)==-EAGAIN && n.binding.protocol[0].unloading && !n.binding.protocol[1].unloading);
+    assert(ndis_native_component_remove(&n,0,now)==-EAGAIN && unload_answer(0,0)==0x101700);      /* ProtocolUnload, no arguments */
+    assert(ndis_native_component_remove(&n,0,now)==-EAGAIN && unload_answer(0,1)==(0x56000u^0x101500u));
+    assert(ndis_native_unload(&n,now)==-EIO || n.miniport.state!=NDIS_MP_STOPPED);  /* (a running miniport is not unloaded) */
+    assert(ndis_native_component_remove(&n,0,now)==-EAGAIN && !n.binding.protocol[0].live && !n.binding.protocol[2].live);
+    assert(n.binding.protocol[1].live && strstr(last_log,"left 2 registration(s)") && unload_answer(0,0)==0x101300);
+    /* The images leave only between two host calls (the host task blocked). */
+    task.state=T_READY;assert(ndis_native_component_remove(&n,0,now)==-EAGAIN && n.modules[2]);
+    task.state=T_BLOCKED;assert(!ndis_native_component_remove(&n,0,now) && strstr(last_log,"component 0 unloaded"));
+    assert(!n.modules[2] && !n.modules[1] && n.modules[0] && n.unload_walk.load_count[0]==1 && n.component_module[0]==-1);
+    assert(!n.ndis.component[0].entered && !n.ndis.component[0].driver && !n.hot.phase && !n.unload_walk.started);
+    /* Then the host's own unload: its own protocol's ProtocolUnload, the miniport's handler, B's DllUnload. */
+    n.miniport.state=NDIS_MP_STOPPED;n.miniport.halted=true;n.miniport.unload=0x101200;n.miniport.driver_object=0x55000;
+    assert(ndis_native_unload(&n,now)==-EAGAIN && unload_answer(0,0)==0x101800);
+    assert(ndis_native_unload(&n,now)==-EAGAIN && unload_answer(0,1)==(0x55000u^0x101200u));
+    assert(ndis_native_unload(&n,now)==-EAGAIN && unload_answer(0,0)==0x101400);
+    assert(!ndis_native_unload(&n,now) && n.unload_walk.unloaded[0] && !n.host.count);
+    /* The orderly unload of a component: ProtocolUnload of its protocols before its
+     * DriverUnload, which comes from its DRIVER_OBJECT when it registered no
+     * NdisMRegisterUnloadHandler routine; an NDIS 3.0 protocol has none. */
+    r32_graph();n.miniport.unload=0;n.module_unload[0]=n.module_unload[1]=0;
+    n.ndis.component[0]=(struct ndis_component){.entered=true,.driver=0x57000};
+    r32_protocol(0,1,76,0x101700);r32_protocol(1,1,56,0x101900);
+    driver_object_unload=0x101600;n.nt.ops.read=object_read;
+    assert(ndis_native_unload(&n,now)==-EAGAIN && unload_answer(0,0)==0x101700);
+    assert(ndis_native_unload(&n,now)==-EAGAIN && unload_answer(0,1)==(0x57000u^0x101600u));
+    assert(!ndis_native_unload(&n,now) && !n.host.count);
+    /* Its bindings still going: the unload waits for them, bounded. */
+    r32_graph();r32_protocol(0,1,108,0x101700);n.miniport.state=NDIS_MP_STOPPED;n.miniport.halted=true;n.miniport.unload=0;
+    n.binding.open[0]=(struct ndis_bind_open){.state=NDIS_OPEN_CLOSING,.protocol=0,.adapter=0};
+    assert(ndis_native_unload(&n,now)==-EAGAIN && !n.host.count && n.unload_waiting);
+    n.binding.open[0]=(struct ndis_bind_open){0};
+    assert(ndis_native_unload(&n,now)==-EAGAIN && unload_answer(0,0)==0x101700 && !n.unload_waiting);
+    assert(ndis_native_unload(&n,now)==-EAGAIN && unload_answer(0,1)==(0x56000u^0x101500u) && !ndis_native_unload(&n,now));
+    r32_graph();r32_protocol(0,1,108,0x101700);n.miniport.state=NDIS_MP_STOPPED;n.miniport.halted=true;
+    n.binding.open[0]=(struct ndis_bind_open){.state=NDIS_OPEN_OPEN,.protocol=0,.adapter=0};
+    r32_snapshot();
+    assert(ndis_native_unload(&n,now)==-EAGAIN);now+=NDIS_BIND_PENDING_US+NDIS_BIND_CALL_US;
+    assert(ndis_native_unload(&n,now)==-EIO && strstr(last_log,"reason=component-unbind-hang"));
+    r32_restore();
+    /* A removal in progress holds the driver's unload back. */
+    r32_graph();n.hot.phase=1;assert(ndis_native_unload(&n,now)==-EAGAIN && !n.host.count);n.hot.phase=0;
+    /* Containment, each stop undone for the next case: a ProtocolUnload that does not
+     * return (hot removal and orderly unload), bindings that never go. */
+    r32_graph();r32_protocol(0,1,108,0x101700);n.miniport.state=NDIS_MP_RUNNING;
+    r32_snapshot();
+    assert(ndis_native_component_remove(&n,0,now)==-EAGAIN && ndis_native_component_remove(&n,0,now)==-EAGAIN && n.host.count==1);
+    now+=NDIS_UNLOAD_BOUND_US-1;assert(ndis_native_component_remove(&n,0,now)==-EAGAIN);
+    now++;assert(ndis_native_component_remove(&n,0,now)==-EIO && !ndis_host_live(&n.host) && strstr(last_log,"reason=protocol-unload-hang"));
+    r32_restore();
+    r32_graph();r32_protocol(0,1,108,0x101700);n.miniport.state=NDIS_MP_STOPPED;n.miniport.halted=true;
+    r32_snapshot();
+    assert(ndis_native_unload(&n,now)==-EAGAIN && n.host.count==1);now+=NDIS_UNLOAD_BOUND_US;
+    assert(ndis_native_unload(&n,now)==-EIO && strstr(last_log,"reason=protocol-unload-hang"));
+    r32_restore();
+    r32_graph();r32_protocol(0,1,108,0x101700);n.miniport.state=NDIS_MP_RUNNING;
+    n.binding.open[0]=(struct ndis_bind_open){.state=NDIS_OPEN_OPEN,.protocol=0,.adapter=0,.unbinding=true};
+    n.binding.work[0]=(struct ndis_bind_work){.state=NDIS_BW_PENDED,.unbind=true,.protocol=0,.open=0};
+    r32_snapshot();
+    assert(ndis_native_component_remove(&n,0,now)==-EAGAIN && !n.host.count);
+    now+=NDIS_BIND_PENDING_US+NDIS_BIND_CALL_US-1;assert(ndis_native_component_remove(&n,0,now)==-EAGAIN);
+    now++;assert(ndis_native_component_remove(&n,0,now)==-EIO && strstr(last_log,"reason=component-unbind-hang"));
+    r32_restore();
+    /* A component whose DriverEntry failed: neither ProtocolUnload nor DriverUnload
+     * (what it registered goes with its code), its image's imports are released
+     * (A's DllUnload) and the images go, as MmUnloadSystemImage after a failed load. */
+    task.state=T_BLOCKED;r32_graph();n.ndis.component[0].entered=false;r32_protocol(0,1,108,0x101700);
+    assert(ndis_native_component_remove(&n,0,now)==-EAGAIN && unload_answer(0,0)==0x101300);
+    task.state=T_BLOCKED;                                                   /* the host task blocked again after the call */
+    assert(!ndis_native_component_remove(&n,0,now) && !n.host.count && !n.modules[2] && !n.modules[1] && !n.binding.protocol[0].live);
+    n.nt.ops.read=0;memset(&n.binding,0,sizeof(n.binding));memset(n.ndis.component,0,sizeof(n.ndis.component));n.ndis.component_count=0;
+    memset(n.modules,0,sizeof(n.modules));n.module_count=0;memset(n.module_unload,0,sizeof(n.module_unload));
+    memset(&n.unload_walk,0,sizeof(n.unload_walk));n.unload_phase=0;memset(&n.hot,0,sizeof(n.hot));n.miniport=saved;task.state=state;
+    puts("PASS round 32 ProtocolUnload and component removal: unbinds, ProtocolUnload (NDIS 4.0+), DriverUnload (handler or "
+         "DRIVER_OBJECT), leftovers dropped, DllUnload walk from its image, images unloaded; the host's own protocols "
+         "before the miniport's handler; protocol-unload and unbind hangs stop the host");
+}
 /* fx-ndis round 25: the bus model's host operations: a driver routine as a
  * PASSIVE lifecycle call with its arguments, its result by token, liveness,
  * and the fault stop. */
@@ -588,6 +771,10 @@ static void bus_ops(void)
     assert(!ops.call(ops.context,0x7000,0,0,&token));                                 /* not the host's code */
     puts("PASS round 25 bus operations: driver routines as PASSIVE lifecycle calls, results by token");
 }
+/* fx-ndis round 32 (teams, round 31 lead decision 1). */
+#include "tests/host/ndis/r32_team_native.inc"
+/* fx-ndis round 32 (agent G): images held by their device objects. */
+#include "tests/host/ndis/r32_held_images.inc"
 int main(void)
 {
     round10_glue();
@@ -640,6 +827,8 @@ int main(void)
     assert(ndis_host_complete(&n.host,7,event.token,0));
     interrupt_chain();
     unload_sequence();
+    round32_unload();
+    round32_held_images();
     bus_ops();
     uint8_t frame[60]={0};uint32_t token;assert(ndis_channel_send(&n.channel,frame,60,&token)==1);
     /* Round 25: the network stack's stop of a halted adapter (netif.c) runs
@@ -659,5 +848,6 @@ int main(void)
     assert(!ndis_native_bind(&n2,&task2,&image2,0,2,3,owner,7,0x200000,0x290000,4096,&shared,true));
     assert(n2.retained && killed==1 && wakes==before_wakes); /* no raw pre-attach wake, even for initial credits */
     assert(task2.state==T_ZOMBIE && !task2.ndis_user_host && adapters[1]==&n2);
+    round32_team_hardware(&image);
     puts("PASS native admission gate, registry IRQ->ISR->DPC->rearm, fence, TX cancellation and quarantine");fflush(stdout);return 0;
 }

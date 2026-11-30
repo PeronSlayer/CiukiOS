@@ -13,7 +13,8 @@ class MiniportTests(unittest.TestCase):
         binary = OUT / ('model-' + sanitizers.replace(',', '-'))
         sources = ['userhost', 'ntimage', 'nt_runtime', 'nt_services', 'exports',
                    'miniport', 'ndis_services', 'binding', 'upper', 'channel', 'packet_ring', 'activation', 'bus', 'pnp_resources',
-                   'control_device']   # fx-ndis round 31: call 108's request sequence
+                   'control_device',   # fx-ndis round 31: call 108's request sequence
+                   'sysdma']           # fx-ndis round 32 (agent G): system DMA
         subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
                         '-DCIUKI_NDIS_HOST_MODEL', '-fsanitize=' + sanitizers,
                         '-fno-sanitize-recover=all', '-ffunction-sections', '-fdata-sections',
@@ -25,15 +26,30 @@ class MiniportTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('PASS synthetic NDIS', result.stdout)
         self.assertIn('PASS NT round 26 bus-driver host', result.stdout)
+        self.assertIn('PASS round 32 key objects', result.stdout)   # fx-ndis round 32 (agent G)
+        self.assertIn('PASS NDIS round 32 system DMA and IM context switch', result.stdout)   # fx-ndis round 32 (agent G)
+        self.assertIn('PASS NT round 32 bus devnode tree', result.stdout)   # fx-ndis round 32: recursive buses
+        self.assertIn('PASS NT round 32 invalidated bus requeried alone', result.stdout)   # agent H
+        self.assertIn('PASS NT round 32 bus package added to a running bus', result.stdout)   # agent H
         # fx-ndis round 30 (ANS stage (a)): the upper edge and its containment.
         self.assertIn('PASS NDIS round 30 upper edge', result.stdout)
         self.assertIn('PASS NDIS round 30 upper-edge containment', result.stdout)
+        # fx-ndis round 32 (teams, round 31 lead decision 1).
+        self.assertIn('PASS NDIS round 32 teams', result.stdout)
+        self.assertIn('PASS NDIS round 32 member driver keys', result.stdout)   # agent H
+        self.assertIn('PASS NDIS round 32 first adapter halted alone', result.stdout)   # agent H
+        self.assertIn('PASS NDIS round 32 member map registers and PDO', result.stdout)   # agent H
+        self.assertIn('PASS NDIS round 32 NdisIMQueueMiniportCallback run in place', result.stdout)   # agent H
         # Round 30 (ANS stage (b)): a protocol package's own configuration views and wrapper.
         self.assertIn('PASS NDIS round 30 component views', result.stdout)
         self.assertIn('PASS NDIS round 31 component configuration', result.stdout)
         # fx-ndis round 31 (lead decision 4): NdisMRegisterDevice and call 108's requests.
         self.assertIn('PASS NDIS round 31 NdisMRegisterDevice', result.stdout)
         self.assertIn('PASS NDIS round 31 control-device containment', result.stdout)
+        # fx-ndis round 32 (lead decision 2): pended IRPs, cancellation, overlapped control I/O.
+        self.assertIn('PASS NDIS round 32 pended control IRPs', result.stdout)
+        self.assertIn('PASS NDIS round 32 overlapped control I/O', result.stdout)
+        self.assertIn('PASS NDIS round 32 IoCancelThreadIo and containment', result.stdout)
 
     def test_undefined(self): self.run_model('undefined')
     def test_sanitizers(self): self.run_model('address,undefined')
@@ -53,6 +69,22 @@ class MiniportTests(unittest.TestCase):
     def test_pnp_resources_undefined(self): self.pnp_resources('undefined')
     def test_pnp_resources_sanitizers(self): self.pnp_resources('address,undefined')
 
+    # fx-ndis round 32 (agent G): system DMA through the 8237A controllers.
+    def sysdma(self, sanitizers):
+        OUT.mkdir(parents=True, exist_ok=True)
+        binary = OUT / ('sysdma-' + sanitizers.replace(',', '-'))
+        subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                        '-fsanitize=' + sanitizers, '-fno-sanitize-recover=all', '-I.', '-Isrc/kernel/include',
+                        'src/kernel/ndis/sysdma.c', 'tests/host/ndis/sysdma_test.c',
+                        '-o', str(binary)], cwd=ROOT, check=True)
+        result = subprocess.run([binary], cwd=ROOT, capture_output=True, text=True, timeout=30,
+                                env=dict(os.environ, ASAN_OPTIONS='detect_leaks=1'))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('PASS round 32 system DMA', result.stdout)
+
+    def test_sysdma_undefined(self): self.sysdma('undefined')
+    def test_sysdma_sanitizers(self): self.sysdma('address,undefined')
+
     # fx-ndis round 29 (lead decision 1): the protocol / intermediate-driver binding engine.
     def binding(self, sanitizers):
         OUT.mkdir(parents=True, exist_ok=True)
@@ -65,7 +97,9 @@ class MiniportTests(unittest.TestCase):
                                 env=dict(os.environ, ASAN_OPTIONS='detect_leaks=1'))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         for line in ('PASS round 29 binding engine core', 'PASS round 29 pended binds',
-                     'PASS round 29 binding containment'):
+                     'PASS round 29 binding containment',
+                     # fx-ndis round 32 (decision 4, hot binding)
+                     'PASS round 32 adapter arrival binds every protocol', 'PASS round 32 protocol driver leaves'):
             self.assertIn(line, result.stdout)
 
     def test_binding_undefined(self): self.binding('undefined')

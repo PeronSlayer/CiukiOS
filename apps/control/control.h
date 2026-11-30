@@ -65,7 +65,9 @@ enum { CP_SETUP_TABS=8100, CP_SETUP_APPLY, CP_SETUP_REFRESH, CP_SETUP_PREV, CP_S
 #define CP_NETC_PREVIEW 1461
 #define CP_NETC_REMOVE 1462     /* which installed component */
 #define CP_NETC_CONFIRM 1463
-#define CP_NETC_LAST CP_NETC_CONFIRM
+#define CP_NETC_PROPERTIES 1464 /* fx-ndis round 32: which component's Properties */
+#define CP_NETC_BINDING 1465    /* fx-ndis round 32: which adapter's binding (the LAN connection's context) */
+#define CP_NETC_LAST CP_NETC_BINDING
 #define CP_STARTUP_LIST 1470
 #define CP_STARTUP_ENABLED 1471
 #define CP_STARTUP_REFRESH 1472
@@ -134,7 +136,11 @@ struct cp_font_entry {
 #define CP_VIRTUAL_ROWS 16u
 #define CP_TREE_VIRTUAL (-1000000)
 #define CP_TREE_MAX (2 + CIUKI_DEVICE_CLASSES + CIUKI_DEVICES_MAX + CP_CHILD_ROWS + CP_VIRTUAL_ROWS)
-struct cp_virtual_adapter { char guid[39], name[128], protocol[128], component[96]; uint32_t bound; };
+/* fx-ndis round 32: package (its protocol package), characteristics (its
+ * NCF_* bits: NCF_NOT_USER_REMOVABLE refuses Device Manager's Remove, as
+ * Windows does), notify (its protocol has a notify object to remove it). */
+struct cp_virtual_adapter { char guid[39], name[128], protocol[128], component[96]; uint32_t bound;
+                            char package[64]; uint32_t characteristics, notify; };
 #define CP_BOOT_MAX 128
 enum { CP_AREA_LABEL = 800, CP_AREA, CP_DEPTH_LABEL, CP_DEPTH, CP_APPLY, CP_MODE_NOTE,
        CP_REFRESH, CP_SUMMARY, CP_CONFIRM, CP_MODE_TIMER };
@@ -173,7 +179,13 @@ struct cp_menu_result { struct sh_folder_item entries[CP_MENU_MAX]; unsigned cou
 /* fx-ndis round 31: an installed network component (protocol or virtual
  * adapter package) as the Network control panel lists it. */
 #define CP_COMPONENTS 8u
-struct cp_netc_component { uint32_t kind; char id[96], name[128]; };
+/* fx-ndis round 32: package names the component's package, notify is set
+ * when it has a notify object (its Properties), class_name its setup class. */
+struct cp_netc_component { uint32_t kind; char id[96], name[128]; char package[64], class_name[32]; uint32_t notify; };
+/* fx-ndis round 32: an installed adapter package's binding for a
+ * component's Properties: its name and its "{GUID}" (package.h
+ * ndp_adapter_guid, the bind name its host and the notify run use). */
+struct cp_netc_adapter { char name[128], guid[40]; };
 struct cp_host {
     int (*user_begin)(void *,const struct users_request *);
     int (*user_poll)(void *,struct users_view *,int *);
@@ -232,6 +244,14 @@ struct cp_host {
     /* fx-ndis round 28: child non-zero removes the package installed on the
      * function's bus child device (a Device Manager child row). */
     int (*pack_remove)(void *, const struct ndp_device *, int child, char reason[160]);
+    /* fx-ndis round 32: optional; the same removal naming the package
+     * exactly (package.h struct ndp_removal_v2): package, a network
+     * component's package (Network panel; child its kind); else row, a
+     * devnode row a bus package drives (CIUKI_BUS_CHILD_BUS: the bus
+     * package installed on that devnode, matched by its IDs); else the
+     * package pack_remove selects for child. */
+    int (*pack_remove_exact)(void *, const struct ndp_device *, int child, const char *package,
+                             const struct ciuki_bus_child *row, char reason[160]);
     /* out: a struct dp_plan manifest (DP_MANIFEST_CAPACITY bytes, NDP v8). */
     int (*pack_details)(void *,const struct ndp_device *,struct ndp_manifest *);
     /* fx-ndis round 11: 1 when another package's DelService deleted the
@@ -250,6 +270,16 @@ struct cp_host {
     int (*pack_components)(void *,struct cp_netc_component *out,unsigned cap);
     /* The virtual adapters (count or -errno), at most cap. */
     int (*pack_virtual_adapters)(void *,struct cp_virtual_adapter *out,unsigned cap);
+    /* fx-ndis round 32: an installed component's reconfiguration by its
+     * notify object (verb DP_CONFIGURE_PROPERTIES: its Properties, target
+     * NULL; DP_CONFIGURE_DEINSTALL: the removal of the virtual adapter
+     * target, a GUID): 0 done, -EALREADY nothing changed, or -errno. */
+    int (*pack_configure)(void *,const char *package,unsigned verb,const char *target,char reason[160]);
+    /* fx-ndis round 32: optional; the installed adapter packages a
+     * component's Properties may be shown for: at most cap written to out
+     * (out may be NULL with cap 0); returns how many there are (round 32,
+     * agent I: all of them, even past cap, as snprintf counts), or -errno. */
+    int (*pack_adapters)(void *,struct cp_netc_adapter *out,unsigned cap);
     int (*pack_control)(void *,const struct ciuki_device_record *,int enabled);
     int (*load)(void *, char *text, size_t size, size_t *length); /* complete desktop.cfg; -1/errno on failure */
     int (*save)(void *, const char *text, size_t length);
@@ -566,6 +596,10 @@ struct cp_app {
     char pack_job_reason[160];
     struct ndp_device pack_device;
     int pack_remove_child;   /* fx-ndis round 28: the removal is a bus child's package */
+    /* fx-ndis round 32: the removal names a component's package, or the
+     * bus package of the devnode row copied in pack_child (pack_remove_row). */
+    char pack_remove_package[64];
+    int pack_remove_row;
     /* fx-ndis round 27: Install from a bus driver's child row: the child's
      * IDs (copied at the click) select its Net INF (pack_preview_child). */
     struct ciuki_bus_child pack_child;
@@ -579,6 +613,17 @@ struct cp_app {
     unsigned netc_count, netc_index;
     struct cp_netc_component netc_installed[CP_COMPONENTS];
     unsigned netc_installed_count, netc_remove;
+    /* fx-ndis round 32: the reconfiguration the worker runs (pack_removing
+     * 2): the package, DP_CONFIGURE_* verb and its target GUID. */
+    char pack_configure_package[64], pack_configure_target[40];
+    unsigned pack_configure_verb;
+    /* fx-ndis round 32: the component whose Properties wait for the
+     * binding's choice, and the adapters offered. */
+    unsigned netc_property, netc_adapter_count;
+    /* Round 32 (agent I): every installed adapter (malloc'ed, replaced at
+     * each Properties), and the first entry of the choice's current page. */
+    struct cp_netc_adapter *netc_adapters;
+    unsigned netc_page;
     struct desk_uninstall_entry uninstall[CP_PROGRAM_MAX];
     struct du_item uninstall_items[CP_PROGRAM_MAX];
     unsigned uninstall_count, uninstall_selected;
@@ -729,11 +774,17 @@ struct cp_app {
     struct ciuki_device_children *bus_children;
     unsigned bus_children_count;
     int selected_child;
+    int selected_virtual;          /* fx-ndis round 32: 1 + the selected virtual adapter row, 0 none */
     struct ciuki_bus_child *bus_child[CP_BUS_HOSTS];
     struct cp_virtual_adapter virtual_adapters[CP_VIRTUAL_ROWS];   /* fx-ndis round 31 */
     unsigned virtual_count;
     char virtual_names[CP_VIRTUAL_ROWS][160];
     char (*bus_child_name[CP_BUS_HOSTS])[200];
+    /* fx-ndis round 32: each devnode's parent (the children page's parent[]:
+     * the parent devnode's index, CIUKI_BUS_CHILD_ROOT below the function's
+     * bus), and the Device Manager view (0 by type, 1 by connection). */
+    uint32_t *bus_child_parent[CP_BUS_HOSTS];
+    int dm_by_connection;
     unsigned bus_child_count[CP_BUS_HOSTS],bus_child_capacity[CP_BUS_HOSTS];
     char driver_bound[CIUKI_DRIVERS_MAX][16], lease_range[CIUKI_LEASES_MAX][48], lease_gen[CIUKI_LEASES_MAX][16];
     char boot_text[CP_BOOT_MAX]; size_t boot_length;
@@ -899,5 +950,6 @@ void cp_pack_poll(struct cp_app *);
  * > Have Disk; Remove of an installed component). */
 void cp_netc_add(struct cp_app *);
 void cp_netc_remove(struct cp_app *);
+void cp_netc_properties(struct cp_app *);   /* fx-ndis round 32 */
 int cp_netc_available(const struct cp_app *);
 #endif

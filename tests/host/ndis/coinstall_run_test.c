@@ -6,6 +6,7 @@
 #include "apps/control/driver_pack.h"
 #include "apps/ndhelper/command.h"
 #include "apps/ndhelper/netcfg_list.h"
+#include "apps/control/netc_choice.h"
 #include "sdk/private/registry_protocol.h"
 #include <ciuki/sha256.h>
 #include <assert.h>
@@ -153,7 +154,7 @@ static void orchestration(void)
     struct ndp_manifest *m=&plan->manifest;
     for(unsigned i=0;i<m->file_count;i++) { const char *p=payload(m->files[i].name);m->files[i].bytes=(uint32_t)strlen(p);sha256(p,strlen(p),m->files[i].hash); }
     ndp_seal(m);assert(ndp_manifest_valid(m) && m->helper_count==3);
-    struct script s;struct dp_coinst_ops o={&s,request,extract,make_dir,remove_path,spawn,wait_child,kill_child,NULL,NULL};
+    struct script s;struct dp_coinst_ops o={&s,request,extract,make_dir,remove_path,spawn,wait_child,kill_child,NULL,NULL,NULL};
 #define RESET() do { memset(&s,0,sizeof(s));s.helpers=m->helper_count;memcpy(s.seal,m->seal,32); } while(0)
     /* Success: capture, files once each, helper, END; no ABORT. */
     RESET();
@@ -333,7 +334,7 @@ static void notify_object(void)
     assert(dp_netcfg_list(m,notify.records,3,text,64)==-E2BIG);
     free(l);checks++;
     /* The run: capture, private folder, list, the DLL, ndhelper notify, END; cleanup removes both files. */
-    struct script s;struct dp_coinst_ops o={&s,request,extract,make_dir,remove_path,spawn,wait_child,kill_child,n_installed,n_write};
+    struct script s;struct dp_coinst_ops o={&s,request,extract,make_dir,remove_path,spawn,wait_child,kill_child,n_installed,n_write,NULL};
 #define RESET() do { memset(&s,0,sizeof(s));s.helpers=m->helper_count;memcpy(s.seal,m->seal,32);notify.fail_write=0; } while(0)
     RESET();
     e=dp_coinstall(&o,plan,"/media/pack","/Users/Ann/Temp",reason);
@@ -362,9 +363,170 @@ static void notify_object(void)
     RESET();s.wait=-ECANCELED;assert(dp_notify_remove(&o,m,"/Users/Ann/Temp",reason)==-ECANCELED && strstr(reason,"removal was cancelled"));
     assert(!strcmp(s.log,"R57+ M L S W K w U D R59 "));
     RESET();assert(dp_notify_remove(&o,notify.records[0],"/Users/Ann/Temp",reason)==-EINVAL && !s.at);checks++;
+    /* fx-ndis round 32: the installed protocol with a virtual adapter its notify object installed in slot 0
+     * (ComponentId, DriverDesc and Characteristics in its "instance/{GUID}" record); the virtual package
+     * records its own Characteristics (NCF_NOT_USER_REMOVABLE, as ANSM2KXP.INF's 0x80a1). */
+    {
+        char slot0[39],number0[5],view[64];ndp_virtual_slot(m->package,0,slot0,number0);snprintf(view,sizeof(view),"instance/%s",slot0);
+        struct ndp_build b={0};assert(!ndp_build_load(&b,m));
+        const uint8_t chars[4]={0xa1,0x80,0,0};
+        assert(!ndp_build_put(&b,b.count,view,"",NDP_PRIVATE_KEY,NULL,0));
+        assert(!ndp_build_put(&b,b.count,view,"ComponentId",NDP_STRING,(const uint8_t *)"iansminiport",13));
+        assert(!ndp_build_put(&b,b.count,view,"DriverDesc",NDP_STRING,(const uint8_t *)"Team #1",8));
+        assert(!ndp_build_put(&b,b.count,view,"Characteristics",NDP_DWORD,chars,4));
+        struct ndp_manifest *installed=NULL;assert(!ndp_build_finish(&b,m,&installed));ndp_build_free(&b);
+        installed->tail.kind=m->tail.kind;ndp_seal(installed);
+        struct ndp_build vb={0};assert(!ndp_build_load(&vb,notify.records[1]));
+        assert(!ndp_build_put(&vb,vb.count,"adapter/","Characteristics",NDP_DWORD,chars,4));
+        struct ndp_manifest *virtual=NULL;assert(!ndp_build_finish(&vb,notify.records[1],&virtual));ndp_build_free(&vb);
+        virtual->tail.kind=NDP_KIND_VIRTUAL;
+        assert(dp_component_characteristics(virtual,1)==0x80a1 && dp_component_characteristics(notify.records[1],1)==1 &&
+               dp_component_characteristics(NULL,7)==7);
+        free(notify.records[1]);notify.records[1]=virtual;
+        /* The list from the installed record: slot 0 is an installed component (C), the others free slots (I). */
+        n=dp_netcfg_list(installed,notify.records,3,text,sizeof(text));assert(n>0);
+        l=calloc(1,sizeof(*l));assert(!ncx_list_parse(text,(size_t)n,l));
+        assert(l->count==4 && l->slots==NDP_VIRTUAL_SLOTS-1);
+        ncx_guid_format(&l->component[3].instance,guid);assert(!strcmp(guid,slot0));
+        assert(l->component[3].cls==NCX_CLASS_NET && !strcmp(l->component[3].id,"iansminiport") && !strcmp(l->component[3].display,"Team #1"));
+        assert(l->component[3].characteristics==0x80a1 && strstr(l->component[3].param_key,"\\0100") && !strcmp(l->component[3].devnode,"ROOT\\NET\\0000"));
+        assert(l->slot[0].characteristics==0x80a1 && strstr(l->slot[0].param_key,"\\0101"));
+        free(l);checks++;
+        /* Properties: the INF-only plan re-staged, the list from the installed record, ndhelper properties [adapter]. */
+        free(notify.records[2]);notify.records[2]=installed;   /* the store lists the installed protocol (freed below) */
+        char adapter[39];ndp_adapter_guid(&a1,adapter);
+        RESET();
+        e=dp_configure(&o,plan,"/media/pack","/Users/Ann/Temp",DP_CONFIGURE_PROPERTIES,adapter,reason);
+        if(e) fprintf(stderr,"properties run: %d %s log=%s\n",e,reason,s.log);
+        assert(!e && !strcmp(s.log,"R57+ M L XPRONtObj.dll S W R58 U U D "));
+        assert(!ndh_parse(s.command,&c) && c.notify==3 && !c.removal && !strcmp(c.target,adapter));
+        l=calloc(1,sizeof(*l));assert(!ncx_list_parse(notify.list,notify.list_bytes,l) && l->count==3 && !strcmp(l->component[2].display,"Team #1"));free(l);
+        /* Without an adapter context; the user cancels (status 4): nothing recorded, the capture aborted. */
+        RESET();assert(!dp_configure(&o,plan,"/media/pack","/Users/Ann/Temp",DP_CONFIGURE_PROPERTIES,NULL,reason));
+        assert(!ndh_parse(s.command,&c) && c.notify==3 && !c.target[0]);
+        RESET();s.status=4;
+        assert(dp_configure(&o,plan,"/media/pack","/Users/Ann/Temp",DP_CONFIGURE_PROPERTIES,NULL,reason)==-EALREADY);
+        assert(!strcmp(reason,"No change was made.") && !strcmp(s.log,"R57+ M L XPRONtObj.dll S W U U D R59 "));checks+=3;
+        /* Device Manager's removal of the virtual adapter: ndhelper deinstall GUID. */
+        RESET();assert(!dp_configure(&o,plan,"/media/pack","/Users/Ann/Temp",DP_CONFIGURE_DEINSTALL,slot0,reason));
+        assert(!ndh_parse(s.command,&c) && c.notify==4 && !strcmp(c.target,slot0));
+        /* Refusals: another verb, a removal without its component, a package without a notify object. */
+        RESET();assert(dp_configure(&o,plan,"/media/pack","/Users/Ann/Temp",1,NULL,reason)==-EINVAL && !s.at);
+        assert(dp_configure(&o,plan,"/media/pack","/Users/Ann/Temp",DP_CONFIGURE_DEINSTALL,NULL,reason)==-EINVAL && !s.at);
+        struct dp_plan *plain=calloc(1,sizeof(*plain));assert(plain);memcpy(&plain->manifest,notify.records[0],notify.records[0]->size);
+        assert(dp_configure(&o,plain,"/media/pack","/Users/Ann/Temp",DP_CONFIGURE_PROPERTIES,NULL,reason)==-EINVAL && !s.at);
+        free(plain);checks+=2;
+    }
 #undef RESET
     for(unsigned i=0;i<3;i++) free(notify.records[i]);
     free(plan);
+}
+/* fx-ndis round 32 (agent I): another installed component with its own
+ * notify object: listed with its class, its DLL verified from its store copy
+ * into its own subfolder and named by an N line for RaisePropertyUi. */
+static int sub_fail;
+static int make_dir_nested(void *ctx,const char *dir)
+{
+    struct script *s=ctx;size_t n=strlen(s->made);
+    if(n && !strncmp(dir,s->made,n) && dir[n]=='/') { note(s,"m ");s->dirs++;return sub_fail==1?-ENOSPC:0; }
+    return make_dir(ctx,dir);
+}
+static int extract_installed(void *ctx,const struct ndp_manifest *m,unsigned i,const char *dir,const char *name)
+{
+    struct script *s=ctx;
+    assert(i<m->file_count && !strcmp(m->package,"netclient-ciuki_client") && !strcmp(dir,"/Users/Ann/Temp/ndh10111213/c2"));
+    char text[96];snprintf(text,sizeof(text),"Y%s ",name);note(s,text);
+    return sub_fail==2?-EILSEQ:0;
+}
+static void other_component_run(void)
+{
+    struct dp_plan *plan=calloc(1,sizeof(*plan));assert(plan);char reason[160];
+    snprintf(protocol_input,sizeof(protocol_input),protocol_text,",N.files","PRONtObj.dll");
+    assert(!dp_parse_component_media(plan,"ansp.inf","iANSProtocol",2,0x0409u,NULL,0,protocol_fetch,NULL,reason));
+    struct ndp_manifest *m=&plan->manifest;
+    for(unsigned i=0;i<m->file_count;i++) { const char *q=m->files[i].name;m->files[i].bytes=(uint32_t)strlen(q);sha256(q,strlen(q),m->files[i].hash); }
+    ndp_seal(m);
+    /* The other component: a network client with the same notify DLL name (its own subfolder keeps them apart). */
+    struct ndp_manifest *client=malloc(m->size);assert(client);memcpy(client,m,m->size);
+    snprintf(client->package,sizeof(client->package),"netclient-ciuki_client");snprintf(client->hardware_id,sizeof(client->hardware_id),"ciuki_client");
+    snprintf(client->service,sizeof(client->service),"ModelClient");snprintf(client->class_name,sizeof(client->class_name),"%s",NDP_NETCLIENT_CLASS);
+    snprintf(client->name,sizeof(client->name),"Client for Model Networks");
+    const struct ndp_device a1={.bus=2,.slot=3,.vendor=0x8086,.device=0x100e,.sub_vendor=0x8086,.sub_device=0x001e,.revision=2};
+    notify.records[0]=record(NDP_KIND_MINIPORT,&a1,"PCI\\VEN_8086&DEV_100E","Intel(R) PRO/1000 MT","ndis5","ethernet");
+    notify.records[1]=client;
+    notify.records[2]=record(NDP_KIND_VIRTUAL,NULL,"iANSMiniport","Intel(R) ANS virtual adapter","ndis5","nolower");
+    notify.count=3;
+    /* The list: the protocol, the adapter, the client (C line 2), the virtual slots. */
+    static char text[NCX_LIST_MAX];int line_of[3];
+    int n=dp_netcfg_list_ex(m,notify.records,3,text,sizeof(text),line_of);assert(n>0);
+    assert(line_of[0]==1 && line_of[1]==2 && line_of[2]==-1);
+    struct ncx_list *l=calloc(1,sizeof(*l));assert(l && !ncx_list_parse(text,(size_t)n,l) && l->version==2 && l->count==3);
+    assert(l->component[0].cls==NCX_CLASS_NETTRANS && l->component[2].cls==NCX_CLASS_NETCLIENT && !strcmp(l->component[2].id,"ciuki_client"));
+    assert(!strcmp(l->component[2].param_key,"System\\CurrentControlSet\\Services\\ModelClient\\Parameters"));
+    char guid[39],ref[39];ndp_component_guid(client->package,ref);ncx_guid_format(&l->component[2].instance,guid);assert(!strcmp(guid,ref));
+    /* The protocol is never listed twice (its own installed record is skipped). */
+    struct ndp_manifest *self=malloc(m->size);assert(self);memcpy(self,m,m->size);
+    struct ndp_manifest *with_self[4]={notify.records[0],notify.records[1],notify.records[2],self};int line4[4];
+    n=dp_netcfg_list_ex(m,with_self,4,text,sizeof(text),line4);assert(n>0 && line4[3]==-1 && !ncx_list_parse(text,(size_t)n,l) && l->count==3);
+    free(self);checks+=2;
+    /* The run: the client's DLL into c2/, an N line, both removed after the helper. */
+    struct script s;
+    struct dp_coinst_ops o={&s,request,extract,make_dir_nested,remove_path,spawn,wait_child,kill_child,n_installed,n_write,extract_installed};
+#define RESET() do { memset(&s,0,sizeof(s));s.helpers=m->helper_count;memcpy(s.seal,m->seal,32);notify.fail_write=0;sub_fail=0; } while(0)
+    RESET();
+    int e=dp_coinstall(&o,plan,"/media/pack","/Users/Ann/Temp",reason);
+    if(e) fprintf(stderr,"other component run: %d %s log=%s\n",e,reason,s.log);
+    assert(!e && !strcmp(s.log,"R57+ M m YPRONtObj.dll L XPRONtObj.dll S W R58 U D U U D "));
+    assert(!ncx_list_parse(notify.list,notify.list_bytes,l) && l->notify[2].present && !l->notify[1].present && !l->notify[0].present);
+    assert(!strcmp(l->notify[2].dll,"C:\\Users\\Ann\\Temp\\ndh10111213\\c2\\PRONtObj.dll"));
+    ncx_guid_format(&l->notify[2].clsid,guid);assert(!strcmp(guid,"{B9849E51-3495-11D3-883A-0004AC066F24}"));checks++;
+    /* Its DLL cannot be verified, or its folder made: no N line, the run goes on, the folder removed. */
+    RESET();sub_fail=2;
+    assert(!dp_coinstall(&o,plan,"/media/pack","/Users/Ann/Temp",reason) && !strcmp(s.log,"R57+ M m YPRONtObj.dll L XPRONtObj.dll S W R58 D U U D "));
+    assert(!ncx_list_parse(notify.list,notify.list_bytes,l) && !l->notify[2].present && l->count==3);
+    RESET();sub_fail=1;
+    assert(!dp_coinstall(&o,plan,"/media/pack","/Users/Ann/Temp",reason) && !strcmp(s.log,"R57+ M m L XPRONtObj.dll S W R58 U U D "));
+    assert(!ncx_list_parse(notify.list,notify.list_bytes,l) && !l->notify[2].present);checks+=2;
+    /* Without the seam (an older caller): no N line, as round 31. */
+    struct dp_coinst_ops older=o;older.extract_installed=NULL;
+    RESET();assert(!dp_coinstall(&older,plan,"/media/pack","/Users/Ann/Temp",reason) && !strcmp(s.log,"R57+ M L XPRONtObj.dll S W R58 U U D "));
+    /* The helper fails: the client's copy is still removed. */
+    RESET();s.status=1;assert(dp_coinstall(&o,plan,"/media/pack","/Users/Ann/Temp",reason)==-EIO);
+    assert(!strcmp(s.log,"R57+ M m YPRONtObj.dll L XPRONtObj.dll S W U D U U D R59 "));checks+=2;
+#undef RESET
+    for(unsigned i=0;i<3;i++) free(notify.records[i]);
+    memset(&notify,0,sizeof(notify));
+    free(l);free(plan);
+}
+/* fx-ndis round 32 (agent I): the Network panel's paged choice (netc_choice.h) with model data: a
+ * protocol's bindings over seven installed adapters, then "All adapters" (entry 7), no bound of two. */
+static void choice_paging(void)
+{
+    unsigned page=0;const unsigned adapters=7,total=adapters+1;
+    assert(netc_shown(total)==2 && netc_more(total));
+    /* Each "More..." shows the next two entries; after the last page the first again. */
+    unsigned seen[8]={0};
+    for(unsigned round=0;round<4;round++) {
+        for(unsigned k=0;k<netc_shown(total);k++) seen[netc_entry(page,k,total)]++;
+        assert(netc_pick(&page,(int)netc_shown(total),total)==-2);
+    }
+    for(unsigned i=0;i<total;i++) assert(seen[i]==1);
+    assert(page==0);
+    /* Page 4 (entries 6 and 7): the second button is "All adapters"; Cancel and a closed box choose nothing. */
+    page=6;assert(netc_pick(&page,1,total)==7 && (unsigned)netc_pick(&page,0,total)==6);
+    assert(netc_pick(&page,3,total)==-1 && netc_pick(&page,-1,total)==-1 && page==6);
+    /* An odd count wraps: five entries, the third page shows entry 4 then entry 0. */
+    page=4;assert(netc_entry(page,0,5)==4 && netc_entry(page,1,5)==0 && netc_pick(&page,2,5)==-2 && page==1);
+    /* Three or fewer: every entry, no "More...", the next button is Cancel. */
+    for(unsigned n=1;n<=3;n++) {
+        page=0;assert(netc_shown(n)==n && !netc_more(n));
+        for(unsigned k=0;k<n;k++) assert(netc_pick(&page,(int)k,n)==(int)k);
+        assert(netc_pick(&page,(int)n,n)==-1);
+    }
+    /* Nothing to choose; a stale page past the end restarts at the first entry. */
+    page=0;assert(netc_pick(&page,0,0)==-1);
+    page=9;assert(netc_pick(&page,0,4)==0 && page==0);
+    checks+=6;
 }
 /* ---- verified extraction on the host file system ---- */
 static void write_file(const char *path,const char *text)
@@ -399,11 +561,65 @@ static void extraction(const char *temp)
     for(unsigned i=0;i<m->file_count;i++) { snprintf(path,sizeof(path),"%s/%s",root,plan->source[i]);unlink(path); }
     rmdir(root);free(plan);checks+=7;
 }
+/* fx-ndis round 32: an installed component re-staged from its store folder (dp_preview_installed). */
+static void write_bytes(const char *path,const void *data,size_t n)
+{ int fd=open(path,O_WRONLY|O_CREAT|O_TRUNC,0600);assert(fd>=0);assert(write(fd,data,n)==(ssize_t)n);close(fd); }
+static void restage(const char *temp)
+{
+    struct dp_plan *inf_only=calloc(1,sizeof(*inf_only)),*again=calloc(1,sizeof(*again));assert(inf_only && again);char reason[160];
+    snprintf(protocol_input,sizeof(protocol_input),protocol_text,",N.files","PRONtObj.dll");
+    assert(!dp_parse_component_media(inf_only,"ansp.inf","iANSProtocol",2,0x0409u,"D:\\ANS",0,protocol_fetch,NULL,reason));
+    struct ndp_manifest *m=&inf_only->manifest;
+    /* The store folder: the INF and a minimal PE driver (native subsystem) and the notify DLL, flat. */
+    char store[256],folder[300],path[400];snprintf(store,sizeof(store),"%s/store",temp);
+    assert(!strcmp(m->package,"ansp-iansprotocol"));snprintf(folder,sizeof(folder),"%s/%s",store,m->package);
+    assert(!mkdir(store,0700) && !mkdir(folder,0700));
+    uint8_t pe[64+94]={0};pe[0]='M';pe[1]='Z';pe[60]=64;memcpy(pe+64,"PE\0\0",4);pe[68]=0x4c;pe[69]=1;pe[64+24]=0x0b;pe[64+25]=1;pe[64+92]=1;
+    for(unsigned i=0;i<m->file_count;i++) {
+        const char *name=m->files[i].name;const void *data=name;size_t n=strlen(name);
+        if(!strcmp(name,"ansp.inf")) { data=protocol_input;n=strlen(protocol_input); }
+        else if(i==m->binary) { data=pe;n=sizeof(pe); }
+        snprintf(path,sizeof(path),"%s/%s",folder,name);write_bytes(path,data,n);
+        m->files[i].bytes=(uint32_t)n;sha256(data,n,m->files[i].hash);
+    }
+    ndp_seal(m);assert(ndp_manifest_valid(m));
+    /* The installed record: the same files; the re-staged INF-only record equals the one it was made from. */
+    int e=dp_preview_installed(again,store,m,reason);
+    if(e) fprintf(stderr,"restage: %d %s\n",e,reason);
+    assert(!e && !strcmp(again->root,folder) && !memcmp(again->manifest.seal,m->seal,32) && !strcmp(again->manifest.media,"D:\\ANS"));
+    for(unsigned i=0;i<m->file_count;i++) assert(!strcmp(again->source[i],m->files[i].name));
+    /* Round 32 (agent I): the notify DLL verified from the store copy into a private folder (RaisePropertyUi on
+     * another component); never over an existing name; a store file that changed is refused, nothing left. */
+    {
+        char priv[300],out[400],got[32]={0};snprintf(priv,sizeof(priv),"%s/private-i",temp);assert(!mkdir(priv,0700));
+        int dll=-1;for(unsigned i=0;i<m->file_count;i++) if(!strcmp(m->files[i].name,"PRONtObj.dll")) dll=(int)i;
+        assert(dll>=0 && !dp_extract_installed(m,(unsigned)dll,store,priv,"PRONtObj.dll"));
+        snprintf(out,sizeof(out),"%s/PRONtObj.dll",priv);int fd=open(out,O_RDONLY);
+        assert(fd>=0 && read(fd,got,sizeof(got))==12 && !memcmp(got,"PRONtObj.dll",12));close(fd);
+        assert(dp_extract_installed(m,(unsigned)dll,store,priv,"PRONtObj.dll")==-EEXIST);
+        assert(dp_extract_installed(m,m->file_count,store,priv,"x.dll")==-EINVAL && dp_extract_installed(m,(unsigned)dll,"relative",priv,"x.dll")==-EINVAL);
+        assert(dp_extract_installed(m,(unsigned)dll,store,priv,"a/b.dll")==-EINVAL);
+        struct ndp_manifest *wrong=malloc(m->size);assert(wrong);memcpy(wrong,m,m->size);wrong->files[dll].hash[0]^=1;
+        assert(dp_extract_installed(wrong,(unsigned)dll,store,priv,"bad.dll") && access((snprintf(out,sizeof(out),"%s/bad.dll",priv),out),F_OK));
+        snprintf(wrong->package,sizeof(wrong->package),"../x");assert(dp_extract_installed(wrong,(unsigned)dll,store,priv,"y.dll")==-EINVAL);
+        free(wrong);snprintf(out,sizeof(out),"%s/PRONtObj.dll",priv);unlink(out);rmdir(priv);checks+=5;
+    }
+    /* A changed store file, a device package, an unsafe store: refused. */
+    snprintf(path,sizeof(path),"%s/PRONtObj.dll",folder);write_bytes(path,"changed",7);
+    assert(dp_preview_installed(again,store,m,reason)==-EILSEQ && strstr(reason,"files changed"));
+    struct ndp_manifest *device=malloc(m->size);assert(device);memcpy(device,m,m->size);device->tail.kind=NDP_KIND_MINIPORT;
+    assert(dp_preview_installed(again,store,device,reason)==-EINVAL);
+    assert(dp_preview_installed(again,"relative",m,reason)==-EINVAL);
+    for(unsigned i=0;i<m->file_count;i++) { snprintf(path,sizeof(path),"%s/%s",folder,m->files[i].name);unlink(path); }
+    rmdir(folder);rmdir(store);free(device);free(again);free(inf_only);checks+=4;
+}
 int main(int argc,char **argv)
 {
     assert(argc==2);
-    command_line();orchestration();notify_object();extraction(argv[1]);
+    command_line();orchestration();notify_object();other_component_run();choice_paging();extraction(argv[1]);restage(argv[1]);
+    printf("PASS fx-ndis round 32 another component's notify object listed (N line, verified copy in its own folder), paged binding choice\n");
     printf("PASS fx-ndis round 31 notify object run: importer, component list, notify/unnotify\n");
+    printf("PASS fx-ndis round 32 reconfiguration run: installed virtual adapters listed, properties and deinstall verbs, cancel without change\n");
     printf("PASS fx-ndis round 13 co-installer run: command line, Win32 paths, capture/helper/END order and every abort, verified extraction checks=%u\n",checks);
     return 0;
 }

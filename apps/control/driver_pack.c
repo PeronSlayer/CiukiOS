@@ -81,6 +81,8 @@ struct parser {
      * Characteristics (NCF_*). */
     const char *component;
     uint32_t characteristics;
+    /* Round 32: 1 NetTrans, 2 NetClient, 3 NetService (a component that is
+     * not an adapter: NDP_KIND_PROTOCOL with its own class recorded); 0 Net. */
     int nettrans;
     int notify_companion;   /* round 31: the notify DLL came from the INF's folder */
 };
@@ -1451,7 +1453,8 @@ static int service(struct parser *p,struct document *d,char **v,int n)
     struct ndp_manifest *m=&p->plan->manifest; uint32_t flags;
     /* Round 30: a protocol's service is not a device's function driver:
      * its AddService need not carry SPSVCINST_ASSOCSERVICE (ANSP2KXP.INF:
-     * "AddService = iANSProtocol, 0, ..."); Ndi\\Service names it. */
+     * "AddService = iANSProtocol, 0, ..."); Ndi\\Service names it. Round
+     * 32: the same for a client's or a service's own service. */
     int protocol=p->nettrans;
     if((n!=3 && n!=4) || number(v[1],&flags) || (protocol?(flags&~3u)!=0:flags!=2) || !ndp_component(v[0]) || m->service[0]) return fail(p,_("Exactly one associated miniport service is required."));
     copy(m->service,sizeof(m->service),v[0]);
@@ -1719,10 +1722,27 @@ static int coinstallers(struct parser *p,struct document *d)
  * page requires the INF to copy the DLL; an INF that leaves it to the
  * vendor's own setup program (Intel's ANSP2KXP.INF: PRONtObj.dll, copied by
  * the PROSet installer) gets it from the INF's folder, copied to the system
- * directory as that program copies it. */
+ * directory as that program copies it.
+ *
+ * fx-ndis round 32 (lead decision 1, driver rule 2: copy the vendor's
+ * working sequence): this copy is the step of Intel's PROSet II setup it
+ * replaces. ANSP2KXP.INF (Revision 7, (c) 1999-2004) names ComponentDll
+ * "PRONtObj.dll" (lines 63 and 118 of the pack's Driver/D copy) but its
+ * CopyFiles sections copy only ianswxp.sys/iansw2k.sys and iansmsg.dll to
+ * DIRID 12 (its [iANSProtocol.ndi.CopyFiles.*] and [DestinationDirs]),
+ * and its [SourceDisksFiles] does not list the DLL; PRONtObj.dll's own
+ * version resource reads ProductName "Intel(R) PROSet II", Comments
+ * "Configures and tests Intel(R) Virtual Network adapters." and names
+ * PROSETP.CPL/PROSETP.DLL, the PROSet package that installs it beside them
+ * in the system directory (the bare ComponentDll name is resolved there,
+ * Microsoft "Adding Registry Values for a Notify Object"). The pack holds
+ * the DLL next to the INF (Driver/D/PRONtObj.dll) with PROSet's
+ * uninstaller (PROUnstl.exe) but not the PROSet setup itself. */
 static int notify_object(struct parser *p)
 {
     struct dp_plan *plan=p->plan;struct ndp_manifest *m=&plan->manifest;
+    /* Round 32: protocols, clients and services alike ("Notify Objects
+     * for Network Components": "network protocols, clients and services"). */
     if(!p->component || !p->nettrans) return 0;
     const struct ndp_entry *clsid=NULL,*dll=NULL;
     for(unsigned i=0;i<p->build.count;i++) {
@@ -1813,13 +1833,17 @@ static int inf_class(struct parser *p,struct document *d,const char *class_name,
 {
     char guid[96];int has_guid=!expanded_value(d,"Version","ClassGUID",guid,sizeof(guid)); /* l10n-ignore: INF keywords */
     memset(m->class_name,0,sizeof(m->class_name));memset(m->class_guid,0,sizeof(m->class_guid));
-    /* Round 30 (stage (b)): the network protocol class (ANSP2KXP.INF). */
+    /* Round 30 (stage (b)): the network protocol class (ANSP2KXP.INF).
+     * Round 32: the client and service classes too (devguid.h). */
     if(p->nettrans) {
-        if(has_guid && (guid_text(guid,m->class_guid) || strcmp(m->class_guid,NDP_NETTRANS_CLASS_GUID)))
+        static const char *const names[]={NDP_NETTRANS_CLASS,NDP_NETCLIENT_CLASS,NDP_NETSERVICE_CLASS};
+        static const char *const guids[]={NDP_NETTRANS_CLASS_GUID,NDP_NETCLIENT_CLASS_GUID,NDP_NETSERVICE_CLASS_GUID};
+        const unsigned k=(unsigned)p->nettrans-1u;
+        if(has_guid && (guid_text(guid,m->class_guid) || strcmp(m->class_guid,guids[k])))
             return fail(p,_("Invalid setup class name or GUID."));
         memset(m->class_guid,0,sizeof(m->class_guid));
-        memcpy(m->class_name,NDP_NETTRANS_CLASS,sizeof(NDP_NETTRANS_CLASS));
-        memcpy(m->class_guid,NDP_NETTRANS_CLASS_GUID,sizeof(NDP_NETTRANS_CLASS_GUID));
+        memcpy(m->class_name,names[k],strlen(names[k])+1);
+        memcpy(m->class_guid,guids[k],strlen(guids[k])+1);
         return 0;
     }
     if(net) {
@@ -1834,6 +1858,15 @@ static int inf_class(struct parser *p,struct document *d,const char *class_name,
         snprintf(guid,sizeof(guid),"%s","{4D36E97D-E325-11CE-BFC1-08002BE10318}");
     }
     if(guid_text(guid,m->class_guid) || !ndp_class_name_valid(m->class_name)) return fail(p,_("Invalid setup class name or GUID."));
+    /* fx-ndis round 32: the class GUID names the class (SetupDiGetINFClass
+     * returns it; devguid.h fixes the system classes' GUIDs): System is
+     * {4D36E97D-...}, and a network class's GUID is never a bus driver's
+     * class (now that a bus INF may install on a child row). */
+    static const char *const network[]={NDP_NET_CLASS_GUID,NDP_NETTRANS_CLASS_GUID,NDP_NETCLIENT_CLASS_GUID,NDP_NETSERVICE_CLASS_GUID};
+    if(equal(class_name,"System") && strcmp(m->class_guid,"{4D36E97D-E325-11CE-BFC1-08002BE10318}")) /* l10n-ignore: INF keywords */
+        return fail(p,_("Invalid setup class name or GUID."));
+    for(unsigned i=0;i<sizeof(network)/sizeof(network[0]);i++)
+        if(!strcmp(m->class_guid,network[i])) return fail(p,_("Invalid setup class name or GUID."));
     return 0;
 }
 /* fx-ndis round 27 (lead decision 1): the INF's [ClassInstall32] section,
@@ -1916,6 +1949,76 @@ static int class_install(struct parser *p,struct document *d,const char *class_n
  * Key") and that service is the one its Services section adds; both name
  * their binding interfaces (Ndi\\Interfaces UpperRange and LowerRange,
  * "Specifying Binding Interfaces"). */
+/* fx-ndis round 32: a Windows 4 network component INF without an NT install
+ * (Windows 98 SE netcli.inf, netservr.inf, nettrans.inf, ndscli.inf): its
+ * Windows 98 install loads virtual device drivers, named by the DeviceVxDs
+ * value of its driver key or the StaticVxD value of a Services\VxD key
+ * (Windows 98 Resource Kit, "Windows 98 INF Files": the AddReg entries of
+ * the Ndi\Install section the model's Ndi key names; Windows 98 SE
+ * netcli.inf [VREDIR.AddReg] "HKR,,DeviceVxDs,,vredir.vxd"). CiukiOS does not
+ * load VxDs (the LE VxD loader is a carried item), so the refusal names the
+ * driver. The sections are read as Windows 98's SetupX reads them: the
+ * model's install section, its AddReg sections, the install section an
+ * "HKR,Ndi\Install" value names, and theirs (at most 24 sections). */
+static void win9x_component(struct parser *p,struct document *d)
+{
+    INF_SCRATCH();if(!scratch) return;
+    enum { MAX_SECTIONS=24 };
+    char queue[MAX_SECTIONS][96],vxd[96]="",copied[96]="";unsigned count=0;
+    const struct ndp_manifest *m=&p->plan->manifest;
+    char *line=malloc(d->line);
+    if(!line) { *d->oom=1;return; }
+    if(copy(queue[count],sizeof(queue[0]),m->install)) { free(line);return; }
+    count++;
+    for(unsigned at=0;at<count && !vxd[0];at++) {
+        for(unsigned i=0;i<d->count && !vxd[0];i++) {
+            if(!equal(d->rows[i].section,queue[at]) || row_text(d,i,scratch->a)) continue;
+            char *parts[16],*eq=strchr(scratch->a,'=');
+            if(eq) {
+                /* A directive: AddReg lists the sections to read. */
+                *eq=0;char *key=trim(scratch->a);
+                /* A VxD the install copies names the driver when no value
+                 * does (nettrans.inf MSTCP: its DeviceVxDs is written by
+                 * its NdiInstaller DLL, mstcp.dll, not by an AddReg entry). */
+                if(equal(key,"CopyFiles") && !copied[0]) { /* l10n-ignore: INF keywords */
+                    int n=fields(d,eq+1,scratch->b,parts,16);
+                    for(int k=0;k<n && !copied[0];k++) {
+                        if(*parts[k]=='@') { const char *x=strrchr(parts[k],'.');if(x && (equal(x,".vxd") || equal(x,".386"))) (void)copy(copied,sizeof(copied),parts[k]+1);continue; }
+                        for(unsigned r=0;r<d->count && !copied[0];r++) {
+                            if(!equal(d->rows[r].section,parts[k]) || oversized(d,d->rows[r].text) || ansi_text(d,d->rows[r].text,line,d->line)) continue;
+                            char *comma=strchr(line,',');if(comma) *comma=0;
+                            char *name=trim(line);const char *x=strrchr(name,'.');
+                            if(x && (equal(x,".vxd") || equal(x,".386"))) (void)copy(copied,sizeof(copied),name);
+                        }
+                    }
+                    continue;
+                }
+                if(!equal(key,"AddReg")) continue; /* l10n-ignore: INF keywords */
+                int n=fields(d,eq+1,scratch->b,parts,16);
+                for(int k=0;k<n && count<MAX_SECTIONS;k++) {
+                    int seen=0;for(unsigned q=0;q<count;q++) if(equal(queue[q],parts[k])) seen=1;
+                    if(!seen && *parts[k] && !copy(queue[count],sizeof(queue[0]),parts[k])) count++;
+                }
+                continue;
+            }
+            /* An AddReg entry: root, subkey, value name, flags, value. */
+            int n=fields(d,scratch->a,scratch->b,parts,16);
+            if(n<5) continue;
+            if(equal(parts[1],"Ndi\\Install") && !*parts[2] && *parts[4] && count<MAX_SECTIONS) { /* l10n-ignore: INF keywords */
+                int seen=0;for(unsigned q=0;q<count;q++) if(equal(queue[q],parts[4])) seen=1;
+                if(!seen && !copy(queue[count],sizeof(queue[0]),parts[4])) count++;
+            } else if((equal(parts[2],"DeviceVxDs") || equal(parts[2],"StaticVxD")) && *parts[4]) /* l10n-ignore: INF keywords */
+                (void)copy(vxd,sizeof(vxd),parts[4]);
+        }
+    }
+    free(line);
+    if(!vxd[0] && copied[0]) memcpy(vxd,copied,sizeof(vxd));
+    if(!vxd[0]) return;
+    /* DeviceVxDs may list several, comma-separated: the first names it. */
+    char *comma=strchr(vxd,',');if(comma) *comma=0;
+    snprintf(p->reason,160,_("%.60s is a Windows 98 network component: its driver %.40s is a virtual device driver (VxD), which CiukiOS does not load."),
+             m->name[0]?m->name:m->hardware_id,trim(vxd));
+}
 static int component_check(struct parser *p,const struct ndp_manifest *m)
 {
     char upper[256],lower[256],service[64]="";
@@ -1929,7 +2032,7 @@ static int component_check(struct parser *p,const struct ndp_manifest *m)
             if(ndp_value_at(m,i,&v) && v.type==NDP_STRING && equal(v.key,"adapter/Ndi") && equal(v.name,"Service") && /* l10n-ignore: INF keywords */
                v.bytes && v.bytes<=sizeof(service) && !v.data[v.bytes-1]) memcpy(service,v.data,v.bytes);
         }
-        if(!equal(service,m->service)) return fail(p,_("The protocol's Ndi Service is not the service its INF adds."));
+        if(!equal(service,m->service)) return fail(p,_("The component's Ndi Service is not the service its INF adds."));
     }
     return 0;
 }
@@ -1984,20 +2087,38 @@ static int parse_once(struct dp_plan *plan,const char *inf,const struct ndp_devi
     net=equal(class_name,"Net"); /* l10n-ignore: INF keywords */
     /* Round 30 (stage (b)): a component without a device is a NetTrans
      * protocol or a virtual Net adapter, NT install only (a Windows 98
-     * protocol is a VxD). */
+     * protocol is a VxD). Round 32: also a NetClient or NetService
+     * component, as the network class installer installs all four. */
     if(component) {
-        p->nettrans=equal(class_name,"NetTrans"); /* l10n-ignore: INF keywords */
-        if(!net && !p->nettrans) { fail(p,_("Only NetTrans protocols and virtual Net adapters install without a device."));goto done; }
+        p->nettrans=equal(class_name,"NetTrans")?1:equal(class_name,"NetClient")?2:equal(class_name,"NetService")?3:0; /* l10n-ignore: INF keywords */
+        if(!net && !p->nettrans) { fail(p,_("Only network protocols, clients, services and virtual Net adapters install without a device."));goto done; }
         p->force_nt=1;
     } else
-    if(!net && (child_hardware || (!equal(class_name,"System") && !class_install_section(d)))) { /* l10n-ignore: INF keywords */
+    /* fx-ndis round 32: a child device's bus driver INF (System class, or
+     * its own setup class) installs on that devnode as on a function: the
+     * devnode's function driver (agent C's devnode tree; Microsoft "Device
+     * Tree": a bus driver's child PDO gets its own FDO, which may itself be
+     * a bus driver). */
+    if(!net && !equal(class_name,"System") && !class_install_section(d)) { /* l10n-ignore: INF keywords */
         fail(p,_("Only Net-class packages with an explicit NT installation are eligible."));goto done;
     }
     if(!net && !component) { p->bus=1;p->force_nt=1; }
     p->win4=!equal(signature,"$Windows NT$"); /* l10n-ignore: INF keywords */
     if(copy(m->inf,sizeof(m->inf),inf) || expanded_value(d,"Version","Provider",m->provider,sizeof(m->provider)) || /* l10n-ignore: INF keywords */
-       expanded_value(d,"Version","DriverVer",m->driver_version,sizeof(m->driver_version))) { fail(p,_("Missing or oversized driver metadata.")); goto done; } /* l10n-ignore: INF keywords */
-    if(select_model(p,d,minor) || coinstallers(p,d) || walk(p,d,m->install,"adapter/",0) ||
+       expanded_value(d,"Version","DriverVer",m->driver_version,sizeof(m->driver_version))) { /* l10n-ignore: INF keywords */
+        fail(p,_("Missing or oversized driver metadata."));
+        /* Round 32: Windows 98's own component INFs carry no DriverVer
+         * (Windows 98 SE netcli.inf, nettrans.inf); the reason that matters
+         * is the one their install gives. */
+        if(component && p->win4 && select_model(p,d,minor) && !p->nt_alternative && m->install[0]) win9x_component(p,d);
+        goto done;
+    }
+    if(select_model(p,d,minor)) {
+        /* Round 32: a Windows 98-only network component names its VxD. */
+        if(component && p->win4 && !p->nt_alternative && m->install[0]) win9x_component(p,d);
+        goto done;
+    }
+    if(coinstallers(p,d) || walk(p,d,m->install,"adapter/",0) ||
        (p->win9x?(ndi_install(p,d) || win9x_miniport(p)):walk(p,d,m->services,"service/",1)) || !m->service[0] || defaults(p) || notify_object(p) || helpers(p)) goto done;
     for(unsigned i=0;i<p->deleted_count;i++) if(equal(p->deleted[i],m->service)) {
         fail(p,_("DelService would delete the package's own miniport service."));goto done;
@@ -2008,15 +2129,39 @@ static int parse_once(struct dp_plan *plan,const char *inf,const struct ndp_devi
     copy(m->reason,sizeof(m->reason),NDP_DISABLED);
     /* Round 27 (lead decisions 1 and 5): the INF's setup class, recorded
      * as the devnode's Class/ClassGUID, and its class installation. */
-    if(inf_class(p,d,class_name,net,m) || (p->bus && !child_hardware && class_install(p,d,class_name))) goto done;
+    if(inf_class(p,d,class_name,net,m) || (p->bus && class_install(p,d,class_name))) goto done;
+    /* fx-ndis round 32: a component's driver key holds its Characteristics
+     * (REG_DWORD), as the network class installer writes it (ReactOS 0.4.15
+     * dll/win32/netcfgx/installer.c InstallNetDevice: "Characteristics"
+     * from the DDInstall section): NetCfg and Device Manager read
+     * NCF_NOT_USER_REMOVABLE and NCF_HIDDEN there. An INF value of its own
+     * stands (none of the pack's does). */
+    if(component && !find_param(&p->build,"adapter/","Characteristics")) { /* l10n-ignore: INF keywords */
+        char number[16];snprintf(number,sizeof(number),"%u",p->characteristics);
+        char *v[]={"HKR","","Characteristics","65537",number}; /* l10n-ignore: INF keywords */
+        if(parameter(p,"adapter/",v,5)) goto done;
+    }
     /* NDP v8/v9: the values and effects become the record's tail. */
     {
         int e=ndp_build_finish_into(&p->build,m,DP_MANIFEST_CAPACITY);
         if(e) { build_failed(p,e);result=e==-ENOMEM?-ENOMEM:-EINVAL;goto done; }
     }
     /* Round 26: the package's kind (the tail header ndp_build_finish_into wrote). */
-    m->tail.kind=component?(p->nettrans?NDP_KIND_PROTOCOL:NDP_KIND_VIRTUAL):child_hardware?NDP_KIND_CHILD:p->bus?NDP_KIND_BUS:NDP_KIND_MINIPORT;
-    if(m->tail.kind==NDP_KIND_CHILD && !ndp_child_id(m->hardware_id)) { fail(p,_("No model matches the child device's IDs."));goto done; }
+    /* Round 32: a bus INF matched on a child row is the bus package of
+     * that devnode (NDP_KIND_BUS with the devnode's ID, package.h
+     * ndp_child_bus); its folder adds the devnode ID's FNV-1a hash, as
+     * each Windows devnode has its own driver key, so the bus packages of
+     * two devnodes below one function never share a folder. */
+    m->tail.kind=component?(p->nettrans?NDP_KIND_PROTOCOL:NDP_KIND_VIRTUAL):p->bus?NDP_KIND_BUS:child_hardware?NDP_KIND_CHILD:NDP_KIND_MINIPORT;
+    if((m->tail.kind==NDP_KIND_CHILD || (child_hardware && p->bus)) && !ndp_child_id(m->hardware_id)) { fail(p,_("No model matches the child device's IDs."));goto done; }
+    if(child_hardware && p->bus) {
+        uint32_t hash=2166136261u;
+        for(const char *c=m->hardware_id;*c;c++) { unsigned char x=(unsigned char)*c;if(x>='a' && x<='z') x=(unsigned char)(x-32);hash=(hash^x)*16777619u; }
+        size_t n=strlen(m->package);
+        if(n+10>=sizeof(m->package) || snprintf(m->package+n,sizeof(m->package)-n,"-%08x",hash)!=9 || !ndp_component(m->package)) {
+            fail(p,_("Unsafe package directory."));goto done;
+        }
+    }
     if(component && component_check(p,m)) goto done;
     result=0;
  done:
@@ -2250,6 +2395,20 @@ int dp_capture_add_private(struct dp_capture_builder *x,uint32_t op,const char *
 }
 int dp_capture_add_effect(struct dp_capture_builder *x,const struct ndp_effect_view *v)
 { return x?ndp_build_effect(&x->build,v):-EINVAL; }
+/* fx-ndis round 32: driver_pack.h. */
+int dp_capture_carry_effects(struct dp_capture_builder *x,const struct ndp_manifest *installed,const char *inf)
+{
+    if(!x || !installed || !inf) return -EINVAL;
+    for(unsigned i=0;i<installed->effect_count;i++) {
+        struct ndp_effect_view v;
+        if(!ndp_effect_at(installed,i,&v)) return -EILSEQ;
+        if(strcmp(v.section,NDC_SECTION)) continue;
+        v.inf=inf;v.line=x->build.effect_count+1;
+        if(!ndp_effect_view_valid(&v,NDP_VERSION)) return -EILSEQ;
+        int e=ndp_build_effect(&x->build,&v);if(e) return e;
+    }
+    return 0;
+}
 void dp_capture_builder_free(struct dp_capture_builder *x)
 { if(x) { ndp_build_free(&x->build);free(x->ops);memset(x,0,sizeof(*x)); } }
 static void capture_value(struct ndp_value *out,const struct ndp_entry *e,uint8_t *pool,uint32_t *at)
@@ -2415,7 +2574,7 @@ int dp_verify_staged_capture(const struct ndp_manifest *m,ndp_reader read,void *
     /* Round 26: a child package is reparsed against the child ID it matched
      * (its hardware_id, the MatchingDeviceId). */
     char child[sizeof(m->hardware_id)+1]={0};const char *hardware=NULL;
-    if(m->tail.kind==NDP_KIND_CHILD) { memcpy(child,m->hardware_id,sizeof(m->hardware_id));hardware=child; }
+    if(m->tail.kind==NDP_KIND_CHILD || ndp_child_bus(m->tail.kind,m->hardware_id)) { memcpy(child,m->hardware_id,sizeof(m->hardware_id));hardware=child; }
     /* Round 30: a component package is reparsed by its component ID. */
     char component[sizeof(m->hardware_id)+1]={0};const char *id=NULL;
     if(ndp_root_kind(m->tail.kind)) { memcpy(component,m->hardware_id,sizeof(m->hardware_id));id=component; }

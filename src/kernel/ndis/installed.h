@@ -21,8 +21,14 @@ int ndis_installed_children(struct ciuki_device_children *);
 /* fx-ndis round 30 (lead decision 5): the same, a page of devnodes from
  * out->first (abi.h struct ciuki_device_children_page), with total. */
 int ndis_installed_children_page(struct ciuki_device_children_page *);
-/* fx-ndis round 30: a protocol package is loaded in a live NDIS host. */
+/* fx-ndis round 30: a protocol package is loaded in a live NDIS host.
+ * Round 32 (hot binding): a component is in transition in a live host
+ * (its image loading, its DriverEntry or its removal running); loaded
+ * components leave or join running hosts after the package transaction. */
 bool ndis_installed_components_busy(void);
+/* fx-ndis round 32 (agent H): a bus package for the devnode devnode_id
+ * below this function is busy (its devnode's driver runs or is changing). */
+int ndis_installed_devnode_busy(const struct pci_func *,const char *devnode_id);
 /* fx-ndis round 31: host i's native record (i < NDIS_HOST_MAX), or NULL. */
 struct ndis_native;
 struct ndis_native *ndis_installed_native(unsigned i);

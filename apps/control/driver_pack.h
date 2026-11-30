@@ -106,6 +106,10 @@ int dp_capture_add_private(struct dp_capture_builder *,uint32_t op,const char *k
                            const uint8_t *data,uint32_t bytes);
 int dp_capture_add_effect(struct dp_capture_builder *,const struct ndp_effect_view *);
 void dp_capture_builder_free(struct dp_capture_builder *);
+/* fx-ndis round 32: a reconfiguration keeps the global effects the
+ * installed record's capture added (section NDC_SECTION), in their order,
+ * renumbered for inf (the INF-only record's). 0 or -errno. */
+int dp_capture_carry_effects(struct dp_capture_builder *,const struct ndp_manifest *installed,const char *inf);
 struct ndc_dif;
 int dp_capture_finish(const struct dp_capture_builder *,const uint8_t base_seal[32],uint32_t reserved,
                       const struct ndc_dif *,unsigned dif_count,struct ndp_capture **out);
@@ -140,6 +144,12 @@ struct dp_coinst_ops {
      * written as a file of the private folder. */
     int (*installed)(void *,struct ndp_manifest ***out);
     int (*write_file)(void *,const char *path,const void *data,size_t bytes);
+    /* fx-ndis round 32 (agent I). Optional: the verified bytes of file i of
+     * an installed package's store copy into dir/name (dp_extract_installed,
+     * or a fixture): another component's notify object DLL for
+     * INetCfgComponent::RaisePropertyUi. NULL: other components' notify
+     * objects are not offered (their RaisePropertyUi answers S_FALSE). */
+    int (*extract_installed)(void *,const struct ndp_manifest *installed,unsigned i,const char *dir,const char *name);
 };
 /* fx-ndis round 31: the component list (apps/ndhelper/netcfg_list.h) of a
  * protocol package's notify-object run: the protocol (its NetCfg instance,
@@ -149,6 +159,19 @@ struct dp_coinst_ops {
  * installed virtual-miniport packages (slot n of virtuals[n mod count]).
  * Returns the length written to out (cap bytes), or -E2BIG / -EINVAL. */
 int dp_netcfg_list(const struct ndp_manifest *protocol,struct ndp_manifest *const *installed,unsigned count,char *out,size_t cap);
+/* fx-ndis round 32 (agent I): the same, also listing every other installed
+ * network component package (NetTrans, NetClient, NetService: the
+ * protocol-kind records whose package is not protocol's), as INetCfg
+ * enumerates every installed component (ReactOS 0.4.15 netcfg_iface.c
+ * EnumClientServiceProtocol), after the adapters and the virtual slots;
+ * line_of (count entries, or NULL) receives each installed record's C line
+ * index, -1 when it has none. N lines are the caller's (ncx_list_notify_line). */
+int dp_netcfg_list_ex(const struct ndp_manifest *protocol,struct ndp_manifest *const *installed,unsigned count,char *out,size_t cap,
+                      int *line_of);
+/* fx-ndis round 32: a component package's NCF_* characteristics (its
+ * driver key's Characteristics value, recorded since round 32), fallback
+ * when the record has none (NULL record too). */
+uint32_t dp_component_characteristics(const struct ndp_manifest *,uint32_t fallback);
 /* Every installed package record of the store (malloc'ed array of
  * malloc'ed records); the count, or -errno. */
 int dp_installed_all(const char *store,struct ndp_manifest ***out);
@@ -156,6 +179,19 @@ int dp_installed_all(const char *store,struct ndp_manifest ***out);
  * Otherwise the capture is aborted, reason says why, nothing changed;
  * -ECANCELED: the user cancelled (the helper was ended). */
 int dp_coinstall(const struct dp_coinst_ops *,const struct dp_plan *,const char *root,const char *temp,char reason[160]);
+/* fx-ndis round 32: a reconfiguration of an installed component package
+ * whose notify object configures it (plan: the package re-staged from its
+ * store copy, dp_preview_installed; the caller uploads it as mode 2): its
+ * Properties (DP_CONFIGURE_PROPERTIES, target the adapter GUID whose LAN
+ * connection the pages are for, or NULL) or the removal of a virtual
+ * adapter it installed (DP_CONFIGURE_DEINSTALL, target its instance GUID),
+ * in ndhelper.exe inside the capture. 0: the broker holds the ended
+ * capture; -EALREADY: the user cancelled the pages or there are none
+ * (nothing to record, the capture aborted); other errors as dp_coinstall. */
+#define DP_CONFIGURE_PROPERTIES 3u
+#define DP_CONFIGURE_DEINSTALL 4u
+int dp_configure(const struct dp_coinst_ops *,const struct dp_plan *,const char *root,const char *temp,
+                 unsigned verb,const char *target,char reason[160]);
 /* fx-ndis round 14 (lead decision 5): the installed package's co-installers
  * for DIF_REMOVE before the removal's EXECUTE (o->request uploads the
  * removal). 0 when they ran (or the package has none); otherwise the
@@ -180,6 +216,10 @@ struct ndp_manifest *dp_installed_manifest_kind(const struct ndp_device *,uint32
 int dp_win32_path(const char *native,char *out,size_t cap);
 /* The verified bytes of package file i into dir/name (driver_pack_io.c). */
 int dp_extract_verified(const struct dp_plan *,unsigned i,const char *root,const char *dir,const char *name);
+/* fx-ndis round 32 (agent I): the same from an installed package's store
+ * copy (store/<package>/<file>, verified against its record's size and
+ * SHA-256 as dp_preview_installed verifies the store copy). */
+int dp_extract_installed(const struct ndp_manifest *installed,unsigned i,const char *store,const char *dir,const char *name);
 int dp_capture_apply(struct ndp_manifest *out,size_t capacity,const struct ndp_manifest *base,const struct ndp_capture *,char reason[160]);
 /* The same into a malloc'ed record of its own size (*out). */
 int dp_capture_apply_new(struct ndp_manifest **out,const struct ndp_manifest *base,const struct ndp_capture *,char reason[160]);
@@ -214,6 +254,14 @@ int dp_preview_child_media(struct dp_plan *,const char *root,const char *inf,con
  * the folder); and the models of class class_name one INF of the folder offers. */
 int dp_preview_component(struct dp_plan *,const char *root,const char *inf,const char *component,char reason[160]);
 int dp_folder_component_models(const char *root,const char *inf,const char *class_name,struct dp_model *out,unsigned cap,char reason[160]);
+/* fx-ndis round 32: an installed component package (protocol, client,
+ * service) re-staged from its store folder store/<package> for a
+ * reconfiguration: its INF reparsed with the installed record's language,
+ * media and component ID (the INF-only record a mode 2 upload carries),
+ * every file read from the store copy under its own name and identical to
+ * the installed one; plan->root is that folder. -EILSEQ when the store
+ * copy no longer matches the installed record. */
+int dp_preview_installed(struct dp_plan *,const char *store,const struct ndp_manifest *installed,char reason[160]);
 int dp_install(const struct dp_plan *,const char *root,const char *store,char reason[160]);
 int dp_uninstall(const struct ndp_device *,const char *store,char reason[160]);
 typedef int (*dp_busy_check)(void *,const struct ndp_device *);

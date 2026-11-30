@@ -265,6 +265,40 @@ int dp_preview_component(struct dp_plan *plan,const char *root,const char *inf,c
     if(!component || !*component) { snprintf(reason,160,"%s",_("No model of the INF has that component ID."));return -EINVAL; }
     return preview_media(plan,root,inf,&none,NULL,NULL,component,NULL,0,reason);
 }
+/* fx-ndis round 32: driver_pack.h. */
+int dp_preview_installed(struct dp_plan *plan,const char *store,const struct ndp_manifest *installed,char reason[160])
+{
+    if(!plan || !installed || !reason || !ndp_root_kind(installed->tail.kind) || root_ok(store) || !ndp_component(installed->package)) {
+        if(reason) snprintf(reason,160,_("Invalid driver package location or selection."));
+        return -EINVAL;
+    }
+    char folder[DP_PATH];if(join(folder,store,installed->package)) return -errno;
+    /* The INF exactly as installed: its record's language, its media
+     * (DIRID 1 unchanged), its component ID. */
+    char component[sizeof(installed->hardware_id)+1]={0};memcpy(component,installed->hardware_id,sizeof(installed->hardware_id));
+    dp_set_ini_reader(machine_ini,NULL);
+    int r=dp_parse_component_media(plan,installed->inf,component,2,installed->language,installed->media[0]?installed->media:NULL,
+                                   DP_PARSE_NT_ONLY,fetch,folder,reason);
+    if(r) return r;
+    const struct ndp_manifest *m=&plan->manifest;
+    if(strcmp(m->package,installed->package) || m->file_count!=installed->file_count || m->tail.kind!=installed->tail.kind) {
+        snprintf(reason,160,_("The installed package no longer matches its INF. Install it again from its media."));return -EILSEQ;
+    }
+    /* Each file from the store copy, under its own name (the store keeps
+     * them flat), identical to the installed one. */
+    for(unsigned i=0;i<m->file_count;i++) {
+        struct ndp_file *file=&plan->manifest.files[i];const struct ndp_file *was=&installed->files[i];
+        uint32_t bytes;uint8_t hash[32];
+        if(strcmp(file->name,was->name) || hash_file(folder,file->name,ndp_file_limit(file->name),&bytes,hash,i==m->binary) ||
+           bytes!=was->bytes || memcmp(hash,was->hash,32)) {
+            snprintf(reason,160,_("The installed package's files changed. Install it again from its media."));return -EILSEQ;
+        }
+        file->bytes=bytes;memcpy(file->hash,hash,32);
+        snprintf(plan->source[i],sizeof(plan->source[i]),"%s",file->name);plan->cabinet[i][0]=0;plan->cabinet_only[i]=0;
+    }
+    snprintf(plan->root,sizeof(plan->root),"%s",folder);
+    ndp_seal(&plan->manifest);reason[0]=0;return 0;
+}
 int dp_preview_child_media(struct dp_plan *plan,const char *root,const char *inf,const struct ndp_device *dev,
                            const char *hardware,const char *compatible,const char *disk,unsigned media_flags,char reason[160])
 {
@@ -459,6 +493,16 @@ int dp_extract_verified(const struct dp_plan *plan,unsigned i,const char *root,c
     if(!copy_named(root,plan->source[i],dir,name,&plan->manifest.files[i],1)) return 0;
     return errno?-errno:-EIO;
 }
+int dp_extract_installed(const struct ndp_manifest *installed,unsigned i,const char *store,const char *dir,const char *name)
+{
+    if(!installed || i>=installed->file_count || !name || !ndp_long_name(name) || !ndp_root_kind(installed->tail.kind) ||
+       !ndp_component(installed->package) || !ndp_source_relative(installed->files[i].name) || root_ok(store)) return -EINVAL;
+    char folder[DP_PATH],path[DP_PATH];
+    if(join(folder,store,installed->package) || join(path,dir,name)) return -ENAMETOOLONG;
+    errno=0;
+    if(!copy_named(folder,installed->files[i].name,dir,name,&installed->files[i],1)) return 0;
+    return errno?-errno:-EIO;
+}
 struct read_context { const char *directory; };
 static int reader(void *ctx,const char *name,uint32_t offset,void *out,size_t cap,size_t *got)
 {
@@ -508,9 +552,12 @@ static int device_package_kind(const struct ndp_device *dev,int child,const char
          * selects the package installed on the function's child device. */
         /* Round 31: child NDP_KIND_PROTOCOL or NDP_KIND_VIRTUAL selects the
          * component of that kind (all-zero device). */
+        /* Round 32: a bus package installed on a devnode below the
+         * function (ndp_child_bus) is neither: its row names it. */
         int match=!memcmp(&c->device,dev,sizeof(*dev)) &&
                   (ndp_root_kind((uint32_t)child)?c->tail.kind==(uint32_t)child:
-                   !ndp_root_kind(c->tail.kind) && (c->tail.kind==NDP_KIND_CHILD)==!!child);free(c);
+                   !ndp_root_kind(c->tail.kind) && !ndp_child_bus(c->tail.kind,c->hardware_id) &&
+                   (c->tail.kind==NDP_KIND_CHILD)==!!child);free(c);
         if(!match) continue;
         if(found++) { r=-EEXIST; break; } strcpy(out,candidate);
     }

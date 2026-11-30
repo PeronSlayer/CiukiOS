@@ -278,14 +278,24 @@ static void upload_drop(struct rb_link *l)
 static int store_prepare(struct rb_broker *b,unsigned slot,const uint8_t *in,size_t n,uint8_t out[64],int execute)
 {
     if(n<32 || rb_get32(in)!=1 || rb_get64(in+16) || rb_get64(in+24)) return -EINVAL;
-    unsigned removing=rb_get32(in+4);uint32_t manifest_bytes=rb_get32(in+8),source_bytes=rb_get32(in+12);
+    /* fx-ndis round 32: mode 2 reconfigures an installed component package
+     * (its own files re-staged as an update whose capture starts from the
+     * installed configuration); it is an installation everywhere else. */
+    const unsigned mode=rb_get32(in+4);
+    unsigned removing=mode==1;const int reconfigure=mode==2;uint32_t manifest_bytes=rb_get32(in+8),source_bytes=rb_get32(in+12);
     /* The counted root follows sources and occupies all remaining bytes. */
-    if(removing>1 || manifest_bytes>NDP_MANIFEST_MAX || source_bytes>NDP_FILES*192 ||
+    if(mode>2 || manifest_bytes>NDP_MANIFEST_MAX || source_bytes>NDP_FILES*192 ||
        n<32u+manifest_bytes+source_bytes) return -EINVAL;
     size_t root_bytes=n-32-manifest_bytes-source_bytes;
-    /* fx-ndis round 28: a removal names the devnode (struct ndp_removal). */
-    if(removing?(manifest_bytes!=sizeof(struct ndp_removal) || source_bytes || root_bytes ||
-                 !ndp_removal_kind(rb_get32(in+32+sizeof(struct ndp_device)))):
+    /* fx-ndis round 28: a removal names the devnode (struct ndp_removal).
+     * Round 32: or the package itself (struct ndp_removal_v2), relayed as
+     * uploaded; the kernel selects exactly what it names. */
+    if(removing && manifest_bytes==sizeof(struct ndp_removal_v2)) {
+        struct ndp_removal_v2 named;memcpy(&named,in+32,sizeof(named));
+        if(!ndp_removal_v2_valid(&named)) return -EINVAL;
+    }
+    if(removing?((manifest_bytes!=sizeof(struct ndp_removal) && manifest_bytes!=sizeof(struct ndp_removal_v2)) ||
+                 source_bytes || root_bytes || !ndp_removal_kind(rb_get32(in+32+sizeof(struct ndp_device)))):
        (!ndp_manifest_extent(manifest_bytes) ||
         !source_bytes || source_bytes%192 || root_bytes<2 || root_bytes>256)) return -EINVAL;
     const uint8_t *image=in+32,*sources=image+manifest_bytes;const char *root=(const char *)sources+source_bytes;
@@ -362,6 +372,10 @@ static int store_prepare(struct rb_broker *b,unsigned slot,const uint8_t *in,siz
             if(!capture || capture->reserved!=NDC_REMOVAL) { capture=NULL;e=-EOPNOTSUPP;goto done; }
         }
     }
+    /* Round 32: a reconfiguration replaces the installed record of the same
+     * component package. */
+    if(reconfigure && (!old || !next || !ndp_root_kind(next->tail.kind) || strcmp(old->package,next->package) ||
+                       old->tail.kind!=next->tail.kind)) { e=-EINVAL;goto done; }
     e=rb_ndp_open(b,slot,old_uid,&participant);if(e) goto done;
     if(participant.subject.uid!=r.uid) { e=-ESTALE;goto done; }
     struct rb_ndp_package np={next,store_read,&readers[0],removing?NULL:capture},op={old,store_read,&readers[1],removing?capture:NULL};
@@ -371,7 +385,7 @@ static int store_prepare(struct rb_broker *b,unsigned slot,const uint8_t *in,siz
     memcpy(binding,next?next->seal:old->seal,32);rb_put32(binding+32,r.token_lo);rb_put32(binding+36,r.token_hi);rb_put32(binding+40,r.uid);
     sha256(binding,sizeof(binding),owner);char reason[160];
     e=rb_ndp_prepare(&participant,next?&np:NULL,old?&op:NULL,owner,&plan,reason);
-    if(!e && execute==2) { e=rb_ndp_capture_build(b,slot,&participant,removing?old:next,plan,removing,out);goto done; }
+    if(!e && execute==2) { e=rb_ndp_capture_build_from(b,slot,&participant,removing?old:next,plan,removing,reconfigure?old:NULL,out);goto done; }
     if(!e) e=rb_ndp_capture(&participant,plan,&checkpoint);
     if(!e && execute) e=rb_ndp_execute(&participant,b->ndp,r.token_lo,r.token_hi,checkpoint);
     if(!e) {

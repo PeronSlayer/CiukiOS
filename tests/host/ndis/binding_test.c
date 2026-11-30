@@ -472,5 +472,76 @@ int main(void)
     start_refuse=false;assert(ndis_bind_im_initialize(&e,im_handle,virtual_name,0)==NDIS_BIND_SUCCESS && e.instance[0].state==NDIS_IM_STARTING);
     assert(ndis_bind_instance_initialized(&e,0,0x3100000u,NDIS_BIND_FAILURE) && e.instance[0].state==NDIS_IM_FAILED && !faulted[0]);
     printf("PASS round 29 binding containment\n");
+
+    /* ---- fx-ndis round 32: a new adapter binds every registered protocol at
+     * once (NDIS calls ProtocolBindAdapter on each adapter arrival) ---- */
+    fresh();
+    assert(ndis_bind_adapter_add(&e,0,"\\Device\\{PHYS-0}",0,0x2000000u,0x77) && ndis_bind_adapter_running(&e,0,true));
+    assert(reg(make_chars(5,"Arrive",true,true),108,&protocol_handle)==NDIS_BIND_SUCCESS);settle();
+    assert(binds==1 && !strcmp(bound_device,"\\Device\\{PHYS-0}"));
+    assert(ndis_bind_adapter_add(&e,1,"\\Device\\{PHYS-1}",0,0x2100000u,0x78) && ndis_bind_adapter_running(&e,1,true));
+    settle();assert(binds==2 && !strcmp(bound_device,"\\Device\\{PHYS-1}") && !faulted[0]);
+    printf("PASS round 32 adapter arrival binds every protocol\n");
+
+    /* ---- fx-ndis round 32 (decision 4, hot binding): one driver's protocols
+     * leave: unbinds first, then ProtocolUnload (NDIS 4.0+), then its
+     * registration goes with its code ---- */
+    fresh();
+    assert(ndis_bind_adapter_add(&e,0,"\\Device\\{PHYS-0}",0,0x2000000u,0x77) && ndis_bind_adapter_running(&e,0,true));
+    assert(reg(make_chars(5,"Leaving",true,true),108,&protocol_handle)==NDIS_BIND_SUCCESS);
+    assert(ndis_bind_protocol_owner(&e,protocol_handle,1) && !ndis_bind_protocol_owner(&e,0x4321,1) &&
+           !ndis_bind_protocol_owner(&e,protocol_handle,NDIS_BIND_PROTOCOLS+1));
+    settle();assert(binds==1 && !ndis_bind_owner_quiet(&e,1) && ndis_bind_owner_quiet(&e,0) && ndis_bind_owner_quiet(&e,2));
+    uint32_t unloads[NDIS_BIND_PROTOCOLS];
+    assert(ndis_bind_owner_unloads(&e,1,unloads)==1 && unloads[0]==FN(F_UNLOAD) && !ndis_bind_owner_unloads(&e,0,unloads));
+    assert(ndis_bind_owner_release(&e,1));settle();
+    assert(unbinds==1 && ndis_bind_owner_quiet(&e,1) && !faulted[0]);
+    /* While it leaves, nothing binds it again: an adapter arriving, a re-enumeration. */
+    assert(ndis_bind_adapter_running(&e,0,false) && ndis_bind_adapter_running(&e,0,true));settle();
+    assert(ndis_bind_reenumerate(&e,protocol_handle)==0);settle();assert(binds==1);
+    /* Still registered: ProtocolUnload is due; then the leftover registration is dropped. */
+    assert(ndis_bind_owner_unloads(&e,1,unloads)==1 && ndis_bind_owner_drop(&e,1)==1);
+    assert(!ndis_bind_owner_unloads(&e,1,unloads) && ndis_bind_owner_quiet(&e,1));
+    { uint32_t ds=scratch(4);assert(ndis_bind_deregister_protocol(&e,ds,protocol_handle)==0 && rd32(ds)==NDIS_BIND_FAILURE); }
+    /* The service's name stays: the same protocol registers again and binds. */
+    assert(reg(make_chars(5,"Leaving",true,true),108,&protocol_handle)==NDIS_BIND_SUCCESS);settle();assert(binds==2);
+    /* A protocol that deregistered in its unbind path gets no ProtocolUnload. */
+    { uint32_t ds=scratch(4);assert(ndis_bind_protocol_owner(&e,protocol_handle,1) && ndis_bind_owner_release(&e,1));settle();
+      assert(ndis_bind_owner_quiet(&e,1) && ndis_bind_deregister_protocol(&e,ds,protocol_handle)==0 && rd32(ds)==NDIS_BIND_SUCCESS);
+      assert(!ndis_bind_owner_unloads(&e,1,unloads) && !ndis_bind_owner_drop(&e,1)); }
+    /* NDIS 3.0 characteristics have no UnloadHandler. */
+    assert(reg(make_chars(3,"Ndis3",false,false),56,&second_handle)==NDIS_BIND_SUCCESS && ndis_bind_protocol_owner(&e,second_handle,3));
+    assert(!ndis_bind_owner_unloads(&e,3,unloads) && ndis_bind_owner_drop(&e,3)==1 && !faulted[0]);
+    /* An IM driver: its virtual miniport is halted with its protocol's unbind; quiet once halted; both dropped. */
+    fresh();
+    assert(ndis_bind_adapter_add(&e,0,"\\Device\\{PHYS-0}",0,0x2000000u,0x77) && ndis_bind_adapter_running(&e,0,true));
+    out=scratch(4);assert(ndis_bind_im_register(&e,0x5000,make_mp_chars(5,1),124,out)==NDIS_BIND_SUCCESS && (im_handle=rd32(out)));
+    assert(ndis_bind_im_owner(&e,im_handle,2) && !ndis_bind_im_owner(&e,0x1234,2));
+    assert(ndis_bind_instance_add(&e,"\\Device\\{VIRT-1}",0) && ndis_bind_instance_started(&e,"\\Device\\{VIRT-1}",true));
+    assert(reg(make_chars(5,"iANSProtocol",true,true),108,&protocol_handle)==NDIS_BIND_SUCCESS);
+    assert(ndis_bind_protocol_owner(&e,protocol_handle,2) && ndis_bind_im_associate(&e,im_handle,protocol_handle)==0);
+    settle();assert(binds==1 && e.instance[0].state==NDIS_IM_STARTING);
+    assert(ndis_bind_instance_initialized(&e,0,0x3000000u,NDIS_BIND_SUCCESS) && e.instance[0].state==NDIS_IM_RUNNING);
+    assert(ndis_bind_owner_release(&e,2));settle();
+    assert(unbinds==1 && e.instance[0].state==NDIS_IM_HALTING && halts==1 && !ndis_bind_owner_quiet(&e,2));
+    assert(ndis_bind_instance_halted(&e,0) && ndis_bind_owner_quiet(&e,2));
+    assert(ndis_bind_owner_unloads(&e,2,unloads)==1 && ndis_bind_owner_drop(&e,2)==2 && !e.im.live && e.im.protocol==-1);
+    assert(e.instance[0].state==NDIS_IM_CONFIGURED && ndis_bind_idle(&e) && !faulted[0]);
+    /* A pended unbind (its close pended too) holds the removal until NdisCompleteUnbindAdapter; one never
+     * completed is the engine's contained hang. */
+    fresh();
+    assert(ndis_bind_adapter_add(&e,0,"\\Device\\{PHYS-0}",0,0x2000000u,0x77) && ndis_bind_adapter_running(&e,0,true));
+    assert(reg(make_chars(5,"Slow",true,true),108,&protocol_handle)==NDIS_BIND_SUCCESS && ndis_bind_protocol_owner(&e,protocol_handle,1));
+    settle();unbind_mode=3;pending_unbind_context=0;assert(ndis_bind_owner_release(&e,1));settle();
+    assert(unbinds==1 && pending_unbind_context && !ndis_bind_owner_quiet(&e,1) && ndis_bind_poll(&e)==-EAGAIN);
+    assert(ndis_bind_complete_unbind(&e,pending_unbind_context,NDIS_BIND_SUCCESS)==0 && ndis_bind_poll(&e)==0 && ndis_bind_owner_quiet(&e,1));
+    fresh();
+    assert(ndis_bind_adapter_add(&e,0,"\\Device\\{PHYS-0}",0,0x2000000u,0x77) && ndis_bind_adapter_running(&e,0,true));
+    assert(reg(make_chars(5,"Never",true,true),108,&protocol_handle)==NDIS_BIND_SUCCESS && ndis_bind_protocol_owner(&e,protocol_handle,1));
+    settle();unbind_mode=3;assert(ndis_bind_owner_release(&e,1));settle();assert(!ndis_bind_owner_quiet(&e,1));
+    clock_us+=NDIS_BIND_PENDING_US;assert(ndis_bind_poll(&e)==-EIO && !strcmp(faulted,"ndis-bind-pended-hang"));
+    printf("PASS round 32 protocol driver leaves: unbinds, no rebinding while it leaves, ProtocolUnload due only while "
+           "registered (NDIS 4.0+), leftovers dropped, the IM's virtual miniport halted first, a pended unbind awaited, "
+           "one never completed contained\n");
     return 0;
 }

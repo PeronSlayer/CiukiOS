@@ -98,18 +98,21 @@ static int r31_result(void *c,unsigned host,uint32_t token,uint32_t *status)
     *status=r31q.status;r31q.queued=false;return 1;
 }
 static unsigned r31_polls;
+static uint64_t r31_clock,r31_late;   /* round 32: a pended IRP completed this many microseconds later */
 static void r31_poll(void *c,unsigned host)
 {
     (void)c;(void)host;r31_polls++;
     /* A pended IRP completes from the driver's DPC a few polls later. */
-    if(r31_pended && !r31_never && r31_polls>=3) { uint32_t io[2];assert(rd(0,r31_pended+0x18,io,8));uint32_t irp=r31_pended;r31_pended=0;r31_complete(irp,0,io[1]); }
+    if(r31_pended && !r31_never && r31_polls>=3 && r31_clock>=r31_late) {
+        uint32_t io[2];assert(rd(0,r31_pended+0x18,io,8));uint32_t irp=r31_pended;r31_pended=0;r31_complete(irp,0,io[1]);
+    }
 }
 static void r31_stop(void *c,unsigned host,const char *why,uint32_t routine)
 { (void)c;(void)host;(void)routine;r31_stops++;snprintf(r31_why,sizeof(r31_why),"%s",why);ndis_host_stop(&h,why,0,routine,0); }
-static uint64_t r31_clock;
 static uint64_t r31_now(void *c) { (void)c;return r31_clock; }
 static void r31_sleep(void *c) { (void)c;r31_clock+=1000; }
-static const struct ndis_control_env r31_env={0,1,r31_services,r31_call,r31_result,r31_poll,r31_stop,r31_now,r31_sleep};
+static const struct ndis_control_env r31_env={.hosts=1,.services=r31_services,.call=r31_call,.result=r31_result,.poll=r31_poll,
+                                              .stop=r31_stop,.now=r31_now,.sleep=r31_sleep};
 static struct ndis_control r31_table;
 static int r31_open(const char *name,uint32_t access,uint32_t owner,uint32_t *handle,uint32_t *status)
 {
@@ -142,7 +145,7 @@ static unsigned r31_live_devices(void) { unsigned n=0;for(unsigned i=0;i<NDIS_NT
 static void r31_reset(void)
 {
     r31_creates=r31_ioctls=r31_cleanups=r31_closes=r31_stops=r31_queued=r31_polls=0;r31_why[0]=0;
-    r31_hang=r31_pend=r31_no_complete=r31_fail_create=r31_never=false;r31_pended=0;r31_clock=1000000;
+    r31_hang=r31_pend=r31_no_complete=r31_fail_create=r31_never=false;r31_pended=0;r31_clock=1000000;r31_late=0;
     memset(&r31q,0,sizeof(r31q));memset(&r31_table,0,sizeof(r31_table));
 }
 static void r31_setup(void)
@@ -229,8 +232,9 @@ static void round31_register_device(void)
     assert(r31_ioctl(k3,9,buffered,in,2,out,2,&io)==0 && !io.status && r31_live_devices()==before+1);
     /* The owner exits: its handle is orphaned, then closed by the worker;
      * the device and its record go with the last close. */
-    assert(ndis_control_process_exit(&r31_table,9)==1 && r31_ioctl(k3,9,buffered,in,2,out,2,&io)==-EBADF);
-    assert(ndis_control_close_orphans(&r31_table,&r31_env)==1 && r31_cleanups==2 && r31_closes==2);
+    assert(ndis_control_process_exit(&r31_table,&r31_env,9)==1 && r31_ioctl(k3,9,buffered,in,2,out,2,&io)==-EBADF);
+    { uint64_t due;unsigned passes=0;while(ndis_control_service(&r31_table,&r31_env,&due) && passes<8) passes++;assert(passes<8); }
+    assert(r31_cleanups==2 && r31_closes==2);
     assert(r31_live_devices()==before && !services.control[0].live && r31_word(mp.driver_object+4)!=device);
     /* A protocol / IM component's DriverEntry (round 30's component wrapper):
      * the device belongs to the component's own DRIVER_OBJECT; after
@@ -260,12 +264,14 @@ static void round31_control_containment(void)
     assert(!ndis_host_live(&h) && r31_clock-start>=NDIS_CONTROL_CALL_US);
     /* The handle went with its host; a close needs no driver. */
     assert(r31_close(k,7)==-EBADF);
-    /* An IRP pended and never completed: stopped as a hang. */
+    /* Round 32 (lead decision 2): an IRP pended for longer than the old
+     * 2 s bound is not a hang: the caller waits until the driver completes it. */
     r31_setup();
     assert(r31_registered(mp.wrapper,"\\Device\\Pend","\\DosDevices\\Pend",r31_majors(false),&device,&handle)==NDIS_SUCCESS);
     assert(r31_open("Pend",0,7,&k,&status)==0 && k);
-    r31_pend=r31_never=true;
-    assert(r31_ioctl(k,7,buffered,in,4,out,4,&io)==-EIO && !strcmp(r31_why,"control-device-irp-pending") && !ndis_host_live(&h));
+    r31_pend=true;r31_late=r31_clock+5u*NDIS_CONTROL_CALL_US;
+    assert(r31_ioctl(k,7,buffered,in,4,out,4,&io)==0 && !io.status && ndis_host_live(&h) && r31_stops==0 && r31_clock>=r31_late);
+    r31_pend=false;
     /* A routine that returns a status without completing its IRP: a contained fault. */
     r31_setup();
     assert(r31_registered(mp.wrapper,"\\Device\\Lost","\\DosDevices\\Lost",r31_majors(false),&device,&handle)==NDIS_SUCCESS);
@@ -286,10 +292,11 @@ static void round31_control_containment(void)
     /* The host stops with an open handle: everything is host pool, released with it. */
     assert(r31_open("Plain",0,7,&k,&status)==0 && k);
     ndis_host_stop(&h,"test-stop",0,0,0);ndis_nt_services_stop(&services);
-    assert(!services.control[0].live && !services.control_open[0].live && !services.control_call.live);
+    assert(!services.control[0].live && !services.control_open[0].live);
+    for(unsigned i=0;i<NDIS_NT_CONTROL_CALLS;i++) assert(!services.control_call[i].live);
     assert(r31_ioctl(k,7,buffered,in,4,out,4,&io)==-EIO && r31_close(k,7)==-EBADF);
     /* The table without services (rounds 1-30): the honest refusal. */
     r31_setup();ns.ops.register_device=0;ns.ops.deregister_device=0;device_refusals=0;
     assert(r31_registered(mp.wrapper,"\\Device\\X","\\DosDevices\\X",r31_majors(false),&device,&handle)==NDIS_NOT_SUPPORTED && device_refusals==1 && !device);
-    puts("PASS NDIS round 31 control-device containment: dispatch hang, IRP never completed, uncompleted return, NULL entry, host stop");
+    puts("PASS NDIS round 31 control-device containment: dispatch hang, IRP pended past 2 s waited for, uncompleted return, NULL entry, host stop");
 }

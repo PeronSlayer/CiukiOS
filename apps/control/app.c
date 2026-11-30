@@ -37,6 +37,7 @@ enum { C_REPEAT_DELAY=1500, C_REPEAT_SPEED, C_BLINK, C_SWAP, C_TRAILS,
        C_WHEEL, C_POINTER, C_LAYOUT_SWITCH, C_DOUBLE_TEST, C_TOUCHPAD_TAP=1520, C_TOUCHPAD_SCROLL, C_POINTER_SCHEME_L=1526, C_MOUSE_ACCEL };
 enum { C_POINTER_SCHEMES=4300, C_POINTER_ROLES, C_POINTER_BROWSE, C_POINTER_SAVE, C_POINTER_DELETE, C_POINTER_NAME, C_POINTER_FILE, C_POINTER_DEFAULT };
 enum { C_REGISTERED=6290 };   /* fx-bc-ux1: three labels */
+enum { C_DM_BY_TYPE=6480, C_DM_BY_CONNECTION };   /* fx-ndis round 32: Device Manager views */
 enum { C_KEY_CHOICE=1540, C_KEY_ADD, C_KEY_REMOVE, C_KEY_PROPERTIES, C_KEY_DEFAULT, C_KEY_INDICATOR, C_KEY_HARDWARE };
 static const char *const page_names[CP_PAGES] = {"display", "mouse", "keyboard", "sounds", "datetime", "system", "devices", "drivers", "network", "power", "adapter", "fonts", "autoplay", "programs", "joystick", "multimedia", "users", "passwords", "regional", "internet", "addhw", "access", "taskbar", "modems", "telephony", "notifications", "themes", "effects", "desktop-web", "printers", "performance", "default-programs", "accwiz"};
 static const char *const page_labels[CP_PAGES] = {N_("Display"), N_("Mouse"), N_("Keyboard"), N_("System Sounds"), N_("Date and Time"), N_("System"), N_("Device Manager"), N_("Drivers"), N_("Network"), N_("Power Management"), N_("Display"), N_("Fonts"), N_("Storage and removable devices"), N_("Add/Remove Programs"), N_("Game controllers"), N_("Sounds and Audio Devices"), N_("User Accounts"), N_("Passwords") /* fx-areafix-life2: Control Panel > Passwords */, N_("Regional Settings"), N_("Internet Options"), N_("Add New Hardware"), N_("Accessibility Options"), N_("Taskbar & Start Menu"), N_("Modems Properties"), N_("Dialing Properties"), N_("Notifications"), N_("Desktop Themes"), N_("Visual Effects"), N_("Desktop Web"), N_("Printers"), N_("Performance"), N_("Default Programs"), N_("Accessibility Wizard")};
@@ -2070,12 +2071,20 @@ static void event_dispatch(struct du_ui *u, const struct du_event *e, void *user
         if (e->type==DU_EV_ACTIVATE) build(a);
         break;
     case C_REFRESH: if (e->type == DU_EV_ACTIVATE) { refresh(a); build(a); } break;
+    case C_DM_BY_TYPE: case C_DM_BY_CONNECTION:
+        if (e->type == DU_EV_CHANGE) {
+            a->dm_by_connection = e->id == C_DM_BY_CONNECTION;
+            du_get(u, C_DM_BY_TYPE)->value = !a->dm_by_connection; du_get(u, C_DM_BY_CONNECTION)->value = a->dm_by_connection;
+            cp_tree_build(a);
+        }
+        break;
     case C_TREE:
         if (e->type == DU_EV_SELECT && e->index >= 0 && (unsigned)e->index < a->tree_count) {
             int index = a->tree_device[e->index];
             a->selected_device_id = index >= 0 ? a->devices.devices[index].id : 0;
-            a->selected_child = 0;
-            if (index <= CP_TREE_VIRTUAL) { /* round 31: a virtual adapter has no PCI function or package of its own here */ }
+            a->selected_child = 0; a->selected_virtual = 0;
+            /* round 31: a virtual adapter has no PCI function or package of its own here; round 32: its row's Remove */
+            if (index <= CP_TREE_VIRTUAL) a->selected_virtual = CP_TREE_VIRTUAL - index + 1;
             else if (index <= CP_TREE_CHILD) {                          /* round 27: a bus driver's child */
                 const struct ciuki_device_children *parent = NULL;
                 unsigned code = (unsigned)(CP_TREE_CHILD - index);
@@ -2531,7 +2540,10 @@ static int bus_child_store(struct cp_app *a, unsigned h, unsigned n)
     a->bus_child[h] = child;
     char (*names)[200] = realloc(a->bus_child_name[h], capacity * sizeof(*names));
     if (!names) return -1;
-    a->bus_child_name[h] = names; a->bus_child_capacity[h] = capacity;
+    a->bus_child_name[h] = names;
+    uint32_t *parent = realloc(a->bus_child_parent[h], capacity * sizeof(*parent));
+    if (!parent) return -1;
+    a->bus_child_parent[h] = parent; a->bus_child_capacity[h] = capacity;
     return 0;
 }
 static int bus_child_pages(struct cp_app *a, unsigned h, struct ciuki_device_children *q)
@@ -2540,7 +2552,7 @@ static int bus_child_pages(struct cp_app *a, unsigned h, struct ciuki_device_chi
     if (!a->host.device_children_page) {
         if (bus_child_store(a, h, q->count)) return -1;
         memcpy(a->bus_child[h], q->children, q->count * sizeof(q->children[0]));
-        for (unsigned c = 0; c < q->count; c++) a->bus_child_name[h][c][0] = 0;
+        for (unsigned c = 0; c < q->count; c++) { a->bus_child_name[h][c][0] = 0; a->bus_child_parent[h][c] = CIUKI_BUS_CHILD_ROOT; }
         a->bus_child_count[h] = q->count;
         return 0;
     }
@@ -2556,7 +2568,10 @@ static int bus_child_pages(struct cp_app *a, unsigned h, struct ciuki_device_chi
         total = page->total;
         if (bus_child_store(a, h, first + page->count)) { free(page); return -1; }
         memcpy(&a->bus_child[h][first], page->children, page->count * sizeof(page->children[0]));
-        for (unsigned c = 0; c < page->count; c++) a->bus_child_name[h][first + c][0] = 0;
+        for (unsigned c = 0; c < page->count; c++) {
+            a->bus_child_name[h][first + c][0] = 0;
+            a->bus_child_parent[h][first + c] = page->parent[c];   /* round 32: kept for the tree */
+        }
         first += page->count; a->bus_child_count[h] = first;
         if (!page->count) break;
     } while (first < total);
@@ -2596,30 +2611,102 @@ static const char *product(struct cp_app *a, const struct ciuki_device_record *d
         !a->host.usb_hwid_name(a->host.ctx, d->vendor, d->device, resolved, size) && resolved[0]) return resolved;
     return d->name;
 }
+/* fx-ndis round 32: a devnode's Device Manager class: 0 none (Other
+ * devices), 1 its network package (Network adapters), 2 a bus package's
+ * driver (System devices: the bus INF's System class). */
+static int child_kind(const struct ciuki_bus_child *ch)
+{ return !(ch->flags & CIUKI_BUS_CHILD_DRIVER) ? 0 : ch->flags & CIUKI_BUS_CHILD_BUS ? 2 : 1; }
+/* One devnode row at depth (its name and problem, its class icon). */
+static void child_row(struct cp_app *a, unsigned h, unsigned c, unsigned depth)
+{
+    const struct ciuki_bus_child *ch = &a->bus_child[h][c];
+    unsigned code = c * CP_BUS_HOSTS + h, n = a->tree_count++;
+    const char *name = ch->driver_name[0] ? ch->driver_name : ch->description[0] ? ch->description : ch->device_id;
+    char problem[48] = "";
+    if (ch->problem) snprintf(problem, sizeof(problem), _(" (problem code %u)"), ch->problem);
+    snprintf(a->bus_child_name[h][c], sizeof(a->bus_child_name[h][c]), "%.140s%s", name, problem);
+    a->tree_items[n].text[0] = a->bus_child_name[h][c]; a->tree_items[n].depth = (uint8_t)depth;
+    const int kind = child_kind(ch);
+    a->tree_items[n].icon16 = du_icon_argb(du_icon_name(kind == 1 ? class_icon(CIUKI_DEVICE_NETWORK) :
+                                                        kind == 2 ? class_icon(CIUKI_DEVICE_SYSTEM) : "settings:system"), 16);
+    a->tree_device[n] = CP_TREE_CHILD - (int)code;
+}
 /* Round 27: the visible children with (driver 1) or without (0) a driver
  * installed; with it (a class row) set, their rows are added below it.
- * Returns how many there are. */
+ * Returns how many there are. Round 32: driver 1 the network devnodes,
+ * 2 the devnodes a bus package drives (Windows lists a device by its
+ * class in "View devices by type", whatever its parent). */
 static unsigned child_rows(struct cp_app *a, struct du_item *it, int driver)
 {
     unsigned count = 0;
     for (unsigned h = 0; a->bus_children && h < a->bus_children_count; h++)
         for (unsigned c = 0; c < a->bus_child_count[h] && a->bus_child[h]; c++) {
             const struct ciuki_bus_child *ch = &a->bus_child[h][c];
-            if ((ch->flags & (CIUKI_BUS_CHILD_HIDDEN | CIUKI_BUS_CHILD_REMOVED)) || !(ch->flags & CIUKI_BUS_CHILD_DRIVER) != !driver) continue;
+            if ((ch->flags & (CIUKI_BUS_CHILD_HIDDEN | CIUKI_BUS_CHILD_REMOVED)) || child_kind(ch) != driver) continue;
             count++;
             if (!it) continue;
             it->children = 1;
             if (!it->expanded || a->tree_count >= CP_TREE_MAX) continue;
-            unsigned code = c * CP_BUS_HOSTS + h, n = a->tree_count++;
-            const char *name = ch->driver_name[0] ? ch->driver_name : ch->description[0] ? ch->description : ch->device_id;
-            char problem[48] = "";
-            if (ch->problem) snprintf(problem, sizeof(problem), _(" (problem code %u)"), ch->problem);
-            snprintf(a->bus_child_name[h][c], sizeof(a->bus_child_name[h][c]), "%.140s%s", name, problem);
-            a->tree_items[n].text[0] = a->bus_child_name[h][c]; a->tree_items[n].depth = 2;
-            a->tree_items[n].icon16 = du_icon_argb(du_icon_name(driver ? class_icon(CIUKI_DEVICE_NETWORK) : "settings:system"), 16);
-            a->tree_device[n] = CP_TREE_CHILD - (int)code;
+            child_row(a, h, c, 2);
         }
     return count;
+}
+/* fx-ndis round 32: a devnode's depth below its function (1 for the
+ * function bus's own children), following parent[] (each parent is listed
+ * before its children, so the walk ends; bounded by the count anyway). */
+static unsigned child_depth(const struct cp_app *a, unsigned h, unsigned c)
+{
+    unsigned depth = 1;
+    uint32_t parent = a->bus_child_parent[h] ? a->bus_child_parent[h][c] : CIUKI_BUS_CHILD_ROOT;
+    for (unsigned guard = 0; parent != CIUKI_BUS_CHILD_ROOT && guard < a->bus_child_count[h]; guard++) {
+        unsigned k = 0;
+        while (k < a->bus_child_count[h] && a->bus_child[h][k].index != parent) k++;
+        if (k == a->bus_child_count[h]) break;
+        depth++; parent = a->bus_child_parent[h][k];
+    }
+    return depth;
+}
+/* fx-ndis round 32: Windows 98 Device Manager's "View devices by
+ * connection" (Windows 98 Resource Kit, chapter 24 "Displaying Hardware
+ * Tree Information in Device Manager": Device Manager represents the
+ * hardware tree; chapter 28 "Bus enumerators", Figure 28.11): the
+ * computer, each device below it, and below a bus function its devnodes
+ * nested by the devnode that reported them, in the PnP manager's order.
+ * Root-enumerated virtual adapters sit directly below the computer. */
+static void connection_rows(struct cp_app *a)
+{
+    if (a->collapsed & 1) return;
+    for (unsigned k = 0; a->devices_ok && k < a->devices.count && a->tree_count < CP_TREE_MAX; k++) {
+        const struct ciuki_device_record *d = &a->devices.devices[k];
+        unsigned n = a->tree_count++;
+        char resolved[65];
+        enum dc_status ds = dc_status_of(hw_devices(a), d->id);
+        snprintf(a->device_names[k], sizeof(a->device_names[k]), "%s%s%s", product(a, d, resolved, sizeof(resolved)),
+                 d->state == CIUKI_DEVICE_QUARANTINED ? _(" (quarantined)") : d->state == CIUKI_DEVICE_ABSENT ? _(" (absent)") : "",
+                 ds == DC_DISABLED ? _(" (disabled)") : ds == DC_REMOVED ? _(" (removed)") : "");
+        a->tree_items[n].text[0] = a->device_names[k]; a->tree_items[n].depth = 1;
+        a->tree_items[n].icon16 = du_icon_argb(du_icon_name(class_icon(d->class_id)), 16); a->tree_device[n] = (int)k;
+        for (unsigned h = 0; a->bus_children && d->bus_type == CIUKI_BUS_PCI && h < a->bus_children_count; h++) {
+            const struct ciuki_device_children *q = &a->bus_children[h];
+            if (q->bus != d->bus || q->slot != d->slot || q->function != d->function) continue;
+            for (unsigned c = 0; c < a->bus_child_count[h] && a->bus_child[h] && a->tree_count < CP_TREE_MAX; c++) {
+                const struct ciuki_bus_child *ch = &a->bus_child[h][c];
+                if (ch->flags & (CIUKI_BUS_CHILD_HIDDEN | CIUKI_BUS_CHILD_REMOVED)) continue;
+                a->tree_items[n].children = 1; a->tree_items[n].expanded = 1;
+                unsigned depth = 1 + child_depth(a, h, c);
+                child_row(a, h, c, depth > 7 ? 7 : depth);
+            }
+        }
+    }
+    for (unsigned v = 0; v < a->virtual_count && a->tree_count < CP_TREE_MAX; v++) {
+        unsigned n = a->tree_count++;
+        char name[384];
+        ciuki_ansi_label_utf8(a->virtual_adapters[v].name, sizeof(a->virtual_adapters[v].name), name, sizeof(name));
+        snprintf(a->virtual_names[v], sizeof(a->virtual_names[v]), "%.140s%s", name, a->virtual_adapters[v].bound ? "" : _(" (not bound)"));
+        a->tree_items[n].text[0] = a->virtual_names[v]; a->tree_items[n].depth = 1;
+        a->tree_items[n].icon16 = du_icon_argb(du_icon_name(class_icon(CIUKI_DEVICE_NETWORK)), 16);
+        a->tree_device[n] = CP_TREE_VIRTUAL - (int)v;
+    }
 }
 void cp_tree_build(struct cp_app *a)
 {
@@ -2632,7 +2719,8 @@ void cp_tree_build(struct cp_app *a)
     a->tree_items[0].text[0] = _("Computer"); a->tree_items[0].children = 1;
     a->tree_items[0].expanded = !(a->collapsed & 1); a->tree_device[0] = -1;
     a->tree_items[0].icon16 = du_icon_argb(DU_ICON_CIUKI, 16);
-    if (!(a->collapsed & 1)) for (unsigned cls = 0; cls < CIUKI_DEVICE_CLASSES; cls++) {
+    if (a->dm_by_connection) connection_rows(a);
+    else if (!(a->collapsed & 1)) for (unsigned cls = 0; cls < CIUKI_DEVICE_CLASSES; cls++) {
         unsigned row = a->tree_count++;
         struct du_item *it = &a->tree_items[row];
         it->text[0] = cp_device_class(cls); it->depth = 1;
@@ -2654,8 +2742,10 @@ void cp_tree_build(struct cp_app *a)
             a->tree_items[n].text[0] = a->device_names[k]; a->tree_items[n].depth = 2;
             a->tree_items[n].icon16 = du_icon_argb(du_icon_name(class_icon(cls)), 16); a->tree_device[n] = (int)k;
         }
-        /* Round 27: a bus driver's children with a driver installed are network adapters. */
+        /* Round 27: a bus driver's children with a driver installed are network adapters.
+         * Round 32: the devnodes a bus package drives are System devices. */
         if (cls == CIUKI_DEVICE_NETWORK) child_rows(a, it, 1);
+        if (cls == CIUKI_DEVICE_SYSTEM) child_rows(a, it, 2);
         /* Round 31: the virtual adapters of intermediate drivers, as Windows lists them there. */
         if (cls == CIUKI_DEVICE_NETWORK) for (unsigned v = 0; v < a->virtual_count; v++) {
             it->children = 1;
@@ -2670,7 +2760,7 @@ void cp_tree_build(struct cp_app *a)
         }
     }
     /* Round 27: children without a driver, under "Other devices" (shown only when there are any). */
-    if (!(a->collapsed & 1) && child_rows(a, NULL, 0)) {
+    if (!a->dm_by_connection && !(a->collapsed & 1) && child_rows(a, NULL, 0)) {
         unsigned row = a->tree_count++;
         struct du_item *it = &a->tree_items[row];
         it->text[0] = _("Other devices"); it->depth = 1; it->children = 1;
@@ -2834,8 +2924,18 @@ static void child_properties(struct cp_app *a, unsigned code)
     char body[DU_DIALOG_TEXT], title[220]; size_t at = 0;
     const char *name = c->driver_name[0] ? c->driver_name : c->description[0] ? c->description : c->device_id;
     snprintf(title, sizeof(title), _("%.180s Properties"), name);
+    /* fx-ndis round 32: a devnode a bus package drives is a System device;
+     * its parent is the devnode that reported it (the hardware tree). */
+    const int kind = child_kind(c);
+    const struct ciuki_bus_child *above = NULL;
+    {
+        const unsigned h = code % CP_BUS_HOSTS, k = code / CP_BUS_HOSTS;
+        const uint32_t up = a->bus_child_parent[h] ? a->bus_child_parent[h][k] : CIUKI_BUS_CHILD_ROOT;
+        for (unsigned j = 0; up != CIUKI_BUS_CHILD_ROOT && j < a->bus_child_count[h]; j++)
+            if (a->bus_child[h][j].index == up) above = &a->bus_child[h][j];
+    }
     at = (size_t)snprintf(body, sizeof(body), _("General\n\n%s\nClass: %s\nLocation: %s\nDriver: %s\n"), name,
-                          c->flags & CIUKI_BUS_CHILD_DRIVER ? cp_device_class(CIUKI_DEVICE_NETWORK) : _("Other devices"),
+                          kind == 1 ? cp_device_class(CIUKI_DEVICE_NETWORK) : kind == 2 ? cp_device_class(CIUKI_DEVICE_SYSTEM) : _("Other devices"),
                           c->location[0] ? c->location : parent->bus_name, c->service[0] ? c->service : _("None bound"));
     if (at >= sizeof(body)) at = sizeof(body) - 1;
     if (!c->problem) at += (size_t)snprintf(body + at, sizeof(body) - at, _("This device is working properly.\n"));
@@ -2850,7 +2950,9 @@ static void child_properties(struct cp_app *a, unsigned code)
     for (const char *id = c->compatible_ids; *id && at + 4 < sizeof(body); id += strlen(id) + 1)
         at += (size_t)snprintf(body + at, sizeof(body) - at, " %s", id);
     if (at >= sizeof(body)) at = sizeof(body) - 1;
-    snprintf(body + at, sizeof(body) - at, _("\nParent: %s (PCI %02X:%02X.%u)"), parent->bus_name, parent->bus, parent->slot, parent->function);
+    if (above) snprintf(body + at, sizeof(body) - at, _("\nParent: %s (%s)"),
+                        above->driver_name[0] ? above->driver_name : above->description[0] ? above->description : above->device_id, above->instance_id);
+    else snprintf(body + at, sizeof(body) - at, _("\nParent: %s (PCI %02X:%02X.%u)"), parent->bus_name, parent->bus, parent->slot, parent->function);
     hw_message(a, title, body, DU_DLG_ICON_INFO);
 }
 static void properties(struct cp_app *a, int resources)
@@ -2938,7 +3040,10 @@ static void system_pages(struct cp_app *a)
     if (a->page == CP_DEVICES && a->dm_updating) {
         dm_update_build(a);
     } else if (a->page == CP_DEVICES) {
-        w = add(a, DU_TREE, C_TREE, 24, 40, 452, 208, ""); w->inactive_selection = 1;
+        /* fx-ndis round 32: Windows 98's two views of the hardware tree. */
+        w = add(a, DU_RADIO, C_DM_BY_TYPE, 24, 40, 210, 18, _("View devices by &type")); w->total = 1; w->value = !a->dm_by_connection;
+        w = add(a, DU_RADIO, C_DM_BY_CONNECTION, 240, 40, 236, 18, _("View devices by &connection")); w->total = 1; w->value = a->dm_by_connection != 0;
+        w = add(a, DU_TREE, C_TREE, 24, 62, 452, 186, ""); w->inactive_selection = 1;
         w->anchors = DU_ANCHOR_GROW_X | DU_ANCHOR_GROW_Y;
         add(a, DU_BUTTON, C_PROPERTIES, 24, 256, 104, 24, _("Properties..."))->anchors = DU_ANCHOR_BOTTOM;
         add(a, DU_BUTTON, H_DM_DISABLE, 136, 256, 104, 24, _("Disable"))->anchors = DU_ANCHOR_BOTTOM;

@@ -1838,20 +1838,58 @@ _Static_assert(sizeof(struct ciuki_driver_control) == 100, "driver control ABI")
  * status), or -1 with errno: ENOENT no such name, EBADF a handle that is not
  * the caller's, EINVAL a malformed record, E2BIG a buffer over the maximum,
  * EFAULT, EBUSY, EIO (the driver's host failed or was quarantined; a
- * dispatch routine that does not return, or an IRP not completed, within
- * CIUKI_NDIS_DEVICE_WAIT_MS stops the host as a fault). A process's handles
- * are closed when it exits. */
-#define CIUKI_NDIS_DEVICE_VERSION 1u
+ * dispatch routine that does not return within CIUKI_NDIS_DEVICE_WAIT_MS
+ * stops the host as a fault). A process's handles are closed when it exits.
+ *
+ * Version 2 (fx-ndis round 32; docs/design/ndis-user-host.md "Round 32:
+ * pended control IRPs, cancellation, overlapped I/O"; version 1 records of
+ * 120 bytes are still served, synchronously): a request the driver pended
+ * (STATUS_PENDING) has no time bound; it completes when the driver completes
+ * it. Each IRP the I/O manager sends is cancelled as Windows cancels it:
+ * CLOSE sends IRP_MJ_CLEANUP (the driver completes the file object's queued
+ * IRPs) and IRP_MJ_CLOSE once the file object's last IRP completed; when the
+ * issuing thread or process ends its IRPs get IoCancelIrp (an IRP not
+ * completed 5 minutes later is disassociated and logged), then its handles
+ * close. New fields and operations:
+ *   OPEN: flags CIUKI_NDIS_DEVICE_OVERLAPPED (FILE_FLAG_OVERLAPPED: the file
+ *     object without FO_SYNCHRONOUS_IO);
+ *   IOCTL on an overlapped handle: a request the driver pended returns
+ *     status STATUS_PENDING (0x103) and request (nonzero); the caller
+ *     collects it with WAIT. On a synchronous handle IOCTL waits (one
+ *     request at a time per handle, as the file object lock serializes it);
+ *   WAIT: request; blocks until it completes, then writes the output to the
+ *     output buffer the IOCTL named (output/output_bytes are ignored) and
+ *     returns status, information and output_written. ENOENT: no such
+ *     request of the caller; EBUSY: another thread waits for it;
+ *   CANCEL: IoCancelIrp of a request (request nonzero: CancelIoEx with its
+ *     OVERLAPPED), of every request on handle (request 0: CancelIoEx(h, NULL)),
+ *     or with flags CIUKI_NDIS_DEVICE_CANCEL_THREAD of the calling thread's
+ *     requests on handle, waiting until they completed (CancelIo,
+ *     NtCancelIoFile); status STATUS_NOT_FOUND (0xc0000225) when there was
+ *     nothing to cancel;
+ *   CANCEL_SYNC: IoCancelIrp of the synchronous request thread (a thread id
+ *     of the caller's process) waits for (CancelSynchronousIo); status
+ *     STATUS_NOT_FOUND when it waits for none.
+ * EINTR: the calling thread is being torn down (its request continues as
+ * the thread's exit cancels it). */
+#define CIUKI_NDIS_DEVICE_VERSION 2u
+#define CIUKI_NDIS_DEVICE_VERSION1 1u
+#define CIUKI_NDIS_DEVICE_SIZE1 120u
 #define CIUKI_NDIS_DEVICE_OPEN 1u
 #define CIUKI_NDIS_DEVICE_IOCTL 2u
 #define CIUKI_NDIS_DEVICE_CLOSE 3u
+#define CIUKI_NDIS_DEVICE_WAIT 4u
+#define CIUKI_NDIS_DEVICE_CANCEL 5u
+#define CIUKI_NDIS_DEVICE_CANCEL_SYNC 6u
+#define CIUKI_NDIS_DEVICE_OVERLAPPED 0x1u
+#define CIUKI_NDIS_DEVICE_CANCEL_THREAD 0x2u
 #define CIUKI_NDIS_DEVICE_NAME 64u
 #define CIUKI_NDIS_DEVICE_BUFFER_MAX 65536u
 #define CIUKI_NDIS_DEVICE_WAIT_MS 2000u
 struct ciuki_ndis_device {
     uint32_t version;
     uint32_t size;
-    uint32_t operation;          /* CIUKI_NDIS_DEVICE_OPEN / IOCTL / CLOSE */
+    uint32_t operation;          /* CIUKI_NDIS_DEVICE_OPEN / IOCTL / CLOSE / WAIT / CANCEL / CANCEL_SYNC */
     uint32_t handle;             /* out of OPEN; in for IOCTL and CLOSE */
     char name[64];               /* OPEN: the \\.\ name, NUL-terminated */
     uint32_t access;             /* OPEN: DesiredAccess */
@@ -1864,8 +1902,12 @@ struct ciuki_ndis_device {
     uint32_t status;             /* out: NTSTATUS */
     uint32_t information;        /* out: IoStatus.Information */
     uint32_t output_written;     /* out: bytes written to output */
+    uint32_t flags;              /* version 2: OPEN, CANCEL flags */
+    uint32_t request;            /* version 2: out of a pended overlapped IOCTL; in for WAIT, CANCEL */
+    uint32_t thread;             /* version 2: CANCEL_SYNC: the thread id whose request is cancelled */
+    uint32_t reserved;           /* version 2: zero */
 };
-_Static_assert(sizeof(struct ciuki_ndis_device) == 120, "NDIS control device ABI");
+_Static_assert(sizeof(struct ciuki_ndis_device) == 136, "NDIS control device ABI");
 
 /* fx-ndis round 27 (docs/design/ndis-user-host.md "Round 27"): the child
  * devices a WDM bus driver (an NDIS bus package, nvnetbus.sys) enumerated on
@@ -1893,6 +1935,10 @@ _Static_assert(sizeof(struct ciuki_ndis_device) == 120, "NDIS control device ABI
 #define CIUKI_BUS_CHILD_HIDDEN 2u          /* PNP_DEVICE_DONT_DISPLAY_IN_UI */
 #define CIUKI_BUS_CHILD_NOT_DISABLEABLE 4u /* PNP_DEVICE_NOT_DISABLEABLE */
 #define CIUKI_BUS_CHILD_REMOVED 8u         /* the bus reported it gone */
+/* fx-ndis round 32: a bus package's driver drives the devnode (a child bus,
+ * set with CIUKI_BUS_CHILD_DRIVER): Device Manager lists it under System
+ * devices, as its INF's System class, and its children below it. */
+#define CIUKI_BUS_CHILD_BUS 16u
 struct ciuki_bus_child {
     uint32_t index;
     uint32_t problem;

@@ -90,7 +90,15 @@ extern const struct ncx_guid NCX_IID_IUnknown, NCX_IID_IClassFactory, NCX_IID_IN
     NCX_IID_INetCfgComponentBindings, NCX_IID_INetCfgBindingPath, NCX_IID_IEnumNetCfgBindingPath,
     NCX_IID_INetCfgBindingInterface, NCX_IID_IEnumNetCfgBindingInterface, NCX_IID_INetCfgPnpReconfigCallback,
     NCX_IID_INetCfgComponentControl, NCX_IID_INetCfgComponentSetup, NCX_IID_INetCfgComponentNotifyBinding,
-    NCX_IID_INetCfgComponentNotifyGlobal, NCX_IID_INetCfgComponentPropertyUi;
+    NCX_IID_INetCfgComponentNotifyGlobal, NCX_IID_INetCfgComponentPropertyUi,
+    /* fx-ndis round 32: the LAN connection context a property UI is shown
+     * for (mingw-w64 netcfgn.idl: c08956a6-1cd3-11d1-b1c5-00805fc1270e). */
+    NCX_IID_INetLanConnectionUiInfo;
+/* INetCfgComponent::RaisePropertyUi flags (netcfgx.idl NCRP_FLAGS). */
+#define NCX_NCRP_QUERY_PROPERTY_UI 1u
+#define NCX_NCRP_SHOW_PROPERTY_UI 2u
+/* HRESULT_FROM_WIN32(ERROR_CANCELLED): the user cancelled a selection. */
+#define NCX_E_CANCELLED ((ncx_hresult)0x800704c7u)
 int ncx_guid_equal(const struct ncx_guid *, const struct ncx_guid *);
 /* "{XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX}" (StringFromGUID2's form, 38
  * characters) to and from a GUID. */
@@ -103,6 +111,7 @@ void ncx_guid_format(const struct ncx_guid *, char out[39]);
 #define NCX_COMPONENTS 32u
 #define NCX_PATHS 64u
 #define NCX_TEXT 128u          /* one ANSI field, terminator included */
+#define NCX_PATH 260u          /* a notify object DLL's Win32 path (MAX_PATH), terminator included */
 #define NCX_RANGE 128u
 /* What the helper knows about one component (ANSI, the system code page;
  * the COM methods hand out UTF-16 copies). */
@@ -141,6 +150,33 @@ struct ncx_ops {
     /* INetCfgPnpReconfigCallback::SendPnpReconfig (NCRL_NDIS 1, NCRL_TDI 2):
      * recorded for the driver; S_OK. */
     ncx_hresult (*reconfig)(void *ctx, uint32_t layer, const char *upper, const char *lower, const void *data, uint32_t bytes);
+    /* fx-ndis round 32. Optional: the component's property sheet, as
+     * NetCfg shows it (PropertySheet over the HPROPSHEETPAGE handles the
+     * notify object's MergePropPages created, modal to window, captioned
+     * with the component's display name, starting at start or the first
+     * page): >0 the user chose OK, 0 Cancel, <0 the sheet failed. */
+    int (*sheet)(void *ctx, void *window, const char *caption, void *const *pages, unsigned count, const ncx_wchar *start);
+    /* Optional: pages MergePropPages created that no sheet shows
+     * (DestroyPropertySheetPage). */
+    void (*destroy_page)(void *ctx, void *page);
+    /* Optional: INetCfgClassSetup::SelectAndInstall's "Select Network
+     * Component" choice among the components of class cls the session can
+     * install: 1 with the chosen component ID in id, 0 when the user
+     * cancelled, <0 on failure. */
+    int (*select)(void *ctx, unsigned cls, void *window, char id[NCX_TEXT]);
+    /* Optional: a new instance of component 0's notify object class (its
+     * IUnknown, one reference the caller releases), as CoCreateInstance
+     * creates one for RaisePropertyUi (ReactOS CreateNotificationObject). */
+    void *(*create)(void *ctx);
+    /* fx-ndis round 32 (agent I). Optional: a new instance of component
+     * index's own notify object (its IUnknown, one reference the caller
+     * releases), as NetCfg creates the object of whichever component
+     * RaisePropertyUi is called on (Microsoft "Displaying and Changing
+     * Properties": "creates an instance of the notify object"; ReactOS
+     * 0.4.15 inetcfgcomp_iface.c CreateNotificationObject: the component's
+     * Ndi\ClsID, CoCreateInstance); NULL when the component has no notify
+     * object or it cannot be created. Index 0 may use create instead. */
+    void *(*create_for)(void *ctx, unsigned index);
 };
 /* One binding path: owner -> lower (depth 1, one binding interface). */
 struct ncx_path;
@@ -163,6 +199,12 @@ struct ncx_session {
     void *control, *setup, *notify_binding, *notify_global;
     uint32_t global_mask;                         /* GetSupportedNotifications */
     unsigned live_enumerators;                    /* allocated and not yet released */
+    /* fx-ndis round 32: the notify object of component 0 (its IUnknown,
+     * held by the caller) for INetCfgComponent::RaisePropertyUi on that
+     * component, and the INetLanConnectionUiInfo context object. */
+    void *object;
+    struct ncx_object lan_info;
+    int lan_adapter;                              /* the adapter it names, -1 none */
 };
 /* A session over count components (desc[0] is the component being
  * installed; the others the installed adapters and components). The ranges
@@ -193,6 +235,41 @@ ncx_hresult ncx_run_install(struct ncx_session *, void *object, uint32_t flags, 
 /* The same for a removal (fInstalling FALSE, INetCfgComponentSetup::Removing,
  * NCN_REMOVE for each path, ApplyRegistryChanges, ApplyPnpChanges). */
 ncx_hresult ncx_run_remove(struct ncx_session *, void *object, struct ncx_trace *);
+/* fx-ndis round 32: the component's property UI, as NetCfg raises it
+ * (Microsoft "Creating Property Pages for the Component"; ReactOS 0.4.15
+ * dll/win32/netcfgx/inetcfgcomp_iface.c CreateNotificationObject and
+ * INetCfgComponent_fnRaisePropertyUi): the object's
+ * INetCfgComponentPropertyUi and INetCfgComponentControl;
+ * QueryPropertyUi(context) (S_FALSE: the component shows no properties);
+ * Initialize(component 0, INetCfg, FALSE); SetContext(context);
+ * MergePropPages; the sheet (ops->sheet); on OK ValidateProperties, then
+ * ApplyProperties and the subsystem's apply (ApplyRegistryChanges,
+ * ApplyPnpChanges), on Cancel CancelProperties. A validation that fails
+ * shows the merged pages again (the sheet stays open on Windows; here a
+ * new sheet), at most NCX_PROPERTY_ROUNDS times. context: the adapter
+ * component whose LAN connection the pages are for (an
+ * INetLanConnectionUiInfo naming its instance GUID, as Windows XP's LAN
+ * connection properties pass it), or -1 for none (NULL). */
+#define NCX_PROPERTY_ROUNDS 16u
+struct ncx_property_trace {
+    ncx_hresult query, initialize, context, merge, validate, apply, cancel, apply_registry, apply_pnp, cancel_changes;
+    unsigned pages, sheets, validations;
+    int result;                                   /* 1 applied, 0 cancelled, 2 no property UI, -1 failed */
+};
+ncx_hresult ncx_run_properties(struct ncx_session *, void *object, void *window, int context, struct ncx_property_trace *);
+/* fx-ndis round 32: NetCfg's removal of component index (a component the
+ * notify object of component 0 installed, such as an intermediate driver's
+ * virtual adapter removed from Device Manager), as the network class
+ * installer removes it (Microsoft "Installing, Upgrading, and Removing the
+ * Component", "Intermediate Driver Notify Object": the notify object is
+ * told of the virtual miniport's removal): Initialize(component 0, INetCfg,
+ * FALSE); NotifyBindingPath(NCN_REMOVE|NCN_ENABLE) for each enabled path
+ * from component 0 to it; SysNotifyComponent(NCN_REMOVE|class) when the
+ * object asked for that class and NCN_REMOVE; SysNotifyBindingPath(NCN_REMOVE)
+ * for the other components' paths to it when it asked for NCN_BINDING_PATH;
+ * ops->deinstall (the component's key goes); ApplyRegistryChanges;
+ * ApplyPnpChanges. NCX_E_INVALIDARG for component 0 or an unknown index. */
+ncx_hresult ncx_run_component_removal(struct ncx_session *, void *object, unsigned index, struct ncx_trace *);
 /* The COM interface pointer for component i (INetCfgComponent*). */
 void *ncx_component(struct ncx_session *, unsigned i);
 void *ncx_netcfg(struct ncx_session *);

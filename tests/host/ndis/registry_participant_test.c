@@ -290,8 +290,15 @@ static int wire_store(void *ctx,uintptr_t lease,struct nds_request *r,const void
         if(r->flags==NDS_REMOVE) {
             /* Round 28: the devnode (struct ndp_removal) reaches the kernel as uploaded. */
             const struct ndp_removal *removal=manifest_;
-            assert(wire_old && !wire_next && !sources_ && !root && r->manifest_bytes==sizeof(*removal));
+            assert(wire_old && !wire_next && !sources_ && !root &&
+                   (r->manifest_bytes==sizeof(*removal) || r->manifest_bytes==sizeof(struct ndp_removal_v2)));
             assert(!memcmp(&removal->device,&wire_old->manifest.device,sizeof(removal->device)) && removal->kind==wire_removal_kind);
+            /* Round 32: a v2 record (the package named) is relayed as uploaded. */
+            if(r->manifest_bytes==sizeof(struct ndp_removal_v2)) {
+                const struct ndp_removal_v2 *named=manifest_;
+                assert(ndp_removal_v2_valid(named) && !strcmp(named->package,wire_old->manifest.package) &&
+                       !strcmp(named->hardware_id,"PCI\\VEN_10EC&DEV_8139"));
+            }
         }
         else { assert(wire_next && sources_ && !strcmp(root,"/media/driver"));assert(!memcmp(manifest_,&wire_next->manifest,r->manifest_bytes)); }
         r->token_lo=31;r->token_hi=1;r->uid=peers[lease-1].uid;
@@ -677,6 +684,22 @@ static void wire_preparation(struct staged_package *s)
     rb_put32(removal+64,NDP_KIND_CHILD);wire_removal_kind=NDP_KIND_CHILD;   /* the child's slot: the kernel selects it */
     assert(!wire_prepare(slots[1],removal,sizeof(removal),out));assert(rb_get32(out+4)==NDS_OLD);
     wire_removal_kind=NDP_KIND_MINIPORT;
+    /* fx-ndis round 32: the v2 record naming the package (204 bytes) is
+     * relayed as uploaded; an invalid one (unterminated name, version 1 in
+     * the v2 size, a wrong size) is refused before the kernel is called. */
+    {
+        uint8_t named[32+sizeof(struct ndp_removal_v2)]={0};struct ndp_removal_v2 v;memset(&v,0,sizeof(v));
+        v.devnode=(struct ndp_removal){old->manifest.device,NDP_KIND_MINIPORT};v.version=NDP_REMOVAL_VERSION;v.size=sizeof(v);
+        strcpy(v.package,old->manifest.package);strcpy(v.hardware_id,"PCI\\VEN_10EC&DEV_8139");
+        rb_put32(named,1);rb_put32(named+4,1);rb_put32(named+8,sizeof(v));memcpy(named+32,&v,sizeof(v));
+        unsigned before=store_opens;
+        assert(!wire_prepare(slots[1],named,sizeof(named),out));assert(rb_get32(out+4)==NDS_OLD && store_opens==before+1);
+        struct ndp_removal_v2 bad=v;memset(bad.package,'x',sizeof(bad.package));memcpy(named+32,&bad,sizeof(bad));
+        assert(wire_prepare(slots[1],named,sizeof(named),out)==-EINVAL);
+        bad=v;bad.version=1;memcpy(named+32,&bad,sizeof(bad));assert(wire_prepare(slots[1],named,sizeof(named),out)==-EINVAL);
+        memcpy(named+32,&v,sizeof(v));rb_put32(named+8,sizeof(v)-4);
+        assert(wire_prepare(slots[1],named,sizeof(named)-4,out)==-EINVAL && store_opens==before+1);
+    }
     free((void *)old->legacy);free(old);wire_old=NULL;wire_next=s;
     /* Upload extents, wrong operation, a second begin, and short COMMIT all
      * refuse before the kernel is called, retaining an explicit abort route. */
@@ -1470,9 +1493,74 @@ static void component_capture(void)
         if(!strncmp(v.key,"binding/",8) && !strcmp(v.name,"UpperBindings") && v.bytes==strlen(upper)+1 && !memcmp(v.data,upper,v.bytes)) bound++;
     }
     assert(bound==1);
+    /* fx-ndis round 32: a reconfiguration of the installed package (the Network panel's Properties,
+     * or Device Manager removing the virtual adapter): the same INF-only upload in mode 2 with the
+     * installed record as the old package. The view holds the installed configuration; the notify
+     * object changes VlanID and removes UpperBindings and the virtual adapter's other key value; the
+     * new record is the complete configuration relative to the INF, with the global effect carried. */
+    {
+        /* The captured global effect is carried into a reconfiguration's record (renumbered, its order kept). */
+        struct dp_capture_builder carry;memset(&carry,0,sizeof(carry));
+        /* The notify run's four (Software\\Intel, its ANS key, Installed, the Net class key it created). */
+        assert(!dp_capture_carry_effects(&carry,captured,base->inf) && carry.build.effect_count==captured->effect_count-base->effect_count);
+        assert(carry.build.effect_count==4);
+        struct ndp_capture *carried=NULL;
+        assert(!dp_capture_finish(&carry,base->seal,0,NULL,0,&carried) && carried->effect_count==4);
+        assert(find_effect(carried,NDP_HKLM,NDP_REG_SET,"Software\\Intel\\ANS","Installed"));
+        free(carried);dp_capture_builder_free(&carry);
+        /* The installed package without global declarations (an installed package with them carries its
+         * ownership ledger, which this fixture has not). */
+        struct staged_package *old=calloc(1,sizeof(*old));assert(old);
+        memcpy(&old->manifest,captured,captured->size);wire_old=old;wire_next=s;
+        while(old->manifest.effect_count) assert(!ndp_test_drop_effect(&old->manifest,NDP_MANIFEST_MAX));
+        old->manifest.tail.kind=captured->tail.kind;          /* the rebuilt tail header keeps the package's kind */
+        ndp_seal(&old->manifest);assert(ndp_manifest_valid(&old->manifest));
+        rb_ndp_capture_abort(&broker,slots[0]);          /* the first session's record is no longer needed */
+        rb_put32(input+4,2);
+        int ce=wire_op(slots[0],RB_NDP_CAPTURE,input,n,out);
+        if(ce) fprintf(stderr,"reconfiguration CAPTURE: %d\n",ce);
+        assert(!ce && rb_get32(out+8)==1);
+        memcpy(token,out+16,16);
+        assert(!w32(helper,W32R_DRIVER_CAPTURE,0,W32R_CAPTURE_JOIN,0,0,"","",token,16,&a));
+        assert(!w32(helper,W32R_DRIVER_CAPTURE,0,W32R_CAPTURE_PHASE,0x22,0,"","",NULL,0,&a));
+        assert(!w32(helper,W32R_DRIVER_CAPTURE,0,W32R_CAPTURE_PHASE,0x02,0,"","",NULL,0,&a));
+        /* The installed configuration, as the notify object reads it. */
+        vk=open_key(helper,W32R_HKLM,slot_key,0);assert(vk && has_text(helper,vk,"VlanID","5") && has_text(helper,vk,"ComponentId","iansminiport"));
+        pk=open_key(helper,W32R_HKLM,per,0);assert(pk && has_text(helper,pk,"UpperBindings",upper));
+        params=open_key(helper,W32R_HKLM,"System\\CurrentControlSet\\Services\\iANSProtocol\\Parameters",0);assert(params && has_text(helper,params,"TeamMode","1"));
+        set_text(helper,vk,"VlanID","7");
+        assert(!w32(helper,W32R_DELETE_VALUE,pk,0,0,0,"","UpperBindings",NULL,0,&a));
+        assert(!w32(helper,W32R_DELETE_VALUE,vk,0,0,0,"","ComponentId",NULL,0,&a));
+        assert(!upload(slots[0],RB_NDP_CAPTURE_END,0,0,NULL,0,out));
+        c=rb_ndp_capture_take(&broker,slots[0],base);assert(c);
+        snprintf(key,sizeof(key),"instance/%s",slot_guid);
+        assert(find_private(c,NDC_SET,key,"VlanID") && find_private(c,NDC_SET,key,"NetCfgInstanceId") && !find_private(c,NDC_SET,key,"ComponentId"));
+        assert(find_private(c,NDC_SET,"service/Parameters","TeamMode"));
+        snprintf(key,sizeof(key),"binding/%s",adapter_guid);
+        assert(find_private(c,NDC_KEY,key,"") && !find_private(c,NDC_SET,key,"UpperBindings"));
+        struct ndp_manifest *again=calloc(1,NDP_MANIFEST_MAX);assert(again);
+        ae=dp_capture_apply(again,NDP_MANIFEST_MAX,base,c,reason);
+        if(ae) fprintf(stderr,"reconfiguration apply: %d %s\n",ae,reason);
+        assert(!ae && ndp_manifest_valid(again));
+        unsigned vlan=0,uppers=0;
+        for(unsigned i=0;i<again->parameter_count;i++) {
+            struct ndp_value_view v;assert(ndp_value_at(again,i,&v));
+            if(!strncmp(v.key,"instance/",9) && !strcmp(v.name,"VlanID") && v.bytes==2 && v.data[0]=='7') vlan++;
+            if(!strcmp(v.name,"UpperBindings")) uppers++;
+        }
+        assert(vlan==1 && !uppers);
+        free(again);rb_ndp_capture_abort(&broker,slots[0]);
+        /* Mode 2 is refused for a package that is not installed, and for a device package. */
+        wire_old=NULL;
+        assert(wire_op(slots[0],RB_NDP_CAPTURE,input,n,out)==-EINVAL);
+        rb_put32(input+4,3);assert(wire_op(slots[0],RB_NDP_CAPTURE,input,n,out)==-EINVAL);
+        rb_put32(input+4,0);wire_old=NULL;free(old);
+    }
     broker.ndp=NULL;rb_disconnect(&broker,helper);stop();
     free(base);free(input);free(captured);free(s);staged_component=0;
     puts("PASS fx-ndis round 31 notify-object capture: network component key, per-binding and virtual-slot private views, global effects");
+    puts("PASS fx-ndis round 32 reconfiguration capture: installed configuration in the view, complete record relative to the INF, "
+         "captured global effects carried, mode 2 refused without the installed package");
 }
 int main(void)
 {

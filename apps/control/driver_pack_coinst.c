@@ -31,6 +31,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include "l10n.h"
 #define HELPER_PROGRAM "C:\\System\\Win32\\ndhelper.exe"
 /* dp_win32_path: driver_pack.c (round 17: shared with DIRID 1's media). */
@@ -79,6 +80,9 @@ static int run_helper(const struct dp_coinst_ops *o,const char *line,int removal
         snprintf(reason,160,"%s",removal?_("The removal was cancelled. No change was made."):_("The installation was cancelled. No change was made."));
         return e;
     }
+    /* Round 32: ndhelper's status 4, the user closed the component's
+     * properties with Cancel (or it has none): nothing to record. */
+    if(!e && status==4) { snprintf(reason,160,"%s",_("No change was made."));return -EALREADY; }
     if(!e && status) e=-EIO;
     if(e) { snprintf(reason,160,"%s",_("The device co-installer failed. No change was made."));return e; }
     e=o->request(o->ctx,RB_NDP_CAPTURE_END,0,reply);
@@ -98,19 +102,66 @@ static void ranges(const struct ndp_manifest *m,struct ncx_component_desc *d)
     if(!ndp_interface_range(m,1,d->upper,sizeof(d->upper))) d->upper[0]=0;
     if(!ndp_interface_range(m,0,d->lower,sizeof(d->lower))) d->lower[0]=0;
 }
+/* fx-ndis round 32: a value of a protocol's private view (exactly that
+ * key), as text or as a DWORD. */
+#define NDP_VIEW_INSTANCE_BYTES (sizeof(NDP_VIEW_INSTANCE)+39u)
+static int instance_text(const struct ndp_manifest *m,const char *key,const char *name,char *out,size_t cap)
+{
+    for(unsigned i=0;i<m->parameter_count;i++) {
+        struct ndp_value_view v;
+        if(!ndp_value_at(m,i,&v) || strcasecmp(v.key,key) || strcasecmp(v.name,name)) continue;
+        if(v.type!=NDP_STRING || !v.bytes || v.data[v.bytes-1] || v.bytes>cap) return 0;
+        memcpy(out,v.data,v.bytes);return 1;
+    }
+    return 0;
+}
+static int instance_dword(const struct ndp_manifest *m,const char *key,const char *name,uint32_t *out)
+{
+    for(unsigned i=0;i<m->parameter_count;i++) {
+        struct ndp_value_view v;
+        if(!ndp_value_at(m,i,&v) || strcasecmp(v.key,key) || strcasecmp(v.name,name)) continue;
+        if(v.type!=NDP_DWORD || v.bytes!=4) return 0;
+        *out=(uint32_t)v.data[0]|(uint32_t)v.data[1]<<8|(uint32_t)v.data[2]<<16|(uint32_t)v.data[3]<<24;return 1;
+    }
+    return 0;
+}
+uint32_t dp_component_characteristics(const struct ndp_manifest *m,uint32_t fallback)
+{ uint32_t c;return m && instance_dword(m,"adapter/","Characteristics",&c)?c:fallback; }
+/* fx-ndis round 32 (agent I): a component package's NetCfg class, from the
+ * setup class its INF named (NetTrans when the record predates round 32). */
+static unsigned component_class(const struct ndp_manifest *m)
+{
+    if(!strcasecmp(m->class_name,NDP_NETCLIENT_CLASS)) return NCX_CLASS_NETCLIENT;
+    if(!strcasecmp(m->class_name,NDP_NETSERVICE_CLASS)) return NCX_CLASS_NETSERVICE;
+    return NCX_CLASS_NETTRANS;
+}
+/* A network component (protocol, client or service): its NetCfg instance,
+ * its service and Parameters key (ReactOS OpenParamKey:
+ * Services\<bind name>\Parameters). */
+static int component_line(const struct ndp_manifest *m,struct ncx_component_desc *d,char *out,size_t *at,size_t cap)
+{
+    char guid[39];
+    memset(d,0,sizeof(*d));d->cls=component_class(m);lower_copy(d->id,sizeof(d->id),m->hardware_id);
+    snprintf(d->bind_name,sizeof(d->bind_name),"%s",m->service);
+    snprintf(d->param_key,sizeof(d->param_key),"System\\CurrentControlSet\\Services\\%s\\Parameters",m->service);
+    snprintf(d->display,sizeof(d->display),"%s",m->name);ranges(m,d);
+    d->characteristics=dp_component_characteristics(m,0);
+    ndp_component_guid(m->package,guid);
+    int e=set_guid(d,guid);
+    if(!e && !(*at=ncx_list_line(out,*at,cap,'C',d))) e=-E2BIG;
+    return e;
+}
 int dp_netcfg_list(const struct ndp_manifest *protocol,struct ndp_manifest *const *installed,unsigned count,char *out,size_t cap)
+{ return dp_netcfg_list_ex(protocol,installed,count,out,cap,NULL); }
+int dp_netcfg_list_ex(const struct ndp_manifest *protocol,struct ndp_manifest *const *installed,unsigned count,char *out,size_t cap,
+                      int *line_of)
 {
     if(!protocol || !out || !cap || protocol->tail.kind!=NDP_KIND_PROTOCOL || (count && !installed)) return -EINVAL;
+    for(unsigned i=0;line_of && i<count;i++) line_of[i]=-1;
     struct ncx_component_desc *d=calloc(1,sizeof(*d));if(!d) return -ENOMEM;
-    size_t at=0;int e=0;char guid[39];
-    /* The protocol: its NetCfg instance, its service and Parameters key
-     * (ReactOS OpenParamKey: Services\<bind name>\Parameters). */
-    d->cls=NCX_CLASS_NETTRANS;lower_copy(d->id,sizeof(d->id),protocol->hardware_id);
-    snprintf(d->bind_name,sizeof(d->bind_name),"%s",protocol->service);
-    snprintf(d->param_key,sizeof(d->param_key),"System\\CurrentControlSet\\Services\\%s\\Parameters",protocol->service);
-    snprintf(d->display,sizeof(d->display),"%s",protocol->name);ranges(protocol,d);
-    ndp_component_guid(protocol->package,guid);e=set_guid(d,guid);
-    if(!e && !(at=ncx_list_line(out,at,cap,'C',d))) e=-E2BIG;
+    size_t at=0;int e=0;char guid[39];unsigned lines=0;
+    /* The component itself first (round 32, agent I: its own class). */
+    e=component_line(protocol,d,out,&at,cap);lines+=!e;
     /* The adapters, numbered as driver keys 0000, 0001, ... */
     unsigned adapters=0,virtuals=0;
     for(unsigned i=0;!e && i<count;i++) {
@@ -125,42 +176,119 @@ int dp_netcfg_list(const struct ndp_manifest *protocol,struct ndp_manifest *cons
         snprintf(d->display,sizeof(d->display),"%s",m->name);ranges(m,d);
         e=set_guid(d,guid);
         if(!e && !(at=ncx_list_line(out,at,cap,'C',d))) e=-E2BIG;
+        if(!e && line_of) line_of[i]=(int)lines;
+        lines+=!e;
     }
-    /* The virtual adapter slots, slot n of the (n mod count)th virtual package. */
+    /* The virtual adapter slots, slot n of the (n mod count)th virtual
+     * package. Round 32: a slot the protocol's notify object already filled
+     * (its "instance/{GUID}" record) is an installed virtual adapter, a C
+     * line INetCfg enumerates (and the notify object may DeInstall), named
+     * and typed by the values its INetCfgClassSetup::Install wrote. */
     for(unsigned n=0;!e && virtuals && n<NDP_VIRTUAL_SLOTS;n++) {
         const struct ndp_manifest *m=NULL;
         for(unsigned i=0,k=0;i<count && !m;i++) if(installed[i] && installed[i]->tail.kind==NDP_KIND_VIRTUAL && k++==n%virtuals) m=installed[i];
-        char number[5];
-        memset(d,0,sizeof(*d));d->cls=NCX_CLASS_NET;d->characteristics=NCX_NCF_VIRTUAL;
-        lower_copy(d->id,sizeof(d->id),m->hardware_id);ndp_virtual_slot(protocol->package,n,guid,number);
+        char number[5],view[NDP_VIEW_INSTANCE_BYTES],id[96]="",display[128]="";
+        memset(d,0,sizeof(*d));d->cls=NCX_CLASS_NET;ndp_virtual_slot(protocol->package,n,guid,number);
+        snprintf(view,sizeof(view),NDP_VIEW_INSTANCE "%s",guid);
+        const int filled=instance_text(protocol,view,"ComponentId",id,sizeof(id));
+        if(filled) {
+            /* Its own virtual package, by the ComponentId it was installed as. */
+            for(unsigned i=0;i<count;i++) if(installed[i] && installed[i]->tail.kind==NDP_KIND_VIRTUAL && !strcasecmp(installed[i]->hardware_id,id)) m=installed[i];
+            (void)instance_text(protocol,view,"DriverDesc",display,sizeof(display));
+        }
+        d->characteristics=dp_component_characteristics(m,NCX_NCF_VIRTUAL);
+        uint32_t own;if(filled && instance_dword(protocol,view,"Characteristics",&own)) d->characteristics=own;
+        lower_copy(d->id,sizeof(d->id),filled?id:m->hardware_id);
         snprintf(d->bind_name,sizeof(d->bind_name),"%s",guid);snprintf(d->devnode,sizeof(d->devnode),"ROOT\\NET\\%04u",n);
         snprintf(d->param_key,sizeof(d->param_key),"System\\CurrentControlSet\\Control\\Class\\%s\\%s",NDP_NET_CLASS_GUID,number);
-        snprintf(d->display,sizeof(d->display),"%s",m->name);ranges(m,d);
+        snprintf(d->display,sizeof(d->display),"%s",display[0]?display:m->name);ranges(m,d);
         e=set_guid(d,guid);
-        if(!e && !(at=ncx_list_line(out,at,cap,'I',d))) e=-E2BIG;
+        if(!e && !(at=ncx_list_line(out,at,cap,filled?'C':'I',d))) e=-E2BIG;
+        lines+=!e && filled;
+    }
+    /* Round 32 (agent I): every other installed network component, as
+     * INetCfg::EnumComponents lists every installed one; at most what a
+     * session holds (NCX_COMPONENTS C lines), the rest not listed. */
+    for(unsigned i=0;!e && i<count;i++) {
+        const struct ndp_manifest *m=installed[i];
+        if(!m || m->tail.kind!=NDP_KIND_PROTOCOL || !strcmp(m->package,protocol->package)) continue;
+        if(lines>=NCX_COMPONENTS) break;
+        e=component_line(m,d,out,&at,cap);
+        if(!e && line_of) line_of[i]=(int)lines;
+        lines+=!e;
     }
     free(d);
     return e?e:(int)at;
 }
+/* fx-ndis round 32 (agent I): the notify object DLL of every other listed
+ * component that has one, a verified copy from its package's store folder
+ * in its own subfolder of the private folder (dir/c<line>/<its name>: two
+ * components may ship a DLL of the same name), named by an N line so
+ * INetCfgComponent::RaisePropertyUi on that component creates its own
+ * object (Microsoft "Displaying and Changing Properties"; ReactOS 0.4.15
+ * CreateNotificationObject). A component whose DLL cannot be prepared gets
+ * no N line (it shows no property UI); the run goes on. */
+struct other_dll { unsigned line;char name[64]; };   /* a destination name (package.h: 64 bytes) */
+static void others_remove(const struct dp_coinst_ops *o,const char *dir,const struct other_dll *others,unsigned count)
+{
+    for(unsigned k=0;k<count;k++) {
+        char sub[DP_PATH],path[DP_PATH];
+        if(snprintf(sub,sizeof(sub),"%s/c%u",dir,others[k].line)>=(int)sizeof(sub)) continue;
+        if(others[k].name[0] && snprintf(path,sizeof(path),"%s/%s",sub,others[k].name)<(int)sizeof(path)) (void)o->remove(o->ctx,path,0);
+        (void)o->remove(o->ctx,sub,1);
+    }
+}
+static size_t other_notify_lines(const struct dp_coinst_ops *o,struct ndp_manifest *const *installed,unsigned n,const int *line_of,
+                                 const char *dir,char *list,size_t bytes,struct other_dll *others,unsigned *count)
+{
+    *count=0;
+    if(!o->extract_installed || !line_of) return bytes;
+    for(unsigned i=0;i<n && *count<NCX_COMPONENTS;i++) {
+        const struct ndp_manifest *m=installed[i];int h=m?ndp_notify_helper(m):-1;char clsid[39];struct ncx_guid g;
+        if(line_of[i]<=0 || h<0 || !ndp_notify_clsid(m,clsid) || !ncx_guid_parse(clsid,&g)) continue;
+        const unsigned file=m->helpers[h].file;const char *name=ndp_destination_name(m,file);
+        char sub[DP_PATH],native[DP_PATH],win32[NCX_PATH];
+        if(!name || snprintf(sub,sizeof(sub),"%s/c%d",dir,line_of[i])>=(int)sizeof(sub) ||
+           snprintf(native,sizeof(native),"%s/%s",sub,name)>=(int)sizeof(native) || o->make_dir(o->ctx,sub)) continue;
+        others[*count]=(struct other_dll){.line=(unsigned)line_of[i]};(*count)++;
+        if(strlen(name)>=sizeof(others[0].name) || o->extract_installed(o->ctx,m,file,sub,name)) continue;
+        snprintf(others[*count-1].name,sizeof(others[0].name),"%s",name);
+        size_t at;
+        if(dp_win32_path(native,win32,sizeof(win32)) || !(at=ncx_list_notify_line(list,bytes,NCX_LIST_MAX,(unsigned)line_of[i],&g,win32))) continue;
+        bytes=at;
+    }
+    return bytes;
+}
 /* The notify object's run (helper index h): its DLL extracted with the
  * component list beside it, then ndhelper.exe notify/unnotify. */
 static int notify_run(const struct dp_coinst_ops *o,const struct dp_plan *plan,const struct ndp_manifest *m,const char *root,
-                      const char *dir,int h,int removal,struct ndh_command *c,char *line,unsigned *done,unsigned *count,char reason[160])
+                      const char *dir,int h,unsigned verb,const char *target,struct ndh_command *c,char *line,unsigned *done,unsigned *count,
+                      char reason[160])
 {
+    const int removal=verb==2;
     if(!o->installed || !o->write_file || !ndp_notify_clsid(m,c->clsid)) {
         snprintf(reason,160,"%s",_("The protocol's notify object cannot be run. No change was made."));return -EINVAL;
     }
     struct ndp_manifest **installed=NULL;int n=o->installed(o->ctx,&installed);
     char *list=n<0?NULL:malloc(NCX_LIST_MAX);
-    int e=n<0?n:list?0:-ENOMEM;
-    if(!e) { e=dp_netcfg_list(m,installed,(unsigned)n,list,NCX_LIST_MAX);if(e>0) { size_t bytes=(size_t)e;e=0;
+    int *line_of=n>0?calloc((size_t)n,sizeof(*line_of)):NULL;
+    /* Round 32 (agent I): the other components' notify object copies. */
+    struct other_dll *others=calloc(NCX_COMPONENTS,sizeof(*others));unsigned other_count=0;
+    int e=n<0?n:list && others && (!n || line_of)?0:-ENOMEM;
+    /* Round 32: a reconfiguration lists the installed record's virtual
+     * adapters (the re-staged INF-only plan has none of its own). */
+    const struct ndp_manifest *self=m;
+    for(int i=0;verb>=3 && i<n;i++) if(installed[i] && installed[i]->tail.kind==m->tail.kind && !strcmp(installed[i]->package,m->package)) self=installed[i];
+    if(!e) { e=dp_netcfg_list_ex(self,installed,(unsigned)n,list,NCX_LIST_MAX,line_of);if(e>0) { size_t bytes=(size_t)e;e=0;
+        /* Round 32 (agent I): the other components' notify objects (N lines). */
+        bytes=other_notify_lines(o,installed,(unsigned)n,line_of,dir,list,bytes,others,&other_count);
         char path[DP_PATH];
         if(snprintf(path,sizeof(path),"%s/netcfg.lst",dir)>=(int)sizeof(path)) e=-ENAMETOOLONG;
         if(!e) e=o->write_file(o->ctx,path,list,bytes);
         if(!e) e=dp_win32_path(path,c->list,sizeof(c->list));
     } }
     for(int i=0;i<n;i++) free(installed[i]);
-    free(installed);free(list);
+    free(installed);free(list);free(line_of);
     const char *name=ndp_destination_name(m,m->helpers[h].file);
     char native[DP_PATH];
     if(!e && !removal) {
@@ -168,12 +296,36 @@ static int notify_run(const struct dp_coinst_ops *o,const struct dp_plan *plan,c
         if(!e && snprintf(native,sizeof(native),"%s/%s",dir,name)>=(int)sizeof(native)) e=-ENAMETOOLONG;
         if(!e) e=dp_win32_path(native,c->dll[0],sizeof(c->dll[0]));
     } else if(!e && (!name || snprintf(c->dll[0],sizeof(c->dll[0]),"C:\\WINDOWS\\SYSTEM\\%s",name)>=(int)sizeof(c->dll[0]))) e=-ENAMETOOLONG;
-    if(e) { snprintf(reason,160,"%s",_("The protocol's notify object could not be prepared. No change was made."));return e; }
-    c->notify=removal?2u:1u;c->removal=(unsigned)removal;c->count=1;
-    if(!ndh_format(HELPER_PROGRAM,c,line,NDH_COMMAND)) { snprintf(reason,160,"%s",_("The package location cannot be passed to the co-installer."));return -ENAMETOOLONG; }
-    return run_helper(o,line,removal,reason);
+    c->notify=verb;c->removal=(unsigned)removal;c->count=1;
+    if(!e && target && snprintf(c->target,sizeof(c->target),"%s",target)>=(int)sizeof(c->target)) e=-EINVAL;
+    if(e) { snprintf(reason,160,"%s",_("The protocol's notify object could not be prepared. No change was made."));goto out; }
+    if(!ndh_format(HELPER_PROGRAM,c,line,NDH_COMMAND)) {
+        snprintf(reason,160,"%s",_("The package location cannot be passed to the co-installer."));e=-ENAMETOOLONG;goto out;
+    }
+    e=run_helper(o,line,removal,reason);
+ out:
+    if(others) others_remove(o,dir,others,other_count);
+    free(others);
+    return e;
 }
+static int coinstall(const struct dp_coinst_ops *o,const struct dp_plan *plan,const char *root,const char *temp,
+                     unsigned verb,const char *target,char reason[160]);
 int dp_coinstall(const struct dp_coinst_ops *o,const struct dp_plan *plan,const char *root,const char *temp,char reason[160])
+{ return coinstall(o,plan,root,temp,1,NULL,reason); }
+/* fx-ndis round 32: driver_pack.h. */
+int dp_configure(const struct dp_coinst_ops *o,const struct dp_plan *plan,const char *root,const char *temp,
+                 unsigned verb,const char *target,char reason[160])
+{
+    if(!reason) return -EINVAL;
+    reason[0]=0;
+    if(!plan || (verb!=DP_CONFIGURE_PROPERTIES && verb!=DP_CONFIGURE_DEINSTALL) || (verb==DP_CONFIGURE_DEINSTALL && (!target || !*target)) ||
+       ndp_notify_helper(&plan->manifest)<0) {
+        snprintf(reason,160,"%s",_("The protocol's notify object cannot be run. No change was made."));return -EINVAL;
+    }
+    return coinstall(o,plan,root,temp,verb,target && *target?target:NULL,reason);
+}
+static int coinstall(const struct dp_coinst_ops *o,const struct dp_plan *plan,const char *root,const char *temp,
+                     unsigned verb,const char *target,char reason[160])
 {
     if(!reason) return -EINVAL;
     reason[0]=0;
@@ -198,7 +350,7 @@ int dp_coinstall(const struct dp_coinst_ops *o,const struct dp_plan *plan,const 
     /* Round 31: a protocol's notify object instead of device co-installers. */
     int h=ndp_notify_helper(m);
     if(h>=0) {
-        if(!e) e=notify_run(o,plan,m,root,dir,h,0,c,line,done,&count,reason);
+        if(!e) e=notify_run(o,plan,m,root,dir,h,verb,target,c,line,done,&count,reason);
         else snprintf(reason,160,"%s",_("The protocol's notify object could not be prepared. No change was made."));
         goto files;
     }
@@ -291,7 +443,7 @@ int dp_notify_remove(const struct dp_coinst_ops *o,const struct ndp_manifest *m,
     memcpy(c->token,reply+16,NDH_TOKEN);hex(token,c->token,4);
     if(snprintf(dir,sizeof(dir),"%s/ndh%s",strcmp(temp,"/")?temp:"",token)>=(int)sizeof(dir)) { e=-ENAMETOOLONG;goto out; }
     e=o->make_dir(o->ctx,dir);made=!e;
-    if(!e) e=notify_run(o,NULL,m,NULL,dir,h,1,c,line,done,&count,reason);
+    if(!e) e=notify_run(o,NULL,m,NULL,dir,h,2,NULL,c,line,done,&count,reason);
  out:
     if(made) {
         char list[DP_PATH];

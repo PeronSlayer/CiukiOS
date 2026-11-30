@@ -91,8 +91,17 @@ enum { NDIS_CONFIG_KEY_EXISTS=0, NDIS_CONFIG_KEY_TRANSIENT=1, NDIS_CONFIG_KEY_MA
 #define NDIS_NT_CONTROL_NAME 64u
 #define NDIS_NT_CONTROL_MAJORS 28u
 #define NDIS_NT_CONTROL_BUFFER 65536u
+/* fx-ndis round 32 (lead decision 2): I/O requests on this host's control
+ * devices in progress at once (pended ones included; Windows bounds them
+ * only by pool: beyond this the I/O manager's IRP allocation fails,
+ * STATUS_INSUFFICIENT_RESOURCES). */
+#define NDIS_NT_CONTROL_CALLS 16u
 /* fx-ndis round 27: UTF-16 units of a child's device text (bus.h NDIS_BUS_TEXT). */
 #define NDIS_NT_CHILD_TEXT 128u
+/* fx-ndis round 32 (agent H): team members' own PCI PDOs per host. */
+#define NDIS_NT_MEMBER_PDOS 4u
+/* fx-ndis round 32 (agent H): BusRelations invalidations kept by device. */
+#define NDIS_NT_INVALIDATED 8u
 struct ndis_nt_services {
     struct ndis_nt_runtime *runtime;
     void *context;
@@ -140,7 +149,7 @@ struct ndis_nt_services {
      * <service>, the "service/" values; docs/design/ndis-miniport-host-
      * contract.md ND11). Open keys: the path below the service key. */
     const struct ndp_manifest *parameters;
-    struct { uint32_t value;char path[128];bool live; } key[NDIS_NT_OBJECTS];
+    struct { uint32_t value,access;char path[128];bool live; } key[NDIS_NT_OBJECTS];
     /* MmAllocateContiguousMemorySpecifyCache blocks, pinned for device
      * access as NdisMAllocateSharedMemory pins its common buffers. */
     struct { struct mm_pin pin;uint32_t address,bytes;bool live; } contiguous[NDIS_NT_OBJECTS];
@@ -154,6 +163,11 @@ struct ndis_nt_services {
     uint8_t pci_bus,pci_slot,pci_function;
     uint32_t file_type,fs_device;
     struct { uint32_t address,references,handle;bool live; } file_object[NDIS_NT_OBJECTS];
+    /* fx-ndis round 32 (agent G): the key objects (CM_KEY_BODY) behind the
+     * host's ZwOpenKey/ZwCreateKey handles, made at the first
+     * ObReferenceObjectByHandle; closed: its handle went (ZwClose), the
+     * body stays while references remain (ObfDereferenceObject frees it). */
+    struct { uint32_t address,references,handle;bool live,closed; } key_object[NDIS_NT_OBJECTS];
     struct { uint32_t entry,category,callback,context;bool live; } pnp[NDIS_NT_OBJECTS];
     struct { uint32_t address;bool live; } error_log[NDIS_NT_OBJECTS];
     /* fx-ndis round 22: IRPs whose IofCompleteRequest walk is calling a
@@ -241,6 +255,16 @@ struct ndis_nt_services {
      * device's own device/function). */
     int (*pnp_instance)(void *,char *parent,unsigned parent_cap,uint8_t *level,char *instance,unsigned instance_cap);
     uint32_t relations;
+    /* fx-ndis round 32 (agent H, C's item 5): the devices whose
+     * BusRelations a driver invalidated since the last query
+     * (IoInvalidateDeviceRelations' DeviceObject, the bus's PDO), so the
+     * PnP model queries those buses only, as Windows' PnP manager
+     * enumerates the devnode named (ReactOS 0.4.15 pnpmgr.c
+     * IoInvalidateDeviceRelations: PiQueueDeviceAction(DeviceObject,
+     * PiActionEnumDeviceTree)); relations_all when more were named than kept. */
+    uint32_t relations_device[NDIS_NT_INVALIDATED];
+    unsigned relations_devices;
+    bool relations_all;
     void (*invalidate)(void *,uint32_t device,uint32_t type);
     struct { uint32_t irp;bool live,request; } dispatching[NDIS_NT_COMPLETING];
     /* IoCancelIrp calls in progress (the driver's cancel routine runs). */
@@ -259,15 +283,29 @@ struct ndis_nt_services {
         bool live,reachable,deleted;   /* deleted: deregistered, the device waits for its last close */
     } control[NDIS_NT_CONTROLS];
     struct { uint32_t file,security;uint8_t control;bool live; } control_open[NDIS_NT_CONTROL_OPENS];
-    struct {
-        uint32_t irp,status,information,system,stage,mdl,input_bytes,output_bytes;
+    /* Round 32: every request in progress (one per IRP; a pended one stays
+     * until the driver completes it), and the I/O manager's IoCancelIrp of
+     * one (cancel: its cancel routine queued as cancel_token). */
+    struct ndis_nt_control_call {
+        uint32_t irp,status,information,system,stage,mdl,input_bytes,output_bytes,cancel_token;
         unsigned open;uint8_t control,major,method;
-        bool live,done,dispatched;
-    } control_call;
+        bool live,done,dispatched,cancel;
+    } control_call[NDIS_NT_CONTROL_CALLS];
     /* Optional: another host already holds this \\.\ name (the kernel's
      * global namespace of control devices; installed hosts). */
     bool (*link_taken)(void *,const char *leaf);
+    /* fx-ndis round 32 (agent H, teams): each team member's own PCI PDO
+     * (the one NdisMGetDeviceProperty gives it), as Windows gives every
+     * adapter its own device stack: IRP_MN_READ_CONFIG/WRITE_CONFIG,
+     * QUERY_CAPABILITIES, IoGetDeviceProperty and PoSetPowerState answer
+     * for that member's function; member_pci moves its configuration bytes
+     * under the host's rules (native.c ndis_native_member_pci). */
+    struct { uint32_t pdo,power[2];uint8_t bus,slot,function,index;bool live; } member_pdo[NDIS_NT_MEMBER_PDOS];
+    unsigned (*member_pci)(void *,unsigned index,bool write,unsigned offset,void *,unsigned bytes);
 };
+/* fx-ndis round 32 (agent H): records member index's PDO (bus/slot/function
+ * of its function); 1 recorded, 0 when the table is full or pdo is 0. */
+int ndis_nt_member_pdo(struct ndis_nt_services *,uint32_t pdo,unsigned index,uint8_t bus,uint8_t slot,uint8_t function);
 /* fx-ndis round 25: the PnP manager of a bus-driver host (ReactOS 0.4.15
  * ntoskrnl/io/iomgr/driver.c IopInitializeDriverModule, io/pnpmgr/pnpirp.c
  * IopSynchronousCall, devaction.c PiEnumerateDevice/IopValidateID).
@@ -359,6 +397,24 @@ int ndis_nt_pnp_child_attach(struct ndis_nt_services *,uint32_t child);
 /* Round 23: a DRIVER_OBJECT the host made (pool) joins the host's drivers:
  * its devices may be created, attached and called. 0 when full or invalid. */
 int ndis_nt_driver_object(struct ndis_nt_services *,uint32_t address);
+/* fx-ndis round 32 (agent G): a driver's image stays loaded while device
+ * objects of the driver exist, as Windows keeps it (ReactOS 0.4.15
+ * ntoskrnl/io/iomgr/device.c IoCreateDevice references the DRIVER_OBJECT,
+ * IopDeleteDevice dereferences it; driver.c IopDeleteDriver calls
+ * MmUnloadSystemImage at the driver object's last reference; IopUnloadDriver
+ * does not call DriverUnload while one of its devices is referenced or has a
+ * device attached, marking the devices DOE_UNLOAD_PENDING).
+ * ndis_nt_driver_devices: the driver's device objects still allocated
+ * (deletion-pending ones included); busy: only those referenced
+ * (ReferenceCount) or with a device attached above them.
+ * ndis_nt_driver_forget: the DRIVER_OBJECT leaves the host's drivers (its
+ * image is unloaded, IopDeleteDriver); 0 while it still has devices.
+ * ndis_nt_pending_operations: nt_runtime.h ndis_nt_pending_in, and the
+ * host's IoRegisterPlugPlayNotification entries whose callback lies in the
+ * range. */
+unsigned ndis_nt_driver_devices(struct ndis_nt_services *,uint32_t driver,bool busy);
+int ndis_nt_driver_forget(struct ndis_nt_services *,uint32_t driver);
+int ndis_nt_pending_operations(struct ndis_nt_services *,uint32_t base,uint32_t bytes,const char **what,uint32_t *address);
 /* Round 24: RtlComputeCrc32(0, the UTF-16LE form of an ASCII instance path). */
 uint32_t ndis_nt_pnp_crc32(const char *text);
 /* WDM layouts (x86) the round 20 IRP model uses. */
@@ -425,20 +481,40 @@ void ndis_nt_services_stop(struct ndis_nt_services *);
  * IRP_MJ_CLOSE, after which the FILE_OBJECT and the device reference go).
  * The caller's buffers are staged in host pool (the host is another address
  * space; Windows maps the caller's pages), at most NDIS_NT_CONTROL_BUFFER
- * bytes each. begin returns 1 with *routine (the dispatch routine, args
- * {DeviceObject, Irp}, run in the host at PASSIVE_LEVEL) or *routine 0 when
- * the kernel answered (NULL entry, pool exhausted); *open is the new open's
- * index for IRP_MJ_CREATE. 0: a contained fault, or a request in progress
- * (control_call.live). end: 1 done (status, Information, output bytes copied
- * to output[0..output_bytes)), 0 while a pending IRP is not complete, -1
- * when the routine returned without STATUS_PENDING and without completing
- * the IRP (a contained fault). */
+ * bytes each. begin returns 1 with the request's *call slot and *routine
+ * (the dispatch routine, args {DeviceObject, Irp}, run in the host at
+ * PASSIVE_LEVEL) or *routine 0 when the kernel answered (NULL entry, pool
+ * exhausted); *open is the new open's index for IRP_MJ_CREATE. 0: a
+ * contained fault or an invalid request; 2: every call slot is in use
+ * (nothing was allocated: the caller answers STATUS_INSUFFICIENT_RESOURCES,
+ * as a failed IRP allocation). end: 1 done (status, Information, output
+ * bytes copied to output[0..output_bytes), the call slot freed; output may
+ * be NULL with capacity 0 to discard them), 0 while a pending IRP is not
+ * complete, -1 when the routine returned without STATUS_PENDING and without
+ * completing the IRP (a contained fault).
+ *
+ * fx-ndis round 32 (lead decision 2): several requests per host, a pended
+ * IRP without a time bound. done: 1 once the IRP completed (IoStatus
+ * recorded), 0 while it is pending, -1 for a free slot. cancel: the I/O
+ * manager's IoCancelIrp of the request (NtCancelIoFile, IoCancelThreadIo:
+ * ReactOS 0.4.15 ntoskrnl/io/iomgr/irp.c and file.c raise to APC_LEVEL
+ * first): Irp->Cancel set and CancelRoutine exchanged with NULL; with a
+ * routine, CancelIrql = APC_LEVEL and 1 with *routine and args {the
+ * current location's DeviceObject, Irp} for the caller to queue at
+ * PASSIVE_LEVEL, then cancel_queued(token) so the call starts holding the
+ * cancel spin lock at DISPATCH_LEVEL (nt_runtime.h ndis_nt_call_raised);
+ * cancel_end once it returned: 1, or -1 (a contained fault) when the routine
+ * kept the lock or started without it. 0: nothing to call (the IRP already
+ * completed, or no cancel routine: Cancel stays set, IoCancelIrp's FALSE);
+ * 2: the cancel spin lock is held right now (the host is inside a cancel
+ * section; retry); -1: a contained fault. */
 struct ndis_nt_control_request {
     uint8_t major;                 /* IRP_MJ_CREATE (0), CLOSE (2), DEVICE_CONTROL (0x0e), CLEANUP (0x12) */
     unsigned control,open;         /* control: for CREATE; open: for the others */
     uint32_t access,share,code;
     const void *input;uint32_t input_bytes;
     const void *output;uint32_t output_bytes;   /* the caller's output buffer as it is now (direct, neither) */
+    bool overlapped;               /* round 32, CREATE: FILE_FLAG_OVERLAPPED (no FO_SYNCHRONOUS_IO) */
 };
 #define NDIS_NT_IRP_MJ_CREATE 0x00u
 #define NDIS_NT_IRP_MJ_CLOSE 0x02u
@@ -450,9 +526,13 @@ uint32_t ndis_nt_control_register(struct ndis_nt_services *,uint32_t driver,uint
 uint32_t ndis_nt_control_deregister(struct ndis_nt_services *,uint32_t handle);
 int ndis_nt_control_find(const struct ndis_nt_services *,const char *leaf);
 int ndis_nt_control_begin(struct ndis_nt_services *,const struct ndis_nt_control_request *,unsigned *open,
-                          uint32_t *routine,uint32_t args[2]);
-int ndis_nt_control_end(struct ndis_nt_services *,uint32_t returned,uint32_t *status,uint32_t *information,
+                          unsigned *call,uint32_t *routine,uint32_t args[2]);
+int ndis_nt_control_end(struct ndis_nt_services *,unsigned call,uint32_t returned,uint32_t *status,uint32_t *information,
                         void *output,uint32_t output_capacity,uint32_t *output_bytes);
+int ndis_nt_control_done(const struct ndis_nt_services *,unsigned call);
+int ndis_nt_control_cancel(struct ndis_nt_services *,unsigned call,uint32_t *routine,uint32_t args[2]);
+int ndis_nt_control_cancel_queued(struct ndis_nt_services *,unsigned call,uint32_t token);
+int ndis_nt_control_cancel_end(struct ndis_nt_services *,unsigned call);
 /* The opens still live on control (for its device's teardown accounting). */
 unsigned ndis_nt_control_opens(const struct ndis_nt_services *,unsigned control);
 #endif

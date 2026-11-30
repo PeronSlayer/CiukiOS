@@ -80,7 +80,7 @@ static void *nt_store(void *ctx,void *old,uint32_t old_bytes,uint32_t bytes)
 void ndis_native_retain_memory(struct ndis_native *n)
 {
     n->retained=n->memory.retained=true;
-    for(unsigned i=0;i<n->module_count;i++) n->modules[i]->memory.retained=true;
+    for(unsigned i=0;i<n->module_count;i++) if(n->modules[i]) n->modules[i]->memory.retained=true;   /* round 32: empty slots */
 }
 static bool owned(void *ctx,uint32_t generation)
 {
@@ -90,6 +90,12 @@ static bool owned(void *ctx,uint32_t generation)
         ndis_hardware_resources(n->host.image,&n->pci)==n->hardware;
     const struct resource *irq=registry_get((unsigned)n->irq_claim);
     valid=valid && irq && irq->state==RS_ACTIVE && irq->owner==n->owner;
+    for(unsigned k=0;valid && k<n->member_count;k++) {                 /* round 32: team members */
+        const struct ndis_native_member *e=&n->member[k];
+        const struct resource *line=registry_get((unsigned)e->irq_claim);
+        valid=registry_valid(e->irq_claim,e->irq_generation) && line && line->state==RS_ACTIVE && line->owner==n->owner &&
+              ndis_hardware_resources(n->host.image,&e->pci)==e->hardware;
+    }
     for(unsigned i=0;valid && i<n->host.port_count;i++) {
         const struct resource *port=registry_get((unsigned)n->port_claim[i]);
         valid=registry_valid(n->port_claim[i],n->port_generation[i]) && port && port->state==RS_ACTIVE && port->owner==n->owner;
@@ -97,7 +103,7 @@ static bool owned(void *ctx,uint32_t generation)
     for(unsigned i=0;valid && i<NDIS_HOST_MAPS;i++) if(n->memory.grant[i].admitted)
         valid=ndis_user_mapping_owned(&n->memory,&n->memory.grant[i].view);
     if(valid && n->memory.physical) valid=ndis_user_image_owned(&n->memory);
-    for(unsigned i=0;valid && i<n->module_count;i++) valid=ndis_user_image_owned(&n->modules[i]->memory);
+    for(unsigned i=0;valid && i<n->module_count;i++) valid=!n->modules[i] || ndis_user_image_owned(&n->modules[i]->memory);
     if(valid && n->runtime_pin.ticket) valid=mm_pin_valid && mm_pin_valid(&n->runtime_pin,generation);
     return valid;
 }
@@ -105,10 +111,28 @@ static bool mapping(void *ctx,const struct ndis_host_map *m)
 { return ndis_user_mapping_owned(&((struct ndis_native *)ctx)->memory,m); }
 static int map(void *ctx,const struct ndis_host_map *m,bool install)
 { return ndis_user_mapping_apply(&((struct ndis_native *)ctx)->memory,m,install); }
+/* fx-ndis round 32 (teams): a member function's PCI 2.3 INTx disable and
+ * interrupt status (the generic installed-INF description, profiles.c,
+ * which every member has: ndis_hardware_resources). */
+static bool function_intx_mask(const struct pci_func *p,bool masked);
+static int function_intx_cause(const struct pci_func *p);
 static bool mask(void *ctx,bool on)
-{ struct ndis_native *n=ctx;return n->hardware->mask(n,on); }
+{
+    struct ndis_native *n=ctx;bool ok=n->hardware->mask(n,on);
+    /* A member whose MiniportISR is not connected stays masked. */
+    for(unsigned k=0;k<n->member_count;k++) if(on || n->member[k].connected) ok=function_intx_mask(&n->member[k].pci,on) && ok;
+    return ok;
+}
 static int cause(void *ctx)
-{ struct ndis_native *n=ctx;return n->hardware->cause(n); }
+{
+    struct ndis_native *n=ctx;int any=n->hardware->cause(n);
+    for(unsigned k=0;any>=0 && k<n->member_count;k++) {
+        if(!n->member[k].connected) continue;
+        int c=function_intx_cause(&n->member[k].pci);
+        any=c<0?c:(any|c);
+    }
+    return any;
+}
 static void wake_host(void *ctx)
 { struct ndis_native *n=ctx;if(n->task && n->task->ndis_user_host==&n->host &&
     n->host.state==NDIS_HOST_LIVE) task_start(n->task); }
@@ -124,6 +148,14 @@ static bool fence(void *ctx)
      * cannot suppress the independent command fence or backing retention. */
     bool idle=n->hardware->stop(n);
     bool disabled=ndis_pci_disable(&n->pci,&before,&after);
+    /* Round 32 (teams): every member's function is fenced too; the group is
+     * one isolation unit. */
+    for(unsigned k=0;k<n->member_count;k++) {
+        idle=n->member[k].hardware->stop(n) && idle;
+        disabled=ndis_pci_disable(&n->member[k].pci,&before,&after) && disabled;
+    }
+    /* fx-ndis round 32 (agent G): the host's system-DMA channels masked. */
+    (void)ndis_sysdma_fence(&n->sysdma);
     return disabled && idle;
 }
 static bool interrupt(unsigned irq,const char *owner);
@@ -131,11 +163,20 @@ static void detach(void *ctx,uint32_t old)
 {
     (void)old;struct ndis_native *n=ctx;
     for(unsigned i=0;i<NDIS_NATIVE_ISRS;i++) n->isrs[i].live=false;
+    ndis_sysdma_stop(&n->sysdma,true);          /* round 32 (agent G): DMA claims quarantined with the host's others */
     if(n->irq_attached) {
         if(!irq_chain_remove(n->pci.irq_line,interrupt,n->owner)) n->irq_attached=false;
         else n->detach_pending=true; /* registry drops quarantined members, worker retries */
     }
     (void)registry_quarantine(n->irq_claim,n->irq_generation);
+    for(unsigned k=0;k<n->member_count;k++) {                          /* round 32: team members' lines */
+        struct ndis_native_member *e=&n->member[k];
+        if(e->line_attached) {
+            if(!irq_chain_remove(e->pci.irq_line,interrupt,n->owner)) e->line_attached=false;
+            else e->detach_pending=true;
+        }
+        if(e->own_line) (void)registry_quarantine(e->irq_claim,e->irq_generation);
+    }
     for(unsigned i=0;i<n->port_count;i++)
         (void)registry_quarantine(n->port_claim[i],n->port_generation[i]);
     for(unsigned i=0;i<NDIS_HOST_MAPS;i++) if(n->memory.grant[i].admitted &&
@@ -165,13 +206,32 @@ static void record(void *ctx,const char *why,uint32_t vector,uint32_t offset)
     struct ndis_native *n=ctx;
     klog("[ndis] fault driver=%s vector=%u eip=+%x reason=%s",n->host.image->file,vector,offset,why);
 }
+static struct ndis_native_member *line_member(struct ndis_native *n,unsigned irq)
+{
+    for(unsigned k=0;k<n->member_count;k++) if(n->member[k].own_line && n->member[k].line_attached && n->member[k].pci.irq_line==irq) return &n->member[k];
+    return 0;
+}
 static bool interrupt(unsigned irq,const char *owner)
 {
     for(unsigned i=0;i<NDIS_HOST_MAX;i++) {
         struct ndis_native *n=adapters[i];
-        if(!n || n->owner!=owner || n->pci.irq_line!=irq || !ndis_host_live(&n->host)) continue;
+        if(!n || n->owner!=owner || !ndis_host_live(&n->host)) continue;
+        /* Round 32 (teams): a member's own line is part of the host's one
+         * delivery (its INTx masked with the others); its pending
+         * accounting carries its own claim. */
+        struct ndis_native_member *e=n->pci.irq_line==irq?0:line_member(n,irq);
+        if(n->pci.irq_line!=irq && !e) continue;
         if(n->miniport.power_phase==4) return false;
         if(!ndis_host_interrupt(&n->host,ndis_execution_now())) return false;
+        if(e) {
+            if(n->irq_delivery!=n->host.irq_token) { n->dpc_phase=false;n->irq_accounted=true;n->irq_delivery=n->host.irq_token; }
+            if(e->line_pending && e->line_delivery==n->irq_delivery) { wake_worker(n);return false; }
+            e->line_pending=true;e->line_delivery=n->irq_delivery;
+            if(!irq_chain_pending(irq,e->irq_claim,e->irq_generation,e->line_delivery)) {
+                ndis_host_stop(&n->host,"irq-pending-rejected",0,0,ndis_execution_now());return false;
+            }
+            wake_worker(n);return false;
+        }
         if(n->irq_delivery!=n->host.irq_token) n->dpc_phase=false;
         n->irq_accounted=false;
         n->irq_delivery=n->host.irq_token;
@@ -199,6 +259,18 @@ int ndis_native_bind(struct ndis_native *n,struct task *task,struct ntimage *ima
        r->start!=p->irq_line || r->end!=p->irq_line+1u || r->owner!=owner) return 0;
     unsigned slot=0;while(slot<NDIS_HOST_MAX && adapters[slot]) slot++;
     if(slot==NDIS_HOST_MAX || n->host.state!=NDIS_HOST_NEW || n->memory.generation!=generation) return 0;
+    /* Round 32 (teams): each member's line claim is the host owner's, its
+     * own when its line differs from the host's. */
+    for(unsigned k=0;k<n->member_count;k++) {
+        struct ndis_native_member *e=&n->member[k];
+        const struct resource *line=registry_get((unsigned)e->irq_claim);
+        e->own_line=e->pci.irq_line!=p->irq_line;
+        if(!e->hardware || !e->hardware->shared_mask || !e->pci.irq_pin || !pci_irq_routed(&e->pci) || !line ||
+           line->type!=RES_IRQ || line->state!=RS_ACTIVE || line->owner!=owner || line->start!=e->pci.irq_line ||
+           line->end!=e->pci.irq_line+1u || !registry_valid(e->irq_claim,e->irq_generation) ||
+           (!e->own_line && (e->irq_claim!=claim || e->irq_generation!=claim_gen)) ||
+           (e->pci.bus==p->bus && e->pci.dev==p->dev && e->pci.fn==p->fn)) return 0;
+    }
     n->pci=*p;n->task=task;n->hardware=q;n->owner=owner;n->irq_claim=claim;n->irq_generation=claim_gen;
     if(n->host.port_count>6) return 0;
     n->port_count=n->host.port_count;
@@ -207,17 +279,23 @@ int ndis_native_bind(struct ndis_native *n,struct task *task,struct ntimage *ima
         for(unsigned j=0;j<i;j++) if(n->host.ports[j].first<n->host.ports[i].end &&
             n->host.ports[i].first<n->host.ports[j].end) return 0;
         const struct resource *port=registry_get((unsigned)n->port_claim[i]);bool found=false;
-        for(unsigned bar=0;bar<6;bar++) if((p->bar[bar]&1) && q->bar_bytes[bar] &&
-            n->host.ports[i].first==(p->bar[bar]&~3u) &&
-            n->host.ports[i].end-n->host.ports[i].first==q->bar_bytes[bar]) found=true;
+        for(unsigned f=0;f<=n->member_count;f++) {                     /* round 32: or a team member's BAR */
+            const struct pci_func *fp=f?&n->member[f-1].pci:p;const struct ndis_hardware *fq=f?n->member[f-1].hardware:q;
+            for(unsigned bar=0;fq && bar<6;bar++) if((fp->bar[bar]&1) && fq->bar_bytes[bar] &&
+                n->host.ports[i].first==(fp->bar[bar]&~3u) &&
+                n->host.ports[i].end-n->host.ports[i].first==fq->bar_bytes[bar]) found=true;
+        }
         if(!found || !port || port->type!=RES_PORT || port->state!=RS_ACTIVE || port->owner!=owner ||
            port->generation!=n->port_generation[i] || port->start!=n->host.ports[i].first ||
            port->end!=n->host.ports[i].end || !registry_valid(n->port_claim[i],n->port_generation[i])) return 0;
     }
     for(unsigned i=0;i<NDIS_HOST_MAPS;i++) if(n->memory.grant[i].admitted && n->memory.grant[i].view.kind==NDIS_HOST_BAR) {
         const struct ndis_user_grant *grant=&n->memory.grant[i];bool found=false;
-        for(unsigned bar=0;bar<6;bar++) if(!(p->bar[bar]&1) && q->bar_bytes[bar] &&
-            grant->view.physical==(p->bar[bar]&~15u) && grant->view.bytes==q->bar_bytes[bar]) found=true;
+        for(unsigned f=0;f<=n->member_count;f++) {                     /* round 32: or a team member's BAR */
+            const struct pci_func *fp=f?&n->member[f-1].pci:p;const struct ndis_hardware *fq=f?n->member[f-1].hardware:q;
+            for(unsigned bar=0;fq && bar<6;bar++) if(!(fp->bar[bar]&1) && fq->bar_bytes[bar] &&
+                grant->view.physical==(fp->bar[bar]&~15u) && grant->view.bytes==fq->bar_bytes[bar]) found=true;
+        }
         const struct resource *res=registry_get((unsigned)grant->claim);
         if(!found || !res || res->owner!=owner || !ndis_user_mapping_owned(&n->memory,&grant->view)) return 0;
     }
@@ -267,7 +345,9 @@ int ndis_native_irq_connect(struct ndis_native *n,const struct ndis_native_isr *
         any=true;
         /* KeConnectInterrupt: chaining needs ShareVector on both and the same Mode. */
         if(!c->shared || !e->shared || c->latched!=e->latched) return 0;
-        if(e->service?(c->service && c->object==e->object):(!c->service)) return 0; /* one NDIS entry; objects once */
+        /* One NDIS entry per adapter (round 32: a team's members each have
+         * theirs, told apart by MiniportAdapterContext); objects once. */
+        if(e->service?(c->service && c->object==e->object):(!c->service && c->context==e->context)) return 0;
     }
     if(slot==NDIS_NATIVE_ISRS || (any && !n->irq_attached)) return 0;
     n->isrs[slot]=*e;n->isrs[slot].live=true;
@@ -310,7 +390,8 @@ int ndis_native_irq_disconnect(struct ndis_native *n,bool service,uint32_t key)
     unsigned found=NDIS_NATIVE_ISRS,live=0;
     for(unsigned i=0;i<NDIS_NATIVE_ISRS;i++) if(n->isrs[i].live) {
         live++;
-        if(n->isrs[i].service==service && (service?n->isrs[i].object==key:n->isrs[i].isr==key || !key)) found=i;
+        if(n->isrs[i].service==service && (service?n->isrs[i].object==key:
+           (key?n->isrs[i].isr==key:n->isrs[i].context==n->adapter_context))) found=i;   /* round 32: the first adapter's */
     }
     if(found==NDIS_NATIVE_ISRS) return 0;
     if(live==1 && (!n->hardware->mask(n,true) || irq_chain_remove(n->pci.irq_line,interrupt,n->owner))) return 0;
@@ -371,10 +452,14 @@ void ndis_native_poll(struct ndis_native *n)
     if(n->upper.live && ndis_host_live(&n->host)) ndis_upper_poll(&n->upper);                /* round 30 */
     if(n->ndis.binding && ndis_host_live(&n->host)) (void)ndis_bind_poll(n->ndis.binding);   /* round 29 */
     if(n->miniport.power_phase==4) return;
+    /* fx-ndis round 32 (agent G): held driver images (native_ndis.c). */
+    if(ndis_host_live(&n->host)) (void)ndis_native_held_poll(n,ndis_execution_now());
     if(n->detach_pending) {
         int rc=irq_chain_remove(n->pci.irq_line,interrupt,n->owner);
         if(!rc) n->detach_pending=n->irq_attached=false;
     }
+    for(unsigned k=0;k<n->member_count;k++) if(n->member[k].detach_pending &&       /* round 32 */
+        !irq_chain_remove(n->member[k].pci.irq_line,interrupt,n->owner)) n->member[k].detach_pending=n->member[k].line_attached=false;
     if(!ndis_host_live(&n->host) || !n->host.irq_pending || n->isr_callback || n->dpc_callback) return;
     uint32_t flags=irq_save();
     if(n->irq_delivery!=n->host.irq_token) {
@@ -410,6 +495,12 @@ int ndis_native_isr_result(struct ndis_native *n,uint32_t generation,uint32_t de
     if(!done) return isr_enqueue(n,now);
     if(!n->irq_accounted && !irq_chain_resolve_pending(n->pci.irq_line,n->irq_claim,n->irq_generation,delivery,n->isr_any)) return 0;
     n->irq_accounted=true;
+    for(unsigned k=0;k<n->member_count;k++) {                          /* round 32: members' own lines */
+        struct ndis_native_member *m=&n->member[k];
+        if(!m->line_pending) continue;
+        if(!irq_chain_resolve_pending(m->pci.irq_line,m->irq_claim,m->irq_generation,m->line_delivery,n->isr_any)) return 0;
+        m->line_pending=false;
+    }
     if(n->dpc_owed) return dpc_next(n,now);
     return ndis_host_rearm(&n->host,generation,delivery,now);
 }
@@ -474,11 +565,12 @@ int ndis_native_discard(struct ndis_native *n)
     if(n->host.image && !ntimage_unload(n->host.image)) return 0;
     while(n->module_count) {                       /* round 24: export drivers, importers first */
         struct ndis_native_module *m=n->modules[n->module_count-1];
-        if(m->image.loaded && !ntimage_unload(&m->image)) return 0;
+        if(m && m->image.loaded && !ntimage_unload(&m->image)) return 0;
         n->modules[--n->module_count]=0;
     }
     n->module_set=(struct ndis_module_set){0};
     memset(n->module_unload,0,sizeof(n->module_unload));(void)ndis_unload_walk_init(&n->unload_walk,0);n->unload_phase=0;
+    memset(n->held,0,sizeof(n->held));memset(&n->held_release,0,sizeof(n->held_release));   /* round 32 (agent G) */
     if(n->task) { task_kill(n->task,-1);n->task=0; }
     return 1;
 }
@@ -491,7 +583,7 @@ static int import_edge(void *ctx,const char *module)
     struct import_edge *e=ctx;char name[NDIS_MODULE_NAME];
     if(!ndis_module_name(module,name)) return 0;
     for(unsigned j=0;j<e->n->module_count;j++)
-        if(!strncmp(e->n->modules[j]->name,name,NDIS_MODULE_NAME)) return ndis_unload_walk_import(&e->n->unload_walk,e->image,j);
+        if(e->n->modules[j] && !strncmp(e->n->modules[j]->name,name,NDIS_MODULE_NAME)) return ndis_unload_walk_import(&e->n->unload_walk,e->image,j);
     return 1;
 }
 int ndis_native_prepare(struct ndis_native *n,struct ntimage *image,const void *file,uint32_t bytes,
@@ -563,7 +655,10 @@ int ndis_native_prepare(struct ndis_native *n,struct ntimage *image,const void *
         n->memory.reserved_bytes-=m->memory.bytes;
     }
     struct ntimage_platform platform;ntimage_user_platform(&platform,&n->memory);
-    if(module_count) platform.modules=&n->module_set;
+    /* Round 32: always the host's module set (empty without export
+     * drivers), so images loaded later into the running host are found by
+     * address and as executable code like the ones loaded here. */
+    platform.modules=&n->module_set;
     if(!ntimage_load(image,file,bytes,name,&platform)) goto failed;
     if(image_base<runtime_base+runtime_bytes && runtime_base<image_base+image->pe.size) goto failed;
     /* fx-ndis round 25: the unload walk's import graph (the driver is image
@@ -582,6 +677,105 @@ int ndis_native_prepare(struct ndis_native *n,struct ntimage *image,const void *
     return 1;
 failed:
     (void)ndis_native_discard(n);return 0;
+}
+
+/* ---- fx-ndis round 32 (hot binding): images into and out of a running host (native.h) ---- */
+bool ndis_native_quiescent(struct ndis_native *n) { return n && quiescent(n); }
+static int module_slot(struct ndis_native *n)
+{
+    for(unsigned i=0;i<n->module_count;i++) if(!n->modules[i]) return (int)i;
+    if(n->module_count>=NDIS_HOST_MODULES-1u) return -1;
+    return (int)n->module_count;
+}
+static void module_drop(struct ndis_native *n,unsigned i)
+{
+    struct ndis_native_module *m=n->modules[i];
+    unsigned at=0;
+    for(unsigned k=0;k<n->module_set.count;k++)
+        if(n->module_set.module[k].image!=&m->image) n->module_set.module[at++]=n->module_set.module[k];
+    for(unsigned k=at;k<n->module_set.count;k++) memset(&n->module_set.module[k],0,sizeof(n->module_set.module[k]));
+    n->module_set.count=at;
+    n->modules[i]=0;n->module_unload[i]=0;          /* an empty slot: the next load may take it */
+}
+int ndis_native_module_unload(struct ndis_native *n,unsigned i)
+{
+    if(!n || i>=n->module_count || !n->modules[i] || n->retained || !quiescent(n)) return 0;
+    struct ndis_native_module *m=n->modules[i];
+    if(i<n->unload_walk.count && (n->unload_walk.started || n->unload_walk.load_count[i])) return 0;   /* still imported */
+    const uint32_t bytes=m->memory.bytes;
+    if(m->image.loaded && !ntimage_unload(&m->image)) return 0;
+    if(m->memory.retained) { n->retained=true;return 0; }                /* a page could not be revoked */
+    if(i<n->unload_walk.count && !ndis_unload_walk_clear(&n->unload_walk,i)) return 0;
+    module_drop(n,i);
+    n->memory.reserved_bytes+=bytes;
+    return 1;
+}
+int ndis_native_modules_load(struct ndis_native *n,const struct ndis_native_module_source *sources,unsigned count,uint32_t budget,
+                             unsigned *index)
+{
+    /* fx-ndis round 32 (agent G): a held image's release in progress ends
+     * first (the walk graph grows only when idle); each of its routines is
+     * bounded by NDIS_UNLOAD_BOUND_US, and so is this wait. */
+    for(unsigned spin=0;n && ndis_native_held_busy(n) && ndis_host_live(&n->host);spin++) {
+        if(spin>(NDIS_HOST_MODULES+2u)*(NDIS_UNLOAD_BOUND_US/1000u+1u) || ndis_native_held_poll(n,ndis_execution_now())==-EIO) return 0;
+        if(ndis_native_held_busy(n)) task_sleep_ms(1);
+    }
+    if(!n || !n->task || !sources || !count || !index || count>NDIS_HOST_MODULES || n->retained || !quiescent(n) ||
+       !n->host.image || !n->host.image->loaded || n->unload_walk.started) return 0;
+    /* fx-ndis round 32 (agent G): an image still held by its device objects
+     * is loaded: IopLoadDriver answers STATUS_IMAGE_ALREADY_LOADED for its
+     * driver until the driver object goes (ReactOS 0.4.15 io/iomgr/driver.c). */
+    for(unsigned k=0;k<count;k++) {
+        char name[NDIS_MODULE_NAME];
+        if(!ndis_module_name(sources[k].name,name)) return 0;
+        for(unsigned e=0;e<NDIS_BIND_PROTOCOLS;e++) {
+            const int m=n->held[e].live?n->held[e].module:-1;
+            if(m>=0 && (unsigned)m<n->module_count && n->modules[m] && !strncmp(n->modules[m]->name,name,NDIS_MODULE_NAME)) {
+                klog("[ndis] %s: %s is still loaded (held by device objects): not loaded again until it unloads",
+                     n->owner?n->owner:"ndis",name);
+                return 0;
+            }
+        }
+    }
+    unsigned loaded=0;
+    for(;loaded<count;loaded++) {
+        const struct ndis_native_module_source *source=&sources[loaded];
+        struct ndis_native_module *m=source->module;
+        int slot=module_slot(n);
+        const uint32_t image_base=n->memory.execution_base;
+        if(slot<0 || !m || !source->file || !source->bytes || source->bytes>NDIS_IMAGE_LIMIT ||
+           image_base+NDIS_MODULE_OFFSET+((uint32_t)slot+1u)*NDIS_MODULE_STRIDE>n->runtime_base) break;
+        /* The pages the host may still take: its reservation's rest, at
+         * most budget more (the F6 network budget left now). */
+        uint32_t left=n->memory.reserved_bytes>n->memory.bytes?n->memory.reserved_bytes-n->memory.bytes:0;
+        if(left>budget) left=budget;
+        memset(m,0,sizeof(*m));
+        if(!ndis_module_name(source->name,m->name)) break;
+        m->memory=(struct ndis_user_memory){.as=&n->task->as,.exports=n->nt_exports,.export_count=n->memory.export_count,
+            .generation=n->memory.generation,.execution_base=image_base+NDIS_MODULE_OFFSET+(uint32_t)slot*NDIS_MODULE_STRIDE,
+            .reserved_bytes=left,.quiescent=quiescent,.context=n,.flag_table=&m->flags,.flag_workspace=n->memory.flag_workspace};
+        if((unsigned)slot==n->unload_walk.count && !ndis_unload_walk_grow(&n->unload_walk)) break;
+        if((unsigned)slot<n->unload_walk.count && !ndis_unload_walk_clear(&n->unload_walk,(unsigned)slot)) break;
+        struct ntimage_platform mp;ntimage_user_platform(&mp,&m->memory);mp.modules=&n->module_set;
+        if(!ntimage_load(&m->image,source->file,source->bytes,m->name,&mp)) break;
+        if(!ndis_module_add(&n->module_set,&m->image,m->name) || m->memory.bytes>left) {
+            (void)ntimage_unload(&m->image);break;
+        }
+        n->modules[slot]=m;if((unsigned)slot==n->module_count) n->module_count++;
+        n->memory.reserved_bytes-=m->memory.bytes;budget-=m->memory.bytes;   /* the call's budget is for all its images */
+        n->module_unload[slot]=ntimage_dll_unload(&m->image);
+        struct import_edge e={n,(unsigned)slot};
+        index[loaded]=(unsigned)slot;
+        if(!ntimage_dependencies(source->file,source->bytes,import_edge,&e)) { loaded++;break; }
+    }
+    if(loaded==count) return 1;
+    /* Roll back this call's images, the last first (each imports only
+     * earlier ones): nothing of the running host changes. */
+    while(loaded--) {
+        const unsigned slot=index[loaded];
+        if(slot<n->module_count && n->modules[slot]==sources[loaded].module) (void)ndis_native_module_unload(n,slot);
+    }
+    return 0;
 }
 
 extern int copy_user(void *,const void *,uint32_t);
@@ -810,6 +1004,9 @@ static void nt_debug(void *ctx,const char *text)
 /* fx-ndis round 20: the PCI PDO's IRP_MN_READ_CONFIG/WRITE_CONFIG. */
 static unsigned nt_pci(void *ctx,bool write,unsigned offset,void *data,unsigned bytes)
 { return write?ndis_native_pci_write(ctx,offset,data,bytes):ndis_native_pci_read(ctx,offset,data,bytes); }
+/* fx-ndis round 32 (agent H): a team member's PDO (nt_services.h member_pci). */
+static unsigned nt_member_pci(void *ctx,unsigned index,bool write,unsigned offset,void *data,unsigned bytes)
+{ struct ndis_native *n=ctx;return index<n->member_count?ndis_native_member_pci(n,&n->member[index],write,offset,data,bytes):0; }
 /* fx-ndis round 24 (lead decision 4): the function's place in the NT PnP
  * tree (nt_services.c pnp_instance_id). Bus 0 hangs below the root PCI bus
  * devnode, ACPI\PNP0A03\0 at Level 3 under the ACPI HAL (Root\ACPI_HAL\0000,
@@ -928,7 +1125,7 @@ static int nt_start(struct ndis_native *n)
         .connect=nt_connect,.irq_line=n->pci.irq_line,.config_write=ndis_native_config_write,.config_value=ndis_native_config_value,.config_key=ndis_native_config_key,.pnp_instance=nt_pnp_instance,
         .port=nt_port,.mmio=nt_mmio,.stall=nt_stall,.power=nt_power,.classify=nt_classify,.install=nt_install,.refused=nt_refused,
         .link_taken=ndis_control_link_owned,.veneer_base=n->runtime_base+256,.tick_address=n->runtime_base+NDIS_TICK_PAGE,
-        .file_type=n->runtime_base+NDIS_TICK_PAGE+32,.pci_bus=n->pci.bus,.pci_slot=n->pci.dev,.pci_function=n->pci.fn,.debug=nt_debug,.pci=nt_pci};
+        .file_type=n->runtime_base+NDIS_TICK_PAGE+32,.pci_bus=n->pci.bus,.pci_slot=n->pci.dev,.pci_function=n->pci.fn,.debug=nt_debug,.pci=nt_pci,.member_pci=nt_member_pci};
     return seh_start(n);
 }
 /* PO_CB_AC_STATUS on a change of the provider's cached AC line state
@@ -992,6 +1189,40 @@ void ndis_native_tick(struct ndis_native *n)
 }
 static uint32_t config_address(const struct pci_func *p,unsigned offset)
 { return 0x80000000u|((uint32_t)p->bus<<16)|((uint32_t)p->dev<<11)|((uint32_t)p->fn<<8)|(offset&0xfcu); }
+/* fx-ndis round 32 (teams): config reads and writes of one function of
+ * the host (the first adapter's or a member's), under the same rules. */
+static unsigned function_read(const struct pci_func *f,unsigned offset,void *out,unsigned bytes)
+{
+    uint8_t *p=out;unsigned done=0;
+    while(done<bytes) {
+        uint32_t flags=irq_save();outl(0xcf8,config_address(f,0));
+        if(inl(0xcfc)!=((uint32_t)f->device<<16|f->vendor)) { irq_restore(flags);break; }
+        unsigned at=offset+done;outl(0xcf8,config_address(f,at));uint32_t word=inl(0xcfc);
+        unsigned count=4-(at&3);if(count>bytes-done) count=bytes-done;
+        for(unsigned i=0;i<count;i++) p[done+i]=(uint8_t)(word>>(((at&3)+i)*8));
+        irq_restore(flags);done+=count;
+    }
+    return done;
+}
+static unsigned function_write(const struct pci_func *f,const struct ndis_hardware *q,unsigned offset,const void *in,unsigned bytes)
+{
+    for(unsigned i=0;i<bytes;i++) if(!(q->config_write[(offset+i)/32]&(1u<<((offset+i)%32)))) return 0;
+    unsigned done=0;const uint8_t *p=in;
+    while(done<bytes) {
+        uint32_t flags=irq_save();outl(0xcf8,config_address(f,0));
+        if(inl(0xcfc)!=((uint32_t)f->device<<16|f->vendor)) { irq_restore(flags);break; }
+        outl(0xcf8,config_address(f,offset+done));outb((uint16_t)(0xcfc+((offset+done)&3)),p[done]);
+        irq_restore(flags);done++;
+    }
+    return done;
+}
+unsigned ndis_native_member_pci(struct ndis_native *n,const struct ndis_native_member *e,bool write,unsigned offset,void *data,unsigned bytes)
+{
+    if(!n || !e || !data || !bytes || offset>=256 || bytes>256-offset || !ndis_host_live(&n->host)) return 0;
+    if(!write) return function_read(&e->pci,offset,data,bytes);
+    if(bytes>32 || offset<0x40) return 0;
+    return function_write(&e->pci,e->hardware,offset,data,bytes);
+}
 unsigned ndis_native_pci_read(struct ndis_native *n,unsigned offset,void *out,unsigned bytes)
 {
     if(!n || !out || !bytes || offset>=256 || bytes>256-offset || !ndis_host_live(&n->host)) return 0;
@@ -1021,33 +1252,123 @@ unsigned ndis_native_pci_write(struct ndis_native *n,unsigned offset,const void 
     }
     return done;
 }
-bool ndis_native_pci_intx_mask(struct ndis_native *n,bool masked)
+static bool function_intx_mask(const struct pci_func *f,bool masked)
 {
-    if(!n || n->pci.dev>=32 || n->pci.fn>=8) return false;
-    uint32_t flags=irq_save();outl(0xcf8,config_address(&n->pci,0));
-    if(inl(0xcfc)!=((uint32_t)n->pci.device<<16|n->pci.vendor)) { irq_restore(flags);return false; }
-    outl(0xcf8,config_address(&n->pci,4));uint16_t command=cpu_inw(0xcfc);
+    if(f->dev>=32 || f->fn>=8) return false;
+    uint32_t flags=irq_save();outl(0xcf8,config_address(f,0));
+    if(inl(0xcfc)!=((uint32_t)f->device<<16|f->vendor)) { irq_restore(flags);return false; }
+    outl(0xcf8,config_address(f,4));uint16_t command=cpu_inw(0xcfc);
     uint16_t next=masked?(uint16_t)(command|0x400u):(uint16_t)(command&~0x400u);
     cpu_outw(0xcfc,next);bool ok=cpu_inw(0xcfc)==next;irq_restore(flags);return ok;
 }
-bool ndis_native_pci_decode(struct ndis_native *n,bool master)
+static bool function_decode(const struct pci_func *f,bool master)
 {
-    if(!n || n->pci.dev>=32 || n->pci.fn>=8 || (master &&
-       (!ndis_host_live(&n->host) || !n->miniport.attributes_set || !n->nt.map_registers))) return false;
-    uint32_t flags=irq_save();outl(0xcf8,config_address(&n->pci,0));
-    if(inl(0xcfc)!=((uint32_t)n->pci.device<<16|n->pci.vendor)) { irq_restore(flags);return false; }
-    outl(0xcf8,config_address(&n->pci,4));uint16_t command=cpu_inw(0xcfc);
+    if(f->dev>=32 || f->fn>=8) return false;
+    uint32_t flags=irq_save();outl(0xcf8,config_address(f,0));
+    if(inl(0xcfc)!=((uint32_t)f->device<<16|f->vendor)) { irq_restore(flags);return false; }
+    outl(0xcf8,config_address(f,4));uint16_t command=cpu_inw(0xcfc);
     uint16_t next=(uint16_t)((command&~7u)|3u|(master?4u:0u));
     cpu_outw(0xcfc,next);bool ok=cpu_inw(0xcfc)==next;irq_restore(flags);return ok;
 }
-int ndis_native_pci_intx_cause(struct ndis_native *n)
+static int function_intx_cause(const struct pci_func *f)
 {
-    if(!n) return -1;
-    uint32_t flags=irq_save();outl(0xcf8,config_address(&n->pci,0));
-    if(inl(0xcfc)!=((uint32_t)n->pci.device<<16|n->pci.vendor)) { irq_restore(flags);return -1; }
-    outl(0xcf8,config_address(&n->pci,4));uint16_t status=cpu_inw(0xcfe);irq_restore(flags);
+    uint32_t flags=irq_save();outl(0xcf8,config_address(f,0));
+    if(inl(0xcfc)!=((uint32_t)f->device<<16|f->vendor)) { irq_restore(flags);return -1; }
+    outl(0xcf8,config_address(f,4));uint16_t status=cpu_inw(0xcfe);irq_restore(flags);
     return status==0xffff?-1:!!(status&8u);
 }
+bool ndis_native_pci_intx_mask(struct ndis_native *n,bool masked)
+{ return n && function_intx_mask(&n->pci,masked); }
+bool ndis_native_pci_decode(struct ndis_native *n,bool master)
+{
+    if(!n || (master && (!ndis_host_live(&n->host) || !n->miniport.attributes_set || !n->nt.map_registers))) return false;
+    return function_decode(&n->pci,master);
+}
+int ndis_native_pci_intx_cause(struct ndis_native *n)
+{ return n?function_intx_cause(&n->pci):-1; }
+/* ---- fx-ndis round 32 (teams, round 31 lead decision 1) ------------------
+ * A team's member adapters in the first adapter's host: Microsoft "Intermediate
+ * Driver ... load balancing" (an IM driver such as Intel ANS binds several
+ * physical adapters of one or more miniport drivers below one virtual
+ * miniport); one miniport driver serves every adapter of its kind (one
+ * NdisMRegisterMiniport, MiniportInitialize per adapter: ReactOS 0.4.15
+ * drivers/network/ndis/ndis/miniport.c NdisIAddDevice/NdisIPnPStartDevice).
+ * The members' functions are claimed by the installed host's owner before
+ * the bind; their INTx masks, causes and fences are the host's (one
+ * isolation unit), their interrupt lines join the kernel's chains with the
+ * host's handler. */
+int ndis_native_member_join(struct ndis_native *n,const struct pci_func *p,int irq_claim,gen_t irq_generation)
+{
+    if(!n || !p || n->host.state!=NDIS_HOST_NEW || !n->host.image || n->member_count>=NDIS_TEAM_MEMBERS-1) return 0;
+    const struct ndis_hardware *q=ndis_hardware_resources(n->host.image,p);
+    if(!q || !q->shared_mask) return 0;
+    for(unsigned k=0;k<n->member_count;k++) {
+        const struct pci_func *o=&n->member[k].pci;
+        if(o->bus==p->bus && o->dev==p->dev && o->fn==p->fn) return 0;
+    }
+    struct ndis_native_member *e=&n->member[n->member_count];
+    *e=(struct ndis_native_member){.native=n,.pci=*p,.hardware=q,.irq_claim=irq_claim,.irq_generation=irq_generation,.live=true};
+    if(!function_intx_mask(&e->pci,true) || !function_decode(&e->pci,false)) { memset(e,0,sizeof(*e));return 0; }
+    n->member_count++;return 1;
+}
+bool ndis_native_member_decode(struct ndis_native *n,const struct ndis_miniport *m)
+{
+    if(!n || !m || !ndis_host_live(&n->host) || !m->attributes_set || !n->nt.map_registers) return false;
+    for(unsigned k=0;k<n->member_count;k++) if(ndis_upper_member(&n->upper,n->member[k].upper)==m) return function_decode(&n->member[k].pci,true);
+    return false;
+}
+/* The member's MiniportISR registration: its NDIS entry on the host's
+ * chain (context: its MiniportAdapterContext) and, on a line of its own,
+ * that line joins the kernel's chain with the host's handler, unmasked
+ * (its INTx enable) and checked for a pending cause, as the first line's
+ * first connection is (ndis_native_irq_connect). */
+int ndis_native_member_irq(struct ndis_native *n,struct ndis_native_member *e,bool install,uint32_t isr,uint32_t dpc,uint32_t context)
+{
+    if(!n || !e || !e->live || !ndis_host_live(&n->host)) return 0;
+    if(install) {
+        struct ndis_native_isr entry={.isr=isr,.dpc=dpc,.context=context,.shared=true};
+        if(!ndis_native_irq_connect(n,&entry)) return 0;
+        if(e->own_line && !e->line_attached) {
+            if(irq_chain_add(e->pci.irq_line,interrupt,n->owner)) {
+                ndis_host_stop(&n->host,"irq-registration-failed",0,0,ndis_execution_now());return 0;
+            }
+            e->line_attached=true;
+        }
+        e->connected=true;
+        if(!n->host.irq_masked && !function_intx_mask(&e->pci,false)) {
+            ndis_host_stop(&n->host,"irq-initial-rearm-failed",0,0,ndis_execution_now());return 0;
+        }
+        int pending=function_intx_cause(&e->pci);
+        if(pending<0) { ndis_host_stop(&n->host,"irq-initial-cause-failed",0,0,ndis_execution_now());return 0; }
+        if(pending && !n->host.irq_pending) {
+            if(!ndis_host_interrupt(&n->host,ndis_execution_now())) return 0;
+            n->irq_delivery=n->host.irq_token;n->irq_accounted=true;wake_worker(n);
+        }
+        return 1;
+    }
+    if(n->isr_callback || n->dpc_callback || n->host.irq_pending) return 0;
+    unsigned found=NDIS_NATIVE_ISRS;
+    for(unsigned i=0;i<NDIS_NATIVE_ISRS;i++) if(n->isrs[i].live && !n->isrs[i].service && n->isrs[i].context==context) found=i;
+    if(found==NDIS_NATIVE_ISRS || !function_intx_mask(&e->pci,true)) return 0;
+    n->isrs[found].live=false;e->connected=false;
+    if(e->line_attached) {
+        if(irq_chain_remove(e->pci.irq_line,interrupt,n->owner)) e->detach_pending=true;
+        else e->line_attached=false;
+    }
+    return 1;
+}
+/* fx-ndis round 32 (agent H): Disable/Enable of the team's first adapter
+ * alone (upper.h ndis_upper_first_disable), and whether it feeds the netif. */
+int ndis_native_first_disable(struct ndis_native *n,bool disabled)
+{ return n && ndis_host_live(&n->host) && n->member_count && n->upper.live && ndis_upper_first_disable(&n->upper,disabled); }
+bool ndis_native_first_feeds(struct ndis_native *n)
+{ return n && (!n->upper.live || ndis_upper_netif(&n->upper)==&n->miniport); }
+bool ndis_native_members_halted(struct ndis_native *n)
+{ return !n || !n->member_count || !n->upper.live || ndis_upper_members_halt(&n->upper); }
+struct ndis_miniport *ndis_native_member_miniport(struct ndis_native *n,unsigned k)
+{ return n && k<n->member_count?ndis_upper_member(&n->upper,n->member[k].upper):0; }
+int ndis_native_member_disable(struct ndis_native *n,unsigned k,bool disabled)
+{ return n && k<n->member_count && ndis_host_live(&n->host) && ndis_upper_member_disable(&n->upper,n->member[k].upper,disabled); }
 bool ndis_native_no_idle_proof(struct ndis_native *n)
 { (void)n;return false; /* the independent PCI fence still runs; all pins stay held */ }
 /* Intel 8255x manual 6.3.2 and 8.4: SCB M is independent of the CU/RU

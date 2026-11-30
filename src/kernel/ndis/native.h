@@ -7,6 +7,7 @@
 #include "nt_services.h"
 #include "ndis_services.h"
 #include "upper.h"
+#include "sysdma.h"
 struct ndis_native;
 /* fx-ndis round 24: an export driver loaded into the host before the driver
  * that imports it (ntimage.h module set, Windows' MiResolveImageReferences):
@@ -24,8 +25,33 @@ struct ndis_native_module_source { const char *name;const void *file;uint32_t by
  * image at most NDIS_IMAGE_LIMIT), below the runtime. */
 #define NDIS_MODULE_OFFSET 0x01000000u
 #define NDIS_MODULE_STRIDE 0x00800000u
-/* fx-ndis round 24: routines one host may chain on its interrupt line. */
-#define NDIS_NATIVE_ISRS 4u
+/* fx-ndis round 24: routines one host may chain on its interrupt line.
+ * Round 32 (teams): eight, one NDIS MiniportISR per team member besides
+ * the KSERVICE routines (dpc_owed is one bit per entry). */
+#define NDIS_NATIVE_ISRS 8u
+/* fx-ndis round 32 (round 31 lead decision 1): the physical adapters one
+ * team host holds, the first included. Bounded by what one host can
+ * describe (six I/O port ranges, NDIS_HOST_MAPS memory views, the binding
+ * engine's adapters beside the IM's virtual miniports). */
+#define NDIS_TEAM_MEMBERS 4u
+struct ndis_native;
+/* A team member beside the host's first adapter: its PCI function, the
+ * resource description measured at enumeration, the interrupt line's claim
+ * (the host's own when both share one line), and its miniport block (upper.h
+ * member k). Hardware operations the host performs for the whole host (INTx
+ * mask, cause, the stop fence, the line's quarantine) cover every member. */
+struct ndis_native_member {
+    struct ndis_native *native;
+    struct pci_func pci;
+    const struct ndis_hardware *hardware;
+    int irq_claim;gen_t irq_generation;
+    bool own_line;                          /* a line other than the host's: its own chain entry */
+    bool line_attached,detach_pending,line_pending;
+    uint32_t line_delivery;                 /* the host delivery its line's pending accounting carries */
+    unsigned upper;                         /* its index in upper.h member[] */
+    bool connected;                         /* its MiniportISR is on the chain (masked otherwise) */
+    bool live;
+};
 /* The F6 network promise (docs/design/ndis-admission.md): every MM_NET page,
  * the lwIP region included, stays within 1024 pages (4 MiB). The driver host's
  * expansion pool and its bookkeeping are charged against it page by page. */
@@ -99,6 +125,11 @@ struct ndis_native {
      * per entry) run their DPCs in order before the line is rearmed. */
     struct ndis_native_isr { uint32_t isr,dpc,context,object;bool live,service,shared,latched; } isrs[NDIS_NATIVE_ISRS];
     uint8_t isr_at,dpc_owed;bool isr_any,isr_pass;
+    /* fx-ndis round 32 (teams): the other adapters of the group (installed
+     * before ndis_native_bind, claims and grants already in the host's
+     * port and memory records). */
+    struct ndis_native_member member[NDIS_TEAM_MEMBERS-1];
+    unsigned member_count;
     bool bringup_passed;
     void *worker_context;
     void (*wake_worker)(void *);
@@ -140,6 +171,38 @@ struct ndis_native {
     uint32_t module_unload[NDIS_HOST_MODULES];
     uint32_t unload_token,unload_routine;uint64_t unload_due;uint8_t unload_phase;
     uint8_t unload_component;              /* round 31: the next component whose unload handler runs */
+    /* fx-ndis round 32 (lead decision 4): within a driver's unload, the
+     * ProtocolUnload routines of its protocols first (unload_list, taken
+     * once its bindings are gone), then its DriverUnload; unload_step is
+     * the position in that list. */
+    uint8_t unload_step,unload_count;
+    bool unload_waiting;                   /* its bindings are still going (bounded) */
+    uint32_t unload_list[NDIS_BIND_PROTOCOLS];
+    /* fx-ndis round 32 (hot binding): each component's image in modules[]
+     * (-1: none; installed.c sets it when the image loads), and the removal
+     * of one component from the running host (ndis_native_component_remove). */
+    int8_t component_module[NDIS_BIND_PROTOCOLS];
+    struct ndis_native_hot {
+        uint8_t phase,component,step,count,kind;
+        uint32_t list[NDIS_BIND_PROTOCOLS];
+        uint32_t token,routine;
+        uint64_t due,deadline;
+        bool walked[NDIS_HOST_MODULES];      /* modules this removal's walk unloaded */
+    } hot;
+    /* fx-ndis round 32 (agent G, round-32 decision 2 of agent B): a component
+     * driver that left the running host while device objects of its
+     * DRIVER_OBJECT remain keeps its image, as Windows keeps a driver image
+     * until the driver object's last reference (each device object holds
+     * one): held[] records the image's module slot, the driver object and a
+     * DriverUnload still owed (unload: deferred while one of its devices was
+     * referenced or had a device attached, ReactOS IopUnloadDriver);
+     * held_release is the release in progress (ndis_native_held_poll). */
+    struct ndis_native_held { uint32_t driver,unload;int8_t module;bool live,logged; } held[NDIS_BIND_PROTOCOLS];
+    struct { uint8_t phase,entry,kind;uint32_t token,routine;uint64_t due;bool walked[NDIS_HOST_MODULES]; } held_release;
+    /* fx-ndis round 32 (agent G): the host's system-DMA channels (sysdma.h)
+     * and the pins of their map buffers (sysdma_kernel.c). */
+    struct ndis_sysdma sysdma;
+    struct mm_pin sysdma_pin[NDIS_SYSDMA_CHANNELS];
     /* fx-ndis round 26 (lead decision 3): the bus package's PnP sequence
      * when this host holds a WDM bus driver below the miniport (owned by the
      * installed adapter); the unload removes the bus after the miniport's
@@ -242,6 +305,103 @@ int ndis_native_init_hold(struct ndis_native *,bool acquire);
 #define NDIS_UNLOAD_BOUND_US 2000000u
 int ndis_native_unload(struct ndis_native *,uint64_t now);
 int ndis_native_miniport_start(struct ndis_native *,uint32_t driver,uint32_t path);
+/* fx-ndis round 32 (teams, round 31 lead decision 1): a team member's
+ * function joins the host before ndis_native_bind (its port ranges and
+ * memory BAR grants are added to the host's records by the caller, with
+ * claims owned by the host's owner; irq_claim is its line's claim, the
+ * host's own when the lines are the same). ndis_native_bind validates them
+ * against the members' functions too. 1 joined. */
+int ndis_native_member_join(struct ndis_native *,const struct pci_func *,int irq_claim,gen_t irq_generation);
+/* After ndis_native_miniport_init: each member's miniport block is
+ * registered with the upper edge (its name "\Device\{GUID}" from its
+ * function, as the first adapter's), started after the first adapter runs. */
+int ndis_native_members_attach(struct ndis_native *);
+/* Bus mastering on the member function m (the services' dma_enable). */
+bool ndis_native_member_decode(struct ndis_native *,const struct ndis_miniport *);
+/* The member's MiniportISR (NdisMRegisterInterrupt with its adapter
+ * handle) connected or disconnected (context: its MiniportAdapterContext),
+ * and its configuration space under the host's rules. */
+int ndis_native_member_irq(struct ndis_native *,struct ndis_native_member *,bool install,uint32_t isr,uint32_t dpc,uint32_t context);
+unsigned ndis_native_member_pci(struct ndis_native *,const struct ndis_native_member *,bool write,unsigned offset,void *,unsigned bytes);
+/* Member k's miniport (NULL before its start), and Disable/Enable of it. */
+struct ndis_miniport *ndis_native_member_miniport(struct ndis_native *,unsigned k);
+int ndis_native_member_disable(struct ndis_native *,unsigned k,bool disabled);
+/* The host's stop: every member halted first (true once none runs). */
+bool ndis_native_members_halted(struct ndis_native *);
+/* fx-ndis round 32 (agent H): Disable (true) / Enable (false) of the host's
+ * first adapter alone while team members run (upper.h
+ * ndis_upper_first_disable); 1 done or queued. And whether the first adapter
+ * feeds the host's netif (no virtual miniport runs above it). */
+int ndis_native_first_disable(struct ndis_native *,bool disabled);
+bool ndis_native_first_feeds(struct ndis_native *);
+/* The "\Device\{GUID}" name the host gives function p's adapter (the same
+ * as package.c ndp_adapter_guid). */
+void ndis_native_adapter_name(const struct pci_func *,char out[80]);
+/* fx-ndis round 32 (agent H): a team member's instance tag "@<bus>:<dev>.<fn>"
+ * (lowercase hex): its written adapter values are kept under
+ * "<tag>/adapter/<path>" in the package's record (its own driver key). */
+void ndis_native_member_tag(const struct pci_func *,char out[16]);
+/* fx-ndis round 32 (hot binding): images loaded into a running host, as
+ * Windows loads a protocol driver whose service starts while adapters run
+ * (ReactOS 0.4.15 ntoskrnl/io/iomgr/driver.c IopLoadDriver ->
+ * MmLoadSystemImage, which loads the image and the export drivers it needs
+ * into the one kernel address space). The host must be quiescent (its task
+ * blocked between calls). Each source goes to a free module slot (a slot a
+ * removal emptied, else the next one; NDIS_HOST_MODULES-1 at most), at that
+ * slot's execution base, against the modules already loaded and the host's
+ * export table, with its own flag table; its pages come from what the host's
+ * reservation still holds, at most budget bytes more. index[i] receives the
+ * slot of sources[i]. 1 when every source loaded; 0 when one did not (the
+ * ones loaded by this call are unloaded again: nothing changes). The new
+ * export drivers' DllInitialize is the caller's (installed.c), as at start.
+ *
+ * ndis_native_module_unload: MmUnloadSystemImage of slot index: its pages
+ * revoked and freed, its reservation returned, the slot emptied (module set,
+ * unload graph, DllUnload routine). Only an image no loaded image imports;
+ * the host must be quiescent. 1 done, 0 refused. */
+int ndis_native_modules_load(struct ndis_native *,const struct ndis_native_module_source *,unsigned count,uint32_t budget,
+                             unsigned *index);
+/* The host's task is blocked between two calls (images may change). */
+bool ndis_native_quiescent(struct ndis_native *);
+int ndis_native_module_unload(struct ndis_native *,unsigned index);
+/* fx-ndis round 32 (hot binding): component c leaves the running host, as
+ * NetCfg removes a protocol or intermediate driver on Windows 2000/XP
+ * without a restart: ProtocolUnbindAdapter for each of its bindings and its
+ * virtual miniports halted (binding.h ndis_bind_owner_release; a binding
+ * that does not go within NDIS_BIND_PENDING_US+NDIS_BIND_CALL_US stops the
+ * host as "component-unbind-hang"), ProtocolUnload of each protocol it
+ * registered (decision 4), its DriverUnload (the NdisMRegisterUnloadHandler
+ * routine, else DRIVER_OBJECT->DriverUnload) with its DRIVER_OBJECT, its
+ * leftover registrations dropped, the DllUnload walk from its image
+ * (MiDereferenceImports), then its image and the export drivers that walk
+ * unloaded leave the address space. Each routine is bounded by
+ * NDIS_UNLOAD_BOUND_US (a hang stops the host as a fault). A component whose
+ * DriverEntry never succeeded only has its image unloaded. Polled from the
+ * installed worker with the host's own polling: -EAGAIN in progress, 0 done
+ * (n->ndis.component[c] cleared, component_module[c] -1), -EIO when the host
+ * stopped. */
+int ndis_native_component_remove(struct ndis_native *,unsigned c,uint64_t now);
+/* fx-ndis round 32 (agent G): the held images (held[] above). A component
+ * removal whose driver still has device objects ends with the component
+ * slot free and its image held; a DriverUnload deferred by a referenced
+ * device is called once none of its devices is referenced or has a device
+ * attached (WRK/ReactOS IopUnloadDevice's automatic unload); once the
+ * driver has no device object left, its image is released as
+ * MmUnloadSystemImage releases it (the DllUnload walk from it, then its
+ * pages and the ones the walk unloaded) and the DRIVER_OBJECT leaves the
+ * host's drivers. An image (or one the walk unloads) that a timer, DPC,
+ * work item, callback or PnP registration still names is not unloaded: the
+ * host stops as "driver-unloaded-pending-operations" (Windows' bug checks
+ * 0xC7/0xCE, contained). Polled from ndis_native_poll: -EAGAIN while a
+ * release is in progress, 0 idle, -EIO when the host stopped. Each routine
+ * is bounded by NDIS_UNLOAD_BOUND_US. held_busy: a release is in progress
+ * (component removals and the driver's unload wait for it). */
+int ndis_native_held_poll(struct ndis_native *,uint64_t now);
+bool ndis_native_held_busy(const struct ndis_native *);
+/* fx-ndis round 32: component c's written values ("#<c>/" keys) leave the
+ * host's store once its removal persisted them (the slot's next protocol
+ * starts from its own record); the part's sequences restart at 0. */
+void ndis_native_config_part_clear(struct ndis_native *,unsigned part);
 /* fx-ndis round 25: the host operations a bus-driver PnP model (bus.h)
  * runs on: driver routines as PASSIVE lifecycle calls, their results, the
  * host's liveness, and a fault stop with the attempt record. */

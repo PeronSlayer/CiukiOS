@@ -19,6 +19,10 @@ struct env {
     char keys[16][NCX_TEXT];
     int refuse_install;
     char reconfig_upper[NCX_TEXT], reconfig_lower[NCX_TEXT];
+    /* Round 32: the property sheet, page destruction, the selection. */
+    int sheet_result;unsigned sheets,destroyed,selects;char caption[NCX_TEXT];unsigned sheet_pages;
+    int select_result;char select_id[NCX_TEXT];unsigned select_cls;
+    char deinstalled[NCX_TEXT];
 };
 static struct env *current;
 static void *e_alloc(void *ctx,size_t n) { ((struct env *)ctx)->allocs++;return malloc(n); }
@@ -49,7 +53,23 @@ static ncx_hresult e_install(void *ctx,unsigned cls,const char *id,struct ncx_co
     d->characteristics=NCX_NCF_VIRTUAL;
     return NCX_S_OK;
 }
-static ncx_hresult e_deinstall(void *ctx,const struct ncx_component_desc *d) { (void)d;((struct env *)ctx)->deinstalls++;return NCX_S_OK; }
+static ncx_hresult e_deinstall(void *ctx,const struct ncx_component_desc *d)
+{ struct env *e=ctx;e->deinstalls++;snprintf(e->deinstalled,NCX_TEXT,"%s",d->param_key);return NCX_S_OK; }
+static int e_sheet(void *ctx,void *window,const char *caption,void *const *pages,unsigned count,const ncx_wchar *start)
+{
+    struct env *e=ctx;(void)window;(void)start;
+    e->sheets++;e->sheet_pages=count;snprintf(e->caption,NCX_TEXT,"%s",caption);
+    for(unsigned i=0;i<count;i++) assert(pages[i]==(void *)(uintptr_t)(0x1000+i));
+    return e->sheet_result;
+}
+static void e_destroy(void *ctx,void *page) { (void)page;((struct env *)ctx)->destroyed++; }
+static void *e_create(void *ctx);
+static int e_select(void *ctx,unsigned cls,void *window,char id[NCX_TEXT])
+{
+    struct env *e=ctx;(void)window;e->selects++;e->select_cls=cls;
+    if(e->select_result>0) snprintf(id,NCX_TEXT,"%s",e->select_id);
+    return e->select_result;
+}
 static ncx_hresult e_reconfig(void *ctx,uint32_t layer,const char *u,const char *l,const void *data,uint32_t bytes)
 {
     struct env *e=ctx;(void)data;
@@ -64,7 +84,7 @@ typedef uint32_t (W32API *ref_fn)(void *);
 #define ADDREF(o) ((ref_fn)VT(o)[1])(o)
 #define RELEASE(o) ((ref_fn)VT(o)[2])(o)
 struct model {
-    const void *control_vtbl, *setup_vtbl, *binding_vtbl, *global_vtbl;
+    const void *control_vtbl, *setup_vtbl, *binding_vtbl, *global_vtbl, *propui_vtbl;
     unsigned refs;
     void *component, *netcfg;
     int installing, initialized;
@@ -76,6 +96,16 @@ struct model {
     int fail_install, fail_registry, disable_self, global;
     int enabled_paths, disabled_paths;
     struct env *env;
+    /* Round 32: INetCfgComponentPropertyUi (propui), its answers, the
+     * global mask, and what the property methods saw. */
+    int propui, no_ui, invalid_rounds, pages, remove_on_apply, raise_in_install;
+    uint32_t mask;
+    char context_guid[39];
+    int raised;
+    /* Round 32 (agent I): RaisePropertyUi during Install on another
+     * component, found by its INF ID (INetCfg::FindComponent). */
+    const char *raise_other;
+    const char *own_key;               /* its component's parameter key (NULL: the iANS protocol's) */
 };
 #define FROM(p,field) ((struct model *)((char *)(p)-offsetof(struct model,field)))
 static void say(struct model *m,const char *t) { strncat(m->log,t,sizeof(m->log)-strlen(m->log)-1); }
@@ -86,6 +116,7 @@ static ncx_hresult W32API m_qi(struct model *m,const struct ncx_guid *iid,void *
     else if(ncx_guid_equal(iid,&NCX_IID_INetCfgComponentSetup)) *out=&m->setup_vtbl;
     else if(ncx_guid_equal(iid,&NCX_IID_INetCfgComponentNotifyBinding)) *out=&m->binding_vtbl;
     else if(ncx_guid_equal(iid,&NCX_IID_INetCfgComponentNotifyGlobal) && m->global) *out=&m->global_vtbl;
+    else if(ncx_guid_equal(iid,&NCX_IID_INetCfgComponentPropertyUi) && m->propui) *out=&m->propui_vtbl;
     else return NCX_E_NOINTERFACE;
     m->refs++;return NCX_S_OK;
 }
@@ -93,7 +124,7 @@ static ncx_hresult W32API m_qi(struct model *m,const struct ncx_guid *iid,void *
     static ncx_hresult W32API field##_qi(void *s,const struct ncx_guid *i,void **o) { return m_qi(FROM(s,field##_vtbl),i,o); } \
     static uint32_t W32API field##_addref(void *s) { return ++FROM(s,field##_vtbl)->refs; } \
     static uint32_t W32API field##_release(void *s) { return --FROM(s,field##_vtbl)->refs; }
-FORWARD(control) FORWARD(setup) FORWARD(binding) FORWARD(global)
+FORWARD(control) FORWARD(setup) FORWARD(binding) FORWARD(global) FORWARD(propui)
 static ncx_hresult W32API control_initialize(void *s,void *component,void *netcfg,int32_t installing)
 {
     struct model *m=FROM(s,control_vtbl);
@@ -117,7 +148,7 @@ static ncx_hresult W32API control_apply_registry(void *s)
      * MUX notify object keeps them (OpenParamKey on its own component). */
     void *key=0;
     assert(((ncx_hresult (W32API *)(void *,void **))VT(m->component)[13])(m->component,&key)==NCX_S_OK && key);
-    assert(!strcmp(key,"System\\CurrentControlSet\\Services\\iANSProtocol\\Parameters"));
+    assert(!strcmp(key,m->own_key?m->own_key:"System\\CurrentControlSet\\Services\\iANSProtocol\\Parameters"));
     for(unsigned v=0;v<m->virtuals;v++) {
         assert(((ncx_hresult (W32API *)(void *,void **))VT(m->virtual_component[v])[13])(m->virtual_component[v],&key)==NCX_S_OK);
         assert(strstr(key,"Control\\Class\\{4D36E972-E325-11CE-BFC1-08002BE10318}\\001"));
@@ -142,6 +173,18 @@ static ncx_hresult W32API setup_install(void *s,uint32_t flags)
     assert(flags==NCX_NSF_POSTSYSINSTALL);
     say(m,"install ");
     if(m->fail_install) return NCX_E_FAIL;
+    /* Round 32: RaisePropertyUi on its own component during Install. */
+    if(m->raise_in_install) {
+        typedef ncx_hresult (W32API *raise_fn)(void *,void *,uint32_t,void *);
+        void *target=m->component,*found=0;
+        if(m->raise_other) {
+            ncx_wchar id[64];unsigned i=0;for(;m->raise_other[i];i++) id[i]=(unsigned char)m->raise_other[i];id[i]=0;
+            assert(((ncx_hresult (W32API *)(void *,const ncx_wchar *,void **))VT(m->netcfg)[8])(m->netcfg,id,&found)==NCX_S_OK && found);
+            target=found;
+        }
+        m->raised=((raise_fn)VT(target)[14])(target,0,m->raise_in_install==2?NCX_NCRP_SHOW_PROPERTY_UI:NCX_NCRP_QUERY_PROPERTY_UI,0);
+        if(found) RELEASE(found);
+    }
     /* Its identity, then one virtual miniport (INetCfgClassSetup::Install). */
     char id[64],bind[64];text_of(m->component,6,id,sizeof(id));text_of(m->component,11,bind,sizeof(bind));
     assert(!strcmp(id,"iansprotocol") && !strcmp(bind,"iANSProtocol"));
@@ -193,11 +236,65 @@ static ncx_hresult W32API binding_notify(void *s,uint32_t flags,void *path)
 }
 /* Asked only after Initialize ("No other notify object interface methods
  * are called until Initialize returns"). */
-static ncx_hresult W32API global_supported(void *s,uint32_t *mask) { assert(FROM(s,global_vtbl)->initialized);*mask=NCX_NCN_NET|NCX_NCN_BINDING_PATH;return NCX_S_OK; }
+static ncx_hresult W32API global_supported(void *s,uint32_t *mask)
+{ struct model *m=FROM(s,global_vtbl);assert(m->initialized);*mask=m->mask?m->mask:NCX_NCN_NET|NCX_NCN_BINDING_PATH;return NCX_S_OK; }
 static ncx_hresult W32API global_query(void *s,uint32_t f,void *p) { (void)s;(void)f;(void)p;return NCX_S_OK; }
 static ncx_hresult W32API global_notify_path(void *s,uint32_t f,void *p) { (void)s;(void)f;(void)p;say(FROM(s,global_vtbl),"syspath ");return NCX_S_OK; }
 static ncx_hresult W32API global_component(void *s,uint32_t f,void *c)
-{ (void)c;assert(f==(NCX_NCN_ADD|NCX_NCN_NET));say(FROM(s,global_vtbl),"syscomponent ");return NCX_S_OK; }
+{
+    (void)c;assert(f==(NCX_NCN_ADD|NCX_NCN_NET) || f==(NCX_NCN_REMOVE|NCX_NCN_NET));
+    say(FROM(s,global_vtbl),f&NCX_NCN_REMOVE?"syscomponent-remove ":"syscomponent ");return NCX_S_OK;
+}
+/* Round 32: INetCfgComponentPropertyUi, shaped as the DDK MUX sample's
+ * (Windows-driver-samples network/ndis/mux/notifyob/notify.cpp: pages from
+ * MergePropPages with CoTaskMemAlloc, ApplyProperties may DeInstall a
+ * virtual miniport). */
+static ncx_hresult W32API propui_query(void *s,void *context)
+{
+    struct model *m=FROM(s,propui_vtbl);
+    say(m,"query ");
+    if(context) {
+        void *info=0;struct ncx_guid g;
+        assert(QI(context,&NCX_IID_INetLanConnectionUiInfo,&info)==NCX_S_OK && info);
+        assert(((ncx_hresult (W32API *)(void *,struct ncx_guid *))VT(info)[3])(info,&g)==NCX_S_OK);
+        ncx_guid_format(&g,m->context_guid);RELEASE(info);
+    }
+    return m->no_ui?NCX_S_FALSE:NCX_S_OK;
+}
+static ncx_hresult W32API propui_context(void *s,void *context) { (void)context;assert(FROM(s,propui_vtbl)->initialized);say(FROM(s,propui_vtbl),"context ");return NCX_S_OK; }
+static ncx_hresult W32API propui_merge(void *s,uint32_t *defaults,uint8_t **pages,uint32_t *count,void *window,const ncx_wchar **start)
+{
+    struct model *m=FROM(s,propui_vtbl);(void)window;
+    say(m,"merge ");*defaults=0;*start=0;*count=0;*pages=0;
+    if(!m->pages) return NCX_S_OK;
+    void **list=e_alloc(m->env,(size_t)m->pages*sizeof(void *));
+    for(int i=0;i<m->pages;i++) list[i]=(void *)(uintptr_t)(0x1000+i);
+    *pages=(uint8_t *)list;*count=(uint32_t)m->pages;return NCX_S_OK;
+}
+static ncx_hresult W32API propui_validate(void *s,void *window)
+{
+    struct model *m=FROM(s,propui_vtbl);(void)window;
+    say(m,"validate ");
+    if(m->invalid_rounds>0) { m->invalid_rounds--;return NCX_S_FALSE; }
+    return NCX_S_OK;
+}
+static ncx_hresult W32API propui_apply(void *s)
+{
+    struct model *m=FROM(s,propui_vtbl);
+    say(m,"apply ");
+    if(m->remove_on_apply) {
+        /* Remove the virtual adapter (a team) through INetCfgClassSetup::DeInstall. */
+        void *setup=0,*virt=0;
+        static const ncx_wchar mini[]={'i','a','n','s','m','i','n','i','p','o','r','t',0};
+        assert(((ncx_hresult (W32API *)(void *,const ncx_wchar *,void **))VT(m->netcfg)[8])(m->netcfg,mini,&virt)==NCX_S_OK);
+        assert(((ncx_hresult (W32API *)(void *,const struct ncx_guid *,const struct ncx_guid *,void **))VT(m->netcfg)[9])
+               (m->netcfg,&ncx_class_guid[NCX_CLASS_NET],&NCX_IID_INetCfgClassSetup,&setup)==NCX_S_OK);
+        assert(((ncx_hresult (W32API *)(void *,void *,void *,ncx_wchar **))VT(setup)[5])(setup,virt,0,0)==NCX_S_OK);
+        RELEASE(setup);RELEASE(virt);
+    }
+    return NCX_S_OK;
+}
+static ncx_hresult W32API propui_cancel(void *s) { say(FROM(s,propui_vtbl),"cancelprops ");return NCX_S_OK; }
 static void *const control_vt[]={(void *)control_qi,(void *)control_addref,(void *)control_release,(void *)control_initialize,
                                  (void *)control_apply_registry,(void *)control_apply_pnp,(void *)control_cancel};
 static void *const setup_vt[]={(void *)setup_qi,(void *)setup_addref,(void *)setup_release,(void *)setup_install,(void *)setup_upgrade,
@@ -205,9 +302,12 @@ static void *const setup_vt[]={(void *)setup_qi,(void *)setup_addref,(void *)set
 static void *const binding_vt[]={(void *)binding_qi,(void *)binding_addref,(void *)binding_release,(void *)binding_query,(void *)binding_notify};
 static void *const global_vt[]={(void *)global_qi,(void *)global_addref,(void *)global_release,(void *)global_supported,(void *)global_query,
                                 (void *)global_notify_path,(void *)global_component};
+static void *const propui_vt[]={(void *)propui_qi,(void *)propui_addref,(void *)propui_release,(void *)propui_query,(void *)propui_context,
+                                (void *)propui_merge,(void *)propui_validate,(void *)propui_apply,(void *)propui_cancel};
 static void model_init(struct model *m,struct env *e)
 {
     memset(m,0,sizeof(*m));m->control_vtbl=control_vt;m->setup_vtbl=setup_vt;m->binding_vtbl=binding_vt;m->global_vtbl=global_vt;
+    m->propui_vtbl=propui_vt;
     m->refs=1;m->env=e;
 }
 static void model_done(struct model *m)
@@ -236,7 +336,122 @@ static void components(struct ncx_component_desc d[3])
     }
 }
 static struct ncx_ops ops_of(struct env *e)
-{ return (struct ncx_ops){e,e_alloc,e_free,e_open,e_widen,e_narrow,e_install,e_deinstall,e_reconfig}; }
+{ return (struct ncx_ops){e,e_alloc,e_free,e_open,e_widen,e_narrow,e_install,e_deinstall,e_reconfig,0,0,0,0,0}; }
+/* Round 32: the same with the sheet, page destruction and selection. */
+static struct ncx_ops ops_ui(struct env *e)
+{ struct ncx_ops o=ops_of(e);o.sheet=e_sheet;o.destroy_page=e_destroy;o.select=e_select;return o; }
+/* A virtual adapter its notify object installed earlier, listed as a component (dp_netcfg_list). */
+static void virtual_component(struct ncx_component_desc *v)
+{
+    memset(v,0,sizeof(*v));v->cls=NCX_CLASS_NET;strcpy(v->id,"iansminiport");strcpy(v->display,"Intel(R) ANS virtual adapter");
+    ncx_guid_parse("{2B3C4D5E-0000-8000-8000-00000000000B}",&v->instance);ncx_guid_format(&v->instance,v->bind_name);
+    strcpy(v->devnode,"ROOT\\NET\\0000");
+    strcpy(v->param_key,"System\\CurrentControlSet\\Control\\Class\\{4D36E972-E325-11CE-BFC1-08002BE10318}\\0100");
+    strcpy(v->upper,"ndis5");strcpy(v->lower,"nolower");v->characteristics=NCX_NCF_VIRTUAL|0x20u|0x80u|0x8000u;
+}
+static struct model fresh;
+static void *e_create(void *ctx)
+{ model_init(&fresh,ctx);fresh.propui=1;fresh.pages=1;fresh.refs=2;return &fresh.control_vtbl; }
+/* fx-ndis round 32: the property UI (RaisePropertyUi / the Network panel's Properties). */
+static void properties(void)
+{
+    struct env e;memset(&e,0,sizeof(e));current=&e;
+    struct ncx_ops ops=ops_ui(&e);struct ncx_component_desc d[4];components(d);virtual_component(&d[3]);
+    struct ncx_session *s=calloc(1,sizeof(*s));struct model m;struct ncx_property_trace t;
+    /* OK: query (the LAN connection of adapter 1), Initialize(FALSE), SetContext, the pages, validate, apply, the subsystem's apply. */
+    assert(!ncx_session_init(s,&ops,d,4));model_init(&m,&e);m.propui=1;m.pages=2;e.sheet_result=1;
+    assert(ncx_run_properties(s,&m.control_vtbl,0,1,&t)==NCX_S_OK);
+    assert(!strcmp(m.log,"query init(0) context merge validate apply registry pnp ") && t.result==1 && t.pages==2 && t.sheets==1);
+    assert(!strcmp(m.context_guid,"{A0000000-0000-8000-8000-000000000001}") && !strcmp(e.caption,d[0].display) && e.sheet_pages==2);
+    assert(!e.destroyed && e.reconfigs==1);model_done(&m);checks++;
+    /* Cancel: CancelProperties, nothing applied. */
+    assert(!ncx_session_init(s,&ops,d,4));model_init(&m,&e);m.propui=1;m.pages=1;e.sheet_result=0;
+    assert(ncx_run_properties(s,&m.control_vtbl,0,-1,&t)==NCX_S_FALSE);
+    assert(!strcmp(m.log,"query init(0) context merge cancelprops ") && t.result==0 && !m.context_guid[0]);model_done(&m);checks++;
+    /* Invalid once: the pages again, then applied. */
+    assert(!ncx_session_init(s,&ops,d,4));model_init(&m,&e);m.propui=1;m.pages=1;m.invalid_rounds=1;e.sheet_result=1;e.sheets=0;
+    assert(ncx_run_properties(s,&m.control_vtbl,0,2,&t)==NCX_S_OK);
+    assert(!strcmp(m.log,"query init(0) context merge validate merge validate apply registry pnp ") && t.sheets==2 && t.validations==2 && e.sheets==2);
+    model_done(&m);checks++;
+    /* Never valid: bounded, then discarded. */
+    assert(!ncx_session_init(s,&ops,d,4));model_init(&m,&e);m.propui=1;m.pages=1;m.invalid_rounds=1000;e.sheets=0;
+    assert(ncx_run_properties(s,&m.control_vtbl,0,-1,&t)==NCX_S_FALSE && t.result==0 && t.sheets==NCX_PROPERTY_ROUNDS && strstr(m.log,"cancelprops "));
+    model_done(&m);checks++;
+    /* No UI for the context, no PropertyUi at all, no pages: S_FALSE, nothing initialized or shown. */
+    assert(!ncx_session_init(s,&ops,d,4));model_init(&m,&e);m.propui=1;m.no_ui=1;e.sheets=0;
+    assert(ncx_run_properties(s,&m.control_vtbl,0,-1,&t)==NCX_S_FALSE && t.result==2 && !strcmp(m.log,"query ") && !e.sheets);model_done(&m);
+    assert(!ncx_session_init(s,&ops,d,4));model_init(&m,&e);
+    assert(ncx_run_properties(s,&m.control_vtbl,0,-1,&t)==NCX_S_FALSE && t.result==2 && !m.log[0]);model_done(&m);
+    assert(!ncx_session_init(s,&ops,d,4));model_init(&m,&e);m.propui=1;
+    assert(ncx_run_properties(s,&m.control_vtbl,0,-1,&t)==NCX_S_FALSE && t.result==2 && strstr(m.log,"merge cancelprops"));model_done(&m);checks+=3;
+    /* The sheet fails: the pages it did not show are destroyed. */
+    assert(!ncx_session_init(s,&ops,d,4));model_init(&m,&e);m.propui=1;m.pages=3;e.sheet_result=-1;e.destroyed=0;
+    assert(ncx_run_properties(s,&m.control_vtbl,0,-1,&t)==NCX_E_FAIL && t.result==-1 && e.destroyed==3);model_done(&m);checks++;
+    /* A context that is no adapter. */
+    assert(!ncx_session_init(s,&ops,d,4));assert(ncx_run_properties(s,&m.control_vtbl,0,0,&t)==NCX_E_INVALIDARG);checks++;
+    /* ApplyProperties removing its virtual adapter (a team) through DeInstall: the adapter's key goes. */
+    assert(!ncx_session_init(s,&ops,d,4));model_init(&m,&e);m.propui=1;m.pages=1;m.remove_on_apply=1;e.sheet_result=1;e.deinstalls=0;
+    assert(ncx_run_properties(s,&m.control_vtbl,0,-1,&t)==NCX_S_OK && e.deinstalls==1 && s->removed[3]);
+    assert(!strcmp(e.deinstalled,d[3].param_key));model_done(&m);checks++;
+    /* RaisePropertyUi from inside a run: the query answers through the object's PropertyUi. */
+    assert(!ncx_session_init(s,&ops,d,3));model_init(&m,&e);m.propui=1;m.raise_in_install=1;m.global=1;
+    struct ncx_trace it;assert(ncx_run_install(s,&m.control_vtbl,NCX_NSF_POSTSYSINSTALL,&it)==NCX_S_OK && m.raised==NCX_S_OK);model_done(&m);
+    assert(!ncx_session_init(s,&ops,d,3));model_init(&m,&e);m.raise_in_install=1;m.global=1;
+    assert(ncx_run_install(s,&m.control_vtbl,NCX_NSF_POSTSYSINSTALL,&it)==NCX_S_OK && m.raised==NCX_S_FALSE);model_done(&m);
+    /* SHOW from inside a run: a new instance of the class shows its pages (CreateNotificationObject). */
+    ops.create=e_create;
+    assert(!ncx_session_init(s,&ops,d,3));model_init(&m,&e);m.propui=1;m.raise_in_install=2;m.global=1;e.sheet_result=1;
+    assert(ncx_run_install(s,&m.control_vtbl,NCX_NSF_POSTSYSINSTALL,&it)==NCX_S_OK && m.raised==NCX_S_OK);
+    assert(!strcmp(fresh.log,"query init(0) context merge validate apply registry pnp ") && fresh.refs==1);
+    model_done(&m);model_done(&fresh);ops.create=0;
+    /* Without a sheet there is no property UI to raise. */
+    struct ncx_ops plain=ops_of(&e);
+    assert(!ncx_session_init(s,&plain,d,3));model_init(&m,&e);m.propui=1;m.raise_in_install=1;m.global=1;
+    assert(ncx_run_install(s,&m.control_vtbl,NCX_NSF_POSTSYSINSTALL,&it)==NCX_S_OK && m.raised==NCX_S_FALSE);model_done(&m);checks+=3;
+    assert(e.allocs==e.frees && !s->live_enumerators);
+    free(s);
+}
+/* fx-ndis round 32: SelectAndInstall and the removal of a virtual adapter from Device Manager. */
+static void select_and_remove(void)
+{
+    struct env e;memset(&e,0,sizeof(e));current=&e;
+    struct ncx_ops ops=ops_ui(&e);struct ncx_component_desc d[4];components(d);virtual_component(&d[3]);
+    struct ncx_session *s=calloc(1,sizeof(*s));assert(!ncx_session_init(s,&ops,d,3));
+    void *setup=0,*x=0;
+    assert(((ncx_hresult (W32API *)(void *,const struct ncx_guid *,const struct ncx_guid *,void **))VT(ncx_netcfg(s))[9])
+           (ncx_netcfg(s),&ncx_class_guid[NCX_CLASS_NET],&NCX_IID_INetCfgClassSetup,&setup)==NCX_S_OK);
+    typedef ncx_hresult (W32API *select_fn)(void *,void *,void *,void **);
+    /* Cancelled: HRESULT_FROM_WIN32(ERROR_CANCELLED), nothing installed. */
+    e.select_result=0;assert(((select_fn)VT(setup)[3])(setup,0,0,&x)==NCX_E_CANCELLED && !x && s->count==3 && e.select_cls==NCX_CLASS_NET);
+    /* Chosen: installed as Install installs it. */
+    e.select_result=1;strcpy(e.select_id,"IANSMiniport");
+    assert(((select_fn)VT(setup)[3])(setup,0,0,&x)==NCX_S_OK && x==&s->component[3] && e.installs==1);RELEASE(x);
+    /* A choice no package provides, a failed dialog. */
+    strcpy(e.select_id,"other");assert(((select_fn)VT(setup)[3])(setup,0,0,&x)==NCX_NETCFG_E_ADAPTER_NOT_FOUND && !x);
+    e.select_result=-1;assert(((select_fn)VT(setup)[3])(setup,0,0,&x)==NCX_E_FAIL);
+    RELEASE(setup);checks+=4;
+    /* The removal of virtual adapter 3 (a component the protocol's notify object installed earlier). */
+    assert(!ncx_session_init(s,&ops,d,4));
+    assert(s->path_count==3);                     /* protocol -> both adapters and its own virtual adapter */
+    struct model m;model_init(&m,&e);m.global=1;m.mask=NCX_NCN_NET|NCX_NCN_REMOVE|NCX_NCN_BINDING_PATH;e.deinstalls=0;
+    struct ncx_trace t;
+    assert(ncx_run_component_removal(s,&m.control_vtbl,3,&t)==NCX_S_OK);
+    assert(!strcmp(m.log,"init(0) path-removed syscomponent-remove registry pnp ") && e.deinstalls==1 && s->removed[3]);
+    assert(!strcmp(e.deinstalled,d[3].param_key) && t.notified==1);model_done(&m);checks++;
+    /* Without NCN_REMOVE in its mask it is not told of the component. */
+    assert(!ncx_session_init(s,&ops,d,4));model_init(&m,&e);m.global=1;
+    assert(ncx_run_component_removal(s,&m.control_vtbl,3,&t)==NCX_S_OK && !strcmp(m.log,"init(0) path-removed registry pnp "));model_done(&m);
+    /* Component 0 or an unknown index: refused before anything runs. */
+    assert(!ncx_session_init(s,&ops,d,4));model_init(&m,&e);
+    assert(ncx_run_component_removal(s,&m.control_vtbl,0,&t)==NCX_E_INVALIDARG && ncx_run_component_removal(s,&m.control_vtbl,9,&t)==NCX_E_INVALIDARG);
+    assert(!m.log[0]);model_done(&m);
+    /* ApplyRegistryChanges fails: CancelChanges. */
+    assert(!ncx_session_init(s,&ops,d,4));model_init(&m,&e);m.fail_registry=1;
+    assert(ncx_run_component_removal(s,&m.control_vtbl,3,&t)==NCX_E_FAIL && t.failed==4 && strstr(m.log,"registry cancel "));model_done(&m);
+    checks+=3;
+    assert(e.allocs==e.frees && !s->live_enumerators);
+    free(s);
+}
 static void guids(void)
 {
     struct ncx_guid g;char t[39];
@@ -405,7 +620,7 @@ static void list(void)
     strcpy(v.devnode,"ROOT\\NET\\0000");strcpy(v.param_key,"System\\CurrentControlSet\\Control\\Class\\{4D36E972-E325-11CE-BFC1-08002BE10318}\\0100");
     strcpy(v.upper,"ndis5");strcpy(v.lower,"nolower");v.characteristics=NCX_NCF_VIRTUAL;strcpy(v.display,"Intel(R) ANS virtual adapter");
     for(unsigned i=0;i<2;i++) { v.instance.data4[7]=(uint8_t)(0x0b+i);at=ncx_list_line(text,at,sizeof(text),'I',&v);assert(at); }
-    assert(!strncmp(text,"CiukiOS-NetCfg 1\nC\tnettrans\t{11111111-2222-8333-8444-555555555555}\tiansprotocol\tiANSProtocol\t-\t",70));
+    assert(!strncmp(text,"CiukiOS-NetCfg 2\nC\tnettrans\t{11111111-2222-8333-8444-555555555555}\tiansprotocol\tiANSProtocol\t-\t",70));
     struct ncx_list *l=calloc(1,sizeof(*l));
     assert(!ncx_list_parse(text,at,l) && l->count==3 && l->slots==2);
     assert(!memcmp(&l->component[0],&d[0],sizeof(d[0])) && !memcmp(&l->component[2],&d[2],sizeof(d[2])));
@@ -452,11 +667,147 @@ static void command_line(void)
     assert(ndh_parse("x notify a0a1a2a3a4a5a6a7a8a9aaabacadaeaf C:\\a.dll {B9849E51-3495-11D3-883A-0004AC066F24}",&back)==NDH_BAD_ARGUMENT);
     assert(ndh_parse("x notify a0a1a2a3a4a5a6a7a8a9aaabacadaeaf C:\\a.dll {B9849E51-3495-11D3-883A-0004AC066F24} C:\\l C:\\m",&back)==NDH_BAD_COUNT);
     assert(ndh_parse("x notify a0a1 C:\\a.dll {B9849E51-3495-11D3-883A-0004AC066F24} C:\\l",&back)==NDH_BAD_TOKEN);
+    /* Round 32: properties [adapter] and deinstall component. */
+    c.notify=3;n=ndh_format("C:\\System\\Win32\\ndhelper.exe",&c,line,sizeof(line));assert(n && strstr(line," properties "));
+    assert(ndh_parse(line,&back)==NDH_OK && back.notify==3 && !back.removal && !back.target[0]);
+    strcpy(c.target,"{A0000000-0000-8000-8000-000000000001}");n=ndh_format("C:\\System\\Win32\\ndhelper.exe",&c,line,sizeof(line));
+    assert(n && ndh_parse(line,&back)==NDH_OK && back.notify==3 && !strcmp(back.target,c.target));
+    c.notify=4;n=ndh_format("C:\\System\\Win32\\ndhelper.exe",&c,line,sizeof(line));assert(n && strstr(line," deinstall "));
+    assert(ndh_parse(line,&back)==NDH_OK && back.notify==4 && !back.removal && !strcmp(back.target,c.target));
+    c.target[0]=0;assert(!ndh_format("C:\\System\\Win32\\ndhelper.exe",&c,line,sizeof(line)));         /* deinstall needs its component */
+    c.notify=1;strcpy(c.target,"{A0000000-0000-8000-8000-000000000001}");
+    assert(!ndh_format("C:\\System\\Win32\\ndhelper.exe",&c,line,sizeof(line)));                       /* notify takes none */
+    assert(ndh_parse("x deinstall a0a1a2a3a4a5a6a7a8a9aaabacadaeaf C:\\a.dll {B9849E51-3495-11D3-883A-0004AC066F24} C:\\l",&back)==NDH_BAD_COUNT);
+    assert(ndh_parse("x properties a0a1a2a3a4a5a6a7a8a9aaabacadaeaf C:\\a.dll {B9849E51-3495-11D3-883A-0004AC066F24} C:\\l x",&back)==NDH_BAD_ARGUMENT);
     checks++;
+}
+/* fx-ndis round 32 (agent I): RaisePropertyUi on another component creates
+ * that component's own notify object (ops->create_for), as NetCfg creates
+ * the object of whichever component the call names; the other components'
+ * existing binding paths are no change of the session. */
+static struct model other;
+static unsigned created_for[NCX_COMPONENTS];
+static int other_no_object;
+static void *e_create_for(void *ctx,unsigned index)
+{
+    assert(index<NCX_COMPONENTS);created_for[index]++;
+    if(other_no_object || index!=3) return 0;
+    model_init(&other,ctx);other.propui=1;other.pages=2;other.refs=2;
+    other.own_key="System\\CurrentControlSet\\Services\\ModelClient\\Parameters";return &other.control_vtbl;
+}
+static void other_protocol(struct ncx_component_desc *o)
+{
+    memset(o,0,sizeof(*o));o->cls=NCX_CLASS_NETCLIENT;strcpy(o->id,"ciuki_client");strcpy(o->display,"Client for Model Networks");
+    strcpy(o->bind_name,"ModelClient");strcpy(o->param_key,"System\\CurrentControlSet\\Services\\ModelClient\\Parameters");
+    strcpy(o->upper,"netbios");strcpy(o->lower,"ndis5");
+    ncx_guid_parse("{33333333-4444-8555-8666-777777777777}",&o->instance);
+}
+static void other_components(void)
+{
+    struct env e;memset(&e,0,sizeof(e));current=&e;
+    struct ncx_ops ops=ops_ui(&e);ops.create=e_create;ops.create_for=e_create_for;
+    struct ncx_component_desc d[4];components(d);other_protocol(&d[3]);
+    struct ncx_session *s=calloc(1,sizeof(*s));assert(s);
+    struct model m;struct ncx_trace it;
+    /* QUERY on the other component: its own object created, asked, released. */
+    e.opened=0;assert(!ncx_session_init(s,&ops,d,4) && s->path_count==4);
+    assert(s->paths[2].owner==3 && s->paths[2].notified && s->paths[3].owner==3 && s->paths[3].notified && !s->paths[0].notified);
+    memset(created_for,0,sizeof(created_for));
+    model_init(&m,&e);m.propui=1;m.raise_in_install=1;m.raise_other="CIUKI_CLIENT";
+    assert(ncx_run_install(s,&m.control_vtbl,NCX_NSF_POSTSYSINSTALL,&it)==NCX_S_OK && m.raised==NCX_S_OK);
+    assert(created_for[3]==1 && !strcmp(other.log,"query ") && other.refs==1 && !other.initialized);
+    model_done(&m);model_done(&other);checks++;
+    /* SHOW on it: Initialize with that component (not component 0), its pages captioned with its own name, applied. */
+    e.opened=0;assert(!ncx_session_init(s,&ops,d,4));memset(created_for,0,sizeof(created_for));
+    model_init(&m,&e);m.propui=1;m.raise_in_install=2;m.raise_other="ciuki_client";e.sheet_result=1;e.sheets=0;
+    assert(ncx_run_install(s,&m.control_vtbl,NCX_NSF_POSTSYSINSTALL,&it)==NCX_S_OK && m.raised==NCX_S_OK);
+    assert(created_for[3]==1 && !strcmp(other.log,"query init(0) context merge validate apply registry pnp "));
+    assert(other.component==ncx_component(s,3) && !strcmp(e.caption,"Client for Model Networks") && e.sheet_pages==2 && e.sheets==1);
+    /* Its ApplyRegistryChanges opened its own parameter key (the model asserts the client's), the last key opened. */
+    int client_key=0;
+    for(unsigned k=0;k<e.opened;k++) client_key+=!strcmp(e.keys[k],"System\\CurrentControlSet\\Services\\ModelClient\\Parameters");
+    assert(client_key==1);
+    model_done(&m);model_done(&other);checks++;
+    /* Cancel on the other component's pages: S_FALSE, CancelProperties. */
+    e.opened=0;assert(!ncx_session_init(s,&ops,d,4));model_init(&m,&e);m.propui=1;m.raise_in_install=2;m.raise_other="ciuki_client";e.sheet_result=0;
+    assert(ncx_run_install(s,&m.control_vtbl,NCX_NSF_POSTSYSINSTALL,&it)==NCX_S_OK && m.raised==NCX_S_FALSE);
+    assert(!strcmp(other.log,"query init(0) context merge cancelprops "));model_done(&m);model_done(&other);checks++;
+    /* No object for it (no N line, or it could not be created), or no create_for at all: no property UI. */
+    other_no_object=1;
+    e.opened=0;assert(!ncx_session_init(s,&ops,d,4));model_init(&m,&e);m.propui=1;m.raise_in_install=1;m.raise_other="ciuki_client";
+    assert(ncx_run_install(s,&m.control_vtbl,NCX_NSF_POSTSYSINSTALL,&it)==NCX_S_OK && m.raised==NCX_S_FALSE);model_done(&m);
+    e.opened=0;assert(!ncx_session_init(s,&ops,d,4));model_init(&m,&e);m.propui=1;m.raise_in_install=2;m.raise_other="ciuki_client";
+    assert(ncx_run_install(s,&m.control_vtbl,NCX_NSF_POSTSYSINSTALL,&it)==NCX_S_OK && m.raised==NCX_S_FALSE);model_done(&m);
+    other_no_object=0;
+    struct ncx_ops round31=ops;round31.create_for=0;
+    e.opened=0;assert(!ncx_session_init(s,&round31,d,4));model_init(&m,&e);m.propui=1;m.raise_in_install=2;m.raise_other="ciuki_client";
+    assert(ncx_run_install(s,&m.control_vtbl,NCX_NSF_POSTSYSINSTALL,&it)==NCX_S_OK && m.raised==NCX_S_FALSE);model_done(&m);checks+=3;
+    /* Component 0 through create_for(0) as through create. */
+    e.opened=0;assert(!ncx_session_init(s,&ops,d,4));model_init(&m,&e);m.propui=1;m.raise_in_install=2;e.sheet_result=1;memset(created_for,0,sizeof(created_for));
+    assert(ncx_run_install(s,&m.control_vtbl,NCX_NSF_POSTSYSINSTALL,&it)==NCX_S_OK && m.raised==NCX_S_FALSE && created_for[0]==1);
+    model_done(&m);checks++;
+    /* The other component's existing paths: not announced at install (only the new virtual adapter's path to it is a
+     * change), not removed at the protocol's removal. */
+    e.opened=0;assert(!ncx_session_init(s,&ops,d,4));model_init(&m,&e);m.global=1;
+    assert(ncx_run_install(s,&m.control_vtbl,NCX_NSF_POSTSYSINSTALL,&it)==NCX_S_OK);
+    assert(!strcmp(m.log,"init(1) install syspath syscomponent registry pnp ") && it.global_calls==3);model_done(&m);
+    e.opened=0;assert(!ncx_session_init(s,&ops,d,4));model_init(&m,&e);m.global=1;
+    assert(ncx_run_remove(s,&m.control_vtbl,&it)==NCX_S_OK);
+    assert(!strcmp(m.log,"init(0) removing path-removed path-removed registry pnp ") && !it.global_calls);model_done(&m);checks+=2;
+    /* EnumComponents(NetClient) finds it; its devnode and status are an adapter's only. */
+    void *netcfg=ncx_netcfg(s),*en=0,*items[2]={0};uint32_t got=0;
+    assert(((ncx_hresult (W32API *)(void *,const struct ncx_guid *,void **))VT(netcfg)[7])(netcfg,&ncx_class_guid[NCX_CLASS_NETCLIENT],&en)==NCX_S_OK);
+    assert(((ncx_hresult (W32API *)(void *,uint32_t,void **,uint32_t *))VT(en)[3])(en,2,items,&got)==NCX_S_FALSE && got==1 && items[0]==ncx_component(s,3));
+    RELEASE(items[0]);RELEASE(en);checks++;
+    assert(e.allocs==e.frees && !s->live_enumerators);
+    free(s);
+}
+/* fx-ndis round 32 (agent I): version 2 of the component list (N lines), version 1 still read. */
+static void list_v2(void)
+{
+    struct ncx_component_desc d[4];components(d);other_protocol(&d[3]);
+    static char text[NCX_LIST_MAX];size_t at=0;
+    for(unsigned i=0;i<4;i++) { at=ncx_list_line(text,at,sizeof(text),'C',&d[i]);assert(at); }
+    struct ncx_guid clsid;assert(ncx_guid_parse("{B9849E51-3495-11D3-883A-0004AC066F24}",&clsid));
+    /* The writer refuses: no list yet, an empty or "-" or control-byte or too long path, an index past the bound. */
+    assert(!ncx_list_notify_line(text,0,sizeof(text),3,&clsid,"C:\\x.dll"));
+    assert(!ncx_list_notify_line(text,at,sizeof(text),3,&clsid,"") && !ncx_list_notify_line(text,at,sizeof(text),3,&clsid,"-"));
+    assert(!ncx_list_notify_line(text,at,sizeof(text),3,&clsid,"C:\\a\tb.dll") && !ncx_list_notify_line(text,at,sizeof(text),NCX_COMPONENTS,&clsid,"C:\\x.dll"));
+    char longer[NCX_PATH+1];memset(longer,'a',NCX_PATH);longer[NCX_PATH]=0;assert(!ncx_list_notify_line(text,at,sizeof(text),3,&clsid,longer));
+    static char second[NCX_LIST_MAX];memcpy(second,text,at);
+    longer[NCX_PATH-1]=0;size_t full=ncx_list_notify_line(second,at,sizeof(second),3,&clsid,longer);assert(full);
+    at=ncx_list_notify_line(text,at,sizeof(text),3,&clsid,"C:\\Users\\Ann\\Temp\\ndh1 0\\c3\\Model Client.dll");assert(at);
+    assert(!strncmp(text,"CiukiOS-NetCfg 2\n",17) && strstr(text,"\nN\t3\t{B9849E51-3495-11D3-883A-0004AC066F24}\tC:\\Users\\Ann\\Temp\\ndh1 0\\c3\\Model Client.dll\n"));
+    struct ncx_list *l=calloc(1,sizeof(*l));assert(l);
+    assert(!ncx_list_parse(text,at,l) && l->version==2 && l->count==4 && l->component[3].cls==NCX_CLASS_NETCLIENT);
+    assert(l->notify[3].present && !l->notify[0].present && ncx_guid_equal(&l->notify[3].clsid,&clsid));
+    assert(!strcmp(l->notify[3].dll,"C:\\Users\\Ann\\Temp\\ndh1 0\\c3\\Model Client.dll"));
+    /* The longest path is read back whole. */
+    assert(!ncx_list_parse(second,full,l) && strlen(l->notify[3].dll)==NCX_PATH-1);
+    /* Refused: N in a version-1 list, an N line before its C line, twice, a bad index or CLSID, no DLL. */
+    static char bad[NCX_LIST_MAX];
+    size_t n=(size_t)snprintf(bad,sizeof(bad),"CiukiOS-NetCfg 1%s",text+16);assert(ncx_list_parse(bad,n,l)<0);
+    n=(size_t)snprintf(bad,sizeof(bad),"%sN\t3\t{B9849E51-3495-11D3-883A-0004AC066F24}\tC:\\y.dll\n",text);assert(ncx_list_parse(bad,n,l)<0);
+    const char *head="CiukiOS-NetCfg 2\nC\tnet\t{11111111-2222-8333-8444-555555555555}\tx\t-\t-\t-\t-\t-\t0\t-\n";
+    static const char *const lines[]={"N\t1\t{B9849E51-3495-11D3-883A-0004AC066F24}\tC:\\y.dll\n","N\t00\t{B9849E51-3495-11D3-883A-0004AC066F24}\tC:\\y.dll\n",
+        "N\tx\t{B9849E51-3495-11D3-883A-0004AC066F24}\tC:\\y.dll\n","N\t0\t{B9849E51-3495-11D3-883A-0004AC066F2}\tC:\\y.dll\n",
+        "N\t0\t{B9849E51-3495-11D3-883A-0004AC066F24}\t-\n","N\t0\t{B9849E51-3495-11D3-883A-0004AC066F24}\n",
+        "N\t0\t{B9849E51-3495-11D3-883A-0004AC066F24}\tC:\\y.dll\textra\n"};
+    for(unsigned i=0;i<sizeof(lines)/sizeof(lines[0]);i++) { n=(size_t)snprintf(bad,sizeof(bad),"%s%s",head,lines[i]);assert(ncx_list_parse(bad,n,l)<0); }
+    n=(size_t)snprintf(bad,sizeof(bad),"%sN\t0\t{B9849E51-3495-11D3-883A-0004AC066F24}\tC:\\y.dll\n",head);assert(!ncx_list_parse(bad,n,l) && l->notify[0].present);
+    /* A version-1 list (round 31's writer) is read as before. */
+    char v1[NCX_LIST_MAX];size_t v=0;
+    for(unsigned i=0;i<3;i++) { v=ncx_list_line(v1,v,sizeof(v1),'C',&d[i]);assert(v); }
+    v1[15]='1';assert(!ncx_list_parse(v1,v,l) && l->version==1 && l->count==3 && !l->notify[1].present);
+    free(l);checks+=6;
 }
 int main(void)
 {
     guids();install_run();failures();removal();objects();list();command_line();
     printf("PASS fx-ndis round 31 netcfg notify object (%u checks)\n",checks);
+    properties();select_and_remove();
+    printf("PASS fx-ndis round 32 property UI, SelectAndInstall and component removal (%u checks)\n",checks);
+    other_components();list_v2();
+    printf("PASS fx-ndis round 32 RaisePropertyUi on another component's notify object, component list v2 (%u checks)\n",checks);
     return 0;
 }

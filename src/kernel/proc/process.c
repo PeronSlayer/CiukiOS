@@ -396,6 +396,7 @@ unsigned proc_stop_reinterrupt(struct process *p)
     return in_call;
 }
 
+void ndis_device_thread_exit(struct proc_thread *) __attribute__((weak));  /* fx-ndis round 32: its control IRPs */
 bool proc_task_exiting(struct task *task, int code)
 {
     struct proc_thread *t = proc_thread_for(task);
@@ -418,6 +419,7 @@ bool proc_task_exiting(struct task *task, int code)
     if (!t->stopped) {
         if(!t->exiting)t->value = (uint32_t)code;
         if(w32_thread_died)w32_thread_died(t);
+        if (ndis_device_thread_exit) ndis_device_thread_exit(t);
         t->stopped = t->exiting = true;
         p->live_threads--;
         /* Cancellation cannot requeue a victim already removed by task_kill. */

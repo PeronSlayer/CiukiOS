@@ -6,6 +6,7 @@
 #include "configuration.h"
 #include "binding.h"
 struct ndis_upper;
+struct ndis_sysdma;
 enum ndis_service_operation {
 #define ND(name,args,bytes,implemented) NDIS_OP_##name,
 #include "ndis_exports.def"
@@ -50,6 +51,22 @@ struct ndis_service_ops {
     uint32_t (*register_device)(void *,uint32_t driver,uint32_t device_name,uint32_t symbolic_name,uint32_t majors,
                                 uint32_t *device,uint32_t *handle);
     uint32_t (*deregister_device)(void *,uint32_t handle);
+    /* fx-ndis round 32 (teams), optional: the PCI bus number of the
+     * function of the adapter the current call names
+     * (ndis_services_adapter); absent: bus_number below. */
+    uint32_t (*bus)(void *);
+    /* fx-ndis round 32 (agent H, teams: each adapter its own driver key),
+     * optional: for a team member named by the current call, its instance
+     * tag "@<bus>:<dev>.<fn>" (out[0] 0 for the host's first adapter, and
+     * when absent). Its NdisOpenConfiguration view reads the package's
+     * "adapter/" values (the INF's defaults) and keeps its writes as
+     * "@<bus>:<dev>.<fn>/adapter/<path>" in the package's record. */
+    void (*instance)(void *,char out[16]);
+    /* fx-ndis round 32 (agent H), optional: the PCI PDO NdisMGetDeviceProperty
+     * made for the team member named by the current call, recorded with
+     * the host's NT services so IRPs and IoGetDeviceProperty sent to it
+     * answer for that member's function (nt_services.h member_pdo). */
+    void (*member_pdo)(void *,uint32_t pdo);
 };
 #define NDIS_FILES 4u
 #define NDIS_FILE_LIMIT 32768u /* contents live in the bounded NT pool */
@@ -120,7 +137,21 @@ struct ndis_services {
     } component[NDIS_BIND_PROTOCOLS];
     unsigned component_count;
     unsigned component_entry;              /* 1 + the component whose DriverEntry runs; 0 none */
+    /* fx-ndis round 32 (teams): the adapter the current call names (a team
+     * member, the host's first adapter, or an IM instance); the hardware
+     * operations (pci, port, mmio, resources, attribute) act on its
+     * function: ndis_services_adapter() tells the host's ops which one. */
+    struct ndis_miniport *adapter_call;
+    /* fx-ndis round 32 (agent G): the host's system-DMA channels (sysdma.h;
+     * NULL: NdisMRegisterDmaChannel answers NDIS_STATUS_RESOURCES, as
+     * HalGetAdapter without an adapter), and the NdisIMSwitchToMiniport in
+     * effect (its SwitchHandle and the IRQL NdisIMRevertBack restores). */
+    struct ndis_sysdma *sysdma;
+    struct { uint32_t handle,serial;uint8_t irql;bool live; } im_switch;
 };
+/* fx-ndis round 32 (teams): the miniport whose hardware the current
+ * operation addresses (never NULL on a live services record). */
+struct ndis_miniport *ndis_services_adapter(const struct ndis_services *);
 int ndis_veneers(void *,uint32_t bytes,uint32_t base,struct ndis_user_export *,unsigned capacity,unsigned *count);
 int ndis_services_init(struct ndis_services *,struct ndis_miniport *,const struct ndis_service_ops *,uint32_t veneer_base);
 uint32_t ndis_service(struct ndis_services *,uint32_t operation,uint32_t arguments);

@@ -136,6 +136,13 @@ struct ndis_miniport {
     uint8_t address[6],permanent[6];
     bool attributes_set,serialized,tx_blocked,carrier,status_pending,status_carrier;
     bool admin_disabled,admin_transition;
+    /* fx-ndis round 32 (agent H): a team's first adapter halted alone by a
+     * Disable (MiniportHalt, its protocols unbound) while the group's other
+     * adapters keep running; its driver registration stays valid for them. */
+    bool admin_halted;
+    /* fx-ndis round 32 (agent H): this adapter's own map registers in the
+     * host's table (nt_runtime.h map_range): first index and count. */
+    unsigned map_base,map_count;
     bool remove_requested; /* NdisMRemoveMiniport (fx-ndis round 19) */
     bool reset_pending,reset_completed,addressing_reset,sg;
     uint32_t reset_result;
@@ -145,7 +152,9 @@ struct ndis_miniport {
     bool counter_request;
     unsigned power_phase; /* 0 running, 1 drain, 2 query, 3 D3, 4 asleep, 5 D0 */
     int power_error;
-    struct { struct trap_frame frame;uint32_t token;uint8_t irql;bool active,parked,sync; } call[NDIS_HOST_DEPTH];
+    /* callback: fx-ndis round 32 (agent H) an NdisIMQueueMiniportCallback
+     * routine run in place (the caller then sees NDIS_STATUS_SUCCESS). */
+    struct { struct trap_frame frame;uint32_t token;uint8_t irql;bool active,parked,sync,callback; } call[NDIS_HOST_DEPTH];
     struct { uint32_t packet,buffer,mdl,callback,context,bytes;uint8_t header[14];bool live,pending,completed;uint32_t status,transferred; } transfer;
     /* fx-ndis round 30: the upper edge. engine/engine_adapter: the binding
      * engine and this adapter's index there (-1 while not offered to
@@ -170,12 +179,27 @@ struct ndis_miniport {
     bool control_protocol;
     uint32_t control_va;
     bool reset_wanted,reset_protocol;
+    /* fx-ndis round 32 (teams, round 31 lead decision 1): another adapter
+     * of the host's miniport driver (ndis_mp_adapter), with its own
+     * NdisMPciAssignResources list, NdisMGetDeviceProperty objects and
+     * CM_RESOURCE_LISTs (the host's first adapter keeps the services' and
+     * the runtime's). */
+    bool team_member;
+    uint32_t member_resource_list,member_raw,member_translated,member_pdo,member_fdo;
 };
 int ndis_mp_init(struct ndis_miniport *,struct ndis_nt_runtime *,struct ndis_channel *,const struct ndis_mp_ops *);
 int ndis_mp_start(struct ndis_miniport *,uint32_t driver_object,uint32_t registry_path);
 uint32_t ndis_mp_register(struct ndis_miniport *,uint32_t address,uint32_t bytes);
 /* Round 27: MiniportInitialize after a held DriverEntry (entry_done). */
 int ndis_mp_initialize(struct ndis_miniport *);
+/* fx-ndis round 32 (agent H): the first adapter's block after a Disable's
+ * MiniportHalt (admin_halted) started again by Enable, as the PnP manager
+ * starts the device again: the driver's registration (characteristics,
+ * DRIVER_OBJECT, unload handler, the block's and wrapper's handles) is kept,
+ * every adapter-instance field reset as ndis_mp_init leaves it, the block
+ * rewritten, then MiniportInitialize queued (a failure is the adapter's own
+ * problem: init_failed). 1 queued. */
+int ndis_mp_readapt(struct ndis_miniport *);
 int ndis_mp_attributes(struct ndis_miniport *,uint32_t context,uint32_t hang,uint32_t flags,uint32_t bus);
 int ndis_mp_irq(struct ndis_miniport *,uint32_t object,uint32_t vector,uint32_t level,bool isr,bool shared,uint32_t mode);
 void ndis_mp_poll(struct ndis_miniport *);
@@ -201,6 +225,12 @@ int ndis_mp_shutdown(struct ndis_miniport *);
 void ndis_mp_fault(struct ndis_miniport *,const char *);
 void ndis_mp_status(struct ndis_miniport *,uint32_t status,bool complete);
 int ndis_mp_inline(struct ndis_miniport *,uint32_t function,unsigned,const uint32_t *,bool synchronize);
+/* fx-ndis round 32 (agent H): NdisIMQueueMiniportCallback's routine run in
+ * place at DISPATCH_LEVEL inside the caller's host call (parked like
+ * NdisMSynchronizeWithInterrupt); the caller resumes with
+ * NDIS_STATUS_SUCCESS once it returned. 1 started; 0 when it cannot run now
+ * (no host call, no nested depth left, a synchronized section). */
+int ndis_mp_inline_callback(struct ndis_miniport *,uint32_t fn,const uint32_t args[2]);
 int ndis_mp_park(struct ndis_miniport *,struct trap_frame *);
 int ndis_mp_resume(struct ndis_miniport *,struct trap_frame *);
 uint32_t ndis_mp_packet_alloc(struct ndis_miniport *,uint32_t pool,unsigned protocol_bytes);
@@ -226,6 +256,15 @@ void ndis_mp_status_buffer(struct ndis_miniport *,uint32_t status,uint32_t buffe
 /* No protocol work is outstanding on this adapter (sends, held packets,
  * a request or a reset). */
 bool ndis_mp_protocol_idle(const struct ndis_miniport *);
+/* fx-ndis round 32 (teams): MiniportInitialize of the driver's registered
+ * characteristics (NdisMRegisterMiniport ran once, in driver's DriverEntry)
+ * on this freshly initialized block, as NDIS calls it for each adapter of
+ * the driver (ReactOS 0.4.15 drivers/network/ndis/ndis/miniport.c
+ * NdisIAddDevice: one LOGICAL_ADAPTER per device on the driver's
+ * MiniportList; NdisIPnPStartDevice: MiniportInitialize with that
+ * adapter's handle). Its failure is the adapter's own problem (STOPPED with
+ * init_failed), not the host's; a hang or a crash still is. */
+int ndis_mp_adapter(struct ndis_miniport *,const struct ndis_miniport *driver);
 /* Moves the host channel (netif) from one miniport to the other with its
  * ring cursors; from must have no channel transmit in flight. */
 int ndis_mp_netif_handover(struct ndis_miniport *from,struct ndis_miniport *to);

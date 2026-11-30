@@ -3,7 +3,7 @@
 enum { N_LIST=1400, N_TABS, N_AUTO, N_STATIC, N_IP, N_MASK, N_GATEWAY,
        N_DNS1, N_DNS2, N_DNS3, N_HOST, N_DOMAIN, N_ENABLED, N_MEDIA,
        N_APPLY, N_REFRESH, N_RENEW, N_RELEASE, N_TEST_NAME, N_TEST, N_FRAME, N_SHARING,
-       N_ADD, N_REMOVE /* fx-ndis round 31: network components */ };
+       N_ADD, N_REMOVE /* fx-ndis round 31: network components */, N_PROPERTIES /* round 32 */ };
 static void network_build(struct cp_app *a);
 static void network_ip(char out[16], uint32_t ip)
 { const uint8_t *b=(const void *)&ip; snprintf(out,16,"%u.%u.%u.%u",b[0],b[1],b[2],b[3]); }
@@ -207,14 +207,17 @@ static void network_build(struct cp_app *a)
      * and Remove for network components (protocols, virtual adapters and
      * services from a driver pack INF). */
     if(a->host.pack_component_models) {
-        add(a,DU_BUTTON,N_ADD,324,336,88,24,_("Add..."))->disabled=(uint8_t)(a->network_busy || !cp_netc_available(a));
-        add(a,DU_BUTTON,N_REMOVE,424,336,88,24,_("Remove"))->disabled=(uint8_t)(a->network_busy || !a->host.pack_components || a->pack_busy);
+        /* Round 32: Add..., Remove and Properties, as Windows 98's Network dialog has them. */
+        add(a,DU_BUTTON,N_ADD,324,336,60,24,_("Add..."))->disabled=(uint8_t)(a->network_busy || !cp_netc_available(a));
+        add(a,DU_BUTTON,N_REMOVE,388,336,64,24,_("Remove"))->disabled=(uint8_t)(a->network_busy || !a->host.pack_components || a->pack_busy);
+        add(a,DU_BUTTON,N_PROPERTIES,456,336,76,24,_("Properties"))->disabled=
+            (uint8_t)(a->network_busy || !a->host.pack_components || !a->host.pack_configure || a->pack_busy);
     }
     if(a->host.np_begin)add(a,DU_BUTTON,CP_NP_OPEN,368,44,164,24,_("Clients and bindings..."))->disabled=a->network_busy;
     if(a->host.provider_begin)add(a,DU_BUTTON,CP_PROVIDER_OPEN,368,72,164,24,_("Services..."))->disabled=a->network_busy;
     if (a->network_busy) for (unsigned i=0;i<a->ui->count;i++) {
         struct du_widget *busy=&a->ui->widgets[i];
-        if (busy->id>=N_LIST && busy->id<=N_REMOVE) busy->disabled=1;
+        if (busy->id>=N_LIST && busy->id<=N_PROPERTIES) busy->disabled=1;
     }
     text(a,C_STATUS,a->network_message);
 }
@@ -248,6 +251,7 @@ static int network_event(struct cp_app *a,const struct du_event *e)
     if (e->type!=DU_EV_ACTIVATE) return 0;
     if (e->id==N_ADD) { cp_netc_add(a); return 1; }
     if (e->id==N_REMOVE) { cp_netc_remove(a); return 1; }
+    if (e->id==N_PROPERTIES) { cp_netc_properties(a); return 1; }
     if (e->id==N_SHARING && a->host.sharing_open) {
         if (a->host.sharing_open(a->host.ctx)) network_note(a,_("File and Printer Sharing could not be opened."));
         return 1;
