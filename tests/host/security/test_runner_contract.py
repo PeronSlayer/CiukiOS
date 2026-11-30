@@ -393,7 +393,12 @@ class RecordFormats(unittest.TestCase):
     def test_desktop_saver_launch_and_end_session(self):
         start = '[user 7] ' + render('apps/desktop/client.c', '[desktop] saver start kind=%u source=%s', ['k', 's'], k=1, s='command')
         wake = '[user 7] ' + render('apps/desktop/client.c', '[desktop] saver wake protect=1 lock=', ['l'], l=0)
-        self.match(self.steps['saver-start']['wait'][1], start)
+        # fx-b4inst (cc7cfa6f2): the console record is the saver-command step's; saver-start waits for the
+        # desktop's record alone (searched since saver-command: the two processes' lines may come in either order).
+        saver_waits = waits(self.steps['saver-start'])
+        self.assertEqual(len(saver_waits), 1)
+        self.match(saver_waits[0], start)
+        self.assertEqual(waits(self.steps['saver-command']), ['^\\[console\\] sectest saver result=0$'])
         self.match(next(a for a in self.acc['assertions'] if a['name'] == 'saver-locked-before-desktop')['pattern'], wake)
         launch = '[user 7] ' + render('apps/desktop/desktop.c', 'launch name=%.40s pid=', ['n', 'p', 'e'], n='sectest', p=42, e=0)
         self.match(next(a for a in self.acc['assertions'] if a['name'] == 'stbob-launched')['pattern'], launch)

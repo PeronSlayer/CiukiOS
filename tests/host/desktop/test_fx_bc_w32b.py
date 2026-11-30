@@ -3,7 +3,9 @@
 The existing ASan/LSan suites remain required. These checks also provide
 functional evidence on hosts whose sandbox prevents LeakSanitizer inspection.
 """
+import importlib.util
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -72,6 +74,19 @@ class W32BShellTests(unittest.TestCase):
     def test_i686_printers_link(self):
         out=ROOT/'build/host/fx-bc-w32b/native'
         out.mkdir(parents=True,exist_ok=True)
+        # fx-integfix11: the SDK headers generated from this tree (ciuki/abi.h,
+        # firmware_abi.h, input_abi.h, tz*.h, desktop.h, raw.h) by the SDK
+        # builder's own generate(), then the overlay, ahead of the installed
+        # sysroot: an SDK built from an older tree (a shared copy in a
+        # worktree) cannot supply a stale ABI. build_desktop.py refuses such
+        # an SDK for the image for the same reason.
+        spec=importlib.util.spec_from_file_location('fx_bc_w32b_sdk',ROOT/'sdk/build_sdk.py')
+        builder=importlib.util.module_from_spec(spec); spec.loader.exec_module(builder)
+        tree=out/'tree-sdk'
+        shutil.rmtree(tree,ignore_errors=True)
+        for sub in ('include/ciuki','lib','work'): (tree/sub).mkdir(parents=True)
+        builder.generate(tree/'include',tree/'lib',tree/'work')
+        self.assertEqual((tree/'include/ciuki/abi.h').read_bytes(),(ROOT/'src/kernel/include/ciuki/abi.h').read_bytes())
         sources=[ROOT/p for p in ('apps/printers/main.c','apps/files/model.c',
             'apps/files/registry_transport.c','apps/libprint/print.c','apps/libprint/render.c','apps/libprint/dialog.c',
             'apps/accessories/acc.c','apps/accessories/viewer_model.c','apps/accessories/viewer_stb.c',
@@ -80,6 +95,7 @@ class W32BShellTests(unittest.TestCase):
         binary=out/'printers'
         subprocess.run([str(ROOT/'build/tools/ciuki-sdk/bin/ciuki-cc'),'-O2',
             '-Wall','-Wextra','-Werror','-ffunction-sections','-fdata-sections',
+            '-I'+str(tree/'include'),'-I'+str(ROOT/'sdk/sysroot-overlay/include'),
             '-I'+str(ROOT/'apps/desktop'),'-I'+str(ROOT/'sdk/win32/include'),
             '-idirafter'+str(ROOT/'src/kernel/include'),*map(str,sources),'-lreg','-o',str(binary)],check=True)
         self.assertEqual(binary.read_bytes()[:7],b'\x7fELF\x01\x01\x01')

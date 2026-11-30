@@ -2435,7 +2435,41 @@
  SOURCES = \
 --- a/dlls/wined3d/stateblock.c
 +++ b/dlls/wined3d/stateblock.c
-@@ -2640,7 +2640,7 @@
+@@ -427,6 +427,8 @@
+ {
+     struct wined3d_unordered_access_view *uav;
+     struct wined3d_shader_resource_view *srv;
++    struct wined3d_depth_stencil_state *depth_stencil_state;
++    struct wined3d_rasterizer_state *rasterizer_state;
+     struct wined3d_vertex_declaration *decl;
+     struct wined3d_blend_state *blend_state;
+     struct wined3d_rendertarget_view *rtv;
+@@ -520,6 +522,24 @@
+         wined3d_blend_state_decref(blend_state);
+     }
+
++    /* CiukiOS (fx-integfix11): wined3d_device_context_set_rasterizer_state()
++     * and set_depth_stencil_state() take a reference for the context state,
++     * as set_blend_state() does, but only the blend state was released here.
++     * uninit_3d() and reset then dropped the device's state caches with the
++     * bound objects still referenced: leaked at every device destruction
++     * (LeakSanitizer, tests/host/win32/d3d9 public bridge/presentation). */
++    if ((rasterizer_state = state->rasterizer_state))
++    {
++        state->rasterizer_state = NULL;
++        wined3d_rasterizer_state_decref(rasterizer_state);
++    }
++
++    if ((depth_stencil_state = state->depth_stencil_state))
++    {
++        state->depth_stencil_state = NULL;
++        wined3d_depth_stencil_state_decref(depth_stencil_state);
++    }
++
+     for (i = 0; i < ARRAY_SIZE(state->fb.render_targets); ++i)
+     {
+         if ((rtv = state->fb.render_targets[i]))
+@@ -2640,7 +2660,7 @@
          desc->mip_base_level = min(max(sampler_states[WINED3D_SAMP_MAX_MIP_LEVEL], texture->lod), texture->level_count - 1);
 
      desc->max_anisotropy = sampler_states[WINED3D_SAMP_MAX_ANISOTROPY];

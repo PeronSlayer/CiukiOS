@@ -5453,7 +5453,8 @@ static void rz_win32(int root)
 }
 static void rz_point(int x, int y)
 {
-    struct ciuki_input_event e={.type=CIUKI_INPUT_MOTION,.value=x-d.mouse_x,.value2=y-d.mouse_y};
+    /* fx-integfix11: pixel destination, unscaled MouseKeys motion (fx-mouseaccel scales relative hardware counts). */
+    struct ciuki_input_event e={.type=CIUKI_INPUT_MOTION,.source=DESK_ACCESS_SOURCE,.value=x-d.mouse_x,.value2=y-d.mouse_y};
     desk_input(&d,&e);
 }
 static void rz_button(int down)
@@ -5525,6 +5526,18 @@ static void w32resize_desktop(void)
     int one=rz_last(from,DESK_CONFIGURE,1);
     RZ_EXPECT(rz_count(from,DESK_CONFIGURE,1)==1 && one>=0 && desk_get32(fake_messages[one].data+16)==(uint32_t)desk_content(c).w,
               "the newest size reaches the program once");
+    cleanup();
+    /* fx-integfix11: coalescing keeps the order of states. Maximise, minimise and maximise again while the
+     * transport is stalled: the last CONFIGURE the program gets is the maximised one (the third used to fold
+     * into the first, so the program heard 3 then 1 and stayed minimised under a maximised frame). */
+    setup(); root=peer(10,42); w=create(root,20,1,1,DESK_V3_OVERLAPPED,0); rz_win32(root); flush(); c=&d.clients[w];
+    fake_block=1;
+    place_window(root,1,w,3,c->v3_style); place_window(root,1,w,1,c->v3_style); place_window(root,1,w,3,c->v3_style);
+    RZ_EXPECT(c->zoomed && !c->minimized,"the desktop shows the window maximised");
+    fake_block=0; from=fake_sent; flush();
+    one=rz_last(from,DESK_CONFIGURE,1);
+    RZ_EXPECT(one>=0 && desk_get32(fake_messages[one].data+40)==3 && rz_count(from,DESK_CONFIGURE,1)==3,
+              "maximised, minimised, maximised reach the program in that order");
     cleanup();
     /* Without "Show window contents while dragging": the outline, END, one CONFIGURE. */
     setup(); root=peer(10,42); w=create(root,20,1,1,DESK_V3_OVERLAPPED,0); rz_win32(root); flush(); c=&d.clients[w];

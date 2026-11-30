@@ -75,7 +75,17 @@ static void event(unsigned type,int code,int value,int value2)
     struct ciuki_input_event e={.type=type,.code=code,.value=value,.value2=value2,.monotonic_ns=d.now_ns};
     desk_input(&d,&e);
 }
-static void point(int x,int y) { event(CIUKI_INPUT_MOTION,0,x-d.mouse_x,y-d.mouse_y); }
+/* fx-integfix11: screen-pixel destinations with the unscaled MouseKeys motion
+ * (desktop_test.c pointer(), fx-inuse round 2's deskicons/window model fix);
+ * since fx-mouseaccel a relative hardware count gets Windows 98 acceleration,
+ * so a one-event move overshot (revfix_delayed_paste's Paste click missed). */
+static void point(int x,int y)
+{
+    struct ciuki_input_event e={.type=CIUKI_INPUT_MOTION,.source=DESK_ACCESS_SOURCE,
+                               .value=x-d.mouse_x,.value2=y-d.mouse_y,.monotonic_ns=d.now_ns};
+    desk_input(&d,&e);
+    assert(d.mouse_x==x && d.mouse_y==y);
+}
 static void key(int code,int value) { event(CIUKI_INPUT_KEY,code,value,0); }
 static void tap(int code) { key(code,1); key(code,0); }
 static void click_at(int x,int y,int button) { point(x,y); event(CIUKI_INPUT_BUTTON,button,1,0); event(CIUKI_INPUT_BUTTON,button,0,0); }

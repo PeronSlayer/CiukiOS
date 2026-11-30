@@ -592,6 +592,9 @@ class DeskuiTests(unittest.TestCase):
             "apps/files/transfer.c", "apps/desktop/settings.c", *TOOLKIT, "tests/host/l10n/fit/overlap_test.c"], "--parity", frames=True)
         self.assertEqual(stdout.count("PASS fx-explorer "), 8, stdout)
         self.assertEqual(len(digests), 16)
+        # fx-integfix11 (2026-11-29): explorer-desktop-namespace and explorer-tree-context re-pinned. Rendered at
+        # fx-cxdeskicons (0315431de) and its parent from exported trees: the parent gives the old pins, 0315431de
+        # exactly the new digests (My Documents draws the documents-folder picture), as recycle-goldens.json.
         self.check_frames(digests, json.loads((ROOT / "tests/host/desktop/files-parity-goldens.json").read_text()), "FILES_PARITY")
 
     def test_files_renameedit(self):

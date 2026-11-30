@@ -19,8 +19,13 @@ int security_session_query(struct process *p,uint32_t session,uint32_t *state)
 {(void)p;if(session!=7)return -ESRCH;*state=session_state;return 0;}
 int security_session_profile(uint32_t session,struct ciuki_security_profile *p)
 {if(session!=7)return -ESRCH;memset(p,0,sizeof(*p));p->uid=1000;strcpy(p->path,"/Windows/Profiles/u000003e8");p->path_bytes=(uint32_t)strlen(p->path)+1;return 0;}
+/* 649229d24: the logon and restore scopes yield through a pause callback (a storage wait under them called
+ * a missing pause and panicked the logon task); its tick sleep is recorded here. */
+static unsigned pauses;
+void task_sleep_ms(uint32_t ms) {assert(ms==1);pauses++;}
 void fs_request_enter(struct fs_request_scope *scope,const struct vfs_request *request)
-{(void)scope;assert(!scopes++ && request->deadline==g_ticks+20000 && request->now(NULL)==g_ticks);}
+{(void)scope;assert(!scopes++ && request->deadline==g_ticks+20000 && request->now(NULL)==g_ticks && request->pause);
+ unsigned before=pauses;request->pause(NULL);assert(pauses==before+1);}
 void fs_request_leave(struct fs_request_scope *scope) {(void)scope;assert(scopes--==1);}
 int vfs_handle_stat(struct vfs_table *t,int h,struct fat_entry *entry,uint64_t *drive)
 {(void)t;(void)h;(void)entry;(void)drive;return -ENOENT;}

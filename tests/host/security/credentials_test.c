@@ -1006,6 +1006,11 @@ static void test_review_service_disconnect(struct proc_thread *logon,struct proc
  * pollers. Old kernels have no SERVICE_LISTEN: the first LISTEN fails. */
 static unsigned poll_wakes;
 void net_fd_changed(struct process *p, unsigned fd) { (void)p; (void)fd; poll_wakes++; }
+/* fx-pollherd (cf3c7e36d): a pending link wakes the polls registered on the
+ * listening descriptors' head (channel_service_offered -> poll_wake), no
+ * longer every poller through net_fd_changed(0, 0). The fixture polls the
+ * listener as native poll() does: one entry on channel_poll_head(). */
+static void listen_poll_woken(struct poll_table *t) { (void)t; poll_wakes++; }
 static int listen_ready(struct process *p, int fd)
 {
     struct desktop_description *d=desktop_fd(p,fd);
@@ -1036,9 +1041,13 @@ static void test_service_listen(struct proc_thread *logon,struct proc_thread *at
     CHECK(extended_call(at,13,0,&in,&out,64)==-EAGAIN);
     /* A connection arrives: the pollers are woken and the listener is
      * readable; the other service's listener is not. */
+    struct poll_table poller; struct poll_entry polled={0};
+    poll_table_setup(&poller,listen_poll_woken,NULL);
+    poll_entry_add(&poller,&polled,channel_poll_head(desktop_fd(account,listener.endpoint_fd)),POLLIN|POLLERR|POLLHUP);
     unsigned wakes=poll_wakes;
     struct ciuki_security_link client=connect_security(logon,2);
-    CHECK(poll_wakes>wakes);
+    CHECK(poll_wakes>wakes && poller.triggered && poller.wakes==1);
+    poll_entry_remove(&polled);
     CHECK(listen_ready(account,listener.endpoint_fd)==POLLIN && !listen_ready(account,auth.endpoint_fd));
     /* The description names a service, not an authority: another process
      * polling it (not the registered server) sees nothing. */

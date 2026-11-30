@@ -121,7 +121,8 @@ static void turn(uint64_t ns)
 }
 static void motion(int x, int y)
 {
-    struct ciuki_input_event e = {.type = CIUKI_INPUT_MOTION, .value = x - d->mouse_x, .value2 = y - d->mouse_y, .monotonic_ns = d->now_ns};
+    /* fx-integfix11: pixel destination, unscaled MouseKeys motion (fx-mouseaccel scales relative hardware counts). */
+    struct ciuki_input_event e = {.type = CIUKI_INPUT_MOTION, .source = DESK_ACCESS_SOURCE, .value = x - d->mouse_x, .value2 = y - d->mouse_y, .monotonic_ns = d->now_ns};
     desk_input(d, &e);
 }
 static void button(int code, int down)

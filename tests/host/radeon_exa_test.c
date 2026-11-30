@@ -37,7 +37,9 @@ static const struct xddx_services sv = {.alloc = allocate, .free = release};
 static PixmapPtr create_pixmap(ScreenPtr screen, int w, int h, int d, unsigned usage)
 { assert(w == 1 && h == 1 && d == 32 && !usage); pixel.drawable.pScreen = screen; return create_fail ? NULL : &pixel; }
 static Bool destroy_pixmap(PixmapPtr p) { assert(p == &pixel); destroys++; return TRUE; }
-void exaMoveInPixmap(PixmapPtr p) { assert(p == &pixel); moves++; }
+/* fx-ddxnouveau: the unified server defines exaMoveInPixmap and PictureTransformPoint (xddx/exa.c,
+ * native_helpers.c); the DDX's calls are wrapped at link time (test_radeon_ddx.py). */
+void __wrap_exaMoveInPixmap(PixmapPtr p) { assert(p == &pixel); moves++; }
 Bool exaDrawableIsOffscreen(DrawablePtr p) { assert(p == &pixel.drawable); return is_offscreen; }
 unsigned long __wrap_exaGetPixmapOffset(PixmapPtr p) { assert(p == &pixel); return 4; }
 static void wait_marker(ScreenPtr screen, int marker) { assert(screen == pixel.drawable.pScreen && marker == 0); waits++; }
@@ -54,7 +56,7 @@ void RADEONEngineInit(ScrnInfoPtr scrn) { assert(scrn); engine_inits++; }
 FORBID(RADEONCPFlushIndirect); FORBID(RADEONWaitForIdleMMIO); FORBID(RADEONWaitForFifoFunction);
 FORBID(RADEONInit3DEngine); FORBID(__wrap_exaMarkSync); FORBID(__wrap_exaWaitSync);
 
-FORBID(PictureTransformPoint); FORBID(radeonGetPixmapOffset);
+FORBID(__wrap_PictureTransformPoint); FORBID(radeonGetPixmapOffset);
 FORBID(radeon_pick_best_crtc); FORBID(RADEONWaitForVLineMMIO);
 static void predicates(ScreenPtr screen, RADEONInfoPtr info)
 {

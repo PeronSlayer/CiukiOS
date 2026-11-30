@@ -105,6 +105,11 @@ class AdvisorTests(unittest.TestCase):
             return text[at:i]+'\n'
         with tempfile.TemporaryDirectory(prefix='cp-advisor-fetch-',dir=parent) as directory:
             work=Path(directory)
+            # fx-integfix11: the record names port headers as frontends/framebuffer/ciuki/<x>.h. Resolve them
+            # from this tree's sdk/netsurf/port (the overlay test_netgaps.py uses), not the prepared host tree's
+            # copy, which predates later port headers (fx-netgaps pac.h) until the host recipe is rebuilt.
+            (work/'frontends/framebuffer').mkdir(parents=True)
+            (work/'frontends/framebuffer/ciuki').symlink_to(ROOT/'sdk/netsurf/port',target_is_directory=True)
             at=source.index('struct ciuki_fetch {');end=source.index('\n};',at)+3
             (work/'fetch_record.inc').write_text(source[at:end]+'\n')
             (work/'fetch_notify.inc').write_text(function(source,'static bool notify('))

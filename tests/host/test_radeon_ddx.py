@@ -256,8 +256,9 @@ class RadeonDdxTests(unittest.TestCase):
         run([binary], timeout=60)
 
     def test_dri1_refusal_and_helpers(self):
+        # fx-ddxnouveau: the server's own libdrm entry points are wrapped so the fixture keeps them forbidden.
         self._fixture('dri1-refusal', 'radeon_dri1_test.c', dri1=True,
-                      link=['-Wl,--wrap=xf86LoaderCheckSymbol'])
+                      link=['-Wl,--wrap=xf86LoaderCheckSymbol,--wrap=drmClose,--wrap=drmCommandNone,--wrap=drmCommandWrite,--wrap=drmCommandWriteRead,--wrap=drmFreeVersion,--wrap=drmGetLibVersion,--wrap=drmGetVersion,--wrap=drmOpen'])
 
     def test_dri1_target_compilation_and_symbol_isolation(self):
         self._target_compilation_and_symbol_isolation(True, False)
@@ -268,7 +269,8 @@ class RadeonDdxTests(unittest.TestCase):
     def test_exa_source_helpers(self):
         self._fixture('exa-helpers', 'radeon_exa_test.c', exa=True,
             extra=[DDX / 'ciuki/gen/radeon_exa_shared.c'],
-            link=['-Wl,--wrap=exaDriverInit,--wrap=exaGetPixmapOffset,--wrap=exaMarkSync,--wrap=exaWaitSync'])
+            link=['-Wl,--wrap=exaDriverInit,--wrap=exaGetPixmapOffset,--wrap=exaMarkSync,--wrap=exaWaitSync,'
+                  '--wrap=exaMoveInPixmap,--wrap=PictureTransformPoint'])   # the last two: fx-ddxnouveau server definitions
 
     def test_exa_target_compilation_and_symbol_isolation(self):
         self._target_compilation_and_symbol_isolation(True, True)
@@ -335,6 +337,11 @@ class RadeonDdxTests(unittest.TestCase):
             xf86CrtcScreenInit xf86_cursors_init xf86_hide_cursors xf86_reload_cursors
             exaGetPixmapDriverPrivate xf86XVFillKeyHelperDrawable xf86XvMCCreateAdaptorRec xf86XvMCScreenInit
             xf86DiDGAInit xf86InitialConfiguration DamageDamageRegion shadowAdd shadowSetup shadowUpdatePackedWeak xddx_region_intersect'''.split())
+        # fx-ddxnouveau (5c9dbd247): the unified xddx server provides libdrm's device and command entry points
+        # (xddx/drm.c) and EXA's PictureTransformPoint/exaMoveInPixmap (xddx/exa.c, native_helpers.c).
+        server_resolved = set('''drmClose drmCommandNone drmCommandWrite drmCommandWriteRead drmFreeVersion
+            drmGetLibVersion drmGetVersion drmIoctl drmOpen PictureTransformPoint exaMoveInPixmap'''.split())
+        resolved |= server_resolved
         unified_missing = set()
         self.assertFalse((resolved - unified_missing) & missing, sorted((resolved - unified_missing) & missing))
         # Source links resolve; full lifecycle/DRI/KMS admission remains a
@@ -357,6 +364,7 @@ class RadeonDdxTests(unittest.TestCase):
             # Shared resident locked allocations now resolve too; migration
             # and DRM providers remain explicit source-stage dependencies.
             conditional -= set("exaDriverAlloc exaDriverInit exaDriverFini exaGetPixmapOffset exaMarkSync exaWaitSync exaOffscreenAlloc exaOffscreenFree".split())
+        conditional -= server_resolved
         self.assertEqual(missing, unified_missing | (conditional if dri1 else set()))
         self.assertNotIn('ioctl', needed)  # always the private DRM provider, never a host syscall
         # This is a source-stage gate, never a relaxed kernel allowlist.

@@ -8499,9 +8499,10 @@ _Static_assert(CIUKI_DISPLAY_SET_REFRESH == 6u, "set refresh operation");
 _Static_assert(__builtin_types_compatible_p(__typeof__(&ciukizip_extract_stream),
                int (*)(ciukizip *, const char *, int (*)(void *, const void *, size_t), void *, uint64_t *)),
                "ZIP streaming extraction signature");
-/* fx-extractprogress adds a function only (the extra-field modification time); no records or constants. */
+/* fx-extractprogress adds a function only (the extra-field modification time); no records or constants.
+ * Round 4 (205318f76) added the local header's DOS date/time out-parameter (UnZip 6.0 precedence). */
 _Static_assert(__builtin_types_compatible_p(__typeof__(&ciukizip_entry_mtime),
-               int (*)(ciukizip *, int64_t *, int *)),
+               int (*)(ciukizip *, int64_t *, int *, uint32_t *)),
                "ZIP entry modification time signature");
 _Static_assert(CIUKIZIP_NAME_MAX==1024,"ZIP name bound");
 _Static_assert(CIUKIZIP_OK==0,"ZIP OK");

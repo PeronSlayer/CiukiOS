@@ -1183,3 +1183,30 @@ See design section 19.10 and the continuation report for source comparison,
 native-host admission/failure/concurrency and presentation evidence.
 `runtime_qualified` remains false; host tests and reproducible PE builds are
 separate from the lead's external sanitizer/loader and exact-image gates.
+
+### fx-integfix11: bound rasterizer and depth/stencil states released (2026-11-29)
+
+`wined3d/stateblock.c` `state_unbind_resources()` now releases the context
+state's rasterizer and depth/stencil states, as it already released the blend
+state. `wined3d_device_context_set_rasterizer_state()` and
+`set_depth_stencil_state()` take a reference for the context state exactly as
+`set_blend_state()` does
+([wine-9.0 device.c](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/wined3d/device.c)),
+but `state_unbind_resources()` released only the blend state
+([wine-9.0 stateblock.c](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/wined3d/stateblock.c);
+unchanged in wine-10.0 and on master as of 2026-11-29). `uninit_3d()` and a
+resetting `wined3d_device_reset()` then drop the device's state caches while
+the bound objects keep one reference, so every device teardown leaked the
+states created by `wined3d_device_apply_stateblock()` (LeakSanitizer on the
+fx-d3dquery public bridge/presentation host tests: 1080 bytes in 10
+allocations; the fx-d3dquery round 2 lane could not run LeakSanitizer). The
+release order matches the blend state's on both paths. No upstream commit.
+
+Patch `a81da83c42f53e912e9d87d12e0f7c54735994669796ff13bc2ad855d3a9610c` ->
+`d5605199fe1f00096a32d62e8b6bce518d35bb3c00598e9767932235c39df516`;
+`wined3d.dll` -> `bc86009f5d5e1737b90c7da97b76b0d6530cce4705c4f768ec5698f4d4a074a3`
+(the other three, bases and sizes unchanged; two builds identical, clang 23.1.5).
+The recorded `wined3d.dll` before this change
+(`6e1e2beb7a0981af1186498d554cf737b97a26028aee340d926bb8f210414ef2`) was no
+longer reproduced by the requalified 23.1.5 toolchain (`03dc5516...` from the
+unchanged patch).

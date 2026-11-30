@@ -66,8 +66,13 @@ void *vmm_replace_framebuffer(void *p,uint32_t capacity,uint32_t phys,uint32_t b
 { assert(p==worker_pixels && phys==device.phys && bytes<=capacity); return p; }
 void console_framebuffer_revoke(void) { }
 void console_framebuffer_changed(const struct fb_device *fb) { assert(fb==&device); }
+/* fx-nvvieux round 9: fbdev.c's display_ops_stop (the kmod hand-back) reads
+ * the registry's bound provider; as video/registry.c, it is the driver the
+ * last display_driver_bind returned. */
+static const struct display_driver *worker_bound;
 const struct display_driver *display_driver_bind(const struct fb_device *fb)
-{ assert(fb==&device); return &worker_driver; }
+{ assert(fb==&device); return worker_bound=&worker_driver; }
+const struct display_driver *display_driver_bound(void) { return worker_bound; }
 const struct pci_func *display_driver_owner(void) { return &worker_gpu; }
 bool display_driver_summary(bool *ready,bool *used,const char **why)
 { *ready=!worker_quarantined; *used=false; *why="render3d_fault"; return true; }

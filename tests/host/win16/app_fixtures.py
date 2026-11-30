@@ -58,8 +58,11 @@ def build_app(tools, name, libs=(), rc=None):
     exe = out / f'{name}.exe'
     environment = dict(env(), WATCOM=str(tools), INCLUDE=f"{tools / 'h'}:{tools / 'h/win'}",
                        PATH=f"{tools / 'binl'}:{os.environ['PATH']}")
+    # wlink writes the output name it is given into the NE's non-resident name table (the module
+    # description): a relative name (wcl runs in OUT) keeps the image, and ne_sha256, the same in every
+    # worktree; an absolute path made the digest depend on where the tree lives (fx-integfix11).
     subprocess.run(['nice', '-n', '19', str(tools / 'binl/wcl'), '-q', '-bt=windows', '-l=windows', '-ms', '-0', '-zW',
-                    f'-i={APPS}', f'-fe={exe}', str(APPS / f'{name}.c'), *libs], cwd=out, env=environment,
+                    f'-i={APPS}', f'-fe={exe.name}', str(APPS / f'{name}.c'), *libs], cwd=out, env=environment,
                    check=True, timeout=120)
     if rc:
         subprocess.run(['nice', '-n', '19', str(tools / 'binl/wrc'), '-q', '-bt=windows', f'-i={APPS}',

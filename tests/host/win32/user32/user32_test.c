@@ -8338,6 +8338,9 @@ static void test_association_dde(void) {
 }
 extern ATOM W32API RegisterClassW(const WNDCLASSW *);
 extern LPARAM W32API PackDDElParam(UINT,uintptr_t,uintptr_t);
+/* fx-w32gaps round 2 (raw WM_DDE in w32gaps_round2_test.inc) also unpacks and frees; declared here because
+ * ../shell/clients.inc, which declares them too, is left out of U32_TEST_EXTERNAL_MODULES builds (dialogs). */
+extern BOOL W32API UnpackDDElParam(UINT,LPARAM,uintptr_t *,uintptr_t *),FreeDDElParam(UINT,LPARAM);
 extern DWORD W32API GlobalSize(HANDLE);
 #include "w32gaps_test.inc"
 extern UINT W32API DdeGetLastError(DWORD);
@@ -8810,6 +8813,8 @@ static void run(void) {
   test_shell_folder();
   test_w32gaps();
   test_shell_about();
+#else
+  (void)test_w32gaps;   /* fx-integfix11: built here for wg2_schedule (raw association DDE), run by test_user32 only */
 #endif
   test_association_dde();
   test_raw_association_dde();

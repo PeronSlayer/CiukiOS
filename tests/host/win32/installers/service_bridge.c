@@ -237,6 +237,11 @@ static void rec_emit(const char *probe,const char *event,const char *format,...)
     if(n<0 || (size_t)n+1>=probe_cap-probe_used){probe_used=probe_cap;return;}probe_used+=(size_t)n;
     probe_output[probe_used++]='\n';probe_output[probe_used]=0;
 }
+/* fx-bootmap2 (41d7d04e3) moved the observer's 4 KiB installer read buffer into the kernel's
+ * page-allocated desktop_probe_storage (f2_probes_desktop.c, reserved before any probe runs); the
+ * observer half uses only that member, which the bridge supplies statically. */
+static struct { uint8_t installer_bytes[4096]; } installer_bridge_storage,
+    *desktop_probe_storage = &installer_bridge_storage;
 #define CIUKI_INSTALLER_OBSERVER_ONLY
 #include "../../../../src/kernel/probes/installer_probe.inc"
 void installer_service_probe_reset(void){memset(&installer_result,0,sizeof(installer_result));}

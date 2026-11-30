@@ -32,4 +32,7 @@ class FsNotifyTests(unittest.TestCase):
         self.assertIn('PASS network fsnotify',result.stdout)
         print(result.stdout,end='')
         for image in images:Path(image).unlink()
+        # fx-integfix11: build/host/fs is measured by the host_fs_tests artifacts budget; drop the
+        # private fixture set (72 MB, fx-redssys) and the ASan binary after a pass (fx-redsw32).
+        shutil.rmtree(out/'fat');program.unlink()
 if __name__=='__main__':unittest.main()

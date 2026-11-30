@@ -134,6 +134,9 @@ def build_runner(sanitize=False, mga=False, driver=None, color=None):
     if color:cflags.append(f'-DD3D_COLOR_BITS={color}')
     units=[HERE/('mesa_boundary.c' if driver=='savage' else 'mesa_'+driver+'_boundary.c'),
         ROOT/'src/kernel/drivers/video/drm/drm.c',ROOT/('src/kernel/drivers/video/'+folder+'/mesa_drm.c')]
+    # fx-legacydrm round 2 (f72f3e5f0): the Matrox port runs on the shared DRI1 interrupt/vblank core,
+    # linked as test_mesa_mga_wgl.py does.
+    if driver=='mga':units.append(ROOT/'src/kernel/drivers/video/drm/dri1_irq.c')
     units+=list((ROOT/'sdk/win32/opengl32').glob('*.c'))
     units+=[ROOT/'sdk/win32/gdi32'/n for n in gdi32.SOURCES if n not in ('compiler.c','compiler.S')]
     units+=[ROOT/'sdk/win32/services/bytes.c',ROOT/'tests/host/win32/gdi32/support.c',ROOT/'tests/host/win32/no_environment.c',ROOT/'sdk/libgl/software/renderer.c']

@@ -90,9 +90,15 @@ class UserHostTests(unittest.TestCase):
         # Extract production loops, following the existing bounded-memory
         # fixture pattern. Fake only the physical/CPU/registry backend.
         source = (ROOT/'src/kernel/core/vmm.c').read_text()
-        alias = source.split('bool vmm_cache_alias_ok(', 1)[1].split('\nvoid vmm_init(', 1)[0]
+        # Exactly vmm_cache_alias_ok (brace-matched): fx-audioroute put vmm_dma_uncached (CR0/WBINVD/PTE
+        # cache attributes) between it and vmm_init, outside this fixture's backend.
+        at = source.index('bool vmm_cache_alias_ok(')
+        i = source.index('{', at) + 1; depth = 1
+        while depth:
+            depth += {'{': 1, '}': -1}.get(source[i], 0); i += 1
+        alias = source[at:i]
         address = source.split('/* ---- user address spaces ---- */', 1)[1]
-        (OUT/'vmm_user.inc').write_text('bool vmm_cache_alias_ok('+alias+'\n'+address)
+        (OUT/'vmm_user.inc').write_text(alias+'\n'+address)
         self.native('memory-'+sanitizer.replace(',', '-'), ['tests/host/ndis/user_memory_test.c'], sanitizer)
 
     def test_host_undefined(self): self.host('undefined')

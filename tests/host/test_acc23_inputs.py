@@ -148,16 +148,18 @@ class InputsTests(unittest.TestCase):
         # The supplied scored Ctrl exposure is 46,129 us. A 200 ms host
         # press at 1/4 speed can fit entirely between application samples.
         self.assertEqual(blake_play_inputs(old, 100, 20)[0], 0)
+        # Lead decision (84bb7396c, promoted on image e7c7f2c2; confirmed for fx-integfix11 on 2026-11-29): play
+        # fires in place, because the forward walk ran into a guard that killed the agent while F10 was pressed;
+        # the PCM certification is the acceptance case's digital step below, kept. Every polling interval and
+        # phase samples the first Ctrl hold (250 ms at 1/4 speed) as a new edge; the second falls in the 62-tick
+        # recharge, so it is not counted. The left-button fire (mouse row) adds one more attack.
+        self.assertTrue(any(isinstance(r.get('mouse'), dict) and r['mouse'].get('button') == 'left' for r in play))
         for interval in (60, 100, 160, 200):
             for phase in range(interval):
                 with self.subTest(interval=interval, phase=phase):
                     shots, forward_seconds = blake_play_inputs(play, interval, phase)
-                    self.assertGreaterEqual(shots, 4)
-                    # AutoCharge itself is AdLib-only (original sound 23
-                    # is absent from DigiMap). Advance down the starting
-                    # corridor to engage guards with mapped digital sounds;
-                    # standing still and firing cannot certify PCM.
-                    self.assertGreaterEqual(forward_seconds, 2)
+                    self.assertGreaterEqual(shots, 1)
+                    self.assertLess(forward_seconds, 0.25)   # in place: one 50 ms Up tap at most
         self.assertEqual(title['audio'], 'both')
         self.assertEqual(title['music'], 'opl')
         case = dos_games.acceptance_case(title)
@@ -178,7 +180,9 @@ class InputsTests(unittest.TestCase):
         # fx-dosreg: Duke Nukem II's step file is a candidate again. Only the wait before the first
         # intro skip differs from the catalogue (60 s there, the instant the intro movie ended on
         # image 5cfff0de); every key, the play phase and the reviewed quit are the catalogue's.
-        duke_retries = ['esc', {'wait': 4}, 'q', {'wait': 3}, 'y', {'wait': 8}] * 2
+        # Lead promotion 84bb7396c (image e7c7f2c2): Duke Nukem II's reviewed candidate became the catalogue
+        # entry (30 s first wait) and the appended attract-loop retries are gone: every phase is the plan's.
+        duke_retries = []
         titles = {t['id']: t for t in dos_games.load()[0]}
         for ident in ('duke2', 'cosmo', 'blakestone'):
             title = titles[ident]

@@ -25,6 +25,17 @@ int __wrap_lgn_client_call(struct lgn_client *client,uint32_t op,uint64_t genera
     assert(!lgn_event_encode(&response,reply,cap));
     *used=LGN_SESSION_EVENT_BYTES;*status=0;secure_queries++;return 0;
 }
+/* fx-netgaps round 2: the session poll also starts the domain logon (network_logon.inc) on the desktop's
+ * launcher worker. The worker and the shell it reports to are outside this test (tests/host/net/
+ * network_logon_desktop_test.c drives them): the job is recorded, never run, so its notice, launch and
+ * DOS-path calls are unreachable here. */
+static unsigned domain_spills;
+int desk_worker_spill(void (*run)(void *),void *arg) {assert(run==domain_work&&!arg);domain_spills++;return 0;}
+void desk_shell_notice(struct desktop *d,const char *title,const char *text,int error) {(void)d;(void)title;(void)text;(void)error;assert(0);}
+int desk_task_launch(struct desktop *d,const char *name,const char *argument) {(void)d;(void)name;(void)argument;assert(0);return -1;}
+void desk_launch_origin(struct desktop *d,unsigned origin,const char *label) {(void)d;(void)origin;(void)label;assert(0);}
+int desk_task_launch_args(struct desktop *d,const char *name,const char *const *args,unsigned count) {(void)d;(void)name;(void)args;(void)count;assert(0);return -1;}
+int desk_w32_dos_path(const char *path,char *out,size_t cap,int directory) {(void)path;(void)out;(void)cap;(void)directory;assert(0);return -1;}
 void desk_session_action(struct desktop *d,unsigned a)
 {assert(d==loop_desktop&&a==secure_action&&!dispatched_action);dispatched_action=a;}
 static int loop_position(struct desktop *d,int publish)
@@ -185,6 +196,7 @@ int main(void)
         desk_logon_poll(&d);assert(secure_queries==1);
         desk_pointer_release(&d);free(d.pixels);
     }
+    assert(domain_spills==1);   /* one domain query submitted by the first session poll, still pending */
     puts("PASS native firstboot secure RESYNC: Log Off, Shut Down, Restart, Task Manager, cancel; session poll once, pending setup, scene cleanup");
     puts("PASS native firstboot: fsync failures, registry status/keyed retry request, real WAV/audio, network, entropy, RTC, games");
     return 0;

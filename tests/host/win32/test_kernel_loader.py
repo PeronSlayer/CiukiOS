@@ -358,6 +358,15 @@ class KernelLoaderTests(unittest.TestCase):
             self.assertIn(folder/'fixtures'/name,images)
         self.assertIn('tapi32.dll',exports)
         self.assertIn('lineMakeCallA',exports['tapi32.dll'])
+        # fx-cxw32zip (19ca803b9) ships the Open Watcom NE program area-hello16.exe as the W32-7
+        # witness: its module references are resolved by the Win16 NE loader, not a PE import
+        # table. Exactly that image is excluded; any other non-PE image still fails census.inspect.
+        def ne_image(data):
+            at=int.from_bytes(data[0x3c:0x40],'little') if len(data)>=0x40 else 0
+            return data[:2]==b'MZ' and data[at:at+2]==b'NE'
+        ne=[image.name for image in images if ne_image(image.read_bytes())]
+        self.assertEqual(ne,['area-hello16.exe'])
+        images=[image for image in images if image.name not in ne]
         missing=[]
         for image in images:
             for row in census.inspect(image.read_bytes())['imports']:

@@ -1720,27 +1720,33 @@ class GameplayTests(Base):
                                      'dca7ad0e2ab84db06550757c265a27f7859044b8937c7bdcd41599525902ecc8')
 
     def test_duke2_candidate_changes_only_the_wait_before_the_first_intro_skip(self):
-        # fx-dosreg. The integrated catalog also appends two menu quit routes
-        # after the reviewed draft; that older delta stays pinned here.
+        # fx-dosreg's candidate waited 30 s (was 60) before the first intro skip. The lead reviewed and
+        # promoted it on image e7c7f2c2 (84bb7396c, cases regenerated): the catalogue case is now exactly
+        # the reviewed recipe, with that wait, and the older appended quit routes are gone.
         value = gameplay.load_steps('duke2')
         title, _ = games.title_for('duke2')
-        expected = copy.deepcopy(games.acceptance_case(title)['steps'])
+        expected = games.acceptance_case(title)['steps']
         enter = next(s for s in expected if s.get('name') == 'enter-game')
-        self.assertEqual(enter['actions'][0], {'sleep': 60})
-        enter['actions'][0] = {'sleep': 30}
+        self.assertEqual(enter['actions'][0], {'sleep': 30})
         quit_step = next(s for s in expected if s.get('name') == 'quit')
-        extra = ['esc', {'wait': 4}, 'q', {'wait': 3}, 'y', {'wait': 8}] * 2
-        self.assertEqual(quit_step['actions'], games.input_actions(value['quit'] + extra))
-        quit_step['actions'] = games.input_actions(value['quit'])
+        self.assertEqual(quit_step['actions'], games.input_actions(value['quit']))
         self.assertEqual(gameplay.recipe(value)['steps'], expected)
 
     def test_accdos_candidates_require_review_and_keep_the_full_acceptance_checks(self):
+        # The lead reviewed and promoted Blake Stone, Hocus Pocus and Duke II on image e7c7f2c2 (84bb7396c):
+        # a promoted step file is verified and carries the catalogue's identity (promotion copies it). The
+        # other fx-accdos53L candidates still wait for review. Both keep every acceptance check below.
+        promoted = {'blakestone', 'hocus', 'duke2'}
         for identity in ('wacky', 'blakestone', 'terminal', 'raptor', 'hocus', 'duke2'):
             with self.subTest(title=identity):
                 value = gameplay.load_steps(identity)
                 title, _ = games.title_for(identity)
-                self.assertFalse(value['verified'])
-                self.assertNotEqual(gameplay.steps_identity(value), title['calibration']['steps_identity'])
+                if identity in promoted:
+                    self.assertTrue(value['verified'])
+                    self.assertEqual(gameplay.steps_identity(value), title['calibration']['steps_identity'])
+                else:
+                    self.assertFalse(value['verified'])
+                    self.assertNotEqual(gameplay.steps_identity(value), title['calibration']['steps_identity'])
                 candidate = gameplay.recipe(value)
                 gameplay.validate_case(candidate)
                 before = games.acceptance_case(title)

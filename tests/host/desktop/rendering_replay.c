@@ -69,7 +69,9 @@ static void apply(struct desktop *d, const struct recorded_event *r)
     d->now_ns=realtime_clock();
     uint64_t begin=ticks();
     if (!strcmp(r->action,"motion")) {
-        e.type=CIUKI_INPUT_MOTION; e.value=r->a-d->mouse_x; e.value2=r->b-d->mouse_y;
+        /* fx-integfix11: the record holds screen positions; replayed as unscaled MouseKeys motion
+         * (fx-mouseaccel scales relative hardware counts). */
+        e.type=CIUKI_INPUT_MOTION; e.source=DESK_ACCESS_SOURCE; e.value=r->a-d->mouse_x; e.value2=r->b-d->mouse_y;
         desk_input(d,&e); frame_action=d->drag>=0 ? "drag" : "pointer";
     } else if (!strcmp(r->action,"button")) {
         e.type=CIUKI_INPUT_BUTTON; e.code=r->a; e.value=r->b; desk_input(d,&e);

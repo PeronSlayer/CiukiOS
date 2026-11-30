@@ -3,6 +3,7 @@
 #include "../desktop/replay_base.h"
 #include "../../../apps/desktop/desktop.h"
 #include "../../../apps/desktop/shell.h"
+#include "../../../apps/desktop/l10n.h"   /* network_logon.inc marks its notices with _() (as logon_session.c includes it) */
 #include <assert.h>
 #include <stdarg.h>
 #include <stdatomic.h>

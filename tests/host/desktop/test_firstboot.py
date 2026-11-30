@@ -26,6 +26,8 @@ class FirstbootTests(unittest.TestCase):
                             '-fno-sanitize-recover=undefined','-ffunction-sections','-fdata-sections','-Wl,--gc-sections',
                             '-Wl,--wrap=fsync','-Wl,--wrap=lgn_client_call',f'-DFB_ROOT="{d}"','-include',str(ROOT/'tests/host/desktop/replay_base.h'),
                             '-I'+str(d/'include'),'-I'+str(ROOT/'src/kernel/include'),'-idirafter',str(ROOT/'sdk/sysroot-overlay/include'),
+                            # fx-netgaps round 2: logon_session.c's network_logon.inc includes win32_adapter.h (<w32/server.h>)
+                            '-I'+str(ROOT/'sdk/win32/include'),
                             *map(lambda s:str(ROOT/s),sources),'-o',str(binary)],check=True)
             subprocess.run([binary],check=True)
 

@@ -30,7 +30,8 @@ static void programs(struct desktop *d)
 }
 static void hover(struct desktop *d, int32_t x, int32_t y)
 {
-    struct ciuki_input_event e = {.type = CIUKI_INPUT_MOTION, .value = x - d->mouse_x, .value2 = y - d->mouse_y};
+    /* fx-integfix11: pixel destination, unscaled MouseKeys motion (fx-mouseaccel scales relative hardware counts). */
+    struct ciuki_input_event e = {.type = CIUKI_INPUT_MOTION, .source = DESK_ACCESS_SOURCE, .value = x - d->mouse_x, .value2 = y - d->mouse_y};
     desk_input(d, &e);
 }
 static void press(struct desktop *d, int button)

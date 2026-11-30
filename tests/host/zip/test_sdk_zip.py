@@ -17,7 +17,8 @@ ROOT = Path(__file__).resolve().parents[3]
 
 class SDKZip(unittest.TestCase):
     def test_target_family_and_wrapper(self):
-        sdk = Path(os.environ['CIUKI_SDK'])
+        # The tree's installed SDK, as every other i686 host test; CIUKI_SDK overrides it (fx-integfix11).
+        sdk = Path(os.environ.get('CIUKI_SDK', ROOT / 'build/tools/ciuki-sdk'))
         manifest = json.loads((sdk / 'manifest.json').read_text())
         (ROOT / 'build/host').mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix='xf6-sdk-', dir=ROOT / 'build/host') as tmp:
