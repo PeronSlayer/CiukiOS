@@ -117,7 +117,8 @@ static void triangle(void) {
  * by the QUERY) and the full-screen lease are hardware RGB565 contexts whose streams the copied verifier admits. */
 static int desktop16(void) {
     model.token=11;model.generation=12;model.qualified=1;model.bpp=16;
-    const struct drm_driver driver={3,open_device,close_device,command,transfer,present,NULL,NULL,present_window,NULL,NULL,NULL,NULL};
+    const struct drm_driver driver={.id = 3, .open = open_device, .close = close_device, .control = command,
+        .transfer = transfer, .present = present, .present_window = present_window};
     const struct render3d_backend backend={.drm=&driver,.qualified=qualified};
     model.service=calloc(1,sizeof(*model.service));assert(model.service);
     model.service->backend=&backend;model.service->admission=true;model.service->generation=12;
@@ -163,7 +164,8 @@ int main(int argc,char **argv) {
     if(argc>1 && !strcmp(argv[1],"desktop16")) return desktop16();
     model.bpp=32;
     model.token=11;model.generation=12;model.qualified=1;
-    const struct drm_driver driver={3,open_device,close_device,command,transfer,present,NULL,NULL,present_window /* fx-glwindow; fx-gpuhist round 24 */,NULL /* fx-q3cpu control_ref */,NULL /* fx-q3cpu round 5 control_out */,NULL /* fx-legacydrm wait_vblank */, NULL /* fx-legacydrm round 5 ages */};
+    const struct drm_driver driver={.id = 3, .open = open_device, .close = close_device, .control = command,
+        .transfer = transfer, .present = present, .present_window = present_window};
     const struct render3d_backend backend={.drm=&driver,.qualified=qualified};
     model.service=calloc(1,sizeof(*model.service));assert(model.service);
     model.service->backend=&backend;model.service->admission=true;model.service->generation=12;

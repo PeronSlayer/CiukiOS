@@ -109,9 +109,15 @@ KERNEL_RECIPES = ('drivers/video/s3virge/build.py', 'drivers/video/vesa/build.py
 # with RENDER, registers ARGB entry points; the others leave them NULL in the
 # server's zeroed record).
 CONFIGURATION_DEPENDENT = {'XAACreateInfoRec', 'xf86CreateCursorInfoRec', 'xddx_cursor_load_argb',
+                           # f7-family-radeon-r300 21.22: the ramdac record's
+                           # ARGB halves (cursor.h:58-60, RENDER only).
+                           'xddx_ramdac_decide', 'xddx_ramdac_argb',
                            'xddx_cursor_decide', 'cursor_record', 'xddx_xf86_cursors_init_core',
                            'xf86_crtc_convert_cursor_to_argb', 'xf86_load_cursor_argb',
                            'xf86_load_cursor_image', 'xf86_reload_cursors',
+                           # The pinned helper's whole body is under RENDER;
+                           # it reads only CRTC/output records, whose layout is invariant.
+                           'xf86CrtcSetScreenSubpixelOrder',
                            # Native ARGB preflight is referenced only by the Render cursor core.
                            'xddx_crtc_use_argb'}
 
@@ -141,6 +147,13 @@ def functions(obj):
             found[name].append(words[0])
         else:
             found[name].append(' '.join(words))
+    # Alignment padding before the next function is not the function's code:
+    # its length follows the function's start address, which earlier
+    # configuration-dependent code in the same unit moves (crtc.c's
+    # PictureSetSubpixelOrder, f7-family-radeon-r300 21.22).
+    for body in found.values():
+        while body and body[-1].split()[0].startswith('nop'):
+            body.pop()
     return found
 
 
@@ -180,8 +193,14 @@ class SharedServerTests(unittest.TestCase):
                     # A native port compiles none of the server's sources and defines none of its names.
                     self.assertFalse(any(o.name.startswith(family + 'ddx_xserver') for o in objects), family)
                     self.assertFalse(defined & server_names, family)
-                    recipe=runpy.run_path(str(ROOT/'src/kernel'/recipe_path))
-                    self.assertLessEqual(undefined, server_names | recipe.get('ALLOWED_UNDEFINED',xddx['ALLOWED_UNDEFINED']), family)
+                    # fx-ddxnouveau: a recipe's own ALLOWED_UNDEFINED (NVIDIA.CKM's DDX transport
+                    # imports); fx-r300 continuation 18: a recipe's MODULE_IMPORTS resolve inside its
+                    # module (RADEON.CKM: the ATI KMS DDX's libdrm transport over the staged radeon_kms object).
+                    recipe = runpy.run_path(str(ROOT / 'src/kernel' / recipe_path))
+                    inside = set(recipe.get('MODULE_IMPORTS', ()))
+                    allowed = recipe.get('ALLOWED_UNDEFINED', xddx['ALLOWED_UNDEFINED'])
+                    self.assertLessEqual(undefined, server_names | allowed | inside, family)
+                    self.assertFalse(inside & server_names, family)
                     imported |= undefined & server_names
                 else:
                     self.assertEqual(family, 's3savage')       # its own server view, nothing imported from it
@@ -272,6 +291,31 @@ class SharedServerTests(unittest.TestCase):
         self.assertEqual(set(xddx['SERVER_DEFINES']), {'-DRENDER=1', '-DPANORAMIX=1'})
         with tempfile.TemporaryDirectory(prefix='xddx-config-', dir=self.folder) as temp:
             out = Path(temp)
+            # RENDER controls the new helper's presence, rather than the
+            # layout of the records it reads. Check that separately so its
+            # configuration exemption cannot hide a moved field.
+            probe = out / 'crtc-layout.c'
+            probe.write_text('''#include "xddx.h"
+#include "xf86Crtc.h"
+const unsigned crtc_layout[] __attribute__((section(".xddx_crtc_layout"))) = {
+    sizeof(struct xddx), offsetof(struct xddx, screens),
+    sizeof(struct xddx_screen), offsetof(struct xddx_screen, screen),
+    sizeof(ScreenRec), offsetof(ScreenRec, myNum), offsetof(ScreenRec, subpixel_order),
+    sizeof(ScrnInfoRec), offsetof(ScrnInfoRec, privates),
+    sizeof(xf86CrtcConfigRec), offsetof(xf86CrtcConfigRec, num_crtc),
+    offsetof(xf86CrtcConfigRec, crtc), offsetof(xf86CrtcConfigRec, num_output),
+    offsetof(xf86CrtcConfigRec, output), sizeof(xf86CrtcRec),
+    offsetof(xf86CrtcRec, rotation), sizeof(xf86OutputRec),
+    offsetof(xf86OutputRec, crtc), offsetof(xf86OutputRec, subpixel_order)
+};
+''')
+            layouts = []
+            for tag, flags in (('plain', plain_flags), ('render', render_flags)):
+                obj, data = out / (tag + '-layout.o'), out / (tag + '-layout.bin')
+                quiet(['clang', *build['CFLAGS'], *flags, *xddx['server_includes'](), '-c', probe, '-o', obj])
+                quiet(['llvm-objcopy', '--dump-section=.xddx_crtc_layout=' + str(data), obj])
+                layouts.append(data.read_bytes())
+            self.assertEqual(layouts[0], layouts[1])
             differing = set()
             for index, source in enumerate(xddx['server_sources']()):
                 code = []
@@ -325,6 +369,91 @@ class SharedServerTests(unittest.TestCase):
             quiet(['clang', *flags, '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
                    ROOT / 'tests/host/xddx_unbind_test.c', *objects, '-o', binary])
             print(quiet([binary], timeout=60).stdout.strip())
+
+    def test_ramdac_force_hw_cursor(self):
+        # f7-family-radeon-r300 21.22: xf86ForceHWCursor over the shared
+        # ramdac screen record (xorg-server 1.7.7 ramdac/xf86Cursor.c), in the
+        # server's RENDER configuration (ARGB cursors) and without it.
+        with tempfile.TemporaryDirectory(prefix='xddx-force-cursor-', dir=self.folder) as temp:
+            out = Path(temp)
+            for tag, defines in (('render', list(self.xddx['SERVER_DEFINES'])), ('plain', [])):
+                flags = ['-std=gnu99', '-O1', '-g', '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                         '-fno-omit-frame-pointer', *defines, *self.xddx['server_includes'](False)]
+                objects = []
+                for index, source in enumerate(self.xddx['SHARED']):
+                    obj = out / f'{tag}-{index}.o'
+                    quiet(['clang', *flags, '-ffunction-sections', '-fdata-sections', '-Wno-everything',
+                           '-c', source, '-o', obj])
+                    objects.append(obj)
+                binary = out / f'{tag}-test'
+                quiet(['clang', *flags, '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
+                       ROOT / 'tests/host/xddx_force_cursor_test.c', *objects, '-Wl,--gc-sections', '-o', binary])
+                print(quiet([binary], timeout=60).stdout.strip())
+
+    def test_leave_per_callback_fault(self):
+        # f7-family-radeon-r300 21.22: LeaveVT runs on its own fault record.
+        with tempfile.TemporaryDirectory(prefix='xddx-leave-fault-', dir=self.folder) as temp:
+            out = Path(temp)
+            flags = ['-std=gnu99', '-O1', '-g', '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                     '-fno-omit-frame-pointer', *self.xddx['SERVER_DEFINES'], *self.xddx['server_includes'](False)]
+            objects = []
+            for index, source in enumerate(self.xddx['SHARED']):
+                obj = out / f'{index}.o'
+                quiet(['clang', *flags, '-ffunction-sections', '-fdata-sections', '-Wno-everything',
+                       '-c', source, '-o', obj])
+                objects.append(obj)
+            binary = out / 'test'
+            quiet(['clang', *flags, '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
+                   ROOT / 'tests/host/xddx_leave_fault_test.c', *objects, '-Wl,--gc-sections', '-o', binary])
+            print(quiet([binary], timeout=60).stdout.strip())
+
+    def test_patch_ids_name_one_change(self):
+        """f7-family-radeon-r300 21.22: a patch ID names the changes of one
+        file in its namespace (the generator's PATCHES list and the PATCHES.md
+        it cites). Continuation 8 reused T1-T4 of fi1236.c/msp3430.c/
+        tda9885.c for rrtransform.c; ID-set comparisons cannot see that. The
+        declared exceptions are E2, D6 and E7 (one change applied to sibling
+        files, as their rows explain) and the whole-file include mechanism
+        I1, documented once per view family."""
+        import collections
+        import re
+        namespaces = (
+            (VIDEO / 'xddx/generate.py', SERVER / 'PATCHES.md', {'E2', 'D6', 'E7'}, {'I1'}),
+            (ROOT / 'third_party/xf86-video-vesa-2.3.0/ciuki/generate.py',
+             ROOT / 'third_party/xf86-video-vesa-2.3.0/PATCHES.md', set(), set()),
+        )
+        for generator, document, spanning, mechanisms in namespaces:
+            targets = collections.defaultdict(set)
+            for patch in runpy.run_path(str(generator))['PATCHES']:
+                targets[patch[0]].add(patch[1])
+            rows = collections.Counter(re.findall(r'(?m)^\| ([A-Z]{1,2}[0-9]+) \|', document.read_text()))
+            label = document.relative_to(ROOT)
+            self.assertFalse(set(targets) - set(rows), (label, sorted(set(targets) - set(rows))))
+            reused = {i: sorted(f) for i, f in targets.items() if len(f) > 1 and i not in spanning}
+            self.assertFalse(reused, (label, reused))
+            self.assertEqual({i for i, f in targets.items() if len(f) > 1}, spanning, label)
+            repeated = {i: n for i, n in rows.items() if n > 1 and i not in mechanisms}
+            self.assertFalse(repeated, (label, repeated))
+        # Each generated server view lists only its own file's IDs.
+        targets = collections.defaultdict(set)
+        for patch in runpy.run_path(str(VIDEO / 'xddx/generate.py'))['PATCHES']:
+            targets[patch[0]].add(patch[1])
+        views = 0
+        for view in sorted((VIDEO / 'xddx/gen').glob('*.inc')):
+            head = view.read_text(encoding='utf-8', errors='replace')[:600]
+            # One-file views; the composite mode-helper view (E1 selection
+            # from several pinned files) names no single source file.
+            m = re.search(r'Generated by generate.py from (xorg-server-1\.7\.7/\S+) .*?Patches applied: ([^.]*)\.',
+                          head, re.S)
+            if not m:
+                continue
+            name = Path(m.group(1)).name
+            for ident in re.findall(r'\b([A-Z]{1,2}[0-9]+)\b', m.group(2)):
+                if ident in targets:
+                    self.assertIn(name, targets[ident], (view.name, ident))
+            views += 1
+        self.assertGreater(views, 20)
+        print(f'patch IDs: one file per ID in {len(namespaces)} namespaces, {views} views list only their own IDs PASS')
 
 
 if __name__ == '__main__':

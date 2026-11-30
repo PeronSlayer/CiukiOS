@@ -247,6 +247,19 @@ static void io(void)
     char *b = radeon_kms_io_map(&h, &ops, 40 * MIB + 100, 8192, RADEON_KMS_IO_UC, &wc);
     CHECK(b == (char *)(uintptr_t)(FAKE_IO_BASE + 17 * 4096 + 100) && !wc && f.last_uncached &&
           h.io.pages_live == 17 + 4);
+    unsigned long long bus = 99;
+    int applied = 99;
+    CHECK(!radeon_kms_io_query(&h, a + 123, 4096, &bus, &applied) &&
+          bus == (unsigned long long)phys + h.plan.first + 123 && applied == RADEON_KMS_IO_WC);
+    CHECK(!radeon_kms_io_query(&h, b, 8192, &bus, &applied) &&
+          bus == (unsigned long long)phys + 40 * MIB + 100 && applied == RADEON_KMS_IO_UC);
+    bus = 99; applied = 99;
+    CHECK(radeon_kms_io_query(&h, b + 8191, 2, &bus, &applied) == -22 && bus == 99 && applied == 99);
+    CHECK(radeon_kms_io_query(&h, b + 8192, 1, &bus, &applied) == -22 && bus == 99 && applied == 99);
+    CHECK(radeon_kms_io_query(&h, (void *)(UINTPTR_MAX - 1), 4, &bus, &applied) == -22 && bus == 99 && applied == 99);
+    CHECK(radeon_kms_io_query(&h, b, 0, &bus, &applied) == -22 && bus == 99 && applied == 99);
+    CHECK(radeon_kms_io_query(&h, b, 1, NULL, &applied) == -22 && applied == 99);
+    CHECK(radeon_kms_io_query(&h, b, 1, &bus, NULL) == -22 && bus == 99);
     /* round 8: a 40 MiB object maps (no 32 MiB window any more), and goes */
     char *big = radeon_kms_io_map(&h, &ops, 8 * MIB, 40 * MIB, RADEON_KMS_IO_WC, &wc);
     CHECK(big && wc && h.io.live == 3 && h.io.pages_live == 21 + 10241 && h.io.peak_pages == 21 + 10241);
@@ -271,6 +284,16 @@ static void io(void)
     radeon_kms_io_unmap(&h, &ops, b, 8192);
     radeon_kms_io_unmap(&h, &ops, b, 8192);   /* a second unmap of the same mapping: nothing */
     CHECK(h.io.live == 0 && h.io.pages_live == 0 && f.unmaps == 4);
+    CHECK(radeon_kms_io_query(&h, a, 1, &bus, &applied) == -22 && bus == 99 && applied == 99);
+    /* A WC request strengthened by the actual mapping service to UC must
+     * be reported as UC. Query does not echo the request. */
+    f.no_wc = 1;
+    void *stronger = radeon_kms_io_map(&h, &ops, 8 * MIB + 17, 31, RADEON_KMS_IO_WC, &wc);
+    CHECK(stronger && !wc && !f.last_uncached);
+    CHECK(!radeon_kms_io_query(&h, stronger, 31, &bus, &applied) &&
+          bus == (unsigned long long)phys + 8 * MIB + 17 && applied == RADEON_KMS_IO_UC);
+    radeon_kms_io_unmap(&h, &ops, stronger, 31);
+    f.no_wc = 0;
     /* the slot table: 16 live mappings at most (the layer's LDRM_MAX_IOMAPS) */
     void *many[17];
     unsigned mapped = 0;
@@ -281,6 +304,9 @@ static void io(void)
     CHECK(mapped == RADEON_KMS_IO_MAPS && !many[16]);
     for (unsigned i = 0; i < 16; i++) radeon_kms_io_unmap(&h, &ops, many[i], 4096);
     CHECK(h.io.live == 0 && f.maps == f.unmaps && radeon_kms_vram_give(&h, &ops) == 0 && f.live == 0);
+    bus = 99; applied = 99;
+    CHECK(radeon_kms_io_query(&h, stronger, 1, &bus, &applied) == -22 && bus == 99 && applied == 99);
+    puts("retained VRAM map query: contained physical interval, actual WC/UC, WC-to-UC strengthening, overflow/crossing/stale refusal and unchanged failure outputs PASS");
     CHECK(radeon_kms_io_map(&h, &ops, 8 * MIB, 4096, RADEON_KMS_IO_WC, &wc) == NULL);   /* no hold any more */
     printf("io maps (round 8: the kernel's freeable ioremap, no window): the PCIE GART table WC, an unaligned UC "
            "range, a 40 MiB object mapped and given back, refusals outside the aperture / for a type weaker than "

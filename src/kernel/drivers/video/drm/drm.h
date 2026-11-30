@@ -72,6 +72,13 @@ struct drm_driver {
      * from the device's registers in Linux. Under the service reservation,
      * never waits, never enters the 3D section. Absent: -EOPNOTSUPP. */
     int (*ages)(void *,struct ciuki_drm_ages *);
+    /* fx-r300 c24 (abi.h CIUKI_DRM_BUFFERS; design f7-family-radeon-r300.md
+     * 21.42), optional: the open client's layout asked again after its
+     * buffers were invalidated (DRI2GetBuffers after DRI2InvalidateBuffers).
+     * args as the request (width/height the drawable's current size, inside
+     * the screen), info zeroed; fills the new layout. Under a user reference
+     * (drm_use), like CONTROL_REF. Absent: -EOPNOTSUPP. */
+    int (*buffers)(void *,const struct ciuki_w32_render3d_args *,struct ciuki_drm_info *);
 };
 /* fx-glwindow: PRESENT_WINDOW of the caller's client, boxes already placed
  * and clipped to the screen by the caller (core/display_drawable.c). */
@@ -154,6 +161,29 @@ int drm_ages(struct render3d_service *,uint32_t pid,const struct ciuki_w32_rende
  * argument) to copy back to the caller after the control (control_out). */
 uint32_t drm_control_out(const struct render3d_service *,uint32_t,const void *,uint32_t);
 void drm_reap(struct render3d_service *,bool (*)(uint32_t,uint32_t,uint32_t));
+/* fx-r300 c23 (design 21.37, the lease epoch of the shared 3D lease core).
+ * A client opened while the backend answered a nonzero lease_epoch keeps
+ * the generation it opened with (its origin: every request it sends names
+ * it) and that epoch. With the service reservation held and the display's
+ * frame at `generation`:
+ *  drm_carry: the service's client is a kept application client (not the
+ *   desktop's), the backend still answers its epoch and no render3d
+ *   context is live: DRM_CARRY_MOVED when the backend qualifies
+ *   `generation` (the service and the client move to it), DRM_CARRY_PARKED
+ *   while it does not yet (the device is away: the service keeps its own
+ *   generation and the client waits); DRM_CARRY_NONE otherwise (the
+ *   caller closes the service as at any generation change). Takes the
+ *   lifetime exclusion: -EBUSY, nothing changed, while another holder has
+ *   it (the caller asks again at its next request or poll).
+ *  drm_kept_generation: the generation the request is checked with: the
+ *   client's current one when the request names the kept client (pid,
+ *   token, handle) by its origin or current generation; 0 otherwise.
+ *  drm_client_kept: the service's client is such a kept client and the
+ *   backend still answers its epoch. */
+enum { DRM_CARRY_NONE, DRM_CARRY_PARKED, DRM_CARRY_MOVED };
+int drm_carry(struct render3d_service *,uint32_t generation);
+uint32_t drm_kept_generation(struct render3d_service *,uint32_t pid,const struct ciuki_w32_render3d_args *);
+bool drm_client_kept(struct render3d_service *);
 /* fx-q3exit: the client's close under the DRM lifetime exclusion
  * (render3d_service drm_exclusive): drm_close_service takes it (-EBUSY when
  * another holder has it); drm_close_excluded is for a holder (render3d_close).

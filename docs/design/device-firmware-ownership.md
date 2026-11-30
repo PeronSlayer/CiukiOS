@@ -145,6 +145,52 @@ a fresh generation; renewed quarantine cancels an in-flight proof/offer.
 Uncertain writers and ordinary quarantines remain excluded. See the
 [Savage handoff decision](savage-2d.md#f3-43-failed-acceleration-relinquishes-scanout-access).
 
+**[F7, fx-r300 continuation 9]** A successfully proven QUIESCING exclusive
+MMIO claim may change range/owner atomically with `registry_replace_mmio`.
+It gets a fresh generation in the same slot and returns to CLAIMED before
+hardware access. Every other reservation, including quarantine, conflicts;
+failed replacement leaves the old claim and output untouched. This does not
+permit takeover of uncertain writers or eliminate the device's stop proof.
+
+An ACTIVE exclusive MMIO claim may retain contained `registry_mmio_view`
+references for delegated mappings. These references are not competing resource
+claims. They prevent parent quiescence/release/replacement/takeover until their
+mapping/reader drain proofs complete. Parent quarantine invalidates access but
+retains the pins. A failed view-close proof quarantines the parent and retains
+the view; successful cleanup can retire the pin without reviving the owner.
+No callback is retained. BO backing, cache attributes and CPU/GPU arbitration
+remain the owning subsystem's obligations. See the
+[R300 registry contract](f7-family-radeon-r300.md#2116-continuation-round-9-registry-aperture-transfer-and-alias-lifetimes)
+and its primary-source comparison.
+
+**[F7, fx-r300 continuation 10]** The fbdev transaction now exposes
+`fbdev_change_take_aperture`, `fbdev_aperture_quiesce` and
+`fbdev_aperture_restore` to native lifecycle workers. Take requires the old
+linear framebuffer already stopped/revoked by an admitted mode change. It
+atomically replaces the proven registry claim with a containing CLAIMED
+aperture and retains a private generation/range token. Generic commit, reset,
+withdraw and end cannot release it or reopen drawing. Firmware access requires
+the native owner's successful stop proof; pinned views refuse that proof before
+it runs. The callback runs without the presenter and is never retained.
+Only a confirmed firmware-frame return, successful atomic narrowing, remap
+and activation consume the token. Failed stop/mapping retains exclusion and
+quarantine. This is not delegated native front-BO publication or native driver
+admission; see [the transaction contract](f7-family-radeon-r300.md#2117-continuation-round-10-fbdev-aperture-transaction).
+
+**[F7, fx-r300 continuation 13]** The private `fbdev_native_*` service
+publishes metadata and scoped CPU access under that same aperture owner.
+It retains a page-covering view, validates the actual provider BO's complete
+geometry/extent/layout and applied UC/WC mapping, and holds the presenter
+through the provider's reservation/mapping callback. It creates no persistent
+CPU alias and never republishes the console's direct pointer. The lifecycle
+worker retains BO/file/module/binding until successful withdrawal; K2 scans
+the retained provider/context addresses. Withdrawal invalidates access,
+drains synchronous callbacks and closes the view before the worker releases
+the BO and attempts the stopped-DMA/confirmed-firmware return. A failed close
+retains references for retry; quarantine never revives the parent. This service
+does not itself activate a native DDX or reopen legacy drawing. See
+[the delegated-front contract](f7-family-radeon-r300.md#2120-continuation-round-13-delegated-front-publication-and-withdrawal).
+
 ## Physical and virtual interrupts
 
 **[F0]** Only the PIC service MUST program the 8259A pair: master vectors

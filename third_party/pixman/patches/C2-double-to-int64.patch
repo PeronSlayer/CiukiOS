@@ -1,0 +1,241 @@
+--- a/pixman/pixman-linear-gradient.c
++++ b/pixman/pixman-linear-gradient.c
+@@ -31,6 +31,14 @@
+ #include <stdlib.h>
+ #include "pixman-private.h"
+ 
++/* CiukiOS C2: the conversions from double to a 64-bit fixed-point value go
++ * through PIXMAN_CIUKI_DOUBLE_TO_INT64. It is the C conversion itself unless
++ * the build configuration provides a conversion routine (the CiukiOS kernel
++ * profile: clang cannot lower fptosi double -> i64 on i686 without x87). */
++#ifndef PIXMAN_CIUKI_DOUBLE_TO_INT64
++#define PIXMAN_CIUKI_DOUBLE_TO_INT64(d) ((int64_t) (d))
++#endif
++
+ static pixman_bool_t
+ linear_gradient_is_horizontal (pixman_image_t *image,
+ 			       int             x,
+@@ -155,13 +163,13 @@
+ 	    invden = pixman_fixed_1 * (double) pixman_fixed_1 /
+ 		(l * (double) v.vector[2]);
+ 	    v2 = v.vector[2] * (1. / pixman_fixed_1);
+-	    t = ((dx * v.vector[0] + dy * v.vector[1]) -
+-		 (dx * linear->p1.x + dy * linear->p1.y) * v2) * invden;
++	    t = PIXMAN_CIUKI_DOUBLE_TO_INT64 (((dx * v.vector[0] + dy * v.vector[1]) -
++		 (dx * linear->p1.x + dy * linear->p1.y) * v2) * invden);
+ 	    inc = (dx * unit.vector[0] + dy * unit.vector[1]) * invden;
+ 	}
+ 	next_inc = 0;
+ 
+-	if (((pixman_fixed_32_32_t )(inc * width)) == 0)
++	if (PIXMAN_CIUKI_DOUBLE_TO_INT64 (inc * width) == 0)
+ 	{
+ 	    fill_pixel (&walker, t, buffer, end);
+ 	}
+@@ -177,7 +185,7 @@
+ 		    write_pixel (&walker, t + next_inc, buffer);
+ 		}
+ 		i++;
+-		next_inc = inc * i;
++		next_inc = PIXMAN_CIUKI_DOUBLE_TO_INT64 (inc * i);
+ 		buffer += (Bpp / 4);
+ 	    }
+ 	}
+@@ -204,7 +212,7 @@
+ 			 (dx * linear->p1.x + dy * linear->p1.y) * v2) * invden;
+ 		}
+ 
+-		write_pixel (&walker, t, buffer);
++		write_pixel (&walker, PIXMAN_CIUKI_DOUBLE_TO_INT64 (t), buffer);
+ 	    }
+ 
+ 	    buffer += (Bpp / 4);
+--- a/pixman/pixman-radial-gradient.c
++++ b/pixman/pixman-radial-gradient.c
+@@ -34,6 +34,14 @@
+ #include <math.h>
+ #include "pixman-private.h"
+ 
++/* CiukiOS C2: the conversions from double to a 64-bit fixed-point value go
++ * through PIXMAN_CIUKI_DOUBLE_TO_INT64. It is the C conversion itself unless
++ * the build configuration provides a conversion routine (the CiukiOS kernel
++ * profile: clang cannot lower fptosi double -> i64 on i686 without x87). */
++#ifndef PIXMAN_CIUKI_DOUBLE_TO_INT64
++#define PIXMAN_CIUKI_DOUBLE_TO_INT64(d) ((int64_t) (d))
++#endif
++
+ static inline pixman_fixed_32_32_t
+ dot (pixman_fixed_48_16_t x1,
+      pixman_fixed_48_16_t y1,
+@@ -112,7 +120,7 @@
+ 	{
+ 	    if (0 <= t && t <= pixman_fixed_1)
+ 	    {
+-		write_pixel (walker, t, buffer);
++		write_pixel (walker, PIXMAN_CIUKI_DOUBLE_TO_INT64 (t), buffer);
+ 		return;
+ 	    }
+ 	}
+@@ -120,7 +128,7 @@
+ 	{
+ 	    if (t * dr >= mindr)
+ 	    {
+-		write_pixel (walker, t, buffer);
++		write_pixel (walker, PIXMAN_CIUKI_DOUBLE_TO_INT64 (t), buffer);
+ 		return;
+ 	    }
+ 	}
+@@ -153,12 +161,12 @@
+ 	{
+ 	    if (0 <= t0 && t0 <= pixman_fixed_1)
+ 	    {
+-		write_pixel (walker, t0, buffer);
++		write_pixel (walker, PIXMAN_CIUKI_DOUBLE_TO_INT64 (t0), buffer);
+ 		return;
+ 	    }
+ 	    else if (0 <= t1 && t1 <= pixman_fixed_1)
+ 	    {
+-		write_pixel (walker, t1, buffer);
++		write_pixel (walker, PIXMAN_CIUKI_DOUBLE_TO_INT64 (t1), buffer);
+ 		return;
+            }
+ 	}
+@@ -166,12 +174,12 @@
+ 	{
+ 	    if (t0 * dr >= mindr)
+ 	    {
+-		write_pixel (walker, t0, buffer);
++		write_pixel (walker, PIXMAN_CIUKI_DOUBLE_TO_INT64 (t0), buffer);
+ 		return;
+ 	    }
+ 	    else if (t1 * dr >= mindr)
+ 	    {
+-		write_pixel (walker, t1, buffer);
++		write_pixel (walker, PIXMAN_CIUKI_DOUBLE_TO_INT64 (t1), buffer);
+ 		return;
+ 	    }
+ 	}
+--- a/pixman/pixman-region.c
++++ b/pixman/pixman-region.c
+@@ -69,6 +69,23 @@
+ #include <stdio.h>
+ #include "pixman-private.h"
+ 
++/* CiukiOS C2: the conversions from double to overflow_int_t in
++ * _translatef (every instantiation) and from primitive_t to overflow_int_t
++ * in _translate (double for region64f) go through these macros. They are
++ * the C conversions themselves unless the instantiating unit or the build
++ * configuration says otherwise (pixman-region32.c, pixman-region64f.c and
++ * the CiukiOS kernel profile, where clang cannot lower fptosi double -> i64
++ * on i686 without x87). */
++#ifndef PIXMAN_CIUKI_DOUBLE_TO_INT64
++#define PIXMAN_CIUKI_DOUBLE_TO_INT64(d) ((int64_t) (d))
++#endif
++#ifndef PIXMAN_CIUKI_OVERFLOW_INT
++#define PIXMAN_CIUKI_OVERFLOW_INT(d) ((overflow_int_t) (d))
++#endif
++#ifndef PIXMAN_CIUKI_PRIMITIVE_OVERFLOW_INT
++#define PIXMAN_CIUKI_PRIMITIVE_OVERFLOW_INT(e) (e)
++#endif
++
+ #define PIXREGION_NIL(reg) ((reg)->data && !(reg)->data->numRects)
+ /* not a region */
+ #define PIXREGION_NAR(reg)      ((reg)->data == pixman_broken_data)
+@@ -2308,10 +2325,10 @@
+     if (x == 0 && y == 0)
+         return;
+ 
+-    region->extents.x1 = x1 = region->extents.x1 + x;
+-    region->extents.y1 = y1 = region->extents.y1 + y;
+-    region->extents.x2 = x2 = region->extents.x2 + x;
+-    region->extents.y2 = y2 = region->extents.y2 + y;
++    region->extents.x1 = x1 = PIXMAN_CIUKI_PRIMITIVE_OVERFLOW_INT (region->extents.x1 + x);
++    region->extents.y1 = y1 = PIXMAN_CIUKI_PRIMITIVE_OVERFLOW_INT (region->extents.y1 + y);
++    region->extents.x2 = x2 = PIXMAN_CIUKI_PRIMITIVE_OVERFLOW_INT (region->extents.x2 + x);
++    region->extents.y2 = y2 = PIXMAN_CIUKI_PRIMITIVE_OVERFLOW_INT (region->extents.y2 + y);
+     
+     if (((x1 - PIXMAN_REGION_MIN) | (y1 - PIXMAN_REGION_MIN) | (PIXMAN_REGION_MAX - x2) | (PIXMAN_REGION_MAX - y2)) >= 0)
+     {
+@@ -2353,10 +2370,10 @@
+ 
+         for (pbox_out = pbox = PIXREGION_BOXPTR (region); nbox--; pbox++)
+         {
+-            pbox_out->x1 = x1 = pbox->x1 + x;
+-            pbox_out->y1 = y1 = pbox->y1 + y;
+-            pbox_out->x2 = x2 = pbox->x2 + x;
+-            pbox_out->y2 = y2 = pbox->y2 + y;
++            pbox_out->x1 = x1 = PIXMAN_CIUKI_PRIMITIVE_OVERFLOW_INT (pbox->x1 + x);
++            pbox_out->y1 = y1 = PIXMAN_CIUKI_PRIMITIVE_OVERFLOW_INT (pbox->y1 + y);
++            pbox_out->x2 = x2 = PIXMAN_CIUKI_PRIMITIVE_OVERFLOW_INT (pbox->x2 + x);
++            pbox_out->y2 = y2 = PIXMAN_CIUKI_PRIMITIVE_OVERFLOW_INT (pbox->y2 + y);
+ 
+             if (((x2 - PIXMAN_REGION_MIN) | (y2 - PIXMAN_REGION_MIN) |
+                  (PIXMAN_REGION_MAX - x1) | (PIXMAN_REGION_MAX - y1)) <= 0)
+@@ -2413,10 +2430,10 @@
+     region->extents.x2 = x2 = region->extents.x2 + x;
+     region->extents.y2 = y2 = region->extents.y2 + y;
+     
+-    if ((((overflow_int_t)(x1 - PIXMAN_REGION_MIN)) | 
+-	 ((overflow_int_t)(y1 - PIXMAN_REGION_MIN)) | 
+-	 ((overflow_int_t)(PIXMAN_REGION_MAX - x2)) | 
+-	 ((overflow_int_t)(PIXMAN_REGION_MAX - y2))) >= 0)
++    if (((PIXMAN_CIUKI_OVERFLOW_INT (x1 - PIXMAN_REGION_MIN)) | 
++	 (PIXMAN_CIUKI_OVERFLOW_INT (y1 - PIXMAN_REGION_MIN)) | 
++	 (PIXMAN_CIUKI_OVERFLOW_INT (PIXMAN_REGION_MAX - x2)) | 
++	 (PIXMAN_CIUKI_OVERFLOW_INT (PIXMAN_REGION_MAX - y2))) >= 0)
+     {
+         if (region->data && (nbox = region->data->numRects))
+         {
+@@ -2431,10 +2448,10 @@
+         return;
+     }
+ 
+-    if ((((overflow_int_t)(x2 - PIXMAN_REGION_MIN)) | 
+-	 ((overflow_int_t)(y2 - PIXMAN_REGION_MIN)) | 
+-	 ((overflow_int_t)(PIXMAN_REGION_MAX - x1)) | 
+-	 ((overflow_int_t)(PIXMAN_REGION_MAX - y1))) <= 0)
++    if (((PIXMAN_CIUKI_OVERFLOW_INT (x2 - PIXMAN_REGION_MIN)) | 
++	 (PIXMAN_CIUKI_OVERFLOW_INT (y2 - PIXMAN_REGION_MIN)) | 
++	 (PIXMAN_CIUKI_OVERFLOW_INT (PIXMAN_REGION_MAX - x1)) | 
++	 (PIXMAN_CIUKI_OVERFLOW_INT (PIXMAN_REGION_MAX - y1))) <= 0)
+     {
+         region->extents.x2 = region->extents.x1;
+         region->extents.y2 = region->extents.y1;
+@@ -2464,10 +2481,10 @@
+             pbox_out->x2 = x2 = pbox->x2 + x;
+             pbox_out->y2 = y2 = pbox->y2 + y;
+ 
+-            if ((((overflow_int_t)(x2 - PIXMAN_REGION_MIN)) | 
+-		 ((overflow_int_t)(y2 - PIXMAN_REGION_MIN)) |
+-                 ((overflow_int_t)(PIXMAN_REGION_MAX - x1)) | 
+-		 ((overflow_int_t)(PIXMAN_REGION_MAX - y1))) <= 0)
++            if (((PIXMAN_CIUKI_OVERFLOW_INT (x2 - PIXMAN_REGION_MIN)) | 
++		 (PIXMAN_CIUKI_OVERFLOW_INT (y2 - PIXMAN_REGION_MIN)) |
++                 (PIXMAN_CIUKI_OVERFLOW_INT (PIXMAN_REGION_MAX - x1)) | 
++		 (PIXMAN_CIUKI_OVERFLOW_INT (PIXMAN_REGION_MAX - y1))) <= 0)
+             {
+                 region->data->numRects--;
+                 continue;
+--- a/pixman/pixman-region32.c
++++ b/pixman/pixman-region32.c
+@@ -35,6 +35,8 @@
+ typedef pixman_region32_t	region_type_t;
+ typedef int                     primitive_t;
+ typedef int64_t                 overflow_int_t;
++/* CiukiOS C2: overflow_int_t is 64-bit here (pixman-region.c) */
++#define PIXMAN_CIUKI_OVERFLOW_INT(d) ((overflow_int_t) PIXMAN_CIUKI_DOUBLE_TO_INT64 (d))
+ 
+ typedef struct {
+     int x, y;
+--- a/pixman/pixman-region64f.c
++++ b/pixman/pixman-region64f.c
+@@ -35,6 +35,9 @@
+ typedef pixman_region64f_t	region_type_t;
+ typedef double                  primitive_t;
+ typedef int64_t                 overflow_int_t;
++/* CiukiOS C2: overflow_int_t is 64-bit here (pixman-region.c) */
++#define PIXMAN_CIUKI_OVERFLOW_INT(d) ((overflow_int_t) PIXMAN_CIUKI_DOUBLE_TO_INT64 (d))
++#define PIXMAN_CIUKI_PRIMITIVE_OVERFLOW_INT(e) ((overflow_int_t) PIXMAN_CIUKI_DOUBLE_TO_INT64 (e))
+ 
+ typedef struct {
+     double x, y;

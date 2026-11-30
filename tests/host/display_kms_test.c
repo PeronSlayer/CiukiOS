@@ -8,6 +8,10 @@ static unsigned provider_sets,provider_begins,provider_ends,provider_polls;
 static int provider_error;
 static bool provider_master,provider_return_failure;
 static uint8_t *kms_pixels;
+/* A KMS scanout record (fx-r300) for the one-owner refusal; never run. */
+static int scanout_handover(void *ctx,const struct fb_device *f,bool *owed) { (void)ctx;(void)f;(void)owed;abort(); }
+static int scanout_handback(void *ctx) { (void)ctx;abort(); }
+static int scanout_restore(void *ctx,const struct fb_device *f) { (void)ctx;(void)f;abort(); }
 static int provider_query(struct ciuki_display_info *out)
 {
     out->mode_count=2;
@@ -83,9 +87,18 @@ int main(int argc,char **argv)
         worker_create_failure=false;
         assert(!display_kms_register(&provider) && kms_provider==&provider && watchdog && workers_started==1);
         assert(fbdev_get()->present && display_render3d_adopt(fbdev_get()->generation)==-EBUSY && !render_console_provider);
-        display_kms_unregister(&provider);
+        /* fx-gpumerge round 3: one KMS display owner. A registered console
+         * provider refuses a KMS scanout hand-over (fx-r300's registration)
+         * and the hand-over, while registered, refuses the console provider. */
+        static const struct display_kms_scanout scanout={.id="other-kms",.handover=scanout_handover,
+            .handback=scanout_handback,.restore=scanout_restore};
+        assert(display_kms_scanout_register(&scanout)==-EBUSY && !kms);
+        display_kms_unregister(&provider); assert(!kms_provider);
+        assert(!display_kms_scanout_register(&scanout) && kms==&scanout);
+        assert(display_kms_register(&provider)==-EBUSY && !kms_provider);
+        assert(!display_kms_scanout_unregister(&scanout) && !kms);
         free(kms_pixels);free(aperture);free(window);free(firmware_window);
-        puts("PASS KMS worker allocation: registration refuses failure, retry starts service; one scanout owner with the v3.3 render console");return 0;
+        puts("PASS KMS worker allocation: registration refuses failure, retry starts service; one scanout owner with the v3.3 render console and the KMS scanout hand-over");return 0;
     }
     assert(!display_kms_register(&provider));
     if (argc>1 && !strcmp(argv[1],"worker")) {

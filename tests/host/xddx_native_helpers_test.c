@@ -69,6 +69,7 @@ int main(void)
 {
     struct xddx_services sv = {.alloc = allocate, .free = release, .config_read = cfg_read, .config_write = cfg_write};
     instance.sv = &sv; xddx_current = &instance; pci_tests(&sv);
+    assert(xorgGetVersion() == 10707000);
     unsigned long failures = instance.alloc_failures;
     assert(!xddx_alloc(0, 0) && !xddx_calloc(0, 42) && instance.alloc_failures == failures);
     assert(!xddx_calloc((size_t)-1, 2) && instance.alloc_failures == failures + 1);

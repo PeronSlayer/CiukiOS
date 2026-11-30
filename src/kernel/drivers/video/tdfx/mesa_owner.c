@@ -311,5 +311,5 @@ static int present_window(void *ctx, const struct fb_device *fb, uint32_t plane,
         return blit_rects(c, fb->width, fb->height, k->back | (1u << 31), k->tile_stride | (format << 16), rect, count);
     return blit_rects(c, fb->width, fb->height, k->front, k->color_pitch | (format << 16), rect, count);
 }
-const struct drm_driver tdfx_mesa_drm_driver = {CM_TDFX_DRIVER, open_device, close_device, control, transfer,
-                                                present, 0, 0,present_window /* fx-glwindow; fx-gpuhist round 24 */,NULL /* fx-q3cpu control_ref */,NULL /* fx-q3cpu round 5 control_out */,NULL /* fx-legacydrm wait_vblank */, NULL /* fx-legacydrm round 5 ages */};
+const struct drm_driver tdfx_mesa_drm_driver = {.id = CM_TDFX_DRIVER, .open = open_device, .close = close_device,
+    .control = control, .transfer = transfer, .present = present, .present_window = present_window};

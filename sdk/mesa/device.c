@@ -187,6 +187,32 @@ static int control(void *opaque,unsigned command,void *data,size_t bytes)
     struct cm_device *d=opaque;
     return d->driver->wire_control(d,control_exchange,command,data,bytes);
 }
+/* fx-r300 c24 (ciuki_mesa.h buffers, abi.h CIUKI_DRM_BUFFERS): the open
+ * client's layout asked again at the drawable's current size after an
+ * invalidation (exchange() would send the OPEN's size: this request names
+ * the new one, and later requests carry it). */
+static int buffers(void *opaque,uint32_t width,uint32_t height,uint32_t *front,uint32_t *back,uint32_t *color_pitch)
+{
+    struct cm_device *d=opaque;
+    if(!d || !front || !back || !color_pitch || !width || !height || width>2048 || height>2048) return -22;
+    if(d->probe) return -13;
+    if(d->error) return d->error;
+    struct ciuki_drm_info info={0};
+    struct ciuki_w32_render3d_args a={.header={1,sizeof(a),W32_RENDER3D,0},.action=CIUKI_R3D_DRM,
+        .kind=CIUKI_DRM_BUFFERS,.context=d->request.context,.token=d->request.token,
+        .generation=d->request.generation,.width=width,.height=height,.format=d->request.format,
+        .levels=d->request.levels,.bytes=sizeof(info)};
+    int e=d->exchange(d->opaque,&a,&info);
+    if(e) return e;
+    if(info.version!=CIUKI_DRM_VERSION || info.width!=width || info.height!=height ||
+       info.color_bits!=d->info.color_bits || info.driver!=d->info.driver) return -5;
+    d->info=info;
+    d->request.width=width; d->request.height=height;
+    d->display.width=width; d->display.height=height;
+    d->display.front=info.front; d->display.back=info.back; d->display.color_pitch=info.color_pitch;
+    *front=info.front; *back=info.back; *color_pitch=info.color_pitch;
+    return 0;
+}
 /* fx-gpuplat round 2: a buffer-object family (cm_driver.buffer_objects).
  * The lease is checked as for every family; the layout must carry no heap,
  * texture heap, AGP heap or aperture, so nothing is allocated besides the
@@ -203,10 +229,13 @@ static struct cm_device *bo_device_open(struct cm_device *d,const struct ciuki_w
      * (no heap offset here): for CG_FAMILY_R300 the GEM flink name of the
      * owner's scanout object and its pitch, which the family imports for
      * its GPU present (sdk/gallium/r300.c); 0 when not offered (svga's
-     * layout leaves both 0). */
+     * layout leaves both 0). fx-r300 c21: back instead names the KMS
+     * provider's DRI2 back buffer (the X server's BackLeft, presented by
+     * the server's GPU copy, design f7-family-radeon-r300.md 21.34). */
     d->display=(struct cm_display){.driver=i->driver,.chipset=i->chipset,.width=i->width,.height=i->height,
-        .color_bits=i->color_bits,.depth_bits=i->depth_bits,.read_only=probe,.front=i->front,
-        .color_pitch=i->color_pitch,.opaque=d,.ioctl=control};
+        .color_bits=i->color_bits,.depth_bits=i->depth_bits,.read_only=probe,.front=i->front,.back=i->back,
+        .color_pitch=i->color_pitch,.opaque=d,.ioctl=control,
+        .buffers=probe?NULL:buffers};   /* fx-r300 c24 */
     return d;
 }
 static struct cm_device *device_open(cm_exchange call,void *opaque,const struct ciuki_w32_render3d_args *request,int probe,int lazy) {

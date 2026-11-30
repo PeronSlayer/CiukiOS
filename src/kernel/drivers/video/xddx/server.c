@@ -15,6 +15,7 @@
 #include <string.h>
 #include <limits.h>
 #include "xddx_objects.h"
+extern void xddx_events_release(unsigned long) __attribute__((weak));
 #include "resource.h"
 #include "xddx_legacy.h"
 #include "xddx_protocol.h"
@@ -271,6 +272,7 @@ static void release_maps(struct xddx *p)
  * hook drops its own stale pointers and anything its ScreenInit left. */
 static void generation_end(struct xddx *p, struct xddx_screen *s, bool failed_start)
 {
+    if (xddx_events_release) xddx_events_release((unsigned long)(s - p->screens) + 1);
     if (p->driver->generation_end) p->driver->generation_end(s->scrn, failed_start);
     xddx_fbman_fini(s);
     (void)xf86GARTCloseScreen(s->scrn->scrnIndex); /* fx-ddxintel AGP ledger */
@@ -278,6 +280,7 @@ static void generation_end(struct xddx *p, struct xddx_screen *s, bool failed_st
     if (s->cursor) xf86DestroyCursorInfoRec(s->cursor);
     xfree(s->cursor_bits);
     xddx_cursor_record_free(s); /* fx-svga round 2: UseHWCursor's record */
+    xddx_ramdac_free(s); /* xf86CursorCloseScreen: FreeCursor(CurrentCursor) */
     xddx_objects_screen_fini(&s->screen);
     s->cursor = NULL; s->cursor_bits = NULL; s->adaptor_count = 0;
     xfree(s->adaptors); s->adaptors = NULL;
@@ -285,6 +288,8 @@ static void generation_end(struct xddx *p, struct xddx_screen *s, bool failed_st
 }
 static int close_screen(struct xddx *p, struct xddx_screen *s)
 {
+    if (p->event_dispatch) return -EBUSY_;
+    if (xddx_exa_access_active(&s->screen)) return -EBUSY_;
     if (!s->open && !s->failed_start) return 0;
     if (xddx_dri2_busy(&s->screen)) return -EBUSY_;
     if (p->historical_dri_backend && (!p->historical_dri_drain ||
@@ -319,6 +324,11 @@ static int close_screen(struct xddx *p, struct xddx_screen *s)
          * (fx-svga round 2). Drivers restore the saved mode only while the
          * screen still owns the VT (vtSema). */
         xddx_extensions_close();
+        xddx_dri2_invalidate(&s->screen);
+        /* xf86CursorCloseScreen (ramdac/xf86Cursor.c:122-134) runs first. */
+        if (s->ramdac && s->ramdac->is_up && s->scrn->vtSema && s->cursor) {
+            s->cursor->HideCursor(s->scrn); s->ramdac->is_up = false; p->cursor_shown = false;
+        }
         s->screen.CloseScreen(s->scrn->scrnIndex, &s->screen);
         if ((p->sv->physical_read || p->sv->drm) && p->fault) return result(p);
     }
@@ -399,7 +409,7 @@ int xddx_destroy(struct xddx *p)
         xddx_objects_screen_fini(&p->screens[i].screen);
     e = xddx_drm_fini(p);
     if (e) return e;
-    xddx_events_release(NULL);
+    xddx_events_release(~0ul);
     DeleteCallbackList(&FlushCallback);
     xddx_objects_reset();
     xddx_i2c_forget(-1);
@@ -470,7 +480,12 @@ int xddx_enter(struct xddx *p, const struct xddx_layout *l, const struct xddx_mo
         s->conf.defaultfbbpp = (int)l->bpp;
         s->display.depth = (int)l->depth;
         s->display.fbbpp = (int)l->bpp;
-        s->display.virtualX = (int)l->pitch_pixels;
+        /* The Display subsection's Virtual line: the layout's pitch for
+         * every port that sizes its screen by it; none for a port whose
+         * driver computes displayWidth from the mode's width (fx-r300 c25,
+         * xddx_virtual_from_mode: ATI KMS, radeon_kms.c:803-805), whose
+         * screen is then the mode's size (crtc.c xf86InitialConfiguration). */
+        s->display.virtualX = xddx_virtual_from_mode() ? 0 : (int)l->pitch_pixels;
         s->display.virtualY = 0;
         s->display.defaultVisual = -1;
         /* The Display subsection's Modes line, when the port gives one
@@ -557,6 +572,7 @@ int xddx_enter(struct xddx *p, const struct xddx_layout *l, const struct xddx_mo
         /* xf86SwitchMode. */
         quiesce(p, s);
         if ((p->sv->physical_read || p->sv->drm) && p->fault) return result(p);
+        xddx_dri2_invalidate(&s->screen);
         if (!scrn->SwitchMode(index, m, 0)) return p->fault ? result(p) : -EIO_;
         scrn->currentMode = m;
         scrn->frameX0 = scrn->frameY0 = 0;
@@ -577,14 +593,34 @@ int xddx_leave(struct xddx *p)
     xddx_wait_begin();
     if (p->state != XDDX_ACTIVE || !p->current) return p->state == XDDX_AWAY ? 0 : -EINVAL_;
     struct xddx_screen *s = p->current;
+    if (xddx_exa_access_active(&s->screen)) return -EBUSY_;
     if (!p->sv->drm) p->fault = NULL;
     if (!engine_lost(p)) quiesce(p, s);
     if ((p->sv->physical_read || p->sv->drm) && p->fault) return result(p);
     if (!xddx_release_ready(s->scrn)) return -EBUSY_;
     /* xf86VTSwitch, leaving. As in the X server the mappings stay: the driver
-     * touches none of them until the next EnterVT. */
+     * touches none of them until the next EnterVT. fx-r300 c22 (design
+     * f7-family-radeon-r300.md 21.35): so do the DRI2 drawables and their
+     * buffers. X.Org 1.7.7's dri2.c has no VT hook (DRI2 clients keep their
+     * buffers across a VT switch; xf86VTSwitch only calls LeaveVT), and the
+     * buffers are pixmaps whose objects the KMS module keeps; while the VT
+     * is away every DRI2 entry point refuses (ready(): vtSema and master).
+     * Close and mode changes still cancel them (DRI2CloseScreen,
+     * xddx_enter's SwitchMode and close_screen paths). */
+    /* A fault LeaveVT itself latches (a failed DropMaster) keeps the screen
+     * ACTIVE/vtSema: ownership was not handed back. A non-physical port's
+     * earlier quiesce fault (a failed EXA marker) stays the reported error
+     * while a completed LeaveVT still leaves the VT, as before
+     * (tests/host/mga_ddx_test.c scenario; f7-family-radeon-r300.md 21.21).
+     * LeaveVT runs on its own fault record (21.22): the earlier fault is
+     * held, still excluding the hardware, so LeaveVT's own failure is seen
+     * after a quiesce fault too; the first fault stays the reported one. */
+    const char *earlier = p->fault;
+    p->fault_hold = earlier; p->fault = NULL;
     s->scrn->LeaveVT(s->scrn->scrnIndex, 0);
-    if ((p->sv->physical_read || p->sv->drm) && p->fault) return result(p);
+    const char *own = p->fault;
+    p->fault = earlier ? earlier : own; p->fault_hold = NULL;
+    if (own) return result(p);
     s->scrn->vtSema = FALSE;
     p->state = XDDX_AWAY;
     return result(p);
@@ -631,8 +667,10 @@ int xddx_handoff_3d(struct xddx *p)
 {
     if (p && (p->framebuffer_owner || p->mapping_callbacks)) return -EBUSY_;
     if (!p || p != xddx_current || !p->current) return -EINVAL_;
+    if (p->event_dispatch) return -EBUSY_;
     if (p->state != XDDX_ACTIVE) return -EBUSY_;
     struct xddx_screen *s = p->current;
+    if (xddx_exa_access_active(&s->screen)) return -EBUSY_;
     if (!xddx_3d_supported() || !p->sv->gpu_quiesce) return -EOPNOTSUPP_;
     if (s->exa) {
         if (!s->exa->WaitMarker || !XDDX_HOOK(idle_2d) || !XDDX_HOOK(resume_2d))
@@ -641,6 +679,7 @@ int xddx_handoff_3d(struct xddx *p)
     if (p->engine_timeouts) return -EIO_;
     int e = xddx_sync(p);
     if (e) return e;
+    xddx_dri2_invalidate(&s->screen);
     if (s->exa) {
         /* A completed fence may precede later work on another GPU engine.
          * Keep ACTIVE until the port proves the full idle postcondition. */
@@ -974,13 +1013,9 @@ static uint32_t reverse_bits(uint32_t v)
     v = ((v & 0x0f0f0f0fu) << 4) | ((v >> 4) & 0x0f0f0f0fu);
     return v; /* REVERSE_BIT_ORDER: bits within each byte */
 }
-int xddx_cursor_image(struct xddx *p, const uint8_t source[64 * 8], const uint8_t mask[64 * 8])
+/* xf86HWCurs.c's RealizeCursor (xorg-server 1.7.7) into s->cursor_bits. */
+static int realize_cursor(struct xddx *p, struct xddx_screen *s, const uint8_t *source, const uint8_t *mask)
 {
-    int e = 0;
-    struct xddx_screen *s = cursor(p, &e);
-    if (!s) return e;
-    const char *prior_fault = p->fault;
-    xddx_wait_begin();
     xf86CursorInfoPtr info = s->cursor;
     if (!source || !mask || (info->MaxWidth != 64 && info->MaxWidth != 32) ||
         info->MaxHeight != info->MaxWidth) return -EINVAL_;
@@ -1059,6 +1094,18 @@ int xddx_cursor_image(struct xddx *p, const uint8_t source[64 * 8], const uint8_
         out[i * 4] = (unsigned char)(a >> shift); out[i * 4 + 1] = (unsigned char)(a >> (shift + 8));
         out[i * 4 + 2] = (unsigned char)(b >> shift); out[i * 4 + 3] = (unsigned char)(b >> (shift + 8));
     }
+    return 0;
+}
+int xddx_cursor_image(struct xddx *p, const uint8_t source[64 * 8], const uint8_t mask[64 * 8])
+{
+    int e = 0;
+    struct xddx_screen *s = cursor(p, &e);
+    if (!s) return e;
+    const char *prior_fault = p->fault;
+    xddx_wait_begin();
+    xf86CursorInfoPtr info = s->cursor;
+    if ((e = realize_cursor(p, s, source, mask))) return e;
+    unsigned char *out = s->cursor_bits;
     /* xf86SetCursor: hide (no HARDWARE_CURSOR_UPDATE_UNHIDDEN), load, show. */
     bool shown = p->cursor_shown;
     if (!(info->Flags & HARDWARE_CURSOR_UPDATE_UNHIDDEN)) info->HideCursor(s->scrn);
@@ -1077,7 +1124,10 @@ int xddx_cursor_use(struct xddx *p, unsigned hot_x, unsigned hot_y)
     struct xddx_screen *s = cursor(p, &e);
     if (!s) return e;
     if (hot_x >= (unsigned)s->cursor->MaxWidth || hot_y >= (unsigned)s->cursor->MaxHeight) return -EINVAL_;
-    /* xf86CursorSetCursor: a declined cursor is drawn in software. */
+    /* xf86CursorSetCursor: a declined cursor is drawn in software; a
+     * forced hardware cursor (xf86ForceHWCursor) is not offered to the
+     * driver (ramdac/xf86Cursor.c:337, xorg-server 1.7.7). */
+    if (s->ramdac && s->ramdac->force_count && s->scrn->vtSema) return 0;
     return xddx_cursor_decide(s, hot_x, hot_y) ? -EOPNOTSUPP_ : 0;
 }
 int xddx_cursor_argb(struct xddx *p, unsigned width, unsigned height, unsigned hot_x, unsigned hot_y,
@@ -1088,9 +1138,12 @@ int xddx_cursor_argb(struct xddx *p, unsigned width, unsigned height, unsigned h
     if (!s) return e;
     if (!argb || !width || !height || width > 0x7fff || height > 0x7fff || hot_x >= width || hot_y >= height)
         return -EINVAL_;
+    const char *prior_fault = p->fault;
     bool shown = p->cursor_shown;
-    e = xddx_cursor_load_argb(s, width, height, hot_x, hot_y, argb);
+    e = xddx_cursor_load_argb(s, width, height, hot_x, hot_y, argb,
+                              s->ramdac && s->ramdac->force_count && s->scrn->vtSema);
     if (e) return -EOPNOTSUPP_; /* declined (software cursor) or no ARGB cursors */
+    if (p->fault && !prior_fault) return result(p);
     /* xf86SetCursor then shows it; here visibility stays the caller's. */
     if (shown) s->cursor->ShowCursor(s->scrn);
     else if (s->cursor->Flags & HARDWARE_CURSOR_UPDATE_UNHIDDEN) s->cursor->HideCursor(s->scrn);
@@ -1111,6 +1164,14 @@ int xddx_cursor_move(struct xddx *p, int x, int y)
     int e = 0;
     struct xddx_screen *s = cursor(p, &e);
     if (!s) return e;
+    /* xf86CursorMoveCursor (ramdac/xf86Cursor.c:378-397, 1.7.7): with a
+     * current platform cursor the record follows; the platform's sprite
+     * moves a software cursor, the hardware only one that is up. */
+    struct xddx_ramdac *r = s->ramdac;
+    if (r && r->current) {
+        r->x = x; r->y = y;
+        if (r->sw_cursor || !r->is_up) return 0;
+    }
     /* xf86MoveCursor: relative to the viewport. */
     s->cursor->SetCursorPosition(s->scrn, x - s->scrn->frameX0, y - s->scrn->frameY0);
     return p->sv->physical_read ? result(p) : 0;
@@ -1123,6 +1184,130 @@ int xddx_cursor_show(struct xddx *p, bool show)
     if (show) s->cursor->ShowCursor(s->scrn); else s->cursor->HideCursor(s->scrn);
     if (!p->sv->physical_read || !p->fault) p->cursor_shown = show;
     return p->sv->physical_read ? result(p) : 0;
+}
+
+/* ---- xf86Cursor.c's screen record for the platform sprite (ramdac,
+ * xorg-server 1.7.7; f7-family-radeon-r300 21.22) ---- */
+static struct xddx_ramdac *ramdac(struct xddx_screen *s)
+{
+    if (!s->ramdac && (s->ramdac = xcalloc(1, sizeof(*s->ramdac))))
+        s->ramdac->sw_cursor = true; /* xf86InitCursor: SWCursor = TRUE */
+    return s->ramdac;
+}
+void xddx_ramdac_free(struct xddx_screen *s)
+{
+    if (!s->ramdac) return;
+    xfree(s->ramdac->argb);
+    xfree(s->ramdac);
+    s->ramdac = NULL;
+}
+/* misprite's SetCursor: the platform draws CurrentCursor while it is a
+ * software cursor (and removes it for NullCursor or the hardware). */
+static void sprite(struct xddx *p, struct xddx_ramdac *r, bool software)
+{
+    r->sw_cursor = software;
+    bool shown = r->current && software;
+    if (shown == r->sprite_shown) return;
+    r->sprite_shown = shown;
+    if (p->sv->sprite) p->sv->sprite(p->sv->ctx, shown);
+}
+/* xf86SetCursor (ramdac/xf86HWCurs.c:113-155): realize, hide unless
+ * UPDATE_UNHIDDEN, load, recolour (not an ARGB image), position, show.
+ * transparent: xf86SetTransparentCursor (:157-176), the NullCursor
+ * realization. Nonzero: the image could not be realized; nothing shown. */
+static int ramdac_show(struct xddx *p, struct xddx_screen *s, struct xddx_ramdac *r, bool transparent)
+{
+    xf86CursorInfoPtr info = s->cursor;
+    bool argb = !transparent && r->has_argb && xddx_ramdac_argb(s, r, false) == 1;
+    if (!argb) {
+        static const uint8_t none[64 * 8];
+        int e = transparent ? realize_cursor(p, s, none, none) :
+            r->has_mono ? realize_cursor(p, s, r->source, r->mask) : -EOPNOTSUPP_;
+        if (e) return e;
+        if (!(info->Flags & HARDWARE_CURSOR_UPDATE_UNHIDDEN)) info->HideCursor(s->scrn);
+        info->LoadCursorImage(s->scrn, s->cursor_bits);
+    } else (void)xddx_ramdac_argb(s, r, true);
+    if (transparent) { info->ShowCursor(s->scrn); return 0; }
+    if (!r->has_argb) info->SetCursorColors(s->scrn, (int)r->bg, (int)r->fg);
+    info->SetCursorPosition(s->scrn, r->x - s->scrn->frameX0, r->y - s->scrn->frameY0);
+    info->ShowCursor(s->scrn);
+    return 0;
+}
+/* xf86CursorSetCursor (ramdac/xf86Cursor.c:296-374) with CurrentCursor. */
+static int ramdac_set(struct xddx *p, struct xddx_screen *s, struct xddx_ramdac *r)
+{
+    xf86CursorInfoPtr info = s->cursor;
+    if (r->current && xddx_ramdac_decide(s, r) == 1 && !ramdac_show(p, s, r, false)) {
+        sprite(p, r, false); /* the software sprite is removed */
+        r->is_up = true;
+        p->cursor_shown = true;
+        return result(p);
+    }
+    if (r->is_up) {
+        /* Remove the hardware cursor, or make it transparent. */
+        if (info->Flags & HARDWARE_CURSOR_SHOW_TRANSPARENT) (void)ramdac_show(p, s, r, true);
+        else { info->HideCursor(s->scrn); r->is_up = false; p->cursor_shown = false; }
+    }
+    sprite(p, r, true);
+    return p->fault ? result(p) : -EOPNOTSUPP_;
+}
+int xddx_cursor_set(struct xddx *p, const struct xddx_cursor_def *d, int x, int y)
+{
+    int e = 0;
+    struct xddx_screen *s = cursor(p, &e);
+    if (!s) return e;
+    struct xddx_ramdac *r = ramdac(s);
+    if (!r) return -ENOMEM_;
+    xddx_wait_begin();
+    if (!d) { /* NullCursor: the sprite removes a software cursor itself */
+        if (!r->sw_cursor && r->is_up) { s->cursor->HideCursor(s->scrn); r->is_up = false; p->cursor_shown = false; }
+        r->current = false;
+        sprite(p, r, r->sw_cursor);
+        return result(p);
+    }
+    bool mono = d->source && d->mask, argb = d->argb != NULL;
+    if ((!mono && !argb) || !d->width || !d->height || d->hot_x >= d->width || d->hot_y >= d->height ||
+        (mono && (d->width > 64 || d->height > 64)) ||
+        (argb && (d->width > XDDX_RAMDAC_ARGB_MAX || d->height > XDDX_RAMDAC_ARGB_MAX))) return -EINVAL_;
+    uint32_t *copy = NULL;
+    if (argb) {
+        if (!(copy = xalloc(d->width * d->height * sizeof(*copy)))) return -ENOMEM_;
+        memcpy(copy, d->argb, d->width * d->height * sizeof(*copy));
+    }
+    /* pCurs->refcnt++, FreeCursor(CurrentCursor): the new copy replaces it. */
+    xfree(r->argb);
+    r->argb = copy; r->has_argb = argb; r->has_mono = mono;
+    if (mono) { memcpy(r->source, d->source, sizeof(r->source)); memcpy(r->mask, d->mask, sizeof(r->mask)); }
+    r->width = d->width; r->height = d->height; r->hot_x = d->hot_x; r->hot_y = d->hot_y;
+    r->bg = d->bg; r->fg = d->fg; r->x = x; r->y = y;
+    r->current = true;
+    return ramdac_set(p, s, r);
+}
+bool xddx_cursor_software(const struct xddx *p)
+{
+    const struct xddx_screen *s = p && p == xddx_current ? p->current : NULL;
+    return s && s->ramdac && s->ramdac->current && s->ramdac->sw_cursor;
+}
+/* ramdac/xf86Cursor.c:405-435 (xorg-server 1.7.7), for the screen's
+ * platform sprite. ATI 6.14.6 calls it from its DRI1 TransitionTo3d/To2d
+ * callbacks (radeon_dri.c:2218-2219, 2259-2260). A screen without
+ * xf86InitCursor has no record upstream; ATI checks info->cursor first. */
+void xf86ForceHWCursor(ScreenPtr screen, Bool on)
+{
+    struct xddx *p = xddx_current;
+    if (!p || !screen || screen->myNum < 0 || screen->myNum >= (int)XDDX_MAX_SCREENS) return;
+    struct xddx_screen *s = &p->screens[screen->myNum];
+    if (&s->screen != screen || !s->scrn || !s->cursor) return;
+    struct xddx_ramdac *r = ramdac(s);
+    if (!r) { if (!p->fault) p->fault = "cursor_force_record"; return; }
+    if (on) {
+        if (r->force_count++ == 0) {
+            if (r->sw_cursor && r->current) { r->hw_forced = true; (void)ramdac_set(p, s, r); }
+            else r->hw_forced = false;
+        }
+    } else if (--r->force_count == 0) {
+        if (r->hw_forced && r->current) (void)ramdac_set(p, s, r);
+    }
 }
 
 /* ---- damage (shadowfb/shadow.c) ---- */

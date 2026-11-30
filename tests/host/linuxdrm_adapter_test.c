@@ -69,6 +69,29 @@ static int present_bo(void *ctx, struct linuxdrm_file *f, const struct ciuki_drm
     seen = *p; seen_lease = *lease; seen_file = f;
     return present_answer;
 }
+/* fx-r300 c21 (adapter.h authenticate): a layout naming a DRI2 back and
+ * the owner's authentication of the client's primary file. */
+static int layout_back(void *ctx, const struct render3d_service *s, const struct ciuki_w32_render3d_args *a,
+                       struct ciuki_drm_info *i)
+{
+    int e = layout(ctx, s, a, i);
+    if (!e) { i->back = 77; i->color_pitch = a->width * 4; }
+    return e;
+}
+/* fx-r300 c24 (adapter.c ld_buffers): a layout that names a back only when
+ * the buffers are asked again (CIUKI_DRM_BUFFERS), and counts the kinds. */
+static unsigned buffer_layouts;
+static int layout_back_on_buffers(void *ctx, const struct render3d_service *s, const struct ciuki_w32_render3d_args *a,
+                                  struct ciuki_drm_info *i)
+{
+    int e = layout(ctx, s, a, i);
+    if (!e && a->kind == CIUKI_DRM_BUFFERS) { buffer_layouts++; i->back = 88; i->color_pitch = a->width * 4; }
+    return e;
+}
+static unsigned auths;
+static int auth_answer;
+static struct linuxdrm_file *auth_file;
+static int authenticate(void *ctx, struct linuxdrm_file *f) { (void)ctx; auths++; auth_file = f; return auth_answer; }
 static bool gone(uint32_t p, uint32_t t, uint32_t g) { (void)p; (void)t; (void)g; return false; }
 /* fx-gpuhist round 24: the owner's window present, recording its call. */
 static unsigned window_calls;
@@ -236,6 +259,54 @@ int ciuki_adapter_tests(struct linuxdrm_device *dev)
     CHECK(drm_dispatch(s, 10, &a, &rp, sizeof(rp.ioctl), &fb, true) == -EINVAL && presents == 2);
     a.kind = CIUKI_DRM_CLOSE; a.bytes = 0;
     CHECK(!drm_dispatch(s, 10, &a, NULL, 0, &fb, true) && !s->drm);
+    /* fx-r300 c21 (design f7-family-radeon-r300.md 21.34): an OPEN whose
+     * layout names a DRI2 back opens the primary node (its first opener is
+     * the master, so the master-only ioctl is admitted) and the owner
+     * authenticates that file; a refusal closes it and fails the OPEN.
+     * Without the hook, or without back, the render node as above.
+     * c24: the whole-mode DRI2 client is the present lease's (since
+     * fx-gpuhist round 24 drm.c marks a non-lease OPEN as a window
+     * drawable's client, which needs the owner's present_window_bo). */
+    owner.layout = layout_back; owner.authenticate = authenticate;
+    a.kind = CIUKI_DRM_OPEN; a.bytes = sizeof(info); a.width = 640; a.height = 480;
+    CHECK(!drm_dispatch_lease(s, 10, &a, &info, sizeof(info), &fb) && s->drm && info.back == 77);
+    CHECK(auths == 1 && auth_file);
+    CHECK(control_ref(s, &a, DRM_IOCTL_CIUKITEST_MASTER, 0, &fb, &out) == 0 && out == 0);
+    a.kind = CIUKI_DRM_CLOSE; a.bytes = 0;
+    CHECK(!drm_dispatch(s, 10, &a, NULL, 0, &fb, true) && !s->drm);
+    auth_answer = -EACCES;
+    a.kind = CIUKI_DRM_OPEN; a.bytes = sizeof(info);
+    CHECK(drm_dispatch_lease(s, 10, &a, &info, sizeof(info), &fb) == -EACCES && !s->drm && auths == 2);
+    linuxdrm_get_stats(dev, &st0);
+    CHECK(st0.files_open == 0);
+    auth_answer = 0;
+    puts("PASS fx-r300 c21 adapter: a DRI2 back layout opens the primary node, the owner authenticates it, a refusal closes it");
+    /* fx-r300 c24 (drm.h buffers, abi.h CIUKI_DRM_BUFFERS): the primary
+     * client asks its buffers again: the owner's layout runs with the
+     * request's kind and size, the lease (present_bo's) is the new one; a
+     * render-node client offered a back is refused (it cannot open names). */
+    a.kind = CIUKI_DRM_OPEN; a.bytes = sizeof(info); a.width = 640; a.height = 480;
+    CHECK(!drm_dispatch_lease(s, 10, &a, &info, sizeof(info), &fb) && s->drm && info.back == 77);
+    a.kind = CIUKI_DRM_BUFFERS; a.bytes = sizeof(info); a.width = 320; a.height = 200;
+    memset(&info, 0, sizeof(info));
+    CHECK(!drm_dispatch(s, 10, &a, &info, sizeof(info), &fb, true) && info.back == 77 && info.width == 320 &&
+          info.color_pitch == 1280);
+    a.width = 641;
+    CHECK(drm_dispatch(s, 10, &a, &info, sizeof(info), &fb, true) == -EINVAL);   /* beyond the screen */
+    a.kind = CIUKI_DRM_CLOSE; a.bytes = 0; a.width = 640; a.height = 480;
+    CHECK(!drm_dispatch(s, 10, &a, NULL, 0, &fb, true) && !s->drm);
+    owner.layout = layout_back_on_buffers;
+    a.kind = CIUKI_DRM_OPEN; a.bytes = sizeof(info);
+    CHECK(!drm_dispatch_lease(s, 10, &a, &info, sizeof(info), &fb) && s->drm && !info.back);   /* the render node */
+    a.kind = CIUKI_DRM_BUFFERS; a.bytes = sizeof(info);
+    CHECK(drm_dispatch(s, 10, &a, &info, sizeof(info), &fb, true) == -EACCES && buffer_layouts == 1);
+    a.kind = CIUKI_DRM_CLOSE; a.bytes = 0;
+    CHECK(!drm_dispatch(s, 10, &a, NULL, 0, &fb, true) && !s->drm);
+    linuxdrm_get_stats(dev, &st0);
+    CHECK(st0.files_open == 0);
+    owner.layout = layout; owner.authenticate = NULL;
+    puts("PASS fx-r300 c24 adapter: BUFFERS re-asks the owner's layout at the new size for the primary client; beyond "
+         "the screen EINVAL; a back offered to a render-node client EACCES");
 
     /* fx-gpuhist round 24 (lead decision 4): a window drawable's client
      * (drm_dispatch's OPEN outside the present lease: drm.c window_open).

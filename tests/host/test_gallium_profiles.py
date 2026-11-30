@@ -14,7 +14,8 @@ i686 profiles and of opengl32's GL module selection
    ciukigl-svga.dll: softpipe + svga, lead decision D1; fx-i915 round 7, the
    gen3 family's ciukigl-i915.dll: softpipe + i915 + libdrm_intel; fx-nv30
    round 8, ciukigl-nv30.dll: softpipe + nv30 + libdrm_nouveau, without the
-   NV50+ units of R4-G2) is an i386 DLL for subsystem 4.0 at the reviewed
+   NV50+ units of R4-G2; fx-r300 continuation 16, ciukigl-r300.dll: softpipe +
+   r300 + the radeon winsys + libdrm_radeon) is an i386 DLL for subsystem 4.0 at the reviewed
    base, exports exactly the boundary, imports only names the existing
    msvcrt.dll exports (sdk/mesa/compat-pe/msvcrt-exports.json) and the
    reviewed kernel32 list (profiles.KERNEL32), and contains only i686 + x87
@@ -222,10 +223,20 @@ def pe_profile(family='softpipe'):
     # fx-i915 round 7: ciukigl-i915.dll carries Mesa's driver_i915 and
     # libdrm 2.4.110 libdrm_intel (profile_libdrm_commands); no other module
     # does. fx-nv30 round 8: the same for nv30 and ciukigl-nv30.dll.
+    # fx-r300 continuation 16: ciukigl-r300.dll carries Mesa's driver_r300,
+    # the radeon winsys and libdrm_radeon's surface manager; no other does.
     for other, probe in (('svga', 'svga_screen_create'), ('i915', 'i915_screen_create'),
                          ('i915', 'drm_intel_bufmgr_gem_init'), ('i915', 'i915_drm_winsys_create'),
-                         ('nv30', 'nv30_screen_create')):
+                         ('nv30', 'nv30_screen_create'), ('r300', 'r300_screen_create'),
+                         ('r300', 'radeon_drm_winsys_create'), ('r300', 'r300_create_context')):
         assert (probe in functions) == (other == family), (name, probe)
+    if family == 'r300':
+        # libdrm 2.4.110 libdrm_radeon (its own meson flags: map symbols of
+        # its objects): the winsys' surface manager (radeon_drm_winsys.c
+        # radeon_surface_manager_new; r300 surfaces are its legacy path).
+        symbols = (folder / (name + '.map')).read_text()
+        for f in ('radeon_surface_manager_new', 'radeon_surface_init', 'radeon_surface_best'):
+            assert re.search(r'\s_' + f + r'\s.*libdrm_radeon:', symbols), f'{name}: libdrm_radeon {f}'
     if family == 'nv30':
         # fx-nv30 round 8 (R4-G2, profiles.FAMILY_EXCLUDED_UNITS): no NV50+
         # pipe driver, shader compiler or VP3 decoder code; the winsys' two
@@ -471,6 +482,7 @@ def main():
     pe_profile('svga')
     pe_profile('i915')
     pe_profile('nv30')
+    pe_profile('r300')
     record_layouts()
     wine_run()
     wine_run('i915')

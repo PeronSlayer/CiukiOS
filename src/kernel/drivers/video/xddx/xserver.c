@@ -25,6 +25,8 @@
  * The native server inventory always includes it. */
 extern void xddx_io_release(unsigned long) __attribute__((weak));
 extern void xddx_timer_release(unsigned long) __attribute__((weak));
+extern void xddx_events_release(unsigned long) __attribute__((weak));
+extern unsigned xddx_events_references(uint32_t, uint32_t) __attribute__((weak));
 extern void xddx_cursors_release(unsigned long) __attribute__((weak));
 extern void xddx_randr_release(unsigned long) __attribute__((weak));
 extern void xddx_shadow_release(unsigned long) __attribute__((weak));
@@ -124,6 +126,7 @@ void xddx_free(void *p)
 }
 void xddx_free_all(void)
 {
+    if (P && P->event_dispatch) { P->fault = "cleanup_during_event"; return; }
     if (P && (P->historical_dri_backend || P->framebuffer_owner || P->mapping_callbacks)) return; /* original CloseScreen + detach first */
     if (xddx_extensions_busy()) { if (P) P->fault = "cleanup_during_extension"; return; }
     if (xddx_legacy_busy && xddx_legacy_busy()) { if (P) P->fault = "cleanup_during_legacy"; return; }
@@ -138,9 +141,11 @@ void xddx_free_all(void)
     if (xddx_damage_release) xddx_damage_release(~0ul);
     if (xddx_io_release) xddx_io_release(~0ul);
     if (xddx_timer_release) xddx_timer_release(~0ul);
+    if (xddx_events_release) xddx_events_release(~0ul);
     if (xddx_cursors_release) xddx_cursors_release(~0ul);
     if (xddx_randr_release) xddx_randr_release(~0ul);
     xddx_i2c_forget(-1);
+    if (xddx_render_release) xddx_render_release();
     if (P) {
         P->atoms = NULL;
         P->atom_count = 0;
@@ -172,6 +177,7 @@ bool xddx_allocation_set_owner(const void *p, unsigned long owner)
 }
 void xddx_free_owner(unsigned long owner)
 {
+    if (P && P->event_dispatch) { P->fault = "cleanup_during_event"; return; }
     if (P && (P->historical_dri_backend || P->framebuffer_owner || P->mapping_callbacks)) return;
     if (xddx_extensions_busy()) { if (P) P->fault = "cleanup_during_extension"; return; }
     if (xddx_legacy_busy && xddx_legacy_busy()) { if (P) P->fault = "cleanup_during_legacy"; return; }
@@ -185,6 +191,7 @@ void xddx_free_owner(unsigned long owner)
     if (xddx_damage_release) xddx_damage_release(owner);
     if (xddx_io_release) xddx_io_release(owner);
     if (xddx_timer_release) xddx_timer_release(owner);
+    if (xddx_events_release) xddx_events_release(owner);
     if (xddx_cursors_release) xddx_cursors_release(owner);
     if (xddx_randr_release) xddx_randr_release(owner);
     if (P && owner && owner <= XDDX_MAX_SCREENS) {
@@ -395,6 +402,19 @@ void FatalError(const char *format, ...)
     va_list a; va_start(a, format); emit(X_ERROR, format, a); va_end(a);
     if (P && !P->fault) P->fault = "x_fatal_error";
 }
+/* hw/xfree86/loader/dlloader.c:136-142 (xorg-server 1.7.7) opens driver
+ * modules RTLD_LAZY: a function reference that no loaded object defines
+ * stays unbound until its first call, where the dynamic linker ends the
+ * server ("symbol lookup error"). A statically composed port binds such a
+ * reference (its upstream configuration compiles the definition out) to a
+ * definition calling this, so the server's use of the device ends the
+ * bounded way: logged, the fault latched, nothing it was passed touched
+ * (f7-family-radeon-r300.md 21.22). */
+void xddx_unbound_symbol(const char *name)
+{
+    xf86Msg(X_ERROR, "symbol lookup error: undefined symbol: %s\n", name ? name : "?");
+    if (P && !P->fault) P->fault = "unbound_symbol";
+}
 int xf86GetVerbosity(void) { return 0; }
 void xf86PrintChipsets(const char *drvname, const char *drvmsg, SymTabPtr chips) {}
 /* X protocol GC dispatch is absent in the native server: no X client creates
@@ -454,6 +474,8 @@ __attribute__((weak)) bool xddx_wait_keep(unsigned long port, unsigned width, ui
 { bool (*h)(unsigned long, unsigned, uint32_t) = XDDX_HOOK(wait_keep); return h ? h(port, width, value) : false; }
 __attribute__((weak)) char **xddx_display_modes(const struct xddx_layout *l, const struct xddx_mode *m)
 { char **(*h)(const struct xddx_layout *, const struct xddx_mode *) = XDDX_HOOK(display_modes); return h ? h(l, m) : NULL; }
+__attribute__((weak)) bool xddx_virtual_from_mode(void)
+{ bool (*h)(void) = XDDX_HOOK(virtual_from_mode); return h ? h() : false; }
 __attribute__((weak)) bool xddx_individual_modes(void)
 { bool (*h)(void) = XDDX_HOOK(individual_modes); return h ? h() : false; }
 __attribute__((weak)) const struct xddx_wait *xddx_indexed_wait(unsigned long port, unsigned width)
@@ -495,7 +517,7 @@ static int poll_supervise(const struct xddx_wait *w, CARD32 *value)
     /* A request already failed; unwind further upstream sync loops without
      * spending another budget. result() still returns the latched failure,
      * so this answer never grants an idle proof to the platform. */
-    if (w->engine && P->fault) { *value = xddx_wait_answer(w); return 1; }
+    if (w->engine && (P->fault || P->fault_hold)) { *value = xddx_wait_answer(w); return 1; }
     if (P->poll != w && !(P->poll && w->group && P->poll->group == w->group)) {
         P->poll = w; P->polls = 0; P->poll_expired = false;
         P->poll_start = P->sv->now_us(P->sv->ctx);
@@ -535,7 +557,7 @@ CARD32 xddx_mmio_read(const void *base, unsigned long offset, unsigned width)
                 if (physical >= P->pci.bar0 && physical - P->pci.bar0 == P->driver->waits[j].offset &&
                     width == P->driver->waits[j].width) w = &P->driver->waits[j];
             CARD32 value = 0xffffffffu;
-            if (P->fault) return w ? xddx_wait_answer(w) : value;
+            if (P->fault || P->fault_hold) return w ? xddx_wait_answer(w) : value;
             if (!w) poll_reset();
             else if (poll_supervise(w, &value)) return value;
             if (!P->sv->physical_read(P->sv->ctx, physical, width, &value)) return value;
@@ -554,7 +576,7 @@ bad_read:
     for (unsigned i = 0; i < P->driver->wait_count; i++)
         if (P->driver->waits[i].offset == at && P->driver->waits[i].width == width) w = &P->driver->waits[i];
     CARD32 value;
-    if (P->fault && xddx_driver_halt_on_fault()) return w ? xddx_wait_answer(w) : 0;
+    if ((P->fault || P->fault_hold) && xddx_driver_halt_on_fault()) return w ? xddx_wait_answer(w) : 0;
     if (!w) poll_reset();
     else if (poll_supervise(w, &value)) return value;
     return P->sv->reg_read(P->sv->ctx, (uint32_t)at, width);
@@ -564,7 +586,7 @@ void xddx_mmio_write(void *base, unsigned long offset, unsigned width, CARD32 va
     if (!xddx_writes_allowed()) return;
     if (P && P->sv->physical_write) {
         uintptr_t address = (uintptr_t)base;
-        if (P->fault) return;
+        if (P->fault || P->fault_hold) return;
         if ((width != 8 && width != 16 && width != 32) || offset > UINTPTR_MAX - address) goto bad_write;
         address += offset;
         for (unsigned i = 0; i < 32; i++) {
@@ -583,7 +605,7 @@ bad_write:
     unsigned char *b = base;
     if (!P || !P->reg_map || b < P->reg_map || (unsigned long)(b - P->reg_map) + offset + width / 8 > P->reg_bytes)
         return;
-    if (P->fault && xddx_driver_halt_on_fault()) return;
+    if ((P->fault || P->fault_hold) && xddx_driver_halt_on_fault()) return;
     if (!xddx_wait_preserve_write((unsigned long)(b-P->reg_map)+offset,width)) poll_reset();
     /* fx-ddxmga: a failed checked configuration update stops register writes. */
     if (P->fault && !strcmp(P->fault, "config_write_failed")) return;
@@ -606,19 +628,19 @@ unsigned xddx_inb(unsigned long port)
     if (!P) return 0xff;
     const struct xddx_wait *w = port_wait(port, 8);
     CARD32 value;
-    if (P->fault && xddx_driver_halt_on_fault()) return w ? xddx_wait_answer(w) : 0;
+    if ((P->fault || P->fault_hold) && xddx_driver_halt_on_fault()) return w ? xddx_wait_answer(w) : 0;
     if (!w) poll_reset();
     else if (poll_supervise(w, &value)) return value & 0xff;
     return P->sv->port_in(P->sv->ctx, (uint16_t)port);
 }
 void xddx_outb(unsigned long port, unsigned value)
-{ if (P && !(P->fault && xddx_driver_halt_on_fault()) && xddx_writes_allowed()) { poll_reset(); P->sv->port_out(P->sv->ctx, (uint16_t)port, (uint8_t)value); } }
+{ if (P && !((P->fault || P->fault_hold) && xddx_driver_halt_on_fault()) && xddx_writes_allowed()) { poll_reset(); P->sv->port_out(P->sv->ctx, (uint16_t)port, (uint8_t)value); } }
 unsigned xddx_inl(unsigned long port)
 {
     if (!P) return 0xffffffffu;
     const struct xddx_wait *w = port_wait(port, 32);
     CARD32 value;
-    if (P->fault && xddx_driver_halt_on_fault()) return w ? xddx_wait_answer(w) : 0;
+    if ((P->fault || P->fault_hold) && xddx_driver_halt_on_fault()) return w ? xddx_wait_answer(w) : 0;
     if (!w) poll_reset();
     else if (poll_supervise(w, &value)) return value;
     if (P->sv->port_in32) return P->sv->port_in32(P->sv->ctx, (uint16_t)port);
@@ -628,7 +650,7 @@ unsigned xddx_inl(unsigned long port)
 }
 void xddx_outl(unsigned long port, unsigned value)
 {
-    if (!P || (P->fault && xddx_driver_halt_on_fault()) || !xddx_writes_allowed()) return;
+    if (!P || ((P->fault || P->fault_hold) && xddx_driver_halt_on_fault()) || !xddx_writes_allowed()) return;
     /* The index select of a wait in progress is part of that wait
      * (fx-svga round 2, xddx_wait_keep). */
     if (!xddx_wait_keep(port, 32, value)) poll_reset();
@@ -676,7 +698,7 @@ int pci_device_map_range(struct pci_device *dev, pciaddr_t base, pciaddr_t size,
             if (!r->is_IO && r->size >= size && base >= r->base_addr && base - r->base_addr <= r->size - size)
                 inside = true;
         }
-        if (!inside || P->fault) return 22;
+        if (!inside || P->fault || P->fault_hold) return 22;
         for (unsigned i = 0; i < 32; i++) if (!P->maps[i].address) {
             enum xddx_map_kind kind = flags & PCI_DEV_MAP_FLAG_WRITE_COMBINE ? XDDX_MAP_FRAMEBUFFER : XDDX_MAP_REGISTERS;
             void *mapping = NULL;
@@ -1112,6 +1134,7 @@ unsigned xddx_references(uint32_t lo, uint32_t hi)
      * LIBRARY_REVIEWED_DATA "xserver"): the monitor record and the input
      * pointer handle. */
     n += xddx_in(ConfiguredMonitor, lo, hi) + xddx_in(inputInfo.pointer, lo, hi);
+    if (xddx_events_references) n += xddx_events_references(lo, hi);
     return n;
 }
 /* fx-kmod K2 (KM10.4 step 4, KM10.5 step 6): the display binding's end,
@@ -1665,12 +1688,9 @@ Bool fbScreenInit(ScreenPtr pScreen, pointer bits, int xsize, int ysize, int dpi
     pScreen->numVisuals = 1;
     return TRUE;
 }
-Bool fbPictureInit(ScreenPtr pScreen, PictFormatPtr formats, int nformats) { return TRUE; }
+/* fbPictureInit and GetPictureScreen: render.c (fx-r300 continuation 20). */
 /* fb/fbcmap_mi.c fbCreateDefColormap is miCreateDefColormap. */
 Bool fbCreateDefColormap(ScreenPtr pScreen) { return miCreateDefColormap(pScreen); }
-/* render/picturestr.h GetPictureScreenIfSet: fbPictureInit registers no
- * Render screen, so there is none to wrap. */
-PictureScreenPtr xddx_picture_screen(ScreenPtr pScreen) { return NULL; }
 /* os-support xf86BlockSIGIO/xf86UnblockSIGIO: no input arrives from a signal
  * handler here (xddx_dix.h). */
 int xf86BlockSIGIO(void) { return 0; }
@@ -1938,7 +1958,7 @@ void xddx_cursor_record_free(struct xddx_screen *s) { xfree(s->cursor_record); s
  * when the server has no ARGB cursors (built without RENDER, cursor.h) or
  * the driver registered no ARGB entry points. */
 int xddx_cursor_load_argb(struct xddx_screen *s, unsigned width, unsigned height, unsigned hot_x, unsigned hot_y,
-                          const CARD32 *argb)
+                          const CARD32 *argb, bool forced)
 {
 #ifdef ARGB_CURSOR
     xf86CursorInfoPtr info = s->cursor;
@@ -1951,7 +1971,7 @@ int xddx_cursor_load_argb(struct xddx_screen *s, unsigned width, unsigned height
     r->bits.yhot = (unsigned short)hot_y;
     r->bits.argb = (CARD32 *)argb;
     int e = 0;
-    if (info->UseHWCursorARGB && !info->UseHWCursorARGB(&s->screen, &r->cursor)) e = -1;
+    if (!forced && info->UseHWCursorARGB && !info->UseHWCursorARGB(&s->screen, &r->cursor)) e = -1;
     else {
         if (!(info->Flags & HARDWARE_CURSOR_UPDATE_UNHIDDEN)) info->HideCursor(s->scrn);
         info->LoadCursorARGB(s->scrn, &r->cursor);
@@ -1960,6 +1980,47 @@ int xddx_cursor_load_argb(struct xddx_screen *s, unsigned width, unsigned height
     return e;
 #else
     return -2;
+#endif
+}
+int xddx_ramdac_decide(struct xddx_screen *s, const struct xddx_ramdac *d)
+{
+    xf86CursorInfoPtr info = s->cursor;
+    if (!s->scrn->vtSema) return 0;
+    if (d->force_count) return 1;
+    struct cursor_record *r = cursor_record(s);
+    if (!r) return -1;
+    r->bits.width = (unsigned short)d->width; r->bits.height = (unsigned short)d->height;
+    r->bits.xhot = (unsigned short)d->hot_x; r->bits.yhot = (unsigned short)d->hot_y;
+#ifdef ARGB_CURSOR
+    if (d->has_argb) {
+        r->bits.argb = (CARD32 *)d->argb;
+        int hw = info->UseHWCursorARGB && info->UseHWCursorARGB(&s->screen, &r->cursor);
+        r->bits.argb = NULL;
+        return hw;
+    }
+#endif
+    /* Without ARGB cursors the server only has the mono bitmap pair. */
+    return d->has_mono && d->height <= (unsigned)info->MaxHeight && d->width <= (unsigned)info->MaxWidth &&
+        (!info->UseHWCursor || info->UseHWCursor(&s->screen, &r->cursor));
+}
+int xddx_ramdac_argb(struct xddx_screen *s, const struct xddx_ramdac *d, bool load)
+{
+#ifdef ARGB_CURSOR
+    xf86CursorInfoPtr info = s->cursor;
+    if (!d->has_argb || !info->LoadCursorARGB) return 0;
+    if (!load) return 1;
+    struct cursor_record *r = cursor_record(s);
+    if (!r) return -1;
+    r->bits.width = (unsigned short)d->width; r->bits.height = (unsigned short)d->height;
+    r->bits.xhot = (unsigned short)d->hot_x; r->bits.yhot = (unsigned short)d->hot_y;
+    r->bits.argb = (CARD32 *)d->argb;
+    if (!(info->Flags & HARDWARE_CURSOR_UPDATE_UNHIDDEN)) info->HideCursor(s->scrn);
+    info->LoadCursorARGB(s->scrn, &r->cursor);
+    r->bits.argb = NULL;
+    return 1;
+#else
+    (void)s; (void)d; (void)load;
+    return 0;
 #endif
 }
 void xf86DestroyCursorInfoRec(xf86CursorInfoPtr info)

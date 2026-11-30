@@ -373,13 +373,21 @@ class RealTree(unittest.TestCase):
         self.assertEqual(self.res["exports"]["pmm_free_owned"]["target"], "kmod_checked_pmm_free_owned")
         self.assertNotIn("kmod_checked_kfree", self.res["exports"])
 
+    def test_registry_aperture_services_are_exported_without_retained_callbacks(self):
+        for name in ("registry_replace_mmio", "registry_mmio_view_open",
+                     "registry_mmio_view_valid", "registry_mmio_view_close",
+                     "fbdev_change_take_aperture", "fbdev_aperture_quiesce", "fbdev_aperture_restore"):
+            entry = self.res["exports"][name]
+            self.assertEqual(entry["kind"], "code", name)
+            self.assertIsNone(entry["retains"], name)
+
     def test_retains_registrations_are_paired(self):
         ex = self.res["exports"]
         for name, (table, release) in {n: e["retains"] for n, e in ex.items() if e["retains"]}.items():
             self.assertIn(f"{table}_references", self.res["scanners"], name)
             self.assertTrue(release == "none" or release in ex, name)
         for name in ("irq_chain_add", "ktimer_arm", "task_create_kernel", "kwork_queue", "hangdiag_display_reporter",
-                     "gameport_admit_borrowed", "kwork_latch_raise"):
+                     "gameport_admit_borrowed", "kwork_latch_raise", "fbdev_native_publish"):
             self.assertIsNotNone(ex[name]["retains"], name)
         # fx-irqchain round 2: a module's work latch is retained by the kwork table and released by
         # the cancel-and-wait; the cancel and the flush are plain exports.
@@ -387,6 +395,14 @@ class RealTree(unittest.TestCase):
         for name in ("kwork_latch_cancel", "kwork_latch_flush", "kwork_latch_cancel_sync"):
             self.assertIn(name, ex)
             self.assertIsNone(ex[name]["retains"], name)
+        self.assertEqual(ex["fbdev_native_publish"]["retains"], ("fbdev_native", "fbdev_native_withdraw"))
+        # fx-r300 continuation 19 (design f7-family-radeon-r300.md 21.30): the
+        # attached scanout's accelerator and the display's KMS scanout record (fx-gpumerge
+        # round 3: display_kms_scanout_register, beside the i915 KMS console provider's
+        # display_kms_register).
+        self.assertEqual(ex["fbdev_native_attach"]["retains"], ("fbdev_native", "fbdev_native_withdraw"))
+        self.assertEqual(ex["display_kms_scanout_register"]["retains"], ("display_kms", "display_kms_scanout_unregister"))
+        self.assertEqual(ex["display_kms_register"]["retains"], ("display_slot", "display_kms_unregister"))
 
     def test_addin_schema_matches_the_loader_contract(self):
         root = self.res["schemas"][self.res["classes"][K.CLASS_VALUES["CKM_ADDIN"]]]

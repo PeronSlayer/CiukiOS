@@ -37,9 +37,9 @@
  *    util_blitter_blit, a textured point sprite drawn by
  *    r300_blitter_draw_rectangle, r300_blit.c:807-871, r300_render.c:
  *    1143-1238) into one linear buffer object per screen, in the display's
- *    format (XRGB8888 or RGB565); the context is flushed with a fence and
- *    the fence awaited (bounded), so the blit is submitted and finished
- *    before the kernel is asked; the object's GEM handle and pitch
+ *    format (XRGB8888 or RGB565); the context is flushed before PRESENT.
+ *    Round 11 delegates the source writer wait to kernel PRESENT's
+ *    reservation/reset path; the object's GEM handle and pitch
  *    (screen->resource_get_handle, WINSYS_HANDLE_TYPE_KMS,
  *    r300_texture.c:1024-1041, radeon_drm_bo.c:1330-1365) go to the kernel
  *    in one CG_DRM_IOCTL_PRESENT, whose display owner copies the rows into
@@ -67,9 +67,12 @@
  *    frame goes in with pipe->blit as dri2_flush_frontbuffer resolves into
  *    the real front (dri2.c 691-719: dri_pipe_blit, dri_drawable.c 344-380,
  *    then flush_resource, a no-op on r300: r300_blit.c 873-876), then the
- *    context is flushed with a fence and the fence awaited as above. No
+ *    context is flushed with a fence and that legacy fence is awaited. No
  *    CG_DRM_IOCTL_PRESENT is sent: the stream that writes the scanout object
- *    is the present (the kernel waits for it before its engine claim parks).
+ *    is the legacy present. Round 11 pipelines the kernel submission and
+ *    excludes CPU borrowing while the scanout reservation is busy. The
+ *    client's direct-scanout wait remains until the actual DDX provider
+ *    can supply the required previous-front throttle and CopyArea.
  *    The CPU path above stays the fallback, taken when the layout offers no
  *    scanout object (front or color_pitch 0), the attachment is not the
  *    whole offered size, or the import is refused (unknown name, a GEM_OPEN
@@ -153,6 +156,13 @@ static struct {
     struct pipe_resource *scanout;
     uint32_t scanout_name, scanout_pitch, refused_name;
     enum pipe_format scanout_format;
+    /* fx-r300 c24 (design f7-family-radeon-r300.md 21.42): the layout asked
+     * again after the kernel's ESTALE (cm_display.buffers, DRI2GetBuffers
+     * after DRI2InvalidateBuffers), replacing the display's front, back,
+     * pitch and size while the display still names the layout it was asked
+     * for (base_front, base_back). */
+    bool requeried;
+    uint32_t base_front, base_back, rq_front, rq_back, rq_pitch, rq_width, rq_height;
 } screens[SCREENS];
 
 /* One present at a time, for every screen: blit, fence wait and the
@@ -231,7 +241,9 @@ static struct pipe_screen *screen_create(const struct cm_display *d) {
     return screen;
 }
 
-/* How long a present waits for its blit: without a deadline of its own
+/* Legacy direct-scanout path only. The CPU fallback uses kernel PRESENT's
+ * reservation synchronization. A direct present waits for its blit without
+ * a deadline of its own
  * (round 5, review finding 5). Mesa's radeon winsys emulates a finite
  * timeout by polling GEM_BUSY (src/gallium/winsys/radeon/drm/radeon_drm_bo.c
  * radeon_bo_wait, 155-160), so a private 2 s deadline gave up before the
@@ -292,20 +304,22 @@ static struct pipe_resource *present_target(unsigned slot, struct pipe_screen *s
  * (GEM_GET_TILING through buffer_get_metadata, r300_texture.c 1174), in
  * whatever domain the kernel placed it (GEM_OP GET_INITIAL_DOMAIN,
  * radeon_drm_bo.c 177-200, 1312). */
+/* c21: `name` is the layout's front (the legacy scanout object) or its back
+ * (the KMS provider's DRI2 back buffer); a layout offers one of them. */
 static struct pipe_resource *scanout_target(unsigned slot, struct pipe_screen *screen, const struct cm_display *d,
-                                            enum pipe_format format, unsigned cpp, unsigned width,
+                                            uint32_t name, enum pipe_format format, unsigned cpp, unsigned width,
                                             unsigned height) {
-    if (!d->front || !d->color_pitch || width != d->width || height != d->height ||
-        d->color_pitch < (uint64_t)width * cpp || d->color_pitch % cpp || d->front == screens[slot].refused_name)
+    if (!name || !d->color_pitch || width != d->width || height != d->height ||
+        d->color_pitch < (uint64_t)width * cpp || d->color_pitch % cpp || name == screens[slot].refused_name)
         return NULL;
     struct pipe_resource *t = screens[slot].scanout;
-    if (t && screens[slot].scanout_name == d->front && screens[slot].scanout_pitch == d->color_pitch &&
+    if (t && screens[slot].scanout_name == name && screens[slot].scanout_pitch == d->color_pitch &&
         screens[slot].scanout_format == format && t->width0 == width && t->height0 == height)
         return t;
     pipe_resource_reference(&screens[slot].scanout, NULL);
     if (!screen->is_format_supported(screen, format, PIPE_TEXTURE_2D, 0, 0,
                                      PIPE_BIND_RENDER_TARGET | PIPE_BIND_SCANOUT | PIPE_BIND_SHARED)) {
-        screens[slot].refused_name = d->front;
+        screens[slot].refused_name = name;
         return NULL;
     }
     struct pipe_resource templat;
@@ -321,21 +335,25 @@ static struct pipe_resource *scanout_target(unsigned slot, struct pipe_screen *s
     struct winsys_handle handle;
     memset(&handle, 0, sizeof(handle));
     handle.type = WINSYS_HANDLE_TYPE_SHARED;
-    handle.handle = d->front;
+    handle.handle = name;
     handle.stride = d->color_pitch;
     handle.offset = 0;
     handle.format = format;
     screens[slot].scanout = screen->resource_from_handle(screen, &templat, &handle, PIPE_HANDLE_USAGE_FRAMEBUFFER_WRITE);
     if (!screens[slot].scanout) {
-        screens[slot].refused_name = d->front;
+        screens[slot].refused_name = name;
         return NULL;
     }
-    screens[slot].scanout_name = d->front;
+    screens[slot].scanout_name = name;
     screens[slot].scanout_pitch = d->color_pitch;
     screens[slot].scanout_format = format;
     return screens[slot].scanout;
 }
 
+/* fx-r300 c24: the kernel's ESTALE (CiukiOS abi.h, Linux's number), as
+ * drmIoctl passes the kernel's code through errno unchanged; the PE C
+ * library's errno.h has no such name. */
+#define CG_KERNEL_ESTALE 116
 static int present(const struct cm_display *d, struct pipe_screen *screen, struct pipe_context *pipe,
                    struct pipe_resource *color) {
     if (!d || !screen || !pipe || !color || d->read_only)
@@ -358,8 +376,104 @@ static int present(const struct cm_display *d, struct pipe_screen *screen, struc
         return -ENODEV;
     int result;
     simple_mtx_lock(&present_lock);
+    /* fx-r300 c24: the re-queried layout, while the display names the one
+     * it replaced. */
+    struct cm_display current = *d;
+    if (screens[slot].requeried && screens[slot].base_back == d->back && screens[slot].base_front == d->front) {
+        current.front = screens[slot].rq_front;
+        current.back = screens[slot].rq_back;
+        current.color_pitch = screens[slot].rq_pitch;
+        current.width = screens[slot].rq_width;
+        current.height = screens[slot].rq_height;
+    }
+    const struct cm_display *const shown = d;
+    d = &current;
+    bool asked = false;
+again:
+    /* fx-r300 c21 (design 21.34): the KMS provider names its X server's
+     * DRI2 back buffer (d->back). As Mesa's DRI2 path renders into the
+     * server's BackLeft buffer and asks the server to copy it to the front
+     * (dri2.c dri2_allocate_textures 529-578, then DRI2CopyRegion /
+     * DRI2SwapBuffers), the frame is blitted into the imported back, the
+     * context flushed without a wait (the module orders the server's copy
+     * after this submission), and PRESENT names the back's handle: the
+     * kernel's display owner runs the server's GPU copy into the front. */
+    if (d->back) {
+        struct pipe_resource *back = scanout_target(slot, screen, d, d->back, format, cpp, width, height);
+        if (!back) {
+            result = -EIO;
+            goto out;
+        }
+        struct pipe_blit_info copy;
+        memset(&copy, 0, sizeof(copy));
+        copy.dst.resource = back;
+        copy.dst.format = format;
+        u_box_2d(0, 0, (int)width, (int)height, &copy.dst.box);
+        copy.src.resource = color;
+        copy.src.format = color->format;
+        u_box_2d(0, 0, (int)width, (int)height, &copy.src.box);
+        copy.mask = PIPE_MASK_RGBA;
+        copy.filter = PIPE_TEX_FILTER_NEAREST;
+        pipe->blit(pipe, &copy);
+        pipe->flush_resource(pipe, back);
+        struct pipe_fence_handle *fence = NULL;
+        pipe->flush(pipe, &fence, 0);
+        if (!fence) {
+            result = -EIO;
+            goto out;
+        }
+        screen->fence_reference(screen, &fence, NULL);
+        struct winsys_handle shared;
+        memset(&shared, 0, sizeof(shared));
+        shared.type = WINSYS_HANDLE_TYPE_KMS;
+        if (!screen->resource_get_handle(screen, pipe, back, &shared, 0) || !shared.handle ||
+            shared.stride != d->color_pitch) {
+            result = -EIO;
+            goto out;
+        }
+        struct cg_drm_present swap;
+        memset(&swap, 0, sizeof(swap));
+        swap.handle = shared.handle;
+        swap.pitch = shared.stride;
+        swap.width = width;
+        swap.height = height;
+        swap.cpp = cpp;
+        result = drmIoctl(screens[slot].fd, CG_DRM_IOCTL_PRESENT, &swap) ? -errno : 0;
+        /* fx-r300 c24 (design 21.42): the server invalidated this back (it
+         * set another mode or size on the same screen): ESTALE is the
+         * DRI2InvalidateBuffers event. Ask the buffers again at the
+         * drawable's size (DRI2GetBuffers), drop the stale import and
+         * present this frame into the new back, once. */
+        if (result == -CG_KERNEL_ESTALE && !asked && shown->buffers) {
+            asked = true;
+            uint32_t front = 0, back = 0, pitch = 0;
+            int e = shown->buffers(shown->opaque, width, height, &front, &back, &pitch);
+            if (e) {
+                result = e;
+                goto out;
+            }
+            screens[slot].requeried = true;
+            screens[slot].base_front = shown->front;
+            screens[slot].base_back = shown->back;
+            screens[slot].rq_front = front;
+            screens[slot].rq_back = back;
+            screens[slot].rq_pitch = pitch;
+            screens[slot].rq_width = width;
+            screens[slot].rq_height = height;
+            current.front = front;
+            current.back = back;
+            current.color_pitch = pitch;
+            current.width = width;
+            current.height = height;
+            pipe_resource_reference(&screens[slot].scanout, NULL);
+            screens[slot].scanout_name = 0;
+            screens[slot].refused_name = 0;
+            goto again;
+        }
+        goto out;
+    }
     /* Round 7: the GPU present into the owner's scanout object. */
-    struct pipe_resource *scanout = scanout_target(slot, screen, d, format, cpp, width, height);
+    struct pipe_resource *scanout = scanout_target(slot, screen, d, d->front, format, cpp, width, height);
     if (scanout) {
         struct pipe_blit_info blit;
         memset(&blit, 0, sizeof(blit));
@@ -403,18 +517,16 @@ static int present(const struct cm_display *d, struct pipe_screen *screen, struc
     blit.mask = PIPE_MASK_RGBA;
     blit.filter = PIPE_TEX_FILTER_NEAREST;
     pipe->blit(pipe, &blit);
+    /* Submit before handing the GEM handle to the kernel. PRESENT waits
+     * for the source's reservation writers under the owner's reset policy;
+     * a client fence_finish here only duplicates that synchronization. */
     struct pipe_fence_handle *fence = NULL;
     pipe->flush(pipe, &fence, 0);
     if (!fence) {
         result = -EIO;
         goto out;
     }
-    bool done = screen->fence_finish(screen, NULL, fence, PRESENT_TIMEOUT_NS);
     screen->fence_reference(screen, &fence, NULL);
-    if (!done) {
-        result = -ETIMEDOUT;
-        goto out;
-    }
     struct winsys_handle handle;
     memset(&handle, 0, sizeof(handle));
     handle.type = WINSYS_HANDLE_TYPE_KMS;

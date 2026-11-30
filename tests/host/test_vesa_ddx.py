@@ -49,7 +49,16 @@ class VesaDdxTests(unittest.TestCase):
         applied = set()
         for path in (ROOT / 'src/kernel/drivers/video/xddx/gen', ROOT / 'third_party/xf86-video-vesa-2.3.0/ciuki/gen'):
             for view in path.iterdir():
-                head = view.read_text(encoding='latin-1').split('\n', 2)[1]
+                first, head = view.read_text(encoding='latin-1').split('\n', 2)[:2]
+                # The pixman matrix view (fx-r300) is documented in its own
+                # namespace, third_party/pixman/PATCHES.md; its M ids are not
+                # the server's M1/M2 rows.
+                if view.name == 'pixman-matrix.c.inc':
+                    self.assertIn('M1-M5; see pixman/PATCHES.md', first)
+                    pixman = (ROOT / 'third_party/pixman/PATCHES.md').read_text()
+                    for ident in ('M1', 'M2', 'M3', 'M4', 'M5'):
+                        self.assertRegex(pixman, r'\b' + ident + r'\b')
+                    continue
                 applied |= {token.split('(')[0] for token in head.split('Patches applied: ')[1].split('.')[0].split()}
         documented = set()
         for name in ('xf86-video-vesa-2.3.0', 'xorg-server-headers'):
@@ -62,7 +71,16 @@ class VesaDdxTests(unittest.TestCase):
                           'I2', 'I3', 'I4', 'I5', 'I6', 'L1', 'L2', 'M1', 'M2', 'O1', 'O3', 'O4', 'O5', 'O6', 'O7', 'O8',
                           'P1', 'Q1', 'Q10', 'Q11', 'Q12', 'Q13', 'Q14', 'Q15', 'Q16', 'Q17', 'Q18', 'Q19', 'Q2', 'Q20',
                           'Q21', 'Q22', 'Q23', 'Q24', 'Q25', 'Q26', 'Q27', 'Q28', 'Q3', 'Q4', 'Q5', 'Q6', 'Q7', 'Q8', 'Q9',
-                          'T1', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'T8', 'U0', 'V1', 'V2', 'V3', 'W3', 'W4', 'W5', 'W6'})
+                          'T1', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'T8', 'U0', 'V1', 'V2', 'V3', 'W3', 'W4', 'W5', 'W6',
+                          # fx-r300 shared views: xf86Crtc.c, cursor rotation, shrotate.c, rrtransform.c
+                          'C1', 'C2', 'C3', 'C4', 'C5', 'H26', 'H27', 'H28', 'W7', 'W8', 'W9', 'W10', 'W11', 'W12',
+                          'W13', 'W14', 'R1', 'R2', 'R3', 'R4',
+                          # fx-r300 continuation 20: the Render picture layer views
+                          'K1', 'K2', 'K3', 'K4', 'K5',
+                          # fx-r300 continuation 20, pixman step 4: the xf86Rotate.c view
+                          'X1', 'X2', 'X3', 'X4', 'X5', 'X6', 'X7',
+                          # fx-r300 c21: backported 80d1a548d6ce (rrtransform.c) and 245cb8e94fd1 (xf86Rotate.c)
+                          'R5', 'X8'})
 
     def test_driver_model(self):
         with self.folder() as temp:

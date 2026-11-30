@@ -23,8 +23,9 @@ by scripts/build_image.py (win32_payloads) from its manifest, never built from t
 All go to C:\\WINDOWS\\SYSTEM beside the 3dfx modules (scripts/win32/voodoo.py), where LoadLibrary finds
 them: plain system DLLs, so the System File Checker baseline (/windows/system/) covers them.
 
-Family 11 (ATI R300) has no module recipe: sdk/gallium/profiles.py MODULE_FAMILIES lists no r300 module
-(the fx-r300 lane owns it), so opengl32 keeps the software provider there; FALLBACK records it and the
+Family 11 (ATI R300) is not staged: sdk/gallium/profiles.py MODULE_FAMILIES builds ciukigl-r300.dll (fx-r300
+continuation 16), but the lead has not admitted it into the image, so opengl32 keeps the software provider
+there; FALLBACK records it and the
 host check (tests/host/test_glmodules_image.py) fails when a family appears in opengl32's table
 without either a staged module or a recorded fallback.
 
@@ -65,8 +66,9 @@ MODULES = {
 }
 # opengl32 families whose module is not staged, with the reason (the software provider serves them).
 FALLBACK = {
-    11: 'ATI R300: no module recipe (sdk/gallium/profiles.py MODULE_FAMILIES has no r300; the fx-r300 lane '
-        'owns the module); opengl32 keeps the software provider',
+    11: 'ATI R300: sdk/gallium/profiles.py MODULE_FAMILIES builds ciukigl-r300.dll (fx-r300 continuation 16), '
+        'but it is not staged until the lead admits it (fx-gpumerge round 3: neither line staged it); '
+        'opengl32 keeps the software provider',
 }
 NOTICES = {
     '/system/licenses/Mesa-21.3.9-NOTICE.txt': ROOT / 'third_party/mesa-21.3.9/NOTICE.txt',

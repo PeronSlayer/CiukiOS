@@ -1,5 +1,38 @@
 # Linux stable v6.1.100 radeon (R300/R4xx KMS) in CiukiOS: changes to upstream
 
+Round 13 continuation 13, platform glue only: new radeon2d/kms_front.c
+adapts the existing actual front-BO access to fbdev's delegated publication
+service. It queries the retained TTM mapping inside the real reservation,
+converts only the three admitted exact little-endian UAPI layouts to native
+geometry, and forwards the actual extent/physical/applied cache metadata.
+The shared fbdev service owns its contained registry view and presenter;
+no second claim, persistent alias, new DMA/GPU algorithm or upstream code
+is supplied. K2's RADEON.CKM composition includes this small provider.
+The native activation/rendering worker and DRI client/event lifetimes still
+need integration. See family contract 21.20. No pinned upstream bytes,
+patches, manifests, firmware or archives change.
+
+Round 13 continuation 12, platform glue only: the aperture owner retains each
+mapping's physical interval and actual kernel WC/UC result. The private
+grant/owner/platform chain forwards an optional query and retains the grant's
+`io_ctx` through map/query/unmap, including load rollback. Native front acquire
+and access validate that actual mapping metadata before exposing pixels;
+unverifiable/WB/unknown or mismatched mappings fail with cleanup. The TTM cache
+request in the immutable front descriptor remains a request. Shared layer
+changes are listed in its PATCHES.md and family contract 21.19. No retained
+upstream bytes, patches, source manifests, firmware or algorithms change.
+
+Round 11 (2026-11-27), platform glue only: device.c no longer waits for
+scanout completion inside each CS ioctl. radeon_kms_scanout_clear tests the
+real scanout BO reservation with DMA_RESV_USAGE_READ before the native
+owner parks. Pending GPU readers or writers refuse CPU borrowing, while
+the retained claim excludes native 2D. Full claim release still drains the
+upstream fences and stops the CP before restoring 2D. The source-backed
+CPU PRESENT retains its existing reservation wait/reset policy. No Linux
+source, source patch, permission flag or build recipe changes in this round.
+The merged ATI DDX still lacks an operational copy provider; no replacement
+GPU copy encoder or KMS modeset path is supplied by these prerequisites.
+
 **No upstream file is modified** (fx-r300 round 1, 2026-11-25). Every file
 under `drivers/`, `include/`, `COPYING` and `LICENSES/` is the byte-exact
 v6.1.100 file: `linux-6.1.tar.xz` (SHA-256
@@ -287,3 +320,147 @@ The USERPTR patch also rejects page zero, an address above 32 bits or a
 range crossing 4 GiB before the 64-bit ioctl address reaches unsigned-long
 GUP/notifier arguments. These cannot be CiukiOS process pages; the check
 prevents truncation into an unrelated valid range on the i686 target.
+
+## Round 13
+
+The display composition now builds the unchanged `radeon_display.c`,
+`radeon_connectors.c`, `radeon_encoders.c`, `radeon_i2c.c`,
+`radeon_legacy_crtc.c`, `radeon_legacy_encoders.c`, `radeon_legacy_tv.c`,
+`atombios_crtc.c`, `atombios_encoders.c`, `atombios_i2c.c`,
+`radeon_cursor.c` and `atombios_dp.c`. Reduced family KMS/EDID/I2C
+declarations are replaced by the shared pinned Linux headers. The
+`drm_helper_hpd_irq_event` declaration now has its actual bool return type.
+The obsolete neutral `radeon_atom_encoder_init` and
+`radeon_atom_disp_eng_pll_init` replacements are removed.
+
+Four exact files from the pinned **Linux 6.1 base archive** are added:
+`include/linux/gcd.h`, `lib/math/gcd.c`, `include/linux/backlight.h` and
+`include/acpi/video.h`. Their original notices and per-file hashes are
+retained; `UPSTREAM.json.round13_base_helpers` distinguishes their base
+origin from stable-patched Radeon units. The gcd implementation is compiled
+unchanged. The build extracts the exact `radeon_align_pitch` function and
+copyright preamble from the retained `radeon_fb.c` into a generated unit:
+this shares upstream pitch rules without bringing in a Linux fbcon.
+
+Platform substitutions, all explicit:
+
+- `radeon_object.c` calls `ciuki_radeon_kms_ttm_init` in place of
+  `radeon_ttm_init`. It checks a KMS provider's whole-VRAM ownership before
+  TTM becomes live, then calls upstream. Rejection cannot leave a removed
+  VRAM manager for CP teardown to dereference. The native subheap is never
+  converted implicitly into display ownership.
+- The load/unload glue calls the real `radeon_modeset_init/fini` for a
+  provider and declares LINUXDRM_SVC_KMS / LINUXDRM_KMS_PROVIDER. Display
+  destruction precedes device/TTM destruction as in `radeon_kms.c`.
+  Transitional render-only callers remain OBJECTS until the native DDX
+  lifecycle transfers display and all VRAM. This is unfinished integration,
+  not a complete KMS DDX admission claim.
+- CONFIG_DRM_FBDEV_EMULATION is off in the shared port. Explicit fbdev
+  entry points keep no Linux console state and never disable the CiukiOS
+  scanout. `radeon_audio_detect/mode_set/dpms` have the upstream neutral
+  result on pre-DCE2 chips, with checked preconditions. No baseline chip
+  has this audio block.
+- Linux backlight-class registration has no platform provider and returns
+  ERR_PTR(-EOPNOTSUPP); upstream encoder initialization handles this and
+  frees its data. No fake device is returned. This remains an unsupported
+  platform service. The !CONFIG_ACPI_VIDEO inline answers are the original
+  header's; the DMI adapter has !CONFIG_DMI semantics, used only for later
+  iMac exceptions. FB constants and the switcheroo DDC flag are the Linux
+  header values (the platform has no switcheroo handler).
+- DP/AUX and the RV515 TV scaler references from generic display tables
+  are classified as later-display exclusions. R300/R4xx have no DP/AUX
+  engine; these functions fault if reached. The existing frozen PCI list
+  and ASIC exclusions are unchanged. Actual R300/R4xx display, vblank and
+  I2C services have been removed from NOT_ADMITTED: a missing definition
+  now fails the build.
+
+No original Radeon unit is edited. Raw module/shared-layer nm collision
+checks and the actual relocatable link precede symbol localization.
+
+`patches/0002-modeset-errors.patch` applies with --fuzz=0 to the generated
+`radeon_display.c`. It checks mode-config initialization and changes the
+private CRTC allocator to return errors. Failed CRTC/workqueue,
+drm_crtc_init and gamma-store allocation are propagated; partial CRTC
+resources are released, and modeset initialization stops at the failed
+CRTC. No register programming, valid mode sequence or public interface is
+changed. The loader also refuses a successful initialization with fewer
+CRTCs than the ASIC declares. Host fault injection covers both hardware
+CRTC records and gamma stores and checks the complete allocation ledger
+after unwind.
+
+`radeon_pm_compute_clocks` uses the original neutral branch of
+`radeon_pm.c:1692-1699,1810-1816`: under the existing BIOS-clock policy
+there are fewer than two power states and no DPM method. It verifies those
+preconditions rather than trapping valid DPMS callbacks. It does not add
+or implement a new clock-management policy.
+
+### Round 13 continuation: native front-buffer retention
+
+`src/kernel/drivers/video/radeon_kms/front.c` is new platform glue, compiled
+with the staged module. It uses the original DRM framebuffer lookup/put,
+Radeon BO pin/unpin, TTM kmap/kunmap and reservation/fence services. Native
+primary-file wrappers retain a real active CRTC framebuffer and its visible
+linear VRAM BO, verify TTM physical/cache-request metadata, and provide
+synchronous CPU access under the BO reservation. Unsignaled readers/writers
+refuse access without a completion wait. Callback pointers are never retained.
+File close/module unload refuse retained front leases; explicit retirement
+releases only the extra BO pin and framebuffer reference. A full CPU memory
+barrier precedes unmapping/releasing the reservation, since the shared layer's
+`wmb` is only a compiler barrier. This is lifetime glue, not chip programming,
+a new scanout allocator, or an operational native fbdev/DDX activation worker.
+The source locally suppresses the existing upstream TTM header's signedness
+warning around those includes, as the host Linux-side harness already does;
+the new glue itself keeps strict warnings and the existing sanitizer profile.
+No original upstream file or source pin changes.
+The private descriptor names the TTM cache request explicitly; the existing
+owner mapping seam may strengthen WC to UC without reporting that result.
+An authoritative applied-type query remains required before delegated fbdev
+publication creates any CPU alias. This service creates no persistent alias.
+
+### Continuation 17: listed patch 0003, the `coherent` encoder kind (lead decision 2026-11-28)
+
+`patches/0003-coherent-encoder-kind.patch` (SHA-256
+89b0805c396494b556a6277416eef0067c1b1dbdf5adb5e8a0444d643869e088) applies
+with --fuzz=0 to generated copies of `atombios_encoders.c` and
+`radeon_connectors.c` under build/external; `radeon_kms/build.py PATCHES`
+lists both units and `patch_part` applies each file's hunks to its own copy.
+The vendored files stay unchanged.
+
+Upstream defect: on an R4xx board with an ATOM BIOS, `radeon_setup_enc_conn`
+reads the SupportedDevicesInfo table first (`radeon_display.c:849-853`), and
+that path creates **legacy** encoders unless `radeon.r4xx_atom` is set
+(`radeon_atombios.c:1007-1015`; `radeon_drv.c:149` default 0). The legacy
+internal TMDS encoder's `enc_priv` is a `struct radeon_encoder_int_tmds`
+(`radeon_legacy_encoders.c:1784-1788`, allocated at `:1698`). The same
+supported-devices path adds ATOM connectors, and `radeon_add_atom_connector`
+attaches the `coherent` property to every DVI connector
+(`radeon_connectors.c:2108, 2169, 2227`). `radeon_connector_set_property`
+then reads and writes that `enc_priv` as a `struct radeon_encoder_atom_dig`
+(`radeon_connectors.c:538-557`): `coherent_mode` (`radeon_mode.h:424`, byte 1)
+overlays byte 1 of `tmds_pll[0].freq` (`radeon_mode.h:140-143, 408-411`).
+xf86-video-ati 6.14.6 sets every range property when it creates its outputs
+(`drmmode_display.c` `drmmode_output_create_resources`), so every X start on
+such a board writes it; the TMDS PLL table that
+`radeon_legacy_tmds_int_mode_set` consults for the DVI pixel clock is then
+altered.
+
+Change: `atombios_encoders.c` gains `bool radeon_encoder_is_atom(struct
+drm_encoder *)`, true only for encoders whose funcs are
+`radeon_atom_enc_funcs` (the table only `radeon_add_atom_encoder` installs,
+`atombios_encoders.c:2617-2619, 2715-2781`); `radeon_connector_set_property`
+returns 0 for the `coherent` property when the TMDS encoder is not an ATOM
+encoder, as it already does when the encoder or its `enc_priv` is absent.
+The check keys on the encoder kind, not on the ASIC or `radeon_r4xx_atom`
+(the object-table fallback creates ATOM encoders on the same ASICs). No
+register programming, valid ATOM path or public interface changes; the
+property stays attached (userspace sees the same object properties).
+
+Evidence: `tests/host/radeon_kms_harness.c rk_display_coherent` drives the
+property through `DRM_IOCTL_MODE_OBJ_SETPROPERTY` on every board after ATI's
+activation; legacy TMDS PLL bytes must stay identical, an ATOM dig's
+`coherent_mode` must follow the value. The upstream reproduction (the units
+without 0003) is kept locally in `build/codex/c17/` (UBSan: `load of value
+255, which is not a valid value for type 'bool'` at `radeon_connectors.c:554`;
+plain: the PLL bytes change); reporting it upstream is the owner's call.
+The host-tier `-fno-sanitize=bool` exemption of `radeon_connectors.c`
+(Continuation 16) is removed.

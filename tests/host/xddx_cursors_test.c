@@ -52,7 +52,7 @@ int main(void)
     }
     scrn.vtSema = FALSE; assert(!xf86_cursors_init(&screen, 64, 64, flags)); scrn.vtSema = TRUE;
     assert(!xf86_cursors_init(&screen, 65, 64, flags));
-    a->rotation = RR_Rotate_90; assert(!xf86_cursors_init(&screen, 64, 64, flags)); a->rotation = RR_Rotate_0;
+    a->rotation = RR_Rotate_90 | RR_Rotate_0; assert(!xf86_cursors_init(&screen, 64, 64, flags)); a->rotation = RR_Rotate_0;
     assert(xf86_cursors_init(&screen, 64, 64, flags));
     xf86CursorInfoPtr info = cfg->cursor_info;
     assert(info && instance.screens[0].cursor == info && info->UseHWCursor && info->UseHWCursorARGB);
@@ -107,7 +107,7 @@ int main(void)
     unsigned before = calls; scrn.vtSema = FALSE;
     info->ShowCursor(&scrn); info->HideCursor(&scrn); info->LoadCursorImage(&scrn, mono);
     info->SetCursorPosition(&scrn, 0, 0); xf86_reload_cursors(&screen); assert(calls == before);
-    scrn.vtSema = TRUE; a->transform_in_use = TRUE; xf86_reload_cursors(&screen); assert(calls == before); a->transform_in_use = FALSE;
+    scrn.vtSema = TRUE; a->rotation = 0; xf86_reload_cursors(&screen); assert(calls == before); a->rotation = RR_Rotate_0;
     bits.width = 65; info->LoadCursorARGB(&scrn, &view); assert(calls == before); bits.width = 3;
     info->SetCursorPosition(&scrn, 0x7fffffff, 0); assert(calls == before);
     /* A fault in the first head cannot dispatch an upload to the second. */

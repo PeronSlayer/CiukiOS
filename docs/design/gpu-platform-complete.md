@@ -3706,3 +3706,139 @@ device with live mappings refuses the hold with `-EOPNOTSUPP`. Release only
 reopens the fault path. This follows the CPU-PTE revocation and refault
 semantics in Linux 6.1.100 `i915_gem_object_release_mmap_gtt` and its
 [GEM documentation](https://docs.kernel.org/6.1/gpu/drm-mm.html).
+
+
+Sections 26-28 were numbered 25-27 on the fx-r300 lane; they follow the
+installed line's section 25 since fx-gpumerge round 3 (merge order).
+
+## 26. fx-r300 Round 13 continuation: native DDX files and GEM names
+
+Listed shared-layer changes for integration review:
+
+- `linuxdrm_module.gem_names`, default zero, permits Linux GEM_FLINK and
+  GEM_OPEN only for an explicit KMS PROVIDER with KMS services and an actual
+  MODESET device. Both still run through the original DRM ioctl dispatcher:
+  authentication and render-node refusals are unchanged. OBJECTS/default
+  modules retain the restricted `name_open` policy and FLINK refusal.
+- `linuxdrm_file_is_master` queries the real file's current-master state.
+  `linuxdrm_read_events` invokes its original read operation with temporary
+  O_NONBLOCK and a bounded trusted kernel buffer. It restores the flags on
+  normal and unwound exits; no process copy hook is granted to the caller.
+- Referenced PID records persist across alternating file operations, as
+  Linux's `struct pid` identity must for `drm_master_check_perm`. The list
+  removes a record at its final put. Allocation failure at a new process
+  open returns ENOMEM before file creation; user-memory invalidation also
+  propagates that failure instead of running with stale credentials.
+
+The family-private transport above these services admits only a bound
+provider, checks the display generation, and uses monotonically allocated
+private descriptor tokens. It holds referenced
+BO views only for its own successful GEM_MMAP offsets; live views prevent
+file close and generation end. A closed/reused GEM handle cannot retarget
+a cached mapping. These are private kernel interfaces; no public SDK or
+userspace wire record changes.
+If two GEM views return the same kernel address, the private transport
+refuses the second with EBUSY rather than allowing fd-less munmap to
+release the wrong file's view. The EXA/mapping lifecycle must resolve any
+required aliases before runtime admission.
+
+Research: [Linux DRM userspace/master rules](https://docs.kernel.org/6.1/gpu/drm-uapi.html),
+[KMS](https://docs.kernel.org/6.1/gpu/drm-kms.html),
+[reservations and sharing](https://docs.kernel.org/6.1/driver-api/dma-buf.html),
+and the pinned `drm_auth.c:236-287`, `drm_file.c:552-630,686-743,850-869`,
+`drm_gem.c` and libdrm 2.4.110. See the family contract section 21.2 and
+the Round 13 continuation report for exact host commands and outstanding
+native display/EXA/PRESENT work. No KMS DDX admission follows from these
+transport services alone.
+
+The native event worker additionally uses `linuxdrm_events_ready(file)`:
+it enters the same serialized DRM frame, rejects lost ownership and calls
+the actual file operation `poll` with no wait registration. It returns 1/0
+from EPOLLIN/EPOLLRDNORM without consuming the upstream event list; errors
+remain negative errno. The nonblocking reader above consumes whole records
+only after readiness. This is a private K2 library service, with the normal
+header-content versioning; no public ABI or host select syscall is added.
+
+The family transport's new scoped BO-view API resolves the previously
+reported same-address aliases using monotonically allocated mapping leases.
+The unscoped interface still refuses ambiguity and cannot release a scoped
+view. Each scoped record retains its actual GEM reference and the real file;
+the reference survives handle close and blocks file/generation release.
+This does not change the shared `linuxdrm_bo_vmap` placement semantics or
+pin a buffer. See family contract section 21.5; persistent front/shadow and
+cursor mappings still need their native lifecycle before activation.
+
+The R300 continuation adds private `linuxdrm_iomap_query(address, bytes,
+physical, applied)` inside the serialized operation. It describes a contained
+interval of a retained current-device mapping, with outputs unchanged on
+failure, and rejects loss/quarantine, crossing/overflow, unknown addresses and
+unknown/WB caching. Platform maps retain the platform's actual `applied` result;
+owner and whole-BAR maps require the appended optional `linuxdrm_owner.io_query`.
+The layer validates that callback's physical result against its own interval.
+No callback means truthful refusal, with existing mapping behavior unchanged.
+This query creates no lifetime or access grant: the caller must hold the real
+mapping/module/BO and display/registry exclusion. See family contract 21.19
+and Linux [device I/O](https://docs.kernel.org/6.1/driver-api/device-io.html) /
+[PAT](https://docs.kernel.org/6.1/x86/pat.html). It never infers applied caching
+from TTM's request and changes no upstream source or public SDK ABI.
+
+## 27. fx-r300 Continuation 19: the shared KMS scanout helpers (2026-11-28)
+
+These are the display-core services that every KMS lane (radeon R300/R4xx,
+i915, nouveau61) uses to make its pinned scanout object the display's
+frame, following Linux `drm_fb_helper`. Contract and Linux references:
+`docs/design/f7-family-radeon-r300.md` 21.30.
+
+- **P1, `drivers/fbdev.c` (`ciuki/fbdev_native.h`).**
+  - `fbdev_native_attach(lease, publication, flags, accel)`: inside the
+    change that took the aperture, after `fbdev_native_publish`.
+  - **Direct case.** fbdev maps the front through its own window with the
+    provider's applied UC/WC type, so the console, the desktop and DOS
+    windows draw straight into it. This is radeonfb's / intel_fbdev's /
+    nouveau_fbcon's mapping of the pinned BO.
+  - **`FBDEV_NATIVE_SHADOW`** (a BO the CPU cannot map, Linux
+    `drm_fbdev_use_shadow_fb`): a RAM shadow whose damage union is copied
+    every 50 ms through `fbdev_native_access`.
+  - `fbdev_change_begin` detaches: the ops stop and the mapping is
+    revoked; the publication and the lease stay.
+  - `fbdev_native_attached()` and `fbdev_native_shadow_round()` complete
+    the interface.
+- **P2, `core/display.c` (`ciuki/display_driver.h`).**
+  - `display_kms_register(&struct display_kms_scanout{handover, handback,
+    restore})`. One provider at a time.
+  - The display worker hands over in the desktop mode. Every display
+    transaction that needs firmware video hands back first
+    (`change_begin_firmware`), and its commit is the provider's
+    `fbdev_aperture_restore` (`frame_commit`).
+  - Firmware-only operations that set no mode (DPMS, panel sync, power
+    state) are refused while the scanout is attached.
+  - Two failed hand-overs latch the provider off.
+  - `display_kms_unregister` refuses while the scanout is attached.
+- **Reference worker.** `src/kernel/drivers/video/radeon2d/kms_worker.c`
+  holds the sequence and its unwinding. A lane writes its own worker over
+  its DDX/module, with the same three steps.
+
+## 28. fx-r300 continuation c21: DRI2 client authentication in the adapter (listed layer change, 2026-11-29)
+
+`struct linuxdrm_ciuki_owner` gains an appended optional hook,
+`authenticate(ctx, file)` (`linuxdrm/adapter.h`).
+- `ld_open` opens a client's file on the **primary** node instead of the
+  render node when the owner has the hook and the OPEN's layout names a
+  DRI2 back buffer (`ciuki_drm_info.back`). It then calls the hook.
+- A failure closes the file and fails the OPEN. An unwound release keeps the
+  file, as `ld_close` does.
+- Owners without the hook, and layouts without `back`, keep the render node.
+
+This is Linux DRI2's model: Mesa's DRI2 loader opens `/dev/dri/cardN`, gets
+a magic (`drmGetMagic`), and the X server authenticates it
+(`DRI2Authenticate` → `drmAuthMagic`). Upstream `drm_gem_open_ioctl`
+(DRM_AUTH) then admits the server's back-buffer name. The render node
+refuses GEM_OPEN by design.
+
+The radeon provider owner (`radeon2d/kms_owner.c` provider mode, design
+f7-family-radeon-r300.md 21.34) implements the hook: upstream
+`drm_getmagic` through the module (`radeon_kms_file_magic`), then the
+activated ATI server's `DRI2Authenticate`. The i915 and nouveau61 KMS lanes
+can use the same hook with their own DDX. This is for fx-gpuplat to adopt,
+as D25/D26 were.
+

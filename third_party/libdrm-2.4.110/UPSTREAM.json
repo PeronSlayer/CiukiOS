@@ -5,6 +5,7 @@
   "released": "2022-02",
   "fetched": "2026-11-25 (identical to the lead's cached build/downloads/batch2/libdrm-2.4.110.tar.xz)",
   "paths": [
+    "core-symbols.txt",
     "include/drm/drm.h",
     "include/drm/drm_fourcc.h",
     "include/drm/drm_mode.h",
@@ -48,9 +49,21 @@
     "radeon/meson.build",
     "radeon/r600_pci_ids.h",
     "radeon/radeon-symbols.txt",
+    "radeon/radeon_bo.c",
+    "radeon/radeon_bo.h",
+    "radeon/radeon_bo_gem.c",
+    "radeon/radeon_bo_gem.h",
+    "radeon/radeon_bo_int.h",
+    "radeon/radeon_cs.c",
+    "radeon/radeon_cs.h",
+    "radeon/radeon_cs_gem.c",
+    "radeon/radeon_cs_gem.h",
+    "radeon/radeon_cs_int.h",
+    "radeon/radeon_cs_space.c",
     "radeon/radeon_surface.c",
     "radeon/radeon_surface.h",
     "xf86atomic.h",
+    "xf86drm.c",
     "xf86drm.h",
     "xf86drmMode.c",
     "xf86drmMode.h"
@@ -58,7 +71,10 @@
   "one_tree": "fx-nv30 round 8 (directive 'Round 8': one libdrm 2.4.110 subset): the union of the former third_party/libdrm-2.4.110-radeon (fx-r300) and third_party/libdrm-2.4.110-nouveau (fx-nv30) trees; libdrm_macros.h, the one file both held, byte-identical in both, is kept once; fx-i915 round 9 (directive 'Round 9': keep every family of both sides) folded the intel subset of the former third_party/libdrm-2.4.110-intel (fx-i915 rounds 4-8) into this tree: its six common files (include/drm/drm.h, include/drm/drm_mode.h, libdrm_lists.h, libdrm_macros.h, xf86atomic.h, xf86drm.h) were byte-identical here and are kept once",
   "radeon": {
     "selection": "libdrm_radeon's surface allocator (radeon_surface.c/.h), the one libdrm_radeon API the Mesa 21.3.9 radeon winsys calls (radeon_drm_surface.c, radeon_drm_winsys.c), with every header it and the winsys include from libdrm: radeon_drm.h, drm.h, drm_mode.h, xf86drm.h (declarations only; the xf86drm functions are the CiukiOS personality's, sdk/gallium/drm_thin.c), libdrm_macros.h and radeon/r600_pci_ids.h. fx-r300 round 2 added drm.h, drm_mode.h, xf86drm.h and r600_pci_ids.h, needed once radeon_surface.c is compiled (sdk/gallium/build.py)",
-    "build": "radeon_surface.c is compiled as libdrm's own meson build does (oracle: meson 1.3.2 setup with -Dradeon=true and every other driver false; command recorded in sdk/gallium/build.py LIBDRM_RADEON)"
+    "build": "radeon_surface.c is compiled as libdrm's own meson build does (oracle: meson 1.3.2 setup with -Dradeon=true and every other driver false; command recorded in sdk/gallium/build.py LIBDRM_RADEON)",
+    "ddx": "Round 12: complete BO/CS implementation and xf86drmMode declarations for the ATI 6.14.6 KMS/EXA source composition; exact archive bytes, platform transport remains separate.",
+    "ddx_mode": "Round 13 continuation: xf86drmMode.c and drm_fourcc.h, unchanged archive bytes. The ATI generator replaces the sysfs modeset query and event reader with the native provider checks/dispatcher; all mode ioctl bodies are original.",
+    "ddx_legacy": "Round 13 continuation: original xf86drm.c for selected legacy ioctl wrappers using the private native transport; legacy capability remains the actual module decision."
   },
   "nouveau": {
     "version": "libdrm 2.4.110 (libdrm_nouveau 2.x API, NVIF-aware since 2.4.66)",
@@ -75,5 +91,6 @@
     "consumers": "Mesa 21.3.9 meson.build (dep_libdrm_intel >= 2.4.75 for -Dgallium-drivers=i915) for the Gallium i915 DRM winsys (src/gallium/winsys/i915/drm); compiled unchanged into the CiukiOS Gallium module and ciukigl-i915.dll by sdk/gallium/build.py (LIBDRM_INTEL); gen3 915G/915GM/945G/945GM/945GME/G33-class as the Linux 6.1.100 i915 module lists them",
     "coexistence": "third_party/libdrm-intel (libdrm 2.4.33) stays the gen2 classic Mesa 7.11.2 client library (830M/845G/855GM/865G/E7221); the two define the same external names and are never linked into one module"
   },
-  "xddx": "fx-ddxnouveau adds pristine xf86drmMode.c/.h for the shared native KMS transport; no upstream changes."
+  "xddx": "fx-ddxnouveau adds pristine xf86drmMode.c/.h for the shared native KMS transport; no upstream changes.",
+  "retained_archive": "libdrm-2.4.110.tar.xz"
 }

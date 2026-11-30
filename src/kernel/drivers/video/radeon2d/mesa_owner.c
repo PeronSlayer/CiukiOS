@@ -421,7 +421,7 @@ static int ages_op(void *ctx, struct ciuki_drm_ages *g)
     for (unsigned i = 0; i < 4; i++) g->age[i] = scratch[i];
     return 0;
 }
-const struct drm_driver radeon_mesa_drm_driver = {RADEON_MESA_DRIVER_ID, open_device, close_device, control, transfer,
-                                                  present, NULL, poll, present_window /* fx-glwindow; fx-gpuhist round 24 */,
-                                                  control_ref, control_out,
-                                                  wait_vblank, ages_op};
+const struct drm_driver radeon_mesa_drm_driver = {.id = RADEON_MESA_DRIVER_ID, .open = open_device,
+    .close = close_device, .control = control, .transfer = transfer, .present = present, .poll = poll,
+    .present_window = present_window, .control_ref = control_ref, .control_out = control_out,
+    .wait_vblank = wait_vblank, .ages = ages_op};

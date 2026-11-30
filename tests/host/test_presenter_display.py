@@ -94,10 +94,25 @@ class PresenterTests(unittest.TestCase):
                 if {'driver_features','name','fops'}&set(fields): continue
                 if fields and not set(fields)<=members: continue
                 value=fields.get('present_window') if fields else (parts[8] if len(parts)>8 else None)
-                yield m.group(1),value not in (None,'NULL','0')
-        kernel={}
+                yield m.group(1),value not in (None,'NULL','0'),set(fields)
+        # drm_window_open_refused reads drm.c's own table type
+        # (src/kernel/drivers/video/drm/drm.h struct drm_driver). The Linux
+        # v6.1.100 ports also define Linux's struct drm_driver
+        # (include/drm/drm_drv.h: the DRM core's driver description, which
+        # always names the driver), e.g. intel2d/i915 ciuki_i915_drm_driver and
+        # vmwgfx's placeholder; drm.c never reads those. A table with a
+        # designated member that drm.h's struct lacks is Linux's.
+        header=re.sub(r'/\*.*?\*/|//[^\n]*','',(ROOT/'src/kernel/drivers/video/drm/drm.h').read_text(),flags=re.S)
+        body=re.search(r'struct\s+drm_driver\s*\{(.*?)\};',header,flags=re.S).group(1)
+        members=set(re.findall(r'\(\s*\*\s*(\w+)\s*\)',body))|set(re.findall(r'\b(\w+)\s*;',body))
+        self.assertIn('present_window',members)
+        kernel,linux_tables={},{}
         for path in sorted((ROOT/'src/kernel/drivers/video').rglob('*.c')):
-            for name,presents in tables(path):
+            for name,presents,fields in tables(path):
+                if fields-members:
+                    self.assertIn('name',fields,(path,name))  # Linux's table, never drm.c's
+                    linux_tables[name]=path.relative_to(ROOT).parts[4]
+                    continue
                 kernel[path.relative_to(ROOT).parts[4]]=(name,presents)
         # fx-tridentxp round 9: and the Trident (trident_3d_drm.c trident_drm_driver, a present_window since round 3)
         families={'i810','mach64','matrox','nv2d','radeon2d','rage128','s3savage','sis','tdfx','unichrome',
@@ -135,7 +150,7 @@ class PresenterTests(unittest.TestCase):
                     self.assertIn('window_model_case(',text,name)
                     self.assertIn('window_model_request(',text,name)
                     self.assertIn('window_model_lease(',text,name)
-                for table,presents in tables(ROOT/'tests/host'/name):
+                for table,presents,_ in tables(ROOT/'tests/host'/name):
                     self.assertEqual(presents,kernel[family][1],(name,table))
         header=(ROOT/'tests/host/mesa_window_refusal.h').read_text()
         self.assertIn('static void window_model_accepted(',header)

@@ -293,6 +293,18 @@ struct render3d_backend {
      * the Savage3D/MX and Savage4-family chips for the upstream Mesa/Linux
      * stack only, not for its native encoder. NULL: qualified serves both. */
     bool (*drm_qualified)(void *, uint32_t);
+    /* fx-r300 c23 (docs/design/f7-family-radeon-r300.md 21.37, a listed
+     * change of the shared 3D lease core), optional, read-only, no side
+     * effect: the lifetime of the device's client state, nonzero while a
+     * DRM client opened now would keep its file across a display generation
+     * change, the same value across a hand-back that keeps the module (a
+     * VT switch: Linux keeps the drm_file open), another value (or 0) once
+     * that state is gone (the module unloaded, the server restarted). A
+     * client opened under epoch E survives the frame's new generations while
+     * the device still answers E (drm.c drm_carry; the transport routes its
+     * requests meanwhile). NULL or 0: every generation change ends it, as
+     * before. */
+    uint32_t (*lease_epoch)(void *);
     /* fx-gpuhist round 19 (decision 1), optional: the windowed DRM client's clip authority, as DRI1 took
      * cliprects from the X server's SAREA. Called before every CONTROL/CONTROL_REF request of a window
      * drawable's client (never of the lease's or the desktop's) with the drawable's visible boxes in screen

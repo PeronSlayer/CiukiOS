@@ -1,6 +1,7 @@
 /* errno vocabulary of the imported DDX sources (fx-ddxmga/fx-ddxchrome). */
 #ifndef XDDX_ERRNO_H
 #define XDDX_ERRNO_H
+#define EINTR 4
 #define EIO 5
 #define EPERM 1
 #define ENOENT 2

@@ -480,6 +480,9 @@ int main(void)
     CHECK(linuxdrm_bind(&ciuki_kms_badpolicy, &owner, &d) == -EINVAL && !d &&
           strstr(last_log, "mode provider without LINUXDRM_SVC_KMS"));
     CHECK(linuxdrm_bind(&ciuki_kms_unknownpolicy, &owner, &d) == -EINVAL && !d && strstr(last_log, "mode policy 7 refused"));
+    struct linuxdrm_module bad_names = ciuki_kms_objects;
+    bad_names.gem_names = 1;
+    CHECK(linuxdrm_bind(&bad_names, &owner, &d) == -EINVAL && !d);
     CHECK(allocs == base && ciuki_kms_hw.enables == enables);     /* refused before the probe: nothing touched */
     printf("policy refusals before the probe: PROVIDER without LINUXDRM_SVC_KMS, an unknown policy PASS\n");
     provider();

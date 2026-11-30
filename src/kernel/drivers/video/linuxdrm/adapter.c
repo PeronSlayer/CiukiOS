@@ -38,6 +38,10 @@ struct ldrm_client {
     bool window, dirty;
     struct ciuki_drm_present front;
     struct drm_gem_object *frame;
+    /* fx-r300 c24: the file is the primary node's, authenticated by the
+     * owner's display server (ld_open's DRI2 path), so it may open the new
+     * names a re-queried layout gives (drm_gem_open_ioctl is DRM_AUTH). */
+    bool primary;
 };
 
 /* uapi drm.h (v6.1.100): DRM_IOCTL_GEM_CLOSE = DRM_IOW(0x09, struct
@@ -426,10 +430,49 @@ static int ld_open(struct render3d_service *s, const struct ciuki_w32_render3d_a
     c->lease = *info;
     c->window = s->window_open;
     /* Render clients are authenticated by the render node. linuxdrm_open
-     * falls back to primary only for drivers without DRIVER_RENDER. */
-    e = linuxdrm_open(o->device, 0, 1, &c->file);
+     * falls back to primary only for drivers without DRIVER_RENDER.
+     * fx-r300 c21: a DRI2 client (the layout names a back buffer) gets a
+     * primary file its display server authenticates (adapter.h). */
+    int render = !(o->authenticate && info->back);
+    e = linuxdrm_open(o->device, 0, render, &c->file);
     if (e) { s->host.free(s->host.ctx, c); return e; }
+    if (!render && (e = o->authenticate(o->ctx, c->file))) {
+        int closed = linuxdrm_close(c->file);
+        if (closed) return closed;   /* an unwound release keeps the file (and c) */
+        s->host.free(s->host.ctx, c);
+        return e;
+    }
+    c->primary = !render;
     *priv = c;
+    return 0;
+}
+
+/* fx-r300 c24 (drm.h buffers; abi.h CIUKI_DRM_BUFFERS; design
+ * f7-family-radeon-r300.md 21.42): the owner's layout asked again for the
+ * open client, as a DRI2 client's DRI2GetBuffers after the server's
+ * DRI2InvalidateBuffers. The owner sees the request kind (it acquires as
+ * for OPEN) and the client's window-ness as at its OPEN (window_open set
+ * around the call, as drm.c sets it around an OPEN; a client request runs
+ * under drm_use, and no OPEN can run while this client exists). The new
+ * layout replaces the lease; the window's recorded picture named an
+ * invalidated buffer and is dropped. A layout naming a DRI2 back for a
+ * render-node file (ld_open would have opened the primary node for it) is
+ * refused: that file cannot open the name (the client reopens). */
+static int ld_buffers(void *priv, const struct ciuki_w32_render3d_args *a, struct ciuki_drm_info *info)
+{
+    struct ldrm_client *c = priv;
+    const struct linuxdrm_ciuki_owner *o = c->owner;
+    struct render3d_service *s = c->service;
+    if (registered != o) return -ENODEV;
+    bool was = s->window_open;
+    s->window_open = c->window;
+    int e = o->layout(o->ctx, s, a, info);
+    s->window_open = was;
+    if (e) return e;
+    if (info->back && o->authenticate && !c->primary) return -EACCES;   /* ld_open's rule for a back */
+    c->lease = *info;
+    frame_drop(c);
+    c->dirty = false;
     return 0;
 }
 
@@ -556,4 +599,5 @@ const struct drm_driver linuxdrm_ciuki_driver = {
     .present_window = ld_present_window,   /* fx-gpuhist round 24 */
     .control_ref = ld_control_ref,
     .control_out = ld_control_out,
+    .buffers = ld_buffers,   /* fx-r300 c24 */
 };

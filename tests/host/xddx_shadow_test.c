@@ -10,6 +10,11 @@
 static struct xddx instance;
 static unsigned live, allocations, refuse, reports, destroys, parent_calls, close_calls, windows;
 static unsigned chunk = 12, fail_at, failure;
+static unsigned begins, ends, access_failure;
+static Bool begin_access(ScreenPtr screen)
+{ assert(screen && !instance.fault); begins++; return access_failure != 1; }
+static void end_access(ScreenPtr screen)
+{ assert(screen); ends++; if (access_failure == 2) instance.fault = "end_access_failed"; }
 static CARD32 source[7 * 20], target[7 * 20];
 static int stride;
 static void *allocate(void *ctx, unsigned long bytes)
@@ -141,10 +146,24 @@ int main(void)
     }
     pixmap.devKind = stride = 76; pixmap.drawable.bitsPerPixel = 32; chunk = 4;
     assert(shadowAdd(&screen, &pixmap, shadowUpdatePackedWeak(), window, 1, target));
+    assert(!xddx_shadow_set_access(&screen, begin_access, NULL));
+    assert(xddx_shadow_set_access(&screen, begin_access, end_access));
+    assert(!xddx_shadow_set_access(&screen, begin_access, end_access));
+    notify(&pixmap, (BoxRec){0, 0, 19, 7});
+    unsigned copied = windows;
+    access_failure = 1;
+    assert(!xddx_shadow_flush(&screen) && begins == 1 && !ends && windows == copied && instance.fault);
+    instance.fault = NULL; access_failure = 2;
+    assert(!xddx_shadow_flush(&screen) && begins == 2 && ends == 1 && windows > copied && instance.fault);
+    instance.fault = NULL; access_failure = 0;
+    assert(xddx_shadow_flush(&screen) && begins == 3 && ends == 2);
+    assert(xddx_shadow_flush(&screen) && begins == 3 && ends == 2); /* clean damage does not map */
     for (failure = 0; failure < 8; failure++) {
         notify(&pixmap, (BoxRec){0, 0, 19, 7});
         fail_at = windows + 2; unsigned calls = windows;
+        unsigned before_end = ends;
         assert(!xddx_shadow_flush(&screen) && instance.fault && windows == calls + 2);
+        assert(ends == before_end + 1); /* mapped view unwinds even after a copy fault */
         assert(screen.shadow_private && live == held && rectangles(shadowGetBuf(&screen)->pDamage) == 1);
         calls = windows; assert(!xddx_shadow_flush(&screen) && windows == calls);
         instance.fault = NULL; fail_at = 0; assert(xddx_shadow_flush(&screen));

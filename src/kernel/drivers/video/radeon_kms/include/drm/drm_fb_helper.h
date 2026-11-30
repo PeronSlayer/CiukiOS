@@ -1,1 +1,2 @@
-#include "../ciuki_radeon_kms_ldrm.h"
+/* SPDX-License-Identifier: GPL-2.0-only */
+#include_next <drm/drm_fb_helper.h>

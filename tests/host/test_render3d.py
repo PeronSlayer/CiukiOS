@@ -416,7 +416,9 @@ class RenderTests(unittest.TestCase):
             # historical DRI owners' backends, still unqualified.
             'riva128': 'R3D_UNQUALIFIED',
             'nv2d': 'R3D_UNQUALIFIED',
-            'trident': 'R3D_NOT_IMPLEMENTED',
+            # fx-tridentxp round 3 (merged in fx-gpumerge round 2): every Trident 3D chip reaches the one
+            # Trident owner through the DRM transport; registered, still unqualified (trident/driver.c).
+            'trident': 'R3D_UNQUALIFIED',
             's3virge': 'R3D_UNQUALIFIED',
         }
         expected=set(status)
@@ -430,6 +432,7 @@ class RenderTests(unittest.TestCase):
             'unichrome': 'uc3d_backend',
             'rage128': 'r1283d_backend',
             'nv2d': 'family_backend',  # runtime architecture dispatch to classic or NV30 DRM
+            'trident': 'trident_3d_backend',
         }
         found=set()
         for folder in expected:
@@ -526,6 +529,13 @@ class RenderTests(unittest.TestCase):
             if rel.startswith(tuple('src/kernel/drivers/video/'+d for d in
                                     ('radeon2d/mesa/','nv2d/mesa/','tdfx/linux/','mach64/mesa/','intel2d/i915/'))): continue
             if rel.startswith('src/kernel/drivers/video/linuxdrm/') and rel.rsplit('/',1)[1] not in ('adapter.c','kernel.c'): continue
+            # fx-gpumerge round 3: the nouveau DDX port (nv2d/ddx/) builds only with its recipe's
+            # include paths (nv2d/ddx/build.py, the DDX's ciuki/config.h); test_nouveau_ddx.py and
+            # the NVIDIA.CKM family build (test_kmod_build.py) compile it so.
+            if rel.startswith('src/kernel/drivers/video/nv2d/ddx/'): continue
+            # fx-r300: the staged Linux radeon KMS module (radeon_kms/) includes the pinned Linux units
+            # through its recipe's paths; test_radeon_kms.py's kernel tier compiles it so.
+            if rel.startswith('src/kernel/drivers/video/radeon_kms/'): continue
             obj=OUT/(rel.removeprefix('src/kernel/').replace('/','_')+'.o')
             extra=[]
             if rel.startswith('src/kernel/drivers/video/xddx/'):

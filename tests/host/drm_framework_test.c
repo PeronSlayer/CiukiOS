@@ -153,7 +153,8 @@ static int wait_op(void *p,struct ciuki_drm_wait_vblank *w) {
 }
 static void wait_vblank_tests(void) {
     struct model m={.qualified=true};
-    struct drm_driver d={1,open_device,close_device,control,transfer,present,NULL,NULL,NULL,NULL,NULL,NULL,NULL};
+    struct drm_driver d={.id = 1, .open = open_device, .close = close_device, .control = control,
+        .transfer = transfer, .present = present};
     const struct render3d_backend b={.drm=&d,.qualified=qualified,.reserve=reserve,.unreserve=unreserve};
     struct render3d_service *s=calloc(1,sizeof(*s)); assert(s);
     s->backend=&b; s->device=&m; s->generation=7; s->admission=true;
@@ -205,7 +206,8 @@ static int ages_op(void *p,struct ciuki_drm_ages *g) {
 }
 static void ages_tests(void) {
     struct model m={.qualified=true};
-    struct drm_driver d={1,open_device,close_device,control,transfer,present,NULL,NULL,NULL,NULL,NULL,NULL,NULL};
+    struct drm_driver d={.id = 1, .open = open_device, .close = close_device, .control = control,
+        .transfer = transfer, .present = present};
     const struct render3d_backend b={.drm=&d,.qualified=qualified,.reserve=reserve,.unreserve=unreserve};
     struct render3d_service *s=calloc(1,sizeof(*s)); assert(s);
     s->backend=&b; s->device=&m; s->generation=7; s->admission=true;
@@ -256,7 +258,8 @@ static int clip_hook(void *p,const struct render3d_window *w) {
 }
 static void window_clip_tests(void) {
     struct model m={.qualified=true};
-    struct drm_driver d={1,window_open_device,close_device,control,transfer,present,NULL,NULL,NULL,NULL,NULL,NULL,NULL};
+    struct drm_driver d={.id = 1, .open = window_open_device, .close = close_device, .control = control,
+        .transfer = transfer, .present = present};
     struct render3d_backend b={.drm=&d,.qualified=qualified,.reserve=reserve,.unreserve=unreserve};
     struct render3d_service *s=calloc(1,sizeof(*s)); assert(s);
     s->backend=&b; s->device=&m; s->generation=7; s->admission=true;
@@ -308,7 +311,8 @@ int main(void) {
     ages_tests();
     wait_vblank_tests();
     struct model m={.qualified=true};
-    struct drm_driver driver={1,open_device,close_device,control,transfer,present,NULL,NULL,NULL /* fx-glwindow present_window */,NULL /* fx-q3cpu control_ref */,NULL /* fx-q3cpu round 5 control_out */,NULL /* fx-legacydrm wait_vblank */, NULL /* fx-legacydrm round 5 ages */};
+    struct drm_driver driver={.id = 1, .open = open_device, .close = close_device, .control = control,
+        .transfer = transfer, .present = present};
     const struct render3d_backend backend={.drm=&driver,.qualified=qualified,.reserve=reserve,.unreserve=unreserve};
     struct render3d_service *s=calloc(1,sizeof(*s)); assert(s);
     s->backend=&backend; s->device=&m; s->generation=7; s->admission=true;

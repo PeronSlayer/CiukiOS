@@ -11,6 +11,24 @@ extends that vocabulary, using checked services, `xddx_crtc_mode` resolved
 timings, standard VGA (`vga_mode.c`, `vgahw.c`), options (`services.c`),
 resource ownership (`resources.c`) and DRI1 lifecycle (`dri1.c`).
 
+`dri.c` keeps `DRIScreenInit`'s refusal and supplies the DRI1 module's
+other entry points as xorg-server 1.7.7 behaves without a DRI1 screen
+private: context 0, no SAREA, lock/unlock/close without effect, and the
+GLX `GlxSetVisualConfigs` compatibility stub. `DRIFinishScreenInit` and
+`DRIGetDeviceInfo` dereference the private unchecked upstream. Here they
+latch the `dri1_screen_absent` fault and return FALSE without writing any
+output (deviation, f7-family-radeon-r300.md 21.21). `xf86LoaderCheckSymbol`
+still reports GLX and the DRM library absent.
+
+`server.c` keeps 1.7.7's ramdac screen record (`struct xddx_ramdac`) for
+the platform sprite: `xddx_cursor_set` is `xf86CursorSetCursor` with a
+retained CurrentCursor, `xf86ForceHWCursor` replays it as upstream, and the
+optional `sprite` service is told when the platform must draw the cursor.
+`xddx_leave` runs LeaveVT on its own fault record (`fault_hold`), so a
+LeaveVT failure after an earlier quiesce fault keeps the VT.
+`xddx_unbound_symbol` is the bounded outcome of a reference the 1.7.7
+`RTLD_LAZY` loader would leave unbound (f7-family-radeon-r300.md 21.22).
+
 `fbman.c` supplies qualified pinned offscreen areas
 and framebuffer-cached mono patterns (`driver_offscreen`, false by default);
 the i740 fixture qualifies the new path. Reservations share the linear

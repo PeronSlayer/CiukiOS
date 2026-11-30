@@ -173,5 +173,12 @@ struct xddx_services {
      * is negative errno; unmap/close failures retain the lease for retry. */
     const struct xddx_drm_ops *drm;
     void *drm_ctx;
+    /* Optional (f7-family-radeon-r300 21.22): misprite's SetCursor for the
+     * platform's software cursor (ramdac/xf86Cursor.c:296-374, 405-435,
+     * xorg-server 1.7.7): true when the platform must draw the current
+     * cursor (xddx_cursor_set), false when the hardware took it over (a
+     * forced hardware cursor). Called on the display worker inside the
+     * server entry that changed it; must not reenter the server. */
+    void (*sprite)(void *, bool software);
 };
 #endif

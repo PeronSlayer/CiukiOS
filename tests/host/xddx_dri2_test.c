@@ -1,5 +1,8 @@
 /* Native DRM/DRI2/CopyArea lifetime and fault tests. This fixture models
- * provider callbacks; it is not NVIDIA GPU acceptance evidence.
+ * provider callbacks; it is not NVIDIA GPU acceptance evidence. fx-gpumerge
+ * round 3: the server's one event loop (xddx_dispatch), one DRI2 (dri2.c)
+ * and one EXA storage (exa_pixmaps.c, upstream exa_mixed: pixmaps migrate
+ * to driver BOs on demand); the EXA flags follow nouveau_exa.c 368-401.
  * SPDX-License-Identifier: MIT */
 #include "xddx_objects.h"
 #include "xddx_dri.h"
@@ -84,6 +87,17 @@ static void copy(PixmapPtr p,int sx,int sy,int dx,int dy,int w,int h)
         (char*)bo(copy_source)->bits+(sy+y)*copy_source->devKind+sx*4,w*4);
 }
 static void wait_marker(ScreenPtr screen,int marker) { (void)screen;(void)marker; }
+/* nouveau_exa_upload_to_screen / download_from_screen over the model BO. */
+static Bool upload(PixmapPtr p,int x,int y,int w,int h,char *src,int pitch)
+{
+    for(int row=0;row<h;row++)memcpy((char*)bo(p)->bits+(y+row)*bo(p)->pitch+x*4,src+row*pitch,(size_t)w*4);
+    return TRUE;
+}
+static Bool download(PixmapPtr p,int x,int y,int w,int h,char *dst,int pitch)
+{
+    for(int row=0;row<h;row++)memcpy(dst+row*pitch,(char*)bo(p)->bits+(y+row)*bo(p)->pitch+x*4,(size_t)w*4);
+    return TRUE;
+}
 static int sync_bo(PixmapPtr p) { assert(bo(p));syncs++;return fence_error?-110:0; }
 static const struct xddx_hooks hooks={.sync_pixmap=sync_bo};
 static const struct xddx_driver driver={.hooks=&hooks};
@@ -99,8 +113,13 @@ static DRI2BufferPtr create_buffer(DrawablePtr d,unsigned attachment,unsigned fo
 }
 static void destroy_buffer(DrawablePtr d,DRI2BufferPtr base)
 { struct buffer *b=(void*)base;assert(buffers_live);buffers_live--;assert(d->pScreen->DestroyPixmap(b->pixmap));xfree(b); }
+static unsigned region_copies;
+static DRI2BufferPtr copied_to,copied_from;
 static void copy_region(DrawablePtr d,RegionPtr r,DRI2BufferPtr dst,DRI2BufferPtr src)
-{ (void)d;(void)r;(void)dst;(void)src; }
+{
+    (void)d;region_copies++;copied_to=dst;copied_from=src;
+    assert(r && REGION_EXTENTS(d->pScreen,r)->x2==d->width && REGION_EXTENTS(d->pScreen,r)->y2==d->height);
+}
 static Bool schedule(ClientPtr c,DrawablePtr d,DRI2BufferPtr front,DRI2BufferPtr back,CARD64 *target,
                       CARD64 divisor,CARD64 remainder,DRI2SwapEventPtr cb,void *data)
 {
@@ -113,6 +132,9 @@ static Bool wait_msc(ClientPtr c,DrawablePtr d,CARD64 t,CARD64 divisor,CARD64 re
 { (void)divisor;(void)remainder;DRI2WaitMSCComplete(c,d,t,0,0);return TRUE; }
 static ClientRec client, stranger;
 static DrawablePtr registered_draw;
+static unsigned blits;
+static void blitted(ClientPtr c,void *data,int type,CARD64 ust,CARD64 msc,CARD64 sbc)
+{ assert(c==&client && data==&blits && type==DRI2_BLIT_COMPLETE && !ust && msc==7 && sbc==1);blits++; }
 static void completed(ClientPtr c,void *data,int type,CARD64 ust,CARD64 msc,CARD64 sbc)
 {
     assert(c==&client && data==&callbacks && type==DRI2_BLIT_COMPLETE && ust==2000005 && msc==10 && sbc==1);
@@ -163,16 +185,18 @@ int main(void)
     owner.fault=NULL; /* isolated stopped event fixture */
     assert(!drmHandleEvent(fd,&events));
     assert(RegisterBlockAndWakeupHandlers(event_block,event_wake,&event_blocks));
-    assert(!xddx_events_dispatch() && event_blocks==1 && !event_wakes);
-    assert(!xddx_events_dispatch() && event_blocks==1 && !owner.event_handlers);
+    assert(!xddx_dispatch(&owner) && event_blocks==1 && !event_wakes);
+    assert(!xddx_dispatch(&owner) && event_blocks==1 && !owner.event_handlers);
     ExaDriverRec exa={.exa_major=EXA_VERSION_MAJOR,.exa_minor=EXA_VERSION_MINOR,
-        .flags=EXA_HANDLES_PIXMAPS|EXA_MIXED_PIXMAPS,.pixmapOffsetAlign=256,.pixmapPitchAlign=64,
+        .flags=EXA_OFFSCREEN_PIXMAPS|EXA_HANDLES_PIXMAPS|EXA_MIXED_PIXMAPS,.pixmapOffsetAlign=256,.pixmapPitchAlign=64,
         .maxX=4096,.maxY=4096,.CreatePixmap2=create_bo,.DestroyPixmap=destroy_bo,.PixmapIsOffscreen=offscreen,
         .PrepareAccess=prepare_access,.FinishAccess=finish_access,.PrepareSolid=prepare_solid,.Solid=solid,.DoneSolid=done,
-        .PrepareCopy=prepare_copy,.Copy=copy,.DoneCopy=done,.WaitMarker=wait_marker};
+        .PrepareCopy=prepare_copy,.Copy=copy,.DoneCopy=done,.WaitMarker=wait_marker,
+        .UploadToScreen=upload,.DownloadFromScreen=download};
     assert(exaDriverInit(&s->screen,&exa));
     struct bo *frontbo=bo(&s->screen.pixmap);frontbo->pitch=128;frontbo->height=16;frontbo->bits=xcalloc(16,128);
     PixmapPtr a=s->screen.CreatePixmap(&s->screen,16,8,24,0),b=s->screen.CreatePixmap(&s->screen,16,8,24,0);assert(a && b);
+    exaMoveInPixmap(a);exaMoveInPixmap(b);assert(bo(a) && bo(b) && !owner.fault);
     for(unsigned i=0;i<128;i++)bo(a)->bits[i]=i+0x100;
     GCPtr gc=GetScratchGC(24,&s->screen);assert(gc && gc->ops->CopyArea);
     BoxRec box={2,1,11,6};RegionPtr clip=REGION_CREATE(&s->screen,&box,1);assert(clip);
@@ -183,8 +207,10 @@ int main(void)
     gc->ops->CopyArea(&a->drawable,&b->drawable,gc,0,0,16,8,0,0);assert(!owner.fault && bo(b)->bits[18]==bo(a)->bits[18]);
     assert(!a->devPrivate.ptr && !b->devPrivate.ptr);FreeScratchGC(gc);accelerated=1;
     refuse_bo=1;PixmapPtr cpu=s->screen.CreatePixmap(&s->screen,8,4,24,0);
-    assert(cpu && cpu->devPrivate.ptr && !bo(cpu));
+    assert(cpu && !bo(cpu));exaMoveInPixmap(cpu);assert(!bo(cpu)); /* declined: stays in system memory */
+    assert(xddx_exa_prepare_access(cpu,EXA_PREPARE_DEST) && cpu->devPrivate.ptr);
     for(unsigned row=0;row<4;row++)for(unsigned x=0;x<8;x++)((uint32_t*)((char*)cpu->devPrivate.ptr+row*cpu->devKind))[x]=row*8+x;
+    exaFinishAccess(&cpu->drawable,EXA_PREPARE_DEST);
     refuse_bo=0;exaMoveInPixmap(cpu);assert(bo(cpu) && !cpu->devPrivate.ptr && bo(cpu)->bits[bo(cpu)->pitch/4+3]==11);
     assert(s->screen.DestroyPixmap(cpu));
     XF86ImageRec image={.id=0x32595559};DevUnion port={.ptr=&xv_calls};
@@ -221,6 +247,25 @@ int main(void)
     owner.state=XDDX_AWAY;assert(xddx_dri2_destroy(registered_draw,&client)==-16);owner.state=XDDX_ACTIVE;
     assert(!xddx_dri2_busy(&s->screen) && !xddx_dri2_destroy(registered_draw,&client) && !buffers_live);
     DRI2CloseScreen(&s->screen);assert(!s->dri2);
+    /* fx-gpumerge round 3: a version-3 record (no scheduler; ATI 6.14.6 on
+     * this server) is accepted as xorg-server 1.9.0 DRI2ScreenInit accepts
+     * it, and its swap is the 1.9.0 DRI2SwapBuffers blit: CopyRegion of the
+     * whole drawable front <- back, then DRI2SwapComplete(BLIT). */
+    DRI2InfoRec v3={.version=3,.fd=fd,.driverName="nouveau",.deviceName="/dev/dri/card0",
+        .CreateBuffer=create_buffer,.DestroyBuffer=destroy_buffer,.CopyRegion=copy_region,
+        .ScheduleSwap=schedule /* ignored below version 4 */};
+    assert(DRI2ScreenInit(&s->screen,&v3));
+    int major=0,minor=0;DRI2Version(&major,&minor);assert(major==1 && minor==1);
+    assert(!xddx_dri2_create(registered_draw,&client));
+    assert(!xddx_dri2_buffers(registered_draw,&client,attachments,formats,2,buffers) && buffers_live==2);
+    target=7;deferred=1;
+    assert(!xddx_dri2_swap(registered_draw,&client,0,1,&target,0,0,blitted,&blits));
+    assert(region_copies==1 && copied_to==buffers[0] && copied_from==buffers[1] && blits==1 && !xddx_dri2_busy(&s->screen));
+    deferred=0;
+    assert(!xddx_dri2_destroy(registered_draw,&client) && !buffers_live);
+    DRI2CloseScreen(&s->screen);assert(!s->dri2);
+    /* A partial version-4 scheduler is refused (the three callbacks together). */
+    DRI2InfoRec partial=info;partial.GetMSC=NULL;assert(!DRI2ScreenInit(&s->screen,&partial) && !s->dri2);
     assert(!xddx_exa_copy_pixmaps(a,b,0,0,0,0,16,8,GXcopy,~0u));fence_error=1;
     assert(xddx_exa_copy_pixmaps(a,b,0,0,0,0,16,8,GXcopy,~0u)==-5 && owner.fault && s->exa_sync_failed);
     assert(!s->screen.DestroyPixmap(a));owner.fault=NULL;s->exa_sync_failed=false;fence_error=0;

@@ -76,6 +76,10 @@ enum xddx_state xddx_state(const struct xddx *);
  * depth (nothing was written). -ETIMEDOUT: the engine did not answer; the
  * fault is latched and the caller must stop using the engine. */
 int xddx_sync(struct xddx *);
+/* One nonblocking event/timer turn on the serialized display worker.
+ * Requires ACTIVE VT ownership and no CPU pixmap access. Returns the number
+ * of ready native descriptors or negative errno; never sleeps or owns IRQs. */
+int xddx_dispatch(struct xddx *);
 /* Serialized by the single display/DRM owner. Handoff flushes 2D; handback
  * requires gpu_quiesce's bounded stop proof and the driver's original ring
  * refresh. Refusal retains ownership/backing; never call Mesa concurrently.
@@ -112,6 +116,26 @@ int xddx_cursor_use(struct xddx *, unsigned hot_x, unsigned hot_y);
 int xddx_cursor_argb(struct xddx *, unsigned width, unsigned height, unsigned hot_x, unsigned hot_y,
                      const uint32_t *argb);
 int xddx_cursor_colors(struct xddx *, uint32_t bg, uint32_t fg);
+/* f7-family-radeon-r300 21.22. The platform sprite's cursor, as
+ * xf86CursorSetCursor (ramdac/xf86Cursor.c:296-374, xorg-server 1.7.7)
+ * receives it: the server retains a copy as CurrentCursor and decides as
+ * upstream (ForceHWCursorCount, or the driver's UseHWCursor /
+ * UseHWCursorARGB and its maximum size, only while the VT is held). Mono:
+ * source/mask in xddx_cursor_image's 64 x 8 byte format; ARGB: argb (rows
+ * top to bottom, at most XDDX_RAMDAC_ARGB_MAX square; source/mask may also
+ * be given, for a driver without LoadCursorARGB). x, y: top-left, as
+ * xddx_cursor_move. NULL removes the cursor. 0: the hardware shows it;
+ * -EOPNOTSUPP: the platform draws it (SWCursor). The services' optional
+ * sprite callback is told of every SWCursor change, also those of
+ * xf86ForceHWCursor; xddx_cursor_software reads it at any time. */
+struct xddx_cursor_def {
+    unsigned width, height, hot_x, hot_y;
+    const uint8_t *source, *mask;
+    const uint32_t *argb;
+    uint32_t bg, fg;
+};
+int xddx_cursor_set(struct xddx *, const struct xddx_cursor_def *, int x, int y);
+bool xddx_cursor_software(const struct xddx *);
 int xddx_cursor_move(struct xddx *, int x, int y);
 int xddx_cursor_show(struct xddx *, bool);
 /* 0 on, 1 standby, 2 suspend, 3 off (DPMSMode*). */

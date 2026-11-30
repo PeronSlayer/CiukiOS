@@ -11,6 +11,7 @@ static ScrnInfoRec scrn;
 static DevUnion privates[8];
 static int live, allocations, fail;
 static unsigned loads[2], hides[2], shows[2], colors[2], moves[2];
+static Bool fail_upload;
 static int position[2][2];
 static CARD32 uploaded[2][4096];
 static unsigned char source[512],mask[512];
@@ -27,6 +28,7 @@ static void move(xf86CrtcPtr c,int x,int y)
 static void load(xf86CrtcPtr c,CARD32 *image)
 {
     unsigned n=(uintptr_t)c->driver_private;loads[n]++;
+    if (fail_upload) { port.fault = "cursor_upload_failed"; return; }
     xf86CursorInfoPtr info=port.screens[0].cursor;
     memcpy(uploaded[n],image,(unsigned)info->MaxWidth*(unsigned)info->MaxHeight*4);
 }
@@ -61,7 +63,7 @@ int main(void)
     }
     xf86CrtcFuncsRec broken=argb_funcs;broken.hide_cursor=NULL;a->funcs=&broken;
     assert(!xf86_cursors_init(&screen->screen,64,64,0) && live==before);a->funcs=&argb_funcs;
-    a->rotation=RR_Rotate_90;assert(!xf86_cursors_init(&screen->screen,64,64,0));a->rotation=RR_Rotate_0;
+    a->rotation=RR_Rotate_90|RR_Rotate_0;assert(!xf86_cursors_init(&screen->screen,64,64,0));a->rotation=RR_Rotate_0;
     /* Both release cursor geometries and every format the presenter realizes.
      * Pattern crosses 16/32-bit boundaries and ends at the last pixel/row. */
     const int formats[]={0,HARDWARE_CURSOR_SOURCE_MASK_INTERLEAVE_1,HARDWARE_CURSOR_SOURCE_MASK_INTERLEAVE_16,
@@ -106,7 +108,10 @@ int main(void)
     assert(!uploaded[0][3] && !uploaded[0][128] && !uploaded[0][4095]);
     memset(image,0,sizeof(image));assert(!xddx_cursor_show(&port,true));clear_counts();
     xf86_reload_cursors(&screen->screen);assert(loads[0]==1 && uploaded[0][0]==0x80010203);
-    a->rotation=RR_Rotate_90;assert(xddx_cursor_argb(&port,3,2,0,0,image));a->rotation=RR_Rotate_0;
+    clear_counts(); fail_upload = TRUE;
+    assert(xddx_cursor_argb(&port,3,2,1,1,image) < 0 && port.fault && !shows[0] && !shows[1]);
+    port.fault = NULL; fail_upload = FALSE;
+    a->rotation=0;assert(xddx_cursor_argb(&port,3,2,0,0,image));a->rotation=RR_Rotate_0;
     xf86_cursors_fini(&screen->screen);
 #endif
     /* Preserve native mono callback routing for the earlier ports. */

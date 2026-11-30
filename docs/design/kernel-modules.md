@@ -3315,7 +3315,7 @@ One module per family; each provider is the family's existing
 | `MATROX.CKM` | `matrox` | the mga DDX port |
 | `MACH64.CKM` | `mach64` | the mach64 DDX port, the DRI1 `mach64_dri1.o` |
 | `RAGE128.CKM` | `rage128` | the r128 DDX port |
-| `RADEON.CKM` | `radeon2d` | the DRI1 `radeon_dri1.o`, the R300/R4xx KMS staged object |
+| `RADEON.CKM` | `radeon2d` | the DRI1 `radeon_dri1.o`, the R300/R4xx KMS staged object; since fx-r300 continuation 18 the ATI 6.14.6 KMS DDX port (`radeon2d/build.py`, text 959,272 / data 37,432 / bss 1,884 bytes, its libdrm transport resolved inside the module; no size budget, lead decision 2026-11-28) |
 | `NVIDIA.CKM` | `nv2d` | the nouveau v3.3 `nouveau_drm.o`; the 6.1.100 port only with `NOUVEAU61_LINK` |
 | `SIS.CKM` | `sis300`, `sis315` | the SiS DDX port |
 | `UNICHROM.CKM` | `unichrome` | — |

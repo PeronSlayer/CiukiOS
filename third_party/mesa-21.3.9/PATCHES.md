@@ -68,6 +68,14 @@ are gone), and a 24-byte leak per pre-R500 context
 `r300_destroy_context` never frees; suppressed by name in
 `tests/host/test_gallium_r300.py`).
 
+fx-r300 Round 11 (2026-11-27), glue only: the CPU fallback's r300 present
+flush submits its staging-object blit without a duplicate client fence_finish.
+Kernel PRESENT already waits for the source's reservation writers and applies
+the bounded reset policy before reading it. Linear GTT staging is retained
+until an operational ATI DDX provider can consume VRAM back buffers. The
+legacy direct-scanout client's wait remains pending that provider and its
+binding previous-front throttle. No upstream Mesa or winsys byte changes.
+
 fx-r300 Round 9 (2026-11-26), glue only: the extra ACCEL_WORKING2 screen
 gate in `sdk/gallium/r300.c` is removed (D-G3); the DDX keeps its upstream
 check. `cg_drm_open` already owns its display copy (D-G6), so r300's redundant

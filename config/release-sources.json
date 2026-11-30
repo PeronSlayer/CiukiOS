@@ -126,7 +126,7 @@
     "nsis": {"licence": "zlib/libpng", "shipped": "no", "reason": "host installer fixtures (scripts/win32/installer_fixture.py); not a guest payload"},
     "parted-fatresize": {"licence": "GPL-3.0-or-later (GNU parted 3.6 FAT resizer)", "shipped": "binary", "in": ["VMM.ELF FAT resize"], "source": "CIUKIOS.TXZ",
                          "notices": ["third_party/parted-fatresize/NOTICE", "third_party/parted-fatresize/COPYING"]},
-    "pixman": {"licence": "MIT", "shipped": "binary", "in": ["desktop compositor", "NetSurf"], "source": "CIUKIOS.TXZ",
+    "pixman": {"licence": "MIT", "shipped": "binary", "in": ["desktop compositor", "NetSurf", "VMM.ELF shared XDDX Render compositor (fbComposite, fx-r300 continuation 20)"], "source": "CIUKIOS.TXZ",
                "notices": ["third_party/pixman/COPYING"]},
     "pl_mpeg": {"licence": "MIT", "shipped": "binary", "in": ["Win32 ActiveMovie"], "source": "CIUKIOS.TXZ",
                 "notices": ["third_party/pl_mpeg/LICENSE"]},

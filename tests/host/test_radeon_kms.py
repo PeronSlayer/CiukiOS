@@ -27,7 +27,10 @@
    the three recorded r300 streams relocated as r300_cs_parse does and
    rendered, pixels checked against the GL scenes and the decoded clear.
 --ubsan selects the UBSan-only tier; --compile-only stops after step 2;
---skip-h1 runs every tier except the i386 host adapter (step 3)."""
+--skip-h1 runs every tier except the i386 host adapter (step 3).
+--gallium-ddx additionally builds/loads the real LP64 Gallium host module
+into a separate LP64 instance of the module/DDX model. It preserves the
+official ILP32 tier and does not replace its process-mapping/H1 oracle."""
 from pathlib import Path
 import hashlib
 import os
@@ -268,7 +271,7 @@ def kernel_tier():
     video = ROOT / "src/kernel/drivers/video"
     peers = []
     for rel in ("radeon2d/driver.c", "radeon2d/engine.c", "radeon2d/cursor.c", "radeon2d/kms_host.c",
-                "radeon2d/kms_vram.c", "linuxdrm/adapter.c", "linuxdrm/kernel.c",
+                "radeon2d/kms_vram.c", "radeon2d/kms_front.c", "linuxdrm/adapter.c", "linuxdrm/kernel.c",
                 # gpuplat round 6: the kernel platform's interrupt route and
                 # firmware hook (N6), linked with it
                 "linuxdrm/irq_kernel.c", "linuxdrm/firmware_kernel.c",
@@ -310,6 +313,7 @@ def kernel_tier():
     radeon = [m for m in build["MODULES"] if m["name"] == "RADEON.CKM"]
     assert len(radeon) == 1 and "radeon_kms" in radeon[0].get("prebuilt", ()), radeon
     assert "drivers/video/radeon2d/kms_host.c" in radeon[0]["sources"], radeon
+    assert radeon[0]["sources"].count("drivers/video/radeon2d/kms_front.c") == 1, radeon
     print(f"link dry run: staged object (text/data/bss {'/'.join(map(str, shared['sizes']))}, large statics "
           f"{shared['large']}) against {len(peers)} kernel files of radeon2d and the layer: no name defined twice; "
           f"{len(weak_refs)} weak references of radeon2d into the module all defined by it "
@@ -373,9 +377,146 @@ def radeon_host_objects(hdir, common):
     return objects, linux
 
 
-def host_tier():
-    common = host_common()
-    hdir = out / "host"
+def native_ddx_objects(hdir, common, peers):
+    """Real native libdrm transport, linked with the actual module below.
+    One shared X server; no duplicated included-C or driver library.
+    Only the same upstream sanitizer exceptions as test_radeon_ddx.py.
+    """
+    ddx = runpy.run_path(str(ROOT / "src/kernel/drivers/video/radeon2d/ddx_build.py"))
+    shared = ddx["XDDX"]
+    vendor = ddx["DDX"]
+    libdrm = ROOT / "third_party/libdrm-2.4.110"
+    sources = [*shared["server_sources"](), vendor / "ciuki/radeon_drm.c",
+               vendor / "ciuki/gen/libdrm_mode.c",
+               vendor / "ciuki/gen/libdrm_legacy.c",
+               vendor / "ciuki/radeon_wait.c",
+               vendor / "ciuki/radeon_present.c", vendor / "ciuki/radeon_shadow.c", vendor / "ciuki/gen/radeon_kms.c",
+               vendor / "ciuki/gen/radeon_accel.c",
+               vendor / "upstream/src/radeon_vbo.c",
+               *ddx["libdrm_kms_sources"](),
+               ROOT / "tests/host/radeon_kms_ddx_libdrm_test.c"]
+    objects = []
+    definitions = {}
+    for peer in peers:
+        for line in nm(peer, '-g', '--defined-only'):
+            fields = line.split()
+            if len(fields) == 3 and fields[1].upper() not in {'W', 'V', 'C'}:
+                definitions[fields[2]] = str(peer)
+    server_sources = set(shared["server_sources"]())
+    for index, source in enumerate(sources):
+        obj = hdir / f"ddx-native-{index}.o"
+        is_server = source in server_sources
+        upstream = bool({"gen", "upstream", "xorg-server-headers", "libdrm-2.4.110"} & set(source.parts))
+        exempt = ["-fno-sanitize=undefined"] if upstream and source.name not in (
+            "native_regions.c", "native_region16.c", "native_xvclip.c") else []
+        flags = shared["server_flags"](32768) if is_server else ddx["flags"](32768, kms=True)
+        includes = shared["server_includes"](False) if is_server else ddx["includes"](False, kms=True)
+        if source.name == "radeon_kms_ddx_libdrm_test.c":
+            includes = [*includes, "-I", PORT]
+        try:
+            run(["clang", *common, *exempt, "-ffp-contract=off", "-ffunction-sections", "-fdata-sections",
+                 *flags, *includes, "-c", source, "-o", obj], capture_output=True, text=True)
+        except subprocess.CalledProcessError as error:
+            print(error.stderr, file=sys.stderr)
+            raise
+        for line in nm(obj, "-g", "--defined-only"):
+            fields = line.split()
+            if len(fields) != 3 or fields[1].upper() in {"W", "V", "C"} or fields[2].startswith("__asan_"):
+                continue
+            assert fields[2] not in definitions, (fields[2], definitions.get(fields[2]), str(source))
+            definitions[fields[2]] = str(source)
+        objects.append(obj)
+    print(f"native DDX libdrm: {len(objects)} objects, raw nm has no duplicate strong definitions", flush=True)
+    return objects
+
+
+def activation_ddx_object(hdir, common):
+    """Continuation 16 (design 21.23): the whole ATI 6.14.6 KMS composition
+    (radeon2d/ddx_build.py sources(kms=True): UMS, DRI1, EXA and KMS units,
+    the libdrm radeon units and the one server) with the activation fixture,
+    compiled for the host with the native DDX tier's flags and sanitizer
+    exemptions, audited for duplicate strong definitions, then combined as
+    the kernel combines a port (xddx/build.py combine): one relocatable
+    object whose only global names are rk_ddx_activation*. Its undefined
+    names are the module's eleven radeon_kms_ddx_* transport operations,
+    the host C library and the sanitizer runtime."""
+    from concurrent.futures import ThreadPoolExecutor
+    ddx = runpy.run_path(str(ROOT / "src/kernel/drivers/video/radeon2d/ddx_build.py"))
+    shared = ddx["XDDX"]
+    server_sources = set(shared["server_sources"]())
+    # Continuation 18 (design 21.29): RADEON.CKM's display-owner accel_ops
+    # (a kernel file, compiled with the kernel headers as the other radeon2d
+    # files of this tier) and its fixture, on the activated server.
+    kernel_units = {ROOT / "src/kernel/drivers/video/radeon2d/kms_ddx.c", ROOT / "tests/host/radeon_kms_ddx_ops_test.c",
+                    # Continuation 19 (design 21.30): RADEON.CKM's KMS scanout
+                    # worker and its fixture (display/fbdev service models).
+                    ROOT / "src/kernel/drivers/video/radeon2d/kms_worker.c",
+                    ROOT / "tests/host/radeon_kms_worker_test.c"}
+    # Continuation c21 (design 21.33): step 3b, ATI's R300 Composite hooks
+    # on this server (server headers, as the activation fixture).
+    fixtures = {"radeon_kms_activation_test.c", "radeon_kms_composite_test.c"}
+    sources = [*ddx["sources"](kms=True), ROOT / "tests/host/radeon_kms_activation_test.c",
+               ROOT / "tests/host/radeon_kms_composite_test.c", *sorted(kernel_units)]
+    folder = hdir / "activation"
+    folder.mkdir(exist_ok=True)
+
+    def build(item):
+        index, source = item
+        obj = folder / f"{index:03d}-{source.stem}.o"
+        is_server = source in server_sources
+        upstream = bool({"gen", "upstream", "xorg-server-headers", "libdrm-2.4.110"} & set(source.parts))
+        exempt = ["-fno-sanitize=undefined"] if upstream and source.name not in (
+            "native_regions.c", "native_region16.c", "native_xvclip.c") else []
+        flags = shared["server_flags"](32768) if is_server else ddx["flags"](32768, kms=True)
+        includes = shared["server_includes"](False) if is_server else ddx["includes"](False, kms=True)
+        if source.name in fixtures:
+            includes = [*includes, "-I", PORT]
+        if source in kernel_units:
+            exempt, flags = [], ["-std=c17", "-D__user=", "-Wall", "-Wextra", "-Werror"]
+            includes = ["-I", ROOT, "-I", ROOT / "src/kernel/include"]
+        result = subprocess.run([str(a) for a in ["clang", *common, *exempt, "-ffp-contract=off",
+                                 "-ffunction-sections", "-fdata-sections", *flags, *includes, "-c", source, "-o", obj]],
+                                capture_output=True, text=True)
+        if result.returncode:
+            sys.stderr.write(result.stderr[-6000:])
+            raise subprocess.CalledProcessError(result.returncode, str(source))
+        return obj
+
+    jobs = max(1, min(8, int(os.environ.get("GALLIUM_JOBS", "4"))))
+    with ThreadPoolExecutor(jobs) as pool:
+        objects = list(pool.map(build, enumerate(sources)))
+    definitions = {}
+    for source, obj in zip(sources, objects):
+        for line in nm(obj, "-g", "--defined-only"):
+            fields = line.split()
+            if len(fields) != 3 or fields[1].upper() in {"W", "V", "C"} or fields[2].startswith("__asan_"):
+                continue
+            assert fields[2] not in definitions, (fields[2], definitions.get(fields[2]), str(source))
+            definitions[fields[2]] = str(source)
+    combined = folder / "activation.o"
+    whole = folder / "activation.whole.o"
+    run(["ld", "-m", "elf_i386" if "-m32" in common else "elf_x86_64", "-r", "-o", whole, *objects])
+    run(["llvm-objcopy", "--wildcard", "--keep-global-symbol=rk_ddx_activation*", whole, combined])
+    whole.unlink()
+    exported = sorted(line.split()[-1] for line in nm(combined, "-g", "--defined-only")
+                      if len(line.split()) == 3 and not line.split()[-1].startswith("__"))
+    assert exported == ["rk_ddx_activation", "rk_ddx_activation_worker"], exported
+    undefined = {line.split()[-1] for line in nm(combined, "-u") if line.split()}
+    module = sorted(n for n in undefined if n.startswith("radeon_kms_"))
+    # The worker (continuation 19) also calls the provider (provider.c), the
+    # module's front state and the native front provider (kms_front.c), all
+    # RADEON.CKM objects of the same module.
+    allowed = ("radeon_kms_ddx_", "radeon_kms_provider_", "radeon_kms_front_live", "radeon_kms_native_front_access")
+    assert all(n.startswith(allowed) for n in module), module
+    print(f"ATI KMS activation composition: {len(objects)} objects, no duplicate strong definitions, "
+          f"one global entry, module imports {module}", flush=True)
+    return combined
+
+
+def host_tier(common=None):
+    common = host_common() if common is None else common
+    connected = "--gallium-ddx" in sys.argv and "-m32" not in common
+    hdir = out / ("host64-ddx" if connected else "host")
     hdir.mkdir(exist_ok=True)
     lobjs = layer_host_objects(hdir, common)
     objects, linux = radeon_host_objects(hdir, common)
@@ -389,12 +530,20 @@ def host_tier():
     run(["clang", *plain, "-I", LAYER, "-c", ROOT / "tests/host/radeon_kms_cp_test.c", "-o", test])
     model = hdir / "radeon_kms_r300_model.o"
     run(["clang", *plain, "-c", ROOT / "tests/host/radeon_kms_r300_model.c", "-o", model])
+    gallium_bridge = hdir / "radeon_kms_gallium_ddx_test.o"
+    run(["clang", *plain, "-I", ROOT / "sdk/mesa", "-I", ROOT / "sdk/gallium",
+         "-isystem", ROOT / "third_party/libdrm-2.4.110/include/drm", "-c",
+         ROOT / "tests/host/radeon_kms_gallium_ddx_test.c", "-o", gallium_bridge])
     # Round 4: the radeon2d handover owner runs the real module on the model
     # (owner tests of radeon_kms_cp_test.c, which replace round 1's
     # radeon_kms_owner_test.c fake).
     owner = hdir / "owner.o"
     run(["clang", *plain, "-DCIUKI_RADEON_KMS_OWNER_HOST", "-I", LAYER, "-c", PORT / "owner.c", "-o", owner])
     objects.append(owner)
+    # Continuation 18 (design 21.29): the module as the display's KMS provider.
+    provider = hdir / "provider.o"
+    run(["clang", *plain, "-I", LAYER, "-c", PORT / "provider.c", "-o", provider])
+    objects.append(provider)
     # Round 5 (directive item 2): radeon2d's render3d backend (a kernel file,
     # built as tests/host/test_linuxdrm.py builds adapter.c) and its host
     # glue (the kernel names it imports, plain-C wrappers for the test).
@@ -409,14 +558,64 @@ def host_tier():
     # glue over fake kernel ops.
     vram = hdir / "kms_vram.o"
     run(["clang", *kernel_host, "-std=c17", "-c", ROOT / "src/kernel/drivers/video/radeon2d/kms_vram.c", "-o", vram])
+    # fx-r300 c24 (design 21.41): the real shared DRM framework and the real
+    # Linux DRM adapter, for the end-to-end window client of
+    # radeon_kms_drm_e2e.c. The glue defines the adapter's registration
+    # names for the owner tests, so every global the adapter defines is
+    # renamed e2e_<name> (its references to the layer and drm.c stay).
+    drm_framework = hdir / "drm_framework.o"
+    run(["clang", *kernel_host, "-std=c17", "-c", ROOT / "src/kernel/drivers/video/drm/drm.c", "-o", drm_framework])
+    adapter = hdir / "linuxdrm_adapter_e2e.o"
+    run(["clang", *kernel_host, "-std=c17", "-c", ROOT / "src/kernel/drivers/video/linuxdrm/adapter.c", "-o", adapter])
+    # ASan's one-definition indicators (__odr_asan_gen_<name>) follow their
+    # variable's new name.
+    odr = "__odr_asan_gen_"
+    adapter_defs = sorted({line.split()[2] for line in nm(adapter, "-g", "--defined-only")
+                           if len(line.split()) == 3 and (line.split()[2].startswith(odr)
+                                                          or not line.split()[2].startswith("__"))})
+    assert "linuxdrm_ciuki_driver" in adapter_defs and "linuxdrm_ciuki_register" in adapter_defs, adapter_defs
+    adapter_rename = hdir / "linuxdrm_adapter_e2e.syms"
+    adapter_rename.write_text("".join(f"{name} {odr}e2e_{name[len(odr):]}\n" if name.startswith(odr) else
+                                      f"{name} e2e_{name}\n" for name in adapter_defs))
+    run(["llvm-objcopy", "--redefine-syms=" + str(adapter_rename), adapter])
+    drm_e2e = hdir / "radeon_kms_drm_e2e.o"
+    run(["clang", *kernel_host, "-std=gnu11", "-I", ROOT / "tests/host", "-c", ROOT / "tests/host/radeon_kms_drm_e2e.c",
+         "-o", drm_e2e])
+    native_front = hdir / "kms_front.o"
+    run(["clang", *kernel_host, "-std=c17", "-c", ROOT / "src/kernel/drivers/video/radeon2d/kms_front.c", "-o", native_front])
+    native_front_test = hdir / "kms_front_test.o"
+    run(["clang", *kernel_host, "-std=c17", "-I", ROOT / "tests/host", "-c",
+         ROOT / "tests/host/radeon_kms_native_front_test.c", "-o", native_front_test])
+    # The fbdev fixture and the model's existing kernel boundary each define
+    # scheduler/registry stubs. Isolate the former once, retaining only its
+    # explicit test entry; all actual BO/module/provider objects stay shared.
+    # Audit raw definitions before ld -r so neither namespace nor GC hides
+    # duplicate definitions within the included-C composition.
+    front_fixture_objects, front_definitions = [], {}
+    for index, name in enumerate(("radeon_kms_native_fbdev_test.c", "fbdev_aperture_registry.c")):
+        obj = hdir / f"native-fbdev-{index}.o"
+        run(["clang", *kernel_host, "-std=c17", "-ffunction-sections", "-fdata-sections",
+             "-c", ROOT / "tests/host" / name, "-o", obj])
+        for line in nm(obj, "-g", "--defined-only"):
+            fields = line.split()
+            if len(fields) != 3 or fields[1].upper() in {"W", "V", "C"} or fields[2].startswith("__asan_"):
+                continue
+            assert fields[2] not in front_definitions, (fields[2], name, front_definitions.get(fields[2]))
+            front_definitions[fields[2]] = name
+        front_fixture_objects.append(obj)
+    front_fixture = hdir / "native-fbdev.o"
+    run(["ld", "-m", "elf_i386" if "-m32" in common else "elf_x86_64", "-r", *front_fixture_objects, "-o", front_fixture])
+    rename = hdir / "native-fbdev-symbols.txt"
+    rename.write_text("".join(f"{name} rkfb_{name}\n" for name in sorted(front_definitions)
+                              if name != "rk_native_fbdev_test"))
+    run(["llvm-objcopy", "--redefine-syms=" + str(rename), front_fixture])
     # Linked into the binary, outside the module's symbol classification
     # (the glue uses the host C library).
     # fx-gpuhist round 26 (lead decision 2): the shared DRM framework's converted copy (drm_convert_copy,
-    # drm_frame_conversion, the pure pixel functions) is the kernel's own drm.c, its other functions collected away.
-    drm = hdir / "drm.o"
-    run(["clang", *kernel_host, "-std=c17", "-ffunction-sections", "-fdata-sections", "-c",
-         ROOT / "src/kernel/drivers/video/drm/drm.c", "-o", drm])
-    backend_objects = [backend, glue, vram, drm]
+    # drm_frame_conversion, the pure pixel functions) is the kernel's own drm.c (drm_framework above).
+    backend_objects = [backend, glue, drm_framework, adapter, drm_e2e, vram, native_front, native_front_test, front_fixture,
+                       *native_ddx_objects(hdir, common, objects + lobjs + [native_front, native_front_test, front_fixture]),
+                       activation_ddx_object(hdir, common)]
     defined, undefined = set(), set()
     for o in objects + lobjs:
         for line in nm(o):
@@ -440,11 +639,43 @@ def host_tier():
                      f'return {target}(); }}')
     stubs.write_text("\n".join(lines) + "\n")
     binary = hdir / "radeon_kms_cp_test"
-    run(["clang", *link_flags(common), "-Wl,--gc-sections", "-Wno-incompatible-library-redeclaration", "-fno-builtin", test, model, stubs,
-         *objects, *backend_objects, *lobjs, "-lm", "-o", binary])
-    run([binary, *[a for a in sys.argv[1:] if a.startswith("-t")]], cwd=ROOT, env=ENV)
-    print(f"host tier (-m32, {san}): layer {len(lobjs)} + radeon {len(objects)} objects, {len(traps)} symbols bound "
+    # clang links an i386 ASan executable with --export-dynamic (x86_64 uses
+    # the runtime's .syms dynamic list), which makes every global function a
+    # --gc-sections root: the native DDX/fbdev fixture objects' unreached
+    # definitions then demand services this executable never calls. GNU ld
+    # still exports the symbols the linked shared libraries reference (the
+    # sanitizer's malloc interposition), so the ILP32 roots match LP64's.
+    exports = ["-Wl,--no-export-dynamic"] if "-m32" in common else []
+    run(["clang", *link_flags(common), "-Wno-incompatible-library-redeclaration", "-fno-builtin", test, model, stubs,
+         *objects, *backend_objects, *lobjs, gallium_bridge, "-Wl,--gc-sections", *exports, "-lm", "-ldl", "-pthread",
+         "-o", binary])
+    runtime_env = dict(ENV)
+    runtime_env.pop("CIUKI_R300_GALLIUM_DDX_MODULE", None)
+    if connected:
+        gallium = runpy.run_path(str(ROOT / "sdk/gallium/build.py"))
+        module = gallium["build"](ROOT / "build/host" / ("gallium-r300" if ubsan else "gallium-r300-sanitize"), sanitize=not ubsan,
+                                  jobs=int(os.environ.get("GALLIUM_JOBS", "2")))
+        # The actual dynamic loader sees only the public cm boundary. The
+        # upstream libdrm/driver internals are hidden in the existing module.
+        exports = {line.split()[-1] for line in nm(module, "-D", "--defined-only") if line.split()}
+        executable = {line.split()[-1] for line in nm(binary, "-g", "--defined-only") if line.split()}
+        assert exports and all(s.startswith("cm_") for s in exports), sorted(exports)
+        assert not exports & executable, sorted(exports & executable)
+        print(f"live Gallium: nm dynamic boundary {len(exports)} cm_* exports, no duplicate executable definition PASS",
+              flush=True)
+        runtime_env["CIUKI_R300_GALLIUM_DDX_MODULE"] = str(module)
+        suppression = hdir / "gallium-r300-lsan.supp"
+        suppression.write_text("leak:r300_plug_in_stencil_ref_fallback\n")
+        runtime_env["LSAN_OPTIONS"] = "suppressions=" + str(suppression) + ":print_suppressions=1"
+    run([binary, *[a for a in sys.argv[1:] if a.startswith("-t")]], cwd=ROOT, env=runtime_env)
+    bits = "LP64 Gallium/DDX" if connected else "-m32"
+    print(f"host tier ({bits}, {san}): layer {len(lobjs)} + radeon {len(objects)} objects, {len(traps)} symbols bound "
           f"to the two traps PASS", flush=True)
+    if "--gallium-ddx" in sys.argv and "-m32" in common:
+        # The official ILP32 tier above is unchanged. The Gallium host
+        # profile is LP64: load it only into an additional LP64 executable,
+        # never attempt dlopen of that module from the i386/H1 oracle.
+        host_tier([f for f in common if f != "-m32"] + ["-DCONFIG_COMPILE_TEST"])
 
 
 def vram_tier():

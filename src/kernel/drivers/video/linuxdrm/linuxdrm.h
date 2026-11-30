@@ -274,7 +274,21 @@ struct linuxdrm_owner {
     int (*operation_begin)(void *);
     void (*operation_end)(void *, int error);
     void *operation_ctx;
+    /* Optional authoritative query of a retained owner mapping (including
+     * bar_map). 0 with actual physical/type outputs, else -errno. Never
+     * infer applied caching from io_map's request. Runs inside the layer;
+     * must not re-enter it. Missing: iomap_query refuses this mapping. */
+    int (*io_query)(void *ctx, const void *address, uint32_t bytes,
+                    linuxdrm_u64 *physical, int *applied);
 };
+
+/* Describe a live I/O mapping, inside a serialized linuxdrm_call/module
+ * operation only. Does not acquire a reference or authorize access. The
+ * caller retains mapping/device/display exclusion through use. Contained
+ * intervals accepted; no crossing, overflow, lost/quarantined device,
+ * unknown provenance or WB type. Outputs unchanged on failure. */
+int linuxdrm_iomap_query(const void *address, linuxdrm_u64 bytes,
+                         linuxdrm_u64 *physical, int *applied);
 
 /* Services a module needs (struct linuxdrm_module.services). Round 2
  * provides GEM, files, ioctl dispatch, fences and the KUnit-tested core
@@ -356,6 +370,10 @@ struct linuxdrm_module {
      * its -errno, nothing copied back). NULL: GEM_OPEN -EOPNOTSUPP as
      * before. Called inside the ioctl's layer operation. */
     int (*name_open)(struct linuxdrm_file *, uint32_t name);
+    /* Explicit Linux DRI2 sharing for a full KMS provider. The upstream
+     * ioctl still enforces DRM_AUTH and denies render-node FLINK/OPEN.
+     * Zero keeps the existing name_open/FLINK-refusal policy. */
+    int gem_names;
 };
 
 /* Once, before the first bind: installs the platform and runs the core's
@@ -424,6 +442,12 @@ long linuxdrm_read(struct linuxdrm_file *, linuxdrm_u64 address, uint32_t bytes,
 /* The file's release (fops->release, i.e. drm_release: postclose, GEM
  * handles, master). A failure (an unwound release) keeps the file. */
 int linuxdrm_close(struct linuxdrm_file *);
+/* Native, serialized display clients: query actual current-master state
+ * and consume complete DRM events without blocking the display worker. */
+int linuxdrm_file_is_master(struct linuxdrm_file *);
+int linuxdrm_read_events(struct linuxdrm_file *, void *buffer, uint32_t bytes);
+/* Non-consuming upstream file poll; 1/0 or negative errno. */
+int linuxdrm_events_ready(struct linuxdrm_file *);
 /* One ioctl on the file through the driver's file_operations
  * (unlocked_ioctl, i.e. drm_ioctl or the driver's wrapper of it), with
  * Linux v6.1.100 semantics. argument is the kernel's copy of the caller's
@@ -435,7 +459,8 @@ int linuxdrm_close(struct linuxdrm_file *);
  * cannot hold is -EFAULT. 0 or -errno (upstream's). Ordinary clients cannot
  * create global GEM names. A trusted display master may export them;
  * authenticated files of the same master may import them (open_display).
- * Other imports require the module's name_open policy. GET_CAP answers 0 for
+ * A provider's gem_names policy admits global names for every file; other
+ * imports require the module's name_open grant. GET_CAP answers 0 for
  * PRIME and syncobj, which the layer refuses (doc 4.2, section 3). */
 int linuxdrm_ioctl(struct linuxdrm_file *, uint32_t cmd, void *argument, uint32_t argument_bytes,
                    linuxdrm_u64 argument_address, const struct linuxdrm_user *user);

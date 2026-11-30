@@ -151,6 +151,19 @@ static struct irq_elapsed fixture_elapsed(struct irq_stamp start)
 #define inventory_generation fixture_inventory_generation
 #define inventory_truncated fixture_inventory_truncated
 #define idle_proven fixture_idle_proven
+#define mmio_view_state fixture_mmio_view_state
+#define mmio_view_slot fixture_mmio_view_slot
+#define MMIO_VIEW_FREE FIXTURE_MMIO_VIEW_FREE
+#define MMIO_VIEW_LIVE FIXTURE_MMIO_VIEW_LIVE
+#define MMIO_VIEW_DRAINING FIXTURE_MMIO_VIEW_DRAINING
+#define MMIO_VIEW_RETAINED FIXTURE_MMIO_VIEW_RETAINED
+#define mmio_views fixture_mmio_views
+#define mmio_view_pins fixture_mmio_view_pins
+#define mmio_view_matches fixture_mmio_view_matches
+#define registry_replace_mmio fixture_registry_replace_mmio
+#define registry_mmio_view_open fixture_registry_mmio_view_open
+#define registry_mmio_view_valid fixture_registry_mmio_view_valid
+#define registry_mmio_view_close fixture_registry_mmio_view_close
 #define takeover_owner fixture_takeover_owner
 #define res_owner fixture_res_owner
 #define takeover_revision fixture_takeover_revision
@@ -264,6 +277,19 @@ int registry_fixture_buffers_reserve(void) { return fixture_buffers_reserve(); }
 #undef inventory_generation
 #undef inventory_truncated
 #undef idle_proven
+#undef mmio_view_state
+#undef mmio_view_slot
+#undef MMIO_VIEW_FREE
+#undef MMIO_VIEW_LIVE
+#undef MMIO_VIEW_DRAINING
+#undef MMIO_VIEW_RETAINED
+#undef mmio_views
+#undef mmio_view_pins
+#undef mmio_view_matches
+#undef registry_replace_mmio
+#undef registry_mmio_view_open
+#undef registry_mmio_view_valid
+#undef registry_mmio_view_close
 #undef takeover_owner
 #undef res_owner
 #undef takeover_revision

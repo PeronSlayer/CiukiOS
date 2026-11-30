@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: MIT */
 #include "xddx.h"
 #include "xf86Crtc.h"
+#include "picturestr.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -87,6 +88,44 @@ static void mode_tests(void)
     assert(!strcmp(xf86ModeStatusToString(MODE_MEM),"insufficient memory for mode"));
     assert(live==before);
 }
+static void kms_helpers(xf86CrtcPtr crtc, xf86OutputPtr output)
+{
+    /* Original mode ordering: exact, largest fitting dimensions, then
+     * closest refresh. Never choose an oversized output mode. */
+    DisplayModeRec small = mode, near = mode, far = mode, large = mode, desired = mode;
+    small.HDisplay = 320; small.VDisplay = 240;
+    near.Clock++; near.VRefresh = 60; far.Clock += 2; far.VRefresh = 75;
+    large.HDisplay = 800; large.VDisplay = 600;
+    desired.Clock += 3; desired.VRefresh = 62;
+    small.next = &far; far.next = &large; large.next = &near; near.next = NULL;
+    DisplayModePtr saved = output->probed_modes; output->probed_modes = &small;
+    assert(xf86OutputFindClosestMode(output, &desired) == &near);
+    assert(xf86OutputFindClosestMode(output, &far) == &far);
+    desired.HDisplay = 100; desired.VDisplay = 100;
+    assert(!xf86OutputFindClosestMode(output, &desired));
+    assert(!xf86OutputFindClosestMode(output, NULL) && !xf86OutputFindClosestMode(NULL, &mode));
+    output->probed_modes = saved;
+    crtc->enabled = TRUE; crtc->mode = mode; crtc->x = 10; crtc->y = 20;
+    for (unsigned r = 0; r < 4; r++) {
+        static const int order[] = {SubPixelHorizontalRGB, SubPixelVerticalRGB,
+            SubPixelHorizontalBGR, SubPixelVerticalBGR};
+        crtc->rotation = 1u << r; output->subpixel_order = SubPixelHorizontalRGB;
+        xf86CrtcSetScreenSubpixelOrder(scrn.pScreen); assert(scrn.pScreen->subpixel_order == order[r]);
+    }
+    crtc->rotation = RR_Rotate_0 | RR_Reflect_X;
+    xf86CrtcSetScreenSubpixelOrder(scrn.pScreen); assert(scrn.pScreen->subpixel_order == SubPixelHorizontalBGR);
+    output->subpixel_order = SubPixelNone;
+    xf86CrtcSetScreenSubpixelOrder(scrn.pScreen); assert(scrn.pScreen->subpixel_order == SubPixelNone);
+    crtc->rotation = RR_Rotate_0;
+    BoxRec box = {0, 0, 800, 600}, clip = {0, 0, 1000, 1000}; RegionRec region;
+    REGION_INIT(scrn.pScreen, &region, &clip, 1);
+    INT32 xa = 0, ya = 0, xb = 800, yb = 600; xf86CrtcPtr chosen = NULL;
+    assert(xf86_crtc_clip_video_helper(&scrn, &chosen, NULL, &box, &xa, &xb, &ya, &yb, &region, 800, 600));
+    assert(chosen == crtc && box.x1 == 10 && box.y1 == 20 && box.x2 == 650 && box.y2 == 500);
+    assert(!xf86_crtc_clip_video_helper(NULL, &chosen, NULL, &box, &xa, &xb, &ya, &yb, &region, 800, 600));
+    REGION_UNINIT(scrn.pScreen, &region);
+    crtc->enabled = FALSE; crtc->x = crtc->y = 0; memset(&crtc->mode, 0, sizeof(crtc->mode));
+}
 static xf86MonPtr sample_edid(void)
 {
     xf86MonPtr mon=xcalloc(1,sizeof(*mon));assert(mon);
@@ -99,6 +138,34 @@ static xf86MonPtr sample_edid(void)
         .h_active=640,.h_blanking=160,.v_active=480,.v_blanking=45,
         .h_sync_off=16,.h_sync_width=96,.v_sync_off=10,.v_sync_width=2,.h_size=320,.v_size=240,.sync=3};
     return mon;
+}
+static void translation_tests(xf86CrtcPtr crtc)
+{
+    int vx = scrn.virtualX, vy = scrn.virtualY;
+    scrn.virtualX = 800; scrn.virtualY = 600;
+    crtc->mode = mode; crtc->rotation = RR_Rotate_0; crtc->x = 10; crtc->y = 20;
+    crtc->params = xalloc(sizeof(xFixed)); assert(crtc->params);
+    crtc->nparams = 1; crtc->transform_in_use = TRUE;
+    assert(xf86CrtcRotate(crtc));
+    assert(!crtc->params && !crtc->nparams && !crtc->transform_in_use);
+    assert(crtc->crtc_to_framebuffer.matrix[0][2] == 10 * 65536 &&
+           crtc->crtc_to_framebuffer.matrix[1][2] == 20 * 65536);
+    assert(crtc->f_crtc_to_framebuffer.m[0][2] == 10 &&
+           crtc->f_framebuffer_to_crtc.m[0][2] == -10 &&
+           crtc->f_framebuffer_to_crtc.m[1][2] == -20);
+    assert(crtc->bounds.x1 == 10 && crtc->bounds.y1 == 20 && crtc->bounds.x2 == 650 && crtc->bounds.y2 == 500);
+    PictTransform saved = crtc->crtc_to_framebuffer;
+    crtc->rotation = RR_Rotate_90; assert(!xf86CrtcRotate(crtc));
+    crtc->rotation = RR_Rotate_0; crtc->transformPresent = TRUE; assert(!xf86CrtcRotate(crtc));
+    crtc->transformPresent = FALSE;
+    crtc->x = 200; assert(!xf86CrtcRotate(crtc));
+    crtc->x = 32768; assert(!xf86CrtcRotate(crtc));
+    crtc->x = -1; assert(!xf86CrtcRotate(crtc));
+    crtc->x = 10; crtc->rotatedData = &saved; assert(!xf86CrtcRotate(crtc)); crtc->rotatedData = NULL;
+    assert(!memcmp(&saved, &crtc->crtc_to_framebuffer, sizeof(saved)));
+    assert(!xf86CrtcRotate(NULL));
+    scrn.virtualX = vx; scrn.virtualY = vy;
+    crtc->x = crtc->y = 0; memset(&crtc->mode, 0, sizeof(crtc->mode));
 }
 static void edid_tests(xf86OutputPtr output)
 {
@@ -170,6 +237,8 @@ int main(void)
     edid_tests(output);
     assert(!xf86CrtcInUse(crtc));output->crtc=crtc;output->possible_crtcs=1;
     assert(xf86CrtcInUse(crtc));
+    kms_helpers(crtc, output);
+    translation_tests(crtc);
     xf86CrtcSetSizeRange(&scrn,320,200,2048,2048);assert(c->maxWidth==2048);
     xf86CrtcSetSizeRange(&scrn,320,200,100,100);assert(c->maxWidth==2048);
     assert(!xf86CrtcSetMode(crtc,&mode,RR_Rotate_90,5,7) && count==0);

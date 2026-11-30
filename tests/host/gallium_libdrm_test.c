@@ -175,6 +175,8 @@ static void device_paths(void)
 
     /* GEM handles, global names and PRIME. */
     struct drm_gem_flink flink = { .handle = c.handle };
+    /* A module without GEM names (no KMS provider): the layer refuses
+     * FLINK before upstream dispatch (linuxdrm/device.c), as before. */
     CHECK(drmIoctl(fd, DRM_IOCTL_GEM_FLINK, &flink) == -1 && errno == EOPNOTSUPP && !flink.name);
     int prime = -5;
     CHECK(drmPrimeHandleToFD(fd, c.handle, 0, &prime) == -1 && errno == EOPNOTSUPP && prime == -5);

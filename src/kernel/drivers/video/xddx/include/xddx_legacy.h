@@ -18,7 +18,11 @@ void xddx_legacy_reset(void);
 #define WT_DONTWALKCHILDREN 1
 #define WT_STOPWALKING 2
 int TraverseTree(WindowPtr, int (*)(WindowPtr, pointer), pointer);
-/* The historical names of the one registry (xddx_dix.h, xddx/events.c). */
+/* One block/wakeup handler list per server. The DIX registration
+ * (RegisterBlockAndWakeupHandlers/RemoveBlockAndWakeupHandlers, xddx_dix.h)
+ * is events.c's; xddx_legacy_block/wakeup run that list for the historical
+ * servers (events.c xddx_events_run); the historical names alias the DIX
+ * types. */
 typedef BlockHandlerProcPtr XddxBlockProc;
 typedef WakeupHandlerProcPtr XddxWakeupProc;
 void xddx_legacy_block(OSTimePtr, pointer);

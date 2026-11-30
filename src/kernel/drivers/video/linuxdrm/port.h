@@ -129,7 +129,7 @@ bool ldrm_callbacks_pending(void);
 bool ldrm_memory_callbacks_pending(void);
 int ldrm_unwound(struct ldrm_frame *);
 void ldrm_set_window(const struct linuxdrm_user *, uintptr_t arg_user, void *arg_kernel, uint32_t arg_bytes);
-void ldrm_set_pid(uint32_t pid);
+int ldrm_set_pid(uint32_t pid);
 /* fx-i915 round 8 (mem.c): the process record of `pid` (current->mm), or
  * NULL: a record exists only while the process has interval notifiers. */
 struct mm_struct *ldrm_mm_of(uint32_t pid);

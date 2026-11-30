@@ -19,9 +19,251 @@
 #pragma clang diagnostic ignored "-Wsign-compare" /* the upstream TTM headers (ttm_resource.h 312) */
 #include "radeon.h"
 #include "radeon_drv.h"
+#include "atom.h" /* Continuation 17: the SupportedDevicesInfo probe */
 #pragma clang diagnostic pop
 #include "ciuki_radeon_kms.h"
 #include "radeon_kms_harness.h"
+#include "ddx_transport.h"
+#include <drm/drm_file.h>
+#include <drm/drm_auth.h>
+#include <drm/drm_framebuffer.h>
+
+struct front_probe_fence { struct dma_fence base; spinlock_t lock; };
+int rk_front_mapping_query(const void *address, unsigned long long bytes,
+                            unsigned long long *physical, int *applied)
+{ return linuxdrm_iomap_query(address, bytes, physical, applied); }
+static int iomap_probe(void *argument)
+{
+    const unsigned long long *q = argument;
+    void *mapped = q[1] ? ioremap(q[0], 64) : ioremap_wc(q[0], 64);
+    if (!mapped) return -ENOMEM;
+    linuxdrm_u64 physical = 0;
+    int applied = -1;
+    int e = linuxdrm_iomap_query((char *)mapped + 1, 31, &physical, &applied);
+    if (!e && physical != q[0] + 1) e = -EINVAL;
+    iounmap(mapped);
+    if (!e && linuxdrm_iomap_query(mapped, 1, &physical, &applied) != -ENOENT) e = -EINVAL;
+    return e ? e : applied;
+}
+int rk_iomap_probe(unsigned long long physical, int uncached)
+{
+    unsigned long long q[] = {physical, (unsigned long long)uncached};
+    return linuxdrm_call(iomap_probe, q);
+}
+static struct dma_fence *front_fence;
+static u64 saved_visible;
+static const char *front_fence_name(struct dma_fence *f) { (void)f; return "front-probe"; }
+static void front_fence_free(struct dma_fence *f) { kfree(container_of(f, struct front_probe_fence, base)); }
+static const struct dma_fence_ops front_fence_ops = {.get_driver_name = front_fence_name,
+    .get_timeline_name = front_fence_name, .release = front_fence_free};
+static int front_probe(void *argument)
+{
+    unsigned int *q = argument;
+    struct drm_device *d = linuxdrm_drm_device(radeon_kms_layer_device());
+    struct drm_framebuffer *fb = drm_framebuffer_lookup(d, NULL, q[0]);
+    if (!fb || !fb->obj[0]) { if (fb) drm_framebuffer_put(fb); return -ENOENT; }
+    struct radeon_bo *bo = gem_to_radeon_bo(fb->obj[0]);
+    int e = 0;
+    switch (q[1]) {
+    case 0: e = (int)bo->tbo.pin_count; break;
+    case 1: bo->tiling_flags = RADEON_TILING_MACRO; break;
+    case 2: bo->tiling_flags = 0; break;
+    case 3: e = ttm_bo_reserve(&bo->tbo, false, true, NULL); break;
+    case 4: ttm_bo_unreserve(&bo->tbo); break;
+    case 5: case 6: {
+        if (front_fence) { e = -EBUSY; break; }
+        struct front_probe_fence *f = kzalloc(sizeof(*f), GFP_KERNEL);
+        if (!f) { e = -ENOMEM; break; }
+        spin_lock_init(&f->lock);
+        dma_fence_init(&f->base, &front_fence_ops, &f->lock, dma_fence_context_alloc(1), 1);
+        e = ttm_bo_reserve(&bo->tbo, false, true, NULL);
+        if (!e) {
+            e = dma_resv_reserve_fences(bo->tbo.base.resv, 1);
+            if (!e) dma_resv_add_fence(bo->tbo.base.resv, &f->base,
+                q[1] == 5 ? DMA_RESV_USAGE_READ : DMA_RESV_USAGE_WRITE);
+            ttm_bo_unreserve(&bo->tbo);
+        }
+        if (e) dma_fence_put(&f->base);
+        else front_fence = &f->base;
+        break;
+    }
+    case 7:
+        if (!front_fence) { e = -EINVAL; break; }
+        dma_fence_signal(front_fence); dma_fence_put(front_fence); front_fence = NULL; break;
+    case 8:
+        saved_visible = bo->rdev->mc.visible_vram_size;
+        bo->rdev->mc.visible_vram_size = ((u64)bo->tbo.resource->start << PAGE_SHIFT) + bo->tbo.base.size - 1;
+        break;
+    case 9: bo->rdev->mc.visible_vram_size = saved_visible; break;
+    case 10: bo->flags |= RADEON_GEM_NO_CPU_ACCESS; break;
+    case 11: bo->flags &= ~RADEON_GEM_NO_CPU_ACCESS; break;
+    default: e = -EINVAL;
+    }
+    drm_framebuffer_put(fb);
+    return e;
+}
+int rk_front_probe(unsigned int fb, int operation)
+{ unsigned int q[] = {fb, (unsigned int)operation}; return linuxdrm_call(front_probe, q); }
+
+static int queue_native_event(void *arg)
+{
+    unsigned int type = *(unsigned int *)arg;
+    struct drm_device *dev = linuxdrm_drm_device(radeon_kms_layer_device());
+    struct drm_file *file;
+    list_for_each_entry(file, &dev->filelist, lhead) if (drm_is_current_master(file)) {
+        struct event {
+            struct drm_pending_event pending;
+            union { struct drm_event_vblank vblank; struct drm_event_crtc_sequence sequence; } data;
+        } *event = kzalloc(sizeof(*event), GFP_KERNEL);
+        if (!event) return -ENOMEM;
+        struct drm_event *base = &event->data.vblank.base;
+        base->type = type & 0x7fffffffU;
+        base->length = sizeof(event->data.vblank);
+        event->data.vblank.sequence = 123;
+        event->data.vblank.tv_sec = 9;
+        event->data.vblank.tv_usec = 10;
+        event->data.vblank.user_data = 0x1234;
+        if (type == DRM_EVENT_CRTC_SEQUENCE) {
+            base->length = sizeof(event->data.sequence);
+            event->data.sequence.sequence = 123;
+            event->data.sequence.time_ns = 9000000010ULL;
+            event->data.sequence.user_data = 0x1234;
+        }
+        if (type & 0x80000000U) base->length = sizeof(*base);
+        int e = drm_event_reserve_init(dev, file, &event->pending, base);
+        if (e) { kfree(event); return e; }
+        drm_send_event(dev, &event->pending);
+        return 0;
+    }
+    return -ENOENT;
+}
+int rk_ddx_queue_event(unsigned int type) { return linuxdrm_call(queue_native_event, &type); }
+static int probe_pid_alloc(void *arg)
+{
+    (void)arg;
+    struct pid *pid = kmalloc(sizeof(*pid), GFP_KERNEL);
+    if (!pid) return -ENOMEM;
+    kfree(pid);
+    return 0;
+}
+int rk_pid_probe_alloc(void) { return linuxdrm_call(probe_pid_alloc, NULL); }
+
+/* Exercise the native transport against actual upstream files/ioctls,
+ * not a modeled master bit or BO table. Return the failing source line. */
+int rk_ddx_transport(void)
+{
+#define DDX_CHECK(condition) do { if (!(condition)) return __LINE__; } while (0)
+    const unsigned int generation = 17;
+    int fd = radeon_kms_ddx_open(1001, generation);
+    DDX_CHECK(fd > 0 && radeon_kms_ddx_master(fd) == 1);
+    DDX_CHECK(radeon_kms_ddx_open(1002, generation + 1) == -EBUSY);
+    DDX_CHECK(radeon_kms_ddx_end(generation) == -EBUSY);
+    char name[16] = {0};
+    struct drm_version version = {.name_len = sizeof(name), .name = name};
+    DDX_CHECK(!radeon_kms_ddx_ioctl(fd, DRM_IOCTL_VERSION, &version));
+    DDX_CHECK(!strcmp(name, "radeon") && version.version_major == 2);
+    struct drm_mode_card_res res = {0};
+    DDX_CHECK(!radeon_kms_ddx_ioctl(fd, DRM_IOCTL_MODE_GETRESOURCES, &res));
+    DDX_CHECK(res.count_crtcs == 2);
+    unsigned char event[128];
+    DDX_CHECK(radeon_kms_ddx_read(fd, event, sizeof(event)) == -EAGAIN);
+    DDX_CHECK(radeon_kms_ddx_read(fd, NULL, sizeof(event)) == -EINVAL);
+    struct drm_radeon_gem_create bo = {.size = PAGE_SIZE, .initial_domain = RADEON_GEM_DOMAIN_VRAM};
+    DDX_CHECK(!radeon_kms_ddx_ioctl(fd, DRM_IOCTL_RADEON_GEM_CREATE, &bo));
+    struct drm_gem_flink flink = {.handle = bo.handle};
+    DDX_CHECK(!radeon_kms_ddx_ioctl(fd, DRM_IOCTL_GEM_FLINK, &flink) && flink.name);
+    int other = radeon_kms_ddx_open(1002, generation);
+    DDX_CHECK(other > fd && radeon_kms_ddx_master(other) == 0);
+    struct drm_gem_open imported = {.name = flink.name};
+    DDX_CHECK(radeon_kms_ddx_ioctl(other, DRM_IOCTL_GEM_OPEN, &imported) == -EACCES);
+    DDX_CHECK(radeon_kms_ddx_ioctl(other, DRM_IOCTL_SET_MASTER, NULL) == -EACCES);
+    struct drm_auth auth = {0};
+    DDX_CHECK(!radeon_kms_ddx_ioctl(other, DRM_IOCTL_GET_MAGIC, &auth));
+    DDX_CHECK(!radeon_kms_ddx_ioctl(fd, DRM_IOCTL_AUTH_MAGIC, &auth));
+    DDX_CHECK(!radeon_kms_ddx_ioctl(other, DRM_IOCTL_GEM_OPEN, &imported));
+    DDX_CHECK(imported.size == PAGE_SIZE && imported.handle);
+    struct drm_radeon_gem_mmap map = {.handle = bo.handle, .size = PAGE_SIZE};
+    DDX_CHECK(!radeon_kms_ddx_ioctl(fd, DRM_IOCTL_RADEON_GEM_MMAP, &map) && map.addr_ptr);
+    int error = 0;
+    DDX_CHECK(!radeon_kms_ddx_map(other, map.addr_ptr, PAGE_SIZE, &error) && error == -EINVAL);
+    DDX_CHECK(!radeon_kms_ddx_map(fd, map.addr_ptr, PAGE_SIZE - 1, &error) && error == -EINVAL);
+    unsigned int *pixels = radeon_kms_ddx_map(fd, map.addr_ptr, PAGE_SIZE, &error);
+    DDX_CHECK(pixels && !error);
+    pixels[0] = 0x12345678;
+    struct drm_radeon_gem_mmap alias = {.handle = imported.handle, .size = PAGE_SIZE};
+    DDX_CHECK(!radeon_kms_ddx_ioctl(other, DRM_IOCTL_RADEON_GEM_MMAP, &alias));
+    DDX_CHECK(!radeon_kms_ddx_map(other, alias.addr_ptr, PAGE_SIZE, &error) && error == -EBUSY);
+    DDX_CHECK(pixels[0] == 0x12345678);
+    DDX_CHECK(!radeon_kms_ddx_map(fd, map.addr_ptr, PAGE_SIZE, &error) && error == -EBUSY);
+    DDX_CHECK(radeon_kms_ddx_close(fd) == -EBUSY);
+    DDX_CHECK(radeon_kms_ddx_unmap(pixels, PAGE_SIZE - 1) == -EINVAL);
+    DDX_CHECK(!radeon_kms_ddx_unmap(pixels, PAGE_SIZE));
+    unsigned int lease = 0, alias_lease = 0, nested_lease = 0;
+    DDX_CHECK(!radeon_kms_ddx_map_bo(fd, bo.handle + 99, map.addr_ptr, PAGE_SIZE, &lease, &error));
+    DDX_CHECK(!lease && error == -EINVAL);
+    pixels = radeon_kms_ddx_map_bo(fd, bo.handle, map.addr_ptr, PAGE_SIZE, &lease, &error);
+    DDX_CHECK(pixels && !error && lease && pixels[0] == 0x12345678);
+    unsigned int *alias_pixels = radeon_kms_ddx_map_bo(other, imported.handle, alias.addr_ptr,
+                                                     PAGE_SIZE, &alias_lease, &error);
+    DDX_CHECK(alias_pixels && !error && alias_lease && alias_lease != lease);
+    DDX_CHECK(alias_pixels == pixels && alias_pixels[0] == 0x12345678);
+    DDX_CHECK(!radeon_kms_ddx_ioctl(fd, DRM_IOCTL_RADEON_GEM_MMAP, &map));
+    unsigned int *nested_pixels = radeon_kms_ddx_map_bo(fd, bo.handle, map.addr_ptr,
+                                                      PAGE_SIZE, &nested_lease, &error);
+    DDX_CHECK(nested_pixels == pixels && nested_lease && nested_lease != lease);
+    DDX_CHECK(radeon_kms_ddx_unmap(pixels, PAGE_SIZE) == -EINVAL);
+    DDX_CHECK(radeon_kms_ddx_unmap_bo(lease, pixels, PAGE_SIZE - 1) == -EINVAL);
+    DDX_CHECK(radeon_kms_ddx_unmap_bo(lease, (char *)pixels + 4, PAGE_SIZE) == -EINVAL);
+    DDX_CHECK(!radeon_kms_ddx_unmap_bo(lease, pixels, PAGE_SIZE));
+    DDX_CHECK(radeon_kms_ddx_unmap_bo(lease, pixels, PAGE_SIZE) == -EINVAL);
+    DDX_CHECK(alias_pixels[0] == 0x12345678 && nested_pixels[0] == 0x12345678);
+    DDX_CHECK(!radeon_kms_ddx_unmap_bo(alias_lease, alias_pixels, PAGE_SIZE));
+    DDX_CHECK(!radeon_kms_ddx_unmap_bo(nested_lease, nested_pixels, PAGE_SIZE));
+    pixels = radeon_kms_ddx_map(fd, map.addr_ptr, PAGE_SIZE, &error);
+    DDX_CHECK(pixels && !error && pixels[0] == 0x12345678);
+    alias_pixels = radeon_kms_ddx_map_bo(other, imported.handle, alias.addr_ptr, PAGE_SIZE, &alias_lease, &error);
+    DDX_CHECK(alias_pixels == pixels && alias_lease && !error);
+    /* A mapping retains its GEM object after the last handles close. */
+    struct drm_gem_close close = {.handle = bo.handle};
+    DDX_CHECK(!radeon_kms_ddx_ioctl(fd, DRM_IOCTL_GEM_CLOSE, &close));
+    close.handle = imported.handle;
+    DDX_CHECK(!radeon_kms_ddx_ioctl(other, DRM_IOCTL_GEM_CLOSE, &close));
+    DDX_CHECK(!radeon_kms_ddx_map(fd, map.addr_ptr, PAGE_SIZE, &error) && error == -EINVAL);
+    /* A reused handle must not retarget a cached mapping of the closed
+     * object. The old view remains valid independently of the new BO. */
+    bo.handle = 0;
+    DDX_CHECK(!radeon_kms_ddx_ioctl(fd, DRM_IOCTL_RADEON_GEM_CREATE, &bo));
+    struct drm_radeon_gem_mmap replacement = {.handle = bo.handle, .size = PAGE_SIZE};
+    DDX_CHECK(!radeon_kms_ddx_ioctl(fd, DRM_IOCTL_RADEON_GEM_MMAP, &replacement));
+    unsigned int *new_pixels = radeon_kms_ddx_map(fd, replacement.addr_ptr, PAGE_SIZE, &error);
+    DDX_CHECK(new_pixels && !error && new_pixels != pixels);
+    new_pixels[0] = 0x87654321;
+    DDX_CHECK(pixels[0] == 0x12345678);
+    DDX_CHECK(!radeon_kms_ddx_unmap(new_pixels, PAGE_SIZE));
+    close.handle = bo.handle;
+    DDX_CHECK(!radeon_kms_ddx_ioctl(fd, DRM_IOCTL_GEM_CLOSE, &close));
+    DDX_CHECK(pixels[0] == 0x12345678 && !radeon_kms_ddx_unmap(pixels, PAGE_SIZE));
+    DDX_CHECK(alias_pixels[0] == 0x12345678 && radeon_kms_ddx_close(other) == -EBUSY);
+    DDX_CHECK(!radeon_kms_ddx_unmap_bo(alias_lease, alias_pixels, PAGE_SIZE));
+    DDX_CHECK(radeon_kms_ddx_unmap_bo(alias_lease, alias_pixels, PAGE_SIZE) == -EINVAL);
+    DDX_CHECK(!radeon_kms_ddx_map(fd, map.addr_ptr, PAGE_SIZE, &error) && error == -EINVAL);
+    DDX_CHECK(!radeon_kms_ddx_ioctl(fd, DRM_IOCTL_DROP_MASTER, NULL));
+    DDX_CHECK(!radeon_kms_ddx_master(fd));
+    DDX_CHECK(radeon_kms_ddx_ioctl(other, DRM_IOCTL_SET_MASTER, NULL) == -EACCES);
+    DDX_CHECK(!radeon_kms_ddx_ioctl(fd, DRM_IOCTL_SET_MASTER, NULL));
+    DDX_CHECK(radeon_kms_ddx_master(fd) == 1);
+    DDX_CHECK(!radeon_kms_ddx_close(other) && !radeon_kms_ddx_close(fd));
+    DDX_CHECK(radeon_kms_ddx_close(fd) == -EBADF && radeon_kms_ddx_master(fd) == -EBADF);
+    DDX_CHECK(radeon_kms_ddx_ioctl(fd, DRM_IOCTL_VERSION, &version) == -EBADF);
+    DDX_CHECK(radeon_kms_ddx_read(fd, event, sizeof(event)) == -EBADF);
+    DDX_CHECK(radeon_kms_ddx_ready(fd) == -EBADF);
+    DDX_CHECK(!radeon_kms_ddx_end(generation));
+    other = radeon_kms_ddx_open(1001, generation + 1);
+    DDX_CHECK(other > fd && !radeon_kms_ddx_close(other));
+    DDX_CHECK(!radeon_kms_ddx_end(generation + 1));
+    return 0;
+#undef DDX_CHECK
+}
 
 struct radeon_device *ciuki_radeon_kms_rdev(void);
 
@@ -255,6 +497,46 @@ int rk_gem_open(struct radeon_kms_file *f, unsigned int name, unsigned int *hand
     return r;
 }
 
+/* fx-r300 c21 (design 21.34): a 3D client's ioctl as the CiukiOS adapter
+ * issues it (linuxdrm_ioctl with the transport's own user accessors; the
+ * KMS provider's platform has no user copies of its own). Host addresses
+ * stand for the client's. */
+static int layer_read(void *ctx, void *dst, linuxdrm_u64 address, uint32_t bytes)
+{ (void)ctx; memcpy(dst, (const void *)(uintptr_t)address, bytes); return 0; }
+static int layer_write(void *ctx, linuxdrm_u64 address, const void *src, uint32_t bytes)
+{ (void)ctx; memcpy((void *)(uintptr_t)address, src, bytes); return 0; }
+static int layer_ioctl(struct linuxdrm_file *lf, unsigned int cmd, void *arg)
+{
+    static const struct linuxdrm_user user = {NULL, layer_read, layer_write};
+    unsigned int bytes = _IOC_SIZE(cmd);
+    unsigned char k[256];
+    if (bytes > sizeof(k)) return -EINVAL;
+    memcpy(k, arg, bytes);
+    int r = linuxdrm_ioctl(lf, cmd, k, bytes, (linuxdrm_u64)(uintptr_t)arg, &user);
+    unsigned int out = linuxdrm_ioctl_out(radeon_kms_layer_device(), cmd, bytes);
+    if (out) memcpy(arg, k, out);
+    return r;
+}
+int rk_layer_gem_open(struct linuxdrm_file *lf, unsigned int name, unsigned int *handle, unsigned long long *size)
+{
+    struct drm_gem_open o = {.name = name};
+    int r = layer_ioctl(lf, DRM_IOCTL_GEM_OPEN, &o);
+    if (!r) { *handle = o.handle; *size = o.size; }
+    return r;
+}
+int rk_layer_gem_mmap(struct linuxdrm_file *lf, unsigned int handle, unsigned long long *offset)
+{
+    struct drm_radeon_gem_mmap m = {.handle = handle, .size = 4096};
+    int r = layer_ioctl(lf, DRM_IOCTL_RADEON_GEM_MMAP, &m);
+    if (!r) *offset = m.addr_ptr;
+    return r;
+}
+int rk_layer_gem_close(struct linuxdrm_file *lf, unsigned int handle)
+{
+    struct drm_gem_close c = {.handle = handle};
+    return layer_ioctl(lf, DRM_IOCTL_GEM_CLOSE, &c);
+}
+
 /* Round 7 (the AGP re-bind of fx-gpuplat N8): the object validated into
  * the placement of `domain` (radeon_ttm_placement_from_domain +
  * ttm_bo_validate, as radeon_bo_pin_restricted moves an object), e.g.
@@ -308,4 +590,102 @@ int rk_gem_userptr_at(struct radeon_kms_file *f, unsigned long long addr, unsign
     int r=rk_raw(f,DRM_IOCTL_RADEON_GEM_USERPTR,&a);
     if (!r) *handle=a.handle;
     return r;
+}
+
+int rk_display_counts(unsigned *crtcs, unsigned *encoders, unsigned *connectors)
+{
+    struct radeon_device *rdev = ciuki_radeon_kms_rdev();
+    if (!rdev || !rdev->mode_info.mode_config_initialized) return -ENODEV;
+    *crtcs = rdev->ddev->mode_config.num_crtc;
+    *encoders = rdev->ddev->mode_config.num_encoder;
+    *connectors = rdev->ddev->mode_config.num_connector;
+    return 0;
+}
+int rk_display_resources(struct radeon_kms_file *f, unsigned *crtcs, unsigned *encoders, unsigned *connectors)
+{
+    struct drm_mode_card_res args = {0};
+    int r = rk_raw(f, DRM_IOCTL_MODE_GETRESOURCES, &args);
+    if (!r) { *crtcs=args.count_crtcs; *encoders=args.count_encoders; *connectors=args.count_connectors; }
+    return r;
+}
+
+int rk_display_master(struct radeon_kms_file *f, int set)
+{ return rk_raw(f, set ? DRM_IOCTL_SET_MASTER : DRM_IOCTL_DROP_MASTER, NULL); }
+int rk_display_disable(struct radeon_kms_file *f)
+{
+    struct radeon_device *rdev = ciuki_radeon_kms_rdev();
+    struct drm_crtc *crtc;
+    if (!rdev) return -ENODEV;
+    list_for_each_entry(crtc, &rdev->ddev->mode_config.crtc_list, head) {
+        struct drm_mode_crtc args = {.crtc_id = crtc->base.id};
+        return rk_raw(f, DRM_IOCTL_MODE_SETCRTC, &args);
+    }
+    return -ENOENT;
+}
+
+/* Continuation 17 (design 21.26, listed patch 0003): drive the "coherent"
+ * range property through DRM_IOCTL_MODE_OBJ_SETPROPERTY as ATI 6.14.6's
+ * drmmode_output_set_property does, and check what it reaches. The encoder
+ * kind is derived independently of the patched predicate, from upstream's
+ * creation rule: radeon_setup_enc_conn (radeon_display.c 849-853) uses the
+ * SupportedDevicesInfo table first, and radeon_get_atom_connector_info_from_
+ * supported_devices_table creates legacy encoders on a pre-AVIVO ASIC
+ * unless radeon.r4xx_atom is set (radeon_atombios.c 1007-1015). A legacy
+ * TMDS encoder's enc_priv (struct radeon_encoder_int_tmds,
+ * radeon_legacy_encoders.c 1698) must not change; an ATOM dig's
+ * coherent_mode must follow the value. Returns 0 or the failing line. */
+int rk_display_coherent(struct radeon_kms_file *f, unsigned *legacy, unsigned *atom)
+{
+    struct radeon_device *rdev = ciuki_radeon_kms_rdev();
+    struct drm_connector *connector;
+    struct drm_property *prop;
+    uint8_t frev, crev;
+    uint16_t data;
+    bool legacy_kind;
+    if (!rdev || !rdev->mode_info.mode_config_initialized) return __LINE__;
+    prop = rdev->mode_info.coherent_mode_property;
+    *legacy = *atom = 0;
+    if (!prop) return 0; /* COMBIOS: radeon_modeset_create_props creates it for ATOM only */
+    legacy_kind = !ASIC_IS_AVIVO(rdev) && !radeon_r4xx_atom &&
+                  atom_parse_data_header(rdev->mode_info.atom_context,
+                                         GetIndexIntoMasterTable(DATA, SupportedDevicesInfo),
+                                         NULL, &frev, &crev, &data);
+    list_for_each_entry(connector, &rdev->ddev->mode_config.connector_list, head) {
+        struct drm_encoder *encoder = NULL, *e;
+        struct radeon_encoder *radeon_encoder;
+        uint64_t initial;
+        if (drm_object_property_get_value(&connector->base, prop, &initial)) continue;
+        drm_connector_for_each_possible_encoder(connector, e) {
+            if (e->encoder_type == DRM_MODE_ENCODER_TMDS) { encoder = e; break; }
+        }
+        if (!encoder) continue;
+        radeon_encoder = to_radeon_encoder(encoder);
+        if (!radeon_encoder->enc_priv) return __LINE__;
+        struct radeon_encoder_int_tmds before;
+        if (legacy_kind) memcpy(&before, radeon_encoder->enc_priv, sizeof(before));
+        for (int pass = 0; pass < 3; pass++) {
+            uint64_t value = pass == 2 ? initial : (uint64_t)(pass == 0 ? !initial : initial);
+            struct drm_mode_obj_set_property args = {.value = value, .prop_id = prop->base.id,
+                                                     .obj_id = connector->base.id,
+                                                     .obj_type = DRM_MODE_OBJECT_CONNECTOR};
+            if (rk_raw(f, DRM_IOCTL_MODE_OBJ_SETPROPERTY, &args)) return __LINE__;
+            if (legacy_kind) {
+                if (memcmp(&before, radeon_encoder->enc_priv, sizeof(before))) return __LINE__;
+            } else {
+                struct radeon_encoder_atom_dig *dig = radeon_encoder->enc_priv;
+                if (dig->coherent_mode != !!value) return __LINE__;
+            }
+        }
+        if (legacy_kind) ++*legacy; else ++*atom;
+    }
+    return 0;
+}
+
+int rk_display_probe_crtc_alloc(int gamma)
+{
+    size_t bytes = gamma ? 256u * 3u * sizeof(u16) : sizeof(struct radeon_crtc);
+    void *p = kzalloc(bytes, GFP_KERNEL);
+    if (!p) return -ENOMEM;
+    kfree(p);
+    return 0;
 }

@@ -45,11 +45,22 @@ def reservations():
              '-Wl,--wrap=calloc']
     with tempfile.TemporaryDirectory(prefix='residents-', dir=OUT) as tmp:
         for name, unit, count in cases:
-            assert '{'+name+'_reserve,' in source
+            if name == 'voodoo_buffers':
+                # fx-kmod K2 (84addcd82): Voodoo is its own family module;
+                # VOODOO.CKM reserves its owner record in the module's init,
+                # no longer in the core's boot residents table.
+                module = (ROOT / 'src/kernel/drivers/video/voodoo/module.c').read_text()
+                assert '.init=voodoo_buffers_reserve,' in module
+                assert '{'+name+'_reserve,' not in source
+            else:
+                assert '{'+name+'_reserve,' in source
             binary = Path(tmp) / name
             run(flags + [f'-DBOOT_RESERVE={name}_reserve', f'-DEXPECTED_ALLOCS={count}',
                          *(['-DTEST_LWIP'] if name == 'lwip_buffers' else []),
-                         *(['-DVOODOO_BINDING_HOST'] if name == 'voodoo_buffers' else []),
+                         # 30c7eca9f (DM12): the declaration moved from
+                         # ciuki/boot_buffers.h to the binding's own header.
+                         *(['-DVOODOO_BINDING_HOST', '-include', 'src/kernel/drivers/video/voodoo/voodoo_binding.h']
+                           if name == 'voodoo_buffers' else []),
                          'tests/host/bootmap3_state_test.c', f'src/kernel/{unit}.c', '-o', binary])
             run([binary])
 

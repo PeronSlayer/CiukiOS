@@ -1347,3 +1347,41 @@ inputs and documenting the change in PATCHES.md. The online
 [DDX design](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt)
 is contextual (1.9.3), not the pinned ABI. Shared service resolution grants
 no Radeon/OpenChrome owner or DRM/KMS admission.
+
+**Screens without a Display `Virtual` line (fx-r300 c25, design
+f7-family-radeon-r300.md 21.45).** `struct xddx_hooks` gains the optional
+last member `virtual_from_mode` (`xddx_virtual_from_mode()`, default false).
+Every port so far gets `Virtual = layout.pitch_pixels`, as before. A port
+that sets the hook (ATI KMS) gets no `Virtual` line: `xddx_enter` leaves
+`DispPtr->virtualX/Y` at 0 and `crtc.c` `xf86InitialConfiguration` takes
+X.Org 1.7.7's branch for that case (xf86Crtc.c 2425-2466 with
+`xf86DefaultScreenLimits` 1028-1081: the enabled CRTC's desired mode, here
+the requested one, plus the probed modes when the driver cannot grow the
+screen, clamped to the size range; the screen's size range narrowed to it
+when the driver cannot grow). The driver then computes `displayWidth`
+itself, so the layout's `pitch_pixels` is that pitch and the screen keeps
+the mode's width.
+
+## fx-gpumerge round 3: one server service per X server function (2026-11-30)
+
+The installed line (fx-ddxnouveau: xf86-video-nouveau 1.0.1) and the fx-r300
+lane (xf86-video-ati 6.14.6 KMS) each added the same X server services to the
+shared server. The merge keeps one implementation of each, serving both DDX
+ports and the historical DRI server:
+
+| Service | One implementation | Source of the behaviour |
+| --- | --- | --- |
+| DRI2 (`dri2.c`, `include/dri2.h`) | one screen record and one refcounted drawable record; fx-r300's storage/present/window paths and fx-ddxnouveau's client drawables with queued swaps on it | xorg-server 1.7.7 `hw/xfree86/dri2/dri2.c`; the version-4 interface as xorg-server 1.9.0 `dri2.h` lays out `DRI2InfoRec` (ScheduleSwap, GetMSC, ScheduleWaitMSC, numDrivers, driverNames) and 1.9.0 `dri2.c` accepts it: `DRI2ScreenInit` takes version 3 or a version-4 record without a scheduler, `DRI2SwapBuffers` then blits ("Old DDX or no swap interval, just blit", CopyRegion + `DRI2SwapComplete(DRI2_BLIT_COMPLETE)`), "Driver too old: use the old-style driverName field". `DRI2INFOREC_VERSION` is 4: ATI's scheduler stays compiled out (it also needs `HAVE_LIST_H`), so it passes a version-4 record without one |
+| DRI2 file | the port's `dri2_master`/`dri2_auth` hooks when it has its own DRM transport (ATI), else a file of the server's libdrm personality (`drm.c`, nouveau); `DRI2Authenticate` without a hook is `drmAuthMagic` on that file (1.7.7 `dri2.c`) | |
+| Block/wakeup handlers, general sockets, dispatch (`events.c`) | fx-r300's `xddx_dispatch` (sockets, screen handlers, timers, owner per handler); the historical server's passes are `xddx_events_run`; `FlushCallback` runs at the start of each pass | 1.7.7 `dix/dixutils.c`, `os/WaitFor.c`; `dix/dispatch.c` + `os/io.c` `FlushAllOutput` (CallCallbacks(&FlushCallback)) end each request pass before the next WaitForSomething |
+| Wakeup read mask | `xddx_events.h struct xddx_fd_set` (descriptor tokens); ATI's generated drmmode and nouveau's `native_drmmode.c` wrapper read it through `xddx_fd_isset` | a provider's DRM file token is not a select bit |
+| `OSTimePtr`, `BlockHandlerProcPtr` | `struct timeval **`, declared once in `xddx_dix.h` | xproto `X11/Xdefs.h` |
+| EXA driver/mixed storage (`exa_pixmaps.c`) | fx-r300's storage; fx-ddxnouveau's parallel driver-pixmap layer in `exa.c` removed; its CPU-copy helpers (`xddx_exa_prepare_cpu`) use the storage's balanced access; a latched fault keeps a driver BO and its header (fx-ddxnouveau retention) | 1.7.7 `exa/exa_driver.c`, `exa_mixed.c` (`exaCreatePixmap_mixed` starts in system memory) |
+| `xf86CrtcRotate`, `PictureTransformPoint` | fx-r300's `rotate.c` and `transform.c`; the identity-only and integer copies removed | 1.7.7 `xf86Rotate.c`, `render/matrix.c` over pixman |
+
+Two scratch-GC CopyArea paths remain (`gc_copy.c`, upstream names, nouveau;
+`copy.c`, `xddx_copy_gc_*`, ATI through its `config.h`). They differ in the
+CPU fallback (fx-ddxnouveau: upstream `exaCopyNtoN` falls back to software;
+fx-r300: refuses for driver-backed objects) and in completion (per-box
+synchronous fence vs one `PrepareCopy` for the region); unifying them changes
+one port's tested contract and is left to the lead (round-3 report).

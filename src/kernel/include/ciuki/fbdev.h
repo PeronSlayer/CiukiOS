@@ -7,6 +7,7 @@
 #include <stdbool.h>
 #include <ciuki/sync.h>
 #include <ciuki/ckm_export.h>
+#include <ciuki/registry.h>
 
 #ifndef EBUSY
 #define EBUSY 16
@@ -118,6 +119,32 @@ CKM_EXPORT int fbdev_kms_publish(const struct fb_device *);
 CKM_EXPORT int fbdev_kms_withdraw(void);
 CKM_EXPORT void fbdev_kms_end(bool drawable, bool firmware);
 void fbdev_change_end(void);
+/* Private native-driver aperture transaction (family contract 21.17).
+ * Inside an admitted, stopped linear mode change, replace its proven claim
+ * atomically with a containing page-aligned aperture. Output is immutable;
+ * failure preserves it and the admitted change. Success returns CLAIMED:
+ * activate before device access. No native framebuffer is published here.
+ * Thread context, IF=1, no display lock; call from the lifecycle worker,
+ * never a probe. All three operations refuse an already-owned presenter. */
+struct fbdev_aperture_lease {
+    int handle;
+    gen_t generation;
+    uint32_t start;
+    uint32_t end;
+};
+CKM_EXPORT int fbdev_change_take_aperture(uint32_t start, uint32_t bytes, const char *owner,
+                                        struct fbdev_aperture_lease *out);
+/* First drain/close every delegated view. Proof must stop DMA, revoke all
+ * mappings and restore firmware registers; it runs without the presenter
+ * and is not retained. Success permits firmware restore, never CPU drawing.
+ * False proof quarantines and retains the closed transaction. */
+CKM_EXPORT int fbdev_aperture_quiesce(const struct fbdev_aperture_lease *lease,
+                                    registry_idle_proof_fn proof);
+/* After quiesce AND a confirmed firmware restore, narrow ownership to the
+ * contained frame, map/activate and publish. Only success consumes the lease
+ * and permits change_end. Failed mapping/activation retains quarantine. */
+CKM_EXPORT int fbdev_aperture_restore(const struct fbdev_aperture_lease *lease,
+                                    const struct fb_device *confirmed);
 /* fx-q3vbe: true only inside a change whose begin stopped (or abandoned) the
  * bound accelerator, or without a framebuffer. Every firmware video call
  * (biosvm) requires it, for every accelerated family. */

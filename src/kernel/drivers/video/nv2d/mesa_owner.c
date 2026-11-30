@@ -271,6 +271,6 @@ static int poll(void *ctx)
     return e;
 }
 
-const struct drm_driver nv_mesa_drm_driver = {NV_MESA_DRIVER_ID, open_device, close_device, control, transfer,
-                                              present, present_plane, poll,present_window /* fx-glwindow; fx-gpuhist round 24 */,
-                                              control_ref, nv_mesa_reply_bytes,NULL /* fx-legacydrm wait_vblank */, NULL /* fx-legacydrm round 5 ages */};
+const struct drm_driver nv_mesa_drm_driver = {.id = NV_MESA_DRIVER_ID, .open = open_device, .close = close_device,
+    .control = control, .transfer = transfer, .present = present, .present_plane = present_plane, .poll = poll,
+    .present_window = present_window, .control_ref = control_ref, .control_out = nv_mesa_reply_bytes};

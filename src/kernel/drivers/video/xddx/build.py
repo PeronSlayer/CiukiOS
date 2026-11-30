@@ -36,26 +36,32 @@ MATH = ROOT / "third_party/newlib-xddx-math/upstream/newlib/libm"
 # the native vgaHW view; see PATCHES.md for every generated adaptation.
 SHARED = (HERE / "xserver.c", HERE / "server.c", HERE / "softfloat.c", HERE / "crtc.c",
           HERE / "i2c.c", HERE / "ddc.c", HERE / "properties.c", HERE / "monitor.c",
-          HERE / "exa.c", HERE / "fbman.c", HERE / "agp.c", HERE / "native_ddc.c", HERE / "objects.c",
+          HERE / "exa.c", HERE / "exa_pixmaps.c", HERE / "fbman.c", HERE / "agp.c", HERE / "native_ddc.c", HERE / "objects.c",
           HERE / "dix_resources.c",
           HERE / "dix_legacy.c",
           HERE / "glx.c",
           XSERVER / "ciuki/native_xvclip.c", XSERVER / "ciuki/native_regions.c", XSERVER / "ciuki/native_region16.c",
           XSERVER / "ciuki/native_privates.c", XSERVER / "ciuki/native_callbacks.c",
           XSERVER / "ciuki/native_pixmap.c", XSERVER / "ciuki/native_fbpixmap.c", XSERVER / "ciuki/native_mipixmap.c",
-          HERE / "fb.c", HERE / "gc.c", HERE / "gcstate.c", HERE / "gc_copy.c", XSERVER / "ciuki/native_migc.c",
+          HERE / "fb.c", HERE / "gc.c", HERE / "gcstate.c", HERE / "gc_copy.c", HERE / "copy.c", XSERVER / "ciuki/native_migc.c",
           XSERVER / "ciuki/native_fbbitmap.c",
           *[XSERVER / ("ciuki/native_" + n + ".c") for n in
                            ("fbsolid", "fbblt", "fbbltone", "fbtile", "fbstipple", "fbutil", "fbfillrect", "fbfillsp")],
           XSERVER / "ciuki/native_vbe.c",
           XSERVER / "ciuki/gen/vgaHW.c", XSERVER / "src/xaaROP.c",
-          HERE / "math/rint.c", HERE / "dri.c", HERE / "drm.c", HERE / "dri2.c", HERE / "cursors.c", HERE / "randr.c", HERE / "randr_core.c",
-          HERE / "regions.c", HERE / "damage.c", HERE / "shadow.c", HERE / "io.c", HERE / "timers.c", HERE / "events.c", HERE / "xv.c")
+          HERE / "math/rint.c", HERE / "dri.c", HERE / "drm.c", HERE / "dri2.c", HERE / "cursors.c", HERE / "transform.c",
+          HERE / "randr.c", HERE / "randr_core.c",
+          HERE / "regions.c", HERE / "damage.c", HERE / "shadow.c", HERE / "io.c", HERE / "timers.c", HERE / "events.c",
+          HERE / "xv.c", HERE / "render.c", HERE / "rotate.c")
 # What a driver's combined object may leave undefined: the kernel's C
 # library subset, 64-bit division and the stack protector.
+# fx-r300 continuation 20: render.c's weak reference to fbComposite's pixman
+# half (render_pixman.c), a server library unit (server_library_units) that
+# the kernel and module links add beside the server objects; a composition
+# without it composites nothing in software (design 21.31).
 ALLOWED_UNDEFINED = {"memcpy", "memmove", "memset", "memcmp", "strlen",
                      "__divdi3", "__udivdi3", "__moddi3", "__umoddi3",
-                     "__stack_chk_fail", "__stack_chk_guard"}
+                     "__stack_chk_fail", "__stack_chk_guard", "xddx_pixman_composite"}
 
 
 def sources(driver_sources, shared=SHARED):
@@ -70,11 +76,14 @@ def sources(driver_sources, shared=SHARED):
 
 def libm():
     """pow, sin, cos and their newlib kernels (e_sqrt, e_rem_pio2, k_*,
-    s_floor, s_scalbn) for a port whose driver calls them (Trident, SiS).
+    s_floor, s_scalbn) for a port whose driver calls them (Trident, SiS);
+    sqrt, sqrtf, exp, atan and atan2 (math/entries.c over e_sqrt, ef_sqrt,
+    e_exp, e_atan2 and s_atan) for pixman's compositor (fx-r300 c17).
     rint is in SHARED; log is Intel's (math/e_log.c + xddx/math/log.c);
     fabs and copysign are the compiler's exact builtins (libc/math.h)."""
     return ([p for p in sorted((MATH / "math").glob("*.c")) if p.name not in ("s_fabs.c", "e_log.c")] +
-            [MATH / "common/s_scalbn.c", MATH / "common/s_lrint.c", HERE / "math/pow.c", HERE / "math/fmod.c"])
+            [MATH / "common/s_scalbn.c", MATH / "common/s_lrint.c", HERE / "math/pow.c", HERE / "math/fmod.c",
+             HERE / "math/entries.c"])
 
 
 def includes(driver_dirs, freestanding=True):
@@ -134,6 +143,19 @@ def server_sources():
     """Every server source of the native profile, once: SHARED, the extra
     server units, the libm selection and log."""
     return sources([], [*SHARED, *EXTRA_SERVER, *libm(), *LOG])
+
+
+def server_library_units(frame_limit, folder):
+    """Server-side libraries that keep their own upstream configuration and
+    are compiled with the server, (source, arguments after the kernel's
+    CFLAGS) each: pixman 0.46.4's kernel profile, the Render compositor of
+    the server (fx-r300 continuation 17, f7-family-radeon-r300 21.27;
+    xddx/pixman_build.py kernel_units). folder receives the generated
+    configuration. What no exported entry reaches is dropped by
+    link_server/link_ports (--gc-sections), as for every server unit."""
+    import runpy
+    pixman = runpy.run_path(str(HERE / "pixman_build.py"))
+    return pixman["kernel_units"](frame_limit, Path(folder))
 
 
 def uses_server(files):

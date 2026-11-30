@@ -1697,6 +1697,61 @@ this fix. The exact v6.1.100 oracle remains the pinned source linked in 18's
 research; the upstream [GUP documentation](https://www.kernel.org/doc/html/v6.1/core-api/mm-api.html)
 also distinguishes successful pin counts from negative errors.
 
+## 19. Round 11 contract (2026-11-27)
+
+The merged ATI release has UMS/DRI1/EXA source compositions, but its recipe
+still does not compile the four KMS units. Its operational primary/BO/CS,
+GC CopyArea and EXA migration providers remain absent (radeon-ddx-port.md,
+R300/KMS coordination). An inventory export is not a callable DDX copy
+provider. D4 also retains UMS modes while that document requests KMS mode
+objects; that ownership contract needs reconciliation by the lead. No new
+KMS mode owner, fabricated authenticated server or replacement copy encoder
+is authorized by this round.
+
+The binding presentation endpoint remains ATI 6.14.6
+[`radeon_dri2.c:438-499`](https://xorg.freedesktop.org/archive/individual/driver/xf86-video-ati-6.14.6.tar.bz2):
+the previous full-region FrontLeft BO is throttled before GC CopyArea.
+Keep that throttle when the real provider lands. The required chain is a
+VRAM back BO, authenticated primary/flink or PRIME import, DDX GPU copy and
+the kernel's BO reservations. Render-node GEM_OPEN permissions stay intact.
+
+Independent prerequisites are safe now:
+
+- The CPU fallback needs submission before PRESENT, but no client-side
+  fence_finish. The existing kernel PRESENT waits for the source's writers,
+  applies the bounded reset policy, then holds its reservation for CPU
+  access. Keep its linear GTT staging allocation until an actual DDX
+  provider can consume a VRAM back BO. Do not advertise that fallback as
+  GPU presentation.
+- Remove the kernel's per-CS scanout_wait. At each claim park, test the
+  scanout reservation nonblockingly with DMA_RESV_USAGE_READ (all pending
+  readers and writers). CPU writes, including a software pointer, are
+  allowed only after that snapshot is clear. The presenter and DRM service
+  serialization exclude new submissions during CPU borrowing; native 2D
+  remains excluded for the whole retained CP claim. A busy snapshot stays
+  conservative until the next park or full CP release. A lost device or
+  failed query never grants CPU access. Poll/mode-change/close still drain
+  all fences and stop the CP before restoring the 2D owner.
+- Private GPU statistics count observed pending scanout batches when they
+  subsequently become clear; the retired per-CS wait count remains zero.
+  These are not displayed-frame or DDX-copy counters.
+
+Research: [Linux 6.1 reservations](https://docs.kernel.org/6.1/driver-api/dma-buf.html)
+distinguishes READ usage (wait before writes) from WRITE usage (wait before
+reads). The pinned dma_resv_test_signaled is a nonblocking RCU traversal.
+[DRM render-node rules](https://docs.kernel.org/6.1/gpu/drm-uapi.html)
+exclude GEM_OPEN from render clients. Pinned Mesa 21.3.9 r300_texture.c
+1068-1072 selects GTT for staging; PIPE_USAGE_DEFAULT permits both VRAM
+and GTT and alone does not prove VRAM placement. No upstream bytes or pins
+change for these prerequisites. D-G7/G8 remain incomplete until the DDX
+provider and its real reservation-fenced copy are implemented and tested.
+
+The Windows 98 Resource Kit's Display Driver Overview (read-only
+wrkc24_3.htm:202-212) distinguishes accelerated operations from the shared
+software drawing engine and retains generic display fallback on driver
+initialization failure. These changes preserve that fallback boundary;
+they add neither a Windows NT display model nor a new admission hold.
+
 ## fx-gpugates: functional admission supersedes evidence holds
 
 The owner's driver rule 1 and fx-gpugates supersede historical requirements in
@@ -1716,4 +1771,3505 @@ status).
 
 `RADEON_KMS_LINK` is restored to the integration baseline (False in this
 worktree). fx-kmod K2 moves the staged object into `RADEON.CKM` and owns that
-switch; fx-gpugates does not decide the module packaging/link step. KMS attempts and AGP attempts are diagnostic: a previous record or store failure neither disables 3D nor persists an AGP-off setting. Explicit AGP-off and real module bring-up failures retain their meaning. Shutdown cancellation still wins. Missing DDX GPU presentation/USERPTR integration remains incomplete; the existing synchronous CPU presentation path remains available. The ledger now records the implemented Gallium/KMS path and its real exclusions.
+switch; fx-gpugates does not decide the module packaging/link step. KMS attempts and AGP attempts are diagnostic: a previous record or store failure neither disables 3D nor persists an AGP-off setting. Explicit AGP-off and real module bring-up failures retain their meaning. Shutdown cancellation still wins. Missing DDX GPU presentation remains incomplete; Round 10's USERPTR integration is implemented. CPU presentation remains available, with Round 11's kernel reservation synchronization. The ledger now records the implemented Gallium/KMS path and its real exclusions.
+
+
+## 20. Round 12 contract (2026-11-27)
+
+The lead's Round 12 decision supersedes D4 and the ownership question in
+sections 18–19: a bound Radeon KMS module owns CRTCs and memory. ATI 6.14.6
+must select its `XF86DRM_MODE`/drmmode path for that device. UMS is allowed
+only without a bound KMS module. EnterVT/LeaveVT and DRM master transitions
+serialize publication, revoke drawing before handover and preserve the
+single display owner. K2 still owns CKM packaging and the link switch.
+
+The copy endpoint must call the pinned `radeon_dri2_copy_region`, including
+its full-region FrontLeft previous-BO wait, through the unified server's
+GC/EXA dispatch, with real GEM BOs and libdrm_radeon CS submission. It must
+not substitute a register encoder, CPU copy presented as acceleration,
+render-node GEM_OPEN exception, or successful missing-service stub.
+The existing CPU fallback remains explicit until this entire chain works.
+
+Implementation first makes the conditional whole KMS/EXA DDX composition
+buildable alongside UMS. Missing generic X server declarations belong in
+xddx; libdrm BO/CS and mode declarations come from the existing, single
+2.4.110 archive and retain their notices and hashes. Each generated DDX
+adaptation is exact-match checked and listed in PATCHES.md. Raw nm checks
+precede symbol localization because included C code can collide.
+
+A callable copy bridge must validate the current KMS screen, VT/master,
+BO-backed source/destination and geometry before entering upstream code.
+It must retain BO references during a copy, flush the DDX CS, propagate
+provider failures and refuse calls after leave/loss. A host encoder model
+is not evidence of a complete KMS display lifecycle: the actual module's
+`radeon_modeset_init` and drmmode resource/CRTC path must exist before a
+KMS screen can be published. Missing lifecycle services remain explicit
+implementation work, never an owner policy question.
+
+Research compared the retained ATI release (radeon_kms.c EnterVT/LeaveVT,
+radeon_dri2.c 438–499 and radeon_exa_funcs.c), libdrm 2.4.110's
+radeon/meson.build and BO/CS implementations, and the pinned kernel's
+render-only load against [Linux KMS](https://docs.kernel.org/6.1/gpu/drm-kms.html),
+[DRM master/render-node rules](https://docs.kernel.org/6.1/gpu/drm-uapi.html)
+and [X.Org DDX VT lifecycle](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt).
+Windows 98 Resource Kit wrkc24_3.htm:202–212 was read locally for the
+accelerated/software fallback boundary; it does not specify X.Org ABI.
+
+
+### 20.1 Implemented copy slice and remaining KMS prerequisites
+
+The optional KMS source composition compiles all four KMS units, with the
+Dri2 unit included once by the copy bridge. The bridge accepts two real
+server-owned EXA pixmaps; it checks master, active VT, screen identity,
+DDX limits, pitch/size, BO manager and distinct handles before retaining
+the BOs. The original full-region previous-front wait precedes the shared
+private GC CopyArea dispatch. That dispatch clips BO-only pixmaps and calls
+the original DDX PrepareCopy/Copy/DoneCopy. The DDX flush submits its real
+libdrm CS; no CPU mapping or replacement chip encoder is involved. Error
+exits latch the existing server fault and release temporary references.
+The libdrm persistent-BO references remain until reset_bos, as upstream.
+
+The host fixture records a deterministic 40-dword 2D-copy stream with two
+relocations. A separate real-module test replays it through r300_cs_parse,
+checks source/destination pitch-offset relocation and CP IB submission.
+This does not emulate 2D pixels or instantiate a KMS screen. The complete
+KMS source graph still has explicit unresolved native DRM/EXA/DRI2/event
+services, listed by the source gate; that list is not a production
+allowlist. The module's existing load remains render-only (empty mode
+configuration, modeset_init omitted, OBJECTS policy), and its reserved
+scanout/VRAM-heap scheme is still the UMS owner's scheme. Replacing it
+requires the actual upstream Radeon display/connector/encoder/I2C/CRTC
+path and KMS memory ownership before the DDX can initialize drmmode.
+
+Consequently the live Gallium PRESENT path is not switched to this entry,
+the client direct-scanout fence_finish is not yet replaced, and no claim
+of operational end-to-end D-G7/G8 is made. The CPU fallback and earlier
+reservation protections remain. These are remaining implementation items;
+Round 12 already settled the policy. K2's link and packaging remain untouched.
+
+## 21. Round 13 contract
+
+The integration now links the staged Radeon object into RADEON.CKM. Display
+bring-up must use Linux v6.1.100's `radeon_modeset_init` and its actual
+display, CRTC, encoder, connector and I2C implementations. The shared DRM
+layer already compiles the KMS object/helper core and bit-banged I2C;
+the family's old reduced declaration overlay must not shadow those
+headers or define the same services a second time. Excluded later ASICs
+remain explicit exclusions. CONFIG_DRM_FBDEV_EMULATION remains off:
+CiukiOS owns the console, as documented by the shared layer.
+
+The loader must unwind initialized display objects before device/TTM
+destruction, including failed loads. KMS PROVIDER publication requires
+real display objects, the KMS service bit and KMS-owned VRAM; the old
+native owner's reserved subheap is insufficient. Neither a compilation
+gate nor a host display model grants that ownership. Source composition
+and the runtime transition are verified separately, with missing work
+reported explicitly until the full transition is operational.
+
+The dependency order is KMS bring-up, native libdrm and DRI2/EXA lifecycle,
+events and authenticated-primary sharing, VRAM back-buffer PRESENT, then
+the integrated exclusion/reset/VT/teardown proof. The original DDX copy
+and throttle and Linux reservation rules remain binding. No successful
+missing-service stub, render-node sharing exception or new panic path is
+allowed. All included-C units receive a raw nm duplicate-definition audit
+against the shared layer before localization.
+
+Research checked [Linux 6.1 KMS](https://docs.kernel.org/6.1/gpu/drm-kms.html),
+[DRM primary/master permissions](https://docs.kernel.org/6.1/gpu/drm-uapi.html),
+[buffer sharing and reservations](https://docs.kernel.org/6.1/driver-api/dma-buf.html)
+and [X.Org VT lifecycle](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt)
+against the pinned local Radeon `radeon_display.c:1577-1669`,
+`radeon_kms.c`, ATI 6.14.6 and libdrm 2.4.110 sources. The stable-tree
+source endpoint was unavailable online; the local SHA256SUMS remain the
+source oracle. The read-only Windows 98 Resource Kit `wrkc24_3.htm:202-212`
+confirms the accelerated/software fallback boundary, not the Linux/X.Org ABI.
+
+### 21.1 Display implementation and present integration boundary
+
+The staged module now compiles twelve display/connector/encoder/CRTC/DDC
+units on the actual shared headers. A private `kms_provider` load parameter
+declares the ownership transfer. Provider loads request the shared KMS
+service and PROVIDER policy, run device initialization followed by the real
+`radeon_modeset_init`, and call `radeon_modeset_fini` before device/TTM
+destruction. A provider must receive the complete zero-based real-VRAM
+heap. The old native owner's subheap and a truncated heap fail with
+-EACCES before TTM becomes live. A zero parameter retains the transitional
+OBJECTS path; it is not a complete native KMS DDX admission.
+
+The listed `0002-modeset-errors.patch` propagates mode-config, CRTC,
+workqueue, CRTC registration and gamma-store allocation errors, cleaning
+partial resources. Host injection covers both CRTC records and gamma stores,
+including the second CRTC, and checks the allocation ledger. Missing ASIC
+CRTCs also block publication.
+Original Radeon source bytes stay unchanged; the patch is applied to a
+generated copy. The exact upstream pitch helper is extracted from the
+vendored fbdev unit without registering a Linux console. The Linux 6.1
+base GCD/backlight/ACPI header inputs retain their original provenance.
+
+The seven existing family fixtures exercise real CRTCs and primary-node
+GETRESOURCES, render-node refusal, master drop/reacquire and unauthorized
+master refusal, CRTC disable, then display-before-TTM teardown. The
+COMBIOS fixtures use upstream's generic connectors. The synthetic ATOM
+ROM lacks a connector table: its zero connectors are reported as zero,
+not treated as a physical-output proof. No displayed-pixel claim follows
+from these object/lifecycle tests.
+
+The K2 native owner still initializes the private parameter to zero. Its
+live scanout/cache/cursor handover and actual KMS DDX activation are not
+implemented here. Linux backlight-class registration remains explicitly
+unsupported (-EOPNOTSUPP), while native firmware/platform control remains
+outside this Linux class interface. The existing BIOS-clock policy reaches
+the upstream neutral compute-clocks branch on DPMS; it has no DPM states.
+DP/AUX and the RV515 scaler are later-silicon exclusions, never successful
+stand-ins for R300/R4xx display functions.
+
+Round 13 therefore remains partial: finish the native ownership transition,
+then the native libdrm/DRI2/EXA lifecycle and event/sharing services, actual
+VRAM back-buffer PRESENT through the DDX, and the fully connected
+CPU/2D/3D, VT, reset/loss/quarantine and teardown proof. The previous
+client direct-scanout fence wait remains until that complete path replaces
+it. None of these remaining implementation items requires a policy choice.
+
+### 21.2 Round 13 continuation: native DDX file and sharing contract
+
+The native DDX transport uses actual primary files of a bound KMS PROVIDER,
+never the transitional UMS heap. Its caller holds the existing display/DRM
+reservation for every entry. Descriptors are private monotonically allocated
+tokens, not pointers or host file descriptors. The transport preserves
+upstream DRM authentication/master checks, ioctl sizes and negative errno.
+Closing a file with live kernel BO views refuses with EBUSY; a generation
+cannot end while files or views remain. Loss rejects new work but still
+permits GEM_CLOSE, view release and file release. No successful modeset or
+presentation is inferred from opening this transport.
+
+KMS providers may explicitly opt into global GEM names, as Linux DRI2 does.
+The shared layer still sends GEM_FLINK/OPEN through upstream DRM_AUTH and
+render-node restrictions. The Radeon provider opts in only when it owns all
+VRAM; the old OBJECTS owner keeps its scanout-only name grant. Other modules
+retain their current refusal. This is a private kernel service extension,
+not a new userspace ABI or a permission exception.
+
+The transport maps only offsets returned by a successful GEM_MMAP on that
+same file, using a referenced GEM kernel view, and retains that view until
+munmap. It never maps arbitrary aperture addresses. Version, master and
+event operations run through real DRM files. Event reads are nonblocking
+and retain the pinned kernel's event framing; DDX callback dispatch belongs
+to the server lifecycle. Complete native display/EXA activation remains a
+separate prerequisite for publishing the live PRESENT provider.
+
+The private transport currently has eight file slots and 128 mapping
+records. A GEM view that aliases another live mapping at the same kernel
+address returns EBUSY: munmap carries no fd and must never release another
+file's view. Distinct-address mappings remain valid. This bounded kernel
+view service is not a complete replacement for process mmap; the native
+EXA lifecycle must account for its alias behavior before admission.
+
+Sources checked for this continuation: [Linux DRM userspace and master
+rules](https://docs.kernel.org/6.1/gpu/drm-uapi.html),
+[KMS ownership](https://docs.kernel.org/6.1/gpu/drm-kms.html),
+[reservation and sharing](https://docs.kernel.org/6.1/driver-api/dma-buf.html), the pinned
+`drm_auth.c`, `drm_file.c`, `drm_gem.c`, `radeon_bo_gem.c:138-185`, and
+ATI `radeon_dri2.c:438-499`. The native transport replaces OS file/mapping
+services only; original BO/CS encoding and previous-front throttling stay
+upstream's. The read-only Resource Kit `wrkc24_3.htm:202-212` retains the
+fallback rule after failed driver initialization.
+
+Native libdrm wrappers retain the two libdrm return conventions (`drmIoctl`
+returns -1 and sets the instance errno; `drmCommand*` returns negative
+errno). The six pinned libdrm_radeon BO/CS/surface units compile once in
+the KMS composition, with allocator and mmap names bound to platform glue.
+The event dispatcher validates complete records before invoking the DDX's
+callbacks. No syscall, forged master flag or unconditional successful
+event callback replaces a missing service.
+
+The real transport test exposed a shared PID identity defect: alternating
+client operations recreated `struct pid`, so Linux's pointer comparison in
+`drm_master_check_perm` refused a former master. Live PID records must be
+reused until their final get_pid reference is put, matching that upstream
+identity rule. The correction applies to the shared layer, with the
+alternating authenticated-primary/master test as its regression oracle.
+
+### 21.3 Round 13 continuation: native EXA storage contract
+
+Before activating KMS, the single native server must own driver-managed
+pixmap lifetimes. Registration validates the allocation/destruction,
+offscreen and CPU-access callbacks as one set; mixed pixmaps additionally
+need upload/download. Screen hooks wrap the existing FB/MI hooks rather
+than replacing their object tracker. A pixmap's final reference releases
+its driver storage exactly once. The embedded screen header is borrowed,
+so its driver private must be released without freeing the header.
+
+CPU pointers for driver storage exist only between balanced prepare/finish
+calls. Repeated accesses to the same pixmap nest and call the driver once;
+the matching finish uses the index actually passed at prepare. Preparation
+refuses away/borrowed/faulted screens, and final release remains possible
+after loss. Mixed storage migrates through the driver's upload/download
+callbacks, preserving a valid old copy on failure. External CPU headers
+remain borrowed. No allocator or mapping failure is converted to success.
+This is native server glue; ATI BO allocation, tiling, mapping and GPU
+encoding remain the pinned driver's code. The native display transition
+must wait for these storage and DRI2 services, not enable a provider flag
+ahead of them.
+
+Research: the retained X server 1.7.7 archive's exa/exa_driver.c,
+exa/exa_mixed.c and exa/exa.c (nested access and pointer hiding), compared
+with ATI 6.14.6 radeon_exa.c:301-382,449-610 and radeon_dri2.c:438-499.
+[X.Org lifecycle](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt),
+[DRM KMS](https://docs.kernel.org/6.1/gpu/drm-kms.html) and
+[reservation lifetime](https://docs.kernel.org/6.1/driver-api/dma-buf.html)
+require ownership and teardown to remain separate from object allocation.
+Full pixmap transfer rather than damage-region tracking is a conservative
+native migration choice, not an alteration of the ATI encoder. Public
+SDK and syscall ABI records are unchanged.
+
+The native libdrm BO personality cannot cache a kernel vmap across CPU
+accesses as a Linux process caches a faultable mmap. The native view retains a
+placement-specific address; caching it across a TTM move can name stale
+storage. The upstream ttm_bo_vmap does not pin BO placement.
+Its generated BO unit therefore releases the kernel view at the final
+bo_unmap, clears the cached pointer, and balances map_count on every failed
+map/wait. An unmap refusal keeps both the pointer and the count for retry.
+Original library bytes remain unchanged and the alteration is restricted
+to the native DDX composition, not the Gallium winsys.
+
+The shared native DRI2 registry implements the pinned version-3 storage
+interface for tracked native pixmap drawables: copied screen metadata,
+referenced drawables, transactional buffer-set replacement/reuse, and the
+driver's actual CopyRegion/DestroyBuffer callbacks. Authentication and
+master queries are port hooks into the real DRM primary. It advertises no
+vblank scheduler or X client protocol. The pinned 1.7.7 DRI2 header is
+version 3, while ATI's frame/flip scheduler needs version 4 and list/client
+resources; that ABI/service gap remains explicit work, not empty handlers.
+
+### 21.4 Native event-loop contract
+
+The native server supplies the block/wakeup registration and descriptor
+readiness boundary used by ATI's drmmode_init. The order follows the pinned
+X server dix/dixutils.c:373-489 and os/WaitFor.c:216-232: screen block,
+registered block callbacks, nonblocking platform readiness, registered wakeup
+callbacks in reverse order, then screen wakeup. TimerCheck runs on the same
+serialized display worker. This is platform event-loop glue, with no host
+select syscall, parallel event thread or fabricated readiness.
+
+Registrations belong to their screen allocation owner. Removal during a
+dispatch marks records deleted; the outer dispatch reclaims them only after
+callbacks return. New registrations wait for the next dispatch. Ownership
+transitions and destruction refuse during a dispatch. Failed registration
+cannot silently enable DRM events. Closing a failed or completed screen
+releases its registrations before freeing callback closures. Descriptor masks
+contain native integer tokens rather than POSIX fd bit positions, so growing
+monotonic transport tokens never index past FD_SETSIZE. A bounded mask covers
+the native provider's eight files; exhaustion is an explicit failure.
+
+The DRM readiness query calls the real file's upstream poll operation under
+the shared layer's serialized frame. It consumes no event and checks owner
+loss. The DDX's original wakeup callback then calls the existing libdrm event
+reader. This does not supply the still-missing version-4 frame scheduler,
+front-buffer mapping lifecycle or KMS display handover.
+
+Research: [X.Org lifecycle](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt),
+[Linux DRM file/master rules](https://docs.kernel.org/6.1/gpu/drm-uapi.html),
+the unchanged retained dixutils.c and ATI drmmode_display.c:1480-1537, and
+Linux 6.1.100 drm_file.c's drm_poll. No public SDK/syscall ABI changes.
+
+The intentional NoopDDA block callback uses an exactly typed shared thunk
+instead of an incompatible function-pointer cast. K2's existing xddx
+scanner also counts registered callback/closure addresses, including records
+pending dispatch deletion. Registration's library retention record names
+xddx_destroy: whole-server teardown releases all registrations, while the
+normal remove API can retire individual callbacks earlier.
+
+### 21.5 Native BO-view alias leases
+
+Linux process mmaps have distinct virtual ranges; kernel TTM views of the
+same BO may instead share one address. The native BO library therefore
+uses an explicit monotonically allocated mapping lease, returned only for
+its file, handle and successful full-object GEM_MMAP offset. Release checks
+the lease, address and size together. Repeated mappings and authenticated
+imports may alias without allowing one library object to release another's
+view. Unscoped mmap/munmap retain the previous ambiguity refusal and cannot
+release scoped views. Leases retain the GEM reference through handle close,
+reject stale tokens, and block file/generation release until balanced.
+
+This resolves address identity, not TTM placement stability: the final BO
+unmap still releases the native view, and a long-lived front map must be
+reconciled with modeset pin/migration before ScreenInit can be admitted.
+No fabricated faultable mmap or unconditional VRAM pin is introduced.
+Research: [Linux reservation/sharing](https://docs.kernel.org/6.1/driver-api/dma-buf.html),
+the retained drm_gem_ttm_helper.c and libdrm radeon_bo_gem.c, compared with
+the native view registry. Original sources and Gallium mmap behavior stay
+unchanged; adaptations are confined to the native DDX library personality.
+
+Source audit clarification: the accelerated R300 front path itself does not
+retain an initial front BO map (`radeon_kms.c:1346-1353` maps only the shadow
+fallback). The persistent mappings that still need activation work are the
+cursor upload path and the software/shadow front path; a blanket claim that
+every accelerated front is persistently mapped would be incorrect.
+
+Host proof also needs a truthful 2D memory model: the existing CP model
+executes TTM's BITBLT_MULTI packets but formerly only recorded the DDX's
+type-0 DST_HEIGHT_WIDTH launches. Extend the test model with bounded linear
+8/16/32-bit source-copy ROP, pitch/offset, direction, clipping and write-mask
+interpretation. Unsupported tiled/other ROP launches fail the test. This
+permits byte checks through real ATI upload/download/copy, not a claim of
+hardware timing, tiling or active scanout. References: AMD R5xx Acceleration
+v1.5 (https://r500.idk.st/doc/R5xx_Acceleration_v1.5.pdf), ATI's original
+radeon_exa_funcs.c and radeon_reg.h, and the existing independent native
+2D model. This changes only host tests, never the production encoder.
+
+### 21.6 Native KMS activation prerequisites: cursor views and server helpers
+
+The native transport returns a direct kernel TTM view rather than a faultable
+Linux process mmap. Cursor BOs therefore map only during the serialized upload
+callback and unmap before KMS SetCursor can pin/migrate them to VRAM. Allocation
+registers the BO with drmmode without retaining a view. A failed map or unmap
+latches the existing recoverable display fault; no pixel write or subsequent
+show is admitted after failure. Shadow/software scanout mappings still need
+their own placement-safe lifecycle before the complete native display owner
+is activated. This change does not add permanent BO pins.
+
+Missing shared X server helpers use the retained 1.7.7 algorithms, with
+instance/record validation at the native entry boundary. Closest-mode selection,
+subpixel order, video clipping, Render projective transforms and EXA usage
+accounting are device-independent services shared by all ports. Any rotation
+or client service that remains unavailable must still refuse truthfully.
+Legacy libdrm ioctl wrappers use the single 2.4.110 source archive and the
+actual primary-file transport: the KMS module, not a successful substitute,
+decides whether a legacy ioctl is supported. Legacy mmap must never bypass
+the native transport's GEM offset/handle authorisation. Every generated view
+retains upstream notices and receives the raw external-symbol duplicate audit.
+
+Research: [Linux KMS](https://docs.kernel.org/6.1/gpu/drm-kms.html),
+[DRM file/master rules](https://docs.kernel.org/6.1/gpu/drm-uapi.html),
+[TTM/sharing](https://docs.kernel.org/6.1/driver-api/dma-buf.html),
+[X.Org lifecycle](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt),
+the retained ATI drmmode_display.c cursor upload and radeon_kms.c BO allocation,
+and the original X server/libdrm archives. No public userspace ABI changes.
+
+KMS VT transitions must propagate the real primary-file master result.
+Failed SetMaster returns before vtSema or mode work. Cursor hide happens
+before DropMaster, because Linux 6.1 cursor ioctls require the current
+master. Hide/move/show ioctl failures latch the recoverable display fault;
+failed DropMaster retains the active server/VT record for a retry. This
+does not grant a new master or complete the native framebuffer transition.
+
+The connected event fixture must execute ATI's original DRM wakeup callback
+over the native sparse mask and the real readiness/queue/libdrm reader, not
+only a fixture callback. A refused or malformed read latches the recoverable
+server fault and the native worker returns failure. Successful event framing
+still uses the original libdrm callbacks; this does not implement ATI's
+version-4 scheduling or a synthetic event/completion queue.
+
+### 21.7 Continuation round 2: native modeset transaction
+
+The native server's existing single-desktop boundary accepts only
+RR_Rotate_0 without a client transform. Its xf86CrtcRotate service must
+implement the identity/translation branch of X server 1.7.7 xf86Rotate.c:
+retire an old rotation shadow through the driver's destroy callback,
+publish mutually inverse fixed/floating transforms and bounds, and release
+old filter parameters. Rotation/Render shadow composition still requires
+the shared server's complete rotation services and must refuse before
+changing retained state. This does not add a second modesetter.
+
+ATI's drmmode_set_mode_major remains the encoder of the mode request.
+Native libdrm failures must become FALSE, never a negative errno interpreted
+as TRUE. Gamma/connector DPMS failures and a latched server fault stop the
+transaction; temporary connector arrays are released on every exit. The
+retained CRTC state is rolled back on a refusal. A failed gamma operation
+precedes SetCrtc; a failed SetCrtc must not turn on connector DPMS or mark
+the CRTC active. Kernel ownership/master and reservation checks remain in
+the real DRM ioctls. Native views must not survive a placement-changing
+SetCrtc: the accelerated front already has no persistent view, while the
+shadow path needs upload-scoped views before production activation.
+
+The actual-module fixture shall run the original ATI mode callback and
+VT callbacks over real framebuffer/CRTC ioctls, with errors and retained
+resource lifetimes observed. It is component evidence until the complete
+native scanout/cursor/cache retirement, whole-VRAM transfer and server
+PreInit/ScreenInit/CreateScreenResources integration are connected.
+
+Sources: [Linux KMS](https://docs.kernel.org/6.1/gpu/drm-kms.html),
+[DRM master rules](https://docs.kernel.org/6.1/gpu/drm-uapi.html),
+[X.Org lifecycle](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt),
+the exact retained X server 1.7.7 xf86Rotate.c:373-529 and ATI 6.14.6
+drmmode_display.c:317-450. Every upstream view change is recorded in
+PATCHES.md; original archived files stay byte-exact.
+
+Shadow fallback uses the same upload-scoped lease policy as the cursor:
+the shared shadow service may register a paired begin/end access callback
+around its pinned packed-copy algorithm. It calls end exactly once after
+a successful begin, including copy failure, and retains damage on any
+failure. The Radeon begin callback maps the current front BO through real
+libdrm/TTM; end unmaps it before the serialized update returns. Neither
+initial BO allocation nor resize retains a front view. The native shadow
+window validates the mapped size, pitch, row and offset. This preserves
+the upstream software fallback without a stale view across KMS pinning.
+
+DRI2 registration must precede EXA initialization, as ATI's original
+RADEONScreenInit_KMS does. Registration stores callbacks/metadata after
+the real primary-master check; it grants no drawable or BO access. DRI2
+operations require a ready EXA screen. This ordering prevents a valid KMS
+ScreenInit from silently disabling DRI2 merely because EXA initializes
+later in that same upstream function.
+
+The connected model's ordinary DMA page runs use a shared memfd backing,
+so its vmap service can construct real contiguous virtual aliases of
+several noncontiguous runs. Every page is checked against its DMA record;
+partial mapping failure releases the alias. Writes through either alias
+are immediately visible, and unmap releases only the view. No production
+allocation limit, TTM policy or copy-back simulation is introduced.
+
+**Amendment (fx-r300 c21, lead decision 2 of 2026-11-29): the rotation
+shadow follows upstream.** ATI 6.14.6's `drmmode_crtc_shadow_allocate`
+(drmmode_display.c 503-544) allocates the rotation BO in VRAM, maps it with
+`radeon_bo_map(rotate_bo, 1)` for the shadow's whole lifetime and hands
+`rotate_bo->ptr` to xf86Rotate.c as `rotatedData`;
+`drmmode_crtc_shadow_destroy` (575-590) unmaps it with the BO. That
+persistent CPU view is admitted as the one exception to the upload-scoped
+view rule above. Reason: the view never crosses a placement change of its
+BO. The rotation BO is the scanout of a rotated CRTC (`rotate_fb_id`), so the
+module keeps it pinned while it is scanned out. A rotation, unrotation, mode
+change, VT leave (`xf86RotateFreeShadow`, HAVE_FREE_SHADOW) or close first
+destroys the shadow, and with it the view, before the CRTC scans another
+framebuffer, exactly as upstream orders it (xf86Rotate.c `xf86RotateDestroy`
+before `set_mode_major`'s SetCrtc on the front). The redisplay itself draws
+into the shadow with the GPU (R300 Composite, 21.33); the view is what
+upstream's software fallback would use. No ATI patch is added. The
+evidence is the step 4b host proof of 21.33.
+
+### 21.8 Continuation round 3: retained native DRI2 attachments
+
+The native renderer needs a retained DDX back-buffer attachment before the
+live PRESENT chain can replace the legacy direct-scanout path. Add a private
+server lease over the existing DRI2 drawable/buffer registry. Acquisition
+returns only a monotonically allocated token and copied name/pitch/format/
+geometry, never a borrowed DDX or BO pointer. It retains one drawable
+reference and permits one presenter per drawable. Buffer replacement is
+refused while the lease exists; a copy validates the current drawable,
+master, VT, EXA CPU access and geometry again. Release drops that reference.
+
+Mode changes, VT leave, 3D borrowing and stopped screen teardown invalidate
+leases before the DDX changes ownership or frees its buffers. Invalidation
+does not touch imported client GEM handles: upstream GEM retains those BOs
+until their own last handle closes. Tokens never wrap or become valid in
+another screen generation. No successful completion event is synthesized.
+The existing serialized display/DRM reservation is required around every
+entry, including cancellation; this service is not a new scheduler.
+The copy call also names its expected drawable: a token for an old screen
+pixmap cannot copy into a replacement front. ATI revalidates that front
+against its current front BO on every submit. The shared CRTC mode/origin
+entry points refuse live EXA CPU access and invalidate attachments before
+invoking a hardware-changing callback, including direct desired-mode calls
+which do not pass through the native server's SwitchMode wrapper.
+
+ATI's private endpoint validates its real KMS/EXA primary/master state and
+uses this lease to expose the actual DRI2 VRAM back buffer. Submission
+executes the original DRI2 CopyRegion and flushes ATI's indirect CS. Keep
+the pinned previous-front radeon_bo_wait; the source writer is ordered by
+the actual kernel reservation fences. A submitted copy is not evidence
+of a vblank, a displayed frame or full server activation. The host proof
+must open the name on a separate primary, observe authentication refusal,
+authenticate via the master's real magic ioctl and verify independent
+handle lifetime after the DDX lease and buffer are destroyed.
+
+This component remains usable only after the shared whole-VRAM takeover
+transaction and full DDX lifecycle exist. Neither native admission nor the
+Gallium wire/API is changed by adding it. The missing version-4 DRI2
+client/resource scheduler remains a separate dependency. References:
+[DRM file/master and GEM sharing](https://docs.kernel.org/6.1/gpu/drm-uapi.html),
+[reservation synchronization](https://docs.kernel.org/6.1/driver-api/dma-buf.html),
+[X.Org lifecycle](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt),
+and the retained ATI 6.14.6 radeon_dri2.c create/destroy/copy callbacks
+(especially the full-front throttle at lines 472-487).
+
+### 21.9 Continuation round 4: connected Gallium/DDX component proof
+
+Before native takeover can be admitted, test the retained attachment with a
+real Mesa 21.3.9 r300 context rather than only a CPU-written source pattern.
+The supplemental host adapter opens a separate real primary, authenticates
+its magic through the DDX master, and forwards the Gallium personality's
+ioctls to that file. Its MAP/UNMAP bridge borrows the existing native kernel
+BO views; it is explicitly not the ILP32 process mapping/wire oracle. Linux
+GEM permissions, command validation, reservations, TTM placement, CP/IB and
+fence delivery remain the actual module's. Private PRESENT fallback must
+fail, so a successful frame proves import of the offered DDX back name.
+The official `--gallium-ddx` test option preserves its ordinary ILP32 tier
+and adds an LP64 executable for the existing LP64 Gallium host library;
+never load that library into the i386 executable. The sandbox-only runner
+executes just the supplemental LP64 tier, leaving ILP32/H1 to the lead.
+
+Render a clear and a triangle, let Gallium's current presentation blit write
+that imported VRAM back, then call the retained DDX submit endpoint. Check
+the actual front's independently predicted pixel values after the original
+DDX CopyRegion/CS path. Reject a wrong sharing name and the unauthenticated
+file, check CPU exclusion, and destroy the context before closing its file
+or releasing the attachment. Audit the dynamic module's external boundary
+against the executable's definitions before loading it. Keep library code
+in its existing shared object, with its hidden internal libdrm symbols;
+do not include or duplicate another libdrm C composition in the executable.
+
+This proves connected rendering/storage/copy components. The current
+Gallium direct-target fence wait remains observable and is not removed by
+test glue. Complete fbdev takeover, native Probe/PreInit/ScreenInit and the
+shared client/event scheduler are still necessary before changing the
+production PRESENT transport or its protection. The existing pinned DDX
+previous-front wait remains unchanged. No displayed-frame or hardware
+result follows from the host raster/CP model.
+
+Sources: [Linux GEM/master rules](https://docs.kernel.org/6.1/gpu/drm-uapi.html),
+[reservation synchronization](https://docs.kernel.org/6.1/driver-api/dma-buf.html),
+the retained Mesa r300/radeon winsys resource_from_handle/flush paths,
+ATI 6.14.6 radeon_dri2.c:438-499 and the existing private Gallium frontend.
+
+The host 3D model must execute, rather than silently ignore, the GPU blit's
+textured point sprite. Extend only the documented single-indirection
+2D nearest/clamp sampler for unsigned 8:8:8:8 surfaces, with channel swizzle,
+pitched linear/macro/micro storage and GA point-coordinate stuffing. Reject
+other filters, formats, levels, coordinate sources and shader operations.
+The new connected fixture checks the model's unsupported-operation count
+as well as front pixels. Reference the retained AMD R3xx register manual:
+GA_POINT_S/T0/1 and GA_POINT_SIZE (lines 1070-1110), GB_ENABLE
+(1243-1320), TX_FILTER0/FORMAT0/1/2/OFFSET (2581-2990), US_CODE_ADDR/OFFSET
+(3480-3515) and US_TEX_INST (3625-3650). The AMD PDF endpoints were checked
+online but returned HTTP 403; use the already retained text and hashes,
+cross-checked with the pinned Mesa r300_render.c:1197-1204 encoder. This
+model is a test oracle, not a replacement driver or silicon qualification.
+
+### 21.10 Native EXA offscreen use accounting
+
+Implement the remaining shared ExaOffscreenMarkUsed import over native
+resident locked areas. X server 1.7.7 exa_offscreen.c:471-481 updates an
+associated area's last_use from a screen counter; driver-managed pixmaps
+have no such EXA area and are unchanged. The native screen owns the
+counter. Resolve a resident pixmap to an allocated area only when its
+entire addressed image lies inside that area's usable interval. A front,
+foreign/invalid pixmap, gap, overlapping span, inactive/faulted screen or
+EXA_HANDLES_PIXMAPS BO must not acquire area ownership or update another
+allocation. This does not add eviction or make an unimplemented migration
+path succeed. Preserve unsigned counter wrap as upstream. Test against
+distinct area records and explicit invalid/driver-managed cases.
+
+### 21.11 Continuation round 5: shared fixed-point Render transforms
+
+Complete PictureTransformPoint through pixman 0.46.4, the release already
+retained for native regions. The primary X server 1.7.7 render/matrix.c:76-81
+delegates directly to pixman_transform_point. Retain the original matrix
+source and its notice, pin its file/blob hashes, and generate only that
+function and its complete integer helper closure. Retain upstream affine
+rounding, signed projective division, zero-divisor refusal, 48.16 saturation
+and final 16.16 range checks, including upstream's output-on-failure
+semantics. Native glue supplies matching integer records with explicit
+copies; no incompatible pointer alias or floating-point approximation.
+
+The public entry refuses NULL records before entering upstream arithmetic.
+Every non-NULL 16.16 vector fits the imported 31.16 precondition, so no
+assertion can add a production abort/panic path. Give selected helpers
+internal linkage. Test affine and projective cases against independent
+integer/rational expectations, negative ties, zero divisors and overflow;
+audit the raw server, sibling libraries and Radeon module for duplicate
+definitions before localization. This resolves one server service only;
+it neither changes display ownership nor admits rotation/compositing or
+the unfinished native KMS lifecycle.
+
+Research: [X.Org lifecycle](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt),
+[pixman upstream release announcement](https://www.mail-archive.com/pixman%40lists.freedesktop.org/msg04824.html),
+and [exact tagged source mirror](https://github.com/X11Libre/mirror.fdo.pixman/blob/pixman-0.46.4/pixman/pixman-matrix.c).
+The release tag resolves to 9cc163c9da0fb4da430641715313d95a6ec466d9;
+its region32 file is byte-identical to this repository's retained input.
+
+### 21.12 ATOM display component evidence
+
+Replace the two ATOM fixtures' absent display metadata with synthetic,
+explicitly versioned ATOM_SUPPORTED_DEVICES_INFO 1.1 and ATOM_FIRMWARE_INFO
+1.1 tables as defined in Linux v6.1.100's original atombios.h. Provide a
+DACA/VGA and internal-TMDS/DVI-D connector with distinct mux identifiers,
+and explicit reference/input/output clock limits. The real Radeon parser
+must construct the connector/encoder graph, the real KMS ioctls and ATI
+mode/VT/cursor/EXA/DRI2 callbacks must run, and the connected Gallium tier
+must verify rendered front pixels for R423 and RV410 as for COMBIOS.
+Retain an explicit absent-table negative case; no fabricated DRM object
+or success callback replaces parsing. These synthetic metadata/clock
+values are test inputs, not a board-ROM or monitor/panel qualification.
+The native DDX fixture must derive ChipFamily from the actual device ID,
+using the original ATI table, instead of calling every board RV350.
+
+Sources: [Linux v6.1.100 ATOM layout](https://github.com/gregkh/linux/blob/v6.1.100/drivers/gpu/drm/radeon/atombios.h),
+radeon_atombios.c:880-1078 and radeon_display.c:843-855 in the same pin,
+and the [KMS object model](https://docs.kernel.org/6.1/gpu/drm-kms.html).
+
+### 21.13 Continuation round 6: shared rotated packed shadow service
+
+Retain `miext/shadow/shrotate.c` byte for byte from the already hash-checked
+X server 1.7.7 archive, and build its general rotation/reflection algorithm
+once in the shared shadow translation unit. This supplies the existing
+`shadowUpdateRotatePacked`/Weak ABI for 1/4/8/16/32-bit packed pixels; the
+original word-based routine does not implement 24-bit rotation. Existing
+unrotated 24-bit packed uploads stay supported. Accept exactly one RandR
+rotation and optional X/Y reflection, with zero normalized as upstream's
+shadowAdd does. Do not enable CRTC rotation or claim a Render compositor:
+their scratch/transform/damage lifetimes are still separate missing work.
+
+Reuse the existing screen/VT/instance/damage and paired-access transaction.
+Validate the selected copy function and geometry before registering damage;
+reject inconsistent function/format/rotation combinations without publishing
+state. Window callbacks must return aligned, nonempty word ranges and any
+fault must stop the copy, retain damage and unwind a successful view begin.
+Recursive mutations remain rejected. The rotated output geometry is derived
+from the source and quarter-turn; window providers own placement bounds.
+
+List deterministic safety adaptations separately from the pristine source:
+native pixmap access and private core name; checked bank callback with its
+output size initialized on every call; signed 64-bit source-word indices
+instead of pointers that can walk outside the allocation or 32-bit indices
+that overflow at an extreme padded pitch;
+zero padding only beyond the rotated logical width, avoiding the original
+rounded-edge reads beyond the first/last row; a defined zero result for the
+32-bit word shift. Valid pixel traversal, rotation/reflection directions and
+word expansion remain upstream's. Test all 16 rotation/reflection choices,
+five source formats, odd/tiny dimensions and padded pitches against an
+independent per-pixel coordinate oracle, plus callback/VT/access/teardown
+failures and raw nm/sibling/module duplicate-definition checks.
+
+Primary research: [exact tagged X server source](https://github.com/XQuartz/xorg-server/blob/xorg-server-1.7.7/miext/shadow/shrotate.c)
+(read online and compared with the retained archive),
+[X.Org lifecycle](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt)
+and [Linux KMS ownership](https://docs.kernel.org/6.1/gpu/drm-kms.html).
+The read-only Resource Kit `wrkc24_3.htm:202-212` retains the established
+in-memory fallback model; no private material is imported.
+
+### 21.14 Continuation round 7: native CRTC cursor transforms
+
+Restore the pinned `xf86Cursors.c` rotation/reflection image algorithms and
+its transformed-position branch in the shared server. Retain the hotspot
+from a successful native mono/ARGB cursor selection, and use the CRTC's
+actual `f_framebuffer_to_crtc` matrix, then the original inverse cursor
+rotation for hotspot subtraction. Select the original
+`pixman_f_transform_point` from the already pinned pixman-matrix.c alongside
+the integer helper closure. Kernel execution uses the existing private
+software floating-point runtime, with the ordinary instruction/import and
+raw-symbol audits; no second pixman library or hardware algorithm is added.
+
+Before any floating-to-integer conversion, check finite values, homogeneous
+division failure and the rounded integer range. Preserve upstream's
+`floor(value + 0.5)` rounding for negative values as well. An unrepresentable
+position hides that head rather than programming an invalid position. Faults
+stop dispatch before a later head; hidden/away cursors stay hidden. Validate
+one RandR rotation and optional reflections before registration or upload.
+Do not infer transforms from the mode or alter the CRTC matrix here.
+
+Support the native Interleave0 whole-plane bitmap layout for both reads and
+writes in the rotated mono path, in addition to the pinned interleaved
+layouts. Keep retained images independent of caller memory, including
+overlapping reloads; geometry/type/VT/fault preflight precedes selection.
+Test 32/64 mono and mono-to-ARGB images, nonsquare ARGB images, all sixteen
+rotation/reflection combinations, transformed hotspots, clipping, fractional
+rounding, singular/nonfinite/extreme matrices, OOM, reload and teardown
+against an independent coordinate and packing oracle.
+
+This is a cursor service prerequisite, not a CRTC shadow compositor or the
+missing `xf86ForceHWCursor` software-sprite selection/lifetime service.
+The shared whole-VRAM transfer, production activation and PRESENT chain
+remain subject to 21.7 and the outstanding shared-service interfaces.
+
+Primary research: the [exact tagged server cursor source](https://github.com/XQuartz/xorg-server/blob/xorg-server-1.7.7/hw/xfree86/modes/xf86Cursors.c)
+(read online and compared with the retained file), pinned pixman
+`pixman-matrix.c:825-849`, [X.Org lifecycle](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt)
+and [Linux KMS ownership](https://docs.kernel.org/6.1/gpu/drm-kms.html).
+
+### 21.15 Continuation round 8: shared RandR transform records and composition
+
+Implement the pinned server 1.7.7 `randr/rrtransform.c` lifecycle and complete
+rotation/reflection/client-matrix/viewport composition in the shared transform
+unit. Use the existing pixman 0.46.4 matrix source and private software floating
+point runtime; compile each helper once, with no external pixman definitions.
+Restore RRTransformRec's filter/parameter/geometry members and matching floating
+matrix records. Init/copy/fini must own filter parameters independently; failed
+allocations preserve the old record and finalization is repeatable. Filters are
+borrowed, pinned server records, as upstream.
+
+A checked native entry point builds all matrices in local records, validates
+one rotation plus optional reflections, viewport coordinates in -32767..32767
+and positive signed 16-bit dimensions, checks finite/invertible client matrices,
+and publishes all three matrices and the nontranslation classification together.
+Derive the client's floating matrix/inverse from its authoritative fixed matrix,
+as RandR's SetCrtcTransform path does, rather than trusting inconsistent cached
+floating values. Preserve the pinned transform order and homogeneous rescaling
+on fixed multiplication overflow. Use floating absolute value in that rescale
+(the old source uses integer abs on a double); reject nonfinite/zero divisors
+and unrepresentable conversion before a C integer cast. Widen pixman's identity
+comparison subtraction so full-range 16.16 matrices cannot overflow it.
+
+The identity CRTC path must consume this same checked computation. CRTC creation
+initializes both owned transform records and destruction frees both. Continue
+to refuse shadow-dependent mode changes until the CRTC/Render compositor and
+placement/view lifetimes exist: correct matrices alone do not authorize them.
+
+Primary research: [RandR 1.3.1 specification](https://www.x.org/releases/X11R7.6/doc/randrproto/randrproto.txt)
+(rotation/reflection and projective transforms), [X.Org server lifecycle](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt),
+the [pinned rrtransform source](https://gitlab.freedesktop.org/xorg/xserver/-/blob/xorg-server-1.7.7/randr/rrtransform.c)
+and the retained server archive (SHA-256 in UPSTREAM.json), and
+[pixman matrix source](https://raw.githubusercontent.com/servo/pixman/master/pixman/pixman-matrix.c)
+compared with the already retained exact 0.46.4 source. The web reader could
+retrieve the specification, design and pixman mirror; exact server/tag readers
+failed, so the retained archive is the version authority. No repin is made.
+
+### 21.16 Continuation round 9: registry aperture transfer and alias lifetimes
+
+The first takeover prerequisite belongs in the shared resource registry. Add
+an atomic `registry_replace_mmio` operation on an exclusive MMIO claim only
+after its successful quiesce proof has returned. Replace its range, owner and
+generation together in the same slot, returning a CLAIMED successor. Check
+all other reservations before allocating the new generation or changing any
+record. Failure preserves the old proven QUIESCING claim and the caller's
+output; no release/claim interval admits an unrelated writer. A full resource
+table must not prevent replacement of an existing slot. Quarantine, firmware,
+discovery, ACTIVE, CLAIMED and unproven QUIESCING claims cannot use this path.
+
+An active exclusive aperture can lend bounded CPU alias references through
+`registry_mmio_view_open/valid/close`. These are references to one owner, not
+new overlapping exclusive claims or permissions to access a BO. Retain an
+immutable parent handle/generation, half-open physical interval and fresh view
+generation in a bounded private table. Opening validates containment and
+leaves output untouched on failure. Every parent quiesce, release, explicit
+takeover and atomic replacement is refused while any view is retained. Closing
+marks a view draining before calling the caller's drain/revoke proof outside
+the IRQ lock; the parent stays pinned throughout the callback. Recursive close
+fails. A failed proof retains the pin and quarantines the parent. A successful
+retry can retire that alias but cannot revive the quarantined owner. Parent
+quarantine invalidates all view access immediately without freeing references.
+Reused view slots, edited descriptors and old parent/view generations fail.
+Validity is a snapshot, not an access critical section: the owning subsystem
+must serialize actual mapping access against quarantine/close and count its
+readers until the close proof drains them.
+Proof/context pointers are used only during close and never retained in the
+registry, including on failure; no module callback survives its invocation.
+
+The production out-of-probe fbdev worker must still stop the accelerator and
+retire scanout/cursor/cache/console/presenter mappings before replacing the old
+claim. Only after native KMS initialization may it activate the whole-aperture
+claim, pin the actual front BO, validate its VRAM placement/geometry/cache type,
+open the contained registry view and publish it through delegated fbdev glue.
+The registry view does not establish BO placement, mapping attributes, CPU/GPU
+exclusion or a confirmed display mode. The reverse path first withdraws and
+closes every view, stops DMA, proves idle, then replaces the claim with the
+confirmed firmware frame. A failed restore keeps resources withheld or
+quarantined; these primitives do not automatically publish a CPU writer.
+
+Research: Linux 6.1 [aperture ownership](https://docs.kernel.org/6.1/driver-api/aperture.html)
+requires removing the old framebuffer driver before native initialization;
+[KMS framebuffer objects](https://docs.kernel.org/6.1/gpu/drm-kms.html)
+retain real backing objects and validated metadata. The
+[X.Org VT lifecycle](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt)
+retires cursor/cache and mapping access on leave. These establish the lifetime
+requirements; the registry token/state API is CiukiOS platform glue. The
+read-only Windows 98 Resource Kit `wrkc24_3.htm:202-212` confirms shared software
+drawing and initialization fallback, without granting concurrent framebuffer
+ownership. No upstream algorithm or release pin changes in this continuation.
+
+The existing eight-owner rollback fixture relies on section GC to link only
+the real release helper. Its optional ASan run must use ELF `-z start-stop-gc`:
+otherwise GNU ld's conservative start/stop retention roots sanitizer metadata
+for unrelated driver operation tables and their unlinked dependencies. This
+is the [documented ELF metadata GC behavior](https://lld.llvm.org/ELF/start-stop-gc.html).
+Keep all sanitizer instrumentation and the fixture's normal leak detection;
+do not supply success stubs for unused driver services or disable sanitizer
+global checking. The default UBSan path remains supported as well.
+The standalone PCI BAR fixture must reserve registry boot backing before
+`registry_init`, matching kmain; an unallocated table cannot produce a PCI
+inventory and must not be mistaken for a BAR-sizing regression.
+
+### 21.17 Continuation round 10: fbdev aperture transaction
+
+Extend the shared fbdev mode transaction before native activation. A worker
+outside Probe/PreInit calls the existing `fbdev_change_begin`: this stops the
+old accelerator, drains entered jobs/DRM transactions, retires flip/cursor/cache
+state through the owner's stop, revokes console and framebuffer mappings and
+proves the framebuffer claim idle. Only then may
+`fbdev_change_take_aperture(start, bytes, owner, out)` atomically replace that
+exclusive claim with a containing, page-aligned aperture. It returns a private
+immutable handle/generation/range token and a CLAIMED resource, not permission
+to publish pixels. Failure leaves the admitted change and old claim untouched;
+the worker must confirm/commit a restored mode or leave output withdrawn.
+The caller activates the resource before hardware access, retaining all module,
+BO, mapping and device lifetimes. The token retains no module pointer/callback.
+
+While the native token is outstanding, keep submissions and framebuffer access
+withdrawn. Generic change commit/withdraw/reset/end cannot reopen the display
+or release the native owner's claim. Firmware is barred until
+`fbdev_aperture_quiesce(token, proof)` returns successfully. Its proof runs
+outside the presenter and registry locks and must stop DMA, retire all retained
+views/BOs and mappings, and confirm firmware register restoration. Registry
+quiescence itself refuses views still pinned; the caller must close them first.
+Refuse recursive stop/restore/end and stale/edited tokens. A false proof keeps
+the aperture quarantined and the display withheld. A busy refusal preserves
+the lease for a later stop. No callback or context is saved past the call.
+
+After successful stop, the firmware broker may restore and validate a mode.
+`fbdev_aperture_restore(token, confirmed)` atomically narrows the stopped claim
+to the confirmed, contained linear framebuffer with a fresh generation, maps
+and activates it, then publishes it to the console. Check geometry, overflow,
+window capacity, and physical containment before replacing ownership. Only a
+successful publication consumes the token and permits `fbdev_change_end`.
+Failed mapping/activation retains quarantine and the closed transaction; a
+failed firmware restore must not call the publication operation. This API does
+not itself run firmware or attest that a mode was confirmed: that remains the
+firmware broker's existing contract, as for `fbdev_change_commit`.
+
+This completes the shared withdrawal/atomic-transfer/confirmed-return building
+block, not a native activation worker or delegated KMS framebuffer publication.
+Native activation still needs a pinned real front BO, validated placement/cache
+attributes and a registry view, CPU/GPU arbitration, and integrated module/VT
+lifetimes before it can end this transaction and enable drawing. Do not call
+these new services from the existing radeon2d Probe callback, manufacture a
+front BO, or set kms_provider merely because transfer primitives now exist.
+
+Research: [Linux 6.1 aperture ownership](https://docs.kernel.org/6.1/driver-api/aperture.html)
+requires retirement of conflicting generic framebuffer access before native
+initialization. [Linux 6.1 KMS](https://docs.kernel.org/6.1/gpu/drm-kms.html)
+requires backing-object lifetimes rather than a bare framebuffer address.
+[X.Org's VT lifecycle](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt)
+requires stopped cache/cursor/mapping access on leave. These sources establish
+the ordering; the token API is CiukiOS platform glue, with no upstream algorithm
+or source-pin change.
+
+### 21.18 Continuation round 11: retained native front BO
+
+Before delegated fbdev publication, provide a private front-buffer lease in
+the KMS module. Acquire through the native DDX primary file only while it is
+master, using the real framebuffer ID and active CRTC. Retain the framebuffer
+lookup reference and an additional Radeon VRAM pin; never create a synthetic
+front object. Validate single-plane linear packed RGB, geometry, BO extent,
+visible VRAM containment and the TTM I/O mapping's physical/cache request.
+The returned immutable descriptor has a nonreused token, framebuffer/CRTC
+identity, geometry, format, physical interval and TTM cache request. It is metadata,
+not permission for an unguarded CPU mapping. Failed acquisition leaves output
+unchanged. An outstanding lease prevents its file close and module unload.
+
+CPU access is a synchronous callback, with no callback/context retained.
+Revalidate the descriptor, file/master, active CRTC and BO placement, try the
+BO reservation without waiting, and refuse while any reader or writer fence
+is unsignaled. Map through TTM, verify its physical interval and cache request,
+run the callback under the reservation, then unmap and release it on success
+or callback error. Refuse reentrant access/release and native transport
+mutation while this callback runs. This preserves implicit synchronization
+without adding a completion wait per frame. Dropping master or changing the
+CRTC invalidates access immediately but leaves the pin retained for explicit
+retirement. Release removes only this service's pin and framebuffer reference,
+including after master loss. Owner-initiated loss first requires the existing
+owner's stopped-DMA/fence-completion policy; framebuffer/BO destruction remains
+upstream TTM work. A terminal layer BUG/hung operation retains the lease and
+module for this boot, as it retains every other module resource.
+
+This is the real-BO lifetime prerequisite, not fbdev publication or a native
+activation worker. The worker must retain its module/binding, open and retain
+the contained registry view, serialize publication/access/withdrawal against
+quarantine and all display jobs, and retire that view before releasing the BO
+lease and stopping the aperture. A successful component lease must not enable
+`kms_provider` in today's UMS Probe or reopen the aperture transaction.
+The descriptor's `ttm_caching` deliberately records TTM's request, not an
+attestation of the applied PTE/MTRR type. The existing platform may strengthen
+WC to UC; the owner `io_map` seam discards that result. Delegated publication
+still needs an authoritative applied-type query before creating any alias.
+
+Research: Linux 6.1 [KMS framebuffer lifetimes](https://docs.kernel.org/6.1/gpu/drm-kms.html)
+and [reservation synchronization](https://docs.kernel.org/6.1/driver-api/dma-buf.html),
+compared with the exact retained v6.1.100 `drm_framebuffer_lookup`,
+`radeon_bo_pin/unpin`, `radeon_ttm_io_mem_reserve` and legacy/ATOM CRTC base
+updates. Use upstream TTM mapping and pinning; the lease/access protocol is
+CiukiOS platform glue. No register algorithm or upstream source changes.
+
+### 21.19 Continuation round 12: authoritative I/O mapping query
+
+Before publication, preserve the applied cache result from the existing
+kernel mapping service. Add private `linuxdrm_iomap_query(address, bytes,
+physical, applied)` for use within a serialized layer operation. It only
+describes a nonempty interval contained in a live layer mapping of the current
+device; it neither pins that mapping nor authorizes access. Reject overflow,
+unknown/unmapped addresses, device loss/quarantine, missing provenance, WB and
+unknown cache types. Outputs remain unchanged on failure. The caller retains
+the module, BO reservation, mapping and external display/registry exclusion
+through query and use. Pointer reuse is not an identity token.
+
+Record physical address and applied type for platform-created mappings.
+Append optional owner `io_query` for owner-created and whole-BAR mappings;
+it must describe its actual retained mapping, never infer a type from the
+request. Without it, old owners continue mapping but query fails truthfully.
+Validate its physical result against the layer's original mapping interval.
+Radeon's on-demand owner records the kernel's per-map WC/UC result and physical
+interval, forwards this query through the existing grant/owner/platform chain,
+and rejects queries after unmap or hold retirement. The owner adapter retains
+the grant and forwards its `io_ctx` to map, query and unmap for the entire
+module lifetime, including failed-load cleanup. Front acquire/access check
+the applied mapping query before exposing pixels. Whole-BAR mappings lacking
+an authoritative owner query remain undescribed. No public SDK ABI changes.
+
+Research: [Linux 6.1 device I/O](https://docs.kernel.org/6.1/driver-api/device-io.html)
+requires explicit mapping lifetimes; [x86 PAT](https://docs.kernel.org/6.1/x86/pat.html)
+tracks memory types to avoid conflicting aliases. The retained v6.1.100
+`ttm_bo_util.c:283-310` chooses an ioremap from `bus.caching`, while
+`radeon_ttm.c:268-295` supplies that request. Neither proves the platform's
+applied type. Preserve the platform result, without changing those upstream
+bytes. This prerequisite does not enable native activation or publication.
+
+### 21.20 Continuation round 13: delegated front publication and withdrawal
+
+Add private fbdev native-front services within the outstanding aperture
+transaction. A publication owns a page-covering registry view under that
+same exclusive aperture; it never makes a second exclusive framebuffer
+claim or a persistent CPU alias. Its provider retains the actual front BO,
+primary file, module and binding until successful withdrawal. Publication
+first validates the front geometry and a synchronous access to the real
+BO, including authoritative physical/applied UC or WC mapping metadata.
+The mapping callback describes the actual BO's byte extent and every
+geometry/colour-layout field; compare these with the requested publication
+before invoking any pixel callback. A contained physical address alone
+cannot establish that the BO backs the complete requested frame.
+No retained mapping or callback invocation on failure is reported as success.
+
+The private API is `fbdev_native_publish(aperture, frame, provider, ctx,
+publication)`, `fbdev_native_snapshot(publication, out)`,
+`fbdev_native_access(publication, pixels_callback, ctx)` and
+`fbdev_native_withdraw(aperture, publication)` (fbdev_native.h). The mapping
+provider type is `int (*)(void *, fbdev_native_map_fn, void *)`; its mapping
+callback receives `const struct fb_device *actual` and an applied cache type.
+The pixel callback is `int (*)(void *, const struct fb_device *)`.
+
+The provider's access operation calls its supplied mapping callback exactly
+once, under the real BO reservation and after testing every reader/writer
+fence. The callback sees only a local fb_device copy and a transient pointer;
+neither may escape. fbdev holds its presenter throughout provider access,
+validates the view both before and after the callback, drains CPU stores
+before the provider unmaps/unreserves, rejects reentry and normalizes
+positive provider errors to EIO. Descriptor and query outputs remain
+unchanged on failure. Cache information is an applied platform result, not
+TTM's request. The Radeon bridge uses the existing real front access and
+linuxdrm_iomap_query within that access; it supplies no new map or GPU code.
+
+Publication has a fresh nonreused generation. Snapshot returns geometry
+without a mapping. Legacy fbdev and console mappings remain withdrawn:
+their direct pointers, including the console's panic writer, cannot be
+published as a BO-reservation protocol. The future native rendering worker
+must consume the scoped service for every CPU operation before native
+activation is admitted. This service does not end the aperture transaction,
+pretend to run ATI ScreenInit, or enable the existing UMS Probe's provider.
+
+Withdrawal takes the presenter, refuses reentry, invalidates the publication
+before closing its registry view, and closes only after all synchronous
+access has returned/unmapped. It never drops the provider's BO itself;
+the worker releases that pin after successful withdrawal, then stops DMA,
+settles fences, and uses aperture_quiesce/confirmed aperture_restore. A
+quarantined parent remains quarantined after withdrawal. Retained provider
+function/context addresses participate in K2's module-reference scan until
+successful withdrawal, including error paths. A failed close retains them
+and excludes access. No callback address or context survives successful
+withdrawal. A stale token cannot access a later publication at the same BO
+or CPU address.
+If validation fails and closing the unpublished view also fails, retain
+the internal record with token zero and leave the caller's output untouched;
+`withdraw(aperture, 0)` is its explicit cleanup. Zero cannot withdraw a
+successful publication. Generation exhaustion is a bounded refusal, never
+token reuse.
+
+Research: Linux 6.1 [aperture ownership](https://docs.kernel.org/6.1/driver-api/aperture.html),
+[KMS object lifetimes](https://docs.kernel.org/6.1/gpu/drm-kms.html),
+[reservation synchronization](https://docs.kernel.org/6.1/driver-api/dma-buf.html)
+and [PAT alias rules](https://docs.kernel.org/6.1/x86/pat.html) establish the
+single owner, retained BO and scoped mapping requirements. Compare with
+retained v6.1.100 drm_framebuffer_lookup/put, radeon_bo_pin/unpin and TTM
+kmap/kunmap. The native token/callback protocol is CiukiOS platform glue.
+X.Org's [VT lifecycle](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt)
+requires withdrawing access on ownership loss; its online 1.9.3 description
+does not replace the pinned 1.7.7 ABI. No upstream source or pin changes.
+
+### 21.21 Continuation round 14: DRI1/GLX entry points without a DRI1 screen
+
+The native KMS link still imports seven DRI1 server-module entry points
+and the GLX visual hook. They are referenced by `radeon_dri.c`,
+`radeon_accel.c`, `radeon_crtc.c` and `radeon_driver.c`, which build
+in the same ATI 6.14.6 objects. They are never used on a KMS screen:
+`RADEONPreInit_KMS` (`radeon_kms.c` 660-679) opens the DRM master and
+initializes DRI2 only, and `RADEONScreenInit_KMS` (`radeon_kms.c` 941-943)
+initializes only `radeon_dri2_screen_init`. On Linux with xorg-server
+1.7.7, the DRI1 module is loaded and resolves these entry points. However,
+it creates no DRI1 screen private for a KMS screen.
+
+The shared server provides that state. `DRIScreenInit` keeps its refusal
+and publishes no `DRIScreenPrivKey` private (pinned `dri.c` 362-366).
+Every screen's `DRI_SCREEN_PRIV` therefore stays NULL. The server defines
+the pinned entry points with the branch upstream reaches for a NULL private:
+
+| Entry point | Pinned xorg-server 1.7.7 source | Result without a DRI1 screen |
+| --- | --- | --- |
+| `DRIGetContext` | `dri.c` 2246-2253 | 0 |
+| `DRIGetSAREAPrivate` | `dri.c` 2237-2244 | NULL |
+| `DRILock`, `DRIUnlock` | `dri.c` 2191-2197, 2212-2218 | Return without DRM or SAREA access |
+| `DRICloseScreen` | `dri.c` 640-763: whole body inside `if (pDRIPriv)` | No effect |
+| `GlxSetVisualConfigs` | `glx/glxscreens.c` 228-233: compatibility stub kept for DDX drivers | No effect |
+
+Two upstream entry points dereference the private without checking it:
+`DRIFinishScreenInit` at `dri.c` 597-598 and `DRIGetDeviceInfo` at
+`dri.c` 1569. Upstream reaches them only after a successful
+`DRIScreenInit`, so calling them on a screen without DRI1 is a driver
+error. CiukiOS has no panic path for it. It latches the current server
+fault (`dri1_screen_absent`) and returns FALSE, without writing any
+output. The xddx README lists this deviation.
+
+`xf86LoaderCheckSymbol` still reports neither `GlxSetVisualConfigs` nor
+`drmAvailable`. A GLX extension module is absent, so `RADEONDRIGetVersion`
+(`radeon_dri.c` 1348) keeps disabling DRI1 at its first check. The
+visual hook does not advertise GLX or DRI1, and none of these entry
+points opens, maps, locks or authenticates DRM.
+
+After this change the KMS link has 14 imports instead of 22. Eleven are
+the module's native transport operations. Three are missing shared services:
+`radeon_dri2_frame_event_handler` and `radeon_dri2_flip_event_handler`
+(DRI2 v4 scheduling, 21.8), and `xf86ForceHWCursor`. The last needs the
+ramdac sprite state (`CurrentCursor`/`SWCursor`/`ForceHWCursorCount`/
+`HWCursorForced`, pinned `ramdac/xf86Cursor.c` 405-435). The shared cursor
+model does not keep that state; it decides per request. This change does
+not admit native activation, a DRI1 provider or the GLX extension.
+
+#### 21.21.1 Lane regressions found by full suites and the official ILP32 tier
+
+The earlier sandboxed continuations ran only selected suites and an LP64
+model, so four of this lane's own changes broke tests nobody reran.
+This continuation found and fixed them:
+
+- **Shared LeaveVT** (`xddx/server.c`, 3822368e3). The lane made any fault keep
+  the screen ACTIVE, so that a failed DropMaster does not hand back the
+  display. That also changed the earlier contract for a non-physical port
+  whose quiesce had already failed (a failed EXA marker). In that case
+  LeaveVT completes, the VT is left and the error is still reported
+  (`tests/host/mga_ddx_test.c` scenario). The fix compares the fault latch
+  before and after LeaveVT. Only a fault that LeaveVT itself latches keeps
+  ACTIVE/vtSema. Both contracts are tested: MGA leave, and Radeon's failed
+  DropMaster in `radeon_kms_ddx_libdrm_test.c`. Remaining edge: if quiesce
+  has already latched a fault, a later LeaveVT failure cannot latch its own,
+  so that port still leaves the VT. Closing this needs a per-callback fault
+  record in the shared server.
+- **xf86Crtc.c view** (C1-C4) and **shrotate.c view** (W7-W14). These were
+  documented as prose but not as `| ID |` rows in
+  `third_party/xorg-server-headers/PATCHES.md`, which the shared-view
+  provenance test requires. The rows are added; no generated byte changes.
+- **Shared CRTC fixture** (`test_openchrome_ddx.py`). It compiled the server
+  without the production `SERVER_DEFINES`. Without `RENDER`, the pinned
+  `xf86CrtcSetScreenSubpixelOrder` body is compiled out, so the lane's
+  subpixel-order assertions could not pass. The fixture now uses the
+  production configuration and its `native_helpers.c` unit.
+- **Official ILP32 KMS tier** (`test_radeon_kms.py`, the first lead rerun).
+  It did not link. For i386 ASan, clang passes `--export-dynamic`, while
+  x86_64 uses the runtime's `.syms` list. Every global function then
+  becomes a `--gc-sections` root, and the native DDX/fbdev fixture objects
+  pull in services the executable never calls. The ILP32 link adds
+  `--no-export-dynamic`; GNU ld still exports symbols that linked shared
+  libraries reference, including the sanitizer's malloc. The USERPTR case for
+  an address above 4 GiB now follows Linux i386, the kernel's own model:
+  `radeon_gem_userptr_ioctl` checks no range, and
+  `mmu_interval_notifier_insert`, `get_user_pages` and `find_vma` take
+  `unsigned long`, so the address is truncated to the caller's own memory.
+  On LP64 it stays -EFAULT. The live Gallium fixture now opens its module
+  with `RTLD_NODELETE`, as a process keeps it until exit. Before this,
+  repeated dlclose unmapped Mesa's `pthread_once` globals and LSan reported
+  their allocations as unsymbolizable leaks. Only the existing named upstream
+  suppression remains.
+
+#### 21.21.2 Completion after the interrupted final run (2026-11-28)
+
+The final sequential rerun was cut short when systemd-oomd stopped every
+lane at 00:26 on 2026-11-28, during `test_render3d.py`. The rerun was
+finished, and every other host suite that compiles `fbdev.c`, includes
+`display_test.c` or `fbdev_test.c`, or checks the shared generated views
+was run as well. That found three more defects from this lane, all fixed:
+
+- **`display_test.c` generation stub** (continuation 13). The fixture
+  gained `gen_alloc` for `fbdev_native_publish`. The three present-mode
+  includers (`display_present_modes_test.c`, `display_present_frames_test.c`,
+  `display_capture_system_test.c`) define their own counting allocator, so
+  they stopped compiling (`test_render3d.py` owner test,
+  `test_presenter_display.py`). The stub is now compiled only without
+  `DISPLAY_PRESENT_MODE_TEST`. It stays unreachable in this fixture,
+  because the registry view it follows is refused.
+- **Shared-view provenance in `test_vesa_ddx.py`**. The pixman matrix
+  view (continuation 5) has its own patch namespace
+  (`third_party/pixman/PATCHES.md`, M1-M5) and no `Patches applied` line.
+  `C5` (the trailing-whitespace pass) had no table row. The expected ID set
+  lacked C1-C5, H26-H28 and W7-W14. The test now checks the pixman view
+  against its own document. The C5 row and the missing IDs are added.
+- **Reused patch IDs**. Continuation 8 labelled the `rrtransform.c`
+  adaptations T1-T4, but T1-T8 already identify the `fi1236.c`,
+  `msp3430.c` and `tda9885.c` rows. Set-based provenance checks cannot
+  see such a collision, and the table attributed rrtransform's changes to
+  other files. The generator and PATCHES.md now use R1-R4, with table
+  rows. Only the view's header comment changed, not a code byte.
+
+Three failures in the same runs are not from this lane and are identical
+on `main`. `test_render3d.py` `test_registry` expects the literal
+`nv2d_nv61_backend()` call, which fx-kmod K2 (84addcd82) moved behind the
+NV61 operations table. `test_presenter_display.py`
+`test_window_present_families` finds DRM driver tables in `intel2d`,
+`linuxdrm` and `vmwaresvga`, which its family list does not name.
+`test_bootmap3.py` expects `{voodoo_buffers_reserve,` in `core/main.c`.
+They are reported to the lead and not edited here.
+
+### 21.22 Continuation 15: the three shared services, LeaveVT's fault record, patch-ID uniqueness
+
+The directive asks for `xf86ForceHWCursor` and the two DRI2 event handlers
+"with their client/drawable/event lifetimes, as X.Org 1.7.7 implements
+them". The pinned server archive (SHA-256 in
+`third_party/xorg-server-headers/UPSTREAM.json`) settles both.
+
+**DRI2 is version 3 in 1.7.7.** `hw/xfree86/dri2/dri2.h:74` defines
+`DRI2INFOREC_VERSION 3`: CreateBuffer, DestroyBuffer, CopyRegion and Wait,
+with no ScheduleSwap, GetMSC or ScheduleWaitMSC. Its lifetimes are a
+refcounted drawable private (`dri2.c:97-132`), buffers reused or destroyed
+on each GetBuffers, and a `dri2DrawableRes` resource on the X drawable that
+destroys the private with the drawable (`dri2ext.c:175, 195, 427`). There
+are no events. The shared native registry (21.3) already implements this
+for native pixmap drawables (the native composition has no X protocol
+client; its client is the present path).
+
+The 1.7.7 tree also ships no `include/list.h`. ATI 6.14.6 needs both
+`DRI2INFOREC_VERSION >= 4` and `HAVE_LIST_H` for its scheduler
+(`radeon_dri2.c:60-62`, `configure.ac:236-247`), so on the pinned server it
+compiles lines 503-1307 out, including `radeon_dri2_frame_event_handler` and
+`radeon_dri2_flip_event_handler`. `drmmode_display.c:1437-1478` still names
+both from its vblank and flip callbacks. libdrm calls those callbacks only
+for `DRM_EVENT_VBLANK` and `DRM_EVENT_FLIP_COMPLETE` on the DDX's own DRM
+file. The only ATI requesters are the compiled-out scheduler's
+`drmWaitVBlank` calls with `DRM_VBLANK_EVENT` (`radeon_dri2.c:990, 1010,
+1208, 1245`) and `radeon_do_pageflip`, whose only caller is the same block
+(`:671`). The 1.7.7 loader opens modules `RTLD_LAZY`
+(`hw/xfree86/loader/dlloader.c:136-142`): the two references stay unbound
+and are never called.
+
+The native composition is static, so the two references need definitions.
+`third_party/xf86-video-ati-6.14.6/ciuki/radeon_dri2_events.c` defines both
+with the upstream signatures. Each calls `xddx_unbound_symbol`, the shared
+server's equivalent of a first call through an unbound lazy reference: it
+logs ld.so's message and latches the `unbound_symbol` fault, so the server's
+use of the device ends the bounded way. `event_data` belongs to the
+scheduler that does not exist and is never touched. This is not a
+successful stub. `test_radeon_ddx.py` proves on the KMS target objects that
+nothing requests either event: no relocation names `drmWaitVBlank`,
+`radeon_do_pageflip` has no caller, `drmModePageFlip` is reached only from
+`radeon_do_pageflip`, and each handler has exactly one strong definition
+(the scheduler block would add a second). Adopting DRI2 version 4 (X.Org
+1.8 or later) would be a server pin change, not part of this port.
+
+**xf86ForceHWCursor** (`ramdac/xf86Cursor.c:405-435`) needs the ramdac
+screen record. The shared server now keeps it per screen
+(`struct xddx_ramdac`): CurrentCursor (a retained copy of the platform's
+mono planes and colours or ARGB image), SWCursor (initially TRUE as
+`xf86InitCursor` sets it), isUp, x/y, ForceHWCursorCount and
+HWCursorForced. The platform gives the sprite's cursor with
+`xddx_cursor_set`, the server's `xf86CursorSetCursor` (`:296-374`). It
+decides as upstream: vtSema, then ForceHWCursorCount or the driver's
+UseHWCursorARGB or UseHWCursor with the size limit. It shows a hardware
+cursor through `xf86SetCursor` (`xf86HWCurs.c:113-155`: realize, hide
+unless UPDATE_UNHIDDEN, load, recolour unless ARGB, position, show).
+Otherwise it hides it, or loads the transparent realization for
+SHOW_TRANSPARENT (`:157-176`), and returns -EOPNOTSUPP: the platform draws
+it. The optional services callback `sprite(ctx, software)` is
+misprite's SetCursor; `xddx_cursor_software` reads the same state.
+
+`xf86ForceHWCursor` follows the upstream counting exactly: replay on the
+first request when the current cursor is software (HWCursorForced), and on
+the last release when it was forced. The arithmetic of unbalanced calls is
+upstream's. A screen without `xf86InitCursor` has no record, as upstream
+(ATI checks `info->cursor` first). A failed record allocation latches
+`cursor_force_record`. `xddx_cursor_use` and `xddx_cursor_argb` do not ask
+the driver while the count is held, as the short circuit at `:337` does.
+`xddx_cursor_move` moves only a hardware cursor that is up, as
+`xf86CursorMoveCursor` (`:378-397`). CloseScreen hides an up cursor first,
+as `xf86CursorCloseScreen` (`:122-134`) does, and the generation end frees
+the record. Deviation: without RENDER, an ARGB-only platform cursor stays a
+software cursor even when forced; upstream would realize the mono planes
+that the DIX derives, which this platform cursor does not carry.
+
+ATI's only callers are its DRI1 TransitionTo3d/To2d
+(`radeon_dri.c:2218-2219, 2259-2260`). DRIScreenInit keeps its refusal
+(21.21), so they stay unreachable in the KMS composition. The DRI1 fixture
+keeps the DDX's reference trapped through `--wrap`.
+
+The KMS link now imports only the module's eleven transport operations;
+the three services are gone from every composition's import list.
+
+**LeaveVT's per-callback fault record** closes the 21.21.1 edge.
+`xddx_leave` holds an earlier quiesce fault in `fault_hold` and runs
+LeaveVT on an empty latch. LeaveVT's own fault, for example a failed
+DropMaster, then keeps ACTIVE/vtSema even after that earlier fault. A
+LeaveVT that completes still leaves the VT, and the first fault stays the
+reported one. The shared hardware exclusion honours the held fault: engine
+waits, halt-on-fault register and port accesses, physical accesses and new
+mappings. During LeaveVT, ATI's `ciuki_radeon_faulted()` guard after the
+cursor hide therefore sees only LeaveVT's own faults, and DropMaster is
+attempted as upstream's LeaveVT always attempts it.
+
+**Patch-ID uniqueness.** `test_xddx.py` `test_patch_ids_name_one_change`
+checks each namespace (a generator's PATCHES list and the PATCHES.md it
+cites: the X server views and the VESA views). Every applied ID needs a
+table row. An ID may name changes to one file only, except E2, D6 and E7,
+which apply one change to sibling files. An ID has one table row, except
+the include mechanism I1. Every generated one-file view lists only its own
+file's IDs. Continuation 8's T1-T4 reuse is exactly what this rejects (the
+negative control is in the validation record).
+
+**A lane regression found by the wider battery.** `test_vmware_ddx.py`
+failed with this lane's shared server, though not with main's. Continuation
+13 made the pinned `xf86CrtcSetScreenSubpixelOrder` (SHARED `crtc.c`,
+compiled under RENDER) call `PictureSetSubpixelOrder`, which was defined
+only in the EXTRA_SERVER unit `native_helpers.c`. The VMware port's host
+model and its standalone object link SHARED only. The definition now sits
+in `crtc.c`, beside its caller. Its trailing alignment padding then
+differs between the RENDER and plain configurations. That padding is not
+function code, and `test_xddx.py`'s layout comparison now drops it.
+`test_tdfx_ddx.py`'s i386 model fails
+identically with main's shared server and headers, so it is not this
+lane's.
+
+**Remaining, unchanged in kind.** The native activation worker still
+needs ATI Probe/PreInit/ScreenInit_KMS to run against the bound provider
+(the shared server reports `DRICreatePCIBusID` built in, and
+`ciuki_radeon_drm_begin` binds the bus identity that
+`drmCheckModesettingSupported` then accepts). That run has not been
+executed in any host model yet. CRTC rotation still needs 1.7.7
+`xf86Rotate.c`'s Render composition (a per-CRTC shadow, root damage and
+`CompositePicture` with the CRTC transform). That requires the pixman
+compositor, which the tree does not carry: only `pixman-matrix.c` is
+pinned. `xf86CrtcRotate` keeps refusing non-identity transforms. Production
+Gallium PRESENT still depends on the worker.
+
+Sources: the retained xorg-server 1.7.7 archive (`dri2/dri2.h`, `dri2.c`,
+`dri2ext.c`, `loader/dlloader.c`, `ramdac/xf86Cursor.c`,
+`ramdac/xf86HWCurs.c`, `ramdac/xf86CursorPriv.h`; extracted to the session
+scratchpad and deleted afterwards), pinned ATI 6.14.6 (`radeon_dri2.c`,
+`radeon_dri2.h`, `drmmode_display.c`, `radeon_dri.c`, `configure.ac`) and
+libdrm 2.4.110 (`xf86drmMode.c` drmHandleEvent). The X.Org design document
+([DESIGN](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt),
+cursor and VT sections) states the same contracts. No network fetch was
+needed beyond the pinned archives.
+
+### 21.23 Continuation 16: the ATI KMS activation worker on the module model
+
+The X server's InitOutput for one Radeon on the bound KMS module is
+`ciuki_radeon_kms_activate` and its exit `ciuki_radeon_kms_deactivate`
+(`third_party/xf86-video-ati-6.14.6/ciuki/radeon_kms_activation.[ch]`,
+private kernel interface). Nothing in it programs the chip; modes, memory
+and command submission go through the module's ioctls. The sequence is
+upstream's:
+
+1. `xddx_open` runs DriverRec RADEON's libpciaccess PROBE_DETECT match
+   (`radeon_probe.c:279-309`).
+2. `ciuki_radeon_drm_begin(pid, generation)` binds the display generation's
+   DRM lease and bus identity.
+3. `xddx_enter` runs `radeon_pci_probe` → `radeon_get_scrninfo`
+   (`radeon_probe.c:142-232`). It selects the KMS entry points only when
+   `xf86LoaderCheckSymbol("DRICreatePCIBusID")` (built into the shared
+   server) and `drmCheckModesettingSupported` on the device's own bus id
+   (`:118-125`) accept. Then `RADEONPreInit_KMS` (`radeon_kms.c:603`),
+   `RADEONScreenInit_KMS` (`:918`) and `RADEONCreateScreenResources_KMS`
+   (`:157`, which runs `drmmode_set_desired_modes`) follow.
+4. A screen that came up through the UMS entry points (the module refused
+   KMS) is not admitted here: the worker closes it and returns -EOPNOTSUPP.
+
+Teardown follows the server and Linux. CloseScreen runs first
+(`RADEONCloseScreen_KMS`, `:865-901`, which drops DRM master). The server
+process's exit follows, as Linux performs it: `exit_mm` (every mapping the
+process still has, here the module's BO views) before `exit_files`
+(`drm_release` of every DRM file it still holds). ATI never closes its DRM
+file or unmaps its front BO; the process exit does. The DDX's libdrm
+transport (`ciuki/radeon_drm.c`) therefore records what `drmOpen`, `mmap`
+and the BO map return, bounded as the module's own tables (8 files, 128
+views; a full table refuses before anything is opened or mapped).
+`ciuki_radeon_drm_exit` releases views, then files, then the generation's
+lease. Then FreeScreen and the server's memory go (`xf86DeleteScreen` →
+`RADEONFreeScreen_KMS`). A refusal (a retained front lease, a quarantined
+device) stops at the first failure and keeps the rest for a retry.
+
+The request the worker accepts is the one PreInit_KMS can honour: depth
+8, 15, 16 or 24 (24 at 32 bpp, `RADEONPreInitVisual`, `radeon_driver.c:1312`), a mode up to 4096
+pixels per side, and a pitch already aligned to the 64 pixels
+`drmmode_get_pitch_align` gives linear R300-R4xx scanout
+(`drmmode_display.c:1210-1216`). The mode itself must be one of the
+connector's probed modes (`find_mode`).
+
+**Host proof** (`tests/host/radeon_kms_activation_test.c`, run by
+`test_radeon_kms.py`'s display tier against the real module on every
+board: R300, R350, RV350, RV380, R420 with COMBIOS; R423 and RV410 with
+ATOM). The composition is the whole KMS source set of
+`radeon2d/ddx_build.py sources(kms=True)` with the one server, audited for
+duplicate strong definitions and combined into one object. Its only global
+name is `rk_ddx_activation`, and its only module imports are the eleven
+`radeon_kms_ddx_*` transport operations. The fixture checks:
+
+- refusals before any server exists: unaligned pitch, another vendor, a
+  zero generation;
+- ATI's own probe selects KMS and PreInit/ScreenInit/CreateScreenResources
+  run on the module. The checks cover the entry points, the R300..RV410
+  family, EXA, the front BO, the buffer manager and CS, vtSema, the
+  virtual size and display width, the current mode, DRM master, and the
+  kernel's CRTC scanning the DDX's framebuffer at 640x480;
+- EXA driver pixmaps: the screen pixmap's CPU pointer exists only between
+  PrepareAccess and FinishAccess (`radeon_exa.c:360-381`); its storage is
+  the front BO CreateScreenResources attached (`radeon_kms.c:181-190`);
+- the X server's drawing reaches the scanout: PutImage (EXA
+  `UploadToScreen`, `RADEONUploadToScreenCS`, `radeon_exa_funcs.c:464`)
+  and a solid fill (`RADEONPrepareSolid`/`RADEONSolid`, `:159`, `:222`),
+  read back from the model's VRAM at the CRTC base and pitch the module
+  programmed (Linux `radeon_legacy_crtc.c:472-557`). KMS `WaitMarker`
+  returns at once (`RADEONSync`, `:72-80`): the queued commands reach the
+  module when the server goes to sleep (`RADEONBlockHandler_KMS`'s
+  `radeon_cs_flush_indirect`, `radeon_kms.c:195-208`), one
+  `xddx_dispatch` turn;
+- LeaveVT drops master and refuses drawing; EnterVT takes master back and
+  sets the desired mode on the same framebuffer. `drmmode_set_desired_modes`
+  first runs `drmmode_copy_fb` (`drmmode_display.c:237-312`): the
+  framebuffer the CRTCs showed at PreInit (read once into
+  `drmmode_crtc->mode_crtc`) is copied into the front, or, with none (no
+  fbcon on this module), the front is cleared. X then repaints through
+  exposures. The fixture checks the cleared front and new drawing after it;
+- a second activation while this server lives is refused (-EBUSY);
+- deactivation leaves no server allocation, no forbidden BAR, register or
+  port access by the DDX, and no file of that generation in the module (a
+  new generation opens and ends).
+
+Model additions this needed, all from primary documents:
+
+- **A DDC2B monitor** on GPIO_VGA_DDC (0x60): VESA E-DDC at I2C address
+  0x50 with the NXP UM10204 bus protocol, driven by Linux's
+  `radeon_i2c.c` bit-banging over i2c-algo-bit. Its EDID 1.3 (a 640x480@60
+  detailed timing, established 640x480/800x600/1024x768, range limits) is
+  test input, not a monitor qualification. Without it the probed list is
+  empty and PreInit_KMS fails with "No modes", which is the natural
+  negative control.
+- **The ATOM GPIO_I2C_Info table** (data table 10, `atombios.h`) in the
+  synthetic ATOM ROM, with Linux's R4xx mask quirk
+  (`radeon_atombios.c:47-60`).
+- **PPLL_REF_DIV/P2PLL_REF_DIV ATOMIC_UPDATE_R** reads as completed
+  (`radeon_reg.h`): `radeon_pll_write_update` spins on it without a bound
+  (`radeon_legacy_crtc.c:229-234`).
+- **The solid brush blit** (GMC_BRUSH_SOLID_COLOR, ROP3 P) beside the
+  existing copy.
+
+**An upstream Linux 6.1.100 defect reached by this path (R423/RV410 with
+an ATOM BIOS).** With `radeon.r4xx_atom=0` (the default) R4xx boards use
+legacy encoders even with an ATOM BIOS (`radeon_atombios.c:1007-1015`).
+The internal TMDS encoder's `enc_priv` is therefore a
+`struct radeon_encoder_int_tmds` (`radeon_legacy_encoders.c:1784-1788`).
+`radeon_add_atom_connector` still attaches the `coherent` property to
+every DVI connector (`radeon_connectors.c:2108, 2169, 2227`).
+`radeon_connector_set_property` then reads and writes that `enc_priv` as
+a `struct radeon_encoder_atom_dig` (`:538-557`): byte 1 of
+`tmds_pll[0].freq` is loaded as a bool and may be overwritten with 1.
+ATI 6.14.6 sets every range property when it creates its outputs
+(`drmmode_output_create_resources`), so every X start on such a board
+reaches it. On hardware this can change which TMDS PLL value
+`radeon_legacy_tmds_int_mode_set` selects for a DVI pixel clock.
+UBSan's bool check found it. The upstream bytes are kept, and the host
+tier exempts `radeon_connectors.c` from the bool check (listed with the
+reason in `radeon_kms/build.py HOST_SANITIZER_EXEMPTIONS`). Whether to
+carry a listed fix is the lead's decision. Such a fix must key on the
+encoder kind, not on the ASIC: the object-table path
+(`radeon_atombios.c:669`) creates atom encoders even on pre-AVIVO boards.
+
+What this does not yet do: the production display owner does not call the
+worker. That needs the DDX composition linked into RADEON.CKM behind its
+existing `radeon_kms_ddx_*` exports, the display owner's activation call,
+and the scoped CPU access of 21.20 on every native CPU view. The
+interfaces are unchanged from Continuation 13 item 1.
+
+### 21.24 Continuation 16: the R300/R4xx GL module (ciukigl-r300.dll)
+
+fx-gpuhist round 18 found that no GL module was staged in the image and
+added `scripts/win32/glmodules.py`. That script records ATI R300 (DRM
+family 11) as a software fallback because no module recipe existed.
+opengl32 already names the module (`sdk/win32/opengl32/module.c`
+`gl_module_dll`: `GL_MODULE_FAMILY_R300` → `ciukigl-r300.dll`).
+
+The recipe is the profile module of lead decision D1, as for svga, i915
+and nv30. `sdk/gallium/profiles.py MODULE_FAMILIES` gains `r300`.
+`FAMILY_LIBRARIES['r300']` lists the family's libraries: `libr300`, the
+radeon winsys `libradeonwinsys`, `libgalliumvl_stub` (which
+`r300_screen.c`'s video entry points reference), and libdrm 2.4.110's
+`libdrm_radeon` (`radeon_surface.c`, the winsys' surface manager), which
+`build.py profile_libdrm_commands` compiles for the profile with libdrm's
+meson flags. `families.c` already lists softpipe and r300 under
+`CG_MODULE_FAMILY_R300`; the glue is `r300.c`. Then
+`build.py build_profile(folder, 'pe', jobs, 'r300')` produces
+`ciukigl-r300.dll`, which is exactly the call `glmodules.py` makes per
+module.
+
+The staging change for `glmodules.py` is on wt/gpuhist, not on this
+branch; the lead merges it. It is `build/codex/c16/glmodules-r300.patch`,
+which applies to wt/gpuhist `57add889c`:
+
+- `MODULES` gains `'CIUKIGL-R300.DLL': ('r300', 11, 'ciukigl-r300.dll')`;
+- `FALLBACK` loses family 11. With no other entry it becomes `{}`;
+- gpuhist's `test_glmodules_image.py`, the Setup CD component list and the
+  release-source inventory follow the change.
+
+The module goes to `C:\WINDOWS\SYSTEM` like the others. Its notices are
+the existing Mesa 21.3.9 and libdrm 2.4.110 ones. `test_gallium_profiles.py`
+audits the DLL as it audits the other family modules. The audit covers:
+i386 DLL, subsystem 4.0, base 0x6A000000, exactly the boundary exports,
+only reviewed msvcrt/kernel32 imports, i686 + x87 instructions only,
+`r300_screen_create`, `radeon_drm_winsys_create` and
+`r300_create_context` present only in this module, and libdrm_radeon's
+surface functions linked from their own objects. The focused run
+(`--pe-family r300`) also loads it under Wine by name and draws the
+softpipe frame through it.
+
+### 21.25 Continuation 16: the Render compositor, step 1 (pixman, the whole library)
+
+CRTC rotation and reflection in 1.7.7 are `hw/xfree86/modes/xf86Rotate.c`:
+a per-CRTC shadow pixmap, root-window damage, and `xf86RotateCrtcRedisplay`,
+which composites the damaged region into the shadow with
+`CompositePicture` under the CRTC's transform and filter. Render's
+software path ends in pixman (`fb/fbpict.c` `fbComposite` →
+`pixman_image_composite`). An EXA driver such as ATI may accelerate it
+(`exaComposite` → R300's `radeon_exa_render.c`) and fall back to the same
+fb path. The shared server carries neither the Render picture layer nor
+pixman's compositor: only `pixman-matrix.c` and the region units are
+pinned (21.11, `third_party/pixman/README.md`). `xf86CrtcRotate` therefore
+keeps refusing non-identity transforms. The directive asks for the
+complete compositor ported from the pinned release (driver rule 3: the
+whole library).
+
+**Step 1 (this continuation): the library, with upstream's own oracle.**
+
+- **Source.** The pinned release archive `pixman-0.46.4.tar.xz` (SHA-256
+  `a098c339…1239`, the pin of `third_party/pixman/README.md`) is now kept
+  in `third_party/pixman/`. `src/kernel/drivers/video/xddx/pixman_build.py`
+  checks the hash and extracts `pixman/` and `test/` by exact member name.
+- **Units.** Every unit of upstream's library target: the 32 files of
+  `pixman/meson.build` `pixman_files`, unmodified.
+- **Configuration.** Upstream's `meson.build` with every SIMD option
+  disabled (mmx, sse2, ssse3, vmx, arm-simd, neon, a64-neon, mips-dspr2,
+  rvv, loongson-mmi), and openmp, gtk, libpng, timers and gnuplot off.
+  These are meson options of upstream's build (`meson.options`), not
+  patches. pixman then runs its generic C implementations
+  (`pixman-general.c`, `pixman-fast-path.c`, `pixman-noop.c`) chained by
+  `pixman-implementation.c`, as on a processor without those extensions.
+  The kernel compiles no SIMD code, and the i686 baseline does not
+  guarantee SSE2. The recipe spells out what meson's probes answer for
+  clang `-m32` on Linux glibc, one probe per line (`HOST_I386_CONFIG`),
+  written as `pixman-config.h` (upstream's `configure_file` output name),
+  plus `pixman-version.h` from its `.in`.
+- **Oracle.** `tests/host/test_xddx_pixman.py` builds the library and
+  upstream's test utilities, then runs the 35 programs of
+  `test/meson.build` `tests` (thread-test included, as meson adds it with
+  pthreads) as `meson test` does: no arguments, 120 s timeout, exit 77 =
+  skip. The ten fuzzer programs check their CRC32 over the default
+  iteration count against upstream's expected checksum: blitters, affine,
+  scaling, rotate, glyph, composite-traps, cover, solid, matrix and
+  region-contains. A second tier repeats everything under ASan and UBSan
+  (no recovery), with the fuzzers over a bounded range. Program output
+  goes to files with only the tail kept. The archive is checked to
+  contain no SIMD implementation and the generic ones.
+- **Three upstream idioms** found by that tier. Upstream bytes are kept; the
+  library units are exempted (the third for three units only), listed with the
+  sites in the test, and the test programs keep every check.
+  - The wide (float) combiners are stored as `pixman_combine_32_func_t`
+    (`pixman-implementation.c:205, 209`) and called through it
+    (`pixman-general.c:230`). Every parameter is a pointer or a same-width
+    integer, so the call is ABI-exact on i386; it is exempted from
+    `-fsanitize=function`.
+  - 16.16 fixed-point arithmetic wraps on the fuzzers' extreme inputs
+    (`pixman-edge-imp.h:175`, `pixman-radial-gradient.c:497`). Upstream
+    builds without `-fwrapv`; the host tier exempts
+    `-fsanitize=signed-integer-overflow`, and the kernel profile compiles
+    pixman with `-fwrapv` so that the wrap is defined (the kernel's
+    `CFLAGS` do not have it).
+  - Float-to-unsigned conversions whose operand upstream assumes is in
+    range: `pixman_gradient_walker_pixel_32` (`(uint32_t)(f.x + .5f)`,
+    `pixman-gradient-walker.c:216-219`, whose comment states the values
+    are already normalized), `accum_float` (`pixman-bits-image.c:231-234`,
+    float pixels accumulated into unsigned sums) and `float_to_unorm`
+    (`pixman-utils.c:93`, whose clamp a NaN passes). stress-test's random
+    gradients, filters and float formats reach all three (-9.46 and -4.6e8
+    in the recorded runs); the conversion is undefined (C99 6.3.1.4). The
+    sites were collected with a recoverable scratch build of stress-test,
+    and only these three units are exempted from
+    `-fsanitize=float-cast-overflow` (`UNIT_SANITIZER_EXEMPTIONS`). The
+    host's SSE conversion and the kernel profile's soft-float
+    `__fixunssfsi` may give different low bits for such inputs, so the
+    digest comparison of step 1 below must cover stress-test's cases and
+    record any difference rather than assume equality.
+- **Allocation failure.** stress-test asks for buffers larger than an
+  i386 process can map (`pixman_composite_trapezoids` → `create_bits`,
+  a 2.7 GB `calloc`, `pixman-bits-image.c:1273`). glibc returns NULL and
+  pixman fails the image creation cleanly; ASan aborts by default. The
+  sanitized tier sets `allocator_may_return_null=1`, which is the C
+  library's behaviour, not an exemption.
+
+**Next steps, in order (not done in this continuation):**
+
+1. **The kernel profile of the same 32 units.**
+   - The configuration differs only in platform probes: no pthreads,
+     `PIXMAN_NO_TLS` (upstream's single-threaded option in
+     `pixman-compiler.h`; the server is single-threaded), no constructor
+     support (`pixman-private.h:820` then initialises lazily), no
+     `HAVE_FLOAT128`, `SIZEOF_LONG` 4.
+   - The floating point goes through the server's private soft-float
+     runtime (`softfloat.c`), completing the libgcc names pixman needs.
+   - libm: `ceil`, `floor`, `sqrt`, `sqrtf`, `fabs`, `sin` and `exp`, taken
+     from the same upstream libm as `xddx/math`.
+   - `malloc`/`calloc`/`realloc`/`free` go through the server's tracked
+     allocator. `fprintf` (`_pixman_log_error`) goes to the server log.
+     `getenv` (`PIXMAN_DISABLE`) answers none.
+   - A digest comparison of fuzzer CRCs between the native and the
+     soft-float builds, as the drivers' register digests are compared
+     today (21.11).
+   - Census, with the server's kernel flags and include set (a scratch
+     compile of the 32 units; nothing committed from it):
+     - The freestanding libc subset (`xddx/include/libc`) lacks
+       `<time.h>` (`pixman-private.h:26`) and `stderr`
+       (`pixman-utils.c:359`, `pixman-region.c:348`). Its `assert.h`
+       needs the release profile (NDEBUG), as the selected
+       `pixman-matrix.c` view already uses.
+     - **`general_composite_rect`** (`pixman-general.c:127-173`) keeps a
+       `3 * SCANLINE_BUFFER_LENGTH` (24 KiB) scanline buffer on the stack,
+       with a heap fallback only for wider rows. Its 24,836-byte frame
+       exceeds the kernel's 4 KiB frame limit, which the build enforces as
+       an error. This needs a lead decision: a listed patch that always
+       takes upstream's own heap path, or running the compositor on a
+       stack sized for it.
+     - **clang aborts** ("Do not know how to soften this operator's
+       operand") on `pixman-linear-gradient.c` and
+       `pixman-radial-gradient.c` under the kernel's soft-float target
+       flags. The operator still has to be identified, as a compiler
+       limitation and not a source change. One way around it is a
+       hard-float object whose floating point is isolated in the kernel's
+       FPU-save discipline, if one exists for the server; otherwise a
+       listed workaround.
+     - Unresolved runtime names after those units: libgcc `__divdi3`,
+       `__udivdi3`, `__floatdisf`, `__lesf2`, `__ltsf2` (the server's
+       `softfloat.c` provides the rest); libm `atan2`, `ceil`, `exp`,
+       `floor`, `sin`, `sqrt`, `sqrtf`; libc `calloc`, `free`, `getenv`,
+       `malloc`, `memcmp`, `printf`, `strchr`, `strlen`, `strncmp`; and the
+       stack protector's `__stack_chk_fail`/`__stack_chk_guard`, which the
+       kernel provides.
+2. **The Render picture layer of 1.7.7** (`render/picture.c`, `mipict.c`,
+   `fb/fbpict.c`, `fbtrap.c`, the EXA Render hooks of `exa/exa_render.c`)
+   on the shared server, with ATI's R300 Composite hooks reachable.
+3. **`xf86Rotate.c`** (shadow allocation through the driver's
+   `shadow_allocate`/`shadow_create`, damage, redisplay in the block
+   handler) replacing `xf86CrtcRotate`'s refusal, with the host proof of
+   a rotated CRTC's scanout against a pixman-composited oracle.
+
+### 21.26 Continuation 17: listed Linux patch 0003, the `coherent` encoder kind
+
+Lead decision 1 of Continuation 17 (2026-11-28): carry a listed fix for the
+upstream type confusion found by UBSan in Continuation 16 (21.23), keyed on the
+encoder kind as the ATOM path expects, and keep the reproduction for an
+upstream report (publishing is the owner's call).
+
+- **Defect (Linux v6.1.100, also on mainline as of 2026-11-28).** On an R4xx
+  ATOM board, `radeon_setup_enc_conn` reads SupportedDevicesInfo first
+  (`radeon_display.c:849-853`); that path creates legacy encoders unless
+  `radeon.r4xx_atom=1` (`radeon_atombios.c:1007-1015`), whose TMDS `enc_priv`
+  is a `struct radeon_encoder_int_tmds` (`radeon_legacy_encoders.c:1698,
+  1784-1788`). The ATOM connectors it adds carry `coherent`
+  (`radeon_connectors.c:2108, 2169, 2227`), and `radeon_connector_set_property`
+  uses that `enc_priv` as a `struct radeon_encoder_atom_dig`
+  (`radeon_connectors.c:538-557`): `coherent_mode` overlays byte 1 of
+  `tmds_pll[0].freq`. ATI 6.14.6 sets every range property when it creates its
+  outputs, so each X start on such a board alters the legacy TMDS PLL table.
+- **Fix** (`radeon_kms/patches/0003-coherent-encoder-kind.patch`, listed in
+  `third_party/linux-radeon-6.1.100/PATCHES.md`): `atombios_encoders.c` gains
+  `radeon_encoder_is_atom()`, true only for an encoder whose funcs are
+  `radeon_atom_enc_funcs`, the table only `radeon_add_atom_encoder` installs
+  (`atombios_encoders.c:2617-2619, 2715-2781`). The `coherent` branch returns
+  0 for any other TMDS encoder, as it already does when the encoder or its
+  `enc_priv` is absent. The check does not key on the ASIC or on
+  `radeon_r4xx_atom`: the object-table fallback creates ATOM encoders on the
+  same ASICs. The property stays attached; no register programming changes.
+- **Build.** `radeon_kms/build.py PATCHES` maps each listed patch to its units;
+  `patch_part` applies each file's hunks to its own generated copy. The host
+  tier's `-fno-sanitize=bool` exemption of `radeon_connectors.c` is removed.
+- **Evidence.** `rk_display_coherent` (`tests/host/radeon_kms_harness.c`)
+  drives the property through `DRM_IOCTL_MODE_OBJ_SETPROPERTY` (as ATI's
+  `drmmode_output_set_property` does) on every board after ATI's activation.
+  The encoder kind it expects is derived independently of the patched
+  predicate, from upstream's creation rule (pre-AVIVO, `r4xx_atom` 0, a
+  SupportedDevicesInfo table present). Legacy TMDS bytes must stay identical
+  through three settings; an ATOM dig's `coherent_mode` must follow the value.
+  The R423 and RV410 ATOM boards report legacy encoders, the COMBIOS boards
+  no `coherent` property. Three deliberate controls withhold the patch: UBSan
+  stops at `radeon_connectors.c:554` ("load of value 255 ... type 'bool'"),
+  with the bool check off the harness sees the PLL bytes change (harness line
+  633), and both are kept as the local reproduction
+  (`build/codex/c17/coherent-upstream-reproduction.md`).
+
+### 21.27 Continuation 17: pixman's kernel profile (Render compositor, step 2a)
+
+Lead decision 4 of Continuation 17: a listed pixman patch that takes upstream's
+own heap path in `general_composite_rect`, and the two gradient units fixed
+under the kernel's soft-float flags the same way. Lead decision 2: the release
+archive stays in `third_party/pixman/`.
+
+- **C1** (`third_party/pixman/patches/C1-general-heap-scanline.patch`):
+  `general_composite_rect` no longer keeps its 24 KiB stack buffer; every call
+  takes upstream's heap path (`pixman_malloc_ab_plus_c`, the same zero fill and
+  16-byte alignment, `free` at the end). The 24,836-byte frame was a hard
+  error under the kernel's 4 KiB frame limit.
+- **C2** (`patches/C2-double-to-int64.patch`): the abort under the kernel's
+  flags reduces (llvm-reduce) to one LLVM instruction, `fptosi double to i64`
+  (also its constrained form under upstream's `-ftrapping-math`). The X86
+  backend cannot soften it on i686 without x87; `-msoft-float` does not avoid
+  it. It is a compiler limitation, not a pixman defect. Thirty source
+  conversions produce it: 4 in `pixman-linear-gradient.c`, 6 in
+  `pixman-radial-gradient.c`, 12 explicit `(overflow_int_t)` casts in
+  `pixman-region.c`'s `_translatef` and 8 `primitive_t` -> `overflow_int_t`
+  assignments in `_translate` (double -> int64 only for region64f; the region
+  units failed only once the census's `stderr` error was gone). Each goes
+  through `PIXMAN_CIUKI_DOUBLE_TO_INT64`, which is the C conversion itself
+  unless the configuration names a routine; the kernel profile names the
+  shared soft-float runtime's `__fixdfdi`. `-Wfloat-conversion` finds no
+  remaining site.
+- **Soft-float runtime** (`xddx/softfloat.c`): `ciuki_sf_to_int64`
+  (`__fixdfdi`; truncation toward zero; a NaN or out-of-range value, undefined
+  in C, gives INT64_MIN, the integer-indefinite value of the host's x87
+  FISTP/FISTTP, so both builds agree on the undefined inputs the fuzzers
+  reach), `ciuki_sf_single_from_int64` (`__floatdisf`) and
+  `ciuki_sf_from_int64` (`__floatdidf`), each a single round-to-nearest-even
+  of the exact integer. `tests/host/xddx_int64_test.c` compares them with the
+  host's conversions over every exponent, every magnitude with the ties around
+  each rounding point and 4 million random values.
+- **libm.** Four more pristine members of the retained newlib 4.5.0.20241231
+  archive (`e_atan2.c`, `s_atan.c`, `e_exp.c`, `ef_sqrt.c`) and
+  `xddx/math/entries.c` (`sqrt`, `sqrtf`, `exp`, `atan2`); `libc/math.h`
+  declares them. `tests/host/xddx_libm_test.c` compares them with the host libm.
+- **Configuration** (`pixman_build.py KERNEL_CONFIG`, `KERNEL_PLATFORM`):
+  `PIXMAN_NO_TLS` (the server runs pixman in one execution context), no
+  pthreads, constructors, `__float128` or vector extensions (lazy
+  `get_implementation`), SIMD disabled as in the host profile, `-fwrapv`,
+  NDEBUG. The X server's allocator (`xddx_malloc` family) serves pixman,
+  except `pixman-implementation.c`, whose `malloc` is bound to the glue's
+  static three-entry pool: the implementation chain and its
+  `fast_path_cache` outlive every server instance (pixman never frees them,
+  and `xddx_free_all` releases the server heap at each server exit).
+  Messages go to the server log, `getenv` answers nothing, `strchr` is the
+  glue's; an empty generated `time.h` satisfies `pixman-private.h:26`.
+- **Build.** `xddx/build.py server_library_units` returns the 33 units (32
+  library units and `xddx/pixman_glue.c`) with their arguments;
+  `build_kernel.py xddx_server_objects` compiles them with the server, so
+  `link_server` and `link_ports` see pixman like every server unit. With no
+  caller yet, `--gc-sections` keeps none of it in VMM.ELF.
+- **Evidence** (`tests/host/test_xddx_pixman.py kernel`): the units compile
+  with the kernel's CFLAGS (4 KiB frame limit as an error) and contain no
+  x87/MMX/SSE instruction (`build_kernel.py audit_disassembly`); the real
+  server objects linked by `link_server` with all 252 pixman entries exported
+  leave nothing undefined beyond `ALLOWED_UNDEFINED`; upstream's programs
+  linked against the soft-float objects (and the kernel-compiled runtime and
+  libm, renamed to a private prefix because their calling convention returns
+  a double in EDX:EAX) reproduce upstream's ten fuzzer CRC32s, which the
+  plain tier reproduced with hardware floating point, and pass their own
+  checks; the implementation chain comes from the static pool.
+
+### 21.28 Continuation 17: contract for the display owner's production call of the activation worker (not implemented)
+
+Status: contract only; no code in this continuation. Two inputs need the
+lead before code (decisions 1 and 2 of the Continuation 17 report).
+
+**Today.** On R300/R4xx, radeon2d (`driver.c start_with_io`) is the display
+owner: it publishes its native `accel_ops` (`fbdev_accel_probe`) on the
+firmware's VBE scanout, and `kms_host.c` configures the KMS module's
+render3d backend as a guest for 3D (`radeon_kms_backend_operations`). The ATI
+KMS composition and `ciuki_radeon_kms_activate` run only in the host model
+(21.23); `scripts/build_kernel.py MODULES` gives RADEON.CKM no DDX recipe.
+
+**Target (round 12 rule).** With the radeon KMS module bound, the X driver
+runs in KMS mode on it and the kernel module owns CRTCs and memory; UMS only
+where no module is bound; one owner at a time, hand-over as VT switch.
+
+1. **Module recipe.** A new `src/kernel/drivers/video/radeon2d/build.py`
+   with the module-recipe interface `module_port_object` reads (`sources()`,
+   `flags(frame_limit)`, `includes()`, `EXPORTS`), returning `ddx_build.py`'s
+   KMS composition (`sources(kms=True)` and its flags/includes) and
+   `EXPORTS = "ciuki_radeon_kms_*"`. RADEON.CKM gains
+   `"recipes": ["drivers/video/radeon2d/build.py"]`. The port imports the
+   kernel's one X server (`link_server` keeps those names global), and its
+   eleven `radeon_kms_ddx_*` imports resolve inside the module against
+   `radeon_kms/ddx_transport.c` (staged object). Measured host-target size of
+   the composition: text 976,702, data 37,496, bss 1,879 bytes (61 objects,
+   `build/codex/radeon-kms-size.json`), against today's module. This is
+   decision 2: the boot-memory and module budget.
+2. **Owner call.** In `start_with_io`, after the KMS backend is configured,
+   when the module is selected for this device and the firmware scanout's
+   layout is one ATI accepts (`kms_mode_valid`: 8/15/16/24-bit depth, pitch a
+   multiple of 64 pixels and at most 4096), radeon2d calls
+   `ciuki_radeon_kms_activate(pci, services, options, n, pid, generation,
+   layout, mode, &x)`:
+   - `services`: radeon2d's `struct xddx_services` (register window and
+     aperture map/unmap through the registry, alloc/free/log/now_us as the
+     rage128 and matrox owners give them);
+   - `pid`/`generation`: the display generation's DRM lease, created by the
+     owner for the server process (one per activation; 21.23 exit rules);
+   - `layout`/`mode`: the firmware mode as the desired mode
+     (`drmmode_set_desired_modes`).
+   On success the owner's `accel_ops` become the DDX's (the rage128 `ddx.c`
+   pattern): solid/copy/pattern through the activated screen's EXA hooks,
+   `sync` the block handler's `radeon_cs_flush_indirect` plus the module's
+   fence, cursor through `drmmode`'s cursor (no CP idle wait), `dpms` through
+   the connector property, `stop`/`power` as LeaveVT/EnterVT, `cpu_ready`
+   false outside the scoped CPU access of 21.20. The fbdev presenter moves
+   to the KMS front buffer object through the delegated front publication
+   of 21.20 (front lease, applied-cache query, withdrawal); the firmware
+   scanout is released only after the first EnterVT succeeds.
+3. **Release.** `ciuki_radeon_kms_deactivate` at owner release, at the
+   VBE/DOS hand-back (after it the firmware scratch restore of D9) and at
+   unload; a refusal (busy front, quarantined device) keeps the instance and
+   the owner retries as today's stop does.
+4. **Failure.** Any activation error leaves radeon2d's native owner (or the
+   VESA fallback, D7 quarantine) in place with the reason recorded; no panic
+   path; the module's two-failure marker (D23) also covers a hang during the
+   first activation per boot.
+5. **Evidence before admission.** `test_kmod_build.py` (RADEON.CKM links the
+   recipe with no import beyond the export table), `test_radeon_ddx.py`
+   ("lifecycle not admitted" becomes the admitted KMS lifecycle), the display
+   model (`test_display_driver_model.py`) driving start/stop/power/release
+   through the owner with the module model of `radeon_kms_cp_test.c`, then
+   QEMU (lead) and the T23/E500 boards.
+
+Decision 1 for the lead: confirm that the activated ATI KMS driver replaces
+radeon2d's native 2D owner on R300/R4xx whenever RADEON.CKM's KMS module is
+selected (the round-12 rule implies it; it moves 2D acceleration of these
+boards from radeon2d's engine code to ATI's EXA on the module).
+
+### 21.29 Continuation 18: RADEON.CKM's KMS port, the provider owner and the owner's accel_ops
+
+Lead decisions of 2026-11-28 16:55 applied: (1) the ATI KMS driver is the
+2D owner on R300/R4xx whenever RADEON.CKM's KMS path is selected (driver
+rule 3: the complete upstream DDX + DRM replace radeon2d there; radeon2d
+stays for the boards KMS does not drive); (2) no fixed size budget for
+RADEON.CKM, which loads only on Radeon boards; its size is recorded in the
+module inventory below.
+
+**Implemented (host-proved).**
+
+1. **Module recipe.** `src/kernel/drivers/video/radeon2d/build.py` is the
+   module-recipe interface `module_port_object` reads: `sources()`,
+   `flags()`, `includes()` are exactly `ddx_build.py`'s KMS composition
+   (`sources(kms=True)`), `EXPORTS = "ciuki_radeon_kms_*"`. RADEON.CKM's
+   `MODULES` entry gains `"recipes": ["drivers/video/radeon2d/build.py"]`.
+   A recipe may now name `MODULE_IMPORTS`: names another object of the same
+   module defines. `module_port_object` allows them undefined in the port
+   object, and the module link resolves them. For RADEON.CKM these are the
+   eleven `radeon_kms_ddx_*` transport operations of the staged
+   `radeon_kms` object (`ddx_transport.h`), never kernel imports. The port
+   imports the kernel's one X server (305 names) and exports
+   `ciuki_radeon_kms_activate`, `_deactivate`, `_idle`, `_scanout` and
+   `_driver`.
+   **Module inventory (decision 2):** the port object adds text 959,272,
+   data 37,432 and bss 1,884 bytes (`radeon-kms-module-port-size.json`,
+   `test_radeon_ddx.py` KMS target, kernel CFLAGS, 4 KiB frames, no FPU/SIMD).
+   That is about 235 RO pages on top of the 113 RO pages
+   `docs/validation/fx-kmod-k2.md` measured for RADEON.CKM, so about 350
+   pages, which makes RADEON.CKM the largest display module (SIS.CKM was
+   129). The KM6 band guard (largest display + largest audio + two
+   largest NIC + largest add-in ≤ 1,024 pages, `kmod_build.band_guard`)
+   leaves about 670 pages for the other terms. The canonical build checks
+   it and fails if it is exceeded. Its `kmod_build.report` gives the exact
+   figure for the image.
+2. **Activation helpers** (`ciuki/radeon_kms_activation.c`, KMS
+   composition):
+   - `ciuki_radeon_kms_idle(x)` is upstream's CPU-access precondition
+     (`RADEONPrepareAccess_CS`, `radeon_exa.c:355-359`):
+     `radeon_cs_flush_indirect`, then `radeon_bo_wait` on the front (the
+     wait libdrm's `bo_map` performs; `radeon_dri2.c:484` throttles the
+     same way).
+   - `ciuki_radeon_kms_scanout(x, out)` gives the DRM file ATI opened, the
+     framebuffer `drmmode_set_desired_modes` attached and the first enabled
+     CRTC scanning it (`drmmode_crtc->mode_crtc->crtc_id`), plus the
+     front's layout. These are what `radeon_kms_ddx_front_acquire` takes.
+3. **The owner's accel_ops** (`radeon2d/kms_ddx.c`, a RADEON.CKM source),
+   the rage128 `ddx.c` pattern on the shared server's entry points:
+   - `fill_rect`/`copy_rect` go through `xddx_fill`/`xddx_copy` (EXA
+     `RADEONPrepareSolid/Solid`, `RADEONPrepareCopy/Copy`) and complete
+     with `ciuki_radeon_kms_idle`. The KMS `WaitMarker` returns at once
+     (`RADEONSync`), so this keeps the legacy accel contract ("success
+     proves completion").
+   - `pattern_rect` is -EOPNOTSUPP: EXA 1.7.7 has no mono 8x8 hook, and
+     nothing is submitted.
+   - The cursor is the 32x32 accel cursor as X's CurrentCursor: ARGB plus
+     the mono bitmaps for `xddx_cursor_set` (drmmode's CRTC cursor through
+     `xf86_cursors_init`), with the accel contract's visibility kept.
+   - `dpms` is the server's DPMSSet.
+   - `power` is LeaveVT/EnterVT, as X.Org 1.7.7 `xf86PM.c` does for a
+     driver without PMEvent.
+   - `stop` makes the engine idle and hides the cursor. The VT and the
+     server stay for the worker's deactivation.
+   - A server fault or timeout quarantines the ops.
+4. **The provider owner** (`radeon_kms/provider.c`, staged with the
+   module):
+   - The module is the display's KMS provider: `kms_provider`, heap
+     `[0, VRAM size)` (device.c refuses anything else), CRTCs and CP for
+     the whole load. There is no 2D save/restore and no per-CS presenter
+     section, as in Linux, where radeon.ko owns the chip from probe to
+     remove.
+   - Load checks the identity and the family's microcode, binds the port
+     and runs `radeon_kms_load`. A board without acceleration is unloaded
+     again (-19).
+   - Unload refuses with -16 while a DRM file or front lease is live.
+     Otherwise it runs `radeon_kms_unload`, unbinds, then turns bus
+     mastering off and reads it back.
+   - The BIOS scratch words that the load changes
+     (`radeon_combios_initialize_bios_scratch_regs`: DRV_LOADED, display
+     switching off) go back through the module's own D9 restore in
+     `device.c`, as Linux's suspend/resume pair does
+     (`radeon_device.c:1614, 1694`; `radeon_atombios.c:4101-4127`). The
+     test checks them after unload. A first draft of the provider also
+     saved and restored them itself; the deliberate control
+     (`provider-no-scratch`) showed that copy was redundant, so it was
+     removed.
+   - The guest owner's binding excludes it (`radeon_kms_bind` -16).
+   - A fault makes it LOST: the caller's quarantine hook runs, and unload
+     only goes through a mapping the caller still vouches for.
+
+**Host evidence:**
+- `test_radeon_kms.py` display tier, all 7 boards:
+  - `radeon_kms_ddx_ops_test.c` runs on the activated server: fills, a
+    plain and an overlapping copy, refusals, the CRTC cursor, DPMS, the
+    power pair, stop;
+  - `test_provider_owner` covers provider load, a live-file refusal,
+    ATI's activation and the accel ops on the provider, unload, scratch
+    back, bus mastering off, the guest exclusion and the identity
+    refusals.
+- `test_radeon_ddx.py` KMS target: the production recipe's port link.
+- `test_xddx.py`: `module_port_object` for every module recipe, now
+  including RADEON.CKM.
+
+**Not yet the production call.** Nothing calls `radeon2d_kms_ops_start` or
+`radeon_kms_provider_load` in the kernel yet. Analysing the call showed two
+shared-core prerequisites that design 21.28 did not name:
+
+- (P1) **The presenter over a native publication.** `fbdev_native_publish`
+  keeps every legacy writer withdrawn (21.20: no console or device
+  pointer). After publication the desktop, the console and DOS windows
+  have nothing to draw into; 21.28's "the presenter moves through the
+  delegated publication" has no fbdev implementation.
+  - Recommended design, from two existing precedents: the writers draw
+    into a kernel RAM shadow, and a display task presents the damage into
+    the real front inside `fbdev_native_access` (scoped CPU access under
+    the BO reservation, fences checked).
+    - Precedent 1: fbdev's windowed frame buffer (fx-vesaddx, `fbdev.c`
+      "windowed (banked) frame buffer": the writers draw into a RAM
+      shadow; `window_round` presents it about 30 times a second).
+    - Precedent 2: ATI 6.14.6's own KMS ShadowFB (`radeon_kms.c:174-180,
+      286-293, 982-999`: `fbScreenInit` on a calloc'd shadow and
+      `shadowUpdatePackedWeak` into the front BO).
+  - The accel_ops of item 3 would then serve the presenter's queued
+    commands (`write_rect` through `xddx_image`, EXA `UploadToScreen`)
+    instead of drawing behind the shadow.
+- (P2) **The display service's transaction.** Activation must run inside
+  a stopped mode change (`fbdev_change_begin` stops radeon2d's native
+  owner and releases its claims). The hand-back to firmware (VBE mode set,
+  DOS, power) must run:
+  1. deactivation (`ciuki_radeon_kms_deactivate`);
+  2. front release;
+  3. `radeon_kms_provider_unload`;
+  4. `fbdev_aperture_quiesce` with the provider's stopped proof;
+  5. the firmware broker's mode set;
+  6. `fbdev_aperture_restore`.
+
+  `core/display.c` runs every change today, and none of these steps has a
+  caller there.
+
+**The worker sequence**, a RADEON.CKM file once P1 and P2 are decided.
+Every step undoes the previous ones on failure, and radeon2d's native
+owner, or VESA with D7 quarantine, keeps the display.
+1. `fbdev_change_begin`.
+2. Claim BAR2 and map it (the provider host's register window).
+3. `fbdev_change_take_aperture(BAR0, VRAM)`, then activate the lease.
+4. `radeon_kms_provider_load` (io_map/io_query: kms_host.c's freeable
+   ioremap with the applied-type record).
+5. `ciuki_radeon_kms_activate`:
+   - services: alloc/free/log/now only; map, register and port access
+     refused, since the KMS DDX never maps a BAR (`PreInit_KMS`
+     `info->MMIO = NULL`);
+   - pid/generation: a display generation's lease;
+   - layout/mode: the firmware mode.
+6. `ciuki_radeon_kms_scanout` → `radeon_kms_ddx_front_acquire` →
+   `fbdev_native_publish(radeon_kms_native_front_access)`.
+7. `radeon2d_kms_ops_start`, then the presenter of P1.
+
+Teardown runs in reverse: ops stop, withdraw, front release, deactivate,
+provider unload, quiesce, firmware restore, aperture restore, change end.
+
+Decisions for the lead: P1's design (shadow presentation recommended) and
+P2's owner (core/display.c's change transaction or a display-service
+worker). Both are shared-core changes outside this lane's files, and P1
+also serves the other KMS lanes (i915, nouveau61).
+
+Research: xf86-video-ati 6.14.6 `radeon_exa.c:340-382`,
+`radeon_exa_funcs.c:72-80`, `radeon_dri2.c:470-487`, `radeon_kms.c:157-218,
+286-293, 865-1000`, `drmmode_display.h:69-78`; libdrm 2.4.110
+`radeon_bo_gem.c bo_map`, `radeon_bo.h radeon_bo_wait`; Linux 6.1.100
+`radeon_atombios.c:4101-4127`, `radeon_combios.c:3416-3438`, `radeon_device.c:1008, 1052, 1608-1700`; xorg-server 1.7.7
+`hw/xfree86/common/xf86PM.c` (suspend/resume as LeaveVT/EnterVT),
+`exa/exa.h` (ExaDriverRec: no mono pattern hook), `miext/shadow` and X.Org
+DESIGN (VT lifecycle). No upstream source changes.
+
+### 21.30 Continuation 19: the KMS scanout as the display's frame (P1), the hand-over in the display transaction (P2), the RADEON.CKM worker
+
+Lead decisions of 2026-11-28 17:40 ("follow Linux"):
+
+- **P1.** Once the KMS front is published, the desktop, the console and
+  DOS windows draw straight into it. The pinned scanout buffer object is
+  mapped for CPU access through the aperture, as Linux `drm_fb_helper` /
+  radeonfb do. A RAM shadow with a damage copy is used only where Linux
+  uses one: deferred I/O, or a BO the CPU cannot map. This is a shared
+  display-core helper that the i915 and nouveau61 lanes can also use.
+- **P2.** The hand-over and the hand-back to VBE run in `core/display.c`'s
+  mode-change transaction: one owner of display transitions, as
+  `drm_fb_helper` restore and lastclose are in Linux.
+
+**Linux reference (primary sources).**
+- `drivers/gpu/drm/radeon/radeon_fb.c` (Linux 6.1.100, pinned in
+  `third_party/linux-radeon-6.1.100`):
+  - `radeonfb_create_pinned_object` (lines 127-211): creates the GEM
+    object in VRAM, pins it (`radeon_bo_pin_restricted`, line 191), then
+    calls `radeon_bo_kmap` (line 200). The mapping is kept while the
+    object stays pinned and released by `radeonfb_destroy_pinned_object`
+    (`radeon_bo_kunmap`, then unpin, lines 113-125).
+  - `radeonfb_create` (lines 213-305) sets `info->screen_base =
+    rbo->kptr` and `info->fix.smem_start = rdev->mc.aper_base +
+    (radeon_bo_gpu_offset(rbo) - rdev->mc.vram_start)` (lines 270-274):
+    fbcon draws into the aperture mapping of the pinned BO, with no
+    shadow.
+- `drivers/gpu/drm/drm_fb_helper.c` (Linux 6.1.100), the generic
+  emulation:
+  - `drm_fbdev_use_shadow_fb` uses a shadow only when
+    `mode_config.prefer_shadow_fbdev || prefer_shadow || fb->funcs->dirty`.
+  - `drm_fb_helper_generic_probe` otherwise uses `drm_client_buffer_vmap`
+    and `screen_base = map.vaddr_iomem`.
+  - The shadow case is `vzalloc` + `fb_deferred_io` with `drm_fbdev_defio
+    .delay = HZ / 20`.
+  - `drm_fb_helper_damage` accumulates the union clip, and
+    `drm_fb_helper_damage_work` / `drm_fb_helper_damage_blit` copy the
+    damaged rows into the BO under `drm_client_buffer_vmap`. A failed copy
+    merges the clip back for the next run.
+- Restore and lastclose:
+  - `drm_fb_helper_lastclose` → `drm_fb_helper_restore_fbdev_mode_unlocked`
+    → `drm_client_modeset_commit`. It never steals the display from an
+    active master (the comment in `drm_fb_helper_set_par`).
+  - `radeon_driver_lastclose_kms` (`radeon_kms.c:636-639`) only calls
+    `drm_fb_helper_lastclose`.
+
+**P1, `fbdev_native_attach` / scanout phase (drivers/fbdev.c; declared in
+`ciuki/fbdev_native.h`).**
+1. Inside the stopped change that took the aperture
+   (`fbdev_change_take_aperture`, registry lease activated), and after
+   `fbdev_native_publish` (a LIVE publication of the pinned front), the
+   lifecycle worker calls
+   `fbdev_native_attach(lease, publication, flags, accel)`.
+2. **Direct case (flags 0, radeonfb's case).**
+   - One scoped provider access proves that the provider still vouches
+     for the BO: actual geometry, physical range and an applied UC/WC
+     cache type, all fences signalled.
+   - fbdev then maps the published frame's physical range through its own
+     change window with the **same** applied type:
+     `vmm_alias_write_combined` for WC (the framebuffer MTRR must cover
+     it, as Linux `ioremap_wc` inside `arch_phys_wc_add`), `vmm_replace_mmio`
+     for UC. No MTRR is reprogrammed, so the provider's TTM mapping and
+     this one never disagree on the memory type.
+   - The frame becomes `device`: present, with the registry lease handle
+     and generation. `console_framebuffer_changed` publishes it.
+   - `accel` (the owner's `accel_ops` on that front, or NULL for CPU only)
+     becomes the live accelerator.
+   - The change ends, and `aperture_phase` is `APERTURE_SCANOUT`.
+3. **Shadow case (`FBDEV_NATIVE_SHADOW`, a BO the CPU cannot map: Linux
+   `drm_fbdev_use_shadow_fb`).**
+   - `device.mapped` is a zeroed kernel RAM shadow of the frame.
+   - Every fbdev writer's `present_end` and `fbdev_console_end` add their
+     rectangle (the console: its rows) to one union clip, as
+     `drm_fb_helper_damage` does.
+   - The scanout task copies the damaged rows into the front every 50 ms
+     (`HZ / 20`) inside `fbdev_native_access`, under the provider's
+     reservation and fence checks. A refused copy merges the clip back,
+     as `drm_fb_helper_damage_work` does.
+   - No accelerator is admitted on a shadow (the engine would draw behind
+     it).
+   - None of the three KMS lanes (radeon, i915, nouveau61) needs this
+     case today: their Linux fbdev maps the BO directly. It exists so that
+     a driver whose Linux fbdev has a `dirty` callback can use the same
+     helper.
+4. **Change while attached.**
+   - `fbdev_change_begin` stops the accelerator as for any frame. It then
+     revokes the scanout mapping (console withdrawn, writes drained) and
+     returns the phase to `APERTURE_HELD`. The publication stays LIVE, and
+     the registry lease is **not** quiesced (that is the hand-back's DMA
+     proof, step 3 of P2).
+   - The worker may then re-attach (a hand-back refused before it touched
+     anything), or withdraw and hand back.
+   - `fbdev_firmware_ready` stays false in the scanout phase and in HELD:
+     no VBE call while the KMS module owns the CRTCs.
+5. **Exclusions.**
+   - Attach requires the presenter free, no drawing claim, no engine
+     request, no batch, no 3D preparation, and no accelerator.
+   - A failed attach leaves the publication LIVE and the change admitted,
+     with nothing mapped.
+   - `fbdev_native_withdraw` refuses (-EBUSY) while attached.
+
+**P2, the display's KMS scanout owner (core/display.c; `ciuki/display.h`).**
+- A display driver registers one `struct display_kms_scanout` provider:
+  `handover(ctx, firmware)`, `handback(ctx)` and `restore(ctx, confirmed)`.
+- `display_kms_register` records the provider and wakes the display
+  worker. `display_kms_unregister` refuses (-EBUSY) while the scanout is
+  attached.
+- **Hand-over** (`display_kms_poll`, on the display worker, in the desktop
+  mode only):
+  - Preconditions: no switch, full screen, check, present lease, awaiting
+    frame, display grant, or failed-attempt latch.
+  - Sequence: `switching`, `fbdev_change_begin`, then `handover(ctx,
+    &firmware)`.
+  - Success: the provider attached, and the change ended inside
+    `fbdev_native_attach`.
+  - Failure: the provider undid every step it took and returned the
+    aperture to the firmware frame itself (quiesce, then `restore`). The
+    display then re-commits the firmware frame through `restore()` if it
+    is still revoked, and ends the change. After two failures in a row
+    the provider is latched off for the boot (design D7: bounded retries,
+    then VESA).
+- **Hand-back** (every display transaction that needs firmware video or a
+  native mode provider while the scanout is attached, as
+  `drm_fb_helper_restore_fbdev_mode` gives the display back):
+  - `display_set_impl` (present leases and VBE desktop mode changes),
+    `display_check_begin/end`, the frame watchdog's restore,
+    `recover_mode` and the firmware hand-back of an unbinding module all
+    begin through `change_begin_firmware()`.
+  - That function runs `fbdev_change_begin`, then, while the scanout is
+    attached, `handback(ctx)`: the provider's ops stop, withdraw, front
+    release, the server off its VT, the module frozen (c22, 21.35; c19:
+    deactivate and unload), then `fbdev_aperture_quiesce` with the
+    provider's DMA-stopped proof. After it `fbdev_firmware_ready()` is
+    true.
+  - c22 (21.35): a present lease's transaction then calls the provider's
+    optional `release`, which drops the kept module and server before the
+    firmware mode's 2D owner starts (its 3D backend binds the same device).
+  - The firmware mode set follows (`apply`). Its commit becomes
+    `restore(ctx, confirmed)` (`fbdev_aperture_restore`), because the
+    retired frame's claim is still the aperture lease.
+  - A refused hand-back leaves the scanout attached with its ops stopped.
+    The provider re-attaches (`fbdev_native_attach` again), and the
+    transaction fails with the provider's error. No firmware call runs
+    beside a live KMS module.
+- **Re-hand-over.** When the desktop is back in a firmware mode and no
+  lease or full screen owns the display, the worker hands over again,
+  as an X server's EnterVT re-applies its modes (c22: on the kept module
+  and server, 21.35). The radeon2d native owner that `fbdev_change_end`
+  restarted is stopped by that next change.
+
+**The RADEON.CKM worker (`src/kernel/drivers/video/radeon2d/kms_worker.c`).**
+- radeon2d's start registers it for R300/R4xx boards when the KMS module
+  is linked and selected (`radeon_kms_host_start` configured), and the
+  firmware layout is one ATI accepts (`kms_mode_valid`: 8/15/16/24-bit
+  depth, pitch a multiple of 64 pixels and at most 4096 pixels).
+- `handover` runs, every step undone on failure:
+  1. Claim and map BAR2 (the provider host's register window).
+  2. `fbdev_change_take_aperture(BAR0, VRAM)`, then activate the lease.
+  3. `radeon_kms_provider_load`.
+  4. `ciuki_radeon_kms_activate` (no map, register or port service; the
+     generation's lease; the firmware mode as the desired mode).
+  5. `ciuki_radeon_kms_scanout`, then `radeon_kms_ddx_front_acquire` (the
+     pin), then `fbdev_native_publish(radeon_kms_native_front_access)`.
+  6. `radeon2d_kms_ops_start`.
+  7. `fbdev_native_attach(lease, publication, 0, &ops)`.
+- `handback` (**replaced by c22, 21.35**; this was c19's): withdraw,
+  front release, deactivate, provider unload, then
+  `fbdev_aperture_quiesce`. Its proof is the provider's: bus mastering
+  off, read back. Since c22 the module and the server stay (freeze,
+  LeaveVT); this sequence is the fallback for a module that cannot be
+  frozen and the `release` op's.
+- `restore` is `fbdev_aperture_restore` with the confirmed firmware frame,
+  then the BAR2 release (c22: a frozen module keeps BAR2, SUSPENDED).
+
+**Implemented in Continuation 19 (host-proved).**
+- **P1.** `fbdev_native_attach`, `fbdev_native_attached` and
+  `fbdev_native_shadow_round` (drivers/fbdev.c), with the
+  `APERTURE_SCANOUT` phase:
+  - `fbdev_change_begin` detaches without quiescing the lease;
+  - `fbdev_native_withdraw` refuses while attached;
+  - `fbdev_flip_firmware_ready` is false outside `APERTURE_NONE`.
+  - The new vmm references are weak, so the host fixtures that include
+    fbdev.c without a scanout link unchanged.
+  - Evidence: `tests/host/fbdev_native_test.c` `scanout_tests` on the
+    production fbdev and the real registry.
+- **P2.** `display_kms_register`, `display_kms_unregister`,
+  `display_kms_attached` and `display_kms_references` (counted with the
+  display slots), plus `change_begin_firmware`, `frame_commit` and the
+  `kms_poll` hand-over (core/display.c).
+  - Mode-setting transactions hand back: check begin/end, the watchdog's
+    restore, the desktop mode set and leases, the recovery ladder, the
+    module hand-back and the DOS full screen.
+  - Firmware-only operations are refused while attached: DPMS (the
+    accelerator's own DPMS is used first), panel sync, power-state save.
+  - A failed firmware restore keeps its change admitted for the recovery
+    ladder.
+  - Evidence: `tests/host/display_kms_test.c` (`test_display_modes.py
+    test_kms_scanout`) on the real display service and fbdev.
+- **The RADEON.CKM worker.** `radeon2d/kms_worker.c` (a RADEON.CKM
+  source), with its kernel environment in `kms_host.c`:
+  - BAR2 claim and mapping;
+  - configuration space and BIOS shadow shared with the guest path;
+  - the module's io maps over the aperture lease (kms_vram.c);
+  - X services for memory, clock and log only.
+  - radeon2d's start calls `radeon_kms_host_worker_start`, and the module
+    exit calls `radeon_kms_host_worker_stop`.
+  - Evidence: `tests/host/radeon_kms_worker_test.c` in the activation
+    composition on the module model, 7 boards (`test_provider_owner`).
+- **Registration is not yet admitted** (`kms_host.c scanout_admitted`
+  returns false). While the provider owns the module, the guest 3D
+  backend (`radeon_kms_bind` admits one owner) is unavailable until the
+  production Gallium PRESENT runs on the provider. This is the lead's
+  decision; see the Continuation 19 report.
+
+### 21.31 Continuation 20: DOS full screen and the kept power path under KMS; pixman step 3, the Render picture layer
+
+Lead decisions of 2026-11-28 18:20: (1) the RADEON.CKM worker stays off
+until the production Gallium PRESENT lands, and is switched on in the same
+change; (2) hand over again after every desktop firmware mode change, as X
+does on VT return; (3) a suspend that the module's power path refuses
+aborts the suspend, as Linux does.
+
+**The kept power path while the scanout is attached (decision 3).**
+Linux suspends a KMS device with the driver's own path: the PCI driver's
+`radeon_suspend_kms` (fbdev set to suspended through
+`drm_fb_helper_set_suspend`, VRAM evicted, the CP stopped) and
+`radeon_resume_kms` (re-post, `drm_helper_resume_force_mode`); no VBIOS
+state save runs beside the driver. A failing driver callback fails the
+system suspend (`dpm_suspend` returns the callback's error). ATI 6.14.6 KMS
+registers no `PMEvent`; X.Org 1.7.7 `xf86PM.c` then suspends with LeaveVT
+and resumes with EnterVT, which re-applies the desired modes on the same
+front (`drmmode_set_desired_modes`). Hence, in `core/display.c`:
+
+- `power_suspend_kept` with `kms_attached`: `fbdev_power_begin`, then the
+  accelerator's power(false) (the KMS owner's `power_op`: LeaveVT) only.
+  No `driver->power` or `biosvm_video_power_state` call. The scanout stays
+  attached; `fbdev_firmware_ready` stays false throughout.
+- A refusal at either step (no power op: -EBUSY; the module's own error
+  otherwise) is the suspend's result: the grant suspension is undone and
+  the firmware stop path is not tried (it would need firmware video beside
+  the module). Before this continuation the kept path ran the firmware
+  state save while attached (production `biosvm_video_power_state` then
+  refused it through `video_owner`, so every suspend under KMS ended
+  refused by `change_begin_firmware`).
+- `display_power_resume` under KMS: the accelerator's power(true) only
+  (EnterVT). A failure drops the accelerator (fbdev's existing
+  `power_resume_failed` quarantine), and the recovery of the mode
+  (`recover_mode`) hands the scanout back to the firmware frame through
+  the P2 transaction.
+
+**The DOS full screen while attached.** `display_fullscreen_begin` already
+begins through `change_begin_firmware` (21.30 P2), so the hand-back runs
+before the video BIOS sets the DOS mode; a refused hand-back re-attaches
+and the VM continues windowed (-EBUSY: retried). The return restores the
+firmware frame the hand-over replaced, not the module's front: the
+display now records that frame at the hand-over (`kms_firmware`) and
+checks the BIOS's restored layout against it (pitch and base included),
+then commits it through the provider's `restore`. The worker hands over
+again after the desktop's first frame (decision 2).
+
+**Host evidence.** `tests/host/display_kms_test.c` (production display.c
+and fbdev.c): DOS entry/exit with the step trace (stop, hand-back,
+withdraw, DMA proof, BIOS DOS mode, provider restore, hand-over after the
+frame); refused hand-back at entry; failed restore at the return; the kept
+power cycle (LeaveVT/EnterVT only, no firmware save/restore, generation
+kept); refused module suspend (busy, error, missing power op: each
+returned as the suspend's error); failed EnterVT recovered through the
+hand-back. Deliberate controls: firmware save beside the module, no abort,
+the return checked against the module's front.
+
+**pixman step 3: the Render picture layer (`xddx/render.c`).**
+Upstream structure: `render/picture.c` creates and validates pictures and
+dispatches `CompositePicture` → `ReduceCompositeOp` → the screen's
+`ps->Composite`; `mi/mipict.c` (render/mipict.c) supplies the composite
+clip and region; `fb/fbpict.c` `fbComposite` turns pictures into pixman
+images and calls `pixman_image_composite`; EXA's `exaScreenInit` wraps
+`ps->Composite` with `exaComposite` (exa_render.c), which tries the
+driver's solid fill and `CheckComposite`/`PrepareComposite`/`Composite`/
+`DoneComposite` over the region's boxes, then falls back to
+`ExaCheckComposite` (CPU access, fbComposite).
+
+- **Records.** `PictureRec`, `SourcePict`, `PictFilterRec` (xddx_dix.h),
+  `PictFormatRec` and `PictureScreenRec` (xddx_render.h) are the pinned
+  1.7.7 records, member for member; slots for procedures this server does
+  not link (glyphs, trapezoids, triangles, indexed colormaps, window and
+  colormap wrappers) keep their place as typed pointers and stay NULL.
+  The picture record keeps the old stub's tag, so the ports' declarations
+  and designated initialisers are unchanged.
+- **Opt-in.** `struct xddx_hooks driver_render` (false by default). Without
+  it `fbPictureInit` stays the registration it was and `GetPictureScreen`
+  answers NULL, so the existing ports' Composite wrappers (VMware cursor,
+  SiS) keep their reviewed path. The ATI KMS descriptor opts in.
+- **Views** (generate.py, whole upstream functions, PATCHES.md K1-K5):
+  picture.c, filter.c, mipict.c, dixutils.c, exa_render.c, as listed
+  there. K1/K2/K4 remove the window branches (no windows: a picture is
+  created on a pixmap, a window drawable is refused with BadMatch), K3
+  frees `filter_params` in FreePicture (1.7.7 leaks them), K5 converts the
+  alpha before a shift into bit 31 (UBSan found the undefined shift).
+- **Native parts, upstream lines cited.** `PictureInit`/`miPictureInit`/
+  `fbPictureInit` (no resource types: no client creates IDs here); the
+  default formats follow `PictureCreateDefaultFormats` for the native
+  screen (the root TrueColor/DirectColor visual from the screen's masks
+  and offsets, the server's pixmap depths), with the table on the heap
+  (upstream's 8 KiB stack table breaks the 4 KiB frame limit);
+  `PictureCloseScreen`'s teardown runs in the screen fini, and filter.c's
+  name table is released with the server heap. `dixLookupResourceByType`
+  answers "no such resource" (no client resources), so ChangePicture's
+  alpha-map and clip-mask IDs refuse as an unknown ID does.
+- **fbComposite** is split at its one hand-over: `render.c` reads the
+  PicturePtr into plain records (`xddx_render_pixman.h`) exactly as
+  `create_bits_picture`/`set_image_properties` read it, and
+  `render_pixman.c`, compiled with pixman's own headers like
+  `pixman_glue.c`, builds the images and composites (fbpict.c 146-185,
+  210-226, 236-409). Gradient sources are not created by any selected
+  path; a picture without bits or a solid fill composites nothing.
+- **exaComposite**: the source repeat removal, `exaTryDriverSolidFill` (1x1
+  repeating or solid source with Src, or Over without source alpha; pixel
+  conversion through the selected `exaGetRGBAFromPixel`/
+  `exaGetPixelFromRGBA`), `exaTryDriverComposite` and the CPU fallback. No
+  migration (the native EXA keeps driver pixmaps resident); "accel
+  blocked" is the native EXA's `xddx_exa_pixmap_valid`. The copy
+  (`exaCopyNtoN`), tiled fill (`exaFillRegionTiled`) and two-pass
+  component-alpha shortcuts are not taken: upstream falls through to the
+  same driver composite or fallback when they fail, which draw the same
+  pixels.
+- **Linking.** render.c is a SHARED server unit; render_pixman.c is a
+  server library unit (pixman_build.py kernel_units), so the kernel and
+  module links resolve `xddx_pixman_composite`, which render.c references
+  weakly (ALLOWED_UNDEFINED in combined objects).
+
+**Host evidence.** `tests/host/test_xddx_render.py` (-m32, ASan/UBSan; the
+whole shared server, pixman 0.46.4 in the host-i386 profile,
+render_pixman.c): opt-in, default formats and filters, CreatePicture/
+ChangePicture/transforms/filters, ten composites (Src/Over/Add, clipping,
+negative origin, repeat, quarter turn, bilinear scale, a8 mask, solid
+source, op reduction) byte-identical to an independent pixman oracle
+(`xddx_render_oracle.c`), FreePicture and teardown with every heap block
+back, and exaComposite with a recording driver (the clipped region's
+boxes, refusals falling back after the engine wait, the solid path's
+converted pixel).
+
+**Not in this step.** ATI's R300 Composite hooks are now installed on a
+screen that has a picture screen (`radeon_exa_funcs.c` with RenderAccel)
+and are reached by `exaComposite`; their run on the activated KMS server
+against the CS checker and the R300 engine model is step 3b, with
+`xf86Rotate.c` (step 4) as the first in-server caller. Glyphs,
+trapezoids and triangles (render/glyph.c, mitrap.c, mitri.c, fbtrap.c) have
+no in-server caller and stay unlinked.
+
+Research: xorg-server 1.7.7 (pinned archive) `render/picture.c` 145-428,
+613-713, 715-806, 1062-1300, 1368-1420, 1505-1732; `render/filter.c`;
+`render/mipict.c` 41-490, 608-643; `fb/fbpict.c` 146-185, 210-409,
+486-501; `exa/exa.c` exaScreenInit (Composite wrap);
+`exa/exa_render.c` 130-349, 636-783, 887-1083; `exa/exa_unaccel.c`
+ExaCheckComposite; `hw/xfree86/common/xf86PM.c`; xf86-video-ati 6.14.6
+`radeon_kms.c` 1037 (fbPictureInit), `radeon_exa_funcs.c` 849-868 (R300
+hooks); Linux 6.1.100 `radeon_device.c` `radeon_suspend_kms`/
+`radeon_resume_kms`, `drm_fb_helper.c` `drm_fb_helper_set_suspend`;
+pixman 0.46.4 `pixman.h` (image, transform, filter, repeat API).
+
+### 21.32 Continuation 20 (second session): pixman step 4, `xf86Rotate.c` on the shared server
+
+Upstream structure (X.Org 1.7.7 `hw/xfree86/modes/xf86Rotate.c`, pinned
+archive): `xf86CrtcRotate` computes the CRTC's transform
+(`RRTransformCompute`); an untranslated identity that fits the screen
+retires any shadow (`xf86RotateDestroy`), anything else asks the driver for
+a per-CRTC shadow (`shadow_allocate` now, `shadow_create` at the next
+`xf86RotatePrepare`), creates the screen's rotation damage
+(`DamageCreate(..., DamageReportNone, ...)`) and wraps the screen's
+`BlockHandler`. `xf86RotateBlockHandler` → `xf86RotateRedisplay` registers
+that damage on the screen pixmap, intersects it with each transformed
+CRTC's `bounds` and composites the damaged boxes into the shadow
+(`xf86RotateCrtcRedisplay`: `CreatePicture` on the root, `SetPictureTransform`
+with `crtc_to_framebuffer`, the CRTC filter, `CompositePicture(PictOpSrc)`),
+then empties the damage. `xf86CrtcSetModeTransform` calls `xf86CrtcRotate`
+in the server's own modeset path; drivers with `set_mode_major` call it
+themselves (ATI 6.14.6 `drmmode_set_mode_major`, drmmode_display.c 397,
+which then scans out `rotate_fb_id`). `xf86CrtcSetOrigin` calls it before
+`set_origin`; `xf86CrtcCloseScreen` calls `xf86RotateCloseScreen`; ATI's
+LeaveVT calls `xf86RotateFreeShadow` when the server declares it
+(`HAVE_FREE_SHADOW`, configure.ac 220 `AC_CHECK_DECL` on `xf86Crtc.h`,
+which 1.7.7 declares at line 774).
+
+**Contract.**
+
+- **Source.** `hw/xfree86/modes/xf86Rotate.c` imported byte for byte into
+  `third_party/xorg-server-headers/src` (UPSTREAM.json, SHA256SUMS). A
+  generated view (`gen/xf86Rotate.c.inc`, whole functions:
+  xf86RotateCrtcRedisplay, xf86CrtcDamageShadow, xf86RotatePrepare,
+  xf86RotateRedisplay, xf86RotateBlockHandler, xf86RotateDestroy,
+  xf86RotateFreeShadow, xf86RotateCloseScreen, xf86CrtcFitsScreen,
+  xf86CrtcRotate) is included by a new server unit `xddx/rotate.c`.
+  Listed patches X1-X5 (PATCHES.md):
+  - X1: the composite source is the screen pixmap with the root visual's
+    format (`PictureMatchVisual`), not the root window: the native server
+    has no windows (K1). Without a compositing manager the root window's
+    contents with `IncludeInferiors` are the screen pixmap's pixels, so
+    the composite reads the same bits. `compGetWindowVisual`/
+    `compWindowFormat` are not selected.
+  - X2: a CRTC whose `shadow_create` returned no pixmap is skipped by the
+    redisplay (1.7.7 would build a picture on a NULL drawable); the next
+    prepare retries `shadow_create` and damages the whole CRTC.
+  - X3: the source picture is freed when the destination picture or the
+    transform fails (1.7.7 returns and leaks it per redisplay).
+    X2's and X3's defects are still in current xserver master (checked on
+    2026-11-28 through the GitHub mirror); an upstream report is the
+    owner's call, the reproductions are kept (host test and controls).
+  - X4: `xf86CrtcRotate` is renamed `xddx_xf86CrtcRotate_core` (static);
+    `rotate.c` exports `xf86CrtcRotate` as a checked wrapper (below).
+  - X5: the bounds helpers are the pinned pixman's `pixman_transform_bounds`
+    and `pixman_f_transform_bounds` (`pixman-matrix.c`, M1 selection),
+    reached as `xddx_transform_bounds`/`xddx_f_transform_bounds`, since
+    the kernel also links the whole pixman library under the upstream
+    names (render_pixman.c).
+  - X6: `xf86RotateCloseScreen` also unregisters and destroys the rotation
+    damage and restores the wrapped `BlockHandler` while a CRTC is still
+    transformed (1.7.7's `xf86RotateDestroy` returns early then). The
+    native screen pixmap is borrowed, never destroyed, so nothing else
+    would release that damage before the next generation, which would
+    otherwise inherit a freed damage pointer and a stale wrap. Upstream
+    reached the same end in 2014 (`61afe950e6a1`: the damage dies with the
+    screen pixmap and close forgets it; `3319e7041ff8`: the block handler
+    unwraps itself when no damage remains).
+  - X7: `xf86RotateFreeShadow` is renamed `xddx_xf86RotateFreeShadow_core`
+    behind a wrapper that returns when the screen has no CRTC
+    configuration: a driver's LeaveVT may run after a failed or 2D-only
+    start (the radeon CP fixture's LeaveVT does), and 1.7.7 dereferences
+    the configuration unconditionally.
+- **Kept as pinned, reported** (c21: both fixes are now backported as
+  listed patches R5 and X8, 21.33). Two 1.7.7 behaviours stay, as the owner's
+  decision to keep the server at 1.7.7 implies; carrying their upstream
+  fixes is a lead decision:
+  - `RRTransformCompute` translates rotations and reflections by
+    `height-1`/`width-1` (rrtransform.c 186-241): a rotated CRTC shows the
+    frame shifted by one pixel, the opposite edge transparent. Upstream
+    `80d1a548d6ce` (2010-06-22, first in 1.9.0) uses `height`/`width` and
+    adjusts xf86Cursors.c's hotspot rounding with it (the shared cursor
+    transform of round 7 follows 1.7.7).
+  - The identity branch of `xf86CrtcRotate` calls `xf86RotateDestroy`
+    before clearing `transform_in_use`, so the screen's rotation damage
+    stays registered after an unrotation until close (harmless: the
+    redisplay skips untransformed CRTCs and empties it). Upstream keys the
+    cleanup on `rotatedData` since `245cb8e94fd1` (2011-10-03, first in
+    1.12.0).
+  Sources: the freedesktop xserver history through its GitHub mirror
+  `freedesktop-unofficial-mirror/xorg__xserver` (gitlab.freedesktop.org
+  and cgit refused automated access on 2026-11-28).
+- **Checked wrapper** (replaces crtc.c's identity-only service, 21.7).
+  Before the upstream body: the server is healthy, the CRTC's mode and
+  origin are inside the protocol's 16-bit coordinate space (as before), and
+  a CRTC that needs a shadow (rotation, reflection, a non-identity client
+  transform, or a translation that does not fit), and any CRTC with a client
+  transform at all, is admitted only when (a) the screen has
+  a Render private (`driver_render`, 21.31: only the ATI KMS descriptor
+  today) and (b) the driver supplies `shadow_allocate`, `shadow_create`
+  and `shadow_destroy`. Otherwise it is refused before any state changes,
+  exactly as before this step, so every other port keeps its behaviour
+  (1.7.7 would call a NULL `shadow_allocate`, or redisplay a screen that
+  has no Render private). After the body a latched server fault (a driver
+  callback failed) answers FALSE.
+- **Bounds.** `pixman_f_transform_bounds` converts `floor`/`ceil` of each
+  transformed corner to `int` and stores it in a 16-bit box. The wrapper
+  first transforms the four corners and refuses non-finite or
+  out-of-range (outside [-32768, 32767]) results before the upstream body
+  runs, so no conversion is undefined (C99 6.3.1.4). `floor`/`ceil` come
+  from transform.c's bounded private helpers, as M5 does.
+- **Modeset.** `xf86CrtcSetMode` admits a rotation; `crtc.c` follows
+  `xf86CrtcSetModeTransform`: the server's own path calls `xf86CrtcRotate`
+  after the mode fixups (a driver with `set_mode_major` calls it itself),
+  and a refusal restores the saved mode, origin and rotation. The native
+  server only calls it there when the CRTC is or becomes transformed
+  (rotation other than `RR_Rotate_0`, `transform_in_use`, or a shadow
+  present), so an unrotated mode_set port runs exactly the transaction it
+  ran before. `xf86CrtcSetOrigin` does the same before `set_origin`. The
+  firmware-kept path (fx-ddxr128) still refuses a rotation.
+- **Lifetimes.** `xf86RotateCloseScreen` runs in the native
+  `xf86CrtcCloseScreen` (randr.c `native_close`) before the RandR records
+  go, as 1.7.7 does; the rotation damage is owned by the server's damage
+  list (released with its owner at generation end like any damage). The
+  wrapped BlockHandler follows upstream (it stays wrapped; `fbScreenInit`
+  installs a fresh chain each generation). `EnableLimitedSchedulingLatency`/
+  `DisableLimitedSchedulingLatency` are native no-ops: the native server
+  has no client scheduler (dix/dispatch.c uses them to shorten client
+  time slices).
+- **ATI.** `ciuki/config.h` defines `HAVE_FREE_SHADOW` as upstream's
+  configure does against 1.7.7's `xf86Crtc.h`, so the KMS LeaveVT frees
+  the shadows (radeon_kms.c 1205-1207); listed in the ATI PATCHES.md.
+
+**Host proof** (`tests/host/xddx_render_test.c`, -m32, ASan/UBSan, the
+whole shared server and pixman): a CRTC with ATI-shaped shadow hooks
+(`set_mode_major` calling `xf86CrtcRotate` as drmmode_display.c does) on a
+Render screen. For RR_Rotate_90, 180, 270 and Reflect_X: the modeset
+allocates the shadow, the first block handler composites the whole CRTC,
+a later damaged rectangle recomposites only its transformed bounds, and
+each time the whole shadow equals the independent pixman oracle composited
+with the same `crtc_to_framebuffer` transform. Then: the return to
+RR_Rotate_0 retires the shadow and the damage; `shadow_allocate` failure
+restores the previous mode; `shadow_create` failure is skipped (X2) and
+recovers at the next prepare; `xf86CrtcSetOrigin` moves the transform
+and the shadow is redrawn; close while rotated releases shadow, damage and
+the wrap (X6); a screen without the Render opt-in, a driver without shadow
+hooks and an invalid rotation are refused with nothing changed; the
+bounds helpers refuse corners outside the 16-bit box; every heap block
+returns. The pixel comparison leaves out x8r8g8b8's unused byte, which
+pixman's 90/270-degree fast path copies and its general path sets.
+
+**Not in this step.** The ATI KMS run of the same transaction on the
+activated server against the radeon module model (`drmmode_crtc_shadow_*`
+through real libdrm/TTM, the rotated scanout read back) is step 4b, with
+step 3b (R300 Composite hooks under the CS checker). CiukiOS has no caller
+that requests a rotation: the desktop settings expose none, so the
+service is reachable only through the X server interfaces.
+
+Research: xorg-server 1.7.7 (pinned) `hw/xfree86/modes/xf86Rotate.c`
+46-527, `xf86Crtc.c` 253-423 and 737-760, `xf86Crtc.h` 649-681 and 774;
+`dix/dispatch.c` (`EnableLimitedSchedulingLatency`); xf86-video-ati 6.14.6
+`configure.ac` 220-223, `src/drmmode_display.c` 390-420 and 503-616,
+`src/radeon_kms.c` 1200-1210; pixman 0.46.4 `pixman-matrix.c` 586-640 and
+1014-1061.
+
+### 21.33 Continuation c21: upstream rotation backports, step 3b (R300 Composite on the activated KMS server), step 4b (rotation on it)
+
+Lead decisions of c21 (2026-11-29): the X server stays on 1.7.7 (owner
+decision 2026-11-28); bug fixes from later upstream releases are backported
+as listed patches; ATI's rotation buffer follows upstream (21.7 amendment).
+
+**1. Backports (contract).**
+
+- `80d1a548d6ce` (xserver 1.9.0, "rotation: fix cursor and overlap of one
+  pixel"): listed patch R5 on `rrtransform.c` (`RRTransformCompute`
+  translates rotations by `height`/`width` and reflections by the whole
+  extent). The same commit changes `xf86_crtc_set_cursor_position`: the
+  hotspot pixel's centre (`+ 0.5`) is transformed and floored. On this
+  server that branch is the native H2 glue, so `transform.c`
+  `xddx_transform_position` changes for every port's cursor. Host proof:
+  the cursor point oracle (floor of the transformed pixel centre, exact
+  rationals), the positioning case, and a check that for all 16 rotations
+  and reflections the cursor hotspot lands on the CRTC pixel that scans out
+  the pointer's frame pixel (`xddx_cursor_transform_test.c`
+  `rotated_hotspot`), with production transforms from
+  `xddx_transform_compute`. The RandR composition oracle
+  (`xddx_randr_transform_test.c`) and the xf86Rotate proof
+  (`xddx_render_test.c` section 7: every CRTC pixel shows a frame pixel, no
+  transparent edge, `SetOrigin` bounds `[1, 65)`) carry the new geometry.
+- `245cb8e94fd1` (xserver 1.12.0): only its `xf86RotateDestroy` hunk, as
+  listed patch X8. The damage cleanup keys on a remaining `rotatedData`, so
+  the rotation damage goes with the last shadow at unrotation. The commit's
+  `driverIsPerformingTransform` member is a 1.12 ABI addition (`XF86_CRTC_VERSION`
+  4) that the pinned 1.7.7 `xf86CrtcRec` and every pinned DDX lack; it is
+  not carried. Host proof: section 7's unrotation now finds no rotation
+  damage, and the block handler, still wrapped as upstream leaves it,
+  returns at once.
+
+**2. Step 3b: ATI's R300 Composite hooks on the activated KMS server.**
+
+Upstream structure: ATI 6.14.6 installs `R300CheckComposite`,
+`R300PrepareComposite`, `RadeonComposite` and `RadeonDoneComposite`
+(radeon_exa_funcs.c 849-863) when RenderAccel is on, for every family below
+RS400. Its KMS EXA is mixed (`EXA_HANDLES_PIXMAPS | EXA_MIXED_PIXMAPS`): a new
+pixmap lives in system memory until an accelerated operation migrates it.
+1.7.7's `exaTryDriverComposite`/`exaTryDriverSolidFill` call
+`exaDoMigration(..., TRUE)` after the composite region is computed
+(exa_render.c 313-321, 717-736). `exaDoMigration_mixed`
+(exa_migration_mixed.c 74-108) gives each pixmap a driver pixmap and copies
+its system data in, unless one is pinned in system memory. The
+`accel_blocked` that gates the attempt is only `exaSetAccelBlock`'s driver
+limits (exa.c 183-204, exa_mixed.c 86-88).
+
+Contract (render.c, exa_pixmaps.c):
+- `do_migration` in the native `exaTryDriverComposite`/`exaTryDriverSolidFill`
+  at the upstream points, for mixed screens only. The driver-pixmap and
+  classic screens keep their resident pixmaps; their behaviour is unchanged.
+  - The native `exaMoveInPixmap` is the migration step. It creates the
+    driver pixmap and uploads the whole authoritative system copy through
+    the driver's `UploadToScreen`. Where upstream keeps a damage record, the
+    native EXA keeps the whole copy, so the pixels are the same.
+  - A pixmap under CPU access or with external storage counts as pinned
+    (`xddx_exa_access_pinned`, new), and then nothing migrates, as upstream.
+- `accel_blocked` of a mixed pixmap still in system memory is
+  `exaSetAccelBlock`'s width, height and pitch limits, on the pitch
+  `exaSetFbPitch` gives. Before this change, the native check (offscreen
+  validity) refused every such pixmap before the migration.
+- The persistent-view rule of 21.7 is unchanged for these pixmaps: the
+  migration writes through `UploadToScreen`, and no view outlives it.
+
+Host proof (`tests/host/radeon_kms_composite_test.c`, linked into the
+activation composition, run after the accel ops on 7 boards, in both the
+module harness and the provider owner, ILP32 ASan/UBSan and LP64):
+- Source and mask pixmaps start in system memory (mixed) and are written
+  through `exaPrepareAccess`, as a client PutImage does.
+- `CompositePicture` runs Src, Over, Over with an a8 mask, and a clipped
+  composite with a source offset into the front.
+- Each composite is one driver composite and no software one. The source
+  and mask migrated before `R300PrepareComposite`. The 3D engine model drew
+  the region: exactly the 10 x 8 visible pixels in the clipped case.
+- The CRTC scanout equals Render's operators on premultiplied ARGB within
+  one step per channel: the engine's precision is its own, and the CB's
+  conversion rounding is undocumented.
+- The stream passes the module's `r300_cs_parse` and is fetched by the CP
+  from an IB.
+
+The R300 engine model (a test oracle, `tests/host/radeon_kms_r300_model.c`)
+gains:
+- the blend unit: [R3XX] RB3D_BLENDCNTL 301-420 and RB3D_ABLENDCNTL 122-160,
+  the D3D and GL factor codes, COMB_FCN 0-7, separate alpha. Constant-colour
+  factors and DISCARD_SRC_PIXELS stay refused;
+- point-sampled textures with the clamp modes ATI uses: [R3XX] TX_FILTER0
+  CLAMP_S/T wrap, last texel, and border colour (TX_BORDER_COLOR, "same
+  format as the texture"), for 8:8:8:8 and 8-bit texels.
+
+The first run, before these additions, reported "blending
+(RB3D_BLENDCNTL.ALPHA_BLEND_ENABLE)" after the checker had accepted the
+stream: the producer is ATI's unchanged code.
+
+**3. Step 4b: rotation on the activated ATI KMS server.**
+
+The transaction is upstream's:
+- RandR's `xf86RandR12CrtcSet` → `xf86CrtcSetMode` → ATI
+  `drmmode_set_mode_major` → the shared `xf86CrtcRotate` (21.32).
+- `drmmode_crtc_shadow_allocate` (VRAM rotation BO, persistent view per the
+  21.7 amendment, `drmModeAddFB`) → SetCrtc on `rotate_fb_id`.
+- The server's block handler: `xf86RotateBlockHandler` →
+  `CompositePicture(PictOpSrc)` from the front into the shadow pixmap with
+  `crtc_to_framebuffer`, which is R300 Composite with a transform (step 3b),
+  then `RADEONBlockHandler_KMS` flushes the CS.
+- Unrotation destroys the shadow, framebuffer and view, then SetCrtc on the
+  front. With X8 the damage goes too.
+- LeaveVT frees the shadows (HAVE_FREE_SHADOW). EnterVT's
+  `drmmode_set_desired_modes` rotates again from the desired state that
+  RandR records.
+
+The native accel entry points (`xddx_fill`/`xddx_copy`/`xddx_image`) do not
+wrap GC operations, so they report no damage. A rotated CRTC is redrawn from
+damage reported through the damage layer (`DamageRegionAppend`), as X's GC
+damage wrappers report it. Connecting CiukiOS's own desktop drawing to that
+damage is part of giving the desktop a rotation setting, which CiukiOS does
+not have (21.32).
+
+Host proof (`rk_r300_rotation`, same composition and boards). The CRTC
+scanout of the model's VRAM equals the frame through the RandR rotation
+with R5 (transparent black outside the frame, Render RepeatNone) for:
+- RR_Rotate_90: the whole CRTC is redrawn at the first dispatch turn, one
+  driver composite;
+- a reported damage: exactly 30 x 40 pixels redrawn; no damage, no
+  composite;
+- RR_Rotate_180 at the same size: the shadow BO is kept and redrawn;
+- a VT leave and enter while rotated: the shadows are freed, then rotated
+  again on the desired state, with the frame repainted after EnterVT
+  clears the front;
+- Reflect_X and RR_Rotate_270;
+- unrotation: no rotation BO, framebuffer or view left, no rotation damage,
+  the CRTC scans the front, the front's pixels unchanged.
+
+Throughout, the CRTC's framebuffer is checked through `drmModeGetCrtc`, the
+3D model reports nothing unsupported, and the activation teardown returns
+every server allocation.
+
+Research:
+- xserver history (GitHub mirror `freedesktop-unofficial-mirror/xorg__xserver`,
+  read-only): `80d1a548d6ce` and `245cb8e94fd1` diffs.
+- xorg-server 1.7.7 (pinned archive):
+  - `exa/exa_render.c` 253-349, 636-783;
+  - `exa/exa_migration_mixed.c` 74-120;
+  - `exa/exa_mixed.c` 60-100;
+  - `exa/exa.c` 183-213;
+  - `randr/rrtransform.c` 172-248;
+  - `hw/xfree86/modes/xf86Cursors.c` 320-345;
+  - `hw/xfree86/modes/xf86Rotate.c` 277-311.
+- xf86-video-ati 6.14.6:
+  - `radeon_exa_funcs.c` 845-870;
+  - `radeon_exa_render.c` 1136-1700, 2160;
+  - `drmmode_display.c` 380-420, 503-616;
+  - `radeon_kms.c` 1200-1210.
+- AMD "R3xx 3D Register Reference" rev 1.0 (2008): RB3D_ABLENDCNTL (122-160),
+  RB3D_BLENDCNTL (301-420), TX_BORDER_COLOR (2463), TX_FILTER0 (2581-2640).
+
+### 21.34 Continuation c21: production Gallium PRESENT on the KMS provider, the worker switched on
+
+Lead decision 1 of Continuation 20: switch the RADEON.CKM worker on in the
+same change that completes production Gallium PRESENT, so that R300/R4xx 3D
+never falls back to software. Lead decisions of Round 9-12 (D-G7/G8):
+present as DRI2 does with the X.Org DDX. The client renders into a VRAM
+back buffer the server names, and the server copies it to the front with
+the GPU (radeon_dri2_copy_region), under the kernel's implicit
+synchronization. Clients are authenticated through the primary as Linux
+does. The pinned previous-front throttle (radeon_dri2.c 472-487) stays.
+
+**Upstream structure (the model).**
+- Mesa's DRI2 loader opens the primary node, gets a magic
+  (`drmGetMagic`), and the X server authenticates it (`DRI2Authenticate` →
+  ATI's `drmAuthMagic` on the master).
+- `DRI2GetBuffers` returns the drawable's BackLeft buffer by flink name
+  (ATI `radeon_dri2_create_buffer`, a VRAM BO). st/dri imports it
+  (`dri2_allocate_textures`, `resource_from_handle`,
+  WINSYS_HANDLE_TYPE_SHARED → GEM_OPEN, DRM_AUTH) and renders into it.
+- `DRI2CopyRegion`/`DRI2SwapBuffers` makes the server copy back → front
+  with the GPU (`radeon_dri2_copy_region`: EXA copy, `radeon_bo_wait` of
+  the front as the throttle).
+- The client never waits for its own fence. The kernel orders the server's
+  CS after the client's (one ring on R300; radeon_cs's reservation fences).
+
+**Contract.**
+1. **Kernel server endpoints** (ATI `ciuki/radeon_kms_activation.c`, private
+   RADEON.CKM interface, one server turn each):
+   - `ciuki_radeon_kms_authenticate` (`DRI2Authenticate`);
+   - `ciuki_radeon_kms_present_acquire` (`radeon_ddx_present_acquire`: the
+     screen pixmap's retained VRAM back, its name and pitch);
+   - `ciuki_radeon_kms_present_submit` (`radeon_ddx_present_submit`: the
+     DRI2 copy and the CS flush);
+   - `ciuki_radeon_kms_present_release`.
+   - Each refuses a stale server, a latched fault or an inactive VT.
+2. **Worker.** `kms_worker.c` gives the 3D backend a provider record (the
+   attached frame's lease generation and size, plus the four operations)
+   through a new env hook, `present`, right after the attach. At the
+   hand-back it withdraws the record before anything else, while the server
+   is still active. A refused withdraw that re-attaches gives the record
+   again. `kms_host.c` forwards the record to
+   `radeon_kms_backend_operations.provide`, and `scanout_admitted()` is now
+   true.
+3. **Backend provider mode** (`kms_owner.c`, while a provider record is
+   given):
+   - **Qualification:** the service's generation must equal the record's.
+   - **reserve:** binds the provider's loaded module device, with no load.
+     **unreserve:** releases the back.
+   - **Layout:** a whole-mode OPEN acquires the back once (it is held until
+     the last client goes) and names it in `ciuki_drm_info.back`, with
+     `color_pitch`; `front` is 0. A smaller client gets no back. Its
+     PRESENT then has nothing to copy (-EOPNOTSUPP): the provider keeps no
+     CPU copy path into its front.
+   - **Authentication:** a new optional adapter owner hook, `authenticate`
+     (`linuxdrm/adapter.[ch]`, a listed layer change for fx-gpuplat).
+     - An OPEN whose layout names a back opens the client's file on the
+       primary node instead of the render node, as Mesa's DRI2 loader does.
+     - The owner gets its magic (upstream `drm_getmagic` through the module,
+       `radeon_kms_file_magic`), and the server's master authenticates it.
+     - Upstream `drm_gem_open_ioctl` (DRM_AUTH) then admits the back's
+       name: the module runs with `gem_names` as a full KMS provider.
+   - **PRESENT:**
+     - The client's GEM handle must name the back object
+       (`radeon_kms_handle_name`), with offset 0, the back's pitch and the
+       whole mode.
+     - The server's copy then runs inside the display's presenter section
+       (`fbdev_render3d_enter` of the record's generation). That excludes
+       the desktop's accel_ops, which drive the same single-threaded
+       server. The section's engine sync is the front-idle wait at the same
+       point as upstream's throttle.
+     - A server fault (-EIO) loses the backend (render3d quarantine).
+   - **Withdrawal:** the service's clients are closed first (their DRM files
+     hold the module that the provider unloads at the hand-back), the owner
+     is unregistered, and the back is released on the live server.
+     A client's next request then fails, as after any display change; a new
+     service is created on the next generation.
+4. **Client** (`sdk/gallium/r300.c`, with `sdk/mesa/device.c` passing
+   `back`). When the layout names a back:
+   - import it by name (the round 7 import, keyed by name);
+   - blit the frame into it, `flush_resource`, flush;
+   - drop the fence without waiting;
+   - send PRESENT with the imported back's KMS handle and pitch.
+
+   The legacy direct-scanout path (`front` named by the guest owner) and the
+   CPU fallback are unchanged. They serve the boards and starts where the
+   KMS worker is not attached (radeon2d stays the 2D owner there,
+   Continuation 18 decision 1).
+5. **No ABI change.** `ciuki_drm_info.back` and `struct ciuki_drm_present`
+   already exist (abi.h); no syscall or message number is used.
+
+**Host proof** (activation composition, display tier, 7 boards, ILP32
+ASan/UBSan and LP64). On each worker cycle, while the real worker's scanout
+is attached and its record is with the real backend (forwarded by the glue
+as `pw_present` does):
+- QUERY and smaller clients get no back. The whole-mode OPEN gets the
+  back's name and pitch, and the same back on a second layout.
+- `reserve` binds the provider's device.
+- A primary client's GEM_OPEN of the name is refused with -EACCES before
+  the owner's authenticate hook, and admitted after it.
+- The client writes a frame into the back. Shape refusals: another pitch,
+  a smaller frame, an unknown handle, a lease without the back.
+- PRESENT runs the server's GPU copy, and the CRTC scanout of the model's
+  VRAM equals the frame.
+- The counters show one present, one authentication and the section
+  closed.
+- `unreserve` releases the back, and a new layout acquires it again.
+- At the hand-back the record is withdrawn before the unload, and the
+  clients are closed.
+
+The live Mesa r300 client on this path (the LP64 `--gallium-ddx` tier,
+`rk_gallium_render_back`) still runs against the component harness. Its run
+on the worker's server is listed as remaining (section 6 of the report).
+
+### 21.35 Continuation c22: the module kept loaded across the firmware hand-back (lead decision 2 of 2026-11-29)
+
+Lead decision 2 (2026-11-29 01:45): "as Linux, the module stays loaded
+across a hand-back to the firmware/VT switch; client files stay open, the
+server drops and regains master, and clients resume." This replaces the
+c19 hand-back (CloseScreen, server exit, module unload) of 21.30.
+
+**Linux and X.Org (primary sources).**
+- X.Org 1.7.7 `hw/xfree86/common/xf86Events.c` `xf86VTSwitch`: leaving
+  calls the driver's `LeaveVT` and clears `vtSema`; entering calls
+  `EnterVT`. `hw/xfree86/dri2/dri2.c` has no VT hook: DRI2 drawables and
+  their buffers survive a VT switch.
+- xf86-video-ati 6.14.6 `radeon_kms.c` `RADEONLeaveVT_KMS` drops DRM
+  master (`radeon_drop_drm_master`), `RADEONEnterVT_KMS` sets it and
+  `drmmode_set_desired_modes`.
+- Linux 6.1.100: radeon.ko stays bound across a VT switch; its clients'
+  files stay open. Where the device is used by something else while the
+  driver stays bound (hibernation image creation), the driver's own pair
+  for a powered device runs: `radeon_drv.c` 404-414
+  `radeon_pmops_freeze` = `radeon_suspend_kms(dev, false, true, true)`,
+  `radeon_pmops_thaw` = `radeon_resume_kms(dev, false, true)`
+  (`radeon_device.c` 1543-1765): displays off (connector DPMS), front
+  buffers and cursors unpinned (except the fbdev object), VRAM evicted,
+  fences waited (forced on failure), BIOS scratch saved, the asic's
+  suspend (`r300_suspend`/`r420_suspend`: CP, write-back, IRQ and GART
+  off), hpd fini, the GART table evicted, AGP suspend; families below
+  CEDAR are not reset at freeze. The thaw: AGP resume, `radeon_resume`
+  (`r300_resume`: GART off, clocks, asic reset, re-post through the BIOS
+  tables `radeon_combios_asic_init`/`atom_asic_init`, `r300_startup`),
+  IB ring tests, scratch restored, cursors pinned, `drm_helper_resume_
+  force_mode` and DPMS on.
+- libdrm 2.4.110 `xf86drm.c` 624-632: `drmIoctl` repeats a request that
+  answers EINTR or EAGAIN.
+
+**Why the freeze, not only LeaveVT.** On Linux the console that takes the
+VT is the KMS driver's own fbdev; here the firmware (VBE mode set, DOS full
+screen) reprograms the chip and writes VRAM through the whole aperture. So
+the module is frozen with its own PM pair, which leaves nothing of it in
+VRAM except pinned kernel objects (stolen VGA memory) and nothing mapped,
+and the aperture is quiesced with that proof.
+
+**Worker (`radeon2d/kms_worker.c`), new stage SUSPENDED.**
+- `handback`: the 3D provider record goes *away* (clients and the DRI2
+  back kept, every request waits), the publication is withdrawn (refusal:
+  re-attach as before, the record back), ops end, the front released, the
+  server leaves its VT (`xddx_leave`: LeaveVT, master dropped), the module
+  frozen (`radeon_kms_provider_suspend`), the aperture quiesced with the
+  frozen proof (provider FROZEN and no aperture mapping of the module
+  live). QUIESCED with `frozen`.
+- Fallback: when the front release, LeaveVT, freeze or quiesce fails, the
+  c19 path runs from that point (record withdrawn, clients closed,
+  CloseScreen and exit of the away server, unload of the possibly frozen
+  module, quiesce with the unloaded proof).
+- `restore`: `fbdev_aperture_restore`, then BAR2 released in both cases
+  (as after c19, the firmware mode's radeon2d 2D owner claims it: a
+  refused register claim would make its start fail, and fbdev blocks an
+  accelerator whose start failed); frozen: SUSPENDED, otherwise IDLE.
+- `handover` from SUSPENDED: layout check, BAR2 claimed again and given
+  to the frozen provider (`radeon_kms_provider_rehost`: the same function,
+  range and window), the aperture taken (refusal: BAR2 released again,
+  still SUSPENDED, nothing owed), `radeon_kms_provider_resume` (thaw),
+  then the server back on its VT (`xddx_enter`: EnterVT) when the firmware
+  layout and size are the server's, or a new server on the same module
+  (CloseScreen and exit, then activation with the new mode: a new
+  `epoch`) otherwise; then front, publication, ops and attach as at a
+  first hand-over, and the record back (`away` cleared, the new frame's
+  generation, the epoch). Any failure provides NULL (clients closed) and
+  unwinds from ACTIVE (CloseScreen, unload, quiesce, owed).
+- `release` (new optional op of `display_kms_scanout`): from QUIESCED-
+  frozen or SUSPENDED, the record withdrawn, CloseScreen and exit of the
+  away server, the frozen module unloaded (from SUSPENDED BAR2 is claimed
+  again for the unload's off writes, then released). `core/display.c` calls it in a present lease's transaction
+  (`display_set_impl` with `delegated`) right after the hand-back: the
+  lease's firmware mode restarts radeon2d, whose guest 3D backend
+  (kms_owner.c guest mode) binds the same device (`radeon_kms_bind`: one
+  binding). A lease at the desktop's own layout never hands back (the
+  same-layout early return of `display_set_impl`) and keeps the provider.
+- `unregister` from SUSPENDED releases first.
+
+**Module (`radeon_kms/device.c`, `provider.c`).**
+- `radeon_kms_freeze`/`radeon_kms_thaw`: `radeon_pmops_freeze`/`_thaw`
+  through `linuxdrm_call`; after the freeze the VGA BIOS's scratch words
+  are written back (D9; the module's own were saved by
+  `radeon_save_bios_scratch_regs` for the thaw). A thaw that leaves no
+  acceleration (`accel_working` cleared by the ring tests) quarantines.
+- While frozen the module's interrupt action is disabled (`disable_irq`,
+  enabled again before the thaw), because BAR2 goes back to the firmware
+  mode's 2D owner: a shared line must not run the handler against
+  registers the module no longer holds. Listed CiukiOS difference: Linux's
+  freeze keeps the handler (its registers stay the driver's;
+  `r100_irq_disable` masked the chip's sources).
+- Gate while frozen: every client ioctl except `GEM_CLOSE` answers
+  -EAGAIN (libdrm's `drmIoctl` repeats it, so a Mesa client waits as a
+  frozen process would); the module's CPU present answers -EAGAIN, its
+  idle check answers 0 (every fence was waited for or forced), its polled
+  interrupt progress is skipped. The DDX's in-kernel libdrm (`radeon_drm.c`
+  `drmIoctl`) does not repeat: the server never spins.
+- `radeon_kms_provider_suspend`: freeze, no aperture mapping of the module
+  live (counted around the platform's `io_map`/`io_unmap`), the PCI
+  command word saved, bus mastering off and read back (Linux's suspend
+  path: `pci_save_state`, `pci_disable_device`; the device stays in D0).
+  `_resume`: the command word back and read back (`pci_restore_state`),
+  then the thaw. `_rehost`: the caller's new claim of the same window.
+  Resume and unload of a FROZEN module refuse (-16) while the window is
+  not held. Unload from FROZEN: `radeon_driver_unload_kms` on the stopped
+  device.
+
+**Backend (`radeon2d/kms_owner.c`).** The provider record gains `away`
+and `epoch`. Away: nothing is closed; QUERY/OPEN layouts, authentication,
+back acquisition and PRESENT answer -EAGAIN; a back release is owed until
+the return. Back from away with the same epoch: the back kept (DRI2
+buffers survive a VT switch), an owed release done; a new epoch: the back
+(and the window back, 21.36) died with its screen; a client that names it
+gets -ENODEV.
+
+**Shared server (`xddx`), listed native changes.**
+- `xddx_leave` no longer cancels DRI2 presenter tokens (1.7.7 dri2.c has
+  no VT hook); close and mode changes still do.
+- `exaDriverFini` on a screen closed while its VT is away releases the
+  pixmap storage through the driver's DestroyPixmap without a sync and
+  frees the offscreen area records without their save callbacks (only
+  when no work is pending: `needsSync` clear, as xddx_leave's quiesce
+  leaves it; pending work still keeps everything), as
+  upstream 1.7.7 does (`exaDestroyPixmap_driver`, `ExaOffscreenFini`).
+  Before, the fini returned early and the DDX's CloseScreen freed its
+  ExaDriverRec while storage records still named it (ASan
+  heap-use-after-free found by the first run of this hand-back).
+
+**The shared 3D lease core (not this lane).** CiukiOS ends a 3D client's
+lease at every display generation change: the attached frame gets a new
+generation at each `fbdev_native_attach`, `render3d_native_init` attaches
+services per frame generation, and `drm.c` dispatch refuses a request
+whose generation is not the service's (`drm_admits`, `lease_live`). So a
+Win32 GL client's requests after the return are refused (EACCES) by
+`drm.c` before they reach the backend, which kept its file. The module,
+the server and the backend now keep everything a resumed client needs;
+the interface asked of the render3d/drm core is in the c22 report
+(decisions).
+
+**Test model.** The synthetic COMBIOS ROM of `radeon_kms_cp_test.c` gains
+the memory configuration table at header +0x48 (every COMBIOS POST has
+one; `combios_write_ram_size` writes CONFIG_MEMSIZE from it at the
+re-post). Without it the thaw's re-post wrote 0 and the next load sized
+VRAM as 8 MiB.
+
+### 21.36 Continuation c22: windowed GL on the KMS provider, DRI2 drawables of windows (lead decision 3 of 2026-11-29)
+
+Lead decision 3: implement the X server's DRI2 per-drawable buffers for
+windows so windowed clients get their own back buffer as on X.Org; the
+kernel window present interface is fx-gpuhist round 24's.
+
+**Upstream.** X.Org 1.7.7 `dri2.c`: `DRI2CreateDrawable(pDraw)`,
+`DRI2GetBuffersWithFormat` (the driver's `CreateBuffer` per attachment,
+sized to the drawable), `DRI2CopyRegion(pDraw, region, dest, src)` (the
+driver's `CopyRegion`). xf86-video-ati 6.14.6 `radeon_dri2.c`
+`radeon_dri2_create_buffer` (BackLeft: a new pixmap of the drawable's
+size with its BO, flinked; FrontLeft of a window: `GetWindowPixmap`),
+`radeon_dri2_copy_region` (439-506: a scratch GC of the destination's
+depth, the region as clip, `ValidateGC` on the destination, the previous
+front waited for on a whole-drawable swap, `CopyArea` of the back). For a
+window the destination is the window: its composite clip is the clip
+list, and its drawing lands in its pixmap (the screen pixmap without
+Composite) at the window's origin.
+
+**fx-gpuhist round 24 interface (wt/gpuhist, uncommitted when read on
+2026-11-29, read-only).** `drm.c` sets `window_open` on a window
+drawable's service; the adapter records the client's
+`CIUKI_DRM_IOCTL_PRESENT` object as the window's picture; PRESENT_WINDOW
+calls the owner's `present_window_bo(ctx, file, record, lease, fb,
+rect[][6], count)` with rect = {source x, source y, destination x, y,
+width, height}, clipped to the screen; count 0 is the idle proof.
+
+**Native implementation.**
+- `xddx/dri2.c` window records: no WindowRec exists here, so a window is
+  its shape (a DrawableRec of type DRAWABLE_WINDOW with the window's size
+  and the screen's depth/bpp) and a token. `xddx_dri2_window_acquire`
+  creates its back with the driver's `CreateBuffer(BackLeft)` of that
+  size; no FrontLeft is created (it is the screen pixmap).
+  `xddx_dri2_window_back` returns it while the server owns its VT;
+  `_release` is `DestroyBuffer`. Close and mode changes release every
+  window (invalidate); a VT switch keeps them.
+- ATI glue `radeon_present.c` `radeon_ddx_window_acquire/copy/release`:
+  the back must be a VRAM EXA pixmap of the screen's bpp;
+  `radeon_ddx_window_copy` is `radeon_dri2_copy_region`'s window case with
+  the screen pixmap as destination: the boxes (1..32, each inside the
+  window and the screen) unioned as the region, a scratch GC with it as
+  clip, `ValidateGC` on the screen pixmap, a whole-window swap waits for
+  the front, `CopyArea(back, screen, 0, 0, w, h, x, y)` with the
+  SwapbuffersWait vsync setting, then the CS flushed. Activation glue
+  `ciuki_radeon_kms_window_*`; worker provider ops `window_acquire`,
+  `window_submit`, `window_release`.
+- Backend: `radeon_kms_backend_window_layout` (the window client's OPEN
+  gets its own back of the window's size by name; QUERY acquires nothing)
+  and `radeon_kms_backend_present_window` (the recorded object must be
+  that back, whole, in its pitch; the rectangles must share one window
+  origin; the server copies through their destination boxes). One window
+  back per service (the drm.c service has one client at a time), released
+  at the client's close; away/epoch rules of 21.35.
+- **Merge with fx-gpuhist round 24 (the lead):** in `kms_owner.c`
+  `layout()`, `if (g.prov && s->window_open) return
+  radeon_kms_backend_window_layout(s, a, info);` before
+  `provider_layout`; in gpuhist's `present_window_bo`, `if (g.prov) return
+  radeon_kms_backend_present_window(ctx, file, record, lease, screen,
+  rect, count);` first. No other interface is added.
+
+**Host proof** (display tier, 7 boards, both cycles, ILP32 ASan/UBSan and
+LP64): a 200x120 window at (100,50) on the attached 640x480 server; QUERY
+acquires nothing, a window larger than the screen is refused, the OPEN
+gets a back (pitch at least 800) and the same one again; a primary client
+authenticated through the server opens it, writes a frame; refusals (two
+window origins, another pitch, a lease without the back, another screen);
+count 0 copies nothing; PRESENT_WINDOW through two boxes (the top 60 rows
+whole, the left 120 columns of the bottom 60) puts the frame on those
+boxes at the CRTC scanout while the covered part and the outside keep
+their pixels; a whole-window swap (one box) updates the window; the close
+releases the back.
+
+### 21.37 Continuation c23: the lease epoch of the shared 3D lease core (lead decision 1 of 2026-11-29 04:02)
+
+Lead decision 1: "implement the optional lease_epoch hook in the shared
+display-lease core and drm.c yourself (this lane owns the change; list it as
+a core change in the design document), so kept clients resume end to end".
+This closes the dependency recorded at the end of 21.35.
+
+**Linux and X.Org.** A DRM file stays open across a VT switch: X.Org 1.7.7
+`xf86VTSwitch` calls the driver's LeaveVT/EnterVT, xf86-video-ati 6.14.6
+`RADEONLeaveVT_KMS`/`RADEONEnterVT_KMS` drop and set DRM master, DRI2
+drawables survive (dri2.c has no VT hook), and a client's ioctls either
+wait in the kernel or are repeated by libdrm 2.4.110 `drmIoctl`
+(xf86drm.c 624-632) while the driver answers EAGAIN. The client never
+reopens its file.
+
+**Listed core change (shared 3D lease core, not this family's code).**
+- `render3d.h`: `struct render3d_backend` gains the optional
+  `uint32_t (*lease_epoch)(void *device)`: nonzero while a client opened now
+  would keep its file across a display generation change; the same value
+  across a kept hand-back; another value (or 0) once that state is gone.
+  NULL or 0 keeps the old behaviour (every generation change ends every
+  client).
+- `drm.c`: a client records the generation of its OPEN (`origin`: every
+  request it sends names it) and the backend's epoch at that OPEN.
+  `drm_carry(service, generation)` (under the lifetime exclusion; -EBUSY
+  while another holder has it): for a kept application client (not the
+  desktop's animation client) whose backend still answers its epoch, with
+  no live render3d context and no job, MOVED (the service and the client
+  move to the new generation when the backend qualifies it) or PARKED (the
+  device is away: everything stays at the old generation); NONE otherwise.
+  `drm_kept_generation` maps a request that names the kept client (pid,
+  token, context handle) by its origin or current generation to the
+  client's current generation; `drm_client_kept` answers whether the client
+  is kept.
+- `core/render3d_transport.c`: `service_open` carries the service instead
+  of closing it (SERVICE_PARKED while the device is away: then only the
+  kept client is served); the direct CONTROL/CONTROL_REF, WAIT_VBLANK and
+  AGES paths call `service_current` (the same carry) instead of refusing
+  a generation change; the entry check admits the kept client whose window
+  region still exists; `kept_route`/`kept_dispatch`: a kept client's
+  request without a live lease (device away, or the desktop has not yet
+  published the window at the new generation) goes to its device without
+  the lease's screen authority: device requests reach the driver (which
+  answers for itself: EAGAIN while frozen), an OPEN waits (-EAGAIN), a
+  window swap reports a mode change (-ENODEV, which opengl32's window path
+  already handles by waiting for USER's new generation), a lease
+  presentation stays refused; the reap's liveness (`reap_live`) keeps such
+  a client while its window region exists and its epoch holds.
+- `core/display_drawable.c`: `display_drawable_kept(pid, handle)`: the
+  caller's window region exists, whatever its generation (no side effect).
+- Unchanged: every other client, the desktop's animation client, present
+  leases (a DOS session revokes them first), the K2 unbind (a kept client
+  is foreign: the module stays loaded, as rmmod refuses an open file).
+
+**This family (`radeon2d/kms_owner.c`).** `lease_epoch` answers a
+`lifetime` number while the KMS provider record is held and the backend is
+not lost: a new number for each new provider record and for each new server
+screen at a return (c22 epoch change); 0 without the provider (radeon2d's
+guest module ends its clients at every change, as before).
+`radeon_kms_backend_stop` from radeon2d's guest stop while the provider is
+away leaves the provider's service and its client alone (counted as
+`kept_stops`); the provider's release or withdrawal closes them.
+
+**Host proof.** `tests/host/render3d_lease_epoch_test.c` (lane
+c23-lease-epoch of `scripts/test/host_kmod_tests.sh`): a Win32 GL client
+(opengl32's gate back-off in libdrm's restart loop) through the real
+transport, drm.c and render3d.c: kept across a DOS session (EAGAIN from its
+device, the back-off, completion after the return on the same file, no
+reopen), before and after the desktop republishes its window, two more
+sessions, a foreign token or context refused, its CLOSE; controls without
+the hook, with a new epoch, with the window destroyed while away, with a
+quarantined service or a live render3d context. `radeon_kms_cp_test.c`'s
+kept-client fixture (7 boards, both tiers) checks the provider's epoch
+while away and after the return (same screen: same epoch; new screen:
+another one) and the guest stop that keeps the service.
+
+### 21.38 Continuation c23: a full-screen game at another mode through the running X server (lead decision 2)
+
+Lead decision 2: "the X-faithful route, setting the game's mode through the
+running X server (RandR), with no hand-back; the kept-module release stays
+only as the fallback when the server cannot set the mode."
+
+**Upstream.** X.Org 1.7.7 offers two RandR requests for this:
+- RandR 1.2 `RRSetCrtcConfig` (randr/rrcrtc.c `RRCrtcSet` ->
+  hw/xfree86/modes/xf86RandR12.c 1140-1248 `xf86RandR12CrtcSet`): the mode
+  is set on a CRTC with `xf86CrtcSetModeTransform` (the driver's
+  `set_mode_major`: xf86-video-ati 6.14.6 drmmode_display.c 315
+  `drmmode_set_mode_major`, `drmModeSetCrtc` on the same framebuffer), the
+  screen keeps its size; the desired mode is saved for EnterVT.
+- RandR 1.0 `RRSetScreenConfig` (randr/rrscreen.c 914-947): when the size
+  changes, every CRTC off, `RRScreenSizeSet` (xf86RandR12.c 680-745
+  `xf86RandR12ScreenSetSize`: the driver's resize, ATI's
+  `drmmode_xf86crtc_resize`, drmmode_display.c 1248-1431, a new front
+  buffer object of the new size), then `RRCrtcSet` with the mode.
+
+**Contract (this round: the CRTC route).** A present lease whose mode the
+running server can show on its screen as it is (same depth and pixel
+format, no larger than the screen, a mode of that size in the connector's
+probed list) is set with `RRSetCrtcConfig`'s server path: the screen, its
+front buffer object and its pitch stay; the CRTC scans the top-left
+width x height of that front. The lease's frame is that window of the front
+(the front's pitch, the mode's size). The return to the desktop's mode is
+the same request with the desktop's mode. Everything else (another depth,
+8 bpp, a mode larger than the screen, a size no output offers, a refresh
+request) keeps c22's path: hand-back, kept-module release, firmware mode.
+`RRSetScreenConfig`'s resize (a new front object, so a new frame
+generation and mapping) is not implemented this round and is listed.
+
+- `display_driver.h` `struct display_kms_scanout` gains two optional
+  operations: `mode_valid(ctx, target)` (read-only: 0 when the provider can
+  set the target's width/height/bpp on its running server, -EOPNOTSUPP
+  otherwise) and `mode(ctx, target)` (inside an admitted change whose
+  begin detached the scanout: 0 when the target is shown and the front
+  attached again at the new size (fbdev_native_attach, change ended);
+  -EOPNOTSUPP with nothing changed; another error after the provider put
+  the previous mode back and re-attached, or left the change admitted with
+  no frame (the display latches the provider off, as for a failed
+  hand-back)).
+- `core/display.c`: a delegated (present lease) mode change while the
+  provider is attached and accepts `mode_valid` takes path `kms-randr`: no
+  BIOS preparation, `fbdev_change_begin`, `mode`, no hand-back, no
+  firmware mode set; the lease's return to the desktop's mode takes the
+  same path. A refusal of `mode` keeps the lease request failed (the game
+  sees the mode set fail), never a half-done firmware path.
+- Worker (`radeon2d/kms_worker.c`): `mode_valid` (attached, the target's
+  bpp the frame's, no larger than the server's screen, a probed mode of
+  that size: `ciuki_radeon_kms_crtc_valid`); `mode`: the provider record
+  away (3D requests wait), the publication withdrawn, the ops ended, the
+  CRTC set through the server (`ciuki_radeon_kms_crtc_set`: the compat
+  output's CRTC, the probed mode of that size, native `xf86CrtcSetMode`,
+  which already follows `xf86CrtcSetModeTransform` and saves the desired
+  mode), then the same pinned front published again as a frame of the
+  mode's size with the front's pitch (`radeon_kms_native_front` gains the
+  visible width/height that kms_front.c reports), the ops and the attach;
+  the provider record back with the frame's size and a new epoch (native
+  `xf86CrtcSetMode` invalidates the screen's DRI2 buffers at every mode
+  set, `xddx_dri2_invalidate`, so the clients of the old epoch end as
+  after a new screen, 21.35). A failure sets the previous mode back and
+  re-attaches.
+- Two checks that assumed frame = screen follow the CRTC window: the
+  owner's accel_ops (`kms_ddx.c` `radeon2d_kms_ops_start`) accept a frame
+  no larger than the screen at the screen's pitch (their operations stay
+  inside the frame), and the worker's DRI2 back acquisition (`p_acquire`)
+  accepts the screen's back when it covers the frame.
+- The 3D client of the game opens after its lease: its whole-mode OPEN
+  gets the server's DRI2 back of the screen (larger than the mode; the
+  client draws its mode-sized frame at the back's pitch) and PRESENT is
+  the server's GPU copy, whose visible part is the CRTC's window.
+
+**Listed differences.** Without the X protocol, CiukiOS's clients get no
+DRI2 invalidation: a mode set on the server ends the old epoch's clients
+(their files are closed by the core, 21.37) instead of invalidating their
+buffers. The resize route (`RRSetScreenConfig`) is the fallback's job this
+round.
+
+### 21.39 Continuation c23: the back-off while the device keeps a client waiting (lead decision 3)
+
+Lead decision 3: "a short back-off on the CiukiOS side (not in libdrm)".
+`sdk/win32/opengl32/drm_backoff.h`, used by `mesa.c` `exchange()` (the gate
+every classic adapter and every Gallium module's libdrm personality
+reaches): the first EAGAIN of a device request (CONTROL, CONTROL_REF,
+WAIT_VBLANK, AGES, UPLOAD, READ) returns at once; each further one in a row
+pauses 1, 2, 4, 8, 16, then 32 ms (kernel32 Sleep; the host model's
+`gl_test_pause_ms`) before it is returned to libdrm's `drmIoctl`, which
+repeats it (`sdk/gallium/libdrm.c` keeps upstream's restart, bounded at
+65536: about 35 minutes of waiting). Any other answer ends the streak;
+OPEN keeps its own bounded retry (`open_transient`); QUERY and CLOSE never
+wait. Host proof: `mesa_wgl_test.c` (the real gate) and the end-to-end test
+of 21.37.
+
+### 21.40 Continuation c23: the c22 addendum, six USERPTR/AGP checks of `test_radeon_kms.py`
+
+fx-gpuhist round 24 reported six CHECKs failing in its tree
+(`radeon_kms_cp_test.c:3137, 3142, 3145, 3147` USERPTR and `:2888` twice,
+the AGP attempt marker). **Cause:** wt/gpuhist was based on an integration
+head (cf1d232a7) that lacked two integration fixes: fx-integfix7
+(85893fd64: the AGP marker callback expects no forced fallback, driver rule
+1 of fx-gpugates) and fx-integfix9 (8786df95a: `untagged_addr` as Linux's
+width-preserving identity macro). The overlay's
+`static inline unsigned long untagged_addr(unsigned long)` narrowed the
+64-bit ioctl address on i686, so 0x140000000 became 0x40000000 before the
+listed patch 0001 (`radeon_ttm_tt_set_userptr`: no page zero, nothing above
+32 bits, no range crossing 4 GiB) could refuse it; the aliased handle kept
+a pin and a notifier through the later negative checks (3142-3147). The
+two AGP failures were the old expectation (a persisted fallback) against
+fx-gpugates' diagnostic-only marker.
+
+**This lane's own tree** passed because continuation 14 had changed the
+test instead (an ILP32 branch accepting the alias as "Linux i386
+behaviour", 21.21.1). That reading is withdrawn: Linux 6.1's
+`untagged_addr` is the identity macro of include/linux/mm.h (x86 has no
+tags in 6.1), and CiukiOS's listed patch 0001 exists precisely to refuse
+such an address before the unsigned-long GUP/notifier arguments truncate
+it. **Fix (no check loosened):** the overlay takes integfix9's macro and its
+compile-only check (`tests/host/radeon_kms_userptr_compile_test.c`, run by
+the kernel tier); the USERPTR check expects -EFAULT on both tiers again and
+also that nothing stays pinned; the AGP marker callback takes integfix7's
+stricter expectation (no error, no fallback). The merge of this lane and
+the integration now agrees on these lines.
+
+### 21.41 Continuation c24: the fx-gpuhist round 25 merge, the two window calls of 21.36 on `present_window_bo`, the window client end to end through `drm.c`
+
+The lead's `git merge wt/gpuhist` (round 25, 5872aace1) stopped with 17
+conflicted files. Every marker is resolved keeping both sides; where both
+branches had implemented the same thing, one implementation remains (one
+definition per symbol, as the kernel links them):
+
+- **Two definitions of X's block/wakeup handler list.** This lane's native
+  event loop (`xddx/events.c`, 21.4) and fx-gpuhist's historical DIX
+  (`xddx/dix_legacy.c`) each defined `RegisterBlockAndWakeupHandlers` /
+  `RemoveBlockAndWakeupHandlers` (X.Org 1.7.7 dix/dixutils.c has one list
+  per server). `events.c`'s list stays; `dix_legacy.c`'s
+  `xddx_legacy_block/wakeup` run that list through `xddx_events_run`
+  (block handlers in registration order, wakeups reversed, a removal during
+  the pass seen at once, a registration made during it run from the next
+  pass, no recursion, the caller's allocation owner kept);
+  `xddx_legacy_release` releases the owner's handlers through
+  `xddx_events_release`. `OSTimePtr` takes upstream's type (1.7.7
+  include/os.h: `typedef struct timeval **OSTimePtr`; fx-gpuhist had
+  `struct timeval *`), so `XddxBlockProc` is `BlockHandlerProcPtr`.
+- **Two definitions of `GlxSetVisualConfigs`.** This lane's no-DRI1-screen
+  stub (`xddx/dri.c`, 21.21) is retired; fx-gpuhist's native GLX visual
+  registry (`xddx/glx.c`) is the one definition (without a GLX screen owner
+  it ignores the call, as the stub did).
+- `ScreenRec`: both appended members kept (`SourceValidate`, then
+  fx-gpuhist's legacy privates and window hooks).
+- `linuxdrm/adapter.h`: `authenticate` (c21) and `present_window_bo`
+  (fx-gpuhist round 24/25) both kept; `render3d.h`: `lease_epoch` (c23) and
+  `drm_window_clip`/`drm_window_x1r5g5b5` kept; `radeon_kms/device.c`: the
+  frozen check (c22) before fx-gpuhist's rectangle present; the server's
+  busy guards of both lanes kept in order (`xddx_destroy/close/enter/leave`,
+  `xddx_free_all/free_owner`).
+
+**The two window calls (21.36), on fx-gpuhist's interface.** In
+`kms_owner.c`:
+- `layout()`: `if (g.prov && s->window_open) return
+  radeon_kms_backend_window_layout(s, a, info);` before `provider_layout`;
+- `present_window_bo()`: `if (g.prov) return
+  radeon_kms_backend_present_window(ctx, file, frame, record, lease,
+  screen, rect, count);` first.
+
+Round 25 (lead decision 2 of fx-gpuhist) made the adapter hold the
+record's object (`frame`) and forbade resolving `record->handle` again. So
+`radeon_kms_backend_present_window` takes `frame` and reads its flink name
+with the new `radeon_kms_object_name(file, frame, &name)` (device.c, under
+`object_name_lock` as `radeon_kms_handle_name`; -EACCES for an object of
+another device). A NULL frame or another object is refused before the
+server is asked; the back's handle closed while the adapter holds the
+object still presents (a Linux framebuffer's objects outlive their
+handles).
+
+**End to end through `drm.c`** (host tier, 7 boards, ILP32 ASan/UBSan and
+LP64): `tests/host/radeon_kms_drm_e2e.c` swaps the glue's service table for
+the real adapter's (`adapter.c` compiled with every global renamed `e2e_`,
+since the glue defines the unprefixed registration names) and drives the
+real `drm.c` as the transport does (CONTROL_REF with a copied
+`ciuki_drm_ioctl_ref`, user memory a bounded arena at a 32-bit address,
+PRESENT_WINDOW of screen boxes): QUERY plans nothing; a window larger than
+the screen is refused; OPEN gets the window's own back and an
+authenticated primary file; GEM_OPEN by name; PRESENT records the frame;
+PRESENT_WINDOW through two boxes and the whole window puts the frame on
+those boxes at the CRTC scanout (covered part and outside unchanged); a box
+outside the window is refused by the adapter; GEM_CLOSE of the handle
+leaves the held back copyable; CLOSE releases the back. **Kept client:**
+opened while attached, the worker's hand-back keeps the module frozen; the
+carry parks the client (the firmware's generation), its PRESENT_WINDOW
+answers EAGAIN; after the resume the carry moves it to the new generation
+and the same file and handle swap again through the server.
+
+### 21.42 Continuation c24: the DRI2 invalidation of kept clients (lead decision 2 of 2026-11-29 10:52)
+
+Lead decision 2: "No X protocol, so no DRI2 Invalidate event: give kept
+clients the equivalent (an invalidate notification through the CiukiOS DRM
+transport so they re-query their buffers, as DRI2InvalidateBuffers does)
+instead of ending them."
+
+**Upstream.** X.Org 1.8+ `hw/xfree86/dri2/dri2.c` `DRI2InvalidateDrawable`
+sends `DRI2_InvalidateBuffers` to every client that asked buffers for the
+drawable (the 1.7.7 pin has no such event: c23's reason to end clients);
+Mesa's loader (`src/glx/dri2.c` event handling -> the driver's
+`invalidate`, a drawable stamp) makes the next validation call
+`DRI2GetBuffers[WithFormat]`, which returns the buffers of the drawable's
+current size (new names); the client keeps its connection and its DRM
+file. xf86-video-ati's screen resize and CRTC set invalidate the screen's
+DRI2 buffers.
+
+**Contract.**
+- **ABI (`abi.h`):** `CIUKI_DRM_BUFFERS 14u`, the next request kind after
+  main's highest (`CIUKI_DRM_AGES 13u`). On the open client (context,
+  token, generation as any request), width/height the drawable's current
+  size (inside the screen), format/levels as at OPEN; address/bytes one
+  `ciuki_drm_info` (or the V1 record), filled with the new layout and
+  copied back. EOPNOTSUPP for a family that never invalidates; EAGAIN
+  while the device is away. The notification is the errno `ESTALE` (116,
+  already in the CiukiOS set) on the request that named an invalidated
+  buffer (PRESENT of the back, PRESENT_WINDOW): the frame is not shown.
+- **Transport and framework:** `render3d_transport.h` accepts BUFFERS with
+  OPEN's record sizes; the worker path copies its record back (an output
+  kind, as OPEN). `drm.h` `struct drm_driver` gains the optional
+  `buffers(private, args, info)` (last member: the positional tables of
+  the classic families are unchanged); `drm.c` dispatches BUFFERS as a
+  client request under `drm_use`, checks the size against the screen,
+  keeps only the flags the OPEN was laid out for, and makes the result
+  the client's info.
+- **Adapter (`linuxdrm/adapter.c` `ld_buffers`):** the owner's `layout`
+  asked again with the request kind and the client's window-ness as at its
+  OPEN (`window_open` set around the call, as drm.c sets it around an
+  OPEN); the new layout replaces the lease; the window's recorded frame
+  (an invalidated buffer) is dropped; a layout naming a DRI2 back for a
+  render-node file is refused (that file cannot open a name: the client
+  reopens).
+- **Owner (`kms_owner.c`):** the provider record gains `invalidations`.
+  When the record comes back with the same epoch and another count, the
+  server invalidated its DRI2 buffers: the backs the clients held become
+  stale (`stale_name`, `stale_win_name`), the lifetime (21.37) stays, so
+  the core carries the clients; a PRESENT naming the stale back, or a
+  PRESENT_WINDOW of the stale window back, answers ESTALE
+  (`stale_refusals`). The provider layouts acquire on BUFFERS as on OPEN.
+  A flink name stays allocated while any handle holds its object (Linux
+  `drm_gem_object_handle_free` drops it with the last handle), so a new
+  back that has a stale or dead back's name means that object is gone: the
+  mark is cleared (this also closes a latent c22 case for `dead_name`).
+- **Worker (`kms_worker.c` `mode`):** `xf86CrtcSetMode` through the
+  server counts an invalidation instead of a new epoch (same server, same
+  screen). A server restart for another layout (21.35) still takes a new
+  epoch and ends the clients.
+- **Client:** `sdk/mesa/ciuki_mesa.h` `struct cm_display` gains the
+  optional `buffers(opaque, width, height, &front, &back, &color_pitch)`
+  (last, as `registry`); `sdk/mesa/device.c` implements it for
+  buffer-object families with CIUKI_DRM_BUFFERS (the request names the new
+  size; later requests carry it). `sdk/gallium/r300.c` `present`: an
+  ESTALE PRESENT of the DRI2 back asks `buffers` at the drawable's size
+  once, drops the stale import, imports the new back by name and presents
+  the same frame into it; the slot keeps the re-queried layout while the
+  display still names the one it replaced. The kernel's ESTALE travels
+  unchanged through `drmIoctl`'s errno, so r300.c compares the CiukiOS
+  value (116) itself (the PE C library has no ESTALE).
+
+**Host proof.**
+- Through `drm.c` and the adapter (7 boards, all tiers): a full-screen
+  client of the present lease opened on the 1024x768 desktop's screen back
+  presents; the game's 640x480 is set through the server (21.38); the
+  record keeps its epoch with one more invalidation; the carry moves the
+  client (c23 closed it here); its PRESENT of the old back answers ESTALE;
+  BUFFERS at 640x480 gives a new back by name (BUFFERS beyond the screen
+  refused by drm.c); its frame reaches the CRTC scanout.
+- Live Mesa r300 (LP64 `--gallium-ddx`): a second mode set through the
+  server invalidates the back the live client acquired before it; the
+  production r300.c present meets ESTALE, asks `cm_display.buffers` once,
+  imports the new back (two GEM_OPENs) and presents the frame: the
+  triangle at the CRTC scanout.
+
+### 21.43 Continuation c24: `host_kmod_tests.sh --group` (lead decision 4)
+
+fx-kmod is merged and gone; this lane owns the selector. `--group PATTERN`
+(repeatable, a bash glob on the group name) runs only the matching
+groups, through runner.sh's unchanged `host_run_group`; `--list` prints
+every group name and runs nothing; a pattern that matches no group fails
+(exit 2); no option runs the whole suite as before.
+
+### 21.44 Continuation c24: a game mode larger than the desktop's screen through RandR's screen resize (lead decision 1 of 2026-11-29 10:52)
+
+Lead decision 1: "Screen-resize route for game modes larger than the
+desktop: yes (new front buffer and frame generation, as the X server's
+RandR screen resize)." This completes 21.38's CRTC route.
+
+**Upstream.** X.Org 1.7.7 `randr/rrscreen.c` 914-947 `ProcRRSetScreenConfig`:
+when the size changes, every CRTC is set off (`RRCrtcSet(crtc, NULL)` ->
+`xf86RandR12CrtcSet` 1140-1248: `crtc->enabled = FALSE`,
+`xf86DisableUnusedFunctions`), `RRScreenSizeSet` ->
+`hw/xfree86/modes/xf86RandR12.c` 680-745 `xf86RandR12ScreenSetSize`
+(`EnableDisableFBAccess(FALSE)`, the driver's `config->funcs->resize`, the
+screen and its pixmap take the size, `EnableDisableFBAccess(TRUE)`), then
+`RRCrtcSet` with the mode. xf86-video-ati 6.14.6
+`drmmode_display.c` 1269-1449 `drmmode_xf86crtc_resize` (unchanged): the
+pitch aligned (`drmmode_get_pitch_align`, 64 pixels on R300), a new front
+buffer object in VRAM, `drmModeAddFB`, `radeon_set_pixmap_bo` and
+`ModifyPixmapHeader` on the screen pixmap, `set_mode_major` for the enabled
+CRTCs, the old framebuffer removed and the old object unreferenced. X.Org
+1.7.7 `exa/exa_driver.c` 126-171 `exaModifyPixmapHeader_driver` accepts the
+new header and pitch.
+
+**Contract.**
+- **ATI glue** (`radeon_kms_activation.c`, listed in ATI `PATCHES.md`):
+  `ciuki_radeon_kms_screen_valid(server, w, h, bpp)` (read-only: the compat
+  output's probed MODE_OK mode of that size, inside the CRTC configuration's
+  size range `xf86CrtcSetSizeRange` gave, unrotated, the screen's bpp, a
+  size the screen does not have) and `ciuki_radeon_kms_screen_set(server,
+  w, h)` (the sequence above; the native server has no root window,
+  panning or RandR event; a refused resize leaves the old screen and mode,
+  -12; a mode refused after the resize puts the old size and mode back,
+  -5).
+- **Worker** (`kms_worker.c`): the route is the resize when the target does
+  not fit the screen (`ciuki_radeon_kms_crtc_valid` refuses it), or when it
+  is the size the screen had before the first resize and the screen is
+  another size now (`home_width/height`: the size a client restores with
+  the same request on its return). `mode_valid` asks
+  `ciuki_radeon_kms_screen_valid` for that route. `mode`: the provider
+  away, the publication withdrawn, the ops ended; `screen_set`; one DRI2
+  invalidation (21.42: clients kept); `front_renew`: the scanout's new
+  framebuffer retained (`radeon_kms_ddx_front_acquire`, the pin), then the
+  old front released, the server's screen recorded (`layout.pitch_pixels`,
+  `mode`) so a later EnterVT compares the right screen; then the frame of
+  the new front published (a new frame generation in the same whole-VRAM
+  aperture lease), the ops and the attach, the provider record back. A
+  refusal after the resize undoes it (the old size, its front retained,
+  the previous CRTC window when it was one). A front the worker cannot
+  retain after a successful resize ends the change with no frame (the
+  display latches the provider off, as a failed hand-back).
+- **Native EXA** (`xddx/exa_pixmaps.c`): `modify_header` refused to change
+  the dimensions or pitch of a pixmap with driver storage ("not behind the
+  driver's back"); the screen pixmap is exempted, since its storage is the
+  DDX's front and the DDX attaches the new one before setting the header
+  (as `exaModifyPixmapHeader_driver` allows); its pitches follow the new
+  header. Without this, ATI's `ModifyPixmapHeader` return (ignored by
+  upstream) left EXA drawing with the old pitch into the new front.
+- **Display core:** unchanged. `core/display.c` takes the `kms-randr` path
+  whenever the provider's `mode_valid` accepts the target (21.38); the frame
+  the provider attaches may now be larger, at another address and pitch.
+
+**Host proof** (`radeon_kms_worker_test.c`, 7 boards, ILP32 ASan/UBSan and
+LP64): the fixture's monitor offers 640x480, 800x600 and 1024x768, so a
+640x480 desktop and an 800x600 game. A size with no probed mode
+(1280x1024) is refused. A full-screen client is opened through `drm.c` on
+the desktop's screen back; the game's mode is set through the server: no
+hand-back, no firmware, no new module or server; the frame is 800x600 at
+pitch 3328 (832 pixels) at a new front address; the fixture's pixel and an
+EXA fill at the new screen's corner are at the CRTC scanout (whose
+displayed width is 800); the record keeps its epoch with one invalidation;
+the kept client gets ESTALE, BUFFERS at 800x600, and its frame reaches the
+scanout. The return to 640x480 is a second resize: the screen and its
+front are 640x480 again at pitch 2560, `home` cleared.
+
+**Listed differences.** No RandR events or root window (no X protocol);
+panning is not supported (the native server never pans). A desktop whose
+width is not a multiple of 64 pixels gets an ATI front of the aligned width
+at the hand-over (seen with an 800x600 firmware desktop: an 832x600 frame);
+this predates c24 and is listed for the lead.
+
+### 21.45 Continuation c25: a desktop's frame has its mode's width; ATI's 64-pixel alignment is the pitch only (lead decision of 2026-11-29 13:03)
+
+Lead decision: "an 800x600 desktop must show an 800x600 frame; keep ATI's
+64-pixel pitch alignment as the pitch only (as the upstream ATI driver
+does), not as the visible width; host tests at 800, 1024, 1152 and 1400
+widths." This replaces the listed difference at the end of 21.44.
+
+**Cause.** The shared server (`xddx/server.c` `xddx_enter`) wrote the
+layout's pitch into the screen's Display subsection as its `Virtual`
+line, and `xddx/crtc.c` `xf86InitialConfiguration` copied it into
+`virtualX`. Every UMS port sizes its screen that way on purpose. For ATI
+KMS it made the screen 832 pixels wide for an 800x600 mode, so the front
+(`drmModeAddFB(virtualX, ...)`), the published frame and the 3D provider
+record were 832x600. Separately, the worker took the firmware's VBE pitch
+as the server's pitch and refused any frame whose pitch was not a multiple
+of 64 pixels, so a BIOS 800x600 or 1400x1050 desktop with
+`LinBytesPerScanLine = width * cpp` never reached the KMS owner at all
+(`kms_host.c` `pw.reason = "layout"`).
+
+**Upstream.**
+- X.Org 1.7.7 `hw/xfree86/modes/xf86Crtc.c` 2311-2460
+  `xf86InitialConfiguration`: with no `Virtual` line
+  (`scrn->display->virtualX == 0`) the virtual size is
+  `xf86DefaultScreenLimits` (1028-1081): every enabled CRTC's desired mode,
+  plus every probed mode of a CRTC-capable output when the driver cannot
+  grow the screen (both orientations, as upstream compares them), clamped to
+  the configuration's size range; the result becomes the Display's and the
+  screen's `virtualX/Y`; a configuration below the minimum fails; a screen
+  that cannot grow keeps that size as its maximum.
+- xf86-video-ati 6.14.6 `drmmode_display.c` 1516: `drmmode_pre_init` calls
+  `xf86InitialConfiguration(pScrn, TRUE)`; `radeon_kms.c` 803-805:
+  `pScrn->displayWidth = RADEON_ALIGN(pScrn->virtualX,
+  drmmode_get_pitch_align(pScrn, cpp, tiling))`; `drmmode_display.c`
+  1181-1217: 64 pixels for a linear R300-R4xx surface (`256 / bpe` only when
+  tiled; the 1.7.7 server keeps the scanout linear, 21.23). The front object
+  is `displayWidth * cpp` bytes per row and `drmModeAddFB` gets `virtualX`
+  as the framebuffer's width (`drmmode_display.c` 1789-1800,
+  `radeon_kms.c` 1253-1368). The screen is the mode's width; the pitch is
+  aligned.
+
+**Contract.**
+- **Shared server (core change, listed):** `struct xddx_hooks` gains the
+  optional `virtual_from_mode` (last member; `xddx_virtual_from_mode()`,
+  default false). When a port sets it, `xddx_enter` leaves the Display's
+  `virtualX/Y` at 0, and `crtc.c` `xf86InitialConfiguration` follows
+  upstream's no-`Virtual` branch above, with the requested mode as the
+  enabled CRTC's desired mode. Every other port keeps `Virtual =
+  pitch_pixels` (default unchanged, no other port's behaviour changes).
+- **ATI glue** (`radeon_kms_activation.c/.h`, listed in ATI `PATCHES.md`):
+  `kms_hooks.virtual_from_mode` returns true; `CIUKI_RADEON_KMS_PITCH(w)`
+  is `RADEON_ALIGN(w, 64)`; `kms_mode_valid` requires the layout's
+  `pitch_pixels` to be exactly that for the mode's width (the server's
+  layout is the `displayWidth` PreInit_KMS computes).
+- **Worker** (`kms_worker.c` `radeon_kms_worker_layout`): the firmware frame
+  gives the mode, depth and bpp; the server's pitch is
+  `CIUKI_RADEON_KMS_PITCH(width)`. The firmware pitch is only checked as a
+  well-formed frame (a whole number of pixels, not below the width). The
+  RandR paths (21.38, 21.44) are unchanged: `drmmode_xf86crtc_resize`
+  already set `virtualX` to the requested width and aligned only the pitch.
+
+**Host proof** (`radeon_kms_worker_test.c`, 7 boards, ILP32 ASan/UBSan and
+LP64): `rk_ddc_monitor(1)` puts a second fixture monitor on the VGA DDC line
+(the 21.23 CRT plus the standard timings 1152x864@75 and 1400x1050@60 and a
+130 MHz pixel-clock limit). For desktops of 800x600, 1024x768, 1152x864 and
+1400x1050 at 32 bpp and 800x600 at 16 bpp, each with the VBE pitch
+`width * cpp`: the worker's layout pitch is the aligned width; the hand-over
+attaches; the display's frame, the pinned front and the server's scanout
+are the mode's width and height on the aligned pitch (800: 3328 bytes,
+1400: 5632 bytes); the CRTC's displayed width (`CRTC_H_TOTAL_DISP`) is the
+mode's; the fixture's last visible pixel and an EXA fill ending at the last
+visible column are at the CRTC scanout, the pitch padding (800: column 800)
+is not filled; the 3D provider record has the mode's size; the cycle ends
+with the hand-back, release and restore. `radeon_kms_activation_test.c`:
+`CIUKI_RADEON_KMS_PITCH` of 800/1024/1152/1400 is 832/1024/1152/1408, and a
+layout of 896 or 800 pixels for an 800-pixel mode is refused before any
+server exists. The earlier refusal of a 650-pixel firmware pitch is now a
+640-pixel screen on ATI's 640-pixel pitch; a firmware pitch below the width
+and a width above 4096 are refused. Deliberate controls
+(`build/codex/c25/negative.py`): the Display `Virtual` kept at the pitch,
+the worker passing the firmware pitch, `kms_mode_valid`'s old rule, and the
+screen sized to the aligned width each fail the focused test.
+
+### 21.46 Continuation c25: `struct drm_driver` tables use designated initializers (lead decision 3 of 2026-11-29 13:03)
+
+Lead decision 3 accepted the trailing `buffers` member of 21.42 and asked
+to convert the seven classic positional tables to designated initializers.
+Done for `rage128`, `radeon2d`, `nv2d`, `sis`, `mach64`, `tdfx` and
+`unichrome` `mesa_owner.c` (the field each value had by position, NULL and 0
+entries dropped since a designated initializer zeroes them; Rage 128's note
+that it has no `control_out` kept as a comment), and for the eleven
+positional test tables (`mesa_wgl_test.c`, `mesa_unichrome_wgl_test.c` x2,
+`mesa_sis_wgl_test.c` x2, `mesa_nouveau_wgl_test.c`, `mesa_mga_wgl_test.c`,
+`drm_framework_test.c` x4). No `struct drm_driver` table in the tree is
+positional any more (`mach64_window_present_test.c`'s `{0}` aside), so a
+future member appended to `struct drm_driver` needs no edit of the families.
+21.42's "the positional tables of the classic families are unchanged" is
+superseded: c24 appended a `NULL`, c25 removes positional initialization.
+
+## fx-gpumerge round 3: the lane on the installed line (2026-11-30)
+
+The merge into the installed line (upd12x + fx-gpuhist round 28 + fx-tridentxp round 11) changes these
+interfaces of this lane; the rationale and sources are in `xddx.md` ("fx-gpumerge round 3") and the merge
+report (`build/codex/gpumerge-report.md`, round 3):
+- The display's KMS scanout registration (21.30) is `display_kms_scanout_register` /
+  `display_kms_scanout_unregister`: the installed line's i915 persistent KMS console provider already owned
+  the name `display_kms_register`. The two exclude each other (and an adopted render console): one KMS
+  display owner per boot.
+- DRI2 (21.22, 21.36): the server has one DRI2 for the ATI and nouveau DDX ports. `DRI2INFOREC_VERSION` is
+  4 (xorg-server 1.9.0 layout) because nouveau 1.0.1 needs the scheduling interface; ATI still compiles its
+  scheduler out (`HAVE_LIST_H` absent), passes a version-4 record without one, and its storage, present and
+  window paths are unchanged. A swap on a screen without a scheduler is 1.9.0's blit.
+- The event loop (`xddx_dispatch`) also runs `FlushCallback` at the start of each pass (1.7.7
+  `FlushAllOutput`), so `radeon_flush_callback` now flushes the indirect CS there; the ATI host fixtures
+  (present CS golden included) pass unchanged.
+- EXA storage: `exa_pixmaps.c` is the one storage; it now also refuses to destroy a driver BO's last
+  reference while a fault is latched (the installed line's retention rule).
+- `ciukigl-r300.dll` stays unstaged in the image (family 11 on the software fallback) until the lead admits it.

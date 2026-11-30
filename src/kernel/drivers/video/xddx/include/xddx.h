@@ -54,10 +54,14 @@ struct xddx_screen {
     DisplayModePtr pool; /* default modes, the monitor's list */
     XAAInfoRecPtr xaa;
     ExaDriverPtr exa;
-    struct xddx_exa_pixmap *exa_pixmaps;
-    PixmapPtr (*exa_create_saved)(ScreenPtr, int, int, int, unsigned);
-    Bool (*exa_destroy_saved)(PixmapPtr);
     bool exa_sync_failed; /* retained until proven owner recovery/new generation */
+    unsigned exa_offscreen_counter; /* exa_offscreen.c: ExaOffscreenMarkUsed */
+    CreatePixmapProcPtr exa_create_pixmap;
+    DestroyPixmapProcPtr exa_destroy_pixmap;
+    ModifyPixmapHeaderProcPtr exa_modify_pixmap;
+    struct exa_storage *exa_pixmaps;
+    struct xddx_dri2 *dri2;
+    struct _PictureScreen *picture; /* render.c: the Render private (picturestr.h SetPictureScreen) */
     xf86CursorInfoPtr cursor;
     DPMSSetProcPtr dpms;
     xf86LoadPaletteProc *load_palette;
@@ -68,7 +72,6 @@ struct xddx_screen {
     int adaptor_count;
     XF86VideoAdaptorPtr *adaptors;
     int drm_master_fd;
-    struct xddx_dri2_screen *dri2;
     BoxRec offscreen;
     struct xddx_linear *linears;
     struct xddx_area *areas;
@@ -86,7 +89,29 @@ struct xddx_screen {
     void *cursor_record;
     bool crtc_cursor_loaded, crtc_cursor_argb;
     void *extra_options; /* driver defaults collected before platform options */
+    /* f7-family-radeon-r300 21.22 (appended): ramdac/xf86CursorPriv.h's
+     * xf86CursorScreenRec state of xorg-server 1.7.7 for the platform's
+     * sprite (xddx_cursor_set, xf86ForceHWCursor); NULL until first use,
+     * freed at the generation's end. */
+    struct xddx_ramdac *ramdac;
 };
+/* xf86CursorScreenRec (ramdac/xf86CursorPriv.h, xorg-server 1.7.7) members
+ * the shared server keeps: CurrentCursor (a retained copy: a mono X bitmap
+ * pair with its colours, or an ARGB image), SWCursor, isUp, x/y (the
+ * platform's top-left coordinates, as xddx_cursor_move takes them),
+ * ForceHWCursorCount and HWCursorForced. HotX/HotY are the current
+ * cursor's. */
+#define XDDX_RAMDAC_ARGB_MAX 256u
+struct xddx_ramdac {
+    bool current, sw_cursor, is_up, hw_forced, has_mono, has_argb;
+    bool sprite_shown; /* last state given to the services' sprite callback */
+    int x, y, force_count;
+    unsigned width, height, hot_x, hot_y;
+    uint32_t fg, bg;
+    uint8_t source[64 * 8], mask[64 * 8];
+    uint32_t *argb; /* width * height words; xalloc'd */
+};
+void xddx_ramdac_free(struct xddx_screen *);
 /* A status register a driver polls in a wait loop, and the value that ends
  * the loop. engine: past the budget the wait latches a fault; otherwise (a
  * retrace wait) it continues, as upstream does after its own spin limit, and
@@ -176,6 +201,19 @@ struct xddx_hooks {
     /* KMS DDXs whose WaitMarker does not fence commands: synchronous
      * completion on the actual destination BO, after upstream WaitMarker. */
     int (*sync_pixmap)(PixmapPtr);
+    int (*dri2_master)(int fd); /* >0 only for the real current primary master */
+    int (*dri2_auth)(int fd, unsigned magic); /* real DRM_AUTH_MAGIC, negative errno */
+    int (*event_ready)(int fd); /* real nonblocking readiness: 1/0 or negative errno */
+    /* fx-r300 continuation 20: opt-in to the Render picture layer
+     * (render.c: fbPictureInit creates the screen's PictureScreenRec and
+     * exaComposite reaches the EXA Composite hooks), false. */
+    bool (*driver_render)(void);
+    /* fx-r300 c25 (f7-family-radeon-r300.md 21.45): the port's Display
+     * subsection has no Virtual line, so X.Org 1.7.7 xf86InitialConfiguration
+     * (hw/xfree86/modes/xf86Crtc.c 2311-2460) sizes the screen from the
+     * configured mode (xf86DefaultScreenLimits) and the driver aligns
+     * displayWidth itself (xddx_virtual_from_mode), false. */
+    bool (*virtual_from_mode)(void);
 };
 /* The running port's hook `member`, or NULL (no server run, no hooks, or
  * the default). */
@@ -207,6 +245,10 @@ struct xddx_hooks {
  *                      for `mode` (NULL-terminated names, NULL: none, the
  *                      default). xf86ValidateModes puts named modes first, as
  *                      hw/xfree86/common/xf86Mode.c:1463-1475 does. */
+/* f7-family-radeon-r300 21.22: the definition behind a statically bound
+ * reference that the pinned server's RTLD_LAZY loader leaves unbound
+ * (xserver.c); latches "unbound_symbol". */
+void xddx_unbound_symbol(const char *name);
 bool xddx_driver_halt_on_fault(void);
 bool xddx_wait_preserve_write(unsigned long, unsigned);
 int xddx_mapping_kind(uint64_t base, unsigned flags);
@@ -244,9 +286,6 @@ struct xddx {
     int libc_errno; /* serialized native libdrm failures, never host errno */
     struct xddx_drm_file *drm_files;
     struct xddx_drm_map *drm_maps;
-    struct xddx_event_handler *event_handlers;
-    unsigned event_dispatch;
-    unsigned long event_serial; /* registration order of event_handlers (dixutils.c) */
     OsTimerPtr timers;
     struct xddx_native_cursor *crtc_cursors;
     struct xddx_randr *randr_screens;
@@ -254,6 +293,11 @@ struct xddx {
     struct _damage *damages;
     struct xddx_shadow *shadows;
     unsigned damage_dispatch;
+    /* The server's one block/wakeup handler list (registration order,
+     * dixutils.c) and general sockets: events.c. */
+    unsigned event_dispatch;
+    struct xddx_event_handler *event_handlers;
+    struct xddx_event_socket *event_sockets;
     const struct xddx_driver *driver;
     const struct xddx_services *sv;
     struct xddx_pci pci;
@@ -281,6 +325,13 @@ struct xddx {
     bool poll_expired, toggle;
     const char *fault;
     unsigned engine_timeouts, retrace_timeouts, messages;
+    /* f7-family-radeon-r300 21.22: the per-callback fault record of
+     * xddx_leave. While LeaveVT runs, an earlier fault is held here and
+     * `fault` starts empty, so a fault LeaveVT itself latches (a failed
+     * DropMaster) is seen even after a quiesce fault. The shared hardware
+     * exclusion (engine waits, halt-on-fault accesses, mappings) honours
+     * both; the reported fault stays the first. NULL outside LeaveVT. */
+    const char *fault_hold;
     unsigned bios_bytes; /* video BIOS image given to the driver (xddx_video_bios) */
     unsigned config_writes; /* PCI configuration writes refused (fx-gap61 tdfxddx) */
     uint32_t primary_init_done; /* bounded entity bitmap, owned by this server run */
@@ -355,6 +406,16 @@ void xddx_fbman_fini(struct xddx_screen *);
 int xddx_fbman_hold(struct xddx *, const void *identity);
 int xddx_fbman_release(struct xddx *, const void *identity);
 bool xddx_driver_offscreen(void);
+bool xddx_driver_render(void); /* render.c, fx-r300 continuation 20 */
+/* fx-r300 c25: true when the running port has no Display Virtual line
+ * (struct xddx_hooks virtual_from_mode): xddx_enter leaves
+ * DispPtr->virtualX/Y at 0 instead of the layout's pitch, and the screen's
+ * virtualX/Y become the configured mode's size (crtc.c
+ * xf86InitialConfiguration, as xf86DefaultScreenLimits). The layout's
+ * pitch_pixels is then the displayWidth the driver computes from that
+ * width, never the visible width. Default false: every earlier port's
+ * screen is pitch_pixels wide, as before. */
+bool xddx_virtual_from_mode(void);
 int xddx_fbman_pattern(struct xddx_screen *, const uint8_t[8], int *, int *);
 /* After an owner idle proof, restore the native cache's borrowed bytes.
  * Failure retains the snapshot and reservation. No register programming. */
@@ -406,9 +467,28 @@ void xddx_extensions_close(void);
 /* The cursor record of xddx_cursor_use: shown to the driver's UseHWCursor
  * (0, or -1: declined), and released when its screen closes. */
 int xddx_cursor_decide(struct xddx_screen *, unsigned hot_x, unsigned hot_y);
+/* Shared pixman homogeneous transform of a cursor pixel centre (x + 0.5,
+ * y + 0.5), floored: xserver 80d1a548d6ce's rounding, backported (R5).
+ * No output mutation on a singular/nonfinite/out-of-integer-range result. */
+Bool xddx_transform_position(const struct pict_f_transform *, int x, int y, int *out_x, int *out_y);
+/* xf86Rotate.c's pixman bounds behind range checks (transform.c, design
+ * 21.32, PATCHES.md X5); FALSE leaves the box unchanged. */
+Bool xddx_f_transform_bounds(const struct pict_f_transform *, BoxPtr);
+Bool xddx_transform_bounds(const PictTransform *, BoxPtr);
 void xddx_cursor_record_free(struct xddx_screen *);
 /* An ARGB cursor through UseHWCursorARGB/LoadCursorARGB (fx-svga round 2):
- * 0, -1 declined or no memory, -2 no ARGB cursors in this server or driver. */
+ * 0, -1 declined or no memory, -2 no ARGB cursors in this server or driver.
+ * forced: xf86ForceHWCursor's count is held, UseHWCursorARGB is not asked
+ * (ramdac/xf86Cursor.c:337, xorg-server 1.7.7). */
 int xddx_cursor_load_argb(struct xddx_screen *, unsigned width, unsigned height, unsigned hot_x, unsigned hot_y,
-                          const CARD32 *argb);
+                          const CARD32 *argb, bool forced);
+/* f7-family-radeon-r300 21.22, the configuration-dependent halves of the
+ * ramdac record (ARGB cursors exist only with RENDER, cursor.h:58-60):
+ * decide: xf86CursorSetCursor's test (ramdac/xf86Cursor.c:337-345, 1.7.7)
+ * for the current cursor: 1 hardware, 0 software, -1 no memory.
+ * argb: 1 when xf86SetCursor loads the current cursor with LoadCursorARGB
+ * (xf86HWCurs.c:131-145), else 0; load: hide unless UPDATE_UNHIDDEN and
+ * load it. */
+int xddx_ramdac_decide(struct xddx_screen *, const struct xddx_ramdac *);
+int xddx_ramdac_argb(struct xddx_screen *, const struct xddx_ramdac *, bool load);
 #endif

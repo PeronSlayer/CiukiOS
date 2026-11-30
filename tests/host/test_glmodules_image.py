@@ -96,12 +96,16 @@ class Coverage(unittest.TestCase):
         # The recipe's Gallium families are the staged Gallium modules (one module per family, decision D1).
         staged_gallium = {family for _n, (family, _num, _s) in glm.MODULES.items()
                           if family not in ('riva128', 's3v', 'trident')}
-        self.assertEqual(staged_gallium, set(GALLIUM.MODULE_FAMILIES))
+        # fx-gpumerge round 3: the r300 module is built by its recipe (fx-r300 continuation 16) but stays
+        # unstaged on the recorded fallback (family 11) until the lead admits it.
+        self.assertIn(11, glm.FALLBACK)
+        self.assertEqual(staged_gallium, set(GALLIUM.MODULE_FAMILIES) - {'r300'})
         for name, (family, number, source) in glm.MODULES.items():
             self.assertEqual(name.lower(), source)
             self.assertEqual(source, 'ciukigl-' + family + '.dll')
-        # R300's absence is the recipe's: no r300 module family exists upstream of this lane.
-        self.assertNotIn('r300', GALLIUM.MODULE_FAMILIES)
+        # fx-r300 continuation 16 added the r300 module family; its absence from the image is the
+        # recorded fallback above, not a missing recipe.
+        self.assertIn('r300', GALLIUM.MODULE_FAMILIES)
 
 
 class Wiring(unittest.TestCase):

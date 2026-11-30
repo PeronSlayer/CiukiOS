@@ -84,6 +84,9 @@ typedef CARD32 Mask;
 typedef unsigned short Rotation;
 #define SubPixelUnknown 0
 #define SubPixelHorizontalRGB 1
+#define SubPixelHorizontalBGR 2
+#define SubPixelVerticalRGB 3
+#define SubPixelVerticalBGR 4
 #define SubPixelNone 5
 typedef XID Window, Drawable, Font, Pixmap, Cursor, Colormap, GContext, KeySym;
 typedef unsigned char KeyCode;
@@ -179,6 +182,10 @@ typedef int *DevPrivateKey;
 typedef struct _Private PrivateRec;
 typedef struct _CallbackList *CallbackListPtr;
 typedef void (*CallbackProcPtr)(CallbackListPtr *, pointer, pointer);
+Bool AddCallback(CallbackListPtr *, CallbackProcPtr, pointer);
+Bool DeleteCallback(CallbackListPtr *, CallbackProcPtr, pointer);
+extern CallbackListPtr FlushCallback;
+char *XNFprintf(const char *, ...);
 typedef struct { int numerator, denominator; } XvRationalRec;
 #define _printf_attribute(a, b) __attribute__((format(printf, a, b)))
 #define _X_ATTRIBUTE_MALLOC
@@ -202,19 +209,23 @@ typedef void (*WindowExposuresProcPtr)(WindowPtr, struct _Region *, struct _Regi
 typedef int (*ValidateTreeProcPtr)(WindowPtr, WindowPtr, VTKind);
 typedef void (*PostValidateTreeProcPtr)(WindowPtr, WindowPtr, VTKind);
 typedef void (*ClipNotifyProcPtr)(WindowPtr, int, int);
-typedef struct timeval *OSTimePtr;
-/* xorg-server 1.7.7 dix.h/dixutils.c: the one block/wakeup handler registry
- * of the server (xddx/events.c), shared by current DDX drivers (nouveau's
- * drmmode wakeup handler) and the historical DRI server (DRIBlockHandler,
- * DRIWakeupHandler). The block handler's timeout is the DRI-era OSTimePtr. */
+/* xproto X11/Xdefs.h (the X server's OSTimePtr and handler types):
+ * "typedef struct timeval **OSTimePtr;" and
+ * "typedef void (*BlockHandlerProcPtr)(pointer, OSTimePtr, pointer);".
+ * xorg-server 1.7.7 dix.h/dixutils.c: the one block/wakeup handler registry
+ * of the server (xddx/events.c), shared by the KMS DDX drivers (nouveau's and
+ * ATI's drmmode wakeup handlers) and the historical DRI server
+ * (DRIBlockHandler, DRIWakeupHandler). */
+struct timeval;
+typedef struct timeval **OSTimePtr;
 typedef void (*BlockHandlerProcPtr)(pointer, OSTimePtr, pointer);
 typedef void (*WakeupHandlerProcPtr)(pointer, int, pointer);
 Bool RegisterBlockAndWakeupHandlers(BlockHandlerProcPtr, WakeupHandlerProcPtr, pointer);
 void RemoveBlockAndWakeupHandlers(BlockHandlerProcPtr, WakeupHandlerProcPtr, pointer);
 typedef CARD32 (*ReadMemoryProcPtr)(const void *, int);
 typedef void (*WriteMemoryProcPtr)(void *, CARD32, int);
-#define xFixedToInt(v) ((v) >> 16)
-#define xFixedFrac(v) ((v) & 0xffff)
+#define xFixedToInt(f) (int)((f) >> 16)   /* render/picture.h 1.7.7: pixman_fixed_to_int, pixman_fixed_frac */
+#define xFixedFrac(f) ((f) & 0xffff)
 #define SubPixelVerticalRGB 3
 #define SubPixelVerticalBGR 4
 #define PICT_a2r10g10b10 PICT_FORMAT(32,2,2,10,10,10)
@@ -318,23 +329,20 @@ typedef struct _PictFormatStub *PictFormatPtr;
 typedef uint32_t PictFormatShort;
 typedef int32_t xFixed;
 typedef struct { xFixed matrix[3][3]; } PictTransform, *PictTransformPtr;
-/* xorg-server 1.7.7 render/picturestr.h: filter indices. */
+/* xorg-server 1.7.7 render/picturestr.h: filter indices and PictFilterRec
+ * (fx-r300 continuation 20: the record the Render picture layer keeps). */
 #define PictFilterNearest 0
 #define PictFilterBilinear 1
 struct pict_f_transform { double m[3][3]; };
-typedef void *PictFilterPtr;
+typedef Bool (*PictFilterValidateParamsProcPtr)(ScreenPtr pScreen, int id, xFixed *params, int nparams,
+                                                int *width, int *height);
+typedef struct {
+    char *name;
+    int id;
+    PictFilterValidateParamsProcPtr ValidateParams;
+    int width, height;
+} PictFilterRec, *PictFilterPtr;
 typedef struct _damage *DamagePtr; /* miext/damage/damage.h (opaque here) */
-/* Private compilation vocabulary for RandR/EXA drivers. Native EXA screen
- * dispatch exists; RandR and family admission remain separate services.
- * struct _DrawableStub is the pinned DrawableRec below (fx-ddxintel). */
-struct _PictureStub {
-    DrawablePtr pDrawable;
-    PictFormatShort format;
-    PictTransform *transform;
-    int repeat, repeatType, filter, componentAlpha;
-    PictFormatPtr pFormat;
-    union _XddxSourcePict *pSourcePict;
-};
 typedef struct _DeviceIntStub *DeviceIntPtr;
 typedef struct _InputInfoStub *InputInfoPtr;
 typedef struct _PropertyStub *PropertyPtr;
@@ -359,6 +367,56 @@ typedef struct _Box { short x1, y1, x2, y2; } BoxRec, *BoxPtr;
 typedef struct _RegData { long size, numRects; } RegDataRec, *RegDataPtr;
 typedef struct _Region { BoxRec extents; RegDataPtr data; } RegionRec, *RegionPtr;
 #define NullBox ((BoxPtr)0)
+/* xorg-server 1.7.7 render/picturestr.h SourcePict and PictureRec, member
+ * for member (fx-r300 continuation 20: the Render picture layer, render.c,
+ * creates, validates and frees these; the DDX ports read them). The tag
+ * keeps the earlier stub's name, so every port's declarations stay. */
+typedef struct { xFixed x; xRenderColor color; } PictGradientStop, *PictGradientStopPtr;
+typedef struct { xFixed x, y, radius; } PictCircle, *PictCirclePtr;
+typedef union _XddxSourcePict {
+    unsigned int type;
+    struct { unsigned int type; unsigned int class; CARD32 color; } solidFill;
+    struct { unsigned int type; unsigned int class; int nstops; PictGradientStopPtr stops; int stopRange;
+             CARD32 *colorTable; int colorTableSize; } gradient;
+    struct { unsigned int type; unsigned int class; int nstops; PictGradientStopPtr stops; int stopRange;
+             CARD32 *colorTable; int colorTableSize; xPointFixed p1, p2; } linear;
+    struct { unsigned int type; unsigned int class; int nstops; PictGradientStopPtr stops; int stopRange;
+             CARD32 *colorTable; int colorTableSize; PictCircle c1, c2; double cdx, cdy, dr, A; } radial;
+    struct { unsigned int type; unsigned int class; int nstops; PictGradientStopPtr stops; int stopRange;
+             CARD32 *colorTable; int colorTableSize; xPointFixed center; xFixed angle; } conical;
+} SourcePict, *SourcePictPtr;
+struct _PictureStub {
+    DrawablePtr pDrawable;
+    PictFormatPtr pFormat;
+    PictFormatShort format;
+    int refcnt;
+    CARD32 id;
+    PicturePtr pNext;
+    unsigned int repeat : 1;
+    unsigned int graphicsExposures : 1;
+    unsigned int subWindowMode : 1;
+    unsigned int polyEdge : 1;
+    unsigned int polyMode : 1;
+    unsigned int freeCompClip : 1;
+    unsigned int clientClipType : 2;
+    unsigned int componentAlpha : 1;
+    unsigned int repeatType : 2;
+    unsigned int unused : 21;
+    PicturePtr alphaMap;
+    DDXPointRec alphaOrigin;
+    DDXPointRec clipOrigin;
+    pointer clientClip;
+    Atom dither;
+    unsigned long stateChanges;
+    unsigned long serialNumber;
+    RegionPtr pCompositeClip;
+    PrivateRec *devPrivates;
+    PictTransform *transform;
+    int filter;
+    xFixed *filter_params;
+    int filter_nparams;
+    SourcePictPtr pSourcePict;
+};
 void DamageDamageRegion(DrawablePtr, RegionPtr);
 /* scrnintstr.h (fx-svga round 2): the two screen functions a driver wraps
  * to exclude its hardware cursor from framebuffer reads (xf86-video-vmware
@@ -403,8 +461,13 @@ typedef struct _Visual {
 typedef Bool (*CloseScreenProcPtr)(int, ScreenPtr);
 typedef Bool (*SaveScreenProcPtr)(ScreenPtr, int);
 typedef void (*ScreenBlockHandlerProcPtr)(int, pointer, pointer, pointer);
+/* BlockHandlerProcPtr, WakeupHandlerProcPtr and their registry: declared
+ * once above (OSTimePtr = struct timeval **). */
+void xddx_noop_block(pointer, struct timeval **, pointer);
+void AddGeneralSocket(int);
+void RemoveGeneralSocket(int);
 typedef void (*ScreenWakeupHandlerProcPtr)(int, pointer, unsigned long, pointer);
-/* VTKind and the DRI1 window callback types: declared once above (DRI1 vocabulary). */
+/* VTKind, the DRI1 window callback types and OSTimePtr: declared once above. */
 #define XDDX_LEGACY_PRIVATES 16u
 typedef Bool (*CreateScreenResourcesProcPtr)(ScreenPtr);
 /* Pinned pixmapstr.h layout, with COMPOSITE disabled in this profile. */
@@ -454,6 +517,7 @@ typedef struct _Screen {
      * xf86-video-tdfx wraps BlockHandler for its Xv timer). */
     ScreenBlockHandlerProcPtr BlockHandler;
     ScreenWakeupHandlerProcPtr WakeupHandler;
+    pointer blockData, wakeupData;
     GetScreenPixmapProcPtr GetScreenPixmap;
     ModifyPixmapHeaderProcPtr ModifyPixmapHeader;
     CreatePixmapProcPtr CreatePixmap;
@@ -472,6 +536,9 @@ typedef struct _Screen {
     pointer shadow_private;
     int subpixel_order; /* native display metadata, no Render protocol object */
     RegionPtr (*BitmapToRegion)(PixmapPtr);
+    /* scrnintstr.h SourceValidate (miCompositeSourceValidate calls it when
+     * set; the native server sets none: no backing store or composite). */
+    void (*SourceValidate)(DrawablePtr, int x, int y, int width, int height);
     DevUnion legacyPrivates[XDDX_LEGACY_PRIVATES];
     WindowExposuresProcPtr WindowExposures;
     ValidateTreeProcPtr ValidateTree;

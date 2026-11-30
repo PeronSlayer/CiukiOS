@@ -849,9 +849,10 @@ void ldrm_udelay(unsigned long us)
 }
 
 struct task_struct *ldrm_current(void) { return &ldrm.task; }
-/* A weak list of live identities: drm_auth compares struct pid pointers,
- * including after a different client ran. References belong to files and
- * current, never to this list, so the last put removes the entry. */
+/* A weak list of live identities: drm_auth compares struct pid pointers
+ * (Linux drm_master_check_perm), including after a different client ran.
+ * References belong to files and current, never to this list, so the last
+ * put removes the entry. */
 static struct pid *pid_identities;
 
 struct pid *ldrm_get_pid(struct pid *p)
@@ -872,12 +873,12 @@ void ldrm_put_pid(struct pid *p)
 
 /* The calling client's pid for this operation (drm_file.pid takes a
  * reference on it, as get_pid(task_tgid(current)) does in Linux). */
-void ldrm_set_pid(uint32_t pid)
+int ldrm_set_pid(uint32_t pid)
 {
     struct task_struct *t = &ldrm.task;
     if (t->thread_pid && t->thread_pid->nr == (int)pid) {
         t->mm = ldrm_mm_of(pid);
-        return;
+        return 0;
     }
     struct pid *p;
     for (p = pid_identities; p && p->nr != (int)pid; p = p->next_ciuki) {}
@@ -886,7 +887,9 @@ void ldrm_set_pid(uint32_t pid)
         p = ldrm_kmalloc(sizeof(*p), GFP_KERNEL);
         /* Every caller is inside an entry frame. Fail the operation on
          * OOM; using the preceding client's identity would grant its DRM
-         * master permissions to the wrong process. No quarantine/reset. */
+         * master permissions to the wrong process. No quarantine/reset.
+         * (The callers that test the result never see an error: the
+         * operation unwinds here.) */
         if (!p) unwind(-ENOMEM);
         refcount_set(&p->count, 1);
         p->nr = (int)pid;
@@ -896,6 +899,7 @@ void ldrm_set_pid(uint32_t pid)
     t->thread_pid = p;
     t->pid = t->tgid = (int)pid;
     t->mm = ldrm_mm_of(pid);             /* fx-i915: current->mm (mem.c) */
+    return 0;
 }
 
 static void run_deferred(int at_wait);

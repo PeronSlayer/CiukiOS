@@ -1,5 +1,18 @@
 /* Original unit plus native stopped-screen disposal. SPDX-License-Identifier: MIT */
+/* The server's one wakeup pass (xddx/events.c xddx_dispatch) hands every
+ * wakeup handler its native descriptor-token set, not a select bitmap (the
+ * ATI port reads it through its generated adaptation). drmmode_wakeup_handler
+ * names it fd_set and tests it with FD_ISSET: both name the token set and
+ * its test in this unit only (PATCHES.md item 12). */
+#include "config.h"
+#include <sys/select.h>
+#include "xddx_events.h"
+#undef FD_ISSET
+#define fd_set struct xddx_fd_set
+#define FD_ISSET(fd, set) xddx_fd_isset((fd), (set))
 #include "../src/drmmode_display.c"
+#undef fd_set
+#undef FD_ISSET
 void nouveau_ddx_kms_dispose(ScrnInfoPtr scrn)
 {
     if (!scrn || !scrn->privates || xf86CrtcConfigPrivateIndex < 0) return;

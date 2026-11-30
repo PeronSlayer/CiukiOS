@@ -157,7 +157,7 @@ OMITTED_LIBRARIES = {'libmesa_sse41'}
 # only the module's families (CG_MODULE_FAMILY_*).
 # fx-r300's libraries and glue are listed so the softpipe and svga modules
 # leave them out; its own module (MODULE_FAMILIES, libdrm_radeon in the
-# profile link) is the fx-r300 lane's to add. fx-nv30 (round 7): the same
+# profile link) was added by fx-r300 continuation 16. fx-nv30 (round 7): the same
 # for the nouveau libraries (libnouveau, libnouveauwinsys, libdrm 2.4.110's
 # libdrm_nouveau and the video stub it shares with r300) and the nv30 glue;
 # round 8: the nv30 module itself (ciukigl-nv30.dll, MODULE_FAMILIES below,
@@ -168,7 +168,7 @@ OMITTED_LIBRARIES = {'libmesa_sse41'}
 # every other profile module leaves them out (families.c
 # CG_MODULE_FAMILY_I915 lists softpipe + i915 for its own module).
 FAMILY_LIBRARIES = {'svga': ('libsvga', 'libsvgadrm'),
-                    'r300': ('libr300', 'libradeonwinsys', 'libgalliumvl_stub'),
+                    'r300': ('libr300', 'libradeonwinsys', 'libgalliumvl_stub', 'libdrm_radeon'),
                     'i915': ('libi915', 'libi915drm', 'libdrm_intel'),
                     'nv30': ('libnouveau', 'libnouveauwinsys', 'libdrm_nouveau', 'libgalliumvl_stub')}
 FAMILY_GLUE = {'svga': ('svga.c', 'svga_transfer.c'), 'r300': ('r300.c',), 'i915': ('i915.c',),
@@ -225,7 +225,14 @@ FAMILY_EXCLUDED_UNITS = {'nv30': _nv30_excluded()}
 # gl_module_dll for GL_MODULE_FAMILY_I915): softpipe + Mesa's driver_i915 +
 # libdrm 2.4.110 libdrm_intel compiled for the profile (build.py
 # profile_libdrm_commands), its glue i915.c.
-MODULE_FAMILIES = ('softpipe', 'svga', 'i915', 'nv30')
+# fx-r300 continuation 16 (design f7-family-radeon-r300.md 21.24): the
+# R300/R4xx module, ciukigl-r300.dll (opengl32's gl_module_dll for
+# GL_MODULE_FAMILY_R300, DRM family 11): softpipe + Mesa's driver_r300
+# (libr300, libradeonwinsys; libgalliumvl_stub, which r300_screen.c's video
+# entry points reference) + libdrm 2.4.110 libdrm_radeon (radeon_surface.c,
+# compiled for the profile by build.py profile_libdrm_commands), its glue
+# r300.c.
+MODULE_FAMILIES = ('softpipe', 'svga', 'i915', 'nv30', 'r300')
 
 
 def module_name(family):

@@ -164,12 +164,22 @@ int TraverseTree(WindowPtr root, int (*visit)(WindowPtr, pointer), pointer data)
     d->dispatch--;
     return steps > NATIVE_WINDOWS * 2u ? WT_STOPWALKING : WT_WALKCHILDREN;
 }
-/* Block/wakeup handlers: the server's one registry (xddx/events.c, as
- * xorg-server 1.7.7 dixutils.c): registration order for the block pass,
- * reverse order for the wakeup pass, removals during a pass deferred,
- * registrations during a pass starting on the next one. */
-void xddx_legacy_block(OSTimePtr timeout, pointer mask) { xddx_events_block(timeout, mask); }
-void xddx_legacy_wakeup(int result, pointer mask) { xddx_events_wakeup(result, mask); }
+/* Block/wakeup handlers: the server's one list (xddx/events.c
+ * xddx_events_run, as xorg-server 1.7.7 dix/dixutils.c BlockHandler and
+ * WakeupHandler): block handlers in registration order, wakeups in reverse;
+ * a removal during the pass takes effect at once (the record is collected
+ * when the pass ends), a registration made during it runs from the next
+ * pass; no recursive pass and none during a tree walk. The caller's
+ * allocation owner is kept (this path does not switch it per handler as
+ * xddx_dispatch does for a screen's loop). */
+static void pass(Bool wakeup, OSTimePtr timeout, int result, pointer mask)
+{
+    struct xddx_legacy *d = state(FALSE);
+    if (d && d->dispatch) return;
+    (void)xddx_events_run(wakeup, timeout, result, mask);
+}
+void xddx_legacy_block(OSTimePtr timeout, pointer mask) { pass(FALSE, timeout, 0, mask); }
+void xddx_legacy_wakeup(int result, pointer mask) { pass(TRUE, NULL, result, mask); }
 Bool xddx_legacy_busy(void)
 {
     struct xddx_legacy *d = state(FALSE);
@@ -178,7 +188,7 @@ Bool xddx_legacy_busy(void)
 void xddx_legacy_release(unsigned long owner)
 {
     if (xddx_legacy_busy()) return;
-    xddx_events_release_owner(owner);
+    xddx_events_release(owner);   /* the server's one handler list */
     struct xddx_legacy *d = state(FALSE);
     if (!d) return;
     for (;;) {

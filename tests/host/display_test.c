@@ -344,6 +344,28 @@ int registry_quiesce(int h, gen_t g, registry_idle_proof_fn proof) {
     resources[h].state = RS_QUIESCING; return proof(h, g) ? 0 : -EIO;
 }
 int registry_release(int h, uint32_t g) { assert(registry_valid(h, g) && resources[h].state == RS_QUIESCING); event(5); resources[h].state = RS_RELEASED; return 0; }
+/* Native aperture transfer is covered with the real registry by
+ * fbdev_aperture_test.c; this firmware-only boundary refuses that service.
+ * fx-r300 continuation 19: display_kms_test.c (DISPLAY_TEST_KMS) brings a
+ * model of the transfer and of the delegated views for the KMS scanout's
+ * hand-over/hand-back through the display transaction. */
+#ifndef DISPLAY_TEST_KMS
+int registry_replace_mmio(int h, gen_t g, uint32_t s, uint32_t e, const char *o, gen_t *next)
+{ (void)h; (void)g; (void)s; (void)e; (void)o; (void)next; return -EOPNOTSUPP; }
+/* fbdev.c's native publication (unreachable here: the view below is refused)
+ * names gen_alloc. The present-mode includers (display_present_modes_test.c,
+ * display_present_frames_test.c, display_capture_system_test.c) define their
+ * own counting allocator for the present service, so only the others get
+ * this stub. */
+#ifndef DISPLAY_PRESENT_MODE_TEST
+gen_t gen_alloc(void) { return 0; }
+#endif
+int registry_mmio_view_open(int h, gen_t g, uint32_t s, uint32_t e, struct registry_mmio_view *out)
+{ (void)h; (void)g; (void)s; (void)e; (void)out; return -EOPNOTSUPP; }
+bool registry_mmio_view_valid(const struct registry_mmio_view *view) { (void)view; return false; }
+int registry_mmio_view_close(const struct registry_mmio_view *view, registry_mmio_view_proof_fn fn, void *ctx)
+{ (void)view; (void)fn; (void)ctx; return -EOPNOTSUPP; }
+#endif
 int registry_claim(enum res_type type, uint32_t start, uint32_t end, const char *owner_name, bool share) {
     assert(!share && resource_count < 16); event(6);
     if (fail_framebuffer_claim) { fail_framebuffer_claim=false;return -ENOMEM; }
@@ -1823,7 +1845,10 @@ static void banked_lease_tests(void)
     }
     puts("PASS banked DOS leases: 8/16-bit modes, metadata without LFB, clear, cross-bank/offscreen writes and bounds, failures, packed/VGA chains and RAM desktop restoration");
 }
-int main(int argc,char **argv)
+#ifndef DISPLAY_TEST_MAIN
+#define DISPLAY_TEST_MAIN main
+#endif
+int DISPLAY_TEST_MAIN(int argc,char **argv)
 {
     if (fbdev_buffers_reserve()) return 1;
     if(argc==2) {

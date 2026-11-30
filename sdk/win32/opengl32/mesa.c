@@ -30,6 +30,7 @@ BOOL W32API w32_gl_caps_format_board(HDC dc,int format) { (void)dc;(void)format;
 #else
 #include "../../mesa/device.h"
 #include "module.h"
+#include "drm_backoff.h"   /* fx-r300 c23 */
 #include "board.h"   /* fx-integfix6 (DM12): a 3D add-in board only through its adapter */
 struct shared_device { struct cm_device *device; unsigned refs; int lost_logged; unsigned rebinds_logged; uint32_t refused_logged; };
 struct mesa_state {
@@ -70,6 +71,9 @@ void *gl_mesa_current_proc(const char *name) {
 }
 static int open_error; /* fx-q3native: the kernel's answer to the last DRM_OPEN */
 static uint32_t reply_family; /* fx-gpuplat round 4: the family of the last DRM OPEN/QUERY reply */
+/* fx-r300 c23 (drm_backoff.h): EAGAIN repeated by libdrm pauses here. */
+static struct gl_drm_backoff drm_backoff;
+static void gate_pause(unsigned ms);
 static int exchange(void *unused,struct ciuki_w32_render3d_args *a,void *payload) {
     (void)unused;
     a->result=a->error=0;
@@ -82,6 +86,8 @@ static int exchange(void *unused,struct ciuki_w32_render3d_args *a,void *payload
     int e=(int32_t)w32r_gate(CIUKI_SYS_W32,(DWORD)(uintptr_t)a,sizeof(*a),0);
     e=e<0?e:a->error?-(int)a->error:a->result?0:-5;
 #endif
+    unsigned pause=gl_drm_backoff_ms(&drm_backoff,a,e);
+    if(pause) gate_pause(pause);
     if(a->kind==CIUKI_DRM_OPEN) open_error=e;
     if(!e && payload && (a->kind==CIUKI_DRM_OPEN || a->kind==CIUKI_DRM_QUERY) &&
        a->bytes==sizeof(struct ciuki_drm_info))
@@ -150,10 +156,11 @@ static void selected(void) {
 #define GL_MESA_OPEN_BOUND_MS 5000u
 static int open_transient(int e) { return e==-16 || e==-110 || e==-11; }
 static const char gl_mesa_reason[]="mesa";
-static void open_pause(void) {
+static void open_pause(void) { gate_pause(GL_MESA_OPEN_PAUSE_MS); }
+static void gate_pause(unsigned ms) {
 #ifdef W32_HOST_MODEL
     extern void gl_test_pause_ms(unsigned) __attribute__((weak));
-    if(gl_test_pause_ms) gl_test_pause_ms(GL_MESA_OPEN_PAUSE_MS);
+    if(gl_test_pause_ms) gl_test_pause_ms(ms);
 #else
     extern void *W32API GetModuleHandleA(const char *);
     extern void *W32API GetProcAddress(void *,const char *);
@@ -164,7 +171,7 @@ static void open_pause(void) {
         void *module=GetModuleHandleA("kernel32.dll");
         if(module) sleep=(void (W32API *)(DWORD))GetProcAddress(module,"Sleep");
     }
-    if(sleep) sleep(GL_MESA_OPEN_PAUSE_MS);
+    if(sleep) sleep(ms);
 #endif
 }
 static void open_record(int e,unsigned attempts,uint64_t waited) {

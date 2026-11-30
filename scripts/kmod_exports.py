@@ -932,6 +932,7 @@ LIBRARY_RETAINS: dict[str, tuple[str, str]] = {
     "xddx_open": ("xddx", "xddx_destroy"),
     # Nouveau DDX registrations are children of that same server run;
     # its checked destroy unregisters them before the root can disappear.
+    # Native event callbacks/closures stay live through dispatch return.
     "AddCallback": ("xddx", "xddx_destroy"),
     "RegisterBlockAndWakeupHandlers": ("xddx", "xddx_destroy"),
     "DRI2ScreenInit": ("xddx", "xddx_destroy"),

@@ -122,4 +122,5 @@ static int present_window(void *ctx,const struct fb_device *fb,uint32_t plane,co
     return sis3d_mesa_present_rects(c->device,&c->config,fb,plane==CIUKI_DRM_BACK?c->config.back:c->config.front,
         rect,count);
 }
-const struct drm_driver sis_mesa_drm_driver={CM_SIS_DRIVER,open_client,close_client,control,transfer,present,NULL,NULL,present_window /* fx-glwindow; fx-gpuhist round 24 */,NULL /* fx-q3cpu control_ref */,NULL /* fx-q3cpu round 5 control_out */,NULL /* fx-legacydrm wait_vblank */, NULL /* fx-legacydrm round 5 ages */};
+const struct drm_driver sis_mesa_drm_driver={.id = CM_SIS_DRIVER, .open = open_client, .close = close_client,
+    .control = control, .transfer = transfer, .present = present, .present_window = present_window};

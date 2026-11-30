@@ -217,3 +217,404 @@ operational driver descriptor. Host nm checks reject strong duplicates before
 localization, including included-C XAA/EXA families; link_ports checks a real
 single-server link beside other native ports. An exported host-only DriverRec
 size witness prevents section collection from hiding the actual driver graph.
+
+
+## fx-r300 Round 13 continuation: native EXA and DRI2 storage
+
+No upstream file is modified. The shared native server now wraps the
+driver/mixed pixmap hooks, owns final driver-private destruction, balances
+nested PrepareAccess/FinishAccess and uses the original upload/download
+callbacks for system shadows. Exported BO identities survive CPU fallback;
+software writes to a driver BO are uploaded at the last finish. Generic FB
+and GC entry points balance those views on every return. CPU views block
+GPU copies, VT leave, close and 3D borrowing. This is native server glue,
+not a replacement Radeon encoder or a complete KMS display admission.
+
+The server also supplies the pinned version-3 DRI2 storage registry and
+copies the screen's strings/callback record. Buffer replacement is
+transactional, retains drawable references and reuses matching buffers;
+the port's real primary master/authentication callbacks guard new work.
+The server does not supply ATI's version-4 frame/flip scheduler, so its two
+handlers remain explicit unresolved services. The complete active native
+KMS/DRI2 screen still requires the lifecycle noted in the lane report.
+
+Additional exact generated adaptations:
+
+- `radeon_dri2.c`: check both driver private and BO before the flink query;
+  an empty private after failed allocation is a normal failure, not a NULL
+  BO dereference. The original callback frees the failed buffer/pixmap.
+- `libdrm_bo_gem.c` is generated from the single unchanged libdrm 2.4.110
+  `radeon/radeon_bo_gem.c`, retaining its entire notice and source. Native
+  kernel views retain placement-specific addresses, unlike Linux faultable
+  process mmap; ttm_bo_vmap does not pin placement.
+  Final `bo_unmap` therefore releases the view and clears `priv_ptr`.
+  Refused unmap restores the nesting count and retains the pointer. Failed
+  ioctl/mmap attempts reset the count; a failed BO wait balances the map.
+  Count overflow and unmatched unmap return EINVAL. A forward declaration
+  permits that cleanup call. Every replacement anchor is checked exactly
+  once. Only the native KMS DDX selects this view; Gallium is unchanged.
+- The private copy bridge checks primary master before migration, migrates
+  native system shadows through EXA before copy validation, and refuses
+  live CPU views. The original CopyRegion, previous-front BO wait and real
+  CS submission remain unchanged.
+
+Native libdrm now implements GET_MAGIC/AUTH_MAGIC through the actual ioctl
+transport. No primary/render permission exception is introduced. The
+actual-module fixture includes the generated EXA C unit once; raw nm audits
+run against the module, shared DRM, native library and server before link.
+Its unreachable UMS/modeset/later-ASIC branches are failing test traps,
+never successful production services. It remains a component fixture with
+manually constructed screen/engine state, not PreInit/ScreenInit evidence.
+
+## fx-r300 Round 12 (2026-11-27): conditional KMS and DRI2 copy entry
+
+No upstream file is modified. The KMS source composition compiles every
+`RADEON_KMS_SRCS` entry with XF86DRM_MODE, RADEON_DRI2, XF86DRI and EXA.
+`HAVE_XF86CRTCCLIPVIDEOHELPER` selects the helper declared by the pinned
+server (avoiding the incompatible local static covering_crtc declaration).
+Its still-missing implementation is an explicit link dependency. The
+radeon_ddx_cs_start symbol is renamed at compile time to
+ciuki_radeon_cs_start so it does not accidentally enter the port export ABI.
+
+Three new exact-match generated views (ciuki/generate.py):
+
+- radeon_dri2.c omits its unused sys/stat.h include, checks scratch GC and
+  clip allocation/copy, and returns through FreeScratchGC if the original
+  full-region FrontLeft radeon_bo_wait fails. The original throttle and
+  GC CopyArea encoder path remain. FatalError records the existing server
+  fault; it never panics.
+- radeon_kms.c checks radeon_cs_emit before erasing the CS. A failed
+  submission records a fault and retains the failed CS for stopped-owner
+  teardown instead of reporting success.
+- drmmode_display.c uses xstrdup and drmIoctl for its original GEM_FLINK,
+  and explicitly includes the private sys/select wakeup-mask declarations.
+
+ciuki/radeon_present.c includes the generated DRI2 unit once (the recipe
+never also compiles it separately) to expose its static CopyRegion through
+radeon_ddx_present_pixmaps. It checks the real KMS/VT/master, current
+screen/EXA and nonaliased BO/pixmap geometry, holds temporary BO references,
+invokes the pinned full-region FrontLeft copy and flushes the DDX CS.
+Success means submitted, not displayed. The shared xddx_copy_gc_* slice is
+private to this pixmap-only copy; no partial general screen GCOps is
+installed. It clips, calls the DDX's real PrepareCopy/Copy/DoneCopy, and
+never CPU-maps a BO or substitutes hardware encoding. config.h maps the
+three scratch-GC calls to that slice only in the KMS composition.
+
+The host fixture compiles the real DRI2, EXA encoder and libdrm BO/CS code;
+only its DRM transport/device state is modeled. Forbidden UMS branches
+abort in the fixture. Raw nm and relocatable links check included-C
+collisions before localization. Mode/DRI2/EXA/DRM lifecycle imports remain
+explicit source-stage dependencies, never a widened kernel allowlist.
+This source composition is not a running KMS display provider yet.
+
+### Continuation round 3: retained native back-buffer attachments
+
+The same private `ciuki/radeon_present.c` now exposes acquire/submit/release
+entries over the shared native DRI2 registry. Acquisition exports copied
+token/name/pitch/format/geometry after validating actual KMS/VT/primary
+master, EXA/CS/BO-manager identity, distinct front/back BOs and the back's
+VRAM allocation domain. It lends no BO or pixmap pointer. Submission checks
+the current screen pixmap and front BO again, validates the retained token,
+executes the original DRI2 CopyRegion, and flushes the DDX CS. The original
+previous-front wait remains intact. Cancellation drops the DDX attachment
+references; separately imported GEM handles retain their own kernel lifetime.
+This is platform glue, with no alteration to original DRI2 copy/create/destroy
+algorithms, admission flags, public SDK ABI or upstream archived bytes.
+Full native ownership/lifecycle and DRI2 scheduling remain prerequisites
+for connecting this component to live Gallium PRESENT. Raw nm audits cover
+the included DRI2 C unit against libdrm, the shared server and the module.
+
+## fx-r300 Round 13 continuation
+
+`ciuki/radeon_drm.c` implements the native libdrm OS bindings for an
+explicitly leased KMS-provider generation: actual primary files, checked
+bus lookup, version/master/command/PRIME ioctl wrappers, referenced BO
+mapping and validated nonblocking event dispatch. PRIME keeps the kernel's
+current refusal. Native activation/end refuse an absent provider or live
+files/views. These bindings replace OS transport only; they grant no
+authentication and emit no chip commands.
+`drmGetLibVersion` retains xf86drm.c's interface version 1.3.0, which is
+deliberately distinct from the 2.4.110 package version.
+
+`ciuki/generate.py` adds two deterministic views over the single pinned
+libdrm tree: the mode ioctl compilation view (all original ioctl bodies,
+native sysfs/event replacements) and the complete core/Radeon symbol
+namespace. `radeon_drm_platform.h` supplies allocation/logging/errno/mapping
+and the native mutex/sort bindings listed in libdrm's PATCHES.md. Target
+raw nm audits and actual one-server/sibling links still run before
+localization. Original included-C source composition remains unchanged.
+
+Native display handover, complete DRI2/EXA mixed-pixmap lifecycle and ATI
+frame/flip scheduling callbacks remain prerequisites for live PRESENT.
+The transport fixture uses actual kernel files, permissions, mode queries,
+GEM storage and DRM event queues, with a manually constructed server
+context; it is not DDX PreInit/ScreenInit or a physical scanout proof.
+
+### Native event worker and aliased BO views
+
+The generated drmmode view includes the shared `xddx_events.h` sparse-token
+mask instead of POSIX select. Only its mask type and membership operation
+change; the original drm_wakeup_handler still calls drmHandleEvent. The
+drmmode_init registration now checks failure, removes the descriptor and
+latches the existing recoverable server fault. The KMS-only descriptor
+hooks use real primary authentication and upstream file readiness. No
+version-4 frame/flip scheduler is advertised by these changes.
+The intentional no-op block function has an exact timeout-callback type,
+replacing upstream's incompatible NoopDDA pointer cast under native UBSan.
+
+The generated native libdrm BO view adds a private mapping-lease token and
+uses scoped native map/unmap callbacks. Destruction balances a still-mapped
+lease; a refused release retains the BO reference and latches the server
+fault rather than freeing live backing. The native transport checks the
+file/handle/offset/size at map time and lease/address/size at release, so
+several views may share an address safely. Final unmap still clears the
+cached pointer; no placement pin or process-fault emulator is introduced.
+The Gallium personality and all original release bytes are unchanged.
+
+## Round 13 continuation: transient cursor views and legacy transport
+
+Original release files remain unchanged. Exact-match generated adaptations:
+
+- radeon_kms.c no longer keeps each cursor BO mapped from allocation to
+  destruction. drmmode_display.c maps only during the serialized 64x64 ARGB
+  upload, checks BO capacity/map failure, and unmaps before a KMS cursor pin
+  or migration. Existing faults refuse uploads. Failure latches the existing
+  recoverable server fault. This replaces a faultable Linux process mmap with
+  a placement-limited native kernel view; it adds no permanent pins.
+- The shared server's ARGB dispatch reports a new upload fault before calling
+  ShowCursor, including host fixtures without physical_read.
+- libdrm_legacy.c selects 23 complete ioctl/map/DMA/AGP routines from the one
+  pinned libdrm 2.4.110 xf86drm.c. It preserves notices and original line
+  references. DMA calls the private drmIoctl transport; drmMap uses native
+  4096-byte pages, checks NULL/zero/wrapping lengths, and retains native GEM
+  offset/handle authorisation. No host ioctl/mmap or second DRM owner exists.
+  drmMapBufs checks count/multiplication, both result allocations and a growing
+  second response; failed allocations release their own records. drmUnmapBufs
+  retains its records on a refused unmap and marks successful releases for a
+  safe retry. DMA/AGP/SG NULL output arguments are rejected. The KMS module
+  supplies the actual legacy ioctl errors; no successful DRI1 substitute is
+  introduced. Gallium's separate libdrm personality remains unchanged.
+
+Raw nm duplicate-definition checks cover the included-C native fixtures, the
+shared server, libdrm and actual Radeon module before localisation, as well
+as the target DDX beside sibling ports. The cursor fixture invokes the
+original static upload callback and real KMS SetCursor on every existing
+family fixture. This is component evidence, not PreInit/ScreenInit or scanout.
+
+Additional VT compatibility/error propagation: radeon_kms.c returns failed
+SetMaster before vtSema or mode work. LeaveVT hides cursors before DropMaster
+(Linux 6.1 MODE_CURSOR requires DRM_MASTER) and faults on failed release.
+The former post-release hide is removed. drmmode cursor hide/show/move check
+the real ioctl result. The shared server retains ACTIVE/vtSema after a
+LeaveVT fault, including native transport fixtures without physical_read.
+No replacement encoder or synthetic master is introduced.
+
+The generated drmDMA request is also zero-initialised before its fields are
+assigned, so native ioctl padding never carries uninitialised stack bytes.
+
+The original DRM wakeup callback now checks drmHandleEvent's result and
+latches a recoverable server fault on read/framing failure. The connected
+fixture uses that original callback on the real queue/readiness/libdrm path;
+it no longer substitutes its own native wakeup callback. This does not
+provide the unfinished frame scheduler or claim an active-display lifecycle.
+
+Nonblocking EAGAIN and interrupted EINTR reads remain transient: the next
+worker turn can retry. A drained readiness hint is tested explicitly, so a
+second observer cannot turn normal nonblocking behavior into a display fault.
+
+## Continuation round 2: native modeset and shadow view lifetimes
+
+No upstream file is modified. The generated drmmode_display.c view changes
+only error propagation and temporary storage around the existing encoder:
+
+- Initialize mode success to FALSE; convert failed drmModeSetCrtc to FALSE
+  instead of returning a negative errno as a true Bool. Do not run output
+  DPMS after failed SetCrtc. Gamma and connector DPMS errors latch the existing
+  recoverable server fault; mode setup stops on that fault. Free the temporary
+  output-ID vector at the common exit, preserving the existing CRTC rollback.
+- Front-clear map/unmap failure latches a recoverable fault. Desired-mode
+  setup checks it before modesetting; disabling an unused CRTC propagates the
+  actual SetCrtc result. No successful dummy mode or new register write exists.
+- Remove the persistent shadow-front BO mapping from initial allocation and
+  resize. Initial front allocation failure returns FALSE before dereferencing
+  it. The software framebuffer remains ordinary system memory. Shadow upload
+  registers the native radeon_shadow.c access pair around the shared packed
+  copy: real libdrm/TTM map before upload, real unmap afterwards, including a
+  copy failure. Failed access retains damage for retry.
+- Expose the original radeonShadowWindow as the private
+  radeon_ddx_shadow_window for the native upload and its connected tests. Check
+  mapped storage/row/offset/span and report only the bytes left in that row.
+  The original addressing and packed-copy algorithms are retained.
+
+radeon_shadow.[ch] is platform glue, not an upstream file. It adds no permanent
+BO pin, second display owner, userspace/SDK ABI or host mmap call. Raw nm
+checks before localisation cover this glue beside the included-C fixtures,
+all native library/server objects and the actual Radeon module/shared DRM.
+
+The model's released DDC GPIO lines now sample pulled-high pins (no monitor,
+therefore NACK), using radeon_reg.h A/Y/EN masks and NXP UM10204 3.1.1/3.1.6.
+This is host-model behavior only; it does not fabricate EDID or a connected
+monitor. The existing synthetic ATOM ROMs still have no connector table.
+The new connected component tests exercise original ATI modeset/VT callbacks,
+real CRTC/gamma/DPMS ioctls, active-front EXA GPU copy and scoped shadow views.
+They still construct server records manually; complete native ownership
+transfer and PreInit/ScreenInit/CreateScreenResources are not claimed.
+
+## fx-r300 Continuation 15 (2026-11-28): DRI2 version-3 event handlers
+
+New private file `ciuki/radeon_dri2_events.c`, in the KMS composition only
+(`radeon2d/ddx_build.py`). No upstream byte changes. With the pinned
+xorg-server 1.7.7 (DRI2INFOREC_VERSION 3, no `include/list.h`),
+`radeon_dri2.c` compiles its scheduler out (`USE_DRI2_SCHEDULING`, lines
+503-1307), including `radeon_dri2_frame_event_handler` and
+`radeon_dri2_flip_event_handler`. `drmmode_display.c` still references both
+from its vblank/flip callbacks; the 1.7.7 loader leaves such references
+unbound (RTLD_LAZY). The file defines both with the declarations of
+`radeon_dri2.h`. Each calls the shared server's `xddx_unbound_symbol`
+(logged, fault `unbound_symbol`) and never touches `event_data`.
+`tests/host/test_radeon_ddx.py` proves that the composition requests no
+vblank or flip event. Design: f7-family-radeon-r300.md 21.22.
+
+## fx-r300 Continuation 16 (2026-11-28): the KMS activation worker and the server process's exit
+
+New private files `ciuki/radeon_kms_activation.c` and
+`ciuki/radeon_kms_activation.h`, in the KMS composition only
+(`radeon2d/ddx_build.py`, `sources(kms=True)`). They are the X server's
+InitOutput for one Radeon on the bound KMS module and the server's exit
+(f7-family-radeon-r300.md 21.23):
+
+- the driver record is `DriverRec RADEON` with its own libpciaccess probe;
+- the shared-server hooks are FreeScreen at screen disposal
+  (`xf86DeleteScreen`), the modules the driver loads, and the DRI2 master
+  and authentication calls and the event descriptor of the libdrm
+  transport;
+- the mode check matches PreInit_KMS: the depths of `RADEONPreInitVisual`,
+  and the 64-pixel linear pitch alignment of `drmmode_get_pitch_align`;
+- teardown is CloseScreen, then the process exit, then FreeScreen.
+
+No upstream source changes. `ciuki/radeon_drm.c` (the libdrm OS bindings)
+now records the DRM files `drmOpen` returns and the views `mmap` and the
+BO map create. The records are bounded like the module's own tables (8
+and 128); a full table refuses before anything is opened or mapped. The
+new `ciuki_radeon_drm_exit` releases them as Linux's process exit does:
+`exit_mm` before `exit_files`, then the generation's lease. ATI never
+closes its DRM file or unmaps its front BO itself.
+
+## fx-r300 Continuation 18 (2026-11-28): RADEON.CKM's port and two display-owner helpers
+
+No upstream source changes. The KMS composition is RADEON.CKM's DDX port
+(`src/kernel/drivers/video/radeon2d/build.py`, exports `ciuki_radeon_kms_*`;
+its libdrm transport imports resolve inside the module).
+
+`ciuki/radeon_kms_activation.c` and `.h` (private glue) gain two entry
+points for the display owner (f7-family-radeon-r300.md 21.29):
+
+- `ciuki_radeon_kms_idle` performs upstream's CPU-access precondition:
+  `radeon_cs_flush_indirect`, then `radeon_bo_wait` on the front, as
+  `RADEONPrepareAccess_CS` (`radeon_exa.c:355-359`) does through libdrm's
+  `bo_map`;
+- `ciuki_radeon_kms_scanout` reads the DRM file, the framebuffer
+  (`drmmode->fb_id`) and the first enabled CRTC scanning it
+  (`drmmode_crtc->mode_crtc`), and the front's layout.
+
+The header now includes `xddx_port.h` by its relative path, as
+`r128_port.h` does, so that kernel glue can include it.
+
+## fx-r300 continuation 20: the Render picture layer opt-in
+
+`ciuki/radeon_kms_activation.c` (private glue) sets the new
+`struct xddx_hooks driver_render` member of the KMS descriptor. Then
+`fbPictureInit` (`radeon_kms.c` ScreenInit) creates the screen's Render
+private on the shared server (`xddx/render.c`, design
+f7-family-radeon-r300.md 21.31), and `exaComposite` reaches the
+R300/R400 Composite hooks that `radeon_exa_funcs.c:849-868` installs while
+RenderAccel is on. No upstream byte changes.
+
+## fx-r300 continuation 20: `HAVE_FREE_SHADOW` (pixman step 4)
+
+`ciuki/config.h` defines `HAVE_FREE_SHADOW`, the answer of upstream's
+`configure.ac` 220-223 (`AC_CHECK_DECL(xf86RotateFreeShadow)` on the
+server's `xf86Crtc.h`; 1.7.7 declares it at line 774). The shared server now
+defines it (`xddx/rotate.c`, the xf86Rotate.c view, design
+f7-family-radeon-r300.md 21.32). `RADEONLeaveVT_KMS` (radeon_kms.c
+1205-1207) then frees the CRTC rotation shadows at VT leave, and the UMS
+`RADEONLeaveVT` (radeon_driver.c 6399-6401) calls the server's helper instead
+of its own equivalent loop. No upstream byte changes.
+
+## fx-r300 continuation c21: production Gallium PRESENT endpoints
+
+`ciuki/radeon_kms_activation.c` and `.h` (private glue) gain four entry
+points for RADEON.CKM's worker (f7-family-radeon-r300.md 21.34), each one
+turn of the active server:
+- `ciuki_radeon_kms_authenticate`: `DRI2Authenticate` (ATI's
+  `drmAuthMagic` on the master);
+- `ciuki_radeon_kms_present_acquire`: `radeon_ddx_present_acquire`, the
+  screen pixmap's retained VRAM back from `radeon_dri2_create_buffer`, its
+  name and pitch;
+- `ciuki_radeon_kms_present_submit`: `radeon_ddx_present_submit`, the
+  unchanged `radeon_dri2_copy_region` with its previous-front throttle,
+  then the CS flush;
+- `ciuki_radeon_kms_present_release`.
+
+No upstream byte changes.
+
+
+## fx-r300 continuation c22: DRI2 of a GL window on the KMS provider
+
+`ciuki/radeon_present.c` and `.h` (private glue) gain
+`radeon_ddx_window_acquire`, `radeon_ddx_window_copy` and
+`radeon_ddx_window_release` (f7-family-radeon-r300.md 21.36): a window's
+back is the unchanged `radeon_dri2_create_buffer` (BackLeft) of the window's
+size, called by the shared server's window record
+(`xddx_dri2_window_acquire`); the copy is `radeon_dri2_copy_region`'s window
+case written out for a server without a WindowRec: the screen pixmap (the
+window's pixmap without Composite) as the destination, the window's visible
+boxes as the scratch GC's clip, the previous-front throttle on a
+whole-window swap, the SwapbuffersWait vsync setting, `CopyArea` at the
+window's origin, then the CS flush. `ciuki/radeon_kms_activation.c` and
+`.h` gain `ciuki_radeon_kms_window_acquire/submit/release`, one server turn
+each, for RADEON.CKM's worker. No upstream byte changes.
+
+## fx-r300 continuation c23: a full-screen game's mode on the CRTC
+
+`ciuki/radeon_kms_activation.c` and `.h` (private glue) gain
+`ciuki_radeon_kms_crtc_valid` and `ciuki_radeon_kms_crtc_set`
+(f7-family-radeon-r300.md 21.38): X.Org 1.7.7 RandR 1.2 `RRSetCrtcConfig`'s
+server path written out for a server without the X protocol: the compat
+output's CRTC, the first probed mode of the requested size (as
+`xf86RandR12SetConfig`'s lookup with rate 0; interlaced and double-scan
+modes skipped), `xf86CrtcSetMode` (the shared server's
+`xf86CrtcSetModeTransform`, which reaches the unchanged
+`drmmode_set_mode_major` on the same framebuffer and saves the desired mode
+for EnterVT). The screen and its front keep their size. No upstream byte
+changes.
+
+## fx-r300 continuation c24: a game mode larger than the screen (RRSetScreenConfig)
+
+`ciuki/radeon_kms_activation.c` and `.h` (private glue) gain
+`ciuki_radeon_kms_screen_valid` and `ciuki_radeon_kms_screen_set`
+(f7-family-radeon-r300.md 21.44): X.Org 1.7.7 RandR 1.0
+`ProcRRSetScreenConfig`'s server path (randr/rrscreen.c 914-947) written out
+for a server without the X protocol: the CRTC off (`xf86RandR12CrtcSet` with
+no mode: `crtc->enabled = FALSE`, `xf86DisableUnusedFunctions`),
+`xf86RandR12ScreenSetSize` (xf86RandR12.c 680-745: `EnableDisableFBAccess`,
+the driver's `config->funcs->resize`, i.e. the unchanged
+`drmmode_xf86crtc_resize`, the screen and its pixmap take the size), then
+the compat output's probed mode of that size on the CRTC (`xf86CrtcSetMode`).
+No root window, panning or RandR event. A refused resize changes nothing; a
+mode refused after the resize puts the old size and mode back. No upstream
+byte changes.
+
+## fx-r300 continuation c25: the KMS screen is the mode's width; the pitch alone is aligned
+
+`ciuki/radeon_kms_activation.c` and `.h` (private glue,
+f7-family-radeon-r300.md 21.45): the KMS port's server hooks set the shared
+server's `virtual_from_mode`, so the screen has no Display `Virtual` line and
+X.Org 1.7.7 `xf86InitialConfiguration` (xf86Crtc.c 2311-2460, the shared
+server's `xddx/crtc.c`) sizes `virtualX/Y` from the mode; the unchanged
+`RADEONPreInit_KMS` then computes `displayWidth = RADEON_ALIGN(virtualX, 64)`
+(radeon_kms.c 803-805). `CIUKI_RADEON_KMS_PITCH(width)` names that
+alignment, and `kms_mode_valid` requires the layout's pitch to equal it (it
+previously admitted any 64-aligned pitch not below the width, which the
+server then used as the screen width: an 800x600 mode became an 832x600
+screen). No upstream byte changes.
