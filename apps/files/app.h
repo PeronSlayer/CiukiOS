@@ -153,6 +153,10 @@ struct files_app {
      * (fm_clipboard_promise: a copy out of a compressed folder still being extracted) waits for its files; the
      * destination and what to do (zip_stage.inc PASTE_WAIT_*), polled each 100 ms. */
     char paste_wait[FM_PATH]; int paste_wait_kind;
+    /* fx-explorerperf round 4: a drag out of a compressed folder (zip_stage.inc): its data object names the items at
+     * once (fm_drag_save_promise) and nothing is extracted until the drop asks for the data (DRAG_END with an effect,
+     * files_drag_end); the folder and the item names are kept from the drag's start (zip_drag_names, count). */
+    uint32_t zip_drag_token; char zip_drag_location[FM_PATH]; char **zip_drag_names; unsigned zip_drag_count; int zip_drag_button, zip_drag_render;
     struct files_zip_stats zip_stats; int zip_memory;
     /* fx-extractprogress: how long a job runs before its progress dialog appears (Explorer: about a second);
      * 0 shows it at once. files.c sets one second for the program. */
@@ -375,6 +379,7 @@ struct files_app {
     int (*drag_begin)(struct files_app *, int button, unsigned count);
     void (*drag_status)(struct files_app *, uint32_t serial, unsigned effect, unsigned allowed);
     uint32_t drag_serial; char **drag_paths; char *drag_types; unsigned drag_count;
+    int drag_promised;   /* fx-explorerperf round 4: drag_paths are a promise's items (read again for the drop) */
     int drag_widget, drag_index; uint64_t drag_hover_ns, drag_refresh_until;
     int drag_hover_widget, drag_hover_opened;
     char drag_hover_path[FM_PATH];

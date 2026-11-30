@@ -42,7 +42,7 @@ static void exclusive_capture(struct desktop *d)
     puts("PASS fx-keys2 exclusive clipboard chords, repeat suppression, busy retry and stale-lease cancellation");
 }
 static struct { void *data; struct ciuki_surface_info info; } surfaces[32];
-static struct ciuki_message received[128]; static void *payloads[128];
+static struct ciuki_message received[256]; static void *payloads[256];
 static unsigned count,live; static int blocked;
 int ciuki_surface_create(uint32_t w,uint32_t h,uint32_t format)
 {
@@ -60,7 +60,7 @@ static int send(int fd,const struct ciuki_message *m,uint32_t flags)
 {
     (void)fd;(void)flags;
     if (blocked) { errno=EAGAIN; return -1; }
-    assert(count<128); received[count]=*m; struct desk_packet p; assert(desk_parse(m,0,NULL,&p));
+    assert(count<256); received[count]=*m; struct desk_packet p; assert(desk_parse(m,0,NULL,&p));
     if (m->fd_count) { payloads[count]=malloc(p.clip.bytes); assert(payloads[count]); memcpy(payloads[count],surfaces[m->fds[0]].data,p.clip.bytes); }
     count++; return 0;
 }
@@ -85,6 +85,62 @@ static void wire_submit(struct desktop *d,int client,struct desk_clip_wire *w,co
     struct ciuki_message m; struct desk_packet p;
     assert(!desk_clip_message(&m,d->clients[client].version,1,w,fd) && desk_parse(&m,1,NULL,&p));
     desk_clip_receive(d,client,&m,&p); desk_clip_tick(d);
+}
+/* fx-explorerperf round 4: an owner that renders asynchronously (Files' promised CF_HDROP while it extracts) answers
+ * RENDER with RENDERING: the reader is told (WAIT, with its GET's serial) and waits with no limit of ours; the RENDERED
+ * data answers it; a zero-byte RENDERED declines (-ENOENT); the owner's end answers it (-ENOENT). An owner that does not
+ * answer at all still meets DESK_CLIP_RENDER_NS. */
+static int reply_for(unsigned from,unsigned serial,struct desk_packet *out,unsigned *at)
+{
+    for (unsigned i=from;i<count;i++) { struct desk_packet p; assert(desk_parse(&received[i],0,NULL,&p));
+        if (p.clip.kind==DESK_CLIP_REPLY && p.clip.serial==serial) { *out=p; if (at) *at=i; return 1; } }
+    return 0;
+}
+static unsigned waiting_get(struct desktop *d,int owner,int reader,unsigned *serial)
+{
+    assert(!submit(d,owner,DESK_CLIP_OPEN,0,0,NULL,0).result && !submit(d,owner,DESK_CLIP_EMPTY,0,0,NULL,0).result);
+    assert(!submit(d,owner,DESK_CLIP_PUT,DESK_CF_HDROP,DESK_CLIP_DELAYED,NULL,0).result && !submit(d,owner,DESK_CLIP_CLOSE,0,0,NULL,0).result);
+    assert(!submit(d,reader,DESK_CLIP_OPEN,0,0,NULL,0).result);
+    unsigned before=count; struct desk_packet p;
+    (void)submit(d,reader,DESK_CLIP_GET,DESK_CF_HDROP,0,NULL,0);
+    int render=0; for (unsigned i=before;i<count;i++) { assert(desk_parse(&received[i],0,NULL,&p));
+        if (p.clip.kind==DESK_CLIP_RENDER && p.clip.format==DESK_CF_HDROP) render=1; }
+    assert(render && !reply_for(before,0,&p,NULL));
+    *serial=0; for (unsigned i=before;i<count;i++) { assert(desk_parse(&received[i],0,NULL,&p)); assert(p.clip.kind!=DESK_CLIP_REPLY); }
+    before=count;
+    assert(!submit(d,owner,DESK_CLIP_PUT,DESK_CF_HDROP,DESK_CLIP_RENDERING,NULL,0).result);
+    for (unsigned i=before;i<count;i++) { assert(desk_parse(&received[i],0,NULL,&p));
+        if (p.clip.kind==DESK_CLIP_WAIT) { assert(p.clip.op==DESK_CLIP_GET && p.clip.format==DESK_CF_HDROP && p.clip.serial); *serial=p.clip.serial; } }
+    assert(*serial);
+    return count;
+}
+static void test_async_render(struct desktop *d)
+{
+    struct desk_packet p; unsigned serial, at;
+    unsigned from=waiting_get(d,0,1,&serial);
+    d->now_ns+=10*DESK_CLIP_RENDER_NS; desk_clip_tick(d); d->now_ns+=10*DESK_CLIP_RENDER_NS; desk_clip_tick(d);
+    assert(!reply_for(from,serial,&p,NULL));   /* no limit of ours while the owner renders */
+    assert(!submit(d,0,DESK_CLIP_PUT,DESK_CF_HDROP,DESK_CLIP_RENDERED,"files",6).result);
+    assert(reply_for(from,serial,&p,&at) && !p.clip.result && p.clip.bytes==6 && payloads[at] && !memcmp(payloads[at],"files",6));
+    assert(!submit(d,1,DESK_CLIP_CLOSE,0,0,NULL,0).result);
+    from=waiting_get(d,0,1,&serial);
+    assert(!submit(d,0,DESK_CLIP_PUT,DESK_CF_HDROP,DESK_CLIP_RENDERED,NULL,0).result);   /* the owner declines (a cancelled copy) */
+    assert(reply_for(from,serial,&p,NULL) && p.clip.result==-ENOENT);
+    assert(!submit(d,1,DESK_CLIP_CLOSE,0,0,NULL,0).result);
+    d->clients[2].channel=12; d->clients[2].version=2;
+    from=waiting_get(d,2,1,&serial);
+    desk_clip_drop(d,2); desk_clip_tick(d);   /* the owner's process ends */
+    assert(reply_for(from,serial,&p,NULL) && p.clip.result==-ENOENT);
+    assert(!submit(d,1,DESK_CLIP_CLOSE,0,0,NULL,0).result);
+    /* an owner that never answers still times out */
+    assert(!submit(d,0,DESK_CLIP_OPEN,0,0,NULL,0).result && !submit(d,0,DESK_CLIP_EMPTY,0,0,NULL,0).result);
+    assert(!submit(d,0,DESK_CLIP_PUT,DESK_CF_HDROP,DESK_CLIP_DELAYED,NULL,0).result && !submit(d,0,DESK_CLIP_CLOSE,0,0,NULL,0).result);
+    assert(!submit(d,1,DESK_CLIP_OPEN,0,0,NULL,0).result);
+    struct desk_clip_wire g=submit(d,1,DESK_CLIP_GET,DESK_CF_HDROP,0,NULL,0); (void)g;
+    from=count; d->now_ns+=DESK_CLIP_RENDER_NS; desk_clip_tick(d);
+    int timed=0; for (unsigned i=from;i<count;i++) { assert(desk_parse(&received[i],0,NULL,&p)); if (p.clip.kind==DESK_CLIP_REPLY && p.clip.result==-ETIMEDOUT) timed=1; }
+    assert(timed && !submit(d,1,DESK_CLIP_CLOSE,0,0,NULL,0).result);
+    puts("PASS fx-explorerperf round 4 asynchronous render: WAIT to the reader, no limit while the owner renders, data, decline, owner end; a silent owner still times out");
 }
 static void test_owner_display(struct desktop *d)
 {
@@ -166,6 +222,7 @@ int main(void)
     assert(desk_clip_key(d,CIUKI_KEY_PRINTSCREEN,0,1)==1);
     assert(!desk_clip_key(d,CIUKI_KEY_A,1,0));
     exclusive_capture(d);
+    test_async_render(d);
     assert(desk_clip_key(d,0x54,1,0)==1); desk_clip_drop(d,0); desk_clip_drop(d,1); test_owner_display(d); desk_clip_destroy(d);
     for (unsigned i=0;i<count;i++) free(payloads[i]); free(d->pixels); free(d); assert(!live);
     puts("PASS G5 desktop v2/v3 shared store, delayed render, full queue retry, surface lifetime, Print Screen and Alt+Print Screen clipping"); fflush(stdout);

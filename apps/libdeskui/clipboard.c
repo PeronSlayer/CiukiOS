@@ -88,6 +88,24 @@ int du_clip_put(unsigned f, const void *data, uint32_t n)
     if (!e) for (unsigned i=0;i<DESK_CLIP_FORMATS_MAX;i++) if (promises[i]==f) promises[i]=0;
     return e;
 }
+/* fx-explorerperf round 4: answers a RENDER (inside the producer callback) or later: the owner renders `f`
+ * asynchronously; its readers wait (DESK_CLIP_RENDERING). The promise stays. */
+int du_clip_render_later(unsigned f)
+{
+    struct desk_clip_wire w={.op=DESK_CLIP_PUT,.format=f,.flags=DESK_CLIP_RENDERING},r; void *out=NULL;
+    int e=du_clip_call(&w,NULL,&r,&out); free(out); return e;
+}
+/* fx-explorerperf round 4: the asynchronous render's result, without opening the clipboard (a reader may hold it
+ * open while it waits, as WM_RENDERFORMAT's SetClipboardData); zero bytes declines (the format goes). The clipboard
+ * sequence after it, or 0 on an error. */
+int du_clip_render_put(unsigned f, const void *data, uint32_t n, uint32_t *sequence)
+{
+    struct desk_clip_wire w={.op=DESK_CLIP_PUT,.format=f,.bytes=n,.flags=DESK_CLIP_RENDERED},r; void *out=NULL;
+    int e=du_clip_call(&w,data,&r,&out); free(out);
+    if (!e) for (unsigned i=0;i<DESK_CLIP_FORMATS_MAX;i++) if (promises[i]==f) promises[i]=0;
+    if (sequence) *sequence=e ? 0 : r.sequence;
+    return e;
+}
 int du_clip_get(unsigned f, void **data, uint32_t *n)
 {
     unsigned source=f; int exact=0;

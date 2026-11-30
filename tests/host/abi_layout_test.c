@@ -1429,7 +1429,8 @@ _Static_assert(__builtin_offsetof(struct du_ui,scroll_note_lost)==273012,"fx-des
 _Static_assert(__builtin_offsetof(struct du_ui,dialog_flash)==273016,"fx-nestdlg du_ui.dialog_flash offset");
 _Static_assert(__builtin_offsetof(struct du_ui,dialog_flash_due)==273020,"fx-nestdlg du_ui.dialog_flash_due offset");
 _Static_assert(__builtin_offsetof(struct du_ui,dialog_parked)==273028,"fx-nestdlg round 2 du_ui.dialog_parked offset");
-_Static_assert(sizeof(struct du_ui)==273032,"fx-bc-fm1 du_ui size (filesperf3: +800, 100 embedded du_widget records gained item_shown/item_ctx; fx-owned-dialogs: owned dialog window state; round 2: dialog stack, pop-ups; fx-aboutui; fx-deskaccel round 3: scroll notes; fx-nestdlg: caption flash, parked dialog; fx-ntfswrite round 4: +400, du_widget.tints)");
+_Static_assert(__builtin_offsetof(struct du_ui,paint_hold)==273032,"fx-explorerperf round 4 du_ui.paint_hold appended last");
+_Static_assert(sizeof(struct du_ui)==273040,"fx-bc-fm1 du_ui size (filesperf3: +800, 100 embedded du_widget records gained item_shown/item_ctx; fx-owned-dialogs: owned dialog window state; round 2: dialog stack, pop-ups; fx-aboutui; fx-deskaccel round 3: scroll notes; fx-nestdlg: caption flash, parked dialog; fx-ntfswrite round 4: +400, du_widget.tints; fx-explorerperf round 4: paint_hold)");
 #endif
 _Static_assert(sizeof(((struct du_ui *)0)->dialog_flash)==4 && sizeof(((struct du_ui *)0)->dialog_flash_due)==8,"fx-nestdlg caption flash state widths");
 _Static_assert(sizeof(((struct du_ui *)0)->dialog_parked)==sizeof(void *),"fx-nestdlg round 2 parked dialog pointer width");
@@ -1456,7 +1457,7 @@ _Static_assert(__builtin_types_compatible_p(__typeof__(((struct du_ui *)0)->text
 _Static_assert(__builtin_offsetof(struct du_ui,text_caret)==__builtin_offsetof(struct du_ui,undo)+sizeof(((struct du_ui *)0)->undo),"canvas caret callback appended offset");
 _Static_assert(sizeof(((struct du_ui *)0)->text_caret)==sizeof(void *),"canvas caret callback extent");
 #if defined(__i386__)
-_Static_assert(sizeof(struct du_ui)==273032,"UI with canvas caret callback size (filesperf3 du_widget growth; fx-bc-fm1 cascade stack appended after key_wait; fx-owned-dialogs owned dialog state; fx-aboutui; fx-deskaccel scroll notes; fx-nestdlg caption flash and parked dialog; fx-ntfswrite round 4 du_widget.tints)");
+_Static_assert(sizeof(struct du_ui)==273040,"UI with canvas caret callback size (filesperf3 du_widget growth; fx-bc-fm1 cascade stack appended after key_wait; fx-owned-dialogs owned dialog state; fx-aboutui; fx-deskaccel scroll notes; fx-nestdlg caption flash and parked dialog; fx-ntfswrite round 4 du_widget.tints; fx-explorerperf round 4 paint_hold)");
 _Static_assert(_Alignof(struct du_ui)==4,"UI with canvas caret callback alignment");
 _Static_assert(__builtin_offsetof(struct du_ui,text_caret)==272312,"canvas caret callback target offset");
 _Static_assert(sizeof(struct du_ta_font)==24,"text font adapter size");
@@ -1806,6 +1807,8 @@ _Static_assert(DESK_CLIP_CHANGED==3u,"G5 DESK_CLIP_CHANGED");
 _Static_assert(DESK_CLIP_DESTROY==4u,"G5 DESK_CLIP_DESTROY");
 _Static_assert(DESK_CLIP_DELAYED==1u,"G5 DESK_CLIP_DELAYED");
 _Static_assert(DESK_CLIP_RENDERED==2u,"G5 DESK_CLIP_RENDERED");
+_Static_assert(DESK_CLIP_RENDERING==4u,"fx-explorerperf round 4 DESK_CLIP_RENDERING");
+_Static_assert(DESK_CLIP_WAIT==6u,"fx-explorerperf round 4 DESK_CLIP_WAIT");
 _Static_assert(DESK_CLIP_OWNER==1u,"G5 DESK_CLIP_OWNER");
 _Static_assert(DESK_CLIP_MINE==2u,"G5 DESK_CLIP_MINE");
 _Static_assert(DESK_CLIP_NAME_MAX==127u,"G5 DESK_CLIP_NAME_MAX");

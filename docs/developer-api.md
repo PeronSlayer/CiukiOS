@@ -13165,8 +13165,9 @@ CLIPBOARD (client to desktop), u32 after the header: serial (nonzero,
   owner token, name byte count, name (REGISTER only, 1..127 UTF-8).
   A PUT with bytes and without DELAYED carries one surface holding the
   bytes from offset 0 (desk_clip_dims); other requests carry none.
-CLIPBOARD_EVENT (desktop to client): serial (0 unsolicited), kind
-  (DESK_CLIP_REPLY..DESTROY), op answered (REPLY) or 0, signed
+CLIPBOARD_EVENT (desktop to client): serial (0 unsolicited; WAIT:
+  the waiting GET's), kind (DESK_CLIP_REPLY..WAIT), op answered
+  (REPLY; WAIT: GET) or 0, signed
   result, format, byte count, sequence, owner token, item count,
   items: count u32 formats, or count name bytes for a NAME reply.
   A successful GET reply with bytes carries one read-only surface.
@@ -13819,7 +13820,13 @@ fx-gap61 DOS-9: DOS-window paths
 ```c
 enum desk_clip_op { DESK_CLIP_QUERY = 1, DESK_CLIP_EMPTY, DESK_CLIP_PUT, DESK_CLIP_CLOSE,
                     DESK_CLIP_GET, DESK_CLIP_WATCH, DESK_CLIP_REGISTER, DESK_CLIP_NAME, DESK_CLIP_OPEN, DESK_CLIP_RELEASE, DESK_CLIP_DISPLAY, DESK_CLIP_DISPLAY_REPLY };
-enum desk_clip_kind { DESK_CLIP_REPLY = 1, DESK_CLIP_RENDER, DESK_CLIP_CHANGED, DESK_CLIP_DESTROY, DESK_CLIP_DISPLAY_EVENT };
+```
+
+fx-explorerperf round 4: WAIT (desktop to the requester of a GET that waits for an asynchronous render, below):
+serial = that GET's, op GET, format; no reply limit of the requester's own from then on.
+
+```c
+enum desk_clip_kind { DESK_CLIP_REPLY = 1, DESK_CLIP_RENDER, DESK_CLIP_CHANGED, DESK_CLIP_DESTROY, DESK_CLIP_DISPLAY_EVENT, DESK_CLIP_WAIT };
 #define DESK_CLIP_DELAYED 1u
 ```
 
@@ -13831,7 +13838,13 @@ PUT: SetClipboardData(format, NULL); owner only, no bytes
 
 PUT: the owner's answer to RENDER; zero bytes declines
 
+PUT, fx-explorerperf round 4: the owner's answer to RENDER that it renders this delayed format asynchronously (a
+shell data object extracting files when asked, IDataObject::GetData). No bytes; owner only, no OPEN needed (as
+RENDERED). A GET of the format then waits without DESK_CLIP_RENDER_NS until a RENDERED PUT gives the data, a
+zero-byte RENDERED PUT declines it (the format is removed: the GET answers -ENOENT) or the owner goes.
+
 ```c
+#define DESK_CLIP_RENDERING 4u
 #define DESK_CLIP_OWNER 1u
 ```
 
@@ -13873,7 +13886,7 @@ all stored formats
 #define DESK_CLIP_RENDER_NS 2000000000ull
 ```
 
-WM_RENDERFORMAT answer
+WM_RENDERFORMAT answer (no limit once the owner answers RENDERING)
 
 Windows clipboard format ids (Winuser.h).
 
@@ -17383,6 +17396,25 @@ entries read from the persistent cache
 looked at again, same icon
 
 ```c
+,
+                            invalidations
+```
+
+whole-cache refreshes
+
+```c
+, scoped
+```
+
+type or path refreshes
+
+```c
+, scoped_entries
+```
+
+entries they marked
+
+```c
 ; };
 ```
 
@@ -17458,7 +17490,13 @@ void du_file_icons_invalidate(void);
 
 association change; retained pixel pointers keep their grace period
 
+fx-explorerperf round 2: the same for one file type (its registered icon and every cached file of that extension, as
+SHChangeNotify(SHCNE_ASSOCCHANGED) scoped to the changed type) or for one item (SHCNE_UPDATEITEM: a shortcut or a
+folder's desktop.ini edited); nothing else is extracted again. ext with or without its dot.
+
 ```c
+void du_file_icons_invalidate_type(const char *ext);
+void du_file_icons_invalidate_path(const char *path);
 void du_file_icons_stop(void);
 ```
 
@@ -18469,6 +18507,15 @@ otherwise. The toolkit puts it back before it handles anything else.
 
 ```c
 struct du_dialog_level *dialog_parked;
+```
+
+fx-explorerperf round 4 (appended last): no paint of the main window before this CLOCK_MONOTONIC time (0: none).
+A window whose first contents are milliseconds away (Files' first folder listing) is shown once, with them,
+instead of a frame without them repainted at once (Explorer shows a local folder when its enumeration ends,
+SFVM_BACKGROUNDENUM); the owner clears it when the contents are there; du_window_wait wakes at it.
+
+```c
+uint64_t paint_hold;
 };
 static inline void du_wake(struct du_ui *u)
 { if (u && u->wake) u->wake(u->wake_ctx); }

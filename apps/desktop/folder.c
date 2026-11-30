@@ -1087,7 +1087,15 @@ void desk_folder_drop(struct desktop *d, int source, int copy)
 int desk_folder_drag_save(struct desktop *d, char *const *paths, const char *types, unsigned count)
 { return d->sh.folder ? fm_drag_save(folder_physical_fs(d->sh.folder),paths,types,count) : -ENODEV; }
 int desk_folder_drag_load(struct desktop *d, char ***paths, char **types, unsigned *count)
-{ *paths=NULL; *types=NULL; *count=0; return d->sh.folder ? fm_drag_load(folder_physical_fs(d->sh.folder),paths,types,count) : -ENODEV; }
+{
+    *paths=NULL; *types=NULL; *count=0;
+    if (!d->sh.folder) return -ENODEV;
+    const struct fm_vfs *fs=folder_physical_fs(d->sh.folder);
+    int r=fm_drag_load(fs,paths,types,count);
+    /* fx-explorerperf round 4: a promise's items (shell.h DESK_DRAG_PROMISED) */
+    if (r==-EINPROGRESS && !fm_drag_load_promise(fs,paths,types,count)) r=DESK_DRAG_PROMISED;
+    return r;
+}
 int desk_folder_transfer(struct desktop *d, char *const *paths, unsigned count, const char *destination,
                          unsigned effect, int trash, int place, int32_t x, int32_t y)
 {

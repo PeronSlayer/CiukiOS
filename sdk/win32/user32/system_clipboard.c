@@ -8,6 +8,7 @@ struct clip_rpc {
   DWORD serial, tid;
   struct u32_surface surface;
   BOOL done;
+  BOOL waiting;   /* fx-explorerperf round 4: DESK_CLIP_WAIT, the owner renders asynchronously: no 3 s limit */
   void *data;
 };
 static struct clip_rpc *pending;
@@ -63,7 +64,7 @@ BOOL u32_clip_rpc(struct desk_clip_wire *w, const void *data,
   if (request->surface.fd >= 0) u32_backend.drop_surface(&request->surface);
   request->surface.fd = -1;
   while (sent >= 0 && !request->done && !u32_desktop.disconnected &&
-         (DWORD)(u32_ticks() - start) < 3000) {
+         (request->waiting || (DWORD)(u32_ticks() - start) < 3000)) {
     u32_pump();
     if (!request->done) {
       UINT saved = u32_suspend(); u32_backend.pause(1); u32_resume(saved);
@@ -192,6 +193,10 @@ void u32_clip_event(const struct desk_packet *p) {
       }
       break;
     }
+  } else if (p->clip.kind==DESK_CLIP_WAIT) {
+    /* fx-explorerperf round 4: GetClipboardData waits for an owner that renders asynchronously (a shell data
+     * object extracting files) until it answers or goes, as it waits for WM_RENDERFORMAT */
+    for (struct clip_rpc *r=pending;r;r=r->next) if (r->serial==p->clip.serial) r->waiting=1;
   } else if (p->clip.kind==DESK_CLIP_DISPLAY_EVENT) {
     u32_clip_display_event(p);
   } else if (p->clip.kind==DESK_CLIP_RENDER) {

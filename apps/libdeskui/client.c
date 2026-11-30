@@ -335,6 +335,117 @@ static void present_scrolls(struct du_window *w, int width, int height)
         if (queue(w, &m)) add_damage(w, d);
     }
 }
+/* fx-explorerperf round 4: the damage of a large rendered region is the changed parts, not their bounding box. A
+ * folder's revisit repaints every visible row (all of them differ), yet in the T23 twin only 47 of the 239 kpx of its
+ * bounding box changed (glyphs and icons; the column gaps and the lines between text rows keep their pixels), and a
+ * type-ahead step in a 4,000-row list changed 8 of 217 kpx. Uploading and composing the box cost 7.1 ms of the T23's
+ * frame (7.46 ns/B). The ListView model: only what changed is invalidated (Microsoft Learn, LVM_REDRAWITEMS /
+ * ListView_RedrawItems), and the desktop keeps a region of up to DESK_DAMAGE_MAX boxes.
+ * Exact by construction: a column range is left out only after it compared equal (memcmp) on every changed line of
+ * the region, and a line of a column only when it compares equal there; the spans are copied after the analysis.
+ *   1. columns: the region's changed span is cut at gaps of at least SPLIT_GAP pixels that are unchanged in up to
+ *      SPLIT_SAMPLES sampled lines (candidates) and then on every changed line (verified; a line that changes inside
+ *      a candidate adds its changed pixels and the candidate is looked at again);
+ *   2. per column, its changed lines, merged across up to SPLIT_MERGE unchanged ones (a text row's leading);
+ *   3. at most `limit` boxes (the frame's other regions and two messages to spare fit the transmit ring): else one box
+ *      per column, adjacent columns merged across their narrowest gaps; none of it when the split would save less
+ *      than an eighth of the box. Linear in the region's pixels; the merges are over at most SPLIT_COLUMNS columns. */
+#define SPLIT_MIN 32768     /* pixels: smaller regions are damaged as one box (and keep their exact bounds) */
+#define SPLIT_LINES 2048    /* the surface limit (desk_surface_valid) */
+#define SPLIT_GAP 3
+#define SPLIT_SAMPLES 8
+#define SPLIT_MERGE 20
+#define SPLIT_RECTS 12
+#define SPLIT_COLUMNS 48
+static DU_PROCESS_LOCAL int16_t split_a[SPLIT_LINES], split_b[SPLIT_LINES];   /* per line of the region: first and last changed x, -1: none */
+static DU_PROCESS_LOCAL uint8_t split_cov[SPLIT_LINES];                       /* per column: changed in a sampled or refining line */
+static DU_PROCESS_LOCAL struct du_rect split_out[SPLIT_RECTS], split_col[SPLIT_COLUMNS];
+static int split_line_changed(const uint32_t *src, const uint32_t *dst, int a, int b, int x0, int x1)
+{
+    if (a < 0 || a >= x1 || b < x0) return 0;
+    if (a >= x0 || b < x1) return 1;   /* a and b are changed pixels */
+    return memcmp(src + x0, dst + x0, (size_t)(x1 - x0) * 4) != 0;
+}
+static struct du_rect split_cover(struct du_rect p, struct du_rect q)
+{
+    int x = p.x < q.x ? p.x : q.x, y = p.y < q.y ? p.y : q.y;
+    int rr = p.x + p.w > q.x + q.w ? p.x + p.w : q.x + q.w, bb = p.y + p.h > q.y + q.h ? p.y + p.h : q.y + q.h;
+    return (struct du_rect){x, y, rr - x, bb - y};
+}
+/* The boxes covering the changed pixels of lines from..to-1 (split_a/split_b filled, indexed from the region's top
+ * line `base`), into split_out; 0 when the region is better damaged as one box. */
+static unsigned split_region(const uint32_t *back, const uint32_t *pixels, int width, int base, int from, int to, unsigned limit)
+{
+    int bx0 = width, bx1 = -1, changed = 0;
+    for (int y = from; y < to; y++) if (split_a[y - base] >= 0) {
+        if (split_a[y - base] < bx0) bx0 = split_a[y - base];
+        if (split_b[y - base] > bx1) bx1 = split_b[y - base];
+        changed++;
+    }
+    int bw = bx1 - bx0 + 1;
+    if (!changed || bw < 2 * SPLIT_GAP + 2 || limit < 2) return 0;
+    /* 1. candidate gaps from sampled changed lines, verified (and refined) on every changed line */
+    memset(split_cov, 0, (size_t)bw);
+    int samples = changed < SPLIT_SAMPLES ? changed : SPLIT_SAMPLES, seen = 0, next = 0, taken = 0;
+    for (int y = from; y < to && taken < samples; y++) {
+        if (split_a[y - base] < 0) continue;
+        if (seen++ != next) continue;
+        const uint32_t *src = back + (size_t)y * width, *dst = pixels + (size_t)y * width;
+        for (int x = split_a[y - base]; x <= split_b[y - base]; x++) if (src[x] != dst[x]) split_cov[x - bx0] = 1;
+        taken++; next = samples > 1 ? (int)((int64_t)taken * (changed - 1) / (samples - 1)) : changed;
+    }
+    unsigned columns = 0; int column0 = bx0, x = bx0;
+    for (;;) {
+        while (x <= bx1 && split_cov[x - bx0]) x++;
+        int g0 = x; while (x <= bx1 && !split_cov[x - bx0]) x++;
+        int g1 = x, last = g0 > bx1 || g1 > bx1, verified = 0;
+        if (!last && g0 > column0 && g1 - g0 >= SPLIT_GAP) {
+            verified = 1;
+            for (int y = from; y < to && verified; y++) {
+                const uint32_t *src = back + (size_t)y * width, *dst = pixels + (size_t)y * width;
+                if (!split_line_changed(src, dst, split_a[y - base], split_b[y - base], g0, g1)) continue;
+                for (int k = g0; k < g1; k++) if (src[k] != dst[k]) split_cov[k - bx0] = 1;
+                verified = 0;
+            }
+            if (!verified) { x = g0; continue; }
+        }
+        if (!last && !verified) continue;
+        if (columns == SPLIT_COLUMNS) return 0;
+        split_col[columns++] = (struct du_rect){column0, 0, (last ? bx1 + 1 : g0) - column0, 0};
+        if (last) break;
+        column0 = g1;
+    }
+    /* 2. per column, its changed lines (merged across short unchanged runs); 3. the bound */
+    unsigned n = 0; int over = 0;
+    for (unsigned c = 0; c < columns; c++) {
+        int cx0 = split_col[c].x, cx1 = cx0 + split_col[c].w, run0 = -1, end = -1, first = -1, final = -1;
+        for (int y = from; y < to; y++) {
+            if (!split_line_changed(back + (size_t)y * width, pixels + (size_t)y * width, split_a[y - base], split_b[y - base], cx0, cx1)) continue;
+            if (first < 0) first = y;
+            final = y;
+            if (run0 >= 0 && y - end > SPLIT_MERGE) {
+                if (n < limit) split_out[n++] = (struct du_rect){cx0, run0, cx1 - cx0, end - run0 + 1}; else over = 1;
+                run0 = -1;
+            }
+            if (run0 < 0) run0 = y;
+            end = y;
+        }
+        if (run0 >= 0) { if (n < limit) split_out[n++] = (struct du_rect){cx0, run0, cx1 - cx0, end - run0 + 1}; else over = 1; }
+        split_col[c].y = first; split_col[c].h = first < 0 ? 0 : final - first + 1;
+    }
+    if (!over) return n;
+    /* too many: one box per column, the adjacent pair with the narrowest gap merged until they fit */
+    n = 0;
+    for (unsigned c = 0; c < columns; c++) if (split_col[c].h) split_col[n++] = split_col[c];
+    while (n > limit) {
+        unsigned best = 0; int gap = INT32_MAX;
+        for (unsigned c = 0; c + 1 < n; c++) { int g = split_col[c + 1].x - (split_col[c].x + split_col[c].w); if (g < gap) { gap = g; best = c; } }
+        split_col[best] = split_cover(split_col[best], split_col[best + 1]);
+        memmove(split_col + best + 1, split_col + best + 2, (n - best - 2) * sizeof(*split_col)); n--;
+    }
+    memcpy(split_out, split_col, n * sizeof(*split_out));
+    return n;
+}
 /* Copy only changed pixels from the back buffer and damage their bounds:
  * the compositor never sees a half-rendered frame and repaints little. */
 void du_window_present(struct du_window *w)
@@ -364,19 +475,33 @@ void du_window_present(struct du_window *w)
         r=du_intersection(r,(struct du_rect){0,0,width,height});
         int left=r.x, right=r.x+r.w, top=r.y, bottom=r.y+r.h;
         int x0=width, x1=-1, y0=height, y1=-1;
+        /* fx-explorerperf round 4: a large region is analysed before its spans are copied (split_region). The boxes
+         * of one frame fit the transmit ring with this present's other regions (one box each) and two messages to
+         * spare, so they go out in the same turn: the desktop never composes half of a frame's damage. */
+        int budget=DU_TX_MAX-2-(int)(w->damaged ? w->damage_count : 0)-(int)(regions-n-1);
+        if (budget>SPLIT_RECTS) budget=SPLIT_RECTS;
+        int split=!w->replacement && budget>=2 && (int64_t)r.w*r.h>=SPLIT_MIN && r.h<=SPLIT_LINES && width<=INT16_MAX;
         for (int y=top;y<bottom && left<right;y++) {
             uint32_t *src=w->back+(size_t)y*width, *dst=w->pixels+(size_t)y*width;
-            if (!memcmp(src+left,dst+left,(size_t)(right-left)*4)) continue;
+            if (!memcmp(src+left,dst+left,(size_t)(right-left)*4)) { if (split) split_a[y-top]=split_b[y-top]=-1; continue; }
             int a=left,b=right-1;
             while (src[a]==dst[a]) a++;
             while (src[b]==dst[b]) b--;
-            memcpy(dst+a,src+a,(size_t)(b-a+1)*4);
+            if (split) { split_a[y-top]=(int16_t)a; split_b[y-top]=(int16_t)b; }
+            else memcpy(dst+a,src+a,(size_t)(b-a+1)*4);
             if (a<x0) x0=a;
             if (b>x1) x1=b;
             if (y<y0) y0=y;
             y1=y;
         }
-        if (x1>=0) add_damage(w,(struct du_rect){x0,y0,x1-x0+1,y1-y0+1});
+        if (x1<0) continue;
+        if (!split) { add_damage(w,(struct du_rect){x0,y0,x1-x0+1,y1-y0+1}); continue; }
+        unsigned boxes=split_region(w->back,w->pixels,width,top,y0,y1+1,(unsigned)budget);
+        int64_t area=0; for (unsigned k=0;k<boxes;k++) area+=(int64_t)split_out[k].w*split_out[k].h;
+        if (!boxes || area*8>(int64_t)(x1-x0+1)*(y1-y0+1)*7) add_damage(w,(struct du_rect){x0,y0,x1-x0+1,y1-y0+1});
+        else for (unsigned k=0;k<boxes;k++) add_damage(w,split_out[k]);
+        for (int y=y0;y<=y1;y++) if (split_a[y-top]>=0)
+            memcpy(w->pixels+(size_t)y*width+split_a[y-top],w->back+(size_t)y*width+split_a[y-top],(size_t)(split_b[y-top]-split_a[y-top]+1)*4);
     }
     if (w->replacement) {
         w->damage_count=0; w->damaged=0; add_damage(w,(struct du_rect){0,0,width,height});
@@ -1269,7 +1394,8 @@ int du_window_turn(struct du_window *w, uint64_t now)
      * dirty = 1) repaints the dialog window too; bounded invalidations
      * already marked it (du_invalidate). */
     int dialog_dirty = w->ui->dirty == 1 || w->ui->dirty == 2;
-    if (w->configured && !w->swap_sent && !w->present_pending && w->ui->dirty) {
+    if (w->ui->paint_hold && now >= w->ui->paint_hold) w->ui->paint_hold = 0;   /* fx-explorerperf round 4 */
+    if (w->configured && !w->swap_sent && !w->present_pending && w->ui->dirty && !w->ui->paint_hold) {
         int first=startup.window==w && !startup.render_begin;
         if (first) startup.render_begin=du_now();
         du_render(w->ui);
@@ -1332,8 +1458,10 @@ int du_window_wait(struct du_window *w, uint64_t deadline)
 {
     for (struct clip_saved *p=clip_saved_head;p;p=p->next) if (p->window==w) return 0;
     struct du_ui *u=w->ui;
-    if (w->closed || (w->closing==1 && w->count < DU_TX_MAX) || (w->configured && u->dirty &&
+    int held=u->paint_hold && du_now()<u->paint_hold;   /* fx-explorerperf round 4: a held first paint waits, then wakes at its end */
+    if (w->closed || (w->closing==1 && w->count < DU_TX_MAX) || (w->configured && u->dirty && !held &&
         !w->swap_sent && !w->present_pending && w->count < DU_TX_MAX)) return 0;
+    if (held && u->paint_hold<deadline) deadline=u->paint_hold;
     /* fx-owned-dialogs-2: the owned windows of the dialogs below the current
      * one and the pop-ups: their damage is written, and a pop-up that needs
      * painting is served at once. */
@@ -1487,6 +1615,10 @@ static int native_clip(void *ctx, struct desk_clip_wire *w, const void *data, st
         window->server_pid=incoming.sender_pid;
         if (packet.opcode==DESK_CLIPBOARD_EVENT) {
             du_clip_observe(packet.clip.sequence);
+            /* fx-explorerperf round 4: the owner renders this GET's format asynchronously: wait for it without the
+             * 3 s reply limit (a reader of a delayed format waits for its owner, as GetClipboardData does); the
+             * window closing or the channel failing still ends the wait */
+            if (packet.clip.kind==DESK_CLIP_WAIT && packet.clip.serial==w->serial) deadline=UINT64_MAX;
             if (packet.clip.kind==DESK_CLIP_REPLY && packet.clip.serial==w->serial) {
                 *reply=packet.clip; *out=NULL; done=1; error=reply->result;
                 if (!error && incoming.fd_count) {

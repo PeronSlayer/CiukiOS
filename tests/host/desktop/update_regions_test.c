@@ -168,6 +168,55 @@ static void queued_damage(void)
     while(rt_pop(&m)) if(m.data[1]==DESK_DAMAGE) { assert(desk_get32(m.data+12)==1 && desk_get32(m.data+16)==1); count++; }
     assert(count==32);du_window_destroy(&window);rt_reset();
 }
+/* fx-explorerperf round 4: a large rendered region is damaged as the boxes around its changed parts (split_region in
+ * client.c), never less than every changed pixel: rows of text-like marks in columns (a folder list), sparse marks, a
+ * dense change, one pixel. Every changed pixel is inside a damaged box, the surface equals the back buffer, the
+ * boxes fit the transmit ring with the frame's other regions, and the sparse cases damage less than the bounding box. */
+static uint32_t lcg=12345;
+static unsigned rnd(unsigned n) { lcg=lcg*1103515245u+12345u; return (lcg>>16)%n; }
+static int damaged_at(int x,int y)
+{
+    if (!w.damaged) return 0;
+    if (!w.damage_count) return x>=w.damage.x && y>=w.damage.y && x<w.damage.x+w.damage.w && y<w.damage.y+w.damage.h;
+    for (unsigned k=0;k<w.damage_count;k++) { struct du_rect r=w.damages[k]; if (x>=r.x && y>=r.y && x<r.x+r.w && y<r.y+r.h) return 1; }
+    return 0;
+}
+static void split_case(const char *name,int pattern)
+{
+    memset(pixels,0xff,sizeof(pixels)); memcpy(front,pixels,sizeof(front));
+    memset(&w,0,sizeof(w)); du_init(&u,pixels,W,H);
+    w.ui=&u; w.back=pixels; w.pixels=front; w.info.width=W; w.info.height=H; w.present_rendered=1;
+    for (int y=0;y<H;y++) for (int x=0;x<W;x++) {
+        int mark=0;
+        if (pattern==0) { int row=y%18, col=x%100; mark=row>=3 && row<14 && (col<60 || (col>=70 && col<85)) && rnd(3)==0; }
+        else if (pattern==1) mark=rnd(997)==0;
+        else if (pattern==2) mark=rnd(2)==0;
+        else mark=x==123 && y==77;
+        if (mark) pixels[y*W+x]=0x102030+(uint32_t)rnd(255);
+    }
+    static uint8_t changed[W*H]; unsigned count=0;
+    for (int i=0;i<W*H;i++) { changed[i]=pixels[i]!=front[i]; count+=changed[i]; }
+    u.frames[0]=(struct du_rect){0,0,W,H}; u.frame_count=1; u.dirty=0;
+    du_window_present(&w);
+    assert(!memcmp(front,pixels,sizeof(front)));
+    int64_t area=0; int x0=W,y0=H,x1=-1,y1=-1;
+    for (int y=0;y<H;y++) for (int x=0;x<W;x++) if (changed[y*W+x]) {
+        assert(damaged_at(x,y));
+        if (x<x0) x0=x; if (x>x1) x1=x; if (y<y0) y0=y; if (y>y1) y1=y;
+    }
+    unsigned boxes=w.damage_count ? w.damage_count : (w.damaged ? 1u : 0u);
+    for (unsigned k=0;k<w.damage_count;k++) area+=(int64_t)w.damages[k].w*w.damages[k].h;
+    if (!w.damage_count && w.damaged) area=(int64_t)w.damage.w*w.damage.h;
+    int64_t bbox=count ? (int64_t)(x1-x0+1)*(y1-y0+1) : 0;
+    assert(boxes<=DU_TX_MAX-2);
+    if (pattern==0 || pattern==1) assert(area*8<=bbox*7);
+    if (pattern==3) assert(area==1);
+    printf("PATH toolkit damage split %s: changed=%u boxes=%u damage_px=%lld bbox_px=%lld\n",name,count,boxes,(long long)area,(long long)bbox);
+}
+static void damage_split(void)
+{
+    split_case("folder rows",0); split_case("sparse",1); split_case("dense",2); split_case("one pixel",3);
+}
 static pthread_mutex_t gate=PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t condition=PTHREAD_COND_INITIALIZER;
 static int entered,released,result;
@@ -190,7 +239,7 @@ static void jobs(void)
 }
 int main(void)
 {
-    setvbuf(stdout,NULL,_IONBF,0);regions();scrolling();list_scrolling();transients();caret();queued_damage();jobs();
+    setvbuf(stdout,NULL,_IONBF,0);regions();scrolling();list_scrolling();transients();caret();queued_damage();damage_split();jobs();
     puts("PASS F2-98a update regions: clipped present, scroll, hover, transients, caret, bounded overflow, worker ownership");
     return 0;
 }

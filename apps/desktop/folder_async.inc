@@ -87,6 +87,10 @@ static void folder_async_work(void *ctx)
         r=fm_clipboard(m,!a->multi); if (!r) r=fm_clipboard_save(m);
     } else if (command==FA_DRAG_LOAD) {
         r=fm_drag_load(&m->fs,&a->paths,&a->types,&a->count);
+        /* fx-explorerperf round 4: a promise that names its items (a drag out of a compressed folder): they are shown
+         * and evaluated as they are, not files yet (no stat) */
+        int promised=r==-EINPROGRESS && !fm_drag_load_promise(&m->fs,&a->paths,&a->types,&a->count);
+        if (promised) r=0;
         if (!r && a->count!=a->expected) r=-EINVAL;
         if (!r) {
             a->items=calloc(a->count,sizeof(*a->items)); if (!a->items) r=-ENOMEM;
@@ -94,11 +98,13 @@ static void folder_async_work(void *ctx)
                 struct desk_file_item *item=&a->items[i];
                 strcpy(item->path,a->paths[i]); item->volume=fm_volume(item->path);
                 if (item->volume>='A' && item->volume<='Z') item->generation=a->generation[item->volume-'A'];
+                if (promised) { a->item_count++; continue; }
                 r=m->fs.stat_path(m->fs.ctx,item->path,&item->meta); item->known=!r;
                 if (!r) r=item_validate(a->folder,&m->fs,item);
                 if (!r) a->item_count++;
             }
         }
+        if (!r && promised) r=DESK_DRAG_PROMISED;
     } else if (command==FA_DRAG_SAVE) r=fm_drag_save(&m->fs,a->paths,a->types,a->count);
     else if (command==FA_LINK_DROP) {
         struct fm_model *target=calloc(1,sizeof(*target));
@@ -200,7 +206,7 @@ done:
     a->error=r;
     clock_gettime(CLOCK_MONOTONIC,&end);
     uint64_t ns=(uint64_t)(end.tv_sec-begin.tv_sec)*1000000000ull+end.tv_nsec-begin.tv_nsec;
-    if (command!=FA_DRAG_LOAD || r!=-EINPROGRESS)   /* fx-explorerperf round 3: a promise read again each 100 ms is not logged each time */
+    if (command!=FA_DRAG_LOAD || (r!=-EINPROGRESS && r!=DESK_DRAG_PROMISED))   /* fx-explorerperf rounds 3-4: a promise read again each 100 ms is not logged each time */
         fprintf(stderr,"[desktop] storage-result kind=folder command=%d ms=%llu error=%d\n",command,(unsigned long long)(ns/1000000),r);
 }
 static struct folder_action *action_new(struct desktop *d,int command)

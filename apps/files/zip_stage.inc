@@ -25,6 +25,9 @@
  * - a drag begins at once with a pending data object (fm_drag_save_pending): the desktop keeps the drag loading and
  *   reads the object again until the items arrive (fm_drag_publish), so a drop made before the extraction ends is
  *   made, at its release point, when they do; a cancel removes the object (fm_drag_withdraw) and the drag ends.
+ * Round 4 (lead, decisions 2-3, as Windows XP): the drag's object names its items (fm_drag_save_promise), so the drag
+ * is shown at once and nothing is extracted until a drop asks for the data (zip_drag_begin, zip_drag_end); a program
+ * that asks for the promised CF_HDROP itself waits for it (clipboard.c, DESK_CLIP_RENDERING).
  * Record, one stderr line per request:
  *   [files] zip-stage pid=<pid> purpose=<copy|copy-to|drag> items=<n> error=<e> worker_us=<us> files=<n> bytes=<n>
  *           promise=<0|1> shown=<0|1> */
@@ -117,6 +120,28 @@ static uint32_t zip_stage_token(void)
     uint32_t t = ((uint32_t)getpid() << 16) ^ ++counter;
     return t ? t : 1;
 }
+/* The names (and types: 'D' a folder, 'F' a file) of the selected items of the shown compressed folder. */
+static int zip_stage_selection(struct files_app *a, char ***out, char **types, unsigned *count)
+{
+    struct fm_model *m = &a->model;
+    unsigned n = 0;
+    *out = NULL; *count = 0; if (types) *types = NULL;
+    for (unsigned i = 0; i < m->count; i++) n += m->entries[i].selected && m->entries[i].shell;
+    if (!n) return -ENOENT;
+    char **names = calloc(n, sizeof(*names)), *t = types ? calloc(n, 1) : NULL;
+    if (!names || (types && !t)) { free(names); free(t); return -ENOMEM; }
+    unsigned k = 0;
+    for (unsigned i = 0; i < m->count && k < n; i++) {
+        if (!m->entries[i].selected || !m->entries[i].shell) continue;
+        /* a member's entry name is its own name (a path component has no '/', so collect_shell kept it) */
+        if (!(names[k] = strdup(m->entries[i].name))) { for (unsigned x = 0; x < k; x++) free(names[x]); free(names); free(t); return -ENOMEM; }
+        if (t) t[k] = m->entries[i].meta.type == FM_DIR ? 'D' : 'F';
+        k++;
+    }
+    *out = names; *count = k; if (types) *types = t;
+    return 0;
+}
+static int zip_stage_launch(struct files_app *a, int purpose, int button, const char *location, char **names, unsigned count, uint32_t drag_token);
 /* The selected items of the shown compressed folder go to the Temp folder; purpose says where their copies go next.
  * 0, or -errno (-ENOENT: nothing selected; -EBUSY: a request is in flight). */
 static int zip_stage_start(struct files_app *a, int purpose, int button)
@@ -124,25 +149,26 @@ static int zip_stage_start(struct files_app *a, int purpose, int button)
     if (!zip_view(a) || a->loading) return -ENOENT;
     if (!a->zip_stage) return -ENOSYS;
     if (a->zip_stage_job) return -EBUSY;
+    char **names = NULL; unsigned n = 0;
+    int e = zip_stage_selection(a, &names, NULL, &n);
+    if (e) return e;
+    return zip_stage_launch(a, purpose, button, a->model.path, names, n, 0);
+}
+/* names (owned: the job takes them, freed on an error) of the folder `location`; drag_token: round 4, the drag's data
+ * object already written as a promise (fm_drag_save_promise) whose drop asked for the data. */
+static int zip_stage_launch(struct files_app *a, int purpose, int button, const char *location, char **names, unsigned count, uint32_t drag_token)
+{
     struct fm_model *m = &a->model;
-    unsigned n = 0;
-    for (unsigned i = 0; i < m->count; i++) n += m->entries[i].selected && m->entries[i].shell;
-    if (!n) return -ENOENT;
     struct files_zip_stage_job *j = calloc(1, sizeof(*j));
-    if (!j || !(j->names = calloc(n, sizeof(*j->names)))) { free(j); return -ENOMEM; }
-    for (unsigned i = 0; i < m->count && j->count < n; i++) {
-        if (!m->entries[i].selected || !m->entries[i].shell) continue;
-        /* a member's entry name is its own name (a path component has no '/', so collect_shell kept it) */
-        if (!(j->names[j->count] = strdup(m->entries[i].name))) { zip_stage_free(j); return -ENOMEM; }
-        j->count++;
-    }
-    snprintf(j->location, sizeof(j->location), "%s", m->path);
+    if (!j) { for (unsigned i = 0; i < count; i++) free(names[i]); free(names); return -ENOMEM; }
+    j->names = names; j->count = count;
+    snprintf(j->location, sizeof(j->location), "%s", location);
     snprintf(j->temp, sizeof(j->temp), "%s", profile_temp());
     const char *bar = strchr(j->location + 4, '|');
     size_t al = bar ? (size_t)(bar - j->location - 4) : 0;
     if (al < sizeof(j->archive)) { memcpy(j->archive, j->location + 4, al); j->archive[al] = 0; }
     j->fs = m->fs; j->stage = a->zip_stage; j->ui = a->ui; j->purpose = purpose; j->button = button; j->started_ns = job_now();
-    j->token = zip_stage_token();
+    j->token = drag_token ? drag_token : zip_stage_token();
     int rc = pthread_mutex_init(&j->lock, NULL);
     if (rc) { zip_stage_free(j); return -rc; }
     /* round 3: the clipboard or the drag says "these files" at once (delayed rendering); without it (the clipboard is
@@ -151,6 +177,8 @@ static int zip_stage_start(struct files_app *a, int purpose, int button)
         int e = fm_clipboard_promise(m, j->token);
         if (!e) { j->promise = m->clipboard_promise; files_update(a); }
         else fm_operation_result("copy-clipboard-promise", j->location, e);
+    } else if (purpose == ZIP_STAGE_DRAG && drag_token) {
+        j->promise = drag_token;   /* round 4: the drop asked for the data the drag's object promised */
     } else if (purpose == ZIP_STAGE_DRAG && a->drag_begin) {
         int e = fm_drag_save_pending(&m->fs, j->token);
         if (!e && !(e = a->drag_begin(a, button == 2 ? 2 : 1, j->count))) j->promise = j->token;
@@ -167,6 +195,69 @@ static int zip_stage_start(struct files_app *a, int purpose, int button)
     files_update(a);
     zip_stage_progress(a, 0);
     return 0;
+}
+/* round 4 (lead decision 3, as Windows XP's compressed folders): a drag out of a compressed folder begins at once with
+ * its items: the data object is a promise that names them (fm_drag_save_promise: the archive path and the member, as
+ * the drag image and every target show them) and nothing is extracted while the drag moves. The drop asks for the
+ * data (the desktop's DRAG_END with the effect, zip_drag_end: XP's data object extracts in IDataObject::GetData, with
+ * the copy progress dialog); the copies then replace the object (fm_drag_publish) and the target takes them. A drag
+ * that ends without a drop removes the object. */
+static void zip_drag_clear(struct files_app *a, int withdraw)
+{
+    if (withdraw && a->zip_drag_token) (void)fm_drag_withdraw(&a->model.fs, a->zip_drag_token);
+    for (unsigned i = 0; i < a->zip_drag_count; i++) free(a->zip_drag_names[i]);
+    free(a->zip_drag_names); a->zip_drag_names = NULL; a->zip_drag_count = 0; a->zip_drag_token = 0; a->zip_drag_render = 0;
+}
+static int zip_drag_begin(struct files_app *a, int button)
+{
+    if (!zip_view(a) || a->loading || !a->drag_begin) return -ENOENT;
+    if (!a->zip_stage) return -ENOSYS;
+    if (a->zip_stage_job && a->zip_stage_job->purpose == ZIP_STAGE_DRAG) return -EBUSY;   /* the last drop's copies first */
+    zip_drag_clear(a, 1);   /* an earlier drag that never asked for its data */
+    char **names = NULL, *types = NULL; unsigned n = 0;
+    int e = zip_stage_selection(a, &names, &types, &n);
+    if (e) return e;
+    const char *bar = strchr(a->model.path + 4, '|');
+    char **paths = calloc(n, sizeof(*paths));
+    if (!paths || !bar) e = paths ? -EINVAL : -ENOMEM;
+    for (unsigned i = 0; !e && i < n; i++) {
+        /* "<archive>/<folder inside it>/<name>": the item's place as the drag shows it (never opened as a file) */
+        char *v = malloc(FM_PATH); if (!v) { e = -ENOMEM; break; }
+        int w = snprintf(v, FM_PATH, "%.*s/%s%s", (int)(bar - a->model.path - 4), a->model.path + 4, bar + 1, names[i]);
+        if (w < 0 || w >= FM_PATH) { free(v); e = -ENAMETOOLONG; break; }
+        size_t l = strlen(v); if (l > 1 && v[l - 1] == '/') v[l - 1] = 0;
+        paths[i] = v;
+    }
+    uint32_t token = zip_stage_token();
+    if (!e) e = fm_drag_save_promise(&a->model.fs, token, paths, types, n);
+    if (paths) for (unsigned i = 0; i < n; i++) free(paths[i]);
+    free(paths); free(types);
+    if (!e && (e = a->drag_begin(a, button == 2 ? 2 : 1, n))) (void)fm_drag_withdraw(&a->model.fs, token);
+    if (e) { for (unsigned i = 0; i < n; i++) free(names[i]); free(names); fm_operation_result("drag-promise", a->model.path, e); return e; }
+    a->zip_drag_token = token; a->zip_drag_names = names; a->zip_drag_count = n; a->zip_drag_button = button;
+    snprintf(a->zip_drag_location, sizeof(a->zip_drag_location), "%s", a->model.path);
+    a->note[0] = 0;
+    return 0;
+}
+/* The drop asked for the data (or a busy request delayed it): extract, with the copy dialog. 0, or -EBUSY to retry. */
+static int zip_drag_render(struct files_app *a)
+{
+    if (!a->zip_drag_token || !a->zip_drag_render) return 0;
+    if (a->zip_stage_job) return -EBUSY;
+    char **names = a->zip_drag_names; unsigned n = a->zip_drag_count; uint32_t token = a->zip_drag_token;
+    a->zip_drag_names = NULL; a->zip_drag_count = 0; a->zip_drag_token = 0; a->zip_drag_render = 0;
+    int e = zip_stage_launch(a, ZIP_STAGE_DRAG, a->zip_drag_button, a->zip_drag_location, names, n, token);
+    if (e) { (void)fm_drag_withdraw(&a->model.fs, token); fm_operation_result("drag-render", a->zip_drag_location, e); zip_error_box(a, e); }
+    return 0;
+}
+/* files_drag_end: 1 when it was this window's compressed-folder drag (effect 0: no drop, the object goes). */
+static int zip_drag_end(struct files_app *a, unsigned effect)
+{
+    if (!a->zip_drag_token) return 0;
+    if (!(effect & FM_EFFECTS)) { zip_drag_clear(a, 1); return 1; }
+    a->zip_drag_render = 1;
+    if (zip_drag_render(a) == -EBUSY) wake_after(a, ZIP_STAGE_WAIT_NS);   /* after the request in flight (zip_stage_tick) */
+    return 1;
 }
 static const char *zip_stage_purpose(int purpose)
 { return purpose == ZIP_STAGE_COPY ? "copy" : purpose == ZIP_STAGE_COPY_TO ? "copy-to" : "drag"; }
@@ -222,6 +313,9 @@ static void paste_wait_tick(struct files_app *a);
 static void zip_stage_tick(struct files_app *a)
 {
     paste_wait_tick(a);
+    /* round 4: the files were rendered into a clipboard the reader held open; its promise marker goes when it closes */
+    if (a->model.clipboard_finish && fm_clipboard_finish(&a->model) == -EBUSY) wake_after(a, ZIP_STAGE_WAIT_NS);
+    if (a->zip_drag_render && zip_drag_render(a) == -EBUSY) wake_after(a, ZIP_STAGE_WAIT_NS);   /* round 4 */
     struct files_zip_stage_job *j = a->zip_stage_job;
     if (!j) return;
     pthread_mutex_lock(&j->lock); int done = j->done; pthread_mutex_unlock(&j->lock);
@@ -249,6 +343,7 @@ static int zip_stage_dialog_result(struct files_app *a, const struct du_event *e
 /* files_destroy: a request in flight is cancelled and ends before the window's state goes (its partial copy goes). */
 static void zip_stage_stop(struct files_app *a)
 {
+    zip_drag_clear(a, 1);   /* round 4: a drag that never asked for its data */
     struct files_zip_stage_job *j = a->zip_stage_job;
     if (!j) return;
     pthread_mutex_lock(&j->lock); j->cancel = 1; pthread_mutex_unlock(&j->lock);

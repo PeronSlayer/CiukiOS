@@ -150,8 +150,9 @@ static int clip_parse(const uint8_t *b, unsigned n, int client, unsigned fds, st
             if (w->op==DESK_CLIP_DISPLAY_REPLY && (!w->token || !w->flags)) return 0;
             want_fd=!!w->bytes; break;
         case DESK_CLIP_PUT:
-            if (!w->format || w->token || w->count || (w->flags&~3u) || w->flags==3 ||
-                w->bytes>DESK_CLIP_ITEM_MAX || ((w->flags&DESK_CLIP_DELAYED) && w->bytes)) return 0;
+            /* at most one of DELAYED, RENDERED, RENDERING (fx-explorerperf round 4); DELAYED and RENDERING carry no bytes */
+            if (!w->format || w->token || w->count || (w->flags&~7u) || (w->flags&(w->flags-1)) ||
+                w->bytes>DESK_CLIP_ITEM_MAX || ((w->flags&(DESK_CLIP_DELAYED|DESK_CLIP_RENDERING)) && w->bytes)) return 0;
             want_fd=w->bytes ? 1 : 0; break;
         case DESK_CLIP_GET: case DESK_CLIP_NAME:
             if (!w->format || w->flags || w->bytes || w->token || w->count) return 0;
@@ -176,7 +177,9 @@ static int clip_parse(const uint8_t *b, unsigned n, int client, unsigned fds, st
     w->serial=desk_get32(b); w->kind=desk_get32(b+4); w->op=desk_get32(b+8); w->result=(int32_t)desk_get32(b+12);
     w->format=desk_get32(b+16); w->bytes=desk_get32(b+20); w->sequence=desk_get32(b+24); w->token=desk_get32(b+28);
     w->count=desk_get32(b+32);
-    if (w->kind<DESK_CLIP_REPLY || w->kind>DESK_CLIP_DISPLAY_EVENT || w->result>0 || w->result < -4095) return 0;
+    if (w->kind<DESK_CLIP_REPLY || w->kind>DESK_CLIP_WAIT || w->result>0 || w->result < -4095) return 0;
+    if (w->kind==DESK_CLIP_WAIT)   /* fx-explorerperf round 4: the waiting GET's serial and format */
+        return w->serial && w->op==DESK_CLIP_GET && w->format && !w->result && !w->bytes && !w->count && n==36 && !fds;
     if (w->kind==DESK_CLIP_DISPLAY_EVENT) {
         return w->serial && w->token && w->op==DESK_CLIP_DISPLAY && !w->result && !w->count && n==36 &&
             w->format>=0x309 && w->format<=0x30e && w->format!=0x30d && w->bytes<=DESK_CLIP_ITEM_MAX && fds==!!w->bytes;

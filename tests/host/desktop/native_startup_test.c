@@ -96,7 +96,14 @@ int main(void)
     assert(!memcmp(app.ciuki32,du_icon_argb(DU_ICON_CIUKI,32),sizeof(app.ciuki32)));
     uint64_t setup=now();
     du_clip_bind(clipboard,NULL);
+    /* fx-explorerperf round 4: the first paint waits for the first listing, at most the Loading grace
+     * (du_ui.paint_hold): a folder read in time is shown once, with its rows. The listing is held here, so no frame
+     * comes before the grace ends; then the window is painted (its Loading state), before any listing. */
+    assert(ui.paint_hold);
     assert(du_window_turn(&window,now())>0);
+    exchange(client);
+    assert(!desk_redraw(&desktop) && first_frames==0);
+    assert(du_window_turn(&window,ui.paint_hold)>0 && !ui.paint_hold);
     uint64_t rendered=now();
     exchange(client);
     assert(!desk_redraw(&desktop) && first_frames==1);

@@ -141,6 +141,13 @@ encoded bytes, not C-structure layouts. Data use bounded XRGB8888
 surfaces; `desk_clip_dims` computes their geometry.
 
 A delayed GET sends RENDER to the owner and has a two-second deadline.
+fx-explorerperf round 4 (lead decision: a reader of a delayed format waits for its owner, as GetClipboardData with
+WM_RENDERFORMAT and IDataObject::GetData do): an owner that renders asynchronously answers RENDER with a PUT flagged
+`DESK_CLIP_RENDERING` (no bytes, no OPEN). Its GETs then wait with no deadline; the desktop tells each reader once with
+the event `DESK_CLIP_WAIT` (the GET's serial), on which the reader's runtime lifts its own 3 s reply limit (libdeskui,
+Win32 USER, the DOS window, NetSurf). The RENDERED data answers them; a zero-byte RENDERED answer to such a format
+declines it (the format is removed: -ENOENT); the owner's end drops it (-ENOENT). Files' promised CF_HDROP (a copy out
+of a compressed folder) is the user; see `docs/design/files-explorer-performance.md`, round 4.
 Text conversion can request the promised source first, then a promised
 CF_LOCALE, within that same deadline; conversion never reads an unrendered
 locale block. Native self-reads render their promised text/bitmap source
