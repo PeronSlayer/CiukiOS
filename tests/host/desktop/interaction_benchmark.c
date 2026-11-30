@@ -229,9 +229,11 @@ static void report_turns(const char *theme, const char *name, const struct turns
            (unsigned long long)(model / 1000000u), (unsigned long long)(model / 10000u % 100u));
 }
 
+/* fx-integfix11: every caller passes pixel offsets (destinations, 6/3 drag steps, 22-pixel menu rows);
+ * unscaled MouseKeys motion, since fx-mouseaccel scales relative hardware counts. */
 static void motion(struct desktop *d, int dx, int dy)
 {
-    struct ciuki_input_event e = {.type = CIUKI_INPUT_MOTION, .value = dx, .value2 = dy};
+    struct ciuki_input_event e = {.type = CIUKI_INPUT_MOTION, .source = DESK_ACCESS_SOURCE, .value = dx, .value2 = dy};
     desk_input(d, &e);
 }
 static void button(struct desktop *d, int down)

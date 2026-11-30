@@ -57,11 +57,16 @@ class NetworkGapsTests(unittest.TestCase):
         replacements = {"content_fetchers_ciuki.o": "sdk/netsurf/port/fetch_ciuki.c",
                         "frontends_framebuffer_ciuki_chrome.o": "sdk/netsurf/port/chrome.c",
                         "frontends_framebuffer_ciuki_help_fetch.o": "sdk/netsurf/port/help_fetch.c",
-                        "frontends_framebuffer_ciuki_help_embed.o": "sdk/netsurf/port/help_embed.c"}
+                        "frontends_framebuffer_ciuki_help_embed.o": "sdk/netsurf/port/help_embed.c",
+                        # fx-netgaps round 1 added these to the frontend build (sdk/netsurf/build.py S_FRONTEND): a host
+                        # tree prepared from the current recipe has them, so they are replaced like the units above.
+                        "frontends_framebuffer_ciuki_pac.o": "sdk/netsurf/port/pac.c",
+                        "frontends_framebuffer_ciuki_offline_cache.o": "sdk/netsurf/port/offline_cache.c",
+                        "frontends_framebuffer_ciuki_autodial.o": "sdk/netsurf/port/autodial.c"}
         objects = [p for p in sorted((source / "build/Linux-framebuffer").glob("*.o")) if p.name not in replacements]
         if not objects:
             raise RuntimeError("Prepared NetSurf host core required")
-        units = list(replacements.values()) + ["sdk/netsurf/port/"+n+".c" for n in ("pac", "offline_cache", "autodial")] + ["apps/control/dialup.c", "tests/host/netsurf/netgaps_peer.c"]
+        units = list(replacements.values()) + ["apps/control/dialup.c", "tests/host/netsurf/netgaps_peer.c"]
         for unit in units:
             obj = OUT / (Path(unit).stem + ".o")
             run([*flags, "-c", unit, "-o", obj])

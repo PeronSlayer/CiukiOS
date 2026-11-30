@@ -45,6 +45,9 @@ void files_drop(struct files_app *a,int x,int y,int copy) { (void)a;(void)x;(voi
 void files_drag_over(struct files_app *a,uint32_t serial,int phase,int x,int y,unsigned keys) { (void)a;(void)serial;(void)phase;(void)x;(void)y;(void)keys; assert(!"no drag"); }
 void files_drag_drop(struct files_app *a,uint32_t serial,int x,int y,unsigned effect) { (void)a;(void)serial;(void)x;(void)y;(void)effect; assert(!"no drag"); }
 void files_drag_end(struct files_app *a,unsigned effect) { (void)a;(void)effect; assert(!"no drag"); }
+/* fx-cxdeskicons (0315431de): files.c refreshes the desktop icon set on a SHELLSTATE setting change
+ * (app.c); this launch-transport fixture sends none. */
+void files_desktop_icons_changed(struct files_app *a) { (void)a; assert(!"no setting change"); }
 int main(void)
 {
     struct files_main *m=calloc(1,sizeof(*m)); assert(m); m->app.user=m;

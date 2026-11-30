@@ -15,9 +15,12 @@ uint64_t g_tsc_per_ms;
 uint64_t dosvm_perf_clock(void) { return 0; }
 uint64_t dosvm_perf_stamp(void) { return 0; }   /* fx-oplpoll: exit stamps are outside this fixture */
 void dosvm_pit_io_delay(struct dosvm *v, unsigned us) { (void)v; (void)us; } /* ISA access timing is outside this fixture */
+/* fx-dukeirq (bca36f075): the SB16 interrupt output is a level line (dosvm_irq_line); the 8259A model is
+ * outside this fixture, so the line level and the last request are recorded. */
 static unsigned line_irq=99, line_high;   /* the last level request sb_line made */
+static bool title_sb_line;
 void dosvm_irq_line(struct dosvm *v, unsigned irq, unsigned source, bool high)
-{ (void)v; (void)source; line_irq=irq; line_high=high; }
+{ (void)v; (void)source; line_irq=irq; line_high=high; title_sb_line=high; }
 static struct dosvm title_vm;
 #define REQUIRE(c) do { if (!(c)) return __LINE__; } while (0)
 int main(void)
@@ -38,6 +41,7 @@ int main(void)
     sb_ack(v,1);
     REQUIRE(v->audio.cadence_late_acks==1);
     sb_ack(v,1); REQUIRE(v->audio.cadence_late_acks==1);
+    REQUIRE(!title_sb_line);   /* fx-dukeirq: the last acknowledged cause lowers the line */
     dosvm_opl_init(v);
     dosvm_opl_io(v,0,true,0x20);
     REQUIRE(!v->audio.opl_writes);

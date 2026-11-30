@@ -126,6 +126,13 @@ def is5_extract(cab, wanted, root):
         written.append(wanted[key])
     return written
 
+def one_image_flags(source):
+    """ddraw.dll and gdi32.dll each define the MSVC float marker _fltused (ddraw/d3dbridge.c since fx-d3dquery
+    round 2, 9fefc6aa5; gdi32/path.c): separate images in production. These replays link both into one EXE, so
+    gdi32's definition is renamed; compiler references to _fltused resolve to ddraw's (fx-integfix11)."""
+    return ['-D_fltused=gdi32_replay_fltused'] if Path(source).parent.name == 'gdi32' else []
+
+
 class DirectDrawTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -322,7 +329,7 @@ class DirectDrawTests(unittest.TestCase):
             objects = []
             for i, source in enumerate(sources):
                 obj = out/f'{i}.obj'
-                subprocess.run(['clang', *gdi32.FLAGS, '-ffunction-sections', '-fdata-sections',
+                subprocess.run(['clang', *gdi32.FLAGS, '-ffunction-sections', '-fdata-sections', *one_image_flags(source),
                                 '-I'+str(ROOT/'sdk/win32/include'), '-I'+str(ROOT/'src/kernel/include'),
                                 '-c', str(source), '-o', str(obj)], check=True)
                 objects.append(str(obj))
@@ -364,7 +371,7 @@ class DirectDrawTests(unittest.TestCase):
         objects=[]
         for i,source in enumerate(sources):
             obj=out/f'{i}.obj'
-            subprocess.run(['clang',*gdi32.FLAGS,'-ffunction-sections','-fdata-sections',
+            subprocess.run(['clang',*gdi32.FLAGS,'-ffunction-sections','-fdata-sections',*one_image_flags(source),
                             '-I'+str(ROOT/'sdk/win32/include'),'-I'+str(ROOT/'src/kernel/include'),
                             '-c',str(source),'-o',str(obj)],check=True)
             objects.append(str(obj))

@@ -32,6 +32,9 @@ GOLDENS = ROOT / "tests/host/desktop/recycle-goldens.json"
 # fake_vfs.c dates a node 1791700000+slot*60, so dates show 2 minutes earlier (fixture content); filesperf3 (b26f2687c)
 # draws Details columns at fixed Windows 98 widths (long Original Location/Type end in "...", Modified now visible), the
 # change it re-pinned in files-explorer-goldens.json. Reviewed as pin/intermediate/HEAD side-by-side frames.
+# fx-integfix11 (2026-11-29): three frames re-pinned (bin icon menu, both delete confirmations). Bisected to fx-cxdeskicons
+# (0315431de): the desktop list's My Documents row now draws the documents-folder picture (system icon pictures); the
+# 10x7-pixel icon at (192,137) is the only difference, reviewed side by side with the parent revision's frames.
 
 
 class RecycleTests(unittest.TestCase):

@@ -155,7 +155,8 @@ static void assertions(void)
     /* A newer input/frame must retain the earlier unpresented footprint. */
     motion(80); fail_after=-1; redraw();
     assert(!memcmp(lfb,reference,(size_t)d.width*d.height*4));
-    struct ciuki_input_event edge={.type=CIUKI_INPUT_MOTION,.value=1023-d.mouse_x,.value2=767-d.mouse_y};
+    /* fx-integfix11: pixel destination, unscaled MouseKeys motion (fx-mouseaccel scales relative hardware counts). */
+    struct ciuki_input_event edge={.type=CIUKI_INPUT_MOTION,.source=DESK_ACCESS_SOURCE,.value=1023-d.mouse_x,.value2=767-d.mouse_y};
     desk_input(&d,&edge); redraw();
     assert(d.cursor_box.w==(int)arrow->hot_x+1 && d.cursor_box.h==(int)arrow->hot_y+1 &&
            d.frame_stats.damage_px<=cursor_damage);
@@ -195,7 +196,8 @@ static void assertions(void)
     }
     /* Title-button hover adds bounded scene damage, without a full present. */
     struct desk_box close=desk_close_box(&d.clients[0]);
-    struct ciuki_input_event e={.type=CIUKI_INPUT_MOTION,.value=close.x-d.mouse_x,.value2=close.y-d.mouse_y};
+    /* fx-integfix11: pixel destination, unscaled MouseKeys motion (fx-mouseaccel scales relative hardware counts). */
+    struct ciuki_input_event e={.type=CIUKI_INPUT_MOTION,.source=DESK_ACCESS_SOURCE,.value=close.x-d.mouse_x,.value2=close.y-d.mouse_y};
     desk_input(&d,&e); redraw();
     assert(d.frame_stats.scene_px<4096 && d.frame_stats.damage_px<8192);
     assert(!memcmp(lfb,reference,(size_t)d.width*d.height*4));

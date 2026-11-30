@@ -1487,5 +1487,59 @@ def load_tests(loader, tests, pattern):
     return tests
 
 
+# fx-integfix11: the explicit run (with the three sibling modules) takes about 24 minutes on the
+# lane host, beyond the 15-minute bound of one runner command. `--group NAME` runs one part of exactly
+# that suite; the parts are measured to take 2-5 minutes each (build/codex/integfix11-report.md) and
+# every case belongs to exactly one part: a case no group names falls into "rest", so running every
+# group (`--group all-parts` prints the names) runs every case once. Without --group nothing changes.
+GROUPS = {
+    "replay": ("test_files_case_replay", "test_shell_case_replay", "test_shell_case_firmware_input_order",
+               "test_usb_shell_case_replay", "test_ciuknote_case_replay", "test_tasks_case_replay",
+               "test_usb_shell_slow_poll_misses_start"),
+    "launcher": ("test_shell_launcher", "test_dos_launch_descriptors", "test_dosbox_autorun", "test_dosbox_loading",
+                 "test_dosbox_shipped_fullscreen", "test_dosbox_save_quota", "test_dosbox_fullscreen_recovery",
+                 "test_dosbox_network_shortcut", "test_dosbox_dos_mode", "test_dosbox_ciukidos_drive_check",
+                 "test_dosbox_waited", "test_dosbox_waited_directory", "test_dosbox_restart_launch_fields"),
+    "frames": ("test_look_reference_frames", "test_plain_screen_digest_and_shell_portrait",
+               "test_run_dialog_layout_frame", "test_shutdown_dialog_layout_frame", "test_default_desktop_wallpaper",
+               "test_wallpaper_fill"),
+    "control": ("test_control_display_positions", "test_control_display_modes", "test_control_display_async",
+                "test_control_decoder_worker", "test_icon_typeahead_run", "test_native_production_model"),
+    "input": ("test_rclick_input_path", "test_powerdisp_shell", "test_power_policy_model"),
+    "siblings": ("test_interactions_and_frames", "test_text_controls_and_clipboard", "test_generated_shared_geometry",
+                 "test_no_shared_bar_height", "test_render_hits_layering_damage_and_goldens"),
+}
+
+
+def group_of(test):
+    name = test.id().rsplit(".", 1)[-1]
+    return next((group for group, names in GROUPS.items() if name in names), "rest")
+
+
+def explicit_cases():
+    def walk(suite):
+        for item in suite:
+            if isinstance(item, unittest.TestSuite):
+                yield from walk(item)
+            else:
+                yield item
+    loader = unittest.TestLoader()
+    return list(walk(loader.loadTestsFromModule(sys.modules[__name__], pattern=None)))   # load_tests adds the siblings
+
+
 if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "--group":
+        cases = explicit_cases()
+        names = [*GROUPS, "rest"]
+        if sys.argv[2] == "all-parts":
+            for group in names:
+                print(group, sum(group_of(case) == group for case in cases))
+            raise SystemExit(0)
+        if sys.argv[2] not in names:
+            raise SystemExit(f"unknown group {sys.argv[2]!r}; groups: {' '.join(names)}")
+        selected = unittest.TestSuite(case for case in cases if group_of(case) == sys.argv[2])
+        if not selected.countTestCases() and sys.argv[2] != "rest":
+            raise SystemExit(f"group {sys.argv[2]} selects no case")
+        result = unittest.TextTestRunner(verbosity=2).run(selected)
+        raise SystemExit(0 if result.wasSuccessful() else 1)
     unittest.main()

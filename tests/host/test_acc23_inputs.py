@@ -148,6 +148,12 @@ class InputsTests(unittest.TestCase):
         # The supplied scored Ctrl exposure is 46,129 us. A 200 ms host
         # press at 1/4 speed can fit entirely between application samples.
         self.assertEqual(blake_play_inputs(old, 100, 20)[0], 0)
+        # Lead decision (84bb7396c, promoted on image e7c7f2c2; confirmed for fx-integfix11 on 2026-11-29): play
+        # fires in place, because the forward walk ran into a guard that killed the agent while F10 was pressed;
+        # the PCM certification is the acceptance case's digital step below, kept. Every polling interval and
+        # phase samples the first Ctrl hold (250 ms at 1/4 speed) as a new edge; the second falls in the 62-tick
+        # recharge, so it is not counted. The left-button fire (mouse row) adds one more attack.
+        self.assertTrue(any(isinstance(r.get('mouse'), dict) and r['mouse'].get('button') == 'left' for r in play))
         for interval in (60, 100, 160, 200):
             for phase in range(interval):
                 with self.subTest(interval=interval, phase=phase):

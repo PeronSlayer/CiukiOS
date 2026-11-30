@@ -308,7 +308,11 @@ int main(int argc,char **argv) {
                         checked['output']=checked['output'].replace(boot['path'],str(directory/'check-volume.raw'))
                         checks=case['boots'][1]['checks']
                         classified=classify_crash_checker(checked,checks['interrupted_files'],checks['interrupted_patterns'],dirty=False)
-                        self.assertEqual(classified,{'dirty':False,'files':[{'path':'::/F109CUT.BIN','state':'orphan-lfn'}]})
+                        # fx-vcache (fbc4db30b, owner decision 2026-11-27): metadata is written behind and drained in
+                        # dependency order, so the cut leaves the create's directory sector whole (LFN slots with their
+                        # short owner): a declared empty file. Before it the cut left orphaned LFN slots. Both are
+                        # declared interrupted outcomes of mount-crash-reboot (classify_crash_checker); this probe is exact.
+                        self.assertEqual(classified,{'dirty':False,'files':[{'path':'::/F109CUT.BIN','state':'empty-file'}]})
 
 
 class CrashCheckerTests(unittest.TestCase):

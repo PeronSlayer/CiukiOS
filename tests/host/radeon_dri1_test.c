@@ -52,6 +52,8 @@ static const struct xddx_services sv = {.alloc = allocate, .free = release};
 __attribute__((noreturn)) void radeon_forbidden_drm(void)
 { fputs("unexpected DRM/hardware call on DRI refusal\n", stderr); abort(); }
 #define FORBID(name) __asm__(".globl " #name "\n.set " #name ", radeon_forbidden_drm\n")
+/* fx-ddxnouveau (5c9dbd247): the unified server defines libdrm's device/command entry points (xddx/drm.c);
+ * the DDX's calls to them are wrapped at link time (test_radeon_ddx.py) and the wrappers stay forbidden here. */
 FORBID(DRICloseScreen); FORBID(DRIFinishScreenInit); FORBID(DRIGetContext);
 FORBID(DRIGetDeviceInfo); FORBID(DRIGetSAREAPrivate);
 
@@ -59,11 +61,11 @@ FORBID(drmAddBufs); FORBID(drmAddMap); FORBID(drmAgpAcquire);
 FORBID(drmAgpAlloc); FORBID(drmAgpBase); FORBID(drmAgpBind);
 FORBID(drmAgpDeviceId); FORBID(drmAgpEnable); FORBID(drmAgpFree);
 FORBID(drmAgpGetMode); FORBID(drmAgpRelease); FORBID(drmAgpUnbind);
-FORBID(drmAgpVendorId); FORBID(drmClose); FORBID(drmCommandNone);
-FORBID(drmCommandWrite); FORBID(drmCommandWriteRead); FORBID(drmCtlInstHandler);
-FORBID(drmCtlUninstHandler); FORBID(drmFreeVersion); FORBID(drmGetInterruptFromBusID);
-FORBID(drmGetLibVersion); FORBID(drmGetVersion); FORBID(drmMap);
-FORBID(drmMapBufs); FORBID(drmOpen); FORBID(drmScatterGatherAlloc);
+FORBID(drmAgpVendorId); FORBID(__wrap_drmClose); FORBID(__wrap_drmCommandNone);
+FORBID(__wrap_drmCommandWrite); FORBID(__wrap_drmCommandWriteRead); FORBID(drmCtlInstHandler);
+FORBID(drmCtlUninstHandler); FORBID(__wrap_drmFreeVersion); FORBID(drmGetInterruptFromBusID);
+FORBID(__wrap_drmGetLibVersion); FORBID(__wrap_drmGetVersion); FORBID(drmMap);
+FORBID(drmMapBufs); FORBID(__wrap_drmOpen); FORBID(drmScatterGatherAlloc);
 FORBID(drmScatterGatherFree); FORBID(drmUnmap); FORBID(drmUnmapBufs);
 FORBID(RADEONEngineInit); FORBID(RADEONCPGetBuffer); FORBID(RADEONCPFlushIndirect);
 FORBID(RADEONCPStop); FORBID(RADEONCPStart); FORBID(RADEONSelectBuffer);

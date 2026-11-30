@@ -367,14 +367,16 @@ static void case_badblock(void)
     uint64_t hits = medium.bad_hits, reads = medium.reads;
     done = 7; CHECK(!vfs_seek(&table, h, (int64_t)sector * BLOCK, VFS_SEEK_SET, &pos));
     CHECK(vfs_read(&table, h, got, BLOCK, &done) == -FS_EIO && !done);
-    CHECK(medium.bad_hits == hits + 1 && medium.reads == reads + 1); /* not cached; one command per demand */
-    /* Current contract (vfs-storage-contract.md: an issued error is never
-     * retried): a block whose read-ahead run reaches the bad block fails
-     * with it; the run is not split. Report decision 2 proposes reading
-     * the demanded block alone (Linux filemap_read_folio). */
-    reads = medium.reads; done = 7;
-    CHECK(!vfs_seek(&table, h, ((int64_t)sector - 1) * BLOCK, VFS_SEEK_SET, &pos));
-    CHECK(vfs_read(&table, h, got, BLOCK, &done) == -FS_EIO && !done && medium.reads == reads + 1);
+    /* Not cached. fx-ataerr round 2 (docs/design/ata-error-handling.md, Read-ahead and item 14): the
+     * demanded block and its read-ahead go out as one failfast command; after its device error the
+     * demanded block is read alone with the full budget (Linux __bread_slow): two commands per demand. */
+    CHECK(medium.bad_hits == hits + 2 && medium.reads == reads + 2);
+    /* fx-ataerr round 2 decided this file's former "decision 2": a block whose read-ahead run reaches
+     * the bad block no longer fails with it. The failfast run fails at the bad block, then the
+     * demanded block is read alone and served (Linux filemap_read_folio / __bread_slow). */
+    reads = medium.reads; hits = medium.bad_hits;
+    CHECK(read_at(h, install, 1, ((uint64_t)sector - 1) * BLOCK, BLOCK));
+    CHECK(medium.reads == reads + 2 && medium.bad_hits == hits + 1);
     /* Runs that end before it, or start after it, read correctly. */
     CHECK(read_at(h, install, 1, ((uint64_t)sector - 64) * BLOCK, 4 * BLOCK));
     CHECK(read_at(h, install, 1, ((uint64_t)sector + 1) * BLOCK, 3 * BLOCK));
@@ -386,7 +388,7 @@ static void case_badblock(void)
     CHECK(read_at(h, install, 1, ((uint64_t)sector - 1) * BLOCK, 2 * BLOCK));
     CHECK(!vfs_close(&table, h));
     unmount_all();
-    puts("PASS fx-cdread badblock: EIO at the block and for a run reaching it, failure not cached, runs before/after correct, readable once the drive returns it");
+    puts("PASS fx-cdread badblock: EIO at the block, a block whose read-ahead run reaches it read alone (fx-ataerr round 2), failure not cached, runs before/after correct, readable once the drive returns it");
 }
 static void case_aliasing(size_t cache_bytes)
 {
