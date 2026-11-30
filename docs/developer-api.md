@@ -13841,7 +13841,8 @@ PUT: the owner's answer to RENDER; zero bytes declines
 PUT, fx-explorerperf round 4: the owner's answer to RENDER that it renders this delayed format asynchronously (a
 shell data object extracting files when asked, IDataObject::GetData). No bytes; owner only, no OPEN needed (as
 RENDERED). A GET of the format then waits without DESK_CLIP_RENDER_NS until a RENDERED PUT gives the data, a
-zero-byte RENDERED PUT declines it (the format is removed: the GET answers -ENOENT) or the owner goes.
+zero-byte RENDERED PUT declines it (the GET answers -ENOENT; round 6: the format stays listed, as Windows keeps it after a
+WM_RENDERFORMAT that renders nothing, and the next GET asks the owner again) or the owner goes.
 
 ```c
 #define DESK_CLIP_RENDERING 4u
