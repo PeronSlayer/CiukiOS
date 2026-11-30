@@ -1081,9 +1081,11 @@ static void file_drag_tests(void)
     event(CIUKI_INPUT_KEY,DU_KEY_LCTRL,1,0); key(DU_KEY_DOWN); key(DU_KEY_DOWN); key(DU_KEY_SPACE); event(CIUKI_INPUT_KEY,DU_KEY_LCTRL,0,0);
     assert(fm_selected(&app.model,NULL)==4 && app.model.entries[4].selected && !app.model.entries[3].selected);
     puts("PASS fx-19 Files keyboard selection: Ctrl+A, Shift+arrows, Ctrl+arrows, Ctrl+Space");
-    key(DU_KEY_SPACE); assert(fm_selected(&app.model,NULL)==3 && !app.model.entries[4].selected);
+    /* fx-explorerkeys: Space alone is one click on the focused item (RK Appendix G "Select (same as 1 click of mouse
+     * button)"; Keyboard Guide 1.6.1 "selects the current item"; Wine LISTVIEW_KeySelection): it never deselects. */
+    key(DU_KEY_SPACE); assert(fm_selected(&app.model,NULL)==1 && app.model.entries[4].selected);
     assert(app.model.active==4 && app.model.anchor==4);
-    key(DU_KEY_SPACE); assert(fm_selected(&app.model,NULL)==4 && app.model.entries[4].selected);
+    key(DU_KEY_SPACE); assert(fm_selected(&app.model,NULL)==1 && app.model.entries[4].selected);
     /* Ctrl+Shift extends, preserving a disjoint selected item and the anchor. */
     fm_select(&app.model,8,0); fm_select(&app.model,1,2); files_update(&app);
     LIST()->scroll=0; du_list_ensure(LIST(),4);

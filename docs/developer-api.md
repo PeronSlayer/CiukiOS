@@ -17626,6 +17626,15 @@ du_list_positions_changed whenever it writes icon_positions under the same point
 
 ```c
 #define DU_LIST_POSITIONS_INDEX 16u
+```
+
+fx-explorerkeys: the owner says no item has the keyboard focus (a folder just opened, nothing chosen yet): the first
+navigation key goes to the first item (End: the last) instead of moving from item 0, no focus rectangle is drawn
+and Space has no item to select, as a list view whose nFocusedItem is -1 (Wine comctl32 listview.c:
+LISTVIEW_GetNextItem searches from the start for -1, LISTVIEW_KeyDown ignores VK_SPACE without a focused item).
+
+```c
+#define DU_LIST_NO_FOCUS 32u
 
 enum du_kind { DU_LABEL, DU_BUTTON, DU_TOOLBUTTON, DU_EDIT, DU_LISTVIEW, DU_TREE,
                DU_SCROLLBAR, DU_STATUS, DU_SPLITTER, DU_PROGRESS, DU_HEADER, DU_SEPARATOR,
@@ -18516,6 +18525,16 @@ SFVM_BACKGROUNDENUM); the owner clears it when the contents are there; du_window
 
 ```c
 uint64_t paint_hold;
+```
+
+fx-explorerkeys: optional application key filter, run for each key down before the toolkit's own handling
+(open combo list, menus, dialogs, accelerators, Tab, the focused control), as a Windows message loop runs its
+own translation before TranslateAccelerator and DispatchMessage. A nonzero return consumes the key. The
+filter sees the modifiers and composed text in the ui (du_key_char); du_key_replay feeds a held key back.
+
+```c
+int (*key_filter)(struct du_ui *, unsigned code, void *);
+    void *key_filter_ctx;
 };
 static inline void du_wake(struct du_ui *u)
 { if (u && u->wake) u->wake(u->wake_ctx); }
@@ -18614,6 +18633,14 @@ window glue's DESK_SCROLL.
 ```c
 void du_scroll(struct du_ui *, struct du_rect, int dx, int dy);
 void du_input(struct du_ui *, const struct ciuki_input_event *);
+```
+
+fx-explorerkeys: dispatch one key down again with the modifiers, AltGr state and composed text it had when it was
+pressed (an application that held keys while it was busy, as Windows keeps them queued); code 0 with text is a
+committed character. The ui's current modifier and text state are restored afterwards.
+
+```c
+void du_key_replay(struct du_ui *, unsigned code, unsigned modifiers, int altgr, const unsigned *text, unsigned count);
 void du_window_focus(struct du_ui *, int focused);
 void du_release(struct du_ui *);
 unsigned du_key_char(const struct du_ui *, unsigned code);

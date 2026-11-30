@@ -84,7 +84,7 @@ FILES_FRAMES = {'files-about.xrgb': 'ff7ac92c1a44bb3fea224018a7223508daeb28c9e25
  'files-band-details.xrgb': '0115520e1d9ad0f03a35c35f1f1945a6407ddbba5430dcca61eb1f75e555c95a',
  'files-band-icons.xrgb': 'c0cce78d6805d8d00867de099973048abd425c52064af5bb3957e252de88c06c',
  'files-band-list.xrgb': 'd63b2c0d39440132f2f16f2b0dd12dd697e94289ec4d7abf820ac47188f96836',
- 'files-c-drive.xrgb': '49b1fd5a95ac40c606c03836021663795d835ccea59ebc51a556bc566632656f',
+ 'files-c-drive.xrgb': '4e71506e23daf6e3fedf4aa9473f4f733170c0450c5da794cdbbb2cc0f2cfe52',
  'files-computer.xrgb': '5119817d6d2b9c0b319f2d5208cb192e7cad44dc488b64df17421a869ccdeaea',
  'files-confirm-delete.xrgb': 'b74917f40b760987cce4b16e0fd043cd406688a5bc6d7560728fd97c108c9d58',
  'files-context-background.xrgb': '7eb92a0daafd74bfe3594c11d2cc9c90a2b6fb46619c64cf46a57b542ed1e1c5',
@@ -96,23 +96,23 @@ FILES_FRAMES = {'files-about.xrgb': 'ff7ac92c1a44bb3fea224018a7223508daeb28c9e25
  'files-cp4-copied.xrgb': 'c4866676fe1ee1c70cd3ddcba72d8e5f58ead17173aef1b5d6d9a9d50f5899e7',
  'files-cp5-deleted.xrgb': 'e1f9e19b799a7c46a10fb1f18b00207b0b6464edd4c41102e5d15b5dce9c8d2b',
  'files-drop-target.xrgb': 'a5bb4dc8b77161841876e5e0fa2df814247955f99f8e96075d5211b440f22ba8',
- 'files-empty-cd-computer.xrgb': '1c28e69c34809120dc35e4e0a533b1869701b3a2567a115a7fcbb0642a7dbd46',
- 'files-empty-cd-insert.xrgb': 'fb91c051d8df578ce5bf1eb39b7d92789da15116f7cab8cfb61d94eab7afaf08',
+ 'files-empty-cd-computer.xrgb': '2447d698a586b45ff0e5dd3752590890d55b24cc1eb6970a75d9a492b3ae7c5e',
+ 'files-empty-cd-insert.xrgb': '63f4b48184810be51c828b110723f03d914e269f458cd7d45969f18f6305cc3e',
  'files-help.xrgb': 'e51e7f0610ef23a0186fd0cfe91bb62bfcf3f710dbec74b4c82ff20614c41590',
  'files-menu-file.xrgb': 'cae8426040eeb59a5c6a003bab75ae0bdaafdc21a3c97dbbabccc446038765a4',
  'files-menu-view.xrgb': '571d53807e3773c1c9a050efa1a9fb434dd58cd5694343869f3f9bada561f76f',
  'files-multi-select.xrgb': 'ed28274de21392e78459a8f909e0befe9ae220f62c433ee18b280b60044ce398',
- 'files-programs-icons.xrgb': 'b883a25663ce76a85d9583888a1dc67de0f8b72c1a729f380ef06bf812ca9156',
+ 'files-programs-icons.xrgb': '833d063cd06a081b0dcda1e495107bbee54f2e259542ddbd2c13e335224f0278',
  'files-properties.xrgb': '2f58c9f6282aa92244f5592de8b485c9149da912701238d3f58b741341527841',
  'files-rename-error.xrgb': '95ddb195e66ac67c750b20ff5be3f7aafa7acc26e965b6572876fc6342e2a911',
  'files-replace-prompt.xrgb': '3ada5fd5aa792d81d98de6d4642665526357a710b2e238bea6861113650e47ac',
- 'files-root-details.xrgb': '36b88d583bd3b5be47dd199637728cebccb5f2354da27349239d4931fd42bcc5',
+ 'files-root-details.xrgb': '2d9ff034b45fd0665ca8141cfa2cdc2a742120424e4182b6a519fe84bbdd9adb',
  'files-small-icons.xrgb': 'dcc18049e7f751688ade2fe33653c215f4e4ff2716373ca0557bfde644d80ef9',
  'files-sort-size-desc.xrgb': '70a8300564af0ea8834c5d8213994bda3888eb7c500d5befa79da7317138f336',
  'files-system-details.xrgb': '876e0129b3a62b39741017b0705893c268dbe9d27de63060c4a8ead52877c20d',
  'files-system-icons.xrgb': '886681515f6786bdcd82d6af20304592406ff4cfb44af632a56aa1365c822d70',
  'files-thumbnails-band.xrgb': 'e8faac47e501128a356a1a94ec8ec897ef09389995860e99806e3015d9cab8b2',
- 'files-thumbnails-pending.xrgb': 'c96d93c99a8aded466a702bfc5dc8e15032188cf9ee909e7afe9973277a3e7c1',
+ 'files-thumbnails-pending.xrgb': '0526afaea4564def856c00cdc8bf674d97a30a9af218e6d99e44d9772ea05dc9',
  'files-thumbnails-ready.xrgb': '4e24db9be54ff89d71fd8e84a1f559c38dc755196677506211b087ebfef9edb2',
  'files-tree.xrgb': '835201da998880fcb75398914da1ef84b7c2d897047cc303819a197181b8bb27'}
 
@@ -150,22 +150,22 @@ G6_FRAMES = {'fx-areafix-life2-program-page.xrgb': '365a016afcb226164c201b082c0f
 
 # fx-files-nav: keyboard/mouse popup and warning frames, inspected before pinning.
 # fx-pins46: reviewed against dd6a10f74; fx-accountsui fits Details data columns.
-NAVIGATION_FRAMES = {'navigation-arrange.xrgb': 'acb24b3cdb649eb5f2ab7eda38b3a5c0cc0e6fb72b7a51facfaa95edf0979aa6',
- 'navigation-back-history.xrgb': '98dfaa4ffd41a998b818471307f02a2dea52aa30dfe573776f2cccc4fb209d7b',
+NAVIGATION_FRAMES = {'navigation-arrange.xrgb': 'd1c8581515462c90f7692ddc234d3b9c0634ebeccce1dc61197bc5b6f4ebba9d',
+ 'navigation-back-history.xrgb': '248a5f119a52bf8ca77eeffd9b03216ad6a4b2272bbfe1aba5ee58de86ef14cc',
  'navigation-completion.xrgb': '4e4e75cfa4c5cfd4f7c317d5d455ab2edd6df8fbce71254e7f94eec007634a5f',
  'navigation-extension-warning.xrgb': 'e2cd4175787933b270800df56be50ea84a65c4a006542e04cff481856f73f67c',
  'navigation-manual-icons.xrgb': 'a7d9ff8e8c57d8e7e9d415cb2bc0451c8284167dd73cc85e6a0809e09d897064',
  'surface-cancel-expansion.xrgb': 'ce0cda2987d13c832861193a7750d2354ef2001a3ec39189397105ee750cd5c7',
  'surface-computer-icons.xrgb': 'a6ce2b6ff7ea7e53849184a77ff6fadb748aa1ab683b2e345289d3705c874756',
- 'surface-computer.xrgb': '5ab01b24b180d8e9ce794657d10f5cb89e3d386d49a77e78a135794cd31ea55f',
+ 'surface-computer.xrgb': 'cec0f9dc7b461be7b5e36ac4c36f96282503b5f8b8581244f283319d8d7819f1',
  'surface-expand-all.xrgb': '43ec5a22d9326be5e21b224291b2f365b952f0c1a228ac356341588050ce8c0d',
  'surface-expansion-pending.xrgb': 'ce0cda2987d13c832861193a7750d2354ef2001a3ec39189397105ee750cd5c7',
  'surface-expansion-resize.xrgb': '390da3515298258cc413d6a2da9d18ad4c1c2bfd51180eaa752aed6d097c3b34',
- 'surface-explore.xrgb': '9300dbf1e719f2c4bc8f974387e84f734440a3e6bab90d999ec6771b9d033e4f',
+ 'surface-explore.xrgb': '6433eec72c019a70437f4c3a3db30a9e770c52460edaf8cfd9b8ef124b9a0b61',
  'surface-explorer-bar.xrgb': '80ccb17b3ca7e6476a27aa2ee9c526705ab02d87cc2a712a0232b5e5a23ec34e',
  'surface-favorites.xrgb': 'b4557e1016194551058915d17978a716caed2e6361851d1263baed9cfc02796a',
  'surface-hidden-bars.xrgb': '41f71b939060cea23b80fffaf6cfd63756646bea1505c5665f0a5a85038be04e',
- 'surface-open.xrgb': '36c8fdff19d71e874b8bf668294f1ad8ecbe40e1a2b3ccb98bcfc4460799752f'}
+ 'surface-open.xrgb': '73e2a7dbf65b6ac8c730b18768d339edf73ab6a819301384da431a4563478b1e'}
 
 
 def assert_pins(test, actual, pinned, label):
