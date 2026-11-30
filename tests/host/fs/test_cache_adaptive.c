@@ -9,6 +9,7 @@ const struct system_perf *system_performance(void) { return &g30_performance; }
 #include <ciuki/ledger.h>
 #include <ciuki/reclaim.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <assert.h>
 #include <stdatomic.h>
 #define MIB (1024u*1024u)
@@ -455,26 +456,47 @@ static void vfs_close_retirement(const char *path) {
     CHECK(!blk_request_pool_host_cleanup());
     puts("PASS C4 VFS final close waits for issued retirement with namespace available to unrelated operations");
 }
+/* Mirror of cache.c bucket(), used only to choose colliding sectors; every
+ * hashed block is checked against the real chain it sits on. */
+static uint32_t c4_bucket(uint32_t mask,const struct blkdev *d,uint64_t lba) {
+    uint64_t run=lba>>7;
+    uint32_t mix=((uint32_t)run^(uint32_t)(run>>32)^(uint32_t)((uintptr_t)d>>4))*0x9e3779b1u;
+    return ((uint32_t)lba^(mix>>7<<7)^(mix>>16))&mask;
+}
 static void global_reclaim_hook(void) {
     struct block_cache c; struct disk m; struct cache_stream stream={0};
     init_disk(&m); CHECK(!cache_init(&c,8*MIB) && !cache_adaptive_enable(&c,28672));
-    /* fx-launch: the index is sized to the cache, so a 256-sector stride now
-     * gives chains of one or two. A stride of 1/32 of the buckets rebuilds the
-     * F1 geometry this case was written for (256 chains of about 60): the
-     * scanner's bounded continuation must still handle long removals. */
-    const uint64_t stride=cache_hash_buckets(&c)/32;
-    CHECK(stride>=512 && !(stride&(stride-1)));
-    m.dev.capacity=stride*(c.data_pages+1)+65536;
+    /* fx-launch sized the index to the cache, and the hash mixes the device
+     * address and the 64 KiB run into every bucket: a fixed stride now gives
+     * thousands of chains of one to six, so whether the bounded continuation
+     * ever paused inside a chain depended on the device's stack address
+     * (fx-integfix11: wrote_during_trim stayed false about one run in ten,
+     * with or without that lane's cache change). Choose 8-sector runs whose sectors hash into
+     * 32 groups of 8 buckets: the F1 geometry this case was written for
+     * (256 chains of about 64), for any device address. */
+    const uint32_t mask=cache_hash_buckets(&c)-1, pages=c.data_pages;
+    CHECK(mask>=16383 && !((mask+1)&mask));
+    uint64_t *base=calloc(pages,sizeof(*base)); CHECK(base);
+    uint32_t groups[32]; unsigned ngroups=0, found=0;
+    for (uint64_t lba=1u<<20; found<pages; lba+=128) {
+        uint32_t g=c4_bucket(mask,&m.dev,lba)>>3; unsigned k=0;
+        while (k<ngroups && groups[k]!=g) k++;
+        if (k==ngroups) { if (ngroups==32) continue; groups[ngroups++]=g; }
+        base[found++]=lba;
+    }
+    m.dev.capacity=base[pages-1]+65536;
     uint8_t bytes[4096];
-    for (unsigned i=0;i<c.data_pages-6;i++) CHECK(!cache_read_run(&c,&m.dev,i*stride,8,bytes));
+    for (unsigned i=0;i<pages-6;i++) CHECK(!cache_read_run(&c,&m.dev,base[i],8,bytes));
+    CHECK(c.data_pages==pages);
     stream_read(&c,&m,&stream,64*1024,4096); stream_read(&c,&m,&stream,64*1024+4096,4096);
     CHECK(cache_prefetch_tick(&c) && c.speculative_bytes==16384);
     void *dirty_page=0,*pin_page=0,*busy_page=0,*clean_page=0;
-    CHECK(!cache_write(&c,&m.dev,(c.data_pages-10)*stride,bytes));
-    struct cache_block *dirty=block(&c,&m.dev,(c.data_pages-10)*stride,&dirty_page);
-    struct cache_block *pin=block(&c,&m.dev,(c.data_pages-20)*stride,&pin_page);
-    struct cache_block *busy=block(&c,&m.dev,(c.data_pages-30)*stride,&busy_page);
-    struct cache_block *clean_block=block(&c,&m.dev,(c.data_pages-40)*stride,&clean_page);
+    CHECK(c.data_pages==pages);
+    CHECK(!cache_write(&c,&m.dev,base[pages-10],bytes));
+    struct cache_block *dirty=block(&c,&m.dev,base[pages-10],&dirty_page);
+    struct cache_block *pin=block(&c,&m.dev,base[pages-20],&pin_page);
+    struct cache_block *busy=block(&c,&m.dev,base[pages-30],&busy_page);
+    struct cache_block *clean_block=block(&c,&m.dev,base[pages-40],&clean_page);
     CHECK(dirty && pin && busy && clean_block && clean_page!=c.inline_page.data);
     pinned=(uint32_t)((uintptr_t)pin_page>>12); busy->busy=true;
     /* Reverse valid bucket chains to model the adverse insertion order;
@@ -484,9 +506,17 @@ static void global_reclaim_hook(void) {
         while (at) { struct cache_block *next=at->hash_next; at->hash_next=prev; prev=at; at=next; }
         *head=prev;
     }
+    unsigned longest=0;
+    for (unsigned h=0;h<=mask;h++) {
+        unsigned n=0;
+        for (struct cache_block *at=*cache_hash_bucket(&c,h);at;at=at->hash_next,n++)
+            CHECK(c4_bucket(mask,at->dev,at->lba)==h);
+        if (n>longest) longest=n;
+    }
+    CHECK(longest>32); /* a removal must cross the 32-link continuation bound */
     uint32_t data=c.data_pages,meta=c.meta_pages,reclaimed=0,blocked_dirty=0,blocked_pin=0,inflight=0;
     uint64_t writes=m.writes,commands=m.commands,max_us=0;
-    CHECK(!cache_read(&c,&m.dev,(c.data_pages-40)*stride,bytes) && !cache_read(&c,&m.dev,(c.data_pages-40)*stride,bytes) && m.commands==commands);
+    CHECK(!cache_read(&c,&m.dev,base[pages-40],bytes) && !cache_read(&c,&m.dev,base[pages-40],bytes) && m.commands==commands);
     struct reclaim_result r; bool wrote_during_trim=false;
     pin_transition=true; cache_reclaim_step(&c,true,&r);
     CHECK(r.pinned && !r.reclaimed && c.data_pages==data);
@@ -518,7 +548,7 @@ static void global_reclaim_hook(void) {
     CHECK(c.writeback_pending && max_us<=1000 && wrote_during_trim);
     printf("TRACE M3 C4 hook reclaimed_frames=%u shared_hits=2 physical_count=1 dirty=%u pinned=%u inflight=%u max_step_cpu_us=%llu io_writes=0 concurrent_redirty=retained\n",
         reclaimed,blocked_dirty,blocked_pin,inflight,(unsigned long long)max_us);
-    pinned=0; busy->busy=false; cache_stream_close(&stream); cache_destroy(&c); end_disk(&m);
+    pinned=0; busy->busy=false; cache_stream_close(&stream); cache_destroy(&c); end_disk(&m); free(base);
 }
 static void performance_settings(void)
 {
