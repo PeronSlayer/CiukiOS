@@ -7,6 +7,22 @@
 int files_zip_location(char out[FM_PATH], const char *archive);
 int files_zip_parts(const char *location, char archive[FM_PATH], const char **prefix);
 int files_zip_list(const char *, fm_shell_emit, void *);
+/* fx-explorerperf: the archive's central directory is read once (two sequential reads:
+ * the tail and the directory) into a member tree kept for the process, keyed by the
+ * archive's path, size, modification time and file number; every folder inside it is a
+ * lookup. FILES_ZIP_MEMORY answers from the kept tree only (no stat, no read; for the
+ * UI thread): -EWOULDBLOCK when the archive has not been read. stats (may be NULL)
+ * receives what the call cost: rows emitted, members of the archive, whether the tree
+ * was kept, and the reads, bytes and microseconds of a parse. */
+#define FILES_ZIP_MEMORY 1u
+struct files_zip_stats { unsigned rows, members, reads, cached; uint64_t read_bytes, build_us; };
+int files_zip_list_ex(const char *, fm_shell_emit, void *, unsigned flags, struct files_zip_stats *);
+int files_zip_known(const char *location);   /* 1: the kept tree answers this folder without I/O */
+void files_zip_cache_clear(void);
+/* fx-explorerperf: open one member (zip:<archive>|<member path>) as Windows XP's Compressed
+ * Folders do: it is extracted into "<temp>/Temporary Directory N for <archive name>/<member
+ * path>" and out names that file, for the caller to open with its associated program. */
+int files_zip_open_member(const struct fm_vfs *, const char *member, const char *temp, char out[FM_PATH]);
 /* Destination must not exist. On failure remove only objects created here.
  * Success leaves an ordinary directory from which an installer can be run. */
 int files_zip_extract(const struct fm_vfs *, const char *, const char *);

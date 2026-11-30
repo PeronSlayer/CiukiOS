@@ -520,7 +520,8 @@ struct listing { struct fm_entry *entries; unsigned count, capacity; struct rb_i
                  struct fm_shell_item *shell; unsigned shell_count, shell_capacity;
                  /* fx-bigfolders: fm_model.progress of a plain folder listing; next_progress: the count of the next call */
                  int (*progress)(void *, const char *, const struct fm_entry *, unsigned, const struct rb_item *); void *progress_ctx;
-                 const char *path; unsigned next_progress; };
+                 const char *path; unsigned next_progress;
+                 uint32_t *fold_slots; unsigned fold_mask; };   /* fx-explorerperf: collect_shell's names by folded hash */
 static int rb_list_into(const struct fm_vfs *fs, uint32_t fixed, struct listing *l);
 static int collect(const char *name, const struct fm_meta *meta, void *ctx)
 {
@@ -558,6 +559,31 @@ static int listing(struct fm_vfs *fs, const char *path, struct listing *l)
  * directly and continue to show views as folders. */
 /* fx-explorer: shell namespace items become entries with a record behind
  * them. Names stay unique so refresh and selection keep their identity. */
+/* fx-explorerperf: a hash of a name's characters folded exactly as compare() folds them, so names compare() finds
+ * equal hash alike: a namespace listing (a compressed folder of 4,000 members) finds a repeated name through it
+ * instead of comparing every new item with every earlier one (8 million comparisons for 4,000 items). */
+static uint32_t fold_hash(const char *s)
+{
+    uint32_t h = 2166136261u; size_t i = 0;
+    while (s[i]) {
+        unsigned char b = (unsigned char)s[i]; unsigned c;
+        if (b < 0x80) { c = b >= 'A' && b <= 'Z' ? b + 32u : b; i++; }
+        else c = ciuki_match_fold(ciuki_match_next(s, &i));
+        h = (h ^ c) * 16777619u;
+    }
+    return h;
+}
+static int fold_slots_grow(struct listing *l)
+{
+    unsigned cap = l->fold_mask ? (l->fold_mask + 1) * 2 : 256;
+    uint32_t *slots = calloc(cap, sizeof(*slots)); if (!slots) return -ENOMEM;
+    for (unsigned i = 0; i < l->count; i++) {
+        unsigned at = fold_hash(l->entries[i].name) & (cap - 1);
+        while (slots[at]) at = (at + 1) & (cap - 1);
+        slots[at] = i + 1;
+    }
+    free(l->fold_slots); l->fold_slots = slots; l->fold_mask = cap - 1; return 0;
+}
 static int collect_shell(void *ctx, const struct fm_shell_item *item)
 {
     struct listing *l = ctx;
@@ -566,7 +592,12 @@ static int collect_shell(void *ctx, const struct fm_shell_item *item)
      * Remove Programs", "Generic / Text Only"); rows show item->name. */
     char key[FM_NAME]; snprintf(key, sizeof(key), "%s", item->name);
     for (char *p = key; *p; p++) if (*p == '/') *p = '\\';
-    for (unsigned i = 0; i < l->count; i++) if (!compare(l->entries[i].name, key)) return 0;
+    unsigned hash_at = 0; int hashed = l->count >= 32;
+    if (hashed && (!l->fold_slots || 2u * (l->count + 1) > l->fold_mask + 1) && fold_slots_grow(l)) return -ENOMEM;
+    if (hashed) {
+        for (hash_at = fold_hash(key) & l->fold_mask; l->fold_slots[hash_at]; hash_at = (hash_at + 1) & l->fold_mask)
+            if (!compare(l->entries[l->fold_slots[hash_at] - 1].name, key)) return 0;
+    } else for (unsigned i = 0; i < l->count; i++) if (!compare(l->entries[i].name, key)) return 0;
     if (l->shell_count == l->shell_capacity) {
         unsigned cap = l->shell_capacity ? l->shell_capacity * 2 : 16;
         if (cap > FM_LISTING_MAX) return -E2BIG;
@@ -575,13 +606,16 @@ static int collect_shell(void *ctx, const struct fm_shell_item *item)
         l->shell = p; l->shell_capacity = cap;
     }
     struct fm_meta meta = {.type = item->target[0] || item->folder ? FM_DIR : FM_OTHER};
+    unsigned before = l->count;
     int r = collect(key, &meta, l);
     if (r) return r;
+    if (l->count == before) return 0;   /* "." and ".." are not entries */
+    if (hashed) l->fold_slots[hash_at] = l->count;   /* the entry collect() appended */
     l->shell[l->shell_count] = *item;
     l->entries[l->count - 1].shell = ++l->shell_count;
     return 0;
 }
-static void listing_free(struct listing *l) { fm_entries_free(l->entries); free(l->bin); free(l->shell); memset(l, 0, sizeof(*l)); }
+static void listing_free(struct listing *l) { fm_entries_free(l->entries); free(l->bin); free(l->shell); free(l->fold_slots); memset(l, 0, sizeof(*l)); }
 int fm_is_namespace(const char *path)
 {
     if (!path) return 0;
@@ -611,6 +645,7 @@ static int browser_listing(const struct fm_model *m, struct fm_vfs *fs, const ch
         const struct fm_namespace *ns = &m->namespaces[provider - 1];
         memset(l, 0, sizeof(*l));
         r = ns->list ? ns->list(ns->ctx, path, fs, collect_shell, l) : -ENOSYS;
+        free(l->fold_slots); l->fold_slots = NULL; l->fold_mask = 0;
         if (r) { listing_free(l); return r; }
         if (!augment) { fm_registered_types(l->entries, l->count); return 0; }
         struct listing files;

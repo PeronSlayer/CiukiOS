@@ -241,7 +241,7 @@ static struct result measure(const char *name, void (*op)(void *), void *arg, in
     uint64_t wall = clock_ns(CLOCK_MONOTONIC), worker_wall = 0;
     int shown = 0; unsigned quiet = 0; double first_worker_cpu_us = 0;
     for (unsigned i = 0; i < 4000 && quiet < 3; i++) {
-        int busy = worker_busy() || app.reading || app.navigation_dirty || app.loading_hold;   /* filesperf2: the history save follows the rows */
+        int busy = worker_busy() || app.reading || app.loading_hold;   /* fx-explorerperf: no save follows a visit (the record is written when the window closes) */
         if (busy) { struct timespec t = {0, 200000}; nanosleep(&t, NULL); }
         else if (!worker_wall) worker_wall = clock_ns(CLOCK_MONOTONIC) - wall;
         struct frame f = turn();
@@ -328,7 +328,7 @@ static void op_menu(void *unused)
 static void settle_quiet(void)
 {
     for (unsigned i = 0, quiet = 0; i < 4000 && quiet < 3; i++) {
-        int busy = worker_busy() || app.reading || app.navigation_dirty || app.loading_hold;
+        int busy = worker_busy() || app.reading || app.loading_hold;
         if (busy || icons_busy()) { struct timespec t = {0, 200000}; nanosleep(&t, NULL); }
         struct frame f = turn(); quiet = !busy && !icons_busy() && !f.renders && !f.damages ? quiet + 1 : 0;
     }
@@ -383,7 +383,7 @@ int main(int argc, char **argv)
      * before the first measured click (no user clicks within that millisecond). */
     for (unsigned i = 0, quiet = 0; i < 4000 && quiet < 3; i++) {
         struct timespec t = {0, 500000}; nanosleep(&t, NULL);
-        struct frame f = turn(); quiet = !worker_busy() && !app.reading && !app.navigation_dirty && !f.renders ? quiet + 1 : 0;
+        struct frame f = turn(); quiet = !worker_busy() && !app.reading && !f.renders ? quiet + 1 : 0;
     }
 
     W(&app, W_LIST)->view = DU_DETAILS;

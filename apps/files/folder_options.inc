@@ -86,6 +86,7 @@ static int folder_options_accept(struct files_app *a,int button)
     if ((a->navigation.hidden&FM_HIDE_INFOTIPS)!=tips) { a->navigation.hidden=(a->navigation.hidden&~(unsigned)FM_HIDE_INFOTIPS)|tips; du_tip_hide(a->ui); }
     /* fx-ntfswrite round 4: "Show encrypted or compressed NTFS files in color". */
     a->navigation.hidden=(a->navigation.hidden&~(unsigned)FM_PLAIN_NTFS)|(d->items[28].value ? 0 : FM_PLAIN_NTFS);
+    a->navigation_now=1;   /* fx-explorerperf: settings every window reads are written at once (behind) */
     navigation_changed(a); files_layout(a); scan_submit(a,SCAN_REFRESH,NULL,0);
     d->items[2].disabled=1;
     return button==2;

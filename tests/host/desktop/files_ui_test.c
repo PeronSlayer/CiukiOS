@@ -537,11 +537,13 @@ static void optical_poll_tests(void)
     media_state=(struct ciuki_media_state){.version=CIUKI_MEDIA_VERSION,.size=sizeof(media_state),.removable_mask=(1u<<3)|(1u<<4)};
     media_state.generation[3]=88; media_state.generation[4]=77; media_state.type[3]=CIUKI_MEDIA_OPTICAL; media_state.type[4]=CIUKI_MEDIA_USB;
     assert(!files_setup(&app,&ui,&fake_vfs,FM_COMPUTER));
-    assert(label_calls[3]==1 && key_calls[3]==1 && label_calls[4]==1 && key_calls[4]==1 && space_calls[3]==1);
+    /* fx-explorerperf: the first listing asks no free space; the media scan that follows its rows at once (the first
+     * 1 s poll, moved before the second) reads it and checks the stick's key, as every poll does. */
+    assert(label_calls[3]==1 && key_calls[3]==1 && label_calls[4]==1 && key_calls[4]==2 && space_calls[3]==1);
     struct du_event poll={.type=DU_EV_TICK,.id=2};
     for (unsigned i=0;i<4;i++) files_event(&ui,&poll,&app);
     assert(key_calls[3]==1 && label_calls[3]==1 && space_calls[3]==1);   /* the disc: nothing re-read */
-    assert(key_calls[4]==5 && label_calls[4]==1);                        /* the stick: key checked each tick */
+    assert(key_calls[4]==6 && label_calls[4]==1);                        /* the stick: key checked each tick */
     /* A folder on the disc: its listing is not re-read by the poll. */
     assert(!files_navigate(&app,"/mnt/d")); files_test_wait(&app);
     assert(list_find("SETUP.EXE")>=0);
@@ -1554,7 +1556,7 @@ int main(int argc, char **argv)
     closed = 0;
     /* Alt+F4 closes. */
     /* filesperf: a folder visit leaves its history record unsaved (the save is deferred off the click);
-     * closing writes it first, then the next service pass closes the window. */
+     * fx-explorerperf: the close no longer waits for it (files_destroy writes it after the window has gone). */
     chord(DU_KEY_LALT, DU_KEY_F4);
     for (int i = 0; i < 50 && !closed; i++) { clock_ns += 100000000ull; du_tick(&ui, clock_ns); files_test_wait(&app); }
     assert(closed);

@@ -317,8 +317,9 @@ static void ui_tests(void)
     activate(DETAILS);
     widget(LIST)->columns[1].width=153;
     struct du_event resized_event={.type=DU_EV_CHANGE,.id=LIST,.index=1}; raw_event(&ui,&resized_event,&app);
-    app.close=close_app; assert(!files_close_request(&app));
-    files_test_wait(&app); ui.service(&ui,&app); assert(closed==1);
+    /* fx-explorerperf: the close does not wait for the window's record (history, addresses, views): the window
+     * goes at once and files_destroy writes the record, behind, after it has left the screen. */
+    app.close=close_app; assert(app.navigation_dirty && files_close_request(&app) && !closed);
     files_destroy(&app); start("/Documents"); assert(widget(LIST)->columns[0].width==fit);
     assert(widget(LIST)->columns[1].width==153 && !fm_folder_view(&app.navigation,app.model.path,0)->auto_arrange);
     assert(app.navigation.count && !strcmp(app.navigation.addresses[0],"/Documents"));

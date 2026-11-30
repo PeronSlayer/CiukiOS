@@ -3,15 +3,106 @@
 #include "zip.h"
 #include "../../sdk/libzip/ciukizip.h"
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
+#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/stat.h>
 #include <sys/types.h>
 #include <time.h>
+#include <unistd.h>
 #include "l10n.h"
 
-struct zip_input { FILE *file; uint64_t position; };
+/* fx-explorerperf: the archive is read through a buffered positional input. The first
+ * request reads the tail (APPNOTE.TXT 4.3.16: the end of central directory record,
+ * 22 bytes plus a comment of at most 65,535, and before it the Zip64 locator, 4.3.15,
+ * and record, 4.3.14); the central directory it names is then read with one
+ * sequential request (4.3.6: it ends where those records start). Every central
+ * header minizip asks for afterwards is a copy from memory. Other small reads go
+ * through one window (ZIP_WINDOW bytes, never 64 KiB: the consumer test's fault
+ * injector fails exactly that allocation size, the inflater's buffer); a read of
+ * half a window or more goes straight to the file. */
+#define ZIP_TAIL (0xFFFFu + 22u + 20u + 56u)
+#define ZIP_CD_WHOLE (32u << 20)
+#define ZIP_WINDOW (128u << 10)
+struct zip_input {
+    int fd; uint64_t size;
+    unsigned char *tail, *cd, *win;
+    uint64_t tail_at, cd_at, win_at; size_t tail_len, cd_len, win_len;
+    uint64_t read_bytes; unsigned reads;
+};
+static int input_pread(struct zip_input *s,uint64_t offset,void *buf,size_t len)
+{
+    unsigned char *p=buf; s->reads++;
+    while (len) {
+        if (offset>(uint64_t)INT64_MAX) return -1;
+        ssize_t got=pread(s->fd,p,len,(off_t)offset);
+        if (got<0 && errno==EINTR) continue;
+        if (got<=0) return -1;
+        p+=got; len-=(size_t)got; offset+=(uint64_t)got; s->read_bytes+=(uint64_t)got;
+    }
+    return 0;
+}
+static int input_has(const unsigned char *b,uint64_t at,size_t n,uint64_t offset,size_t len)
+{ return b && offset>=at && len<=n && offset-at<=(uint64_t)(n-len); }
+static int zip_read(void *ctx,uint64_t offset,void *buf,size_t len)
+{
+    struct zip_input *s=ctx;
+    if (offset>s->size || len>s->size-offset) return -1;
+    if (input_has(s->cd,s->cd_at,s->cd_len,offset,len)) { memcpy(buf,s->cd+(offset-s->cd_at),len); return 0; }
+    if (input_has(s->tail,s->tail_at,s->tail_len,offset,len)) { memcpy(buf,s->tail+(offset-s->tail_at),len); return 0; }
+    if (input_has(s->win,s->win_at,s->win_len,offset,len)) { memcpy(buf,s->win+(offset-s->win_at),len); return 0; }
+    if (len>=ZIP_WINDOW/2) return input_pread(s,offset,buf,len);
+    if (!s->win && !(s->win=malloc(ZIP_WINDOW))) return input_pread(s,offset,buf,len);
+    size_t n=s->size-offset<ZIP_WINDOW ? (size_t)(s->size-offset) : ZIP_WINDOW;
+    s->win_len=0;
+    if (input_pread(s,offset,s->win,n)) return -1;
+    s->win_at=offset; s->win_len=n; memcpy(buf,s->win,len); return 0;
+}
+static uint64_t zip_le(const unsigned char *p,unsigned n) { uint64_t v=0; while (n--) v=v<<8|p[n]; return v; }
+static void input_prefetch(struct zip_input *s)
+{
+    size_t n=s->size<ZIP_TAIL ? (size_t)s->size : ZIP_TAIL;
+    if (n<22 || !(s->tail=malloc(n))) return;
+    if (input_pread(s,s->size-n,s->tail,n)) { free(s->tail); s->tail=NULL; return; }
+    s->tail_at=s->size-n; s->tail_len=n;
+    const unsigned char *b=s->tail; size_t i=n-22+1; int found=0;
+    while (!found && i-- > 0) found=b[i]=='P' && b[i+1]=='K' && b[i+2]==5 && b[i+3]==6 && zip_le(b+i+20,2)<=n-i-22;
+    if (!found) return;   /* minizip reports the archive as invalid */
+    uint64_t end=s->tail_at+i, cd_size=zip_le(b+i+12,4);
+    if (i>=20 && b[i-20]=='P' && b[i-19]=='K' && b[i-18]==6 && b[i-17]==7) {
+        /* The Zip64 record ends where its locator starts; its size field leaves out the leading 12 bytes. */
+        uint64_t locator=s->tail_at+i-20; int record=0; size_t k=i>=20+56 ? i-20-56+1 : 0;
+        while (!record && k-- > 0)
+            record=b[k]=='P' && b[k+1]=='K' && b[k+2]==6 && b[k+3]==6 && s->tail_at+k+12+zip_le(b+k+4,8)==locator;
+        if (!record) return;   /* outside the tail: minizip's reads go through the window */
+        end=s->tail_at+k; cd_size=zip_le(b+k+40,8);
+    } else if (cd_size==0xFFFFFFFFu) return;
+    if (!cd_size || cd_size>end || cd_size>ZIP_CD_WHOLE) return;
+    uint64_t at=end-cd_size;
+    if (at>=s->tail_at) return;   /* already read with the tail */
+    if (!(s->cd=malloc((size_t)cd_size))) return;
+    if (input_pread(s,at,s->cd,(size_t)cd_size)) { free(s->cd); s->cd=NULL; return; }
+    s->cd_at=at; s->cd_len=(size_t)cd_size;
+}
+static void input_close(struct zip_input *s)
+{
+    if (s->fd>=0) close(s->fd);
+    free(s->tail); free(s->cd); free(s->win);
+    s->fd=-1; s->tail=s->cd=s->win=NULL; s->tail_len=s->cd_len=s->win_len=0;
+}
+static int input_open(struct zip_input *s,const char *path,struct stat *st)
+{
+    memset(s,0,sizeof(*s)); s->fd=-1;
+    int fd=open(path,O_RDONLY); if (fd<0) return -errno;
+    if (fstat(fd,st)) { int error=errno ? -errno : -EIO; close(fd); return error; }
+    if (S_ISDIR(st->st_mode)) { close(fd); return -EISDIR; }
+    s->fd=fd; s->size=st->st_size>0 ? (uint64_t)st->st_size : 0;
+    input_prefetch(s);
+    return 0;
+}
 struct zip_member { char *name; uint64_t size; int64_t mtime; int directory; };
 struct zip_archive {
     struct zip_input input;
@@ -19,14 +110,6 @@ struct zip_archive {
     struct zip_member *members;
     unsigned count;
 };
-static int zip_read(void *ctx, uint64_t offset, void *buf, size_t len)
-{
-    struct zip_input *s=ctx;
-    if (offset>INT64_MAX || len>(uint64_t)INT64_MAX-offset) return -1;
-    if (offset!=s->position && fseeko(s->file,(off_t)offset,SEEK_SET)) return -1;
-    size_t got=fread(buf,1,len,s->file); s->position=offset+got;
-    return got==len ? 0 : -1;
-}
 static int zip_error(int code)
 {
     switch (code) {
@@ -91,7 +174,7 @@ int files_zip_parts(const char *location,char archive[FM_PATH],const char **pref
 static void zip_close(struct zip_archive *a)
 {
     ciukizip_close(a->zip);
-    if (a->input.file) fclose(a->input.file);
+    input_close(&a->input);
     for (unsigned i=0;i<a->count;i++) free(a->members[i].name);
     free(a->members); memset(a,0,sizeof(*a));
 }
@@ -99,15 +182,11 @@ static int zip_order(const void *lhs,const void *rhs)
 { return strcasecmp(((const struct zip_member *)lhs)->name,((const struct zip_member *)rhs)->name); }
 static int zip_open(struct zip_archive *a,const char *path)
 {
-    memset(a,0,sizeof(*a));
-    a->input.file=fopen(path,"rb"); if (!a->input.file) return -errno;
-    int error=0;
-    if (fseeko(a->input.file,0,SEEK_END)) error=errno ? -errno : -EIO;
-    off_t size=error ? -1 : ftello(a->input.file);
-    if (!error && size<0) error=errno ? -errno : -EIO;
-    if (!error && fseeko(a->input.file,0,SEEK_SET)) error=errno ? -errno : -EIO;
-    ciukizip_source source={zip_read,&a->input,size<0 ? 0 : (uint64_t)size};
-    if (!error) error=zip_error(ciukizip_open(&a->zip,&source,NULL));
+    memset(a,0,sizeof(*a)); a->input.fd=-1;
+    struct stat st; int error=input_open(&a->input,path,&st);
+    if (error) return error;
+    ciukizip_source source={zip_read,&a->input,a->input.size};
+    error=zip_error(ciukizip_open(&a->zip,&source,NULL));
     uint64_t count=0;
     if (!error) error=zip_error(ciukizip_entry_count(a->zip,&count));
     if (!error && (count>UINT_MAX || count>SIZE_MAX/sizeof(*a->members))) error=-ENOMEM;
@@ -161,40 +240,324 @@ static int zip_open(struct zip_archive *a,const char *path)
     if (error) zip_close(a);
     return error;
 }
-int files_zip_list(const char *location,fm_shell_emit emit,void *ctx)
+/* ---- fx-explorerperf: the member index, kept per process ----
+ * Windows Me/XP's Compressed Folders show an archive as folders (KB 306531); every
+ * folder of the archive is shown from one parse of its central directory. The index
+ * is a tree of the members' path components (implied folders included), each folder's
+ * children sorted case-insensitively (ASCII, the comparison Files' refusals always
+ * used), kept for the life of the window's process and keyed by the archive's path,
+ * size, modification time and file number: a folder inside the archive is a lookup,
+ * not a parse, and a changed archive is read again. Refusals (unsafe names, encrypted
+ * or unsupported members, conflicting names, a damaged directory) are kept the same
+ * way, so a refused archive is not parsed again on every click either. */
+struct zip_node {
+    uint32_t name, parent, kids, count;   /* component in the pool; children kids[kids..kids+count) */
+    uint32_t member;                      /* central directory ordinal + 1; 0: a folder implied by deeper names */
+    uint32_t dos_date;
+    uint64_t size;
+    uint8_t directory;
+};
+struct zip_index {
+    char path[FM_PATH]; uint64_t size, ino; int64_t mtime, ctime;
+    int error; unsigned refs, detached; uint64_t used;
+    struct zip_node *nodes; unsigned count, capacity;
+    uint32_t *kids;
+    char *pool; size_t pool_used, pool_capacity;
+    unsigned members, reads; uint64_t read_bytes, build_us;
+};
+#define ZIP_CACHE_SLOTS 8
+#define ZIP_CACHE_BYTES (32u << 20)
+static pthread_mutex_t zip_cache_lock=PTHREAD_MUTEX_INITIALIZER;
+static struct zip_index *zip_cache[ZIP_CACHE_SLOTS];
+static uint64_t zip_cache_clock;
+static uint64_t zip_now_us(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC,&t); return (uint64_t)t.tv_sec*1000000ull+(uint64_t)t.tv_nsec/1000u; }
+static unsigned fold(unsigned c) { return c>='A' && c<='Z' ? c+32 : c; }
+/* a (NUL-terminated) against b[0..n) */
+static int fold_cmp_n(const char *a,const char *b,size_t n)
+{
+    for (size_t i=0;i<n;i++) {
+        unsigned x=fold((unsigned char)a[i]), y=fold((unsigned char)b[i]);
+        if (!a[i]) return -1;
+        if (x!=y) return x<y ? -1 : 1;
+    }
+    return a[n] ? 1 : 0;
+}
+static size_t index_bytes(const struct zip_index *x)
+{ return sizeof(*x)+(size_t)x->capacity*sizeof(*x->nodes)+(size_t)x->count*sizeof(*x->kids)+x->pool_capacity; }
+static void index_free(struct zip_index *x)
+{ if (x) { free(x->nodes); free(x->kids); free(x->pool); free(x); } }
+static const char *node_name(const struct zip_index *x,uint32_t n) { return x->pool+x->nodes[n].name; }
+
+struct zip_build { struct zip_index *x; uint32_t *slots; unsigned mask; int conflict; };
+static uint32_t build_hash(uint32_t parent,const char *s,size_t n)
+{
+    uint32_t h=2166136261u^parent*0x9e3779b9u;
+    for (size_t i=0;i<n;i++) h=(h^fold((unsigned char)s[i]))*16777619u;
+    return h;
+}
+static int build_grow(struct zip_build *b)
+{
+    unsigned cap=b->mask ? (b->mask+1)*2 : 1024;
+    uint32_t *slots=calloc(cap,sizeof(*slots)); if (!slots) return -ENOMEM;
+    for (unsigned i=0;b->mask && i<=b->mask;i++) if (b->slots[i]) {
+        const struct zip_node *n=&b->x->nodes[b->slots[i]-1]; const char *name=b->x->pool+n->name;
+        unsigned at=build_hash(n->parent,name,strlen(name))&(cap-1);
+        while (slots[at]) at=(at+1)&(cap-1);
+        slots[at]=b->slots[i];
+    }
+    free(b->slots); b->slots=slots; b->mask=cap-1; return 0;
+}
+/* The child of `parent` named s[0..n) (ASCII case folded), created when missing. */
+static int build_child(struct zip_build *b,uint32_t parent,const char *s,size_t n,uint32_t *out)
+{
+    struct zip_index *x=b->x;
+    if ((x->count+1)*2>b->mask && build_grow(b)) return -ENOMEM;
+    unsigned at=build_hash(parent,s,n)&b->mask;
+    for (;b->slots[at];at=(at+1)&b->mask) {
+        uint32_t k=b->slots[at]-1;
+        if (x->nodes[k].parent==parent && !fold_cmp_n(node_name(x,k),s,n)) { *out=k; return 0; }
+    }
+    if (x->count==UINT32_MAX-1 || n>=FM_PATH) return -ENOMEM;
+    if (x->count==x->capacity) {
+        unsigned cap=x->capacity ? x->capacity*2 : 256;
+        struct zip_node *v=realloc(x->nodes,(size_t)cap*sizeof(*v)); if (!v) return -ENOMEM;
+        x->nodes=v; x->capacity=cap;
+    }
+    if (x->pool_used+n+1>x->pool_capacity) {
+        size_t cap=x->pool_capacity ? x->pool_capacity*2 : 16384;
+        while (cap<x->pool_used+n+1) cap*=2;
+        if (cap>UINT32_MAX) return -ENOMEM;
+        char *v=realloc(x->pool,cap); if (!v) return -ENOMEM;
+        x->pool=v; x->pool_capacity=cap;
+    }
+    uint32_t k=x->count++;
+    x->nodes[k]=(struct zip_node){.name=(uint32_t)x->pool_used,.parent=parent,.directory=1};
+    memcpy(x->pool+x->pool_used,s,n); x->pool[x->pool_used+n]=0; x->pool_used+=n+1;
+    x->nodes[parent].count++;
+    b->slots[at]=k+1; *out=k; return 0;
+}
+/* One member's normalised name (separators '/', no trailing '/'). The checks are those
+ * of the whole-archive reader below: two names equal but for ASCII case, and a file
+ * named as another member's folder, refuse the archive (EPERM). */
+static int build_member(struct zip_build *b,const char *name,int directory,uint64_t size,uint32_t dos,uint32_t ordinal)
+{
+    uint32_t node=0;
+    for (const char *p=name;;) {
+        const char *slash=strchr(p,'/'); size_t n=slash ? (size_t)(slash-p) : strlen(p);
+        uint32_t child; int error=build_child(b,node,p,n,&child); if (error) return error;
+        struct zip_node *c=&b->x->nodes[child];
+        if (slash) {
+            if (c->member && !c->directory) b->conflict=-EPERM;
+            node=child; p=slash+1; continue;
+        }
+        if (c->member || (!directory && c->count)) b->conflict=-EPERM;
+        else { c->member=ordinal+1; c->directory=(uint8_t)!!directory; c->size=size; c->dos_date=dos; }
+        return 0;
+    }
+}
+static int kid_order(const struct zip_index *x,uint32_t l,uint32_t r)
+{ const char *b=node_name(x,r); return fold_cmp_n(node_name(x,l),b,strlen(b)); }
+static void kids_sort(const struct zip_index *x,uint32_t *v,uint32_t *temp,unsigned n)
+{
+    for (unsigned width=1;width<n;width*=2) {
+        for (unsigned lo=0;lo<n;lo+=2*width) {
+            unsigned mid=lo+width<n ? lo+width : n, hi=lo+2*width<n ? lo+2*width : n, i=lo, j=mid, k=lo;
+            while (i<mid && j<hi) temp[k++]=kid_order(x,v[i],v[j])<=0 ? v[i++] : v[j++];
+            while (i<mid) temp[k++]=v[i++];
+            while (j<hi) temp[k++]=v[j++];
+        }
+        memcpy(v,temp,(size_t)n*sizeof(*v));
+    }
+}
+static int build_children(struct zip_index *x)
+{
+    uint32_t total=0;
+    for (unsigned i=0;i<x->count;i++) { x->nodes[i].kids=total; total+=x->nodes[i].count; }
+    x->kids=malloc(((size_t)total+1)*sizeof(*x->kids));
+    uint32_t *fill=calloc((size_t)x->count+1,sizeof(*fill)), *temp=malloc(((size_t)total+1)*sizeof(*temp));
+    if (!x->kids || !fill || !temp) { free(fill); free(temp); return -ENOMEM; }
+    for (unsigned i=1;i<x->count;i++) { uint32_t p=x->nodes[i].parent; x->kids[x->nodes[p].kids+fill[p]++]=i; }
+    for (unsigned i=0;i<x->count;i++) if (x->nodes[i].count>1) kids_sort(x,x->kids+x->nodes[i].kids,temp,x->nodes[i].count);
+    free(fill); free(temp); return 0;
+}
+/* The node at `path` (components separated by '/', an optional trailing '/'); 0 is the root. */
+static int index_lookup(const struct zip_index *x,const char *path,uint32_t *out)
+{
+    uint32_t node=0;
+    for (const char *p=path;*p;) {
+        const char *slash=strchr(p,'/'); size_t n=slash ? (size_t)(slash-p) : strlen(p);
+        if (!n || !x->nodes[node].directory) return -ENOENT;
+        const uint32_t *v=x->kids+x->nodes[node].kids; unsigned lo=0, hi=x->nodes[node].count; int found=0;
+        while (lo<hi) {
+            unsigned mid=lo+(hi-lo)/2; int c=fold_cmp_n(node_name(x,v[mid]),p,n);
+            if (!c) { node=v[mid]; found=1; break; }
+            if (c<0) lo=mid+1; else hi=mid;
+        }
+        if (!found) return -ENOENT;
+        p+=n; if (*p=='/') p++;
+    }
+    *out=node; return 0;
+}
+static int index_build(struct zip_index *x,const char *path)
+{
+    uint64_t t0=zip_now_us();
+    struct zip_input in; struct stat st; ciukizip *zip=NULL;
+    struct zip_build b={x,NULL,0,0};
+    ciukizip_entry *e=malloc(sizeof(*e));
+    int error=e ? input_open(&in,path,&st) : -ENOMEM;
+    if (!e) in.fd=-1;
+    if (!error) {
+        x->size=in.size; x->mtime=(int64_t)st.st_mtime; x->ctime=(int64_t)st.st_ctime; x->ino=(uint64_t)st.st_ino;
+        ciukizip_source source={zip_read,&in,in.size};
+        error=zip_error(ciukizip_open(&zip,&source,NULL));
+    }
+    uint64_t count=0;
+    if (!error) error=zip_error(ciukizip_entry_count(zip,&count));
+    if (!error && count>UINT_MAX) error=-ENOMEM;
+    uint32_t root; if (!error) error=build_child(&b,0,"",0,&root);   /* node 0: the archive's root */
+    if (!error) { x->nodes[0].parent=0; x->nodes[0].count=0; }
+    int rc=error ? CIUKIZIP_E_END : ciukizip_first(zip,e);
+    unsigned seen=0;
+    while (!error && rc==CIUKIZIP_OK) {
+        unsigned type=(e->external_attr>>16)&0170000u;
+        if (type && type!=0100000u && type!=0040000u) { error=-EPERM; break; }
+        if (e->encrypted || (e->flags&0x2040u)) { error=-EACCES; break; }
+        if (e->method!=0 && e->method!=8) { error=-ENOTSUP; break; }
+        if (seen>=count) { error=-EILSEQ; break; }
+        char *name=e->name;
+        for (char *p=name;*p;p++) if (*p=='\\') *p='/';
+        size_t n=strlen(name); if (n && name[n-1]=='/') name[--n]=0;
+        if (!name[0] || strstr(name,"//")) { error=-EPERM; break; }
+        for (const char *p=name;*p;p++) if ((*p=='.' || *p==' ') && (!p[1] || p[1]=='/')) error=-EPERM;
+        if (error) break;
+        error=build_member(&b,name,e->is_dir || type==0040000u,e->uncompressed_size,e->dos_date,seen);
+        seen++;
+        if (!error) rc=ciukizip_next(zip,e);
+    }
+    if (!error) error=zip_error(rc);
+    if (!error && seen!=count) error=-EILSEQ;
+    if (!error) error=b.conflict;
+    if (!error) error=build_children(x);
+    x->members=seen;
+    ciukizip_close(zip);
+    if (e) { x->read_bytes=in.read_bytes; x->reads=in.reads; input_close(&in); }
+    free(e); free(b.slots);
+    if (error) { free(x->nodes); free(x->kids); free(x->pool); x->nodes=NULL; x->kids=NULL; x->pool=NULL; x->count=x->capacity=0; x->pool_used=x->pool_capacity=0; }
+    x->error=error; x->build_us=zip_now_us()-t0;
+    return error;
+}
+static int index_current(const struct zip_index *x,const struct stat *st)
+{
+    return x->size==(uint64_t)st->st_size && x->mtime==(int64_t)st->st_mtime && x->ctime==(int64_t)st->st_ctime && x->ino==(uint64_t)st->st_ino;
+}
+static void index_release(struct zip_index *x)
+{
+    if (!x) return;
+    pthread_mutex_lock(&zip_cache_lock);
+    int dead=!--x->refs && x->detached;
+    pthread_mutex_unlock(&zip_cache_lock);
+    if (dead) index_free(x);
+}
+/* Under the lock: the kept index of `path` (current for *st, or any when st is NULL), referenced. */
+static struct zip_index *cache_find(const char *path,const struct stat *st)
+{
+    for (unsigned i=0;i<ZIP_CACHE_SLOTS;i++) {
+        struct zip_index *x=zip_cache[i];
+        if (x && !strcmp(x->path,path) && (!st || index_current(x,st))) { x->refs++; x->used=++zip_cache_clock; return x; }
+    }
+    return NULL;
+}
+static void cache_drop(unsigned i)
+{
+    struct zip_index *x=zip_cache[i]; zip_cache[i]=NULL;
+    if (x->refs) x->detached=1; else index_free(x);
+}
+/* Keep a new index (referenced by the caller), replacing the archive's older one and
+ * evicting the least recently used unreferenced ones over the budget. */
+static void cache_keep(struct zip_index *x)
+{
+    pthread_mutex_lock(&zip_cache_lock);
+    for (unsigned i=0;i<ZIP_CACHE_SLOTS;i++) if (zip_cache[i] && !strcmp(zip_cache[i]->path,x->path)) cache_drop(i);
+    x->refs++; x->used=++zip_cache_clock;
+    for (;;) {
+        size_t total=index_bytes(x); unsigned free_slot=ZIP_CACHE_SLOTS, oldest=ZIP_CACHE_SLOTS;
+        for (unsigned i=0;i<ZIP_CACHE_SLOTS;i++) {
+            if (!zip_cache[i]) { if (free_slot==ZIP_CACHE_SLOTS) free_slot=i; continue; }
+            total+=index_bytes(zip_cache[i]);
+            if (oldest==ZIP_CACHE_SLOTS || zip_cache[i]->used<zip_cache[oldest]->used) oldest=i;
+        }
+        if (free_slot<ZIP_CACHE_SLOTS && total<=ZIP_CACHE_BYTES) { zip_cache[free_slot]=x; break; }
+        if (oldest==ZIP_CACHE_SLOTS) { x->detached=1; break; }   /* larger than the budget alone: used once, not kept */
+        cache_drop(oldest);
+    }
+    pthread_mutex_unlock(&zip_cache_lock);
+}
+void files_zip_cache_clear(void)
+{
+    pthread_mutex_lock(&zip_cache_lock);
+    for (unsigned i=0;i<ZIP_CACHE_SLOTS;i++) if (zip_cache[i]) cache_drop(i);
+    pthread_mutex_unlock(&zip_cache_lock);
+}
+/* The archive's index, current for its file (one stat when kept; a parse otherwise), referenced. */
+static int index_get(const char *archive,unsigned flags,struct files_zip_stats *stats,struct zip_index **out)
+{
+    *out=NULL;
+    if (flags&FILES_ZIP_MEMORY) {
+        pthread_mutex_lock(&zip_cache_lock); struct zip_index *x=cache_find(archive,NULL); pthread_mutex_unlock(&zip_cache_lock);
+        if (!x) return -EWOULDBLOCK;
+        if (stats) { stats->cached=1; stats->members=x->members; }
+        *out=x; return 0;
+    }
+    struct stat st; if (stat(archive,&st)) return errno ? -errno : -EIO;
+    pthread_mutex_lock(&zip_cache_lock); struct zip_index *x=cache_find(archive,&st); pthread_mutex_unlock(&zip_cache_lock);
+    if (x) { if (stats) { stats->cached=1; stats->members=x->members; } *out=x; return 0; }
+    if (strlen(archive)>=FM_PATH || !(x=calloc(1,sizeof(*x)))) return strlen(archive)>=FM_PATH ? -ENAMETOOLONG : -ENOMEM;
+    strcpy(x->path,archive);
+    int error=index_build(x,archive);
+    if (stats) { stats->cached=0; stats->members=x->members; stats->reads+=x->reads; stats->read_bytes+=x->read_bytes; stats->build_us+=x->build_us; }
+    if (error==-ENOMEM) { index_free(x); return error; }   /* not a property of the archive */
+    cache_keep(x); *out=x; return 0;
+}
+int files_zip_list_ex(const char *location,fm_shell_emit emit,void *ctx,unsigned flags,struct files_zip_stats *stats)
 {
     char path[FM_PATH]; const char *prefix; int error=files_zip_parts(location,path,&prefix);
     if (error) return error;
-    struct zip_archive a; error=zip_open(&a,path); if (error) return error;
-    qsort(a.members,a.count,sizeof(*a.members),zip_order);
-    size_t pn=strlen(prefix); char previous[FM_NAME]="";
-    int exists=pn==0;
-    for (unsigned i=0;!exists && i<a.count;i++) {
-        const struct zip_member *m=&a.members[i]; size_t n=strlen(m->name);
-        if (!strncasecmp(m->name,prefix,pn) || (m->directory && n+1==pn && !strncasecmp(m->name,prefix,n))) exists=1;
-    }
-    if (!exists) { zip_close(&a); return -ENOENT; }
-    struct fm_shell_item *item=calloc(1,sizeof(*item));
-    if (!item) error=-ENOMEM;
-    for (unsigned i=0;!error && i<a.count;i++) {
-        const struct zip_member *m=&a.members[i];
-        if (strncasecmp(m->name,prefix,pn) || strlen(m->name)<=pn) continue;
-        const char *name=m->name+pn,*slash=strchr(name,'/'); size_t n=slash ? (size_t)(slash-name) : strlen(name);
+    struct zip_index *x; error=index_get(path,flags,stats,&x); if (error) return error;
+    uint32_t folder=0;
+    error=x->error;
+    if (!error) error=index_lookup(x,prefix,&folder);
+    if (!error && !x->nodes[folder].directory) error=-ENOENT;
+    struct fm_shell_item *item=error ? NULL : calloc(1,sizeof(*item));
+    if (!error && !item) error=-ENOMEM;
+    const struct zip_node *f=error ? NULL : &x->nodes[folder];
+    /* translated once per listing, not per member (a folder of 4,000 members asked for 12,000 translations) */
+    const char *folder_type=_("File Folder"), *file_type=_("Compressed File");
+    const char *comment=_("Read-only ZIP folder. Use Extract All... before opening files.");
+    for (unsigned i=0;!error && i<f->count;i++) {
+        uint32_t k=x->kids[f->kids+i]; const struct zip_node *c=&x->nodes[k];
+        const char *name=node_name(x,k); size_t n=strlen(name);
         if (n>=FM_NAME) { error=-ENAMETOOLONG; break; }
         memset(item,0,sizeof(*item)); memcpy(item->name,name,n);
-        if (!strcasecmp(previous,item->name)) continue;
-        strcpy(previous,item->name);
-        item->folder=slash || m->directory;
-        snprintf(item->type,sizeof(item->type),"%s",item->folder ? _("File Folder") : _("Compressed File"));
-        snprintf(item->comment,sizeof(item->comment),"%s",_("Read-only ZIP folder. Use Extract All... before opening files."));
+        item->folder=c->directory;
+        snprintf(item->type,sizeof(item->type),"%s",item->folder ? folder_type : file_type);
+        snprintf(item->comment,sizeof(item->comment),"%s",comment);
         snprintf(item->icon,sizeof(item->icon),"%s",item->folder ? "type:folder" : "type:file");
         if (item->folder) {
-            int len=snprintf(item->target,sizeof(item->target),"%s%.*s/",location,(int)n,name);
+            int len=snprintf(item->target,sizeof(item->target),"%s%s/",location,name);
             if (len<0 || (size_t)len>=sizeof(item->target)) { error=-ENAMETOOLONG; break; }
         }
         error=emit(ctx,item);
+        if (stats && !error) stats->rows++;
     }
-    free(item); zip_close(&a); return error;
+    free(item); index_release(x); return error;
+}
+int files_zip_list(const char *location,fm_shell_emit emit,void *ctx) { return files_zip_list_ex(location,emit,ctx,0,NULL); }
+int files_zip_known(const char *location)
+{
+    char path[FM_PATH]; const char *prefix; struct zip_index *x; uint32_t folder;
+    if (files_zip_parts(location,path,&prefix) || index_get(path,FILES_ZIP_MEMORY,NULL,&x)) return 0;
+    int known=!x->error && !index_lookup(x,prefix,&folder) && x->nodes[folder].directory;
+    index_release(x); return known;
 }
 
 struct zip_created { char *path; int directory; int64_t mtime; };
@@ -326,4 +689,82 @@ int files_zip_extract_progress(const struct fm_vfs *fs,const char *archive,const
         free(c->path);
     }
     free(created); zip_close(&a); return error;
+}
+
+/* ---- fx-explorerperf: opening a member ----
+ * Windows XP opens a file of a compressed folder by extracting it to a temporary folder
+ * and starting its associated program on that copy (no Microsoft page documents it;
+ * users describe "Temporary Directory N for <archive>" below the user's Temp folder).
+ * The copy goes to <temp>/Temporary Directory N for <archive name>/<member path>: N is
+ * the first of 1..9 whose copy can be replaced (an older copy still open elsewhere keeps
+ * its folder), so repeated opens reuse one folder and nothing accumulates. The copy is
+ * written behind (no sync) and gets the member's date; edits never go back into the
+ * archive, as on Windows. */
+static int member_path(char *out,size_t cap,const char *temp,unsigned n,const char *archive,const char *member)
+{
+    int len=snprintf(out,cap,"%s/Temporary Directory %u for %s/%s",temp,n,fm_basename(archive),member);
+    return len<0 || (size_t)len>=cap ? -ENAMETOOLONG : 0;
+}
+static int member_folders(const struct fm_vfs *fs,char *path,size_t from)
+{
+    for (char *p=path+from;*p;p++) if (*p=='/') {
+        *p=0; int error=fs->mkdir(fs->ctx,path);
+        if (error==-EEXIST) { struct fm_meta m; error=fs->stat_path(fs->ctx,path,&m); if (!error && m.type!=FM_DIR) error=-ENOTDIR; }
+        *p='/'; if (error) return error;
+    }
+    return 0;
+}
+int files_zip_open_member(const struct fm_vfs *fs,const char *location,const char *temp,char out[FM_PATH])
+{
+    if (!fs || !location || !temp || temp[0]!='/' || strncmp(location,"zip:/",5)) return -EINVAL;
+    const char *sep=strchr(location+4,'|');
+    if (!sep || strchr(sep+1,'|') || (size_t)(sep-location-4)>=FM_PATH) return -EINVAL;
+    char archive[FM_PATH]; memcpy(archive,location+4,(size_t)(sep-location-4)); archive[sep-location-4]=0;
+    const char *member=sep+1; size_t length=strlen(member);
+    if (!length || member[length-1]=='/' || !ciukizip_safe_name(member)) return -EPERM;
+    struct zip_index *x; int error=index_get(archive,0,NULL,&x); if (error) return error;
+    uint32_t node=0; uint32_t ordinal=0;
+    error=x->error;
+    if (!error) error=index_lookup(x,member,&node);
+    if (!error && (x->nodes[node].directory || !x->nodes[node].member)) error=-EISDIR;
+    if (!error) ordinal=x->nodes[node].member-1;
+    index_release(x);
+    if (error) return error;
+    /* The member's stored spelling is reached by its ordinal in the central directory. */
+    struct zip_archive a; memset(&a,0,sizeof(a)); a.input.fd=-1;
+    struct stat st; ciukizip_entry *e=malloc(sizeof(*e));
+    error=e ? input_open(&a.input,archive,&st) : -ENOMEM;
+    if (!error) { ciukizip_source source={zip_read,&a.input,a.input.size}; error=zip_error(ciukizip_open(&a.zip,&source,NULL)); }
+    int rc=error ? CIUKIZIP_E_END : ciukizip_first(a.zip,e);
+    for (uint32_t i=0;!error && i<ordinal;i++) { rc=ciukizip_next(a.zip,e); if (rc) error=rc==CIUKIZIP_E_END ? -EILSEQ : zip_error(rc); }
+    if (!error && rc) error=zip_error(rc);
+    if (!error) {   /* the archive changed since its index was kept: never extract another member */
+        for (char *p=e->name;*p;p++) if (*p=='\\') *p='/';
+        if (fold_cmp_n(e->name,member,length)) error=-ESTALE;
+    }
+    if (!error && (e->encrypted || (e->flags&0x2040u))) error=-EACCES;
+    if (!error && e->method!=0 && e->method!=8) error=-ENOTSUP;
+    char path[FM_PATH]; int fd=-1;
+    for (unsigned n=1;!error && n<=9;n++) {
+        error=member_path(path,sizeof(path),temp,n,archive,member);
+        if (!error) error=member_folders(fs,path,strlen(temp)+1);
+        if (error) break;
+        fd=fs->open(fs->ctx,path,1);
+        if (fd==-EEXIST && !fs->unlink(fs->ctx,path)) fd=fs->open(fs->ctx,path,1);
+        if (fd>=0) break;
+        if (fd!=-EEXIST && fd!=-EACCES && fd!=-EBUSY && fd!=-EPERM) error=fd;
+        else if (n==9) error=fd;
+    }
+    if (!error) {
+        struct files_zip_run run={0}; uint64_t got=0;
+        struct zip_output output={.fs=fs,.fd=fd,.run=&run,.total_files=1,.name=member};
+        error=zip_error(ciukizip_extract_stream(a.zip,NULL,zip_write,&output,&got));
+        if (output.error) error=output.error;
+        if (!error && got!=e->uncompressed_size) error=-EILSEQ;
+        int64_t when=error ? 0 : zip_member_time(a.zip,e);
+        int closed=fs->close(fs->ctx,fd); if (!error) error=closed;
+        if (error) fs->unlink(fs->ctx,path);
+        else { zip_stamp(fs,path,0,when); snprintf(out,FM_PATH,"%s",path); }
+    }
+    free(e); zip_close(&a); return error;
 }

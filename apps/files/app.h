@@ -132,6 +132,14 @@ struct files_app {
     /* XF-6: native ZIP provider. Host-only shell replays may omit the consumer. */
     int (*zip_list)(const char *, fm_shell_emit, void *);
     int (*zip_extract)(const struct fm_vfs *, const char *, const char *, const struct files_zip_progress *);
+    /* fx-explorerperf: the kept member index (zip.h). A folder of an archive already read is shown from
+     * memory on the UI thread (zip_known, then the namespace provider with zip_memory set) and the worker
+     * revalidates it; zip_stats is what the worker's listing cost (the [files] folder-io record);
+     * zip_open_member extracts a member to the user's Temp folder to open it. NULL: the plain zip_list. */
+    int (*zip_list_ex)(const char *, fm_shell_emit, void *, unsigned, struct files_zip_stats *);
+    int (*zip_known)(const char *);
+    int (*zip_open_member)(const struct fm_vfs *, const char *, const char *, char *);
+    struct files_zip_stats zip_stats; int zip_memory;
     /* fx-extractprogress: how long a job runs before its progress dialog appears (Explorer: about a second);
      * 0 shows it at once. files.c sets one second for the program. */
     uint64_t progress_delay_ns;
@@ -202,6 +210,7 @@ struct files_app {
     uint64_t label_key;   /* filesperf5: the toolkit metrics key the rows' label_width values were measured with (0: none) */
     uint64_t rows_epoch; int rows_show_attributes, missing_from_launch;          /* filesperf3: what a pending row is formatted with (files_item_shown) */
     int navigation_lazy, undo_known, labels_loaded;           /* filesperf: deferred-save and first-scan flags */
+    int navigation_now;   /* fx-explorerperf: Folder Options changed: write the record now (behind), not at the close */
     struct du_widget *shadow; unsigned shadow_count, update_depth; uint64_t layout_sig, tree_sig;   /* filesperf: targeted damage */
     struct files_cached_folder folder_cache[FILES_FOLDER_CACHE]; uint64_t folder_cache_clock; int folder_cache_on;
     /* fx-bigfolders: a large folder's first rows are shown from the worker's partial listings (files_partial) while
