@@ -72,6 +72,14 @@ FAMILIES = {
     'convert': ('tests/host/drm_present_convert_test.c', [VIDEO + 'drm/drm.c'], []),
     'radeon2d': ('tests/host/radeon_window_present_test.c',
                  [VIDEO + 'radeon2d/mesa_owner.c', VIDEO + 'drm/drm.c', VIDEO + 'drm/dri1_irq.c'], [], radeon_port),
+    # fx-sis315win: the SiS 315/330 session unit (sis315_3d_gl.c, included by the test) on the chip model, its 2D
+    # plane copy executed on the simulated video memory (the DDX's queue words: tests/host/sis_ddx_test.c)
+    'sis315': ('tests/host/sis315_window_present_test.c',
+               [VIDEO + 'drm/drm.c', VIDEO + 'render3d.c', VIDEO + 'sis/sis315_3d_verify.c', VIDEO + 'sis/sis315_3d_exec.c',
+                VIDEO + 'sis/sis315_3d_owner.c', 'tests/host/sis315_model.c', 'sdk/mesa-historical/sis315_emit.c',
+                'src/kernel/lib/fmt.c', 'tests/host/display_driver_stubs.c'],
+               ['-D_DEFAULT_SOURCE', '-D_GNU_SOURCE', '-Wno-unused-function', '-I', str(ROOT / 'sdk/mesa-historical'),
+                '-I', str(ROOT / 'tests/host')], lambda: ['-lm']),
 }
 
 

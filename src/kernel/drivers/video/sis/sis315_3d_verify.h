@@ -32,6 +32,13 @@ struct sis315_3d_binding {
     struct sis315_3d_surface colour[2]; /* front and back: either may be the render target */
     struct sis315_3d_surface depth;
     unsigned texture_offset, texture_bytes; /* the session's texture heap */
+    /* fx-sis315win: a window drawable's session (docs/design/gpu-historical-ports.md "fx-sis315win").
+     * Its one picture is the private back plane (colour[0] and colour[1] the same surface, of the
+     * window's width x height); the scanout [screen_offset, screen_offset + screen_bytes) holds the
+     * desktop and the other windows, so no surface, the depth surface's one-past tail (spec 7.2) and
+     * the texture heap may touch it. 0: a full-screen lease (colour[0] is the scanout). */
+    unsigned windowed;
+    unsigned screen_offset, screen_bytes;
 };
 
 /* Per-stream decoder state (no state crosses streams: every draw carries its whole state). */
@@ -61,5 +68,8 @@ int sis315_3d_verify(const struct sis315_3d_binding *, const uint32_t *copy, uns
 /* The same, returning the index of the first refused word (or words on success) for diagnostics. */
 int sis315_3d_verify_at(const struct sis315_3d_binding *, const uint32_t *copy, unsigned words,
                         unsigned *refused_at);
+/* 1 when the binding is admissible: surfaces inside video memory, aligned and pairwise disjoint (the two
+ * colour surfaces may be the same one); fx-sis315win: a windowed binding has one colour surface and leaves
+ * the scanout untouched (above). */
 int sis315_3d_binding_valid(const struct sis315_3d_binding *);
 #endif

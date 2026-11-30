@@ -107,16 +107,23 @@ class PresenterTests(unittest.TestCase):
         members=set(re.findall(r'\(\s*\*\s*(\w+)\s*\)',body))|set(re.findall(r'\b(\w+)\s*;',body))
         self.assertIn('present_window',members)
         kernel,linux_tables={},{}
+        # fx-sis315win: a folder may hold the tables of two families: sis/ has the SiS 300's (mesa_owner.c
+        # sis_mesa_drm_driver) and the SiS 315/330's (sis315_3d_gl.c sis315_drm_driver). Keyed by the folder
+        # alone, the later table hid the earlier one; the SiS 315 is its own family here.
+        own_family={'sis315_drm_driver':'sis315'}
         for path in sorted((ROOT/'src/kernel/drivers/video').rglob('*.c')):
             for name,presents,fields in tables(path):
                 if fields-members:
                     self.assertIn('name',fields,(path,name))  # Linux's table, never drm.c's
                     linux_tables[name]=path.relative_to(ROOT).parts[4]
                     continue
-                kernel[path.relative_to(ROOT).parts[4]]=(name,presents)
+                family=own_family.get(name,path.relative_to(ROOT).parts[4])
+                self.assertNotIn(family,kernel,(path,name))   # one table per family
+                kernel[family]=(name,presents)
         # fx-tridentxp round 9: and the Trident (trident_3d_drm.c trident_drm_driver, a present_window since round 3)
+        # fx-sis315win: and the SiS 315/330 (sis315_3d_gl.c sis315_drm_driver, present_window since fx-sis315win)
         families={'i810','mach64','matrox','nv2d','radeon2d','rage128','s3savage','sis','tdfx','unichrome',
-                  'riva128','s3virge','linuxdrm','trident'}
+                  'riva128','s3virge','linuxdrm','trident','sis315'}
         self.assertEqual(set(kernel),families,kernel)
         self.assertEqual({k for k,(_,p) in kernel.items() if not p},set(),kernel)
         # The window copy of each family runs in a host test.
@@ -141,7 +148,10 @@ class PresenterTests(unittest.TestCase):
                'linuxdrm':['mesa_i915_wgl_kernel_test.c']}
         # riva128, s3virge and trident have no classic Mesa adapter: their WGL paths are the Utah and Mesa 6.5.3 modules
         # (test_riva_module.py, test_gpuhist_s3v_module.py 'window', test_trident_module.py 'window'), so no mirrored table.
-        self.assertEqual(families-{'riva128','s3virge','trident'},set(tests))
+        # fx-sis315win: nor the SiS 315/330 (ciukigl-sis315.dll, Mesa 6.5.3): its WGL window case is
+        # sis315_wgl_test.c's (the module's window device presented through CIUKI_DRM_PRESENT_WINDOW).
+        self.assertEqual(families-{'riva128','s3virge','trident','sis315'},set(tests))
+        self.assertIn('cm_device_present_window(',(ROOT/'tests/host/sis315_wgl_test.c').read_text())
         for family,files in tests.items():
             for name in files:
                 text=(ROOT/'tests/host'/name).read_text()

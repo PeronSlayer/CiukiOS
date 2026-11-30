@@ -74,7 +74,9 @@ int gl_module_family_555(uint32_t family);
  * windows go through the shared linuxdrm adapter's present_window, i915_platform.c present_window_bo at cpp 2).
  * fx-tridentxp round 8: the Trident (21) too, through its owner's present_window (trident_3d_drm.c
  * tri_present_window); its 16-bit buffers are R5G6B5. Round 9: a 5:5:5 desktop is no longer refused at its open; the
- * kernel converts the presented boxes (drm.c drm_present_convert, fx-gpuhist round 25). */
+ * kernel converts the presented boxes (drm.c drm_present_convert, fx-gpuhist round 25).
+ * fx-sis315win: the SiS 315/330 (17, GL_MODULE_FAMILY_SIS315 below) too, through its session's present_window
+ * (sis315_3d_gl.c); its 16-bit planes are R5G6B5, the SiS provider's only 16 bpp mode. */
 #define GL_MODULE_FAMILY_MGA 2u
 #define GL_MODULE_FAMILY_SIS 3u
 #define GL_MODULE_FAMILY_I810 4u

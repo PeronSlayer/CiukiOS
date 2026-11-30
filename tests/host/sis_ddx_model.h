@@ -26,6 +26,9 @@ struct sis_chip {
     uint8_t retrace_value;
     uint16_t device;
     uint64_t now, digest;
+    /* fx-sis315win, optional: the 315/330 VRAM-queue register writes the model consumed, in order (reg, value). */
+    uint32_t *log;
+    unsigned log_n, log_cap;
 };
 static void chip_trace(struct sis_chip *c,unsigned kind,unsigned reg,unsigned value)
 {
@@ -132,6 +135,7 @@ static void chip_consume(struct sis_chip *c,uint32_t wp)
         memcpy(&value,c->vram+base+rp,4); rp=(rp+4)&mask;
         unsigned reg=header&65535; assert(reg>=0x8200 && reg<0x8600);
         memcpy(c->mmio+reg,&value,4); chip_trace(c,3,reg,value);
+        if(c->log && c->log_n+2<=c->log_cap) { c->log[c->log_n++]=reg; c->log[c->log_n++]=value; }
         if(reg==0x823c) chip_execute(c);
     }
     assert(rp==wp); memcpy(c->mmio+0x85c8,&wp,4);

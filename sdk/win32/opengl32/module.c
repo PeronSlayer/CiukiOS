@@ -112,7 +112,12 @@ int gl_module_window16(uint32_t family) {
            /* fx-tridentxp round 8: the Trident owner presents windows (trident_3d_drm.c tri_present_window) and its
             * 16-bit buffers are R5G6B5; round 9: on a 5:5:5 desktop too, the kernel converts the presented boxes
             * (drm.c drm_present_convert, fx-gpuhist round 25) */
-           family == GL_MODULE_FAMILY_TRIDENT;
+           family == GL_MODULE_FAMILY_TRIDENT ||
+           /* fx-sis315win: the SiS 315/330 session presents windows (sis315_3d_gl.c present_window, the 2D engine's
+            * copy of the window's private plane) and renders 16-bit colour as R5G6B5 (sisgl.dll's 16 bpp colour
+            * control, docs/design/sis315-3d-commands.md 6.2), the only 16 bpp mode the SiS provider sets
+            * (engine.c sis_mode_supported) */
+           family == GL_MODULE_FAMILY_SIS315;
 }
 
 /* LoadLibraryA/GetProcAddress/FreeLibrary (host model: the test's hooks).
