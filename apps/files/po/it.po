@@ -425,7 +425,7 @@ msgstr "Annulla"
 msgid "Please insert a disk into drive %c:"
 msgstr "Inserire un disco nell'unità %c:."
 
-#: apps/files/app.c apps/files/disk_ui.inc apps/files/operations.inc apps/files/operations_ui.inc
+#: apps/files/app.c apps/files/disk_ui.inc apps/files/operations.inc apps/files/operations_ui.inc apps/files/zip_stage.inc
 msgid "Files"
 msgstr "Files"
 
@@ -754,12 +754,12 @@ msgctxt "menu:files-file"
 msgid "&Eject disc %.32s%s%c:"
 msgstr "Espelli &disco %.32s%s%c:"
 
-#: apps/files/app.c
+#: apps/files/app.c apps/files/zip_edit.inc
 #, c-format
 msgid "Cannot rename %s:"
 msgstr "Impossibile rinominare %s:"
 
-#: apps/files/app.c
+#: apps/files/app.c apps/files/zip_edit.inc
 msgid "Error Renaming File or Folder"
 msgstr "Errore durante la ridenominazione del file o della cartella"
 
@@ -771,7 +771,7 @@ msgstr "Rinomina"
 msgid "You must type a filename."
 msgstr "È necessario digitare un nome di file."
 
-#: apps/files/app.c
+#: apps/files/app.c apps/files/zip_edit.inc
 msgid "Error Creating Folder"
 msgstr "Errore durante la creazione della cartella"
 
@@ -942,11 +942,11 @@ msgstr "Impossibile copiare %s: la cartella di destinazione è una sottocartella
 msgid "Cannot move %s: The destination folder is a subfolder of the source folder."
 msgstr "Impossibile spostare %s: la cartella di destinazione è una sottocartella della cartella di origine."
 
-#: apps/files/app.c apps/files/transfer_ui.h
+#: apps/files/app.c apps/files/transfer_ui.h apps/files/zip_edit.inc
 msgid "Error Copying File or Folder"
 msgstr "Errore durante la copia del file o della cartella"
 
-#: apps/files/app.c apps/files/transfer_ui.h
+#: apps/files/app.c apps/files/transfer_ui.h apps/files/zip_edit.inc
 msgid "Error Moving File or Folder"
 msgstr "Errore durante lo spostamento del file o della cartella"
 
@@ -1125,7 +1125,7 @@ msgstr "Proprietà di %.70s"
 #: apps/files/app.c
 #, c-format
 msgid "%.120s\nType:\t%s\nLocation:\t%.130s\nSize:\t%s (%llu bytes)\nSize on disk:\t%s\nContains:\t%llu Files, %llu Folders\nMS-DOS name:\t%s\nCreated:\t%s\nModified:\t%s\nAccessed:\t%s"
-msgstr "%.120s\nTipo:\t%s\nPercorso:\t%.130s\nDimensione:\t%s (%llu byte)\nSu disco:\t%s\nContenuto:	%llu file, %llu cartelle\nNome MS-DOS:\t%s\nData creazione:\t%s\nUltima modifica:\t%s\nUltimo accesso:\t%s"
+msgstr "%.120s\nTipo:\t%s\nPercorso:\t%.130s\nDimensione:\t%s (%llu byte)\nSu disco:\t%s\nContenuto:\t%llu file, %llu cartelle\nNome MS-DOS:\t%s\nData creazione:\t%s\nUltima modifica:\t%s\nUltimo accesso:\t%s"
 
 #: apps/files/app.c
 msgid "Multiple items"
@@ -1351,11 +1351,11 @@ msgstr ", alcuni ignorati"
 msgid " (dates not kept)"
 msgstr " (date non mantenute)"
 
-#: apps/files/app.c
+#: apps/files/app.c apps/files/zip_stage.inc
 msgid "Clipboard"
 msgstr "Appunti"
 
-#: apps/files/app.c
+#: apps/files/app.c apps/files/zip_stage.inc
 msgid "The file clipboard could not be read."
 msgstr "Impossibile leggere gli Appunti dei file."
 
@@ -1423,7 +1423,7 @@ msgstr "&Non spostare i file nel Cestino. Rimuovi i file subito dopo l'eliminazi
 msgid "Display &delete confirmation dialog"
 msgstr "Visualizza finestra di conferma &eliminazione"
 
-#: apps/files/app.c
+#: apps/files/app.c apps/files/zip_edit.inc
 msgid "Cannot create the folder:"
 msgstr "Impossibile creare la cartella:"
 
@@ -1431,7 +1431,7 @@ msgstr "Impossibile creare la cartella:"
 msgid "Cannot create the file:"
 msgstr "Impossibile creare il file:"
 
-#: apps/files/app.c apps/files/explorer_bars.inc
+#: apps/files/app.c apps/files/explorer_bars.inc apps/files/zip_edit.inc
 msgid "New Folder"
 msgstr "Nuova cartella"
 
@@ -1443,7 +1443,7 @@ msgstr "Nuovo documento di testo"
 msgid "New"
 msgstr "Nuovo"
 
-#: apps/files/app.c apps/files/operations_ui.inc
+#: apps/files/app.c apps/files/operations_ui.inc apps/files/zip_stage.inc
 msgid "Cannot complete the file operation:"
 msgstr "Impossibile completare l'operazione sui file:"
 
@@ -1480,6 +1480,11 @@ msgstr "&Apri"
 #: apps/files/app.c apps/files/zip_ui.inc
 msgid "Extract All..."
 msgstr "Estrai tutto..."
+
+#: apps/files/app.c
+msgctxt "files popup item"
+msgid "&Copy"
+msgstr "&Copia"
 
 #: apps/files/app.c
 msgctxt "files popup item"
@@ -1625,11 +1630,6 @@ msgstr "Bac&kup / Ripristino..."
 msgctxt "files popup item"
 msgid "Cu&t"
 msgstr "&Taglia"
-
-#: apps/files/app.c
-msgctxt "files popup item"
-msgid "&Copy"
-msgstr "&Copia"
 
 #: apps/files/app.c
 msgctxt "files popup item"
@@ -1845,7 +1845,7 @@ msgstr "Informazioni su Files"
 msgid "CiukiOS Files\nClassic computing, one woof at a time.\n---\nDedicated to Ciuki.\nTango 0.8.90 icons: Public Domain.\nCiuki portrait: separate project asset.\nlibdeskui and Files: MIT licence."
 msgstr "CiukiOS Files\nClassic computing, one woof at a time.\n---\nDedicato a Ciuki.\nIcone Tango 0.8.90: pubblico dominio.\nRitratto di Ciuki: risorsa separata del progetto.\nlibdeskui e Files: licenza MIT."
 
-#: apps/files/app.c
+#: apps/files/app.c apps/files/zip_stage.inc
 msgid "The selected files could not be copied to the clipboard."
 msgstr "Impossibile copiare i file selezionati negli Appunti."
 
@@ -1933,7 +1933,7 @@ msgstr "Annullare l'operazione?"
 msgid "Cancel the current operation and close Files?"
 msgstr "Annullare l'operazione corrente e chiudere Files?"
 
-#: apps/files/app.c
+#: apps/files/app.c apps/files/zip_stage.inc
 msgid "Cannot start dragging the selection:"
 msgstr "Impossibile avviare il trascinamento della selezione:"
 
@@ -3973,6 +3973,10 @@ msgid "Briefcase"
 msgstr "Sincronia file"
 
 #: apps/files/operations_ui.inc
+msgid "Compressed (zipped) Folder"
+msgstr "Cartella compressa"
+
+#: apps/files/operations_ui.inc
 msgid "No additional document templates are registered."
 msgstr "Non sono registrati altri modelli di documento."
 
@@ -3996,7 +4000,7 @@ msgctxt "menu:files-new"
 msgid "New &Bitmap Image"
 msgstr "Nuova immagine &bitmap"
 
-#: apps/files/operations_ui.inc
+#: apps/files/operations_ui.inc apps/files/zip_stage.inc
 msgid "Cannot open the file operation:"
 msgstr "Impossibile aprire l'operazione sui file:"
 
@@ -4008,7 +4012,7 @@ msgstr "Impossibile aprire la Sincronia file:"
 msgid "New Bitmap Image"
 msgstr "Nuova immagine bitmap"
 
-#: apps/files/operations_ui.inc
+#: apps/files/operations_ui.inc apps/files/zip_stage.inc
 msgid "Copy To Folder"
 msgstr "Copia in cartella"
 
@@ -4016,7 +4020,7 @@ msgstr "Copia in cartella"
 msgid "Move To Folder"
 msgstr "Sposta in cartella"
 
-#: apps/files/operations_ui.inc
+#: apps/files/operations_ui.inc apps/files/zip_stage.inc
 msgid "Select a destination folder:"
 msgstr "Selezionare una cartella di destinazione:"
 
@@ -4637,7 +4641,7 @@ msgstr "Copia: %.65s\nDa: %.65s\nA: %.65s\nByte: %llu di %llu (%u%%)\nFile: %llu
 msgid "Moving: %.65s\nFrom: %.65s\nTo: %.65s\nBytes: %llu of %llu (%u%%)\nFile: %llu of %llu bytes\nItems: %u of %u   Elapsed: %llu s\n%s"
 msgstr "Spostamento: %.65s\nDa: %.65s\nA: %.65s\nByte: %llu di %llu (%u%%)\nFile: %llu di %llu byte\nElementi: %u di %u   Tempo trascorso: %llu s\n%s"
 
-#: apps/files/transfer_ui.h
+#: apps/files/transfer_ui.h apps/files/zip_stage.inc
 msgid "Extracting..."
 msgstr "Estrazione in corso..."
 
@@ -4740,7 +4744,7 @@ msgstr "Il file o la cartella è cambiato dopo la selezione.\nPremere F5 per agg
 msgid "The operation failed."
 msgstr "Operazione non riuscita."
 
-#: apps/files/transfer_ui.h
+#: apps/files/transfer_ui.h apps/files/zip_edit.inc
 msgid "Error Deleting File or Folder"
 msgstr "Errore durante l'eliminazione del file o della cartella"
 
@@ -4839,7 +4843,7 @@ msgstr "Questa cartella contiene già un file denominato '%.120s'.\n\nSostituire
 msgid "Confirm Folder Replace"
 msgstr "Conferma sostituzione cartella"
 
-#: apps/files/transfer_ui.h
+#: apps/files/transfer_ui.h apps/files/zip_edit.inc
 msgid "Confirm File Replace"
 msgstr "Conferma sostituzione file"
 
@@ -4868,6 +4872,30 @@ msgstr "File compresso"
 #: apps/files/zip.c
 msgid "Read-only ZIP folder. Use Extract All... before opening files."
 msgstr "Cartella ZIP in sola lettura. Usare Estrai tutto... prima di aprire i file."
+
+#: apps/files/zip_edit.inc
+msgid "Cannot rename the item: A file with the name you specified already exists. Specify a different file name."
+msgstr "Impossibile rinominare l'elemento: esiste già un file con il nome specificato. Specificare un nome di file diverso."
+
+#: apps/files/zip_edit.inc
+#, c-format
+msgid "Cannot delete %s:"
+msgstr "Impossibile eliminare %s:"
+
+#: apps/files/zip_edit.inc
+#, c-format
+msgid "Cannot copy %s: A file and a folder cannot have the same name in one folder."
+msgstr "Impossibile copiare %s: un file e una cartella non possono avere lo stesso nome nella stessa cartella."
+
+#: apps/files/zip_edit.inc
+#, c-format
+msgid "Cannot copy %s: The compressed folder cannot contain itself."
+msgstr "Impossibile copiare %s: la cartella compressa non può contenere se stessa."
+
+#: apps/files/zip_edit.inc
+#, c-format
+msgid "This folder already contains a file named '%.120s'.\n\nWould you like to replace the existing file?"
+msgstr "Questa cartella contiene già un file denominato '%.120s'.\n\nSostituire il file esistente?"
 
 #: apps/files/zip_ui.inc
 msgid "Encrypted ZIP files cannot be opened or extracted."

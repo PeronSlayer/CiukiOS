@@ -15,6 +15,9 @@ static struct clip_rpc *pending;
 static BOOL watching;
 static DWORD render_tid;
 static DWORD render_depth;
+/* fx-explorerperf round 5: the format WM_RENDERFORMAT asks for and whether the owner's SetClipboardData gave it */
+static UINT render_wire;
+static BOOL render_answered;
 BOOL u32_clip_rendering(void) { return render_depth && render_tid==u32_tid(); }
 static HWND owner_window;
 /* USER holds its lock while publishing/removing records and delivering replies.
@@ -55,16 +58,20 @@ BOOL u32_clip_rpc(struct desk_clip_wire *w, const void *data,
     pending = request->next; free_rpc(request); return u32_fail(87);
   }
   DWORD start = u32_ticks();
+  /* fx-explorerperf round 5: GetClipboardData (and an owner-display request) may wait for the owner's WM_RENDERFORMAT,
+   * which the desktop waits for as long as Windows does (DESK_CLIP_RENDER_NS, 30 s); every other request is answered
+   * at once */
+  DWORD limit = (DWORD)((w->op == DESK_CLIP_GET || w->op == DESK_CLIP_DISPLAY ? DESK_CLIP_GET_REPLY_NS : DESK_CLIP_REPLY_NS) / 1000000u);
   int sent;
   for (;;) {
     sent=u32_desktop.transport.send(u32_desktop.channel,&message,DONTWAIT);
-    if (sent>=0 || (sent!=-11 && sent!=-4) || (DWORD)(u32_ticks()-start)>=3000) break;
+    if (sent>=0 || (sent!=-11 && sent!=-4) || (DWORD)(u32_ticks()-start)>=limit) break;
     u32_pump(); UINT saved=u32_suspend(); u32_backend.pause(1); u32_resume(saved);
   }
   if (request->surface.fd >= 0) u32_backend.drop_surface(&request->surface);
   request->surface.fd = -1;
   while (sent >= 0 && !request->done && !u32_desktop.disconnected &&
-         (request->waiting || (DWORD)(u32_ticks() - start) < 3000)) {
+         (request->waiting || (DWORD)(u32_ticks() - start) < limit)) {
     u32_pump();
     if (!request->done) {
       UINT saved = u32_suspend(); u32_backend.pause(1); u32_resume(saved);
@@ -131,6 +138,7 @@ BOOL u32_clip_call(UINT op, HWND hwnd, UINT f, DWORD flags, const void *data,
   if (op==W32R_CLIP_SET || op==W32R_CLIP_GET) {
     w.format=to_wire(f); if (!w.format) return u32_fail(87);
     if (op==W32R_CLIP_SET) { w.bytes=bytes; w.flags=u32_clip_rendering() ? DESK_CLIP_RENDERED : !data ? DESK_CLIP_DELAYED : 0; }
+    if (op==W32R_CLIP_SET && u32_clip_rendering() && w.format==render_wire) render_answered=1;   /* round 5 */
   }
   if (op==W32R_CLIP_SET && !owner_window && !u32_clip_rendering()) return u32_fail(1418);
   void *copy=0;
@@ -202,11 +210,21 @@ void u32_clip_event(const struct desk_packet *p) {
   } else if (p->clip.kind==DESK_CLIP_RENDER) {
     UINT format=from_wire(p->clip.format);
     struct u32_window *owner=u32_window((HWND)(uintptr_t)p->clip.token);
+    UINT outer_wire=render_wire; BOOL outer_answered=render_answered;
+    render_wire=p->clip.format; render_answered=0;
     if (owner) {
       DWORD previous=render_tid; render_tid=owner->tid; render_depth++;
       SendMessageA(owner->handle,WM_RENDERFORMAT,format,0);
       render_depth--; render_tid=previous;
     }
+    /* fx-explorerperf round 5 (lead decision 2): WM_RENDERFORMAT returned without SetClipboardData of the format (or the
+     * owner window is gone): GetClipboardData returns NULL at once on Windows; the reader is told now (a zero-byte
+     * RENDERED PUT declines the format) instead of waiting DESK_CLIP_RENDER_NS */
+    if (!render_answered && p->clip.format) {
+      struct desk_clip_wire decline={.op=DESK_CLIP_PUT,.format=p->clip.format,.flags=DESK_CLIP_RENDERED},r;
+      (void)u32_clip_rpc(&decline,0,&r,0);
+    }
+    render_wire=outer_wire; render_answered=outer_answered;
   } else if (p->clip.kind==DESK_CLIP_DESTROY) {
     if (owner_window && U32_PTR(owner_window)==p->clip.token) {
       SendMessageA(owner_window,WM_DESTROYCLIPBOARD,0,0);

@@ -96,7 +96,8 @@ static int clipboard_rpc(void *ctx,struct desk_clip_wire *w,const void *data,
     }
     struct ciuki_message m;
     if(!error)error=desk_clip_message(&m,DESK_V3_VERSION,1,w,fd);
-    uint64_t now=clip_now(),deadline=now+3000000000ull;
+    /* fx-explorerperf round 5: a GET may wait for an owner's render (DESK_CLIP_RENDER_NS, Windows' 30 s) */
+    uint64_t now=clip_now(),deadline=now+(w->op==DESK_CLIP_GET || w->op==DESK_CLIP_DISPLAY ? DESK_CLIP_GET_REPLY_NS : DESK_CLIP_REPLY_NS);
     if(!now)error=-EIO;
     clip_waiting=true;
     while(!error && s->ops.transport.send(s->connection.channel,&m,DONTWAIT)) {

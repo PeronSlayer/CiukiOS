@@ -37,7 +37,6 @@ static uint64_t startup_us(uint64_t begin,uint64_t end)
 struct clip_saved { struct clip_saved *next; struct du_window *window; struct ciuki_message message; };
 static DU_PROCESS_LOCAL struct clip_saved *clip_saved_head,*clip_saved_tail;
 static DU_PROCESS_LOCAL unsigned clip_saved_count;
-static DU_PROCESS_LOCAL uint32_t clip_waiting;
 static int native_clip(void *ctx, struct desk_clip_wire *w, const void *data, struct desk_clip_wire *reply, void **out);
 static int next_message(struct du_window *w, struct ciuki_message *m)
 {
@@ -1572,11 +1571,64 @@ void du_window_destroy(struct du_window *w)
 }
 
 /* Synchronous clipboard RPC pumps transport/UI progress without running the
- * application's event callback recursively. Calls originate on the UI thread. */
+ * application's event callback recursively. Calls originate on the UI thread.
+ *
+ * fx-explorerperf round 5 (lead: follow Windows). A thread blocked in a clipboard call still processes the messages
+ * sent to it: "the sending thread will process incoming nonqueued messages while waiting for its message to be
+ * processed" (Microsoft Learn, SendMessage); GetClipboardData's WM_RENDERFORMAT is such a sent message. So while a
+ * call waits, a RENDER for a format this process owns is answered at once (du_clip_event runs the producer, whose
+ * answer is one nested call: CLIP_DEPTH), as are PING (the hung-window check) and DESTROY; the posted messages wait in
+ * the saved queue for the window's next turn. That queue holds what Windows' message queue holds: "A message queue
+ * can contain at most 10,000 messages" (Microsoft Learn, PostMessage; the USERPostMessageLimit default), and a
+ * message beyond it is not queued (PostMessage fails with ERROR_NOT_ENOUGH_QUOTA): it is dropped and counted here;
+ * the call never fails for it (it failed with -ENOMEM after 1,024). Consecutive pointer motions of a window are
+ * kept as the latest one, as Windows generates WM_MOUSEMOVE on demand from the pointer's current state rather than
+ * queueing every move (Raymond Chen, The Old New Thing, 2011-12-19 and 2013-05-23). A GET (or an owner-display
+ * request) may wait for an owner's render for DESK_CLIP_RENDER_NS (Windows' 30 s): its reply limit is
+ * DESK_CLIP_GET_REPLY_NS; every other request is answered by the desktop at once (DESK_CLIP_REPLY_NS). */
+#define CLIP_SAVED_MAX 10000u   /* Windows' posted-message limit per queue (PostMessage, USERPostMessageLimit) */
+#define CLIP_DEPTH 2u           /* a call, and the render answer made while it waits */
+struct clip_call { uint32_t serial; int done, error; struct desk_clip_wire *reply; void **out; uint64_t deadline; };
+static DU_PROCESS_LOCAL struct clip_call *clip_calls[CLIP_DEPTH];
+static DU_PROCESS_LOCAL unsigned clip_depth, clip_dispatching;
+static DU_PROCESS_LOCAL uint64_t clip_dropped;
+uint64_t du_clip_dropped(void) { return clip_dropped; }
+unsigned du_clip_queued(void) { return clip_saved_count; }
+/* A REPLY for one of the calls in progress (this one or the one it answers a render for): its data is copied. */
+static void clip_answer(struct clip_call *c, const struct desk_packet *packet, const struct ciuki_message *incoming)
+{
+    *c->reply=packet->clip; *c->out=NULL; c->done=1; c->error=c->reply->result;
+    if (c->error || !incoming->fd_count) return;
+    struct ciuki_surface_info info;
+    if (ciuki_surface_info(incoming->fds[0],&info) || !desk_surface_valid(&info) || c->reply->bytes>info.allocation_bytes) { c->error=-EIO; return; }
+    void *map=ciuki_surface_map(incoming->fds[0],PROT_READ);
+    if (!map || map==MAP_FAILED) { c->error=-ENOMEM; return; }
+    *c->out=malloc(c->reply->bytes); if (!*c->out) c->error=-ENOMEM; else memcpy(*c->out,map,c->reply->bytes);
+    munmap(map,info.allocation_bytes);
+}
+/* A posted message waits for the window's next turn (fds kept for it unless keep_fds is 0). */
+static void clip_save(struct du_window *window, struct ciuki_message *incoming, int keep_fds)
+{
+    if (!keep_fds) { for (unsigned i=0;i<incoming->fd_count;i++) close(incoming->fds[i]); incoming->fd_count=0; }
+    if (clip_saved_tail && clip_saved_tail->window==window && incoming->data[1]==DESK_MOTION &&
+        clip_saved_tail->message.data[1]==DESK_MOTION && !incoming->fd_count && !clip_saved_tail->message.fd_count) {
+        clip_saved_tail->message=*incoming; return;   /* the pointer's latest position */
+    }
+    struct clip_saved *saved=clip_saved_count<CLIP_SAVED_MAX ? malloc(sizeof(*saved)) : NULL;
+    if (!saved) {   /* beyond Windows' queue: not queued, as PostMessage fails then */
+        for (unsigned i=0;i<incoming->fd_count;i++) close(incoming->fds[i]);
+        if (!clip_dropped++) fprintf(stderr,"[deskui] clipboard-wait dropped a posted message (queue %u)\n",clip_saved_count);
+        return;
+    }
+    *saved=(struct clip_saved){.window=window,.message=*incoming};
+    if (clip_saved_tail) clip_saved_tail->next=saved; else clip_saved_head=saved;
+    clip_saved_tail=saved; clip_saved_count++;
+}
 static int native_clip(void *ctx, struct desk_clip_wire *w, const void *data, struct desk_clip_wire *reply, void **out)
 {
     struct du_window *window=ctx;
-    if (clip_waiting) return -EBUSY;
+    /* a nested call only answers a render inside a wait (the producer's PUT); anything else waits its turn */
+    if (clip_depth && (!clip_dispatching || clip_depth>=CLIP_DEPTH)) return -EBUSY;
     int fd=-1;
     if (w->bytes) {
         uint32_t width,height; desk_clip_dims(w->bytes,&width,&height);
@@ -1591,18 +1643,18 @@ static int native_clip(void *ctx, struct desk_clip_wire *w, const void *data, st
     int error=desk_clip_message(&m,DESK_SHELL_VERSION,1,w,fd);
     m.data[2]=DESK_RESIZE_MINOR;
     if (error) { if (fd>=0) close(fd); return error; }
-    uint64_t deadline=du_now()+3000000000ull;
-    clip_waiting=w->serial;
-    while (window->count && du_now()<deadline && !window->closed) { flush(window); if (window->count) { struct pollfd p={window->channel,POLLOUT,0}; poll(&p,1,10); } }
+    uint64_t limit=w->op==DESK_CLIP_GET || w->op==DESK_CLIP_DISPLAY ? DESK_CLIP_GET_REPLY_NS : DESK_CLIP_REPLY_NS;
+    struct clip_call call={.serial=w->serial,.reply=reply,.out=out,.deadline=du_now()+limit};
+    clip_calls[clip_depth++]=&call;
+    while (window->count && du_now()<call.deadline && !window->closed) { flush(window); if (window->count) { struct pollfd p={window->channel,POLLOUT,0}; poll(&p,1,10); } }
     if (window->count || window->closed) error=-EIO;
     while (!error && ciuki_channel_send(window->channel,&m,DONTWAIT)) {
         if (errno!=EAGAIN && errno!=EINTR) { error=-errno; break; }
-        if (du_now()>=deadline) { error=-ETIMEDOUT; break; }
+        if (du_now()>=call.deadline) { error=-ETIMEDOUT; break; }
         struct pollfd p={window->channel,POLLOUT,0}; poll(&p,1,10);
     }
     if (fd>=0) close(fd);
-    int done=0;
-    while (!error && !done && !window->closed && du_now()<deadline) {
+    while (!error && !call.done && !window->closed && du_now()<call.deadline) {
         struct ciuki_message incoming;
         int got=ciuki_channel_recv(window->channel,&incoming,DONTWAIT);
         if (got<0 && (errno==EAGAIN || errno==EINTR)) { struct pollfd p={window->channel,POLLIN,0}; poll(&p,1,10); continue; }
@@ -1615,47 +1667,30 @@ static int native_clip(void *ctx, struct desk_clip_wire *w, const void *data, st
         window->server_pid=incoming.sender_pid;
         if (packet.opcode==DESK_CLIPBOARD_EVENT) {
             du_clip_observe(packet.clip.sequence);
-            /* fx-explorerperf round 4: the owner renders this GET's format asynchronously: wait for it without the
-             * 3 s reply limit (a reader of a delayed format waits for its owner, as GetClipboardData does); the
-             * window closing or the channel failing still ends the wait */
-            if (packet.clip.kind==DESK_CLIP_WAIT && packet.clip.serial==w->serial) deadline=UINT64_MAX;
-            if (packet.clip.kind==DESK_CLIP_REPLY && packet.clip.serial==w->serial) {
-                *reply=packet.clip; *out=NULL; done=1; error=reply->result;
-                if (!error && incoming.fd_count) {
-                    struct ciuki_surface_info info;
-                    if (ciuki_surface_info(incoming.fds[0],&info) || !desk_surface_valid(&info) || reply->bytes>info.allocation_bytes) error=-EIO;
-                    else {
-                        void *map=ciuki_surface_map(incoming.fds[0],PROT_READ);
-                        if (!map || map==MAP_FAILED) error=-ENOMEM;
-                        else { *out=malloc(reply->bytes); if (!*out) error=-ENOMEM; else memcpy(*out,map,reply->bytes); munmap(map,info.allocation_bytes); }
-                    }
-                }
-            }
-            /* EmptyClipboard destroys old producer resources before its
-             * caller can publish new promises. Ordinary UI events remain
-             * deferred; only this clipboard lifecycle callback is immediate. */
-            if (packet.clip.kind==DESK_CLIP_DESTROY) du_clip_event(&packet.clip);
-            if (packet.clip.kind==DESK_CLIP_RENDER) {
-                struct clip_saved *saved=clip_saved_count<1024 ? malloc(sizeof(*saved)) : NULL;
-                if (!saved) error=-ENOMEM;
-                else {
-                    *saved=(struct clip_saved){.window=window,.message=incoming}; saved->message.fd_count=0;
-                    if (clip_saved_tail) clip_saved_tail->next=saved; else clip_saved_head=saved;
-                    clip_saved_tail=saved; clip_saved_count++;
-                }
+            for (unsigned k=0;k<clip_depth;k++) {
+                struct clip_call *c=clip_calls[k];
+                if (c->serial!=packet.clip.serial || c->done) continue;
+                /* fx-explorerperf round 4: the owner renders this GET's format asynchronously: wait for it without a
+                 * reply limit (a reader of a delayed format waits for its owner, as GetClipboardData does); the window
+                 * closing or the channel failing still ends the wait */
+                if (packet.clip.kind==DESK_CLIP_WAIT) c->deadline=UINT64_MAX;
+                if (packet.clip.kind==DESK_CLIP_REPLY) clip_answer(c,&packet,&incoming);
             }
             for (unsigned i=0;i<incoming.fd_count;i++) close(incoming.fds[i]);
+            /* EmptyClipboard destroys old producer resources before its caller can publish new promises; a RENDER is a
+             * sent message (WM_RENDERFORMAT): both are handled now, the others wait for the window's turn */
+            if (packet.clip.kind==DESK_CLIP_DESTROY) du_clip_event(&packet.clip);
+            else if (packet.clip.kind==DESK_CLIP_RENDER) {
+                if (clip_depth<CLIP_DEPTH) { clip_dispatching++; du_clip_event(&packet.clip); clip_dispatching--; }
+                else { incoming.fd_count=0; clip_save(window,&incoming,0); }   /* the nested call's own wait: after it */
+            }
         } else if (packet.opcode==DESK_PING && !packet.owned) {
             struct ciuki_message pong; desk_message(&pong,DESK_PONG,8); pong.data[0]=2; pong.data[2]=1; desk_put32(pong.data+4,packet.serial);
             if (ciuki_channel_send(window->channel,&pong,DONTWAIT) && errno!=EAGAIN && errno!=EINTR) error=-errno;
-        } else {
-            struct clip_saved *saved=clip_saved_count<1024 ? malloc(sizeof(*saved)) : NULL;
-            if (!saved) { for (unsigned i=0;i<incoming.fd_count;i++) close(incoming.fds[i]); error=-ENOMEM; break; }
-            *saved=(struct clip_saved){.window=window,.message=incoming};
-            if (clip_saved_tail) clip_saved_tail->next=saved; else clip_saved_head=saved;
-            clip_saved_tail=saved; clip_saved_count++;
-        }
+        } else clip_save(window,&incoming,1);
     }
-    if (!error && !done) error=-ETIMEDOUT;
-    clip_waiting=0; return error;
+    clip_depth--; clip_calls[clip_depth]=NULL;
+    if (!error && call.done) error=call.error;
+    else if (!error) error=-ETIMEDOUT;
+    return error;
 }

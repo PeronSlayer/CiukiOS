@@ -52,4 +52,35 @@ struct files_zip_progress {
     void (*member)(void *ctx, const char *name, uint64_t size);
 };
 int files_zip_extract_progress(const struct fm_vfs *, const char *, const char *, const struct files_zip_progress *);
+/* fx-explorerperf round 5: compressed folders are writable, as Windows XP's (KB 306531: "Moving files and folders to
+ * or from compressed folders works the same as with normal uncompressed folders"). One edit of an archive:
+ * - remove: members (paths inside the archive, '/' separated, no trailing '/') removed with everything below them;
+ *   a folder that held only them stays, as its own record;
+ * - rename_from/rename_to: a member or folder (path) and its new name (one component);
+ * - mkdir: a new empty folder named so in `folder` ("" the root, else "a/b/");
+ * - add: files and folders (fm_vfs paths) copied into `folder` with everything below them (deflated). A name that
+ *   exists is -EEXIST with edit->conflict (FILES_ZIP_REPLACE: an existing FILE is replaced; a folder merges with an
+ *   existing folder; a file over a folder is -EISDIR, a folder over a file -ENOTDIR);
+ * - FILES_ZIP_MOVE: the added sources are removed once the archive holding them is on the disk (move_error: the
+ *   first source that could not be removed); FILES_ZIP_CREATE: the archive does not exist and is created (-EEXIST
+ *   when it does).
+ * The new archive is written beside the old one ("~ZWnnnnn.TMP"), synced, and replaces it in one rename; on any
+ * failure or a cancel (progress->cancelled, polled between 64 KiB chunks) the temporary file goes and the archive is
+ * as it was. Only an archive the reader accepts (files_zip_list) is rewritten. 0 or -errno; written, removed and
+ * added report what was done (written 0: the edit changed nothing). Structures: PKWARE APPNOTE.TXT (zip_write.inc). */
+#define FILES_ZIP_REPLACE 1u
+#define FILES_ZIP_MOVE 2u
+#define FILES_ZIP_CREATE 4u
+struct files_zip_edit {
+    const char *folder;
+    char *const *remove; unsigned remove_count;
+    const char *rename_from, *rename_to;
+    const char *mkdir;
+    char *const *add; unsigned add_count;
+    unsigned flags;
+    char conflict[FM_NAME];
+    int move_error, written;
+    unsigned removed, added;
+};
+int files_zip_update(const struct fm_vfs *, const char *archive, struct files_zip_edit *, const struct files_zip_progress *);
 #endif

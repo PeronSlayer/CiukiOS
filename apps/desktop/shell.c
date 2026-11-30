@@ -4947,6 +4947,10 @@ static void dnd_evaluate(struct desktop *d)
         if ((kind == SH_DROP_ICON || kind == SH_DROP_TRASH || kind==SH_DROP_PROGRAM) && effect) drop_index = target;
     }
     allowed &= g->source_allowed; effect &= allowed;
+    /* fx-explorerperf round 5: a plain drag out of a compressed folder copies (an extraction); Shift moves; the Recycle Bin
+     * takes none of its items (an archive's members are deleted in its own window, permanently) */
+    if (g->promised && kind == SH_DROP_TRASH) effect = FM_EFFECT_NONE, allowed = 0;
+    else if (g->promised && effect == FM_EFFECT_MOVE && !(g->keys & FM_KEY_SHIFT) && (allowed & FM_EFFECT_COPY)) effect = FM_EFFECT_COPY;
     if (kind != g->kind || target != g->target) {
         g->folder_hover_ns = d->now_ns;
         g->folder_opened = 0;
@@ -4978,8 +4982,9 @@ static void dnd_start(struct desktop *d,int32_t origin_x,int32_t origin_y)
     for (unsigned i=0;i<g->count;i++) if (g->types[i]=='S') g->source_allowed &= FM_EFFECT_LINK;
     for (unsigned i=0;i<g->count;i++) if (rb_stored_path(g->paths[i])) g->source_allowed &= FM_EFFECT_MOVE;
     /* fx-explorerperf round 3: items copied out of a compressed folder are copies (KB 306531: a file taken out of a
-     * compressed folder is uncompressed); the read-only folder offers no move */
-    if (g->promised) g->source_allowed &= FM_EFFECT_COPY;
+     * compressed folder is uncompressed). Round 5: compressed folders are writable; Shift moves the items out (the source
+     * removes the members once the target took the copies: apps/files/zip_edit.inc), a plain drag still copies (dnd_evaluate) */
+    if (g->promised) g->source_allowed &= FM_EFFECT_COPY | FM_EFFECT_MOVE;
     tooltip_hide(d);
     dnd_evaluate(d); dnd_image_damage(d); desk_cursor_update(d);
 }

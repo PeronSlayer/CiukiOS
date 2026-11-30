@@ -26,6 +26,10 @@ typedef void (*du_clip_producer)(void *, unsigned event, unsigned format);
 void du_clip_producer_bind(du_clip_producer, void *);
 int du_clip_delay(unsigned format);
 void du_clip_event(const struct desk_clip_wire *);
+/* fx-explorerperf round 5: posted messages a clipboard wait could not queue (beyond Windows' 10,000; client.c). A RENDER
+ * whose producer returns without answering (or with none bound) is declined by du_clip_event. */
+uint64_t du_clip_dropped(void);
+unsigned du_clip_queued(void);   /* posted messages waiting for the window's next turn */
 void du_clip_release(void);
 /* CF_OWNERDISPLAY viewer messages 0309h..030eh, explicit byte payload. */
 int du_clip_display(unsigned message,const void *,uint32_t,void **,uint32_t *);

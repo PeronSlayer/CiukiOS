@@ -241,7 +241,7 @@ static void namespaces_install(struct files_app *a)
 /* A scan copies the providers with its own snapshot as their context. */
 static void namespaces_copy(struct files_app *to, const struct files_app *from)
 {
-    to->zip_list=from->zip_list; to->zip_list_ex=from->zip_list_ex; to->zip_open_member=from->zip_open_member; to->zip_stage=from->zip_stage;
+    to->zip_list=from->zip_list; to->zip_list_ex=from->zip_list_ex; to->zip_open_member=from->zip_open_member; to->zip_stage=from->zip_stage; to->zip_update=from->zip_update;
     to->model.namespace_count = from->model.namespace_count;
     for (unsigned i = 0; i < from->model.namespace_count; i++) { to->model.namespaces[i] = from->model.namespaces[i]; to->model.namespaces[i].ctx = to; }
     to->network_view = from->network_view;

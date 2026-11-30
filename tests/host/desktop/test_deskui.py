@@ -271,6 +271,14 @@ class DeskuiTests(unittest.TestCase):
             "apps/desktop/protocol.c", "tests/host/desktop/resize_transport.c", "apps/libdeskui/clipboard.c", "apps/libdeskui/clipstore.c", "tests/host/desktop/resize_client.c"],
             cflags=("-include", str(ROOT / "tests/host/desktop/replay_base.h"), "-pthread"))
 
+    def test_clipboard_wait(self):
+        """fx-explorerperf round 5: a native program waiting in a clipboard call keeps Windows' 10,000 posted messages,
+        answers a RENDER meanwhile and declines a render its producer does not make (clipwait_test.c)."""
+        stdout, _ = self.run_harness("clipwait", ["tests/host/desktop/clipwait_test.c", *TOOLKIT,
+            "apps/desktop/protocol.c", "tests/host/desktop/resize_transport.c", "apps/libdeskui/clipboard.c", "apps/libdeskui/clipstore.c", "tests/host/desktop/resize_client.c"],
+            cflags=("-include", str(ROOT / "tests/host/desktop/replay_base.h"), "-pthread"))
+        self.assertIn("PASS fx-explorerperf round 5 clipboard wait", stdout)
+
     def test_toolkit_widgets_and_frames(self):
         _, digests = self.run_harness("deskui", ["tests/host/desktop/deskui_test.c", *TOOLKIT,
             "apps/desktop/protocol.c", "tests/host/desktop/resize_transport.c",

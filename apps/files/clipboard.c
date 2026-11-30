@@ -103,7 +103,8 @@ int fm_system_clipboard_promise(struct fm_model *m, uint32_t token)
     e=du_clip_empty();
     if (!e) e=du_clip_delay(DESK_CF_HDROP);
     unsigned char b[4];
-    if (!e) { desk_put32(b,5); e=du_clip_put(effect,b,4); }   /* DROPEFFECT_COPY | DROPEFFECT_LINK, as a Copy's */
+    /* DROPEFFECT_COPY | DROPEFFECT_LINK, as a Copy's; fx-explorerperf round 5: DROPEFFECT_MOVE for a Cut out of a compressed folder */
+    if (!e) { desk_put32(b,m->clipboard_promise_move ? 2 : 5); e=du_clip_put(effect,b,4); }
     if (!e) { desk_put32(b,token); e=du_clip_put(marker,b,4); }
     struct desk_clip_wire close_request={.op=DESK_CLIP_CLOSE},reply; void *unused=NULL;
     int closed=du_clip_call(&close_request,NULL,&reply,&unused); free(unused);

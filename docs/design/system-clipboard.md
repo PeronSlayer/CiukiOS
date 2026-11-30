@@ -140,7 +140,7 @@ DISPLAY_REPLY plus DISPLAY_EVENT for bounded owner-display viewer messages. Payl
 encoded bytes, not C-structure layouts. Data use bounded XRGB8888
 surfaces; `desk_clip_dims` computes their geometry.
 
-A delayed GET sends RENDER to the owner and has a two-second deadline.
+A delayed GET sends RENDER to the owner and has a deadline (two seconds until fx-explorerperf round 5, now 30 s).
 fx-explorerperf round 4 (lead decision: a reader of a delayed format waits for its owner, as GetClipboardData with
 WM_RENDERFORMAT and IDataObject::GetData do): an owner that renders asynchronously answers RENDER with a PUT flagged
 `DESK_CLIP_RENDERING` (no bytes, no OPEN). Its GETs then wait with no deadline; the desktop tells each reader once with
@@ -148,6 +148,16 @@ the event `DESK_CLIP_WAIT` (the GET's serial), on which the reader's runtime lif
 Win32 USER, the DOS window, NetSurf). The RENDERED data answers them; a zero-byte RENDERED answer to such a format
 declines it (the format is removed: -ENOENT); the owner's end drops it (-ENOENT). Files' promised CF_HDROP (a copy out
 of a compressed folder) is the user; see `docs/design/files-explorer-performance.md`, round 4.
+fx-explorerperf round 5 (lead decision 2: follow Windows): the deadline of an owner that does not answer RENDER is
+Windows' 30 s ("Thirty seconds is the longest the clipboard manager will wait for the clipboard data to be rendered",
+Raymond Chen, The Old New Thing, 2022-06-09): `DESK_CLIP_RENDER_NS`, no longer two seconds. Requesters keep a 3 s
+reply limit (`DESK_CLIP_REPLY_NS`) for what the desktop answers at once and wait `DESK_CLIP_GET_REPLY_NS` (33 s) for a
+GET or DISPLAY. A runtime whose owner returns without rendering declines at once with a zero-byte RENDERED PUT
+(libdeskui `du_clip_event` after the producer; Win32 USER after WM_RENDERFORMAT without SetClipboardData), as
+GetClipboardData returns NULL then; a declined format is removed (Windows keeps it listed and asks again on the next
+GetClipboardData). A native program blocked in a clipboard call answers the messages sent to it meanwhile (a RENDER
+through its producer, PING, DESTROY), as a thread blocked in SendMessage does, and queues posted ones up to Windows'
+10,000 per queue (PostMessage), coalescing pointer motion; beyond that a message is dropped, never failing the call.
 Text conversion can request the promised source first, then a promised
 CF_LOCALE, within that same deadline; conversion never reads an unrendered
 locale block. Native self-reads render their promised text/bitmap source

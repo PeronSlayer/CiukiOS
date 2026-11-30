@@ -159,6 +159,15 @@ struct files_app {
      * files_drag_end); the folder and the item names are kept from the drag's start (zip_drag_names, count). */
     uint32_t zip_drag_token; char zip_drag_location[FM_PATH]; char **zip_drag_names; unsigned zip_drag_count; int zip_drag_button, zip_drag_render;
     struct files_zip_stats zip_stats; int zip_memory;
+    /* fx-explorerperf round 5: compressed folders are writable (files_zip_update, zip_edit.inc): Delete, Rename, New
+     * Folder, Paste and drops into an archive, Cut and Shift-drag out of it, Send To > Compressed (zipped) Folder. One
+     * change at a time (zip_edit_job); zip_edit_retry waits for the replace question's answer; zip_delete_* for the
+     * delete confirmation's; zip_watch the copies of a Cut or a Shift-drag out (delete-on-paste); zip_drag_effect the
+     * effect the drop of this window's compressed-folder drag asked for. NULL zip_update: read-only, as before. */
+    int (*zip_update)(const struct fm_vfs *, const char *, struct files_zip_edit *, const struct files_zip_progress *);
+    struct files_zip_edit_job *zip_edit_job, *zip_edit_retry;
+    char **zip_delete_names; unsigned zip_delete_count; char zip_delete_location[FM_PATH];
+    struct files_zip_watch *zip_watch; uint64_t zip_watch_at; unsigned zip_drag_effect;
     /* fx-extractprogress: how long a job runs before its progress dialog appears (Explorer: about a second);
      * 0 shows it at once. files.c sets one second for the program. */
     uint64_t progress_delay_ns;

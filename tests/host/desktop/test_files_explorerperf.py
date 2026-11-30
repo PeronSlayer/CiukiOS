@@ -154,7 +154,8 @@ def build_and_run(*args):
             result = subprocess.run(["nice", "-n", "19", str(binary), temp, *args], env=env, stdout=subprocess.PIPE, stderr=err, text=True, timeout=600)
         records = log.read_text(errors="replace")[-400000:]   # bounded: the [files] records of one window
         with open(log, errors="replace") as lines:   # round 2: the few icon-types / zip-stage records, from the whole log
-            special = [l for l in lines if "] icon-types " in l or "] zip-stage " in l or "] paste-wait " in l][:64]
+            special = [l for l in lines if "] icon-types " in l or "] zip-stage " in l or "] paste-wait " in l or "] zip-edit " in l or
+                       "] zip-watch " in l][:96]   # round 5: the archive changes and the delete-on-paste watch
         return result, records, "".join(special)
 
 
@@ -188,7 +189,21 @@ class FilesExplorerPerfTests(unittest.TestCase):
         # none); the held drag copies showed the copy dialog
         self.assertEqual([(p, e, pr, sh) for p, _, e, _, pr, sh in stages],
                          [("copy", "0", "1", "0"), ("copy", "0", "1", "0"), ("copy-to", "0", "0", "0"), ("drag", "0", "1", "0"),
-                          ("copy", "0", "1", "1"), ("copy", "125", "1", "1"), ("drag", "0", "1", "1"), ("drag", "125", "1", "1")], special)
+                          ("copy", "0", "1", "1"), ("copy", "125", "1", "1"), ("drag", "0", "1", "1"), ("drag", "125", "1", "1"),
+                          ("cut", "0", "1", "0"), ("drag", "0", "1", "0"), ("move-to", "0", "0", "0")], special)
+        # round 5: writable compressed folders. Every change of an archive is one record: Send To (create), New Folder
+        # (mkdir) and its name typed in place (rename), a Paste (add), the same Paste again (EEXIST, 17), then replaced,
+        # Delete, the members a pasted Cut and a Shift-drag moved out (move-out, after the watch saw the copies taken),
+        # a drop on the .zip icon (add), a cancelled Delete (ECANCELED, 125), Move To Folder (move-out)
+        edits = re.findall(r"\[files\] zip-edit pid=\d+ kind=([\w-]+) items=(\d+) error=(\d+) worker_us=\d+ removed=(\d+) added=(\d+) "
+                           r"written=([01]) shown=([01])", special)
+        self.assertEqual([(k, e, w) for k, _, e, _, _, w, _ in edits],
+                         [("create", "0", "1"), ("mkdir", "0", "1"), ("rename", "0", "1"), ("add", "0", "1"), ("add", "17", "0"), ("add", "0", "1"),
+                          ("delete", "0", "1"), ("move-out", "0", "1"), ("move-out", "0", "1"), ("add", "0", "1"), ("delete", "125", "0"),
+                          ("move-out", "0", "1")], special)
+        self.assertEqual([s for _, _, _, _, _, _, s in edits][-2], "1", "the cancelled change showed its progress dialog")
+        watches = re.findall(r"\[files\] zip-watch pid=\d+ state=(\w+)", special)
+        self.assertEqual(watches, ["start", "taken", "end"] * 3, special)   # a pasted Cut, a Shift-drag, Move To Folder
         waits = re.findall(r"\[files\] paste-wait pid=\d+ state=(\w+)(?: error=(\d+) items=(\d+))?", special)
         self.assertEqual(waits, [("start", "", ""), ("end", "0", "1"), ("start", "", ""), ("end", "0", "0")], special)
         # round 3: the 4,000-row revisits were compared on the worker (unchanged=1); the cold 4,000-entry folder (read within

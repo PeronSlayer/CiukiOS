@@ -213,6 +213,14 @@ static int twin_zip_stage(const struct fm_vfs *fs, const char *location, char *c
     struct gate_progress g = {progress, 0}; const struct files_zip_progress wrapped = {&g, gate_update, gate_cancelled, gate_member};
     return files_zip_stage(fs, mapped, names, count, temp, &wrapped, paths, types);
 }
+/* round 5: writing archives (files_zip_update) over host paths; the same gate holds a change after `gate_after` members */
+static int twin_zip_update(const struct fm_vfs *fs, const char *archive, struct files_zip_edit *edit, const struct files_zip_progress *progress)
+{
+    char mapped[FM_PATH]; int n = snprintf(mapped, sizeof(mapped), "%s%s", root, archive);
+    if (n < 0 || n >= (int)sizeof(mapped)) return -ENAMETOOLONG;
+    struct gate_progress g = {progress, 0}; const struct files_zip_progress wrapped = {&g, gate_update, gate_cancelled, gate_member};
+    return files_zip_update(fs, mapped, edit, progress ? &wrapped : NULL);
+}
 static unsigned drags, drag_button, drag_count, status_effect, status_allowed;
 static void twin_drag_status(struct files_app *a, uint32_t serial, unsigned effect, unsigned allowed) { (void)a; (void)serial; status_effect = effect; status_allowed = allowed; }
 static int twin_drag_begin(struct files_app *a, int button, unsigned count) { (void)a; drags++; drag_button = (unsigned)button; drag_count = count; return 0; }
@@ -574,8 +582,9 @@ static void zip_out_checks(void)
         files_drag_over(&app, 9001, 0, x, y, 0); unsigned plain = status_effect, plain_allowed = status_allowed;
         files_drag_over(&app, 9001, 0, x, y, FM_KEY_SHIFT); unsigned shifted = status_effect;
         files_drag_over(&app, 9001, 1, x, y, 0); app.drag_status = NULL;
-        check(plain == FM_EFFECT_COPY && plain_allowed == FM_EFFECT_COPY && shifted == FM_EFFECT_NONE && app.drag_promised,
-              "a Files window evaluates the promised items as a copy (Shift, a move, is refused)");
+        /* round 5: compressed folders are writable: Shift moves the items out (the members go once the copies are taken) */
+        check(plain == FM_EFFECT_COPY && plain_allowed == (FM_EFFECT_COPY | FM_EFFECT_MOVE) && shifted == FM_EFFECT_MOVE && app.drag_promised,
+              "a Files window evaluates the promised items as a copy; round 5: Shift moves them out of the archive");
         assert(!files_navigate(&app, game)); settle();
     }
     files_drag_end(&app, FM_EFFECT_COPY); wait_jobs();
@@ -690,6 +699,166 @@ static void zip_round3_checks(void)
     fm_destroy(other); fm_destroy(owner); free(other); free(owner);
 }
 
+
+/* round 5 (lead decision 1, Windows XP: KB 306531): compressed folders are writable. Send To > Compressed (zipped)
+ * Folder, New Folder named in place, Paste (and the replace question), Delete (the permanent delete's question), Cut
+ * and Paste out (the member goes once the paste took its copy), a Shift-drag out, a drop on a .zip icon, Cancel (the
+ * archive as it was) and File > New > Compressed (zipped) Folder (the registry's ShellNew Data). */
+static void wait_edit(void)
+{
+    for (unsigned i = 0; i < 20000 && (app.zip_edit_job || app.zip_stage_job || app.job_active || app.loading || app.reading); i++) {
+        struct timespec t = {0, 200000}; nanosleep(&t, NULL); (void)turn();
+    }
+    settle();
+}
+static void answer(int id, int index)
+{ du_dialog_close(&ui); struct du_event e = {.type = DU_EV_DIALOG, .id = id, .index = index}; files_event(&ui, &e, &app); }
+struct zip_rows { unsigned count, named; const char *name; };
+static int zip_row(void *ctx, const struct fm_shell_item *item)
+{ struct zip_rows *r = ctx; r->count++; if (r->name && !strcmp(item->name, r->name)) r->named++; return 0; }
+/* The rows of a folder of an archive, read again from the disk (name: how many are called so). */
+static unsigned archive_rows(const char *location, const char *name)
+{
+    char mapped[FM_PATH]; assert(!map_location(location, mapped, sizeof(mapped)));
+    struct zip_rows r = {0, 0, name};   /* the kept index is read again when the archive changed (path, size, times, file) */
+    int e = files_zip_list(mapped, zip_row, &r);
+    return e ? 0xFFFFFFFFu : name ? r.named : r.count;
+}
+static int host_exists(const char *guest) { char p[FM_PATH + 64]; struct stat st; return !host(guest, p) && !stat(p, &st); }
+static size_t host_bytes(const char *guest, unsigned char *out, size_t cap)
+{
+    char p[FM_PATH + 64]; if (host(guest, p)) return 0;
+    int fd = open(p, O_RDONLY); if (fd < 0) return 0;
+    ssize_t n = read(fd, out, cap); close(fd); return n > 0 ? (size_t)n : 0;
+}
+static void zip_round5_checks(void)
+{
+    app.zip_update = twin_zip_update;
+    const char *zip = "zip:/Documents/Movies/HOLIDAY.zip|";
+    /* 1. Send To > Compressed (zipped) Folder: a new archive beside the selection, named after its first item */
+    assert(!files_navigate(&app, "/Documents/Movies")); settle();
+    select_names("HOLIDAY.AVI", "PARTY.AVI");
+    sendto_menu_build(&app, 0);
+    struct files_operations *o = operations(&app);
+    check(o && o->target_count >= 6 && !strcmp(o->labels[5], "Compressed (zipped) Folder"), "Send To lists Compressed (zipped) Folder");
+    command(&app, OP_SEND_BASE + 5); wait_edit();
+    check(find("HOLIDAY.zip") >= 0 && app.model.active == (unsigned)find("HOLIDAY.zip") && app.model.entries[app.model.active].selected,
+          "Send To > Compressed (zipped) Folder makes HOLIDAY.zip beside the selection and selects it");
+    check(archive_rows(zip, NULL) == 2 && archive_rows(zip, "HOLIDAY.AVI") == 1 && archive_rows(zip, "PARTY.AVI") == 1, "the new archive holds both files");
+    check(host_exists("/Documents/Movies/HOLIDAY.AVI"), "Send To copies: the sources stay");
+    /* 2. New Folder in the archive: created, then named in place */
+    assert(!files_navigate(&app, zip)); settle();
+    select_names("HOLIDAY.AVI", NULL);
+    check(!W(&app, C_DELETE)->disabled && !W(&app, C_CUT)->disabled, "the toolbar's Delete and Cut are not greyed in a compressed folder");
+    select_names("HOLIDAY.AVI", NULL); app.model.entries[app.model.active].selected = 0; files_update(&app);
+    command(&app, C_NEW_FOLDER); wait_edit();
+    int folder = find("New Folder");
+    check(folder >= 0 && app.rename_index == folder, "New Folder in a compressed folder is created and named in place");
+    if (app.rename_index >= 0) { du_set_text(W(&app, W_RENAME), "Clips"); rename_commit(&app); wait_edit(); }
+    check(find("Clips") >= 0 && find("New Folder") < 0 && archive_rows(zip, "Clips") == 1, "the name typed in place renames it in the archive");
+    /* 3. Paste into the archive's folder; the same name again asks Explorer's question, and Yes replaces */
+    struct fm_model *clip = calloc(1, sizeof(*clip)); assert(clip); fm_init(clip, &vfs);
+    clip->clipboard = calloc(1, sizeof(char *)); clip->clipboard[0] = strdup("/Documents/Copied/PARTY.AVI"); clip->clipboard_count = 1;
+    assert(!fm_clipboard_save(clip)); fm_clipboard_clear(clip);
+    assert(!files_navigate(&app, "zip:/Documents/Movies/HOLIDAY.zip|Clips/")); settle();
+    (void)fm_clipboard_load(&app.model); files_update(&app);
+    check(!W(&app, C_PASTE)->disabled, "Paste is enabled in a compressed folder");
+    command(&app, C_PASTE); wait_edit();
+    check(find("PARTY.AVI") >= 0 && host_exists("/Documents/Copied/PARTY.AVI"), "Paste compresses a copy of the file into the archive's folder");
+    command(&app, C_PASTE); wait_edit();
+    check(du_dialog_id(&ui) == D_ZIP_REPLACE && strstr(ui.dialog.text, "already contains a file named 'PARTY.AVI'"), "the same name asks whether to replace it");
+    if (du_dialog_id(&ui) == D_ZIP_REPLACE) { answer(D_ZIP_REPLACE, 0); wait_edit(); }
+    check(du_dialog_id(&ui) != D_ZIP_REPLACE && archive_rows("zip:/Documents/Movies/HOLIDAY.zip|Clips/", "PARTY.AVI") == 1, "Yes replaces it (one member of that name)");
+    /* 4. Delete: the permanent delete's question (no Recycle Bin), then the member goes and its folder stays */
+    select_names("PARTY.AVI", NULL); command(&app, C_DELETE);
+    check(du_dialog_id(&ui) == D_ZIP_DELETE && strstr(ui.dialog.text, "Are you sure you want to delete 'PARTY.AVI'?"), "Delete in a compressed folder asks the permanent delete's question");
+    if (du_dialog_id(&ui) == D_ZIP_DELETE) { answer(D_ZIP_DELETE, 0); wait_edit(); }
+    check(find("PARTY.AVI") < 0 && archive_rows(zip, "Clips") == 1, "Yes removes the member; its folder stays");
+    /* 5. Cut in the archive, Paste in a disk folder: the paste moves the copy, then the member goes (delete-on-paste) */
+    assert(!files_navigate(&app, zip)); settle();
+    select_names("HOLIDAY.AVI", NULL);
+    check(!W(&app, C_CUT)->disabled, "Cut is enabled in a compressed folder");
+    command(&app, C_CUT); wait_edit();
+    check(app.model.cut && app.model.clipboard_count == 1 && app.zip_watch, "Cut extracts the copy for the clipboard as a move and watches it");
+    assert(!files_navigate(&app, "/Documents/CopyTo")); settle();
+    command(&app, C_PASTE); wait_edit();
+    for (unsigned i = 0; i < 4000 && (app.zip_watch || app.zip_edit_job); i++) { struct timespec t = {0, 1000000}; nanosleep(&t, NULL); (void)turn(); }
+    wait_edit();
+    check(file_is("/Documents/CopyTo/HOLIDAY.AVI", "RIFF movie") && archive_rows(zip, "HOLIDAY.AVI") == 0 && archive_rows(zip, "PARTY.AVI") == 1,
+          "the pasted Cut moved the file out of the archive (extracted, then removed)");
+    /* 6. a Shift-drag out: the drop's target moves the copy away; the member goes */
+    assert(!files_navigate(&app, zip)); settle();
+    select_names("PARTY.AVI", NULL);
+    struct du_event drag = {.type = DU_EV_DRAG, .id = W_LIST, .key = 1}; drag_start(&app, &drag);
+    files_drag_end(&app, FM_EFFECT_MOVE); wait_edit();
+    char **paths = NULL; char *types = NULL; unsigned count = 0;
+    int loaded = !fm_drag_load(&app.model.fs, &paths, &types, &count);
+    check(loaded && count == 1 && app.zip_watch, "a Shift-drag's drop gets the extracted copy and the source watches it");
+    if (loaded) {
+        char from[FM_PATH + 64], to[FM_PATH + 64]; assert(!host(paths[0], from) && !host("/Documents/CopyTo/PARTY.AVI", to));
+        check(!rename(from, to), "the drop target moves the copy (as the desktop's move would)");
+        fm_drag_free(paths, types, count);
+    }
+    for (unsigned i = 0; i < 4000 && (app.zip_watch || app.zip_edit_job); i++) { struct timespec t = {0, 1000000}; nanosleep(&t, NULL); (void)turn(); }
+    wait_edit();
+    check(archive_rows(zip, "PARTY.AVI") == 0 && archive_rows(zip, "Clips") == 1, "the member moved out by the drop is removed from the archive");
+    /* 7. a drop on the .zip file's icon: Ctrl copies the file into the archive's root, a plain drag on its volume moves */
+    assert(!files_navigate(&app, "/Documents/Movies")); settle();
+    int icon = find("HOLIDAY.zip"); assert(icon >= 0);
+    struct du_rect at = du_list_label(W(&app, W_LIST), (unsigned)icon); int x = at.x + at.w / 2, y = at.y + at.h / 2;
+    char *dropped[] = {"/Documents/CopyTo/HOLIDAY.AVI"}; char dropped_types[] = {'F'};
+    assert(!fm_drag_save(&app.model.fs, dropped, dropped_types, 1));
+    app.drag_status = twin_drag_status;
+    files_drag_over(&app, 9101, 0, x, y, 0); unsigned plain = status_effect;
+    files_drag_over(&app, 9101, 0, x, y, FM_KEY_CTRL); unsigned ctrl = status_effect;
+    app.drag_status = NULL;
+    check(plain == FM_EFFECT_MOVE && ctrl == FM_EFFECT_COPY, "a .zip icon takes a drop: a move on its volume, Ctrl a copy (as any folder)");
+    files_drag_drop(&app, 9101, x, y, FM_EFFECT_COPY); wait_edit();
+    check(archive_rows(zip, "HOLIDAY.AVI") == 1 && host_exists("/Documents/CopyTo/HOLIDAY.AVI"), "the dropped file is copied into the archive's root");
+    /* 8. Cancel: a change held after its first member, with the progress dialog; the archive stays as it was */
+    static unsigned char before[1 << 16], after[1 << 16];
+    size_t n_before = host_bytes("/Documents/Movies/HOLIDAY.zip", before, sizeof(before));
+    assert(!files_navigate(&app, zip)); settle();
+    uint64_t delay = app.progress_delay_ns; app.progress_delay_ns = 0;
+    select_names("Clips", NULL);
+    command(&app, C_DELETE); gate_arm(0);
+    if (du_dialog_id(&ui) == D_ZIP_DELETE) answer(D_ZIP_DELETE, 0);
+    wait_gate(); (void)turn();
+    check(du_dialog_id(&ui) == D_ZIP_EDIT, "a change of the archive shows the progress dialog with Cancel");
+    answer(D_ZIP_EDIT, 0); gate_release(); wait_edit();
+    size_t n_after = host_bytes("/Documents/Movies/HOLIDAY.zip", after, sizeof(after));
+    check(!app.zip_edit_job && du_dialog_id(&ui) != D_ZIP_EDIT && n_before && n_before == n_after && !memcmp(before, after, n_before) && find("Clips") >= 0,
+          "Cancel leaves the archive byte for byte as it was");
+    app.progress_delay_ns = delay;
+    /* 8b. Edit > Move To Folder out of the archive: the copy is extracted, the ordinary move job takes it, the member goes */
+    assert(!files_navigate(&app, zip)); settle();
+    select_names("HOLIDAY.AVI", NULL);
+    command(&app, FILES_MOVE_TO); wait_edit();
+    check(du_dialog_id(&ui) == D_OP_DEST && app.zip_watch, "Move To Folder in a compressed folder opens the folder dialog with the extracted copy, watched");
+    if (du_dialog_id(&ui) == D_OP_DEST) {
+        du_dialog_close(&ui);
+        struct du_event e = {.type = DU_EV_DIALOG, .id = D_OP_DEST, .index = 0, .text = "/Documents/Copied"}; files_event(&ui, &e, &app);
+        wait_edit();
+    }
+    for (unsigned i = 0; i < 4000 && (app.zip_watch || app.zip_edit_job); i++) { struct timespec t = {0, 1000000}; nanosleep(&t, NULL); (void)turn(); }
+    wait_edit();
+    check(file_is("/Documents/Copied/HOLIDAY.AVI", "RIFF movie") && archive_rows(zip, "HOLIDAY.AVI") == 0 && archive_rows(zip, "Clips") == 1,
+          "Move To Folder moves the member out of the archive");
+    /* 9. File > New > Compressed (zipped) Folder: the registry's ShellNew Data makes an empty archive, named in place */
+    assert(!files_navigate(&app, "/Documents/CopyTo")); settle();
+    registered_new_build(&app, 0); o = operations(&app);
+    int zip_new = -1; for (unsigned i = 0; o && i < o->extension_count; i++) if (!strcmp(o->extensions[i], ".zip")) zip_new = (int)i;
+    check(zip_new >= 0 && !strcmp(o->labels[zip_new], "Compressed (zipped) Folder"), "File > New lists Compressed (zipped) Folder");
+    if (zip_new >= 0) { command(&app, OP_NEW_BASE + zip_new); wait_edit(); }
+    unsigned char made[64]; size_t made_n = host_bytes("/Documents/CopyTo/New Compressed (zipped) Folder.zip", made, sizeof(made));
+    check(made_n == 22 && !memcmp(made, "PK\5\6", 4), "the new file is an empty archive (one end of central directory record)");
+    if (app.rename_index >= 0) rename_hide(&app);
+    check(archive_rows("zip:/Documents/CopyTo/New Compressed (zipped) Folder.zip|", NULL) == 0, "it opens as an empty compressed folder");
+    fm_destroy(clip); free(clip);
+    printf("PERF zip-write archive=%d new_menu_bytes=%u (every scenario's result is a check above)\n",
+           host_exists("/Documents/Movies/HOLIDAY.zip"), (unsigned)made_n);
+}
+
 int main(int argc, char **argv)
 {
     assert(argc >= 2);
@@ -706,6 +875,7 @@ int main(int argc, char **argv)
     app.zip_list = files_zip_list; app.zip_list_ex = twin_zip_list; app.zip_known = twin_zip_known; app.zip_open_member = twin_zip_open;
     app.zip_extract = files_zip_extract_progress; app.shell_open = twin_shell_open;
     app.zip_stage = twin_zip_stage; app.drag_begin = twin_drag_begin;
+    app.zip_update = twin_zip_update;   /* round 5: as files.c (writable compressed folders) */
     app.progress_delay_ns = 1000000000ull;   /* as files.c: a copy's dialog after a second */
     { static char dir[FM_PATH + 64]; assert(!host("/registry", dir));   /* the store keeps the pointer */ struct wr_io io; wr_posix_io(&io, dir); assert(wr_init(&registry, &io, 0)); fm_registry_exchange = registry_exchange; }
     struct du_file_icon_stats icons_before; du_file_icons_snapshot(&icons_before);
@@ -836,6 +1006,7 @@ int main(int argc, char **argv)
     }
     zip_out_checks();
     zip_round3_checks();
+    zip_round5_checks();   /* round 5: writable compressed folders */
     /* leaving the archive and coming back: the kept index serves the root too */
     (void)measure("leave the archive (My Documents)", op_navigate, "/Documents", "/Documents");
     struct result zip_again = measure("open RetroRobaCiuki.zip again", op_navigate, "zip:/Documents/RetroRobaCiuki.zip|", "zip:/Documents/RetroRobaCiuki.zip|");

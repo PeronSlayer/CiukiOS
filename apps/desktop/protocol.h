@@ -1019,7 +1019,16 @@ enum desk_clip_kind { DESK_CLIP_REPLY = 1, DESK_CLIP_RENDER, DESK_CLIP_CHANGED, 
 #define DESK_CLIP_NAMES_MAX 256u               /* registered formats */
 #define DESK_CLIP_ITEM_MAX 16777216u           /* one format: the surface limit */
 #define DESK_CLIP_BYTES_MAX 16777216u          /* all stored formats */
-#define DESK_CLIP_RENDER_NS 2000000000ull      /* WM_RENDERFORMAT answer (no limit once the owner answers RENDERING) */
+/* fx-explorerperf round 5 (lead decision 2: follow Windows): an owner that does not answer a RENDER (WM_RENDERFORMAT)
+ * is waited for as long as Windows waits: "Thirty seconds is the longest the clipboard manager will wait for the
+ * clipboard data to be rendered" (Raymond Chen, The Old New Thing, 2022-06-09, "How can I wait more than 30 seconds for
+ * a delay-rendered clipboard format to become rendered?"). No limit once the owner answers RENDERING (round 4); a
+ * runtime whose owner returns without rendering declines at once (a zero-byte RENDERED PUT), as GetClipboardData
+ * returns then. A requester's own reply limit: DESK_CLIP_REPLY_NS for what the desktop answers at once,
+ * DESK_CLIP_GET_REPLY_NS for a GET or DISPLAY, which may wait for the render. */
+#define DESK_CLIP_RENDER_NS 30000000000ull
+#define DESK_CLIP_REPLY_NS 3000000000ull
+#define DESK_CLIP_GET_REPLY_NS (DESK_CLIP_RENDER_NS + DESK_CLIP_REPLY_NS)
 /* Windows clipboard format ids (Winuser.h). */
 #define DESK_CF_TEXT 1u
 #define DESK_CF_BITMAP 2u
