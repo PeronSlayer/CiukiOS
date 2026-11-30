@@ -1140,6 +1140,13 @@ static void route_input(struct desktop *d, const struct ciuki_input_event *in)
         uint32_t mask = 1u << (e.code-1);
         if (e.value) d->buttons |= mask; else d->buttons &= ~mask;
         if (!e.value && desk_console_pointer && desk_console_pointer(d)) break;
+        /* fx-stuckfire: a DOS window that received a press receives its
+         * release, before any shell or menu handling (a Start menu opened
+         * with the button held took the release, and the DOS mouse kept the
+         * button down: Duke Nukem 3D kept firing). */
+        if (!e.value && (d->routed_buttons & mask) && !d->routed_popup && d->focus >= 0 && d->clients[d->focus].dosbox) {
+            d->routed_buttons &= ~mask; e.value2 = 0; route(d, d->focus, DESK_BUTTON, &e); break;
+        }
         if (!e.value && e.code == CIUKI_BUTTON_LEFT) title_press(d, 0);
         if (!e.value && d->drag >= 0 && !d->keyboard_geometry && e.code == CIUKI_BUTTON_LEFT) {
             desk_geometry_end(d,0); break;
@@ -1152,6 +1159,12 @@ static void route_input(struct desktop *d, const struct ciuki_input_event *in)
             desk_contains(desk_content(&d->clients[i]),d->mouse_x,d->mouse_y)) desk_dos_pointer(d);
         if (d->v3_pointer_window && (d->clients[d->v3_pointer_window-1].v3_pointer&DESK_V3_CAPTURE)) {
             int vi=d->v3_pointer_window-1;
+            /* fx-stuckfire: an exclusive-mouse DOS window's press is routed
+             * too, so a release after the capture ended (menu, switcher)
+             * still reaches it and a focus change releases it (release()). */
+            if (d->clients[vi].dosbox && vi==d->focus) {
+                if (e.value) d->routed_buttons|=mask; else d->routed_buttons&=~mask;
+            }
             e.value2=0; route(d,vi,DESK_BUTTON,&e); break;
         }
         /* fx-owned-dialogs-2: a press outside a program's open menus, lists

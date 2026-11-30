@@ -201,16 +201,28 @@ static bool kbd_load(struct dosvm *v, unsigned code, bool down)
  * with nothing waiting go straight through, so the kernel's own boot keys
  * answer as before. Controller and keyboard command replies never wait
  * (kbd_queue_reply). The BIOS buffer keeps its 15 keys, as on any PC. */
+/* fx-stuckfire: an inhibited interface (8042 ADh, or command byte bit 4)
+ * holds the clock line low; the keyboard keeps scanning and keeps its make
+ * and break codes in its own buffer until the controller enables it again
+ * (OS/2 Museum, "IBM PC/AT 8042 Keyboard Controller Commands": "keystrokes
+ * will not be lost unless the keyboard interface is disabled for extended
+ * periods of time"; the disable is "typically used by keyboard interrupt
+ * service routines"). Such events wait in this same ordered queue and
+ * load when ADh is undone (AEh, or a command byte with bit 4 clear). Before
+ * this a break typed while an IRQ 1 handler held the interface disabled
+ * was dropped and its key stayed down in the game's key table. */
 static bool kbd_ahead_waits(const struct dosvm *v, unsigned code)
 {
     const struct dosvm_kbd *k = &v->kbd;
     if (k->ahead_count) return true;                   /* order: behind what waits */
+    if (!k->enabled) return true;                      /* fx-stuckfire: the keyboard keeps it */
     if (k->ahead_open || v->info.dos_ready) return false;
     return code != 0x3F && code != 0x42;               /* F5, F8: the DOS kernel's boot keys */
 }
 static void kbd_ahead_drain(struct dosvm *v)
 {
     struct dosvm_kbd *k = &v->kbd;
+    if (!k->enabled) return;   /* fx-stuckfire: inhibited, AEh drains */
     while (k->ahead_count) {
         uint16_t e = k->ahead[k->ahead_head];
         if (!kbd_load(v, e & 0x3FFu, (e & 0x8000u) != 0)) break;   /* a full 8042: the rest follows it (kbd_advance) */
@@ -222,13 +234,16 @@ static bool kbd_emit(struct dosvm *v, unsigned code, bool down)
     struct dosvm_kbd *k = &v->kbd;
     if (!kbd_ahead_waits(v, code)) return kbd_load(v, code, down);
     /* Half of the queue is kept for breaks: every make that waits can be released. */
+    bool boot = !k->ahead_open && !v->info.dos_ready;
     if (k->ahead_count >= (down ? DOSVM_KBD_AHEAD / 2u : DOSVM_KBD_AHEAD)) {
-        k->overflows++; k->stats.drops++; k->ahead_dropped++;
+        k->overflows++; k->stats.drops++;
+        if (boot) k->ahead_dropped++;
         return false;
     }
-    if (!k->ahead_events) k->ahead_tick = g_ticks;
     k->ahead[(k->ahead_head + k->ahead_count++) % DOSVM_KBD_AHEAD] = (uint16_t)(code | (down ? 0x8000u : 0u));
-    k->ahead_events++;
+    /* The [dosvm] type-ahead record covers the boot wait only. */
+    if (boot) { if (!k->ahead_events) k->ahead_tick = g_ticks; k->ahead_events++; }
+    if (!k->enabled) v->input_audit.deferred++;
     if (k->ahead_open || v->info.dos_ready) kbd_ahead_drain(v);
     return true;
 }
@@ -258,7 +273,19 @@ bool dosvm_kbd_event(struct dosvm *v, unsigned code, int value)
     bool held = k->held[code >> 3] & bit;
     if ((value == 1 && held) || (!value && !held)) return true;
     if (value == 2 && !held) return false;
-    if (k->enabled && k->scanning && !kbd_emit(v, code, value != 0)) return false;
+    /* fx-stuckfire: an inhibited interface no longer drops the event (the
+     * keyboard buffers it, kbd_ahead_waits); disabled scanning (F5h) does,
+     * as on the device, after the F5h release gave every held key its break. */
+    struct dosvm_input_audit *a = &v->input_audit;
+    unsigned kind = dosvm_keyclass(code);
+    if (k->scanning && !kbd_emit(v, code, value != 0)) {
+        if (value) a->make_dropped++; else a->key_dropped[kind]++;
+        return false;
+    }
+    if (!k->scanning && value) a->make_dropped++;
+    else if (value == 2) a->repeats[kind]++;
+    else if (value) a->makes[kind]++;
+    else a->breaks[kind]++;
     if (value) k->held[code >> 3] |= bit; else k->held[code >> 3] &= ~bit;
     k->stats.events++;
     return true;
@@ -287,9 +314,19 @@ void dosvm_kbd_release(struct dosvm *v)
         need += code == 0x137 ? 4 : code & 0x100 ? 2 : 1;
     if (need > DOSVM_KBD_BYTES - v->kbd.count) { v->kbd.stats.drops += v->kbd.count; kbd_flush(v); }
     v->kbd.alt_value=0; v->kbd.alt_digits=false;
-    for (unsigned code = 1; code < 512; code++) if (v->kbd.held[code >> 3] & (1u << (code & 7)))
-        kbd_emit(v, code, false);
+    for (unsigned code = 1; code < 512; code++) if (v->kbd.held[code >> 3] & (1u << (code & 7))) {
+        unsigned kind = dosvm_keyclass(code);
+        if (!v->kbd.scanning) continue;   /* F5h: the device sends nothing */
+        if (kbd_emit(v, code, false)) { v->input_audit.breaks[kind]++; v->input_audit.key_forced[kind]++; }
+        else v->input_audit.key_dropped[kind]++;
+    }
     memset(v->kbd.held, 0, sizeof(v->kbd.held));
+}
+/* fx-stuckfire: the controller enabled the interface again; the keyboard
+ * sends what it kept while inhibited, in order (kbd_ahead_waits). */
+static void kbd_inhibit_end(struct dosvm *v)
+{
+    if (v->kbd.enabled && v->kbd.ahead_count && (v->kbd.ahead_open || v->info.dos_ready)) kbd_ahead_drain(v);
 }
 int dosvm_kbd_port(struct dosvm *v, uint16_t port, unsigned width, bool write, uint32_t *value, void *arg)
 {
@@ -310,7 +347,7 @@ int dosvm_kbd_port(struct dosvm *v, uint16_t port, unsigned width, bool write, u
         case 0xAA: return kbd_reply(v, 0x55) ? 0 : -ENOSPC;
         case 0xAB: return kbd_reply(v, 0) ? 0 : -ENOSPC;
         case 0xAD: k->enabled = false; k->command |= 0x10; return 0;
-        case 0xAE: k->enabled = true; k->command &= ~0x10u; kbd_signal(v); return 0;
+        case 0xAE: k->enabled = true; k->command &= ~0x10u; kbd_inhibit_end(v); kbd_signal(v); return 0;
         case 0xA7: case 0xA8: return 0; /* AUX absent; INT33 is the mouse */
         case 0xD0: return kbd_reply(v, (k->output & ~2u) | (v->a20 ? 2 : 0)) ? 0 : -ENOSPC;
         case 0xFE: return dosvm_stop(v->info.key, DOSVM_RESET);
@@ -324,7 +361,7 @@ int dosvm_kbd_port(struct dosvm *v, uint16_t port, unsigned width, bool write, u
                 k->signaled = false;
                 dosvm_irq_line(v, 1, DOSVM_IRQ_KBD, false);
             }
-            k->command = b; k->enabled = !(b & 0x10); kbd_signal(v); return 0;
+            k->command = b; k->enabled = !(b & 0x10); kbd_inhibit_end(v); kbd_signal(v); return 0;
         }
         if (cmd == 0xD2) return kbd_reply(v, b) ? 0 : -ENOSPC;
         k->output = b;
@@ -560,4 +597,84 @@ void dosvm_kbd_report(struct dosvm *v)
             v->info.key.id, v->info.key.generation, e->seq, e->code, e->bits, e->return_bits, reasons[e->reason], e->us,
             (unsigned long long)e->foreground, (unsigned long long)e->excluded, e->hold, lost);
     }
+}
+/* fx-stuckfire: one session's input ledger. Key classes: modifiers (Ctrl,
+ * Alt, Shift, Windows: Duke Nukem 3D's default Fire is Ctrl, Strafe Alt),
+ * other E0 keys and Pause, and ordinary keys. */
+unsigned dosvm_keyclass(unsigned code)
+{
+    switch (code) {
+    case 0x1D: case 0x11D: case 0x38: case 0x138: case 0x2A: case 0x36: case 0x15B: case 0x15C:
+        return DOSVM_KEYCLASS_MOD;
+    default: return code & 0x300 ? DOSVM_KEYCLASS_EXT : DOSVM_KEYCLASS_STD;
+    }
+}
+static unsigned input_held_keys(const struct dosvm *v)
+{
+    unsigned n = 0;
+    for (unsigned i = 0; i < sizeof(v->kbd.held); i++)
+        for (unsigned b = v->kbd.held[i]; b; b &= b - 1) n++;
+    return n;
+}
+static unsigned input_held_buttons(const struct dosvm *v)
+{ return !!(v->mouse.buttons & 1) + !!(v->mouse.buttons & 2) + !!(v->mouse.buttons & 4); }
+/* Focus loss, a full-screen entry or return, and a cut input stream end
+ * every key and button the VM holds: the held keys' breaks follow the
+ * unread bytes (dosvm_kbd_release), the buttons go up in the INT 33h state.
+ * Windows 98 keeps a VM's keyboard in line with the physical one the same
+ * way (VKD_Reflect_Hot_Key: VKD "simulates key strokes to get the virtual
+ * machine to match the current global shift state"). What was still held
+ * is counted per cause. */
+void dosvm_input_release(struct dosvm *v, enum dosvm_release_why why)
+{
+    struct dosvm_input_audit *a = &v->input_audit;
+    if (why < DOSVM_RELEASE_WHYS) {
+        a->releases_at[why]++;
+        a->held_keys_at[why] += input_held_keys(v);
+        a->held_buttons_at[why] += input_held_buttons(v);
+    }
+    dosvm_kbd_release(v);
+    a->forcing = true;
+    dosvm_mouse_event(v, 0, 0, 0);
+    a->forcing = false;
+}
+/* The VM stops: what the guest still holds, before any return or focus
+ * release ends it, and the bytes it has not read yet. */
+void dosvm_input_audit_end(struct dosvm *v)
+{
+    struct dosvm_input_audit *a = &v->input_audit;
+    if (a->ended) return;
+    a->ended = true;
+    a->held_keys_end = input_held_keys(v);
+    a->held_buttons_end = input_held_buttons(v);
+    a->queued_end = v->kbd.count + v->kbd.ahead_count;
+}
+/* Four lines per session with any input, when the VM is destroyed. */
+void dosvm_input_audit_report(struct dosvm *v)
+{
+    struct dosvm_input_audit *a = &v->input_audit;
+    if (a->reported) return;
+    a->reported = true;
+    dosvm_input_audit_end(v);
+    uint32_t any = a->deferred | a->relay_ignored | a->make_dropped | a->restore_kept;
+    for (unsigned i = 0; i < 3; i++) any |= a->presses[i] | a->releases[i] | a->refused[i];
+    for (unsigned i = 0; i < DOSVM_KEYCLASSES; i++) any |= a->makes[i] | a->breaks[i] | a->repeats[i] | a->key_dropped[i];
+    for (unsigned i = 0; i < DOSVM_RELEASE_WHYS; i++) any |= a->releases_at[i];
+    if (!any) return;
+    unsigned id = v->info.key.id, gen = v->info.key.generation;
+    klog("[dosvm] input-audit vm=%u gen=%u part=mouse press=%u/%u/%u release=%u/%u/%u forced=%u/%u/%u merged=%u/%u/%u refused=%u/%u/%u held_end=%u restore_kept=%u",
+         id, gen, a->presses[0], a->presses[1], a->presses[2], a->releases[0], a->releases[1], a->releases[2],
+         a->forced[0], a->forced[1], a->forced[2], a->merged[0], a->merged[1], a->merged[2],
+         a->refused[0], a->refused[1], a->refused[2], a->held_buttons_end, a->restore_kept);
+    klog("[dosvm] input-audit vm=%u gen=%u part=keys make=%u/%u/%u break=%u/%u/%u repeat=%u/%u/%u",
+         id, gen, a->makes[0], a->makes[1], a->makes[2], a->breaks[0], a->breaks[1], a->breaks[2],
+         a->repeats[0], a->repeats[1], a->repeats[2]);
+    klog("[dosvm] input-audit vm=%u gen=%u part=keyloss forced=%u/%u/%u dropped=%u/%u/%u make_dropped=%u deferred=%u relay_ignored=%u held_end=%u queued_end=%u",
+         id, gen, a->key_forced[0], a->key_forced[1], a->key_forced[2],
+         a->key_dropped[0], a->key_dropped[1], a->key_dropped[2], a->make_dropped, a->deferred,
+         a->relay_ignored, a->held_keys_end, a->queued_end);
+    klog("[dosvm] input-audit vm=%u gen=%u part=release focus=%u/%u/%u fullscreen=%u/%u/%u resync=%u/%u/%u",
+         id, gen, a->releases_at[0], a->held_keys_at[0], a->held_buttons_at[0],
+         a->releases_at[1], a->held_keys_at[1], a->held_buttons_at[1],
+         a->releases_at[2], a->held_keys_at[2], a->held_buttons_at[2]);
 }

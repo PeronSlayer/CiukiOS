@@ -108,6 +108,10 @@ static int shipped_full, full_mode_change;
 static int fs_hotkey,fs_error;
 static uint64_t fs_first_call,fs_entered_at[4],fs_return_at;
 static unsigned settings_phase, close_declined, f12_forwarded;
+/* fx-stuckfire scenario 70: a press in the program's area, the pointer
+ * over the toolbar (an exclusive-mouse window clips it to the whole client
+ * area), then the release: the release is the program's, not a toolbar click. */
+static unsigned stuckfire_case, stuckfire_step, stuckfire_presses, stuckfire_releases;
 static unsigned session_registered, session_queries, session_answers, session_ends; /* G3 scenario 22 */
 static unsigned save_full_notice, drive_full_notice; /* fx-dosc desktop C: */
 /* Physical restart requests: 42 per-program warning, 43 global prompt,
@@ -268,6 +272,15 @@ int ciuki_channel_recv(int fd, struct ciuki_message *m, uint32_t flags)
         desk_message(m, DESK_FOCUS, 8); desk_put32(m->data + 4, 1); focus_loss++;
     } else if (scenario==8 && presents && !fs_command) {
         fs_command=1; desk_message(m,DESK_DOS_FULLSCREEN,4);
+    } else if (stuckfire_case && presents && entered && stuckfire_step<4) {
+        unsigned step=stuckfire_step++;
+        if (step==0 || step==2) {
+            desk_message(m,DESK_MOTION,44); desk_put32(m->data+16,CIUKI_INPUT_MOTION);
+            desk_put32(m->data+32,100); desk_put32(m->data+36,step ? 10u : 200u);   /* 10: over the toolbar */
+        } else {
+            desk_message(m,DESK_BUTTON,44); desk_put32(m->data+16,CIUKI_INPUT_BUTTON);
+            desk_put32(m->data+28,CIUKI_BUTTON_LEFT); desk_put32(m->data+32,step==1);
+        }
     } else if (scenario==11 && presents && !settings_phase++) {
         desk_message(m,DESK_KEY,44); desk_put32(m->data+16,CIUKI_INPUT_KEY);
         desk_put32(m->data+28,CIUKI_KEY_F12); desk_put32(m->data+32,1);
@@ -434,6 +447,9 @@ int ciuki_dosvm(uint32_t op, struct ciuki_dosvm_command *c)
         if ((scenario==43 || scenario==44) && c->event.value==1 && input_refused && typed_downs<512) typed_codes[typed_downs++]=(uint16_t)c->event.code;
         if (c->event.code==CIUKI_KEY_F12) { f12_forwarded++; return 0; }
         if (!input_refused++) { errno = EAGAIN; return -1; }
+        if (stuckfire_case && c->event.type==CIUKI_INPUT_BUTTON && c->event.code==CIUKI_BUTTON_LEFT) {
+            if (c->event.value) stuckfire_presses++; else stuckfire_releases++;
+        }
         if (c->event.code == CIUKI_KEY_ENTER && c->event.value == 1) {
             if (armed && scenario == 7 && !focus_loss) { focus_loss = 1; errno = EACCES; return -1; }
             if (armed) { entered = 1; enter_ms = clock_ms; }
@@ -522,7 +538,7 @@ int main(int argc, char **argv)
     setvbuf(stdout,NULL,_IONBF,0);
     assert(argc == 2 || argc == 3); scenario = atoi(argv[1]);
     if (argc==3) { nonvideo=(unsigned)atoi(argv[2]); assert(nonvideo==1 || nonvideo==2); }
-    assert(scenario>=0 && scenario<=69);
+    assert(scenario>=0 && scenario<=70);
     if (scenario>=63 && scenario<=65) { directory_case=scenario-62; scenario=directory_case==2 ? 60 : 59; }
     if (scenario==61 || scenario==62) {
         /* fx-gap61 DOS-9: the area self-test's CiukiDOS drive check exports
@@ -585,6 +601,7 @@ int main(int argc, char **argv)
     int ask_waited=0;
     if (scenario==68) { ask_waited=1; ask_case=1; ask_script="Q"; scenario=59; }
     if (scenario==58) { shipped_full=1; scenario=33; }
+    if (scenario==70) { stuckfire_case=1; scenario=4; }   /* fx-stuckfire: the plain launch, then the pointer script */
     if (scenario==59 || scenario==60) {
         /* fx-dosfromwin: a program a Windows caller waits for. Windows 98
          * closes its window when it ends with "Close on exit" (no early-exit
@@ -837,6 +854,10 @@ int main(int argc, char **argv)
                (unsigned long long)(create_released_ms-create_started_ms),create_checking,last_permille,create_pulses,create_polls);
     } else assert(!create_pongs && !create_checking && create_polls<=1);
     if (scenario==11) assert(f12_forwarded==1 && !settings_damage);
+    if (stuckfire_case) {
+        assert(stuckfire_step==4 && stuckfire_presses==1 && stuckfire_releases==1);
+        puts("PASS fx-stuckfire scenario=70 a release over the toolbar reaches the program whose press it took");
+    }
     if (scenario==12) assert(close_declined==1);
     assert(session_registered==1);
     if (scenario==22) {

@@ -2633,12 +2633,50 @@ static void test_rclick(void)
     puts("PASS fx-usbhid: absolute pointer positions (USB tablet) scaled to the screen");
     puts("PASS fx-rclick: right button on the background, an icon (menu at release), the top bar, the taskbar and a window; middle and wheel hold nothing");
 }
+/* fx-stuckfire: a DOS window that received a press receives its release:
+ * an exclusive-mouse capture that ends while the button is held (a menu,
+ * the switcher) no longer strands the release, and a focus change releases
+ * a captured press. */
+static int dos_button_releases(int channel)
+{
+    int n=0;
+    for (unsigned k=0; k<fake_sent; k++) if (fake_destinations[k]==channel) {
+        struct desk_packet p; assert(desk_parse(&fake_messages[k],0,NULL,&p));
+        n+=p.opcode==DESK_BUTTON && p.event.type==CIUKI_INPUT_BUTTON && !p.event.value;
+    }
+    return n;
+}
+static void test_stuckfire_dos_release(void)
+{
+    setup(1024,768); desk_shell_enable(&d);
+    int a=client(10,11,640,480,0x123456), b=client(12,13,100,80,0x445566);
+    d.clients[a].dosbox=1; d.clients[a].dos_policy=1; d.clients[a].dos_flags=DESK_DOS_EXCLUSIVE;
+    desk_focus(&d,a); desk_dos_pointer(&d);
+    assert(d.focus==a && d.v3_pointer_window==a+1);
+    flush_all(); fake_sent=0;
+    event(CIUKI_INPUT_BUTTON,1,1,0); assert(d.routed_buttons==1);
+    desk_v3_pointer_release(&d); assert(!d.v3_pointer_window);
+    struct desk_box bb=desk_content(&d.clients[b]); pointer(bb.x+2,bb.y+2);   /* away from the DOS window */
+    event(CIUKI_INPUT_BUTTON,1,0,0); flush_all();
+    assert(!d.routed_buttons && dos_button_releases(10)==1 && !dos_button_releases(12));
+    /* Captured press, then the focus moves: release() delivers its release. */
+    desk_focus(&d,a); desk_dos_pointer(&d); assert(d.v3_pointer_window==a+1);
+    flush_all(); fake_sent=0;
+    event(CIUKI_INPUT_BUTTON,3,1,0); assert(d.routed_buttons==4);
+    desk_focus(&d,b); flush_all();
+    assert(!d.routed_buttons && dos_button_releases(10)==1);
+    event(CIUKI_INPUT_BUTTON,3,0,0); flush_all();
+    assert(dos_button_releases(10)==1);   /* the late physical release is not doubled */
+    cleanup();
+    puts("PASS fx-stuckfire desktop: DOS window releases after the exclusive capture ended and on focus change");
+}
 int main(void)
 {
     /* fx-powerdisp: DESKTOP_TEST_ONLY=power runs the power tests alone. */
     const char *only=getenv("DESKTOP_TEST_ONLY");
     if (only && !strcmp(only,"modkeys")) { test_modkeys(); fake_reset(); return 0; }
     if (only && !strcmp(only,"rclick")) { test_rclick(); fake_reset(); return 0; }
+    if (only && !strcmp(only,"stuckfire")) { test_stuckfire_dos_release(); fake_reset(); return 0; }   /* fx-stuckfire */
     if (only && !strcmp(only,"typeahead")) { test_icon_typeahead_run(); fake_reset(); return 0; }   /* fx-uninst32 */
     if (only && !strcmp(only,"power")) {
         test_power_status(); test_power_policy(); test_system_power(); test_native_power(); test_powerdisp(); test_scheme_monitor();
@@ -2653,7 +2691,7 @@ int main(void)
     test_resize(); test_resize_title_buttons(); test_input(); test_modkeys(); test_console_typing(); test_lifecycle(); test_ping_receive_budget();
     test_compositor(); test_icon_full_label(); test_icon_typeahead_run(); test_shell(); test_rclick(); test_media_shell(); test_graphics_menu();
     test_graphics_service(); test_native_lease(); test_menu(); test_ide_launch(); test_note_wordpad(); test_mail_send(); test_mail_url_open(); test_wordpad_media_launch(); test_sharing_launch(); test_terminal(); test_dos_pipe(); test_dos_run();
-    test_volume_steps(); test_hid_consumer(); test_dos_fullscreen_menu(); test_dos_fullscreen_restore_frame();
+    test_volume_steps(); test_hid_consumer(); test_dos_fullscreen_menu(); test_dos_fullscreen_restore_frame(); test_stuckfire_dos_release();
     test_game_data_properties();
     test_power_status();
     test_power_policy(); test_system_power(); test_native_power(); test_powerdisp(); test_scheme_monitor();

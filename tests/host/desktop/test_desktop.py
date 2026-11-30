@@ -786,6 +786,10 @@ class DesktopTests(unittest.TestCase):
         across text-to-graphics; the user's Alt+Enter return is remembered."""
         self.dosbox_loading_replay((58,), False)
 
+    def test_dosbox_stuckfire_toolbar(self):
+        """fx-stuckfire: a release over the toolbar reaches the program whose press it took (70)."""
+        self.dosbox_loading_replay((70,), False)
+
     def test_dosbox_save_quota(self):
         self.dosbox_loading_replay((18, 19), False)
 
@@ -878,6 +882,7 @@ class DesktopTests(unittest.TestCase):
                     self.assertIn("PASS fx-gap61 CiukiDOS drive check scenario=%d " % scenario, result.stdout)
                     continue
                 if 33 <= scenario <= 37: self.assertIn("PASS fx-dosfull scenario=%d " % scenario, result.stdout)
+                if scenario == 70: self.assertIn("PASS fx-stuckfire scenario=70 ", result.stdout)
                 if 45 <= scenario <= 49: self.assertIn("PASS fx-fsframe scenario=%d " % scenario, result.stdout)
                 expected = ("PASS fx-dosmode scenario=%d " % scenario if 42 <= scenario <= 44 else
                             "PASS G17 DOS program lifecycle" if 23 <= scenario <= 26 else

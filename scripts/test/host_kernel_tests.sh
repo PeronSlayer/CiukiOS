@@ -153,6 +153,12 @@ if [[ ${1:-} == --dosvm-exceptions ]]; then
     dosvm_exceptions=1
     set -- --dosvm
 fi
+# fx-stuckfire: mouse/key releases reach the DOS game in order (full screen, relay, 8042 inhibit).
+dosvm_stuckfire=0
+if [[ ${1:-} == --dosvm-stuckfire ]]; then
+    dosvm_stuckfire=1
+    set -- --dosvm
+fi
 # fx-irq5fix: Apogee/DOS/4GW sound test on IRQ 5 and 7 in protected mode only.
 dosvm_irq5fix=0
 if [[ ${1:-} == --dosvm-irq5fix ]]; then
@@ -871,6 +877,8 @@ elif ((dosvm_exceptions)); then
     CIUKI_VM_EXCEPTIONS=1 "$out/dosvm_test"
 elif ((dosvm_irq5fix)); then
     CIUKI_VM_IRQ5FIX=all "$out/dosvm_test"
+elif ((dosvm_stuckfire)); then
+    CIUKI_VM_STUCKFIRE=1 "$out/dosvm_test"
 else
     "$out/dosvm_test"
 fi
@@ -949,6 +957,11 @@ fi
 if ((dosvm_irq5fix)); then
     host_run_group dosvm-irq5fix group_dosvm_default
     host_summary dosvm-irq5fix
+    exit
+fi
+if ((dosvm_stuckfire)); then
+    host_run_group dosvm-stuckfire group_dosvm_default
+    host_summary dosvm-stuckfire
     exit
 fi
 host_run_group dosvm-default group_dosvm_default

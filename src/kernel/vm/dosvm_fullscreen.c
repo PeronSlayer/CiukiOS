@@ -1638,7 +1638,7 @@ int dosvm_fullscreen_enter(struct dosvm_key key)
     if ((e=display_fullscreen_checkpoint("guest-grant",0))) goto rollback;
     if (fullscreen_power) { e=-EBUSY; goto rollback; }
     if ((e=map_aperture(v,true))) { map_aperture(v,false); goto rollback; }
-    dosvm_kbd_release(v); dosvm_mouse_event(v,0,0,0);
+    dosvm_input_release(v,DOSVM_RELEASE_FULLSCREEN);
     fullscreen_dirty=0; fullscreen_revoked=false; /* the load above is a full synchronisation */
     fullscreen_owner=v; v->fullscreen=true;
     v->vbe_set_refused=false; /* fx-vbefull: the adapter takes this VM again */
@@ -1658,7 +1658,13 @@ int dosvm_fullscreen_enter(struct dosvm_key key)
     e=display_fullscreen_checkpoint("watchdog-armed",0);
     if (!e && fullscreen_power) e=-EBUSY;
     if (e) {
-        fullscreen_owner=0; v->fullscreen=false; map_aperture(v,false);
+        /* fx-stuckfire: what the hook applied since the owner was set is
+         * released with it (dosvm_fullscreen_leave). */
+        uint32_t owner_flags=irq_save();
+        dosvm_input_release(v,DOSVM_RELEASE_FULLSCREEN);
+        fullscreen_owner=0; v->fullscreen=false;
+        irq_restore(owner_flags);
+        map_aperture(v,false);
         goto rollback;
     }
     fullscreen_frame_deadline=deadline_after_ms(FS_FIRST_FRAME_MAX_MS);
@@ -1814,7 +1820,7 @@ int dosvm_fullscreen_leave(struct dosvm_key key, bool background)
      * guest's own mode sets ran on the adapter), and the record is the
      * evidence of what the window shows (dosvm_vga.c window_video_record). */
     v->window_video_key=0;
-    dosvm_kbd_release(v); dosvm_mouse_event(v,0,0,0); v->pointer_known=false; v->mouse_captured=false;
+    v->pointer_known=false; v->mouse_captured=false;
     uint64_t restore_began=g_ticks;
     bool panel=panel_applies(); /* the provider kind ends with the lease */
     int restored=display_fullscreen_end();
@@ -1834,7 +1840,17 @@ int dosvm_fullscreen_leave(struct dosvm_key key, bool background)
     /* A guest state that could not be saved within its bound leaves the VM
      * suspended in its window (f1-80 park policy): the desktop returns. */
     if (e || fullscreen_park_timeout || capture_lost) v->fullscreen_error=e ? e : -ETIMEDOUT;
+    /* fx-stuckfire: the hook feeds this VM until the owner is cleared,
+     * through the whole adapter restore above (firmware mode sets of
+     * hundreds of ms). A press that arrived there was the VM's while its
+     * release, after the clear, went to the desktop, which never saw the
+     * press and does not route its release: the button or key stayed down
+     * until the desktop's RESYNC. Release and clear in one IRQ-exclusive
+     * step, so every later edge has one path (the window's). */
+    uint32_t owner_flags=irq_save();
+    dosvm_input_release(v,DOSVM_RELEASE_FULLSCREEN);
     fullscreen_owner=0; fullscreen_return=false;
+    irq_restore(owner_flags);
     desktop_next=0; desktop_pending=background && fullscreen_background ? 5 : 1;
     v->fullscreen_suspended=(fullscreen_park_timeout || capture_lost || (background && v->fullscreen_pause)) && dosvm_valid(key);
     /* Only a safely restored watchdog return is recoverable automatically.
@@ -2089,9 +2105,7 @@ bool dosvm_fullscreen_input(uint16_t type, uint16_t code, int32_t value)
     static uint16_t swallowed;
     if (type==INPUT_RESYNC) {
         left_alt=right_alt=left_ctrl=right_ctrl=false; swallowed=0;
-        if (fullscreen_owner) {
-            dosvm_kbd_release(fullscreen_owner); dosvm_mouse_event(fullscreen_owner,0,0,0);
-        }
+        if (fullscreen_owner) dosvm_input_release(fullscreen_owner,DOSVM_RELEASE_RESYNC);
         return false;
     }
     if (type==INPUT_KEY) {
@@ -2154,12 +2168,19 @@ bool dosvm_fullscreen_input(uint16_t type, uint16_t code, int32_t value)
     /* fx-dosvm-beta1: a display transaction (mode set, park, return to the
      * window) is not a keyboard reset. Keys typed meanwhile wait in the
      * VM's 8042 for the guest, as Windows 98's VKD buffers them for a VM
-     * it is switching; only pointer motion is dropped. */
-    if (v->fullscreen_hold || fullscreen_return) {
-        if (type==INPUT_KEY) { dosvm_kbd_event(v,code,value); dosvm_idle_wake(v); }
-        /* Keep system modifiers balanced while the return is pending too. */
-        return !(type==INPUT_KEY && value!=2 && (code==0x38 || code==0x138 || code==0x1D || code==0x11D));
-    }
+     * it is switching.
+     * fx-stuckfire: the pointer is not dropped either. The hold is also
+     * the pin of every firmware VBE call in a hardware full screen
+     * (dosvm_fullscreen_vbe_begin), including the 4F07h display start the
+     * VBE 2.0 protected-mode interface runs once per frame and that may
+     * wait for the retrace (Duke Nukem 3D at 800x600: flips=229 per 5 s,
+     * trial boot 96): a button release that arrived inside one was
+     * dropped and the INT 33h status kept the button down until the next
+     * click, so the game kept firing. Button edges are device state and
+     * motion/wheel accumulate in the INT 33h counters until the guest reads
+     * them (Microsoft Mouse Programmer's Reference: 03h, 05h/06h, 0Bh);
+     * nothing here touches the display, and a callback only runs when the
+     * guest does (dosvm_mouse_dispatch). */
     if (type==INPUT_KEY) dosvm_kbd_event(v,code,value);
     else if (type==INPUT_REL && code==INPUT_WHEEL)
         dosvm_mouse_wheel(v,value<-32767 ? 32767 : value>32767 ? -32767 : -value);

@@ -1794,6 +1794,7 @@ int dosvm_stop(struct dosvm_key key, enum dosvm_reason reason)
      * creating call may still be running (dosvm_boot commit check). */
     if (v->info.state == DOSVM_CREATING) v->boot_cancelled = true;
     v->info.reason = reason;
+    dosvm_input_audit_end(v); /* fx-stuckfire: held keys/buttons before any release */
     v->info.state = DOSVM_STOPPING;
     if (dosvm_lpt_stop) dosvm_lpt_stop(v);
     dosvm_present_notify(v);
@@ -2940,6 +2941,7 @@ int dosvm_destroy(struct dosvm_key key, bool forced)
         file_cleanup=v->info.cleanup_error;
     }
     dosvm_perf_dump(v);
+    dosvm_input_audit_report(v); /* fx-stuckfire */
     if (dosvm_stdio_release) dosvm_stdio_release(v); /* fx-bc-dospipe: no IFS transfer is left */
     v->info.data_loss = printer_cleanup || (v->info.dirty && (forced || v->info.reason != DOSVM_EXIT));
     int floppy_error=dosvm_floppy_close(v);
@@ -3537,7 +3539,7 @@ bool dosvm_input_focus(struct dosvm_key key, bool focused)
     struct dosvm *previous = dosvm_lookup(input_focus);
     if (focused && previous && previous != v && dosvm_valid(input_focus)) {
         task_input_withdraw(previous->task);
-        dosvm_kbd_release(previous); dosvm_mouse_event(previous, 0, 0, 0);
+        dosvm_input_release(previous, DOSVM_RELEASE_FOCUS);
         previous->pointer_known = false;
         previous->mouse_captured = false;
         if (previous->fullscreen_pause && !previous->fullscreen) previous->fullscreen_suspended=true;
@@ -3551,7 +3553,7 @@ bool dosvm_input_focus(struct dosvm_key key, bool focused)
     }
     else if (input_focus.id == key.id && input_focus.generation == key.generation) {
         task_input_withdraw(v->task);
-        dosvm_kbd_release(v); dosvm_mouse_event(v, 0, 0, 0);
+        dosvm_input_release(v, DOSVM_RELEASE_FOCUS);
         v->pointer_known = false; input_focus = (struct dosvm_key){0};
         v->mouse_captured = false;
         if (v->fullscreen_pause && !v->fullscreen) v->fullscreen_suspended=true;
@@ -3570,14 +3572,42 @@ static void window_mouse_release(struct dosvm *v)
 {
     v->mouse_captured=false;
     v->pointer_known=false;
+    v->input_audit.forcing=true;
     dosvm_mouse_event(v,0,0,0);
+    v->input_audit.forcing=false;
 }
+/* fx-stuckfire: an event the desktop routed (it carries the kernel input
+ * queue's source, sequence and time, or the desktop's own time for an edge
+ * its shell held back) rather than one the DOS Box program typed itself
+ * (autorun, paste: a zeroed command record). */
+static bool window_event_relayed(const struct ciuki_input_event *e)
+{ return e->source || e->sequence || e->monotonic_ns; }
 bool dosvm_input_event(struct dosvm_key key, const struct ciuki_input_event *e)
 {
     struct dosvm *v = dosvm_lookup(key);
     if (!e || !v || !dosvm_valid(key) || !v->window_input ||
-        input_focus.id != key.id || input_focus.generation != key.generation) return false;
+        input_focus.id != key.id || input_focus.generation != key.generation) {
+        /* A focus change released the VM's buttons first; a refused release
+         * of a button still held would be a stuck button (counted). */
+        if (e && v && e->type == CIUKI_INPUT_BUTTON && !e->value && e->code >= 1 && e->code <= 3 &&
+            (v->mouse.buttons & (1u << (e->code - 1)))) v->input_audit.refused[e->code - 1]++;
+        return false;
+    }
     uint32_t flags = irq_save(); bool ok = true;
+    /* fx-stuckfire: a full-screen VM takes every physical event from the
+     * merged input queue, in order, before the desktop sees it
+     * (dosvm_fullscreen_input). The hook gives the desktop Ctrl and Alt
+     * edges as well (its shortcut state) and a RESYNC, and the desktop's
+     * focused DOS Box forwarded them here again: a Ctrl tap's late copy
+     * pressed Ctrl (Duke Nukem 3D's Fire) a second time after the real
+     * release, and a copy whose release came late or never left it held.
+     * While the hook owns the VM's input, desktop copies are not applied;
+     * the DOS Box program's own keys (autorun, paste) still are. */
+    if (dosvm_fullscreen_active(key) && window_event_relayed(e)) {
+        v->input_audit.relay_ignored++;
+        irq_restore(flags);
+        return true;
+    }
     switch (e->type) {
     case CIUKI_INPUT_KEY:
         ok = dosvm_kbd_event(v, e->code, e->value);
@@ -3603,6 +3633,11 @@ bool dosvm_input_event(struct dosvm_key key, const struct ciuki_input_event *e)
     case CIUKI_INPUT_BUTTON:
         if (e->code < 1 || e->code > 3 || (e->value != 0 && e->value != 1)) { ok = false; break; }
         if (!v->mouse_captured && !v->fullscreen) {
+            /* fx-stuckfire: a release always reaches a button the VM holds. */
+            if (!e->value && (v->mouse.buttons & (1u << (e->code - 1)))) {
+                dosvm_mouse_event(v, 0, 0, v->mouse.buttons & ~(1u << (e->code - 1)));
+                break;
+            }
             if (!e->value || !v->pointer_known || v->input_x<0 || v->input_y<0 ||
                 (unsigned)v->input_x>=DOSVM_VIDEO_WIDTH || (unsigned)v->input_y>=DOSVM_VIDEO_HEIGHT) break;
             v->mouse_captured=true;
@@ -3611,7 +3646,8 @@ bool dosvm_input_event(struct dosvm_key key, const struct ciuki_input_event *e)
         dosvm_mouse_event(v, 0, 0, e->value ? v->mouse.buttons | (1u << (e->code - 1)) :
                          v->mouse.buttons & ~(1u << (e->code - 1))); break;
     case CIUKI_INPUT_RESYNC:
-        dosvm_kbd_release(v); window_mouse_release(v); break;
+        dosvm_input_release(v, DOSVM_RELEASE_RESYNC);
+        v->mouse_captured = false; v->pointer_known = false; break;
     default: ok = false;
     }
     if (ok && e->type != CIUKI_INPUT_TEXT) dosvm_idle_wake(v);

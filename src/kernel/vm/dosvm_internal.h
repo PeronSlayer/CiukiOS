@@ -553,6 +553,7 @@ struct dosvm {
     struct dosvm_pit pit;
     struct dosvm_kbd kbd;
     struct dosvm_mouse mouse;
+    struct dosvm_input_audit input_audit; /* fx-stuckfire: [dosvm] input-audit */
     struct dosvm_uart uart[4];
     bool uart_irq[2]; /* aggregate level: IRQ3 and IRQ4 */
     struct joystick_virtual joystick;

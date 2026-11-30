@@ -1086,6 +1086,7 @@ int main(int argc, char **argv)
     int returned_seen=0, kept_early=0, waited_done=0;
     uint32_t ack_serial=0, ack_wait=0; uint64_t ack_until=0; unsigned ack_ahead=0;
     int ack_supported=1, ack_live=0, drained=0;
+    unsigned vm_buttons=0;   /* fx-stuckfire: buttons whose press reached the VM */
     while (running) {
         dos_clip_vm(id,generation,server);
         drained=0;
@@ -1183,7 +1184,15 @@ int main(int argc, char **argv)
             } else if (packet.opcode == DESK_FOCUS || packet.opcode == DESK_KEY ||
                        packet.opcode == DESK_MOTION || packet.opcode == DESK_BUTTON) {
                 if (!id || failure) continue;
-                if (packet.opcode!=DESK_FOCUS && !loading) {
+                /* fx-stuckfire: the release of a button whose press reached
+                 * the program goes to the program, wherever the pointer is.
+                 * Over the toolbar (an exclusive-mouse window clips the
+                 * pointer to the whole client area, toolbar included) the
+                 * window kept it as a toolbar click and the DOS mouse stayed
+                 * pressed until the next click. */
+                int vm_release=packet.opcode==DESK_BUTTON && packet.event.type==CIUKI_INPUT_BUTTON && !packet.event.value &&
+                    packet.event.code>=1 && packet.event.code<=3 && (vm_buttons&(1u<<(packet.event.code-1)));
+                if (packet.opcode!=DESK_FOCUS && !loading && !vm_release) {
                     if (packet.event.type==CIUKI_INPUT_MOTION) {
                         window.mouse_x=packet.event.value; window.mouse_y=packet.event.value2;
                     }
@@ -1204,6 +1213,7 @@ int main(int argc, char **argv)
                             struct ciuki_dosvm_command release; command(&release,id,generation);
                             release.event.type=CIUKI_INPUT_RESYNC;
                             if (ciuki_dosvm(CIUKI_DOSVM_INPUT,&release) && errno!=EACCES && errno!=EAGAIN) goto done;
+                            vm_buttons=0;
                             dos_clip_focus(0);
                             autorun_next=dosbox_resume(autorun,autorun_count,autorun_next);
                         }
@@ -1241,9 +1251,16 @@ int main(int argc, char **argv)
                     }
                 }
                 /* A full guest key queue drops the key, as a full BIOS buffer does. */
-                if (ciuki_dosvm(op, &c) && errno != EAGAIN && errno != EACCES) {
+                int refused = ciuki_dosvm(op, &c);
+                if (refused && errno != EAGAIN && errno != EACCES) {
                     if (errno == ESRCH) { running = 0; break; }
                     goto done;
+                }
+                if (op == CIUKI_DOSVM_FOCUS) { if (!c.focused) vm_buttons = 0; }   /* the VM released them */
+                else if (!refused && c.event.type == CIUKI_INPUT_RESYNC) vm_buttons = 0;
+                else if (!refused && c.event.type == CIUKI_INPUT_BUTTON && c.event.code >= 1 && c.event.code <= 3) {
+                    unsigned bit = 1u << (c.event.code - 1);
+                    if (c.event.value) vm_buttons |= bit; else vm_buttons &= ~bit;
                 }
             }
         }

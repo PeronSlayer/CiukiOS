@@ -122,6 +122,34 @@ struct dosvm_mouse {
     unsigned callback_depth;
     struct v86_frame saved;
 };
+/* fx-stuckfire: one session's input ledger, reported once when the VM is
+ * destroyed ([dosvm] input-audit, dosvm_input_audit_report). Mouse counters
+ * are per button (left, right, middle), keyboard counters per key class
+ * (DOSVM_KEYCLASS_*). Every field only counts; none changes delivery. */
+enum { DOSVM_KEYCLASS_MOD, DOSVM_KEYCLASS_EXT, DOSVM_KEYCLASS_STD, DOSVM_KEYCLASSES };
+enum dosvm_release_why { DOSVM_RELEASE_FOCUS, DOSVM_RELEASE_FULLSCREEN, DOSVM_RELEASE_RESYNC, DOSVM_RELEASE_WHYS };
+struct dosvm_input_audit {
+    uint32_t presses[3], releases[3];   /* button edges applied to the INT 33h state */
+    uint32_t forced[3];                 /* releases a focus/full-screen/resync release synthesized */
+    uint32_t merged[3];                 /* a release applied before any guest read saw its press */
+    uint32_t refused[3];                /* a release refused while the VM held the button (0 by design) */
+    uint32_t makes[DOSVM_KEYCLASSES], breaks[DOSVM_KEYCLASSES], repeats[DOSVM_KEYCLASSES];
+    uint32_t key_forced[DOSVM_KEYCLASSES];   /* breaks a release synthesized for held keys */
+    uint32_t key_dropped[DOSVM_KEYCLASSES];  /* breaks refused by a full keyboard (0 by design) */
+    uint32_t make_dropped;              /* makes refused (full FIFO, scanning disabled) */
+    uint32_t deferred;                  /* events the keyboard kept while the guest inhibited it (8042 ADh) */
+    uint32_t relay_ignored;             /* desktop copies of full-screen input not applied twice */
+    uint32_t restore_kept;              /* INT 33h 17h restores that kept the live button state */
+    uint32_t releases_at[DOSVM_RELEASE_WHYS];   /* releases run, by cause */
+    uint32_t held_keys_at[DOSVM_RELEASE_WHYS], held_buttons_at[DOSVM_RELEASE_WHYS]; /* still held then */
+    uint32_t held_keys_end, held_buttons_end, queued_end;  /* at the stop, before any release */
+    uint8_t unread;                     /* buttons pressed since the guest's last button read */
+    bool forcing, ended, reported;   /* reported: a retried destroy logs once */
+};
+unsigned dosvm_keyclass(unsigned code);
+void dosvm_input_release(struct dosvm *, enum dosvm_release_why);
+void dosvm_input_audit_end(struct dosvm *);
+void dosvm_input_audit_report(struct dosvm *);
 int dosvm_joystick_port(struct dosvm *, uint16_t, unsigned, bool, uint32_t *, void *) __attribute__((weak));
 int dosvm_joystick_bios(struct dosvm *, struct v86_frame *) __attribute__((weak));
 void dosvm_pit_init(struct dosvm *);
