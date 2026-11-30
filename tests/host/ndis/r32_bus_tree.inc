@@ -14,6 +14,15 @@ static struct {
     bool a_in,b_in,b_entry_fail,b_add_fail,report_self,report_fdo,drop_g1,add_g2,g0_start_fail,b_report_c1;
     unsigned b_entries,b_adds,a_unloads,b_unloads,a_relations,b_relations;
     char veto;                       /* the devnode whose stack vetoes QUERY_REMOVE ('c', 'g'...; 0 none) */
+    /* fx-ndis round 33 (agent B): a removal relation ('r', a device object
+     * of A's that is no devnode) reported by devnode rel_from; rel_devnode:
+     * report that devnode's PDO instead ('d' C1); a second child-bus driver
+     * B2 (its own DRIVER_OBJECT b2, FDO b2fdo) that reports grandchild J;
+     * C0 with a second hardware ID ("R32\GENERIC"). */
+    uint32_t rel,b2,b2fdo,j;
+    char rel_from,rel_devnode;
+    bool b2_in,c0_two_ids,j_net;                 /* j_net: J is the network device (R32_NET) */
+    unsigned b2_entries,b2_adds,b2_relations,b2_unloads;
     char seq[96];unsigned seqn;      /* removal IRPs: op ('q' query, 'x' cancel, 's' surprise, 'r' remove), devnode */
     char ids[16];unsigned idn;       /* the devnodes whose device ID was queried, in order */
 } m32;
@@ -22,7 +31,8 @@ static void r32_seq(char op,char dev) { if(m32.seqn+2<sizeof(m32.seq)) { m32.seq
 /* The devnode a stack belongs to ('a' the function, 'c' C0 through B's FDO too). */
 static char r32_name(uint32_t d)
 {
-    return d==m32.afdo?'a':d==m32.bfdo || d==m32.c0?'c':d==m32.c1?'d':d==m32.g[0]?'g':d==m32.g[1]?'h':d==m32.g[2]?'i':'?';
+    return d==m32.afdo?'a':d==m32.bfdo || d==m32.c0 || (m32.b2fdo && d==m32.b2fdo)?'c':d==m32.c1?'d':d==m32.g[0]?'g':d==m32.g[1]?'h':
+           d==m32.g[2]?'i':m32.rel && d==m32.rel?'r':m32.j && d==m32.j?'j':'?';
 }
 static uint32_t r32_pdo(uint32_t driver)
 {
@@ -52,8 +62,15 @@ static void r32_run(void)
     if(!bq.queued || bq.done) return;
     uint32_t status=0;
     if(!m32.b && host.bus.driver_count) m32.b=host.bus.drivers[0].object;   /* B's DRIVER_OBJECT, made by the PnP manager */
+    if(!m32.b2 && host.bus.driver_count>1) m32.b2=host.bus.drivers[1].object; /* round 33: B2's */
     if(bq.routine==R32_UNLOAD) {
-        if(bq.args[0]==m32.a) m32.a_unloads++;else { assert(bq.args[0]==m32.b);m32.b_unloads++; }
+        if(bq.args[0]==m32.a) m32.a_unloads++;else if(m32.b2 && bq.args[0]==m32.b2) m32.b2_unloads++;
+        else { assert(bq.args[0]==m32.b);m32.b_unloads++; }
+        bq.status=0;bq.done=true;return;
+    }
+    if(m32.b2 && bq.args[0]==m32.b2) {                                   /* round 33: B2's DriverEntry, then AddDevice */
+        if(!m32.b2_in) { m32.b2_in=true;m32.b2_entries++;r32_entry(m32.b2); }
+        else { m32.b2_adds++;assert(bq.args[1]==m32.c0);m32.b2fdo=r32_fdo(m32.b2,m32.c0); }
         bq.status=0;bq.done=true;return;
     }
     if(bq.routine==ndis_nt_invalid_request(&services)) { r25_complete(bq.args[1],0xc0000010u,0);bq.status=0xc0000010u;bq.done=true;return; }
@@ -82,12 +99,15 @@ static void r32_run(void)
             r32_seq('r',n);
             if(device==m32.afdo) { assert(nt_op(R23_DETACH,&r21_pdo,1)==0);r25_complete(irp,0,0);assert(nt_op(R23_DELETE_DEVICE,&m32.afdo,1)==0); }
             else if(device==m32.bfdo) { assert(nt_op(R23_DETACH,&m32.c0,1)==0);r25_complete(irp,0,0);assert(nt_op(R23_DELETE_DEVICE,&m32.bfdo,1)==0);m32.bfdo=0; }
-            else r25_complete(irp,0,0);
+            else if(m32.b2fdo && device==m32.b2fdo) {
+                assert(nt_op(R23_DETACH,&m32.c0,1)==0);r25_complete(irp,0,0);assert(nt_op(R23_DELETE_DEVICE,&m32.b2fdo,1)==0);m32.b2fdo=0;
+            } else r25_complete(irp,0,0);
         } else if(minor==0x13) {                                        /* QUERY_ID: device, hardware, instance */
-            const char *id=device==m32.c0?"R32\\CHILDBUS":device==m32.c1?"R32\\LEAF":device==m32.g[0]?R32_NET:
+            const char *id=device==m32.c0?"R32\\CHILDBUS":device==m32.c1?"R32\\LEAF":device==m32.g[0] || (m32.j_net && device==m32.j)?R32_NET:
                            device==m32.g[1]?"R32\\NODRIVER":"R32\\NEWDEV";
             const char *instance=device==m32.c0 || device==m32.g[0]?"0":device==m32.c1 || device==m32.g[1]?"1":"2";
-            uint32_t text=p0==0 || p0==1?r25_multi(id,0):p0==3?r25_multi(instance,0):0;
+            uint32_t text=p0==0 || p0==1?r25_multi(id,p0==1 && device==m32.c0 && m32.c0_two_ids?"R32\\GENERIC":0):
+                          p0==3?r25_multi(instance,0):0;
             if(p0==0 && m32.idn+1<sizeof(m32.ids)) { m32.ids[m32.idn++]=n;m32.ids[m32.idn]=0; }
             if(text) { status=0;r25_complete(irp,0,text); } else { status=preset;r25_complete(irp,preset,0); }
         } else if(minor==0x0a && device==m32.g[0]) {                    /* G0's boot configuration */
@@ -95,6 +115,14 @@ static void r32_run(void)
         } else if(minor==0x0d) { status=preset;r25_complete(irp,preset,info); }   /* FILTER: the list as it is */
         else if(minor==0x00) {
             status=device==m32.g[0] && m32.g0_start_fail?0xc0000182u:0;r25_complete(irp,status,0);
+        } else if(minor==0x07 && p0==3 && n==m32.rel_from) {             /* round 33: RemovalRelations */
+            uint32_t list[1];
+            if(m32.rel_devnode=='d') list[0]=m32.c1;
+            else { if(!m32.rel) m32.rel=r32_pdo(m32.a);list[0]=m32.rel; }
+            status=0;r25_complete(irp,0,r32_relations(list,1));
+        } else if(minor==0x07 && p0==0 && m32.b2fdo && device==m32.b2fdo) {   /* round 33: B2's BusRelations: J */
+            m32.b2_relations++;if(!m32.j) m32.j=r32_pdo(m32.b2);
+            uint32_t list[1]={m32.j};status=0;r25_complete(irp,0,r32_relations(list,1));
         } else if(minor==0x07 && p0==0 && (device==m32.afdo || device==m32.bfdo)) {   /* BusRelations */
             uint32_t list[6];unsigned k=0;
             if(device==m32.afdo) {
@@ -212,10 +240,12 @@ static void round32_bus_tree(unsigned *faults)
     assert(!strcmp(m32.seq,"qgqiqcqdqargrircrdra") && m32.b_unloads==1 && m32.a_unloads==1);
     assert(host.bus.drivers[0].state==NDIS_BUS_DRIVER_UNLOADED && !host.bus.drivers[0].devices);
     /* 5. A veto in the subtree: QUERY_REMOVE stops at C0 (its descendants
-     * were queried first), every device queried gets CANCEL_REMOVE. */
+     * were queried first), every device queried gets CANCEL_REMOVE.
+     * Round 33 (decision 3a): in the reverse of the query order, the
+     * vetoing device first (bus.h ndis_bus_remove). */
     r32_setup(true);assert(r32_up(R32_NET)==0 && host.state==NDIS_BUS_HOST_READY);
     m32.veto='c';m32.seqn=0;m32.seq[0]=0;
-    assert(ndis_bus_host_remove(&host) && r32_remove()==-EBUSY && !strcmp(m32.seq,"qgqhqcxgxhxc") && !m32.b_unloads);
+    assert(ndis_bus_host_remove(&host) && r32_remove()==-EBUSY && !strcmp(m32.seq,"qgqhqcxcxhxg") && !m32.b_unloads);
     /* 6. A grandchild's problem keeps the child bus and the function's bus
      * running: G0's START fails; the host shows the child's problem. */
     r32_setup(true);m32.g0_start_fail=true;
@@ -242,11 +272,14 @@ static void round32_bus_tree(unsigned *faults)
      * error, a contained fault here (the host stops). */
     r32_setup(true);m32.report_fdo=true;
     assert(r32_drive(R32_NET)==-EIO && !ndis_host_live(&h) && host.bus.reason && !strcmp(host.bus.reason,"bus-relations-not-pdo"));(*faults)++;
-    /* 11. The network package matching C0 as well as B's package does:
-     * contradictory (code 28), neither binds. */
+    /* 11. The network package matching C0 as well as B's package does.
+     * Round 33 (decision 3b): Windows' selection, not code 28 for both:
+     * equal rank and no DriverVer on either (a full tie): the network
+     * package, the devnode's first candidate, keeps it (r33b_bus.inc has
+     * the tie-breakers). */
     r32_setup(true);
-    assert(r32_drive("R32\\CHILDBUS")==0 && host.bus.child[0].problem==NDIS_PNP_PROBLEM_FAILED_INSTALL && !m32.b_entries &&
-           host.child==NDIS_BUS_NO_CHILD && !strcmp(host.bus.child[0].problem_reason,"contradictory-drivers"));
+    assert(r32_drive("R32\\CHILDBUS")==0 && !host.bus.child[0].problem && !m32.b_entries && !host.bus.child[0].driver &&
+           host.child==0 && !host.child_problem);
     /* 12. Without a child bus package nothing changes: C0 is a leaf. */
     r32_setup(false);
     assert(r32_drive(R32_NET)==0 && host.bus.children==2 && host.child==NDIS_BUS_NO_CHILD && !m32.b && !host.bus.child[0].driver);

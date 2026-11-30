@@ -66,15 +66,52 @@ static void cleanup(const struct dp_coinst_ops *o,const struct dp_plan *plan,con
     if(ndp_notify_helper(m)>=0 && snprintf(list,sizeof(list),"%s/netcfg.lst",dir)<(int)sizeof(list)) (void)o->remove(o->ctx,list,0);
     (void)o->remove(o->ctx,dir,1);
 }
+/* fx-ndis round 33 (agent D, lead decision 5): a notify object's
+ * SelectAndInstall asked for Have Disk (netcfg_list.h): the Control Panel
+ * browses and answers with the chosen component, or CANCEL. 0, or -errno
+ * (the helper is then ended: nothing changes). */
+static int have_disk_serve(const struct dp_coinst_ops *o,const char *dir)
+{
+    char path[DP_PATH],text[64];size_t got=0;unsigned cls=0;
+    if(snprintf(path,sizeof(path),"%s/" NCX_HAVEDISK_REQUEST,dir)>=(int)sizeof(path)) return -ENAMETOOLONG;
+    int e=o->read_file(o->ctx,path,text,sizeof(text),&got);
+    if(e==-ENOENT) return 0;
+    (void)o->remove(o->ctx,path,0);
+    static const char *const classes[NCX_CLASSES]={"Net","NetTrans","NetClient","NetService"}; /* l10n-ignore: INF class names */
+    if(!e && ncx_havedisk_request_parse(text,got,&cls)) e=-EPROTO;
+    char *answer=e?NULL:malloc(NCX_LIST_MAX);
+    if(!e && !answer) e=-ENOMEM;
+    int n=e?e:o->have_disk(o->ctx,classes[cls],answer,NCX_LIST_MAX);
+    size_t bytes=n>0?(size_t)n:0;
+    /* Cancel (or nothing chosen): the helper's dialog stays, as Windows' does. */
+    if(!e && n<=0) { bytes=ncx_havedisk_answer_begin(answer,NCX_LIST_MAX);bytes=bytes?ncx_havedisk_answer_end(answer,bytes,NCX_LIST_MAX,1):0; }
+    if(!e && !bytes) e=-E2BIG;
+    if(!e && snprintf(path,sizeof(path),"%s/" NCX_HAVEDISK_ANSWER,dir)>=(int)sizeof(path)) e=-ENAMETOOLONG;
+    if(!e) e=o->write_file(o->ctx,path,answer,bytes);
+    free(answer);
+    return e;
+}
 /* Start ndhelper.exe, wait for it (the user may Cancel: no deadline, round
- * 14 decision 2) and end the capture. reason set on failure. */
-static int run_helper(const struct dp_coinst_ops *o,const char *line,int removal,char reason[160])
+ * 14 decision 2) and end the capture. reason set on failure. dir (a notify
+ * object's run): its private folder, where Have Disk requests arrive. */
+static int run_helper_in(const struct dp_coinst_ops *o,const char *line,int removal,const char *dir,char reason[160])
 {
     intptr_t child;uint8_t reply[64];
     int e=o->spawn(o->ctx,line,&child);
     if(e) { snprintf(reason,160,"%s",_("The device co-installer could not be started. No change was made."));return e; }
     int status=0;
-    e=o->wait(o->ctx,child,1,&status);
+    if(dir && o->have_disk && o->wait_step && o->read_file) {
+        for(;;) {
+            int r=o->wait_step(o->ctx,child,&status);
+            if(r==1) { e=0;break; }
+            if(r<0) { e=r;break; }
+            if((r=have_disk_serve(o,dir))) {
+                o->kill(o->ctx,child);(void)o->wait(o->ctx,child,0,&status);
+                snprintf(reason,160,"%s",_("The component chosen from the disk could not be offered. No change was made."));
+                return r;
+            }
+        }
+    } else e=o->wait(o->ctx,child,1,&status);
     if(e==-ECANCELED) {
         o->kill(o->ctx,child);(void)o->wait(o->ctx,child,0,&status);
         snprintf(reason,160,"%s",removal?_("The removal was cancelled. No change was made."):_("The installation was cancelled. No change was made."));
@@ -86,11 +123,17 @@ static int run_helper(const struct dp_coinst_ops *o,const char *line,int removal
     if(!e && status) e=-EIO;
     if(e) { snprintf(reason,160,"%s",_("The device co-installer failed. No change was made."));return e; }
     e=o->request(o->ctx,RB_NDP_CAPTURE_END,0,reply);
+    /* Round 33 (agent D): another component's settings, recorded under it. */
+    (void)dir;
+    if(!e && o->capture_ended) o->capture_ended(o->ctx,reply);
+    if(e==-EXDEV) { snprintf(reason,160,"%s",_("The settings of more than one other network component were changed. No change was made."));return e; }
     if(e) snprintf(reason,160,"%s",e==-E2BIG?_("The co-installers changed more registry values than a driver package can record."):
                    removal?_("The device co-installer did not complete the removal. No change was made."):
                            _("The device co-installer did not complete the installation. No change was made."));
     return e;
 }
+static int run_helper(const struct dp_coinst_ops *o,const char *line,int removal,char reason[160])
+{ return run_helper_in(o,line,removal,NULL,reason); }
 /* fx-ndis round 31 (lead decision 3): the notify object's component list
  * (driver_pack.h). */
 static void lower_copy(char *out,size_t cap,const char *text)
@@ -302,9 +345,16 @@ static int notify_run(const struct dp_coinst_ops *o,const struct dp_plan *plan,c
     if(!ndh_format(HELPER_PROGRAM,c,line,NDH_COMMAND)) {
         snprintf(reason,160,"%s",_("The package location cannot be passed to the co-installer."));e=-ENAMETOOLONG;goto out;
     }
-    e=run_helper(o,line,removal,reason);
+    e=run_helper_in(o,line,removal,dir,reason);
  out:
     if(others) others_remove(o,dir,others,other_count);
+    /* Round 33: a Have Disk exchange the helper left. */
+    char left[DP_PATH];
+    if(o->have_disk) {
+    if(snprintf(left,sizeof(left),"%s/" NCX_HAVEDISK_REQUEST,dir)<(int)sizeof(left)) (void)o->remove(o->ctx,left,0);
+    if(snprintf(left,sizeof(left),"%s/" NCX_HAVEDISK_ANSWER,dir)<(int)sizeof(left)) (void)o->remove(o->ctx,left,0);
+    if(snprintf(left,sizeof(left),"%s/havedisk.tmp",dir)<(int)sizeof(left)) (void)o->remove(o->ctx,left,0);
+    }
     free(others);
     return e;
 }
@@ -456,4 +506,50 @@ int dp_notify_remove(const struct dp_coinst_ops *o,const struct ndp_manifest *m,
     if(!reason[0]) snprintf(reason,160,"%s",_("The protocol's notify object could not be prepared. No change was made."));
     (void)o->request(o->ctx,RB_NDP_CAPTURE_ABORT,0,reply);
     return e;
+}
+/* fx-ndis round 33 (agent D, lead decision 5): driver_pack.h. */
+int dp_component_by_guid(struct ndp_manifest *const *installed,unsigned count,const uint8_t guid[16])
+{
+    for(unsigned i=0;installed && guid && i<count;i++) {
+        const struct ndp_manifest *m=installed[i];char text[39];struct ncx_guid g;
+        if(!m || !ndp_root_kind(m->tail.kind)) continue;
+        ndp_component_guid(m->package,text);
+        if(ncx_guid_parse(text,&g) && sizeof(g)==16 && !memcmp(&g,guid,16)) return (int)i;
+    }
+    return -1;
+}
+/* fx-ndis round 33 (agent D, lead decision 5): driver_pack.h. */
+int dp_havedisk_answer(const struct ndp_manifest *chosen,const struct ndp_manifest *protocol,char *out,size_t cap)
+{
+    if(!chosen || !out || !ndp_root_kind(chosen->tail.kind)) return -EINVAL;
+    size_t at=ncx_havedisk_answer_begin(out,cap);
+    if(!at) return -E2BIG;
+    struct ncx_component_desc *d=calloc(1,sizeof(*d));if(!d) return -ENOMEM;
+    int e=0;
+    if(chosen->tail.kind==NDP_KIND_PROTOCOL) {
+        size_t next=at;
+        e=component_line(chosen,d,out,&next,cap);
+        /* component_line writes a C line: the same fields as an I line. */
+        if(!e) out[at]='I';
+        at=next;
+    } else {
+        /* A virtual adapter: the protocol's pre-assigned slots (the
+         * adapter's driver keys), each an instance it may install. */
+        if(!protocol || protocol->tail.kind!=NDP_KIND_PROTOCOL) e=-EINVAL;
+        for(unsigned n=0;!e && n<NDP_VIRTUAL_SLOTS;n++) {
+            char guid[39],number[5];
+            memset(d,0,sizeof(*d));d->cls=NCX_CLASS_NET;ndp_virtual_slot(protocol->package,n,guid,number);
+            lower_copy(d->id,sizeof(d->id),chosen->hardware_id);d->characteristics=dp_component_characteristics(chosen,NCX_NCF_VIRTUAL);
+            snprintf(d->bind_name,sizeof(d->bind_name),"%s",guid);snprintf(d->devnode,sizeof(d->devnode),"ROOT\\NET\\%04u",n);
+            snprintf(d->param_key,sizeof(d->param_key),"System\\CurrentControlSet\\Control\\Class\\%s\\%s",NDP_NET_CLASS_GUID,number);
+            snprintf(d->display,sizeof(d->display),"%s",chosen->name);ranges(chosen,d);
+            e=set_guid(d,guid);
+            size_t next=0;
+            if(!e && !(next=ncx_list_line(out,at,cap,'I',d))) e=-E2BIG;
+            if(!e) at=next;
+        }
+    }
+    free(d);
+    if(!e && !(at=ncx_havedisk_answer_end(out,at,cap,0))) e=-E2BIG;
+    return e?e:(int)at;
 }

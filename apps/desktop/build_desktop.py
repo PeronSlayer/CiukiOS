@@ -119,6 +119,10 @@ def inputs():
                  "assets/sounds/kenney-interface/upstream.zip"))
     files.extend(ROOT / name for name in ("src/kernel/ndis/package.c", "src/kernel/ndis/package.h",
                  "src/kernel/lib/sha256.c", "src/kernel/include/ciuki/sha256.h"))
+    # fx-ndis round 33: the LE VxD census the Control Panel runs (le.c, vxd.c, the host's export table).
+    files.extend(ROOT / name for name in ("src/kernel/ndis/le.c", "src/kernel/ndis/le.h", "src/kernel/ndis/vxd.c",
+                 "src/kernel/ndis/vxd.h", "src/kernel/ndis/exports.c", "src/kernel/ndis/ndis_exports.def",
+                 "src/kernel/ndis/ntimage.h", "src/kernel/ndis/flags.h", "sdk/pe/pe.h"))
     # fx-ndis round 13: Device Manager's co-installer run (driver_pack_coinst.c).
     files.extend(ROOT / name for name in ("apps/ndhelper/netcfg.c", "apps/ndhelper/netcfg.h",   # fx-ndis round 31
                  "apps/ndhelper/netcfg_list.c", "apps/ndhelper/netcfg_list.h"))
@@ -346,10 +350,12 @@ def build():
     sources["ciuki-update"] = ["../update/update_main.c"]   # fx-ota: CiukiOS Update command (console only)
     # sec-user-04: the Control Panel links accounts_client.c and the LOGON CSC1 client (User Accounts).
     sources["ciuknote"] += ["../ciuknote/fonts.c", "../control/fonts_service.c"]
-    sources["control"] = ["../files/model.c", "users.c", "users_io.c", "startup.c", "win32_syscall.c", "win32_native.c", "win32_registry.c", "win32_service.c", "win32_restart.c", "win32_launch.c", "autoplay_registry.c", "../control/main.c", "../control/decoder.c", "../control/programs.c", "../control/default_programs.c", "../control/components.c", "../control/app.c", "../control/accounts_client.c", "../logon/logon_proto.c", "../logon/client_ciuki.c", "../systools/devctl.c", "../systools/profiles.c", "../control/driver_pack_ui.c", "../control/driver_pack.c", "../control/driver_pack_io.c", "../control/driver_pack_coinst.c", "../ndhelper/command.c", "../ndhelper/netcfg.c", "../ndhelper/netcfg_list.c", "../control/registry_bytes.c", "../../src/kernel/ndis/package.c", "../../src/kernel/lib/sha256.c", "../control/display.c", "../control/fonts.c", "../control/fonts_service.c", "sounds.c", "sound_storage.c", "settings.c", "power_policy.c", "settings_io.c", "wallpaper.c", "image.c"]
+    sources["control"] = ["../files/model.c", "users.c", "users_io.c", "startup.c", "win32_syscall.c", "win32_native.c", "win32_registry.c", "win32_service.c", "win32_restart.c", "win32_launch.c", "autoplay_registry.c", "../control/main.c", "../control/decoder.c", "../control/programs.c", "../control/default_programs.c", "../control/components.c", "../control/app.c", "../control/accounts_client.c", "../logon/logon_proto.c", "../logon/client_ciuki.c", "../systools/devctl.c", "../systools/profiles.c", "../control/driver_pack_ui.c", "../control/driver_pack.c", "../control/driver_pack_io.c", "../control/driver_pack_coinst.c", "../../src/kernel/ndis/isa_cm.c", "../ndhelper/command.c", "../ndhelper/netcfg.c", "../ndhelper/netcfg_list.c", "../control/registry_bytes.c", "../../src/kernel/ndis/package.c", "../../src/kernel/lib/sha256.c", "../control/display.c", "../control/fonts.c", "../control/fonts_service.c", "sounds.c", "sound_storage.c", "settings.c", "power_policy.c", "settings_io.c", "wallpaper.c", "image.c"]
     sources["regedit"] = ["../regedit/main.c", "../regedit/app.c", "../regedit/cmdline.c", "../accessories/acc.c"]
     sources["control"].append("../control/provider.c")
     sources["control"].append("../control/dialup.c")
+    # fx-ndis round 33: Windows 98 VxD (LE) adapter drivers checked as the NDIS host loads them.
+    sources["control"] += ["../../src/kernel/ndis/le.c", "../../src/kernel/ndis/vxd.c", "../../src/kernel/ndis/exports.c"]
     sources["control"] += ["../control/multimedia.c", "../../sdk/pe/pe.c", "soundfont.c"]
     sources["desktop"] += ["soundfont.c", "midi_synth.c", "midi_runtime.c"]
     sources["desktop"] += ["console_bridge.c", "console_bridge_desktop.c", "../control/fonts_service.c"]   # fx-sshcmd: same-user console bridge (FONTS uses the Fonts folder service)

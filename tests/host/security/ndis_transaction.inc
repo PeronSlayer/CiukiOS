@@ -76,7 +76,7 @@ static int ndtx_call(void *ctx,uintptr_t lease,struct nds_request *r,const void 
     (void)ctx;CHECK(!lease || lease==1);
     if(lease) { r->endpoint=ndtx_link->far.endpoint_fd;r->generation=ndtx_link->far.endpoint_generation; }
     as(&systemp);
-    if(r->action==NDS_OPEN) {
+    if(r->action==NDS_OPEN || r->action==NDS_COMPANION) {   /* round 33: the companion uploads as OPEN does */
         r->manifest=systemp.data;CHECK(!ua_write(systemp.p->memory,r->manifest,m,r->manifest_bytes));
         if(r->source_bytes) { r->sources=r->manifest+r->manifest_bytes;CHECK(!ua_write(systemp.p->memory,r->sources,sources_,r->source_bytes)); }
         if(r->root_bytes) { r->root=r->sources+r->source_bytes;CHECK(!ua_write(systemp.p->memory,r->root,root,r->root_bytes)); }
@@ -202,7 +202,7 @@ static void ndtx_recover(void)
     ndtx_start();
     if(c) {
         struct rb_ndp_participant p;CHECK(!rb_ndp_resume(&ndtx_broker,c,&p));
-        CHECK(!rb_ndp_apply(&p,c->plan,!!(opened.flags&NDS_RECOVER_COMMITTED)));
+        CHECK(!rb_ndp_apply_checkpoint(&p,c,!!(opened.flags&NDS_RECOVER_COMMITTED)));   /* round 33: NDJ2 too */
         CHECK(!rb_ndp_recovery_end(&ndtx_store,&opened,1));rb_ndp_close(&p);
     }
     rb_ndp_checkpoint_drop(c);
@@ -391,4 +391,153 @@ static void test_joined_ndis_transaction(struct snapshot_link *link)
         }
         test_joined_ndis_transaction_codec(link,codec);
     }
+}
+
+/* ---- fx-ndis round 33 (agent D, lead decision 5): the two-package SYSTEM
+ * transaction. A network component (fxproto.inf, a NetTrans package with a
+ * DIRID 12 driver) is installed; then the miniport's installation carries
+ * it as its companion (its reconfiguration: the same files, its owned-file
+ * record carried): both records change or neither, at every cut of the
+ * outer journal and of the companion's own steps, after recovery; a fresh
+ * companion with file effects is refused before any change. ---- */
+static const char ndtx_proto_inf[]=
+    "[Version]\nSignature=\"$Windows NT$\"\nClass=NetTrans\nClassGUID={4d36e975-e325-11ce-bfc1-08002be10318}\n"
+    "Provider=Fixture\nDriverVer=11/11/2004,1.0.0.0\n"
+    "[Manufacturer]\nFixture=Proto,NT.5.1\n[Proto.NT.5.1]\n\"Fixture Protocol\"=P.ndi,fx_proto\n"
+    "[P.ndi]\nAddReg=P.reg\nCharacteristics=0x00\nCopyFiles=P.files\n[P.files]\nfxproto.sys,,,2\n"
+    "[P.reg]\nHKR,Ndi,Service,,\"FxProto\"\nHKR,Ndi\\Interfaces,UpperRange,,\"tdi\"\nHKR,Ndi\\Interfaces,LowerRange,,\"ndis5\"\n"
+    "HKLM,Software\\FixtureProtocol,Installed,0,yes\n"
+    "[P.ndi.Services]\nAddService=FxProto,0,P.svc\n"
+    "[P.svc]\nServiceType=1\nStartType=3\nErrorControl=1\nServiceBinary=%12%\\fxproto.sys\nLoadOrderGroup=NDIS\n"
+    "[DestinationDirs]\nDefaultDestDir=11\nP.files=12\n";
+static const char ndtx_proto_sys[]="MZ fixture protocol driver image";
+static int ndtx_proto_fetch(void *ctx,const char *name,uint8_t **out,size_t *bytes)
+{
+    (void)ctx;if(strcmp(name,"fxproto.inf")) return -ENOENT;
+    *bytes=sizeof(ndtx_proto_inf)-1;*out=malloc(*bytes);CHECK(*out);memcpy(*out,ndtx_proto_inf,*bytes);return 0;
+}
+/* An installation upload (header, manifest, sources, root). */
+static uint8_t *ndtx_upload(const struct ndp_manifest *m,const char (*src)[192],const char *root,size_t *bytes)
+{
+    const size_t rb=strlen(root)+1;*bytes=32+m->size+m->file_count*192+rb;
+    uint8_t *in=calloc(1,*bytes);CHECK(in);rb_put32(in,1);rb_put32(in+8,m->size);rb_put32(in+12,m->file_count*192);
+    memcpy(in+32,m,m->size);memcpy(in+32+m->size,src,m->file_count*192);memcpy(in+*bytes-rb,root,rb);return in;
+}
+/* The initiator's upload followed by the companion's (RB_NDP_COMPANION). */
+static uint8_t *ndtx_pair(const uint8_t *a,size_t an,const struct ndp_manifest *m,const char (*src)[192],const char *root,size_t *bytes)
+{
+    const size_t rb=strlen(root)+1,cm=m->size,cs=m->file_count*192;*bytes=an+cm+cs+rb;
+    uint8_t *x=calloc(1,*bytes);CHECK(x);memcpy(x,a,an);
+    rb_put32(x+4,rb_get32(a+4)|RB_NDP_COMPANION);rb_put32(x+16,(uint32_t)(an-32-rb_get32(a+8)-rb_get32(a+12)));
+    rb_put32(x+20,(uint32_t)cm);rb_put32(x+24,(uint32_t)cs);rb_put32(x+28,(uint32_t)rb);
+    memcpy(x+an,m,cm);memcpy(x+an+cm,src,cs);memcpy(x+an+cm+cs,root,rb);return x;
+}
+/* The component's removal naming its package (struct ndp_removal_v2): other
+ * component packages earlier cases left stay. */
+static void ndtx_remove_component(const struct ndp_manifest *m)
+{
+    struct ndp_removal_v2 named;memset(&named,0,sizeof(named));named.devnode.kind=m->tail.kind;
+    named.version=NDP_REMOVAL_VERSION;named.size=sizeof(named);
+    memcpy(named.package,m->package,sizeof(named.package));memcpy(named.hardware_id,m->hardware_id,sizeof(named.hardware_id));
+    uint8_t removal[32+sizeof(named)];memset(removal,0,32);rb_put32(removal,1);rb_put32(removal+4,1);rb_put32(removal+8,sizeof(named));
+    memcpy(removal+32,&named,sizeof(named));unsigned slot;CHECK(!rb_connect(&ndtx_broker,1,&slot));
+    int e=ndtx_execute(slot,removal,sizeof(removal));
+    if(e) fprintf(stderr,"companion fixture removal: %d\n",e);
+    CHECK(!e);
+}
+static void test_joined_ndis_companion(struct snapshot_link *link)
+{
+    ndtx_build_inf();ndtx_link=link;ndtx_io=(struct wr_io){NULL,ndtx_read,ndtx_write,ndtx_patch,ndtx_sync,ndtx_log};
+    char reason[160];struct dp_plan *parsed=malloc(sizeof(*parsed));CHECK(parsed);
+    /* The initiator: the joined fixture's miniport, from its Unicode INF. */
+    make_manifest(0);CHECK(!dp_parse_language(parsed,"netdrv.inf",&manifest->device,2,0x410,ndtx_fetch,NULL,reason));
+    memcpy(manifest,&parsed->manifest,parsed->manifest.size);manifest->enabled=0;strcpy(manifest->reason,NDP_DISABLED);
+    memset(sources,0,sizeof(sources));
+    for(unsigned i=0;i<manifest->file_count;i++) {
+        const int inf=!strcmp(manifest->files[i].name,"netdrv.inf");
+        const void *data=inf?(const void *)ndtx_inf_source:(const void *)driver_bytes;size_t n=inf?ndtx_inf_bytes:sizeof(driver_bytes)-1;
+        manifest->files[i].bytes=(uint32_t)n;sha256(data,n,manifest->files[i].hash);
+        strcpy(sources[i],inf?"netdrv.inf":"bin/netdrv.sys");
+    }
+    ndp_seal(manifest);
+    kernel_file("C:/Program Files/pack/netdrv.inf",ndtx_inf_source,ndtx_inf_bytes);
+    /* The companion component. */
+    int pe=dp_parse_component_media(parsed,"fxproto.inf","fx_proto",2,0x0409u,NULL,0,ndtx_proto_fetch,NULL,reason);
+    if(pe) fprintf(stderr,"companion component parse: %d %s\n",pe,reason);
+    CHECK(!pe);
+    struct ndp_manifest *proto=calloc(1,NDP_MANIFEST_MAX);CHECK(proto);memcpy(proto,&parsed->manifest,parsed->manifest.size);free(parsed);
+    proto->enabled=0;strcpy(proto->reason,NDP_DISABLED);
+    char proto_sources[NDP_FILES][192];memset(proto_sources,0,sizeof(proto_sources));
+    for(unsigned i=0;i<proto->file_count;i++) {
+        const int inf=!strcmp(proto->files[i].name,"fxproto.inf");
+        const void *data=inf?(const void *)ndtx_proto_inf:(const void *)ndtx_proto_sys;
+        size_t n=inf?sizeof(ndtx_proto_inf)-1:sizeof(ndtx_proto_sys)-1;
+        proto->files[i].bytes=(uint32_t)n;sha256(data,n,proto->files[i].hash);strcpy(proto_sources[i],proto->files[i].name);
+    }
+    ndp_seal(proto);CHECK(ndp_manifest_valid(proto) && ndp_root_kind(proto->tail.kind) && ndp_manifest_file_effects(proto));
+    kernel_file("C:/Program Files/pack/fxproto.inf",ndtx_proto_inf,sizeof(ndtx_proto_inf)-1);
+    kernel_file("C:/Program Files/pack/fxproto.sys",ndtx_proto_sys,sizeof(ndtx_proto_sys)-1);
+    const char root[]="/Program Files/pack";
+    size_t an=0,bn=0,pn=0;uint8_t *a=ndtx_upload(manifest,(const char (*)[192])sources,root,&an);
+    uint8_t *b=ndtx_upload(proto,(const char (*)[192])proto_sources,root,&bn);
+    uint8_t *pair=ndtx_pair(a,an,proto,(const char (*)[192])proto_sources,root,&pn);
+    char main_dir[128],proto_dir[128],proto_stage[140],proto_backup[140],proto_files[160];
+    snprintf(main_dir,sizeof(main_dir),"C:/System/drivers/%s/manifest.ndp",manifest->package);
+    snprintf(proto_dir,sizeof(proto_dir),"C:/System/drivers/%s/manifest.ndp",proto->package);
+    snprintf(proto_stage,sizeof(proto_stage),"C:/System/drivers/%s.stage",proto->package);
+    snprintf(proto_backup,sizeof(proto_backup),"C:/System/drivers/%s.remove",proto->package);
+    snprintf(proto_files,sizeof(proto_files),"C:/System/drivers/%s/files.ndp",proto->package);
+    const char *target="C:/WINDOWS/SYSTEM32/DRIVERS/fxproto.sys";
+    const char *cuts[]={NULL,"companion-ownership-prepared","companion-ownership-published","companion-previous-detached",
+                        "companion-published","files-applied","apply-durable","commit-durable","recovered-commit",
+                        "companion-recovered-commit","journal-retired"};
+    const unsigned forward_from=7;   /* commit-durable: COMMIT is durable */
+    unsigned trials=0;
+    for(unsigned trial=0;trial<sizeof(cuts)/sizeof(cuts[0]);trial++) {
+        ndtx_clear_hives();ndtx_step=ndtx_fail=ndtx_apply_fail=0;ndtx_start();ndtx_preference();
+        unsigned slot;CHECK(!rb_connect(&ndtx_broker,1,&slot));
+        int e=ndtx_execute(slot,b,bn);
+        if(e) fprintf(stderr,"companion fixture install: %d\n",e);
+        CHECK(!e && kernel_exists(proto_dir) && kernel_exists(target) && kernel_exists(proto_files));
+        size_t got=0;struct ndp_manifest *before=calloc(1,NDP_MANIFEST_MAX);CHECK(before);
+        CHECK(!kernel_read(proto_dir,before,NDP_MANIFEST_MAX,&got));
+        CHECK(!rb_connect(&ndtx_broker,1,&slot));
+        pack_cut_step=cuts[trial];pack_cut_hit=false;
+        e=ndtx_execute(slot,pair,pn);
+        fprintf(stderr,"two-package transaction trial=%u cut=%s result=%d\n",trial,cuts[trial]?cuts[trial]:"none",e);
+        CHECK(e==(trial?-EIO:0));if(trial) CHECK(pack_cut_hit && ndtx_broker.faulted);
+        pack_cut_step=NULL;pack_cut_hit=false;ndtx_stop();ndtx_recover();
+        const int forward=!trial || trial>=forward_from;
+        ndtx_state(forward);
+        /* Both records, or neither: the companion is installed either way
+         * (as it was, or reconfigured with the same files), never twice. */
+        CHECK(kernel_exists(main_dir)==(forward!=0) && kernel_exists(proto_dir) && !kernel_exists(proto_stage) &&
+              !kernel_exists(proto_backup) && kernel_exists(target) && kernel_exists(proto_files) &&
+              !kernel_exists("C:/System/drivers/_ndp.transaction"));
+        struct ndp_manifest *after=calloc(1,NDP_MANIFEST_MAX);CHECK(after);
+        CHECK(!kernel_read(proto_dir,after,NDP_MANIFEST_MAX,&got) && ndp_manifest_valid(after) && !strcmp(after->package,proto->package));
+        if(!forward) CHECK(after->size==before->size && !memcmp(after,before,before->size));
+        free(before);free(after);
+        if(forward) {
+            uint8_t removal[68]={0};rb_put32(removal,1);rb_put32(removal+4,1);rb_put32(removal+8,36);
+            memcpy(removal+32,&manifest->device,32);rb_put32(removal+64,manifest->tail.kind);
+            CHECK(!rb_connect(&ndtx_broker,1,&slot));CHECK(!ndtx_execute(slot,removal,sizeof(removal)));
+        }
+        ndtx_remove_component(proto);
+        CHECK(!kernel_exists(proto_dir) && !kernel_exists(target));
+        ndtx_state(0);ndtx_stop();trials++;
+    }
+    /* A fresh companion with CopyFiles destinations installs alone: refused
+     * before any change. */
+    ndtx_clear_hives();ndtx_step=ndtx_fail=ndtx_apply_fail=0;ndtx_start();ndtx_preference();
+    unsigned slot;CHECK(!rb_connect(&ndtx_broker,1,&slot));
+    int e=ndtx_execute(slot,pair,pn);CHECK(e==-EXDEV && !ndtx_broker.faulted);
+    CHECK(!kernel_exists(main_dir) && !kernel_exists(proto_dir) && !kernel_exists(proto_stage) &&
+          !kernel_exists("C:/System/drivers/netpkg.stage") && !kernel_exists("C:/System/drivers/_ndp.transaction"));
+    ndtx_state(0);ndtx_stop();
+    free(a);free(b);free(pair);free(proto);ndtx_clear_hives();make_manifest(0);
+    kernel_file("C:/Program Files/pack/netdrv.inf",inf_bytes,sizeof(inf_bytes)-1);
+    printf("PASS fx-ndis round 33 two-package transaction: a component carried with an installation, %u cuts (companion "
+           "ownership, namespace, files, COMMIT, recovery), both records or neither after recovery, owned files carried, "
+           "fresh companion with file effects refused\n",trials);
 }

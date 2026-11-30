@@ -87,7 +87,8 @@ static int registry_start(const struct rb_storage *storage,const struct wr_io *i
     if(!e && checkpoint) {
         struct rb_ndp_participant participant={0};
         e=rb_ndp_resume(&server.broker,checkpoint,&participant);
-        if(!e) e=rb_ndp_apply(&participant,checkpoint->plan,!!(opened.flags&NDS_RECOVER_COMMITTED));
+        /* fx-ndis round 33: and the companion's plan (NDJ2), in order. */
+        if(!e) e=rb_ndp_apply_checkpoint(&participant,checkpoint,!!(opened.flags&NDS_RECOVER_COMMITTED));
         if(!e) e=rb_ndp_recovery_end(&store,&opened,1);
         rb_ndp_close(&participant);
     }

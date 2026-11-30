@@ -441,7 +441,7 @@ static void make_manifest(int enabled)
 static int install(struct actor *a,const char *root,char reason[160])
 {
     as(a); struct pack_caller caller={.p=a->p,.s=a->p->subject,.root=root};
-    struct sysvc_pack_ops ops={&caller,pack_open,fake_present,fake_busy,fake_qualified,fake_stop,0};
+    struct sysvc_pack_ops ops={&caller,pack_open,fake_present,fake_busy,fake_qualified,fake_stop,0,pack_release_hosts};   /* round 33: the adapter's release */
     return sysvc_pack_install(a->p->subject,&ops,manifest,(const char (*)[192])sources,reason);
 }
 /* fx-ndis round 32 (agent H, F's decision 1): the devnode-level busy test. */
@@ -451,13 +451,13 @@ static int fake_busy_devnode(void *ctx,const struct ndp_device *d,const char *id
 static int install_devnode(struct actor *a,const char *root,char reason[160])
 {
     as(a); struct pack_caller caller={.p=a->p,.s=a->p->subject,.root=root};
-    struct sysvc_pack_ops ops={&caller,pack_open,fake_present,fake_busy,fake_qualified,fake_stop,fake_busy_devnode};
+    struct sysvc_pack_ops ops={&caller,pack_open,fake_present,fake_busy,fake_qualified,fake_stop,fake_busy_devnode,pack_release_hosts};
     return sysvc_pack_install(a->p->subject,&ops,manifest,(const char (*)[192])sources,reason);
 }
 static int uninstall(struct actor *a,char reason[160])
 {
     as(a); struct pack_caller caller={.p=a->p,.s=a->p->subject,.root=""};
-    struct sysvc_pack_ops ops={&caller,pack_open,fake_present,fake_busy,fake_qualified,fake_stop,0};
+    struct sysvc_pack_ops ops={&caller,pack_open,fake_present,fake_busy,fake_qualified,fake_stop,0,pack_release_hosts};   /* round 33: the adapter's release */
     return sysvc_pack_remove(a->p->subject,&ops,&manifest->device,reason);
 }
 struct store_reader { struct vfs_table t; };
@@ -1704,6 +1704,7 @@ static void test_driver_pack_round30(void)
 }
 static void test_driver_pack_round28(void);   /* defined with the live-path helpers */
 static void test_driver_pack_round32(void);   /* defined with the live-path helpers */
+static void test_driver_pack_round33a(void);   /* fx-ndis round 33 (agent A): r33a_release.inc */
 static void test_driver_pack_files_suite(void)
 {
     manifest=calloc(1,NDP_MANIFEST_MAX); CHECK(manifest);   /* round 14: room for a v8 record */
@@ -1719,6 +1720,7 @@ static void test_driver_pack_files_suite(void)
     test_driver_pack_round28();
     test_driver_pack_round30();
     test_driver_pack_round32();
+    test_driver_pack_round33a();
     free(manifest); manifest=0;
 }
 /* Frozen-store calls use real service CONNECT/ACCEPT, retained endpoint leases,
@@ -2231,6 +2233,8 @@ static void test_driver_pack_round32(void)
            "refusals, a running component's update open and its transition EBUSY, bus packages on devnodes grouped by "
            "devnode ID and removed alone) PASS\n",cases);
 }
+/* fx-ndis round 33 (lead decisions 2 and 7, agent A). */
+#include "r33a_release.inc"
 static void test_live_journal(struct snapshot_link *link)
 {
     const char *cuts[]={NULL,"ownership-prepared","ownership-unlinked","ownership-published","previous-detached",
@@ -2306,6 +2310,18 @@ static void test_driver_snapshots(void)
      * before the baseline, as the destination-file cases did before they
      * moved to their own runner (fx-ndis round 12 decision 4). */
     { int made=make_dir("/Windows/SYSTEM"); CHECK(!made || made==-EEXIST); }
+    /* fx-ndis round 33: the two-package transaction's component installs to
+     * DIRID 12 (C:\WINDOWS\SYSTEM32\DRIVERS); the same rule. */
+    { int made=make_dir("/Windows/SYSTEM32"); CHECK(!made || made==-EEXIST); }
+    { int made=make_dir("/Windows/SYSTEM32/DRIVERS"); CHECK(!made || made==-EEXIST); }
+    /* Its sources, read through the file image as the snapshot reads them:
+     * the namespace keeps their warmed identities until teardown too. */
+    kernel_file("C:/Program Files/pack/fxproto.inf",ndtx_proto_inf,sizeof(ndtx_proto_inf)-1);
+    kernel_file("C:/Program Files/pack/fxproto.sys",ndtx_proto_sys,sizeof(ndtx_proto_sys)-1);
+    for(unsigned i=0;i<2;i++) {
+        struct ciuki_file warmed;CHECK(!file_image_open_as(admin.p->cwd,admin.p->subject,
+            i?"/Program Files/pack/fxproto.sys":"/Program Files/pack/fxproto.inf",true,&warmed));warmed.close(warmed.cookie);
+    }
     unsigned base_pages=pages_used,base_heap=heap_blocks,base_contig=fs_host_contig_live;
     unsigned base_watches=snapshot_watch_refs();
     CHECK(snapshot_begin(&user,"/Program Files/pack",&opened)==-EPERM);
@@ -2350,6 +2366,7 @@ static void test_driver_snapshots(void)
     test_checkpoint_journal(&link);
     test_live_journal(&link);
     test_joined_ndis_transaction(&link);
+    test_joined_ndis_companion(&link);   /* fx-ndis round 33 (agent D) */
     if(pages_used!=base_pages || heap_blocks!=base_heap || fs_host_contig_live!=base_contig || snapshot_watch_refs()!=base_watches)
         fprintf(stderr,"NDIS resource baseline: pages %u/%u heap %u/%u contiguous %u/%u watches %u/%u\n",
                 pages_used,base_pages,heap_blocks,base_heap,fs_host_contig_live,base_contig,snapshot_watch_refs(),base_watches);

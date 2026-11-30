@@ -2984,3 +2984,398 @@ registers and PDOs, NdisIMQueueMiniportCallback), `native_test.c config_member_k
 teams regrouped while running), `system_services_test.c` (a devnode bus package installed while the function is
 busy, refused while its devnode is busy); required PASS lines in `test_miniport.py`, `test_userhost.py`,
 `test_admission.py`; the H16 suite's round-32 line counts the new cases.
+
+### Round 33: mixed-driver teams and per-device settings records (lead decision 4)
+
+#### Sources
+
+* ReactOS 0.4.15 `drivers/network/ndis/ndis/miniport.c` (copy `build/codex/r29/reactos/drivers_network_ndis_ndis_miniport.c`):
+  `NdisInitializeWrapper` (line 1591) allocates one `NDIS_M_DRIVER_BLOCK` per call and stores `SystemSpecific1` as
+  its `DriverObject`; `NdisMRegisterMiniport` (line 2637) copies the characteristics into that block and attaches it
+  to the DRIVER_OBJECT (`IoAllocateDriverObjectExtension(..., 'NMID')`, line 2768); `NdisIAddDevice` (line 2446)
+  finds the block of the driver whose device is added (`IoGetDriverObjectExtension(DriverObject, 'NMID')`), so each
+  adapter is initialized through its own driver's characteristics.
+* ReactOS 0.4.15 `ntoskrnl/io/pnpmgr/devaction.c` `PiDevNodeStateMachine` (line 2312; copy
+  `build/codex/r27/reactos/ntoskrnl_io_pnpmgr_devaction.c`): one devnode at a time, Initialized ->
+  `PiCallDriverAddDevice` (the function driver is loaded, DriverEntry, AddDevice) -> DriversAdded -> resources ->
+  `PiIrpStartDevice` -> started, then the next devnode. A second driver's DriverEntry therefore runs when its first
+  device is processed, after the earlier devices started.
+* ReactOS 0.4.15 `ntoskrnl/io/iomgr/driver.c` `IopUnloadDriver` (round 25 copy): DriverUnload with the driver's
+  DRIVER_OBJECT once its last device is gone.
+* Microsoft, "NDIS Intermediate Drivers" (round 32 copy `build/codex/r32/e/msdocs/`): a load-balancing intermediate
+  driver exposes one virtual adapter above several NICs (Intel ANS teaming).
+* The owner's pack (read only): `UIU/ANSP2KXP.INF` binds the ANS protocol to `LowerRange "ndis5,ndisatm"`; both
+  `UIU/e100b325.inf` (line 1855) and `UIU/e1000325.inf` (line 1866) give their adapters `UpperRange "ndis5"`, so one
+  ANS protocol binds e100 and e1000 adapters alike and a team may hold both, each with its own driver (E100B,
+  E1000). Intel's support article on ANS teaming could not be fetched (the site answered 468 bytes to the request).
+* Microsoft Learn, "Opening a device's software key"
+  (https://learn.microsoft.com/en-us/windows-hardware/drivers/install/opening-a-device-s-software-key, copy in
+  `build/codex/r33/c/`): each device has its own software (driver) key, opened by device (`CM_Open_DevNode_Key` with
+  `CM_REGISTRY_SOFTWARE`, `IoOpenDeviceRegistryKey` with `PLUGPLAY_REGKEY_DRIVER`).
+* Microsoft Learn, NdisOpenConfigurationEx
+  (https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ndis/nf-ndis-ndisopenconfigurationex, copy in
+  `build/codex/r33/c/`): a handle obtained from a MiniportAdapterHandle opens "the registry location where a miniport
+  adapter's configuration parameters are stored" (one per adapter), usable until the adapter is halted.
+
+#### Mixed-driver teams (decision 4a)
+
+**Formation (installed.c `teams_form`, `team_accepts`, `team_drivers_compatible`).** Round 32 grouped only adapters
+of one package record; packages are per device (the importer names them `<inf>-<bus>-<dev>-<fn>`), so no real
+installation could form a team. Now any functions whose installed miniport packages name the same virtual miniport
+first in the protocol's per-binding `UpperBindings` form a team when their drivers can share one host as Windows loads
+them: one driver per service (the same service name is the same driver: a Windows service has one ImagePath, so the
+members of one service share the host's image and one DriverEntry), and two services never bring two images of one
+file name (one module name in the host's address space). An e1000 (E1000, `e1000325.sys`) and an e100 (E100B,
+`e100b325.sys`) form one team; one service with two different image names, or two services with one image name, do
+not group (each adapter keeps its own host). The regrouping of running hosts (`teams_regroup_with`) uses the same rule.
+
+**Loading (installed.c `start`, `team_drivers_of`, `team_driver_plan`).** The members' other drivers are listed once
+per service, named by the package of their first member; each image is read from that package and planned as a module
+of the host after the export drivers, the bus and the child buses, its own export drivers before it (the module
+fetcher also searches those packages). A driver that cannot be planned is not loaded: its members leave the group
+before the host claims their functions (`team_drop`: the attempt record opened with the group's is closed, the row
+shows `team_member_driver_not_loaded`, Enable starts the adapter alone). After the bind each loaded driver gets its own
+DRIVER_OBJECT (its image's base, size and entry) and RegistryPath (`...\Services\<its service>`), made as for the
+host's own driver, and its members are assigned to it (`ndis_native_member_driver`).
+
+**DriverEntry and registration (upper.c `member_driver`, miniport.c `ndis_mp_driver_start`, ndis_services.c).** Each
+other driver has a registration record (`upper.h driver[]`: a model that never becomes an adapter). Its DriverEntry runs
+once, when its first member's turn comes (after the host's first adapter runs and no other adapter is initializing; no
+member starts while a DriverEntry is queued or running), as the PnP manager loads a device's driver before AddDevice
+and START, one devnode at a time. NdisMInitializeWrapper finds the record by the DRIVER_OBJECT it receives
+(SystemSpecific1) and returns that record's own wrapper; NdisMRegisterMiniport, NdisMRegisterUnloadHandler,
+NdisTerminateWrapper and NdisMRegisterDevice find it by that wrapper. A successful DriverEntry leaves the record
+REGISTERED; each of its members' MiniportInitialize then runs through its characteristics (`ndis_mp_adapter` with that
+record). A DriverEntry that fails, or returns without NdisMRegisterMiniport, is the problem of that driver's members
+only (`team_member_driver_entry_failed`, Windows' CM_PROB_FAILED_DRIVER_ENTRY); the host's first adapter, the other
+members and the host keep running, and the INIT sections are no longer held for those members. A hang (the host's
+callback watchdog) or a fault of the record stops the group's host, every member's attempt record staying open.
+Disable/Enable of a member restarts its adapter through its driver's registration (no second DriverEntry).
+
+**Per member.** NdisMQueryAdapterInstanceName answers the member's own package name; NdisOpenFile reads the
+member's own package first; view 5 reads the member's own package's `adapter/` values (its INF's defaults). Interrupts,
+ranges, map registers and PDOs stay per member (round 32). INIT sections of every image of the host are discarded
+once the group's last adapter returned from MiniportInitialize (the round-6 rule extended to the group).
+
+**Unload (native_ndis.c `ndis_native_unload`).** After the members halted and the components' unloads, each other
+driver's NdisMRegisterUnloadHandler routine runs with its own DRIVER_OBJECT (only after a successful DriverEntry),
+then the host's own driver's, then the DllUnload walk; each is bounded (`member-driver-unload-hang`).
+
+**Store busy rule (native.c `ndis_package_busy`).** A member's function is busy while its group's host runs (its
+package is that host's image and record): the SYSTEM store's update and removal of a member's package take the
+group's answer (`ndis_installed_replaceable` routes a member to its leader), as round 32 named but the store did not
+see.
+
+#### Per-device settings records (decision 4b)
+
+Packages are per device, so two separate hosts never shared a record; the only shared record was round 32's team
+host, which kept its members' values (`@<bus>:<dev>.<fn>/adapter/...`) in the leader's package. Now every adapter
+instance keeps its values in its own package's record, as Windows keeps one driver key per device:
+
+* A team member's written values ("@<tag>/<view>/<path>" in the host's store) form their own record part,
+  `NDIS_CONFIG_PART_MEMBER(k)` (`native.h`), with their own sequences, stored in the member's own package's
+  `config.ndp` without the tag ("<view>/<path>", the keys a host of that device alone uses) and read back with it.
+  The host's own values stay in the host package's record. Each record is restored before the host's own (a member's
+  own record wins over a round-32 copy), and blocked on its own (`installed.c restore_config`, `persist_config`).
+* No inheritance: when the team's first adapter changes (its previous boot hung), each device reads its own record.
+* Migration of round-32 records: restoring the host's record moves a member's tagged values to that member's part
+  (stored at the next pass in the member's record and dropped from the host's) and turns the host's own function's
+  tagged values into its unprefixed keys; a tag of a function not in the host stays in the record as it is. Entries
+  of a device's own record that are not its driver key (service view, a round-32 foreign tag) are carried verbatim
+  while it runs as a member.
+* `NDIS_CONFIG_KEY` is 148 (136 before): the longest key a host keeps ("service/" and a 127-byte registry path) plus a
+  member's 10-byte tag, so every record reads back whole as a member's part; records of either bound decode alike.
+* Driver updates carry each device's record to its new package as before (round 22 decision 4,
+  `sysvc_drivers.c config_carry`): one record per device package.
+
+#### Gaps
+
+* At most `NDIS_HOST_MAX` (2) installed NDIS functions exist (userhost.h), so a team holds at most two adapters today.
+* A member driver's own service key is not in the NT registry view (`nt_services.c key_resolve` knows the host's
+  service and the bus driver's): ZwOpenKey on its RegistryPath answers STATUS_OBJECT_NAME_NOT_FOUND. The Intel e100 and
+  e1000 miniports import no Zw registry routine (census: ZwOpenFile and ZwClose only). Interface needed: a list of the
+  member drivers' service names and packages passed to the NT services (`ndis_nt_services.member_service[]`), each
+  resolved like `parameters->service`.
+* A member driver whose image fails to load (as opposed to plan) fails the whole start: `ndis_native_prepare` loads all
+  modules at once.
+* Fixed in the continuation: a member driver whose DriverEntry failed (NTSTATUS error, its result taken) is unloaded
+  as Windows unloads a driver whose DriverEntry fails (ReactOS 0.4.15 `io/iomgr/driver.c` IopInitializeDriverModule:
+  MmUnloadSystemImage without DriverUnload). `native_ndis.c ndis_native_member_drivers_poll` hands the image to
+  round 32's held-image release (`held_add` with no unload routine): a device object its DriverEntry created keeps
+  the image until the device goes, then the DllUnload walk and MmUnloadSystemImage run and the DRIVER_OBJECT is
+  forgotten; a DriverEntry that returned success but registered nothing keeps its image, as on Windows. Host test
+  `r33c_native.inc round33_member_driver_release` ("PASS round 33 failed member driver unloaded").
+
+### Round 33: Windows 9x network VxDs (LE) in the isolated host
+
+#### What Windows 98 loads as a network VxD
+
+The Windows 98 Resource Kit, "Overview of Network Adapters" (`wrkc15_7.htm` of the owner's Resource Kit), is
+explicit: "The Windows 98 miniport drivers are binary-compatible with Windows NT 3.5 and later miniport drivers
+[...] (You can recognize a miniport driver by its .sys file name extension; other drivers have .vxd
+extensions.)", and "In releases of NDIS before 3.1, adapter drivers implemented not only the media access
+functionality that was specific to the network adapter, but also the media access functionality that is common
+to all NDIS drivers." The census confirms it on both corpora:
+
+* **Windows 98 SE media** (owner's `Win98SE.iso`, CABs extracted read-only into `build/codex/r33/f/win98se/`,
+  ignored input): the adapter INFs' `DeviceVxDs` values with `DevLoader=*ndis` name 41 VxD adapter drivers
+  (`decpw.386` is named but absent from the CABs). **All 41 call `NdisRegisterMac`/`NdisRegisterAdapter`:
+  they are NDIS 3.0-style full MAC drivers, not miniports.** None references a miniport registration. Their
+  DDK versions are 3.0A/3.0B/4.00. Per-driver census: `build/codex/r33/f/census.md`.
+* **The owner's driver pack**: 14 loose LE files (6 distinct: Lucent modem `ltmodem.vxd`/`ltcom.vxd`/`ltvcd.vxd`,
+  `pusbfd2.vxd`, `SiiSupp.vxd`, Creative `CTGAME.vxd`, Cisco `vxdX500.vxd`). None links NDIS; every Windows 98
+  network INF of the pack names a `.sys` miniport in `DeviceVxDs` (`rtlnic.sys`, `bcmwl5.sys`, `pcx500.sys`,
+  `el90xnd3.sys`, ...). `vxdX500.vxd` is the Aironet utility's helper; its INF's miniport is `PCX500.sys`.
+
+So "an NDIS 3.x miniport shipped as an LE VxD" does not occur in either corpus. What Windows 98 runs as VxDs
+are full MAC drivers, through NDIS.VXD's MAC wrapper (NDIS 3.0 MAC interface). This round therefore delivers
+the LE loader, the dynamic-link resolution and the control-message entry into the isolated host for any VxD
+whose links the host serves, and the exact refusal (with its reason) for the full MAC drivers; running them
+needs an NDIS 3.0 MAC host (decision below).
+
+#### The LE format (`src/kernel/ndis/le.c`, `le.h`)
+
+Sources: IBM "LX - Linear eXecutable Module Format Description" (EDM2 copy,
+<http://www.edm2.com/index.php/LX_-_Linear_eXecutable_Module_Format_Description>: header, object table, object
+page table, fixup page and record tables, entry table, resident/non-resident names); Open Watcom
+`bld/watcom/h/exeflat.h` (<https://github.com/open-watcom/open-watcom-v2/blob/master/bld/watcom/h/exeflat.h>:
+the LE page-map entry, 24-bit page number plus flags; the VxD header fields at 0xB8-0xC3; module types
+`0x28000` static and `0x38000` dynamic VxD; fixup source/target flags); Windows 98 Resource Kit "Starting
+Windows 98" (`wrkc05_3.htm`: static VxDs are initialised in real mode by the VMM32 loader; dynamically loaded
+device drivers are loaded later, in protected mode, by their device loader).
+
+* Header: `MZ`, `e_lfanew` to `LE`, byte/word order 0, format level 0, CPU 386-586, OS 4 (Windows 386), module
+  type static or dynamic VxD; no module directives, no import modules (VxDs link through INT 20h).
+* Page size: any power of two from 16 to 65,536 (Windows 98 SE uses 512 and 4,096; the pack's Lucent VxDs 16 and
+  8,192). Page-map types: legal (0) and zero-filled (3); iterated, invalid and range pages refuse.
+* Objects: 32-bit (`BIG`, 0x2000) non-resource objects are laid out from RVA 1000h, each on its own 4 KiB-aligned
+  span (max of virtual size and its pages). 16-bit objects (the real-mode initialisation `_RCODE` object, flags
+  0x1005) are not loaded: a dynamically loaded VxD's real-mode initialisation never runs (Resource Kit, above).
+* Fixups: every record is parsed and bounded; in loaded objects 32-bit offset (07h) and 32-bit self-relative
+  (08h), single or source-list (27h, 28h), internal targets with 8/16-bit object numbers, 16/32-bit target offsets,
+  targets through the entry table, additive values. Any 32-bit target offset is accepted, modulo 2^32, as VMM
+  computes it (the linker folds displacements: `lpt.vxd` FFFFFF40h, `dosmgr.vxd` 400000h). Imports, alias
+  fixups, LX chaining and fixups into a 16-bit object refuse. A destination must lie inside its object's span;
+  records crossing pages are applied after all pages are copied.
+* Entry table: bundles of all four types are bounded; the DDB is export ordinal 1 (`<NAME>_DDB` in the
+  non-resident names), a 32-bit entry in a loaded object.
+* DDB (`le_ddb`, Windows 95/98 DDK `VxD_Desc_Block`, layout cross-checked with JHRobotics/vmdisp9x `vmm.h`):
+  name, init order, `DDB_Control_Proc` (must be in a loaded executable object), the service table when present;
+  0x50 bytes for SDK 4.0, 0x38 before.
+* Census of the whole Windows 98 SE CAB set: 275 LE files, 267 parsed; refused with their reasons: 5 Windows
+  3.x/library modules (`le-not-vxd`), `vmm32.vxd` (a W3 container, `le-not-le`), `ifsmgr.vxd` and `shell.vxd`
+  (static VxDs whose 32-bit code references their real-mode object, `le-fixup-real-mode-target`). All 14 pack
+  files parse.
+
+#### Dynamic links (`src/kernel/ndis/vxd.c`, `vxd.h`)
+
+A VxD calls another VxD's service with INT 20h followed by a doubleword: device ID in the high word, service
+number in the low 15 bits, bit 15 set for the VxDJmp form. VMM resolves a link the first time it runs and
+replaces the six bytes with an indirect call or jump through the target's service table (Russinovich and
+Cogswell, "Examining VxD Service Hooking", Dr. Dobb's Journal, May 1996,
+<https://jacobfilipp.com/DrDobbs/articles/DDJ/1996/9605/9605c/9605c.htm>; Microsoft Windows 3.1 DDK, Virtual
+Device Adaptation Guide, VMMcall/VxDcall, <https://dos-help.soulsphere.org/vdag31qh.hlp/VMMcall.html>; Ralf
+Brown's Interrupt List release 61, INT 20h tables 01265-01294, <http://www.cs.cmu.edu/~ralf/files.html>).
+
+* **Sites**: `CD 20` plus the doubleword in a loaded executable object, none of whose six bytes a fixup writes (a
+  relocated value is never a link).
+* **Binding at load**: the host seals code before it runs, so every site is rewritten at load into exactly what
+  VMM patches in: `FF 15 [slot]` (VxDCall) or `FF 25 [slot]` (VxDJmp), the slot an IAT entry or an in-image
+  routine pointer, relocated.
+* **Referenced links**: a site in a run of thunks (another site 6 bytes before or after) is referenced only when a
+  rel32 call/jump/jcc or a fixup targets it; an inline site is always referenced. Windows resolves a link only
+  when it runs, so an unreferenced link the host does not serve is patched to a UD2 routine: if it ever runs, the
+  host stops as a contained fault, where VMM stops Windows with "Invalid VxD dynamic link call". A **referenced**
+  link the host does not serve refuses the load at once and is recorded with its device and service (the
+  directive: as the PE loader names a missing export).
+* **The NDIS device (0028h)**: the 162 entries of the Windows 98 SE NDIS.VXD's own DDB service table. NDIS.VXD
+  also registers an export table for PE drivers, `_PELDR_AddExportTable("NDIS.SYS", 277 names)` (VXDLDR service
+  0027:000C, called from its init code). A service whose table entry reaches the same code as an `NDIS.SYS`
+  export is that export (98 services, `VXD_SHARED`): NDIS.VXD serves both through one routine, so the VxD and NT
+  calling conventions are identical and the VxD binds to the host's `NDIS.SYS` export of that name. Names of the
+  others come from Ralf Brown's table 01292 (services 00h-49h; all 28 services both sources name agree, no
+  mismatch). Services whose NDIS.VXD code is a bare return are served in the image by the same bytes
+  (`VXD_TRIVIAL`: 01h-04h spin locks and 61h `ret`, 4Fh `ret 4`); 00h `NdisGetVersion` is register-based and
+  served by NDIS.VXD's own `or eax,500h / clc / ret` (`VXD_REGISTER`). The rest (`VXD_OWN`) have NDIS.VXD code of
+  their own (the Windows 9x VxD ABI: for example `NdisAllocateMemory` takes a 32-bit physical address, 16 bytes,
+  where NT's takes 20) and are not served yet. `mac` marks the NDIS 3.0 MAC/protocol interface. The derivation
+  scripts and the full table with NDIS.VXD's first return per service are in `build/codex/r33/f/`
+  (`tools/ndismap.py`, `ndis_vxd_services.txt`, `ndis_service_conventions.txt`).
+
+#### The converted image and the control messages
+
+`vxd_convert` builds a PE32 native image in memory: the loaded LE objects at their RVAs (sections `.leNN`;
+executable objects are read/write/execute because VMM maps every VxD object writable at ring 0 and VxDs keep data
+in their code objects: writes reach them through the host's mediated writes; discardable objects, the init code,
+are `IMAGE_SCN_MEM_DISCARDABLE` and released after initialisation as the host releases INIT), `.vxdstub` (the
+routines below, NOP-filled between them), `.vxddata` (a zeroed system VM control block, the in-image routine
+slots, the `NDIS.SYS` import directory, lookup and address tables), and `.reloc` (every 32-bit absolute LE fixup,
+every patched link operand, the routines' absolute operands, the slots). Its entry point is the DriverEntry
+routine:
+
+* **DriverEntry** (stdcall, DriverObject, RegistryPath): stores the exit routine in `DriverObject->DriverUnload`
+  (offset 34h), calls `DDB_Control_Proc` with EAX = `Sys_Dynamic_Device_Init` (1Bh), EBX = the system VM block,
+  EDX = ESI = EDI = 0, and returns STATUS_SUCCESS when the carry is clear, STATUS_UNSUCCESSFUL when set (VxD
+  control procedures report failure with CF; message numbers from the Windows 95/98 DDK `VMM.H`). This is the
+  message VXDLDR sends a dynamically loaded VxD. The Windows 98 SE adapter VxDs handle `Device_Init` and
+  `Sys_Dynamic_Device_Init` with the same routine: `NdisGetVersion`, then their `DriverEntry(NULL, NULL)` (seen in
+  `elnkii.vxd`: guard byte, `VxDCall NDIS_Get_Version`, `jc fail`, `push 0 / push 0 / call DriverEntry`).
+* **DriverUnload** (stdcall, DriverObject): `Sys_Dynamic_Device_Exit` (1Ch) through `Control_Proc`, which the
+  host's unload path calls as it calls any driver's DriverUnload.
+
+`ntimage_load` converts an LE file before `pe_parse` (user host only; the conversion buffer comes from the flag
+workspace's allocator and is released before the load returns), then the image takes the .sys path unchanged:
+relocation to the host's user VA, import binding to the host's veneers, flag sites, code seal, the scan,
+INIT discard, and the same containment (isolated user host, watchdog and hang detection, DMA/bus-error
+quarantine, the attempt record, keyed by the hash of the original VxD file). `ntimage_dependencies` reports no
+modules for an LE file. A refused link is recorded through the platform's record callback as
+`NDIS|NdisRegisterMac|51|vxd-ndis-mac-interface`.
+
+**Known limit for original VxDs**: the flag-site sweep decodes executable sections linearly and accepts data only
+through its narrow rules (switch tables, printable strings, leading blocks). VxD objects interleave code and data
+(`_LTEXT` with `_LDATA` in one LCODE object), so an original VxD will need code discovery (recursive traversal
+from `Control_Proc`, the characteristics tables and fixup targets) before its flag sites can be patched. No VxD
+reaches that step today: every original one is refused at link resolution first.
+
+#### Package path (`apps/control/driver_pack.c` `win9x_vxd`)
+
+A Windows 98 install whose `DeviceVxDs` driver is a `.vxd`/`.386` is no longer refused by its extension: the
+importer reads the file from the media (its source, else its cabinet member), runs `vxd_check` against the host's
+export table (`src/kernel/ndis/exports.c`, linked into the Control Panel with `le.c` and `vxd.c`) and installs it
+as the package's driver when every referenced link is served; otherwise the reason names the driver's kind and
+its first missing service ("elnkii.vxd is an NDIS 3 full MAC driver (VxD); CiukiOS runs NDIS miniports and lacks
+NdisRegisterMac and N more of its services."), and the Windows 98 selection falls back to the INF's NT install
+when it has one (rounds 17-19). The staging hash accepts an LE binary (OS 4, a VxD module type).
+
+#### Tests
+
+`tests/host/ndis/test_vxd.py`: the model VxD of `vxd_model.h` (four objects, 512-byte pages, every fixup form
+above, a real-mode object, an inline link and a thunk run) through `le_parse`/`le_load`/`le_ddb`/`vxd_check`
+(UBSan; ASan+UBSan with leak check), refusals, a bounded mutation run (30,000 model mutants and 3,000 of
+`elnkii.vxd`, counts only, allocations capped), the converted model through the production `ntimage_load`
+(user-host platform), the converted model executed as i386 code (relocated by its own `.reloc`, the import bound
+to a stdcall routine: DriverEntry, the inline `NdisGetVersion`, a VxDJmp thunk into the export with its three
+arguments, the cdecl spin-lock return, DriverUnload, the unreferenced `NdisRegisterMac` link trapping in UD2, a
+failing init returning STATUS_UNSUCCESSFUL, every call stack-balanced), the importer (model installed, the full
+MAC model refused by name, NT fallback, unreadable and malformed files, an original Windows 98 SE VxD refused by
+name), and the census of the Windows 98 SE CAB set and of the owner's pack when present.
+
+### Round 33: the store census, the system-register stores it found, call-108 waits of terminated threads
+
+Directive fx-ndis, round 33, carried item "the mediated store", and remaining item 6 (a thread killed alone while
+blocked in call 108).
+
+**Static census instead of runtime naming.** `tests/host/ndis/store_census_test.c` (run by `test_loader.py`
+`test_original_miniports_store_census`, skipped without the owner's pack) loads every `.sys` importing `NDIS.SYS` (and
+`nvnetbus.sys`) as `originals_load_test.c` does, export drivers first, and every Windows 9x network VxD (LE with an
+INT 20h link to device 0028h) through agent F's conversion. Each image the loader accepts, export drivers included, is
+mapped again (relocated, before import binding, the state the patch sweeps) and walked by `ndis_flags_sweep`, a
+refactor of `ndis_flags_patch`'s loop into a visitor shared by the patch and the census, so both see exactly the same
+instruction boundaries (relocation operands, import and debug data, switch tables and data islands excluded alike).
+Every instruction with a memory destination (Intel SDM Vol. 2A/2B, per opcode) is tallied by form (LOCK, REP/REPNE,
+operand/address size, segment prefix, opcode, ModR/M extension). Every ModR/M, moffs and string store instance (stack
+writes, INS and FS/GS stores by rule, below) then runs once through the production `ndis_flags_page_fault` in a
+synthetic host whose page 0 is executable with writable bytes: the instruction's own bytes (only an absolute
+displacement rewritten), registers solved so that the destination lands on the mediated bytes, the fault reported at
+the destination. A mediated instance must write only its destination, keep IF and retire once (or keep EIP for a
+remaining REP element); a refused one must leave memory, registers, virtual IF and the STI shadow unchanged; a refused
+form without a recorded reason fails the test. The log keeps counts per form, four example sites and the refused
+sites, bounded by a 512-form table.
+
+Results (`build/codex/r33/g/census-pack.log`, `census-w98all.log`):
+
+| Corpus | Images walked | Instructions | Memory destinations | Forms | Emulator runs | Refused |
+| --- | --- | --- | --- | --- | --- | --- |
+| Owner's pack: 117 images accepted (112 NDIS + 5 nvnetbus.sys), 147 with export drivers | 147 | 6,460,027 | 2,208,164 | 120 | 748,819 | 114 (2 forms) |
+| Windows 98 SE `.sys` (98 NDIS images; 37 accepted, 53 refused ones walked too) | 94 | 754,848 | 296,722 | 131 | 109,236 | 0 |
+| Windows 98 SE network VxDs (59 with an NDIS link) | 0: none converts yet (`vxd-links-not-provided`) | | | | | |
+
+Store forms by class:
+
+* Already mediated and present: MOV (88/89/C6/C7/A2/A3, o16), the ALU read-modify-write forms (00-31, 80/81/83),
+  INC/DEC (FE/FF /0 /1), NOT (F6/F7 /2), XCHG (87), shifts (C0/C1/D0-D3), SHRD (0F AC), SETcc, string stores with and
+  without REP (A4/A5/AA/AB, o16), and `LOCK XADD` (0F C1, 304 sites). 2,291 pack sites have an absolute displacement on a
+  page holding executable and writable bytes; all of them are of these forms. LOCK on the read-modify-write forms was
+  already mediated (the round-6 set accepts LOCK on ADD, ADC, AND, BTC, BTR, BTS, CMPXCHG, CMPXCHG8B, DEC, INC, NEG,
+  NOT, OR, SBB, SUB, XOR, XADD, XCHG, the SDM's lockable list) and refuses it elsewhere, where the processor raises #UD
+  (SDM Vol. 2A, "LOCK—Assert LOCK# Signal Prefix"); "LOCK forms refuse" in the round-7 text concerned SHLD/SHRD only.
+* Found refused, now mediated: SLDT/STR (0F 00 /0 /1) and SGDT/SIDT/SMSW (0F 01 /0 /1 /4) to memory (2 pack sites in
+  `w70n5.sys`/`w70n51.sys`, 2 in Windows 98 SE images). CPL3 executes them when CR4.UMIP is clear (CiukiOS never sets
+  it), so a driver gets this CPU's values natively; the emulator stores the same values through a new optional
+  `ndis_flag_access.system` service, which the kernel (`userhost_kernel.c` `flag_system`) answers by executing the same
+  instruction, with the driver's operand size, in the host task's context, and refuses if CR4.UMIP is ever set (CPL3
+  would #GP). SLDT, STR and SMSW store 16 bits to memory whatever the operand size; SGDT/SIDT store six bytes (the
+  limit, then the base). With a 16-bit operand size the current SDM stores the full 32-bit base, older editions a
+  24-bit base and a zero byte, which is why the service executes the instruction's own operand size and the emulator
+  stores what it returns. LOCK (#UD), REP/REPNE (reserved), FS/GS, register destinations, LLDT/LTR/VERR/VERW,
+  LGDT/LIDT/LMSW/INVLPG refuse unchanged.
+* Deliberately left refused, with reason and census count:
+  * REP/REPNE on a non-string instruction (`F2 00`, `F2 01`): 114 pack sites, all in `bcmwl5.sys`, where the sweep
+    decodes inline data (`00 0f ac 00 00 50 f2 00` between `ret 8` and the next function's prologue). The SDM reserves
+    repeat prefixes on other instructions (Vol. 2A 2.1.1); there is no defined result to emulate.
+  * x87 stores (FST/FSTP m32/m64/m80, FIST/FISTP, FISTTP, FNSTSW/FNSTCW/FNSTENV/FNSAVE m, FBSTP): 0 sites in all 241
+    walked images. The decoder measures D8-DF, so such code would load; a plan if the lead wants them prophylactically:
+    the service executes the instruction on the faulting task's x87 state (`fpu_signal_export`, FRSTOR, the store to a
+    staging buffer prefilled with the destination's bytes, FNSAVE, FIP/FCS/FOP/FDP/FDS restored to the driver's
+    instruction and operand, `fpu_signal_import`), refusing when FSW.ES is already set (the native store would raise
+    #MF first).
+  * MMX/SSE stores (MOVD/MOVQ 0F 7E/7F, MOVUPS/MOVAPS, MOVNTI, FXSAVE, STMXCSR): 0 sites; they cannot occur in a loaded
+    image, since the i686 instruction policy (`scan.c`) refuses 0F 6x/7x/1x/2x opcodes at load (one Windows 98 SE image,
+    `pppatm.sys`, is refused there, `instruction-outside-i686-policy` at RVA 0x2167).
+  * PUSH Sreg (06/0E/16/1E, 0F A0/A8): 28 pack sites. With a 32-bit operand size the processor either pushes a
+    zero-extended value or writes 16 bits leaving the upper bytes (SDM Vol. 2B PUSH), a model-specific result; the
+    host's stacks are never image pages, so these writes never reach the emulator.
+  * FS/GS stores: 12 pack sites (`mov fs:[0],esp`, SEH registration); FS names the per-thread block (round 24), never
+    an image page.
+  * Other stack writes (PUSH r/imm/m, CALL, ENTER, PUSHA: mediated since rounds 6-7) and INS (mediated at its flag
+    site, `ndis_flags_breakpoint`) are counted by rule.
+
+**Observations for the data-in-code rules (not changed here).** The census lists where the sweep's boundaries fall
+inside real instructions: `bcmwl5.sys` inline data without int3 padding (above), and `w70n5.sys` RVA 0xc858 /
+`w70n51.sys` (same layout): round 21's one-character ASCII string rule accepts `68 00 00 1e 00` (`push 1E0000h`, a
+switch-case target that a jump-table relocation points at) as the string "h". The sweep resynchronises within one
+instruction (0xc866) and no flag or INS opcode (9C/9D/CF/6C/6D) lies in either misaligned window, so no site is
+missed; but the rule can hide one in general. A narrower rule (at least two printable characters for ASCII, or no
+string at a relocation target that a recognised jump table also names) is the lead's decision.
+
+**Bounded fuzz.** `tests/host/ndis/r33g_stores.inc` (`flags_test.c`, both sanitizer builds of `test_userhost.py`):
+100,000 instructions from the store opcodes with random prefixes, ModR/M, SIB and displacements, registers aimed at
+the mediated bytes, each reported at up to eight fault addresses (fixed seed, fixed count, counts only printed). Every
+refusal leaves the state unchanged; every acceptance keeps the flag sites, writes only writable section bytes (at most
+128, ENTER's largest frame) and retires once.
+
+**Call-108 waits of a thread terminated alone.** The only way CiukiOS ends one thread while its process lives is Win32
+TerminateThread (`win32/system.c` `W32_S_TERMINATE_THREAD`): it sets `terminate_requested` and `proc_interrupt` makes
+the blocked task runnable; native fatal signals stop the whole process. `control_syscall.c` `interrupted()` checked only
+`PROC_STOPPING` and `exiting`, so the kwait re-blocked after the wake and the wait never ended until the IRP completed
+(the one-second re-check re-evaluated the same predicate). It now includes `terminate_requested`: the wait ends at the
+wake and the request takes the existing abandon path (IoCancelThreadIo semantics: cancelled once, disassociated after 5
+minutes). Windows behaves so: the termination is a special kernel APC (ReactOS 0.4.15 `ntoskrnl/ps/kill.c`
+PspTerminateThreadByPointer) and `KiInsertQueueApc` unwaits the target with STATUS_KERNEL_APC (`ntoskrnl/ke/apc.c`).
+A signal still does not end the wait. Host test: `tests/host/ndis/r33g_control_wait_test.c` (production
+`control_syscall.c`, a kwait modelled on `core/sync.c` `wait_until`); the pre-change predicate fails it (the wait does
+not end after 64 blocks). CancelSynchronousIo stays unexported (round 33 decision 1).
+
+Sources: Intel 64 and IA-32 Architectures Software Developer's Manual
+(https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html), Vol. 2A 2.1.1 (instruction
+prefixes; repeat prefixes on other instructions reserved), "LOCK—Assert LOCK# Signal Prefix", Vol. 2B SGDT, SIDT,
+SLDT, STR, SMSW, PUSH; HTML renderings consulted: https://www.felixcloutier.com/x86/sgdt,
+https://www.felixcloutier.com/x86/push, the asm-dude SGDT page citing the May 2018 SDM
+(https://github.com/HJLebbink/asm-dude/wiki/SGDT) and an older SDM edition's SGDT/SIDT page with the 24-bit 16-bit form
+(https://qcd.phys.cmu.edu/QCDcluster/intel/vtune/reference/vc288.htm); ReactOS `ntoskrnl/ke/apc.c`
+(https://doxygen.reactos.org/db/d94/ntoskrnl_2ke_2apc_8c_source.html) and the ros-dev explanation of the exit APC
+unwaiting a waiting thread (https://lists.reactos.org/hyperkitty/list/ros-dev@reactos.org/message/JRLQ6QM3H2CCYQEA5CTZA3N7E6OOMTDI).
+
+### Round 33: a component released by a package transaction
+
+A protocol, IM driver, client, service or virtual package that a SYSTEM package transaction removes or replaces
+leaves every running host before the transaction deletes any of its files (lead decision 2):
+`installed.c ndis_installed_component_release` marks the matching components, the worker removes them with round 32's
+hot removal (ProtocolUnbindAdapter per binding, ProtocolUnload, DriverUnload deferred while a device object is
+referenced, the DllUnload walk, the image unload), each step bounded on its own, and the leaving component's last
+written values go back to the transaction. While a release is active the worker does not compare running components
+with installed packages; `ndis_installed_release_end` lifts that hold at the end of the transaction. A component whose
+image cannot load because an earlier image of the same name is still held by device objects is phase 6 (failed,
+Device Manager code 14) until the restart Windows asks for (lead decision 7). The transaction side, the order's
+sources and the restart prompt are in [the install design](ndis-driver-pack-install.md), "Round 33: a network
+component leaves before its files are deleted".

@@ -52,4 +52,38 @@ size_t ncx_list_notify_line(char *out, size_t used, size_t cap, unsigned index, 
 /* The first unused slot of class cls whose ID is id (case-insensitive),
  * marked used; -1 when none. */
 int ncx_list_take(struct ncx_list *, unsigned cls, const char *id);
+/* fx-ndis round 33 (agent D, lead decision 5): SelectAndInstall's Have
+ * Disk, as the class installer's Select dialog offers it (Microsoft
+ * "SetupDiSelectDevice": DI_SHOWOEM, "Have Disk"): the helper asks the
+ * Control Panel, which runs the installation, to browse (Windows 98's
+ * "Install From Disk") and to choose a component of the class from that
+ * location. The request is a file of the private folder:
+ *
+ *   CiukiOS-HaveDisk 1
+ *   <class>
+ *
+ * and the answer, written there by the Control Panel, the I lines of the
+ * chosen component (its pre-assigned instances), or CANCEL, then END:
+ *
+ *   CiukiOS-HaveDisk 1
+ *   I <fields as above> ...      or      CANCEL
+ *   END
+ *
+ * request: the length written to out (0 when it does not fit). */
+#define NCX_HAVEDISK_MAGIC "CiukiOS-HaveDisk 1"
+#define NCX_HAVEDISK_REQUEST "havedisk.req"
+#define NCX_HAVEDISK_ANSWER "havedisk.ans"
+size_t ncx_havedisk_request(char *out, size_t cap, unsigned cls);
+/* The request's class; -1 when malformed. */
+int ncx_havedisk_request_parse(const char *text, size_t bytes, unsigned *cls);
+/* The answer's first line (length, 0 when it does not fit); then
+ * ncx_list_line 'I' lines; then ncx_havedisk_answer_end (cancel: the
+ * CANCEL line before END). */
+size_t ncx_havedisk_answer_begin(char *out, size_t cap);
+size_t ncx_havedisk_answer_end(char *out, size_t used, size_t cap, int cancel);
+/* Read an answer into l's slots (after the existing ones; every line of
+ * class cls): >0 the lines added (*first the first one's slot index), 0
+ * cancelled, -1 malformed or another class or no room, -2 incomplete (no
+ * END line yet: the writer is not done). */
+int ncx_havedisk_answer_parse(const char *text, size_t bytes, unsigned cls, struct ncx_list *l, unsigned *first);
 #endif

@@ -154,7 +154,7 @@ static void orchestration(void)
     struct ndp_manifest *m=&plan->manifest;
     for(unsigned i=0;i<m->file_count;i++) { const char *p=payload(m->files[i].name);m->files[i].bytes=(uint32_t)strlen(p);sha256(p,strlen(p),m->files[i].hash); }
     ndp_seal(m);assert(ndp_manifest_valid(m) && m->helper_count==3);
-    struct script s;struct dp_coinst_ops o={&s,request,extract,make_dir,remove_path,spawn,wait_child,kill_child,NULL,NULL,NULL};
+    struct script s;struct dp_coinst_ops o={&s,request,extract,make_dir,remove_path,spawn,wait_child,kill_child,NULL,NULL,NULL,NULL,NULL,NULL,NULL};
 #define RESET() do { memset(&s,0,sizeof(s));s.helpers=m->helper_count;memcpy(s.seal,m->seal,32); } while(0)
     /* Success: capture, files once each, helper, END; no ABORT. */
     RESET();
@@ -334,7 +334,7 @@ static void notify_object(void)
     assert(dp_netcfg_list(m,notify.records,3,text,64)==-E2BIG);
     free(l);checks++;
     /* The run: capture, private folder, list, the DLL, ndhelper notify, END; cleanup removes both files. */
-    struct script s;struct dp_coinst_ops o={&s,request,extract,make_dir,remove_path,spawn,wait_child,kill_child,n_installed,n_write,NULL};
+    struct script s;struct dp_coinst_ops o={&s,request,extract,make_dir,remove_path,spawn,wait_child,kill_child,n_installed,n_write,NULL,NULL,NULL,NULL,NULL};
 #define RESET() do { memset(&s,0,sizeof(s));s.helpers=m->helper_count;memcpy(s.seal,m->seal,32);notify.fail_write=0; } while(0)
     RESET();
     e=dp_coinstall(&o,plan,"/media/pack","/Users/Ann/Temp",reason);
@@ -438,6 +438,76 @@ static int extract_installed(void *ctx,const struct ndp_manifest *m,unsigned i,c
     char text[96];snprintf(text,sizeof(text),"Y%s ",name);note(s,text);
     return sub_fail==2?-EILSEQ:0;
 }
+/* fx-ndis round 33 (agent D, lead decision 5): SelectAndInstall's Have Disk during a notify object's run. The
+ * helper's request (its private folder) reaches have_disk between wait steps; the answer (the chosen
+ * component's I lines, or CANCEL) is written back there; the run goes on to END. A protocol answers its own
+ * line, a virtual adapter one line per slot of the protocol that asked. */
+static unsigned disk_steps,disk_reads,disk_asked;static int disk_cancel;static struct ndp_manifest *disk_chosen,*disk_protocol;
+static char disk_class[16];
+static int disk_wait_step(void *ctx,intptr_t child,int *status)
+{ struct script *s=ctx;assert(child==77);note(s,"w1 ");if(++disk_steps<4) return 0;*status=s->status;return 1; }
+static int disk_read(void *ctx,const char *path,char *out,size_t cap,size_t *got)
+{
+    (void)ctx;disk_reads++;assert(strstr(path,"/havedisk.req"));
+    if(disk_steps!=2) return -ENOENT;
+    *got=ncx_havedisk_request(out,cap,NCX_CLASS_NETTRANS);assert(*got);return 0;
+}
+static int disk_have(void *ctx,const char *cls,char *out,size_t cap)
+{
+    struct script *s=ctx;note(s,"H ");disk_asked++;snprintf(disk_class,sizeof(disk_class),"%s",cls);
+    if(disk_cancel) return -ECANCELED;
+    return dp_havedisk_answer(disk_chosen,disk_protocol,out,cap);
+}
+static void have_disk_run(void)
+{
+    struct dp_plan *plan=calloc(1,sizeof(*plan));assert(plan);char reason[160];
+    snprintf(protocol_input,sizeof(protocol_input),protocol_text,",N.files","PRONtObj.dll");
+    assert(!dp_parse_component_media(plan,"ansp.inf","iANSProtocol",2,0x0409u,NULL,0,protocol_fetch,NULL,reason));
+    struct ndp_manifest *m=&plan->manifest;
+    for(unsigned i=0;i<m->file_count;i++) { const char *q=m->files[i].name;m->files[i].bytes=(uint32_t)strlen(q);sha256(q,strlen(q),m->files[i].hash); }
+    ndp_seal(m);
+    /* The component on the disk: another protocol. */
+    struct ndp_manifest *chosen=malloc(m->size);assert(chosen);memcpy(chosen,m,m->size);
+    snprintf(chosen->package,sizeof(chosen->package),"nettrans-disk_proto");snprintf(chosen->hardware_id,sizeof(chosen->hardware_id),"disk_proto");
+    snprintf(chosen->service,sizeof(chosen->service),"DiskProto");snprintf(chosen->name,sizeof(chosen->name),"Protocol From Disk");
+    disk_chosen=chosen;disk_protocol=m;
+    static char text[NCX_LIST_MAX];struct ncx_list *l=calloc(1,sizeof(*l));unsigned first=0;assert(l);
+    int n=dp_havedisk_answer(chosen,m,text,sizeof(text));assert(n>0);
+    assert(ncx_havedisk_answer_parse(text,(size_t)n,NCX_CLASS_NETTRANS,l,&first)==1 && !strcmp(l->slot[0].id,"disk_proto") &&
+           !strcmp(l->slot[0].param_key,"System\\CurrentControlSet\\Services\\DiskProto\\Parameters"));
+    char guid[39],ref[39];ndp_component_guid(chosen->package,ref);ncx_guid_format(&l->slot[0].instance,guid);assert(!strcmp(guid,ref));
+    /* A virtual adapter: the asking protocol's slots. */
+    struct ndp_manifest *virt=record(NDP_KIND_VIRTUAL,NULL,"iANSMiniport","Intel(R) ANS virtual adapter","ndis5","nolower");
+    memset(l,0,sizeof(*l));n=dp_havedisk_answer(virt,m,text,sizeof(text));assert(n>0);
+    assert(ncx_havedisk_answer_parse(text,(size_t)n,NCX_CLASS_NET,l,&first)==(int)NDP_VIRTUAL_SLOTS && !strcmp(l->slot[2].id,"iansminiport"));
+    char number[5];ndp_virtual_slot(m->package,2,ref,number);ncx_guid_format(&l->slot[2].instance,guid);assert(!strcmp(guid,ref));
+    assert(dp_havedisk_answer(virt,NULL,text,sizeof(text))==-EINVAL && dp_havedisk_answer(chosen,m,text,16)==-E2BIG);
+    free(virt);checks+=3;
+    /* The run. */
+    notify.records[0]=record(NDP_KIND_MINIPORT,&(struct ndp_device){.bus=2,.slot=3,.vendor=0x8086,.device=0x100e},"PCI\\VEN_8086&DEV_100E",
+                             "Intel(R) PRO/1000 MT","ndis5","ethernet");
+    notify.count=1;
+    struct script s;
+    struct dp_coinst_ops o={&s,request,extract,make_dir,remove_path,spawn,wait_child,kill_child,n_installed,n_write,NULL,NULL,disk_have,
+                            disk_wait_step,disk_read};
+#define RESET() do { memset(&s,0,sizeof(s));s.helpers=m->helper_count;memcpy(s.seal,m->seal,32);notify.fail_write=0;disk_steps=disk_reads=disk_asked=0; } while(0)
+    RESET();
+    int e=dp_coinstall(&o,plan,"/media/pack","/Users/Ann/Temp",reason);
+    if(e) fprintf(stderr,"have disk run: %d %s log=%s\n",e,reason,s.log);
+    /* Steps: no request, the request (removed, answered, written), none, the end. */
+    assert(!e && disk_asked==1 && !strcmp(disk_class,"NetTrans") && disk_reads==3);
+    assert(!strcmp(notify.path,"/Users/Ann/Temp/ndh10111213/havedisk.ans"));
+    memset(l,0,sizeof(*l));
+    assert(ncx_havedisk_answer_parse(notify.list,notify.list_bytes,NCX_CLASS_NETTRANS,l,&first)==1 && !strcmp(l->slot[0].id,"disk_proto"));
+    assert(strstr(s.log,"w1 w1 U H L w1 w1 R58 "));checks++;
+    /* Cancel in the Control Panel: CANCEL answered, the run goes on. */
+    RESET();disk_cancel=1;
+    assert(!dp_coinstall(&o,plan,"/media/pack","/Users/Ann/Temp",reason));
+    memset(l,0,sizeof(*l));assert(!ncx_havedisk_answer_parse(notify.list,notify.list_bytes,NCX_CLASS_NETTRANS,l,&first));disk_cancel=0;checks++;
+#undef RESET
+    free(notify.records[0]);memset(&notify,0,sizeof(notify));
+    free(chosen);free(l);free(plan);
+}
 static void other_component_run(void)
 {
     struct dp_plan *plan=calloc(1,sizeof(*plan));assert(plan);char reason[160];
@@ -471,7 +541,8 @@ static void other_component_run(void)
     free(self);checks+=2;
     /* The run: the client's DLL into c2/, an N line, both removed after the helper. */
     struct script s;
-    struct dp_coinst_ops o={&s,request,extract,make_dir_nested,remove_path,spawn,wait_child,kill_child,n_installed,n_write,extract_installed};
+    struct dp_coinst_ops o={&s,request,extract,make_dir_nested,remove_path,spawn,wait_child,kill_child,n_installed,n_write,extract_installed,
+                            NULL,NULL,NULL,NULL};
 #define RESET() do { memset(&s,0,sizeof(s));s.helpers=m->helper_count;memcpy(s.seal,m->seal,32);notify.fail_write=0;sub_fail=0; } while(0)
     RESET();
     int e=dp_coinstall(&o,plan,"/media/pack","/Users/Ann/Temp",reason);
@@ -498,34 +569,23 @@ static void other_component_run(void)
     memset(&notify,0,sizeof(notify));
     free(l);free(plan);
 }
-/* fx-ndis round 32 (agent I): the Network panel's paged choice (netc_choice.h) with model data: a
- * protocol's bindings over seven installed adapters, then "All adapters" (entry 7), no bound of two. */
-static void choice_paging(void)
+/* fx-ndis round 33 (agent D, lead decision 5): the Network panel's choices are list boxes
+ * (netc_choice.h), replacing round 32's message-box pages: a protocol's bindings over seven installed
+ * adapters, then "All adapters" (entry 7), every entry in one list, OK picks the selection. */
+static void choice_list(void)
 {
-    unsigned page=0;const unsigned adapters=7,total=adapters+1;
-    assert(netc_shown(total)==2 && netc_more(total));
-    /* Each "More..." shows the next two entries; after the last page the first again. */
-    unsigned seen[8]={0};
-    for(unsigned round=0;round<4;round++) {
-        for(unsigned k=0;k<netc_shown(total);k++) seen[netc_entry(page,k,total)]++;
-        assert(netc_pick(&page,(int)netc_shown(total),total)==-2);
-    }
-    for(unsigned i=0;i<total;i++) assert(seen[i]==1);
-    assert(page==0);
-    /* Page 4 (entries 6 and 7): the second button is "All adapters"; Cancel and a closed box choose nothing. */
-    page=6;assert(netc_pick(&page,1,total)==7 && (unsigned)netc_pick(&page,0,total)==6);
-    assert(netc_pick(&page,3,total)==-1 && netc_pick(&page,-1,total)==-1 && page==6);
-    /* An odd count wraps: five entries, the third page shows entry 4 then entry 0. */
-    page=4;assert(netc_entry(page,0,5)==4 && netc_entry(page,1,5)==0 && netc_pick(&page,2,5)==-2 && page==1);
-    /* Three or fewer: every entry, no "More...", the next button is Cancel. */
-    for(unsigned n=1;n<=3;n++) {
-        page=0;assert(netc_shown(n)==n && !netc_more(n));
-        for(unsigned k=0;k<n;k++) assert(netc_pick(&page,(int)k,n)==(int)k);
-        assert(netc_pick(&page,(int)n,n)==-1);
-    }
-    /* Nothing to choose; a stale page past the end restarts at the first entry. */
-    page=0;assert(netc_pick(&page,0,0)==-1);
-    page=9;assert(netc_pick(&page,0,4)==0 && page==0);
+    const unsigned adapters=7,total=adapters+1;
+    /* The selection starts on entry 0 and follows the list's events; OK picks it, any entry. */
+    int selected=total?0:-1;
+    for(unsigned i=0;i<total;i++) { selected=netc_select(selected,(int)i,total);assert(netc_pick(0,selected,total)==(int)i); }
+    assert(netc_pick(0,selected,total)==7);                       /* "All adapters" */
+    /* An event naming no entry keeps the selection; Cancel and a closed box choose nothing. */
+    assert(netc_select(3,-1,total)==3 && netc_select(3,(int)total,total)==3);
+    assert(netc_pick(1,3,total)==-1 && netc_pick(-1,3,total)==-1);
+    /* No selection, a stale one past the end, an empty list. */
+    assert(netc_pick(0,-1,total)==-1 && netc_pick(0,(int)total,total)==-1 && netc_pick(0,0,0)==-1);
+    /* No count bound: a thousand entries. */
+    assert(netc_pick(0,netc_select(0,999,1000),1000)==999);
     checks+=6;
 }
 /* ---- verified extraction on the host file system ---- */
@@ -616,8 +676,10 @@ static void restage(const char *temp)
 int main(int argc,char **argv)
 {
     assert(argc==2);
-    command_line();orchestration();notify_object();other_component_run();choice_paging();extraction(argv[1]);restage(argv[1]);
-    printf("PASS fx-ndis round 32 another component's notify object listed (N line, verified copy in its own folder), paged binding choice\n");
+    command_line();orchestration();notify_object();other_component_run();have_disk_run();choice_list();extraction(argv[1]);restage(argv[1]);
+    printf("PASS fx-ndis round 32 another component's notify object listed (N line, verified copy in its own folder)\n");
+    printf("PASS fx-ndis round 33 network component choices in list boxes (no paging)\n");
+    printf("PASS fx-ndis round 33 Have Disk inside SelectAndInstall: request served between wait steps, answer written, cancel\n");
     printf("PASS fx-ndis round 31 notify object run: importer, component list, notify/unnotify\n");
     printf("PASS fx-ndis round 32 reconfiguration run: installed virtual adapters listed, properties and deinstall verbs, cancel without change\n");
     printf("PASS fx-ndis round 13 co-installer run: command line, Win32 paths, capture/helper/END order and every abort, verified extraction checks=%u\n",checks);

@@ -361,26 +361,32 @@ static ncx_hresult W32API component_property_ui(void *self,void *window,uint32_t
     if((flags!=NCX_NCRP_QUERY_PROPERTY_UI && flags!=NCX_NCRP_SHOW_PROPERTY_UI) || index>=s->count || s->removed[index] ||
        (!index && !s->object) || !s->ops.sheet) return NCX_S_FALSE;
     struct ncx_property_trace trace;
+    /* Round 33 (agent D): another component's object writes that
+     * component's settings, from its creation (DllMain) to its release. */
+    const int other=index && s->ops.owner;
+    if(other) s->ops.owner(s->ops.ctx,&s->desc[index].instance);
     if(flags==NCX_NCRP_SHOW_PROPERTY_UI) {
         void *fresh=new_object(s,index);
-        if(!fresh) return NCX_S_FALSE;
+        if(!fresh) { if(other) s->ops.owner(s->ops.ctx,0);return NCX_S_FALSE; }
         void *saved=s->object;
         ncx_hresult r=property_run(s,index,fresh,window,context,&trace);
         s->object=saved;
         ((raise_ref_fn)(*(void *const *const *)fresh)[2])(fresh);
+        if(other) s->ops.owner(s->ops.ctx,0);
         return r<0?r:trace.result==1?NCX_S_OK:NCX_S_FALSE;
     }
     /* The query: the object's INetCfgComponentPropertyUi answers it (another
      * component's object is created for it, as CreateNotificationObject
      * creates it before QueryPropertyUi, and released). */
     void *object=index?new_object(s,index):s->object,*out=0;
-    if(!object) return NCX_S_FALSE;
+    if(!object) { if(other) s->ops.owner(s->ops.ctx,0);return NCX_S_FALSE; }
     ncx_hresult q=NCX_S_FALSE;
     if(((raise_qi_fn)(*(void *const *const *)object)[0])(object,&NCX_IID_INetCfgComponentPropertyUi,&out)>=0 && out) {
         q=((ncx_hresult (W32API *)(void *,void *))(*(void *const *const *)out)[3])(out,context);
         ((raise_ref_fn)(*(void *const *const *)out)[2])(out);
     }
     if(index) ((raise_ref_fn)(*(void *const *const *)object)[2])(object);
+    if(other) s->ops.owner(s->ops.ctx,0);
     return q==NCX_S_OK?NCX_S_OK:NCX_S_FALSE;
 }
 static const struct {

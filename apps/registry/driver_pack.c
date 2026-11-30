@@ -88,6 +88,9 @@ int rb_ndp_resume(struct rb_broker *b,const struct rb_ndp_checkpoint *c,struct r
     memcpy(p->prepared,ndp_reg_plan_seal(c->plan),32);
     if(c->flags&NDS_NEXT) { p->next_manifest=c->next;memcpy(p->next_seal,c->next->seal,32); }
     if(c->flags&NDS_OLD) { p->old_manifest=c->old;memcpy(p->old_seal,c->old->seal,32); }
+    /* Round 33: the companion's plan and records. */
+    if(c->flags&NDS_NEXT2) { memcpy(p->prepared2,ndp_reg_plan_seal(c->plan2),32);p->next2_manifest=c->next2;memcpy(p->next2_seal,c->next2->seal,32); }
+    if(c->flags&NDS_OLD2) { p->old2_manifest=c->old2;memcpy(p->old2_seal,c->old2->seal,32); }
     p->view.server=b->win32;
     for(unsigned i=0;i<c->count;i++) {
         const struct rb_identity *who=c->hives[i].uid==c->subject.uid?&c->subject:&c->previous;
@@ -204,7 +207,9 @@ int rb_ndp_apply(struct rb_ndp_participant *p,const struct ndp_reg_plan *plan,in
        (forward!=0 && forward!=1)) return -EINVAL;
     int e=rb_ndp_validate(p);if(e) return e;
     uint8_t zero[32]={0};
-    if(memcmp(p->prepared,zero,32) && memcmp(p->prepared,ndp_reg_plan_seal(plan),32)) return -ESTALE;
+    /* Round 33: the initiator's plan, or the companion's. */
+    if(memcmp(p->prepared,zero,32) && memcmp(p->prepared,ndp_reg_plan_seal(plan),32) &&
+       memcmp(p->prepared2,ndp_reg_plan_seal(plan),32)) return -ESTALE;
     struct wr_ndp_batch *batch=NULL;struct ndp_reg_io io;
     e=wr_ndp_stage(&p->view,&batch,&io);
     if(!e) e=ndp_reg_replay(&io,plan,forward);
@@ -221,6 +226,7 @@ void rb_ndp_checkpoint_drop(struct rb_ndp_checkpoint *c)
         free(c->hives[i].image);
     }
     free(c->next);free(c->old);free(c->plan);
+    free(c->next2);free(c->old2);free(c->plan2);   /* round 33 */
     memset(c,0,sizeof(*c));free(c);
 }
 int rb_ndp_capture(struct rb_ndp_participant *p,const struct ndp_reg_plan *plan,struct rb_ndp_checkpoint **out)
@@ -253,6 +259,82 @@ fail:
     rb_ndp_checkpoint_drop(c);return e;
 }
 
+/* ---- fx-ndis round 33 (agent D, lead decision 5): the companion package ----
+ * The second component record of a two-package transaction (the component
+ * whose notify object wrote settings during the initiator's installation,
+ * or the one chosen through Have Disk in SelectAndInstall): prepared after
+ * the initiator's plan on the registry as that plan leaves it, checkpointed
+ * with it (NDJ2), replayed after it and undone before it. */
+int rb_ndp_prepare_companion(struct rb_ndp_participant *p,const struct rb_ndp_package *next,const struct rb_ndp_package *old,
+                             const struct ndp_reg_plan *first,const uint8_t owner[32],struct ndp_reg_plan **plan,char reason[160])
+{
+    if(!p || !next || !next->manifest || !first || !owner || !plan || !reason) return -EINVAL;
+    *plan=NULL;reason[0]=0;
+    uint8_t zero[32]={0};
+    if(!memcmp(p->prepared,zero,32) || memcmp(p->prepared,ndp_reg_plan_seal(first),32) || memcmp(p->prepared2,zero,32) ||
+       !ndp_root_kind(next->manifest->tail.kind) || (old && (!old->manifest || strcmp(old->manifest->package,next->manifest->package))))
+        return -EINVAL;
+    /* The companion's installed ledger belongs to a user this participant
+     * holds (the initiator or the initiator's previous owner). */
+    uint32_t companion_uid=p->old_uid;
+    if(old && memcmp(old->manifest->ownership_hash,zero,32)) {
+        struct ndp_reg_ledger *l=NULL;int e=read_ledger(old,&l);
+        if(e) return e;
+        companion_uid=l->uid;free(l);
+        if(companion_uid!=p->subject.uid && (!p->old_uid || companion_uid!=p->old_uid)) return -EXDEV;
+    }
+    struct wr_ndp_batch *batch=NULL;struct ndp_reg_io io;
+    int e=wr_ndp_stage(&p->view,&batch,&io);
+    if(!e) e=ndp_reg_replay(&io,first,1);
+    /* The initiator's preparation, kept while the companion's runs. */
+    struct ndp_reg_io saved_io=p->io;uint8_t prepared[32],next_seal[32],old_seal[32];
+    const struct ndp_manifest *next_manifest=p->next_manifest,*old_manifest=p->old_manifest;
+    const int class_apply=p->class_apply;const uint32_t old_uid=p->old_uid;
+    memcpy(prepared,p->prepared,32);memcpy(next_seal,p->next_seal,32);memcpy(old_seal,p->old_seal,32);
+    if(!e) {
+        p->io=io;memset(p->prepared,0,32);p->old_uid=companion_uid;
+        e=rb_ndp_prepare(p,next,old,owner,plan,reason);
+        if(!e) {
+            memcpy(p->prepared2,ndp_reg_plan_seal(*plan),32);
+            p->next2_manifest=next->manifest;memcpy(p->next2_seal,next->manifest->seal,32);
+            p->old2_manifest=old?old->manifest:NULL;if(old) memcpy(p->old2_seal,old->manifest->seal,32);
+        }
+    }
+    p->io=saved_io;memcpy(p->prepared,prepared,32);memcpy(p->next_seal,next_seal,32);memcpy(p->old_seal,old_seal,32);
+    p->next_manifest=next_manifest;p->old_manifest=old_manifest;p->class_apply=class_apply;p->old_uid=old_uid;
+    wr_ndp_drop(batch);
+    if(e) {
+        free(*plan);*plan=NULL;memset(p->prepared2,0,32);p->next2_manifest=p->old2_manifest=NULL;
+    }
+    return e;
+}
+int rb_ndp_checkpoint_companion(struct rb_ndp_participant *p,const struct ndp_reg_plan *plan2,struct rb_ndp_checkpoint *c)
+{
+    if(!p || !plan2 || !c || !p->next2_manifest) return -EINVAL;
+    if(!ndp_reg_plan_valid(plan2) || memcmp(p->prepared2,ndp_reg_plan_seal(plan2),32) ||
+       !ndp_manifest_valid(p->next2_manifest) || memcmp(p->next2_seal,p->next2_manifest->seal,32) ||
+       (p->old2_manifest && (!ndp_manifest_valid(p->old2_manifest) || memcmp(p->old2_seal,p->old2_manifest->seal,32)))) return -ESTALE;
+    c->next2=ndp_manifest_clone(p->next2_manifest);c->plan2=ndp_reg_plan_clone(plan2);
+    if(p->old2_manifest) c->old2=ndp_manifest_clone(p->old2_manifest);
+    if(!c->next2 || !c->plan2 || (p->old2_manifest && !c->old2)) return -ENOMEM;
+    c->flags|=NDS_NEXT2|(p->old2_manifest?NDS_OLD2:0u);
+    return rb_ndp_validate(p);
+}
+/* The companion's plan was prepared on the registry as the initiator's
+ * leaves it, so an object both change (a shared parent key, its claims)
+ * goes through plan's after-state to plan2's. Every replay first undoes
+ * plan2 (a no-op where it was not applied: an undo skips objects not in its
+ * after-state), so the initiator's plan always replays from its own states
+ * and plan2 then from its before-states: the same result from any cut. */
+int rb_ndp_apply_checkpoint(struct rb_ndp_participant *p,const struct rb_ndp_checkpoint *c,int forward)
+{
+    if(!c || !c->plan) return -EINVAL;
+    int e=c->plan2?rb_ndp_apply(p,c->plan2,0):0;
+    if(!e) e=rb_ndp_apply(p,c->plan,forward);
+    if(!e && c->plan2 && forward) e=rb_ndp_apply(p,c->plan2,1);
+    return e;
+}
+
 struct store_reader {
     struct rb_ndp_store *store;
     uintptr_t lease;
@@ -275,18 +357,49 @@ static void upload_drop(struct rb_link *l)
     l->stage=NULL;l->root=l->total=l->received=0;l->expected=0;
 }
 /* execute: 0 diagnostic PREPARE, 1 EXECUTE, 2 co-installer CAPTURE. */
+/* fx-ndis round 33 (agent D, lead decision 5): an installation's upload may
+ * carry a companion package (mode word bit RB_NDP_COMPANION): header words
+ * 16, 20, 24 and 28 are then the initiator's root length and the
+ * companion's manifest, sources and root lengths, its upload following the
+ * initiator's root. Both packages are applied by one SYSTEM transaction
+ * (NDS_COMPANION, NDJ2): the companion's captured settings (the other
+ * component's notify object, rb_ndp_capture_split) and its plan, prepared
+ * after the initiator's. */
+struct companion_upload { const uint8_t *image,*sources;const char *root;uint32_t manifest_bytes,source_bytes,root_bytes; };
+static int companion_open(struct rb_broker *b,unsigned slot,struct nds_request *r,unsigned flags,const void *image,uint32_t bytes,
+                          const struct companion_upload *c)
+{
+    struct nds_request q={.version=1,.size=sizeof(q),.action=NDS_COMPANION,.flags=flags,.token_lo=r->token_lo,.token_hi=r->token_hi,
+                          .manifest_bytes=bytes,.source_bytes=c->source_bytes,.root_bytes=c->root_bytes};
+    int e=b->ndp->call(b->ndp->context,b->links[slot].retained,&q,image,c->sources,c->root,NULL);
+    if(!e) r->flags=q.flags;
+    return e;
+}
 static int store_prepare(struct rb_broker *b,unsigned slot,const uint8_t *in,size_t n,uint8_t out[64],int execute)
 {
-    if(n<32 || rb_get32(in)!=1 || rb_get64(in+16) || rb_get64(in+24)) return -EINVAL;
+    if(n<32 || rb_get32(in)!=1) return -EINVAL;
     /* fx-ndis round 32: mode 2 reconfigures an installed component package
      * (its own files re-staged as an update whose capture starts from the
      * installed configuration); it is an installation everywhere else. */
-    const unsigned mode=rb_get32(in+4);
+    const unsigned word=rb_get32(in+4),mode=word&~RB_NDP_COMPANION;
+    const int with_companion=(word&RB_NDP_COMPANION)!=0;
+    if(!with_companion && (rb_get64(in+16) || rb_get64(in+24))) return -EINVAL;
     unsigned removing=mode==1;const int reconfigure=mode==2;uint32_t manifest_bytes=rb_get32(in+8),source_bytes=rb_get32(in+12);
     /* The counted root follows sources and occupies all remaining bytes. */
     if(mode>2 || manifest_bytes>NDP_MANIFEST_MAX || source_bytes>NDP_FILES*192 ||
        n<32u+manifest_bytes+source_bytes) return -EINVAL;
     size_t root_bytes=n-32-manifest_bytes-source_bytes;
+    struct companion_upload comp={0};
+    if(with_companion) {
+        comp.manifest_bytes=rb_get32(in+20);comp.source_bytes=rb_get32(in+24);comp.root_bytes=rb_get32(in+28);root_bytes=rb_get32(in+16);
+        if(removing || execute==2 || !ndp_manifest_extent(comp.manifest_bytes) || !comp.source_bytes || comp.source_bytes%192 ||
+           comp.source_bytes>NDP_FILES*192 || comp.root_bytes<2 || comp.root_bytes>256 || root_bytes>256 ||
+           (uint64_t)32+manifest_bytes+source_bytes+root_bytes+comp.manifest_bytes+comp.source_bytes+comp.root_bytes!=n) return -EINVAL;
+        comp.image=in+32+manifest_bytes+source_bytes+root_bytes;comp.sources=comp.image+comp.manifest_bytes;
+        comp.root=(const char *)comp.sources+comp.source_bytes;
+        if(comp.root[0]!='/' || comp.root[comp.root_bytes-1] || memchr(comp.root,0,comp.root_bytes)!=(const void *)(comp.root+comp.root_bytes-1))
+            return -EINVAL;
+    }
     /* fx-ndis round 28: a removal names the devnode (struct ndp_removal).
      * Round 32: or the package itself (struct ndp_removal_v2), relayed as
      * uploaded; the kernel selects exactly what it names. */
@@ -310,20 +423,27 @@ static int store_prepare(struct rb_broker *b,unsigned slot,const uint8_t *in,siz
     /* fx-ndis round 13: a package with device co-installers is staged as the
      * INF-only manifest for its capture, and executed only as that manifest
      * with this link's ended capture applied (dp_capture_apply). */
-    const struct ndp_capture *capture=NULL;struct ndp_manifest *captured=NULL;
+    const struct ndp_capture *capture=NULL,*companion_capture=NULL;struct ndp_manifest *captured=NULL;
     /* fx-ndis round 14/15: a v9 record of its own length; the upload's
      * bytes are copied into an aligned record. */
-    struct ndp_manifest *upload=NULL;
+    struct ndp_manifest *upload=NULL,*cupload=NULL,*ccaptured=NULL;
     if(!removing) {
         upload=calloc(1,manifest_bytes);
         if(!upload) return -ENOMEM;
         memcpy(upload,image,manifest_bytes);image=(const uint8_t *)upload;
     }
+    static const uint8_t no_seal[32];
+    if(with_companion) {
+        cupload=calloc(1,comp.manifest_bytes);
+        if(!cupload) { free(upload);return -ENOMEM; }
+        memcpy(cupload,comp.image,comp.manifest_bytes);
+        if(cupload->version!=NDP_VERSION || cupload->size!=comp.manifest_bytes || !ndp_manifest_valid(cupload) ||
+           !ndp_root_kind(cupload->tail.kind) || memcmp(cupload->capture_seal,no_seal,32)) { free(upload);free(cupload);return -EINVAL; }
+    }
     if(!removing && upload->version==NDP_VERSION && upload->size==manifest_bytes) {
-        static const uint8_t none[32];
         if(upload->helper_count) {
-            if(memcmp(upload->capture_seal,none,32)) { free(upload);return -EINVAL; }   /* only the broker applies a capture */
-            if(execute==1) {
+            if(memcmp(upload->capture_seal,no_seal,32)) { free(upload);free(cupload);return -EINVAL; }   /* only the broker applies a capture */
+            if(execute==1 && !with_companion) {
                 capture=rb_ndp_capture_take(b,slot,upload);if(!capture) { free(upload);return -EOPNOTSUPP; }
                 char why[160];int e=dp_capture_apply_new(&captured,upload,capture,why);
                 if(e) { free(upload);return e; }
@@ -331,20 +451,35 @@ static int store_prepare(struct rb_broker *b,unsigned slot,const uint8_t *in,siz
             }
         } else if(execute==2) { free(upload);return -EINVAL; }
     } else if(execute==2 && !removing) { free(upload);return -EINVAL; }
+    /* Round 33: with a companion the initiator's record is the split's
+     * (the companion's own part is built once its installed record is read). */
+    if(with_companion && execute==1) {
+        const struct ndp_capture *own=NULL,*theirs=NULL;
+        int e=upload->helper_count?rb_ndp_capture_split(b,slot,upload,cupload,NULL,&own,&theirs):0;
+        if(!e && upload->helper_count) {
+            capture=own;char why[160];e=dp_capture_apply_new(&captured,upload,capture,why);
+            if(!e) { image=(const uint8_t *)captured;manifest_bytes=captured->size; }
+        }
+        if(e) { free(upload);free(cupload);return e==-ENOENT?-EOPNOTSUPP:e; }
+    }
     struct nds_request r={.version=1,.size=sizeof(r),.action=NDS_OPEN,.flags=removing?NDS_REMOVE:0,
                           .manifest_bytes=manifest_bytes,.source_bytes=source_bytes,.root_bytes=(uint32_t)root_bytes};
     int e=b->ndp->call(b->ndp->context,b->links[slot].retained,&r,image,source_bytes?sources:NULL,root_bytes?root:NULL,NULL);
-    free(upload);upload=NULL;
-    if(e) { free(captured);return e; }
+    /* Round 33: the INF-only form stays for the companion's split. */
+    const int base_helpers=upload && upload->helper_count;
+    if(!with_companion) { free(upload);upload=NULL; }
+    if(e) { free(captured);free(cupload);free(upload);return e; }
     /* Always close a successfully opened kernel snapshot, even if its metadata
      * or a subsequent allocation/read/identity/INF comparison refuses. */
-    struct store_reader readers[2]={{b->ndp,b->links[slot].retained,r.token_lo,r.token_hi,0},
-                                   {b->ndp,b->links[slot].retained,r.token_lo,r.token_hi,1}};
-    struct ndp_manifest *next=NULL,*old=NULL;struct ndp_reg_plan *plan=NULL;
+    struct store_reader readers[4]={{b->ndp,b->links[slot].retained,r.token_lo,r.token_hi,0},
+                                   {b->ndp,b->links[slot].retained,r.token_lo,r.token_hi,1},
+                                   {b->ndp,b->links[slot].retained,r.token_lo,r.token_hi,2},
+                                   {b->ndp,b->links[slot].retained,r.token_lo,r.token_hi,3}};
+    struct ndp_manifest *next=NULL,*old=NULL,*next2=NULL,*old2=NULL;struct ndp_reg_plan *plan=NULL,*plan2=NULL;
     struct rb_ndp_checkpoint *checkpoint=NULL;
     struct rb_ndp_participant participant={0};struct ndp_reg_ledger *ledger=NULL;uint32_t old_uid=0;
     struct rb_ndp_package old_package={0};
-    if(!(r.token_lo|r.token_hi) || (r.flags&~(NDS_NEXT|NDS_OLD)) ||
+    if(!(r.token_lo|r.token_hi) || (r.flags&~(NDS_NEXT|NDS_OLD)) || (with_companion && !(r.flags&NDS_NEXT)) ||
        (removing?r.flags!=NDS_OLD:!(r.flags&NDS_NEXT))) { e=-EIO;goto done; }
     /* fx-ndis round 15: v9 records (an installed v1-v8 file converted);
      * the staged next package is a native v9 record (lead decision 3). */
@@ -376,7 +511,31 @@ static int store_prepare(struct rb_broker *b,unsigned slot,const uint8_t *in,siz
      * component package. */
     if(reconfigure && (!old || !next || !ndp_root_kind(next->tail.kind) || strcmp(old->package,next->package) ||
                        old->tail.kind!=next->tail.kind)) { e=-EINVAL;goto done; }
-    e=rb_ndp_open(b,slot,old_uid,&participant);if(e) goto done;
+    /* Round 33: the companion. First its installed record (NDS_OLD2 lookup),
+     * which its captured part needs, then its staged record. */
+    if(with_companion) {
+        const unsigned lookup_flags=r.flags;
+        e=companion_open(b,slot,&r,NDS_OLD2,cupload,comp.manifest_bytes,&comp);
+        if(!e && (r.flags&~(lookup_flags|NDS_OLD2))) e=-EIO;
+        if(!e && (r.flags&NDS_OLD2)) {
+            int error=0;old2=ndp_load_malloc("manifest.ndp",store_read,&readers[3],&error);
+            if(!old2) e=error==-ENOMEM?-ENOMEM:-EILSEQ;
+        }
+        /* Its captured part: what its notify object wrote and what lies below
+         * its own keys, over its installed configuration (a reconfiguration). */
+        if(!e && execute==1 && base_helpers) e=rb_ndp_capture_split(b,slot,upload,cupload,old2,NULL,&companion_capture);
+        if(!e && execute==1 && cupload->helper_count && !companion_capture) e=-EOPNOTSUPP;
+        if(!e && companion_capture) { char why[160];e=dp_capture_apply_new(&ccaptured,cupload,companion_capture,why); }
+        const struct ndp_manifest *cimage=ccaptured?ccaptured:cupload;
+        if(!e) e=companion_open(b,slot,&r,0,cimage,cimage->size,&comp);
+        if(!e && (!(r.flags&NDS_NEXT2) || (r.flags&~(lookup_flags|NDS_NEXT2|NDS_OLD2)))) e=-EIO;
+        if(!e) {
+            int error=0;next2=ndp_load_malloc("manifest.ndp",store_read,&readers[2],&error);
+            if(!next2) e=error==-ENOMEM?-ENOMEM:-EILSEQ;
+            else if(next2->origin.version) e=-EILSEQ;
+        }
+    }
+    e=e?e:rb_ndp_open(b,slot,old_uid,&participant);if(e) goto done;
     if(participant.subject.uid!=r.uid) { e=-ESTALE;goto done; }
     struct rb_ndp_package np={next,store_read,&readers[0],removing?NULL:capture},op={old,store_read,&readers[1],removing?capture:NULL};
     /* Per-preparation identity is generated inside the trusted participant;
@@ -386,19 +545,28 @@ static int store_prepare(struct rb_broker *b,unsigned slot,const uint8_t *in,siz
     sha256(binding,sizeof(binding),owner);char reason[160];
     e=rb_ndp_prepare(&participant,next?&np:NULL,old?&op:NULL,owner,&plan,reason);
     if(!e && execute==2) { e=rb_ndp_capture_build_from(b,slot,&participant,removing?old:next,plan,removing,reconfigure?old:NULL,out);goto done; }
+    if(!e && next2) {
+        struct rb_ndp_package np2={next2,store_read,&readers[2],companion_capture},op2={old2,store_read,&readers[3],NULL};
+        uint8_t owner2[32],binding2[48];
+        memcpy(binding2,next2->seal,32);rb_put32(binding2+32,r.token_lo);rb_put32(binding2+36,r.token_hi);rb_put32(binding2+40,r.uid);
+        memcpy(binding2+44,"cmp2",4);sha256(binding2,sizeof(binding2),owner2);
+        e=rb_ndp_prepare_companion(&participant,&np2,old2?&op2:NULL,plan,owner2,&plan2,reason);
+    }
     if(!e) e=rb_ndp_capture(&participant,plan,&checkpoint);
+    if(!e && plan2) e=rb_ndp_checkpoint_companion(&participant,plan2,checkpoint);
     if(!e && execute) e=rb_ndp_execute(&participant,b->ndp,r.token_lo,r.token_hi,checkpoint);
     if(!e) {
         memset(out,0,64);rb_put32(out,1);rb_put32(out+4,r.flags);
         rb_put32(out+8,next?next->effect_count:0);rb_put32(out+12,old?old->effect_count:0);
         rb_put32(out+16,plan->count);rb_put32(out+20,ndp_reg_plan_ledger(plan)->count);memcpy(out+32,ndp_reg_plan_seal(plan),32);
+        if(plan2) rb_put32(out+24,plan2->count);   /* round 33: the companion's changes */
     }
 done:
-    rb_ndp_checkpoint_drop(checkpoint);rb_ndp_close(&participant);free(ledger);free(plan);free(old);free(next);
+    rb_ndp_checkpoint_drop(checkpoint);rb_ndp_close(&participant);free(ledger);free(plan);free(plan2);free(old);free(next);free(old2);free(next2);
     struct nds_request close={.version=1,.size=sizeof(close),.action=NDS_CLOSE,.token_lo=r.token_lo,.token_hi=r.token_hi};
     int closed=b->ndp->call(b->ndp->context,b->links[slot].retained,&close,NULL,NULL,NULL,NULL);
     /* The capture applies to one EXECUTE, whatever its outcome. */
-    free(captured);if(capture) rb_ndp_capture_abort(b,slot);
+    free(captured);free(ccaptured);free(cupload);free(upload);if(capture || companion_capture) rb_ndp_capture_abort(b,slot);
     if(execute==2 && !e && closed) rb_ndp_capture_abort(b,slot);
     return e?e:closed;
 }

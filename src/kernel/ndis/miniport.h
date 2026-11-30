@@ -118,6 +118,7 @@ struct ndis_miniport {
      * it, not a host fault: the miniport is STOPPED with entry_failed or
      * init_failed and the bus keeps running. A hang or a crash still is. */
     bool entry_failed,init_failed;
+    uint32_t entry_status;                /* round 33: DriverEntry's status when entry_failed (0: no registration) */
     unsigned raw_irq;
     uint64_t hang_due,request_due;
     uint32_t tx_consumed,rx_published,rx_credit[NDIS_RING_SLOTS];
@@ -186,9 +187,26 @@ struct ndis_miniport {
      * the runtime's). */
     bool team_member;
     uint32_t member_resource_list,member_raw,member_translated,member_pdo,member_fdo;
+    /* fx-ndis round 33 (decision 4a, mixed-driver teams): a registration
+     * record of another miniport driver of the host (upper.h driver[]): its
+     * own NdisMInitializeWrapper is open (the host's first driver keeps
+     * ndis_services.wrapper_open). */
+    bool wrapper_open;
 };
 int ndis_mp_init(struct ndis_miniport *,struct ndis_nt_runtime *,struct ndis_channel *,const struct ndis_mp_ops *);
 int ndis_mp_start(struct ndis_miniport *,uint32_t driver_object,uint32_t registry_path);
+/* fx-ndis round 33 (decision 4a): DriverEntry(DriverObject, RegistryPath)
+ * of another miniport driver image loaded into the host (a module), at
+ * entry, on a fresh record that only holds that driver's registration
+ * (NdisMInitializeWrapper, NdisMRegisterMiniport, NdisMRegisterUnloadHandler),
+ * as NDIS keeps one NDIS_M_DRIVER_BLOCK per driver (ReactOS 0.4.15
+ * drivers/network/ndis/ndis/miniport.c NdisInitializeWrapper,
+ * NdisMRegisterMiniport). The record never becomes an adapter: a successful
+ * DriverEntry leaves it REGISTERED with entry_done (hold_initialize); a
+ * failure, or a return without a registration, leaves it STOPPED with
+ * entry_failed, the problem of that driver's adapters only (Windows'
+ * CM_PROB_FAILED_DRIVER_ENTRY). A hang or a crash is the host's fault. */
+int ndis_mp_driver_start(struct ndis_miniport *,uint32_t entry,uint32_t driver_object,uint32_t registry_path);
 uint32_t ndis_mp_register(struct ndis_miniport *,uint32_t address,uint32_t bytes);
 /* Round 27: MiniportInitialize after a held DriverEntry (entry_done). */
 int ndis_mp_initialize(struct ndis_miniport *);

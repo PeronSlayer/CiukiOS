@@ -4,6 +4,7 @@
 #include "package.h"
 #include "native.h"
 #include "bus.h"            /* fx-ndis round 32: ndis_package_child_buses */
+#include "isa_kernel.h"     /* fx-ndis round 33 (agent E): ndis_package_nonpci */
 #include <ciuki/kernel.h>
 #include <ciuki/storage.h>
 #include <ciuki/net.h>
@@ -378,4 +379,46 @@ int ndis_package_driver_file(const struct ndp_manifest *m,const char *relative,u
     if(vfs_close(&r->table,fd)) e=-EIO;
  close:vfs_table_destroy(&r->table);
  done:desktop_buffer_free(r,sizeof(*r),MM_IO_REQUEST);return e;
+}
+/* fx-ndis round 33 (agent E, lead decision 6; isa_kernel.h): the enabled
+ * Net miniport packages installed on non-PCI devices (package.h
+ * ndp_device_nonpci), each read and verified as the components are
+ * (component_usable: no removal pending, its service not deleted, every
+ * file against its hashes), in directory order, at most cap. */
+unsigned ndis_package_nonpci(struct ndis_nonpci_package *out,unsigned cap)
+{
+    struct storage *s=storage_get();
+    if(!out || !cap || !s || !s->ready || s->stopped) return 0;
+    for(unsigned i=0;i<cap;i++) out[i].package=0;
+    struct search { struct package_reader reader;struct vfs_find find;struct fat_entry entry; };
+    struct search *q=desktop_buffer_alloc(sizeof(*q),MM_IO_REQUEST);
+    if(!q) return 0;
+    memset(q,0,sizeof(*q));unsigned found=0;bool failed=false;struct ndp_manifest *m=0;
+    if(vfs_table_init(&s->vfs,&q->reader.table,2)) goto done;
+    char pattern[180];
+    if(!catalog_idle(&q->reader,true) || !folder_path(pattern,sizeof(pattern),"C:",FOLDER_ID_DRIVERS,"*")) failed=true;
+    else {
+        int e=vfs_find_first(&q->reader.table,pattern,FAT_ATTR_DIR|FAT_ATTR_HIDDEN|FAT_ATTR_SYSTEM,&q->find,&q->entry);
+        unsigned scanned=0;
+        while(!e && scanned++<4096 && found<cap) {
+            const char *name=q->entry.name;size_t n=strlen(name);
+            if(m) { ndis_package_release(m);m=0; }
+            if((q->entry.attr&FAT_ATTR_DIR) && ndp_component(name) && n<64 &&
+               !(n>=6 && !strncmp(name+n-6,".stage",7)) && !(n>=7 && !strncmp(name+n-7,".remove",8)) &&
+               folder_path(q->reader.directory,sizeof(q->reader.directory),"C:",FOLDER_ID_DRIVERS,name) &&
+               (m=package_load(&q->reader)) && ndp_manifest_valid(m) && m->enabled && !strncmp(name,m->package,sizeof(m->package)) &&
+               m->tail.kind==NDP_KIND_MINIPORT && ndp_device_nonpci(&m->device) && component_usable(&q->reader,m)) {
+                out[found].package=m;
+                ksnprintf(out[found].path,sizeof(out[found].path),NDP_ROOT "/%s/%s",name,m->files[m->binary].name);
+                m=0;found++;
+            }
+            e=vfs_find_next(&q->reader.table,&q->find,&q->entry);
+        }
+        if(e && e!=-FS_ENOENT && e!=-FS_ENOTDIR) failed=true;
+        if(!catalog_idle(&q->reader,false)) failed=true;
+    }
+    vfs_table_destroy(&q->reader.table);
+ done:desktop_buffer_free(q,sizeof(*q),MM_IO_REQUEST);ndis_package_release(m);
+    if(failed) { for(unsigned k=0;k<found;k++) { ndis_package_release(out[k].package);out[k].package=0; } found=0; }
+    return found;
 }

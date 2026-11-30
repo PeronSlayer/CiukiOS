@@ -23,6 +23,11 @@
 #define NDS_APPLY 12u
 #define NDS_COMMIT 13u
 #define NDS_FINISH 14u
+/* fx-ndis round 33 (agent D, lead decision 5): after OPEN of an
+ * installation, the companion package of a two-package transaction
+ * (manifest, sources and root as OPEN's); READ which 2 and 3 read its staged
+ * and installed records. The checkpoint is then NDJ2. */
+#define NDS_COMPANION 15u
 /* SEAL only: version-3 BEGIN derives final ownership from its checkpoint. */
 #define NDS_LIVE 16u
 /* SEAL only (fx-ndis round 28, lead decision 2): the REGISTRY participant
@@ -32,12 +37,15 @@
 #define NDS_RECOVER_COMMITTED 8u
 #define NDS_RECOVERY_ACTION(a) ((a)>=NDS_RECOVER_OPEN && (a)<=NDS_RECOVER_CLOSE)
 /* NDJ1's existing three 4 MiB hive images, two manifests and one plan (a
- * v3 plan record of at most 4 MiB, fx-ndis round 15). This is installer
+ * v3 plan record of at most 4 MiB, fx-ndis round 15); NDJ2 (round 33) two
+ * more manifests and a second plan, the companion's. This is installer
  * scratch/storage, not an increase to the F6 budget. */
-#define NDS_CHECKPOINT_MAX (3u*(4u*1024u*1024u+40u)+2u*(4u*1024u*1024u)+4u*1024u*1024u+1024u)
+#define NDS_CHECKPOINT_MAX (3u*(4u*1024u*1024u+40u)+4u*(4u*1024u*1024u)+2u*(4u*1024u*1024u)+1024u)
 #define NDS_NEXT 1u
 #define NDS_OLD 2u
 #define NDS_REMOVE 4u
+#define NDS_NEXT2 64u   /* round 33: the companion's staged record */
+#define NDS_OLD2 128u   /* round 33: the companion's installed record */
 #define NDS_PAGE 4096u
 struct nds_request {
     uint32_t version,size,action,flags;

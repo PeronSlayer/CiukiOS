@@ -288,7 +288,11 @@ int ndis_nt_work_schedule(struct ndis_nt_runtime *,uint32_t item);
  * once in the host, at DISPATCH_LEVEL when dispatch, in FIFO order with
  * the work items (NdisIMQueueMiniportCallback's MiniportCallback). 1
  * queued; 0 when the backlog is full or the routine is not the host's code
- * (nothing queued, no fault). */
+ * (nothing queued, no fault). fx-ndis round 33 (agent B): the host's code is
+ * its image or any module of the image's module set (ntimage.h
+ * ntimage_executable; native.c gives the host image the host's set, images
+ * loaded into the running host included), so an intermediate driver loaded
+ * as a module beside the miniport has its MiniportCallback deferred too. */
 int ndis_nt_deferred_call(struct ndis_nt_runtime *,uint32_t function,unsigned argc,const uint32_t *args,bool dispatch);
 /* Host-owned pool memory (object identities, NdisOpenFile contents): the
  * driver can read it but NdisFreeMemory/ExFreePool on it is a fault. */

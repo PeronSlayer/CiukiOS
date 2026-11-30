@@ -664,7 +664,11 @@ static int pack_rpc(struct reg_remote *remote,unsigned op,uint32_t total,uint32_
 { uint8_t reply[64];return pack_rpc_reply(remote,op,total,offset,data,bytes,message,reply); }
 /* One staged upload then op on the same link (the broker binds a capture
  * and its EXECUTE to that link); ABORT drops a half-sent upload. */
-struct pack_link { struct reg_remote remote;const uint8_t *input;uint32_t total;uint8_t *message;const int *cancel; };
+struct pack_link { struct reg_remote remote;const uint8_t *input;uint32_t total;uint8_t *message;const int *cancel;
+                   /* fx-ndis round 33 (agent D, lead decision 5): the other
+                    * component whose notify object wrote settings (CAPTURE_END),
+                    * and the companion package EXECUTE carries with this one. */
+                   uint8_t foreign[16];int foreign_set;struct dp_plan *companion;const struct ndp_manifest *initiator; };
 static int pack_upload(struct pack_link *l,unsigned op,uint8_t reply[64])
 {
     int e=pack_rpc(&l->remote,RB_NDP_BEGIN,l->total,0,NULL,0,l->message),begun=!e;
@@ -709,6 +713,99 @@ static int coinst_wait(void *ctx,intptr_t child,int cancellable,int *status)
     }
 }
 static void coinst_kill(void *ctx,intptr_t child) { (void)ctx;(void)kill((ciuki_pid_t)child,SIGKILL); }
+/* fx-ndis round 33 (agent D, lead decision 5): CAPTURE_END named another
+ * component whose notify object wrote settings (its instance GUID). */
+static void coinst_capture_ended(void *ctx,const uint8_t reply[64])
+{
+    struct pack_link *l=ctx;static const uint8_t none[16];
+    memcpy(l->foreign,reply+16,16);l->foreign_set=memcmp(l->foreign,none,16)!=0;
+}
+/* fx-ndis round 33 (agent D, lead decision 5): SelectAndInstall's Have
+ * Disk. The installation's worker relays the helper's request to the
+ * Control Panel's window (pack_havedisk_pending/answer): the location
+ * prompt and the location's components of the class run there, as Windows
+ * 98's "Install From Disk" runs in the class installer's process; the
+ * chosen package becomes this transaction's companion. One request at a
+ * time (one installation runs at a time). */
+static struct { int state; char cls[16]; struct dp_plan *plan; struct cp_main *main; } havedisk;   /* 0 idle, 1 asked, 2 shown, 3 answered */
+static int coinst_wait_step(void *ctx,intptr_t child,int *status)
+{
+    struct pack_link *l=ctx;
+    if(l->cancel && __atomic_load_n(l->cancel,__ATOMIC_ACQUIRE)) return -ECANCELED;
+    int raw=0;ciuki_pid_t r=waitpid((ciuki_pid_t)child,&raw,WNOHANG);
+    if(r==(ciuki_pid_t)child) { *status=WIFEXITED(raw) && !WEXITSTATUS(raw)?0:1;return 1; }
+    if(r<0 && errno!=EINTR) return -errno;
+    struct timespec step={.tv_sec=0,.tv_nsec=50000000L};nanosleep(&step,NULL);return 0;
+}
+static int coinst_read_file(void *ctx,const char *path,char *out,size_t cap,size_t *got)
+{
+    (void)ctx;*got=0;int fd=open(path,O_RDONLY|O_CLOEXEC);if(fd<0) return -errno;
+    size_t at=0;int e=0;
+    while(at<cap) { ssize_t n=read(fd,out+at,cap-at);if(n<0) { if(errno==EINTR) continue;e=-errno;break; }if(!n) break;at+=(size_t)n; }
+    char extra;if(!e && at==cap && read(fd,&extra,1)==1) e=-EFBIG;
+    close(fd);if(!e) *got=at;return e;
+}
+static int coinst_have_disk(void *ctx,const char *cls,char *out,size_t cap)
+{
+    struct pack_link *l=ctx;
+    if(l->companion) return -EBUSY;                       /* one companion per transaction */
+    snprintf(havedisk.cls,sizeof(havedisk.cls),"%s",cls);havedisk.plan=NULL;
+    __atomic_store_n(&havedisk.state,1,__ATOMIC_RELEASE);
+    if(havedisk.main) notify_completion(havedisk.main);
+    for(;;) {
+        if(__atomic_load_n(&havedisk.state,__ATOMIC_ACQUIRE)==3) break;
+        if(l->cancel && __atomic_load_n(l->cancel,__ATOMIC_ACQUIRE)) { __atomic_store_n(&havedisk.state,0,__ATOMIC_RELEASE);return -ECANCELED; }
+        struct timespec step={.tv_sec=0,.tv_nsec=50000000L};nanosleep(&step,NULL);
+    }
+    struct dp_plan *plan=havedisk.plan;havedisk.plan=NULL;__atomic_store_n(&havedisk.state,0,__ATOMIC_RELEASE);
+    if(!plan) return -ECANCELED;
+    /* The answer names the protocol whose slots a virtual adapter fills. */
+    int n=dp_havedisk_answer(&plan->manifest,l->initiator,out,cap);
+    if(n<0) { free(plan);return n; }
+    l->companion=plan;return n;
+}
+static int pack_havedisk_pending(void *ctx,char cls[16])
+{
+    (void)ctx;int expected=1;
+    if(!__atomic_compare_exchange_n(&havedisk.state,&expected,2,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)) return 0;
+    memcpy(cls,havedisk.cls,16);cls[15]=0;return 1;
+}
+static void pack_havedisk_answer(void *ctx,const struct dp_plan *plan)
+{
+    (void)ctx;struct dp_plan *copy=NULL;
+    if(plan && (copy=malloc(sizeof(*copy)))) memcpy(copy,plan,sizeof(*copy));
+    havedisk.plan=copy;__atomic_store_n(&havedisk.state,3,__ATOMIC_RELEASE);
+}
+/* The other component's package re-staged from its store copy (as its own
+ * Properties are, dp_preview_installed): the companion of this transaction,
+ * which records the settings its notify object wrote under it. */
+static int companion_restage(struct pack_link *l,char reason[160])
+{
+    struct ndp_manifest **all=NULL;int n=dp_installed_all(NDP_ROOT,&all),e=n<0?n:0;
+    int k=n>0?dp_component_by_guid(all,(unsigned)n,l->foreign):-1;
+    if(!e && k<0) e=-ENOENT;
+    if(!e) { l->companion=calloc(1,sizeof(*l->companion));if(!l->companion) e=-ENOMEM; }
+    if(!e) e=dp_preview_installed(l->companion,NDP_ROOT,all[k],reason);
+    for(int i=0;i<n;i++) free(all[i]);
+    free(all);
+    if(e) { free(l->companion);l->companion=NULL; }
+    if(e && !reason[0]) snprintf(reason,160,"%s",_("The settings another network component wrote cannot be recorded with it. No change was made."));
+    return e;
+}
+/* The EXECUTE upload with the companion after this package's (registry
+ * protocol RB_NDP_COMPANION): 0, or -errno. */
+static int companion_input(const uint8_t *input,uint32_t total,const struct dp_plan *c,uint8_t **out,uint32_t *bytes)
+{
+    const size_t croot=strlen(c->root)+1;const uint32_t cm=c->manifest.size,cs=c->manifest.file_count*192;
+    if(c->root[0]!='/' || croot>256 || total<32) return -EINVAL;
+    const uint32_t main_root=total-32-rb_get32(input+8)-rb_get32(input+12);
+    uint8_t *x=calloc(1,(size_t)total+cm+cs+croot);
+    if(!x) return -ENOMEM;
+    memcpy(x,input,total);rb_put32(x+4,rb_get32(input+4)|RB_NDP_COMPANION);
+    rb_put32(x+16,main_root);rb_put32(x+20,cm);rb_put32(x+24,cs);rb_put32(x+28,(uint32_t)croot);
+    memcpy(x+total,&c->manifest,cm);memcpy(x+total+cm,c->source,cs);memcpy(x+total+cm+cs,c->root,croot);
+    *out=x;*bytes=total+cm+cs+(uint32_t)croot;return 0;
+}
 /* fx-ndis round 31: the installed packages a notify object's INetCfg shows,
  * and its component list file (private folder, the administrator's only). */
 static int coinst_installed(void *ctx,struct ndp_manifest ***out) { (void)ctx;return dp_installed_all(NDP_ROOT,out); }
@@ -734,6 +831,19 @@ static int coinst_write(void *ctx,const char *path,const void *data,size_t bytes
  * (dp_configure with verb and target instead of the co-installer run). */
 static int pack_transaction_mode(const struct dp_plan *plan,const char *root,const struct ndp_removal_v2 *removal,unsigned mode,
                                  unsigned verb,const char *target,const int *cancel,char reason[160]);
+/* fx-ndis round 33 (agent A, lead decision 7): the kernel's answer for a
+ * network component package by its driver image (abi.h
+ * CIUKI_DRIVER_PACK_BUSY_RESTART: it completes after a restart), and the
+ * last component transaction's (control.h pack_restart). */
+static int pack_restart_owed;
+static int component_restart(const uint8_t hash[32])
+{
+    struct ciuki_driver_pack_query q;   /* the all-zero device: a component package */
+    memset(&q,0,sizeof(q));q.version=CIUKI_DRIVER_PACK_VERSION;q.size=sizeof(q);memcpy(q.binary_hash,hash,32);
+    int fd=open("/dev/net",O_RDONLY|O_CLOEXEC);if(fd<0) return 0;
+    const int r=ciuki_devctl(fd,NET_QUERY_DRIVER_PACK,&q,sizeof(q));close(fd);
+    return !r && q.busy==CIUKI_DRIVER_PACK_BUSY_RESTART;
+}
 static int pack_transaction(const struct dp_plan *plan,const char *root,const struct ndp_removal_v2 *removal,const int *cancel,char reason[160])
 { return pack_transaction_mode(plan,root,removal,plan?0u:1u,0,NULL,cancel,reason); }
 /* The installed package a v2 removal names (its folder), or NULL. */
@@ -763,15 +873,21 @@ static int pack_transaction_mode(const struct dp_plan *plan,const char *root,con
     rb_put32(input,1);rb_put32(input+4,mode);rb_put32(input+8,manifest_bytes);rb_put32(input+12,source_bytes);
     memcpy(input+32,plan?(const void *)&plan->manifest:named?(const void *)removal:(const void *)&removal->devnode,manifest_bytes);
     if(plan) { memcpy(input+32+manifest_bytes,plan->source,source_bytes);memcpy(input+32+manifest_bytes+source_bytes,root,root_bytes); }
-    struct pack_link link={.remote={.fd=-1,.deadline_ms=REG_RPC_BACKGROUND_MS},.input=input,.total=total,.message=message,.cancel=cancel};
+    struct pack_link link={.remote={.fd=-1,.deadline_ms=REG_RPC_BACKGROUND_MS},.input=input,.total=total,.message=message,.cancel=cancel,
+                           .initiator=plan?&plan->manifest:NULL};
     uint8_t reply[64];int e=0;char helper_reason[160]="";
     /* fx-ndis round 13: device co-installers run before the transaction;
      * EXECUTE then applies the package with their captured changes. */
     if(plan && plan->manifest.version>=7 && plan->manifest.helper_count) {
         const char *temp=getenv("TMPDIR");if(!temp || temp[0]!='/') temp="/tmp";
         const struct dp_coinst_ops ops={&link,coinst_request,coinst_extract,coinst_make_dir,coinst_remove,coinst_spawn,coinst_wait,coinst_kill,
-                                        coinst_installed,coinst_write,coinst_extract_installed};
+                                        coinst_installed,coinst_write,coinst_extract_installed,coinst_capture_ended,coinst_have_disk,
+                                        coinst_wait_step,coinst_read_file};
         e=mode==2?dp_configure(&ops,plan,root,temp,verb,target,helper_reason):dp_coinstall(&ops,plan,root,temp,helper_reason);
+        /* Round 33 (agent D): another component's settings go with its own
+         * package, in the same transaction. */
+        if(!e && link.foreign_set && !link.companion && (e=companion_restage(&link,helper_reason)))
+            (void)coinst_request(&link,RB_NDP_CAPTURE_ABORT,0,reply);
         /* A Cancel after the helper ended still undoes the installation:
          * the ended capture is dropped before EXECUTE. */
         if(!e && cancel && __atomic_load_n(cancel,__ATOMIC_ACQUIRE)) {
@@ -782,12 +898,15 @@ static int pack_transaction_mode(const struct dp_plan *plan,const char *root,con
     /* fx-ndis round 14 (lead decision 5): a removal runs the installed
      * co-installers for DIF_REMOVE first (the broker refuses the removal of
      * such a package without that run). */
+    uint8_t image[32]={0};int have_image=0;   /* round 33: the component's driver image */
+    if(plan) { memcpy(image,plan->manifest.files[plan->manifest.binary].hash,32);have_image=1; }
     if(!plan) {
         int read_error=0;struct ndp_manifest *installed=named?installed_named(removal->package):
                                                        dp_installed_manifest_kind(device,removal->devnode.kind,NDP_ROOT,&read_error);
+        if(installed && installed->binary<installed->file_count) { memcpy(image,installed->files[installed->binary].hash,32);have_image=1; }
         if(installed && installed->version>=7 && installed->helper_count) {
             const struct dp_coinst_ops ops={&link,coinst_request,coinst_extract,coinst_make_dir,coinst_remove,coinst_spawn,coinst_wait,coinst_kill,
-                                            coinst_installed,coinst_write,coinst_extract_installed};
+                                            coinst_installed,coinst_write,coinst_extract_installed,NULL,NULL,NULL,NULL};
             /* Round 31: a protocol's notify object for its removal. */
             const char *temp=getenv("TMPDIR");if(!temp || temp[0]!='/') temp="/tmp";
             e=ndp_notify_helper(installed)>=0?dp_notify_remove(&ops,installed,temp,helper_reason):dp_coinstall_remove(&ops,installed,helper_reason);
@@ -798,7 +917,18 @@ static int pack_transaction_mode(const struct dp_plan *plan,const char *root,con
         }
         free(installed);
     }
+    /* Round 33 (agent D): the two-package transaction. */
+    uint8_t *both=NULL;uint32_t both_bytes=0;
+    if(!e && link.companion) {
+        e=companion_input(input,total,link.companion,&both,&both_bytes);
+        if(!e) { link.input=both;link.total=both_bytes; }
+        else (void)coinst_request(&link,RB_NDP_CAPTURE_ABORT,0,reply);
+    }
     if(!e) e=pack_upload(&link,RB_NDP_EXECUTE,reply);
+    if(e==-EXDEV && !helper_reason[0])
+        snprintf(helper_reason,sizeof(helper_reason),"%s",_("The two network components cannot be changed together. No change was made."));
+    if(both) { memset(both,0,both_bytes);free(both); }
+    free(link.companion);link.companion=NULL;
     reg_remote_close(&link.remote);memset(input,0,total);free(input);free(message);
     if(helper_reason[0]) { snprintf(reason,160,"%s",helper_reason);return e; }
     /* fx-ndis round 32 (hot binding): a network component's change applies
@@ -811,9 +941,18 @@ static int pack_transaction_mode(const struct dp_plan *plan,const char *root,con
      * bind protocols (NetCfg's UpperRange/LowerRange rule). */
     const int binds=component && (!plan || plan->manifest.tail.kind==NDP_KIND_VIRTUAL ||
                                   !strncmp(plan->manifest.class_name,NDP_NETTRANS_CLASS,sizeof(plan->manifest.class_name)));
+    /* Round 33 (lead decisions 2 and 7): the component left its hosts before
+     * its files were deleted; when an image of its driver stays held by
+     * device objects the change completes after a restart, which Windows
+     * asks for with its "System Settings Change" prompt (NETCFG_S_REBOOT). */
+    const int restart=!e && component && have_image && component_restart(image);
+    __atomic_store_n(&pack_restart_owed,restart,__ATOMIC_RELEASE);
     snprintf(reason,160,"%s",e==-EPERM || e==-EACCES?_("You must be an administrator to change driver packages."):
         e==-EBUSY && (mode==2 || component)?_("A network component is starting or stopping. Try again in a moment."):
         e?_("The driver package transaction failed. Refresh the installed driver before retrying."):
+        restart && mode==2?_("The component's new settings are saved. Restart the computer to use them: its driver is still in use."):
+        restart && plan?_("Network component installed. Restart the computer to finish: an earlier copy of its driver is still in use."):
+        restart?_("Network component removed. Restart the computer to finish: its driver is still in use."):
         mode==2 && verb==DP_CONFIGURE_DEINSTALL?_("The virtual adapter was removed."):
         mode==2?_("The component's new settings are saved. Its driver restarts with them on the running network adapters."):
         binds && plan?_("Network component installed. Its driver is bound to the running network adapters."):
@@ -834,8 +973,13 @@ static int pack_install(void *ctx,const struct dp_plan *plan,const char *root,ch
         }
     }
     struct cp_main *m=ctx;
+    havedisk.main=m;   /* round 33: a Have Disk request wakes this window */
     return pack_transaction(plan,root,NULL,m?&m->pack_cancel:NULL,reason);
 }
+/* fx-ndis round 33 (agent A, lead decision 7): control.h pack_restart and restart. */
+static int pack_restart(void *ctx) { (void)ctx;return __atomic_exchange_n(&pack_restart_owed,0,__ATOMIC_ACQ_REL); }
+static int apply(void *ctx, unsigned request, int volume, int muted);
+static int restart_computer(void *ctx) { return apply(ctx,DESK_SETTINGS_RESTART,0,0); }
 static void pack_cancel(void *ctx,int request)
 { struct cp_main *m=ctx;__atomic_store_n(&m->pack_cancel,request?1:0,__ATOMIC_RELEASE); }
 /* fx-ndis round 28: the Device Manager record id of a PCI function. */
@@ -1016,6 +1160,9 @@ static int pack_virtual_adapters(void *ctx,struct cp_virtual_adapter *out,unsign
             for(int q=0;q<n && !a->name[0];q++)
                 if(all[q]->tail.kind==NDP_KIND_VIRTUAL && a->component[0] && !strcasecmp(all[q]->hardware_id,a->component))
                     snprintf(a->name,sizeof(a->name),"%s",all[q]->name);
+            /* Round 33 (lead decision 7): its intermediate driver waits for
+             * the restart Windows asks for (Device Manager code 14). */
+            a->restart=m->binary<m->file_count && component_restart(m->files[m->binary].hash);
             if(!a->name[0]) snprintf(a->name,sizeof(a->name),"%s",a->component[0]?a->component:a->guid);
             kept++;
         }
@@ -1054,6 +1201,7 @@ static int pack_adapters(void *ctx,struct cp_netc_adapter *out,unsigned cap)
 static int pack_configure(void *ctx,const char *package,unsigned verb,const char *target,char reason[160])
 {
     struct cp_main *main_ctx=ctx;struct ndp_manifest **all=NULL,*installed=NULL;
+    havedisk.main=main_ctx;   /* round 33 (agent D): a Have Disk request wakes this window */
     int n=dp_installed_all(NDP_ROOT,&all);
     for(int i=0;i<n;i++) {
         if(!installed && ndp_root_kind(all[i]->tail.kind) && package && !strcmp(all[i]->package,package)) installed=all[i];
@@ -2507,9 +2655,10 @@ static int control_init(struct cp_main *m,int channel,int page,unsigned game,con
 #endif
     h->menu_begin=menu_begin_io;h->menu_poll=menu_poll_io;h->menu_explore=menu_explore;
     h->pack_scan=pack_scan; h->pack_preview=pack_preview; h->pack_preview_child=pack_preview_child; h->device_children=device_children; h->device_children_page=device_children_page;
-    h->pack_install=pack_install; h->pack_cancel=pack_cancel; h->pack_remove=pack_remove; h->pack_remove_exact=pack_remove_exact; h->pack_details=pack_details; h->pack_service_deleted=pack_service_deleted; h->network_adapter_name=network_adapter_name; h->pack_control=pack_control;
+    h->pack_restart=pack_restart; h->restart=restart_computer; /* fx-ndis round 33 */ h->pack_install=pack_install; h->pack_cancel=pack_cancel; h->pack_remove=pack_remove; h->pack_remove_exact=pack_remove_exact; h->pack_details=pack_details; h->pack_service_deleted=pack_service_deleted; h->network_adapter_name=network_adapter_name; h->pack_control=pack_control;
     h->pack_component_models=pack_component_models; h->pack_preview_component=pack_preview_component; h->pack_components=pack_components; h->pack_virtual_adapters=pack_virtual_adapters; /* fx-ndis round 31 */
     h->pack_configure=pack_configure; h->pack_adapters=pack_adapters; /* fx-ndis round 32 */
+    h->pack_havedisk_pending=pack_havedisk_pending; h->pack_havedisk_answer=pack_havedisk_answer; /* fx-ndis round 33 (agent D) */
     h->startup_list=startup_list; h->startup_enable=startup_enable;
     h->programs_page=programs_page; h->programs_refresh=programs_refresh; h->programs_scanning=programs_scanning; h->uninstall_list=win32_uninstall_list; h->program_remove=program_remove; h->log=program_log;
     h->dos_programs_state=dos_programs_state;h->windows_programs_state=windows_programs_state;

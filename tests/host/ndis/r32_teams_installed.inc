@@ -74,7 +74,8 @@ static void round32_teams(void)
     struct ndp_manifest *e1000=calloc(1,sizeof(*e1000)),*other=calloc(1,sizeof(*other)),*virtual=calloc(1,sizeof(*virtual));
     assert(e1000 && other && virtual);
     strcpy(e1000->package,"e1000-w2k");e1000->seal[0]=0x31;strcpy(e1000->name,"Intel(R) PRO/1000");strcpy(e1000->service,"E1000");
-    *other=*e1000;other->seal[0]=0x32;virtual->tail.kind=NDP_KIND_VIRTUAL;
+    strcpy(e1000->files[0].name,"e1000325.sys");                       /* round 33: drivers compared by service and image name */
+    *other=*e1000;other->seal[0]=0x32;strcpy(other->service,"E1000X");virtual->tail.kind=NDP_KIND_VIRTUAL;
     struct ndp_manifest *team=r32_team_protocol("\\Device\\{TEAM}","\\Device\\{team}");      /* names compare case-insensitively */
     struct ndp_manifest *apart=r32_team_protocol("\\Device\\{TEAM}","\\Device\\{OTHER}");
     /* Formation: both functions run e1000 and name the same virtual miniport. */
@@ -83,8 +84,9 @@ static void round32_teams(void)
     struct installed *fresh[2]={&card,&card2};teams_form(fresh,2);
     assert(card2.leader==&card && card.team_count==1 && card.team[0]==&card2 && !card.leader && card2.member_index==0);
     assert(!strcmp(card.team_name,"\\Device\\{TEAM}") && !strcmp(card2.reason,"team_member_waiting"));
-    /* Not a team: another package seal (another driver image), another
-     * virtual miniport, no virtual-miniport package, a previous attempt open. */
+    /* Not a team: another service bringing an image of the same file name
+     * (round 33: one module name in one address space), another virtual
+     * miniport, no virtual-miniport package, a previous attempt open. */
     r32_member_setup(&card,3,e1000,team,virtual);r32_member_setup(&card2,4,other,team,virtual);teams_form(fresh,2);
     assert(!card2.leader && !card.team_count);
     r32_member_setup(&card,3,e1000,apart,virtual);r32_member_setup(&card2,4,e1000,apart,virtual);teams_form(fresh,2);
@@ -177,8 +179,8 @@ static void round32_teams(void)
     installed[0]=saved_slots[0];installed[1]=saved_slots[1];
     free(team);free(apart);free(three);free(e1000);free(other);free(virtual);
     memset(&card2,0,sizeof(card2));memset(&card3,0,sizeof(card3));card=saved;
-    puts("PASS round 32 teams in the installed worker: formed from the per-binding UpperBindings (same package and virtual "
-         "miniport only), each member's attempt record opened and cleared with the group, a hung group's members skipped "
+    puts("PASS round 32 teams in the installed worker: formed from the per-binding UpperBindings (compatible drivers and "
+         "the same virtual miniport only), each member's attempt record opened and cleared with the group, a hung group's members skipped "
          "after the reboot, member rows from the group's host, member Disable/Enable, service stop and update routed to the group; "
          "the first adapter disabled and enabled alone (agent H)");
 }

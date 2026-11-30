@@ -177,6 +177,11 @@ struct ncx_ops {
      * Ndi\ClsID, CoCreateInstance); NULL when the component has no notify
      * object or it cannot be created. Index 0 may use create instead. */
     void *(*create_for)(void *ctx, unsigned index);
+    /* fx-ndis round 33 (agent D, lead decision 5). Optional: the component
+     * whose notify object runs from now on (its instance GUID), or NULL when
+     * the session's own component's runs again: settings written meanwhile
+     * belong to that component (the capture records them under it). */
+    void (*owner)(void *ctx, const struct ncx_guid *instance);
 };
 /* One binding path: owner -> lower (depth 1, one binding interface). */
 struct ncx_path;

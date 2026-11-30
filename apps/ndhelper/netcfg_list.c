@@ -134,3 +134,66 @@ int ncx_list_take(struct ncx_list *l,unsigned cls,const char *id)
         if(!l->used[i] && l->slot[i].cls==cls && same_n(id,length(id),l->slot[i].id)) { l->used[i]=1;return (int)i; }
     return -1;
 }
+/* ---- fx-ndis round 33 (agent D, lead decision 5): Have Disk ---- */
+size_t ncx_havedisk_request(char *out,size_t cap,unsigned cls)
+{
+    size_t at=0;
+    if(!out || !cap || cls>=NCX_CLASSES) return 0;
+    out[0]=0;
+    if(!put(out,&at,cap,NCX_HAVEDISK_MAGIC,0) || !put(out,&at,cap,"\n",0) || !put(out,&at,cap,class_names[cls],0) ||
+       !put(out,&at,cap,"\n",0)) return 0;
+    return at;
+}
+/* The next LF-terminated line of [*at, bytes) (a CR before LF dropped);
+ * 0 when there is none. */
+static int next_line(const char *text,size_t bytes,size_t *at,const char **s,size_t *n)
+{
+    size_t end=*at;
+    while(end<bytes && text[end]!='\n') end++;
+    if(end==bytes) return 0;
+    *s=text+*at;*n=end-*at;if(*n && (*s)[*n-1]=='\r') (*n)--;
+    *at=end+1;return 1;
+}
+int ncx_havedisk_request_parse(const char *text,size_t bytes,unsigned *cls)
+{
+    const char *s;size_t n,at=0;
+    if(!text || !cls || !next_line(text,bytes,&at,&s,&n) || n!=length(NCX_HAVEDISK_MAGIC) || !same_n(s,n,NCX_HAVEDISK_MAGIC) ||
+       !next_line(text,bytes,&at,&s,&n) || at!=bytes) return -1;
+    for(unsigned c=0;c<NCX_CLASSES;c++) if(n==length(class_names[c]) && same_n(s,n,class_names[c])) { *cls=c;return 0; }
+    return -1;
+}
+size_t ncx_havedisk_answer_begin(char *out,size_t cap)
+{
+    size_t at=0;
+    if(!out || !cap) return 0;
+    out[0]=0;
+    return put(out,&at,cap,NCX_HAVEDISK_MAGIC,0) && put(out,&at,cap,"\n",0)?at:0;
+}
+size_t ncx_havedisk_answer_end(char *out,size_t used,size_t cap,int cancel)
+{
+    size_t at=used;
+    if(!out || !used || used>=cap) return 0;
+    if(cancel && !put(out,&at,cap,"CANCEL\n",0)) return 0;
+    return put(out,&at,cap,"END\n",0)?at:0;
+}
+int ncx_havedisk_answer_parse(const char *text,size_t bytes,unsigned cls,struct ncx_list *l,unsigned *first)
+{
+    const char *s;size_t n,at=0;
+    if(!text || !l || !first || cls>=NCX_CLASSES) return -1;
+    /* Complete only with its END line: the writer may still be writing. */
+    if(bytes<4 || text[bytes-1]!='\n') return -2;
+    if(!next_line(text,bytes,&at,&s,&n) || n!=length(NCX_HAVEDISK_MAGIC) || !same_n(s,n,NCX_HAVEDISK_MAGIC)) return -1;
+    unsigned added=0,start=l->slots;int cancelled=0,ended=0;
+    while(next_line(text,bytes,&at,&s,&n)) {
+        if(ended) { l->slots=start;return -1; }
+        if(n==3 && same_n(s,n,"END")) { ended=1;continue; }
+        if(n==6 && same_n(s,n,"CANCEL")) { if(added || cancelled) { l->slots=start;return -1; }cancelled=1;continue; }
+        if(cancelled || n<3 || s[0]!='I' || s[1]!='\t' || l->slots>=NCX_COMPONENTS || !line(s+2,n-2,&l->slot[l->slots]) ||
+           l->slot[l->slots].cls!=cls) { l->slots=start;return -1; }
+        l->used[l->slots]=0;l->slots++;added++;
+    }
+    if(!ended || at!=bytes) { l->slots=start;return ended?-1:-2; }
+    if(cancelled) return 0;
+    if(!added) return -1;
+    *first=start;return (int)added;
+}

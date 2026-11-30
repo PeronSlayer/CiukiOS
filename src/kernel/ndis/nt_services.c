@@ -2052,9 +2052,18 @@ static int key_index(struct ndis_nt_services *s,uint32_t handle)
  * bus package's own record, as Windows keeps them under its service key). view_of
  * strips the marker: the view's manifest, its store prefix, the path. */
 #define NDIS_NT_BUS_VIEW '\001'
+/* fx-ndis round 33 (agent C): member driver d's service key (member_service
+ * above), marked like the bus view by its first byte (2 + d). */
+#define NDIS_NT_MEMBER_VIEW(d) ((char)(2+(d)))
+static bool view_marker(char c) { return (unsigned char)c>=1 && (unsigned char)c<2u+NDIS_NT_MEMBER_SERVICES; }
 static const struct ndp_manifest *view_of(const struct ndis_nt_services *s,const char **path,const char **prefix)
 {
     if((*path)[0]==NDIS_NT_BUS_VIEW) { (*path)++;if(prefix) *prefix="bus/";return s->bus_parameters; }
+    if(view_marker((*path)[0])) {                                        /* round 33: a member driver's */
+        const unsigned d=(unsigned)(unsigned char)(*path)[0]-2u;(*path)++;
+        if(prefix) *prefix=s->member_service[d].prefix;
+        return s->member_service[d].parameters;
+    }
     if(prefix) *prefix="service/";
     return s->parameters;
 }
@@ -2095,18 +2104,20 @@ static int created_index(struct ndis_nt_services *s,const char *path)
     return -1;
 }
 /* The store's key of a view path ("service/<path>"); false when too long. */
-static bool store_key(const char *path,char key[NDIS_CONFIG_KEY])
+static bool store_key(const struct ndis_nt_services *s,const char *path,char key[NDIS_CONFIG_KEY])
 {
-    const char *prefix=path[0]==NDIS_NT_BUS_VIEW?"bus/":"service/";      /* round 27: the bus view's own */
-    if(path[0]==NDIS_NT_BUS_VIEW) path++;
+    const bool member=view_marker(path[0]) && path[0]!=NDIS_NT_BUS_VIEW;   /* round 33 (agent C) */
+    const char *prefix;(void)view_of(s,&path,&prefix);                  /* round 27: the bus view's own */
     size_t base=strlen(path),p=strlen(prefix);
     /* Round 28: both views have the service view's bound, as the bus
-     * driver's values are kept as "service/<path>" in its own record. */
-    if(base+8+1>NDIS_CONFIG_KEY) return false;
+     * driver's values are kept as "service/<path>" in its own record.
+     * Round 33: a member driver's prefix adds its tag (config_store.h
+     * NDIS_CONFIG_KEY holds it). */
+    if(!p || base+(member?p:8u)+1>NDIS_CONFIG_KEY) return false;
     memcpy(key,prefix,p);memcpy(key+p,path,base+1);return true;
 }
 static bool key_volatile(struct ndis_nt_services *s,const char *path,unsigned op)
-{ char key[NDIS_CONFIG_KEY];return s->config_key && store_key(path,key) && s->config_key(s->context,key,op); }
+{ char key[NDIS_CONFIG_KEY];return s->config_key && store_key(s,path,key) && s->config_key(s->context,key,op); }
 /* A key of the view: the package's, one holding a written value (or below
  * it), one ZwCreateKey created this host lifetime, or a volatile key (the
  * boot lifetime, round 24). */
@@ -2130,10 +2141,11 @@ static uint32_t key_resolve(struct ndis_nt_services *s,const char *base_path,con
     uint32_t status=NT_NAME_NOT_FOUND;path[0]=0;size_t produced=strlen(ansi);
     const char *service=s->parameters?s->parameters->service:"";
     const char *bus=s->bus_parameters?s->bus_parameters->service:"";
-    /* Round 27: U+0001 marks the bus view internally; no key name of either view holds it. */
-    for(size_t i=0;i<produced;i++) if(ansi[i]==NDIS_NT_BUS_VIEW) return NT_NAME_NOT_FOUND;
+    /* Round 27: U+0001 marks the bus view internally; no key name of either view holds it.
+     * Round 33: U+0002.. mark the member drivers' views alike. */
+    for(size_t i=0;i<produced;i++) if(view_marker(ansi[i])) return NT_NAME_NOT_FOUND;
     if(base_path) {
-        const bool view_root=base_path[0]==NDIS_NT_BUS_VIEW && !base_path[1];
+        const bool view_root=view_marker(base_path[0]) && !base_path[1];
         if(!representable) status=NT_NAME_NOT_FOUND;
         else if(produced && ansi[0]!='\\' && strlen(base_path)+1+produced<128) {
             size_t base=strlen(base_path);memcpy(path,base_path,base);
@@ -2142,14 +2154,16 @@ static uint32_t key_resolve(struct ndis_nt_services *s,const char *base_path,con
         } else if(!produced) { memcpy(path,base_path,strlen(base_path)+1);status=0; }
     } else if(representable && ciuki_ndis_ansi_compare(ansi,service_root,1) && ansi[sizeof(service_root)-1]=='\\') {
         const char *rest=ansi+sizeof(service_root);                     /* past the separator */
-        for(unsigned view=0;view<2 && status;view++) {
-            const char *name=view?bus:service;size_t n=strlen(name);
+        /* View 0 the host's service, 1 the bus driver's, 2+d member driver d's (round 33). */
+        for(unsigned view=0;view<2u+NDIS_NT_MEMBER_SERVICES && status;view++) {
+            const struct ndp_manifest *member=view>=2?s->member_service[view-2].parameters:0;
+            const char *name=view==0?service:view==1?bus:member?member->service:"";size_t n=strlen(name);
             if(!name[0] || !ciuki_ndis_ansi_compare(rest,name,1) || (rest[n] && (rest[n]!='\\' || !rest[n+1]))) continue;
-            const char *below=rest[n]?rest+n+1:"";
-            if(strlen(below)+view<128) { path[0]=NDIS_NT_BUS_VIEW;memcpy(path+view,below,strlen(below)+1);status=0; }
+            const char *below=rest[n]?rest+n+1:"";const unsigned mark=view?1u:0u;
+            if(strlen(below)+mark<128) { if(mark) path[0]=(char)view;memcpy(path+mark,below,strlen(below)+1);status=0; }
         }
     }
-    for(const char *c=path[0]==NDIS_NT_BUS_VIEW?path+1:path;!status && *c;) {
+    for(const char *c=view_marker(path[0])?path+1:path;!status && *c;) {
         const char *e=c;while(*e && *e!='\\') e++;
         if(e==c || (e-c==1 && c[0]=='.') || (e-c==2 && c[0]=='.' && c[1]=='.')) status=NT_NAME_NOT_FOUND;
         c=*e?e+1:e;
@@ -2385,7 +2399,7 @@ static uint64_t zw_set_value_key(struct ndis_nt_services *s,const uint32_t *a)
     if(bytes>NDP_VALUE_MAX) return 0xc000009au;
     if(!s->config_write) return 0xc000009au;
     char key[NDIS_CONFIG_KEY];
-    if(!store_key(s->key[k].path,key)) return NDIS_NT_INVALID;
+    if(!store_key(s,s->key[k].path,key)) return NDIS_NT_INVALID;
     uint32_t status=s->config_write(s->context,key,ansi,type,bytes,set_fill,&source);
     if(!ndis_host_live(r->host)) return NDIS_NT_CANCELLED;
     if(status==0) { int c=created_index(s,s->key[k].path);if(c>=0) s->created[c].live=false; } /* the value now holds the key */

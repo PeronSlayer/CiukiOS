@@ -28,7 +28,9 @@ DLLS = {'GetCommandLineA': 'kernel32', 'ExitProcess': 'kernel32', 'LoadLibraryA'
         # builtin), the selection dialog (user32), recursive key removal.
         'PropertySheetW': 'comctl32', 'DestroyPropertySheetPage': 'comctl32',
         'DialogBoxIndirectParamA': 'user32', 'EndDialog': 'user32', 'SendDlgItemMessageA': 'user32',
-        'MessageBoxA': 'user32', 'RegOpenKeyExA': 'advapi32', 'RegEnumKeyExA': 'advapi32'}
+        'MessageBoxA': 'user32', 'RegOpenKeyExA': 'advapi32', 'RegEnumKeyExA': 'advapi32',
+        # fx-ndis round 33: SelectAndInstall's Have Disk request to the Control Panel.
+        'WriteFile': 'kernel32', 'MoveFileA': 'kernel32', 'DeleteFileA': 'kernel32', 'Sleep': 'kernel32'}
 
 
 def build(out):

@@ -11,6 +11,7 @@
 #include "nt_services.h"
 #include "pnp_resources.h"
 #include "sysdma.h"
+#include "config_store.h"   /* round 33: NDIS_CONFIG_KEY */
 #ifndef CIUKI_NDIS_HOST_MODEL
 #include "native.h"
 static bool dma_enable(struct ndis_services *s)
@@ -288,7 +289,9 @@ static void config_view_of(struct ndis_services *s,unsigned handle,struct config
         else config_text3(v->tag,NDP_VIEW_BINDING,binding,0);
         break;
     case 4:v->m[0]=k?k->protocol:0;config_text3(v->root[0],"service/",0,0);config_text3(v->tag,prefix,"service/",0);break;
-    case 5:v->m[0]=s->parameters;config_text3(v->root[0],"adapter/",0,0);config_text3(v->tag,binding,"/adapter/",0);break;
+    case 5:   /* round 33 (decision 4b): the member's own package, when the host knows it */
+        v->m[0]=s->configuration[handle].source?s->configuration[handle].source:s->parameters;
+        config_text3(v->root[0],"adapter/",0,0);config_text3(v->tag,binding,"/adapter/",0);break;
     default:v->m[0]=s->parameters;config_text3(v->root[0],"adapter/",0,0);config_text3(v->tag,"adapter/",0,0);break;
     }
     v->count=v->m[0]?1:0;
@@ -441,6 +444,8 @@ static uint32_t config_subkey(struct ndis_services *s,const uint32_t *a,bool by_
     uint32_t handle=config_open(s,s->configuration[parent].view,s->configuration[parent].component,found_path,
                                 s->configuration[parent].binding,name_bytes);
     if(!handle) return output(s,a[0],NDIS_FAILURE);
+    { int child_slot=config_handle(s,handle);                          /* round 33: the same key's package */
+      if(child_slot>=0) s->configuration[child_slot].source=s->configuration[parent].source; }
     if(by_index) {
         uint8_t text[256]={0};size_t produced,required;
         if(ciuki_ansi_to_utf16(ciuki_system_ansi_page(),child,child_bytes,text,sizeof(text)-2,
@@ -541,7 +546,7 @@ static uint32_t write_configuration(struct ndis_services *s,const uint32_t *a)
     if(handle<0 || s->miniport->nt->host->irql) return fault(s,"ndis-configuration-handle");
     struct config_text key;int text=config_text(s,a[2],&key);if(text<0) return NDIS_FAILURE;
     uint32_t parameter[3];if(!rd(s,a[3],parameter,12)) return NDIS_FAILURE;
-    char name[sizeof(key.text)/sizeof(key.text[0])*1+1],full[136],digits[12];   /* config_store.h NDIS_CONFIG_KEY */size_t produced,required;
+    char name[sizeof(key.text)/sizeof(key.text[0])*1+1],full[NDIS_CONFIG_KEY],digits[12];   /* round 33: a member's tagged key too */size_t produced,required;
     if(!text || !key.length || ciuki_ansi_from_utf16(ciuki_system_ansi_page(),key.text,key.length,name,sizeof(name)-1,
         &produced,&required)!=CIUKI_ANSI_OK) return output(s,a[0],NDIS_FAILURE);
     name[produced]=0;
@@ -1198,6 +1203,13 @@ static uint32_t service_call(struct ndis_services *s,uint32_t op,uint32_t argume
         return wr(s,dest.buffer,ansi,count+1) && wr(s,a[0],&dest,8)?0:NDIS_FAILURE;
     }
     case NDIS_OP_NdisInitializeWrapper:
+        /* fx-ndis round 33 (decision 4a): the DriverEntry of another miniport
+         * driver of the host's team members gets its own wrapper, found by
+         * the DRIVER_OBJECT it passes (SystemSpecific1), as NDIS makes one
+         * NDIS_M_DRIVER_BLOCK per driver (ReactOS 0.4.15 ndis miniport.c
+         * NdisInitializeWrapper stores SystemSpecific1 as its DriverObject). */
+        { struct ndis_miniport *d=s->upper?ndis_upper_driver_entry(s->upper,a[1]):0;
+          if(d) { if(d->wrapper_open || a[3]) return fault(s,"ndis-wrapper-init");d->wrapper_open=true;return output(s,a[0],d->wrapper); } }
         /* Round 30 (stage (b)): the DriverEntry of a protocol / IM driver
          * loaded into the host after its adapter's miniport gets a wrapper
          * of its own, as NDIS gives each driver one (ReactOS 0.4.15
@@ -1212,6 +1224,12 @@ static uint32_t service_call(struct ndis_services *s,uint32_t op,uint32_t argume
         if(s->wrapper_open || m->state!=NDIS_MP_ENTRY || a[3]) return fault(s,"ndis-wrapper-init");
         s->wrapper_open=true;return output(s,a[0],m->wrapper);
     case NDIS_OP_NdisTerminateWrapper:
+        { struct ndis_miniport *d=s->upper?ndis_upper_driver_wrapper(s->upper,a[0]):0;   /* round 33: another driver's */
+          if(d) {
+              if(!d->wrapper_open || a[1] || (d->state!=NDIS_MP_ENTRY && d->state!=NDIS_MP_REGISTERED && d->state!=NDIS_MP_STOPPED))
+                  return fault(s,"ndis-wrapper-terminate");
+              d->wrapper_open=false;return 0;
+          } }
         { struct ndis_component *k=component_wrapper(s,a[0]);
           if(k) { if(a[1]) return fault(s,"ndis-wrapper-terminate");k->wrapper_closed=true;return 0; } }
         if(!s->wrapper_open || a[0]!=m->wrapper || a[1] || (m->state!=NDIS_MP_STOPPED && m->state!=NDIS_MP_ENTRY)) return fault(s,"ndis-wrapper-terminate");
@@ -1234,6 +1252,8 @@ static uint32_t service_call(struct ndis_services *s,uint32_t op,uint32_t argume
         uint32_t driver=0;
         if(s->wrapper_open && a[0]==m->wrapper) driver=m->driver_object;
         else { struct ndis_component *k=component_wrapper(s,a[0]);if(k && !k->wrapper_closed) driver=k->driver; }
+        if(!driver) { struct ndis_miniport *d=s->upper?ndis_upper_driver_wrapper(s->upper,a[0]):0;   /* round 33 */
+                      if(d && d->wrapper_open) driver=d->driver_object; }
         if(!driver) return NDIS_NOT_SUPPORTED;
         if(!a[4] || !a[5]) return fault(s,"ndis-register-device-output");
         uint32_t device=0,handle=0;
@@ -1249,6 +1269,8 @@ static uint32_t service_call(struct ndis_services *s,uint32_t op,uint32_t argume
     }
     case NDIS_OP_NdisMSetMiniportSecondary:case NDIS_OP_NdisMPromoteMiniport:return NDIS_NOT_SUPPORTED;
     case NDIS_OP_NdisMRegisterMiniport:
+        { struct ndis_miniport *d=s->upper?ndis_upper_driver_wrapper(s->upper,a[0]):0;   /* round 33: another driver's */
+          if(d) return d->wrapper_open?ndis_mp_register(d,a[1],a[2]):NDIS_FAILURE; }
         return s->wrapper_open && a[0]==m->wrapper?ndis_mp_register(m,a[1],a[2]):NDIS_FAILURE;
     case NDIS_OP_NdisMSetAttributes:
         return a[0]==m->adapter &&
@@ -1610,11 +1632,17 @@ static uint32_t service_call(struct ndis_services *s,uint32_t op,uint32_t argume
         char instance[NDIS_BIND_NAME]="";unsigned component=0,view=m->virtual_adapter?2u:0u;
         if(a[2]==m->config && m->virtual_adapter) virtual_instance(s,m,instance,&component);
         /* Round 32 (agent H): a team member's own driver key (view 5). */
+        const struct ndp_manifest *source=0;
         if(a[2]==m->config && m->team_member && s->ops.instance) {
             char tag[16]="";s->ops.instance(s->ops.context,tag);
-            if(tag[0]=='@') { memcpy(instance,tag,sizeof(tag));view=5; }
+            if(tag[0]=='@') {
+                memcpy(instance,tag,sizeof(tag));view=5;
+                /* Round 33 (decision 4b): its own package's INF defaults. */
+                if(s->ops.instance_package) source=s->ops.instance_package(s->ops.context);
+            }
         }
         uint32_t handle=a[2]==m->config?config_open(s,view,component,"",instance,0):0;
+        if(handle && source) { int slot=config_handle(s,handle);if(slot>=0) s->configuration[slot].source=source; }
         output(s,a[1],handle);return output(s,a[0],handle?NDIS_SUCCESS:NDIS_FAILURE);
     }
     case NDIS_OP_NdisOpenConfigurationKeyByName:return config_subkey(s,a,false);
@@ -1671,9 +1699,11 @@ static uint32_t service_call(struct ndis_services *s,uint32_t op,uint32_t argume
         output(s,a[1],at);output(s,a[2],length);return output(s,a[0],NDIS_SUCCESS);
     }
     case NDIS_OP_NdisMQueryAdapterInstanceName:
-        if(a[1]!=m->adapter || !s->instance_string) return NDIS_FAILURE;
+        /* Round 33 (decision 4a): a team member answers with its own
+         * package's name (its device's FriendlyName). */
+        if(a[1]!=m->adapter || !(m->team_member && m->instance_name?m->instance_name:s->instance_string)) return NDIS_FAILURE;
         { struct ndis_nt_string name;uint8_t text[256];
-          if(!rd(s,s->instance_string,&name,8) || !name.maximum || ((name.maximum|name.length)&1) ||
+          if(!rd(s,m->team_member && m->instance_name?m->instance_name:s->instance_string,&name,8) || !name.maximum || ((name.maximum|name.length)&1) ||
              name.maximum>sizeof(text) || name.length>name.maximum ||
              !rd(s,name.buffer,text,name.maximum)) return NDIS_FAILURE;
           uint32_t at=pool_alloc(s,name.maximum);if(!at) return NDIS_RESOURCES;
@@ -1689,6 +1719,9 @@ static uint32_t service_call(struct ndis_services *s,uint32_t op,uint32_t argume
          * 31: the orderly unload runs it (native_ndis.c ndis_native_unload). */
         { struct ndis_component *k=component_wrapper(s,a[0]);
           if(k) { if(!a[1] || k->unload) return fault(s,"ndis-unload-register");k->unload=a[1];return 0; } }
+        { struct ndis_miniport *d=s->upper?ndis_upper_driver_wrapper(s->upper,a[0]):0;   /* round 33: another driver's */
+          if(d) { if(!d->wrapper_open || !ntimage_executable(r->host->image,a[1]) || d->unload) return fault(s,"ndis-unload-register");
+                  d->unload=a[1];return 0; } }
         if(a[0]!=m->wrapper || !ntimage_executable(r->host->image,a[1]) || m->unload) return fault(s,"ndis-unload-register");
         m->unload=a[1];return 0;
     case NDIS_OP_NdisGetRoutineAddress: {

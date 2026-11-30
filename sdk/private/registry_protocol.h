@@ -131,10 +131,18 @@ enum { RB_NDP_BEGIN=52,RB_NDP_PART,RB_NDP_PREPARE,RB_NDP_ABORT,RB_NDP_EXECUTE,
         * W32R_DRIVER_CAPTURE. CAPTURE_END (BEGIN header, no upload):
         * computes the co-installers' net registry changes; reply 64 bytes:
         * version, global effect count, private change count, request count,
-        * zero[4], the capture record's seal. The next EXECUTE of the same
+        * the other component's instance GUID or zero[4] (round 33), the
+        * capture record's seal. The next EXECUTE of the same
         * package by this link applies exactly that record (dropped after
         * it, on CAPTURE_ABORT, or when this link closes). */
        RB_NDP_CAPTURE,RB_NDP_CAPTURE_END,RB_NDP_CAPTURE_ABORT };
+/* fx-ndis round 33 (agent D, lead decision 5): an installation upload's mode
+ * word bit: a companion package follows (two-package transaction; header
+ * words 16, 20, 24, 28: the initiator's root length, the companion's
+ * manifest, sources and root lengths). CAPTURE_END's reply bytes 16-31 are
+ * then the instance GUID of the other component whose notify object wrote
+ * settings (zero: none); its package is EXECUTE's companion. */
+#define RB_NDP_COMPANION 0x100u
 #define RB_NDP_STAGE 0x4e4450u
 /* Native bodies: 32-byte LE header (version=1, root, offset, length,
  * expected generation u64, reserved u64=0), then <=8128 bytes. Replies

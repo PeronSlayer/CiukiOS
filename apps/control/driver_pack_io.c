@@ -191,7 +191,13 @@ static int hash_file(const char *root,const char *name,uint32_t limit,uint32_t *
         uint32_t at=(uint32_t)h.dos[60]|((uint32_t)h.dos[61]<<8)|((uint32_t)h.dos[62]<<16)|((uint32_t)h.dos[63]<<24);
         if(h.at<64 || h.dos[0]!='M' || h.dos[1]!='Z' || at>h.at || h.at-at<94) e=-EINVAL;
         else { const uint8_t *pe=h.pe;
-            if(memcmp(pe,"PE\0\0",4) || pe[4]!=0x4c || pe[5]!=1 || pe[24]!=0x0b || pe[25]!=1 || pe[92]!=1 || pe[93]) e=-EINVAL;
+            /* fx-ndis round 33: or a Windows 9x VxD (LE header, operating
+             * system 4, a VxD module type: le.h), which the importer has
+             * checked as the host loads it (driver_pack.c win9x_vxd). */
+            if(pe[0]=='L' && pe[1]=='E') {
+                uint32_t type=((uint32_t)pe[16]|(uint32_t)pe[17]<<8|(uint32_t)pe[18]<<16|(uint32_t)pe[19]<<24)&0x38000u;
+                if(pe[10]!=4 || pe[11] || (type!=0x28000u && type!=0x38000u)) e=-EINVAL;
+            } else if(memcmp(pe,"PE\0\0",4) || pe[4]!=0x4c || pe[5]!=1 || pe[24]!=0x0b || pe[25]!=1 || pe[92]!=1 || pe[93]) e=-EINVAL;
         }
     }
     *size=h.at;sha256_final(&h.hash,hash);return media_close(m,e);

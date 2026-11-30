@@ -31,6 +31,12 @@ class MiniportTests(unittest.TestCase):
         self.assertIn('PASS NT round 32 bus devnode tree', result.stdout)   # fx-ndis round 32: recursive buses
         self.assertIn('PASS NT round 32 invalidated bus requeried alone', result.stdout)   # agent H
         self.assertIn('PASS NT round 32 bus package added to a running bus', result.stdout)   # agent H
+        # fx-ndis round 33 (agent B, decision 3): removal order, driver selection, child bus replaced in place.
+        self.assertIn('PASS NT round 33 removal order', result.stdout)
+        self.assertIn('PASS NT round 33 driver selection', result.stdout)
+        self.assertIn('PASS NT round 33 child bus driver replaced in place', result.stdout)
+        self.assertIn('PASS NT round 33 network child restarted alone', result.stdout)   # agent B, lead follow-up
+        self.assertIn('PASS NDIS round 33 NdisIMQueueMiniportCallback deferred to an export-driver module', result.stdout)
         # fx-ndis round 30 (ANS stage (a)): the upper edge and its containment.
         self.assertIn('PASS NDIS round 30 upper edge', result.stdout)
         self.assertIn('PASS NDIS round 30 upper-edge containment', result.stdout)
@@ -40,6 +46,8 @@ class MiniportTests(unittest.TestCase):
         self.assertIn('PASS NDIS round 32 first adapter halted alone', result.stdout)   # agent H
         self.assertIn('PASS NDIS round 32 member map registers and PDO', result.stdout)   # agent H
         self.assertIn('PASS NDIS round 32 NdisIMQueueMiniportCallback run in place', result.stdout)   # agent H
+        self.assertIn('PASS NDIS round 33 mixed-driver team', result.stdout)   # round 33 (agent C)
+        self.assertIn('PASS NDIS round 33 member driver service key', result.stdout)   # round 33 (agent C, lead item 1)
         # Round 30 (ANS stage (b)): a protocol package's own configuration views and wrapper.
         self.assertIn('PASS NDIS round 30 component views', result.stdout)
         self.assertIn('PASS NDIS round 31 component configuration', result.stdout)

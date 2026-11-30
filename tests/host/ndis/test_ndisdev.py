@@ -25,6 +25,20 @@ class NdisDeviceWin32Tests(unittest.TestCase):
         # fx-ndis round 32: overlapped handles, CancelIo/CancelIoEx, NTSTATUS results.
         self.assertIn('PASS fx-ndis round 32 kernel32 overlapped control I/O', result.stdout)
 
+    def test_terminated_thread_ends_wait(self):
+        """fx-ndis round 33: the production call-108 wait (control_syscall.c) ends at once for a thread
+        terminated alone (TerminateThread), not at a one-second re-check; signals do not end it."""
+        OUT.mkdir(parents=True, exist_ok=True)
+        binary = OUT / 'control_wait'
+        subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                        '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                        '-I.', '-Isrc/kernel/include', 'tests/host/ndis/r33g_control_wait_test.c',
+                        '-o', str(binary)], cwd=ROOT, check=True)
+        result = subprocess.run([binary], cwd=ROOT, capture_output=True, text=True, timeout=60,
+                                env=dict(os.environ, ASAN_OPTIONS='detect_leaks=1'))
+        self.assertEqual(result.returncode, 0, result.stdout[-4000:] + result.stderr[-4000:])
+        self.assertIn('PASS round 33 control wait', result.stdout)
+
 
 if __name__ == '__main__':
     unittest.main()

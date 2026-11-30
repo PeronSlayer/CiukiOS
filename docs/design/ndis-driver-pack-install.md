@@ -3597,3 +3597,617 @@ base manifest per session; `sysvc_drivers.c` applies one package per transaction
   verified or a folder that cannot be made, an older caller without the seam; the paged choice over seven adapters
   and "All adapters"; `dp_extract_installed` on the host file system (verified copy, existing name, bad index,
   relative store, unsafe names, a changed hash leaves nothing, a traversal package name).
+
+## Round 33: a network component leaves before its files are deleted; the restart Windows asks for
+
+Lead decisions 2 and 7 of round 33. The installed worker's side is summarised in
+[the user host](ndis-user-host.md), "Round 33: a component released by a package transaction".
+
+### The order Windows uses (decision 2)
+
+Sources read:
+
+* Microsoft, "Removing Network Components" (windows-driver-docs `network/removing-network-components.md`,
+  copy `build/codex/r32/d/removing-network-components.md`): the network configuration subsystem creates the
+  notify object, calls `INetCfgComponentSetup::Removing` ("performs cleanup operations to prepare for the
+  component's removal"), then `INetCfgComponentControl::ApplyRegistryChanges` ("to remove information about the
+  network component from the registry").
+* Microsoft, "Removing a NIC" (`network/removing-a-nic.md`, copy `build/codex/r32/d/removing-a-nic.md`): NDIS
+  calls `ProtocolUnbindAdapter(Ex)` of every bound protocol before the miniport is halted.
+* Microsoft, "INF DelService Directive" (`install/inf-delservice-directive.md`, copy
+  `build/codex/r33/a/ms-inf-delservice-directive.md`): flag `0x00000200` (SPSVCINST_STOPSERVICE) "Stop the
+  service before deleting it." A network component's INF remove section stops its service (its driver's
+  `DriverUnload`, after NDIS 5's `ProtocolUnload`: round 32 decision 4) before deleting it and its files.
+* Microsoft, "DIF_REMOVE" (`install/dif-remove.md`, copy `ms-dif-remove.md`): the default handler is
+  `SetupDiRemoveDevice`; co-installers delete their registry information in post-processing only after the
+  removal succeeded.
+* ReactOS 0.4.15 (copies in `build/codex/r33/a/`): `dll/win32/netcfgx/netcfg_iface.c` `INetCfg_fnApply` only
+  applies registry changes per class (`ApplyOrCancelChanges`; `ApplyPnpChanges` is commented out) and
+  implements no component removal; `dll/win32/setupapi/stubs.c` `SetupDiRemoveDevice` is a stub
+  (ERROR_CALL_NOT_IMPLEMENTED); `install.c` `SetupInstallServicesFromInfSectionExW` leaves
+  SPSVCINST_STOPSERVICE as a FIXME and has no DelService. ReactOS therefore gives no order to follow; the
+  Microsoft pages above are the source.
+* Windows 98 Resource Kit (`build/rskt`, read-only): Windows 98's own network components are static VxDs; their
+  removal ends with "Click OK, and then restart your computer when you are prompted" (`wrkc09_9.htm`, removing
+  Client for NetWare Networks). The lead's round-32 decision (NDIS 5 hot binding) supersedes that restart for
+  NDIS 4/5 components that can unload; the restart stays where the driver cannot unload (decision 7).
+
+The order implemented: unbind (ProtocolUnbindAdapter per binding, the IM's virtual miniports halted),
+ProtocolUnload, DriverUnload (deferred while a device object of the driver is referenced, ReactOS
+`IopUnloadDriver`), the DllUnload walk and the image unload — round 32's removal, unchanged — then the INF's
+remove effects: the package folder detached, DelFiles/DelReg/DelService, the commit.
+
+### Where the release runs in the SYSTEM transaction
+
+`struct sysvc_pack_ops` (`src/kernel/fs/sysvc.h`) gains the optional `release(ctx, leaving, arriving, keep,
+kctx)`; `sysvc_drivers.c` `component_release` calls it only when the leaving or arriving package is a network
+component (`ndp_root_kind`):
+
+* direct path (`sysvc_pack_install`, replacing update or fresh install; `sysvc_pack_remove`): after the
+  preparation (`pack_files_prepare`; nothing durable has changed) and before `journal_begin`;
+* registry path (`sysvc_pack_live` NDS_APPLY): after BEGIN (SEAL) and the APPLY checks
+  (`live_eligible`, `snapshot_current`, the directory verifications) and before any APPLY mutation (ownership
+  publication, the old folder detached, `pack_files_apply`).
+
+Results: 0; `SYSVC_PACK_RESTART` (an image of the leaving or arriving package stays held by device objects:
+the change completes after a restart, NETCFG_S_REBOOT; the reason says so); <0 refuses the transaction before
+any change (direct path: staging cleaned, prepared journal cleared; registry path: the APPLY fails like a
+`live_eligible` refusal and the BEGIN rolls back at recovery).
+
+The release is runtime state only. A transaction that fails or rolls back after it leaves the package
+installed: `ndis_installed_release_end` (called by the call-99 adapter after every direct transaction, after a
+failed APPLY/COMMIT, after FINISH, CLOSE and registry recovery) schedules the hosts' comparison of their
+components with the installed packages, which loads it again (round 32 hot binding), as Windows' binding
+engine rebinds a component whose removal did not complete. After a crash between the release and COMMIT the
+journal decides at the next start (rollback: the package loads with its host; forward: it is gone); nothing
+of the release needs recovering. The old post-commit removal (the rescan finding a component whose package is
+gone) stays as the fallback for a host that started during the transaction or a kernel without the release.
+
+While a release is active the worker does not compare components with the installed packages (the store is
+the transaction's and the leaving package is still listed; a comparison then would read an empty catalogue);
+the hold ends with the transaction, bounded at 120 s if a broker dies between APPLY and FINISH.
+
+### The leaving component's written values
+
+NdisWriteConfiguration values live, on Windows, in the component's service key, so they survive the stop. The
+transaction holds the store while the component leaves, so its final persist (`persist_part`) would be
+refused (-EBUSY). The removal step instead encodes its newer part record (`release_record`) and the waiting
+transaction receives it through `keep`: it is written to the leaving package's own `config.ndp` (kept if the
+transaction rolls back) and, for an update, bound to the arriving seal and staged as its `config.ndp`
+(round 22 decision 4). On the registry path the ownership binding re-seals the staged record after staging;
+`stage_config_rebind` now binds the staged `config.ndp` to that final seal (this also corrects round 22's carry
+on the registry path, which kept the pre-binding seal).
+
+### Decision 7: the restart Windows asks for
+
+A component reinstalled while its earlier image of the same module name is still held by device objects
+(round 32 agent G) cannot load: phase 6 (`installed.c`, decision 7), not retried until its package changes or
+its host restarts, as accepted. The kernel keeps the driver images owed a restart (by SHA-256: the record's
+seal changes with its ownership binding, the image does not) and answers the all-zero-device
+`NET_QUERY_DRIVER_PACK` with `busy = CIUKI_DRIVER_PACK_BUSY_RESTART` (2) for them, until the component loads
+again.
+
+User-visible behaviour, from the owner's Windows 98 SE media (Italian; strings parsed from the resource
+tables, `build/codex/r33/a/win98/`):
+
+* After the change, Windows' RestartDialog: `shell32.dll` string 4272 "Modifica delle impostazioni di sistema"
+  (English Windows: "System Settings Change") and 4274 "%1Riavviare il computer per rendere effettive le nuove
+  impostazioni.\n\nRiavviare il computer ora?" ("You must restart your computer before the new settings will
+  take effect.\n\nDo you want to restart your computer now?"), Yes/No. Yes sends the new desktop settings
+  request `DESK_SETTINGS_RESTART` (14), which begins the shell's restart session as ExitWindowsEx(EWX_REBOOT)
+  does (programs are asked first, G3); No keeps the change pending.
+* Device Manager, a virtual adapter whose intermediate driver waits for the restart: "(problem code 14)" on its
+  row and Windows 98's General text for code 14, `sysdm.cpl` string 919 "La periferica non può funzionare
+  correttamente se non si riavvia il sistema%s\n\nPer riavviare il sistema adesso, fare clic su Riavvia il
+  sistema." with the Restart Computer button (string 2073 "&Riavvia il computer"); Microsoft "Code 14 -
+  CM_PROB_NEED_RESTART" (`install/cm-prob-need-restart.md`, copy `ms-cm-prob-need-restart.md`): "This device
+  cannot work properly until you restart your computer. (Code 14)" / "To restart your computer now, click
+  Restart Computer." The Italian text names the button "Riavvia il computer" (the button's own string) instead
+  of 919's "Riavvia il sistema", so the instruction matches the button shown.
+
+### Interfaces and numbers
+
+* `abi.h`: `CIUKI_DRIVER_PACK_BUSY_RESTART 2u` (a value of the existing `busy` field for the all-zero device;
+  no layout change). Row in `tests/host/abi_layout_test.c`.
+* Desktop settings request `DESK_SETTINGS_RESTART 14u` (`apps/desktop/settings_catalog.h`, next after 13
+  SHELLSTATE; Control Panel only), static assert in `abi_layout_test.c`.
+* No syscall or message number.
+
+### Runtime runs to name
+
+* `ndis-protocol-remove-order`: remove an IM protocol (Intel ANS) from the Network panel while it runs. Expected
+  serial order: `[ndis] package <p> leaves 1 running component(s) before its files are deleted`, the unbind /
+  ProtocolUnload / DriverUnload lines, `[sysvc] driver pack release leaving=<p> arriving=- result=0`, then the
+  file and commit lines; no ProtocolUnload after the commit.
+* `ndis-protocol-update-values`: write a value through the protocol (NdisWriteConfiguration), update its package
+  within a second; the new package's `config.ndp` holds it.
+* `ndis-protocol-held-restart`: hold the IM's control device open (round 31 tool), remove and reinstall the
+  protocol: the System Settings Change prompt appears; Device Manager shows its virtual adapters with code 14;
+  Yes restarts through the shell; after the restart the protocol runs.
+
+## Round 33: removal order, driver selection on a devnode, child bus drivers replaced in place
+
+Lead decisions of round 33, item 3 (device tree), and the round-32 remaining item on the deferred
+`NdisIMQueueMiniportCallback` path. Code: `src/kernel/ndis/bus.c/.h` (PnP manager model),
+`src/kernel/ndis/installed.c` (the installed worker), `src/kernel/ndis/native_ndis.c/.h` (held-image hand-over).
+
+### Sources read
+
+Microsoft WDK documentation (MicrosoftDocs/windows-driver-docs, branch `staging`, fetched into
+`build/codex/r33/b/`):
+
+* "Handling an IRP_MN_QUERY_REMOVE_DEVICE Request"
+  (https://learn.microsoft.com/windows-hardware/drivers/kernel/handling-an-irp-mn-query-remove-device-request):
+  before sending the IRP to a device's drivers the PnP manager notifies registrants "on the device, on one of the
+  device's descendants ... or on one of the device's removal relations", then "Sends IRP_MN_QUERY_REMOVE_DEVICE IRPs
+  to the drivers for the device's descendants"; "If all of the above steps succeed, the PnP manager sends the
+  IRP_MN_QUERY_REMOVE_DEVICE to the drivers for the device."
+* "Handling an IRP_MN_REMOVE_DEVICE Request": "Sends IRP_MN_REMOVE_DEVICE requests to the device's children, if any"
+  before the device; "The PnP manager coordinates the removal of the additional device objects from the top level
+  down to the root-device level."
+* "Handling an IRP_MN_CANCEL_REMOVE_DEVICE Request": "In addition to sending an IRP_MN_CANCEL_REMOVE_DEVICE to a
+  device, the PnP manager sends the IRP to the device's removal relations, if any. The PnP manager also sends a
+  cancel-remove IRP to the device's children."
+* "IRP_MN_CANCEL_REMOVE_DEVICE": the device "may not be in the remove-pending state, because, for example, the driver
+  failed the previous IRP_MN_QUERY_REMOVE_DEVICE" (the vetoing device gets the cancel too); within a stack the parent
+  bus driver handles it first.
+* "IRP_MN_QUERY_DEVICE_RELATIONS", RemovalRelations: queried "before it removes a device's drivers"; "Do not report
+  the PDOs of children of the device; the PnP manager already requests the removal of child devices before removing a
+  device"; "The order in which removal relations are removed is undefined."
+* "IRP_MN_QUERY_REMOVE_DEVICE", "Understanding When Remove IRPs Are Issued" (3: a reenumerated device is reinstated
+  through AddDevice and IRP_MN_START_DEVICE; the IRP is also sent "when a user requests to update driver(s)"),
+  "Removing a Device in a Function Driver", "Removing a Device in a Bus Driver", "State Transitions for PnP Devices".
+* "Overview of the Driver Package Selection Process"
+  (https://learn.microsoft.com/windows-hardware/drivers/install/overview-of-the-driver-selection-process), section
+  "How Windows Selects Driver Packages": lowest rank; "For driver package matches that have equal rank, Windows
+  selects the driver package that has the most recent date"; then "the highest version"; "For driver packages that
+  have equal rank, date, and version, Windows can select any driver package." Also "How Windows Ranks Driver
+  Packages" (rank = signature + feature + identifier score), "Identifier Score", "INF DriverVer Directive"
+  (mm/dd/yyyy or mm-dd-yyyy, w.x.y.z each below 65535).
+
+ReactOS 0.4.15 (`build/codex/r25/reactos/ntoskrnl_io_pnpmgr_devaction.c`, and fetched into `build/codex/r33/b/`
+`reactos_setupapi_driver.c`, `reactos_setupapi_devinst.c`):
+
+* `IopPrepareDeviceForRemoval`: NOT_DISABLEABLE refuses ("Removal not allowed"); the device's own QUERY_REMOVE; its
+  RemovalRelations and `IopQueryRemoveDeviceRelations`; then `IopQueryRemoveChildDevices` (children prepared after
+  the device); on success `IopSendRemoveDeviceRelations` then `IopSendRemoveChildDevices`, and `IopRemoveDevice`
+  sends the device's own REMOVE last. `IopCancelPrepareDeviceForRemoval` cancels the device, then its relations.
+  ReactOS states in `IopRemoveDevice` that this all-in-one implementation "is completely wrong" (no removal worker
+  or state transitions), and it queries children after their parent, the opposite of Microsoft's text.
+* `AddKnownDriverToList` inserts a driver before the first one with a higher rank or the same rank and an older
+  date, after its equals; `SetupDiSelectBestCompatDrv` takes the first entry ("Drivers are sorted by rank in the
+  driver list, so the first driver in the list is the best one"). ReactOS does not compare versions.
+
+Windows 98 Resource Kit (`build/rskt/wrkc28_2.htm`): "Windows 98 then searches all available media for the driver
+that best matches the device" — no tie rule is stated.
+
+### Decision 3a: the removal order
+
+Recorded order (Microsoft's documented order where it states one; ReactOS's where Microsoft leaves it open):
+
+1. QUERY_REMOVE: every devnode of the removal after its descendants (post-order; the function's bus device last in a
+   whole-tree removal). This is Microsoft's order, so rounds 25-32's children-first query is kept. ReactOS queries
+   the parent first; its own comment calls that implementation wrong, and Microsoft's text is the primary source.
+2. RemovalRelations of each device right after its own QUERY_REMOVE succeeds (ReactOS), then QUERY_REMOVE to each
+   relation that is not already part of the removal. A relation that names a devnode of the removal, the function's
+   device, or a relation another device reported keeps a single entry (its extra reference is released). Microsoft
+   does not place relations relative to the device ("undefined").
+3. A veto: IRP_MN_CANCEL_REMOVE_DEVICE goes to every device queried, including the one that failed, in the reverse of
+   the query order. The vetoing device comes first, then the devices queried before it, so a device is cancelled
+   before its removal relations and its descendants. This matches Microsoft's listing (device, removal relations,
+   children), the cancel IRP's in-stack order (parent bus driver first) and "Device Tree" (a bus device is configured
+   before its children). Rounds 25-32 cancelled in query order; that changed this round.
+4. REMOVE: in the removal order; each device's removal relations just before the device itself, every relation's
+   reference released.
+5. A gone (surprise-removed) devnode gets no QUERY_REMOVE, CANCEL or relation query (round 28 unchanged). An in-place
+   removal (3c) refuses a NOT_DISABLEABLE device without sending it an IRP (ReactOS "Removal not allowed").
+   Whole-host stops keep their round-28 behaviour.
+
+Implementation: `struct ndis_bus_target` (bus.h), one list per removal in query order, grown with ops.alloc. It is
+released at the end and by `ndis_bus_release`, and kept across starts like the child table. Relations are not
+followed transitively (a relation's own relations and children are not queried), as the round-28 queued removal does
+and as ReactOS's `IopQueryRemoveDeviceRelations` would only through devnodes. The round-28 queued removal after a
+post-start problem already had this order (device, relations; cancel relations then device; remove relations then
+device) and is unchanged.
+
+### Decision 3b: one devnode, a network package and a bus package
+
+The round-32 rule gave code 28 to both packages on an exact identifier-score tie. Now the match follows Windows'
+selection (`ndis_bus_better`):
+
+1. The lowest rank wins. The rank is the identifier score (`ndis_bus_id_score`). CiukiOS packages carry no signature
+   or feature score, so those parts are equal.
+2. On equal rank, the most recent DriverVer date wins.
+3. On equal rank and date, the highest DriverVer version wins.
+4. On a full tie ("Windows can select any driver package") the network package keeps the devnode. It is the first
+   candidate of the devnode's list, and SetupAPI keeps the earlier of two equal drivers (ReactOS
+   `AddKnownDriverToList` and `SetupDiSelectBestCompatDrv`). Among bus packages, the one registered first wins.
+
+An undated package (no DriverVer, or an invalid date) ranks after every dated one with the same rank. DriverVer
+comes from `struct ndp_manifest.driver_version`, already recorded by the importer, so there is no format change. It
+is parsed by `ndis_bus_driver_ver` ("mm/dd/yyyy" or "mm-dd-yyyy", optional ",w.x.y.z", blanks allowed).
+`installed.c` passes the network package's value through `ndis_bus_net_dated` and each bus package's through
+`ndis_bus_driver_dated`, both at start and for hot-loaded packages. The same rule now chooses between two bus
+packages for one devnode (`driver_for`). Code 28 for both is gone.
+
+The same selection applies to the PCI function itself. When both a miniport package and a bus package are
+installed for one function, `installed.c lookup` used to start neither ("a miniport and a bus package are both
+installed; neither starts"). It now picks one: the better `ndp_id_rank` (larger is better there), then the newer
+date, then the higher version, and the miniport package on a full tie. The selection is logged.
+`ndis_bus_better` and `ndis_bus_driver_ver` are static inlines in `bus.h`, so `installed.c` uses them without
+linking bus.c.
+
+### Decision 3c: a running child bus driver replaced (or removed) in place
+
+Windows changes one device's driver by removing that device's stack alone (QUERY_REMOVE/REMOVE are sent "when a user
+requests to update driver(s)"). It then reinstates the device with the new driver through AddDevice and START.
+Implementation:
+
+* `ndis_bus_devnode_remove(b,k)`: the orderly removal above, limited to devnode k's subtree, with the rest of the tree
+  running. k keeps its devnode (its PDO belongs to its parent bus) with no stack, driver, resources, problem or
+  children. Its descendants' devnodes go with their stacks. Results: 1 removed, -EBUSY vetoed, -EXDEV when a removal
+  relation lies outside the subtree (after the cancels; a wider removal is needed).
+* `ndis_bus_host_driver_remove(h,d)`: the child-bus driver d leaves every devnode it drives, one subtree at a time,
+  then becomes `NDIS_BUS_DRIVER_RETIRED`: no devnode matches it, and bus.c never calls its DriverUnload. A devnode
+  whose DriverEntry failed (no stack) is freed at once. A veto keeps the driver on the devnodes still on it, each
+  marked CM_PROB_NEED_RESTART (code 14), the restart Windows asks for. The running network child in one of the subtrees is halted and bound again in the same host: see "Round 33 follow-up" below, which replaces this round's first host-restart fallback.
+* `installed.c child_buses_hot`: a loaded devnode bus package that is no longer installed (removed, or replaced: a
+  different seal) leaves first through `ndis_bus_host_driver_remove` (phase 1). Its DriverUnload (DRIVER_OBJECT+0x34)
+  and image are handed to the held-image release, `ndis_native_driver_release` (round 32 agent G's mechanism):
+  DriverUnload once none of its devices is referenced, then the DllUnload walk and the image after its last device
+  object. The worker waits for that release (phase 2, at most 5 s). Then the new package hot-loads and the walk gives
+  it the devnode (DriverEntry, AddDevice, START, BusRelations).
+* A driver without DriverUnload stays loaded (ReactOS `IopUnloadDriver`). The same applies to an image that device
+  objects keep. If a new image with the same name cannot load because of this, its devnodes get code 14.
+* Device Manager shows the devnode through `child_record` unchanged: a driver row while driven, code 28 after a
+  removal in place, code 14 when a restart is needed.
+* Busy rule: `ndis_installed_devnode_busy` no longer refuses an install because the devnode is driven. It is busy
+  only while a replacement is in progress, while a walk or re-enumeration runs, or while the control path is busy. A
+  host running a bus without a network function (`NDIS_ACT_BUS`) now also changes devnode packages in place, from its
+  service loop, instead of restarting.
+* After a veto, or when a restart is due, the replacement state stays in phase 3 and nothing more changes until the
+  host starts again. `child_buses`, called from the start's `lookup`, clears it.
+* A host stop during an in-place removal first lets the subtree removal finish (`native_ndis.c` UNLOAD_BUS polls
+  `ndis_bus_host_service`; each IRP keeps its bound). Only then does the whole-tree removal begin.
+
+### Remaining item: NdisIMQueueMiniportCallback's deferred path for module code
+
+`ndis_nt_deferred_call` checks `ntimage_executable(host image, routine)`. Since round 32, `native.c` always gives the
+host image the host's module set, including images loaded later into the running host. `ntimage_executable` then
+accepts the code of any module (`ntimage.c`: "Executable code of this image or of an export driver in its module
+set"). So the deferred path already serves an intermediate driver loaded as a module, and no code change is needed.
+The test `r33b_deferred.inc` shows it: a module routine is refused without the module set and queued at
+DISPATCH_LEVEL (NDIS_STATUS_PENDING) with it. The held-image check (`ndis_nt_pending_in`, "queued miniport
+callback") keeps that module loaded while the callback is queued.
+
+### Runtime runs to name
+
+* `ndis-bus-removal-order-runtime`: a bus driver whose devnode reports a removal relation; the serial log shows the
+  QUERY_REMOVE/RemovalRelations/REMOVE sequence and, with a veto, CANCEL_REMOVE in reverse order. No pack driver
+  reports removal relations; this needs a test driver.
+* `ndis-devnode-driver-update-runtime`: a devnode bus package replaced in Device Manager while a sibling network
+  child runs. Expected: "bus driver ... leaves devnode ... in place", then the old DriverUnload and "held driver image
+  was unloaded", then "bus driver ... loaded into the running host", with the network adapter's traffic uninterrupted.
+* `ndis-devnode-driver-update-network-below`: the same with the network child below the devnode. Expected: "the
+  network device lies below the bus driver's devnode; the host restarts".
+* `ndis-devnode-selection-runtime`: a network package and a bus package naming one devnode ID with different
+  DriverVer dates. The newer one drives it.
+
+### Round 33 follow-up (lead, decision 3c: "restart that device alone")
+
+**The network child below a replaced devnode restarts alone, in the same host.** Before, the host restarted. Now
+the in-place removal queries the network child like any devnode; QUERY_REMOVE does not halt the miniport. Before the
+child's IRP_MN_REMOVE_DEVICE, the removal waits (`bus.net_halt_wanted`) while the installed worker halts the miniport
+in the running host. This is what NDIS does on that REMOVE: ReactOS 0.4.15 `drivers/network/ndis/ndis/miniport.c`
+`NdisIDispatchPnp` → `NdisIPnPRemoveDevice` → `NdisIPnPStopDevice` → MiniportHalt, after the protocols are unbound.
+
+* The halt reuses round 32 agent H's single-adapter halt (`admin_halted`, `ndis_mp_halt`): the protocols are
+  unbound first, and the adapter leaves the binding engine. The netif goes down with the reason
+  `child_device_restarting`. The wait is bounded by NDIS_BIND_PENDING_US plus 2 s; a halt that does not end stops
+  the host as a contained fault ("child-halt-hang").
+* Then `ndis_bus_net_halted` releases the wait: NDIS leaves the child's stack and the REMOVE goes on.
+* After the replacement the bus host is ENUMERATED with no child (`rebind`). Once the new driver's walk has ended,
+  `ndis_bus_host_rebind` and `ndis_bus_host_poll` select the child from the tree again, as at the host's start. Then
+  come NDIS's AddDevice (`ndis_bus_host_attach`, with Setup's registry values), IRP_MN_START_DEVICE with the child's
+  resources, and MiniportInitialize on the kept driver registration (`ndis_mp_readapt`). The netif comes back up.
+* No matching device, a failed START or a failed MiniportInitialize is the child's own problem, shown in Device
+  Manager. The function's bus driver, sibling devnodes and the host keep running.
+* Deviation, recorded: Windows also unloads the miniport driver after its last device and runs DriverEntry again for
+  the new device. Here the driver's registration stays in the host, as agent H's in-host restart keeps it, and
+  DriverEntry does not run again.
+* NDIS's QUERY_REMOVE protocol notification (NetEventQueryRemoveDevice, through which a protocol could veto) is not
+  modelled; the child's own stack answers QUERY_REMOVE.
+
+**A devnode whose stack a queued removal took gets the new driver.** This covers a child bus devnode that failed
+AddDevice (code 31) or START (code 10). It now keeps its devnode's PDO reference (`pdo_held`). When its bus package
+is replaced, the devnode is reset and the walk tries the new driver on it, as Windows does. The reference goes with
+the devnode: at a removal, or when the devnode disappears (DNF_DEVICE_GONE). The network child's queued removal is
+unchanged (round 28: its reference goes at once).
+
+**A host stop during a replacement.** `native_ndis.c` UNLOAD_BUS lets the in-place removal finish first; each of its
+IRPs keeps its bound. A host test now covers this (`r33b_native.inc`).
+
+Runtime run to name: `ndis-devnode-driver-update-network-below`. Expected log lines, in order: "the network device is
+removed with its parent bus device; its miniport halts", "bus driver ... leaves devnode ... in place", then the old
+bus driver's unload, then "bus driver ... loaded into the running host", then "the network device runs again on its
+new bus device". The host never restarts.
+
+## Round 33: components (lead decision 5): settings under their owner, the two-package transaction, Have Disk, list boxes
+
+### Sources
+
+* Microsoft, "INetCfgComponent::RaisePropertyUi" and "Displaying and Changing Properties": RaisePropertyUi creates the
+  notify object of the component it is called on; that object writes that component's settings.
+* ReactOS 0.4.15 `dll/win32/netcfgx/inetcfgcomp_iface.c` (`CreateNotificationObject`, `OpenParamKey`:
+  `Services\<bind name>\Parameters`, the component's own key) and `netcfg_iface.c` (`EnumClientServiceProtocol`).
+* Microsoft, "INetCfgClassSetup::SelectAndInstall": the Select dialog of the class; the selected component is installed
+  in the same write-locked INetCfg session and applied with it (INetCfg::Apply).
+* Microsoft, "SetupDiSelectDevice" / "DIF_SELECTDEVICE" (`DI_SHOWOEM`: the "Have Disk" button) and the Windows 98
+  Resource Kit, chapter 17 ("Installing Network Components": Network > Add > component type > Have Disk, "Install From
+  Disk", "Copy manufacturer's files from:", then the disk's own "Select Network Protocol" list; read in
+  `build/rskt`).
+* Windows 98 "Select Network Component Type" and "Select Network Protocol/Client/Service/adapters" dialogs: list boxes with
+  OK/Cancel (Add... and a Description box for the component type) (Resource Kit chapter 17 figures).
+
+### Settings recorded under their owner (5b)
+
+* `ncx_ops.owner` (`apps/ndhelper/netcfg.h/.c`): `component_property_ui` names the other component (its NetCfg
+  instance GUID) before creating its notify object and returns to the session's own component after releasing it,
+  for both NCRP_QUERY_PROPERTY_UI and NCRP_SHOW_PROPERTY_UI. `ndhelper.exe` (`n_owner`) sends it to the REGISTRY broker
+  as `W32R_CAPTURE_OWNER` (index 3 of `W32R_DRIVER_CAPTURE`, 16-byte GUID or none; `sdk/win32/include/w32/server.h`,
+  ABI row added).
+* The capture session (`apps/registry/driver_pack_capture.c`) keeps owner segments: at the switch it records the view's
+  net changes, at the switch back (or END) the objects whose state changed meanwhile are that component's (their latest
+  state). END now keeps the net changes, builds the run's record without the other component's changes (except below the
+  run's own private keys: device, service, event-log, binding and virtual-slot keys stay the run's), and reports the other
+  component's instance GUID in reply bytes 16-31 (zero: none). A second other component refuses END (`-EXDEV`).
+* EXECUTE splits the changes (`rb_ndp_capture_split`): the other component's package (its re-staged INF-only package,
+  the companion) receives what its object wrote and what lies below its own service, event-log, binding and slot keys;
+  over its installed configuration (the installed record's private values relative to its INF, as the round-32
+  reconfiguration view holds them) and with its captured global effects carried. Without that package
+  (`rb_ndp_capture_take`, an older caller) a run with another component's changes is refused (`-EXDEV`), so its
+  settings are never recorded under the wrong package.
+* The Control Panel (`apps/control/main.c`): `coinst_capture_ended` keeps the GUID; `companion_restage` finds the installed
+  component with that GUID (`dp_component_by_guid`) and re-stages it from its store copy (`dp_preview_installed`); the
+  EXECUTE upload carries it after the initiator's (`RB_NDP_COMPANION`, `companion_input`).
+
+### The two-package SYSTEM transaction
+
+* Upload (`sdk/private/registry_protocol.h`): mode-word bit `RB_NDP_COMPANION` (0x100); header words 16, 20, 24, 28 are
+  then the initiator's root length and the companion's manifest, sources and root lengths.
+* Kernel (`src/kernel/fs/sysvc_drivers.c`, private call 99, `sdk/private/ndis_store.h`): `NDS_COMPANION` (15) after an
+  installation's OPEN. With flags `NDS_OLD2` it finds and freezes the companion's installed record (`NDS_READ` which 3);
+  with flags 0 it stages the companion (`<package>.stage`, which 2), re-checking that the frozen record is unchanged.
+  Snapshot flags `NDS_NEXT2` (64), `NDS_OLD2` (128). The companion is a component package: the reconfiguration of an
+  installed one with exactly the same files and destinations (its owned-file record `files.ndp` and originals are
+  carried, verified byte-exact, into the stage at SEAL: the destination files stay owned and nothing on disk changes),
+  or a fresh one without file effects; any other companion is refused (`-EXDEV`) before any change.
+* Checkpoint NDJ2 (`apps/registry/driver_pack_checkpoint.c`, `sysvc_drivers.c checkpoint_selection`): version 2, words
+  44/48/52 the companion's staged and installed manifest lengths and its plan length; they follow the initiator's plan.
+  `NDS_CHECKPOINT_MAX`/`RB_NDP_CHECKPOINT_MAX` grow by two manifests and one plan. NDJ1 is read as before. BEGIN stays
+  version 3: the companion's identity is bound by the checkpoint hash BEGIN already carries.
+* REGISTRY participant (`apps/registry/driver_pack.c`): `rb_ndp_prepare_companion` prepares the companion's plan on a
+  detached view with the initiator's plan applied (its own owner; its installed ledger's user must be one the
+  participant holds), `rb_ndp_checkpoint_companion` adds it to the checkpoint, `rb_ndp_apply_checkpoint` replays: the
+  companion's plan undone, the initiator's forward or backward, then (forward) the companion's, so an object both change
+  (a shared parent key) replays correctly from any cut. Recovery at REGISTRY start uses it (`apps/registry/main.c`).
+* APPLY (`sysvc_pack_live`): after the initiator's ownership binding, the companion's (ledger from plan 2,
+  `bound2.ndp`, barriers `companion-ownership-prepared/-unlinked/-published`, its staged `config.ndp` re-bound to the new
+  seal); after the initiator's namespace switch, the companion's (`companion-previous-detached`, `companion-published`).
+  COMMIT checks both folders. Recovery (`journal_recover`, BEGIN v3 with NDJ2) loads both companion records from the
+  checkpoint and rolls the companion back or finishes it with the same decision (`companion-recovered-commit/-rollback`);
+  a stage left before BEGIN is found through `new2.ndp`.
+
+### Have Disk inside SelectAndInstall (5a)
+
+* `ndhelper.exe`'s Select dialog has Have Disk (button 3). It writes `havedisk.req` (`CiukiOS-HaveDisk 1`, the class) in
+  the private folder (temporary file, then MoveFile) and waits for `havedisk.ans` (no deadline: the Control Panel's
+  Cancel ends the helper). The answer holds the chosen component's I lines, or CANCEL, then END; a cancelled answer shows
+  the Select dialog again. With no prepared component the dialog asks whether to install one from a disk.
+* The Control Panel's worker (`driver_pack_coinst.c run_helper_in`, ops `wait_step`, `read_file`, `have_disk`) serves the
+  request between 50 ms wait steps; `main.c coinst_have_disk` wakes the window (`pack_havedisk_pending`), which stacks
+  "Install From Disk" and the location's "Select Network <class>" list on the progress dialog
+  (`driver_pack_ui.c havedisk_*`), previews the chosen model (`pack_preview_component`) and answers
+  (`pack_havedisk_answer`). The answer lines are `dp_havedisk_answer`: a protocol, client or service its own line (its
+  instance GUID, service and Parameters key), a virtual adapter one line per pre-assigned slot of the protocol that asked.
+  The chosen package becomes the transaction's companion (fresh: installed with the component that asked, in one
+  transaction).
+
+### List boxes (5c)
+
+`netc_choice.h` replaces round 32's paging: every choice of the Network panel is a list box in a dialog (form dialog,
+list control `CP_NETC_LIST`): "Select Network Component Type" (Client, Adapter, Protocol, Service with a Description
+line; Add...), the location's models ("Select Network Protocol", "Client", "Service", "adapters"; OK, then the preview
+with Install/Back/Cancel), Remove and Properties (every installed component), the bindings (`<component> -> <adapter>`
+for every adapter, then All adapters). A double click is OK. New IDs `CP_NETC_MODELS` 1466, `CP_NETC_LIST` 1467,
+`CP_NETC_HAVEDISK` 1468, `CP_NETC_HAVEMODELS` 1469 (`apps/control/control.h`).
+
+### Tests
+
+* `tests/host/ndis/registry_participant_test.c owner_capture` (required line "PASS fx-ndis round 33 settings recorded
+  under their owner"): segments, END's GUID, take refused, split with the wrong/no companion refused, the records (the
+  other component's Parameters and global value; the initiator's own key kept), over the installed configuration, the
+  records apply; two other components refuse END.
+* `tests/host/security/ndis_transaction.inc test_joined_ndis_companion` (required in `test_system_services.py`): the real
+  broker, call 99, FAT store and CRG hives: a NetTrans component with a DIRID 12 driver installed, then the miniport's
+  installation carrying it as companion, at 11 cuts (none, companion ownership, previous detached, published,
+  files-applied, apply-durable, commit-durable, recovered-commit, companion-recovered-commit, journal-retired), recovery,
+  both records or neither, the owned files carried, a fresh companion with file effects refused before any change.
+* `tests/host/ndis/netcfg_test.c owner_and_disk` (owner bracketing, Have Disk request/answer codec);
+  `coinstall_run_test.c have_disk_run` (served between wait steps, answer written, cancel) and `choice_list`;
+  `tests/host/desktop/device_manager_test.c netc_lists` (the list boxes through the real toolkit, four new pinned frames).
+* `tests/host/test_devices.py`: `-idirafter sdk/win32/include` for `voodoo_settings.inc`'s `w32/server.h` (the include
+  fix); `ndp_notify_helper` inline in `package.h` (the fixtures link `driver_pack_ui.c` without `package.c`); the full-tree
+  assertion corrected (round 27's "Other devices" row and round 31's reserved rows).
+
+## Round 33: the non-PCI device path (ISA PnP, ACPI/PnP BIOS, legacy ISA) and the Configuration Manager
+
+Lead decision 6 of round 33: open the non-PCI device path for NDIS (ISA PnP and legacy ISA network cards of
+Windows 98 class machines, and `smcirda.sys`'s `*SMCF010`), following the Windows 98 Configuration Manager model
+for resources.
+
+### Sources
+
+* Windows 98 Resource Kit (`build/rskt`): ch. 28 "Configuration Manager" (`wrkc28_6.htm`: enumerators report
+  devices and requirements, the I/O, memory, IRQ and DMA arbitrators allocate without conflict, the driver is told
+  the result); ch. 24 "Configuring Device Settings" (`wrkc24_3.htm`: legacy devices have fixed settings found by
+  Setup or Add New Hardware; Resources tab, "Use automatic settings", "Change Setting", basic configurations,
+  "Conflicting device list"); ch. 15 (`wrkc15_7.htm`: Resources tab of a network adapter, `#` current and `*`
+  conflicting values, "Specifying the Driver Type"); ch. 14 (`wrkc14_3.htm`: "To install a driver for a legacy
+  network adapter" through Add New Hardware); appendix C (`wrkappc_6.htm`: `[Logical Configuration]` sections,
+  "For each entry, Setup builds binary logical configuration records and adds these to the driver section of the
+  registry").
+* Microsoft "INF LogConfig directive"
+  (<https://learn.microsoft.com/windows-hardware/drivers/install/inf-logconfig-directive>, copy
+  `build/codex/r33/e/inf-logconfig-directive.md`): ConfigPriority values, IOConfig Type 1/Type 2 ranges, decode
+  masks 3ff/fff/ffff/0, attribute M, MemConfig attributes and the 4K default alignment, IRQConfig L/LS, DMAConfig
+  D/W/N/M; "the LogConfig directive under a DDInstall section is ignored for PnP devices".
+* Windows SDK `shared/cfg.h` (`LCPRI_*` values, `CM_PROB_*` codes; copy `build/codex/r33/e/winsdk_cfg.h`);
+  Microsoft "CM_Add_Empty_Log_Conf" (the priority names and order).
+* ReactOS 0.4.15: `drivers/bus/isapnp/pdo.c` (`IsaPdoQueryId`: device ID `ISAPNP\<card>[_DEV<LDN>]`, hardware IDs
+  that and `*<logical device>`, compatible `*<compatible ID>`, instance the serial number),
+  `drivers/bus/isapnp/isapnp.c` (CM descriptors of ISA PnP resources: `CM_RESOURCE_PORT_IO` with the 10- or
+  16-bit decode flag, latched exclusive interrupts, `CM_RESOURCE_DMA_8`, `CM_RESOURCE_MEMORY_24`, InterfaceType
+  `Isa`), `drivers/bus/acpi/buspdo.c` (`ACPI\<HID>`, `*<HID>`, compatible `ACPI\<CID>`, `*<CID>`),
+  `sdk/include/xdk/cmtypes.h` (`INTERFACE_TYPE`: Isa 1, PNPISABus 14; `CM_RESOURCE_*` flags),
+  `sdk/include/ddk/ndis.h` (`NdisInterfaceIsa = Isa`, `NdisInterfacePNPISABus`), `dll/win32/setupapi/install.c`
+  (LogConfig is a FIXME there: no ReactOS code to port; the Microsoft page is the specification). Copies in
+  `build/codex/r33/e/`.
+* Windows 98 SE INFs (`/home/peronslayer/Desktop/CiukiOS/build/win98se/inf`, owner's media, ignored input):
+  `netnovel.inf` (`[*pnp80D6.LogConfig]`, `HKR,Ndi\Install,ndis3,,"ne2000.ndis3"`), `netel5x9.inf`
+  (`ISAPNP\TCM5090`), SCSI INFs (`ISAPNP\ADP1522_DEV0001`), 52 network INFs with `resc` parameters
+  (`HKR,NDI\params\IOBaseAddress,resc,1,02,00,00,00`: 1 memory, 2 I/O, 3 DMA, 4 IRQ, the Windows 9x
+  `ResType_*` codes).
+* The owner's pack: `UIU/netX500.inf` (Cisco Aironet ISA, `ISAPNP\AWL2500`..`AWL4800`, `[ISA.LogConfig]`,
+  BusType 14/1), `Driver/D/A0500/IRDASMC.INF` (`*SMCF010`, Infrared class, BusType 14).
+
+### The Configuration Manager model (`src/kernel/ndis/isa_cm.c`, freestanding)
+
+* **Requirements.** A device's logical configurations: the INF's LogConfig sections (one basic configuration
+  each, `ConfigPriority` default NORMAL; FORCECONFIG as config-type makes it priority 0; BASICCONFIG and
+  OVERRIDECONFIG accepted), or an ISA PnP card's resource data (one configuration per dependent function, the
+  independent entries in each; priority good/acceptable/sub-optimal as DESIRED/NORMAL/SUBOPTIMAL), each entry one
+  resource with its alternatives. IOConfig Type 1 `start-end`, Type 2 `size@min-max[%align]` (max is the highest
+  ending address; the alignment is the align-mask's lowest set bit; no mask: any byte for I/O, 4K for memory),
+  decode masks 3ff (10-bit), fff (12-bit), ffff, 0 (positive), attribute M; MemConfig attributes R W C H F D (R
+  and W together: read/write); IRQConfig `[L|S|LS:]` numbers, IRQ 2 recorded as line 9 (the AT bus's IRQ2 pin);
+  DMAConfig `[D|W|N|M|A|B|F:]`, channel 4 (the cascade) refused. `PcCardConfig`/`MfCardConfig` are refused as
+  fx-cardbus's; any other key (Windows 98 SE `nettpro.inf` has a stray line of asterisks inside
+  `[*PNP8132.LogConfig]`) is ignored. Bounds: 16 configurations, 96 entries, 256 ranges per device (the Windows
+  98 SE network INFs need at most 9, 19 and 16, measured).
+* **Allocation** (`ndis_cm_allocate`), Windows 98's order: a forced configuration first (kept as set: it must
+  describe one of the device's configurations and be free, otherwise code 12, never silently moved); then the
+  boot configuration when nothing else holds it (its basic configuration named when it fits one); then the
+  basic configurations by priority (ties in INF order), DISABLED and IMPOSSIBLE skipped; in an entry the
+  alternatives in order, IRQ and DMA numbers ascending (the CM records them as masks, so the INF's listing order
+  is not kept, as in Windows' binary records). Conflicts: another owner's claim, or another entry of the same
+  configuration; a 10- or 12-bit decoder also conflicts through its aliases (every 0x400 or 0x1000 bytes up to
+  0xFFFF; two aliasing decoders meet when their ranges meet modulo the finer step); shareable IRQs share only
+  with shareable holders. The search is bounded (20,000 candidate steps). Results: code 12
+  `CM_PROB_NORMAL_CONFLICT` when nothing fits; code 6 `CM_PROB_BOOT_CONFIG_CONFLICT` when a device with only a
+  boot configuration (an ACPI node's `_CRS`) is held by another owner; code 27 `CM_PROB_NO_VALID_LOG_CONF` when an
+  installed legacy device's recorded LogConfig no longer parses.
+* **Resources tab** (`ndis_cm_value`): every possible value of an entry with its conflict flag (Windows 98 marks
+  it `*`; the current value is the assignment's, `#`).
+* **`resc` parameters** (`ndis_cm_resc_value`): NdisReadConfiguration of a Windows 98 `resc` parameter returns
+  the allocated value of that type (I/O and memory base, IRQ and DMA number).
+* **Resource lists** (`ndis_cm_resource_list`, `ndis_cm_partial_list`): one full descriptor, InterfaceType Isa,
+  bus 0, descriptors as ReactOS isapnp builds them; `pnp_resources.c` accepts them and translates line L to
+  vector 0x30+L at IRQL 27-L; the partial list is what NdisMQueryAdapterResources returns.
+* **Persistent record** (`ndis_cm_record_write/read`): "CKCM" v1, flags (FORCED), the device ID, the assignment,
+  an FNV-1a checksum over the whole record; any changed byte, wrong size or nonzero padding is refused. This is
+  the content Windows 98 keeps as the device's ForcedConfig.
+
+### Device identity (the IDs Windows' enumerators report)
+
+* ISA PnP: device ID `ISAPNP\<card ID>[_DEV<LDN 4 hex>]` (the suffix when the card has several logical
+  devices), hardware IDs that and `*<logical device ID>`, compatible IDs `*<compatible ID>`, instance the serial
+  number. ACPI: `ACPI\<HID>`, hardware `ACPI\<HID>`, `*<HID>`, compatible `ACPI\<CID>`, `*<CID>`. PnP BIOS:
+  `BIOS\*<ID>`, hardware `*<ID>`. Legacy: `ROOT\NET\<instance 4 digits>`, its hardware ID the chosen model's.
+* Ranking (`ndis_isa_id_rank`, Windows 98): a hardware-ID match above every compatible-ID match, earlier IDs
+  above later ones, case-insensitive; on `ndp_id_rank`'s scale (hardware matches above 16).
+* Package device record (`ndis_isa_device_key`, `package.h` `NDP_DEVICE_NONPCI`): bus 0x100 (above every PCI bus
+  number, so a PCI function never matches), slot the enumerator (1 ISA PnP, 2 ACPI, 3 PnP BIOS, 4 root);
+  ISA PnP: function the LDN, vendor/device the card ID compressed, sub_vendor/sub_device the serial number; ACPI
+  and PnP BIOS: function the firmware node, vendor/device the HID's EISA form (0xffff each otherwise); root:
+  function the instance. `ndp_device_valid` accepts these in the manifest validation (revision 0, function up
+  to 0xffff); `ndp_adapter_guid` keeps the 0x100 bus whole.
+* Attempt record (`ndis_isa_attempt_id`, `keyed_attempt.h` `KATTEMPT_ISAPNP`): `ndisp<LDN><serial>`,
+  `ndisa<node>`, `ndisb<node>`, `ndisr<instance>`, with the EISA vendor/product: keyed by the device's identity,
+  not a slot or an I/O address.
+
+### Kernel glue (`src/kernel/ndis/isa_kernel.c`)
+
+* Candidates (`ndis_isa_enumerate`): ISA PnP logical devices of the shared enumerator (a new read-only accessor
+  `audiomore_pnp_inventory_describe`, `isapnp_inventory.h`: card ID, serial, LDN, card's device count, IDs,
+  current resources, resource options with their dependent function and priority, whether a native network
+  client leases it); skipped when a native client leases it or when its current resources are another owner's
+  (audio, a native driver): native drivers keep priority. ACPI devices of the firmware inventory with resources
+  (`_CRS` as the boot configuration), skipped when another owner holds any of them (an SMC IrCC's SIR UART that
+  the COM driver owns). PnP BIOS node calls stay disabled in `src/kernel/acpi/inventory.c`, so no `BIOS\` device
+  is reported. Root (legacy) devices are kept across re-enumerations.
+* Allocation (`ndis_isa_allocate`) against the registry (`ndis_isa_registry_busy`: every live claim of another
+  owner; released and discovered entries do not count; quarantined ones do).
+* Claims (`ndis_isa_claim`): every resource claimed, then activated; a claim failure releases the CLAIMED ones
+  (no hardware touched), an activation failure quarantines all; `ndis_isa_quarantine` is the host's fault fence
+  for the claims.
+* Packages (`package_kernel.c` `ndis_package_nonpci`): the enabled, verified miniport packages on non-PCI devices;
+  `ndis_isa_roots_from_packages` creates `ROOT\NET\<n>` devices from them with the recorded LogConfig;
+  `ndis_isa_package_for` picks a candidate's package (its device record, then the best ID rank);
+  `ndis_isa_attempt_key`.
+
+### Importer (`apps/control/driver_pack.c`)
+
+* `dp_parse_nonpci_media`: a Net INF on a non-PCI device, its ID lists ranked as a bus child's (Windows'
+  identifier score); the package is the device's `NDP_KIND_MINIPORT`, named `<stem>-isa<slot>-<function>-<serial>`
+  (two identical ISA cards keep two packages); a bus INF there is refused. `dp_instance_id` gives the non-PCI
+  instance paths (`ISAPNP\EDI0216\00C0FFEE`, `ROOT\NET\0000`).
+* `dp_parse_root_media`: Add New Hardware's manual path; the user's manufacturer (the undecorated models section)
+  restricts the rows, as Windows 98's list does (Windows 98 SE `netnovel.inf` lists `*pnp80d6` under Novell and
+  Linksys: by ID alone that is ambiguous).
+* `LogConfig=` in the install section: each section checked with the CM's parser (`isa_cm.c`, linked into the
+  Control Panel by `apps/desktop/build_desktop.py`; programs built without it record the text unchecked, the
+  kernel checks it again) and recorded in the driver key as `HKR\LogConfig\<NNNN>`, a multi-string of its
+  `Key=Value` lines (the text of Windows' records, not their binary layout).
+* Windows 98's own network INFs: without a default `Ndi\Install` value, the `ndis3` driver-type install section
+  runs (RK ch. 15 "Specifying the Driver Type": the enhanced-mode NDIS driver), so `netnovel.inf` installs
+  `ne2000.sys`; a Windows 4 INF without `DriverVer` (Windows 98's own) is accepted with an empty version (NT INFs
+  still need it).
+
+### Measured
+
+* Windows 98 SE INFs: 336 INF files, 494 LogConfig sections referenced, all parsed and allocated alone, none
+  refused. Owner's pack: `UIU` 285 INFs, 89 sections, `Driver/D` 199 INFs, 55 sections, all parsed and
+  allocated, 24 PC Card override sections counted apart (fx-cardbus).
+* Windows 98 SE `netnovel.inf` "NE2000 Compatible" installs on `ROOT\NET\0001` (Novell chosen) with service
+  `ne2000` and its LogConfig recorded.
+
+### Not yet: the host for a non-PCI device
+
+The isolated host, the installed worker and
+the network interface are keyed on `struct pci_func` and on PCI INTx masking and bus-master disable for their
+containment. The exact interface needed, in the order it can be built:
+
+1. `struct ndis_native` (`native.h`): `bool nonpci; struct ndis_cm_assignment isa; struct ndis_isa_identity
+   isa_id;`. With `nonpci` set: the `pci` service answers 0 bytes (NdisReadPciSlotInformation on an Isa adapter;
+   HalGetBusData on a bus without configuration space returns 0); `ports` and `mmio` check the assignment's I/O
+   and memory ranges instead of BARs; `resources` returns `ndis_cm_partial_list`; `n->ndis.bus_number` 0 and the
+   `BusType`/`InterfaceType` keyword `Isa` (1) or `PNPISABus` (14); NdisReadConfiguration of a `resc` parameter
+   answers `ndis_cm_resc_value`; an assigned 8237 channel is the system-DMA channel round 32's `sysdma.c` serves.
+2. Interrupt containment without INTx: an ISA line is exclusive and latched (edge), so the host's mask step
+   (`n->hardware->mask`, `ndis_native_pci_intx_mask`) becomes the PIC line mask of the claimed line
+   (`irq_chain_remove` plus the line's mask in the IRQ layer) and the fence is `ndis_isa_quarantine` (no
+   bus-master disable exists for an ISA card; a bus-master ISA card's DMA channel is masked at the 8237).
+3. `installed.c`: `ndis_installed_start` also walks `ndis_isa_enumerate()` candidates with
+   `ndis_package_nonpci`/`ndis_isa_roots_from_packages`/`ndis_isa_package_for`, allocates (`ndis_isa_allocate`;
+   problem codes 6/12/27 shown, no start), claims with `ndis_isa_claim` instead of the BAR loop, keys the attempt
+   record with `ndis_isa_attempt_key`, and starts the same `start()` path without `ndis_native_pci_decode`.
+4. `netif_publish_external` and `pnp_place` take a device identity instead of `&n->pci` (the netif name of an ISA
+   adapter, ACPI placement of an ACPI node).
+5. Device Manager: non-PCI rows (`ciuki_device_record` from the candidate table, problem codes 6/12/27/14), the
+   Resources tab (`ndis_cm_value`: `#` current, `*` conflicting, "Use automatic settings", "Change Setting"), the
+   forced configuration stored as the device's CKCM record through the SYSTEM store, and the Add New Hardware
+   wizard's manual network-adapter path driving `dp_parse_root_media`. These need a new kernel call (the next free
+   number after 108 on main at that time; 107 stays reserved for fx-cardbus).
+6. ISA PnP activation of a configuration other than the boot one (the enumerator writes the logical device's
+   resource registers), and PnP BIOS node calls (disabled in `src/kernel/acpi/inventory.c`).

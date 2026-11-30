@@ -12,6 +12,17 @@
 #include "../../sdk/private/ndis_capture.h"
 #include "../../sdk/private/csidl_folders.h"
 #include "l10n.h"
+#include "../../src/kernel/ndis/isa_cm.h"   /* fx-ndis round 33 (agent E): LogConfig sections */
+#include "../../src/kernel/ndis/vxd.h"      /* fx-ndis round 33 (agent F): LE VxD adapter drivers */
+#include "../../src/kernel/ndis/ntimage.h"  /* fx-ndis round 33 (agent F): the host's export table */
+/* The Configuration Manager's parser (src/kernel/ndis/isa_cm.c), linked into
+ * the Control Panel (apps/desktop/build_desktop.py); a program built without
+ * it records LogConfig sections unchecked (the kernel checks them again). */
+void ndis_cm_requirements_init(struct ndis_cm_requirements *) __attribute__((weak));
+int ndis_cm_config_begin(struct ndis_cm_requirements *) __attribute__((weak));
+int ndis_cm_config_line(struct ndis_cm_requirements *,const char *,const char *,const char **) __attribute__((weak));
+int ndis_isa_root_identity(struct ndis_isa_identity *,const char *,unsigned) __attribute__((weak));
+int ndis_isa_device_key(const struct ndis_isa_identity *,uint32_t[8]) __attribute__((weak));
 #define DP_DOCS 8
 #define DP_LINE 4096
 /* Bound on distinct DelService names one installation may declare. */
@@ -72,6 +83,9 @@ struct parser {
      * models are ranked by Microsoft's identifier score against them and
      * the package is NDP_KIND_CHILD. bus: a bus driver's INF. */
     const char *child_hardware,*child_compatible;
+    /* fx-ndis round 33 (agent E): Add New Hardware's chosen manufacturer
+     * (its undecorated models section): only that table's rows match. */
+    const char *models_only;
     int bus;
     /* fx-ndis round 30 (Intel ANS stage (b)): a network component
      * installed by its component ID without a device, as
@@ -288,6 +302,20 @@ static int lookup(const struct document *d,const char *section,const char *key,c
 }
 static int value(const struct document *d,const char *section,const char *key,char *out,size_t cap)
 { return lookup(d,section,key,out,cap,1); }
+/* fx-ndis round 33 (agent E): a key=value row of the section exists. */
+static int key_present(const struct document *d,const char *section,const char *key)
+{
+    size_t want=strlen(key);
+    for(unsigned i=0;i<d->count;i++) if(equal(d->rows[i].section,section)) {
+        const char *line=d->rows[i].text,*eq=strchr(line,'=');if(!eq) continue;
+        while(*line==' ' || *line=='\t') line++;
+        const char *end=eq;while(end>line && (end[-1]==' ' || end[-1]=='\t')) end--;
+        if((size_t)(end-line)!=want) continue;
+        size_t j=0;while(j<want && lower((unsigned char)line[j])==lower((unsigned char)key[j])) j++;
+        if(j==want) return 1;
+    }
+    return 0;
+}
 static int string_value(const struct document *d,const char *section,const char *key,char *out,size_t cap)
 { return lookup(d,section,key,out,cap,0); }
 static void select_strings(struct document *d,const char *section)
@@ -632,6 +660,7 @@ static int select_model(struct parser *p,struct document *d,unsigned minor)
         if(count==1 || win98) { rank=0; if(copy(section,sizeof(section),parts[0])) return fail(p,_("Model section name too long.")); }
         for(int j=1;j<count && !win98;j++) { int r=os_rank(parts[j],minor); if(r>rank) { rank=r; if(snprintf(section,sizeof(section),"%s.%s",parts[0],parts[j])>=(int)sizeof(section)) return fail(p,_("Model section name too long.")); } }
         if(rank<0) continue;
+        if(p->models_only && !equal(parts[0],p->models_only)) continue;  /* round 33: the chosen manufacturer */
         for(unsigned j=0;j<d->count;j++) if(equal(d->rows[j].section,section)) {
             char *eq=strchr(d->rows[j].text,'=');if(!eq) return fail(p,_("Malformed model row."));
             if(oversized(d,eq+1) || ansi_text(d,eq+1,line,d->line)) return -EINVAL;
@@ -1448,6 +1477,7 @@ static int delservice(struct parser *p,char **v,int n)
     return 0;
 }
 static int walk(struct parser *,struct document *,const char *,const char *,int);
+static int logconfig(struct parser *,struct document *,char *);   /* fx-ndis round 33 (agent E) */
 static int service(struct parser *p,struct document *d,char **v,int n)
 {
     struct ndp_manifest *m=&p->plan->manifest; uint32_t flags;
@@ -1523,6 +1553,8 @@ static int walk(struct parser *p,struct document *d,const char *section,const ch
             for(int j=0;j<n;j++) if(copyfiles(p,d,v[j])) return -EINVAL;
         } else if(equal(key,"DelFiles") && mode==0) { /* l10n-ignore: INF keywords */
             for(int j=0;j<n;j++) if(delfiles(p,d,v[j])) return -EINVAL;
+        } else if(equal(key,"LogConfig") && mode==0) { /* l10n-ignore: INF keywords */
+            for(int j=0;j<n;j++) if(logconfig(p,d,v[j])) return -EINVAL;
         } else if(equal(key,"RenFiles") && mode==0) { /* l10n-ignore: INF keywords */
             for(int j=0;j<n;j++) if(renfiles(p,d,v[j])) return -EINVAL;
         } else if(equal(key,"UpdateInis") && mode==0) { /* l10n-ignore: INF keywords */
@@ -1578,6 +1610,48 @@ static int walk(struct parser *p,struct document *d,const char *section,const ch
     if(includes && !needs) return fail(p,_("Include without Needs is not an install permission."));
     p->depth--; return 0;
 }
+/* fx-ndis round 33 (agent E, lead decision 6): an install section's
+ * LogConfig directive (Microsoft "INF LogConfig directive"; Windows 98
+ * Resource Kit appendix C "[Logical Configuration] Sections": "For each
+ * entry, Setup builds binary logical configuration records and adds these
+ * to the driver section of the registry"). Each named section is checked
+ * with the Configuration Manager's own rules (src/kernel/ndis/isa_cm.c) and
+ * recorded in the driver key as HKR\LogConfig\<NNNN>, a multi-string of its
+ * "Key=Value" lines in INF order (the text of the records, not Windows'
+ * binary layout); the kernel's CM reads them for a non-PnP device. A PnP
+ * device's bus requirements win, as on Windows ("the LogConfig directive
+ * under a DDInstall section is ignored for PnP devices"). */
+static int logconfig(struct parser *p,struct document *d,char *name)
+{
+    name=trim(name);
+    if(!*name || !has_section(d,name)) return fail(p,_("Unresolved LogConfig section."));
+    struct ndp_build *b=&p->build;unsigned index=0;
+    for(unsigned i=0;i<b->count;i++)
+        if(b->values[i].type!=NDP_PRIVATE_KEY && ciuki_ndis_ansi_compare(b->values[i].key,"adapter/LogConfig",0)) index++; /* l10n-ignore: registry key names */
+    if(index>=NDIS_CM_CONFIGS) return fail(p,_("Too many LogConfig sections."));
+    static struct ndis_cm_requirements check;
+    bool checked=ndis_cm_requirements_init && ndis_cm_config_begin && ndis_cm_config_line;
+    if(checked) { ndis_cm_requirements_init(&check);ndis_cm_config_begin(&check); }
+    uint8_t *data=p->combined;uint32_t at=0;
+    for(unsigned i=0;i<d->count;i++) if(equal(d->rows[i].section,name)) {
+        const char *row=d->rows[i].text,*eq=strchr(row,'=');
+        if(!eq) continue;                                     /* a stray line, ignored as Windows ignores it */
+        char key[32],value[512];size_t kn=(size_t)(eq-row);
+        if(kn>=sizeof(key) || strlen(eq+1)>=sizeof(value)) return fail(p,_("Malformed LogConfig entry."));
+        memcpy(key,row,kn);key[kn]=0;strcpy(value,eq+1);
+        char *k=trim(key),*v=trim(value);const char *why=0;
+        if(checked && !ndis_cm_config_line(&check,k,v,&why)) return fail(p,_("Malformed LogConfig entry."));
+        if(why && !strcmp(why,"logconfig-key-ignored")) continue;
+        size_t line=strlen(k)+1+strlen(v)+1;
+        if(at+line+1>NDP_VALUE_MAX) return fail(p,_("Malformed LogConfig entry."));
+        at+=(uint32_t)snprintf((char *)data+at,NDP_VALUE_MAX-at,"%s=%s",k,v)+1u;
+    }
+    if(!at) return fail(p,_("Malformed LogConfig entry."));
+    data[at++]=0;
+    char number[8];snprintf(number,sizeof(number),"%04u",index);
+    int e=ndp_build_put(b,b->count,"adapter/LogConfig",number,NDP_MULTI_STRING,data,at); /* l10n-ignore: registry key names */
+    return e?build_failed(p,e):0;
+}
 static struct ndp_entry *find_param(struct ndp_build *b,const char *key,const char *name)
 {
     for(unsigned i=0;i<b->count;i++) {
@@ -1593,8 +1667,63 @@ static struct ndp_entry *find_param(struct ndp_build *b,const char *key,const ch
  * adapter's miniport. A PE miniport (.sys, the NDIS 3.1-5 binary format
  * Windows 98 shares with NT) runs in the isolated host like an NT one, so
  * the package's service is named after it (NT's AddService name: the
- * miniport's service key). An LE VxD miniport (.vxd/.386) is refused until
- * the LE loader exists. */
+ * miniport's service key). Round 33: an LE VxD (.vxd/.386) is read from the
+ * media and checked as the host would load it (win9x_vxd). */
+/* fx-ndis round 33: a Windows 98 adapter driver that is an LE VxD. The
+ * Windows 98 Resource Kit ("Overview of Network Adapters"): miniports are
+ * .sys files, binary-compatible with Windows NT; "other drivers have .vxd
+ * extensions" and, before NDIS 3.1, implement the whole MAC themselves (all
+ * 41 adapter VxDs of the Windows 98 SE media call NdisRegisterMac). The VxD
+ * installs when every service it reaches is one the isolated host serves
+ * (src/kernel/ndis/vxd.h vxd_check, the same decision the kernel's loader
+ * makes); otherwise the refusal names its kind and first missing service.
+ * Weak: a host-test binary built without le.c/vxd.c/exports.c keeps the
+ * plain refusal. */
+#pragma weak vxd_check
+#pragma weak ndis_exports
+#pragma weak ndis_export_find
+static void *vxd_take(void *ctx,uint32_t bytes) { (void)ctx;return malloc(bytes?bytes:1); }
+static void vxd_give(void *ctx,void *block,uint32_t bytes) { (void)ctx;(void)bytes;free(block); }
+static int vxd_served_here(void *ctx,const char *module,const char *symbol)
+{
+    (void)ctx;size_t count;const struct ndis_export *table=ndis_exports(&count);
+    const struct ndis_export *e=ndis_export_find(table,count,module,symbol,NDIS_NO_ORDINAL);
+    return e && e->implemented && e->kind==NDIS_FUNCTION;
+}
+static int win9x_vxd(struct parser *p,const char *name,int index)
+{
+    struct dp_plan *plan=p->plan;
+    if(!vxd_check || !ndis_exports || !ndis_export_find || index<0)
+        return fail(p,_("Windows 98 VxD (LE) miniports are not supported yet."));
+    uint8_t *data=NULL;size_t size=0;
+    int e=p->fetch(p->ctx,plan->source[index],&data,&size);
+    if(e && plan->cabinet[index][0]) { free(data);data=NULL;e=p->fetch(p->ctx,plan->cabinet[index],&data,&size); }
+    if(e || !data || !size || size>LE_IMAGE_MAX) {
+        free(data);
+        if(e==-ENOMEM) { p->oom=1;return -ENOMEM; }
+        snprintf(p->reason,160,_("The Windows 98 VxD (LE) network driver %.60s could not be read from the media."),name);
+        return -EINVAL;
+    }
+    const struct vxd_allocator heap={0,vxd_take,vxd_give};
+    struct vxd_census census;const char *why=NULL;
+    int ok=vxd_check(data,(uint32_t)size,vxd_served_here,NULL,&heap,&census,&why);
+    free(data);
+    if(!ok) {
+        if(why && !strcmp(why,"vxd-memory")) { p->oom=1;return -ENOMEM; }
+        snprintf(p->reason,160,_("%.60s is not a Windows 98 VxD (LE) driver CiukiOS can read (%.40s)."),name,why?why:"?");
+        return -EINVAL;
+    }
+    if(!census.missing) return 0;
+    const struct vxd_missing *first=&census.first[0];
+    char service[48];
+    if(first->name) snprintf(service,sizeof(service),"%.40s",first->name);
+    else snprintf(service,sizeof(service),"%04X:%04X",first->device,first->service);
+    if(census.ndis_mac)
+        snprintf(p->reason,160,_("%.40s is an NDIS 3 full MAC driver (VxD); CiukiOS runs NDIS miniports and lacks NdisRegisterMac and %u more of its services."),
+                 name,census.missing-1u);
+    else snprintf(p->reason,160,_("%.40s (VxD) needs %u VxD services CiukiOS does not provide, first %.40s."),name,census.missing,service);
+    return -EINVAL;
+}
 static int win9x_miniport(struct parser *p)
 {
     struct ndp_manifest *m=&p->plan->manifest;
@@ -1608,10 +1737,10 @@ static int win9x_miniport(struct parser *p)
     char *name=trim(file);
     if(strchr(name,',') || !ndp_component(name)) return fail(p,_("Windows 98 NDIS install must name exactly one miniport file."));
     const char *ext=strrchr(name,'.');
-    if(ext && (equal(ext,".vxd") || equal(ext,".386"))) return fail(p,_("Windows 98 VxD (LE) miniports are not supported yet."));
-    if(!ext || !equal(ext,".sys")) return fail(p,_("Service binary is not a .sys file."));
     int index=-1;
     for(unsigned i=0;i<m->file_count;i++) if(equal(ndp_destination_name(m,i),name)) index=(int)i;
+    if(ext && (equal(ext,".vxd") || equal(ext,".386"))) { int e=win9x_vxd(p,name,index);if(e) return e; }
+    else if(!ext || !equal(ext,".sys")) return fail(p,_("Service binary is not a .sys file."));
     if(index<0) return fail(p,_("The Windows 98 NDIS miniport is not copied by the package."));
     size_t stem=(size_t)(ext-name);
     if(stem>=sizeof(m->service)) return fail(p,_("Windows 98 NDIS miniport name too long."));
@@ -1630,7 +1759,24 @@ static int win9x_miniport(struct parser *p)
 static int ndi_install(struct parser *p,struct document *d)
 {
     const struct ndp_entry *v=find_param(&p->build,"adapter/Ndi\\Install",""); /* l10n-ignore: registry key names */
+    /* fx-ndis round 33 (agent E): Windows 98's own network INFs name one
+     * install section per driver type (netnovel.inf [ne2000.ndi.reg]:
+     * HKR,Ndi\Install,ndis3,,"ne2000.ndis3", and ndis2, odi); the adapter's
+     * Driver Type tab offers "Enhanced mode (32 bit and 16 bit) NDIS
+     * driver", "Real mode (16 bit) NDIS driver" and "Real mode (16 bit) ODI
+     * driver" (Resource Kit ch. 15, "Specifying the Driver Type"), the
+     * enhanced-mode NDIS 3 one being the protected-mode miniport. Without a
+     * default install value, that ndis3 section runs. A named section the
+     * INF does not define is skipped: Realtek's Windows 98/ME Netrtlx.inf
+     * names "rtl139.ndis5" without defining it, copies Rtnic.sys from its
+     * install section and installs on Windows 98. */
+    bool named=false;
+    if(!v && (v=find_param(&p->build,"adapter/Ndi\\Install","ndis3"))) named=true; /* l10n-ignore: registry key names */
     if(!v) return 0;
+    if(named && v->type==NDP_STRING && v->bytes && !v->data[v->bytes-1]) {
+        char probe[96];
+        if(!copy(probe,sizeof(probe),(const char *)v->data) && !has_section(d,trim(probe))) return 0;
+    }
     char section[96];
     if(v->type!=NDP_STRING || !v->bytes || v->data[v->bytes-1] || copy(section,sizeof(section),(const char *)v->data) || !*trim(section))
         return fail(p,_("Invalid Windows 98 network install section (Ndi\\Install)."));
@@ -2036,6 +2182,9 @@ static int component_check(struct parser *p,const struct ndp_manifest *m)
     }
     return 0;
 }
+/* fx-ndis round 33 (agent E): dp_parse_root_media's manufacturer, for the
+ * one parse it runs (the Control Panel installs one package at a time). */
+static const char *root_models;
 static int parse_once(struct dp_plan *plan,const char *inf,const struct ndp_device *device,unsigned minor,
                       uint32_t language,const char *media,int force_nt,const char *child_hardware,const char *child_compatible,
                       const char *component,dp_fetch fetch,void *ctx,char reason[160])
@@ -2045,6 +2194,7 @@ static int parse_once(struct dp_plan *plan,const char *inf,const struct ndp_devi
     struct parser *p=calloc(1,sizeof(*p)); if(!p) { snprintf(reason,160,"%s",_("Not enough memory for INF parser.")); return -ENOMEM; }
     p->plan=plan; p->fetch=fetch; p->ctx=ctx; p->reason=reason;p->force_nt=force_nt;p->dirid_refused=-1;
     p->child_hardware=child_hardware;p->child_compatible=child_compatible;p->component=component;
+    p->models_only=root_models;                                       /* round 33 (agent E): dp_parse_root_media */
     struct ndp_manifest *m=&plan->manifest; m->version=NDP_VERSION; m->size=sizeof(*m); m->device=*device;m->language=language;
     int result=-EINVAL; struct document *d=NULL;
     /* Round 17 (lead decision 1): the media folder, recorded for DIRID 1. */
@@ -2067,6 +2217,13 @@ static int parse_once(struct dp_plan *plan,const char *inf,const struct ndp_devi
             static const struct ndp_device none;
             if(!ndp_component_id(component) || memcmp(device,&none,sizeof(none)) ||
                snprintf(m->package,sizeof(m->package),"%s-%s",stem,id)>=(int)sizeof(m->package) || !ndp_component(m->package)) { fail(p,_("Unsafe package directory.")); goto done; }
+        } else if(ndp_device_nonpci(device)) {
+            /* Round 33 (agent E): a non-PCI device's package is named by its
+             * enumerator, node or logical device and card serial number
+             * (package.h ndp_device_valid), so two identical ISA cards keep
+             * two packages, as each Windows devnode has its own driver key. */
+            if(snprintf(m->package,sizeof(m->package),"%s-isa%x-%x-%04x%04x",stem,device->slot,device->function,device->sub_vendor,
+                        device->sub_device)>=(int)sizeof(m->package) || !ndp_component(m->package)) { fail(p,_("Unsafe package directory.")); goto done; }
         } else
         if(snprintf(m->package,sizeof(m->package),"%s-%02x-%02x-%x",stem,device->bus,device->slot,device->function)>=(int)sizeof(m->package) || !ndp_component(m->package)) { fail(p,_("Unsafe package directory.")); goto done; }
     }
@@ -2104,8 +2261,14 @@ static int parse_once(struct dp_plan *plan,const char *inf,const struct ndp_devi
     }
     if(!net && !component) { p->bus=1;p->force_nt=1; }
     p->win4=!equal(signature,"$Windows NT$"); /* l10n-ignore: INF keywords */
+    /* fx-ndis round 33 (agent E): DriverVer first appeared with Windows 98;
+     * Windows 4 INFs, Windows 98's own network INFs included (Windows 98 SE
+     * netnovel.inf), may have none and Windows 98 installs them (an empty
+     * version is recorded). An NT INF still needs it. */
+    char driver_ver_probe[8];int no_driver_ver=p->win4 && lookup(d,"Version","DriverVer",driver_ver_probe,sizeof(driver_ver_probe),0)<0 && /* l10n-ignore: INF keywords */
+        !key_present(d,"Version","DriverVer"); /* l10n-ignore: INF keywords */
     if(copy(m->inf,sizeof(m->inf),inf) || expanded_value(d,"Version","Provider",m->provider,sizeof(m->provider)) || /* l10n-ignore: INF keywords */
-       expanded_value(d,"Version","DriverVer",m->driver_version,sizeof(m->driver_version))) { /* l10n-ignore: INF keywords */
+       (!no_driver_ver && expanded_value(d,"Version","DriverVer",m->driver_version,sizeof(m->driver_version)))) { /* l10n-ignore: INF keywords */
         fail(p,_("Missing or oversized driver metadata."));
         /* Round 32: Windows 98's own component INFs carry no DriverVer
          * (Windows 98 SE netcli.inf, nettrans.inf); the reason that matters
@@ -2152,7 +2315,12 @@ static int parse_once(struct dp_plan *plan,const char *inf,const struct ndp_devi
      * ndp_child_bus); its folder adds the devnode ID's FNV-1a hash, as
      * each Windows devnode has its own driver key, so the bus packages of
      * two devnodes below one function never share a folder. */
-    m->tail.kind=component?(p->nettrans?NDP_KIND_PROTOCOL:NDP_KIND_VIRTUAL):p->bus?NDP_KIND_BUS:child_hardware?NDP_KIND_CHILD:NDP_KIND_MINIPORT;
+    /* Round 33 (agent E): on a non-PCI device the ID lists are the
+     * device's own (dp_parse_nonpci_media) and the package is its miniport;
+     * a bus driver INF there is not supported. */
+    if(ndp_device_nonpci(device) && (p->bus || component)) { fail(p,_("No model matches the child device's IDs."));goto done; }
+    m->tail.kind=component?(p->nettrans?NDP_KIND_PROTOCOL:NDP_KIND_VIRTUAL):p->bus?NDP_KIND_BUS:
+                 child_hardware && !ndp_device_nonpci(device)?NDP_KIND_CHILD:NDP_KIND_MINIPORT;
     if((m->tail.kind==NDP_KIND_CHILD || (child_hardware && p->bus)) && !ndp_child_id(m->hardware_id)) { fail(p,_("No model matches the child device's IDs."));goto done; }
     if(child_hardware && p->bus) {
         uint32_t hash=2166136261u;
@@ -2298,6 +2466,49 @@ int dp_parse_child_media(struct dp_plan *plan,const char *inf,const struct ndp_d
     }
     return parse_child(plan,inf,device,minor,language,media,flags,hardware,compatible,fetch,ctx,reason);
 }
+/* fx-ndis round 33 (agent E, lead decision 6): driver_pack.h. A non-PCI
+ * device's IDs: printable, no comma, at most two separators (ISAPNP\X,
+ * ACPI\X, *PNPxxxx, ROOT\NET\0000 forms), 4 KiB in all. */
+static int nonpci_list_valid(const char *list,int required)
+{
+    if(!list) return !required;
+    size_t total=0;unsigned count=0;
+    for(const char *at=list;*at;at+=strlen(at)+1,count++) {
+        size_t n=strlen(at);unsigned separators=0;total+=n+1;
+        if(total>4096 || n>=200 || at[0]=='\\' || at[n-1]=='\\') return 0;
+        for(size_t i=0;i<n;i++) { unsigned char c=(unsigned char)at[i];if(c<=0x20 || c>0x7e || c==',') return 0;if(c=='\\') separators++; }
+        if(separators>2) return 0;
+    }
+    return count || !required;
+}
+int dp_parse_nonpci_media(struct dp_plan *plan,const char *inf,const struct ndp_device *device,const char *hardware,const char *compatible,
+                          unsigned minor,uint32_t language,const char *media,unsigned flags,dp_fetch fetch,void *ctx,char reason[160])
+{
+    if(!ciuki_ansi_locale_page(language)) {
+        if(reason) snprintf(reason,160,"%s",_("Unsupported system locale for INF installation."));
+        return -EINVAL;
+    }
+    if(!ndp_device_nonpci(device) || !ndp_device_valid(device) || !nonpci_list_valid(hardware,1) || !nonpci_list_valid(compatible,0)) {
+        if(reason) snprintf(reason,160,"%s",_("No model matches the child device's IDs."));
+        return -EINVAL;
+    }
+    return parse_child(plan,inf,device,minor,language,media,flags,hardware,compatible,fetch,ctx,reason);
+}
+int dp_parse_root_media(struct dp_plan *plan,const char *inf,unsigned instance,const char *model_id,const char *manufacturer,
+                        unsigned minor,uint32_t language,const char *media,unsigned flags,dp_fetch fetch,void *ctx,char reason[160])
+{
+    struct ndis_isa_identity id;uint32_t key[8];struct ndp_device device;
+    if(!ndis_isa_root_identity || !ndis_isa_device_key ||                  /* the CM (isa_cm.c) not linked in */
+       !manufacturer || !*manufacturer || !ndis_isa_root_identity(&id,model_id,instance) || !ndis_isa_device_key(&id,key)) {
+        if(reason) snprintf(reason,160,"%s",_("No model matches the child device's IDs."));
+        return -EINVAL;
+    }
+    memcpy(&device,key,sizeof(device));
+    root_models=manufacturer;
+    int e=dp_parse_nonpci_media(plan,inf,&device,id.hardware_ids,NULL,minor,language,media,flags,fetch,ctx,reason);
+    root_models=NULL;
+    return e;
+}
 int dp_parse_media(struct dp_plan *plan,const char *inf,const struct ndp_device *device,unsigned minor,
                    uint32_t language,const char *media,unsigned flags,dp_fetch fetch,void *ctx,char reason[160])
 {
@@ -2350,6 +2561,20 @@ static int fetch_staged_inf(void *context,const char *name,uint8_t **out,size_t 
 void dp_instance_id(const struct ndp_device *d,char out[96])
 {
     uint8_t bus[32];char text[24];
+    /* Round 33 (agent E): a non-PCI device's instance path, as its
+     * enumerator names it (isa_cm.h): ISAPNP\<card>[_DEV<LDN>]\<serial>,
+     * ACPI\<HID>\<node>, BIOS\*<ID>\<node>, ROOT\NET\<instance>. */
+    if(ndp_device_nonpci(d)) {
+        char id[8]="";unsigned v=d->vendor;
+        if(d->vendor<=0x7fff && d->device<=0xffff) {
+            id[0]=(char)('A'-1+((v>>10)&31));id[1]=(char)('A'-1+((v>>5)&31));id[2]=(char)('A'-1+(v&31));snprintf(id+3,5,"%04X",d->device);
+        }
+        if(d->slot==1) snprintf(out,96,d->function?"ISAPNP\\%s_DEV%04X\\%04X%04X":"ISAPNP\\%s%.0u\\%04X%04X",id,d->function,d->sub_vendor,d->sub_device);
+        else if(d->slot==2) snprintf(out,96,"ACPI\\%s\\%u",id,d->function);
+        else if(d->slot==3) snprintf(out,96,"BIOS\\*%s\\%u",id,d->function);
+        else snprintf(out,96,"ROOT\\NET\\%04u",d->function);
+        return;
+    }
     snprintf(text,sizeof(text),"PCI bus %u",d->bus);sha256(text,strlen(text),bus);
     snprintf(out,96,"PCI\\VEN_%04X&DEV_%04X&SUBSYS_%04X%04X&REV_%02X\\3&%02X%02X%02X%02X&0&%02X",
              d->vendor,d->device,d->sub_device,d->sub_vendor,d->revision,bus[0],bus[1],bus[2],bus[3],(d->slot<<3)|d->function);

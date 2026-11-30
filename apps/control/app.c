@@ -2616,6 +2616,13 @@ static const char *product(struct cp_app *a, const struct ciuki_device_record *d
  * driver (System devices: the bus INF's System class). */
 static int child_kind(const struct ciuki_bus_child *ch)
 { return !(ch->flags & CIUKI_BUS_CHILD_DRIVER) ? 0 : ch->flags & CIUKI_BUS_CHILD_BUS ? 2 : 1; }
+/* fx-ndis round 33 (agent A, lead decision 7): a virtual adapter row's
+ * suffix: code 14 while its intermediate driver waits for a restart. */
+static const char *virtual_suffix(const struct cp_virtual_adapter *v, char *out, size_t cap)
+{
+    if (v->restart) { snprintf(out, cap, _(" (problem code %u)"), 14u); return out; }
+    return v->bound ? "" : _(" (not bound)");
+}
 /* One devnode row at depth (its name and problem, its class icon). */
 static void child_row(struct cp_app *a, unsigned h, unsigned c, unsigned depth)
 {
@@ -2700,9 +2707,9 @@ static void connection_rows(struct cp_app *a)
     }
     for (unsigned v = 0; v < a->virtual_count && a->tree_count < CP_TREE_MAX; v++) {
         unsigned n = a->tree_count++;
-        char name[384];
+        char name[384], suffix[48];
         ciuki_ansi_label_utf8(a->virtual_adapters[v].name, sizeof(a->virtual_adapters[v].name), name, sizeof(name));
-        snprintf(a->virtual_names[v], sizeof(a->virtual_names[v]), "%.140s%s", name, a->virtual_adapters[v].bound ? "" : _(" (not bound)"));
+        snprintf(a->virtual_names[v], sizeof(a->virtual_names[v]), "%.140s%s", name, virtual_suffix(&a->virtual_adapters[v], suffix, sizeof(suffix)));
         a->tree_items[n].text[0] = a->virtual_names[v]; a->tree_items[n].depth = 1;
         a->tree_items[n].icon16 = du_icon_argb(du_icon_name(class_icon(CIUKI_DEVICE_NETWORK)), 16);
         a->tree_device[n] = CP_TREE_VIRTUAL - (int)v;
@@ -2751,9 +2758,9 @@ void cp_tree_build(struct cp_app *a)
             it->children = 1;
             if (!it->expanded || a->tree_count >= CP_TREE_MAX) continue;
             unsigned n = a->tree_count++;
-            char name[384];
+            char name[384], suffix[48];
             ciuki_ansi_label_utf8(a->virtual_adapters[v].name, sizeof(a->virtual_adapters[v].name), name, sizeof(name));
-            snprintf(a->virtual_names[v], sizeof(a->virtual_names[v]), "%.140s%s", name, a->virtual_adapters[v].bound ? "" : _(" (not bound)"));
+            snprintf(a->virtual_names[v], sizeof(a->virtual_names[v]), "%.140s%s", name, virtual_suffix(&a->virtual_adapters[v], suffix, sizeof(suffix)));
             a->tree_items[n].text[0] = a->virtual_names[v]; a->tree_items[n].depth = 2;
             a->tree_items[n].icon16 = du_icon_argb(du_icon_name(class_icon(CIUKI_DEVICE_NETWORK)), 16);
             a->tree_device[n] = CP_TREE_VIRTUAL - (int)v;
@@ -2906,6 +2913,20 @@ static void virtual_properties(struct cp_app *a, unsigned index)
 {
     if (index >= a->virtual_count) return;
     const struct cp_virtual_adapter *v = &a->virtual_adapters[index];
+    /* fx-ndis round 33 (agent A, lead decision 7): its intermediate driver
+     * waits for the restart Windows asks for: Windows 98's General page for
+     * CM_PROB_NEED_RESTART (code 14; sysdm.cpl string 919) with its Restart
+     * Computer button (string 2073). */
+    if (v->restart && a->host.restart) {
+        char name[384], title[220];
+        ciuki_ansi_label_utf8(v->name, sizeof(v->name), name, sizeof(name));
+        snprintf(title, sizeof(title), _("%.180s Properties"), name);
+        const char *const buttons[] = {_("Restart Computer"), _("Close")};
+        du_message(a->ui, CP_PACK_NEED_RESTART, title,
+                   _("This device cannot work properly until you restart your computer. (Code 14.)\n\nTo restart your computer now, click Restart Computer."),
+                   DU_DLG_ICON_WARNING, buttons, 2, 1, 1);
+        return;
+    }
     char name[384], protocol[384], title[220], body[DU_DIALOG_TEXT];
     ciuki_ansi_label_utf8(v->name, sizeof(v->name), name, sizeof(name));
     ciuki_ansi_label_utf8(v->protocol, sizeof(v->protocol), protocol, sizeof(protocol));

@@ -52,6 +52,15 @@ struct ndis_flag_workspace {
 void ndis_flags_workspace_release(struct ndis_flag_workspace *);
 int ndis_flags_prepare(struct pe_image *,struct ndis_flag_workspace *);
 int ndis_flags_patch(struct pe_image *,struct ndis_flag_table *,struct ndis_flag_workspace *,const uint8_t hash[32]);
+/* fx-ndis round 33: the patch's linear sweep of the executable sections
+ * (relocation operands, import/debug data, switch tables and data islands
+ * excluded exactly as the patch excludes them). `visit` sees each decoded
+ * instruction with the RVA of the next relocation operand (UINT32_MAX when
+ * none) and returns NULL or a refusal reason. Prepares the workspace when
+ * needed; on failure the workspace is released and error_rva/error_reason
+ * name the refusal. On success the caller releases the workspace. */
+typedef const char *(*ndis_flags_visit)(void *ctx,const struct pe_image *p,uint32_t rva,uint32_t length,uint32_t next_operand);
+int ndis_flags_sweep(struct pe_image *,struct ndis_flag_workspace *,ndis_flags_visit,void *ctx);
 struct ndis_flag_access {
     void *context;
     int (*read)(void *,uint32_t,void *,uint32_t);
@@ -61,6 +70,15 @@ struct ndis_flag_access {
     int (*probe_write)(void *,uint32_t,uint32_t);
     /* Checked live native port service. Failure performs no I/O. */
     int (*input)(void *,uint16_t,unsigned,uint32_t *);
+    /* fx-ndis round 33: what SLDT (0), STR (1), SGDT (2), SIDT (3) and SMSW
+     * (4) store when the faulting thread executes them at CPL3 on this CPU
+     * (2 bytes, or 6 for SGDT/SIDT: the limit, then the base). operand16:
+     * the instruction's 66 prefix, which decides SGDT/SIDT's last byte on
+     * some processors (older SDMs: a 24-bit base and a zero byte; the current
+     * SDM: the full base), so the service executes the same operand size.
+     * Optional: without it these stores refuse. Must refuse when the CPU
+     * would fault them at CPL3 (CR4.UMIP). */
+    int (*system)(void *,unsigned which,bool operand16,uint8_t out[6]);
 };
 /* A failed emulation has no virtual-state change. Caller quarantines. */
 int ndis_flags_breakpoint(struct ndis_user_host *,struct trap_frame *,const struct ndis_flag_access *);

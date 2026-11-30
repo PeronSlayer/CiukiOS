@@ -26,6 +26,15 @@ bool ndis_package_busy(const struct pci_func *p)
         const struct ndis_native *n=adapters[i];
         if(n && n->pci.bus==p->bus && n->pci.dev==p->dev && n->pci.fn==p->fn)
             return !ndis_installed_replaceable || !ndis_installed_replaceable(p);
+        /* fx-ndis round 33 (decision 4): a team member's function runs in
+         * its group's host; its package (its driver image, its own record)
+         * is that host's while it runs: the group's answer (installed.c
+         * routes a member to its group). */
+        for(unsigned k=0;n && k<n->member_count;k++) {
+            const struct pci_func *q=&n->member[k].pci;
+            if(q->bus==p->bus && q->dev==p->dev && q->fn==p->fn)
+                return !ndis_installed_replaceable || !ndis_installed_replaceable(p);
+        }
     }
     return false;
 }
@@ -452,6 +461,8 @@ void ndis_native_poll(struct ndis_native *n)
     if(n->upper.live && ndis_host_live(&n->host)) ndis_upper_poll(&n->upper);                /* round 30 */
     if(n->ndis.binding && ndis_host_live(&n->host)) (void)ndis_bind_poll(n->ndis.binding);   /* round 29 */
     if(n->miniport.power_phase==4) return;
+    /* fx-ndis round 33 (agent C): a member driver whose DriverEntry failed joins them. */
+    if(ndis_host_live(&n->host)) ndis_native_member_drivers_poll(n);
     /* fx-ndis round 32 (agent G): held driver images (native_ndis.c). */
     if(ndis_host_live(&n->host)) (void)ndis_native_held_poll(n,ndis_execution_now());
     if(n->detach_pending) {

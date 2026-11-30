@@ -162,6 +162,22 @@ static int pack_stop(void *ctx, const struct ndp_device *d)
     (void)ctx; const struct pci_func *f = adapter(d);
     return !f || !ndis_installed_service_stop ? 1 : ndis_installed_service_stop(f);
 }
+/* fx-ndis round 33 (lead decision 2): a removed or replaced network
+ * component leaves the running NDIS hosts before its files are deleted
+ * (sysvc.h release; installed.c). The comparison of the hosts' components
+ * with the installed packages, held off meanwhile, runs after the
+ * transaction (pack_release_end), whatever its outcome: a refused or
+ * rolled-back transaction leaves the package installed and it loads again. */
+extern int ndis_installed_component_release(const struct ndp_manifest *, const struct ndp_manifest *,
+                                            int (*)(void *, const void *, size_t), void *) __attribute__((weak));
+extern void ndis_installed_release_end(void) __attribute__((weak));
+static int pack_release_hosts(void *ctx, const struct ndp_manifest *leaving, const struct ndp_manifest *arriving,
+                              int (*keep)(void *, const void *, size_t), void *kctx)
+{
+    (void)ctx;
+    return ndis_installed_component_release ? ndis_installed_component_release(leaving, arriving, keep, kctx) : 0;
+}
+static void pack_release_end(void) { if (ndis_installed_release_end) ndis_installed_release_end(); }
 static int pack_qualified(void *ctx, const struct ndp_device *d, const uint8_t hash[32], const uint8_t seal[32])
 {
     (void)ctx;
@@ -188,6 +204,7 @@ static int driver_snapshot(struct process *p,struct security_subject *service,st
         }
         e=sysvc_pack_registry_recovery(service,&r,data);opened=!e && r.action==NDS_RECOVER_OPEN;
         if(!e && r.action==NDS_RECOVER_FINISH && ndis_installed_schedule) ndis_installed_schedule();
+        if(r.action==NDS_RECOVER_FINISH || r.action==NDS_RECOVER_CLOSE) pack_release_end();
         if(!e && data && r.bytes) e=copy_to_user(r.buffer,data,r.bytes);
         if(!e) e=copy_to_user(tf->ecx,&r,sizeof(r));
         if(e && opened) { r.action=NDS_RECOVER_CLOSE;(void)sysvc_pack_registry_recovery(service,&r,0); }
@@ -242,8 +259,33 @@ static int driver_snapshot(struct process *p,struct security_subject *service,st
             else { cwd=origin->cwd;release=origin->cwd_release;origin->cwd_retain(cwd); }
         }
         struct pack_caller caller={.s=peer,.root=root,.cwd=cwd};
-        struct sysvc_pack_ops ops={&caller,pack_open,pack_present,pack_busy,pack_qualified,pack_stop,pack_busy_devnode};
+        struct sysvc_pack_ops ops={&caller,pack_open,pack_present,pack_busy,pack_qualified,pack_stop,pack_busy_devnode,0};   /* round 33: OPEN releases nothing */
         if(!e) { e=sysvc_pack_snapshot_open(service,peer,&ops,m,m?0:&device,(const char (*)[192])sources,&r);opened=!e; }
+        if(cwd) release(cwd);
+    } else if(!e && r.action==NDS_COMPANION) {
+        /* fx-ndis round 33 (agent D, lead decision 5): the companion package
+         * of the open installation snapshot, read as OPEN reads a package. */
+        char root[256];memset(root,0,sizeof(root));
+        if((r.flags && r.flags!=NDS_OLD2) || r.which || r.offset || r.buffer || r.bytes || r.name[0] || !ndp_manifest_extent(r.manifest_bytes) ||
+           !r.source_bytes || r.source_bytes%192 || r.source_bytes>NDP_FILES*192 || r.root_bytes<2 || r.root_bytes>sizeof(root)) e=-EINVAL;
+        if(!e) { record=r.manifest_bytes<sizeof(*m)?sizeof(*m):r.manifest_bytes;
+                 m=fs_contig_alloc(record);sources=fs_contig_alloc(r.source_bytes);if(!m || !sources) e=-ENOMEM; }
+        if(!e) { memset(m,0,sizeof(*m));e=copy_from_user(m,r.manifest,r.manifest_bytes); }
+        if(!e && (!ndp_manifest_valid(m) || m->size!=r.manifest_bytes || r.source_bytes!=m->file_count*192)) e=-EINVAL;
+        if(!e) e=copy_from_user(sources,r.sources,r.source_bytes);
+        if(!e) e=copy_from_user(root,r.root,r.root_bytes);
+        if(!e && (root[0]!='/' || root[r.root_bytes-1] || strlen(root)+1!=r.root_bytes)) e=-EINVAL;
+        void *cwd=0;void (*release)(void *)=0;
+        if(!e) {
+            struct process *origin=proc_find(security_subject_pid(peer));
+            if(!origin || !security_process_live(origin) || !security_subject_matches(peer,origin) ||
+               security_process_generation(origin)!=security_subject_process_generation(peer) ||
+               !origin->cwd || !origin->cwd_retain || !origin->cwd_release) e=-ESRCH;
+            else { cwd=origin->cwd;release=origin->cwd_release;origin->cwd_retain(cwd); }
+        }
+        struct pack_caller caller={.s=peer,.root=root,.cwd=cwd};
+        struct sysvc_pack_ops ops={&caller,pack_open,pack_present,pack_busy,pack_qualified,pack_stop,pack_busy_devnode,0};
+        if(!e) e=sysvc_pack_snapshot_companion(service,peer,&ops,m,(const char (*)[192])sources,&r);
         if(cwd) release(cwd);
     } else if(!e && (r.action==NDS_CHECKPOINT || r.action==NDS_SEAL)) {
         if((r.action==NDS_SEAL?(r.flags&~(NDS_LIVE|NDS_CLASS)):r.flags) || r.manifest || r.sources || r.source_bytes || r.root || r.root_bytes || r.which || r.name[0] ||
@@ -257,9 +299,10 @@ static int driver_snapshot(struct process *p,struct security_subject *service,st
     } else if(!e && (r.action==NDS_APPLY || r.action==NDS_COMMIT || r.action==NDS_FINISH)) {
         if(r.flags || r.manifest || r.manifest_bytes || r.sources || r.source_bytes || r.root || r.root_bytes ||
            r.which || r.offset || r.buffer || r.bytes || r.name[0]) e=-EINVAL;
-        struct sysvc_pack_ops ops={0,0,pack_present,pack_busy,pack_qualified,pack_stop,pack_busy_devnode};
+        struct sysvc_pack_ops ops={0,0,pack_present,pack_busy,pack_qualified,pack_stop,pack_busy_devnode,pack_release_hosts};
         if(!e) e=sysvc_pack_live(service,peer,&ops,&r);
         if(!e && r.action==NDS_FINISH && ndis_installed_schedule) ndis_installed_schedule();
+        if(e || r.action==NDS_FINISH) pack_release_end();   /* round 33: the transaction ended (or will be recovered) */
     } else if(!e && (r.action==NDS_READ || r.action==NDS_CLOSE)) {
         if(r.flags || r.manifest || r.manifest_bytes || r.sources || r.source_bytes || r.root || r.root_bytes ||
            (r.action==NDS_CLOSE && (r.which || r.offset || r.buffer || r.bytes || r.name[0]))) e=-EINVAL;
@@ -268,7 +311,7 @@ static int driver_snapshot(struct process *p,struct security_subject *service,st
             if(!e) { data=buffer_alloc(r.bytes);if(!data) e=-ENOMEM; }
             if(!e) e=sysvc_pack_snapshot_read(service,peer,&r,data);
             if(!e && r.bytes) e=copy_to_user(r.buffer,data,r.bytes);
-        } else if(!e) e=sysvc_pack_snapshot_close(service,peer,&r);
+        } else if(!e) { e=sysvc_pack_snapshot_close(service,peer,&r);pack_release_end(); }
     } else if(!e) e=-EINVAL;
     if(!e) e=copy_to_user(tf->ecx,&r,sizeof(r));
     if(e && opened) (void)sysvc_pack_snapshot_close(service,peer,&r);
@@ -285,7 +328,7 @@ static int driver_pack(struct process *p, struct security_subject *s, struct tra
     if (!e && (r->version != CIUKI_DRIVER_PACK_JOB_VERSION || r->size != sizeof(*r) || r->reserved)) e = -EINVAL;
     r->root[sizeof(r->root) - 1] = 0;
     struct pack_caller caller = { .p=p, .s=s, .root=r->root };
-    struct sysvc_pack_ops ops = { &caller, pack_open, pack_present, pack_busy, pack_qualified, pack_stop, pack_busy_devnode };
+    struct sysvc_pack_ops ops = { &caller, pack_open, pack_present, pack_busy, pack_qualified, pack_stop, pack_busy_devnode, pack_release_hosts };
     struct ndp_manifest *m = 0; char (*sources)[192] = 0; size_t record = 0;
     if (!e && r->action == CIUKI_DRIVER_PACK_INSTALL) {
         if (!ndp_manifest_extent(r->manifest_bytes) || !r->source_bytes || r->source_bytes % CIUKI_DRIVER_PACK_SOURCE_BYTES ||
@@ -306,6 +349,7 @@ static int driver_pack(struct process *p, struct security_subject *s, struct tra
         struct ndp_device d = { r->bus, r->slot, r->function, r->vendor, r->device, r->sub_vendor, r->sub_device, r->revision };
         if (!e) e = sysvc_pack_remove(s, &ops, &d, r->reason);
     } else if (!e) e = -EINVAL;
+    pack_release_end();   /* fx-ndis round 33: the hosts compare their components with what is installed now */
     if (m) fs_contig_free(m, record);
     if (sources) fs_contig_free(sources, r->source_bytes);
     /* The reason travels with a failure too; the result is the call's. */

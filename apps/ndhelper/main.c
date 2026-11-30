@@ -272,10 +272,25 @@ static int n_sheet(void *ctx,void *window,const char *caption,void *const *pages
 static void n_destroy(void *ctx,void *page) { (void)ctx;DestroyPropertySheetPage(page); }
 /* INetCfgClassSetup::SelectAndInstall's "Select Network Component": the
  * components of the class the list offers for installation (its I lines),
- * in a list box with OK and Cancel. "Have Disk" belongs to the Control
- * Panel's own Add path; the helper offers what the installation prepared. */
+ * in a list box with OK, Cancel and Have Disk.
+ * fx-ndis round 33 (agent D, lead decision 5): Have Disk asks the Control
+ * Panel to browse, as the class installer's Select dialog does on Windows
+ * (DI_SHOWOEM; Windows 98's "Install From Disk" and the disk's own list):
+ * the request goes to the private folder (netcfg_list.h), the Control
+ * Panel shows its location prompt and the location's components of the
+ * class, and answers with the chosen one (installed with this component,
+ * in the same transaction) or CANCEL; this dialog then returns it, as
+ * Windows installs the component chosen from the disk. */
 static struct { unsigned count; int chosen; const struct ncx_component_desc *item[NCX_COMPONENTS]; } selection;
 #define SELECT_LIST 100
+#define SELECT_HAVE_DISK 3
+#define SELECT_DISK_RESULT 0x7ffe
+extern BOOL W32API WriteFile(HANDLE,const void *,DWORD,DWORD *,void *);
+extern BOOL W32API MoveFileA(const char *,const char *);
+extern BOOL W32API DeleteFileA(const char *);
+extern void W32API Sleep(DWORD);
+#define GENERIC_WRITE_ACCESS 0x40000000u
+#define CREATE_NEW_FILE 1u
 static intptr_t W32API select_proc(HANDLE dialog,uint32_t message,uintptr_t wparam,intptr_t lparam)
 {
     (void)lparam;
@@ -289,6 +304,7 @@ static intptr_t W32API select_proc(HANDLE dialog,uint32_t message,uintptr_t wpar
         unsigned id=(unsigned)(wparam&0xffffu);
         if(id==1) { intptr_t at=SendDlgItemMessageA(dialog,SELECT_LIST,0x188,0,0);EndDialog(dialog,at>=0?at+1:0);return 1; }
         if(id==2) { EndDialog(dialog,0);return 1; }
+        if(id==SELECT_HAVE_DISK) { EndDialog(dialog,SELECT_DISK_RESULT);return 1; }
     }
     return 0;
 }
@@ -303,9 +319,61 @@ static size_t put_item(uint8_t *out,size_t at,uint32_t style,int16_t x,int16_t y
     at=put_word(out,at,id);at=put_word(out,at,0xffffu);at=put_word(out,at,atom);at=put_text(out,at,text);
     return put_word(out,at,0);
 }
+/* The private folder's file name (the list file's folder). */
+static int folder_file(const char *name,char out[NCX_PATH])
+{
+    size_t n=0,slash=0;
+    while(run.command.list[n]) { if(run.command.list[n]=='\\') slash=n+1;n++; }
+    size_t k=0;while(name[k]) k++;
+    if(!slash || slash+k+1>NCX_PATH) return -1;
+    for(size_t i=0;i<slash;i++) out[i]=run.command.list[i];
+    for(size_t i=0;i<=k;i++) out[slash+i]=name[i];
+    return 0;
+}
+static char disk_answer[NCX_LIST_MAX+1];
+/* 1 with the chosen component's ID, 0 when the user cancelled, -1. */
+static int have_disk(unsigned cls,char id[NCX_TEXT])
+{
+    char text[64],temp[NCX_PATH],request[NCX_PATH],answer[NCX_PATH];
+    size_t n=ncx_havedisk_request(text,sizeof(text),cls);
+    if(!n || folder_file("havedisk.tmp",temp) || folder_file(NCX_HAVEDISK_REQUEST,request) || folder_file(NCX_HAVEDISK_ANSWER,answer)) return -1;
+    HANDLE f=CreateFileA(temp,GENERIC_WRITE_ACCESS,0,0,CREATE_NEW_FILE,0,0);
+    if(!f || f==INVALID_HANDLE_VALUE) return -1;
+    DWORD wrote=0;BOOL ok=WriteFile(f,text,(DWORD)n,&wrote,0);CloseHandle(f);
+    if(!ok || wrote!=n || !MoveFileA(temp,request)) { DeleteFileA(temp);w32_diag("ndhelper","have-disk-request","failed");return -1; }
+    /* No deadline: the Control Panel's Cancel ends this process. */
+    for(;;) {
+        HANDLE a=CreateFileA(answer,GENERIC_READ,FILE_SHARE_READ,0,OPEN_EXISTING,0,0);
+        if(a && a!=INVALID_HANDLE_VALUE) {
+            DWORD got=0;ok=ReadFile(a,disk_answer,NCX_LIST_MAX+1,&got,0);CloseHandle(a);
+            unsigned first=0;
+            int r=ok && got<=NCX_LIST_MAX?ncx_havedisk_answer_parse(disk_answer,got,cls,&notify_list,&first):-1;
+            if(r!=-2) {
+                DeleteFileA(answer);
+                w32_diag("ndhelper","have-disk",r>0?"ended":r?"failed":"cancel");
+                if(r<=0) return r;
+                const char *chosen=notify_list.slot[first].id;size_t k=0;
+                while(chosen[k] && k+1<NCX_TEXT) { id[k]=chosen[k];k++; }
+                id[k]=0;return 1;
+            }
+        }
+        Sleep(100);
+    }
+}
+static int select_once(unsigned cls,void *window,char id[NCX_TEXT]);
 static int n_select(void *ctx,unsigned cls,void *window,char id[NCX_TEXT])
 {
-    (void)ctx;selection.count=0;selection.chosen=0;
+    (void)ctx;
+    for(;;) {
+        int r=select_once(cls,window,id);
+        if(r!=SELECT_DISK_RESULT) return r;
+        r=have_disk(cls,id);
+        if(r) return r;           /* the disk's component, or a failure */
+    }
+}
+static int select_once(unsigned cls,void *window,char id[NCX_TEXT])
+{
+    selection.count=0;selection.chosen=0;
     for(unsigned i=0;i<notify_list.slots;i++) {
         if(notify_list.used[i] || notify_list.slot[i].cls!=cls) continue;
         int seen=0;
@@ -316,19 +384,22 @@ static int n_select(void *ctx,unsigned cls,void *window,char id[NCX_TEXT])
         }
         if(!seen) selection.item[selection.count++]=&notify_list.slot[i];
     }
-    if(!selection.count) {
-        MessageBoxA(window,"No network component of this type can be installed here.","Select Network Component",0x40u);
-        return 0;
-    }
+    /* No component prepared: the disk is the only source, as Windows' Select
+     * dialog offers Have Disk with an empty list. */
+    if(!selection.count && MessageBoxA(window,"No network component of this type is ready to install. Install one from a disk?",
+                                       "Select Network Component",0x24u)!=6) return 0;   /* MB_YESNO|MB_ICONQUESTION; IDYES */
+    if(!selection.count) return SELECT_DISK_RESULT;
     static uint8_t dialog[1024];size_t at=0;
     at=put_dword(dialog,at,0x80c80080u);at=put_dword(dialog,at,0);         /* WS_POPUP|WS_CAPTION|WS_SYSMENU|DS_MODALFRAME */
-    at=put_word(dialog,at,3);at=put_word(dialog,at,20);at=put_word(dialog,at,20);at=put_word(dialog,at,220);at=put_word(dialog,at,120);
+    at=put_word(dialog,at,4);at=put_word(dialog,at,20);at=put_word(dialog,at,20);at=put_word(dialog,at,220);at=put_word(dialog,at,120);
     at=put_word(dialog,at,0);at=put_word(dialog,at,0);at=put_text(dialog,at,"Select Network Component");
     at=put_item(dialog,at,0x00a10001u,8,8,204,84,SELECT_LIST,0x0083,"");    /* LBS_NOTIFY|WS_VSCROLL|WS_BORDER */
+    at=put_item(dialog,at,0x00010000u,8,98,64,14,SELECT_HAVE_DISK,0x0080,"Have Disk...");
     at=put_item(dialog,at,0x00010001u,104,98,50,14,1,0x0080,"OK");          /* BS_DEFPUSHBUTTON|WS_TABSTOP */
     at=put_item(dialog,at,0x00010000u,162,98,50,14,2,0x0080,"Cancel");
     intptr_t r=DialogBoxIndirectParamA(0,dialog,window,(void *)select_proc,0);
     if(r<0) return -1;
+    if(r==SELECT_DISK_RESULT) return SELECT_DISK_RESULT;
     if(!r || (uintptr_t)r>selection.count) return 0;
     const char *chosen=selection.item[r-1]->id;size_t n=0;
     while(chosen[n] && n+1<NCX_TEXT) { id[n]=chosen[n];n++; }
@@ -381,6 +452,16 @@ static void *n_create_for(void *ctx,unsigned index)
  * is recorded; the protocol reads the new values when it binds. */
 static ncx_hresult n_reconfig(void *ctx,uint32_t layer,const char *upper,const char *lower,const void *data,uint32_t bytes)
 { (void)ctx;(void)layer;(void)upper;(void)lower;(void)data;(void)bytes;w32_diag("ndhelper","notify-reconfig","ended");return NCX_S_OK; }
+/* fx-ndis round 33 (agent D, lead decision 5): the component whose notify
+ * object runs (W32R_CAPTURE_OWNER): what it writes is that component's
+ * setting, recorded under it. A refusal is logged; the writes then stay the
+ * run's own (an older broker). */
+static void n_owner(void *ctx,const struct ncx_guid *instance)
+{
+    (void)ctx;
+    uint32_t e=instance?capture(W32R_CAPTURE_OWNER,0,instance,16):capture(W32R_CAPTURE_OWNER,0,0,0);
+    if(e) w32_diag("ndhelper","component-owner","failed");
+}
 static void notify_finish(const char *what,uint32_t status,HMODULE module,int com)
 {
     w32_diag("ndhelper",what,status==4?"cancel":status?"failed":"ended");
@@ -403,7 +484,7 @@ static void notify_run(void)
     if(!ok || got>NCX_LIST_MAX || ncx_list_parse(list_text,got,&notify_list)) notify_finish("notify-list",3,0,0);
     struct ncx_ops ops={.alloc=n_alloc,.free=n_free,.open_key=n_open,.widen=n_widen,.narrow=n_narrow,.install=n_install,
                         .deinstall=n_deinstall,.reconfig=n_reconfig,.sheet=n_sheet,.destroy_page=n_destroy,.select=n_select,
-                        .create=n_create,.create_for=n_create_for};
+                        .create=n_create,.create_for=n_create_for,.owner=n_owner};
     if(ncx_session_init(&notify_session,&ops,notify_list.component,notify_list.count)) notify_finish("notify-list",3,0,0);
     if(capture(W32R_CAPTURE_JOIN,0,run.command.token,NDH_TOKEN)) notify_finish("join",2,0,0);
     /* The class installer's own part first (the INF's registry), then the

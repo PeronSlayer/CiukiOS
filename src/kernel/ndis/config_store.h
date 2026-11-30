@@ -22,7 +22,12 @@
  * value costs more there than encoded, so a record never exceeds
  * NDIS_CONFIG_RECORD_MAX. */
 #define NDIS_CONFIG_WRITE_LIMIT (1024u*1024u)
-#define NDIS_CONFIG_KEY 136u   /* key and name capacities, terminator included */
+/* Key and name capacities, terminator included. fx-ndis round 33 (decision
+ * 4b): 148 (136 before): the longest key a host keeps ("service/" and a
+ * 127-byte registry path) with a team member's 10-byte "@<bus>:<dev>.<fn>/"
+ * own-key prefix, so a device's record reads back whole when the device
+ * runs as a team member; records of either bound decode alike. */
+#define NDIS_CONFIG_KEY 148u
 #define NDIS_CONFIG_NAME 132u
 #define NDIS_CONFIG_HEADER 52u
 #define NDIS_CONFIG_RECORD_MAX (NDIS_CONFIG_HEADER+NDIS_CONFIG_WRITE_LIMIT+32u)

@@ -34,6 +34,8 @@ class DriverPackFilesTests(unittest.TestCase):
         self.assertIn('fx-ndis round 28 H16 driver pack class files:', result.stdout)
         self.assertIn('fx-ndis round 30 H16 driver pack RenFiles and INI edits:', result.stdout)
         self.assertIn('fx-ndis round 32 H16 driver pack exact removal:', result.stdout)
+        # fx-ndis round 33 (lead decisions 2 and 7): a component leaves the running hosts before its files go.
+        self.assertIn('fx-ndis round 33 H16 component release before file deletion:', result.stdout)
         self.assertIn('H16 driver pack destination files runner: checks=', result.stdout)
 
 

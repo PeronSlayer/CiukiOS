@@ -513,21 +513,24 @@ int ndis_flags_prepare(struct pe_image *p,struct ndis_flag_workspace *w)
     }
     w->prepared_image=p->image;return 1;
 }
-int ndis_flags_patch(struct pe_image *p,struct ndis_flag_table *t,
-                     struct ndis_flag_workspace *w,const uint8_t hash[32])
+/* fx-ndis round 33: the linear sweep of every executable section, shared by
+ * the patch below and the store census (tests/host/ndis/store_census_test.c)
+ * so both walk exactly the same instruction boundaries. */
+int ndis_flags_sweep(struct pe_image *p,struct ndis_flag_workspace *w,ndis_flags_visit visit,void *ctx)
 {
-    if(w) { w->error_rva=0;w->error_reason=0; }
-    if(!p || !p->image || !t || !w || !hash || t->sealed)
-        return patch_fail(w,t,0,"flag-patch-arguments");
-    t->count=0;t->base=p->base;t->size=p->size;memcpy(t->image_hash,hash,32);
-    if(w->prepared_image!=p->image && !ndis_flags_prepare(p,w))
-        return patch_fail(w,t,w->error_rva,w->error_reason);
+    if(!p || !p->image || !w || !visit) {
+        if(w) { w->error_rva=0;w->error_reason="flag-patch-arguments"; }
+        return 0;
+    }
+    w->error_rva=0;w->error_reason=0;
+    if(w->prepared_image!=p->image && !ndis_flags_prepare(p,w)) return 0;
     w->prepared_image=0;
     for(unsigned i=0;i<p->section_count;i++) {
         const struct pe_section *s=&p->sections[i];
         if(!(s->flags&0x20000000)) continue;
-        if(s->rva>p->size || s->span>p->size-s->rva)
-            return patch_fail(w,t,s->rva,"flag-section-bounds");
+        if(s->rva>p->size || s->span>p->size-s->rva) {
+            w->error_rva=s->rva;w->error_reason="flag-section-bounds";ndis_flags_workspace_release(w);return 0;
+        }
         unsigned operand=0;bool after_int3=false;
         for(uint32_t at=s->rva;at<s->rva+s->span;) {
             while(operand<w->count && w->operand[operand].rva+w->operand[operand].bytes<=at) operand++;
@@ -542,62 +545,79 @@ int ndis_flags_patch(struct pe_image *p,struct ndis_flag_table *t,
              * Never extend this exception to a truncated instruction tail. */
             if(s->rva+s->span-at==1 && p->image[at]==0) { at++;continue; }
             int structured=switch_data(p,w,s,at);
-            if(structured<0) return patch_fail(w,t,at,"flag-switch-table-invalid");
+            if(structured<0) {
+                w->error_rva=at;w->error_reason="flag-switch-table-invalid";ndis_flags_workspace_release(w);return 0;
+            }
             if(structured) operand=0; /* insertion can merge/reorder ranges */
             uint32_t length=0;const char *why;
             if(!ndis_instruction_length(p->image+at,s->rva+s->span-at,&length,&why)) {
                 uint32_t island=data_island(p,w,operand,s,at,after_int3);
-                if(!island) return patch_fail(w,t,at,why);
+                if(!island) { w->error_rva=at;w->error_reason=why;ndis_flags_workspace_release(w);return 0; }
                 at=island;after_int3=false;continue;
             }
             uint32_t target;
             if(w->block_end && branch_target(p->image+at,length,at,&target) &&
-               target>=w->block_start && target<w->block_end)
-                return patch_fail(w,t,at,"flag-data-block-branch");
-            after_int3=length==1 && p->image[at]==0xcc;
-            unsigned prefix=p->image[at]==0x66?1:0;
-            uint8_t op=p->image[at+prefix];
-            if(op==0x9c || op==0x9d || op==0xcf) {
-                if(length!=prefix+1) return patch_fail(w,t,at,"flag-instruction-prefix");
-                if(t->count==NDIS_FLAG_SITES) return patch_fail(w,t,at,"flag-site-capacity");
-                if(operand<w->count && w->operand[operand].rva<at+length)
-                    return patch_fail(w,t,at,"flag-relocation-boundary");
-                t->site[t->count++]=(struct ndis_flag_site){.rva=at+prefix,.opcode=op,.width=prefix?2:4,.prefix=prefix};
-            } else {
-                /* Other prefix combinations around a flag instruction refuse:
-                 * accepting them would leave a transparent IF hole. */
-                unsigned k=0;
-                while(k<length && (p->image[at+k]==0x66 || p->image[at+k]==0x67 ||
-                      p->image[at+k]==0xf0 || p->image[at+k]==0xf2 || p->image[at+k]==0xf3 ||
-                      p->image[at+k]==0x26 || p->image[at+k]==0x2e || p->image[at+k]==0x36 ||
-                      p->image[at+k]==0x3e || p->image[at+k]==0x64 || p->image[at+k]==0x65)) k++;
-                if(k<length && (p->image[at+k]==0x9c || p->image[at+k]==0x9d || p->image[at+k]==0xcf))
-                    return patch_fail(w,t,at,"flag-instruction-prefix");
-                if(k<length && (p->image[at+k]==0x6c || p->image[at+k]==0x6d)) {
-                    struct ndis_flag_site input={.rva=at,.opcode=p->image[at+k],.width=4,.prefix=k};
-                    if(length!=k+1 || k>sizeof(input.prefixes))
-                        return patch_fail(w,t,at,"input-instruction-prefix");
-                    unsigned groups=0;
-                    for(unsigned j=0;j<k;j++) {
-                        uint8_t b=p->image[at+j];unsigned group;
-                        if(b==0x66) { group=1;input.width=2; }
-                        else if(b==0x67) { group=2;input.reserved|=2; }
-                        else if(b==0xf3) { group=4;input.reserved|=1; }
-                        else if(b==0x26 || b==0x2e || b==0x36 || b==0x3e || b==0x64 || b==0x65) group=8;
-                        else return patch_fail(w,t,at,"input-instruction-prefix");
-                        if(groups&group) return patch_fail(w,t,at,"input-instruction-prefix");
-                        groups|=group;input.prefixes[j]=b;
-                    }
-                    if(input.opcode==0x6c) input.width=1;
-                    if(t->count==NDIS_FLAG_SITES) return patch_fail(w,t,at,"flag-site-capacity");
-                    if(operand<w->count && w->operand[operand].rva<at+length)
-                        return patch_fail(w,t,at,"flag-relocation-boundary");
-                    t->site[t->count++]=input;
-                }
+               target>=w->block_start && target<w->block_end) {
+                w->error_rva=at;w->error_reason="flag-data-block-branch";ndis_flags_workspace_release(w);return 0;
             }
+            after_int3=length==1 && p->image[at]==0xcc;
+            const char *refusal=visit(ctx,p,at,length,operand<w->count?w->operand[operand].rva:UINT32_MAX);
+            if(refusal) { w->error_rva=at;w->error_reason=refusal;ndis_flags_workspace_release(w);return 0; }
             at+=length;
         }
     }
+    return 1;
+}
+static const char *patch_visit(void *ctx,const struct pe_image *p,uint32_t at,uint32_t length,uint32_t next_operand)
+{
+    struct ndis_flag_table *t=ctx;
+    unsigned prefix=p->image[at]==0x66?1:0;
+    uint8_t op=p->image[at+prefix];
+    if(op==0x9c || op==0x9d || op==0xcf) {
+        if(length!=prefix+1) return "flag-instruction-prefix";
+        if(t->count==NDIS_FLAG_SITES) return "flag-site-capacity";
+        if(next_operand<at+length) return "flag-relocation-boundary";
+        t->site[t->count++]=(struct ndis_flag_site){.rva=at+prefix,.opcode=op,.width=prefix?2:4,.prefix=prefix};
+        return 0;
+    }
+    /* Other prefix combinations around a flag instruction refuse:
+     * accepting them would leave a transparent IF hole. */
+    unsigned k=0;
+    while(k<length && (p->image[at+k]==0x66 || p->image[at+k]==0x67 ||
+          p->image[at+k]==0xf0 || p->image[at+k]==0xf2 || p->image[at+k]==0xf3 ||
+          p->image[at+k]==0x26 || p->image[at+k]==0x2e || p->image[at+k]==0x36 ||
+          p->image[at+k]==0x3e || p->image[at+k]==0x64 || p->image[at+k]==0x65)) k++;
+    if(k<length && (p->image[at+k]==0x9c || p->image[at+k]==0x9d || p->image[at+k]==0xcf))
+        return "flag-instruction-prefix";
+    if(k<length && (p->image[at+k]==0x6c || p->image[at+k]==0x6d)) {
+        struct ndis_flag_site input={.rva=at,.opcode=p->image[at+k],.width=4,.prefix=k};
+        if(length!=k+1 || k>sizeof(input.prefixes)) return "input-instruction-prefix";
+        unsigned groups=0;
+        for(unsigned j=0;j<k;j++) {
+            uint8_t b=p->image[at+j];unsigned group;
+            if(b==0x66) { group=1;input.width=2; }
+            else if(b==0x67) { group=2;input.reserved|=2; }
+            else if(b==0xf3) { group=4;input.reserved|=1; }
+            else if(b==0x26 || b==0x2e || b==0x36 || b==0x3e || b==0x64 || b==0x65) group=8;
+            else return "input-instruction-prefix";
+            if(groups&group) return "input-instruction-prefix";
+            groups|=group;input.prefixes[j]=b;
+        }
+        if(input.opcode==0x6c) input.width=1;
+        if(t->count==NDIS_FLAG_SITES) return "flag-site-capacity";
+        if(next_operand<at+length) return "flag-relocation-boundary";
+        t->site[t->count++]=input;
+    }
+    return 0;
+}
+int ndis_flags_patch(struct pe_image *p,struct ndis_flag_table *t,
+                     struct ndis_flag_workspace *w,const uint8_t hash[32])
+{
+    if(w) { w->error_rva=0;w->error_reason=0; }
+    if(!p || !p->image || !t || !w || !hash || t->sealed)
+        return patch_fail(w,t,0,"flag-patch-arguments");
+    t->count=0;t->base=p->base;t->size=p->size;memcpy(t->image_hash,hash,32);
+    if(!ndis_flags_sweep(p,w,patch_visit,t)) return patch_fail(w,t,w->error_rva,w->error_reason);
     /* Validate the entire sweep before mutating any code byte. */
     for(unsigned i=0;i<t->count;i++) p->image[t->site[i].rva]=0xcc;
     ndis_flags_workspace_release(w);
@@ -1045,6 +1065,34 @@ int ndis_flags_page_fault(struct ndis_user_host *h,struct trap_frame *tf,uint32_
         }
         if(!ndis_flags_store(h,address,frame,bytes)) return 0;
         next.user_esp=address;next.eip+=length;ndis_host_retired(h,&next);
+        next.eflags=(next.eflags&~(0x3000u|0x20000u|0x4000u))|0x202u;
+        *tf=next;return 1;
+    }
+    if(op==0x0f && at<length && (c[at]==0x00 || c[at]==0x01)) {
+        /* fx-ndis round 33 (the store census, tests/host/ndis/store_census_test.c):
+         * SLDT/STR (0F 00 /0 /1) and SGDT/SIDT/SMSW (0F 01 /0 /1 /4) to memory,
+         * which CPL3 executes when CR4.UMIP is clear (Intel SDM Vol. 2B, SLDT,
+         * STR, SMSW: a memory destination always receives 16 bits whatever the
+         * operand size; SGDT/SIDT: six bytes, the 16-bit limit then the base;
+         * with a 16-bit operand size the current SDM stores the full 32-bit
+         * base, older editions a 24-bit base and a zero byte, so the service
+         * executes the instruction's own operand size). LOCK is #UD; REP/REPNE
+         * are reserved. The values are those the faulting thread would store
+         * on this CPU (a->system). */
+        unsigned second=c[at++],which;const bool operand16=width==2;
+        if(lock || rep || !a->system || at>=length) return 0;
+        unsigned ext=(c[at]>>3)&7;
+        if(second==0x00 && ext<=1) which=ext;
+        else if(second==0x01 && ext<=1) which=2+ext;
+        else if(second==0x01 && ext==4) which=4;
+        else return 0;
+        if(!effective(c,length,&at,tf,address16,&address,&reg) || at!=length) return 0;
+        width=which==2 || which==3?6:2;
+        uint8_t data[6]={0};
+        if(fault<address || fault-address>=width || address<p->base || address-p->base>p->size ||
+           width>p->size-(address-p->base) || !a->system(a->context,which,operand16,data) ||
+           !ndis_flags_store(h,address,data,width)) return 0;
+        next.eip+=length;ndis_host_retired(h,&next);
         next.eflags=(next.eflags&~(0x3000u|0x20000u|0x4000u))|0x202u;
         *tf=next;return 1;
     }

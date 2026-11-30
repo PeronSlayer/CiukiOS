@@ -40,6 +40,10 @@ extern struct wr_key *rb_user_branch(struct rb_broker *,const struct rb_identity
 #define DIF_REGISTER_COINSTALLERS 0x22u
 #define DIF_REMOVE 0x05u
 enum { CAPTURE_OPEN=1, CAPTURE_JOINED, CAPTURE_ENDED };
+/* fx-ndis round 33 (agent D, lead decision 5): a net change kept with its
+ * bytes (the views' differences outlive one emit call). */
+struct cap_delta { uint32_t root,uid,op,type,bytes;char key[128],name[64];uint8_t *data; };
+struct cap_list { struct cap_delta *v;unsigned count,cap;size_t bytes; };
 enum { PHASE_REGISTERED=1, PHASE_INSTALLED=2, PHASE_REMOVED=4 };
 struct rb_ndp_capture {
     unsigned state,owner_slot,helper_slot,phases,dif_count;
@@ -70,10 +74,37 @@ struct rb_ndp_capture {
      * the driver key and the protocol's keys hold it on Windows), and its
      * captured global effects are carried into the new record. */
     struct ndp_manifest *installed;
+    /* fx-ndis round 33 (agent D, lead decision 5): settings written through
+     * another component's notify object (INetCfgComponent::RaisePropertyUi
+     * on it) belong to that component, as Windows keeps them under its own
+     * keys. The helper names the component whose object runs
+     * (W32R_CAPTURE_OWNER, its instance GUID); segment is the view's net
+     * changes when that began, foreign what such segments changed (one other
+     * component: owner_guid; a second refuses END), ended END's net changes,
+     * split between the two packages at EXECUTE (rb_ndp_capture_split). */
+    int segment_open;
+    uint8_t segment_owner[16],foreign_owner[16];
+    int foreign_conflict;
+    struct cap_list segment,foreign,ended;
+    struct ndp_capture *main_record,*companion_record;
 };
+static int segment_close(struct rb_ndp_capture *);
+static int list_emit(void *,const struct wr_ndp_delta *);
+static int foreign_change(struct rb_ndp_capture *,const struct cap_delta *);
+static int private_place(const struct rb_ndp_capture *,const struct cap_delta *);
+static void delta_view(const struct cap_delta *,struct wr_ndp_delta *);
+int rb_ndp_capture_owner(struct rb_broker *,unsigned slot,const uint8_t *guid);
+static void list_free(struct cap_list *l)
+{
+    for(unsigned i=0;l && i<l->count;i++) { if(l->v[i].data) memset(l->v[i].data,0,l->v[i].bytes);free(l->v[i].data); }
+    if(l) { free(l->v);memset(l,0,sizeof(*l)); }
+}
 static void session_drop(struct rb_ndp_capture *s)
 {
     if(!s) return;
+    list_free(&s->segment);list_free(&s->foreign);list_free(&s->ended);
+    if(s->main_record) { memset(s->main_record,0,s->main_record->size);free(s->main_record); }
+    if(s->companion_record) { memset(s->companion_record,0,s->companion_record->size);free(s->companion_record); }
     wr_ndp_drop(s->view);wr_ndp_drop(s->reference);
     if(s->record) { memset(s->record,0,s->record->size);free(s->record); }
     free(s->plan);free(s->base);free(s->installed);memset(s,0,sizeof(*s));free(s);
@@ -532,6 +563,12 @@ int rb_ndp_capture_w32(struct rb_broker *b,unsigned slot,const struct rb_identit
         } else goto reply;
         r.error=e?win32_error(e):0;
         if(!r.error && s->dif_count<NDC_DIF_MAX) s->difs[s->dif_count++]=q.type;
+    } else if(q.index==W32R_CAPTURE_OWNER) {
+        /* fx-ndis round 33 (agent D): the component whose notify object runs
+         * now (its 16-byte instance GUID; none: the run's own component). */
+        if(q.type || (q.data_bytes && q.data_bytes!=16)) goto reply;
+        int e=rb_ndp_capture_owner(b,slot,q.data_bytes?tail+2:NULL);
+        r.error=e==-EACCES?5u:e?win32_error(e):0;
     }
 reply:
     memcpy(out,&r,sizeof(r));*used=sizeof(r);return 0;
@@ -602,12 +639,26 @@ int rb_ndp_capture_end(struct rb_broker *b,unsigned slot,uint8_t out[64])
     for(unsigned i=0;i<s->dif_count;i++) dif[i].code=s->difs[i];
     struct emitter x={s,&builder,0};
     int e=0;
+    /* Round 33 (agent D): the last segment of another component's notify
+     * object ends with the run; two other components refuse. */
+    if(s->segment_open) e=segment_close(s);
+    if(!e && s->foreign_conflict) e=-EXDEV;
     /* Round 32: a reconfiguration keeps the installed record's captured
      * global effects (they stand in the live registry, in both copies), in
      * their order and before this session's own changes, which follow them
      * and so prevail for the same value. */
-    if(s->installed) e=dp_capture_carry_effects(&builder,s->installed,s->base->inf);
-    if(!e) e=wr_ndp_batch_diff(s->view,s->reference,emit,&x);
+    if(!e && s->installed) e=dp_capture_carry_effects(&builder,s->installed,s->base->inf);
+    /* Round 33: the net changes are kept (EXECUTE splits them between this
+     * package and the other component's, rb_ndp_capture_split); the other
+     * component's are not this package's, except below its own private
+     * keys. */
+    list_free(&s->ended);
+    if(!e) e=wr_ndp_batch_diff(s->view,s->reference,list_emit,&s->ended);
+    for(unsigned i=0;!e && i<s->ended.count;i++) {
+        const struct cap_delta *d=&s->ended.v[i];
+        if(foreign_change(s,d) && private_place(s,d)!=1) continue;
+        struct wr_ndp_delta w;delta_view(d,&w);e=emit(&x,&w);
+    }
     if(!e) e=dp_capture_finish(&builder,s->base->seal,s->removal?NDC_REMOVAL:0,dif,s->dif_count,&r);
     dp_capture_builder_free(&builder);
     /* A removal's effects were validated as they were emitted. */
@@ -618,12 +669,221 @@ int rb_ndp_capture_end(struct rb_broker *b,unsigned slot,uint8_t out[64])
     wr_ndp_drop(s->view);wr_ndp_drop(s->reference);s->view=s->reference=NULL;
     s->record=r;s->state=CAPTURE_ENDED;s->helper_slot=RB_LINK_MAX;s->helper=0;
     memset(out,0,64);rb_put32(out,1);rb_put32(out+4,r->effect_count);rb_put32(out+8,r->private_count);
-    rb_put32(out+12,r->dif_count);memcpy(out+32,dp_capture_seal_of(r),32);return 0;
+    rb_put32(out+12,r->dif_count);memcpy(out+32,dp_capture_seal_of(r),32);
+    /* Round 33: the other component whose settings were written (its
+     * instance GUID; zero: none). */
+    if(s->foreign.count) memcpy(out+16,s->foreign_owner,16);
+    return 0;
 }
 const struct ndp_capture *rb_ndp_capture_take(struct rb_broker *b,unsigned slot,const struct ndp_manifest *base)
 {
     if(!b || !base || !owner(b,slot)) return NULL;
     const struct rb_ndp_capture *s=b->ndp_capture;
     if(s->state!=CAPTURE_ENDED || !s->record || memcmp(s->record->base_seal,base->seal,32)) return NULL;
+    /* Round 33: another component's settings need the two-package
+     * transaction (rb_ndp_capture_split with its companion). */
+    if(s->foreign.count) return NULL;
     return s->record;
+}
+/* ---- fx-ndis round 33 (agent D, lead decision 5): settings recorded under
+ * their owner ----
+ * Microsoft "Displaying and Changing Properties": RaisePropertyUi creates
+ * the notify object of the component it is called on, and that object
+ * writes the component's own settings (its Parameters key, through
+ * INetCfgComponent::OpenParamKey: ReactOS 0.4.15 netcfgx
+ * inetcfgcomp_iface.c); the network configuration keeps them with that
+ * component, so removing it removes them and removing the component that
+ * raised its pages does not. The helper names the component whose object
+ * runs (W32R_CAPTURE_OWNER); what changes in the view while it runs is
+ * that component's. A two-package SYSTEM transaction then records both
+ * packages (driver_pack.c store_prepare, the companion). ---- */
+#define CAP_LIST_MAX (3u*W32R_TEXT)
+static int list_push(struct cap_list *l,const struct wr_ndp_delta *d)
+{
+    if(d->bytes>NDP_VALUE_MAX || (d->bytes && !d->data) || l->bytes+sizeof(struct cap_delta)+d->bytes>CAP_LIST_MAX) return -E2BIG;
+    if(l->count==l->cap) {
+        unsigned cap=l->cap?l->cap*2:64;struct cap_delta *v=realloc(l->v,cap*sizeof(*v));if(!v) return -ENOMEM;
+        l->v=v;l->cap=cap;
+    }
+    struct cap_delta *c=&l->v[l->count];memset(c,0,sizeof(*c));
+    c->root=d->root;c->uid=d->uid;c->op=d->op;c->type=d->type;c->bytes=d->bytes;
+    memcpy(c->key,d->key,sizeof(c->key));memcpy(c->name,d->name,sizeof(c->name));
+    c->key[sizeof(c->key)-1]=c->name[sizeof(c->name)-1]=0;
+    if(d->bytes) { c->data=malloc(d->bytes);if(!c->data) return -ENOMEM;memcpy(c->data,d->data,d->bytes); }
+    l->count++;l->bytes+=sizeof(*c)+d->bytes;return 0;
+}
+static int list_emit(void *ctx,const struct wr_ndp_delta *d) { return list_push(ctx,d); }
+static int nocase(const char *a,const char *b)
+{
+    for(;*a && *b;a++,b++) { char x=*a,y=*b;if(x>='a' && x<='z') x=(char)(x-32);if(y>='a' && y<='z') y=(char)(y-32);if(x!=y) return 0; }
+    return !*a && !*b;
+}
+static int value_op(uint32_t op) { return op==NDC_SET || op==NDC_DELETE; }
+static int same_object(const struct cap_delta *a,const struct cap_delta *b)
+{ return a->root==b->root && a->uid==b->uid && value_op(a->op)==value_op(b->op) && nocase(a->key,b->key) && (!value_op(a->op) || nocase(a->name,b->name)); }
+static int delta_same(const struct cap_delta *a,const struct cap_delta *b)
+{ return a->op==b->op && a->type==b->type && a->bytes==b->bytes && (!a->bytes || !memcmp(a->data,b->data,a->bytes)); }
+static struct cap_delta *list_find(struct cap_list *l,const struct cap_delta *d)
+{ for(unsigned i=0;i<l->count;i++) if(same_object(&l->v[i],d)) return &l->v[i];return NULL; }
+static void delta_view(const struct cap_delta *c,struct wr_ndp_delta *d)
+{
+    memset(d,0,sizeof(*d));d->root=c->root;d->uid=c->uid;d->op=c->op;d->type=c->type;d->bytes=c->bytes;d->data=c->data;
+    memcpy(d->key,c->key,sizeof(d->key));memcpy(d->name,c->name,sizeof(d->name));
+}
+/* The segment ends: what the view changed since it began is the segment
+ * owner's (the latest state of each object). */
+static int segment_close(struct rb_ndp_capture *s)
+{
+    struct cap_list now={0};
+    int e=wr_ndp_batch_diff(s->view,s->reference,list_emit,&now),added=0;
+    for(unsigned i=0;!e && i<now.count;i++) {
+        const struct cap_delta *before=list_find(&s->segment,&now.v[i]);
+        if(before && delta_same(before,&now.v[i])) continue;
+        struct cap_delta *had=list_find(&s->foreign,&now.v[i]);
+        struct wr_ndp_delta d;delta_view(&now.v[i],&d);
+        if(had) {
+            uint8_t *data=NULL;
+            if(d.bytes && !(data=malloc(d.bytes))) { e=-ENOMEM;break; }
+            if(d.bytes) memcpy(data,d.data,d.bytes);
+            if(had->data) memset(had->data,0,had->bytes);free(had->data);
+            had->op=d.op;had->type=d.type;had->bytes=d.bytes;had->data=data;
+        } else e=list_push(&s->foreign,&d);
+        added=1;
+    }
+    static const uint8_t none[16];
+    if(!e && added) {
+        if(!memcmp(s->foreign_owner,none,16)) memcpy(s->foreign_owner,s->segment_owner,16);
+        else if(memcmp(s->foreign_owner,s->segment_owner,16)) s->foreign_conflict=1;
+    }
+    list_free(&now);list_free(&s->segment);s->segment_open=0;memset(s->segment_owner,0,16);
+    return e;
+}
+int rb_ndp_capture_owner(struct rb_broker *b,unsigned slot,const uint8_t *guid)
+{
+    struct rb_ndp_capture *s=b?b->ndp_capture:NULL;
+    if(!s || !rb_ndp_capture_helper(b,slot) || s->removal) return -EACCES;
+    int e=s->segment_open?segment_close(s):0;
+    static const uint8_t none[16];
+    if(!e && guid && memcmp(guid,none,16)) {
+        e=wr_ndp_batch_diff(s->view,s->reference,list_emit,&s->segment);
+        if(!e) { memcpy(s->segment_owner,guid,16);s->segment_open=1; }
+        else list_free(&s->segment);
+    }
+    return e;
+}
+/* A delta another component's notify object made (its latest state). */
+static int foreign_change(struct rb_ndp_capture *s,const struct cap_delta *d)
+{ const struct cap_delta *f=list_find(&s->foreign,d);return f && delta_same(f,d); }
+/* Below one of the package's own private keys (its device, service,
+ * event-log, binding and virtual-slot keys): 1; its driver key, which every
+ * component of a class shares in the capture's layout (Control\Class\
+ * {class}\0000, round 31): 2; elsewhere: 0. */
+static int private_place(const struct rb_ndp_capture *s,const struct cap_delta *d)
+{
+    const char *rest;
+    if(d->root!=NDP_HKLM) return 0;
+    if(s->device[0] && below(d->key,s->device,&rest)) return 1;
+    if(s->component && below(d->key,s->binding,&rest) && *rest) return 1;
+    for(unsigned i=0;s->component && i<NDP_VIRTUAL_SLOTS;i++) if(below(d->key,s->slot_key[i],&rest)) return 1;
+    if(below(d->key,s->eventlog,&rest) || below(d->key,s->service,&rest)) return 1;
+    return below(d->key,DRIVER_KEY,&rest)?2:0;
+}
+/* The NetCfg instance GUID of a component package, in COM's binary layout
+ * (the helper names the owner by it, ncx_guid). */
+static int hexval(char c) { return c>='0' && c<='9'?c-'0':c>='a' && c<='f'?c-'a'+10:c>='A' && c<='F'?c-'A'+10:-1; }
+static int guid_binary(const char text[39],uint8_t out[16])
+{
+    static const unsigned at[16]={1,3,5,7, 10,12, 15,17, 20,22, 25,27,29,31,33,35};
+    static const unsigned order[16]={3,2,1,0, 5,4, 7,6, 8,9, 10,11,12,13,14,15};
+    if(text[0]!='{' || text[37]!='}') return -EINVAL;
+    for(unsigned i=0;i<16;i++) {
+        int h=hexval(text[at[i]]),l=hexval(text[at[i]+1]);
+        if(h<0 || l<0) return -EINVAL;
+        out[order[i]]=(uint8_t)(h<<4|l);
+    }
+    return 0;
+}
+int rb_ndp_component_guid(const struct ndp_manifest *m,uint8_t out[16])
+{ char text[39];ndp_component_guid(m->package,text);return guid_binary(text,out); }
+/* The installed configuration of a component relative to its INF, as the
+ * reconfiguration session's view holds it (seed_installed): the INF's
+ * values the installed record no longer has deleted, then every private
+ * value of the installed record. */
+static int seed_record(struct dp_capture_builder *r,const struct ndp_manifest *base,const struct ndp_manifest *installed)
+{
+    int e=0;
+    for(unsigned i=0;!e && i<base->parameter_count;i++) {
+        struct ndp_value_view v,w;int kept=0;
+        if(!ndp_value_at(base,i,&v)) return -EILSEQ;
+        if(v.type==NDP_PRIVATE_KEY) continue;
+        for(unsigned k=0;!kept && k<installed->parameter_count;k++) { if(!ndp_value_at(installed,k,&w)) return -EILSEQ;kept=private_same_view(&v,&w); }
+        if(!kept) e=dp_capture_add_private(r,NDC_DELETE,v.key,v.name,0,NULL,0);
+    }
+    for(unsigned i=0;!e && i<installed->parameter_count;i++) {
+        struct ndp_value_view v;
+        if(!ndp_value_at(installed,i,&v)) return -EILSEQ;
+        e=v.type==NDP_PRIVATE_KEY?dp_capture_add_private(r,NDC_KEY,v.key,"",NDP_PRIVATE_KEY,NULL,0):
+                                  dp_capture_add_private(r,NDC_SET,v.key,v.name,v.type,v.data,v.bytes);
+    }
+    return e;
+}
+int rb_ndp_capture_split(struct rb_broker *b,unsigned slot,const struct ndp_manifest *base,const struct ndp_manifest *companion,
+                         const struct ndp_manifest *companion_installed,const struct ndp_capture **main_out,
+                         const struct ndp_capture **companion_out)
+{
+    if(!companion_out || (!main_out && !companion)) return -EINVAL;
+    if(main_out) *main_out=NULL;
+    *companion_out=NULL;
+    if(!b || !base || !owner(b,slot)) return -ENOENT;
+    struct rb_ndp_capture *s=b->ndp_capture;
+    if(s->state!=CAPTURE_ENDED || !s->record || s->removal || memcmp(s->record->base_seal,base->seal,32)) return -ENOENT;
+    /* Without a companion, another component's settings have no record. */
+    if(!companion) { if(s->foreign.count) return -EXDEV;*main_out=s->record;return 0; }
+    if(!ndp_manifest_valid(companion) || !ndp_root_kind(companion->tail.kind) || companion->origin.version ||
+       !strcmp(companion->package,base->package) ||
+       (companion_installed && (!ndp_manifest_valid(companion_installed) || strcmp(companion_installed->package,companion->package) ||
+                                companion_installed->tail.kind!=companion->tail.kind))) return -EINVAL;
+    uint8_t guid[16];int e=rb_ndp_component_guid(companion,guid);
+    if(e) return e;
+    if(s->foreign.count && memcmp(guid,s->foreign_owner,16)) return -EXDEV;
+    struct rb_ndp_capture *c=calloc(1,sizeof(*c));
+    if(!c) return -ENOMEM;
+    c->base=(struct ndp_manifest *)companion;names(c);
+    struct dp_capture_builder mb,cb;memset(&mb,0,sizeof(mb));memset(&cb,0,sizeof(cb));
+    struct emitter xm={s,&mb,0},xc={c,&cb,0};
+    const int recorded=companion->helper_count!=0;   /* a capture belongs to a package with helpers */
+    if(s->installed) e=dp_capture_carry_effects(&mb,s->installed,s->base->inf);
+    if(!e && recorded && companion_installed) e=dp_capture_carry_effects(&cb,companion_installed,companion->inf);
+    if(!e && recorded && companion_installed) e=seed_record(&cb,companion,companion_installed);
+    unsigned to_companion=0;
+    for(unsigned i=0;!e && i<s->ended.count;i++) {
+        const struct cap_delta *d=&s->ended.v[i];
+        const int own=private_place(s,d),foreign=foreign_change(s,d);
+        int theirs=foreign?own!=1:!own && private_place(c,d)==1;
+        if(theirs && !recorded) { if(foreign) { e=-EXDEV;break; }theirs=0; }
+        /* Its service and event-log keys themselves are its installation's
+         * (AddService creates them from its record), not a setting. */
+        if(theirs && d->op==NDC_KEY && d->root==NDP_HKLM && (nocase(d->key,c->service) || nocase(d->key,c->eventlog))) continue;
+        struct wr_ndp_delta w;delta_view(d,&w);
+        e=emit(theirs?&xc:&xm,&w);to_companion+=(unsigned)theirs;
+    }
+    struct ndc_dif dif[NDC_DIF_MAX];memset(dif,0,sizeof(dif));
+    for(unsigned i=0;i<s->dif_count;i++) dif[i].code=s->difs[i];
+    struct ndp_capture *mr=NULL,*cr=NULL;struct ndp_manifest *check=NULL;char why[160];
+    if(!e) e=dp_capture_finish(&mb,s->base->seal,0,dif,s->dif_count,&mr);
+    if(!e && recorded) e=dp_capture_finish(&cb,companion->seal,0,NULL,0,&cr);
+    if(!e) { e=dp_capture_apply_new(&check,s->base,mr,why);free(check);check=NULL; }
+    if(!e && cr) { e=dp_capture_apply_new(&check,companion,cr,why);free(check); }
+    dp_capture_builder_free(&mb);dp_capture_builder_free(&cb);free(c);
+    if(e) { free(mr);free(cr);return e; }
+    /* main_out NULL: only the companion's part is wanted (its installed
+     * record now known); the initiator's record already in use stays. */
+    if(main_out) {
+        if(s->main_record) { memset(s->main_record,0,s->main_record->size);free(s->main_record); }
+        s->main_record=mr;*main_out=mr;
+    } else { memset(mr,0,mr->size);free(mr); }
+    if(s->companion_record) { memset(s->companion_record,0,s->companion_record->size);free(s->companion_record); }
+    s->companion_record=cr;
+    (void)to_companion;
+    *companion_out=cr;return 0;
 }

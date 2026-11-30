@@ -28,7 +28,13 @@ class AdmissionTests(unittest.TestCase):
         self.assertIn('PASS round 32 hot binding in the installed worker', result.stdout)
         # fx-ndis round 32 (teams, round 31 lead decision 1).
         self.assertIn('PASS round 32 teams in the installed worker', result.stdout)
+        # fx-ndis round 33 (lead decisions 2 and 7): a component leaves before its files are deleted.
+        self.assertIn('PASS round 33 component release before file deletion', result.stdout)
+        self.assertIn('PASS round 33 devnode bus package replaced in place', result.stdout)   # agent B (decision 3c)
+        self.assertIn('PASS round 33 network child restarted alone in the installed worker', result.stdout)   # agent B
         self.assertIn('PASS round 32 teams regrouped while running', result.stdout)   # agent H
+        self.assertIn('PASS round 33 mixed-driver teams in the installed worker', result.stdout)   # round 33 (agent C)
+        self.assertIn('PASS round 33 team prepare', result.stdout)   # round 33 (agent C, lead item 2)
 
     def model(self, sanitizer):
         OUT.mkdir(parents=True, exist_ok=True)

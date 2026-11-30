@@ -110,7 +110,7 @@ msgstr "Accesso facilitato guidato"
 msgid "%s is not an Accessibility Wizard settings file, or it is damaged."
 msgstr "%s non è un file di impostazioni dell'Accesso facilitato guidato oppure è danneggiato."
 
-#: apps/control/access.inc apps/control/accounts.inc apps/control/app.c apps/control/midicustom.inc
+#: apps/control/access.inc apps/control/accounts.inc apps/control/app.c apps/control/driver_pack_ui.c apps/control/midicustom.inc
 msgid "OK"
 msgstr "OK"
 
@@ -319,11 +319,11 @@ msgstr "I dispositivi SerialKey consentono un accesso alternativo alle funzioni 
 msgid "Accessibility &Wizard..."
 msgstr "Accesso facilitato &guidato..."
 
-#: apps/control/access.inc apps/control/hardware.inc apps/control/power.inc
+#: apps/control/access.inc apps/control/driver_pack_ui.c apps/control/hardware.inc apps/control/power.inc
 msgid "Yes"
 msgstr "Sì"
 
-#: apps/control/access.inc apps/control/hardware.inc apps/control/power.inc
+#: apps/control/access.inc apps/control/driver_pack_ui.c apps/control/hardware.inc apps/control/power.inc
 msgid "No"
 msgstr "No"
 
@@ -1072,7 +1072,7 @@ msgstr "L'account viene rimosso dal computer. I suoi documenti e le impostazioni
 msgid "Close"
 msgstr "Chiudi"
 
-#: apps/control/accounts.inc apps/control/codecs_ui.inc apps/control/network.inc apps/control/network_admin.inc
+#: apps/control/accounts.inc apps/control/codecs_ui.inc apps/control/driver_pack_ui.c apps/control/network.inc apps/control/network_admin.inc
 msgid "Properties"
 msgstr "Proprietà"
 
@@ -2425,6 +2425,10 @@ msgid " (problem code %u)"
 msgstr " (codice problema %u)"
 
 #: apps/control/app.c
+msgid " (not bound)"
+msgstr " (non associata)"
+
+#: apps/control/app.c
 msgid " (quarantined)"
 msgstr " (in quarantena)"
 
@@ -2439,10 +2443,6 @@ msgstr " (disattivata)"
 #: apps/control/app.c
 msgid " (removed)"
 msgstr " (rimossa)"
-
-#: apps/control/app.c
-msgid " (not bound)"
-msgstr " (non associata)"
 
 #: apps/control/app.c
 msgid "Computer"
@@ -2531,7 +2531,7 @@ msgstr "Inventario incompleto o troncato; i dati non elencati sono sconosciuti."
 msgid "Previous"
 msgstr "Precedente"
 
-#: apps/control/app.c apps/control/driver_pack_ui.c apps/control/joystick.inc apps/control/setup_ui.inc
+#: apps/control/app.c apps/control/joystick.inc apps/control/setup_ui.inc
 msgid "Next"
 msgstr "Successivo"
 
@@ -2573,6 +2573,14 @@ msgstr "0x%llX - 0x%llX"
 #, c-format
 msgid "%.180s Properties"
 msgstr "Proprietà - %.180s"
+
+#: apps/control/app.c
+msgid "Restart Computer"
+msgstr "Riavvia il computer"
+
+#: apps/control/app.c
+msgid "This device cannot work properly until you restart your computer. (Code 14.)\n\nTo restart your computer now, click Restart Computer."
+msgstr "La periferica non può funzionare correttamente se non si riavvia il sistema (Codice 14.)\n\nPer riavviare il sistema adesso, fare clic su Riavvia il computer."
 
 #: apps/control/app.c
 #, c-format
@@ -3477,7 +3485,7 @@ msgstr "Mostra Avvio veloce"
 msgid "Customize the Programs menu:"
 msgstr "Personalizza il menu Programmi:"
 
-#: apps/control/app.c apps/control/network.inc apps/control/network_admin.inc
+#: apps/control/app.c apps/control/driver_pack_ui.c apps/control/network.inc apps/control/network_admin.inc
 msgid "Add..."
 msgstr "Aggiungi..."
 
@@ -5324,6 +5332,42 @@ msgid "Include without Needs is not an install permission."
 msgstr "Include senza Needs non costituisce un'autorizzazione all'installazione."
 
 #: apps/control/driver_pack.c
+msgid "Unresolved LogConfig section."
+msgstr "Sezione LogConfig non risolta."
+
+#: apps/control/driver_pack.c
+msgid "Too many LogConfig sections."
+msgstr "Troppe sezioni LogConfig."
+
+#: apps/control/driver_pack.c
+msgid "Malformed LogConfig entry."
+msgstr "Voce LogConfig non valida."
+
+#: apps/control/driver_pack.c
+msgid "Windows 98 VxD (LE) miniports are not supported yet."
+msgstr "I miniport VxD (LE) di Windows 98 non sono ancora supportati."
+
+#: apps/control/driver_pack.c
+#, c-format
+msgid "The Windows 98 VxD (LE) network driver %.60s could not be read from the media."
+msgstr "Impossibile leggere dal supporto il driver di rete VxD (LE) di Windows 98 %.60s."
+
+#: apps/control/driver_pack.c
+#, c-format
+msgid "%.60s is not a Windows 98 VxD (LE) driver CiukiOS can read (%.40s)."
+msgstr "%.60s non è un driver VxD (LE) di Windows 98 leggibile da CiukiOS (%.40s)."
+
+#: apps/control/driver_pack.c
+#, c-format
+msgid "%.40s is an NDIS 3 full MAC driver (VxD); CiukiOS runs NDIS miniports and lacks NdisRegisterMac and %u more of its services."
+msgstr "%.40s è un driver NDIS 3 full MAC (VxD); CiukiOS esegue i miniport NDIS e non fornisce NdisRegisterMac e altri %u servizi richiesti."
+
+#: apps/control/driver_pack.c
+#, c-format
+msgid "%.40s (VxD) needs %u VxD services CiukiOS does not provide, first %.40s."
+msgstr "%.40s (VxD) richiede %u servizi VxD non forniti da CiukiOS, il primo è %.40s."
+
+#: apps/control/driver_pack.c
 msgid "No explicit NT install section, and no Windows 98 NDIS miniport (DevLoader *ndis, DeviceVxDs)."
 msgstr "Nessuna sezione di installazione NT esplicita e nessun miniport NDIS di Windows 98 (DevLoader *ndis, DeviceVxDs)."
 
@@ -5334,10 +5378,6 @@ msgstr "Nome del miniport NDIS di Windows 98 troppo lungo."
 #: apps/control/driver_pack.c
 msgid "Windows 98 NDIS install must name exactly one miniport file."
 msgstr "L'installazione NDIS di Windows 98 deve indicare un solo file miniport."
-
-#: apps/control/driver_pack.c
-msgid "Windows 98 VxD (LE) miniports are not supported yet."
-msgstr "I miniport VxD (LE) di Windows 98 non sono ancora supportati."
 
 #: apps/control/driver_pack.c
 msgid "The Windows 98 NDIS miniport is not copied by the package."
@@ -5477,6 +5517,10 @@ msgstr "Il pacchetto preparato non corrisponde al file INF selezionato."
 msgid "The device co-installer could not be started. No change was made."
 msgstr "Impossibile avviare il co-installer della periferica. Non è stata apportata alcuna modifica."
 
+#: apps/control/driver_pack_coinst.c
+msgid "The component chosen from the disk could not be offered. No change was made."
+msgstr "Impossibile proporre il componente scelto dal disco. Non è stata apportata alcuna modifica."
+
 #: apps/control/driver_pack_coinst.c apps/control/main.c
 msgid "The removal was cancelled. No change was made."
 msgstr "La rimozione è stata annullata. Non è stata apportata alcuna modifica."
@@ -5492,6 +5536,10 @@ msgstr "Non è stata apportata alcuna modifica."
 #: apps/control/driver_pack_coinst.c
 msgid "The device co-installer failed. No change was made."
 msgstr "Errore del co-installer della periferica. Non è stata apportata alcuna modifica."
+
+#: apps/control/driver_pack_coinst.c
+msgid "The settings of more than one other network component were changed. No change was made."
+msgstr "Sono state modificate le impostazioni di più di un altro componente di rete. Non è stata apportata alcuna modifica."
 
 #: apps/control/driver_pack_coinst.c
 msgid "The device co-installer did not complete the removal. No change was made."
@@ -5781,8 +5829,20 @@ msgid "Installing the driver. A device co-installer may ask questions in its own
 msgstr "Installazione del driver in corso. Un co-installer della periferica potrebbe porre domande in una propria finestra.\n\nScegliere Annulla per interrompere l'installazione; non verrà apportata alcuna modifica."
 
 #: apps/control/driver_pack_ui.c
+msgid "System Settings Change"
+msgstr "Modifica delle impostazioni di sistema"
+
+#: apps/control/driver_pack_ui.c
+msgid "You must restart your computer before the new settings will take effect.\n\nDo you want to restart your computer now?"
+msgstr "Riavviare il computer per rendere effettive le nuove impostazioni.\n\nRiavviare il computer ora?"
+
+#: apps/control/driver_pack_ui.c
 msgid "Select Network Component"
 msgstr "Selezione componente di rete"
+
+#: apps/control/driver_pack_ui.c
+msgid "Not enough memory to list the network components."
+msgstr "Memoria insufficiente per elencare i componenti di rete."
 
 #: apps/control/driver_pack_ui.c
 msgid "Client"
@@ -5797,12 +5857,56 @@ msgid "Service"
 msgstr "Servizio"
 
 #: apps/control/driver_pack_ui.c
+msgid "A network client lets you connect to computers and use their files and printers."
+msgstr "Un client di rete consente di connettersi ad altri computer e di utilizzarne file e stampanti."
+
+#: apps/control/driver_pack_ui.c
+msgid "A network adapter connects your computer to a network; here, a virtual adapter of an intermediate driver."
+msgstr "Una scheda di rete collega il computer a una rete; in questo caso, una scheda virtuale di un driver intermedio."
+
+#: apps/control/driver_pack_ui.c
+msgid "A protocol is the 'language' a computer uses. Computers must use the same protocol to communicate."
+msgstr "Un protocollo è il 'linguaggio' utilizzato da un computer. Per comunicare, i computer devono utilizzare lo stesso protocollo."
+
+#: apps/control/driver_pack_ui.c
+msgid "A network service lets you share your files, printers and other resources with other computers."
+msgstr "Un servizio di rete consente di condividere file, stampanti e altre risorse con altri computer."
+
+#: apps/control/driver_pack_ui.c
 msgid "Select Network Component Type"
 msgstr "Selezione tipo di componente di rete"
 
 #: apps/control/driver_pack_ui.c
-msgid "Click the type of network component you want to install:\n\nClient: a network client.\nAdapter: a virtual network adapter of an intermediate driver.\nProtocol: a network protocol, such as an intermediate driver's protocol.\nService: a network service."
-msgstr "Fare clic sul tipo di componente di rete da installare:\n\nClient: un client di rete.\nScheda: una scheda di rete virtuale di un driver intermedio.\nProtocollo: un protocollo di rete, ad esempio il protocollo di un driver intermedio.\nServizio: un servizio di rete."
+msgid "Click the type of network component you want to install:"
+msgstr "Fare clic sul tipo di componente di rete da installare:"
+
+#: apps/control/driver_pack_ui.c
+msgid "Network component type"
+msgstr "Tipo di componente di rete"
+
+#: apps/control/driver_pack_ui.c
+msgid "Select Network Client"
+msgstr "Selezione client di rete"
+
+#: apps/control/driver_pack_ui.c
+msgid "Select Network adapters"
+msgstr "Selezione schede di rete"
+
+#: apps/control/driver_pack_ui.c
+msgid "Select Network Service"
+msgstr "Selezione servizio di rete"
+
+#: apps/control/driver_pack_ui.c
+msgid "Select Network Protocol"
+msgstr "Selezione protocollo di rete"
+
+#: apps/control/driver_pack_ui.c
+msgid "Click the network component that you want to install, then click OK."
+msgstr "Fare clic sul componente di rete da installare, quindi scegliere OK."
+
+#: apps/control/driver_pack_ui.c
+msgid "Models"
+msgstr "Modelli"
 
 #: apps/control/driver_pack_ui.c
 msgid "No more network components of this type in this location."
@@ -5831,32 +5935,32 @@ msgid "This location has no network component of the selected type."
 msgstr "In questo percorso non è presente alcun componente di rete del tipo selezionato."
 
 #: apps/control/driver_pack_ui.c
-msgid "More..."
-msgstr "Altro..."
-
-#: apps/control/driver_pack_ui.c
 msgid "Remove Network Component"
 msgstr "Rimozione componente di rete"
-
-#: apps/control/driver_pack_ui.c
-msgid "Select the network component to remove:"
-msgstr "Selezionare il componente di rete da rimuovere:"
 
 #: apps/control/driver_pack_ui.c
 msgid "No network protocol or virtual adapter is installed from a driver pack."
 msgstr "Nessun protocollo di rete o scheda virtuale è stato installato da un pacchetto di driver."
 
 #: apps/control/driver_pack_ui.c
+msgid "Select the network component to remove:"
+msgstr "Selezionare il componente di rete da rimuovere:"
+
+#: apps/control/driver_pack_ui.c apps/control/network_admin.inc
+msgid "Network components"
+msgstr "Componenti di rete"
+
+#: apps/control/driver_pack_ui.c
 msgid "Network Component Properties"
 msgstr "Proprietà componente di rete"
 
 #: apps/control/driver_pack_ui.c
-msgid "Select the network component whose properties you want to set:"
-msgstr "Selezionare il componente di rete di cui impostare le proprietà:"
-
-#: apps/control/driver_pack_ui.c
 msgid "No installed network component from a driver pack has properties to set."
 msgstr "Nessun componente di rete installato da un pacchetto di driver ha proprietà da impostare."
+
+#: apps/control/driver_pack_ui.c
+msgid "Select the network component whose properties you want to set:"
+msgstr "Selezionare il componente di rete di cui impostare le proprietà:"
 
 #: apps/control/driver_pack_ui.c
 msgid "All adapters"
@@ -5865,6 +5969,10 @@ msgstr "Tutte le schede"
 #: apps/control/driver_pack_ui.c
 msgid "Select the binding whose properties you want to set:"
 msgstr "Selezionare l'associazione di cui impostare le proprietà:"
+
+#: apps/control/driver_pack_ui.c apps/control/network_admin.inc
+msgid "Bindings"
+msgstr "Associazioni"
 
 #: apps/control/driver_pack_ui.c
 msgid "Install From Disk"
@@ -5885,6 +5993,15 @@ msgstr "Rimuovere questo componente di rete? Il relativo driver viene dissociato
 #: apps/control/driver_pack_ui.c
 msgid "Not enough memory to list the network adapters."
 msgstr "Memoria insufficiente per elencare le schede di rete."
+
+#: apps/control/driver_pack_ui.c
+#, c-format
+msgid "Component: %s\n\nCannot install: %s"
+msgstr "Componente: %s\n\nImpossibile installare: %s"
+
+#: apps/control/driver_pack_ui.c
+msgid "The computer could not be restarted now. Restart it from the Start menu."
+msgstr "Impossibile riavviare il computer ora. Riavviarlo dal menu Start."
 
 #: apps/control/driver_pack_ui.c
 msgid "No installed driver package is available."
@@ -7584,6 +7701,14 @@ msgid "Choose a joystick and COM/LPT bindings for each game."
 msgstr "Scegliere un joystick e le associazioni COM/LPT per ciascun gioco."
 
 #: apps/control/main.c
+msgid "The settings another network component wrote cannot be recorded with it. No change was made."
+msgstr "Impossibile registrare con il relativo componente le impostazioni scritte da un altro componente di rete. Non è stata apportata alcuna modifica."
+
+#: apps/control/main.c
+msgid "The two network components cannot be changed together. No change was made."
+msgstr "Impossibile modificare insieme i due componenti di rete. Non è stata apportata alcuna modifica."
+
+#: apps/control/main.c
 msgid "You must be an administrator to change driver packages."
 msgstr "Per modificare i pacchetti di driver è necessario essere amministratori."
 
@@ -7594,6 +7719,18 @@ msgstr "Un componente di rete è in fase di avvio o di arresto. Riprovare tra qu
 #: apps/control/main.c
 msgid "The driver package transaction failed. Refresh the installed driver before retrying."
 msgstr "Transazione del pacchetto di driver non riuscita. Aggiornare il driver installato prima di riprovare."
+
+#: apps/control/main.c
+msgid "The component's new settings are saved. Restart the computer to use them: its driver is still in use."
+msgstr "Le nuove impostazioni del componente sono state salvate. Riavviare il computer per utilizzarle: il driver è ancora in uso."
+
+#: apps/control/main.c
+msgid "Network component installed. Restart the computer to finish: an earlier copy of its driver is still in use."
+msgstr "Componente di rete installato. Riavviare il computer per completare l'operazione: una copia precedente del driver è ancora in uso."
+
+#: apps/control/main.c
+msgid "Network component removed. Restart the computer to finish: its driver is still in use."
+msgstr "Componente di rete rimosso. Riavviare il computer per completare l'operazione: il driver è ancora in uso."
 
 #: apps/control/main.c
 msgid "The virtual adapter was removed."
@@ -8366,10 +8503,6 @@ msgid "The following network components are installed:"
 msgstr "Sono installati i seguenti componenti di rete:"
 
 #: apps/control/network_admin.inc
-msgid "Network components"
-msgstr "Componenti di rete"
-
-#: apps/control/network_admin.inc
 msgid "Primary Network Logon:"
 msgstr "Accesso primario alla rete:"
 
@@ -8430,10 +8563,6 @@ msgstr "Accedi e ripristina le connessioni di rete"
 #: apps/control/network_admin.inc
 msgid "Quick logon connects network drives when you first use them."
 msgstr "Con l'accesso rapido le unità di rete si connettono al primo utilizzo."
-
-#: apps/control/network_admin.inc
-msgid "Bindings"
-msgstr "Associazioni"
 
 #: apps/control/network_admin.inc
 #, c-format

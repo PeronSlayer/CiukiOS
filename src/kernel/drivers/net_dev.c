@@ -16,6 +16,9 @@
 #include "../ndis/native.h"
 #pragma weak ndis_qualified_package
 #pragma weak ndis_package_busy
+/* fx-ndis round 33 (lead decision 7): network component packages. */
+extern bool ndis_installed_component_restart(const uint8_t image_hash[32]) __attribute__((weak));
+extern bool ndis_installed_components_busy(void) __attribute__((weak));
 
 static int driver_pack_query(uint32_t address,uint32_t bytes)
 {
@@ -26,6 +29,14 @@ static int driver_pack_query(uint32_t address,uint32_t bytes)
     if(q.size!=sizeof(q) || q.qualified || q.busy || q.reserved[0] || q.reserved[1] ||
        q.bus>255 || q.slot>31 || q.function>7 || q.vendor>65535 || q.device>65535 ||
        q.sub_vendor>65535 || q.sub_device>65535 || q.revision>255) return -EINVAL;
+    /* fx-ndis round 33 (lead decision 7): the all-zero device names a network
+     * component package (abi.h CIUKI_DRIVER_PACK_BUSY_RESTART). */
+    if(!q.bus && !q.slot && !q.function && !q.vendor && !q.device && !q.sub_vendor && !q.sub_device && !q.revision) {
+        q.qualified=1;
+        q.busy=ndis_installed_component_restart && ndis_installed_component_restart(q.binary_hash)?CIUKI_DRIVER_PACK_BUSY_RESTART:
+               ndis_installed_components_busy && ndis_installed_components_busy()?1u:0u;
+        return copy_to_user(address,&q,sizeof(q));
+    }
     for(unsigned i=0;i<pci_count();i++) {
         const struct pci_func *p=pci_get(i);
         /* fx-ndis round 27: any class (a bus package's function); admission keeps the per-kind rules. */

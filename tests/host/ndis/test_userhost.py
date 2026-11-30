@@ -171,6 +171,12 @@ class UserHostTests(unittest.TestCase):
         self.assertIn('PASS round 32 held driver images', out)
         # fx-ndis round 32 (teams, round 31 lead decision 1).
         self.assertIn('PASS round 32 team hardware', out)
+        # fx-ndis round 33 (lead decision 4, agent C).
+        self.assertIn('PASS round 33 per-device records', out)
+        self.assertIn('PASS round 33 member drivers unload', out)
+        self.assertIn('PASS round 33 member packages busy', out)
+        self.assertIn('PASS round 33 failed member driver unloaded', out)
+        self.assertIn('PASS round 33 unload during a devnode removal in place', out)   # agent B
 
     def test_native_undefined(self): self.native_binding("undefined")
     def test_native_sanitizers(self): self.native_binding("address,undefined")
@@ -213,10 +219,13 @@ class UserHostTests(unittest.TestCase):
     def test_channel_sanitizers(self): self.channel("address,undefined")
 
     def flags(self, sanitizer):
-        self.native("flags-"+sanitizer.replace(",", "-"),
+        out = self.native("flags-"+sanitizer.replace(",", "-"),
                     ["src/kernel/ndis/flags.c", "src/kernel/ndis/scan.c",
                      "src/kernel/ndis/userhost.c", "src/kernel/ndis/ntimage.c",
                      "tests/host/ndis/flags_test.c"], sanitizer)
+        # fx-ndis round 33 (agent G): the store census's refused forms, and the bounded decoder fuzz.
+        self.assertIn('PASS round 33 mediated SLDT/STR/SGDT/SIDT/SMSW stores', out)
+        self.assertIn('PASS round 33 bounded store fuzz', out)
 
     def test_flags_undefined(self): self.flags("undefined")
     def test_flags_sanitizers(self): self.flags("address,undefined")

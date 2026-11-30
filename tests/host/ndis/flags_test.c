@@ -16,7 +16,7 @@ static int write_mem(void *c,uint32_t at,const void *in,uint32_t n)
 { (void)c;if(at<0x102000 || at-0x100000>sizeof(memory) || n>sizeof(memory)-(at-0x100000)) return 0;
   memcpy(memory+(at-0x100000),in,n);return 1; }
 static int probe_mem(void *,uint32_t,uint32_t);
-static const struct ndis_flag_access access={0,read_mem,write_mem,probe_mem,0};
+static const struct ndis_flag_access access={0,read_mem,write_mem,probe_mem,0,0};
 static struct ntimage image;
 static struct ndis_user_host host;
 static int probe_mem(void *ctx,uint32_t address,uint32_t bytes)
@@ -280,7 +280,7 @@ static int enter_probe(void *ctx,uint32_t at,uint32_t bytes)
     if(at>=0xf0000 && at<0x100000 && bytes<=0x100000-at) return 1;
     return probe_mem(ctx,at,bytes);
 }
-static const struct ndis_flag_access enter_access={0,enter_read,write_mem,enter_probe,0};
+static const struct ndis_flag_access enter_access={0,enter_read,write_mem,enter_probe,0,0};
 #if defined(__x86_64__)
 /* The host's native word ENTER shares word transfers/partial BP updates with
  * i386. Its stack is 64-bit, so this is an independent comparison of those
@@ -435,7 +435,7 @@ static void enter_stores(void)
 static void scalar_stack_stores(void)
 {
     unsigned checks=0;
-    const struct ndis_flag_access low_access={0,read_low,write_mem,probe_mem,0};
+    const struct ndis_flag_access low_access={0,read_low,write_mem,probe_mem,0,0};
     for(unsigned form=0;form<36;form++) for(unsigned word=0;word<2;word++)
         for(unsigned addr16=0;addr16<2;addr16++) for(unsigned crossing=0;crossing<2;crossing++) {
             /* ESP addressing has no 16-bit ModR/M encoding. Absolute memory
@@ -1004,7 +1004,7 @@ static void module_images(void)
            !ndis_host_image_at(&host,0x180000) && !ndis_host_image_at(&host,0x202000));
     assert(ndis_host_flags_valid(&host));
     /* The export driver's PUSHFD/POPFD sites, found in its own table. */
-    const struct ndis_flag_access both={0,read_both,write_mem,probe_mem,0};
+    const struct ndis_flag_access both={0,read_both,write_mem,probe_mem,0,0};
     struct trap_frame tf={.cs=0x1b,.eflags=0x246,.user_esp=0x104000,.vector=3,.eip=0x200001};
     assert(ndis_flags_breakpoint(&host,&tf,&both) && tf.user_esp==0x103ffc && pe_u32(memory+0x3ffc)==0x246);
     tf.vector=3;tf.eip=0x200009;assert(ndis_flags_breakpoint(&host,&tf,&both) && tf.user_esp==0x104000);
@@ -1024,6 +1024,8 @@ static void module_images(void)
     image.platform.modules=0;
     puts("PASS round 24 multi-image host: sites, stores and validity by image (driver and export driver flag tables)");
 }
+#include "src/kernel/ndis/scan.h"
+#include "r33g_stores.inc"
 int main(void)
 {
     padding_and_rollback();
@@ -1035,6 +1037,7 @@ int main(void)
     switch_compiler_forms();
     push_all_stores();
     scalar_stack_stores();enter_stores();enter_native_comparisons();mediated_stores();arithmetic_stores();bit_and_conditional_stores();shift_stores();double_shift_stores();
+    system_stores();store_fuzz(); /* fx-ndis round 33 */
     setup();memory[0]=0x9c;memory[1]=0xfa;memory[2]=0x9c;memory[3]=0x9d;memory[4]=0x9d;
     memory[16]=0x9c; /* a separately called function saves the current virtual IF */
     memory[32]=0xcf;memory[40]=0x66;memory[41]=0x9c;memory[42]=0x66;memory[43]=0x9d;

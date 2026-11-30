@@ -3250,6 +3250,18 @@ struct ciuki_driver_pack_query {
     uint32_t busy;
     uint32_t reserved[2];
 };
+```
+
+fx-ndis round 33 (lead decision 7): a query naming the all-zero device asks
+about a network component package by its driver image (binary_hash):
+qualified 1, busy 1 while a component is loading or leaving an NDIS host,
+or CIUKI_DRIVER_PACK_BUSY_RESTART when that package waits for the restart
+Windows asks for (its image could not load because an earlier image of the
+same name is still held by device objects, or it was removed while its
+image stays held): Device Manager's code 14, CM_PROB_NEED_RESTART.
+
+```c
+#define CIUKI_DRIVER_PACK_BUSY_RESTART 2u
 #define CIUKI_NET_LINK_UNKNOWN 0u
 #define CIUKI_NET_LINK_DOWN 1u
 #define CIUKI_NET_LINK_UP 2u

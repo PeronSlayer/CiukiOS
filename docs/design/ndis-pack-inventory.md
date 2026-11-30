@@ -495,3 +495,14 @@ and the IA-64 3Com `EL99XN5A`/`EL99XN5I.sys` (4; `machine-not-i386`).
 Loading is not running: no adapter is offered to protocols yet.
 
 Round 32 (system DMA and the NdisIM context calls; [the user host](ndis-user-host.md), "Round 32"): 112 of 118 NDIS images load structurally: both SMC `smcirda.sys` copies now load (the 8237 slave-DMA family NdisMRegisterDmaChannel/NdisMSetupDmaTransfer/NdisMCompleteDmaTransfer and NdisIMSwitchToMiniport/NdisIMRevertBack/NdisIMQueueMiniportCallback). The 6 refusals left: USB `AEIWLUSB`/`AVWLPUSB.SYS` (2; `USBD.SYS`) and the IA-64 3Com `EL99XN5A`/`EL99XN5I.sys` (4; `machine-not-i386`). `smcirda.sys` drives an LPC/ISA device (`*SMCF010`): nothing starts it until NDIS has a non-PCI device path.
+
+Round 33 ([the user host](ndis-user-host.md), "Round 33"; [install](ndis-driver-pack-install.md), "Round 33"):
+the loader still loads 112 of the 118 NDIS images (the same 6 refusals: USB `AEIWLUSB`/`AVWLPUSB.SYS`, IA-64
+`EL99XN5A`/`EL99XN5I.sys`). New facts: a static store census walks the 117 accepted images with their export
+drivers (147 images, 6,460,027 instructions, 2,208,164 memory destinations in 120 forms) through the production
+flag emulator; the only refused forms are 114 REP-prefixed non-string encodings in `bcmwl5.sys`'s inline data. The
+pack's 14 loose LE files (6 distinct) link no NDIS service and all its Windows 98 network INFs name `.sys`
+miniports; the Windows 98 SE CD's 41 adapter VxDs are NDIS 3.0 full MAC drivers, refused by name at install. The
+pack's non-PCI network INFs (`UIU/netX500.inf`, Cisco Aironet ISA `ISAPNP\AWL*`; `Driver/D/A0500/IRDASMC.INF`,
+`*SMCF010`) parse and their LogConfig sections allocate; they wait for the non-PCI host (the install design's
+"Round 33: the non-PCI device path").

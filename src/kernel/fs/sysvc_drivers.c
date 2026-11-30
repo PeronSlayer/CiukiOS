@@ -38,7 +38,8 @@
 _Static_assert(NDP_MANIFEST_MAX == CIUKI_DRIVER_PACK_MANIFEST_BYTES, "driver pack manifest ABI");
 _Static_assert(NDP_FILES == CIUKI_DRIVER_PACK_FILES, "driver pack file bound");
 _Static_assert(NDP_FILE_LIMIT == CIUKI_PACK_INF_LIMIT && NDP_INF_LIMIT == CIUKI_PACK_INF_LIMIT, "package file size bounds");
-_Static_assert(NDS_CHECKPOINT_MAX==3u*(4u*1024u*1024u+40u)+2u*NDP_MANIFEST_MAX+NDP_REG_RECORD_MAX+1024u,
+/* fx-ndis round 33 (agent D): NDJ2 adds the companion's two manifests and plan. */
+_Static_assert(NDS_CHECKPOINT_MAX==3u*(4u*1024u*1024u+40u)+4u*NDP_MANIFEST_MAX+2u*NDP_REG_RECORD_MAX+1024u,
                "private checkpoint extent bound");
 #define COPY_BYTES 4096u
 #define PACK_JOURNAL "_ndp.transaction"
@@ -110,6 +111,10 @@ struct store {
      * prepared plan deletes with SPSVCINST_STOPSERVICE; stopped after COMMIT. */
     unsigned stops;
     struct { char package[64], service[64]; struct ndp_device device; } stop[NDP_SERVICE_DELETES];
+    /* fx-ndis round 33 (agent D, lead decision 5): the companion package of
+     * a two-package transaction, read from the NDJ2 checkpoint by recovery. */
+    struct pack_record companion_next, companion_old;
+    bool companion, companion_has_old;
 };
 static void sysvc_pack_snapshot_reap(void);
 struct store;
@@ -146,6 +151,7 @@ static void store_close(struct store *st)
         vfs_table_destroy(&st->t);
     }
     record_release(&st->scratch); record_release(&st->previous); record_release(&st->observed);
+    record_release(&st->companion_next); record_release(&st->companion_old);
     fs_contig_free(st, sizeof(*st));
 }
 static int entry_path(const struct store *st, const char *directory, const char *name, char out[FS_PATH_BYTES])
@@ -402,7 +408,8 @@ static int journal_clear(struct store *st)
      * cleanup into a rollback after its old package had already been deleted. */
     int e = remove_entry(st, PACK_JOURNAL, "begin.ndp");
     if (!e) e = pack_barrier(st, "journal-retired");
-    const char *files[] = { "begin.tmp", "commit.tmp", "commit.ndp", "new.ndp", "old.ndp", "checkpoint.tmp", "checkpoint.ndp", "bound.ndp" };
+    const char *files[] = { "begin.tmp", "commit.tmp", "commit.ndp", "new.ndp", "old.ndp", "checkpoint.tmp", "checkpoint.ndp", "bound.ndp",
+                            "new2.ndp", "old2.ndp", "bound2.ndp" };   /* round 33: the companion's */
     for (unsigned i = 0; !e && i < sizeof(files)/sizeof(files[0]); i++) e = remove_entry(st, PACK_JOURNAL, files[i]);
     /* fx-ndis round 11: the before-images the plan lists, then the plan. */
     if (!e) e = pack_files_cleanup(st, PACK_JOURNAL, "files.ndp", 'b');
@@ -423,6 +430,10 @@ static uint32_t checkpoint_u32(const uint8_t *);
  * size (checkpoint word 32) and its ledger is the v3 record at the plan's
  * ledger offset, of its own size; released with ledger_release. */
 static void ledger_release(struct ndp_reg_ledger *l) { if (l) fs_contig_free(l, l->size); }
+/* fx-ndis round 33 (agent D): the companion package (defined below). */
+static int companion_load(struct store *);
+static int companion_recover(struct store *, bool commit);
+static void companion_stage_name(const struct ndp_manifest *, char out[80]);
 static int journal_bound(struct store *st,struct ndp_manifest *m,struct ndp_reg_ledger **out)
 {
     *out=0;
@@ -432,7 +443,9 @@ static int journal_bound(struct store *st,struct ndp_manifest *m,struct ndp_reg_
     if(!e) e=checkpoint_read(st,"checkpoint.ndp",64,uid,sizeof(uid));
     uint32_t next=checkpoint_u32(h+24),old=checkpoint_u32(h+28),plan_bytes=checkpoint_u32(h+32);
     uint64_t plan_at=424ull+next+old;
-    if(!e && (memcmp(h,"NDJ1",4) || checkpoint_u32(h+4)!=1 || checkpoint_u32(h+8)!=64 || next!=m->size ||
+    /* Round 33: an NDJ2 checkpoint (with a companion) keeps this layout first. */
+    const bool two=!memcmp(h,"NDJ2",4);
+    if(!e && ((!two && memcmp(h,"NDJ1",4)) || checkpoint_u32(h+4)!=(two?2u:1u) || checkpoint_u32(h+8)!=64 || next!=m->size ||
        plan_bytes<sizeof(struct ndp_reg_plan)+NDP_REG_LEDGER_EMPTY+32u || plan_bytes>NDP_REG_RECORD_MAX ||
        plan_at+plan_bytes>st->begin.checkpoint_bytes)) e=-EILSEQ;
     struct ndp_reg_plan head;memset(&head,0,sizeof(head));
@@ -465,6 +478,7 @@ static int cleanup_bound(struct store *st,const char *directory,const struct ndp
 static int journal_recover(struct store *st)
 {
     st->registry_pending=false;
+    st->companion=st->companion_has_old=false;
     int present = directory_present(st, PACK_JOURNAL);
     if (present <= 0) return present;
     int e = pack_barrier(st, "recover-enter");
@@ -477,6 +491,17 @@ static int journal_recover(struct store *st)
         if (!read_record(st, PACK_JOURNAL, "new.ndp", &st->scratch)) {
             char staged[80]; size_t n = strlen(st->scratch.m->package);
             memcpy(staged, st->scratch.m->package, n); memcpy(staged + n, ".stage", 7);
+            int exists = directory_present(st, staged);
+            if (exists < 0) return exists;
+            if (exists) {
+                e = read_record(st, staged, "transaction.ndp", &st->observed);
+                if (e || memcmp(st->observed.m->seal, st->scratch.m->seal, 32)) return e ? e : -EILSEQ;
+                if ((e = cleanup_owned(st, staged, st->scratch.m))) return e;
+            }
+        }
+        /* Round 33: the companion's stage, by the same proof. */
+        if (!read_record(st, PACK_JOURNAL, "new2.ndp", &st->scratch)) {
+            char staged[80]; companion_stage_name(st->scratch.m, staged);
             int exists = directory_present(st, staged);
             if (exists < 0) return exists;
             if (exists) {
@@ -523,6 +548,8 @@ static int journal_recover(struct store *st)
         struct ndp_reg_ledger *ledger=0;e=journal_bound(st,st->scratch.m,&ledger);
         ledger_release(ledger);if(e) return e;
     }
+    /* Round 33: the companion package an NDJ2 checkpoint names. */
+    if(b->version==3 && (e=companion_load(st))) return e;
     /* fx-ndis round 11: destination files first (their undo needs only the
      * journal's before-images), then the package namespace. */
     if ((e = pack_files_recover(st, commit, b->removing ? NULL : st->scratch.m, old ? st->previous.m : NULL))) return e;
@@ -544,6 +571,8 @@ static int journal_recover(struct store *st)
         } else if (old && (e = record_matches(st, b->previous, b->previous_seal))) return e;
         if (!b->removing && (e = b->version==3?cleanup_bound(st,stage,st->scratch.m):cleanup_owned(st, stage, st->scratch.m))) return e;
     }
+    /* Round 33: the companion's namespace, decided by the same COMMIT. */
+    if ((e = companion_recover(st, commit))) return e;
     e = pack_barrier(st, commit ? "recovered-commit" : "recovered-rollback");
     return e ? e : journal_clear(st);
 }
@@ -2247,6 +2276,92 @@ static void pack_services_stop(struct store *st, const struct sysvc_pack_ops *op
 }
 /* ---- end fx-ndis round 11/12 file effects ---- */
 
+/* ---- fx-ndis round 33 (lead decision 2): a network component leaves the
+ * running hosts before its files are deleted. Windows removes a network
+ * component in this order: the binding engine unbinds it (ProtocolUnbind-
+ * Adapter for each binding, NDIS: "Removing a NIC"/"Removing Network
+ * Components"), its service is stopped (SERVICE_CONTROL_STOP; INF DelService
+ * with SPSVCINST_STOPSERVICE, 0x200: "stop the service before deleting it"),
+ * so the driver's ProtocolUnload and DriverUnload run and its image unloads,
+ * and only then is its INF's remove section processed (DelFiles, DelReg,
+ * DelService) and its keys deleted (INetCfgComponentControl::ApplyRegistry-
+ * Changes after INetCfgComponentSetup::Removing). The release therefore runs
+ * after the transaction's preparation (nothing durable has changed yet on
+ * the direct path; on the registry path after BEGIN and the APPLY checks,
+ * before the ownership publication and the first file step) and before any
+ * file is deleted. It is runtime state only: a failure before COMMIT, or a
+ * crash before it, leaves the package installed and the component is loaded
+ * again (the hosts compare their components with the installed packages
+ * after the transaction: ndis_installed_release_end; after a crash, at the
+ * next start), as Windows' binding engine rebinds a component whose removal
+ * did not complete. A refused release (a component in transition) refuses
+ * the transaction before any change. The leaving component's last written
+ * values (NdisWriteConfiguration, kept on Windows in its service key) are
+ * handed back while this transaction holds the store: written to the leaving
+ * package's own record (it keeps them if the transaction rolls back) and,
+ * for an update, carried to the staged package (round 22 decision 4). ---- */
+struct release_keep { struct store *st; const struct ndp_manifest *leaving, *arriving; const char *directory; bool stage; unsigned kept; };
+static int release_keep(void *ctx, const void *record, size_t bytes)
+{
+    struct release_keep *k = ctx; struct store *st = k->st;
+    if (!record || !k->leaving || !k->directory || bytes < NDIS_CONFIG_HEADER + 32 || bytes > NDIS_CONFIG_RECORD_MAX ||
+        !ndis_config_decode(record, bytes, k->leaving->seal, 0, 0, 0)) return -EINVAL;
+    int e = remove_entry(st, k->directory, PACK_CONFIG_NEXT);
+    if (!e) e = write_new(st, k->directory, PACK_CONFIG_NEXT, record, bytes);
+    if (!e) e = pack_barrier(st, "release-config-written");
+    if (!e) {
+        char target[FS_PATH_BYTES];
+        e = entry_path(st, k->directory, PACK_CONFIG, target);
+        if (!e) e = entry_path(st, k->directory, PACK_CONFIG_NEXT, st->path);
+        if (!e) e = file_replace(&st->t, st->path, target);
+    }
+    if (!e && k->arriving && k->stage) {
+        uint8_t *copy = fs_contig_alloc(bytes);
+        if (!copy) return -ENOMEM;
+        memcpy(copy, record, bytes);
+        e = ndis_config_reseal(copy, bytes, k->leaving->seal, k->arriving->seal) ? 0 : -EILSEQ;
+        if (!e) e = remove_entry(st, st->stage, PACK_CONFIG);
+        if (!e) e = write_new(st, st->stage, PACK_CONFIG, copy, bytes);
+        fs_contig_free(copy, bytes);
+    }
+    if (!e) e = pack_barrier(st, "release-config-kept");
+    if (!e) k->kept++;
+    return e;
+}
+/* The staged config.ndp (if any) bound from one seal of the staged package
+ * to the seal its ownership binding gave it. */
+static int stage_config_rebind(struct store *st, const uint8_t from[32], const uint8_t to[32])
+{
+    struct fat_entry entry;
+    int e = entry_path(st, st->stage, PACK_CONFIG, st->path);
+    if (!e) e = sysvc_error(vfs_stat(&st->t, st->path, &entry));
+    if (e == -FS_ENOENT || e == -FS_ENOTDIR || e == -ENOENT || e == -ENOTDIR) return 0;
+    if (e) return e;
+    if (entry.size < NDIS_CONFIG_HEADER + 32 || entry.size > NDIS_CONFIG_RECORD_MAX) return -EILSEQ;
+    uint8_t *record = fs_contig_alloc(entry.size);
+    if (!record) return -ENOMEM;
+    size_t bytes = 0;
+    e = config_read(st, st->stage, PACK_CONFIG, record, entry.size, &bytes);
+    if (!e) e = ndis_config_reseal(record, bytes, from, to) ? 0 : -EILSEQ;
+    if (!e) e = remove_entry(st, st->stage, PACK_CONFIG);
+    if (!e) e = write_new(st, st->stage, PACK_CONFIG, record, bytes);
+    fs_contig_free(record, entry.size);
+    return e;
+}
+/* directory: the leaving package's folder (its name before any rename);
+ * stage: the arriving package is staged in st->stage. */
+static int component_release(struct store *st, const struct sysvc_pack_ops *ops, const struct ndp_manifest *leaving,
+                        const char *directory, const struct ndp_manifest *arriving, bool stage)
+{
+    if (!ops->release || (!(leaving && ndp_root_kind(leaving->tail.kind)) && !(arriving && ndp_root_kind(arriving->tail.kind))))
+        return 0;
+    struct release_keep k = { st, leaving, arriving, directory, stage, 0 };
+    int r = ops->release(ops->ctx, leaving, arriving, leaving && directory ? release_keep : NULL, &k);
+    pack_log("[sysvc] driver pack release leaving=%s arriving=%s result=%d values-kept=%u", leaving ? leaving->package : "-",
+             arriving ? arriving->package : "-", r, k.kept);
+    return r < 0 ? r : r == SYSVC_PACK_RESTART ? SYSVC_PACK_RESTART : 0;
+}
+
 struct pack_source { struct ciuki_file *file;int error; };
 static void *pack_alloc(void *ctx,uint32_t bytes)
 { (void)ctx;return fs_contig_alloc(bytes); }
@@ -2442,6 +2557,18 @@ int sysvc_pack_install(struct security_subject *s, const struct sysvc_pack_ops *
                    "Destination files could not be prepared; no installed package changed.");
         goto done;
     }
+    /* fx-ndis round 33 (lead decision 2): a replaced network component
+     * leaves the running hosts before any of its files goes; a new one is
+     * checked against an earlier image still held there. */
+    const int released = component_release(st, ops, replacing ? st->previous.m : NULL, replacing ? previous : NULL, m, true);
+    if (released < 0) {
+        e = released;
+        int cleared = st->begin_prepared ? journal_clear(st) : 0;
+        int cleaned = cleanup(st, st->stage, m);
+        reason_set(reason, cleared || cleaned ? "A network component is starting or stopping; cleanup needs retry. No installed package changed." :
+                   "A network component is starting or stopping. Try again in a moment.");
+        goto done;
+    }
     e = journal_begin(st, m, replacing, false);
     if (!e && replacing) e = rename_directory(st, previous, backup);
     if (!e && replacing) e = pack_barrier(st, "previous-detached");
@@ -2461,7 +2588,9 @@ int sysvc_pack_install(struct security_subject *s, const struct sysvc_pack_ops *
         if (!recovered) recovered = cleanup_owned(st, st->stage, m);
         reason_set(reason, recovered ? "Driver package transaction interrupted; recovery is required before loading adapters." :
                    "Driver package transaction recovered; refresh the installed driver before retrying.");
-    } else reason_set(reason, replacing ? "Driver updated. Restart the computer to use the new driver." : m->reason);
+    } else if (released == SYSVC_PACK_RESTART)
+        reason_set(reason, "Network component installed. Restart the computer: its earlier driver image is still in use.");
+    else reason_set(reason, replacing ? "Driver updated. Restart the computer to use the new driver." : m->reason);
 done:
     store_close(st);
     pack_log("[sysvc] driver pack install uid=%u package=%s result=%d", c ? c->uid : 0, m->package, e);
@@ -2511,17 +2640,31 @@ int sysvc_pack_remove(struct security_subject *s, const struct sysvc_pack_ops *o
             e = pack_files_prepare(st, NULL, NULL, st->previous.m, st->found, false);
             if (e && st->begin_prepared) (void)journal_clear(st);
         }
+        /* fx-ndis round 33 (lead decision 2): a network component leaves the
+         * running hosts before its files and folder go. */
+        int released = 0;
+        if (!e) {
+            released = component_release(st, ops, st->previous.m, st->found, NULL, false);
+            if (released < 0) {
+                e = released;
+                if (st->begin_prepared) (void)journal_clear(st);
+            }
+        }
         if (!e) e = journal_begin(st, m, true, true);
         if (!e) e = rename_directory(st, st->found, backup);
         if (!e) e = pack_barrier(st, "previous-detached");
         if (!e) e = pack_files_apply(st);
         if (!e) e = journal_commit(st);
         if (!e) e = journal_recover(st);
-        if (e) {
+        if (e && released < 0)
+            reason_set(reason, "A network component is starting or stopping. Try again in a moment.");
+        else if (e) {
             int recovered = journal_recover(st);
             reason_set(reason, recovered ? "Removal interrupted; driver package recovery is required." :
                        "Removal transaction recovered; refresh the installed driver before retrying.");
-        } else reason_set(reason, "Driver package removed. Native driver remains the default.");
+        } else if (released == SYSVC_PACK_RESTART)
+            reason_set(reason, "Network component removed. Restart the computer: its driver image is still in use.");
+        else reason_set(reason, "Driver package removed. Native driver remains the default.");
     }
 done:
     store_close(st);
@@ -2556,7 +2699,12 @@ struct pack_snapshot {
     uint32_t checkpoint_bytes,checkpoint_written;
     struct sha256_ctx checkpoint_digest;
     struct pack_record next;   /* fx-ndis round 14: the staged record (NDP v8 length) */
-    struct frozen_pack packs[2];
+    /* fx-ndis round 33 (agent D): packs 2 and 3 are the companion's staged
+     * and installed records (NDS_NEXT2, NDS_OLD2). */
+    struct frozen_pack packs[4];
+    struct pack_record next2, old2;
+    char stage2[80], found2[64];
+    bool staged2, has_old2, looked2;
 };
 static struct pack_snapshot *snapshot;
 static uint64_t snapshot_serial;
@@ -2570,13 +2718,14 @@ static bool snapshot_service(const struct security_subject *s)
 static int snapshot_drop(struct pack_snapshot *p)
 {
     int e=0;
-    for(unsigned i=0;i<2;i++) if(p->packs[i].initialized) {
+    for(unsigned i=0;i<4;i++) if(p->packs[i].initialized) {
         for(unsigned j=0;j<p->packs[i].count;j++) vfs_version_unpin(&p->packs[i].files[j].pin);
         vfs_table_destroy(&p->packs[i].table);
     }
     if(p->journal && !p->recovery) e=journal_recover(p->store);
     if(!e && p->staged && !p->recovery) e=cleanup_owned(p->store,p->store->stage,p->next.m);
-    store_close(p->store);record_release(&p->next);
+    if(!e && p->staged2 && !p->recovery) e=cleanup_owned(p->store,p->stage2,p->next2.m);   /* round 33 */
+    store_close(p->store);record_release(&p->next);record_release(&p->next2);record_release(&p->old2);
     security_subject_put(p->initiator);security_subject_put(p->service);
     fs_contig_free(p,sizeof(*p));return e;
 }
@@ -2631,7 +2780,7 @@ static int snapshot_match(struct security_subject *service,struct security_subje
 }
 static int snapshot_current(const struct pack_snapshot *p)
 {
-    for(unsigned i=0;i<2;i++) {
+    for(unsigned i=0;i<4;i++) {
         const struct frozen_pack *f=&p->packs[i];
         for(unsigned j=0;j<f->count;j++)
             if(!vfs_version_current(f->table.vfs,f->volume,&f->files[j].version)) return -ESTALE;
@@ -2743,8 +2892,10 @@ int sysvc_pack_snapshot_read(struct security_subject *service,struct security_su
     if(snapshot_busy) return -EBUSY;
     int e=snapshot_match(service,initiator,r);if(e) return e;
     e=snapshot_current(snapshot);if(e) return e;
-    if(snapshot->recovery || snapshot->applying || r->which>1 || !terminated_name(r->name) || !ndp_component(r->name) ||
-       !out || !r->bytes || r->bytes>NDS_PAGE || !(snapshot->flags&(r->which?NDS_OLD:NDS_NEXT))) return -EINVAL;
+    /* Round 33: which 2 and 3, the companion's staged and installed records. */
+    static const unsigned which_flag[4]={NDS_NEXT,NDS_OLD,NDS_NEXT2,NDS_OLD2};
+    if(snapshot->recovery || snapshot->applying || r->which>3 || !terminated_name(r->name) || !ndp_component(r->name) ||
+       !out || !r->bytes || r->bytes>NDS_PAGE || !(snapshot->flags&which_flag[r->which])) return -EINVAL;
     struct frozen_pack *f=&snapshot->packs[r->which];unsigned i=0;
     while(i<f->count && !equal(f->files[i].name,r->name)) i++;
     if(i==f->count) return -ENOENT;
@@ -2774,6 +2925,359 @@ int sysvc_pack_snapshot_close(struct security_subject *service,struct security_s
 
 static uint32_t checkpoint_u32(const uint8_t *p)
 { return (uint32_t)p[0]|(uint32_t)p[1]<<8|(uint32_t)p[2]<<16|(uint32_t)p[3]<<24; }
+/* ---- fx-ndis round 33 (agent D, lead decision 5): the companion package ----
+ * A network component's installation (or reconfiguration) whose notify
+ * object raised another installed component's property pages
+ * (INetCfgComponent::RaisePropertyUi) records the settings that object wrote
+ * under their owner, as Windows keeps them under that component's own keys:
+ * the SYSTEM transaction then replaces two package records at once, the
+ * initiator's package (next/previous) and the other component's package
+ * (next2/previous2, its reconfiguration: the same package re-staged with the
+ * changed configuration). A component chosen through Have Disk inside
+ * SelectAndInstall is installed the same way, as the companion of the
+ * transaction of the component whose notify object asked for it (Microsoft
+ * "INetCfgClassSetup::SelectAndInstall": the selected component is
+ * installed in the same INetCfg write session, applied with it).
+ * Both records change or neither: one BEGIN (version 3) binds the checkpoint
+ * (NDJ2, which carries the companion's two manifests and its registry plan
+ * after the initiator's), APPLY binds both ownership ledgers and switches
+ * both namespaces, one COMMIT decides both, recovery rolls both back or
+ * finishes both. The companion has no destination-file step of its own: a
+ * reconfiguration has exactly the files and destinations of the installed
+ * package (its owned-file record and originals are carried into the stage
+ * at SEAL), a fresh companion has no file effects (a component with
+ * CopyFiles destinations is installed by its own transaction). ---- */
+#define COMPANION_NOT_CARRIED (-EXDEV)
+static bool same_text(const char *a, const char *b, size_t n) { return !strncmp(a, b, n); }
+static bool same_file_effects(const struct ndp_manifest *a, const struct ndp_manifest *b)
+{
+    if (a->file_count != b->file_count || a->file_count > NDP_FILES || a->delete_count != b->delete_count ||
+        a->delete_count > NDP_DELETES || a->service_delete_count != b->service_delete_count ||
+        a->service_delete_count > NDP_SERVICE_DELETES || ndp_setup_count(a) != ndp_setup_count(b)) return false;
+    for (unsigned i = 0; i < a->file_count; i++) {
+        const struct ndp_file *x = &a->files[i], *y = &b->files[i];
+        const struct ndp_destination *u = &a->destinations[i], *v = &b->destinations[i];
+        if (!same_text(x->name, y->name, sizeof(x->name)) || x->bytes != y->bytes || memcmp(x->hash, y->hash, 32) ||
+            u->dirid != v->dirid || u->flags != v->flags || !same_text(u->subdir, v->subdir, sizeof(u->subdir)) ||
+            !same_text(a->destination_names[i], b->destination_names[i], sizeof(a->destination_names[i]))) return false;
+    }
+    for (unsigned i = 0; i < a->delete_count; i++) {
+        const struct ndp_delete *x = &a->deletes[i], *y = &b->deletes[i];
+        if (x->dirid != y->dirid || x->flags != y->flags || !same_text(x->subdir, y->subdir, sizeof(x->subdir)) ||
+            !same_text(x->name, y->name, sizeof(x->name))) return false;
+    }
+    if (a->service_delete_count && memcmp(a->service_deletes, b->service_deletes, a->service_delete_count * sizeof(a->service_deletes[0])))
+        return false;
+    for (unsigned i = 0; i < ndp_setup_count(a); i++) {
+        struct ndp_setup_view x, y;
+        if (!ndp_setup_at(a, i, &x) || !ndp_setup_at(b, i, &y) || x.kind != y.kind || x.flags != y.flags || x.dirid != y.dirid ||
+            x.fields != y.fields || !same_text(x.subdir, y.subdir, 64) || !same_text(x.name, y.name, 64)) return false;
+        for (unsigned k = 0; k < x.fields; k++) if (!same_text(x.field[k], y.field[k], NDP_SETUP_FIELD_MAX)) return false;
+    }
+    return true;
+}
+static void companion_stage_name(const struct ndp_manifest *m, char out[80])
+{ size_t n = strlen(m->package); memcpy(out, m->package, n); memcpy(out + n, ".stage", 7); }
+static void companion_backup_name(const char *package, char out[80])
+{ size_t n = strlen(package); memcpy(out, package, n); memcpy(out + n, ".remove", 8); }
+/* Run fn with st->stage (and its path) naming the companion's stage. */
+static int with_stage(struct store *st, const char stage[80], int (*fn)(struct store *, void *), void *ctx)
+{
+    char saved[80], saved_path[FS_PATH_BYTES];
+    memcpy(saved, st->stage, sizeof(saved)); memcpy(saved_path, st->stage_path, sizeof(saved_path));
+    memcpy(st->stage, stage, sizeof(st->stage));
+    int e = entry_path(st, st->stage, 0, st->stage_path);
+    if (!e) e = fn(st, ctx);
+    memcpy(st->stage, saved, sizeof(saved)); memcpy(st->stage_path, saved_path, sizeof(saved_path));
+    return e;
+}
+/* The owned-file record and the originals of an installed package, copied
+ * byte-exact (verified against the record) into another folder: a
+ * reconfiguration keeps owning exactly the destination files it owned. */
+static int companion_owned_carry(struct store *st, const char *from, const char *to)
+{
+    /* The record and both paths on the heap: kernel frames stay small. */
+    struct carry { struct pack_owned_file o; char a[FS_PATH_BYTES], b[FS_PATH_BYTES]; } *c = fs_contig_alloc(sizeof(*c));
+    if (!c) return -ENOMEM;
+    struct pack_owned_file *o = &c->o; char *a = c->a, *b = c->b;
+    int e = owned_read(st, from, o);
+    if (e == -ENOENT) { fs_contig_free(c, sizeof(*c)); return 0; }
+    for (unsigned i = 0; !e && i < o->count; i++) {
+        const struct pack_owned *it = &o->item[i];
+        char name[16];
+        if (it->kind == OWN_INI) index_name(name, 'u', i);
+        else if (it->original) index_name(name, 'o', i);
+        else continue;
+        e = entry_path(st, from, name, a);
+        if (!e) e = entry_path(st, to, name, b);
+        int there = e ? e : file_present(&st->t, a);
+        if (there < 0) { e = there; break; }
+        if (!there) { if (it->deferred && it->kind != OWN_INI) continue; e = -EILSEQ; break; }  /* a restart original appears later */
+        e = file_copy(&st->t, a, VFS_DENY_WRITE, &st->t, b, it->original_bytes, it->original_hash, st->buffer);
+    }
+    if (!e) e = write_new(st, to, "files.ndp", o, sizeof(*o));
+    fs_contig_free(c, sizeof(*c));
+    return e;
+}
+/* The checkpoint's layout (NDJ1, or NDJ2 with a companion). */
+struct ndj_layout { bool two; uint32_t flags, next, old, plan, next2, old2, plan2; };
+static int checkpoint_layout(struct store *st, const char *name, struct ndj_layout *l)
+{
+    uint8_t h[64];
+    int e = checkpoint_read(st, name, 0, h, sizeof(h));
+    if (e) return e;
+    memset(l, 0, sizeof(*l));
+    l->two = !memcmp(h, "NDJ2", 4);
+    if ((!l->two && memcmp(h, "NDJ1", 4)) || checkpoint_u32(h + 4) != (l->two ? 2u : 1u) || checkpoint_u32(h + 8) != 64) return -EILSEQ;
+    l->flags = checkpoint_u32(h + 16); l->next = checkpoint_u32(h + 24); l->old = checkpoint_u32(h + 28); l->plan = checkpoint_u32(h + 32);
+    if (l->two) { l->next2 = checkpoint_u32(h + 44); l->old2 = checkpoint_u32(h + 48); l->plan2 = checkpoint_u32(h + 52); }
+    for (unsigned i = l->two ? 56 : 44; i < 64; i++) if (h[i]) return -EILSEQ;
+    if (l->two && (!(l->flags & NDS_NEXT2) || !l->next2 || !l->plan2 || ((l->flags & NDS_OLD2) != 0) != (l->old2 != 0))) return -EILSEQ;
+    if (!l->two && (l->flags & (NDS_NEXT2 | NDS_OLD2))) return -EILSEQ;
+    return 0;
+}
+/* The companion's two manifests from a durable checkpoint (recovery). */
+static int companion_load(struct store *st)
+{
+    struct ndj_layout l;
+    st->companion = st->companion_has_old = false;
+    int e = checkpoint_layout(st, "checkpoint.ndp", &l);
+    if (e || !l.two) return e;
+    uint64_t at = 424ull + l.next + l.old + l.plan;
+    if (at + l.next2 + l.old2 > st->begin.checkpoint_bytes || !ndp_manifest_extent(l.next2) || (l.old2 && !ndp_manifest_extent(l.old2))) return -EILSEQ;
+    e = record_reserve(&st->companion_next, l.next2);
+    if (!e) { memset(st->companion_next.m, 0, sizeof(*st->companion_next.m)); e = checkpoint_read(st, "checkpoint.ndp", (uint32_t)at, st->companion_next.m, l.next2); }
+    if (!e && (st->companion_next.m->size != l.next2 || !ndp_manifest_valid(st->companion_next.m))) e = -EILSEQ;
+    if (!e && l.old2) {
+        e = record_reserve(&st->companion_old, l.old2);
+        if (!e) { memset(st->companion_old.m, 0, sizeof(*st->companion_old.m)); e = checkpoint_read(st, "checkpoint.ndp", (uint32_t)(at + l.next2), st->companion_old.m, l.old2); }
+        if (!e && (st->companion_old.m->size != l.old2 || !ndp_manifest_valid(st->companion_old.m))) e = -EILSEQ;
+    }
+    if (!e) { st->companion = true; st->companion_has_old = l.old2 != 0; }
+    return e;
+}
+/* The companion's ledger and bound manifest from the checkpoint (as
+ * journal_bound for the initiator's): m is bound in place. */
+static int companion_bound(struct store *st, struct ndp_manifest *m, struct ndp_reg_ledger **out)
+{
+    *out = 0;
+    if (ndp_rules(m) == 1) return m->effect_count ? -EILSEQ : 0;
+    struct ndj_layout l;uint8_t uid[4] = {0};
+    int e = checkpoint_layout(st, "checkpoint.ndp", &l);
+    if (!e && (!l.two || l.next2 != m->size)) e = -EILSEQ;
+    if (!e) e = checkpoint_read(st, "checkpoint.ndp", 64, uid, sizeof(uid));
+    uint64_t plan_at = 424ull + l.next + l.old + l.plan + l.next2 + l.old2;
+    if (!e && (l.plan2 < sizeof(struct ndp_reg_plan) + NDP_REG_LEDGER_EMPTY + 32u || l.plan2 > NDP_REG_RECORD_MAX ||
+               plan_at + l.plan2 > st->begin.checkpoint_bytes)) e = -EILSEQ;
+    struct ndp_reg_plan head; memset(&head, 0, sizeof(head));
+    if (!e) e = checkpoint_read(st, "checkpoint.ndp", (uint32_t)plan_at, &head, sizeof(head));
+    if (!e && (head.size != l.plan2 || head.ledger < sizeof(head) || head.ledger > l.plan2 - 32u - NDP_REG_LEDGER_EMPTY)) e = -EILSEQ;
+    uint8_t lh[8] = {0};
+    if (!e) e = checkpoint_read(st, "checkpoint.ndp", (uint32_t)(plan_at + head.ledger), lh, sizeof(lh));
+    uint32_t bytes = checkpoint_u32(lh + 4);
+    if (!e && (bytes < NDP_REG_LEDGER_EMPTY || bytes > l.plan2 - 32u - head.ledger)) e = -EILSEQ;
+    struct ndp_reg_ledger *ledger = e ? 0 : fs_contig_alloc(bytes);
+    if (!e && !ledger) e = -ENOMEM;
+    if (!e) e = checkpoint_read(st, "checkpoint.ndp", (uint32_t)(plan_at + head.ledger), ledger, bytes);
+    if (!e && (ledger->size != bytes || !ndp_reg_ledger_valid(ledger) || ledger->uid != checkpoint_u32(uid))) e = -EILSEQ;
+    if (!e) e = ndp_reg_bind(m, ledger);
+    if (e) { if (ledger) fs_contig_free(ledger, bytes); } else *out = ledger;
+    return e;
+}
+/* The companion's folder, bound or not yet bound (either seal), cleaned up
+ * as cleanup_bound does for the initiator's. */
+static int companion_cleanup(struct store *st, const char *directory, const struct ndp_manifest *staged, const struct ndp_manifest *bound)
+{
+    int e = directory_present(st, directory);
+    if (e <= 0) return e;
+    e = record_matches(st, directory, staged->seal);
+    if (e == -EILSEQ && bound && !memcmp(st->observed.m->seal, bound->seal, 32)) e = 0;
+    if (e && e != -ENOENT) return e;
+    /* The bound record lists ownership.ndp too (written before the switch). */
+    return cleanup(st, directory, bound ? bound : staged);
+}
+/* Recovery of the companion's namespace, after the initiator's (BEGIN v3
+ * with an NDJ2 checkpoint): COMMIT finishes it, its absence rolls it back. */
+static int companion_recover(struct store *st, bool commit)
+{
+    if (!st->companion) return 0;
+    const struct ndp_manifest *next = st->companion_next.m, *old = st->companion_has_old ? st->companion_old.m : NULL;
+    char stage[80], backup[80];
+    companion_stage_name(next, stage);
+    if (old) companion_backup_name(old->package, backup);
+    /* The bound record (ownership ledger hash) the APPLY published. */
+    struct pack_record bound = {0};
+    struct ndp_reg_ledger *ledger = 0;
+    int e = record_set(&bound, next);
+    if (!e) e = companion_bound(st, bound.m, &ledger);
+    ledger_release(ledger);
+    if (e) { record_release(&bound); return e; }
+    if (commit) {
+        e = record_matches(st, next->package, bound.m->seal);
+        if (!e) e = verify_directory(st, next->package, bound.m);
+        if (!e) e = remove_entry(st, next->package, "transaction.ndp");
+        if (!e && old) e = cleanup_owned(st, backup, old);
+    } else {
+        int saved = old ? directory_present(st, backup) : 0;
+        if (saved < 0) e = saved;
+        if (!e && saved) e = record_matches(st, backup, old->seal);
+        if (!e && (!old || saved || !equal(next->package, old->package))) e = companion_cleanup(st, next->package, next, bound.m);
+        if (!e && saved) e = rename_directory(st, backup, old->package);
+        else if (!e && old) e = record_matches(st, old->package, old->seal);
+        if (!e) e = companion_cleanup(st, stage, next, bound.m);
+    }
+    record_release(&bound);
+    return e ? e : pack_barrier(st, commit ? "companion-recovered-commit" : "companion-recovered-rollback");
+}
+/* NDS_COMPANION: the companion package staged into the open snapshot. */
+struct companion_stage_ctx { struct pack_snapshot *p; const struct sysvc_pack_ops *ops; const char (*sources)[192]; };
+static int companion_stage(struct store *st, void *ctx)
+{
+    struct companion_stage_ctx *c = ctx; struct pack_snapshot *p = c->p;
+    int e = stage_free(st, p->next2.m);
+    if (!e) e = sysvc_error(vfs_mkdir(&st->t, st->stage_path, 0));
+    if (e) return e;
+    p->staged2 = true;
+    e = stage_build(st, c->ops, p->next2.m, c->sources, p->has_old2 ? p->found2 : NULL, p->has_old2 ? p->old2.m : NULL);
+    if (!e) e = frozen_open(p, 2, st->stage, p->next2.m);
+    return e;
+}
+int sysvc_pack_snapshot_companion(struct security_subject *service, struct security_subject *initiator,
+                                  const struct sysvc_pack_ops *ops, const struct ndp_manifest *m, const char (*sources)[192],
+                                  struct nds_request *r)
+{
+    if (snapshot_busy) return -EBUSY;
+    int e = snapshot_match(service, initiator, r);
+    if (e) return e;
+    struct pack_snapshot *p = snapshot; struct store *st = p->store;
+    uint8_t zero[32] = {0};
+    /* flags NDS_OLD2: only find and freeze the companion's installed record
+     * (the broker builds its captured part from it); 0: stage the companion. */
+    const bool lookup = r->flags == NDS_OLD2;
+    if ((r->flags && !lookup) || (lookup && p->looked2) ||
+        p->recovery || p->journal || p->staged2 || !(p->flags & NDS_NEXT) || !ops || !ops->open || !ops->present || !ops->busy ||
+        !m || !sources || !ndp_manifest_valid(m) || !pack_current(m) || !ndp_root_kind(m->tail.kind) ||
+        equal(m->package, PACK_JOURNAL) || equal(m->package, PACK_LOCK) || memcmp(m->ownership_hash, zero, 32) ||
+        strncmp(m->reason, m->enabled ? NDP_QUALIFIED : NDP_DISABLED, sizeof(m->reason)) || equal(m->package, p->next.m->package) ||
+        ((p->flags & NDS_OLD) && equal(m->package, st->previous.m->package))) return -EINVAL;
+    for (unsigned i = 0; i < m->file_count; i++) if (!source_valid(sources[i])) return -EINVAL;
+    if (!sysvc_admin(initiator)) return -EPERM;
+    if (ops->present(ops->ctx, &m->device) != 1 || package_busy(ops, &m->device, m) != 0) return -EBUSY;
+    snapshot_busy = true;
+    char saved[64]; memcpy(saved, st->found, sizeof(saved));
+    enum found found = FOUND_NONE; const unsigned group = package_group(m->tail.kind, m->hardware_id);
+    e = find_package_named(st, &m->device, group, group_keyed(group) ? m->hardware_id : NULL, NULL, &found);
+    if (!e && found == FOUND_REMOVING) e = -EBUSY;
+    if (!e && p->looked2) {
+        /* The record the lookup froze, unchanged. */
+        if ((found == FOUND_INSTALLED) != p->has_old2 ||
+            (p->has_old2 && (!equal(st->found, p->found2) || memcmp(st->scratch.m->seal, p->old2.m->seal, 32)))) e = -ESTALE;
+    } else if (!e && found == FOUND_INSTALLED) {
+        memcpy(p->found2, st->found, sizeof(p->found2));
+        e = record_set(&p->old2, st->scratch.m);
+        if (!e) p->has_old2 = true;
+        /* The initiator's own package cannot also be its companion. */
+        if (!e && (equal(p->found2, p->next.m->package) || ((p->flags & NDS_OLD) && equal(p->found2, st->previous.m->package)))) e = -EINVAL;
+        if (!e) e = frozen_open(p, 3, p->found2, p->old2.m);
+    }
+    /* A reconfiguration: the very files at the very destinations; a fresh
+     * companion has none. */
+    if (!e && !lookup && (p->has_old2 ? !same_file_effects(m, p->old2.m) : ndp_manifest_file_effects(m) != 0)) e = COMPANION_NOT_CARRIED;
+    memcpy(st->found, saved, sizeof(saved));
+    if (!e && lookup) {
+        p->looked2 = true;
+        if (p->has_old2) p->flags |= NDS_OLD2;
+        r->flags = p->flags;
+        snapshot_busy = false;
+        return 0;
+    }
+    if (!e) e = record_set(&p->next2, m);
+    if (!e) {
+        companion_stage_name(m, p->stage2);
+        struct companion_stage_ctx c = { p, ops, sources };
+        e = with_stage(st, p->stage2, companion_stage, &c);
+    }
+    if (!e && (!snapshot_service(service) || !sysvc_admin(initiator) || ops->present(ops->ctx, &m->device) != 1 ||
+               package_busy(ops, &m->device, m) != 0)) e = -ESTALE;
+    if (!e) e = snapshot_current(p);
+    if (!e) { p->flags |= NDS_NEXT2 | (p->has_old2 ? NDS_OLD2 : 0u); r->flags = p->flags; }
+    /* A refused companion leaves the snapshot for the caller to close
+     * (snapshot_drop removes a staged companion). */
+    snapshot_busy = false;
+    pack_log("[sysvc] driver pack companion package=%s with=%s result=%d", m->package, p->next.m->package, e);
+    return e;
+}
+/* SEAL: the companion's folders are free, and a reconfiguration's owned
+ * destination files go with it. */
+static int companion_seal(struct store *st, struct pack_snapshot *p)
+{
+    char backup[80];
+    int e = 0;
+    if (!p->has_old2 || !equal(p->next2.m->package, p->old2.m->package)) { e = directory_present(st, p->next2.m->package); if (e > 0) e = -EEXIST; }
+    if (!e && p->has_old2) { companion_backup_name(p->old2.m->package, backup); e = directory_present(st, backup); if (e > 0) e = -EEXIST; }
+    if (!e && p->has_old2) e = companion_owned_carry(st, p->found2, p->stage2);
+    return e;
+}
+struct companion_rebind { const uint8_t *from, *to; };
+static int companion_rebind_config(struct store *st, void *ctx)
+{ struct companion_rebind *c = ctx; return stage_config_rebind(st, c->from, c->to); }
+/* APPLY, after the initiator's ownership binding: the companion's own. */
+static int companion_apply_bind(struct store *st, struct pack_snapshot *p)
+{
+    struct ndp_reg_ledger *ledger = 0;
+    int e = verify_directory(st, p->stage2, p->next2.m);
+    if (!e && p->has_old2) e = verify_directory(st, p->found2, p->old2.m);
+    if (!e) e = record_set(&st->companion_next, p->next2.m);
+    if (!e) e = companion_bound(st, st->companion_next.m, &ledger);
+    /* The rename's two paths: the store's own scratch paths (the snapshot
+     * holds the store; no find or install runs meanwhile). */
+    char *a = st->pattern, *b = st->final_path;
+    if (!e && ledger) e = write_new(st, p->stage2, "ownership.ndp", ledger, ledger->size);
+    if (!e && ledger) e = write_new(st, PACK_JOURNAL, "bound2.ndp", st->companion_next.m, st->companion_next.m->size);
+    if (!e && ledger) e = pack_barrier(st, "companion-ownership-prepared");
+    if (!e && ledger) e = remove_entry(st, p->stage2, "manifest.ndp");
+    if (!e && ledger) e = pack_barrier(st, "companion-ownership-unlinked");
+    if (!e && ledger) e = entry_path(st, PACK_JOURNAL, "bound2.ndp", a);
+    if (!e && ledger) e = entry_path(st, p->stage2, "manifest.ndp", b);
+    if (!e && ledger) e = sysvc_error(vfs_rename(&st->t, a, b));
+    if (!e && ledger) e = pack_barrier(st, "companion-ownership-published");
+    if (!e) e = verify_directory(st, p->stage2, st->companion_next.m);
+    if (!e && memcmp(st->companion_next.m->seal, p->next2.m->seal, 32)) {
+        struct companion_rebind c = { p->next2.m->seal, st->companion_next.m->seal };
+        e = with_stage(st, p->stage2, companion_rebind_config, &c);
+    }
+    ledger_release(ledger);
+    return e;
+}
+/* APPLY, after the initiator's namespace switch. */
+static int companion_publish(struct store *st, struct pack_snapshot *p)
+{
+    int e = 0;
+    if (p->has_old2) {
+        char backup[80]; companion_backup_name(p->old2.m->package, backup);
+        e = rename_directory(st, p->found2, backup);
+        if (!e) e = pack_barrier(st, "companion-previous-detached");
+    }
+    if (!e) e = rename_directory(st, p->stage2, p->next2.m->package);
+    return e ? e : pack_barrier(st, "companion-published");
+}
+/* COMMIT's checks of the companion's published and detached folders. */
+static int companion_commit_check(struct store *st, struct pack_snapshot *p)
+{
+    struct ndp_reg_ledger *ledger = 0;
+    int e = record_set(&st->companion_next, p->next2.m);
+    if (!e) e = companion_bound(st, st->companion_next.m, &ledger);
+    ledger_release(ledger);
+    if (!e) e = record_matches(st, p->next2.m->package, st->companion_next.m->seal);
+    if (!e) e = verify_directory(st, p->next2.m->package, st->companion_next.m);
+    if (!e && p->has_old2) {
+        char backup[80]; companion_backup_name(p->old2.m->package, backup);
+        e = record_matches(st, backup, p->old2.m->seal);
+        if (!e) e = verify_directory(st, backup, p->old2.m);
+    }
+    return e;
+}
+
 static int checkpoint_read(struct store *st,const char *name,uint32_t offset,void *out,size_t bytes)
 {
     int e=entry_path(st,PACK_JOURNAL,name,st->path);
@@ -2793,22 +3297,31 @@ static int checkpoint_selection(struct pack_snapshot *p)
     struct store *st=p->store;uint8_t h[64],digest[32],saved[32];
     int e=checkpoint_read(st,"checkpoint.tmp",0,h,sizeof(h));if(e) return e;
     uint32_t next=p->flags&NDS_NEXT?p->next.m->size:0,old=p->flags&NDS_OLD?st->previous.m->size:0;
+    /* fx-ndis round 33 (agent D): NDJ2 adds the companion's two manifests
+     * and its plan (words 44, 48, 52) after the initiator's plan. */
+    const bool two=(p->flags&NDS_NEXT2)!=0;
+    uint32_t next2=two?p->next2.m->size:0,old2=(p->flags&NDS_OLD2)?p->old2.m->size:0,plan2=two?checkpoint_u32(h+52):0;
     uint32_t count=checkpoint_u32(h+20),bytes=p->checkpoint_bytes,plan=checkpoint_u32(h+32);
     /* fx-ndis round 15 (lead decision 4): the plan is a v3 record of its own
      * size (word 32), between the smallest one (header, empty ledger, seal)
      * and NDP_REG_RECORD_MAX; the broker validates its contents. */
     if(plan<sizeof(struct ndp_reg_plan)+NDP_REG_LEDGER_EMPTY+32u || plan>NDP_REG_RECORD_MAX || (plan&3) ||
-       (uint64_t)bytes<64ull+360u+next+old+plan+64u+40u+32u ||
-       memcmp(h,"NDJ1",4) || checkpoint_u32(h+4)!=1 || checkpoint_u32(h+8)!=64 ||
+       (two && (plan2<sizeof(struct ndp_reg_plan)+NDP_REG_LEDGER_EMPTY+32u || plan2>NDP_REG_RECORD_MAX || (plan2&3))) ||
+       (uint64_t)bytes<64ull+360u+next+old+plan+(uint64_t)next2+old2+plan2+64u+40u+32u ||
+       memcmp(h,two?"NDJ2":"NDJ1",4) || checkpoint_u32(h+4)!=(two?2u:1u) || checkpoint_u32(h+8)!=64 ||
        checkpoint_u32(h+12)!=bytes || checkpoint_u32(h+16)!=p->flags || !count || count>3 ||
        checkpoint_u32(h+24)!=next || checkpoint_u32(h+28)!=old ||
-       checkpoint_u32(h+36)!=180 || checkpoint_u32(h+40)!=64) return -EILSEQ;
-    for(unsigned i=44;i<64;i++) if(h[i]) return -EILSEQ;
+       checkpoint_u32(h+36)!=180 || checkpoint_u32(h+40)!=64 ||
+       (two && (checkpoint_u32(h+44)!=next2 || checkpoint_u32(h+48)!=old2))) return -EILSEQ;
+    for(unsigned i=two?56:44;i<64;i++) if(h[i]) return -EILSEQ;
     e=checkpoint_read(st,"checkpoint.tmp",64,h,4);if(e) return e;
     if(checkpoint_u32(h)!=security_subject_credential(p->initiator)->uid) return -ESTALE;
+    const struct ndp_manifest *ms[4]={p->next.m,(p->flags&NDS_OLD)?st->previous.m:NULL,two?p->next2.m:NULL,(p->flags&NDS_OLD2)?p->old2.m:NULL};
+    const uint32_t ns[4]={next,old,next2,old2};
     uint32_t offset=424;
-    for(unsigned which=0;which<2;which++) {
-        const struct ndp_manifest *m=which?st->previous.m:p->next.m;uint32_t n=which?old:next;
+    for(unsigned which=0;which<4;which++) {
+        const struct ndp_manifest *m=ms[which];uint32_t n=ns[which];
+        if(which==2) offset+=plan;                  /* the companion's records follow the initiator's plan */
         for(uint32_t at=0;at<n;) {
             size_t take=n-at;if(take>sizeof(st->buffer)) take=sizeof(st->buffer);
             e=checkpoint_read(st,"checkpoint.tmp",offset+at,st->buffer,take);if(e) return e;
@@ -2851,6 +3364,9 @@ int sysvc_pack_checkpoint(struct security_subject *service,struct security_subje
             sha256_init(&p->checkpoint_digest);
             if(p->flags&NDS_NEXT) e=write_new(st,PACK_JOURNAL,"new.ndp",p->next.m,p->next.m->size);
             if(!e && (p->flags&NDS_OLD)) e=write_new(st,PACK_JOURNAL,"old.ndp",st->previous.m,st->previous.m->size);
+            /* Round 33: the companion's records, so a stage left before BEGIN is found. */
+            if(!e && (p->flags&NDS_NEXT2)) e=write_new(st,PACK_JOURNAL,"new2.ndp",p->next2.m,p->next2.m->size);
+            if(!e && (p->flags&NDS_OLD2)) e=write_new(st,PACK_JOURNAL,"old2.ndp",p->old2.m,p->old2.m->size);
         }
     }
     if(!e) e=entry_path(st,PACK_JOURNAL,"checkpoint.tmp",st->path);
@@ -2909,6 +3425,8 @@ int sysvc_pack_checkpoint_seal(struct security_subject *service,struct security_
         e=pack_files_prepare(st,(p->flags&NDS_NEXT)?p->next.m:NULL,st->stage,(p->flags&NDS_OLD)?st->previous.m:NULL,
                              (p->flags&NDS_OLD)?st->previous.m->package:NULL,(r->flags&NDS_CLASS) && (p->flags&NDS_NEXT));
     }
+    /* Round 33 (agent D): the companion's folders, and its carried files. */
+    if(!e && (p->flags&NDS_NEXT2)) e=companion_seal(st,p);
     if(!e) e=write_new(st,PACK_JOURNAL,"begin.tmp",begin,sizeof(*begin));
     if(!e) e=pack_barrier(st,"checkpoint-prepared");
     if(!e) e=snapshot_match(service,initiator,r);
@@ -2958,6 +3476,14 @@ int sysvc_pack_live(struct security_subject *service,struct security_subject *in
         e=snapshot_current(p);
         if(!e && (p->flags&NDS_NEXT)) e=verify_directory(st,st->stage,p->next.m);
         if(!e && (p->flags&NDS_OLD)) e=verify_directory(st,st->previous.m->package,st->previous.m);
+        /* fx-ndis round 33 (lead decision 2): a removed or replaced network
+         * component leaves the running hosts before the first file step;
+         * refused (a component in transition) before any APPLY mutation. */
+        if(!e) {
+            const int released=component_release(st,ops,(p->flags&NDS_OLD)?st->previous.m:NULL,(p->flags&NDS_OLD)?st->previous.m->package:NULL,
+                                            (p->flags&NDS_NEXT)?p->next.m:NULL,(p->flags&NDS_NEXT)!=0);
+            if(released<0) e=released;
+        }
         /* Any mutation makes this a recovery-only attempt on failure. Version
          * watches intentionally cannot certify the manifests we now replace. */
         if(!e) p->applying=true;
@@ -2975,8 +3501,14 @@ int sysvc_pack_live(struct security_subject *service,struct security_subject *in
             if(!e && ledger) e=sysvc_error(vfs_rename(&st->t,a,b));
             if(!e && ledger) e=pack_barrier(st,"ownership-published");
             if(!e) e=verify_directory(st,st->stage,st->scratch.m);
+            /* fx-ndis round 33: binding the ownership ledger re-sealed the
+             * staged record; the written values carried to the stage (round 22
+             * config_carry, round 33 release_keep) follow that seal. */
+            if(!e && memcmp(st->scratch.m->seal,p->next.m->seal,32)) e=stage_config_rebind(st,p->next.m->seal,st->scratch.m->seal);
         }
         ledger_release(ledger);
+        /* Round 33 (agent D): the companion's ownership binding. */
+        if(!e && (p->flags&NDS_NEXT2)) e=companion_apply_bind(st,p);
         if(!e) e=snapshot_match(service,initiator,r);
         if(!e && !sysvc_admin(initiator)) e=-EPERM;
         if(!e) e=live_eligible(p,ops);
@@ -2988,6 +3520,7 @@ int sysvc_pack_live(struct security_subject *service,struct security_subject *in
         }
         if(!e && (p->flags&NDS_NEXT)) e=rename_directory(st,st->stage,p->next.m->package);
         if(!e) e=pack_barrier(st,"next-published");
+        if(!e && (p->flags&NDS_NEXT2)) e=companion_publish(st,p);   /* round 33 */
         if(!e) { st->subject=p->initiator;e=pack_files_apply(st); }
         if(!e) p->applied=true;
     } else if(!e && r->action==NDS_COMMIT) {
@@ -3003,6 +3536,7 @@ int sysvc_pack_live(struct security_subject *service,struct security_subject *in
             e=record_matches(st,backup,st->previous.m->seal);
             if(!e) e=verify_directory(st,backup,st->previous.m);
         }
+        if(!e && (p->flags&NDS_NEXT2)) e=companion_commit_check(st,p);   /* round 33 */
         if(!e) e=snapshot_match(service,initiator,r);
         if(!e && !sysvc_admin(initiator)) e=-EPERM;
         if(!e) e=live_eligible(p,ops);
@@ -3010,7 +3544,7 @@ int sysvc_pack_live(struct security_subject *service,struct security_subject *in
         if(!e) e=journal_commit(st);
     } else if(!e) {
         st->registry_ready=true;e=journal_recover(st);st->registry_ready=false;
-        if(!e) { p->journal=false;p->staged=false; }
+        if(!e) { p->journal=false;p->staged=false;p->staged2=false; }
         /* Round 12 decision 1: the committed DelService STOPSERVICE requests. */
         if(!e) pack_services_stop(st,ops);
     }

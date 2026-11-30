@@ -51,6 +51,11 @@ struct ndis_native_member {
     unsigned upper;                         /* its index in upper.h member[] */
     bool connected;                         /* its MiniportISR is on the chain (masked otherwise) */
     bool live;
+    /* fx-ndis round 33 (decision 4): the member's own installed package
+     * (retained by its installed record for the host's lifetime): its INF's
+     * "adapter/" defaults (view 5), its NdisOpenFile files, its written
+     * values' record (NDIS_CONFIG_PART_MEMBER). NULL: the host's package. */
+    const struct ndp_manifest *parameters;
 };
 /* The F6 network promise (docs/design/ndis-admission.md): every MM_NET page,
  * the lwIP region included, stays within 1024 pages (4 MiB). The driver host's
@@ -221,6 +226,13 @@ struct ndis_native {
      * values ("#<c>/" keys: its per-binding keys, its service key, its
      * virtual instances' keys) persist in that protocol package's own record. */
     uint32_t config_component_sequence[NDIS_BIND_PROTOCOLS],config_component_persisted[NDIS_BIND_PROTOCOLS];
+    /* fx-ndis round 33 (lead decision 4b): each team member's written
+     * values ("@<bus>:<dev>.<fn>/" keys: its own driver key) persist in its
+     * own package's record, with their own sequences. */
+    uint32_t config_member_sequence[NDIS_TEAM_MEMBERS-1],config_member_persisted[NDIS_TEAM_MEMBERS-1];
+    /* Round 33 (decision 4a): the next other driver whose unload handler
+     * the orderly unload runs (upper.h driver[]). */
+    uint8_t unload_driver;
 };
 /* n and its metadata have boot-pinned lifetime (never stack storage). Caller
  * reserves all image, payload, stacks, rings and metadata in F6 budget,
@@ -339,8 +351,31 @@ bool ndis_native_first_feeds(struct ndis_native *);
 void ndis_native_adapter_name(const struct pci_func *,char out[80]);
 /* fx-ndis round 32 (agent H): a team member's instance tag "@<bus>:<dev>.<fn>"
  * (lowercase hex): its written adapter values are kept under
- * "<tag>/adapter/<path>" in the package's record (its own driver key). */
+ * "<tag>/adapter/<path>" in the host's store; round 33 (decision 4b): they
+ * persist in the member's own package's record (NDIS_CONFIG_PART_MEMBER). */
 void ndis_native_member_tag(const struct pci_func *,char out[16]);
+/* fx-ndis round 33 (decision 4): member k's own installed package (its
+ * view-5 INF defaults, its NdisOpenFile files; parameters above) and its
+ * NdisMQueryAdapterInstanceName string (host pool; 0: the host's), set
+ * after ndis_native_bind and before the member starts. 1 done. */
+int ndis_native_member_package(struct ndis_native *,unsigned k,const struct ndp_manifest *,uint32_t instance_string);
+/* fx-ndis round 33 (lead decision 4a, mixed-driver teams): member k is an
+ * adapter of another miniport driver image loaded into the host as a module
+ * (entry: its DriverEntry; driver_object and registry_path made for it as the
+ * I/O manager makes them). Members naming the same entry share that driver
+ * (one DriverEntry, one NdisMRegisterMiniport). Its DriverEntry runs when its
+ * first member's turn comes, after the host's first adapter runs (upper.h
+ * driver[]). After ndis_native_bind, before the member starts. 1 done. */
+int ndis_native_member_driver(struct ndis_native *,unsigned k,uint32_t entry,uint32_t driver_object,uint32_t registry_path);
+/* Member k's problem from its driver ("team_member_driver_entry_failed":
+ * that driver's DriverEntry failed or registered no miniport, Windows'
+ * CM_PROB_FAILED_DRIVER_ENTRY), or NULL. */
+const char *ndis_native_member_problem(struct ndis_native *,unsigned k);
+/* fx-ndis round 33 (lead, agent C): a member driver whose DriverEntry
+ * returned a failure status leaves the host as Windows unloads it (no
+ * DriverUnload; its image released under the held-image rules,
+ * ndis_native_held_poll); its members keep code 37. From ndis_native_poll. */
+void ndis_native_member_drivers_poll(struct ndis_native *);
 /* fx-ndis round 32 (hot binding): images loaded into a running host, as
  * Windows loads a protocol driver whose service starts while adapters run
  * (ReactOS 0.4.15 ntoskrnl/io/iomgr/driver.c IopLoadDriver ->
@@ -398,6 +433,19 @@ int ndis_native_component_remove(struct ndis_native *,unsigned c,uint64_t now);
  * (component removals and the driver's unload wait for it). */
 int ndis_native_held_poll(struct ndis_native *,uint64_t now);
 bool ndis_native_held_busy(const struct ndis_native *);
+/* fx-ndis round 33 (agent B, decision 3c): a WDM child-bus driver that left
+ * its devnodes in place (bus.h ndis_bus_host_driver_remove) unloads as a
+ * held component's driver does: its DriverUnload (unload, from
+ * DRIVER_OBJECT+0x34) once none of its devices is referenced, then its image
+ * (module, its slot) after its last device object (the DllUnload walk from
+ * it, MmUnloadSystemImage). A driver without a DriverUnload is not given
+ * here: it stays loaded (ReactOS IopUnloadDriver refuses it) until the host
+ * stops. 1 recorded, 0 refused (no unload routine, table full).
+ * ndis_native_driver_held: 0 its record is gone (unloaded), 1 its
+ * DriverUnload is owed or its release runs, 2 its image is kept by device
+ * objects it left. */
+int ndis_native_driver_release(struct ndis_native *,uint32_t driver,uint32_t unload,int module);
+int ndis_native_driver_held(struct ndis_native *,uint32_t driver);
 /* fx-ndis round 32: component c's written values ("#<c>/" keys) leave the
  * host's store once its removal persisted them (the slot's next protocol
  * starts from its own record); the part's sequences restart at 0. */
@@ -431,7 +479,17 @@ int ndis_native_config_restore(struct ndis_native *,const uint8_t seal[32],const
  * moves a round-30 record's "protsvc/" values and, with a separate
  * protocol package, its "binding/" values to component 0's record. */
 #define NDIS_CONFIG_PART_COMPONENT(c) (2u+(c))
-#define NDIS_CONFIG_PARTS (2u+NDIS_BIND_PROTOCOLS)
+/* fx-ndis round 33 (lead decision 4b): per-device settings records are the
+ * rule, as Windows keeps one driver key per adapter instance
+ * (Class\{4D36E972-E325-11CE-BFC1-08002BE10318}\NNNN): team member k's
+ * written values ("@<bus>:<dev>.<fn>/<view>/<path>" keys) are its own
+ * package's record, stored without the tag ("<view>/<path>", the keys a
+ * host of that device alone uses) and read back with it. Restoring the
+ * host's own record moves a round-32 record's "@<tag>/" entries: a member's
+ * to that member's record, the host's own function's to its unprefixed
+ * keys; a tag of a function not in the host stays as it is. */
+#define NDIS_CONFIG_PART_MEMBER(k) (2u+NDIS_BIND_PROTOCOLS+(k))
+#define NDIS_CONFIG_PARTS (2u+NDIS_BIND_PROTOCOLS+NDIS_TEAM_MEMBERS-1u)
 int ndis_native_config_record_part(struct ndis_native *,unsigned part,const uint8_t seal[32],uint8_t *out,size_t cap,size_t *bytes);
 int ndis_native_config_restore_part(struct ndis_native *,unsigned part,const uint8_t seal[32],const uint8_t *record,size_t bytes);
 /* fx-ndis round 31: a part's current (persisted false) or persisted sequence,

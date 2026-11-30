@@ -49,6 +49,13 @@ enum { CP_SETUP_TABS=8100, CP_SETUP_APPLY, CP_SETUP_REFRESH, CP_SETUP_PREV, CP_S
 #include "codecs.h"
 #include "../systools/systools.h"
 #include <ciuki/system_settings.h>
+/* fx-ndis round 33 (agent A, lead decision 7): Windows' "System Settings
+ * Change" restart prompt (shell32 RestartDialog) after a component change
+ * that completes after a restart, and a code-14 device's General page with
+ * its Restart Computer button (driver_pack_ui.c). 1448-1449 are free
+ * (network.inc ends at 1424). */
+#define CP_PACK_NEED_RESTART 1448
+#define CP_PACK_RESTART 1449
 #define CP_PACK_INSTALL 1450
 #define CP_PACK_REMOVE 1451
 #define CP_PACK_LOCATION 1452
@@ -67,7 +74,16 @@ enum { CP_SETUP_TABS=8100, CP_SETUP_APPLY, CP_SETUP_REFRESH, CP_SETUP_PREV, CP_S
 #define CP_NETC_CONFIRM 1463
 #define CP_NETC_PROPERTIES 1464 /* fx-ndis round 32: which component's Properties */
 #define CP_NETC_BINDING 1465    /* fx-ndis round 32: which adapter's binding (the LAN connection's context) */
-#define CP_NETC_LAST CP_NETC_BINDING
+/* fx-ndis round 33 (agent D, lead decision 5): Windows 98's "Select Network
+ * <class>" list of a folder's models, the list box control of the network
+ * component dialogs, and the location a component's SelectAndInstall asks
+ * the Control Panel to browse (Have Disk). */
+#define CP_NETC_MODELS 1466
+#define CP_NETC_LIST 1467
+#define CP_NETC_HAVEDISK 1468
+#define CP_NETC_HAVEMODELS 1469
+#define CP_NETC_LAST CP_NETC_HAVEMODELS
+#define CP_NETC_LABEL 192u
 #define CP_STARTUP_LIST 1470
 #define CP_STARTUP_ENABLED 1471
 #define CP_STARTUP_REFRESH 1472
@@ -140,7 +156,8 @@ struct cp_font_entry {
  * NCF_* bits: NCF_NOT_USER_REMOVABLE refuses Device Manager's Remove, as
  * Windows does), notify (its protocol has a notify object to remove it). */
 struct cp_virtual_adapter { char guid[39], name[128], protocol[128], component[96]; uint32_t bound;
-                            char package[64]; uint32_t characteristics, notify; };
+                            char package[64]; uint32_t characteristics, notify;
+                            uint32_t restart;   /* fx-ndis round 33: its driver waits for a restart (code 14) */ };
 #define CP_BOOT_MAX 128
 enum { CP_AREA_LABEL = 800, CP_AREA, CP_DEPTH_LABEL, CP_DEPTH, CP_APPLY, CP_MODE_NOTE,
        CP_REFRESH, CP_SUMMARY, CP_CONFIRM, CP_MODE_TIMER };
@@ -280,7 +297,21 @@ struct cp_host {
      * (out may be NULL with cap 0); returns how many there are (round 32,
      * agent I: all of them, even past cap, as snprintf counts), or -errno. */
     int (*pack_adapters)(void *,struct cp_netc_adapter *out,unsigned cap);
+    /* fx-ndis round 33 (agent D, lead decision 5): SelectAndInstall's Have
+     * Disk while a network component installs: 1 (once per request) and the
+     * class the helper asks for ("NetTrans", ...); the answer: the chosen
+     * component's staged plan (copied; NULL: cancelled). */
+    int (*pack_havedisk_pending)(void *,char cls[16]);
+    void (*pack_havedisk_answer)(void *,const struct dp_plan *);
     int (*pack_control)(void *,const struct ciuki_device_record *,int enabled);
+    /* fx-ndis round 33 (agent A, lead decision 7), optional: pack_restart
+     * returns 1 (once) when the last network component transaction
+     * completes only after a restart (an image of its driver still held by
+     * device objects: NETCFG_S_REBOOT); restart restarts the computer as
+     * the "System Settings Change" Yes does (ExitWindowsEx(EWX_REBOOT):
+     * the shell asks the programs first). */
+    int (*pack_restart)(void *);
+    int (*restart)(void *);
     int (*load)(void *, char *text, size_t size, size_t *length); /* complete desktop.cfg; -1/errno on failure */
     int (*save)(void *, const char *text, size_t length);
     int save_async; /* save queued; main calls cp_settings_saved after durable completion */
@@ -621,9 +652,18 @@ struct cp_app {
      * binding's choice, and the adapters offered. */
     unsigned netc_property, netc_adapter_count;
     /* Round 32 (agent I): every installed adapter (malloc'ed, replaced at
-     * each Properties), and the first entry of the choice's current page. */
+     * each Properties). */
     struct cp_netc_adapter *netc_adapters;
-    unsigned netc_page;
+    /* fx-ndis round 33 (agent D, lead decision 5): the entries of the open
+     * list box (malloc'ed, as many as the choice has), and the one selected. */
+    struct du_item *netc_list_items;
+    char (*netc_list_text)[CP_NETC_LABEL];
+    unsigned netc_list_count;
+    int netc_list_choice;
+    /* Round 33: a Have Disk request being answered (its class, the staged
+     * plan of the component chosen from the location). */
+    int netc_havedisk;
+    struct dp_plan *netc_havedisk_plan;
     struct desk_uninstall_entry uninstall[CP_PROGRAM_MAX];
     struct du_item uninstall_items[CP_PROGRAM_MAX];
     unsigned uninstall_count, uninstall_selected;
@@ -945,6 +985,8 @@ int cp_pack_event(struct cp_app *, const struct du_event *);
 void cp_pack_buttons(struct cp_app *);
 /* fx-ndis round 14: adopt a finished installation worker (cp_jobs_poll). */
 void cp_pack_poll(struct cp_app *);
+/* fx-ndis round 33 (agent A): the "System Settings Change" restart prompt (CP_PACK_RESTART). */
+void cp_restart_prompt(struct cp_app *);
 /* fx-ndis round 31 (lead decision 3): Network control panel Add... and
  * Remove (Windows 98's Network dialog: Add > Select Network Component Type
  * > Have Disk; Remove of an installed component). */

@@ -554,6 +554,9 @@ int main(int argc, char **argv)
     cp_settings_message(&wire,46,DESK_SETTINGS_OPEN_POWER,0,0);
     assert(desk_parse(&wire,1,NULL,&p) && p.request==DESK_SETTINGS_OPEN_POWER);
     desk_put32(wire.data+12,1);assert(!desk_parse(&wire,1,NULL,&p));
+    cp_settings_message(&wire,47,DESK_SETTINGS_RESTART,0,0);   /* fx-ndis round 33: System Settings Change, Yes */
+    assert(desk_parse(&wire,1,NULL,&p) && p.request==DESK_SETTINGS_RESTART);
+    desk_put32(wire.data+12,1);assert(!desk_parse(&wire,1,NULL,&p));
     init(); cp_open(&a,CP_DISPLAY); select(CP_DISPLAY_TABS_ID,CP_BACKGROUND);
     struct du_widget *wall=NULL,*red=NULL;
     for (unsigned i=0;i<u.count;i++) {

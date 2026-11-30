@@ -523,6 +523,7 @@ _Static_assert(W32R_KEY_LOADED == 1u, "fx-xf5 OPEN/CREATE reply type: key of a l
 _Static_assert(W32R_DRIVER_CAPTURE == 29u, "fx-ndis round 13 co-installer capture RPC");
 _Static_assert(W32R_CAPTURE_JOIN == 1u, "fx-ndis round 13 capture JOIN");
 _Static_assert(W32R_CAPTURE_PHASE == 2u, "fx-ndis round 13 capture PHASE");
+_Static_assert(W32R_CAPTURE_OWNER == 3u, "fx-ndis round 33 capture OWNER: another component's notify object");
 _Static_assert(W32R_CAPTURE_TOKEN == 16u, "fx-ndis round 13 capture join token bytes");
 /* fx-wormsauto: the window directory record gains its owner (GW_OWNER of another
  * process's window); six 32-bit fields became seven. fx-xprocwin: twenty, the
@@ -1634,6 +1635,7 @@ _Static_assert(DESK_SHELLSTATE_PLAIN_NTFS==0x40u,"fx-uismall plain NTFS colour t
 _Static_assert(DESK_SHELLSTATE_KNOWN==0x80000000u,"fx-sshchk round 5 DESK_SHELLSTATE_KNOWN");
 _Static_assert(DESK_SHELLSTATE_VALUES==0x8000007fu,"fx-sshchk round 5 DESK_SHELLSTATE_VALUES");
 _Static_assert(DESK_SETTINGS_SHELLSTATE==13u,"fx-sshchk round 5 DESK_SETTINGS_SHELLSTATE (after 12 FOLDER_CLICK)");
+_Static_assert(DESK_SETTINGS_RESTART==14u,"fx-ndis round 33 DESK_SETTINGS_RESTART (after 13 SHELLSTATE)");
 #include "../../apps/desktop/explorer_settings.h"
 /* fx-sshchk round 5: the Windows registry values of Folder Options (apps/desktop/explorer_settings.h):
  * SHELLSTATE flag bits (Wine/Windows shlobj.h bit order), the REGSHELLSTATE and CABINETSTATE sizes. */
@@ -5534,6 +5536,7 @@ static const struct expectation expectations[] = {
     {"constant.CIUKI_NETWORK_PRINT", CIUKI_NETWORK_PRINT, 8u},
     {"constant.NET_QUERY_DRIVER_PACK", NET_QUERY_DRIVER_PACK, 0x4302u},
     {"constant.CIUKI_DRIVER_PACK_VERSION", CIUKI_DRIVER_PACK_VERSION, 1u},
+    {"constant.CIUKI_DRIVER_PACK_BUSY_RESTART", CIUKI_DRIVER_PACK_BUSY_RESTART, 2u},   /* fx-ndis round 33 */
     {"sizeof.ciuki_driver_pack_query", sizeof(struct ciuki_driver_pack_query), 120u},
     {"alignof.ciuki_driver_pack_query", _Alignof(struct ciuki_driver_pack_query), 4u},
     {"offsetof.ciuki_driver_pack_query.version", __builtin_offsetof(struct ciuki_driver_pack_query, version), 0u},

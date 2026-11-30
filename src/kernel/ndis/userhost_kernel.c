@@ -241,6 +241,32 @@ static int flag_input(void *ctx,uint16_t port,unsigned width,uint32_t *value)
     if(!ok) return 0;
     *value=result;return 1;
 }
+/* fx-ndis round 33: SLDT, STR, SGDT, SIDT and SMSW to a mediated page store
+ * what the host thread would store natively at CPL3 (CR4.UMIP is never set
+ * here, so CPL3 executes them): this CPU's registers, read in the host
+ * task's own context. */
+static int flag_system(void *ctx,unsigned which,bool operand16,uint8_t out[6])
+{
+    (void)ctx;
+    if(read_cr4()&(1u<<11)) return 0;            /* CR4.UMIP: CPL3 would #GP */
+    struct __attribute__((packed)) { uint16_t limit;uint32_t base; } table={0,0};
+    uint16_t word=0;
+    switch(which) {
+    case 0:__asm__ volatile("sldt %0":"=m"(word));break;
+    case 1:__asm__ volatile("str %0":"=m"(word));break;
+    /* The instruction's own operand size (66 prefix): the CPU decides the
+     * sixth byte as it would for the driver. */
+    case 2:if(operand16) __asm__ volatile(".byte 0x66\n\tsgdt %0":"=m"(table));
+           else __asm__ volatile("sgdt %0":"=m"(table));break;
+    case 3:if(operand16) __asm__ volatile(".byte 0x66\n\tsidt %0":"=m"(table));
+           else __asm__ volatile("sidt %0":"=m"(table));break;
+    case 4:__asm__ volatile("smsw %0":"=m"(word));break;
+    default:return 0;
+    }
+    if(which==2 || which==3) memcpy(out,&table,6);
+    else { out[0]=(uint8_t)word;out[1]=(uint8_t)(word>>8); }
+    return 1;
+}
 bool ndis_user_trap(struct trap_frame *tf)
 {
     if(!g_current || !g_current->ndis_user_host || (tf->cs&3)!=3 ||
@@ -254,11 +280,11 @@ bool ndis_user_trap(struct trap_frame *tf)
         int emulated=0;
         if(tf->vector==1) emulated=ndis_host_debug(h,tf);
         if(tf->vector==14) {
-            struct ndis_flag_access access={g_current,flag_read,flag_write,flag_probe_write,flag_input};
+            struct ndis_flag_access access={g_current,flag_read,flag_write,flag_probe_write,flag_input,flag_system};
             emulated=ndis_flags_page_fault(h,tf,cr2,&access);
         }
         if(tf->vector==3) {
-            struct ndis_flag_access access={g_current,flag_read,flag_write,flag_probe_write,flag_input};
+            struct ndis_flag_access access={g_current,flag_read,flag_write,flag_probe_write,flag_input,flag_system};
             emulated=ndis_flags_breakpoint(h,tf,&access);
         }
         if(tf->vector==13 && as_range_ok(&g_current->as,tf->eip,1,false) &&

@@ -77,6 +77,12 @@
  * afresh inside a running host, and Microsoft's PnP contract lets the Unload
  * routine run at any time after all the driver's devices are removed
  * ("PnP Driver's Unload Routine"); the host's unload calls it then.
+ * Round 33 (decision 3c): a child bus's driver whose package is replaced or
+ * removed leaves its devnodes in place, the rest of the tree running
+ * (ndis_bus_host_driver_remove); the host's held-image release then calls
+ * its DriverUnload and unloads its image (native.h
+ * ndis_native_driver_release), and a new driver loaded into the running host
+ * takes the devnodes through a walk.
  * Every IRP is IopSynchronousCall's (nt_services.h ndis_nt_pnp_begin/end).
  * Each driver routine runs in the host at PASSIVE_LEVEL; a routine that does
  * not return, or an IRP it pends and never completes, within
@@ -155,6 +161,12 @@ struct ndis_bus_child {
      * the removal was refused (NOT_DISABLEABLE, or a QUERY_REMOVE failed
      * and CANCEL_REMOVE was sent): the stack stays with its problem. */
     bool stack_removed,removal_vetoed;
+    /* fx-ndis round 33 (agent B): a child bus's devnode whose stack a queued
+     * removal took (a failed AddDevice or START, codes 31/10) keeps its
+     * devnode's PDO reference, so a new driver for it (its bus package
+     * replaced) is tried on it as Windows tries it; the reference goes when
+     * the devnode does (a removal, DNF_DEVICE_GONE). */
+    bool pdo_held;
     unsigned removal_relations;               /* RemovalRelations the child reported */
     /* Round 29 (lead decision 3): no translated boot configuration is kept;
      * DevicePropertyBootConfigurationTranslated answers STATUS_NOT_SUPPORTED
@@ -189,6 +201,15 @@ struct ndis_bus_child {
 #define NDIS_BUS_DRIVER_ENTERED 1u
 #define NDIS_BUS_DRIVER_FAILED 2u
 #define NDIS_BUS_DRIVER_UNLOADED 3u
+/* fx-ndis round 33 (decision 3c): the driver left its devnodes in place
+ * (ndis_bus_host_driver_remove); its DriverUnload and image are the host's
+ * held-image release (native.h), never bus.c's, and no devnode matches it. */
+#define NDIS_BUS_DRIVER_RETIRED 4u
+/* CM_PROB_NEED_RESTART (Microsoft "Device Manager Error Messages", code 14:
+ * "This device cannot work properly until you restart your computer"). */
+#ifndef NDIS_PNP_PROBLEM_NEED_RESTART
+#define NDIS_PNP_PROBLEM_NEED_RESTART 14u
+#endif
 struct ndis_bus_driver {
     char matching_id[NDIS_BUS_ID_BYTES];
     char service[64];
@@ -197,7 +218,21 @@ struct ndis_bus_driver {
     uint32_t object,path,failure;
     uint8_t state;
     unsigned devices;
+    /* fx-ndis round 33 (decision 3b): the package's INF DriverVer (Microsoft
+     * "INF DriverVer Directive"): date as yyyymmdd (0 when absent or
+     * invalid: older than any dated package), version w.x.y.z as one 64-bit
+     * number (0 when absent); ndis_bus_driver_dated. retiring: its devnodes
+     * are being removed in place (no devnode matches it any more). */
+    uint32_t date;
+    uint64_t version;
+    bool retiring;
 };
+/* fx-ndis round 33 (decision 3a): one device of an orderly removal, in the
+ * order its IRP_MN_QUERY_REMOVE_DEVICE went: a devnode (or the function's
+ * bus device), or a removal relation the device at position owner of the
+ * removal order reported (bus.h ndis_bus_remove); its reference is the
+ * PnP manager's until REMOVE or CANCEL. */
+struct ndis_bus_target { uint32_t object;unsigned owner;bool relation,queried,removed; };
 enum ndis_bus_phase {
     NDIS_BUS_IDLE,NDIS_BUS_ENTRY,NDIS_BUS_ADD,NDIS_BUS_START,NDIS_BUS_RELATIONS,NDIS_BUS_CHILD,
     NDIS_BUS_ENUMERATED,NDIS_BUS_QUERY_REMOVE,NDIS_BUS_CANCEL_REMOVE,NDIS_BUS_REMOVE,NDIS_BUS_REMOVED,
@@ -270,6 +305,29 @@ struct ndis_bus {
     uint32_t requery[NDIS_NT_INVALIDATED];
     unsigned requeries;
     bool requery_all;
+    /* fx-ndis round 33 (decision 3a): the orderly removal's devices in
+     * query order (ops.alloc, grown as relations are reported; released at
+     * the removal's end and by ndis_bus_release), the one being sent an
+     * IRP, how many were queried. subtree: 1 + the devnode whose subtree an
+     * in-place removal takes (0: the whole tree); its result subtree_result
+     * (1 removed, -EBUSY vetoed, -EXDEV a removal relation outside the
+     * subtree: a wider removal is needed); escalate: that last case. */
+    struct ndis_bus_target *targets;
+    unsigned target_count,target_capacity,target_at;
+    unsigned subtree;
+    int subtree_result;
+    bool escalate;
+    /* Round 33 (lead, decision 3c): the network child (1 + its index; 0
+     * none) inside an in-place removal: before its IRP_MN_REMOVE_DEVICE the
+     * removal waits (net_halt_wanted) until the host has halted the miniport
+     * (ndis_bus_net_halted), as NDIS halts it on REMOVE; then NDIS leaves the
+     * child's stack and the REMOVE goes on. net_removed: that happened. */
+    unsigned net_child;
+    bool net_halt_wanted,net_halted,net_removed;
+    /* Round 33 (decision 3b): the network package's DriverVer (the INF
+     * the child package was installed from; ndis_bus_net_dated). */
+    uint32_t exclude_date;
+    uint64_t exclude_version;
 };
 /* Begin the bring-up: driver is the bus driver's DRIVER_OBJECT
  * (ndis_nt_driver_create), path its RegistryPath UNICODE_STRING, pdo the PCI
@@ -288,8 +346,117 @@ int ndis_bus_child_start(struct ndis_bus *,unsigned index,const struct ndis_pnp_
  * (Microsoft "Removing a Device in a Function Driver": the PnP manager
  * removes the children's function and filter drivers before it sends the
  * remove IRP to the parent bus device), the function's bus device last. 0
- * also when the order list cannot be allocated. */
+ * also when the order list cannot be allocated.
+ * fx-ndis round 33 (decision 3a), the order as Microsoft documents it
+ * ("Handling an IRP_MN_QUERY_REMOVE_DEVICE Request": the PnP manager sends
+ * IRP_MN_QUERY_REMOVE_DEVICE to the drivers for the device's descendants
+ * first, then to the device; "Handling an IRP_MN_REMOVE_DEVICE Request":
+ * IRP_MN_REMOVE_DEVICE to the device's children before the device;
+ * "IRP_MN_QUERY_DEVICE_RELATIONS": RemovalRelations are queried before a
+ * device's drivers are removed and "the order in which removal relations
+ * are removed is undefined"):
+ *   QUERY: each device in the removal order (a devnode after its
+ *     descendants, the function's bus device last), then its
+ *     RemovalRelations (ReactOS 0.4.15 devaction.c IopPrepareDeviceForRemoval
+ *     queries them after the device's own QUERY_REMOVE), then QUERY_REMOVE
+ *     to each relation not already part of the removal (a devnode of the
+ *     removal, or a relation another device reported, keeps one entry: its
+ *     extra reference goes);
+ *   a veto (a failed QUERY_REMOVE): IRP_MN_CANCEL_REMOVE_DEVICE to every
+ *     device queried, the vetoing one included (Microsoft
+ *     "IRP_MN_CANCEL_REMOVE_DEVICE": the device may not be remove-pending
+ *     "because the driver failed the previous IRP_MN_QUERY_REMOVE_DEVICE"),
+ *     in the reverse of the query order: a device before its removal
+ *     relations' and its descendants' (Microsoft "Handling an
+ *     IRP_MN_CANCEL_REMOVE_DEVICE Request": the device, its removal
+ *     relations, its children; a cancel returns a device to its started
+ *     state, and a bus device starts before its children: "Device Tree");
+ *   REMOVE: in the removal order, each device's removal relations just
+ *     before it (ReactOS IopSendRemoveDeviceRelations precedes the
+ *     device's IopSendRemoveDevice), every relation's reference dropped.
+ * A gone devnode (surprise) gets no QUERY_REMOVE, no CANCEL and no
+ * relation query. */
 int ndis_bus_remove(struct ndis_bus *);
+/* fx-ndis round 33 (decision 3c): the orderly removal (same order) of
+ * devnode k's subtree only, while the rest of the tree keeps running, as
+ * the Windows PnP manager removes one device's stack to change its driver
+ * (Microsoft "IRP_MN_QUERY_REMOVE_DEVICE": sent "if a user requests to
+ * update driver(s) for the device"; "Understanding When Remove IRPs Are
+ * Issued", 3: the device is then reinstated through AddDevice and
+ * IRP_MN_START_DEVICE). k's devnode stays (its PDO is its parent's): its
+ * stack is gone, it has no driver, no resources, no problem, and a walk
+ * gives it the best driver registered (ndis_bus_walk); its descendants'
+ * devnodes go with their stacks. A device of the subtree reporting
+ * NOT_DISABLEABLE refuses it without an IRP (ReactOS
+ * IopPrepareDeviceForRemoval: "Removal not allowed"). ndis_bus_poll ends in
+ * NDIS_BUS_ENUMERATED with subtree_result: 1 removed, -EBUSY vetoed (every
+ * device queried got CANCEL_REMOVE), -EXDEV a removal relation outside the
+ * subtree (cancelled likewise: the caller needs a wider removal). 0 when
+ * the bus is busy or k is not a live devnode. */
+int ndis_bus_devnode_remove(struct ndis_bus *,unsigned k);
+/* Whether devnode k is root or lies below it. */
+bool ndis_bus_in_subtree(const struct ndis_bus *,unsigned k,unsigned root);
+/* fx-ndis round 33 (decision 3b): Windows' driver selection among the
+ * packages that match one devnode (Microsoft "Overview of the Driver
+ * Package Selection Process", "How Windows Selects Driver Packages"): the
+ * lowest rank (the identifier score, ndis_bus_id_score; CiukiOS packages
+ * carry no signature or feature score, so those parts are equal), then the
+ * most recent DriverVer date, then the highest DriverVer version; "for
+ * driver packages that have equal rank, date, and version, Windows can
+ * select any driver package". ndis_bus_better: 1 when a wins, -1 when b
+ * wins, 0 on a full tie. ndis_bus_driver_ver parses "mm/dd/yyyy[,w.x.y.z]"
+ * (hyphens allowed in the date, blanks around the fields): 1 with the date
+ * (yyyymmdd) and version, 0 when the date is invalid (both 0 then: an
+ * undated package ranks after every dated one). ndis_bus_driver_dated
+ * records it for registered driver index (0 when index is invalid);
+ * ndis_bus_net_dated for the network package (the child package NDIS
+ * binds). On a full tie between the network package and a bus package the
+ * network package keeps the devnode: it is the first candidate of the
+ * devnode's driver list, and SetupAPI keeps the earlier of equally ranked
+ * and dated drivers (ReactOS 0.4.15 dll/win32/setupapi/driver.c
+ * AddKnownDriverToList inserts a driver after its equals;
+ * SetupDiSelectBestCompatDrv takes the first); among bus packages, the one
+ * registered first. Never problem code 28 for both. */
+static inline int ndis_bus_better(uint32_t rank_a,uint32_t date_a,uint64_t version_a,uint32_t rank_b,uint32_t date_b,uint64_t version_b)
+{
+    if(rank_a!=rank_b) return rank_a<rank_b?1:-1;                       /* the lowest rank */
+    if(date_a!=date_b) return date_a>date_b?1:-1;                       /* the most recent date */
+    if(version_a!=version_b) return version_a>version_b?1:-1;           /* the highest version */
+    return 0;                                                           /* "Windows can select any" */
+}
+static inline const char *ndis_bus_blanks(const char *s) { while(s && (*s==' ' || *s=='\t')) s++;return s; }
+/* A decimal field of at most digits digits, at most limit; 0 when absent. */
+static inline int ndis_bus_field(const char **s,unsigned digits,uint32_t limit,uint32_t *out)
+{
+    uint32_t v=0;unsigned n=0;const char *p=*s;
+    while(*p>='0' && *p<='9') { if(++n>digits) return 0;v=v*10u+(uint32_t)(*p-'0');p++; }
+    if(!n || v>limit) return 0;
+    *out=v;*s=p;return 1;
+}
+static inline int ndis_bus_driver_ver(const char *text,uint32_t *date,uint64_t *version)
+{
+    if(!date || !version) return 0;
+    *date=0;*version=0;
+    const char *s=ndis_bus_blanks(text);uint32_t month=0,day=0,year=0;
+    if(!s || !ndis_bus_field(&s,2,12,&month) || !month || (*s!='/' && *s!='-')) return 0;
+    const char separator=*s++;
+    if(!ndis_bus_field(&s,2,31,&day) || !day || *s++!=separator || !ndis_bus_field(&s,4,9999,&year) || year<1980u) return 0;
+    s=ndis_bus_blanks(s);
+    uint64_t v=0;
+    if(*s==',') {
+        s=ndis_bus_blanks(s+1);
+        /* w.x.y.z, each below 65535 (a part left out is 0). */
+        for(unsigned part=0;part<4;part++) {
+            uint32_t x=0;
+            if(*s>='0' && *s<='9') { if(!ndis_bus_field(&s,5,65534,&x)) { v=0;break; } }
+            v=(v<<16)|x;
+            if(part<3) { if(*s=='.') s++;else { v<<=16u*(3u-part);break; } }
+        }
+    }
+    *date=year*10000u+month*100u+day;*version=v;return 1;
+}
+int ndis_bus_driver_dated(struct ndis_bus *,unsigned index,const char *driver_ver);
+void ndis_bus_net_dated(struct ndis_bus *,const char *driver_ver);
 /* fx-ndis round 32: register a bus package's driver for devnodes below the
  * function (struct ndis_bus_driver); index, or -1 (invalid, no memory). */
 int ndis_bus_add_driver(struct ndis_bus *,const char *matching_id,uint32_t image_start,uint32_t image_size,uint32_t entry,
@@ -401,6 +568,21 @@ struct ndis_bus_host {
      * drivers[]), and whether the DriverUnload in flight is one of theirs. */
     unsigned unload_at;
     bool unload_child;
+    /* fx-ndis round 33 (decision 3c): 1 + the child-bus driver whose
+     * devnodes are being removed in place (ndis_bus_host_driver_remove),
+     * and the result once it ended (replace_done): 1 every devnode it drove
+     * was removed and the driver retired; -EBUSY a removal was vetoed (the
+     * driver keeps the devnodes still on it, each marked
+     * NDIS_PNP_PROBLEM_NEED_RESTART); -EXDEV a removal relation reached
+     * outside the subtree: nothing is removed by this call past what
+     * already went (the caller restarts the whole host instead). */
+    unsigned replacing;
+    int replace_result;
+    bool replace_done;
+    /* Round 33 (lead): the network child was removed with a devnode the
+     * replacement took: NDIS waits for the new driver's devnodes
+     * (ndis_bus_host_rebind). */
+    bool rebind;
 };
 struct ndis_services;
 /* fx-ndis round 32: the bus packages installed on devnodes below a PCI
@@ -424,9 +606,11 @@ int ndis_bus_host_begin(struct ndis_bus_host *,struct ndis_nt_services *,struct 
  *     NULL or empty, as with no child package installed, or when nothing
  *     matches; round 32: any devnode of the tree not driven by a bus
  *     package and without a problem, the first in the PnP manager's order
- *     on a tie; a devnode the matching ID scores exactly as well as a bus
- *     package's is contradictory: CM_PROB_FAILED_INSTALL, neither binds;
- *     better: left to NDIS): 0 in NDIS_BUS_HOST_ENUMERATED (h->child set, or
+ *     on a tie; round 33 (decision 3b): a devnode the network package and a
+ *     bus package both match goes to the one Windows' driver selection
+ *     picks, ndis_bus_better: rank, then DriverVer date, then version, the
+ *     network package on a full tie; never code 28 for both): 0 in
+ *     NDIS_BUS_HOST_ENUMERATED (h->child set, or
  *     NDIS_BUS_NO_CHILD with child_reason); -ENODEV when the bus itself has
  *     a problem (NDIS_BUS_HOST_PROBLEM); -EIO a fault; -EAGAIN.
  *   The caller then runs the miniport's DriverEntry, then attach (NDIS's
@@ -450,6 +634,32 @@ int ndis_bus_host_child_failed(struct ndis_bus_host *,uint32_t problem,const cha
 int ndis_bus_walk(struct ndis_bus *);
 int ndis_bus_host_walk(struct ndis_bus_host *);
 int ndis_bus_host_remove(struct ndis_bus_host *);
+/* fx-ndis round 33 (decision 3c): the child-bus driver d leaves every
+ * devnode it drives, in place, while the bus and the other devnodes keep
+ * running (the network child too; below one of those devnodes it is halted
+ * and removed with it: ndis_bus_net_halted): for each devnode it
+ * drives, ndis_bus_devnode_remove; then the driver is RETIRED (its
+ * DriverUnload and image are the caller's held-image release). Polled by
+ * ndis_bus_host_service; replace_done and replace_result report the end.
+ * 1 started, 0 when the bus is busy, not running, or d is not a driver. A
+ * new driver registered for those devnodes then drives them through
+ * ndis_bus_host_walk. */
+int ndis_bus_host_driver_remove(struct ndis_bus_host *,unsigned d);
+/* fx-ndis round 33 (lead, decision 3c, "restart that device alone"): the
+ * running network child below a devnode the replacement removes is not a
+ * reason to restart the host any more. The removal queries it as any
+ * devnode; before its REMOVE it stops with bus.net_halt_wanted until the
+ * host has halted the miniport (MiniportHalt after its protocols unbound,
+ * as NDIS does on IRP_MN_REMOVE_DEVICE: ReactOS 0.4.15 miniport.c
+ * NdisIPnPRemoveDevice -> NdisIPnPStopDevice) and called
+ * ndis_bus_net_halted; NDIS then leaves the child's stack and the REMOVE
+ * goes on. At the end the host is NDIS_BUS_HOST_ENUMERATED without a child
+ * (rebind set): once the new driver's walk ended, ndis_bus_host_rebind
+ * selects the child again from the tree (ndis_bus_host_poll, as at the
+ * host's start), then attach, child_start and MiniportInitialize on the
+ * new child PDO, in the same host. 1 accepted, 0 when nothing waits. */
+int ndis_bus_net_halted(struct ndis_bus *);
+int ndis_bus_host_rebind(struct ndis_bus_host *);
 /* Round 28: while the bus runs (READY, a bus without a bound child, or a
  * child with a problem), a pending IoInvalidateDeviceRelations(BusRelations)
  * (services->relations bit 0) re-enumerates it: -EAGAIN while it runs, 0

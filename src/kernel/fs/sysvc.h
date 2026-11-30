@@ -70,7 +70,27 @@ struct sysvc_pack_ops {
      * devnodes (its network child) keep running, as Windows changes one
      * devnode's driver without stopping its siblings. NULL: busy above. */
     int (*busy_devnode)(void *ctx, const struct ndp_device *, const char *devnode_id);
+    /* fx-ndis round 33 (lead decision 2), optional: a network component
+     * (package.h ndp_root_kind) leaves the running NDIS hosts before the
+     * transaction deletes its files, as Windows stops a network component
+     * (unbind, SERVICE_CONTROL_STOP: DelService SPSVCINST_STOPSERVICE)
+     * before its INF's remove section deletes them. leaving: the installed
+     * package that goes (removal or replacing update; NULL for a fresh
+     * installation); arriving: the package that comes (NULL for a removal).
+     * Synchronous: each host's ProtocolUnbindAdapter calls, its virtual
+     * miniports halted, ProtocolUnload, DriverUnload, the DllUnload walk and
+     * the image unload have run (a hang there is contained: that host stops
+     * with its attempt record). keep(kctx, record, bytes) receives the
+     * leaving component's last NdisWriteConfiguration record (sealed for
+     * leaving) while the transaction holds the store. 0 released or nothing
+     * ran; SYSVC_PACK_RESTART: released, but an image of the leaving or
+     * arriving package stays held by device objects, so the change completes
+     * after a restart (NETCFG_S_REBOOT); <0 refused before any change
+     * (-EBUSY: a component is in transition). NULL: no NDIS host. */
+    int (*release)(void *ctx, const struct ndp_manifest *leaving, const struct ndp_manifest *arriving,
+                   int (*keep)(void *kctx, const void *record, size_t bytes), void *kctx);
 };
+#define SYSVC_PACK_RESTART 1
 int sysvc_pack_install(struct security_subject *, const struct sysvc_pack_ops *, const struct ndp_manifest *,
                        const char (*sources)[192], char reason[SYSVC_REASON]);
 int sysvc_pack_remove(struct security_subject *, const struct sysvc_pack_ops *, const struct ndp_device *,
@@ -90,6 +110,13 @@ struct nds_request;
 int sysvc_pack_snapshot_open(struct security_subject *service,struct security_subject *initiator,
                              const struct sysvc_pack_ops *,const struct ndp_manifest *,
                              const struct ndp_removal_v2 *,const char (*)[192],struct nds_request *);
+/* fx-ndis round 33 (agent D, lead decision 5): NDS_COMPANION, the second
+ * package of a two-package transaction (a component package: the
+ * reconfiguration of an installed one with the same files, or a fresh one
+ * without file effects; -EXDEV otherwise), staged into the open
+ * installation snapshot; r->flags gains NDS_NEXT2 (and NDS_OLD2). */
+int sysvc_pack_snapshot_companion(struct security_subject *service,struct security_subject *initiator,
+                                  const struct sysvc_pack_ops *,const struct ndp_manifest *,const char (*)[192],struct nds_request *);
 int sysvc_pack_snapshot_read(struct security_subject *,struct security_subject *,struct nds_request *,void *);
 int sysvc_pack_snapshot_close(struct security_subject *,struct security_subject *,const struct nds_request *);
 int sysvc_pack_checkpoint(struct security_subject *,struct security_subject *,struct nds_request *,const void *);

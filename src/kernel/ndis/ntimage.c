@@ -1,6 +1,14 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include "ntimage.h"
 #include "scan.h"
+#include "vxd.h"
+/* Round 33: weak, so host-model binaries built without le.c/vxd.c see a VxD
+ * as an unparsable image instead of failing to link; the kernel links every
+ * src/kernel/ndis C file (scripts/build_kernel.py). */
+#pragma weak le_is
+#pragma weak vxd_convert
+#pragma weak vxd_release
+#pragma weak vxd_device_name
 #include <ciuki/sha256.h>
 #if __STDC_HOSTED__ || defined(__CIUKIOS__)
 #include <string.h>
@@ -120,6 +128,35 @@ static int symbol(void *ctx,const struct pe_import *i) {
     }
     pe_put32(d->pe.image+i->iat,address); return 1;
 }
+/* fx-ndis round 33: a Windows 9x VxD (LE) loads as the PE32 image
+ * vxd_convert makes of it (vxd.h): its dynamic links become imports of the
+ * host's NDIS.SYS exports or in-image routines identical to NDIS.VXD's, its
+ * Control_Proc is reached through Sys_Dynamic_Device_Init/Exit routines, and
+ * the image then takes the path of every .sys miniport below. A link the
+ * host does not serve is recorded (device, service) and refuses the load,
+ * as an unresolved import does. */
+static int vxd_export_served(void *ctx,const char *module,const char *symbol) {
+    const struct ntimage *d=ctx;
+    const struct ndis_export *e=ndis_export_find(d->platform.exports,d->platform.export_count,module,symbol,NDIS_NO_ORDINAL);
+    return e && e->implemented && e->kind==NDIS_FUNCTION;
+}
+/* "<prefix>XXXX" (four upper-case hex digits) into out[16]. */
+static const char *vxd_label(char out[16],const char *prefix,uint16_t value) {
+    static const char hex[]="0123456789ABCDEF";
+    unsigned n=0;
+    while(prefix[n] && n<10) { out[n]=prefix[n];n++; }
+    for(unsigned k=0;k<4;k++) out[n++]=hex[(value>>(12-4*k))&15];
+    out[n]=0;return out;
+}
+static void vxd_record(struct ntimage *d,const struct vxd_census *c) {
+    if(!d->platform.record) return;
+    for(unsigned i=0;i<c->missing && i<VXD_MISSING_MAX;i++) {
+        const struct vxd_missing *m=&c->first[i];char dev[16],svc[16];
+        const char *device=vxd_device_name?vxd_device_name(m->device):0;
+        d->platform.record(d->platform.memory.context,d->file,device?device:vxd_label(dev,"VxD ",m->device),
+                           m->name?m->name:vxd_label(svc,"service ",m->service),m->service,m->reason);
+    }
+}
 int ntimage_load(struct ntimage *d,const void *file,uint32_t n,const char *name,
                  const struct ntimage_platform *platform) {
     /* Caller provides a fresh zeroed module; never overwrite a live pin token. */
@@ -134,7 +171,21 @@ int ntimage_load(struct ntimage *d,const void *file,uint32_t n,const char *name,
     d->platform.exports=ndis_exports(&d->platform.export_count);
 #endif
     d->ops=(struct pe_ops){.context=d,.admit=policy,.allocate=allocate,.release=release};
-    if(!pe_parse(&d->pe,file,n,&d->error,&d->ops)) goto failed;
+    /* Round 33: an LE VxD becomes its PE32 image first (vxd.h). */
+    const void *image_file=file;uint32_t image_bytes=n;
+    uint8_t *converted=0;uint32_t converted_bytes=0;
+    struct vxd_allocator vxd_memory={0};
+    if(le_is && vxd_convert && le_is(file,n)) {
+        struct ndis_flag_workspace *w=d->platform.flag_workspace;
+        struct vxd_census census;const char *why=0;
+        if(!d->platform.user_host || !w || !w->allocate || !w->release) { d->error.reason="vxd-user-host-only";goto failed; }
+        vxd_memory=(struct vxd_allocator){w->context,w->allocate,w->release};
+        if(!vxd_convert(file,n,vxd_export_served,d,&vxd_memory,&converted,&converted_bytes,&census,&why)) {
+            vxd_record(d,&census);d->error.reason=why?why:"vxd-refused";goto failed;
+        }
+        image_file=converted;image_bytes=converted_bytes;
+    }
+    if(!pe_parse(&d->pe,image_file,image_bytes,&d->error,&d->ops)) goto failed;
     if(!pe_allocate_image(&d->pe)) goto failed;
     /* All non-certificate directories must cover real sections/headers,
      * including currently unconsumed directories. Never accept a hole. */
@@ -173,8 +224,11 @@ int ntimage_load(struct ntimage *d,const void *file,uint32_t n,const char *name,
     d->loaded=true;
     /* Borrowed file bytes are no longer needed; no dangling input pointer. */
     d->pe.file=0; d->pe.file_size=0;
+    if(converted) vxd_release(&vxd_memory,converted,converted_bytes);
     return 1;
 failed:
+    d->pe.file=0; d->pe.file_size=0;
+    if(converted) vxd_release(&vxd_memory,converted,converted_bytes);
     if(d->platform.flag_workspace) { d->platform.flag_workspace->prepared_image=0;ndis_flags_workspace_release(d->platform.flag_workspace); }
     if(d->flags_prepared) { d->platform.flag_table->sealed=false;d->platform.flag_table->count=0;d->flags_prepared=false; }
     if(d->pe.image) { release(d,d->pe.image,d->pe.size); d->pe.image=0; }
@@ -288,6 +342,8 @@ static const uint8_t *raw_at(const struct raw_headers *h,uint32_t rva,uint32_t n
 }
 int ntimage_dependencies(const void *file,uint32_t bytes,int (*each)(void *,const char *module),void *ctx) {
     struct raw_headers p;
+    /* Round 33: a VxD's links name host services, never modules. */
+    if(each && le_is && le_is(file,bytes)) return 1;
     if(!each || !raw_headers(&p,file,bytes)) return 0;
     for(uint32_t off=0;p.import_size>=20u && off<=p.import_size-20u && off/20u<4096u;off+=20u) {
         const uint8_t *t=raw_at(&p,p.import_rva+off,20);

@@ -55,8 +55,36 @@ struct ndis_upper {
         char name[NDIS_BIND_NAME];
         unsigned raw_irq;
         bool live,published,disabled,reported;
+        /* fx-ndis round 33 (decision 4a): the member's miniport driver: -1
+         * the host's first adapter's, else driver[] below; driver_failed:
+         * that driver's DriverEntry failed (the member's problem, Windows'
+         * code 37); instance_string: its NdisMQueryAdapterInstanceName
+         * (host pool, its own package's name; 0: the host's). */
+        int driver;
+        bool driver_failed;
+        uint32_t instance_string;
     } member[NDIS_UPPER_MEMBERS];
     unsigned member_count;
+    /* fx-ndis round 33 (lead decision 4a, mixed-driver teams: e100 with
+     * e1000 under one Intel ANS team): the other miniport drivers of the
+     * host's members, one record per driver as NDIS keeps one
+     * NDIS_M_DRIVER_BLOCK per DRIVER_OBJECT (ReactOS 0.4.15
+     * drivers/network/ndis/ndis/miniport.c NdisInitializeWrapper /
+     * NdisMRegisterMiniport / NdisIAddDevice). Its image is a module of the
+     * host; its DriverEntry runs once, when its first member's turn comes
+     * (the PnP manager loads a device's driver before AddDevice and START:
+     * ReactOS 0.4.15 ntoskrnl/io/pnpmgr/devaction.c PiDevNodeStateMachine,
+     * one devnode at a time); registration holds its wrapper,
+     * characteristics, DRIVER_OBJECT and unload handler, and each of its
+     * members' MiniportInitialize runs through those characteristics. */
+    struct ndis_upper_driver {
+        struct ndis_miniport *registration;  /* ops.alloc model, NULL before its DriverEntry */
+        struct ndis_mp_ops ops;               /* results taken as the host's own */
+        uint32_t entry,driver_object,registry_path;
+        bool live;
+        bool released;                        /* its failed DriverEntry's image handed to the held images */
+    } driver[NDIS_UPPER_MEMBERS];
+    unsigned driver_count;
 };
 #define NDIS_UPPER_NETIF_MEMBER(k) (-2-(int)(k))
 /* name: the physical adapter's device name, "\Device\{GUID}". */
@@ -114,6 +142,18 @@ bool ndis_upper_members_initializing(const struct ndis_upper *);
 bool ndis_upper_members_halt(struct ndis_upper *);
 /* The miniport whose MiniportInitialize token this is (a member), or NULL. */
 struct ndis_miniport *ndis_upper_member_by_adapter(struct ndis_upper *,uint32_t adapter_handle);
+/* fx-ndis round 33 (decision 4a): another miniport driver of the host
+ * (its image's entry point, the DRIVER_OBJECT and RegistryPath the host made
+ * for it); the same entry names the same driver (its index again). The
+ * driver's index, or -1. ndis_upper_member_driver: member k is an adapter of
+ * driver d (before its start). */
+int ndis_upper_driver_add(struct ndis_upper *,const struct ndis_mp_ops *,uint32_t entry,uint32_t driver_object,uint32_t registry_path);
+int ndis_upper_member_driver(struct ndis_upper *,unsigned k,unsigned d);
+/* The registration record whose DriverEntry runs now for that DRIVER_OBJECT
+ * (NdisMInitializeWrapper's SystemSpecific1), and the one whose wrapper
+ * handle this is; NULL for none (the host's first driver is not here). */
+struct ndis_miniport *ndis_upper_driver_entry(struct ndis_upper *,uint32_t driver_object);
+struct ndis_miniport *ndis_upper_driver_wrapper(struct ndis_upper *,uint32_t wrapper);
 /* Releases the virtual miniport models (host stop; host memory goes with
  * the process). */
 void ndis_upper_release(struct ndis_upper *);

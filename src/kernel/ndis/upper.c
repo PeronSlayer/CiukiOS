@@ -129,6 +129,43 @@ static int netif_target(struct ndis_upper *u)
  * engine when it runs and leaves it, once quiet, when it stopped. */
 static bool member_initializing(const struct ndis_miniport *m)
 { return m && (m->state==NDIS_MP_REGISTERED || m->state==NDIS_MP_INITIALIZING || m->state==NDIS_MP_CONFIGURING); }
+/* fx-ndis round 33 (decision 4a): another driver's DriverEntry is queued or
+ * running (its result not taken yet); no member starts meanwhile, as the
+ * PnP manager processes one devnode at a time. */
+static bool driver_entering(const struct ndis_miniport *r)
+{ return r && r->lifecycle && (r->state==NDIS_MP_ENTRY || r->state==NDIS_MP_REGISTERED); }   /* registered before it returns */
+static bool driver_ready(const struct ndis_miniport *r) { return r && r->state==NDIS_MP_REGISTERED && r->entry_done && !r->lifecycle; }
+static bool drivers_entering(const struct ndis_upper *u)
+{
+    for(unsigned d=0;d<u->driver_count;d++) if(driver_entering(u->driver[d].registration)) return true;
+    return false;
+}
+/* Member k's driver registration: the host's first adapter's, or the
+ * member's other driver once its DriverEntry succeeded. NULL while that
+ * DriverEntry is still owed or running (started here once), or when it
+ * failed (driver_failed: the problem of each of that driver's members). */
+static const struct ndis_miniport *member_driver(struct ndis_upper *u,struct ndis_upper_member *e)
+{
+    struct ndis_miniport *p=u->physical;
+    if(e->driver<0) return p;
+    if(e->driver_failed || (unsigned)e->driver>=u->driver_count) return 0;
+    struct ndis_upper_driver *d=&u->driver[e->driver];
+    if(!d->registration) {
+        struct ndis_miniport *r=u->ops.alloc(u->ops.context,sizeof(*r));
+        if(!r) return 0;
+        if(!ndis_mp_init(r,p->nt,p->channel,&d->ops)) { u->ops.free(u->ops.context,r,sizeof(*r));e->driver_failed=true;return 0; }
+        r->netif=false;r->engine_adapter=-1;d->registration=r;
+        if(!ndis_mp_driver_start(r,d->entry,d->driver_object,d->registry_path)) {
+            if(ndis_host_live(p->nt->host)) for(unsigned k=0;k<u->member_count;k++) if(u->member[k].driver==e->driver) u->member[k].driver_failed=true;
+            return 0;
+        }
+        return 0;
+    }
+    if(driver_ready(d->registration)) return d->registration;
+    if(!driver_entering(d->registration))                              /* DriverEntry failed or did not register */
+        for(unsigned k=0;k<u->member_count;k++) if(u->member[k].driver==e->driver) u->member[k].driver_failed=true;
+    return 0;
+}
 static void member_poll(struct ndis_upper *u,unsigned k)
 {
     struct ndis_upper_member *e=&u->member[k];struct ndis_miniport *p=u->physical,*m=e->miniport;
@@ -160,12 +197,16 @@ static void member_poll(struct ndis_upper *u,unsigned k)
      * registration stays). */
     if(p->state!=NDIS_MP_RUNNING && !(p->state==NDIS_MP_STOPPED && p->admin_halted)) return;
     for(unsigned j=0;j<u->member_count;j++) if(j!=k && member_initializing(u->member[j].miniport)) return;
+    if(drivers_entering(u)) return;                                    /* round 33: one devnode at a time */
+    const struct ndis_miniport *driver=member_driver(u,e);             /* round 33: its own driver's registration */
+    if(!driver || !ndis_host_live(p->nt->host)) return;
     if(m) { model_release(u,m);e->miniport=0; }
     m=u->ops.alloc(u->ops.context,sizeof(*m));
     if(!m) return;
     if(!ndis_mp_init(m,p->nt,p->channel,&e->ops)) { u->ops.free(u->ops.context,m,sizeof(*m));return; }
     m->netif=false;m->engine=u->engine;m->engine_adapter=-1;m->raw_irq=e->raw_irq;e->miniport=m;
-    if(!ndis_services_attach(u->services,m) || !ndis_mp_adapter(m,p)) {
+    m->instance_name=e->instance_string;                               /* round 33: its own package's name */
+    if(!ndis_services_attach(u->services,m) || !ndis_mp_adapter(m,driver)) {
         e->miniport=0;model_release(u,m);
         if(ndis_host_live(p->nt->host)) ndis_mp_fault(p,"ndis-upper-member-start");
     }
@@ -176,7 +217,7 @@ int ndis_upper_member_add(struct ndis_upper *u,const struct ndis_mp_ops *ops,con
        !strncmp(name,u->name,NDIS_BIND_NAME)) return -1;
     for(unsigned k=0;k<u->member_count;k++) if(!strncmp(u->member[k].name,name,NDIS_BIND_NAME)) return -1;
     struct ndis_upper_member *e=&u->member[u->member_count];
-    *e=(struct ndis_upper_member){.ops=*ops,.raw_irq=raw_irq,.live=true};
+    *e=(struct ndis_upper_member){.ops=*ops,.raw_irq=raw_irq,.live=true,.driver=-1};
     memcpy(e->name,name,strlen(name)+1);
     return (int)u->member_count++;
 }
@@ -214,7 +255,7 @@ bool ndis_upper_members_initializing(const struct ndis_upper *u)
     if(!u || !u->live) return false;
     for(unsigned k=0;k<u->member_count;k++) {
         const struct ndis_upper_member *e=&u->member[k];
-        if(!e->disabled && (!e->miniport || member_initializing(e->miniport))) return true;
+        if(!e->disabled && !e->driver_failed && (!e->miniport || member_initializing(e->miniport))) return true;
     }
     return false;
 }
@@ -263,6 +304,10 @@ void ndis_upper_poll(struct ndis_upper *u)
      * 10); the driver's registration still serves the members. */
     if(u->member_count && p->state==NDIS_MP_STOPPED && p->init_failed && p->entry_done && !p->admin_halted) {
         p->admin_halted=true;p->halted=true;
+    }
+    for(unsigned d=0;d<u->driver_count && u->engine->live;d++) {   /* round 33: the other drivers' DriverEntry */
+        if(u->driver[d].registration) ndis_mp_poll(u->driver[d].registration);
+        if(!ndis_host_live(p->nt->host)) return;
     }
     for(unsigned k=0;k<u->member_count && u->engine->live;k++) {   /* round 32: team members */
         member_poll(u,k);
@@ -335,9 +380,46 @@ bool ndis_upper_idle(const struct ndis_upper *u)
     }
     return u->netif_owner==-1;
 }
+int ndis_upper_driver_add(struct ndis_upper *u,const struct ndis_mp_ops *ops,uint32_t entry,uint32_t driver_object,uint32_t registry_path)
+{
+    if(!u || !u->live || !ops || !entry || !driver_object || !registry_path) return -1;
+    for(unsigned d=0;d<u->driver_count;d++) if(u->driver[d].entry==entry)
+        return u->driver[d].driver_object==driver_object && u->driver[d].registry_path==registry_path?(int)d:-1;
+    if(u->driver_count>=NDIS_UPPER_MEMBERS) return -1;
+    u->driver[u->driver_count]=(struct ndis_upper_driver){.ops=*ops,.entry=entry,.driver_object=driver_object,
+                                                         .registry_path=registry_path,.live=true};
+    return (int)u->driver_count++;
+}
+int ndis_upper_member_driver(struct ndis_upper *u,unsigned k,unsigned d)
+{
+    if(!u || !u->live || k>=u->member_count || d>=u->driver_count || u->member[k].miniport) return 0;
+    u->member[k].driver=(int)d;u->member[k].driver_failed=false;return 1;
+}
+struct ndis_miniport *ndis_upper_driver_entry(struct ndis_upper *u,uint32_t driver_object)
+{
+    if(!u || !u->live || !driver_object) return 0;
+    for(unsigned d=0;d<u->driver_count;d++) {
+        struct ndis_miniport *r=u->driver[d].registration;
+        if(r && r->state==NDIS_MP_ENTRY && r->driver_object==driver_object) return r;
+    }
+    return 0;
+}
+struct ndis_miniport *ndis_upper_driver_wrapper(struct ndis_upper *u,uint32_t wrapper)
+{
+    if(!u || !u->live || !wrapper) return 0;
+    for(unsigned d=0;d<u->driver_count;d++) {
+        struct ndis_miniport *r=u->driver[d].registration;
+        if(r && r->wrapper==wrapper) return r;
+    }
+    return 0;
+}
 void ndis_upper_release(struct ndis_upper *u)
 {
     if(!u || !u->live) return;
+    for(unsigned d=0;d<u->driver_count;d++) if(u->driver[d].registration) {   /* round 33 */
+        struct ndis_miniport *r=u->driver[d].registration;
+        u->ops.free(u->ops.context,r,sizeof(*r));u->driver[d].registration=0;
+    }
     for(unsigned i=0;i<NDIS_BIND_INSTANCES;i++) if(u->instance[i]) {
         struct ndis_miniport *v=u->instance[i];
         u->ops.free(u->ops.context,v,sizeof(*v));u->instance[i]=0;

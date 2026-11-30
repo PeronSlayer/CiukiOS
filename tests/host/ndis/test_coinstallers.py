@@ -40,6 +40,8 @@ class CoinstallerTests(unittest.TestCase):
         self.assertIn('PASS fx-ndis round 32 property UI, SelectAndInstall and component removal', output)
         # fx-ndis round 32 (agent I): RaisePropertyUi on another component's own notify object, list v2.
         self.assertIn("PASS fx-ndis round 32 RaisePropertyUi on another component's notify object, component list v2", output)
+        # fx-ndis round 33 (agent D): the settings' owner and SelectAndInstall's Have Disk.
+        self.assertIn("PASS fx-ndis round 33 settings owner around another component's notify object, Have Disk request and answer", output)
 
     def test_device_manager_run(self):
         OUT.mkdir(parents=True, exist_ok=True)
@@ -56,6 +58,8 @@ class CoinstallerTests(unittest.TestCase):
             self.assertIn('PASS fx-ndis round 32 reconfiguration run', output)
             # fx-ndis round 32 (agent I): other components' notify objects (N lines), the paged binding choice.
             self.assertIn("PASS fx-ndis round 32 another component's notify object listed", output)
+            self.assertIn("PASS fx-ndis round 33 network component choices in list boxes", output)
+            self.assertIn("PASS fx-ndis round 33 Have Disk inside SelectAndInstall", output)
 
 
 if __name__ == '__main__':

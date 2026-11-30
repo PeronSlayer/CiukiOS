@@ -1562,6 +1562,113 @@ static void component_capture(void)
     puts("PASS fx-ndis round 32 reconfiguration capture: installed configuration in the view, complete record relative to the INF, "
          "captured global effects carried, mode 2 refused without the installed package");
 }
+/* fx-ndis round 33 (agent D, lead decision 5): settings written through another component's notify
+ * object (RaisePropertyUi on it; ndhelper announces it with W32R_CAPTURE_OWNER) are that component's:
+ * END names it, the initiator's record keeps only its own changes, and the split at EXECUTE gives the
+ * other component's package its own record (its Parameters below its service key, the global value its
+ * object wrote, over its installed configuration). A write the other object makes below the initiator's
+ * own keys stays the initiator's; two other components refuse END. */
+static void owner_capture(void)
+{
+    staged_component=1;
+    struct staged_package *s=calloc(1,sizeof(*s));struct dp_plan *parsed=malloc(sizeof(*parsed));char reason[160];
+    assert(s && parsed);
+    assert(!dp_parse_component_media(parsed,"ansp.inf","iANSProtocol",2,0x0409u,NULL,0,staged_fetch,NULL,reason));
+    memcpy(&s->manifest,&parsed->manifest,parsed->manifest.size);free(parsed);
+    for(unsigned i=0;i<s->manifest.file_count;i++) {
+        const uint8_t *data;size_t n;assert(!staged_bytes(s->manifest.files[i].name,&data,&n));
+        s->manifest.files[i].bytes=(uint32_t)n;sha256(data,n,s->manifest.files[i].hash);
+    }
+    ndp_seal(&s->manifest);
+    struct ndp_manifest *base=ndp_manifest_clone(&s->manifest),*other=ndp_manifest_clone(&s->manifest),*wrong=ndp_manifest_clone(&s->manifest);
+    assert(base && other && wrong);
+    strcpy(other->package,"fxother");strcpy(other->service,"FxOther");strcpy(other->hardware_id,"fx_other");ndp_seal(other);
+    strcpy(wrong->package,"fxwrong");strcpy(wrong->service,"FxWrong");strcpy(wrong->hardware_id,"fx_wrong");ndp_seal(wrong);
+    assert(ndp_manifest_valid(other) && ndp_manifest_valid(wrong));
+    uint8_t guid[16],guid2[16];assert(!rb_ndp_component_guid(other,guid) && !rb_ndp_component_guid(wrong,guid2));
+    start();unsigned helper;assert(!rb_connect(&broker,3,&helper));
+    struct rb_ndp_store binding={NULL,wire_store,fixed_entropy};broker.ndp=&binding;wire_next=s;wire_old=NULL;
+    const char root[]="/media/driver";
+    size_t n=32+s->manifest.size+s->manifest.file_count*192+sizeof(root);
+    uint8_t *input=calloc(1,n),out[64],token[16];assert(input);
+    rb_put32(input,1);rb_put32(input+8,s->manifest.size);rb_put32(input+12,s->manifest.file_count*192);
+    memcpy(input+32,&s->manifest,s->manifest.size);
+    for(unsigned i=0;i<s->manifest.file_count;i++) strcpy((char *)input+32+s->manifest.size+i*192,s->manifest.files[i].name);
+    memcpy(input+n-sizeof(root),root,sizeof(root));
+    struct w32_answer a;
+    for(unsigned round=0;round<2;round++) {
+        assert(!wire_op(slots[0],RB_NDP_CAPTURE,input,n,out));memcpy(token,out+16,16);
+        assert(!w32(helper,W32R_DRIVER_CAPTURE,0,W32R_CAPTURE_JOIN,0,0,"","",token,16,&a));
+        assert(!w32(helper,W32R_DRIVER_CAPTURE,0,W32R_CAPTURE_PHASE,0x22,0,"","",NULL,0,&a));
+        assert(!w32(helper,W32R_DRIVER_CAPTURE,0,W32R_CAPTURE_PHASE,0x02,0,"","",NULL,0,&a));
+        uint32_t params=open_key(helper,W32R_HKLM,"System\\CurrentControlSet\\Services\\iANSProtocol\\Parameters",1);assert(params);
+        set_text(helper,params,"TeamMode","1");
+        /* The other component's notify object (its creation to its release). */
+        assert(!w32(helper,W32R_DRIVER_CAPTURE,0,W32R_CAPTURE_OWNER,0,0,"","",guid,16,&a));
+        assert(w32(helper,W32R_DRIVER_CAPTURE,0,W32R_CAPTURE_OWNER,0,0,"","",guid,8,&a)==87);   /* not a GUID */
+        uint32_t bp=open_key(helper,W32R_HKLM,"System\\CurrentControlSet\\Services\\FxOther\\Parameters",1);assert(bp);
+        set_text(helper,bp,"Speed","100");
+        uint32_t vendor=open_key(helper,W32R_HKLM,"Software\\FxVendor",1);assert(vendor);set_text(helper,vendor,"Configured","1");
+        set_text(helper,params,"TeamMode","2");          /* below the initiator's own key: the initiator's */
+        if(round) {
+            /* A second other component: refused at END. */
+            assert(!w32(helper,W32R_DRIVER_CAPTURE,0,W32R_CAPTURE_OWNER,0,0,"","",guid2,16,&a));
+            uint32_t wk=open_key(helper,W32R_HKLM,"Software\\FxWrongVendor",1);assert(wk);set_text(helper,wk,"Set","1");
+        }
+        assert(!w32(helper,W32R_DRIVER_CAPTURE,0,W32R_CAPTURE_OWNER,0,0,"","",NULL,0,&a));
+        uint32_t tool=open_key(helper,W32R_HKLM,"Software\\Intel\\ANS",1);assert(tool);set_text(helper,tool,"Installed","1");
+        int ended=upload(slots[0],RB_NDP_CAPTURE_END,0,0,NULL,0,out);
+        if(round) { assert(ended==-EXDEV);rb_ndp_capture_abort(&broker,slots[0]);continue; }
+        assert(!ended && !memcmp(out+16,guid,16));
+        rb_ndp_capture_abort(&broker,slots[0]);
+    }
+    /* Both sessions are gone: run round 0's once more for the split. */
+    assert(!wire_op(slots[0],RB_NDP_CAPTURE,input,n,out));memcpy(token,out+16,16);
+    assert(!w32(helper,W32R_DRIVER_CAPTURE,0,W32R_CAPTURE_JOIN,0,0,"","",token,16,&a));
+    assert(!w32(helper,W32R_DRIVER_CAPTURE,0,W32R_CAPTURE_PHASE,0x22,0,"","",NULL,0,&a));
+    assert(!w32(helper,W32R_DRIVER_CAPTURE,0,W32R_CAPTURE_PHASE,0x02,0,"","",NULL,0,&a));
+    uint32_t params=open_key(helper,W32R_HKLM,"System\\CurrentControlSet\\Services\\iANSProtocol\\Parameters",1);set_text(helper,params,"TeamMode","1");
+    assert(!w32(helper,W32R_DRIVER_CAPTURE,0,W32R_CAPTURE_OWNER,0,0,"","",guid,16,&a));
+    uint32_t bp=open_key(helper,W32R_HKLM,"System\\CurrentControlSet\\Services\\FxOther\\Parameters",1);set_text(helper,bp,"Speed","100");
+    uint32_t vendor=open_key(helper,W32R_HKLM,"Software\\FxVendor",1);set_text(helper,vendor,"Configured","1");
+    set_text(helper,params,"TeamMode","2");
+    assert(!w32(helper,W32R_DRIVER_CAPTURE,0,W32R_CAPTURE_OWNER,0,0,"","",NULL,0,&a));
+    uint32_t tool=open_key(helper,W32R_HKLM,"Software\\Intel\\ANS",1);set_text(helper,tool,"Installed","1");
+    assert(!upload(slots[0],RB_NDP_CAPTURE_END,0,0,NULL,0,out) && !memcmp(out+16,guid,16));
+    /* EXECUTE without the other component's package has no record for its settings. */
+    assert(!rb_ndp_capture_take(&broker,slots[0],base));
+    const struct ndp_capture *mine=NULL,*theirs=NULL;
+    assert(rb_ndp_capture_split(&broker,slots[0],base,NULL,NULL,&mine,&theirs)==-EXDEV);
+    assert(rb_ndp_capture_split(&broker,slots[0],base,wrong,NULL,&mine,&theirs)==-EXDEV);
+    assert(!rb_ndp_capture_split(&broker,slots[0],base,other,NULL,&mine,&theirs) && mine && theirs);
+    assert(find_private(mine,NDC_SET,"service/Parameters","TeamMode") && find_effect(mine,NDP_HKLM,NDP_REG_SET,"Software\\Intel\\ANS","Installed"));
+    assert(!find_effect(mine,NDP_HKLM,NDP_REG_SET,"Software\\FxVendor","Configured") && !find_private(mine,NDC_SET,"service/Parameters","Speed"));
+    assert(find_private(theirs,NDC_SET,"service/Parameters","Speed") && find_effect(theirs,NDP_HKLM,NDP_REG_SET,"Software\\FxVendor","Configured"));
+    assert(!find_private(theirs,NDC_SET,"service/Parameters","TeamMode"));
+    /* With its installed record: its configuration first (a value the INF does not have), then its new settings. */
+    struct ndp_manifest *installed=calloc(1,NDP_MANIFEST_MAX);struct ndp_build b={0};assert(installed);
+    memcpy(installed,other,other->size);   /* ndp_build_finish_into keeps the record's header */
+    assert(!ndp_build_load(&b,other));
+    assert(!ndp_build_put(&b,b.count,"service/Parameters","Earlier",NDP_STRING,(const uint8_t *)"kept",5));
+    assert(!ndp_build_finish_into(&b,installed,NDP_MANIFEST_MAX));ndp_build_free(&b);
+    installed->tail.kind=other->tail.kind;ndp_seal(installed);assert(ndp_manifest_valid(installed));
+    assert(!rb_ndp_capture_split(&broker,slots[0],base,other,installed,NULL,&theirs) && theirs);
+    assert(find_private(theirs,NDC_SET,"service/Parameters","Earlier") && find_private(theirs,NDC_SET,"service/Parameters","Speed"));
+    struct ndp_manifest *applied=NULL;
+    assert(!dp_capture_apply_new(&applied,other,theirs,reason) && ndp_manifest_valid(applied));
+    unsigned seen=0;
+    for(unsigned i=0;i<applied->parameter_count;i++) {
+        struct ndp_value_view v;assert(ndp_value_at(applied,i,&v));
+        if(!strcmp(v.key,"service/Parameters") && (!strcmp(v.name,"Earlier") || !strcmp(v.name,"Speed"))) seen++;
+    }
+    assert(seen==2);free(applied);applied=NULL;
+    assert(!dp_capture_apply_new(&applied,base,mine,reason));free(applied);
+    rb_ndp_capture_abort(&broker,slots[0]);
+    broker.ndp=NULL;rb_disconnect(&broker,helper);stop();
+    free(installed);free(base);free(other);free(wrong);free(input);free(s);staged_component=0;
+    puts("PASS fx-ndis round 33 settings recorded under their owner: owner segments, END names the other component, "
+         "split records (its Parameters and global value, over its installed configuration), initiator's keys kept, two others refused");
+}
 int main(void)
 {
     for(unsigned i=0;i<2;i++) {
@@ -1668,7 +1775,7 @@ int main(void)
     rb_ndp_close(&p);stop();
     names_and_types();numeric_type_recovery();
     root_transactions();
-    coinstaller_capture();component_capture();
+    coinstaller_capture();component_capture();owner_capture();
     for(unsigned i=0;i<FILES;i++) free(files[i].data);
     free(next);free(plan);assert(!live_allocations);
     puts("PASS SYSTEM registry participant: live hives, bounded refusal and no retained allocations");return 0;

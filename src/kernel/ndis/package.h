@@ -49,6 +49,21 @@
 struct ndp_device {
     uint32_t bus, slot, function, vendor, device, sub_vendor, sub_device, revision;
 };
+/* fx-ndis round 33 (agent E, lead decision 6): a package installed on a
+ * non-PCI device (ISA PnP card, ACPI/PnP BIOS node, legacy card installed
+ * as Windows 98's Add New Hardware does) records the device as
+ * isa_cm.h ndis_isa_device_key gives it: bus NDP_DEVICE_NONPCI (above every
+ * PCI bus number), slot the enumerator (1 ISA PnP, 2 ACPI, 3 PnP BIOS, 4
+ * root), function up to 0xffff, revision 0. A PCI function never matches
+ * one (its bus number is at most 255). */
+#define NDP_DEVICE_NONPCI 0x100u
+static inline int ndp_device_nonpci(const struct ndp_device *d) { return d && d->bus==NDP_DEVICE_NONPCI; }
+static inline int ndp_device_valid(const struct ndp_device *d)
+{
+    if(!d || d->vendor>65535 || d->device>65535 || d->sub_vendor>65535 || d->sub_device>65535) return 0;
+    if(d->bus==NDP_DEVICE_NONPCI) return d->slot>=1 && d->slot<=4 && d->function<=0xffff && !d->revision;
+    return d->bus<=255 && d->slot<=31 && d->function<=7 && d->revision<=255;
+}
 struct ndp_file {
     char name[64];
     uint32_t bytes;
@@ -817,7 +832,20 @@ int ndp_binds(const struct ndp_manifest *lower,const struct ndp_manifest *upper)
  * (Ndi\\ComponentDll; its class is the record's "adapter/Ndi" ClsID).
  * Returns its helper index, or -1. */
 #define NDP_NOTIFY_ENTRY "DllGetClassObject"
-int ndp_notify_helper(const struct ndp_manifest *);
+/* fx-ndis round 33 (agent D): inline, so the Control Panel's host fixtures
+ * that link driver_pack_ui.c without package.c (tests/host/test_devices.py)
+ * resolve it. */
+static inline int ndp_notify_helper(const struct ndp_manifest *m)
+{
+    static const char entry[]=NDP_NOTIFY_ENTRY;
+    if(!m || m->version!=NDP_VERSION || m->tail.kind!=NDP_KIND_PROTOCOL) return -1;
+    for(unsigned i=0;i<m->helper_count && i<NDP_HELPERS;i++) {
+        unsigned k=0;
+        while(k<sizeof(entry) && m->helpers[i].entry[k]==entry[k]) k++;
+        if(k==sizeof(entry)) return (int)i;
+    }
+    return -1;
+}
 /* The CLSID string of the notify object ("{8-4-4-4-12}", 39 bytes with
  * the terminator); 0 when the record has none. */
 int ndp_notify_clsid(const struct ndp_manifest *, char out[39]);

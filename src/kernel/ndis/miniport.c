@@ -124,6 +124,15 @@ int ndis_mp_start(struct ndis_miniport *m,uint32_t driver,uint32_t path)
     }
     record(m,"entry-queued");return 1;
 }
+int ndis_mp_driver_start(struct ndis_miniport *m,uint32_t entry,uint32_t driver,uint32_t path)
+{
+    if(!live(m) || m->state!=NDIS_MP_NEW || !entry || !driver || !path || !m->nt->host->image ||
+       !ntimage_executable(m->nt->host->image,entry)) return 0;
+    uint32_t a[2]={driver,path};
+    m->state=NDIS_MP_ENTRY;m->driver_object=driver;m->hold_initialize=true;m->netif=false;
+    if(!enqueue(m,NDIS_HOST_LIFECYCLE,entry,2,a,&m->lifecycle)) { ndis_mp_fault(m,"ndis-driver-entry-queue");return 0; }
+    record(m,"driver-entry-queued");return 1;
+}
 int ndis_mp_initialize(struct ndis_miniport *m)
 {
     if(!live(m) || m->state!=NDIS_MP_REGISTERED || !m->entry_done || m->lifecycle) return 0;
@@ -722,7 +731,7 @@ void ndis_mp_poll(struct ndis_miniport *m)
         uint32_t result;if(!m->ops.result(m->ops.context,m->lifecycle,&result)) return;
         m->lifecycle=0;
         if(m->hold_initialize && (m->state==NDIS_MP_ENTRY || (m->state==NDIS_MP_REGISTERED && result!=NDIS_SUCCESS))) {
-            m->state=NDIS_MP_STOPPED;m->entry_failed=true;record(m,"entry-failed-child-problem");return;
+            m->state=NDIS_MP_STOPPED;m->entry_failed=true;m->entry_status=result;record(m,"entry-failed-child-problem");return;
         }
         if(m->state==NDIS_MP_REGISTERED) {
             if(result!=NDIS_SUCCESS) { ndis_mp_fault(m,"ndis-driver-entry-failed");return; }

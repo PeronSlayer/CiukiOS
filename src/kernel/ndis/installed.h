@@ -3,6 +3,7 @@
 #define CIUKI_NDIS_INSTALLED_H
 #include <ciuki/registry.h>
 #include <ciuki/abi.h>
+#include <stddef.h>
 void ndis_installed_start(void);
 /* kmod worker hook: -ENODEV means no installed NDIS owner. */
 int ndis_installed_control(const struct pci_func *,bool enabled);
@@ -29,6 +30,27 @@ bool ndis_installed_components_busy(void);
 /* fx-ndis round 32 (agent H): a bus package for the devnode devnode_id
  * below this function is busy (its devnode's driver runs or is changing). */
 int ndis_installed_devnode_busy(const struct pci_func *,const char *devnode_id);
+/* fx-ndis round 33 (lead decision 2): before a package transaction deletes
+ * the files of the network component it removes or replaces (leaving), the
+ * running hosts unbind and unload it, synchronously (fs/sysvc.h release);
+ * keep(kctx, record, bytes) receives its last written values (one call per
+ * host that had newer ones). arriving: the package that comes (checked
+ * alone when leaving is NULL). 0 done, 1 an image of the leaving or arriving
+ * package stays held by device objects (the change completes after a
+ * restart), -ETIMEDOUT the hosts did not finish, or keep's error. Until
+ * ndis_installed_release_end the hosts do not compare their components
+ * with the installed packages; the end schedules that comparison (a
+ * transaction that failed leaves its package installed: it loads again). */
+struct ndp_manifest;
+int ndis_installed_component_release(const struct ndp_manifest *leaving,const struct ndp_manifest *arriving,
+                                     int (*keep)(void *kctx,const void *record,size_t bytes),void *kctx);
+void ndis_installed_release_end(void);
+/* fx-ndis round 33 (lead decision 7): the component package whose driver
+ * image has this SHA-256 (a protocol, or its virtual-miniport package of the
+ * same image) waits for the restart Windows asks for: the image could not
+ * load because an earlier image of the same name is held by device objects,
+ * or it was removed while that image stays held; not once it loaded again. */
+bool ndis_installed_component_restart(const uint8_t image_hash[32]);
 /* fx-ndis round 31: host i's native record (i < NDIS_HOST_MAX), or NULL. */
 struct ndis_native;
 struct ndis_native *ndis_installed_native(unsigned i);

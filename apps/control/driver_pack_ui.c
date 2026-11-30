@@ -217,8 +217,29 @@ static int install_start(struct cp_app *a,int removing)
     a->pack_busy=1;cp_pack_buttons(a);install_progress(a);
     return 0;
 }
+/* fx-ndis round 33 (agent A, lead decision 7): Windows' restart prompt
+ * (shell32 RestartDialog, "System Settings Change", Yes/No; Windows 98 SE
+ * shell32.dll strings 4272 and 4274) after a network component change that
+ * completes after a restart (an image of its driver still held by device
+ * objects: NETCFG_S_REBOOT). Yes restarts as ExitWindowsEx(EWX_REBOOT)
+ * does (the shell asks the programs first); No keeps the change pending. */
+void cp_restart_prompt(struct cp_app *a)
+{
+    const char *const buttons[]={_("Yes"),_("No")};
+    du_message(a->ui,CP_PACK_RESTART,_("System Settings Change"),
+               _("You must restart your computer before the new settings will take effect.\n\nDo you want to restart your computer now?"),
+               DU_DLG_ICON_QUESTION,buttons,2,0,1);
+}
+static void restart_owed(struct cp_app *a)
+{ if(a->host.pack_restart && a->host.pack_restart(a->host.ctx)==1) cp_restart_prompt(a); }
+static void havedisk_start(struct cp_app *a,const char *cls);
 void cp_pack_poll(struct cp_app *a)
 {
+    /* fx-ndis round 33 (agent D): a notify object's SelectAndInstall asks
+     * for Have Disk while the installation runs. */
+    char cls[16];
+    if(a->pack_busy && !a->netc_havedisk && a->host.pack_havedisk_pending && a->host.pack_havedisk_pending(a->host.ctx,cls)==1)
+        havedisk_start(a,cls);
     if(!a->pack_busy || !cp_job_ready(&a->pack_job)) return;
     cp_job_finish(&a->pack_job);
     a->pack_busy=0;
@@ -227,6 +248,7 @@ void cp_pack_poll(struct cp_app *a)
     cp_pack_buttons(a);
     if(a->pack_removing) message(a,a->pack_reason);
     else installed(a,a->pack_result);
+    restart_owed(a);                                                       /* round 33 */
     a->pack_removing=0;
     if(a->close_pending) (void)cp_close(a);
 }
@@ -235,17 +257,97 @@ int cp_netc_available(const struct cp_app *a)
 { return a->host.pack_scan && a->host.pack_component_models && a->host.pack_preview_component && a->host.pack_install && !a->pack_busy; }
 static void netc_message(struct cp_app *a,const char *text)
 { du_message(a->ui,CP_NETC_PREVIEW,_("Select Network Component"),text,DU_DLG_ICON_INFO,NULL,0,0,0);a->netc_index=a->netc_count; }
+/* ---- fx-ndis round 33 (agent D, lead decision 5): list boxes ----
+ * Every choice of the panel is a list box in a dialog with OK (or the
+ * action's name) and Cancel, as Windows 98's network dialogs are
+ * (netc_choice.h); the list holds every entry. label(a, i, out, cap) names
+ * entry i; describe, when set, gives the text shown below the list for the
+ * selected entry (Windows 98's "Description" box of the component type). */
+typedef void (*netc_label_fn)(struct cp_app *,unsigned,char *,size_t);
+typedef const char *(*netc_describe_fn)(unsigned);
+static netc_describe_fn netc_describe;
+#define NETC_LIST_W 440
+#define NETC_LIST_H 288
+static void netc_list_changed(struct du_ui *u,const struct du_event *e,void *ctx)
+{
+    struct cp_app *a=ctx;
+    if(e->id!=CP_NETC_LIST || (e->type!=DU_EV_SELECT && e->type!=DU_EV_OPEN)) return;
+    a->netc_list_choice=netc_select(a->netc_list_choice,e->index,a->netc_list_count);
+    for(unsigned i=0;i<a->netc_list_count;i++) a->netc_list_items[i].selected=(uint8_t)((int)i==a->netc_list_choice);
+    if(netc_describe && u->dialog.count>5 && a->netc_list_choice>=0) du_set_text(&u->dialog.items[5],netc_describe((unsigned)a->netc_list_choice));
+    /* A double click is OK (its first button), as in a Windows list box dialog. */
+    if(e->type==DU_EV_OPEN && a->netc_list_choice>=0 && u->dialog.count) du_post(u,DU_EV_ACTIVATE,u->dialog.items[0].id,0);
+}
+static void netc_list(struct cp_app *a,int id,const char *title,const char *prompt,const char *column,const char *ok,
+                      unsigned total,netc_label_fn label,netc_describe_fn describe)
+{
+    free(a->netc_list_items);free(a->netc_list_text);
+    a->netc_list_items=calloc(total?total:1,sizeof(*a->netc_list_items));
+    a->netc_list_text=calloc(total?total:1,sizeof(*a->netc_list_text));
+    a->netc_list_count=0;a->netc_list_choice=-1;
+    if(!a->netc_list_items || !a->netc_list_text) { netc_message(a,_("Not enough memory to list the network components."));return; }
+    for(unsigned i=0;i<total;i++) {
+        label(a,i,a->netc_list_text[i],sizeof(a->netc_list_text[i]));
+        a->netc_list_items[i]=(struct du_item){.text={a->netc_list_text[i]}};
+    }
+    a->netc_list_count=total;a->netc_list_choice=total?0:-1;
+    if(total) a->netc_list_items[0].selected=1;
+    const char *buttons[]={ok,_("Cancel")};
+    if(du_form_dialog(a->ui,id,title,prompt,NETC_LIST_W,NETC_LIST_H,buttons,2,1)==DU_DIALOG_REFUSED) return;
+    netc_describe=describe;
+    a->ui->dialog.changed=netc_list_changed;a->ui->dialog.sheet_ctx=a;
+    struct du_widget *w=du_property_control(a->ui,4,DU_LISTVIEW,CP_NETC_LIST,(struct du_rect){16,36,NETC_LIST_W-32,describe?136:180},"");
+    if(!w) return;
+    w->items=a->netc_list_items;w->count=total;w->active=0;
+    w->view=DU_DETAILS;w->column_count=1;w->inactive_selection=1;
+    w->columns[0]=(struct du_column){column,NETC_LIST_W-32-22,0};
+    if(describe) du_property_control(a->ui,5,DU_LABEL,CP_NETC_LIST+1000,(struct du_rect){16,180,NETC_LIST_W-32,48},total?describe(0):"");
+    a->ui->dialog.focus=4;
+}
+static int netc_chosen(const struct cp_app *a,int button) { return netc_pick(button,a->netc_list_choice,a->netc_list_count); }
+/* Windows 98's "Select Network Component Type": Client, Adapter, Protocol,
+ * Service, each with its description (round 32: clients install like
+ * protocols). */
+static const char *const netc_classes[]={"NetClient","Net","NetTrans","NetService"}; /* l10n-ignore: INF class names */
+static void type_label(struct cp_app *a,unsigned i,char *out,size_t cap)
+{
+    (void)a;const char *names[]={_("Client"),_("Adapter"),_("Protocol"),_("Service")};
+    snprintf(out,cap,"%s",i<4?names[i]:"");
+}
+static const char *type_description(unsigned i)
+{
+    switch(i) {
+    case 0: return _("A network client lets you connect to computers and use their files and printers.");
+    case 1: return _("A network adapter connects your computer to a network; here, a virtual adapter of an intermediate driver.");
+    case 2: return _("A protocol is the 'language' a computer uses. Computers must use the same protocol to communicate.");
+    default: return _("A network service lets you share your files, printers and other resources with other computers.");
+    }
+}
 void cp_netc_add(struct cp_app *a)
 {
     if(!cp_netc_available(a)) return;
-    /* Windows 98's "Select Network Component Type": Client, Adapter,
-     * Protocol, Service (round 32: clients install like protocols). */
-    const char *const buttons[]={_("Client"),_("Adapter"),_("Protocol"),_("Service"),_("Cancel")};
-    du_message(a->ui,CP_NETC_TYPE,_("Select Network Component Type"),
-               _("Click the type of network component you want to install:\n\nClient: a network client.\n"
-                 "Adapter: a virtual network adapter of an intermediate driver.\n"
-                 "Protocol: a network protocol, such as an intermediate driver's protocol.\nService: a network service."),
-               DU_DLG_ICON_QUESTION,buttons,5,2,4);
+    netc_list(a,CP_NETC_TYPE,_("Select Network Component Type"),_("Click the type of network component you want to install:"),
+              _("Network component type"),_("Add..."),4,type_label,type_description);
+}
+/* Windows 98's "Select Network <class>" title for the class. */
+static const char *class_title(const char *cls)
+{
+    if(cls && !strcmp(cls,"NetClient")) return _("Select Network Client");
+    if(cls && !strcmp(cls,"Net")) return _("Select Network adapters");
+    if(cls && !strcmp(cls,"NetService")) return _("Select Network Service");
+    return _("Select Network Protocol");
+}
+static void model_label(struct cp_app *a,unsigned i,char *out,size_t cap)
+{
+    const struct dp_model *m=&a->netc_models[i].model;char name[384];
+    ciuki_ansi_label_utf8(m->name[0]?m->name:m->id,sizeof(m->name),name,sizeof(name));
+    snprintf(out,cap,"%.150s",name);
+}
+/* The folder's models of the selected class, in a list box. */
+static void models_list(struct cp_app *a)
+{
+    netc_list(a,CP_NETC_MODELS,class_title(a->netc_class),_("Click the network component that you want to install, then click OK."),
+              _("Models"),_("OK"),a->netc_count,model_label,NULL);
 }
 static void netc_preview(struct cp_app *a)
 {
@@ -272,49 +374,42 @@ static void netc_preview(struct cp_app *a)
         if(ndp_notify_helper(m)>=0 && at<sizeof(body)-1)
             snprintf(body+at,sizeof(body)-at,"%s",_("\nIts notify object runs during the installation and may ask questions in its own window."));
     }
-    const char *const valid[]={_("Install"),_("Next"),_("Cancel")};
-    const char *const rejected[]={_("Next"),_("Cancel")};
-    du_message(a->ui,CP_NETC_PREVIEW,_("Select Network Component"),body,DU_DLG_ICON_INFO,r?rejected:valid,r?2:3,0,r?1:2);
+    /* Round 33: Back returns to the list of the folder's models. */
+    const char *const valid[]={_("Install"),_("Back"),_("Cancel")};
+    const char *const rejected[]={_("Back"),_("Cancel")};
+    du_message(a->ui,CP_NETC_PREVIEW,class_title(a->netc_class),body,DU_DLG_ICON_INFO,r?rejected:valid,r?2:3,0,r?1:2);
 }
 /* The folder's INF models of the selected class (bounded: 32 INFs, as the
  * Device Manager scan, and 64 models). */
-static void netc_scan(struct cp_app *a)
+static int netc_models_read(struct cp_app *a)
 {
     a->pack_count=a->host.pack_scan(a->host.ctx,a->pack_root,a->pack_names,32);
     free(a->netc_models);a->netc_models=calloc(64,sizeof(*a->netc_models));a->netc_count=a->netc_index=0;
-    if(!a->netc_models) { netc_message(a,_("Not enough memory to preview the package."));return; }
-    if(a->pack_count<=0) { netc_message(a,_("No readable INF packages found, or the folder exceeds the bounded scan limit."));return; }
+    if(!a->netc_models) return -ENOMEM;
+    if(a->pack_count<=0) return -ENOENT;
     struct dp_model found[16];char why[160];
     for(int i=0;i<a->pack_count && a->netc_count<64;i++) {
         int n=a->host.pack_component_models(a->host.ctx,a->pack_root,a->pack_names[i],a->netc_class,found,16,why);
         for(int k=0;k<n && a->netc_count<64;k++) { a->netc_models[a->netc_count].inf=(unsigned)i;a->netc_models[a->netc_count].model=found[k];a->netc_count++; }
     }
-    if(!a->netc_count) { netc_message(a,_("This location has no network component of the selected type."));return; }
-    netc_preview(a);
+    return a->netc_count?0:-ESRCH;
 }
-/* fx-ndis round 32 (agent I): a choice among any number of entries
- * (netc_choice.h), from a->netc_page. */
-typedef void (*netc_label_fn)(struct cp_app *,unsigned,char *,size_t);
-static void netc_choose(struct cp_app *a,int id,const char *title,const char *prompt,unsigned total,netc_label_fn label)
+static const char *models_problem(int e)
 {
-    const char *buttons[4];char labels[3][160];
-    if(a->netc_page>=total) a->netc_page=0;
-    const unsigned more=netc_more(total),shown=netc_shown(total);
-    for(unsigned i=0;i<shown;i++) { label(a,netc_entry(a->netc_page,i,total),labels[i],sizeof(labels[i]));buttons[i]=labels[i]; }
-    if(more) buttons[shown]=_("More...");
-    buttons[shown+more]=_("Cancel");
-    du_message(a->ui,id,title,prompt,DU_DLG_ICON_QUESTION,buttons,shown+more+1,0,(int)(shown+more));
+    return e==-ENOMEM?_("Not enough memory to preview the package."):
+           e==-ENOENT?_("No readable INF packages found, or the folder exceeds the bounded scan limit."):
+                      _("This location has no network component of the selected type.");
 }
-static int netc_chosen(struct cp_app *a,int button,unsigned total) { return netc_pick(&a->netc_page,button,total); }
+static void netc_scan(struct cp_app *a)
+{
+    int e=netc_models_read(a);
+    if(e) netc_message(a,models_problem(e));
+    else models_list(a);
+}
 static void component_label(struct cp_app *a,unsigned i,char *out,size_t cap)
 {
     char name[384];ciuki_ansi_label_utf8(a->netc_installed[i].name,sizeof(a->netc_installed[i].name),name,sizeof(name));
-    snprintf(out,cap,"%.60s",name);
-}
-static void remove_choice(struct cp_app *a)
-{
-    netc_choose(a,CP_NETC_REMOVE,_("Remove Network Component"),_("Select the network component to remove:"),a->netc_installed_count,
-                component_label);
+    snprintf(out,cap,"%.150s",name);
 }
 void cp_netc_remove(struct cp_app *a)
 {
@@ -326,8 +421,8 @@ void cp_netc_remove(struct cp_app *a)
                    DU_DLG_ICON_INFO,NULL,0,0,0);
         return;
     }
-    /* One button per installed component, paged (round 32, agent I), then Cancel. */
-    a->netc_page=0;remove_choice(a);
+    netc_list(a,CP_NETC_REMOVE,_("Remove Network Component"),_("Select the network component to remove:"),
+              _("Network components"),_("Remove"),a->netc_installed_count,component_label,NULL);
 }
 /* fx-ndis round 32: the Network panel's Properties of an installed
  * component, shown by its notify object's INetCfgComponentPropertyUi
@@ -342,11 +437,6 @@ static void configure_start(struct cp_app *a,const char *package,unsigned verb,c
     a->pack_removing=0;
     (void)a->host.pack_configure(a->host.ctx,a->pack_configure_package,verb,target,a->pack_reason);message(a,a->pack_reason);
 }
-static void properties_choice(struct cp_app *a)
-{
-    netc_choose(a,CP_NETC_PROPERTIES,_("Network Component Properties"),_("Select the network component whose properties you want to set:"),
-                a->netc_installed_count,component_label);
-}
 void cp_netc_properties(struct cp_app *a)
 {
     if(!a->host.pack_components || !a->host.pack_configure || a->pack_busy) return;
@@ -359,7 +449,8 @@ void cp_netc_properties(struct cp_app *a)
                    _("No installed network component from a driver pack has properties to set."),DU_DLG_ICON_INFO,NULL,0,0,0);
         return;
     }
-    a->netc_page=0;properties_choice(a);
+    netc_list(a,CP_NETC_PROPERTIES,_("Network Component Properties"),_("Select the network component whose properties you want to set:"),
+              _("Network components"),_("Properties"),count,component_label,NULL);
 }
 /* Round 32 (agent I): the bindings of component netc_property, one entry
  * per installed adapter ("<component> -> <adapter>", as Windows 98's
@@ -371,12 +462,12 @@ static void binding_label(struct cp_app *a,unsigned i,char *out,size_t cap)
     char protocol[384],adapter[384];
     ciuki_ansi_label_utf8(a->netc_installed[a->netc_property].name,sizeof(a->netc_installed[a->netc_property].name),protocol,sizeof(protocol));
     ciuki_ansi_label_utf8(a->netc_adapters[i].name,sizeof(a->netc_adapters[i].name),adapter,sizeof(adapter));
-    snprintf(out,cap,"%.40s -> %.40s",protocol,adapter);
+    snprintf(out,cap,"%.80s -> %.80s",protocol,adapter);
 }
 static void binding_choice(struct cp_app *a)
 {
-    netc_choose(a,CP_NETC_BINDING,_("Network Component Properties"),_("Select the binding whose properties you want to set:"),
-                a->netc_adapter_count+1,binding_label);
+    netc_list(a,CP_NETC_BINDING,_("Network Component Properties"),_("Select the binding whose properties you want to set:"),
+              _("Bindings"),_("OK"),a->netc_adapter_count+1,binding_label,NULL);
 }
 /* Every installed adapter (the list is as long as the store says, bounded
  * only by memory, as the rest of the panel's lists): 0, or -errno. */
@@ -396,23 +487,25 @@ static int netc_event(struct cp_app *a,const struct du_event *e)
 {
     if(e->type!=DU_EV_DIALOG) return 1;
     if(e->id==CP_NETC_TYPE) {
-        static const char *const classes[]={"NetClient","Net","NetTrans","NetService"}; /* l10n-ignore: INF class names */
-        if(e->index<0 || e->index>3) return 1;
-        a->netc_class=classes[e->index];
+        const int k=netc_chosen(a,e->index);
+        if(k<0 || k>3) return 1;
+        a->netc_class=netc_classes[k];
         du_input_box(a->ui,CP_NETC_DISK,_("Install From Disk"),_("Copy manufacturer's files from:"),a->pack_root[0]?a->pack_root:"/media");
     } else if(e->id==CP_NETC_DISK && !e->index && e->text) {
         if(strlen(e->text)>=sizeof(a->pack_root)) { netc_message(a,_("The location is too long."));return 1; }
         strcpy(a->pack_root,e->text);a->pack_disk[0]=0;a->pack_media_cancelled=0;netc_scan(a);
+    } else if(e->id==CP_NETC_MODELS) {
+        const int k=netc_chosen(a,e->index);
+        if(k<0) return 1;
+        a->netc_index=(unsigned)k;netc_preview(a);
     } else if(e->id==CP_NETC_PREVIEW && a->netc_index<a->netc_count) {
         if(a->pack_valid && !e->index) {
             a->pack_reason[0]=0;a->pack_component=1;
             if(!install_start(a,0)) return 1;
             installed(a,a->host.pack_install(a->host.ctx,a->pack,install_root(a),a->pack_reason));
-        } else if((a->pack_valid && e->index==1) || (!a->pack_valid && !e->index)) { a->netc_index++;netc_preview(a); }
+        } else if((a->pack_valid && e->index==1) || (!a->pack_valid && !e->index)) models_list(a);
     } else if(e->id==CP_NETC_REMOVE && a->netc_installed_count) {
-        /* Round 32 (agent I): the entry the paged choice names. */
-        const int k=netc_chosen(a,e->index,a->netc_installed_count);
-        if(k==-2) { remove_choice(a);return 1; }
+        const int k=netc_chosen(a,e->index);
         if(k<0) return 1;
         a->netc_remove=(unsigned)k;
         const char *const buttons[]={_("Remove"),_("Cancel")};
@@ -424,19 +517,16 @@ static int netc_event(struct cp_app *a,const struct du_event *e)
          * Windows 98's Network panel lists "<protocol> -> <adapter>" and
          * Windows 2000/XP open it from the adapter's LAN connection (the
          * notify object's SetContext receives that connection,
-         * INetLanConnectionUiInfo); or for none (the component's own).
-         * Agent I: every component and every adapter, paged. */
-        const int k=netc_chosen(a,e->index,a->netc_installed_count);
-        if(k==-2) { properties_choice(a);return 1; }
+         * INetLanConnectionUiInfo); or for none (the component's own). */
+        const int k=netc_chosen(a,e->index);
         if(k<0) return 1;
         a->netc_property=(unsigned)k;
         int r=a->netc_installed[k].kind==NDP_KIND_PROTOCOL?binding_adapters(a):0;
         if(r) { netc_message(a,_("Not enough memory to list the network adapters."));return 1; }
         if(!a->netc_adapter_count) { configure_start(a,a->netc_installed[k].package,DP_CONFIGURE_PROPERTIES,NULL);return 1; }
-        a->netc_page=0;binding_choice(a);
+        binding_choice(a);
     } else if(e->id==CP_NETC_BINDING && a->netc_property<a->netc_installed_count) {
-        const int k=netc_chosen(a,e->index,a->netc_adapter_count+1);
-        if(k==-2) { binding_choice(a);return 1; }
+        const int k=netc_chosen(a,e->index);
         if(k<0) return 1;
         configure_start(a,a->netc_installed[a->netc_property].package,DP_CONFIGURE_PROPERTIES,
                         (unsigned)k<a->netc_adapter_count?a->netc_adapters[k].guid:NULL);
@@ -451,8 +541,71 @@ static int netc_event(struct cp_app *a,const struct du_event *e)
     }
     return 1;
 }
+/* ---- fx-ndis round 33 (agent D, lead decision 5): Have Disk inside
+ * SelectAndInstall ----
+ * The class installer's Select dialog offers Have Disk (Microsoft
+ * "SetupDiSelectDevice", DI_SHOWOEM); Windows 98 then asks "Copy
+ * manufacturer's files from:" and lists that location's components of the
+ * class ("Select Network Protocol" from the disk, Resource Kit chapter 17).
+ * The helper's request reaches this window while the installation's
+ * progress is shown: the prompt and the list stack on it, and the chosen
+ * component's staged package is answered (it is installed with the
+ * component that asked, in one transaction); Cancel answers nothing. */
+static void havedisk_answer(struct cp_app *a,const struct dp_plan *plan)
+{
+    a->netc_havedisk=0;
+    if(a->host.pack_havedisk_answer) a->host.pack_havedisk_answer(a->host.ctx,plan);
+    free(a->netc_havedisk_plan);a->netc_havedisk_plan=NULL;
+}
+static void havedisk_start(struct cp_app *a,const char *cls)
+{
+    a->netc_class=NULL;
+    for(unsigned i=0;i<4;i++) if(!strcmp(cls,netc_classes[i])) a->netc_class=netc_classes[i];
+    if(!a->netc_class) { havedisk_answer(a,NULL);return; }
+    a->netc_havedisk=1;
+    du_dialog_nest(a->ui);
+    du_input_box(a->ui,CP_NETC_HAVEDISK,_("Install From Disk"),_("Copy manufacturer's files from:"),a->pack_root[0]?a->pack_root:"/media");
+}
+static int havedisk_event(struct cp_app *a,const struct du_event *e)
+{
+    if(e->type!=DU_EV_DIALOG) return 1;
+    if(e->id==CP_NETC_HAVEDISK) {
+        if(e->index || !e->text || !e->text[0] || strlen(e->text)>=sizeof(a->pack_root)) { havedisk_answer(a,NULL);return 1; }
+        strcpy(a->pack_root,e->text);
+        int r=netc_models_read(a);
+        du_dialog_nest(a->ui);
+        /* Nothing to choose there: the same list, empty, says why. */
+        if(r) { a->netc_count=0;netc_list(a,CP_NETC_HAVEMODELS,class_title(a->netc_class),models_problem(r),_("Models"),_("OK"),0,model_label,NULL); }
+        else netc_list(a,CP_NETC_HAVEMODELS,class_title(a->netc_class),_("Click the network component that you want to install, then click OK."),
+                       _("Models"),_("OK"),a->netc_count,model_label,NULL);
+    } else if(e->id==CP_NETC_HAVEMODELS) {
+        const int k=netc_chosen(a,e->index);
+        if(k<0 || (unsigned)k>=a->netc_count) { havedisk_answer(a,NULL);return 1; }
+        free(a->netc_havedisk_plan);a->netc_havedisk_plan=calloc(1,sizeof(*a->netc_havedisk_plan));
+        const struct cp_netc_model *n=&a->netc_models[k];char why[160]="";
+        int r=a->netc_havedisk_plan?a->host.pack_preview_component(a->host.ctx,a->netc_havedisk_plan,a->pack_root,a->pack_names[n->inf],
+                                                                   n->model.id,why):-ENOMEM;
+        if(!r && !a->netc_havedisk_plan->root[0]) snprintf(a->netc_havedisk_plan->root,sizeof(a->netc_havedisk_plan->root),"%s",a->pack_root);
+        if(r) {
+            havedisk_answer(a,NULL);
+            char body[DU_DIALOG_TEXT];snprintf(body,sizeof(body),_("Component: %s\n\nCannot install: %s"),n->model.id,why);
+            du_dialog_nest(a->ui);du_message(a->ui,CP_NETC_HAVEMODELS,class_title(a->netc_class),body,DU_DLG_ICON_INFO,NULL,0,0,0);
+            return 1;
+        }
+        havedisk_answer(a,a->netc_havedisk_plan);
+    }
+    return 1;
+}
 int cp_pack_event(struct cp_app *a,const struct du_event *e)
 {
+    if(a->pack_busy && a->netc_havedisk && (e->id==CP_NETC_HAVEDISK || e->id==CP_NETC_HAVEMODELS)) return havedisk_event(a,e);
+    if(a->pack_busy && e->id==CP_NETC_HAVEMODELS) return 1;   /* the refusal's message closed */
+    /* Round 33: System Settings Change Yes; a code-14 device's Restart Computer. */
+    if((e->id==CP_PACK_RESTART || e->id==CP_PACK_NEED_RESTART) && e->type==DU_EV_DIALOG) {
+        if(!e->index && a->host.restart && a->host.restart(a->host.ctx))
+            message(a,_("The computer could not be restarted now. Restart it from the Start menu."));
+        return 1;
+    }
     if(e->id>=CP_NETC_TYPE && e->id<=CP_NETC_LAST && !a->pack_busy) return netc_event(a,e);
     if(e->id<CP_PACK_INSTALL || e->id>CP_NETC_LAST) return 0;
     if(a->pack_busy) {

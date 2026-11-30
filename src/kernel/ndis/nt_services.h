@@ -231,6 +231,15 @@ struct ndis_nt_services {
      * registry view (ZwOpenKey on the bus driver's RegistryPath). NULL when
      * the host's own package is the bus package or there is no bus. */
     const struct ndp_manifest *bus_parameters;
+    /* fx-ndis round 33 (decision 4a, agent C): the service keys of the
+     * host's other miniport drivers (team members of another service): view
+     * d is ZwOpenKey on that driver's RegistryPath, its package's "service/"
+     * values (its INF's), and what it writes there lives under prefix
+     * ("@<bus>:<dev>.<fn>/service/": the first member's own record,
+     * native.h NDIS_CONFIG_PART_MEMBER, stored there as "service/<path>", the
+     * keys that device's own host uses). Unused entries: parameters NULL. */
+#define NDIS_NT_MEMBER_SERVICES 3u
+    struct { const struct ndp_manifest *parameters;char prefix[24]; } member_service[NDIS_NT_MEMBER_SERVICES];
     /* fx-ndis round 27: the bus child NDIS's FDO is attached to (set by the
      * bus host's AddDevice, cleared when NDIS leaves its stack), for
      * IoGetDeviceProperty on that PDO: the IDs (ASCII, multi-sz lists), the

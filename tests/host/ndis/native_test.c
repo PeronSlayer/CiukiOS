@@ -775,6 +775,10 @@ static void bus_ops(void)
 #include "tests/host/ndis/r32_team_native.inc"
 /* fx-ndis round 32 (agent G): images held by their device objects. */
 #include "tests/host/ndis/r32_held_images.inc"
+/* fx-ndis round 33 (lead decision 4, agent C): per-device records, member drivers' unload. */
+#include "tests/host/ndis/r33c_native.inc"
+/* fx-ndis round 33 (agent B): the host stop during a devnode removal in place. */
+#include "tests/host/ndis/r33b_native.inc"
 int main(void)
 {
     round10_glue();
@@ -828,8 +832,10 @@ int main(void)
     interrupt_chain();
     unload_sequence();
     round32_unload();
+    round33b_unload_guard();                                              /* round 33 (agent B) */
     round32_held_images();
     bus_ops();
+    round33_member_records();round33_member_driver_unload();round33_member_busy();round33_member_driver_release();   /* round 33 (agent C) */
     uint8_t frame[60]={0};uint32_t token;assert(ndis_channel_send(&n.channel,frame,60,&token)==1);
     /* Round 25: the network stack's stop of a halted adapter (netif.c) runs
      * the unload; an unload handler that never returns within 2 s stops the

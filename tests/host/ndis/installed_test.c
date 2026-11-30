@@ -26,7 +26,9 @@ int ksnprintf(char *out,size_t capacity,const char *format,...)
 { va_list args;va_start(args,format);int n=vsnprintf(out,capacity,format,args);va_end(args);return n; }
 bool ndis_host_live(const struct ndis_user_host *h) { return h && h->state==NDIS_HOST_LIVE; }
 uint64_t ndis_execution_now(void) { return clock_us; }
-void task_sleep_ms(uint32_t ms) { clock_us+=(uint64_t)ms*1000; }
+/* fx-ndis round 33 (agent A): the worker's turn while a transaction's thread sleeps (r33a_release.inc). */
+static void (*test_sleep_hook)(void);
+void task_sleep_ms(uint32_t ms) { clock_us+=(uint64_t)ms*1000;if(test_sleep_hook) test_sleep_hook(); }
 void net_state_changed(void) { notifications++; }
 /* fx-ndis round 32 (teams): the attempt store across a simulated reboot,
  * one open marker per key (the group's members included). */
@@ -290,16 +292,24 @@ int ndis_package_find_kind(const struct pci_func *p,uint32_t kind,struct ndp_man
 {
     assert(p && kind<=NDP_KIND_CHILD && out && path);r26_finds[kind]++;
     if(!r26_found[kind]) return 0;
-    *out=r26_package(kind,r26_found[kind]->hardware_id);snprintf(path,240,"/System/drivers/k%u/x.sys",(unsigned)kind);return 1;
+    *out=r26_package(kind,r26_found[kind]->hardware_id);snprintf(path,240,"/System/drivers/k%u/x.sys",(unsigned)kind);
+    memcpy((*out)->driver_version,r26_found[kind]->driver_version,sizeof((*out)->driver_version));(*out)->device=r26_found[kind]->device;   /* round 33 */
+    return 1;
 }
 int ndis_package_find(const struct pci_func *p,struct ndp_manifest **out,char path[240]) { return ndis_package_find_kind(p,NDP_KIND_MINIPORT,out,path); }
 void ndis_package_release(struct ndp_manifest *m) { free(m); }
 /* fx-ndis round 32: bus packages installed on devnodes below the function, scripted by their devnode IDs. */
 static const char *r32_child_bus_ids[3];static unsigned r32_child_bus_lookups;
+/* fx-ndis round 33 (agent B): a whole package record to return instead (r33b_installed.inc). */
+static const struct ndp_manifest *r33b_child_bus[2];
 unsigned ndis_package_child_buses(const struct pci_func *p,struct ndis_child_bus_package *out,unsigned cap)
 {
     assert(p && out && cap==NDIS_BUS_CHILD_PACKAGES);r32_child_bus_lookups++;unsigned n=0;
-    for(;n<2 && r32_child_bus_ids[n];n++) { out[n].package=r26_package(NDP_KIND_BUS,r32_child_bus_ids[n]);snprintf(out[n].path,240,"/System/drivers/cb%u/c.sys",n); }
+    for(;n<2 && r32_child_bus_ids[n];n++) {
+        if(r33b_child_bus[n]) { out[n].package=malloc(sizeof(*out[n].package));assert(out[n].package);memcpy(out[n].package,r33b_child_bus[n],sizeof(*out[n].package)); }
+        else out[n].package=r26_package(NDP_KIND_BUS,r32_child_bus_ids[n]);
+        snprintf(out[n].path,240,"/System/drivers/cb%u/c.sys",n);
+    }
     return n;
 }
 /* fx-ndis round 30 (stage (b)): the protocol that binds the adapter's package, scripted; round 31: up to
@@ -356,9 +366,21 @@ static void round26_bus(void)
     memset(r26_finds,0,sizeof(r26_finds));r26_found[1]=&bus;r26_found[2]=&child;
     assert(lookup(s,&bridge) && !r26_finds[0] && s->bus_package && s->bus_package->tail.kind==NDP_KIND_BUS &&
            s->package->tail.kind==NDP_KIND_CHILD && !strcmp(s->package->hardware_id,child.hardware_id) && !strncmp(s->bus_path,"/System/drivers/k1/",19));
-    /* Both kinds on one function: contradictory, neither starts. */
-    unsigned before=logs;struct ndp_manifest *kept_bus=s->bus_package,*kept=s->package;s->package=0;
-    assert(!lookup(s,&ethernet) && !s->package && logs==before+1);
+    /* Both kinds on one function. Round 33 (agent B, decision 3b): Windows'
+     * driver selection, not "neither starts": equal rank, no DriverVer (a
+     * full tie): the miniport package; the bus package when it is newer;
+     * at the same date the higher version; the better rank before any date. */
+    unsigned before=logs;struct ndp_manifest *kept_bus=s->bus_package,*kept=s->package;s->package=0;s->bus_package=0;
+    r26_found[0]=&mini;
+    assert(lookup(s,&ethernet) && s->package && !s->package->tail.kind && !s->bus_package && logs==before+1);free(s->package);s->package=0;
+    strcpy(bus.driver_version,"07/01/2003,1.0");strcpy(mini.driver_version,"06/30/2003,9.0");
+    assert(lookup(s,&ethernet) && s->bus_package && s->package->tail.kind==NDP_KIND_CHILD && logs==before+2);
+    free(s->package);free(s->bus_package);s->package=s->bus_package=0;
+    strcpy(mini.driver_version,"07/01/2003,1.1");
+    assert(lookup(s,&ethernet) && !s->package->tail.kind && !s->bus_package);free(s->package);s->package=0;
+    strcpy(mini.driver_version,"01/01/1999");mini.device=(struct ndp_device){.vendor=0x10de,.device=0x0066};
+    assert(lookup(s,&ethernet) && !s->package->tail.kind && !s->bus_package);free(s->package);s->package=0;   /* rank 21 against 0 */
+    mini.device=(struct ndp_device){0};mini.driver_version[0]=bus.driver_version[0]=0;s->bus_package=kept_bus;before=logs-1u;
     /* Round 27: a bus package without its child's package runs alone (the bus package is the host's package). */
     r26_found[0]=0;r26_found[2]=0;assert(s->bus_package==kept_bus);s->bus_package=0;   /* kept_bus stays the test's */
     assert(lookup(s,&bridge) && s->bus_only && !s->bus_package && s->package && s->package->tail.kind==NDP_KIND_BUS &&
@@ -633,6 +655,8 @@ int ndis_native_config_record_part(struct ndis_native *n,unsigned part,const uin
 /* Round 31: the part sequences (as native_ndis.c keeps them). */
 static uint32_t *r31_sequence(struct ndis_native *n,unsigned part,bool persisted)
 {
+    if(part>=NDIS_CONFIG_PART_MEMBER(0)) return persisted?&n->config_member_persisted[part-NDIS_CONFIG_PART_MEMBER(0)]:   /* round 33 */
+                                                           &n->config_member_sequence[part-NDIS_CONFIG_PART_MEMBER(0)];
     if(part>=NDIS_CONFIG_PART_COMPONENT(0)) return persisted?&n->config_component_persisted[part-2]:&n->config_component_sequence[part-2];
     if(part==NDIS_CONFIG_PART_BUS) return persisted?&n->config_bus_persisted:&n->config_bus_sequence;
     return persisted?&n->config_persisted:&n->config_sequence;
@@ -640,7 +664,11 @@ static uint32_t *r31_sequence(struct ndis_native *n,unsigned part,bool persisted
 uint32_t ndis_native_config_part_sequence(struct ndis_native *n,unsigned part,bool persisted) { return *r31_sequence(n,part,persisted); }
 void ndis_native_config_part_persisted(struct ndis_native *n,unsigned part,uint32_t sequence) { *r31_sequence(n,part,true)=sequence; }
 int ndis_native_config_restore_part(struct ndis_native *n,unsigned part,const uint8_t seal[32],const uint8_t *record,size_t bytes)
-{ assert(n==&card.native && bytes==1 && record[0]==seal[0]);r28_note("restore",part>=2?"component":part?"bus":"own",part);return 1; }
+{
+    assert(n==&card.native && bytes==1 && record[0]==seal[0]);
+    r28_note("restore",part>=NDIS_CONFIG_PART_MEMBER(0)?"member":part>=2?"component":part?"bus":"own",part);return 1;   /* round 33: members */
+}
+static int r33c_member_store;   /* round 33 (agent C): a team member's own record */
 int sysvc_pack_config_load(const char *package,const uint8_t seal[32],void *out,size_t cap,size_t *bytes)
 {
     assert(cap==NDIS_CONFIG_RECORD_MAX);const bool bus=!strcmp(package,"nvnetbus-00-05-0");
@@ -651,6 +679,10 @@ int sysvc_pack_config_load(const char *package,const uint8_t seal[32],void *out,
 int sysvc_pack_config_store(const char *package,const uint8_t seal[32],const void *record,size_t bytes)
 {
     const bool bus=!strcmp(package,"nvnetbus-00-05-0");(void)seal;
+    if(!strncmp(package,"e100b-",6)) {                                  /* round 33: a team member's own record */
+        assert(bytes==1 && ((const uint8_t *)record)[0]==NDIS_CONFIG_PART_MEMBER(0));
+        r28_note("store",package,((const uint8_t *)record)[0]);return r33c_member_store;
+    }
     if(!strcmp(package,"ansp2kxp-iansprotocol") || !strcmp(package,"other-proto")) {           /* round 31: a protocol's own record */
         assert(bytes==1 && ((const uint8_t *)record)[0]==NDIS_CONFIG_PART_COMPONENT(package[0]=='o'?1u:0u));
         r28_note("store",package,((const uint8_t *)record)[0]);return 0;
@@ -942,13 +974,20 @@ static void round32_hot_binding(void)
 }
 /* fx-ndis round 32 (teams, round 31 lead decision 1). */
 #include "tests/host/ndis/r32_teams_installed.inc"
+/* fx-ndis round 33 (lead decision 4, agent C): mixed-driver teams, per-device records. */
+#include "tests/host/ndis/r33c_teams_installed.inc"
+/* fx-ndis round 33 (lead decisions 2 and 7, agent A). */
+#include "tests/host/ndis/r33a_release.inc"
+/* fx-ndis round 33 (agent B, decision 3c): a devnode bus package replaced in place. */
+#include "tests/host/ndis/r33b_installed.inc"
 int main(void)
 {
     /* fx-ndis round 14/15: the host's package is a v9 record of its own
      * length (with_value rebuilds it). */
     card.package=calloc(1,sizeof(*card.package));assert(card.package);
     card.package->version=NDP_VERSION;card.package->size=sizeof(*card.package);
-    names();persistence();devices();controls();service_stop();dll_initialize();round27_children();round32_children_tree();round28_child_removed();round28_config();round30_protocol();round31_protocols();round32_hot_binding();round32_teams();
+    names();persistence();devices();controls();service_stop();dll_initialize();round27_children();round32_children_tree();round28_child_removed();round28_config();round30_protocol();round31_protocols();round32_hot_binding();round32_teams();round33c_teams();round33c_prepare();round33_release();
+    round33b_installed();round33b_installed_net();                       /* fx-ndis round 33 (agent B) */
     struct ndp_manifest *own=card.package;round26_bus();card.package=own;free(card.package);
     puts("PASS installed NDIS: INF friendly name, durable fault retry, skipped Device Manager state, update ownership, completed Disable/Enable and timeout, "
          "service stop (netif, halt then the round 25 unload, unload past the halt deadline, unload hang, initializing, busy, halt timeout, unproved idle)");

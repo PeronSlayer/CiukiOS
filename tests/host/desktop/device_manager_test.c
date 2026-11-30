@@ -125,6 +125,105 @@ static unsigned tree_row(unsigned device)
     for (unsigned i = 0; i < app.tree_count; i++) if (app.tree_device[i] == (int)device) return i;
     assert(!"missing tree row"); return 0;
 }
+/* fx-ndis round 33 (agent D, lead decision 5): the Network panel's choices are list boxes, as
+ * Windows 98's network dialogs (Select Network Component Type, Select Network Protocol, the
+ * components and bindings), replacing round 32's message-box pages with "More...". */
+static int netc_configures, netc_exact_removes;
+static char netc_last_package[64], netc_last_target[40];
+static int netc_models_fake(void *ctx,const char *root,const char *inf,const char *cls,struct dp_model *out,unsigned cap,char reason[160])
+{
+    (void)ctx;(void)reason;assert(!strcmp(root,"/media") && !strcmp(cls,"NetTrans") && cap>=2);
+    if(strcmp(inf,"synthetic.inf")) return 0;
+    memset(out,0,2*sizeof(*out));strcpy(out[0].id,"ms_synthetic");strcpy(out[0].name,"Synthetic Protocol");
+    strcpy(out[1].id,"ms_vxd");strcpy(out[1].name,"Synthetic Windows 98 Protocol");return 2;
+}
+static int netc_preview_fake(void *ctx,struct dp_plan *p,const char *root,const char *inf,const char *component,char reason[160])
+{
+    (void)ctx;(void)root;assert(!strcmp(inf,"synthetic.inf"));
+    if(!strcmp(component,"ms_vxd")) { strcpy(reason,"Its driver synth.vxd is a virtual device driver (VxD), which CiukiOS does not load.");return -EINVAL; }
+    memset(p,0,sizeof(*p));struct ndp_manifest *m=&p->manifest;m->tail.kind=NDP_KIND_PROTOCOL;
+    strcpy(m->name,"Synthetic Protocol");strcpy(m->provider,"Synthetic Provider");strcpy(m->driver_version,"1.0");
+    strcpy(m->hardware_id,"ms_synthetic");strcpy(m->service,"SynthProto");strcpy(m->class_name,NDP_NETTRANS_CLASS);strcpy(m->reason,NDP_DISABLED);
+    m->file_count=2;strcpy(m->files[0].name,"synthetic.inf");strcpy(m->files[1].name,"synproto.sys");return 0;
+}
+static int netc_components_fake(void *ctx,struct cp_netc_component *out,unsigned cap)
+{
+    static const char *const names[]={"Intel(R) Advanced Network Services Protocol","Synthetic Protocol","Synthetic Client",
+                                      "Synthetic Service","Synthetic Virtual Adapter"};
+    (void)ctx;assert(cap>=5);memset(out,0,5*sizeof(*out));
+    for(unsigned i=0;i<5;i++) {
+        out[i].kind=i==4?NDP_KIND_VIRTUAL:NDP_KIND_PROTOCOL;strcpy(out[i].name,names[i]);
+        snprintf(out[i].package,sizeof(out[i].package),"comp%u",i);out[i].notify=i<2;
+    }
+    return 5;
+}
+static int netc_adapters_fake(void *ctx,struct cp_netc_adapter *out,unsigned cap)
+{
+    (void)ctx;if(!out) return 7;
+    for(unsigned i=0;i<7 && i<cap;i++) {
+        snprintf(out[i].name,sizeof(out[i].name),"Synthetic Adapter %u",i+1);
+        snprintf(out[i].guid,sizeof(out[i].guid),"{0000000%u-0000-0000-0000-000000000000}",i);
+    }
+    return 7;
+}
+static int netc_configure_fake(void *ctx,const char *package,unsigned verb,const char *target,char reason[160])
+{
+    (void)ctx;assert(verb==DP_CONFIGURE_PROPERTIES);netc_configures++;
+    snprintf(netc_last_package,sizeof(netc_last_package),"%s",package);snprintf(netc_last_target,sizeof(netc_last_target),"%s",target?target:"");
+    strcpy(reason,"The component's new settings are saved.");return 0;
+}
+static int netc_remove_fake(void *ctx,const struct ndp_device *d,int child,const char *package,const struct ciuki_bus_child *row,char reason[160])
+{
+    (void)ctx;(void)d;assert(child==NDP_KIND_PROTOCOL && !row && package);netc_exact_removes++;
+    snprintf(netc_last_package,sizeof(netc_last_package),"%s",package);strcpy(reason,"Network component removed.");return 0;
+}
+static void netc_press(unsigned button)
+{ struct du_rect b=du_dialog_button(&ui,button);assert(b.w);at_click(&ui,b.x+b.w/2,b.y+b.h/2); }
+static void netc_row(unsigned row)
+{
+    struct du_widget *w=NULL;
+    for(unsigned i=0;i<ui.dialog.count;i++) if(ui.dialog.items[i].id==CP_NETC_LIST) w=&ui.dialog.items[i];
+    assert(w && row<w->count);struct du_rect r=du_list_row(w,row);assert(r.w);at_click(&ui,r.x+r.w/2,r.y+r.h/2);
+    assert(app.netc_list_choice==(int)row);
+}
+static void netc_lists(const char *renders)
+{
+    struct cp_host saved=app.host;
+    app.host.pack_component_models=netc_models_fake;app.host.pack_preview_component=netc_preview_fake;
+    app.host.pack_components=netc_components_fake;app.host.pack_adapters=netc_adapters_fake;
+    app.host.pack_configure=netc_configure_fake;app.host.pack_remove_exact=netc_remove_fake;
+    /* Add: the component type list with its description, then the folder's models. */
+    cp_netc_add(&app);
+    assert(du_dialog_id(&ui)==CP_NETC_TYPE && app.netc_list_count==4 && app.netc_list_choice==0 && strstr(ui.dialog.items[5].text,"client"));
+    netc_row(2);assert(strstr(ui.dialog.items[5].text,"protocol"));
+    render(renders,"network-component-type");
+    netc_press(0);assert(du_dialog_id(&ui)==CP_NETC_DISK && !strcmp(app.netc_class,"NetTrans"));
+    at_tap(&ui,DU_KEY_ENTER);
+    assert(du_dialog_id(&ui)==CP_NETC_MODELS && app.netc_list_count==2 && !strcmp(ui.dialog.title,"Select Network Protocol"));
+    netc_row(1);render(renders,"network-component-models");
+    netc_press(0);assert(du_dialog_id(&ui)==CP_NETC_PREVIEW && strstr(ui.dialog.text,"VxD"));
+    netc_press(0);assert(du_dialog_id(&ui)==CP_NETC_MODELS && app.netc_list_choice==0);   /* Back: the list again */
+    netc_press(0);assert(du_dialog_id(&ui)==CP_NETC_PREVIEW && strstr(ui.dialog.text,"synproto.sys"));
+    int before=pack_installs;netc_press(0);assert(pack_installs==before+1);at_tap(&ui,DU_KEY_ESC);
+    /* Remove: every installed component in one list (five: no paging). */
+    cp_netc_remove(&app);assert(du_dialog_id(&ui)==CP_NETC_REMOVE && app.netc_list_count==5);
+    netc_row(3);render(renders,"network-component-remove");
+    netc_press(0);assert(du_dialog_id(&ui)==CP_NETC_CONFIRM);
+    netc_press(0);assert(netc_exact_removes==1 && !strcmp(netc_last_package,"comp3"));at_tap(&ui,DU_KEY_ESC);
+    cp_netc_remove(&app);netc_press(1);assert(!du_dialog_id(&ui) && netc_exact_removes==1);   /* Cancel */
+    /* Properties: the components with a notify object, then every binding and "All adapters". */
+    cp_netc_properties(&app);assert(du_dialog_id(&ui)==CP_NETC_PROPERTIES && app.netc_list_count==2);
+    netc_row(1);netc_press(0);
+    assert(du_dialog_id(&ui)==CP_NETC_BINDING && app.netc_list_count==8 && !strcmp(app.netc_list_text[7],"All adapters"));
+    assert(strstr(app.netc_list_text[6],"Synthetic Protocol -> Synthetic Adapter 7"));
+    netc_row(6);render(renders,"network-component-binding");
+    netc_press(0);assert(netc_configures==1 && !strcmp(netc_last_package,"comp1") && !strcmp(netc_last_target,"{00000006-0000-0000-0000-000000000000}"));
+    at_tap(&ui,DU_KEY_ESC);
+    cp_netc_properties(&app);netc_press(0);netc_row(7);netc_press(0);
+    assert(netc_configures==2 && !strcmp(netc_last_package,"comp0") && !netc_last_target[0]);at_tap(&ui,DU_KEY_ESC);
+    app.host=saved;
+    printf("PASS fx-ndis round 33 network component list boxes: type with description, folder models, Back, remove, properties and every binding\n");
+}
 int main(int argc, char **argv)
 {
     assert(argc == 4); FILE *f = fopen(argv[1], "rb"); assert(f && fread(portrait, 4, 256 * 256, f) == 256 * 256); fclose(f);
@@ -283,6 +382,7 @@ int main(int argc, char **argv)
     install_button=du_dialog_button(&ui,0); at_click(&ui,install_button.x+install_button.w/2,install_button.y+install_button.h/2);
     assert(pack_installs==4); at_tap(&ui,DU_KEY_ESC);
     pack_need_media=0;
+    netc_lists(renders);
     sample.devices[7].state=CIUKI_DEVICE_QUARANTINED; click("Refresh"); assert(du_get(&ui,CP_PACK_INSTALL)->disabled); sample.devices[7].state=CIUKI_DEVICE_FIRMWARE_FIRST; click("Refresh");
     unsigned audio_row = tree_row(6); assert(strstr(app.tree_items[audio_row].text[0], "Pack AC97 device") && hwid_queries > 0);
     assert(strstr(app.tree_items[audio_row].text[0], "quarantined"));
@@ -308,7 +408,11 @@ int main(int argc, char **argv)
     for (unsigned k = 0; k < 64; k++) {
         sample.devices[k] = sample.devices[k % 9]; sample.devices[k].id = k + 1;
     }
-    sample.count = 64; click("Refresh"); assert(app.tree_count == CP_TREE_MAX);
+    /* fx-ndis round 33 (agent D): the device part of the tree is full
+     * (Computer, every class, 64 devices); the "Other devices" row and the
+     * bus-child and virtual-adapter rows CP_TREE_MAX also reserves (rounds 27
+     * and 31) stay unused when no bus or intermediate driver runs. */
+    sample.count = 64; click("Refresh"); assert(app.tree_count == 1 + CIUKI_DEVICE_CLASSES + CIUKI_DEVICES_MAX);
     fail_query = 1; click("Refresh"); assert(!app.devices_ok && app.tree_count == 10);
     assert(find(DU_LABEL, "Device information is unavailable.")); render(renders, "devices-unavailable");
     fail_query = 0; device_fixture(&sample);

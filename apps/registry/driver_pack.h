@@ -36,6 +36,12 @@ struct rb_ndp_participant {
      * package's setup class not installed; SEAL carries NDS_CLASS so the
      * SYSTEM transaction applies its [ClassInstall32] files too. */
     int class_apply;
+    /* fx-ndis round 33 (agent D, lead decision 5): the companion package of
+     * a two-package transaction (rb_ndp_prepare_companion): its plan's seal
+     * and borrowed records, valid as the initiator's. */
+    uint8_t prepared2[32];
+    const struct ndp_manifest *next2_manifest,*old2_manifest;
+    uint8_t next2_seal[32],old2_seal[32];
 };
 /* old_uid comes from the verified installed ledger, zero when absent. Open
  * through close is one synchronous authenticated broker request. The outer
@@ -67,6 +73,14 @@ int rb_ndp_prepare(struct rb_ndp_participant *,const struct rb_ndp_package *next
  * staging before rb_registry_step. Flush errors retain the changed live
  * hive for retry and forbid the outer COMMIT. */
 int rb_ndp_apply(struct rb_ndp_participant *,const struct ndp_reg_plan *,int forward);
+/* fx-ndis round 33 (agent D, lead decision 5): the companion's preparation,
+ * after the initiator's (first is that plan): its plan on the registry as
+ * the initiator's plan leaves it, owned by owner (an object both change goes
+ * through first's after-state; rb_ndp_apply_checkpoint replays them so). A
+ * companion ledger of a user the participant does not hold refuses
+ * (-EXDEV). */
+int rb_ndp_prepare_companion(struct rb_ndp_participant *,const struct rb_ndp_package *next,const struct rb_ndp_package *old,
+                             const struct ndp_reg_plan *first,const uint8_t owner[32],struct ndp_reg_plan **plan,char reason[160]);
 /* Private checkpoint inputs for the outer journal, not a persisted/native
  * wire struct and not replay authority. The coordinator must encode and seal
  * these with its immutable store identities before BEGIN becomes durable. */
@@ -78,10 +92,20 @@ struct rb_ndp_checkpoint {
     struct ndp_manifest *next,*old;
     /* fx-ndis round 15: the malloc'ed v3 plan record (freed by drop). */
     struct ndp_reg_plan *plan;
+    /* fx-ndis round 33 (agent D): the companion's records and plan (flags
+     * NDS_NEXT2, NDS_OLD2; NDJ2), NULL without one. */
+    struct ndp_manifest *next2,*old2;
+    struct ndp_reg_plan *plan2;
     unsigned count;
     struct { uint32_t root,uid;unsigned slot;uint8_t *image;size_t bytes; } hives[3];
 };
 int rb_ndp_capture(struct rb_ndp_participant *,const struct ndp_reg_plan *,struct rb_ndp_checkpoint **);
+/* fx-ndis round 33: the companion's records and plan2 added to a checkpoint
+ * rb_ndp_capture made (NDJ2). */
+int rb_ndp_checkpoint_companion(struct rb_ndp_participant *,const struct ndp_reg_plan *plan2,struct rb_ndp_checkpoint *);
+/* The checkpoint's plans replayed: the companion's undone, then the
+ * initiator's forward or backward, then (forward) the companion's. */
+int rb_ndp_apply_checkpoint(struct rb_ndp_participant *,const struct rb_ndp_checkpoint *,int forward);
 void rb_ndp_checkpoint_drop(struct rb_ndp_checkpoint *);
 /* Private NDJ1 immutable BEGIN payload. All integer header/identity fields
  * have explicit little-endian encoding; manifests/plan retain their existing
@@ -89,7 +113,7 @@ void rb_ndp_checkpoint_drop(struct rb_ndp_checkpoint *);
  * to disk. Decode accepts exact lengths only, validates all nested records,
  * complete baseline CRGs, participant set and the outer SHA-256. These are
  * SYSTEM-store inputs, never an uploaded replay capability. */
-#define RB_NDP_CHECKPOINT_MAX (3u*(W32R_TEXT+40u)+2u*NDP_MANIFEST_MAX+NDP_REG_RECORD_MAX+1024u)
+#define RB_NDP_CHECKPOINT_MAX (3u*(W32R_TEXT+40u)+4u*NDP_MANIFEST_MAX+2u*NDP_REG_RECORD_MAX+1024u)   /* round 33: NDJ2 */
 _Static_assert(RB_NDP_CHECKPOINT_MAX==NDS_CHECKPOINT_MAX,"shared checkpoint bound");
 int rb_ndp_checkpoint_encode(const struct rb_ndp_checkpoint *,uint8_t **,size_t *);
 int rb_ndp_checkpoint_decode(const uint8_t *,size_t,struct rb_ndp_checkpoint **);
@@ -138,6 +162,21 @@ int rb_ndp_capture_dispatch(struct rb_broker *,unsigned slot,const void *,size_t
 /* The ended capture of this link for the INF-only package base (its seal),
  * or NULL. Borrowed until rb_ndp_capture_abort. */
 const struct ndp_capture *rb_ndp_capture_take(struct rb_broker *,unsigned slot,const struct ndp_manifest *base);
+/* fx-ndis round 33 (agent D, lead decision 5): settings written through
+ * another component's notify object (W32R_CAPTURE_OWNER segments) belong to
+ * it. END reports that component's instance GUID (reply bytes 16-31, zero
+ * for none; a second component refuses END with -EXDEV). At EXECUTE the
+ * ended changes are split: companion (that component's re-staged INF-only
+ * package, or a component installed with this one; companion_installed its
+ * installed record) receives what its notify object wrote and what lies
+ * below its own keys; base keeps the rest. Without a companion the base's
+ * record (as rb_ndp_capture_take; -EXDEV when another component's settings
+ * were written). Records borrowed until abort. */
+int rb_ndp_capture_split(struct rb_broker *,unsigned slot,const struct ndp_manifest *base,const struct ndp_manifest *companion,
+                         const struct ndp_manifest *companion_installed,const struct ndp_capture **main_out,
+                         const struct ndp_capture **companion_out);
+int rb_ndp_capture_owner(struct rb_broker *,unsigned slot,const uint8_t *guid);
+int rb_ndp_component_guid(const struct ndp_manifest *,uint8_t out[16]);
 /* A link closes: its session ends (owner) or loses its helper. */
 void rb_ndp_capture_disconnect(struct rb_broker *,unsigned slot);
 void rb_ndp_capture_destroy(struct rb_broker *);

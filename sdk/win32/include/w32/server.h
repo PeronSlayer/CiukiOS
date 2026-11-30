@@ -218,6 +218,9 @@ enum w32r_op {
 #define W32R_HIVE_STAGES 4u
 #define W32R_CAPTURE_JOIN 1u   /* fx-ndis round 13 */
 #define W32R_CAPTURE_PHASE 2u
+/* fx-ndis round 33: the component whose notify object runs from now on
+ * (data: its 16-byte NetCfg instance GUID; no data: the run's own). */
+#define W32R_CAPTURE_OWNER 3u
 #define W32R_CAPTURE_TOKEN 16u
 /* OPEN/CREATE reply type: the key lies in a RegLoadKey hive. ntdll must not
  * keep such a handle open after the program closes it (its read-only handle

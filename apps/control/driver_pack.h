@@ -64,6 +64,24 @@ int dp_parse_media(struct dp_plan *,const char *,const struct ndp_device *,unsig
  * class with [ClassInstall32]) NT INF as NDP_KIND_BUS. */
 int dp_parse_child_media(struct dp_plan *,const char *inf,const struct ndp_device *,const char *hardware,const char *compatible,
                          unsigned nt_minor,uint32_t language,const char *media,unsigned flags,dp_fetch,void *,char reason[160]);
+/* fx-ndis round 33 (agent E, lead decision 6): a Net-class INF for a non-PCI
+ * device (package.h ndp_device_nonpci: an ISA PnP card, an ACPI/PnP BIOS
+ * node, or a legacy card added as Windows 98's Add New Hardware adds one,
+ * ROOT\NET\<instance> with the chosen model's ID as its only hardware ID):
+ * hardware and compatible are the device's ID lists (multi-sz, best first,
+ * isa_cm.h), ranked as for a bus child; the package is its NDP_KIND_MINIPORT
+ * and records the install section's LogConfig sections in its driver key
+ * (HKR\LogConfig\<NNNN>). Windows 98 sections are preferred as for PCI. */
+int dp_parse_nonpci_media(struct dp_plan *,const char *inf,const struct ndp_device *,const char *hardware,const char *compatible,
+                          unsigned nt_minor,uint32_t language,const char *media,unsigned flags,dp_fetch,void *,char reason[160]);
+/* The same for a legacy card added as Windows 98's Add New Hardware adds
+ * one (Resource Kit ch. 14: "To install a driver for a legacy network
+ * adapter"): the user picks a manufacturer and a model; manufacturer is the
+ * [Manufacturer] entry's undecorated models section ("Novell" in Windows 98
+ * SE netnovel.inf), model_id the chosen row's hardware ID, instance the
+ * ROOT\NET\<instance> number (isa_cm.h ndis_isa_root_identity). */
+int dp_parse_root_media(struct dp_plan *,const char *inf,unsigned instance,const char *model_id,const char *manufacturer,
+                        unsigned nt_minor,uint32_t language,const char *media,unsigned flags,dp_fetch,void *,char reason[160]);
 /* fx-ndis round 30 (Intel ANS stage (b)): a network component installed
  * without a device by its component ID (the first ID of an INF model row,
  * case-insensitive), as Windows' INetCfgClassSetup::Install does: a
@@ -150,6 +168,22 @@ struct dp_coinst_ops {
      * INetCfgComponent::RaisePropertyUi. NULL: other components' notify
      * objects are not offered (their RaisePropertyUi answers S_FALSE). */
     int (*extract_installed)(void *,const struct ndp_manifest *installed,unsigned i,const char *dir,const char *name);
+    /* fx-ndis round 33 (agent D, lead decision 5). Optional: the 64-byte
+     * CAPTURE_END reply (bytes 16-31: the instance GUID of another component
+     * whose notify object wrote settings, zero for none). */
+    void (*capture_ended)(void *,const uint8_t reply[64]);
+    /* Optional: SelectAndInstall's Have Disk (the helper asked the Control
+     * Panel to browse for components of class cls, "NetTrans" ...): answers
+     * the component lines to offer (ncx_list_line 'I' lines, out[cap],
+     * their length) or <0 when the user cancelled (-ECANCELED) or nothing
+     * was found; the chosen package becomes the transaction's companion. */
+    int (*have_disk)(void *,const char *cls,char *out,size_t cap);
+    /* Optional, with have_disk: one step of the wait (at most 50 ms): 1
+     * the child ended (*status as wait), 0 still running, -ECANCELED the
+     * user's Cancel, <0 an error; and a whole small file of the private
+     * folder (-ENOENT when absent). */
+    int (*wait_step)(void *,intptr_t child,int *status);
+    int (*read_file)(void *,const char *path,char *out,size_t cap,size_t *got);
 };
 /* fx-ndis round 31: the component list (apps/ndhelper/netcfg_list.h) of a
  * protocol package's notify-object run: the protocol (its NetCfg instance,
@@ -201,6 +235,18 @@ int dp_coinstall_remove(const struct dp_coinst_ops *,const struct ndp_manifest *
  * (ndp_notify_helper >= 0), with its component list in a private folder of
  * temp. 0 when it ran; otherwise the capture is aborted, nothing changed. */
 int dp_notify_remove(const struct dp_coinst_ops *,const struct ndp_manifest *installed,const char *temp,char reason[160]);
+/* fx-ndis round 33 (agent D, lead decision 5): the installed component
+ * package (protocol, client, service or virtual adapter) whose NetCfg
+ * instance GUID (ndp_component_guid, 16 bytes in COM's binary layout) is
+ * guid: its index in installed[count], or -1. */
+int dp_component_by_guid(struct ndp_manifest *const *installed,unsigned count,const uint8_t guid[16]);
+/* fx-ndis round 33 (agent D, lead decision 5): the Have Disk answer for
+ * the component a staged plan installs (netcfg_list.h): its I line (a
+ * protocol, client or service: its instance GUID, service and Parameters
+ * key), or, for a virtual-miniport package, one I line per pre-assigned
+ * slot of the protocol package (protocol) that the session can fill; then
+ * END. Returns the length written to out, or -errno. */
+int dp_havedisk_answer(const struct ndp_manifest *chosen,const struct ndp_manifest *protocol,char *out,size_t cap);
 /* The installed manifest of dev, malloc'ed at its own length (NULL and
  * *error on refusal). */
 struct ndp_manifest *dp_installed_manifest(const struct ndp_device *,const char *store,int *error);

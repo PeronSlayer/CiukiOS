@@ -311,3 +311,39 @@ int audiomore_pnp_inventory_restore(unsigned index)
     }
     return 0; /* no successful cfg_begin, no mutation to restore */
 }
+
+/* fx-ndis round 33 (agent E, lead decision 6): the NDIS non-PCI path's
+ * read-only view of one logical device (isapnp_inventory.h). */
+int audiomore_pnp_inventory_describe(unsigned index,struct ciuki_isapnp_logical *out)
+{
+    struct pnp_dev *d=inventory_device(index);
+    if(!out)return -EINVAL;
+    if(!d)return -ENODEV;
+    if(audiomore_pnp_failed() || d->id_count>5 || d->noptions>ARRAY_SIZE(out->option))return -EIO;
+    memset(out,0,sizeof(*out));
+    out->index=index;out->ldn=d->number;out->active=d->active;out->id_count=d->id_count;
+    out->dependent_sets=d->num_dependent_sets;memcpy(out->ids,d->ids,sizeof(out->ids));
+    if(d->card) {
+        out->serial=d->card->serial;memcpy(out->card_id,d->card->id,sizeof(out->card_id));out->card_id[7]=0;
+        for(struct pnp_dev *x=d->card->first;x;x=x->next)out->devices_on_card++;
+    }
+    for(unsigned i=0;i<ARRAY_SIZE(network_leases);i++)if(network_leases[i].device==d)out->leased=1;
+    for(unsigned i=0;i<d->noptions;i++) {
+        const struct pnp_option *o=&d->options[i];struct ciuki_isapnp_option *x=&out->option[out->option_count];
+        x->type=o->type==IORESOURCE_IO?CIUKI_ISAPNP_IO:o->type==IORESOURCE_MEM?CIUKI_ISAPNP_MEM:
+                o->type==IORESOURCE_IRQ?CIUKI_ISAPNP_IRQ:o->type==IORESOURCE_DMA?CIUKI_ISAPNP_DMA:0;
+        if(!x->type)return -EIO;
+        x->set=(o->set&0x80000000u)?(o->set>>12)&0xffffu:CIUKI_ISAPNP_INDEPENDENT;x->priority=o->set&0xfffu;
+        x->min=o->min;x->max=o->max;x->align=o->align;x->size=o->size;x->mask=o->mask;x->flags=o->flags;
+        out->option_count++;
+    }
+    if(d->active) {
+        static const unsigned types[4]={IORESOURCE_IO,IORESOURCE_MEM,IORESOURCE_IRQ,IORESOURCE_DMA};
+        for(unsigned t=0;t<4;t++)for(unsigned n=0;;n++) {
+            const struct audiomore_linux_resource *r=audiomore_pnp_get_resource(d,types[t],n);
+            if(!r || (r->flags&IORESOURCE_DISABLED) || out->current_count==ARRAY_SIZE(out->current))break;
+            out->current[out->current_count++]=(struct ciuki_isapnp_current){t+1u,(unsigned)r->start,(unsigned)r->end,r->flags};
+        }
+    }
+    return 0;
+}

@@ -336,7 +336,7 @@ static void components(struct ncx_component_desc d[3])
     }
 }
 static struct ncx_ops ops_of(struct env *e)
-{ return (struct ncx_ops){e,e_alloc,e_free,e_open,e_widen,e_narrow,e_install,e_deinstall,e_reconfig,0,0,0,0,0}; }
+{ return (struct ncx_ops){e,e_alloc,e_free,e_open,e_widen,e_narrow,e_install,e_deinstall,e_reconfig,0,0,0,0,0,0}; }
 /* Round 32: the same with the sheet, page destruction and selection. */
 static struct ncx_ops ops_ui(struct env *e)
 { struct ncx_ops o=ops_of(e);o.sheet=e_sheet;o.destroy_page=e_destroy;o.select=e_select;return o; }
@@ -801,6 +801,56 @@ static void list_v2(void)
     v1[15]='1';assert(!ncx_list_parse(v1,v,l) && l->version==1 && l->count==3 && !l->notify[1].present);
     free(l);checks+=6;
 }
+/* fx-ndis round 33 (agent D, lead decision 5): RaisePropertyUi on another component names it as the owner of
+ * the settings its object writes (ops->owner, the capture's W32R_CAPTURE_OWNER) from creation to release, then
+ * the session's own component again; the Have Disk request and answer of SelectAndInstall. */
+static unsigned owner_calls;static struct ncx_guid owner_seen[8];static int owner_none[8];
+static void e_owner(void *ctx,const struct ncx_guid *g)
+{ (void)ctx;assert(owner_calls<8);owner_none[owner_calls]=!g;if(g) owner_seen[owner_calls]=*g;owner_calls++; }
+static void owner_and_disk(void)
+{
+    struct env e;memset(&e,0,sizeof(e));current=&e;
+    struct ncx_ops ops=ops_ui(&e);ops.create=e_create;ops.create_for=e_create_for;ops.owner=e_owner;
+    struct ncx_component_desc d[4];components(d);other_protocol(&d[3]);
+    struct ncx_session *s=calloc(1,sizeof(*s));assert(s);struct model m;struct ncx_trace it;
+    for(unsigned show=0;show<2;show++) {
+        e.opened=0;assert(!ncx_session_init(s,&ops,d,4));owner_calls=0;
+        model_init(&m,&e);m.propui=1;m.raise_in_install=show?2:1;m.raise_other="ciuki_client";e.sheet_result=1;
+        assert(ncx_run_install(s,&m.control_vtbl,NCX_NSF_POSTSYSINSTALL,&it)==NCX_S_OK && m.raised==NCX_S_OK);
+        assert(owner_calls==2 && !owner_none[0] && ncx_guid_equal(&owner_seen[0],&d[3].instance) && owner_none[1]);
+        model_done(&m);model_done(&other);checks++;
+    }
+    /* No object for it: still bracketed; the component's own pages: no owner change. */
+    other_no_object=1;e.opened=0;assert(!ncx_session_init(s,&ops,d,4));owner_calls=0;
+    model_init(&m,&e);m.propui=1;m.raise_in_install=2;m.raise_other="ciuki_client";
+    assert(ncx_run_install(s,&m.control_vtbl,NCX_NSF_POSTSYSINSTALL,&it)==NCX_S_OK && m.raised==NCX_S_FALSE);
+    assert(owner_calls==2 && owner_none[1]);model_done(&m);other_no_object=0;
+    e.opened=0;assert(!ncx_session_init(s,&ops,d,4));owner_calls=0;
+    model_init(&m,&e);m.propui=1;m.raise_in_install=2;e.sheet_result=1;
+    assert(ncx_run_install(s,&m.control_vtbl,NCX_NSF_POSTSYSINSTALL,&it)==NCX_S_OK && !owner_calls);model_done(&m);
+    free(s);checks+=2;
+    /* Have Disk: the request names the class; the answer adds the chosen component's I lines, or cancels. */
+    char req[64];size_t n=ncx_havedisk_request(req,sizeof(req),NCX_CLASS_NETTRANS);unsigned cls=9;
+    assert(n && !strcmp(req,"CiukiOS-HaveDisk 1\nnettrans\n") && !ncx_havedisk_request_parse(req,n,&cls) && cls==NCX_CLASS_NETTRANS);
+    assert(ncx_havedisk_request_parse(req,n-1,&cls)<0 && !ncx_havedisk_request(req,8,NCX_CLASS_NET) && !ncx_havedisk_request(req,sizeof(req),NCX_CLASSES));
+    assert(ncx_havedisk_request_parse("CiukiOS-HaveDisk 1\nprinter\n",27,&cls)<0);
+    static char ans[NCX_LIST_MAX];struct ncx_list *l=calloc(1,sizeof(*l));assert(l);
+    struct ncx_component_desc chosen=d[3];chosen.cls=NCX_CLASS_NETTRANS;strcpy(chosen.id,"disk_proto");strcpy(chosen.display,"Protocol From Disk");
+    size_t at=ncx_havedisk_answer_begin(ans,sizeof(ans));assert(at);
+    size_t partial=ncx_list_line(ans,at,sizeof(ans),'I',&chosen);assert(partial);
+    unsigned first=99;l->slots=2;
+    assert(ncx_havedisk_answer_parse(ans,partial,NCX_CLASS_NETTRANS,l,&first)==-2 && l->slots==2);   /* no END yet */
+    at=ncx_havedisk_answer_end(ans,partial,sizeof(ans),0);assert(at);
+    assert(ncx_havedisk_answer_parse(ans,at,NCX_CLASS_NET,l,&first)==-1 && l->slots==2);              /* another class */
+    assert(ncx_havedisk_answer_parse(ans,at,NCX_CLASS_NETTRANS,l,&first)==1 && first==2 && l->slots==3 &&
+           !strcmp(l->slot[2].id,"disk_proto") && !l->used[2] && ncx_list_take(l,NCX_CLASS_NETTRANS,"DISK_PROTO")==2);
+    at=ncx_havedisk_answer_begin(ans,sizeof(ans));at=ncx_havedisk_answer_end(ans,at,sizeof(ans),1);
+    assert(!strcmp(ans,"CiukiOS-HaveDisk 1\nCANCEL\nEND\n") && !ncx_havedisk_answer_parse(ans,at,NCX_CLASS_NETTRANS,l,&first) && l->slots==3);
+    static const char *const bad[]={"CiukiOS-HaveDisk 1\nEND\n","CiukiOS-HaveDisk 2\nCANCEL\nEND\n","CiukiOS-HaveDisk 1\nCANCEL\nCANCEL\nEND\n",
+                                    "CiukiOS-HaveDisk 1\nEND\nCANCEL\n","CiukiOS-HaveDisk 1\nC\tnettrans\nEND\n"};
+    for(unsigned i=0;i<sizeof(bad)/sizeof(bad[0]);i++) assert(ncx_havedisk_answer_parse(bad[i],strlen(bad[i]),NCX_CLASS_NETTRANS,l,&first)==-1 && l->slots==3);
+    free(l);checks+=4;
+}
 int main(void)
 {
     guids();install_run();failures();removal();objects();list();command_line();
@@ -809,5 +859,7 @@ int main(void)
     printf("PASS fx-ndis round 32 property UI, SelectAndInstall and component removal (%u checks)\n",checks);
     other_components();list_v2();
     printf("PASS fx-ndis round 32 RaisePropertyUi on another component's notify object, component list v2 (%u checks)\n",checks);
+    owner_and_disk();
+    printf("PASS fx-ndis round 33 settings owner around another component's notify object, Have Disk request and answer (%u checks)\n",checks);
     return 0;
 }

@@ -67,6 +67,12 @@ struct ndis_service_ops {
      * the host's NT services so IRPs and IoGetDeviceProperty sent to it
      * answer for that member's function (nt_services.h member_pdo). */
     void (*member_pdo)(void *,uint32_t pdo);
+    /* fx-ndis round 33 (decision 4b: every adapter instance its own driver
+     * key; 4a: a member of another driver has its own INF), optional: the
+     * installed package of the team member the current call names (NULL for
+     * the host's first adapter, and when absent). Its view 5 reads that
+     * package's "adapter/" values (its own INF's defaults), not the host's. */
+    const struct ndp_manifest *(*instance_package)(void *);
 };
 #define NDIS_FILES 4u
 #define NDIS_FILE_LIMIT 32768u /* contents live in the bounded NT pool */
@@ -97,7 +103,10 @@ struct ndis_services {
      * host package's "virtual/" values). View 4: the component protocol's
      * own service key. */
 #define NDIS_CONFIG_PATH 120u
-    struct { uint32_t handle;uint8_t view,component;char path[NDIS_CONFIG_PATH];char binding[NDIS_BIND_NAME]; } configuration[16];
+    /* Round 33 (decision 4b): source, view 5's package (the member's own;
+     * NULL the host's parameters), kept by the subkeys opened below it. */
+    struct { uint32_t handle;uint8_t view,component;char path[NDIS_CONFIG_PATH];char binding[NDIS_BIND_NAME];
+             const struct ndp_manifest *source; } configuration[16];
     struct { uint32_t address,handle; } config_value[32];
     uint32_t resource_list,instance_string;
     struct { uint32_t handle,buffer,bytes;bool mapped; } file[NDIS_FILES];

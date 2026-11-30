@@ -33,6 +33,7 @@ class RegistryParticipantTests(unittest.TestCase):
         self.assertIn('PASS fx-ndis round 31 notify-object capture', result.stdout)
         # fx-ndis round 32: the reconfiguration capture (Properties, a virtual adapter's removal).
         self.assertIn('PASS fx-ndis round 32 reconfiguration capture', result.stdout)
+        self.assertIn('PASS fx-ndis round 33 settings recorded under their owner', result.stdout)
 
 
 if __name__ == '__main__':

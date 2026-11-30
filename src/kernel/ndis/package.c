@@ -546,8 +546,7 @@ int ndp_manifest_valid(const struct ndp_manifest *m)
                                   memcmp(m->class_guid,NDP_NET_CLASS_GUID,sizeof(NDP_NET_CLASS_GUID)):
        !m->class_name[0] && m->origin.version!=9) return 0;
     if(!ndp_component(m->package) || !ndp_component(m->service) || !ndp_component(m->inf) ||
-       m->device.bus>255 || m->device.slot>31 || m->device.function>7 || m->device.vendor>65535 ||
-       m->device.device>65535 || m->device.sub_vendor>65535 || m->device.sub_device>65535 || m->device.revision>255) return 0;
+       !ndp_device_valid(&m->device)) return 0;                     /* round 33: or a non-PCI device */
     for(unsigned i=0;i<m->file_count;i++) {
         if(!terminated(m->files[i].name,64) || !ndp_component(m->files[i].name) ||
            !m->files[i].bytes || m->files[i].bytes>ndp_file_limit(m->files[i].name)) return 0;
@@ -604,13 +603,6 @@ int ndp_interface_range(const struct ndp_manifest *m,int upper,char *out,size_t 
     return 0;
 }
 /* fx-ndis round 31: notify objects and NetCfg identities (package.h). */
-int ndp_notify_helper(const struct ndp_manifest *m)
-{
-    if(!m || m->version!=NDP_VERSION || m->tail.kind!=NDP_KIND_PROTOCOL) return -1;
-    static const char entry[]=NDP_NOTIFY_ENTRY;
-    for(unsigned i=0;i<m->helper_count && i<NDP_HELPERS;i++) if(!memcmp(m->helpers[i].entry,entry,sizeof(entry))) return (int)i;
-    return -1;
-}
 int ndp_notify_clsid(const struct ndp_manifest *m,char out[39])
 {
     if(!out || ndp_notify_helper(m)<0) return 0;
@@ -646,7 +638,8 @@ void ndp_adapter_guid(const struct ndp_device *d,char out[39])
     /* "ciukios-netcfg:BB:SS.F:VVVV:DDDD:SVSV:SDSD", the identity the
      * adapter's host has named itself by since round 30. */
     char id[64];size_t at=put_text(id,0,sizeof(id),"ciukios-netcfg:");
-    at=put_hex(id,at,sizeof(id),d->bus,2);at=put_text(id,at,sizeof(id),":");at=put_hex(id,at,sizeof(id),d->slot,2);
+    at=put_hex(id,at,sizeof(id),d->bus,d->bus>255?3:2);   /* round 33: a non-PCI device's bus 0x100 kept whole */
+    at=put_text(id,at,sizeof(id),":");at=put_hex(id,at,sizeof(id),d->slot,2);
     at=put_text(id,at,sizeof(id),".");at=put_hex(id,at,sizeof(id),d->function,1);
     const uint32_t ids[4]={d->vendor,d->device,d->sub_vendor,d->sub_device};
     for(unsigned i=0;i<4;i++) { at=put_text(id,at,sizeof(id),":");at=put_hex(id,at,sizeof(id),ids[i],4); }

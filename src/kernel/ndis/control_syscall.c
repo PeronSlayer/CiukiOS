@@ -28,6 +28,7 @@
 #include <ciuki/desktop.h>
 #include <ciuki/abi.h>
 #include <ciuki/cpu.h>
+#include <ciuki/w32_objects.h>
 bool sysvc_admin(const struct security_subject *);
 static struct kmutex lock = KMUTEX_CLASS("ndis.control", KMUTEX_LEVEL_OUTER);
 static struct ndis_control table;
@@ -61,13 +62,22 @@ static uint64_t now(void *c) { (void)c;return ndis_execution_now(); }
 static void nap(void *c) { (void)c;task_sleep_ms(1); }
 static void unlock_table(void *c) { (void)c;kmutex_unlock(&lock); }
 static void lock_table(void *c) { (void)c;kmutex_lock(&lock); }
-/* The caller's thread is being torn down: its process stops, or the
- * thread exits. A signal does not end the wait (a synchronous, non-alertable
- * I/O wait on Windows). */
+/* The caller's thread is being torn down: its process stops, the thread
+ * exits, or (fx-ndis round 33) it is terminated alone: Win32 TerminateThread
+ * (win32/system.c W32_S_TERMINATE_THREAD) sets terminate_requested and
+ * proc_interrupt makes the blocked task runnable, so the kwait below
+ * re-evaluates this predicate at once and the wait ends without waiting for
+ * the one-second re-check. Windows ends such a wait the same way: the
+ * termination is queued as a special kernel APC (ReactOS 0.4.15 ps/kill.c
+ * PspTerminateThreadByPointer), and KiInsertQueueApc (ke/apc.c) unwaits a
+ * waiting target with STATUS_KERNEL_APC whatever its alertable flag; the
+ * exiting thread's IRPs are then cancelled (IoCancelThreadIo): here
+ * abandon() in control_device.c. A signal does not end the wait (a
+ * synchronous, non-alertable I/O wait on Windows). */
 static bool interrupted(void)
 {
     struct proc_thread *t=proc_thread_for(g_current);
-    return t && (t->process->state==PROC_STOPPING || t->exiting);
+    return t && (t->process->state==PROC_STOPPING || t->exiting || (t->w32 && t->w32->terminate_requested));
 }
 struct waiting { bool (*ready)(void *);void *arg; };
 static bool wait_ready(void *p) { struct waiting *w=p;return w->ready(w->arg) || interrupted(); }

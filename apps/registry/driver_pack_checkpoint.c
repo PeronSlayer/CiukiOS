@@ -60,7 +60,7 @@ static int object_scoped(const struct rb_ndp_checkpoint *c,const struct ndp_reg_
 }
 static int checkpoint_valid(const struct rb_ndp_checkpoint *c)
 {
-    if(!c || !c->flags || (c->flags&~(NDS_NEXT|NDS_OLD)) || c->count<1 || c->count>3 ||
+    if(!c || !c->flags || (c->flags&~(NDS_NEXT|NDS_OLD|NDS_NEXT2|NDS_OLD2)) || c->count<1 || c->count>3 ||
        !identity_valid(&c->subject) || !identity_valid(&c->previous) ||
        !c->plan || !ndp_reg_plan_valid(c->plan) || ndp_reg_plan_ledger(c->plan)->uid!=c->subject.uid) return -EILSEQ;
     const struct ndp_reg_ledger *owned=ndp_reg_plan_ledger(c->plan);
@@ -89,6 +89,19 @@ static int checkpoint_valid(const struct rb_ndp_checkpoint *c)
         if(c->hives[at].root!=NDP_HKCU || c->hives[at].uid!=users[i]) return -EILSEQ;at++;
     }
     for(unsigned i=0;i<c->plan->count;i++) if(!object_scoped(c,&ndp_reg_plan_changes(c->plan)[i].object)) return -EILSEQ;
+    /* fx-ndis round 33 (agent D): the companion (NDJ2): an installation's
+     * second component record, its own declared ledger and plan. */
+    if(c->flags&NDS_NEXT2) {
+        if(!(c->flags&NDS_NEXT) || !c->next2 || !ndp_manifest_valid(c->next2) || !all_zero(c->next2->ownership_hash,32) ||
+           !ndp_root_kind(c->next2->tail.kind) || !c->plan2 || !ndp_reg_plan_valid(c->plan2) ||
+           ndp_reg_plan_ledger(c->plan2)->uid!=c->subject.uid) return -EILSEQ;
+        if(ndp_rules(c->next2)==1) { if(ndp_reg_plan_ledger(c->plan2)->count) return -EILSEQ; }
+        else { int e=ndp_reg_declared(c->next2,ndp_reg_plan_ledger(c->plan2));if(e) return e; }
+        for(unsigned i=0;i<c->plan2->count;i++) if(!object_scoped(c,&ndp_reg_plan_changes(c->plan2)[i].object)) return -EILSEQ;
+        if(c->flags&NDS_OLD2) {
+            if(!c->old2 || !ndp_manifest_valid(c->old2) || memcmp(&c->next2->device,&c->old2->device,sizeof(c->old2->device))) return -EILSEQ;
+        } else if(c->old2) return -EILSEQ;
+    } else if(c->next2 || c->old2 || c->plan2 || (c->flags&NDS_OLD2)) return -EILSEQ;
     for(unsigned i=0;i<c->count;i++) {
         if(c->hives[i].slot>1) return -EILSEQ;
         int e=wr_ndp_baseline_valid(c->hives[i].image,c->hives[i].bytes,c->hives[i].root==NDP_HKLM?0:1);
@@ -101,19 +114,26 @@ int rb_ndp_checkpoint_encode(const struct rb_ndp_checkpoint *c,uint8_t **out,siz
     if(!out || !bytes) return -EINVAL;*out=NULL;*bytes=0;
     int e=checkpoint_valid(c);if(e) return e;
     size_t next=c->flags&NDS_NEXT?c->next->size:0,old=c->flags&NDS_OLD?c->old->size:0;
-    size_t fixed=NDJ_HEADER+2*NDJ_IDENTITY+next+old+c->plan->size+c->count*NDJ_HIVE;
+    /* fx-ndis round 33: NDJ2, the companion's records and plan after the plan. */
+    const int two=(c->flags&NDS_NEXT2)!=0;
+    size_t next2=two?c->next2->size:0,old2=c->flags&NDS_OLD2?c->old2->size:0,plan2=two?c->plan2->size:0;
+    size_t fixed=NDJ_HEADER+2*NDJ_IDENTITY+next+old+c->plan->size+next2+old2+plan2+c->count*NDJ_HIVE;
     size_t total=fixed+NDJ_DIGEST;
     for(unsigned i=0;i<c->count;i++) total+=c->hives[i].bytes;
     if(total>RB_NDP_CHECKPOINT_MAX || total>UINT32_MAX) return -E2BIG;
     uint8_t *p=calloc(1,total);if(!p) return -ENOMEM;
-    memcpy(p,"NDJ1",4);rb_put32(p+4,1);rb_put32(p+8,NDJ_HEADER);rb_put32(p+12,(uint32_t)total);
+    memcpy(p,two?"NDJ2":"NDJ1",4);rb_put32(p+4,two?2:1);rb_put32(p+8,NDJ_HEADER);rb_put32(p+12,(uint32_t)total);
     rb_put32(p+16,c->flags);rb_put32(p+20,c->count);rb_put32(p+24,(uint32_t)next);rb_put32(p+28,(uint32_t)old);
     rb_put32(p+32,c->plan->size);rb_put32(p+36,NDJ_IDENTITY);rb_put32(p+40,NDJ_HIVE);
+    if(two) { rb_put32(p+44,(uint32_t)next2);rb_put32(p+48,(uint32_t)old2);rb_put32(p+52,(uint32_t)plan2); }
     identity_put(p+NDJ_HEADER,&c->subject);identity_put(p+NDJ_HEADER+NDJ_IDENTITY,&c->previous);
     size_t at=NDJ_HEADER+2*NDJ_IDENTITY;
     if(next) { memcpy(p+at,c->next,next);at+=next; }
     if(old) { memcpy(p+at,c->old,old);at+=old; }
     memcpy(p+at,c->plan,c->plan->size);at+=c->plan->size;
+    if(next2) { memcpy(p+at,c->next2,next2);at+=next2; }
+    if(old2) { memcpy(p+at,c->old2,old2);at+=old2; }
+    if(plan2) { memcpy(p+at,c->plan2,plan2);at+=plan2; }
     size_t body=fixed;
     for(unsigned i=0;i<c->count;i++,at+=NDJ_HIVE) {
         rb_put32(p+at,c->hives[i].root);rb_put32(p+at+4,c->hives[i].uid);rb_put32(p+at+8,c->hives[i].slot);
@@ -127,16 +147,21 @@ int rb_ndp_checkpoint_decode(const uint8_t *p,size_t bytes,struct rb_ndp_checkpo
 {
     if(!out) return -EINVAL;*out=NULL;
     /* fx-ndis round 15: the plan is a v3 record of its own size (word 32). */
+    /* fx-ndis round 33 (agent D): NDJ2 (version 2) adds the companion. */
+    const int two=p && bytes>=NDJ_HEADER && !memcmp(p,"NDJ2",4);
     if(!p || bytes<NDJ_HEADER+2*NDJ_IDENTITY+sizeof(struct ndp_reg_plan)+NDJ_HIVE+NDJ_DIGEST ||
-       bytes>RB_NDP_CHECKPOINT_MAX || memcmp(p,"NDJ1",4) || rb_get32(p+4)!=1 || rb_get32(p+8)!=NDJ_HEADER ||
-       rb_get32(p+12)!=bytes || !rb_get32(p+16) || (rb_get32(p+16)&~(NDS_NEXT|NDS_OLD)) ||
+       bytes>RB_NDP_CHECKPOINT_MAX || (!two && memcmp(p,"NDJ1",4)) || rb_get32(p+4)!=(two?2u:1u) || rb_get32(p+8)!=NDJ_HEADER ||
+       rb_get32(p+12)!=bytes || !rb_get32(p+16) || (rb_get32(p+16)&~(NDS_NEXT|NDS_OLD|(two?NDS_NEXT2|NDS_OLD2:0u))) ||
        !rb_get32(p+20) || rb_get32(p+20)>3 || rb_get32(p+32)<sizeof(struct ndp_reg_plan)+NDP_REG_LEDGER_EMPTY+32u ||
        rb_get32(p+32)>NDP_REG_RECORD_MAX || (rb_get32(p+32)&3) ||
-       rb_get32(p+36)!=NDJ_IDENTITY || rb_get32(p+40)!=NDJ_HIVE || !all_zero(p+44,20)) return -EILSEQ;
+       rb_get32(p+36)!=NDJ_IDENTITY || rb_get32(p+40)!=NDJ_HIVE || !all_zero(p+(two?56:44),two?8:20)) return -EILSEQ;
     uint32_t flags=rb_get32(p+16),count=rb_get32(p+20),next=rb_get32(p+24),old=rb_get32(p+28),plan=rb_get32(p+32);
+    uint32_t next2=two?rb_get32(p+44):0,old2=two?rb_get32(p+48):0,plan2=two?rb_get32(p+52):0;
     if((flags&NDS_NEXT)?!ndp_manifest_extent(next):next!=0) return -EILSEQ;
     if((flags&NDS_OLD)?!ndp_manifest_extent(old):old!=0) return -EILSEQ;
-    size_t fixed=NDJ_HEADER+2*NDJ_IDENTITY+(size_t)next+old+plan+count*NDJ_HIVE;
+    if(two && (!(flags&NDS_NEXT2) || !ndp_manifest_extent(next2) || ((flags&NDS_OLD2)?!ndp_manifest_extent(old2):old2!=0) ||
+               plan2<sizeof(struct ndp_reg_plan)+NDP_REG_LEDGER_EMPTY+32u || plan2>NDP_REG_RECORD_MAX || (plan2&3))) return -EILSEQ;
+    size_t fixed=NDJ_HEADER+2*NDJ_IDENTITY+(size_t)next+old+plan+(size_t)next2+old2+plan2+count*NDJ_HIVE;
     if(fixed>bytes-NDJ_DIGEST) return -EILSEQ;
     for(unsigned i=0;i<2;i++) {
         const uint8_t *id=p+NDJ_HEADER+i*NDJ_IDENTITY;
@@ -160,6 +185,17 @@ int rb_ndp_checkpoint_decode(const uint8_t *p,size_t bytes,struct rb_ndp_checkpo
     c->plan=malloc(plan);if(!c->plan) { e=-ENOMEM;goto fail; }
     memcpy(c->plan,p+at,plan);at+=plan;
     if(c->plan->size!=plan) goto fail;
+    if(two) {
+        e=-ENOMEM;
+        c->next2=calloc(1,next2<sizeof(struct ndp_manifest)?sizeof(struct ndp_manifest):next2);if(!c->next2) goto fail;
+        memcpy(c->next2,p+at,next2);at+=next2;
+        if(old2) { c->old2=calloc(1,old2<sizeof(struct ndp_manifest)?sizeof(struct ndp_manifest):old2);if(!c->old2) goto fail;
+                   memcpy(c->old2,p+at,old2);at+=old2; }
+        c->plan2=malloc(plan2);if(!c->plan2) goto fail;
+        memcpy(c->plan2,p+at,plan2);at+=plan2;
+        e=-EILSEQ;
+        if(c->next2->size!=next2 || (old2 && c->old2->size!=old2) || c->plan2->size!=plan2) goto fail;
+    }
     size_t body=fixed;
     for(unsigned i=0;i<count;i++,at+=NDJ_HIVE) {
         c->hives[i].root=rb_get32(p+at);c->hives[i].uid=rb_get32(p+at+4);c->hives[i].slot=rb_get32(p+at+8);
@@ -217,9 +253,12 @@ static int persist(struct rb_ndp_participant *p,struct rb_ndp_store *store,uint3
     int e=rb_ndp_validate(p);if(e) return e;
     if(!c->plan || memcmp(p->prepared,ndp_reg_plan_seal(c->plan),32) || !profile_equal(&p->subject,&c->subject) ||
        !profile_equal(&p->previous,&c->previous) ||
-       c->flags!=((p->next_manifest?NDS_NEXT:0)|(p->old_manifest?NDS_OLD:0)) ||
+       c->flags!=((p->next_manifest?NDS_NEXT:0)|(p->old_manifest?NDS_OLD:0)|(p->next2_manifest?NDS_NEXT2:0)|(p->old2_manifest?NDS_OLD2:0)) ||
        (p->next_manifest && memcmp(p->next_seal,c->next->seal,32)) ||
-       (p->old_manifest && memcmp(p->old_seal,c->old->seal,32))) return -ESTALE;
+       (p->old_manifest && memcmp(p->old_seal,c->old->seal,32)) ||
+       /* fx-ndis round 33: the companion as its preparation left it. */
+       (p->next2_manifest && (!c->plan2 || memcmp(p->prepared2,ndp_reg_plan_seal(c->plan2),32) || memcmp(p->next2_seal,c->next2->seal,32))) ||
+       (p->old2_manifest && memcmp(p->old2_seal,c->old2->seal,32))) return -ESTALE;
     uint8_t *image=NULL;size_t bytes=0;e=rb_ndp_checkpoint_encode(c,&image,&bytes);
     for(size_t at=0;!e && at<bytes;) {
         size_t take=bytes-at;if(take>NDS_PAGE) take=NDS_PAGE;
@@ -248,7 +287,7 @@ int rb_ndp_execute(struct rb_ndp_participant *p,struct rb_ndp_store *store,uint3
     const unsigned actions[]={NDS_APPLY,NDS_COMMIT,NDS_FINISH};
     for(unsigned i=0;!e && i<3;i++) {
         e=rb_ndp_validate(p);if(e) break;
-        if(i==1) e=rb_ndp_apply(p,c->plan,1);
+        if(i==1) e=rb_ndp_apply_checkpoint(p,c,1);   /* round 33: and the companion's plan */
         if(!e) e=rb_ndp_validate(p);
         if(!e) {
             struct nds_request r={.version=1,.size=sizeof(r),.action=actions[i],.token_lo=lo,.token_hi=hi};

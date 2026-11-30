@@ -107,6 +107,7 @@ static int fake_file(void *ctx,const char *name,uint32_t offset,void *out,uint32
 static struct ndis_upper r30u;
 static struct ndis_miniport *r32_member_mp;static uint32_t r32_member_context;
 static bool r32_team_execute(uint32_t fn,uint32_t *a,uint32_t *result);
+static bool r33c_execute(uint32_t fn,uint32_t *a,uint32_t *result);   /* round 33 (agent C): a second miniport driver */
 static struct ndis_miniport *r32_by_context(uint32_t context)
 { return r32_member_mp && context && context==r32_member_context?r32_member_mp:&mp; }
 static uint32_t query_oid(const uint32_t *a)
@@ -193,7 +194,7 @@ static bool run_callback(void)
         uint32_t pa[2];assert(rd(0,a[2],pa,8) && !pa[1]);allocated_physical=pa[0];break;
     }
     case HANG:case PNP:case SHUTDOWN:case ISR:case DPC:break;
-    default:assert(r30_execute(cq[i].fn,a,&result) || r32_team_execute(cq[i].fn,a,&result));
+    default:assert(r30_execute(cq[i].fn,a,&result) || r32_team_execute(cq[i].fn,a,&result) || r33c_execute(cq[i].fn,a,&result));
     }
     assert(ndis_host_complete(&h,7,e.token,now/10));cq[i].value=result;cq[i].ready=true;return true;
 }
@@ -207,7 +208,7 @@ static void mp_setup(bool deserialized)
     memset(cq,0,sizeof(cq));memset(&ns,0,sizeof(ns));completed=returned=records=irqs=transferred=0;
     deserialize=deserialized;pending_oid=true;reset_async=inline_complete=false;send_status=NDIS_PENDING;
     struct ndis_mp_ops ops={0,mp_queue,mp_result,mp_irq,mp_link,mp_record};
-    struct ndis_service_ops so={0,fake_pci,fake_port,fake_mmio,fake_resources,fake_log,mp_refuse,fake_file,0,0,0,0,0,0,0,0};   /* round 31: no control-device services by default */
+    struct ndis_service_ops so={0,fake_pci,fake_port,fake_mmio,fake_resources,fake_log,mp_refuse,fake_file,0,0,0,0,0,0,0,0,0};   /* round 31: no control-device services by default */
     assert(ndis_channel_init(&channel,&shared,7,0,simple,simple,done));
     assert(ndis_mp_init(&mp,&r,&channel,&ops));mp.raw_irq=11;
     assert(ndis_services_init(&ns,&mp,&so,0x500000));
@@ -1004,7 +1005,7 @@ static void legacy_registration(void)
 }
 /* fx-ndis round 20: NdisWriteConfiguration through a model of the kernel
  * store (native_ndis.c), and REG_SZ values read as integers. */
-static struct { char key[136],name[132];uint32_t type,bytes;uint8_t *data;bool live; } written[8];
+static struct { char key[148],name[132];uint32_t type,bytes;uint8_t *data;bool live; } written[8];   /* round 33: NDIS_CONFIG_KEY */
 static uint32_t written_count;
 static uint32_t test_config_write(void *ctx,const char *key,const char *name,uint32_t type,uint32_t bytes,
                                   int (*fill)(void *,uint8_t *,uint32_t),void *fill_context)
@@ -2532,6 +2533,8 @@ static void r25_run(void)
                     uint8_t loc;assert(rd(0,irp+0x23,&loc,1));loc++;cur+=0x24;assert(wr(0,irp+0x23,&loc,1) && wr(0,irp+0x60,&cur,4));
                     uint32_t call[4];status=(uint32_t)r22_loop(OP_IRP_CALL,0,r21_pdo,irp,call);
                 }
+            } else if(minor==0x07 && p0==3) {                            /* round 33: the removal's RemovalRelations (none) */
+                status=preset;r25_complete(irp,preset,0);
             } else if(minor==0x07 && rb->phase==NDIS_BUS_REENUMERATE) { /* round 28: BusRelations again */
                 assert(p0==0 && dv.child);uint32_t body[12]={0};dv.bus_relations++;
                 if(!dv.drop_child) { assert(nt_op(45,&dv.child,1)>1);body[1+body[0]++]=dv.child; }
@@ -3075,7 +3078,11 @@ static void round28_bus(void)
     /* The relation vetoes: CANCEL_REMOVE to it, then to the child; nothing removed. */
     r26_host_setup("nvnetbus");dv.child_state=NDIS_PNP_DEVICE_FAILED;dv.removal_relation=true;dv.relation_veto=true;
     assert(r26_host_up(0,id)==-ENODEV && !strcmp(dv.seq,"qQCc") && c->removal_vetoed && !c->stack_removed && !host.bus.removals);
-    assert(ndis_bus_host_remove(&host) && r26_remove_drive(0)==0);
+    /* Round 33 (decision 3a): the bus removal queries the child's removal
+     * relations too, and the relation's veto stops it; without it the
+     * removal goes through. */
+    assert(ndis_bus_host_remove(&host) && r26_remove_drive(0)==-EBUSY && !host.bus.target_count);
+    dv.relation_veto=false;assert(ndis_bus_host_remove(&host) && r26_remove_drive(0)==0);
     /* A REMOVE that never completes is a hang: the host stops (a contained fault). */
     r26_host_setup("nvnetbus");dv.child_state=NDIS_PNP_DEVICE_FAILED;
     assert(r26_host_drive(0,id)==0 && ndis_bus_host_attach(&host) && ndis_bus_host_child_start(&host));
@@ -3159,6 +3166,7 @@ static void round28_bus(void)
            "in a table that grows with the bus's report\n");
 }
 #include "tests/host/ndis/r32_bus_tree.inc"   /* fx-ndis round 32: the devnode tree */
+#include "tests/host/ndis/r33b_bus.inc"       /* fx-ndis round 33 (agent B): removal order, selection, in place */
 static void round23_nt_services(void)
 {
     unsigned faults=0;
@@ -3173,6 +3181,7 @@ static void round23_nt_services(void)
     round28_bus();
     round32_bus_tree(&faults);
     round32h_bus_walk();
+    round33b_bus();                         /* fx-ndis round 33 (agent B) */
     printf("PASS NT round 23 nvnetbus.sys: IoCreateDevice/IoDeleteDevice (deferred while referenced), IoAttachDeviceToDeviceStack/"
            "IoDetachDevice, IoGetAttachedDeviceReference, IofCallDriver into a driver's MajorFunction, PCI PDO START/QUERY_CAPABILITIES/"
            "power, PoRequestPowerIrp with PoCallDriver and the CompletionFunction, PoSetPowerState, device interfaces, "
@@ -3563,14 +3572,19 @@ static void round30_containment(void)
 #include "tests/host/ndis/r32_team.inc"
 /* fx-ndis round 32 (agent H): team follow-ups. */
 #include "tests/host/ndis/r32h_team.inc"
+/* fx-ndis round 33 (lead decision 4a, agent C): mixed-driver teams. */
+#include "tests/host/ndis/r33c_team.inc"
 /* fx-ndis round 32 (agent G): system DMA and the NDIS 4.0 IM context switch. */
 #include "tests/host/ndis/r32_sysdma.inc"
+/* fx-ndis round 33 (agent B): the deferred NdisIMQueueMiniportCallback path for module code. */
+#include "tests/host/ndis/r33b_deferred.inc"
 int main(void)
 {
-    round30_upper_edge();round30_containment();round32_team();round32h_member_keys();round32h_first_halt();round32h_member_dma_pdo();round32h_queue_callback();
+    round30_upper_edge();round30_containment();round32_team();round32h_member_keys();round32h_first_halt();round32h_member_dma_pdo();round32h_queue_callback();round33c_mixed_team();round33c_member_service();
     round31_register_device();round31_control_containment();
     round32_pended_requests();round32_overlapped();round32_exit_and_containment();
     round32_system_dma();
+    round33b_deferred_module();                                          /* fx-ndis round 33 (agent B) */
     legacy_registration();
     functional_admission();power_sleep_test(); census_resolution();refusal_paths();instance_names();configuration_values();configuration_subkeys();configuration_writes();irp_services();round21_nt_services();round22_nt_services();round23_nt_services();attribute_services();registry_services();shared_async();contiguous_services();wmi_services();per_packet_info();protocol_configuration();round30_component_views();round31_services();configuration_network_address();configuration_faults();original_package_services();list_time_work_services();file_and_packet_stack_services();shared_memory_growth();round19_services();
     mp_setup(false);uint8_t frame[60]={0};frame[12]=8;uint32_t token;
