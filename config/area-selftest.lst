@@ -36,7 +36,7 @@ check shell.run_terminal kind=program area=1 bound=15000 program=terminal rows=S
 # animate figures (show_ms, partial, zoom, anim_fps, anim_frame_max_us; apps/areatest/model.c slice_windows).
 check shell.about kind=program area=1 bound=15000 program=about rows=WM-9,WM-14,WM-22
 check shell.win_e kind=input area=1 bound=15000 program=files arg=347+18 rows=KB-12
-check shell.files_folder_change kind=files area=1 bound=60000 program=files arg=/WINDOWS/SYSTEM expect="[files] folder pid=%PID% rows=* cached=0 loading_shown=* click_to_rows_us=*" expect="[files] folder pid=%PID% rows=* cached=1 loading_shown=0 click_to_rows_us=*" reject="[files] folder pid=%PID% rows=* cached=0 loading_shown=* click_to_rows_us={>100000}" reject="[files] folder pid=%PID% rows=* cached=1 loading_shown=* click_to_rows_us={>16700}" rows=FM-39
+check shell.files_folder_change kind=files area=1 bound=60000 program=files arg=/WINDOWS/SYSTEM expect="[files] folder pid=%PID% rows=* cached=0 loading_shown=* click_to_rows_us=*" expect="[files] folder pid=%PID% rows=* cached=1 loading_shown=0 click_to_rows_us=*" reject="[files] folder pid=%PID% rows=* cached=0 loading_shown=* click_to_rows_us={>100000}" reject="[files] folder pid=%PID% rows=* cached=1 loading_shown=* click_to_rows_us={>16700}" reject="[files] folder-io pid=%PID% * writes={>0}" reject="[files] folder-io pid=%PID% * syncs={>0}" rows=FM-39
 # fx-rtfm: Files, common dialogs and file interchange driven as a user does, in /Documents/SelfTest/AreaTest
 # (kind ui, docs/design/area-selftest.md section 10): the folder is created empty before the first step and removed
 # after the last; access keys are looked up in the program's own catalogue, so the scripts run in English and Italian.

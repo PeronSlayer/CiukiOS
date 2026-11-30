@@ -347,6 +347,8 @@ static uint64_t desktop_pause_ns(const struct desktop *d,uint64_t now,int input_
     reason=PAUSE_TIMER;
     if (d->shell && !d->sh.gate && !d->power.state && input_settings_retry_ns)
         loop_deadline(now,input_settings_retry_ns,&wait);
+    /* fx-explorerperf round 3: a Files drag whose copies are still being extracted is read again (shell.c dnd_retry) */
+    if (d->shell && !d->power.state) { uint64_t retry=desk_shell_drag_retry_deadline(d); if (retry) loop_deadline(now,retry,&wait); }
     loop_deadline(now,mouse_registry_deadline(d),&wait);
     loop_deadline(now,endtask_registry_deadline(d),&wait);
     loop_deadline(now,icon_retry_deadline(),&wait);   /* fx-b2acc */
@@ -1393,6 +1395,12 @@ static uint32_t turn_count;
  * desktop_turn_begin) and its largest single stage. */
 static uint64_t turn_busy_cycles, turn_top_cycles;
 static const char *turn_top_name;
+/* fx-explorerperf: a client message's handling is the "ipc-message" stage; the slow-turn record names the
+ * message (header version << 8 | opcode) and its sender when that stage was the turn's largest (trial boot 96:
+ * top=ipc-message top_ms=259 as Files' window first showed, 325 ms as a DOS game started from it; the record
+ * did not say which message). */
+static const char turn_ipc_message[]="ipc-message";
+static unsigned turn_stage_kind, turn_stage_pid, turn_next_kind, turn_next_pid, turn_top_kind, turn_top_pid;
 static uint64_t turn_tsc(void)
 {
 #if defined(__i386__) || defined(__x86_64__)
@@ -1431,9 +1439,10 @@ static void turn_mark(const char *name)
         }
         uint64_t spent=now-turn_mark_at;
         turn_busy_cycles+=spent;
-        if (spent>turn_top_cycles) { turn_top_cycles=spent; turn_top_name=turn_mark_name; }
+        if (spent>turn_top_cycles) { turn_top_cycles=spent; turn_top_name=turn_mark_name; turn_top_kind=turn_stage_kind; turn_top_pid=turn_stage_pid; }
     }
     turn_mark_name=name; turn_mark_at=now;
+    turn_stage_kind=name==turn_ipc_message ? turn_next_kind : 0u; turn_stage_pid=name==turn_ipc_message ? turn_next_pid : 0u;
 }
 /* fx-deskspin: a single loop turn that worked TURN_SLOW_MS or more could
  * neither draw a frame nor read input meanwhile; it says what it was busy
@@ -1447,13 +1456,14 @@ static uint64_t turn_slow_ns;
 static int turn_slow_line(char *line,size_t size,uint64_t now_ns,unsigned mhz)
 {
     uint64_t busy=turn_busy_cycles,top=turn_top_cycles; const char *name=turn_top_name;
-    turn_busy_cycles=turn_top_cycles=0; turn_top_name=NULL;
+    unsigned kind=turn_top_kind,pid=turn_top_pid;
+    turn_busy_cycles=turn_top_cycles=0; turn_top_name=NULL; turn_top_kind=turn_top_pid=0;
     if (!mhz || busy/((uint64_t)mhz*1000ull)<TURN_SLOW_MS) return 0;
     if (turn_slow_records>=4 && turn_slow_ns && now_ns-turn_slow_ns<10000000000ull) { turn_slow_skipped++; return 0; }
     turn_slow_records++; turn_slow_ns=now_ns ? now_ns : 1;
-    int n=snprintf(line,size,"[desktop] slow-turn ms=%llu top=%s top_ms=%llu skipped=%u\n",
+    int n=snprintf(line,size,"[desktop] slow-turn ms=%llu top=%s top_ms=%llu skipped=%u message=0x%04x pid=%u\n",
                    (unsigned long long)(busy/((uint64_t)mhz*1000ull)),name ? name : "-",
-                   (unsigned long long)(top/((uint64_t)mhz*1000ull)),turn_slow_skipped);
+                   (unsigned long long)(top/((uint64_t)mhz*1000ull)),turn_slow_skipped,kind,pid);
     turn_slow_skipped=0;
     return n>0 && (size_t)n<size ? n : 0;
 }
@@ -1480,7 +1490,10 @@ static int desktop_receive(int fd,struct ciuki_message *m,uint32_t flags)
 {
     desktop_wait("ipc-recv");
     int r=ciuki_channel_recv(fd,m,flags);
-    if (r==1) desktop_wait("ipc-message");
+    if (r==1) {
+        turn_next_kind=m->length>=2 ? (unsigned)m->data[0]<<8 | m->data[1] : 0u; turn_next_pid=(unsigned)m->sender_pid;
+        desktop_wait(turn_ipc_message);
+    }
     /* fx-turncost: a read that found nothing ends the transport's turn;
      * its replies are sent then (desk_receive_turn's desk_flush). The T23
      * record charged that send, and the rest of the client loop, to the

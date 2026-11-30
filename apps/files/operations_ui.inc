@@ -710,6 +710,7 @@ static int operations_command(struct files_app *a,int id)
         return 1;
     } else if (id==FILES_PASTE_SHORTCUT) {
         e=fm_clipboard_load(&a->model); if (!e) e=fm_link_selection(&a->model,a->model.clipboard,a->model.clipboard_count);
+        if (e==-EINPROGRESS) e=0;   /* fx-explorerperf round 3: files still being extracted to Temp make no shortcut */
     } else if (id==FILES_SHORTCUT) {
         operations_paths_free(o); e=selection_paths(a,&o->paths,&o->count);
         if (!e) e=fm_link_selection(&a->model,o->paths,o->count);

@@ -267,7 +267,8 @@ struct du_icon_source {
     int resolved;                          /* the file was read: fallback is what it shows; 0 the caller's default */
 };
 struct du_file_icon_stats { uint32_t lookups, hits, queued, extracted, defaults, stale, evicted, refused, entries, bytes,
-                            late, late_max_ms /* lookups that answered "not yet" and the longest wait */, loaded /* entries read from the persistent cache */, warm_hits, confirmed /* looked at again, same icon */; };
+                            late, late_max_ms /* lookups that answered "not yet" and the longest wait */, loaded /* entries read from the persistent cache */, warm_hits, confirmed /* looked at again, same icon */,
+                            invalidations /* whole-cache refreshes */, scoped /* type or path refreshes */, scoped_entries /* entries they marked */; };
 /* Optional HKCR reader; install before starting the icon worker. Called only
  * by synchronous resolution or the worker, never a cache-hit repaint. */
 extern int (*du_file_icon_registry)(const char *, const char *, char *, unsigned);
@@ -293,6 +294,11 @@ int du_file_icon_fallback(const char *key, char *out, size_t cap);   /* resolved
 int du_file_icon_groups(const char *key);   /* cached group count; -1 pending, 0 absent/malformed; queues worker */
 int du_file_icons_start(void (*wake)(void *), void *ctx);   /* background worker; 0 or -errno */
 void du_file_icons_invalidate(void);                       /* association change; retained pixel pointers keep their grace period */
+/* fx-explorerperf round 2: the same for one file type (its registered icon and every cached file of that extension, as
+ * SHChangeNotify(SHCNE_ASSOCCHANGED) scoped to the changed type) or for one item (SHCNE_UPDATEITEM: a shortcut or a
+ * folder's desktop.ini edited); nothing else is extracted again. ext with or without its dot. */
+void du_file_icons_invalidate_type(const char *ext);
+void du_file_icons_invalidate_path(const char *path);
 void du_file_icons_stop(void);                               /* joins the worker, empties the cache */
 unsigned du_file_icons_generation(void);                     /* changes when results were published */
 /* deskicons (ShellIconCache): the persistent cache, extraction off the UI thread and the late log. */

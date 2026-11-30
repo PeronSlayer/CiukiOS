@@ -148,6 +148,7 @@ static void desktop_line_up(struct desktop *);
 /* fx-19 selection and drag session (defined after the icon painter). */
 static int drop_lit(const struct desktop *d, int k);
 static void dnd_commit(struct desktop *d, unsigned effect);
+static void dnd_finish(struct desktop *d, unsigned performed);   /* fx-explorerperf round 3 */
 static void draw_band(struct desktop *d, struct desk_box clip);
 static void draw_drag_image(struct desktop *d, struct desk_box clip);
 static int selection_sync(struct desktop *d);
@@ -4815,6 +4816,7 @@ static void dnd_free(struct desktop *d)
     free(g->paths); free(g->types); free(g->items); g->items=NULL;
     g->paths = NULL; g->types = NULL; g->count = 0;
     g->loading=0; g->saving=0; g->released=0;
+    g->retry_ns=0; g->promised=0;   /* fx-explorerperf round 3 */
 }
 /* Which object is under the pointer and what a drop there would do. */
 static void dnd_evaluate(struct desktop *d)
@@ -4973,6 +4975,9 @@ static void dnd_start(struct desktop *d,int32_t origin_x,int32_t origin_y)
     g->source_allowed = volume_optical(d, g->source_volume) ? FM_EFFECT_COPY | FM_EFFECT_LINK : FM_EFFECTS;
     for (unsigned i=0;i<g->count;i++) if (g->types[i]=='S') g->source_allowed &= FM_EFFECT_LINK;
     for (unsigned i=0;i<g->count;i++) if (rb_stored_path(g->paths[i])) g->source_allowed &= FM_EFFECT_MOVE;
+    /* fx-explorerperf round 3: items copied out of a compressed folder are copies (KB 306531: a file taken out of a
+     * compressed folder is uncompressed); the read-only folder offers no move */
+    if (g->promised) g->source_allowed &= FM_EFFECT_COPY;
     tooltip_hide(d);
     dnd_evaluate(d); dnd_image_damage(d); desk_cursor_update(d);
 }
@@ -4985,12 +4990,18 @@ int desk_shell_drag_begin(struct desktop *d, int client, unsigned button, unsign
     if (d->wake) {
         g->source=client; g->source_pid=d->clients[client].pid; g->button=button==2 ? CIUKI_BUTTON_RIGHT : CIUKI_BUTTON_LEFT;
         g->source_window_id=d->clients[client].window_id;
-        g->start_x=d->mouse_x; g->start_y=d->mouse_y;
+        g->start_x=d->mouse_x; g->start_y=d->mouse_y; g->expected=count;
         int r=desk_folder_drag_begin_async(d,client,button,count);
         if (!r) g->loading=1;
         return r;
     }
     int r = desk_folder_drag_load(d, &g->paths, &g->types, &g->count);
+    if (r == -EINPROGRESS) {   /* fx-explorerperf round 3: read again until the source's copies are ready */
+        g->source=client; g->source_pid=d->clients[client].pid; g->button=button==2 ? CIUKI_BUTTON_RIGHT : CIUKI_BUTTON_LEFT;
+        g->source_window_id=d->clients[client].window_id; g->start_x=d->mouse_x; g->start_y=d->mouse_y; g->expected=count;
+        g->loading=1; g->promised=1; g->retry_ns=d->now_ns+DESK_DRAG_RETRY_NS;
+        return 0;
+    }
     if (!r && g->count != count) r = -EINVAL;
     if (!r) {
         g->items=calloc(g->count,sizeof(*g->items)); if (g->count && !g->items) r=-ENOMEM;
@@ -5059,6 +5070,14 @@ void desk_shell_drag_ready(struct desktop *d,int error,char **paths,char *types,
     int valid=g->loading && ((d->buttons&held) || g->released) && !d->power.state && !g->active;
     if (g->source>=0) valid=valid && g->source<DESK_CLIENTS && d->clients[g->source].window &&
         d->clients[g->source].pid==g->source_pid && d->clients[g->source].window_id==g->source_window_id;
+    if (error==-EINPROGRESS && valid) {
+        /* fx-explorerperf round 3: the source's copies are still being extracted (its data object is a promise):
+         * the drag stays loading, a release is remembered, and the object is read again */
+        for (unsigned i=0;i<count;i++) free(paths[i]);
+        free(paths); free(types); free(items);
+        g->promised=1; g->retry_ns=d->now_ns+DESK_DRAG_RETRY_NS;
+        return;
+    }
     if (error || !valid) {
         for (unsigned i=0;i<count;i++) free(paths[i]);
         free(paths); free(types); free(items);
@@ -5072,7 +5091,14 @@ void desk_shell_drag_ready(struct desktop *d,int error,char **paths,char *types,
         int32_t mx=d->mouse_x, my=d->mouse_y;
         d->mouse_x=g->release_x; d->mouse_y=g->release_y;
         g->loading=0; g->released=0; dnd_start(d,g->start_x,g->start_y);
-        if (g->kind==SH_DROP_FILES || g->kind==SH_DROP_APP || g->kind==SH_DROP_TASK) desk_shell_drag_cancel(d);
+        if (g->kind==SH_DROP_FILES && g->promised && g->target>=0 && files_target(d,g->target) && (g->source_allowed&FM_EFFECT_COPY)) {
+            /* fx-explorerperf round 3: dropped on a Files window while the copies were extracted: a copy there (the
+             * target checks the point itself, files_drag_drop), as the drop would have been with the items ready */
+            struct desk_box b=desk_content(&d->clients[g->target]);
+            uint32_t w[4]={g->serial,(uint32_t)(d->mouse_x-b.x),(uint32_t)(d->mouse_y-b.y),FM_EFFECT_COPY};
+            dnd_send(d,g->target,DESK_DRAG_DROP,20,w,4); dnd_finish(d,FM_EFFECT_COPY);
+        }
+        else if (g->kind==SH_DROP_FILES || g->kind==SH_DROP_APP || g->kind==SH_DROP_TASK) desk_shell_drag_cancel(d);
         else dnd_commit(d,g->effect);
         d->mouse_x=mx; d->mouse_y=my; desk_cursor_update(d);
         return;
@@ -5253,9 +5279,32 @@ static void dnd_key(struct desktop *d)
     unsigned keys = dnd_keys(d);
     if (keys != g->keys) { dnd_evaluate(d); desk_cursor_update(d); }
 }
+/* fx-explorerperf round 3: the promise is read again (on the folder worker when there is one). */
+static void dnd_retry(struct desktop *d)
+{
+    struct sh_dnd *g = &d->sh.dnd;
+    if (!g->loading || !g->retry_ns || d->now_ns < g->retry_ns) return;
+    g->retry_ns = 0;
+    if (g->source < 0 || g->source >= DESK_CLIENTS || !d->clients[g->source].window || d->clients[g->source].pid != g->source_pid ||
+        d->clients[g->source].window_id != g->source_window_id) { dnd_free(d); return; }
+    if (d->wake) {
+        int r = desk_folder_drag_begin_async(d, g->source, g->button == CIUKI_BUTTON_RIGHT ? 2u : 1u, g->expected);
+        if (r == -EBUSY) g->retry_ns = d->now_ns + DESK_DRAG_RETRY_NS;   /* the folder worker is busy: next time */
+        else if (r) dnd_free(d);
+        return;
+    }
+    char **paths = NULL; char *types = NULL; unsigned count = 0; struct desk_file_item *items = NULL;
+    int r = desk_folder_drag_load(d, &paths, &types, &count);
+    if (!r && count != g->expected) r = -EINVAL;
+    if (!r) { items = calloc(count, sizeof(*items)); if (count && !items) r = -ENOMEM; }
+    for (unsigned i = 0; !r && i < count; i++) r = desk_folder_capture_path(d, paths[i], &items[i]);
+    desk_shell_drag_ready(d, r, paths, types, items, count);
+}
+uint64_t desk_shell_drag_retry_deadline(const struct desktop *d) { return d->sh.dnd.loading ? d->sh.dnd.retry_ns : 0; }
 static void dnd_tick(struct desktop *d)
 {
     struct sh_dnd *g = &d->sh.dnd;
+    dnd_retry(d);
     if (!g->active || g->menu) return;
     if (g->start_hover_ns && d->now_ns-g->start_hover_ns>=500000000ull && !d->menu_open) {
         g->opened_start=1;desk_menu_open(d,SH_MENU_START,0,0);dnd_evaluate(d);
@@ -7029,7 +7078,10 @@ int desk_shell_button(struct desktop *d, int button, int down)
          * still a drop: it is made at this point when the items arrive (it used to cancel the drag). A
          * release over a window ends the drag as before (the source's own window in most cases). */
         if (!down && (unsigned)button==d->sh.dnd.button) {
-            if (button==CIUKI_BUTTON_LEFT && d->sh.dnd.source>=0 && desk_hit(d,d->mouse_x,d->mouse_y)<0 && !d->sh.levels) { d->sh.dnd.released=1; d->sh.dnd.release_x=d->mouse_x; d->sh.dnd.release_y=d->mouse_y; }
+            int over=desk_hit(d,d->mouse_x,d->mouse_y);
+            /* fx-explorerperf round 3: while a promise is read again, a release over another Files window is a drop too */
+            int window_drop=d->sh.dnd.promised && over>=0 && over!=d->sh.dnd.source && files_target(d,over);
+            if (button==CIUKI_BUTTON_LEFT && d->sh.dnd.source>=0 && (over<0 || window_drop) && !d->sh.levels) { d->sh.dnd.released=1; d->sh.dnd.release_x=d->mouse_x; d->sh.dnd.release_y=d->mouse_y; }
             else desk_shell_drag_cancel(d);
         }
         return down; /* retain source release routing; ignore new presses */

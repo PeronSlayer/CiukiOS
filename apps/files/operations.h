@@ -69,6 +69,7 @@ int fm_registry_root_enum(uint32_t root, const char *key, unsigned index, char *
 struct fm_convert_compat { unsigned version,found,incomplete; int blocked; char text[1024]; };
 int fm_convert_compatibility(const struct fm_vfs *,unsigned drive,struct fm_convert_compat *);
 void fm_registered_types(struct fm_entry *, unsigned);
+uint64_t fm_association_changes(void);   /* fx-explorerperf round 2: registrations seen to change (types refreshed) */
 /* fx-explorer: any further action of a type (HKCR\<ProgID>\shell\<verb>),
  * as Windows 98's Edit File Type dialog adds, edits and removes them. */
 #define FM_VERBS 12

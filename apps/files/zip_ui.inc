@@ -63,11 +63,14 @@ static void zip_open_folder(struct files_app *a,const char *path)
 static int ns_zip_claims(void *ctx,const char *path,int *augment)
 {
     struct files_app *a=ctx; *augment=0;
-    return a->zip_list && !strncmp(path,"zip:/",5) && strchr(path+4,'|');
+    return (a->zip_list || a->zip_list_ex) && !strncmp(path,"zip:/",5) && strchr(path+4,'|');
 }
 static int ns_zip_list(void *ctx,const char *path,const struct fm_vfs *fs,fm_shell_emit emit,void *out)
 {
     (void)fs; struct files_app *a=ctx;
+    /* fx-explorerperf: on the UI thread (zip_adopt) only the kept index answers */
+    if (a->zip_list_ex) return a->zip_list_ex(path,emit,out,a->zip_memory ? FILES_ZIP_MEMORY : 0u,&a->zip_stats);
+    if (a->zip_memory) return -EWOULDBLOCK;
     return a->zip_list ? a->zip_list(path,emit,out) : -ENOTSUP;
 }
 static int ns_zip_parent(void *ctx,const char *path,char out[FM_PATH])
@@ -117,7 +120,7 @@ static int zip_cancelled(void *ctx)
 }
 static void *zip_extract_thread(void *ctx)
 {
-    struct files_zip_job *j=ctx; const struct files_zip_progress progress={j,zip_update,zip_cancelled};
+    struct files_zip_job *j=ctx; const struct files_zip_progress progress={j,zip_update,zip_cancelled,NULL};
     uint64_t started=job_now();
     int error=j->extract(&j->fs,j->source,j->destination,&progress);
     uint64_t ms=(job_now()-started)/1000000ull;

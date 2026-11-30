@@ -911,10 +911,49 @@ void du_file_icons_invalidate(void)
     pthread_mutex_lock(&C.lock);
     uint64_t now=now_ns();
     for(unsigned k=0;k<C.count;k++) { C.entries[k]->stale=1; C.entries[k]->used=now; }
-    C.generation++;
+    C.generation++; C.stats.invalidations++;
     void (*wake)(void *)=C.wake;void *ctx=C.wake_ctx;
     pthread_mutex_unlock(&C.lock);
     if(wake)wake(ctx);
+}
+/* fx-explorerperf round 2: a scoped refresh. Files used to call du_file_icons_invalidate on every listing (to notice
+ * association edits), so every program icon of every visited folder was extracted again after each visit. Windows
+ * refreshes its icon cache when told that something changed (SHChangeNotify: SHCNE_ASSOCCHANGED for file types,
+ * SHCNE_UPDATEITEM / SHCNE_UPDATEIMAGE for one item; learn.microsoft.com, SHChangeNotify), not per folder shown.
+ * A changed subject file is still noticed by its modification time at its next lookup (the cache key's mtime). */
+static void invalidate_where(const char *ext, const char *path)
+{
+    if (ext) {
+        pthread_mutex_lock(&fi_type_lock);
+        for (unsigned k = 0; k < FI_TYPES; k++) if (fi_types[k].used && !strcasecmp(fi_types[k].ext, ext)) memset(&fi_types[k], 0, sizeof(fi_types[k]));
+        fi_type_epoch++;   /* a query in flight for this type answers the old registration: it is not kept */
+        pthread_mutex_unlock(&fi_type_lock);
+    }
+    pthread_mutex_lock(&C.lock);
+    uint64_t now = now_ns(); unsigned marked = 0;
+    for (unsigned k = 0; k < C.count; k++) {
+        struct fi_entry *e = C.entries[k];
+        if (e->key[0] != '/') continue;   /* "<file>|<index>" type keys change with the registration itself */
+        if (ext ? strcasecmp(extension(e->key), ext) : strcmp(e->key, path)) continue;
+        e->stale = 1; e->used = now; marked++;
+    }
+    C.stats.scoped++; C.stats.scoped_entries += marked;
+    if (marked || ext) C.generation++;   /* a type's rows show its icon again (its registered icon may have changed) */
+    void (*wake)(void *) = C.wake; void *ctx = C.wake_ctx;
+    pthread_mutex_unlock(&C.lock);
+    if ((marked || ext) && wake) wake(ctx);
+}
+void du_file_icons_invalidate_type(const char *ext)
+{
+    if (!ext) return;
+    if (*ext == '.') ext++;
+    if (!*ext || strlen(ext) >= sizeof(fi_types[0].ext)) { du_file_icons_invalidate(); return; }   /* no slot could name it: all */
+    invalidate_where(ext, NULL);
+}
+void du_file_icons_invalidate_path(const char *path)
+{
+    if (!path || path[0] != '/') return;
+    invalidate_where(NULL, path);   /* the key a lookup used: the item's path as its owner names it */
 }
 
 unsigned du_file_icons_generation(void)

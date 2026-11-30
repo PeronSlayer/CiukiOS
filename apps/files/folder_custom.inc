@@ -190,8 +190,18 @@ static struct files_background *fc_background(const struct fm_vfs *fs, const cha
     return b;
 }
 /* Publication: the list draws the published folder's background. */
+/* fx-explorerperf round 3: every listing publishes the folder's background (desktop.ini), also an unchanged one; the
+ * list is repainted only when it changed (a revalidated 4,000-row folder repainted its whole list for nothing). */
+static int background_same(const struct files_background *x, const struct files_background *y)
+{
+    if (!x || !y) return x == y;
+    return x->width == y->width && x->height == y->height && x->text_set == y->text_set && x->text == y->text &&
+           (!x->pixels) == (!y->pixels) && (!x->pixels || !memcmp(x->pixels, y->pixels, (size_t)x->width * (size_t)x->height * 4u));
+}
 static void background_publish(struct files_app *a, struct files_background *b)
 {
+    /* the same picture: the one shown stays (the list widget keeps its data pointer: nothing to repaint) */
+    if (background_same(a->background, b)) { background_free(b); return; }
     background_free(a->background); a->background=b;
     W(a,W_LIST)->data=b ? &b->view : NULL;
     du_invalidate(a->ui,W(a,W_LIST)->box);
@@ -228,7 +238,7 @@ static int customize_write(struct files_app *a, const char *folder, const char *
         uint32_t keep=meta.attributes&(CIUKI_ATTR_HIDDEN|CIUKI_ATTR_ARCHIVE);
         e=a->set_attributes(folder,keep|(empty ? 0u : CIUKI_ATTR_READONLY));
     }
-    if (!e) du_file_icons_invalidate();
+    if (!e) du_file_icons_invalidate_path(folder);   /* fx-explorerperf round 2: this folder's icon only (SHCNE_UPDATEITEM) */
     return e;
 }
 static int customize_accept(struct du_ui *u, int button, void *ctx)
