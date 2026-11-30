@@ -1638,9 +1638,15 @@ int dosvm_fullscreen_enter(struct dosvm_key key)
     if ((e=display_fullscreen_checkpoint("guest-grant",0))) goto rollback;
     if (fullscreen_power) { e=-EBUSY; goto rollback; }
     if ((e=map_aperture(v,true))) { map_aperture(v,false); goto rollback; }
-    dosvm_input_release(v,DOSVM_RELEASE_FULLSCREEN);
     fullscreen_dirty=0; fullscreen_revoked=false; /* the load above is a full synchronisation */
+    /* fx-stuckfire r2: the window's keys and buttons end and the hook's
+     * input begins in one IRQ-exclusive step, with the physical shift state
+     * (a Shift, Ctrl or Alt still held: VKD, dosvm_input_shift_sync). */
+    uint32_t input_flags=irq_save();
+    dosvm_input_release(v,DOSVM_RELEASE_FULLSCREEN);
     fullscreen_owner=v; v->fullscreen=true;
+    dosvm_input_shift_sync(v);
+    irq_restore(input_flags);
     v->vbe_set_refused=false; /* fx-vbefull: the adapter takes this VM again */
     v->fullscreen_hotkey=false; /* fx-dosfull: the hotkey path marks its own entry */
     fullscreen_background=false;
@@ -1663,6 +1669,7 @@ int dosvm_fullscreen_enter(struct dosvm_key key)
         uint32_t owner_flags=irq_save();
         dosvm_input_release(v,DOSVM_RELEASE_FULLSCREEN);
         fullscreen_owner=0; v->fullscreen=false;
+        if (same_key(key,dosvm_focused_key())) dosvm_input_shift_sync(v);   /* fx-stuckfire r2 */
         irq_restore(owner_flags);
         map_aperture(v,false);
         goto rollback;
@@ -1850,7 +1857,11 @@ int dosvm_fullscreen_leave(struct dosvm_key key, bool background)
     uint32_t owner_flags=irq_save();
     dosvm_input_release(v,DOSVM_RELEASE_FULLSCREEN);
     fullscreen_owner=0; fullscreen_return=false;
+    /* fx-stuckfire r2: a VM whose window keeps the input gets the physical
+     * shift state (VKD); keys and buttons are not pressed again. */
+    if (same_key(key,dosvm_focused_key())) dosvm_input_shift_sync(v);
     irq_restore(owner_flags);
+    dosvm_input_audit_checkpoint(v,DOSVM_RELEASE_FULLSCREEN);   /* the record up to this return */
     desktop_next=0; desktop_pending=background && fullscreen_background ? 5 : 1;
     v->fullscreen_suspended=(fullscreen_park_timeout || capture_lost || (background && v->fullscreen_pause)) && dosvm_valid(key);
     /* Only a safely restored watchdog return is recoverable automatically.
@@ -2105,7 +2116,10 @@ bool dosvm_fullscreen_input(uint16_t type, uint16_t code, int32_t value)
     static uint16_t swallowed;
     if (type==INPUT_RESYNC) {
         left_alt=right_alt=left_ctrl=right_ctrl=false; swallowed=0;
-        if (fullscreen_owner) dosvm_input_release(fullscreen_owner,DOSVM_RELEASE_RESYNC);
+        if (fullscreen_owner) {
+            dosvm_input_release(fullscreen_owner,DOSVM_RELEASE_RESYNC);
+            dosvm_input_shift_sync(fullscreen_owner);   /* fx-stuckfire r2: it keeps the input */
+        }
         return false;
     }
     if (type==INPUT_KEY) {

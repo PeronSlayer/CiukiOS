@@ -3536,19 +3536,25 @@ bool dosvm_input_focus(struct dosvm_key key, bool focused)
     struct dosvm *v = dosvm_lookup(key);
     if (!v || !dosvm_valid(key)) return false;
     uint32_t flags = irq_save();
-    struct dosvm *previous = dosvm_lookup(input_focus);
+    struct dosvm *previous = dosvm_lookup(input_focus), *lost = 0;
     if (focused && previous && previous != v && dosvm_valid(input_focus)) {
         task_input_withdraw(previous->task);
         dosvm_input_release(previous, DOSVM_RELEASE_FOCUS);
         previous->pointer_known = false;
         previous->mouse_captured = false;
         if (previous->fullscreen_pause && !previous->fullscreen) previous->fullscreen_suspended=true;
+        lost = previous;
     }
     v->window_input = true;
     bool resumed = focused && v->fullscreen_suspended;
     if (focused) {
         input_focus = key;
-        if (previous != v) { v->pointer_known = false; v->mouse_captured=false; }
+        if (previous != v) {
+            v->pointer_known = false; v->mouse_captured=false;
+            /* fx-stuckfire r2: the window input returns with the physical
+             * shift state (VKD); a full-screen VM got it from the hook. */
+            if (!dosvm_fullscreen_active(key)) dosvm_input_shift_sync(v);
+        }
         v->fullscreen_suspended=false;
     }
     else if (input_focus.id == key.id && input_focus.generation == key.generation) {
@@ -3557,12 +3563,15 @@ bool dosvm_input_focus(struct dosvm_key key, bool focused)
         v->pointer_known = false; input_focus = (struct dosvm_key){0};
         v->mouse_captured = false;
         if (v->fullscreen_pause && !v->fullscreen) v->fullscreen_suspended=true;
+        lost = v;
     }
     if (resumed) kwait_wake_all(&v->wake); /* fx-22: a parked VM blocks on it */
     if (previous && previous != v) dosvm_client_priority(previous);
     dosvm_client_priority(v);
     g_need_resched = true;
     irq_restore(flags);
+    /* fx-stuckfire r2: the session's input record up to this focus loss. */
+    if (lost) dosvm_input_audit_checkpoint(lost, DOSVM_RELEASE_FOCUS);
     return true;
 }
 struct dosvm_key dosvm_focused_key(void) { return input_focus; }
@@ -3608,6 +3617,9 @@ bool dosvm_input_event(struct dosvm_key key, const struct ciuki_input_event *e)
         irq_restore(flags);
         return true;
     }
+    /* fx-stuckfire r2: a re-synchronised modifier whose physical release
+     * the desktop kept ends before this later event. */
+    if (e->source) dosvm_input_shift_settle(v, e->sequence);
     switch (e->type) {
     case CIUKI_INPUT_KEY:
         ok = dosvm_kbd_event(v, e->code, e->value);
@@ -3647,6 +3659,7 @@ bool dosvm_input_event(struct dosvm_key key, const struct ciuki_input_event *e)
                          v->mouse.buttons & ~(1u << (e->code - 1))); break;
     case CIUKI_INPUT_RESYNC:
         dosvm_input_release(v, DOSVM_RELEASE_RESYNC);
+        dosvm_input_shift_sync(v);   /* fx-stuckfire r2: the VM keeps the input */
         v->mouse_captured = false; v->pointer_known = false; break;
     default: ok = false;
     }

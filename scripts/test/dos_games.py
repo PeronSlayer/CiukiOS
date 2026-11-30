@@ -1196,6 +1196,16 @@ def fetch(title, pin, root=ROOT, lead_pin=False):
     return {'id': title['id'], 'size': total, 'sha256': digest, 'path': str(target)}
 
 
+# fx-stuckfire r2 (lead decision 1): the DOS VM's input record
+# ([dosvm] input-audit, src/kernel/vm/dosvm_kbd.c, written at each focus loss,
+# full-screen return and at the end) fails a game case when a mouse-button
+# release was refused, a key break was dropped by a full keyboard, or a key or
+# button stayed held that the device no longer holds (a lost release).
+INPUT_AUDIT_FORBID = [
+    r'^\[dosvm\] input-audit vm=\d+ gen=\d+ at=\w+ part=mouse .* refused=(?!0/0/0 )',
+    r'^\[dosvm\] input-audit vm=\d+ gen=\d+ at=\w+ part=keyloss forced=\S+ dropped=(?!0/0/0 )',
+    r'^\[dosvm\] input-audit vm=\d+ gen=\d+ at=\w+ part=(?:mouse|keyloss) .* held_end=[1-9]',
+]
 GAME_HOLD = 0.2   # seconds a game key stays down (acceptance KEY_HOLD is 0.06)
 GAME_PAUSE = 1    # seconds after each game key
 MAX_WAIT = 120    # one timed pause with no key
@@ -1224,7 +1234,7 @@ def acceptance_case(title, role='single', mode=None):
         base['devices'] = {'network': 'i82559er'}
     fail = [r'^\[dosvm\] create refused ', r'^\[launch\] name=dosbox pid=\d+ error=',
             r'^\[dosvm\] fullscreen_(?:refused|transport_fault) vm=\d+ ',
-            r'^\[dosvm\] lifecycle stage=stop vm=\d+ generation=\d+ reason=[234] ']
+            r'^\[dosvm\] lifecycle stage=stop vm=\d+ generation=\d+ reason=[234] ', *INPUT_AUDIT_FORBID]
     if mode is not None:
         video_mode({'title': ident, 'role': role, 'video_mode': mode})
         base['id'] += '-svga-%dx%d' % tuple(mode)

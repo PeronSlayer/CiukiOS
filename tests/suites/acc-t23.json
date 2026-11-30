@@ -982,6 +982,11 @@
     ]
    },
    "title": "DOS games from the Games menu (DOOM, Wolfenstein 3-D, Warcraft II demo, Duke Nukem 3D shareware, Quake): full screen at the first graphics mode (window on QEMU's refusal), window, demo loop or gameplay, Alt+Enter, exit; window performance counters",
+   "forbid": [
+    "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=mouse .* refused=(?!0/0/0 )",
+    "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=keyloss forced=\\S+ dropped=(?!0/0/0 )",
+    "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=(?:mouse|keyloss) .* held_end=[1-9]"
+   ],
    "steps": [
     {
      "template": "boot",
@@ -3833,7 +3838,10 @@
     "^\\[dosvm\\] create refused ",
     "^\\[launch\\] name=dosbox pid=\\d+ error=",
     "^\\[dosvm\\] fullscreen_(?:refused|transport_fault) vm=\\d+ ",
-    "^\\[dosvm\\] lifecycle stage=stop vm=\\d+ generation=\\d+ reason=[234] "
+    "^\\[dosvm\\] lifecycle stage=stop vm=\\d+ generation=\\d+ reason=[234] ",
+    "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=mouse .* refused=(?!0/0/0 )",
+    "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=keyloss forced=\\S+ dropped=(?!0/0/0 )",
+    "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=(?:mouse|keyloss) .* held_end=[1-9]"
    ],
    "steps": [
     {
@@ -4075,7 +4083,10 @@
     "^\\[dosvm\\] create refused ",
     "^\\[launch\\] name=dosbox pid=\\d+ error=",
     "^\\[dosvm\\] fullscreen_(?:refused|transport_fault) vm=\\d+ ",
-    "^\\[dosvm\\] lifecycle stage=stop vm=\\d+ generation=\\d+ reason=[234] "
+    "^\\[dosvm\\] lifecycle stage=stop vm=\\d+ generation=\\d+ reason=[234] ",
+    "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=mouse .* refused=(?!0/0/0 )",
+    "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=keyloss forced=\\S+ dropped=(?!0/0/0 )",
+    "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=(?:mouse|keyloss) .* held_end=[1-9]"
    ],
    "steps": [
     {
@@ -4304,7 +4315,10 @@
     "^\\[dosvm\\] create refused ",
     "^\\[launch\\] name=dosbox pid=\\d+ error=",
     "^\\[dosvm\\] fullscreen_(?:refused|transport_fault) vm=\\d+ ",
-    "^\\[dosvm\\] lifecycle stage=stop vm=\\d+ generation=\\d+ reason=[234] "
+    "^\\[dosvm\\] lifecycle stage=stop vm=\\d+ generation=\\d+ reason=[234] ",
+    "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=mouse .* refused=(?!0/0/0 )",
+    "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=keyloss forced=\\S+ dropped=(?!0/0/0 )",
+    "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=(?:mouse|keyloss) .* held_end=[1-9]"
    ],
    "steps": [
     {
@@ -4577,7 +4591,10 @@
     "^\\[dosvm\\] create refused ",
     "^\\[launch\\] name=dosbox pid=\\d+ error=",
     "^\\[dosvm\\] fullscreen_(?:refused|transport_fault) vm=\\d+ ",
-    "^\\[dosvm\\] lifecycle stage=stop vm=\\d+ generation=\\d+ reason=[234] "
+    "^\\[dosvm\\] lifecycle stage=stop vm=\\d+ generation=\\d+ reason=[234] ",
+    "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=mouse .* refused=(?!0/0/0 )",
+    "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=keyloss forced=\\S+ dropped=(?!0/0/0 )",
+    "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=(?:mouse|keyloss) .* held_end=[1-9]"
    ],
    "steps": [
     {
@@ -4862,7 +4879,10 @@
     "^\\[dosvm\\] create refused ",
     "^\\[launch\\] name=dosbox pid=\\d+ error=",
     "^\\[dosvm\\] fullscreen_(?:refused|transport_fault) vm=\\d+ ",
-    "^\\[dosvm\\] lifecycle stage=stop vm=\\d+ generation=\\d+ reason=[234] "
+    "^\\[dosvm\\] lifecycle stage=stop vm=\\d+ generation=\\d+ reason=[234] ",
+    "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=mouse .* refused=(?!0/0/0 )",
+    "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=keyloss forced=\\S+ dropped=(?!0/0/0 )",
+    "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=(?:mouse|keyloss) .* held_end=[1-9]"
    ],
    "steps": [
     {
@@ -5111,7 +5131,10 @@
     "^\\[dosvm\\] create refused ",
     "^\\[launch\\] name=dosbox pid=\\d+ error=",
     "^\\[dosvm\\] fullscreen_(?:refused|transport_fault) vm=\\d+ ",
-    "^\\[dosvm\\] lifecycle stage=stop vm=\\d+ generation=\\d+ reason=[234] "
+    "^\\[dosvm\\] lifecycle stage=stop vm=\\d+ generation=\\d+ reason=[234] ",
+    "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=mouse .* refused=(?!0/0/0 )",
+    "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=keyloss forced=\\S+ dropped=(?!0/0/0 )",
+    "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=(?:mouse|keyloss) .* held_end=[1-9]"
    ],
    "steps": [
     {
@@ -5416,7 +5439,10 @@
     "^\\[dosvm\\] create refused ",
     "^\\[launch\\] name=dosbox pid=\\d+ error=",
     "^\\[dosvm\\] fullscreen_(?:refused|transport_fault) vm=\\d+ ",
-    "^\\[dosvm\\] lifecycle stage=stop vm=\\d+ generation=\\d+ reason=[234] "
+    "^\\[dosvm\\] lifecycle stage=stop vm=\\d+ generation=\\d+ reason=[234] ",
+    "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=mouse .* refused=(?!0/0/0 )",
+    "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=keyloss forced=\\S+ dropped=(?!0/0/0 )",
+    "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=(?:mouse|keyloss) .* held_end=[1-9]"
    ],
    "steps": [
     {
@@ -5658,7 +5684,10 @@
     "^\\[dosvm\\] create refused ",
     "^\\[launch\\] name=dosbox pid=\\d+ error=",
     "^\\[dosvm\\] fullscreen_(?:refused|transport_fault) vm=\\d+ ",
-    "^\\[dosvm\\] lifecycle stage=stop vm=\\d+ generation=\\d+ reason=[234] "
+    "^\\[dosvm\\] lifecycle stage=stop vm=\\d+ generation=\\d+ reason=[234] ",
+    "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=mouse .* refused=(?!0/0/0 )",
+    "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=keyloss forced=\\S+ dropped=(?!0/0/0 )",
+    "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=(?:mouse|keyloss) .* held_end=[1-9]"
    ],
    "steps": [
     {
@@ -5919,7 +5948,10 @@
     "^\\[dosvm\\] create refused ",
     "^\\[launch\\] name=dosbox pid=\\d+ error=",
     "^\\[dosvm\\] fullscreen_(?:refused|transport_fault) vm=\\d+ ",
-    "^\\[dosvm\\] lifecycle stage=stop vm=\\d+ generation=\\d+ reason=[234] "
+    "^\\[dosvm\\] lifecycle stage=stop vm=\\d+ generation=\\d+ reason=[234] ",
+    "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=mouse .* refused=(?!0/0/0 )",
+    "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=keyloss forced=\\S+ dropped=(?!0/0/0 )",
+    "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=(?:mouse|keyloss) .* held_end=[1-9]"
    ],
    "steps": [
     {
@@ -6207,7 +6239,10 @@
     "^\\[dosvm\\] create refused ",
     "^\\[launch\\] name=dosbox pid=\\d+ error=",
     "^\\[dosvm\\] fullscreen_(?:refused|transport_fault) vm=\\d+ ",
-    "^\\[dosvm\\] lifecycle stage=stop vm=\\d+ generation=\\d+ reason=[234] "
+    "^\\[dosvm\\] lifecycle stage=stop vm=\\d+ generation=\\d+ reason=[234] ",
+    "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=mouse .* refused=(?!0/0/0 )",
+    "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=keyloss forced=\\S+ dropped=(?!0/0/0 )",
+    "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=(?:mouse|keyloss) .* held_end=[1-9]"
    ],
    "steps": [
     {
@@ -6417,7 +6452,10 @@
     "^\\[dosvm\\] create refused ",
     "^\\[launch\\] name=dosbox pid=\\d+ error=",
     "^\\[dosvm\\] fullscreen_(?:refused|transport_fault) vm=\\d+ ",
-    "^\\[dosvm\\] lifecycle stage=stop vm=\\d+ generation=\\d+ reason=[234] "
+    "^\\[dosvm\\] lifecycle stage=stop vm=\\d+ generation=\\d+ reason=[234] ",
+    "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=mouse .* refused=(?!0/0/0 )",
+    "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=keyloss forced=\\S+ dropped=(?!0/0/0 )",
+    "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=(?:mouse|keyloss) .* held_end=[1-9]"
    ],
    "steps": [
     {
@@ -6730,7 +6768,10 @@
     "^\\[dosvm\\] create refused ",
     "^\\[launch\\] name=dosbox pid=\\d+ error=",
     "^\\[dosvm\\] fullscreen_(?:refused|transport_fault) vm=\\d+ ",
-    "^\\[dosvm\\] lifecycle stage=stop vm=\\d+ generation=\\d+ reason=[234] "
+    "^\\[dosvm\\] lifecycle stage=stop vm=\\d+ generation=\\d+ reason=[234] ",
+    "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=mouse .* refused=(?!0/0/0 )",
+    "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=keyloss forced=\\S+ dropped=(?!0/0/0 )",
+    "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=(?:mouse|keyloss) .* held_end=[1-9]"
    ],
    "steps": [
     {
@@ -7220,7 +7261,10 @@
     "^\\[dosvm\\] create refused ",
     "^\\[launch\\] name=dosbox pid=\\d+ error=",
     "^\\[dosvm\\] fullscreen_(?:refused|transport_fault) vm=\\d+ ",
-    "^\\[dosvm\\] lifecycle stage=stop vm=\\d+ generation=\\d+ reason=[234] "
+    "^\\[dosvm\\] lifecycle stage=stop vm=\\d+ generation=\\d+ reason=[234] ",
+    "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=mouse .* refused=(?!0/0/0 )",
+    "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=keyloss forced=\\S+ dropped=(?!0/0/0 )",
+    "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=(?:mouse|keyloss) .* held_end=[1-9]"
    ],
    "steps": [
     {
@@ -7473,7 +7517,10 @@
     "^\\[dosvm\\] create refused ",
     "^\\[launch\\] name=dosbox pid=\\d+ error=",
     "^\\[dosvm\\] fullscreen_(?:refused|transport_fault) vm=\\d+ ",
-    "^\\[dosvm\\] lifecycle stage=stop vm=\\d+ generation=\\d+ reason=[234] "
+    "^\\[dosvm\\] lifecycle stage=stop vm=\\d+ generation=\\d+ reason=[234] ",
+    "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=mouse .* refused=(?!0/0/0 )",
+    "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=keyloss forced=\\S+ dropped=(?!0/0/0 )",
+    "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=(?:mouse|keyloss) .* held_end=[1-9]"
    ],
    "steps": [
     {
@@ -7800,7 +7847,10 @@
     "^\\[dosvm\\] create refused ",
     "^\\[launch\\] name=dosbox pid=\\d+ error=",
     "^\\[dosvm\\] fullscreen_(?:refused|transport_fault) vm=\\d+ ",
-    "^\\[dosvm\\] lifecycle stage=stop vm=\\d+ generation=\\d+ reason=[234] "
+    "^\\[dosvm\\] lifecycle stage=stop vm=\\d+ generation=\\d+ reason=[234] ",
+    "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=mouse .* refused=(?!0/0/0 )",
+    "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=keyloss forced=\\S+ dropped=(?!0/0/0 )",
+    "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=(?:mouse|keyloss) .* held_end=[1-9]"
    ],
    "steps": [
     {
@@ -8254,7 +8304,10 @@
     "^\\[dosvm\\] create refused ",
     "^\\[launch\\] name=dosbox pid=\\d+ error=",
     "^\\[dosvm\\] fullscreen_(?:refused|transport_fault) vm=\\d+ ",
-    "^\\[dosvm\\] lifecycle stage=stop vm=\\d+ generation=\\d+ reason=[234] "
+    "^\\[dosvm\\] lifecycle stage=stop vm=\\d+ generation=\\d+ reason=[234] ",
+    "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=mouse .* refused=(?!0/0/0 )",
+    "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=keyloss forced=\\S+ dropped=(?!0/0/0 )",
+    "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=(?:mouse|keyloss) .* held_end=[1-9]"
    ],
    "steps": [
     {
@@ -8565,7 +8618,10 @@
     "^\\[dosvm\\] create refused ",
     "^\\[launch\\] name=dosbox pid=\\d+ error=",
     "^\\[dosvm\\] fullscreen_(?:refused|transport_fault) vm=\\d+ ",
-    "^\\[dosvm\\] lifecycle stage=stop vm=\\d+ generation=\\d+ reason=[234] "
+    "^\\[dosvm\\] lifecycle stage=stop vm=\\d+ generation=\\d+ reason=[234] ",
+    "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=mouse .* refused=(?!0/0/0 )",
+    "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=keyloss forced=\\S+ dropped=(?!0/0/0 )",
+    "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=(?:mouse|keyloss) .* held_end=[1-9]"
    ],
    "steps": [
     {
@@ -8814,7 +8870,10 @@
     "^\\[dosvm\\] create refused ",
     "^\\[launch\\] name=dosbox pid=\\d+ error=",
     "^\\[dosvm\\] fullscreen_(?:refused|transport_fault) vm=\\d+ ",
-    "^\\[dosvm\\] lifecycle stage=stop vm=\\d+ generation=\\d+ reason=[234] "
+    "^\\[dosvm\\] lifecycle stage=stop vm=\\d+ generation=\\d+ reason=[234] ",
+    "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=mouse .* refused=(?!0/0/0 )",
+    "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=keyloss forced=\\S+ dropped=(?!0/0/0 )",
+    "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=(?:mouse|keyloss) .* held_end=[1-9]"
    ],
    "steps": [
     {
@@ -9152,7 +9211,10 @@
     "^\\[dosvm\\] create refused ",
     "^\\[launch\\] name=dosbox pid=\\d+ error=",
     "^\\[dosvm\\] fullscreen_(?:refused|transport_fault) vm=\\d+ ",
-    "^\\[dosvm\\] lifecycle stage=stop vm=\\d+ generation=\\d+ reason=[234] "
+    "^\\[dosvm\\] lifecycle stage=stop vm=\\d+ generation=\\d+ reason=[234] ",
+    "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=mouse .* refused=(?!0/0/0 )",
+    "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=keyloss forced=\\S+ dropped=(?!0/0/0 )",
+    "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=(?:mouse|keyloss) .* held_end=[1-9]"
    ],
    "steps": [
     {
@@ -9626,7 +9688,10 @@
     "^\\[dosvm\\] create refused ",
     "^\\[launch\\] name=dosbox pid=\\d+ error=",
     "^\\[dosvm\\] fullscreen_(?:refused|transport_fault) vm=\\d+ ",
-    "^\\[dosvm\\] lifecycle stage=stop vm=\\d+ generation=\\d+ reason=[234] "
+    "^\\[dosvm\\] lifecycle stage=stop vm=\\d+ generation=\\d+ reason=[234] ",
+    "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=mouse .* refused=(?!0/0/0 )",
+    "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=keyloss forced=\\S+ dropped=(?!0/0/0 )",
+    "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=(?:mouse|keyloss) .* held_end=[1-9]"
    ],
    "steps": [
     {
@@ -10044,7 +10109,10 @@
       "^\\[dosvm\\] create refused ",
       "^\\[launch\\] name=dosbox pid=\\d+ error=",
       "^\\[dosvm\\] fullscreen_(?:refused|transport_fault) vm=\\d+ ",
-      "^\\[dosvm\\] lifecycle stage=stop vm=\\d+ generation=\\d+ reason=[234] "
+      "^\\[dosvm\\] lifecycle stage=stop vm=\\d+ generation=\\d+ reason=[234] ",
+      "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=mouse .* refused=(?!0/0/0 )",
+      "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=keyloss forced=\\S+ dropped=(?!0/0/0 )",
+      "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=(?:mouse|keyloss) .* held_end=[1-9]"
      ],
      "steps": [
       {
@@ -10303,7 +10371,10 @@
       "^\\[dosvm\\] create refused ",
       "^\\[launch\\] name=dosbox pid=\\d+ error=",
       "^\\[dosvm\\] fullscreen_(?:refused|transport_fault) vm=\\d+ ",
-      "^\\[dosvm\\] lifecycle stage=stop vm=\\d+ generation=\\d+ reason=[234] "
+      "^\\[dosvm\\] lifecycle stage=stop vm=\\d+ generation=\\d+ reason=[234] ",
+      "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=mouse .* refused=(?!0/0/0 )",
+      "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=keyloss forced=\\S+ dropped=(?!0/0/0 )",
+      "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=(?:mouse|keyloss) .* held_end=[1-9]"
      ],
      "steps": [
       {
@@ -10576,7 +10647,10 @@
       "^\\[dosvm\\] create refused ",
       "^\\[launch\\] name=dosbox pid=\\d+ error=",
       "^\\[dosvm\\] fullscreen_(?:refused|transport_fault) vm=\\d+ ",
-      "^\\[dosvm\\] lifecycle stage=stop vm=\\d+ generation=\\d+ reason=[234] "
+      "^\\[dosvm\\] lifecycle stage=stop vm=\\d+ generation=\\d+ reason=[234] ",
+      "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=mouse .* refused=(?!0/0/0 )",
+      "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=keyloss forced=\\S+ dropped=(?!0/0/0 )",
+      "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=(?:mouse|keyloss) .* held_end=[1-9]"
      ],
      "steps": [
       {
@@ -10822,7 +10896,10 @@
       "^\\[dosvm\\] create refused ",
       "^\\[launch\\] name=dosbox pid=\\d+ error=",
       "^\\[dosvm\\] fullscreen_(?:refused|transport_fault) vm=\\d+ ",
-      "^\\[dosvm\\] lifecycle stage=stop vm=\\d+ generation=\\d+ reason=[234] "
+      "^\\[dosvm\\] lifecycle stage=stop vm=\\d+ generation=\\d+ reason=[234] ",
+      "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=mouse .* refused=(?!0/0/0 )",
+      "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=keyloss forced=\\S+ dropped=(?!0/0/0 )",
+      "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=(?:mouse|keyloss) .* held_end=[1-9]"
      ],
      "steps": [
       {
@@ -11082,7 +11159,10 @@
       "^\\[dosvm\\] create refused ",
       "^\\[launch\\] name=dosbox pid=\\d+ error=",
       "^\\[dosvm\\] fullscreen_(?:refused|transport_fault) vm=\\d+ ",
-      "^\\[dosvm\\] lifecycle stage=stop vm=\\d+ generation=\\d+ reason=[234] "
+      "^\\[dosvm\\] lifecycle stage=stop vm=\\d+ generation=\\d+ reason=[234] ",
+      "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=mouse .* refused=(?!0/0/0 )",
+      "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=keyloss forced=\\S+ dropped=(?!0/0/0 )",
+      "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=(?:mouse|keyloss) .* held_end=[1-9]"
      ],
      "steps": [
       {
@@ -11384,7 +11464,10 @@
       "^\\[dosvm\\] create refused ",
       "^\\[launch\\] name=dosbox pid=\\d+ error=",
       "^\\[dosvm\\] fullscreen_(?:refused|transport_fault) vm=\\d+ ",
-      "^\\[dosvm\\] lifecycle stage=stop vm=\\d+ generation=\\d+ reason=[234] "
+      "^\\[dosvm\\] lifecycle stage=stop vm=\\d+ generation=\\d+ reason=[234] ",
+      "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=mouse .* refused=(?!0/0/0 )",
+      "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=keyloss forced=\\S+ dropped=(?!0/0/0 )",
+      "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=(?:mouse|keyloss) .* held_end=[1-9]"
      ],
      "steps": [
       {
@@ -11700,7 +11783,10 @@
       "^\\[dosvm\\] create refused ",
       "^\\[launch\\] name=dosbox pid=\\d+ error=",
       "^\\[dosvm\\] fullscreen_(?:refused|transport_fault) vm=\\d+ ",
-      "^\\[dosvm\\] lifecycle stage=stop vm=\\d+ generation=\\d+ reason=[234] "
+      "^\\[dosvm\\] lifecycle stage=stop vm=\\d+ generation=\\d+ reason=[234] ",
+      "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=mouse .* refused=(?!0/0/0 )",
+      "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=keyloss forced=\\S+ dropped=(?!0/0/0 )",
+      "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=(?:mouse|keyloss) .* held_end=[1-9]"
      ],
      "steps": [
       {
@@ -12022,7 +12108,10 @@
       "^\\[dosvm\\] create refused ",
       "^\\[launch\\] name=dosbox pid=\\d+ error=",
       "^\\[dosvm\\] fullscreen_(?:refused|transport_fault) vm=\\d+ ",
-      "^\\[dosvm\\] lifecycle stage=stop vm=\\d+ generation=\\d+ reason=[234] "
+      "^\\[dosvm\\] lifecycle stage=stop vm=\\d+ generation=\\d+ reason=[234] ",
+      "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=mouse .* refused=(?!0/0/0 )",
+      "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=keyloss forced=\\S+ dropped=(?!0/0/0 )",
+      "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=(?:mouse|keyloss) .* held_end=[1-9]"
      ],
      "steps": [
       {
@@ -12358,7 +12447,10 @@
       "^\\[dosvm\\] create refused ",
       "^\\[launch\\] name=dosbox pid=\\d+ error=",
       "^\\[dosvm\\] fullscreen_(?:refused|transport_fault) vm=\\d+ ",
-      "^\\[dosvm\\] lifecycle stage=stop vm=\\d+ generation=\\d+ reason=[234] "
+      "^\\[dosvm\\] lifecycle stage=stop vm=\\d+ generation=\\d+ reason=[234] ",
+      "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=mouse .* refused=(?!0/0/0 )",
+      "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=keyloss forced=\\S+ dropped=(?!0/0/0 )",
+      "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=(?:mouse|keyloss) .* held_end=[1-9]"
      ],
      "steps": [
       {
@@ -12617,7 +12709,10 @@
       "^\\[dosvm\\] create refused ",
       "^\\[launch\\] name=dosbox pid=\\d+ error=",
       "^\\[dosvm\\] fullscreen_(?:refused|transport_fault) vm=\\d+ ",
-      "^\\[dosvm\\] lifecycle stage=stop vm=\\d+ generation=\\d+ reason=[234] "
+      "^\\[dosvm\\] lifecycle stage=stop vm=\\d+ generation=\\d+ reason=[234] ",
+      "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=mouse .* refused=(?!0/0/0 )",
+      "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=keyloss forced=\\S+ dropped=(?!0/0/0 )",
+      "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=(?:mouse|keyloss) .* held_end=[1-9]"
      ],
      "steps": [
       {
@@ -12890,7 +12985,10 @@
       "^\\[dosvm\\] create refused ",
       "^\\[launch\\] name=dosbox pid=\\d+ error=",
       "^\\[dosvm\\] fullscreen_(?:refused|transport_fault) vm=\\d+ ",
-      "^\\[dosvm\\] lifecycle stage=stop vm=\\d+ generation=\\d+ reason=[234] "
+      "^\\[dosvm\\] lifecycle stage=stop vm=\\d+ generation=\\d+ reason=[234] ",
+      "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=mouse .* refused=(?!0/0/0 )",
+      "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=keyloss forced=\\S+ dropped=(?!0/0/0 )",
+      "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=(?:mouse|keyloss) .* held_end=[1-9]"
      ],
      "steps": [
       {
@@ -13168,7 +13266,10 @@
       "^\\[dosvm\\] create refused ",
       "^\\[launch\\] name=dosbox pid=\\d+ error=",
       "^\\[dosvm\\] fullscreen_(?:refused|transport_fault) vm=\\d+ ",
-      "^\\[dosvm\\] lifecycle stage=stop vm=\\d+ generation=\\d+ reason=[234] "
+      "^\\[dosvm\\] lifecycle stage=stop vm=\\d+ generation=\\d+ reason=[234] ",
+      "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=mouse .* refused=(?!0/0/0 )",
+      "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=keyloss forced=\\S+ dropped=(?!0/0/0 )",
+      "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=(?:mouse|keyloss) .* held_end=[1-9]"
      ],
      "steps": [
       {
@@ -13460,7 +13561,10 @@
       "^\\[dosvm\\] create refused ",
       "^\\[launch\\] name=dosbox pid=\\d+ error=",
       "^\\[dosvm\\] fullscreen_(?:refused|transport_fault) vm=\\d+ ",
-      "^\\[dosvm\\] lifecycle stage=stop vm=\\d+ generation=\\d+ reason=[234] "
+      "^\\[dosvm\\] lifecycle stage=stop vm=\\d+ generation=\\d+ reason=[234] ",
+      "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=mouse .* refused=(?!0/0/0 )",
+      "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=keyloss forced=\\S+ dropped=(?!0/0/0 )",
+      "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=(?:mouse|keyloss) .* held_end=[1-9]"
      ],
      "steps": [
       {
@@ -13765,7 +13869,10 @@
       "^\\[dosvm\\] create refused ",
       "^\\[launch\\] name=dosbox pid=\\d+ error=",
       "^\\[dosvm\\] fullscreen_(?:refused|transport_fault) vm=\\d+ ",
-      "^\\[dosvm\\] lifecycle stage=stop vm=\\d+ generation=\\d+ reason=[234] "
+      "^\\[dosvm\\] lifecycle stage=stop vm=\\d+ generation=\\d+ reason=[234] ",
+      "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=mouse .* refused=(?!0/0/0 )",
+      "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=keyloss forced=\\S+ dropped=(?!0/0/0 )",
+      "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=(?:mouse|keyloss) .* held_end=[1-9]"
      ],
      "steps": [
       {
@@ -14084,7 +14191,10 @@
       "^\\[dosvm\\] create refused ",
       "^\\[launch\\] name=dosbox pid=\\d+ error=",
       "^\\[dosvm\\] fullscreen_(?:refused|transport_fault) vm=\\d+ ",
-      "^\\[dosvm\\] lifecycle stage=stop vm=\\d+ generation=\\d+ reason=[234] "
+      "^\\[dosvm\\] lifecycle stage=stop vm=\\d+ generation=\\d+ reason=[234] ",
+      "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=mouse .* refused=(?!0/0/0 )",
+      "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=keyloss forced=\\S+ dropped=(?!0/0/0 )",
+      "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=(?:mouse|keyloss) .* held_end=[1-9]"
      ],
      "steps": [
       {
@@ -14311,7 +14421,10 @@
       "^\\[dosvm\\] create refused ",
       "^\\[launch\\] name=dosbox pid=\\d+ error=",
       "^\\[dosvm\\] fullscreen_(?:refused|transport_fault) vm=\\d+ ",
-      "^\\[dosvm\\] lifecycle stage=stop vm=\\d+ generation=\\d+ reason=[234] "
+      "^\\[dosvm\\] lifecycle stage=stop vm=\\d+ generation=\\d+ reason=[234] ",
+      "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=mouse .* refused=(?!0/0/0 )",
+      "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=keyloss forced=\\S+ dropped=(?!0/0/0 )",
+      "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=(?:mouse|keyloss) .* held_end=[1-9]"
      ],
      "steps": [
       {
@@ -14552,7 +14665,10 @@
       "^\\[dosvm\\] create refused ",
       "^\\[launch\\] name=dosbox pid=\\d+ error=",
       "^\\[dosvm\\] fullscreen_(?:refused|transport_fault) vm=\\d+ ",
-      "^\\[dosvm\\] lifecycle stage=stop vm=\\d+ generation=\\d+ reason=[234] "
+      "^\\[dosvm\\] lifecycle stage=stop vm=\\d+ generation=\\d+ reason=[234] ",
+      "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=mouse .* refused=(?!0/0/0 )",
+      "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=keyloss forced=\\S+ dropped=(?!0/0/0 )",
+      "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=(?:mouse|keyloss) .* held_end=[1-9]"
      ],
      "steps": [
       {
@@ -14878,7 +14994,10 @@
       "^\\[dosvm\\] create refused ",
       "^\\[launch\\] name=dosbox pid=\\d+ error=",
       "^\\[dosvm\\] fullscreen_(?:refused|transport_fault) vm=\\d+ ",
-      "^\\[dosvm\\] lifecycle stage=stop vm=\\d+ generation=\\d+ reason=[234] "
+      "^\\[dosvm\\] lifecycle stage=stop vm=\\d+ generation=\\d+ reason=[234] ",
+      "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=mouse .* refused=(?!0/0/0 )",
+      "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=keyloss forced=\\S+ dropped=(?!0/0/0 )",
+      "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=(?:mouse|keyloss) .* held_end=[1-9]"
      ],
      "steps": [
       {
@@ -15218,7 +15337,10 @@
       "^\\[dosvm\\] create refused ",
       "^\\[launch\\] name=dosbox pid=\\d+ error=",
       "^\\[dosvm\\] fullscreen_(?:refused|transport_fault) vm=\\d+ ",
-      "^\\[dosvm\\] lifecycle stage=stop vm=\\d+ generation=\\d+ reason=[234] "
+      "^\\[dosvm\\] lifecycle stage=stop vm=\\d+ generation=\\d+ reason=[234] ",
+      "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=mouse .* refused=(?!0/0/0 )",
+      "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=keyloss forced=\\S+ dropped=(?!0/0/0 )",
+      "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=(?:mouse|keyloss) .* held_end=[1-9]"
      ],
      "steps": [
       {
@@ -15543,7 +15665,10 @@
       "^\\[dosvm\\] create refused ",
       "^\\[launch\\] name=dosbox pid=\\d+ error=",
       "^\\[dosvm\\] fullscreen_(?:refused|transport_fault) vm=\\d+ ",
-      "^\\[dosvm\\] lifecycle stage=stop vm=\\d+ generation=\\d+ reason=[234] "
+      "^\\[dosvm\\] lifecycle stage=stop vm=\\d+ generation=\\d+ reason=[234] ",
+      "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=mouse .* refused=(?!0/0/0 )",
+      "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=keyloss forced=\\S+ dropped=(?!0/0/0 )",
+      "^\\[dosvm\\] input-audit vm=\\d+ gen=\\d+ at=\\w+ part=(?:mouse|keyloss) .* held_end=[1-9]"
      ],
      "steps": [
       {

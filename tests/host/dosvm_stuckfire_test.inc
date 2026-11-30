@@ -14,6 +14,39 @@ static struct ciuki_input_event stuckfire_relayed(uint32_t type, int32_t code, i
     return (struct ciuki_input_event){.type=type, .code=code, .value=value, .source=source,
         .sequence=source ? ++sequence : 0, .monotonic_ns=(uint64_t)g_ticks*1000000u + 1};
 }
+/* fx-stuckfire r2: the merged queue's physical state (drivers/i8042.c
+ * input_physical_snapshot in the kernel). Invalid unless a test sets it, so
+ * every other DOS VM test runs without re-synchronisation. */
+static struct input_physical stuckfire_physical;
+static bool stuckfire_physical_valid;
+bool input_physical_snapshot(struct input_physical *out)
+{
+    if (!stuckfire_physical_valid) return false;
+    *out = stuckfire_physical;
+    return true;
+}
+static void stuckfire_physical_key(unsigned code, bool down, uint32_t sequence)
+{
+    static const uint16_t codes[INPUT_SHIFT_KEYS] = INPUT_SHIFT_CODES;
+    if (down) stuckfire_physical.down[code >> 3] |= (uint8_t)(1u << (code & 7));
+    else {
+        stuckfire_physical.down[code >> 3] &= (uint8_t)~(1u << (code & 7));
+        for (unsigned i = 0; i < INPUT_SHIFT_KEYS; i++) if (codes[i] == code) stuckfire_physical.modifier_up[i] = sequence;
+    }
+    stuckfire_physical.sequence = sequence;
+    stuckfire_physical_valid = true;
+}
+static bool stuckfire_held(const struct dosvm *v, unsigned code)
+{ return v->kbd.held[code >> 3] & (1u << (code & 7)); }
+/* The bytes queued in the VM's 8042 from position `from` on. */
+static unsigned stuckfire_queued(const struct dosvm *v, unsigned from, uint8_t *out, unsigned max)
+{
+    unsigned n = 0;
+    for (unsigned i = from; i < v->kbd.count && n < max; i++) out[n++] = v->kbd.bytes[(v->kbd.head + i) % DOSVM_KBD_BYTES];
+    return n;
+}
+static uint8_t stuckfire_bda(struct dosvm *v)
+{ uint8_t b = 0; CHECK(!dosvm_read(v, 0x417, &b, 1)); return b; }
 static unsigned stuckfire_status(struct dosvm *v)
 { struct v86_frame f = vf(3, 0, 0, 0); CHECK(!dosvm_mouse_bios(v, &f)); return f.tf.ebx & 7; }
 static unsigned stuckfire_count(struct dosvm *v, unsigned fn, unsigned button)
@@ -316,6 +349,7 @@ static void test_stuckfire_return(void)
         if (stuckfire_return_case & 4) expected[m++] = 0x91;
         if (stuckfire_return_case & 2) expected[m++] = 0x9D;
         CHECK(n == m && !memcmp(bytes, expected, m));
+        CHECK(!dosvm_fullscreen_input(INPUT_RESYNC, 0, 0));   /* the hook's own Ctrl state, for later tests */
         struct ciuki_input_event pending; while (dosvm_fullscreen_desktop_event(&pending)) {}
         w = command_for(key.id, key.generation); CHECK(!finish_test_vm(&w, sizeof(w))); empty(); cases++;
     }
@@ -349,6 +383,168 @@ static void test_stuckfire_record(void)
     v = create(); before = input_audit_logs; destroy(v, true); CHECK(input_audit_logs == before); empty();
     puts("fx-stuckfire record: per-button and per-class counts, relay copies, held at the stop, one record per session PASS");
 }
+/* fx-stuckfire r2 (lead decision 3): the window input returns with the
+ * physical shift state, as VKD keeps a VM's (Windows 95 DDK
+ * VKD_Reflect_Hot_Key, VKD_Set_Shift_State). Held Shift/Ctrl/Alt are
+ * pressed, nothing else; the toggles land in the BIOS byte without a key; a
+ * synced modifier whose release the desktop kept ends in stream order. */
+static void test_stuckfire_shift_window(void)
+{
+    struct dosvm *v = create(); struct dosvm_key key = dosvm_key(v);
+    const struct dosvm_input_audit *a = &v->input_audit;
+    uint8_t bda = 0x20, bytes[16];   /* the VM had Num Lock on */
+    CHECK(!dosvm_write(v, 0x417, &bda, 1)); v->kbd.shift = 0x20;
+    memset(&stuckfire_physical, 0, sizeof(stuckfire_physical));
+    stuckfire_physical_key(0x2A, true, 500); stuckfire_physical_key(0x11D, true, 500);
+    stuckfire_physical_key(0x11, true, 500);   /* W: an ordinary key is not pressed again */
+    stuckfire_physical.locks = 4; stuckfire_physical.buttons = 1;   /* Caps Lock; left button held */
+    unsigned base = v->kbd.count;
+    CHECK(dosvm_input_focus(key, true));
+    CHECK(stuckfire_held(v, 0x2A) && stuckfire_held(v, 0x11D) && !stuckfire_held(v, 0x11) && !v->mouse.buttons);
+    static const uint8_t pressed[] = {0x2A, 0xE0, 0x1D};
+    CHECK(stuckfire_queued(v, base, bytes, sizeof(bytes)) == sizeof(pressed) && !memcmp(bytes, pressed, sizeof(pressed)));
+    CHECK((stuckfire_bda(v) & 0x70) == 0x40 && (v->kbd.shift & 0x70) == 0x40);
+    CHECK(a->shift_runs == 1 && a->shift_pressed == 2 && a->toggles_set == 1 && v->kbd.synced == ((1u << 0) | (1u << 3)));
+    /* A copy of the press queued before the switch is not a second make. */
+    struct ciuki_input_event e = stuckfire_relayed(CIUKI_INPUT_KEY, 0x2A, 1, INPUT_NATIVE); e.sequence = 499;
+    CHECK(dosvm_input_event(key, &e) && v->kbd.count - base == sizeof(pressed));
+    /* Shift's release reaches the window: the ordinary break, in order. */
+    stuckfire_physical_key(0x2A, false, 501);
+    e = stuckfire_relayed(CIUKI_INPUT_KEY, 0x2A, 0, INPUT_NATIVE); e.sequence = 501;
+    CHECK(dosvm_input_event(key, &e) && !stuckfire_held(v, 0x2A));
+    /* Right Ctrl's release is kept by the shell (sequence 502). A desktop
+     * edge without a queue position settles nothing; the next relayed event
+     * (A, 503) follows the break. */
+    stuckfire_physical_key(0x11D, false, 502);
+    e = (struct ciuki_input_event){.type=CIUKI_INPUT_KEY, .code=0x38, .value=1, .monotonic_ns=1};
+    CHECK(dosvm_input_event(key, &e) && stuckfire_held(v, 0x11D));
+    e.value = 0; CHECK(dosvm_input_event(key, &e));
+    e = stuckfire_relayed(CIUKI_INPUT_KEY, 0x1E, 1, INPUT_USB); e.sequence = 503;
+    CHECK(dosvm_input_event(key, &e) && !stuckfire_held(v, 0x11D) && stuckfire_held(v, 0x1E));
+    e.value = 0; e.sequence = 504; CHECK(dosvm_input_event(key, &e));
+    static const uint8_t order[] = {0x2A, 0xE0, 0x1D, 0xAA, 0x38, 0xB8, 0xE0, 0x9D, 0x1E, 0x9E};
+    CHECK(stuckfire_queued(v, base, bytes, sizeof(bytes)) == sizeof(order) && !memcmp(bytes, order, sizeof(order)));
+    CHECK(a->shift_late == 1 && !v->kbd.synced && stuckfire_no_keys(v));
+    /* Focus loss: the record up to here (decision 2), nothing held. */
+    unsigned before = input_audit_logs;
+    CHECK(dosvm_input_focus(key, false));
+    CHECK(input_audit_logs == before + 4);
+    CHECK(strstr(input_audit_log[0], " at=focus part=mouse ") && strstr(input_audit_log[0], " held_end=0 "));
+    CHECK(strstr(input_audit_log[1], " at=focus part=keys make=3/0/1 break=3/0/1 "));
+    CHECK(strstr(input_audit_log[2], " at=focus part=keyloss ") && strstr(input_audit_log[2], " held_end=0 queued_end="));
+    CHECK(strstr(input_audit_log[3], " at=focus part=release ") && strstr(input_audit_log[3], " shift=1/2/1 late=1"));
+    /* A focus cycle with no input in between writes no second record; the
+     * toggles already agree, nothing is pressed. */
+    CHECK(dosvm_input_focus(key, true) && dosvm_input_focus(key, false));
+    CHECK(input_audit_logs == before + 4 && a->shift_runs == 2 && a->shift_pressed == 2 && a->toggles_set == 1);
+    /* The guest turned Caps Lock off itself: the global state wins on the
+     * next switch (VKD), and a VM without the physical state is left alone. */
+    bda = 0; CHECK(!dosvm_write(v, 0x417, &bda, 1));
+    CHECK(dosvm_input_focus(key, true));
+    CHECK((stuckfire_bda(v) & 0x70) == 0x40 && a->toggles_set == 2);
+    CHECK(dosvm_input_focus(key, false));
+    stuckfire_physical_valid = false; stuckfire_physical_key(0x38, true, 600); stuckfire_physical_valid = false;
+    CHECK(dosvm_input_focus(key, true) && !stuckfire_held(v, 0x38) && a->shift_runs == 3);
+    /* RESYNC through the window: release everything, then the held Alt. */
+    stuckfire_physical_valid = true;
+    e = stuckfire_relayed(CIUKI_INPUT_KEY, 0x11, 1, INPUT_NATIVE); CHECK(dosvm_input_event(key, &e));
+    e = stuckfire_relayed(CIUKI_INPUT_RESYNC, 0, 0, INPUT_NATIVE); CHECK(dosvm_input_event(key, &e));
+    CHECK(!stuckfire_held(v, 0x11) && stuckfire_held(v, 0x38) && a->shift_runs == 4);
+    stuckfire_physical_valid = false;
+    destroy(v, true); empty();
+    puts("fx-stuckfire shift window: focus gain presses held Shift/Ctrl/Alt only, toggles to the BIOS byte, kept release settles in stream order, focus-loss record PASS");
+}
+
+/* The hook path: the entry (Alt+Enter with Alt held), a RESYNC, and the
+ * return to a focused window, through the production enter/leave. */
+static unsigned stuckfire_shift_return;
+static void stuckfire_shift_restore(void)
+{
+    /* During the adapter restore: Right Ctrl goes down and stays down. */
+    if (stuckfire_shift_return) { stuckfire_physical_key(0x11D, true, 720); CHECK(!dosvm_fullscreen_input(INPUT_KEY, 0x11D, 1)); }
+}
+static void test_stuckfire_shift_fullscreen(void)
+{
+    window_fixtures();
+    for (stuckfire_shift_return = 0; stuckfire_shift_return < 2; stuckfire_shift_return++) {
+        struct ciuki_dosvm_command w; CHECK(!create_window(0, "Stuckfire shift", &w));
+        struct dosvm_key key = {w.id, w.generation}; struct dosvm *v = dosvm_lookup(key); CHECK(v);
+        const struct dosvm_input_audit *a = &v->input_audit;
+        CHECK(dosvm_input_focus(key, true)); v->fullscreen_parked = true;
+        int10(v, 3, 0, 0, 0);
+        memset(&stuckfire_physical, 0, sizeof(stuckfire_physical));
+        stuckfire_physical_key(0x38, true, 700); stuckfire_physical.locks = 2;   /* Alt+Enter, Num Lock */
+        CHECK(!dosvm_fullscreen_enter(key) && dosvm_fullscreen_active(key));
+        CHECK(stuckfire_held(v, 0x38) && (stuckfire_bda(v) & 0x70) == 0x20 && a->shift_pressed == 1);
+        /* The hook gives the VM Alt's physical release. */
+        stuckfire_physical_key(0x38, false, 701);
+        CHECK(!dosvm_fullscreen_input(INPUT_KEY, 0x38, 0) && !stuckfire_held(v, 0x38));
+        /* A cut stream: everything ends, the Shift still held comes back. */
+        CHECK(dosvm_fullscreen_input(INPUT_KEY, 0x11, 1));
+        stuckfire_physical_key(0x2A, true, 702);
+        CHECK(!dosvm_fullscreen_input(INPUT_RESYNC, 0, 0));
+        CHECK(!stuckfire_held(v, 0x11) && stuckfire_held(v, 0x2A) && a->shift_pressed == 2);
+        stuckfire_physical_key(0x2A, false, 703);
+        CHECK(dosvm_fullscreen_input(INPUT_KEY, 0x2A, 0) && !stuckfire_held(v, 0x2A));
+        hardware = card_bus; vga_hardware_load(&v->vga, &hardware);
+        unsigned before = input_audit_logs;
+        fs_end_hook = stuckfire_shift_restore;
+        CHECK(!dosvm_fullscreen_leave(key, false));
+        fs_end_hook = 0;
+        /* The return released what the hook applied and gave the window the
+         * Right Ctrl still held; the record up to this return follows. */
+        CHECK(!dosvm_fullscreen_active(key) && stuckfire_held(v, 0x11D) == (stuckfire_shift_return != 0));
+        CHECK(input_audit_logs == before + 4 && strstr(input_audit_log[0], " at=fullscreen part=mouse "));
+        CHECK(strstr(input_audit_log[2], " held_end=0 ") && strstr(input_audit_log[3], " shift="));
+        if (stuckfire_shift_return) {
+            stuckfire_physical_key(0x11D, false, 730);
+            struct ciuki_input_event e = stuckfire_relayed(CIUKI_INPUT_KEY, 0x11D, 0, INPUT_NATIVE); e.sequence = 730;
+            CHECK(dosvm_input_event(key, &e) && !stuckfire_held(v, 0x11D));
+        }
+        CHECK(stuckfire_no_keys(v));
+        stuckfire_physical_valid = false;
+        CHECK(!dosvm_fullscreen_input(INPUT_RESYNC, 0, 0));   /* the hook's own Ctrl/Alt state, for later tests */
+        struct ciuki_input_event pending; while (dosvm_fullscreen_desktop_event(&pending)) {}
+        w = command_for(key.id, key.generation); CHECK(!finish_test_vm(&w, sizeof(w))); empty();
+    }
+    puts("fx-stuckfire shift full screen: entry with Alt held, RESYNC re-press of Shift only, return to a focused window with Ctrl held, return record PASS");
+}
+
+/* The stop record counts only what the VM holds and the device does not: a
+ * key or button the user still holds while the program ends is not a lost
+ * release. The record lines stay within klog's 256 bytes. */
+static void test_stuckfire_end_physical(void)
+{
+    struct dosvm *v = create(); struct dosvm_key key = dosvm_key(v);
+    CHECK(dosvm_input_focus(key, true));
+    memset(&stuckfire_physical, 0, sizeof(stuckfire_physical));
+    stuckfire_physical_key(0x11, true, 800); stuckfire_physical.buttons = 1;
+    struct ciuki_input_event e = stuckfire_relayed(CIUKI_INPUT_KEY, 0x11, 1, INPUT_NATIVE); CHECK(dosvm_input_event(key, &e));
+    e = stuckfire_relayed(CIUKI_INPUT_KEY, 0x20, 1, INPUT_NATIVE); CHECK(dosvm_input_event(key, &e));   /* D: its release lost */
+    dosvm_mouse_event(v, 0, 0, 3);   /* left (held on the device) and right (not) */
+    unsigned before = input_audit_logs;
+    destroy(v, true);
+    CHECK(input_audit_logs == before + 4);
+    CHECK(strstr(input_audit_log[0], " at=end part=mouse ") && strstr(input_audit_log[0], " held_end=1 "));
+    CHECK(strstr(input_audit_log[2], " at=end part=keyloss ") && strstr(input_audit_log[2], " held_end=1 "));
+    stuckfire_physical_valid = false;
+    empty();
+    /* Worst case the suites read: six-digit counters, ten-digit id and generation. */
+    v = create(); key = dosvm_key(v);
+    struct dosvm_input_audit *a = &v->input_audit;
+    uint32_t *words = (uint32_t *)a;
+    for (unsigned i = 0; i < offsetof(struct dosvm_input_audit, logged_sum) / sizeof(uint32_t); i++) words[i] = 999999;
+    unsigned digits = 0;
+    for (uint32_t n = v->info.key.id; n; n /= 10) digits++;
+    for (uint32_t n = v->info.key.generation; n; n /= 10) digits++;
+    before = input_audit_logs;
+    dosvm_input_audit_checkpoint(v, DOSVM_RELEASE_FULLSCREEN);
+    CHECK(input_audit_logs == before + 4);
+    for (unsigned i = 0; i < 4; i++) CHECK(strlen(input_audit_log[i]) + (20 - digits) < 256);
+    memset(a, 0, sizeof(*a));
+    destroy(v, true); empty();
+    puts("fx-stuckfire end record: held at the stop counts lost releases only (device state), lines within 256 bytes PASS");
+}
 static void test_stuckfire(void)
 {
     test_stuckfire_fullscreen_mouse();
@@ -359,5 +555,8 @@ static void test_stuckfire(void)
     test_stuckfire_pacing();
     test_stuckfire_return();
     test_stuckfire_record();
+    test_stuckfire_shift_window();
+    test_stuckfire_shift_fullscreen();
+    test_stuckfire_end_physical();
     puts("PASS fx-stuckfire: releases reach the DOS game in order (full-screen pins and return, desktop relay, 8042 inhibit, INT 33h restore, window paths)");
 }

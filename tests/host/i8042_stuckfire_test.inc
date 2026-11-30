@@ -57,3 +57,56 @@ static void test_stuckfire_sources(void)
     dukekeys_input_watch = false;
     puts("PASS fx-stuckfire sources: PS/2 packets, sub-poll taps, lost packet boundary, USB HID, USB/PS/2 overlap, queue overflow reach the full-screen hook balanced");
 }
+/* fx-stuckfire r2: the physical state a DOS VM that regains the input is
+ * re-synchronised to (input_physical_snapshot): keys and buttons of the
+ * merged PS/2 and USB queue, the global lock state, and where in the
+ * relayed stream each modifier went up (the break's own sequence). */
+static uint32_t stuckfire_break_sequence(unsigned code)
+{
+    struct input_event e; uint32_t found = 0;
+    while (input_read(&e)) if (e.type == INPUT_KEY && e.code == code && !e.value) found = (uint32_t)e.sequence;
+    return found;
+}
+static void stuckfire_ctrl(bool right, bool down, uint64_t tick)
+{
+    if (right) keyboard_byte(native_storage, 0xE0, tick);
+    if (!down) keyboard_byte(native_storage, 0xF0, tick);
+    keyboard_byte(native_storage, 0x14, tick);
+}
+static void test_stuckfire_physical(void)
+{
+    struct input_physical p;
+    dukekeys_native_start();
+    dukekeys_input_watch = false;   /* the queue, not the hook, takes the events */
+    native_storage->accepting = true; native_storage->stats.active = true;
+    unsigned locks = lock_leds;
+    uint64_t t = 5000;
+    CHECK(input_physical_snapshot(&p) && !p.down[0x1D >> 3] && !p.buttons);
+    stuckfire_ctrl(false, true, t);                           /* PS/2 left Ctrl */
+    input_usb_event(INPUT_KEY, 0x2A, 1, 92, t);               /* USB left Shift */
+    input_usb_event(INPUT_BTN, INPUT_LEFT, 1, 92, t);
+    input_usb_event(INPUT_KEY, 0x3A, 1, 92, t); input_usb_event(INPUT_KEY, 0x3A, 0, 92, t);   /* Caps Lock */
+    CHECK(input_physical_snapshot(&p));
+    CHECK((p.down[0x1D >> 3] & (1u << (0x1D & 7))) && (p.down[0x2A >> 3] & (1u << (0x2A & 7))));
+    CHECK(!(p.down[0x3A >> 3] & (1u << (0x3A & 7))) && p.buttons == 1 && (p.locks & 4) == ((locks ^ 4) & 4));
+    CHECK(p.sequence == (uint32_t)native_storage->queue.sequence);
+    stuckfire_drain();
+    stuckfire_ctrl(false, false, t += 10);
+    uint32_t ctrl_up = stuckfire_break_sequence(0x1D);
+    input_usb_event(INPUT_KEY, 0x2A, 0, 92, t += 10);
+    uint32_t shift_up = stuckfire_break_sequence(0x2A);
+    input_usb_event(INPUT_BTN, INPUT_LEFT, 0, 92, t);
+    CHECK(input_physical_snapshot(&p) && ctrl_up && shift_up > ctrl_up);
+    CHECK(p.modifier_up[2] == ctrl_up && p.modifier_up[0] == shift_up && !p.buttons);
+    CHECK(!(p.down[0x1D >> 3] & (1u << (0x1D & 7))) && !(p.down[0x2A >> 3] & (1u << (0x2A & 7))));
+    /* A USB key also held on PS/2 is still down after the USB release. */
+    stuckfire_ctrl(true, true, t += 10);
+    input_usb_event(INPUT_KEY, 0x11D, 1, 92, t += 10); input_usb_event(INPUT_KEY, 0x11D, 0, 92, t += 10);
+    CHECK(input_physical_snapshot(&p) && (p.down[0x11D >> 3] & (1u << (0x11D & 7))));
+    stuckfire_ctrl(true, false, t += 10);
+    CHECK(input_physical_snapshot(&p) && !(p.down[0x11D >> 3] & (1u << (0x11D & 7))) && p.modifier_up[3]);
+    input_usb_event(INPUT_KEY, 0x3A, 1, 92, t); input_usb_event(INPUT_KEY, 0x3A, 0, 92, t);   /* Caps Lock back */
+    stuckfire_drain();
+    CHECK(lock_leds == locks);
+    puts("PASS fx-stuckfire physical: PS/2 and USB keys, buttons, lock state and modifier release positions for the VM shift re-synchronisation");
+}

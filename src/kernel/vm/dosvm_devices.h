@@ -108,6 +108,12 @@ struct dosvm_kbd {
         uint32_t make_seq, break_seq, since;
         uint64_t foreground;
     } down[DOSVM_KBD_DOWN];
+    /* fx-stuckfire: modifiers (INPUT_SHIFT_CODES bits) pressed by the shift
+     * re-synchronisation of a VM that regained the window input, and the
+     * relayed stream position then (dosvm_input_shift_sync). A relayed event
+     * after the physical release ends one whose break the desktop kept. */
+    uint8_t synced;
+    uint32_t synced_seq;
 };
 struct dosvm_mouse {
     int32_t x, y, motion_x, motion_y, fraction_x, fraction_y, visible;
@@ -142,14 +148,25 @@ struct dosvm_input_audit {
     uint32_t restore_kept;              /* INT 33h 17h restores that kept the live button state */
     uint32_t releases_at[DOSVM_RELEASE_WHYS];   /* releases run, by cause */
     uint32_t held_keys_at[DOSVM_RELEASE_WHYS], held_buttons_at[DOSVM_RELEASE_WHYS]; /* still held then */
-    uint32_t held_keys_end, held_buttons_end, queued_end;  /* at the stop, before any release */
+    /* fx-stuckfire r2: the shift state re-synchronised to the physical one
+     * when the VM regained the input (VKD), modifier makes it pressed, BIOS
+     * toggle bytes it corrected, and synced modifiers released because the
+     * desktop kept their break (dosvm_input_shift_sync). */
+    uint32_t shift_runs, shift_pressed, toggles_set, shift_late;
+    /* At the stop, before any release: keys and buttons the VM holds that
+     * the device does not (a lost release), and bytes the guest has not read. */
+    uint32_t held_keys_end, held_buttons_end, queued_end;
+    uint32_t logged_sum;                /* counters at the last checkpoint record */
     uint8_t unread;                     /* buttons pressed since the guest's last button read */
     bool forcing, ended, reported;   /* reported: a retried destroy logs once */
 };
 unsigned dosvm_keyclass(unsigned code);
 void dosvm_input_release(struct dosvm *, enum dosvm_release_why);
+void dosvm_input_shift_sync(struct dosvm *);
+void dosvm_input_shift_settle(struct dosvm *, uint32_t sequence);
 void dosvm_input_audit_end(struct dosvm *);
 void dosvm_input_audit_report(struct dosvm *);
+void dosvm_input_audit_checkpoint(struct dosvm *, enum dosvm_release_why);
 int dosvm_joystick_port(struct dosvm *, uint16_t, unsigned, bool, uint32_t *, void *) __attribute__((weak));
 int dosvm_joystick_bios(struct dosvm *, struct v86_frame *) __attribute__((weak));
 void dosvm_pit_init(struct dosvm *);

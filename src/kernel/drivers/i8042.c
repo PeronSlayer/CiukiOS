@@ -117,6 +117,7 @@ struct input_queue {
     bool down[513], native_down[513], extended, breaking;
     bool fold_text;   /* fx-gamekeys: the last KEY was folded; its TEXT is in the count */
     uint8_t usb_keys[513], usb_buttons[5], native_buttons;
+    uint32_t modifier_up[INPUT_SHIFT_KEYS];   /* fx-stuckfire: input_physical_snapshot */
     uint8_t pause_pos, mouse_pos, packet[9];
     uint64_t mouse_tick;
 };
@@ -466,6 +467,14 @@ static void key_emit(struct controller *c, uint16_t code, bool down, uint64_t ti
     if (c == native_storage && hungtask_sysrq_key && hungtask_sysrq_key(code, value)) return;
     if (c == native_storage && secure_attention(c, code, value)) return; /* sec-k07 */
     enqueue(c, INPUT_KEY, code, value, tick);   /* fx-gamekeys: a folded repeat drops its TEXT */
+    /* fx-stuckfire: where in the relayed stream a modifier went up (the
+     * break's own sequence, or the last one queued before it when the
+     * full-screen hook took it). */
+    if (!down) {
+        static const uint16_t shift_codes[INPUT_SHIFT_KEYS] = INPUT_SHIFT_CODES;
+        for (unsigned i = 0; i < INPUT_SHIFT_KEYS; i++)
+            if (shift_codes[i] == code) q->modifier_up[i] = (uint32_t)q->sequence;
+    }
     if (down && !c->stats.firmware) {
         char ch = input_unshifted(code);
         if (ch) enqueue(c, INPUT_TEXT, (uint8_t)ch, 0, tick);
@@ -904,6 +913,22 @@ void input_snapshot(struct input_stats *out)
     uint32_t f = irq_save();
     *out = native_storage->queue.stats;
     irq_restore(f);
+}
+bool input_physical_snapshot(struct input_physical *out)
+{
+    if (!out) return false;
+    memset(out, 0, sizeof(*out));
+    if (!native_storage) return false;
+    uint32_t f = irq_save();
+    const struct input_queue *q = &native_storage->queue;
+    for (unsigned code = 0; code < 512; code++)
+        if (q->down[code]) out->down[code >> 3] |= (uint8_t)(1u << (code & 7));
+    out->locks = (uint8_t)(lock_leds & 7);
+    out->buttons = (uint8_t)(q->stats.buttons & 31);
+    out->sequence = (uint32_t)q->sequence;
+    memcpy(out->modifier_up, q->modifier_up, sizeof(out->modifier_up));
+    irq_restore(f);
+    return true;
 }
 void input_key_snapshot(struct input_key_stats *out)
 {
