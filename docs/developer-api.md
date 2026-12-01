@@ -13547,8 +13547,45 @@ fx-mail round 4: 133, not 130 (DESK_ACCESS_LISTENERS, fx-t23logs X1);
 tests/host/desk_opcode_unique.py fails when two opcodes share a number.
 
 ```c
-DESK_URL_OPEN = 133
+DESK_URL_OPEN = 133,
+```
+
+fx-filesresident (docs/design/files-explorer-performance.md, round 7):
+Files serves every folder window of the session from one resident
+process, as Windows 98's single-instance Explorer does.
+FOLDER_HOST (Files to the desktop, v2, on a folder window's channel,
+4 bytes, one descriptor): one end of a channel pair Files created, the
+host connection. The desktop keeps it as a windowless connection of the
+sender's process when the sender is a Files window the desktop launched
+and the session has no host yet; otherwise it closes the descriptor
+(Files sees the hang-up and stays an ordinary single-window process).
+Files then sends HELLO on the host connection, answers PING there, and
+sends nothing else on it.
+FOLDER_WINDOW (desktop to the host connection, v2): a new folder
+window. Header followed by u32 offset, total argument bytes
+(0..DESK_FOLDER_WINDOW_MAX; 0: no argument, My Computer, one chunk
+without bytes), launch serial (nonzero, the same in every
+chunk), then 0..DESK_ARG_MAX bytes: the program arguments a spawned
+Files would have received after its name and --channel-fd, each
+followed by one NUL. Ordered chunks begin at offset zero, as
+FOLDER_OPEN; the first carries the window's channel (one descriptor,
+the end a spawned Files would have had as fd 3). Files opens the window
+on it once the arguments are complete, or closes it.
+
+```c
+DESK_FOLDER_HOST = 140, DESK_FOLDER_WINDOW = 141
+```
+
+134-137 are DESK_APPEARANCE_SPI and the fx-xprocwin v3 opcodes
+
+```c
 };
+#define DESK_FOLDER_WINDOW_MAX 2200u
+```
+
+two words of at most 1,039 path bytes, prefixes and NULs
+
+```c
 #define DESK_URL_OPEN_MAX 2047u
 ```
 
@@ -19527,6 +19564,14 @@ fx-bc-ax8: persistent tool windows (du_tool_open).
 
 ```c
 struct du_owned owned_tools[DU_TOOLS];
+```
+
+fx-filesresident: the process's open top-level windows, newest first
+(client.c; internal). One process may serve several windows from one
+UI thread (du_windows_wait), as Files' folder windows do.
+
+```c
+struct du_window *process_next;
 };
 enum { DU_SESSION_VETO = 0, DU_SESSION_AGREE = 1, DU_SESSION_ASKING = 2 };
 ```
@@ -19674,6 +19719,31 @@ input, pending output, worker completions and application descriptors.
 
 ```c
 int du_window_wait(struct du_window *, uint64_t deadline);
+```
+
+fx-filesresident: one wait for several windows of this process and up to
+DU_WAIT_EXTRA application descriptors (POLLIN; their revents are written
+back). Returns 0 when any window needs a turn, a descriptor is ready or
+the deadline passed; -1 only when poll itself fails. failed[i] (optional)
+is set when window i's descriptors are invalid or its worker completion
+failed: the caller ends that window as du_run would.
+
+```c
+#define DU_WAIT_EXTRA 2u
+#define DU_WAIT_WINDOWS 64u
+```
+
+windows one du_windows_wait serves
+
+```c
+#include <poll.h>
+```
+
+the SDK names it struct ciuki_pollfd (#define pollfd)
+
+```c
+int du_windows_wait(struct du_window *const *windows, unsigned count, struct pollfd *extra, unsigned extra_count,
+                    uint64_t deadline, int *failed);
 uint64_t du_now(void);
 #endif
 ```

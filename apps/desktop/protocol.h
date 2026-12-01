@@ -838,7 +838,8 @@ enum desk_opcode {
      * sends nothing else on it.
      * FOLDER_WINDOW (desktop to the host connection, v2): a new folder
      * window. Header followed by u32 offset, total argument bytes
-     * (1..DESK_FOLDER_WINDOW_MAX), launch serial (nonzero, the same in every
+     * (0..DESK_FOLDER_WINDOW_MAX; 0: no argument, My Computer, one chunk
+     * without bytes), launch serial (nonzero, the same in every
      * chunk), then 0..DESK_ARG_MAX bytes: the program arguments a spawned
      * Files would have received after its name and --channel-fd, each
      * followed by one NUL. Ordered chunks begin at offset zero, as
