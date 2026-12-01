@@ -4116,13 +4116,13 @@ msgstr "stereo"
 
 #: apps/accessories/recorder.c
 #, c-format
-msgid "GSM 6.10, %u Hz, %s\n%u frames, %u.%03u seconds\nEditing: 48000 Hz, stereo, 16-bit (60 second limit)"
-msgstr "GSM 6.10, %u Hz, %s\n%u fotogrammi, %u.%03u secondi\nModifica: 48000 Hz, stereo, 16 bit (limite 60 secondi)"
+msgid "GSM 6.10, %u Hz, %s\n%u frames, %u%s%03u seconds\nEditing: 48000 Hz, stereo, 16-bit (60 second limit)"
+msgstr "GSM 6.10, %u Hz, %s\n%u fotogrammi, %u%s%03u secondi\nModifica: 48000 Hz, stereo, 16 bit (limite 60 secondi)"
 
 #: apps/accessories/recorder.c
 #, c-format
-msgid "%s, %u Hz, %s, %u-bit\n%u frames, %u.%03u seconds\nEditing: 48000 Hz, stereo, 16-bit (60 second limit)"
-msgstr "%s, %u Hz, %s, %u bit\n%u fotogrammi, %u.%03u secondi\nModifica: 48000 Hz, stereo, 16 bit (limite 60 secondi)"
+msgid "%s, %u Hz, %s, %u-bit\n%u frames, %u%s%03u seconds\nEditing: 48000 Hz, stereo, 16-bit (60 second limit)"
+msgstr "%s, %u Hz, %s, %u bit\n%u fotogrammi, %u%s%03u secondi\nModifica: 48000 Hz, stereo, 16 bit (limite 60 secondi)"
 
 #: apps/accessories/recorder.c
 msgid "Microsoft ADPCM"

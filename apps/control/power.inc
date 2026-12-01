@@ -201,20 +201,25 @@ static void pw_build(struct cp_app *a)
         add(a, DU_BUTTON, PW_DELETE, 440, 64, 96, 24, C_("dialog:power schemes", "&Delete"))->disabled = scheme < PP_BUILTIN;
         char title[80]; snprintf(title, sizeof(title), _("Settings for %s power scheme"), scheme<PP_BUILTIN ? D_("desktop",c->schemes[scheme].name) : c->schemes[scheme].name);
         w = add(a, DU_GROUP, PW_GROUP, 16, 100, CP_WIDTH - 32, 172, title); w->anchors = DU_ANCHOR_GROW_X;
-        add(a, DU_LABEL, PW_HEAD_AC, 224, 120, 150, 16, _("Plugged in"));
-        if (battery) add(a, DU_LABEL, PW_HEAD_DC, 384, 120, 150, 16, _("Running on batteries"));
+        /* The column headers are two-line static texts, as in powercfg.cpl dialog 100 of Windows 98 SE
+         * (17 dialog units tall, SS_LEFT): a long translation wraps instead of running into the next column. */
+        const int head_h = 2 * (desk_font_line(desk_theme->font_ui) + 1), top = 118 + head_h + 2;
+        const char *head_ac = _("Plugged in"), *head_dc = _("Running on batteries");
+        /* Top-aligned like SS_LEFT: a header that fits one line keeps a one-line box at the top. */
+        add(a, DU_LABEL, PW_HEAD_AC, 224, 118, 150, du_text_width(head_ac) > 150 ? head_h : 16, head_ac);
+        if (battery) add(a, DU_LABEL, PW_HEAD_DC, 384, 118, 150, du_text_width(head_dc) > 150 ? head_h : 16, head_dc);
         const char *const rows[] = {C_("dialog:power schemes", "System stand&by:"), C_("dialog:power schemes", "Turn off &monitor:"), C_("dialog:power schemes", "Turn off hard d&isks:")};
         for (int t = 0; t < PP_TIMERS; t++) {
-            add(a, DU_LABEL, PW_ROW_L0 + t, 32, 146 + t * 32, 180, 16, rows[t]);
+            add(a, DU_LABEL, PW_ROW_L0 + t, 32, top + 4 + t * 32, 180, 16, rows[t]);
             for (int src = 0; src < 1 + battery; src++) {
                 unsigned selected=0;
                 for (unsigned k=0;k<pp_choice_count;k++) if(pp_choices[k]==c->schemes[scheme].timer[src][t]) selected=k;
-                w=add(a,DU_COMBO,PW_CELL+src*PP_TIMERS+t,224+src*160,142+t*32,150,24,"");
+                w=add(a,DU_COMBO,PW_CELL+src*PP_TIMERS+t,224+src*160,top+t*32,150,24,"");
                 du_combo_set(w,a->pw_timeout_items,pp_choice_count,selected);
                 w->disabled = t == PP_STANDBY && !standby;   /* sec-k08b: per-user scheme timers */
             }
         }
-        add(a, DU_LABEL, PW_NOTE, 32, 244, CP_WIDTH - 64, 16, standby ? "" : pw_standby_text(a));
+        add(a, DU_LABEL, PW_NOTE, 32, top + PP_TIMERS * 32, CP_WIDTH - 64, 16, standby ? "" : pw_standby_text(a));
         add(a, DU_LABEL, PW_SOURCE, 24, 284, CP_WIDTH - 48, 16, a->pw_text[2]);
         pw_brightness_build(a, battery);   /* fx-powerdisp */
     } else if (a->pw_tab == 1) {

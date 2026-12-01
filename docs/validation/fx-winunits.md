@@ -73,3 +73,19 @@ Two corrections of the shared formatter in the same round:
 
 Tests: the frames of the touched dialogs re-pinned after visual review (English and Italian); the drive-row
 expectations of `files_properties_test.c` (C locale on the host: no separator); `test_winunits`; `l10n.py check`.
+
+## Round 3 (2026-12-01, lead): sites found by the Italian frame review
+
+The review of the Italian Control Panel and Printers frames found more quantities printed without the user's formats:
+
+| Site | Before | Now |
+| --- | --- | --- |
+| Printers queue, Size column (`apps/printers/main.c`) | bytes ("4096"); Status "Paused (0/4096)" | StrFormatByteSize ("4,00 KB"), "sent/total" while a job is sent, as the Windows print queue; Status is the state only |
+| MIDI SoundFonts list, size (`apps/control/midisf.inc`) | own rounding "%u.%u MB" | StrFormatByteSize |
+| Accessibility FilterKeys delays (`apps/control/access.inc`) | "1.0 s" | user's decimal separator ("1,0 s") |
+| Sound Recorder position and file details (`apps/accessories/recorder.c`) | "0.00 / 2.50 s", "2.500 seconds" | user's decimal separator |
+| Page Setup lengths (`apps/libprint/dialog.c`) | "12.7" | user's decimal separator; the parser already reads "." and "," |
+
+The separator comes from `CIUKI_SIZEFMT_DECIMAL()` (`ciuki/sizefmt.h`): `__ciuki_user_decimal_point()` on CiukiOS,
+`localeconv()` in host builds. Kept: Glide gamma values, refresh rates, IP addresses and version numbers (technical
+values, written as Windows writes them).

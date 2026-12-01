@@ -9,6 +9,7 @@
 #include "../accessories/viewer.h"
 #include "../files/operations.h"
 #include "../desktop/profile.h"
+#include "../../sdk/sysroot-overlay/include/ciuki/sizefmt.h"
 #include <fcntl.h>
 #include <unistd.h>
 #include <errno.h>
@@ -74,7 +75,7 @@ struct printers {
     unsigned ids[CP_JOBS],printer_ids[CP_PRINTERS],count,printers;
     struct du_item printer_items[CP_PRINTERS],job_items[CP_JOBS],attachment_items[2],driver_items[3];
     char labels[CP_PRINTERS][96],job_labels[CP_JOBS][32],states[CP_JOBS][48];
-    char pages[CP_JOBS][24],sizes[CP_JOBS][24],submitted[CP_JOBS][32];
+    char pages[CP_JOBS][24],sizes[CP_JOBS][40],submitted[CP_JOBS][32];
     int command,error,wizard,network,notice,capture_port,capture_new;
     int local_driver_selected;
     char password[128];
@@ -305,12 +306,18 @@ static void refresh(struct printers *a)
     unsigned n=0;
     for(unsigned i=0;i<a->count;i++)if(a->jobs[i].printer==a->selected){
         snprintf(a->job_labels[n],sizeof(a->job_labels[n]),"%u",a->jobs[i].id);
-        snprintf(a->states[n],sizeof(a->states[n]),"%s (%u/%u)",cp_state_name(a->jobs[i].state),a->jobs[i].offset,a->jobs[i].bytes);
+        snprintf(a->states[n],sizeof(a->states[n]),"%s",cp_state_name(a->jobs[i].state));
         a->job_items[n].text[0]=a->job_labels[n];a->job_items[n].text[1]=a->jobs[i].title;a->job_items[n].text[2]=a->states[n];n++;
         struct cp_details *details=&a->details[i];
         if(details->pages)snprintf(a->pages[n-1],sizeof(a->pages[n-1]),"%u",details->pages);
         else snprintf(a->pages[n-1],sizeof(a->pages[n-1]),"%s","?");
-        snprintf(a->sizes[n-1],sizeof(a->sizes[n-1]),"%u",a->jobs[i].bytes);
+        /* The Size column as the Windows print queue: StrFormatByteSize of the job, "sent/total" while it is being
+         * sent (the byte counts formerly in the Status text). */
+        char total[20]; ciuki_format_size_as(total,sizeof(total),a->jobs[i].bytes,_("%llu bytes"));
+        if(a->jobs[i].offset && a->jobs[i].offset<a->jobs[i].bytes) {
+            char sent[20]; ciuki_format_size_as(sent,sizeof(sent),a->jobs[i].offset,_("%llu bytes"));
+            snprintf(a->sizes[n-1],sizeof(a->sizes[n-1]),"%s/%s",sent,total);
+        } else snprintf(a->sizes[n-1],sizeof(a->sizes[n-1]),"%s",total);
         const uint16_t *t=details->submitted;
         if(t[0])snprintf(a->submitted[n-1],sizeof(a->submitted[n-1]),"%04u-%02u-%02u %02u:%02u",t[0],t[1],t[3],t[4],t[5]);
         else a->submitted[n-1][0]=0;
@@ -563,7 +570,7 @@ static void setup(struct printers *a)
     du_add(u,DU_BUTTON,PURGE,(struct du_rect){436,120,100,26},_("Purge Queue"));
     du_add(u,DU_BUTTON,SHORTCUT,(struct du_rect){544,120,104,26},_("Shortcut"));
     w=du_add(u,DU_LISTVIEW,JOBS,(struct du_rect){12,158,636,174},"");w->view=DU_DETAILS;w->column_count=7;
-    const char *headings[]={_("Job"),_("Document Name"),_("Status / progress"),_("Owner"),_("Pages"),_("Size"),_("Submitted (UTC)")};
+    const char *headings[]={_("Job"),_("Document Name"),_("Status"),_("Owner"),_("Pages"),_("Size"),_("Submitted (UTC)")};
     unsigned widths[]={32,146,112,72,44,62,144};
     for(unsigned i=0;i<7;i++) {
         unsigned need=(unsigned)du_text_width(headings[i])+18;

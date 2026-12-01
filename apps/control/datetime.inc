@@ -84,6 +84,89 @@ static const char *const dt_zone_names[] = {
     N_("(GMT+14:00) Kiritimati Island"),
 };
 _Static_assert(sizeof(dt_zone_names) / sizeof(dt_zone_names[0]) == CIUKI_TZ_ZONE_COUNT, "zone names cover bundled zones");
+/* Names of the zone in force ("Current time zone: ..."), the GetTimeZoneInformation names of ciuki/tzdata.h.
+ * Italian Windows 98 SE localises them (Std/Dlt of timezone.inf, for example "ora solare Europa occ."); the
+ * catalogue carries those names, and names in the same style for the zones Windows 98 does not have. */
+static const char *const dt_zone_time_names[] __attribute__((unused)) = {
+    N_("Dateline Standard Time"),
+    N_("UTC-11"),
+    N_("Hawaiian Standard Time"),
+    N_("Marquesas Standard Time"),
+    N_("Alaskan Standard Time"),
+    N_("Alaskan Daylight Time"),
+    N_("Pacific Standard Time"),
+    N_("Pacific Daylight Time"),
+    N_("US Mountain Standard Time"),
+    N_("Mountain Standard Time"),
+    N_("Mountain Daylight Time"),
+    N_("Central Standard Time"),
+    N_("Central Daylight Time"),
+    N_("Central Standard Time (Mexico)"),
+    N_("Canada Central Standard Time"),
+    N_("Eastern Standard Time"),
+    N_("Eastern Daylight Time"),
+    N_("SA Pacific Standard Time"),
+    N_("Atlantic Standard Time"),
+    N_("Atlantic Daylight Time"),
+    N_("SA Western Standard Time"),
+    N_("Newfoundland Standard Time"),
+    N_("Newfoundland Daylight Time"),
+    N_("E. South America Standard Time"),
+    N_("Argentina Standard Time"),
+    N_("UTC-02"),
+    N_("Azores Standard Time"),
+    N_("Azores Daylight Time"),
+    N_("Cape Verde Standard Time"),
+    N_("Coordinated Universal Time"),
+    N_("GMT Standard Time"),
+    N_("GMT Daylight Time"),
+    N_("W. Europe Standard Time"),
+    N_("W. Europe Daylight Time"),
+    N_("Romance Standard Time"),
+    N_("Romance Daylight Time"),
+    N_("W. Central Africa Standard Time"),
+    N_("GTB Standard Time"),
+    N_("GTB Daylight Time"),
+    N_("FLE Standard Time"),
+    N_("FLE Daylight Time"),
+    N_("Egypt Standard Time"),
+    N_("Egypt Daylight Time"),
+    N_("Israel Standard Time"),
+    N_("Israel Daylight Time"),
+    N_("South Africa Standard Time"),
+    N_("Russian Standard Time"),
+    N_("Turkey Standard Time"),
+    N_("E. Africa Standard Time"),
+    N_("Iran Standard Time"),
+    N_("Arabian Standard Time"),
+    N_("Azerbaijan Standard Time"),
+    N_("Afghanistan Standard Time"),
+    N_("Pakistan Standard Time"),
+    N_("West Asia Standard Time"),
+    N_("India Standard Time"),
+    N_("Nepal Standard Time"),
+    N_("Bangladesh Standard Time"),
+    N_("Myanmar Standard Time"),
+    N_("SE Asia Standard Time"),
+    N_("China Standard Time"),
+    N_("Singapore Standard Time"),
+    N_("W. Australia Standard Time"),
+    N_("Tokyo Standard Time"),
+    N_("Korea Standard Time"),
+    N_("Cen. Australia Standard Time"),
+    N_("Cen. Australia Daylight Time"),
+    N_("AUS Central Standard Time"),
+    N_("E. Australia Standard Time"),
+    N_("AUS Eastern Standard Time"),
+    N_("AUS Eastern Daylight Time"),
+    N_("West Pacific Standard Time"),
+    N_("Central Pacific Standard Time"),
+    N_("New Zealand Standard Time"),
+    N_("New Zealand Daylight Time"),
+    N_("Fiji Standard Time"),
+    N_("Tonga Standard Time"),
+    N_("Line Islands Standard Time"),
+};
 static const char *dt_zone_label(unsigned zone)
 {
     static char key[96];
@@ -216,7 +299,7 @@ static void dt_texts(struct cp_app *a)
     const struct ciuki_tz_zone *c = current >= 0 ? &ciuki_tz_zones[current] : NULL;
     const char *name = !c ? (daylight ? a->time.daylight_name : a->time.standard_name) :
                        daylight && c->daylight[0] ? c->daylight : c->standard;
-    snprintf(a->dt_zone_line, sizeof(a->dt_zone_line), _("Current time zone: %s"), name);
+    snprintf(a->dt_zone_line, sizeof(a->dt_zone_line), _("Current time zone: %s"), _(name));
 }
 static void dt_time_text(const struct cp_app *a, char *out, size_t n)
 {

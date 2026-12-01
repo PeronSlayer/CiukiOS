@@ -98,7 +98,7 @@ static struct du_widget *ac_slider(struct cp_app *a, int id, int x, int y, int w
 }
 static void ac_seconds(struct cp_app *a, int id, unsigned ms)
 {
-    char s[24]; snprintf(s, sizeof(s), "%u.%u s", ms / 1000, ms % 1000 / 100);
+    char s[24]; snprintf(s, sizeof(s), "%u%s%u s", ms / 1000, CIUKI_SIZEFMT_DECIMAL(), ms % 1000 / 100);   /* user's decimal separator */
     text(a, id, s);
 }
 
@@ -435,7 +435,7 @@ static void ac_build_wizard(struct cp_app *a)
         ac_wiz_radio(a, C_AC_WZ_COLOR0, 40, 64, 480, _("Default colour scheme"), 2, !on);
         for (unsigned k = 0; k < 4; k++) {
             const char *name = acc_high_contrast_names[ac_wiz_scheme(k, (unsigned)a->ac_wiz_text)];
-            ac_wiz_radio(a, C_AC_WZ_COLOR0 + 1 + (int)k, 40, 88 + 24 * (int)k, 480, _(name), 2, on && !strcmp(s->scheme, name));
+            ac_wiz_radio(a, C_AC_WZ_COLOR0 + 1 + (int)k, 40, 88 + 24 * (int)k, 480, D_("desktop", name), 2, on && !strcmp(s->scheme, name));
         }
         add(a, DU_LABEL, C_AC_NOTE1, 28, 192, 500, 16, _("Choose a mouse pointer:"));
         for (unsigned k = 0; k < ACC_POINTERS; k++)
@@ -543,9 +543,9 @@ static void ac_build_sub(struct cp_app *a)
         ac_hotkey_block(a, 50, s->contrast, _("&Use shortcut (Press left Alt+left Shift+Print Screen to turn High Contrast on or off)"));
         add(a, DU_LABEL, C_AC_NOTE0, 28, 128, 300, 16, _("Choose a high contrast scheme:"));
         for (unsigned k = 0; acc_high_contrast_names[k]; k++)
-            a->ac_items[k] = (struct du_item){.text = {acc_high_contrast_names[k], hc_palettes[k].description}, .selected = !strcmp(s->scheme, acc_high_contrast_names[k])};
+            a->ac_items[k] = (struct du_item){.text = {D_("desktop", acc_high_contrast_names[k]), D_("desktop", hc_palettes[k].description)}, .selected = !strcmp(s->scheme, acc_high_contrast_names[k])};
         w = add(a, DU_LISTVIEW, C_AC_SCHEMES, 28, 148, 500, 90, ""); w->items = a->ac_items; w->count = HC_COUNT; w->view = DU_DETAILS;
-        w->column_count = 2; w->columns[0] = (struct du_column){_("Scheme"), 278, 0}; w->columns[1] = (struct du_column){_("Colours"), 202, 0};
+        w->column_count = 2; w->columns[0] = (struct du_column){_("Scheme"), 254, 0}; w->columns[1] = (struct du_column){_("Colours"), 226, 0};
         for (unsigned k = 0; k < HC_COUNT; k++) if (!strcmp(s->scheme, acc_high_contrast_names[k])) w->active = k;
         du_list_ensure(w,w->active);
         ac_note(a, C_AC_NOTE1, 28, 246, 500, _("The scheme applies to the desktop, the Control Panel and every program that follows the system theme."));

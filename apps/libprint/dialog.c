@@ -22,6 +22,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "l10n.h"
+#include "../../sdk/sysroot-overlay/include/ciuki/sizefmt.h"   /* CIUKI_SIZEFMT_DECIMAL */
 /* PROPS_DIALOG: the printer's Properties over Page Setup. It needs an id of its own: the toolkit rebuilds a dialog of the same
  * kind and id in place instead of stacking it. */
 enum { PRINT_DIALOG=31000, PAGE_DIALOG, PRINT_NOTICE, PROPS_DIALOG };
@@ -115,8 +116,9 @@ static int metric(void)
 { return !strcmp(C_("page setup units","in"),"mm"); }
 static void length_text(char *out,size_t n,unsigned pt)
 {
-    if (metric()) { unsigned t=(unsigned)(((uint64_t)pt*254+36)/72);snprintf(out,n,"%u.%u",t/10,t%10); }
-    else { unsigned h=(unsigned)(((uint64_t)pt*100+36)/72);snprintf(out,n,"%u.%02u",h/100,h%100); }
+    /* The user's decimal separator, as Windows 98's Page Setup; length_value reads "." and ",". */
+    if (metric()) { unsigned t=(unsigned)(((uint64_t)pt*254+36)/72);snprintf(out,n,"%u%s%u",t/10,CIUKI_SIZEFMT_DECIMAL(),t%10); }
+    else { unsigned h=(unsigned)(((uint64_t)pt*100+36)/72);snprintf(out,n,"%u%s%02u",h/100,CIUKI_SIZEFMT_DECIMAL(),h%100); }
 }
 /* A length with an optional unit (in, ", mm, cm, pt); a bare number is in the regional unit. 1 and the points, or 0. */
 static int length_value(const char *text,unsigned *pt)
