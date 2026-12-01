@@ -1124,8 +1124,8 @@ msgstr "Proprietà di %.70s"
 
 #: apps/files/app.c
 #, c-format
-msgid "%.120s\nType:\t%s\nLocation:\t%.130s\nSize:\t%s (%llu bytes)\nSize on disk:\t%s\nContains:\t%llu Files, %llu Folders\nMS-DOS name:\t%s\nCreated:\t%s\nModified:\t%s\nAccessed:\t%s"
-msgstr "%.120s\nTipo:\t%s\nPercorso:\t%.130s\nDimensione:\t%s (%llu byte)\nSu disco:\t%s\nContenuto:\t%llu file, %llu cartelle\nNome MS-DOS:\t%s\nData creazione:\t%s\nUltima modifica:\t%s\nUltimo accesso:\t%s"
+msgid "%.120s\nType:\t%s\nLocation:\t%.130s\nSize:\t%s (%s bytes)\nSize on disk:\t%s\nContains:\t%llu Files, %llu Folders\nMS-DOS name:\t%s\nCreated:\t%s\nModified:\t%s\nAccessed:\t%s"
+msgstr "%.120s\nTipo:\t%s\nPercorso:\t%.130s\nDimensione:\t%s (%s byte)\nSu disco:\t%s\nContenuto:\t%llu file, %llu cartelle\nNome MS-DOS:\t%s\nData creazione:\t%s\nUltima modifica:\t%s\nUltimo accesso:\t%s"
 
 #: apps/files/app.c
 msgid "Multiple items"
@@ -1133,8 +1133,8 @@ msgstr "Elementi multipli"
 
 #: apps/files/app.c
 #, c-format
-msgid "\nAllocated bytes:\t%llu bytes"
-msgstr "\nByte allocati:\t%llu byte"
+msgid "\nAllocated bytes:\t%s bytes"
+msgstr "\nByte allocati:\t%s byte"
 
 #: apps/files/app.c
 #, c-format
@@ -1143,8 +1143,8 @@ msgstr "\nApri con:\t%s"
 
 #: apps/files/app.c
 #, c-format
-msgid "%s (%llu bytes)"
-msgstr "%s (%llu byte)"
+msgid "%s (%s bytes)"
+msgstr "%s (%s byte)"
 
 #: apps/files/app.c
 #, c-format
@@ -2514,13 +2514,13 @@ msgstr "\nCompletamento della pubblicazione del file system..."
 
 #: apps/files/disk_ui.inc
 #, c-format
-msgid "Files: %u    Folders: %u    Skipped: %u\nProcessed: %llu bytes"
-msgstr "File: %u    Cartelle: %u    Ignorati: %u\nElaborati: %llu byte"
+msgid "Files: %u    Folders: %u    Skipped: %u\nProcessed: %s bytes"
+msgstr "File: %u    Cartelle: %u    Ignorati: %u\nElaborati: %s byte"
 
 #: apps/files/disk_ui.inc
 #, c-format
-msgid "Deleted %u file(s), %llu bytes.\nSkipped: %u    Errors: %u"
-msgstr "Eliminati %u file, %llu byte.\nIgnorati: %u    Errori: %u"
+msgid "Deleted %u file(s), %s.\nSkipped: %u    Errors: %u"
+msgstr "Eliminati %u file, %s.\nIgnorati: %u    Errori: %u"
 
 #: apps/files/disk_ui.inc
 msgid "The operation could not be completed:"
@@ -2528,8 +2528,8 @@ msgstr "Impossibile completare l'operazione:"
 
 #: apps/files/disk_ui.inc
 #, c-format
-msgid "%s\nFiles: %u    Folders: %u    Skipped: %u\nProcessed: %llu bytes"
-msgstr "%s\nFile: %u    Cartelle: %u    Ignorati: %u\nElaborati: %llu byte"
+msgid "%s\nFiles: %u    Folders: %u    Skipped: %u\nProcessed: %s bytes"
+msgstr "%s\nFile: %u    Cartelle: %u    Ignorati: %u\nElaborati: %s byte"
 
 #: apps/files/disk_ui.inc
 msgid "Backup job cancelled."
@@ -2567,8 +2567,8 @@ msgstr "\nPrimo errore: %s"
 
 #: apps/files/disk_ui.inc
 #, c-format
-msgid "%s\nDeleted: %u file(s), %llu bytes\nSkipped: %u    Errors: %u%s"
-msgstr "%s\nEliminati: %u file, %llu byte\nIgnorati: %u    Errori: %u%s"
+msgid "%s\nDeleted: %u file(s), %s\nSkipped: %u    Errors: %u%s"
+msgstr "%s\nEliminati: %u file, %s\nIgnorati: %u    Errori: %u%s"
 
 #: apps/files/disk_ui.inc
 msgid "Disk Cleanup cancelled."
@@ -2585,8 +2585,8 @@ msgstr "Formattazione annullata.\nControllare l'unità %c: prima di usarla."
 
 #: apps/files/disk_ui.inc
 #, c-format
-msgid "%s\nDrive %c:    exFAT\nCapacity: %llu bytes\nAllocation unit: %u bytes\nLabel: %s"
-msgstr "%s\nUnità %c:    exFAT\nCapacità: %llu byte\nUnità di allocazione: %u byte\nEtichetta: %s"
+msgid "%s\nDrive %c:    exFAT\nCapacity: %s bytes\nAllocation unit: %s bytes\nLabel: %s"
+msgstr "%s\nUnità %c:    exFAT\nCapacità: %s byte\nUnità di allocazione: %s byte\nEtichetta: %s"
 
 #: apps/files/disk_ui.inc
 msgid "Format complete."
@@ -2594,8 +2594,8 @@ msgstr "Formattazione completata."
 
 #: apps/files/disk_ui.inc
 #, c-format
-msgid "%s\nDrive %c:    FAT%u\nCapacity: %llu bytes\nAllocation unit: %u bytes\nLabel: %.11s%s"
-msgstr "%s\nUnità %c:    FAT%u\nCapacità: %llu byte\nUnità di allocazione: %u byte\nEtichetta: %.11s%s"
+msgid "%s\nDrive %c:    FAT%u\nCapacity: %s bytes\nAllocation unit: %s bytes\nLabel: %.11s%s"
+msgstr "%s\nUnità %c:    FAT%u\nCapacità: %s byte\nUnità di allocazione: %s byte\nEtichetta: %.11s%s"
 
 #: apps/files/disk_ui.inc
 msgid "System files copied and boot sector verified."
@@ -4638,23 +4638,23 @@ msgstr "Velocità: calcolo in corso...   Tempo rimanente: calcolo in corso..."
 
 #: apps/files/transfer_ui.h
 #, c-format
-msgid "Rate: %llu KB/s   Remaining: %llu s"
-msgstr "Velocità: %llu KB/s   Tempo rimanente: %llu s"
+msgid "Rate: %s/s   Remaining: %llu s"
+msgstr "Velocità: %s/s   Tempo rimanente: %llu s"
 
 #: apps/files/transfer_ui.h
 #, c-format
-msgid "Counting: %.65s\nFrom: %.65s\nTo: %.65s\nBytes: %llu of %llu (%u%%)\nFile: %llu of %llu bytes\nItems: %u of %u   Elapsed: %llu s\n%s"
-msgstr "Conteggio: %.65s\nDa: %.65s\nA: %.65s\nByte: %llu di %llu (%u%%)\nFile: %llu di %llu byte\nElementi: %u di %u   Tempo trascorso: %llu s\n%s"
+msgid "Counting: %.65s\nFrom: %.65s\nTo: %.65s\nProgress: %s of %s (%u%%)\nFile: %s of %s\nItems: %u of %u   Elapsed: %llu s\n%s"
+msgstr "Conteggio: %.65s\nDa: %.65s\nA: %.65s\nAvanzamento: %s di %s (%u%%)\nFile: %s di %s\nElementi: %u di %u   Tempo trascorso: %llu s\n%s"
 
 #: apps/files/transfer_ui.h
 #, c-format
-msgid "Copying: %.65s\nFrom: %.65s\nTo: %.65s\nBytes: %llu of %llu (%u%%)\nFile: %llu of %llu bytes\nItems: %u of %u   Elapsed: %llu s\n%s"
-msgstr "Copia: %.65s\nDa: %.65s\nA: %.65s\nByte: %llu di %llu (%u%%)\nFile: %llu di %llu byte\nElementi: %u di %u   Tempo trascorso: %llu s\n%s"
+msgid "Copying: %.65s\nFrom: %.65s\nTo: %.65s\nProgress: %s of %s (%u%%)\nFile: %s of %s\nItems: %u of %u   Elapsed: %llu s\n%s"
+msgstr "Copia: %.65s\nDa: %.65s\nA: %.65s\nAvanzamento: %s di %s (%u%%)\nFile: %s di %s\nElementi: %u di %u   Tempo trascorso: %llu s\n%s"
 
 #: apps/files/transfer_ui.h
 #, c-format
-msgid "Moving: %.65s\nFrom: %.65s\nTo: %.65s\nBytes: %llu of %llu (%u%%)\nFile: %llu of %llu bytes\nItems: %u of %u   Elapsed: %llu s\n%s"
-msgstr "Spostamento: %.65s\nDa: %.65s\nA: %.65s\nByte: %llu di %llu (%u%%)\nFile: %llu di %llu byte\nElementi: %u di %u   Tempo trascorso: %llu s\n%s"
+msgid "Moving: %.65s\nFrom: %.65s\nTo: %.65s\nProgress: %s of %s (%u%%)\nFile: %s of %s\nItems: %u of %u   Elapsed: %llu s\n%s"
+msgstr "Spostamento: %.65s\nDa: %.65s\nA: %.65s\nAvanzamento: %s di %s (%u%%)\nFile: %s di %s\nElementi: %u di %u   Tempo trascorso: %llu s\n%s"
 
 #: apps/files/transfer_ui.h apps/files/zip_stage.inc
 msgid "Extracting..."
@@ -4676,8 +4676,8 @@ msgstr "Tempo rimanente: circa %llu s"
 
 #: apps/files/transfer_ui.h
 #, c-format
-msgid "Extracting: %.65s\nFrom: %.65s\nTo: %.65s\nBytes: %llu of %llu (%u%%)\nFiles: %u of %u   Elapsed: %llu s\n%s"
-msgstr "Estrazione: %.65s\nDa: %.65s\nA: %.65s\nByte: %llu di %llu (%u%%)\nFile: %u di %u   Tempo trascorso: %llu s\n%s"
+msgid "Extracting: %.65s\nFrom: %.65s\nTo: %.65s\nProgress: %s of %s (%u%%)\nFiles: %u of %u   Elapsed: %llu s\n%s"
+msgstr "Estrazione: %.65s\nDa: %.65s\nA: %.65s\nAvanzamento: %s di %s (%u%%)\nFile: %u di %u   Tempo trascorso: %llu s\n%s"
 
 #: apps/files/transfer_ui.h
 msgid "A file or folder with the name you specified already exists.\nSpecify a different name."

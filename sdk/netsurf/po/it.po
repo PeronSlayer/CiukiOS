@@ -476,8 +476,13 @@ msgstr "Download completato. Scegliere dove salvarlo."
 
 #: sdk/netsurf/port/chrome.c
 #, c-format
-msgid "%s\n%s (%zu of %zu bytes copied)"
-msgstr "%s\n%s (%zu di %zu byte copiati)"
+msgid "%llu bytes"
+msgstr "%llu byte"
+
+#: sdk/netsurf/port/chrome.c
+#, c-format
+msgid "%s\n%s (%s of %s copied)"
+msgstr "%s\n%s (%s di %s copiati)"
 
 #: sdk/netsurf/port/chrome.c
 msgid "Cancelling..."
@@ -497,8 +502,8 @@ msgstr "Download del file"
 
 #: sdk/netsurf/port/chrome.c
 #, c-format
-msgid "%s\n%llu of %llu bytes received (limit %zu MB)"
-msgstr "%s\n%llu di %llu byte ricevuti (limite %zu MB)"
+msgid "%s\n%s of %s received (limit %s)"
+msgstr "%s\n%s di %s ricevuti (limite %s)"
 
 #: sdk/netsurf/port/chrome.c
 msgid "Save download"

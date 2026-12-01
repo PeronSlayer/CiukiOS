@@ -4,6 +4,7 @@
  * steps; Page view wraps the text at 80 columns on a white page. */
 #include "quickview.h"
 #include "l10n.h"
+#include "../../sdk/sysroot-overlay/include/ciuki/sizefmt.h"
 #include "../desktop/catalog.h"
 #include "../desktop/font_codes.h"
 #include "../desktop/theme.h"
@@ -126,8 +127,12 @@ int qv_open(struct qv_app *a, const char *path)
         if (!err) { err = qv_text_set(&a->text, data, n, total); free(data); }
         if (!err) {
             a->content = QV_TEXT; relayout_text(a);
-            if (a->text.truncated) snprintf(a->note, sizeof(a->note), _("Partial preview: the first %u KB of %llu bytes"),
-                                            (unsigned)(a->text.len / 1024), (unsigned long long)total);
+            if (a->text.truncated) {   /* fx-winunits2: sizes as Windows prints them (StrFormatByteSize) */
+                char shown[32], whole[32];
+                ciuki_format_size_as(shown, sizeof(shown), a->text.len, _("%llu bytes"));
+                ciuki_format_size_as(whole, sizeof(whole), total, _("%llu bytes"));
+                snprintf(a->note, sizeof(a->note), _("Partial preview: the first %s of %s"), shown, whole);
+            }
         }
     } else if (kind == DESK_QV_IMAGE) {
         uint8_t *data; size_t n; uint64_t total;

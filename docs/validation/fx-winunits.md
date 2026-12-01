@@ -30,3 +30,32 @@ Owner request 2026-11-17: sizes must read KB/MB as in Windows, not KiB/MiB.
 
 `tests/host/test_winunits.py`: no KiB/MiB/GiB/TiB in any string literal of apps/ and sdk/, in any catalog, and
 the NetSurf labels; the formatter is compiled and checked against the Microsoft table.
+
+## Round 2 (fx-winunits2, 2026-12-01, lead)
+
+Found during the upd12z integration: the copy, move and extract progress dialogs printed sizes as raw byte counts
+("Bytes: 314572800 of 1073741824"), against the owner's rule. Audit of the class (every user-visible size printed
+with `%llu`/`%u`/`%zu bytes` in `apps/` and the NetSurf port) and the decision per kind:
+
+- **Progress and status text** shows sizes as StrFormatByteSize does (`ciuki_format_size_as` with the translated
+  "%llu bytes"): Files copy/move/count progress (`apps/files/transfer_ui.h`, shared with the desktop's folder
+  host), the Extract All progress, the rate ("Rate: 1.25 MB/s"), the NetSurf download dialog ("(1.25 MB of 4.50 MB
+  copied)", as Internet Explorer's download box), Disk Cleanup's progress and summary, Quick View's partial-preview
+  note, Log Viewer's status line, the desktop's game-data line.
+- **Exact byte counts** stay where Windows prints them, grouped with the locale's separator (Regional Settings in
+  the guest, `sdk/libciuki/locale.c`): Properties "1.30 KB (1,340 bytes)", "Allocated bytes", the drive General
+  page "2,146,467,840 bytes   1.99 GB" (the right column is StrFormatByteSize, not always megabytes: 100 KB read
+  "0 MB" before), Format results (capacity and allocation unit), Backup's processed bytes.
+- **Not changed:** technical fields (scanline pitch, image and section sizes, clipboard format sizes, driver
+  details, serial transfer counters), terminal and SSH commands (DOS-style output), WordPad's object size (already
+  KB as WordPad prints it), small fixed limits.
+
+Sources: Microsoft StrFormatByteSizeW (above); Windows 98 FORMAT results as printed by Windows 98
+(<https://thestarman.pcministry.com/asm/mbr/FORMAT98.htm>: "836,452,352 bytes total disk space", "4,096 bytes in
+each allocation unit") and Microsoft KB 245436 (allocation unit in bytes,
+<https://ftp.zx.net.nz/pub/archive/ftp.microsoft.com/MISC/KB/en-us/245/436.HTM>); the Internet Explorer download box
+of the period ("Estimated time left: 2 minutes - 2.57MB copied",
+<https://discmaster.textfiles.com/file/23861/010307_0816.iso/HSCREEN/006JUL98.HTM>).
+
+Tests: the frames of the touched dialogs re-pinned after visual review (English and Italian); the drive-row
+expectations of `files_properties_test.c` (C locale on the host: no separator); `test_winunits`; `l10n.py check`.

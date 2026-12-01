@@ -536,7 +536,7 @@ struct files_app {
     char property_text[DU_DIALOG_TEXT], property_label[12], property_request[FM_PATH];
     char select_request[FM_PATH];
     unsigned select_revision;
-    char property_rows[3][64]; /* drive General page: used, free, capacity as "N bytes M MB" */
+    char property_rows[3][64]; /* drive General page: used, free, capacity as "N bytes\t<size>" */
     char insert_path[1040]; int insert_drive;
     char recreate_path[1040];   /* fx-deskbasics: the missing profile folder offered for re-creation */
     char removal_label[96];
