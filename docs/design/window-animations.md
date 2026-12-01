@@ -2328,3 +2328,24 @@ sub-millisecond clock every figure of `[desktop] animate` and this line is exact
 - A restore out of the taskbar button and a maximise keep their slices (their image is not the window at its
   frame, or their hold covers the path from the button), and so do built-in windows' opens.
 - The pool keeps up to two 3 MiB buffers (1024x768x32) after the first motion.
+
+## 18. The boost from the motion's start (fx-animprep, 2026-12-01)
+
+Trial machine, update upd12z, boot 99 (private log read in place): the owner's Files open took 925 ms from the click
+to the window, 226 ms of them in the present, and the open's preparation took 206 ms (`prep_us`) for a 776x557 window.
+The preparation (the image, the hold and its staging; for this box the hold kept its rows in video memory and
+uploaded the window image there with the CPU-replayed WRITE, 128 ns a pixel, about 55 ms) ran at the desktop's
+ordinary priority while the new Files process was still starting at the same level. Section 17.3 asks for the frame
+boost only after that preparation (`desk_animation_boost`, the first motion turn).
+
+- **What changed.** `client.c animation_start_held` asks for the boost when the motion starts (`animation_boost_click`,
+  same rate limit and refusal handling as `desk_animation_boost`), so the preparation itself runs at `SCHED_HIGH`. A
+  start that runs no motion leaves the boost to the next turn's `desk_animation_boost`, which ends it.
+- **Considered and not taken in this round.** Committing such an open as rows instead of the video-memory hold
+  (no upload in the first turn): in the host twin (`deskaccel_test.c` `animsmooth`, case `open-files-766x550`) the
+  commit then presents 1.7 MB through the CPU in one frame (21.7 ms against 8.4 ms, the refresh missed). The upload
+  in slices during the motion is a later round. Notes for it: the rows presented within a refresh, the motion
+  frames' spare time (about 40 ms over a 13-frame open in the twin), and the rest of the image presented as rows at
+  the commit.
+- **Verification.** `tests.host.desktop.test_deskaccel` (9 tests, every animsmooth case on time),
+  `test_deskopen`, `test_desktop`; the trial record `prep_us` of the next Files open is the measure.

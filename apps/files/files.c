@@ -49,6 +49,7 @@ extern int rc_recovery_status(struct rc_recovery *) __attribute__((weak));
 #include "people.h"
 #include "zip.h"
 #include "l10n.h"
+#include "../libdeskui/completion.h"   /* fx-filesresident: the resident process's icon wake */
 
 #define CHECKPOINT_SERIAL 0xf2310000u
 
@@ -528,114 +529,130 @@ static int find_people(int channel)
     du_window_destroy(&m->window);free(m);
     return result<0?1:0;
 }
-int main(int argc, char **argv)
-{
-    (void)setlocale(LC_ALL, ""); /* G24: opt into the user's regional formats. */
-    /* Installer staging can extract before a desktop channel exists. */
-    if (argc==4 && !strcmp(argv[1],"--extract-zip")) {
-        int error=files_zip_extract(fm_native_vfs(),argv[2],argv[3]);
-        fprintf(stderr,"[files] extract-zip result=%d\n",error);
-        if (error) fprintf(stderr,"%s: %s\n",_("ZIP extraction failed"),strerror(-error));
-        return error ? 1 : 0;
-    }
-    int channel = 3, find_target = 0, test = 0, bin_properties = 0, find = 0, people=0, computer=0, dialup=0, shell_action=0, folder_options=0, documents_properties=0, cleanup_drive=-1, presentation=0, network_drive=0;
-    int disk_tool=FM_TOOL_NONE, disk_tool_drive=-1;
-    const char *network_password=NULL;
-    const char *shell_path=NULL,*open_document=NULL,*select_target=NULL; char shell_parent[FM_PATH];
-    char **shell_paths=NULL; unsigned shell_count=0;
-    char **zip_drop_paths=NULL; unsigned zip_drop_count=0; int zip_drop_move=0; const char *zip_drop_archive=NULL;
-    static char zip_drop_manifest[FM_PATH], zip_drop_parent[FM_PATH];   /* round 6 (main runs once: off the 4 KiB stack) */
-    const char *builtin_program=NULL,*builtin_argument="",*builtin_label=NULL; int builtin=0;
+/* fx-filesresident (docs/design/files-explorer-performance.md, round 7): one folder window's request, from main's
+ * arguments or from a FOLDER_WINDOW the desktop routed to the resident process. Heap: it holds four path buffers. */
+struct files_request {
+    int channel, find_target, test, bin_properties, find, people, computer, dialup, shell_action, folder_options;
+    int documents_properties, cleanup_drive, presentation, network_drive, disk_tool, disk_tool_drive, builtin, zip_drop_move;
+    const char *network_password, *shell_path, *open_document, *select_target, *zip_drop_archive;
+    const char *builtin_program, *builtin_argument, *builtin_label, *path, *property;
+    char **shell_paths; unsigned shell_count;
+    char **zip_drop_paths; unsigned zip_drop_count;
+    char shell_parent[FM_PATH], zip_drop_manifest[FM_PATH], zip_drop_parent[FM_PATH], property_parent[FM_PATH];
     char builtin_source[260];
-    const char *path = FM_COMPUTER, *property=NULL;
-    char property_parent[FM_PATH];
+};
+static void files_request_init(struct files_request *r)
+{
+    memset(r,0,sizeof(*r));
+    r->channel=3; r->cleanup_drive=-1; r->disk_tool=FM_TOOL_NONE; r->disk_tool_drive=-1;
+    r->builtin_argument=""; r->path=FM_COMPUTER;
+}
+/* main's argument rules. routed: a request the desktop sent to the resident process, which never changes
+ * process-wide state (--areatest-undo, --channel-fd and --test are refused there). 0, or 2 for a usage error. */
+static int files_parse(struct files_request *r, int argc, char **argv, int routed)
+{
     for (int i = 1; i < argc; i++) {
         if (!strncmp(argv[i], "--channel-fd=", 13)) {
             char *end; long n = strtol(argv[i] + 13, &end, 10);
-            if (!argv[i][13] || *end || n < 3 || n >= 128) return 2;
-            channel = (int)n;
-        } else if (!strcmp(argv[i], "--test=files")) test = 1;
+            if (routed || !argv[i][13] || *end || n < 3 || n >= 128) return 2;
+            r->channel = (int)n;
+        } else if (!strcmp(argv[i], "--test=files")) { if (routed) return 2; r->test = 1; }
         else if (!strncmp(argv[i],"--cleanup=",10)) {
             if (argv[i][10]<'C' || argv[i][10]>'Z' || argv[i][11]) return 2;
-            cleanup_drive=argv[i][10]-'A';
+            r->cleanup_drive=argv[i][10]-'A';
         }
         else if (!strncmp(argv[i],"--disk-tool=",12)) {
-            if (fm_disk_tool_parse(argv[i],&disk_tool,&disk_tool_drive)) return 2;
+            if (fm_disk_tool_parse(argv[i],&r->disk_tool,&r->disk_tool_drive)) return 2;
         }
         else if (!strcmp(argv[i],"--explore") || !strcmp(argv[i],"--open")) {
-            presentation=files_presentation_argument(argv[i]);
+            r->presentation=files_presentation_argument(argv[i]);
         }
-        else if (!strcmp(argv[i],"--folder-options")) folder_options=1;
+        else if (!strcmp(argv[i],"--folder-options")) r->folder_options=1;
         /* fx-rtfm round 2: only /Programs/areatest passes this (apps/areatest/model.c at_ui_private_argument); no menu,
          * shortcut or shell verb does. The process's operations go to a private Undo context (operations.h). */
-        else if (!strcmp(argv[i],"--areatest-undo")) {fm_undo_private=1;if(setenv("CIUKI_AREATEST_OBSERVE","1",1))return 2;}
-        else if (!strcmp(argv[i],"--documents-properties")) documents_properties=1;
+        else if (!strcmp(argv[i],"--areatest-undo")) { if (routed) return 2; fm_undo_private=1; if(setenv("CIUKI_AREATEST_OBSERVE","1",1))return 2; }
+        else if (!strcmp(argv[i],"--documents-properties")) r->documents_properties=1;
         else if (!strncmp(argv[i],"--network-password=",19)) {
-            network_password=argv[i]+19;
-            if(strlen(network_password)>=sizeof(((struct files_app *)0)->network.unc) || network_password[0]!='\\' || network_password[1]!='\\')return 2;
-            network_drive=3;
+            r->network_password=argv[i]+19;
+            if(strlen(r->network_password)>=sizeof(((struct files_app *)0)->network.unc) || r->network_password[0]!='\\' || r->network_password[1]!='\\')return 2;
+            r->network_drive=3;
         }
-        else if (!strcmp(argv[i],"--map-drive")) network_drive=1;          /* fx-bc-ux1: My Computer / Network Neighborhood menus */
-        else if (!strcmp(argv[i],"--disconnect-drive")) network_drive=2;
+        else if (!strcmp(argv[i],"--map-drive")) r->network_drive=1;          /* fx-bc-ux1: My Computer / Network Neighborhood menus */
+        else if (!strcmp(argv[i],"--disconnect-drive")) r->network_drive=2;
         else if (!strncmp(argv[i],"--select=",9)) {
-            select_target=argv[i]+9;
-            if (select_target[0]!='/' || fm_parent(shell_parent,select_target)) return 2;
-            path=shell_parent;
+            r->select_target=argv[i]+9;
+            if (r->select_target[0]!='/' || fm_parent(r->shell_parent,r->select_target)) return 2;
+            r->path=r->shell_parent;
         }
         else if (!strncmp(argv[i],"--open=",7)) {
-            shell_path=argv[i]+7;if(shell_path[0]!='/' || fm_parent(shell_parent,shell_path))return 2;
-            open_document=shell_path;path=shell_parent;
+            r->shell_path=argv[i]+7;if(r->shell_path[0]!='/' || fm_parent(r->shell_parent,r->shell_path))return 2;
+            r->open_document=r->shell_path;r->path=r->shell_parent;
         }
-        else if (!strcmp(argv[i],"--builtin-properties")) builtin=1;
-        else if (!strcmp(argv[i],"--builtin-find-target")) { builtin=1; find_target=1; }
-        else if (!strncmp(argv[i],"--builtin-program=",18)) builtin_program=argv[i]+18;
-        else if (!strncmp(argv[i],"--builtin-argument=",19)) builtin_argument=argv[i]+19;
-        else if (!strncmp(argv[i],"--builtin-label=",16)) builtin_label=argv[i]+16;
-        else if (!strncmp(argv[i],"--find-target=",14)) { property=argv[i]+14; find_target=1; if (!property[0]) return 2; }
-        else if (!strncmp(argv[i],"--properties=",13)) { property=argv[i]+13; if (!property[0]) return 2; }
+        else if (!strcmp(argv[i],"--builtin-properties")) r->builtin=1;
+        else if (!strcmp(argv[i],"--builtin-find-target")) { r->builtin=1; r->find_target=1; }
+        else if (!strncmp(argv[i],"--builtin-program=",18)) r->builtin_program=argv[i]+18;
+        else if (!strncmp(argv[i],"--builtin-argument=",19)) r->builtin_argument=argv[i]+19;
+        else if (!strncmp(argv[i],"--builtin-label=",16)) r->builtin_label=argv[i]+16;
+        else if (!strncmp(argv[i],"--find-target=",14)) { r->property=argv[i]+14; r->find_target=1; if (!r->property[0]) return 2; }
+        else if (!strncmp(argv[i],"--properties=",13)) { r->property=argv[i]+13; if (!r->property[0]) return 2; }
         /* G2: the desktop's Recycle Bin icon opens the bin, or its Properties. */
-        else if (!strcmp(argv[i], "recycle:properties")) { path = "Recycle Bin"; bin_properties = 1; }  /* l10n-ignore */
-        else if (!strncmp(argv[i], "find:",5)) { find = 1; path = argv[i]+5; }
-        else if (!strcmp(argv[i], "people:")) people=1;
-        else if (!strcmp(argv[i], "computer:")) computer=1;
-        else if (!strcmp(argv[i], "dialup:")) dialup=1;
+        else if (!strcmp(argv[i], "recycle:properties")) { r->path = "Recycle Bin"; r->bin_properties = 1; }  /* l10n-ignore */
+        else if (!strncmp(argv[i], "find:",5)) { r->find = 1; r->path = argv[i]+5; }
+        else if (!strcmp(argv[i], "people:")) r->people=1;
+        else if (!strcmp(argv[i], "computer:")) r->computer=1;
+        else if (!strcmp(argv[i], "dialup:")) r->dialup=1;
         else if (!strncmp(argv[i],"--zip-drop=",11)) {
             /* fx-explorerperf round 6: --zip-drop=<c|m>:@<manifest>:<archive>, a drop on a .zip icon of the desktop */
             const char *v=argv[i]+11;
-            if ((v[0]!='c' && v[0]!='m') || v[1]!=':' || v[2]!='@' || zip_drop_paths) return 2;
+            if ((v[0]!='c' && v[0]!='m') || v[1]!=':' || v[2]!='@' || r->zip_drop_paths) return 2;
             const char *colon=strchr(v+3,':');
-            if (!colon || colon==v+3 || (size_t)(colon-(v+3))>=sizeof(zip_drop_manifest) || colon[1]!='/') return 2;
-            memcpy(zip_drop_manifest,v+3,(size_t)(colon-(v+3))); zip_drop_manifest[colon-(v+3)]=0;
-            zip_drop_archive=colon+1; zip_drop_move=v[0]=='m';
-            if (!desk_session_handoff(zip_drop_manifest,"selection-") || fm_shell_selection_read(fm_native_vfs(),zip_drop_manifest,&zip_drop_paths,&zip_drop_count)) return 2;
-            (void)unlink(zip_drop_manifest);
-            if (fm_parent(zip_drop_parent,zip_drop_archive)) { fm_drag_free(zip_drop_paths,NULL,zip_drop_count); return 2; }
-            path=zip_drop_parent;
+            if (!colon || colon==v+3 || (size_t)(colon-(v+3))>=sizeof(r->zip_drop_manifest) || colon[1]!='/') return 2;
+            memcpy(r->zip_drop_manifest,v+3,(size_t)(colon-(v+3))); r->zip_drop_manifest[colon-(v+3)]=0;
+            r->zip_drop_archive=colon+1; r->zip_drop_move=v[0]=='m';
+            if (!desk_session_handoff(r->zip_drop_manifest,"selection-") || fm_shell_selection_read(fm_native_vfs(),r->zip_drop_manifest,&r->zip_drop_paths,&r->zip_drop_count)) return 2;
+            (void)unlink(r->zip_drop_manifest);
+            if (fm_parent(r->zip_drop_parent,r->zip_drop_archive)) { fm_drag_free(r->zip_drop_paths,NULL,r->zip_drop_count); r->zip_drop_paths=NULL; return 2; }
+            r->path=r->zip_drop_parent;
         }
         else if (!strncmp(argv[i],"--file-action=",14)) {
             char *end; long action=strtol(argv[i]+14,&end,10);
             if (*end!=':' || action<FILES_UNDO || action>FILES_NEW_REGISTERED) return 2;
-            shell_action=(int)action; shell_path=end+1;
-            if (shell_path[0]=='@') {
-                const char *manifest=shell_path+1;
-                if (!desk_session_handoff(manifest,"selection-") || fm_shell_selection_read(fm_native_vfs(),manifest,&shell_paths,&shell_count)) return 2;
+            r->shell_action=(int)action; r->shell_path=end+1;
+            if (r->shell_path[0]=='@') {
+                const char *manifest=r->shell_path+1;
+                if (!desk_session_handoff(manifest,"selection-") || fm_shell_selection_read(fm_native_vfs(),manifest,&r->shell_paths,&r->shell_count)) return 2;
                 (void)unlink(manifest);
-                if (fm_parent(shell_parent,shell_paths[0])) { fm_drag_free(shell_paths,NULL,shell_count); return 2; }
-                path=shell_parent;
-            } else if (shell_path[0]) { if (fm_parent(shell_parent,shell_path)) return 2; path=shell_parent; }
-            else path="/Documents/Desktop";
+                if (fm_parent(r->shell_parent,r->shell_paths[0])) { fm_drag_free(r->shell_paths,NULL,r->shell_count); r->shell_paths=NULL; return 2; }
+                r->path=r->shell_parent;
+            } else if (r->shell_path[0]) { if (fm_parent(r->shell_parent,r->shell_path)) return 2; r->path=r->shell_parent; }
+            else r->path="/Documents/Desktop";
         }
-        else if (argv[i][0] != '-') path = argv[i];
+        else if (argv[i][0] != '-') r->path = argv[i];
         else return 2;
     }
-    if (builtin) {
-        if (!builtin_program || fm_builtin_source(fm_native_vfs(),builtin_source,profile_root_path(),builtin_program,builtin_argument,builtin_label)) return 2;
-        property=builtin_source;
+    return 0;
+}
+/* A plain folder window: the only kind the resident process serves (Explorer's folder windows). Everything else
+ * (Properties, Find, disk tools, file actions, the self-tests) keeps its own process. */
+static int files_request_plain(const struct files_request *r)
+{
+    return !r->test && !fm_undo_private && !r->find_target && !r->bin_properties && !r->find && !r->people && !r->computer &&
+           !r->dialup && !r->shell_action && !r->folder_options && !r->documents_properties && r->cleanup_drive<0 &&
+           !r->network_drive && r->disk_tool==FM_TOOL_NONE && !r->builtin && !r->property && !r->open_document &&
+           !r->zip_drop_paths && !r->shell_paths && !r->network_password && !r->builtin_program;
+}
+/* Opens the request's window and prepares its contents (main's former body up to du_run). 0, or the exit status. */
+static int files_window_start(struct files_request *r, struct files_main **out)
+{
+    *out=NULL;
+    if (r->builtin) {
+        if (!r->builtin_program || fm_builtin_source(fm_native_vfs(),r->builtin_source,profile_root_path(),r->builtin_program,r->builtin_argument,r->builtin_label)) return 2;
+        r->property=r->builtin_source;
     }
-    if(people)return find_people(channel);
-    if(computer || dialup)return files_network_run(channel,dialup);
-    if (disk_tool) path=FM_COMPUTER;
-    if (property) { if (property[0]!='/' || fm_parent(property_parent,property)) return 2; path=property_parent; }
+    if (r->disk_tool) r->path=FM_COMPUTER;
+    if (r->property) { if (r->property[0]!='/' || fm_parent(r->property_parent,r->property)) return 2; r->path=r->property_parent; }
+    const char *path=r->path;
+    int test=r->test;
     struct files_main *m = calloc(1, sizeof(*m));
     if (!m) return 1;
     int width, height;
@@ -646,20 +663,20 @@ int main(int argc, char **argv)
     snprintf(title, sizeof(title), _("Files - %.*s"), (int)sizeof(title) - 9, display);
     desk_caption_clean(title);
     strcpy(m->title, title);
-    if (du_window_open_resizable(&m->window, &m->ui, channel, width, height, title, 600, 360)) {
+    if (du_window_open_resizable(&m->window, &m->ui, r->channel, width, height, title, 600, 360)) {
         fprintf(stderr, "Files: desktop connection failed: %s\n", strerror(errno));
         free(m);
         return 1;
     }
     du_help_topic(&m->ui, "files");   /* G15: F1 opens this program's Help topic */
     struct files_app *a = &m->app;
-    a->presentation=presentation;
+    a->presentation=r->presentation;
     a->network_action=fm_network_action; a->network_targets=fm_network_drive_targets;
     fm_registry_exchange=files_registry_exchange;
     du_registry_exchange=files_registry_exchange;   /* fx-sshchk round 5: the dialogs read Folder Options there */
     du_file_icon_registry=fm_registry_get;
     a->shell_open=shell_open; a->shell_record=shell_record; a->folder_open=open_folder;a->target_open=target_open; a->dos_settings=dos_settings;a->dos_command_settings=dos_command_settings;a->sharing=sharing;
-    a->shell_paths=shell_paths; a->shell_count=shell_count;
+    a->shell_paths=r->shell_paths; a->shell_count=r->shell_count; r->shell_paths=NULL; r->shell_count=0;
     a->global_resource_warnings=!test;
     a->user = m; a->test = test; a->spawn = launch; a->drop=drop; a->drag_begin=drag_begin; a->drag_status=drag_status; a->close = close_window; a->close_declined=close_declined; a->detach=detach_window; a->click_style=click_style; a->shell_state=shell_state;
     a->poll_clipboard=1; a->media_label_key=media_label_key; a->media_label=media_label; a->media_autoplay=media_autoplay; a->media_read=media_read; a->media_remove=media_remove; a->media_blockers=media_blockers;
@@ -675,15 +692,15 @@ int main(int argc, char **argv)
     a->dos_profile_read=native_dos_profile; a->dos_profile_write=native_dos_profile_save; a->dos_update=native_dos_update;
     a->dos_version=native_dos_version;
     a->dos_usage=native_dos_usage; a->set_dos_usage=native_set_dos_usage;
-    a->property_find_pending=find_target;
-    if (property) snprintf(a->property_request,sizeof(a->property_request),"%s",property);
+    a->property_find_pending=r->find_target;
+    if (r->property) snprintf(a->property_request,sizeof(a->property_request),"%s",r->property);
     if (test) a->checkpoint = checkpoint;
     m->window.close_request = close_request; m->window.message = on_message; m->window.user = a;
-    a->show_bin_properties = bin_properties; a->find_initial = find; a->find_window=find;
-    a->show_folder_options=folder_options;
-    a->show_network_drive=network_drive;
-    if(network_password) {
-        snprintf(a->network.unc,sizeof(a->network.unc),"%s",network_password);
+    a->show_bin_properties = r->bin_properties; a->find_initial = r->find; a->find_window=r->find;
+    a->show_folder_options=r->folder_options;
+    a->show_network_drive=r->network_drive;
+    if(r->network_password) {
+        snprintf(a->network.unc,sizeof(a->network.unc),"%s",r->network_password);
         a->network.device_less=1;a->network.remember=1;a->network.save_password=1;
     }
     const struct fm_vfs *browser_fs=fm_native_vfs();
@@ -696,31 +713,251 @@ int main(int argc, char **argv)
      * levels) and is cleared again on exit; the user's own journal is a different file and is not touched. */
     if (fm_undo_private) (void)fm_undo_session_start(fm_native_vfs());
     if (files_setup(a, &m->ui, browser_fs, path)) { du_window_destroy(&m->window); free(m); return 1; }
-    /* fx-exeicons: own icons are extracted off the UI thread (a CD spinning
-     * up never stalls the window); scripted gate runs extract in line. */
-    if (!test && du_file_icons_start(m->ui.wake, m->ui.wake_ctx)) fprintf(stderr, "Files: icon worker unavailable\n");
-    if (cleanup_drive>=2) { a->disk_drive=cleanup_drive; a->disk_pending=1; }
-    a->disk_tool_request=disk_tool; a->disk_tool_drive=disk_tool_drive;
-    if (documents_properties) files_documents_properties(a);
-    if (shell_action) files_shell_action(a,shell_action,shell_path);
-    if (zip_drop_paths && files_zip_drop(a,zip_drop_archive,zip_drop_paths,zip_drop_count,zip_drop_move)) fm_drag_free(zip_drop_paths,NULL,zip_drop_count);
-    if (open_document) files_open_document(a,open_document);
-    if (select_target) (void)files_select_target(a,select_target);
+    if (r->cleanup_drive>=2) { a->disk_drive=r->cleanup_drive; a->disk_pending=1; }
+    a->disk_tool_request=r->disk_tool; a->disk_tool_drive=r->disk_tool_drive;
+    if (r->documents_properties) files_documents_properties(a);
+    if (r->shell_action) files_shell_action(a,r->shell_action,r->shell_path);
+    if (r->zip_drop_paths) {
+        if (files_zip_drop(a,r->zip_drop_archive,r->zip_drop_paths,r->zip_drop_count,r->zip_drop_move)) fm_drag_free(r->zip_drop_paths,NULL,r->zip_drop_count);
+        r->zip_drop_paths=NULL; r->zip_drop_count=0;
+    }
+    if (r->open_document) files_open_document(a,r->open_document);
+    if (r->select_target) (void)files_select_target(a,r->select_target);
     /* Fixed placement keeps the scripted desktop case deterministic. */
     if (test) du_window_move(&m->window, 4, 36);
-    if(fm_undo_private) {
-        if(setenv("CIUKI_AREATEST_OBSERVE","1",1))return 2;
-        snprintf(areatest_point_path,sizeof(areatest_point_path),"/Documents/SelfTest/ATPOINT%u",(unsigned)getpid());
-        areatest_point_fd=open(areatest_point_path,O_RDWR|O_CREAT|O_EXCL|O_CLOEXEC,0600);
-        if(areatest_point_fd>=0)areatest_point_born=du_now();
-    }
-    int r = du_run(&m->window, idle, a);
-    if(areatest_point_fd>=0) {close(areatest_point_fd);unlink(areatest_point_path);areatest_point_fd=-1;}
-    files_destroy(a);
-    if (fm_undo_private) (void)fm_undo_session_start(fm_native_vfs());
-    fm_network_shutdown();
-    du_file_icons_stop();
+    *out=m;
+    return 0;
+}
+static void files_window_end(struct files_main *m)
+{
+    files_destroy(&m->app);
     du_window_destroy(&m->window);
     free(m);
+}
+
+/* fx-filesresident: the resident process. Windows 98's Explorer is one process for every folder window: "When you
+ * open an Explorer window, the request is handed off to a running copy of Explorer, and the copy of Explorer you
+ * launched exits" (Raymond Chen, The Old New Thing, 2011-03-25). The desktop is the hand-off point here: it sends the
+ * host connection each new window's channel and arguments (protocol.h FOLDER_HOST, FOLDER_WINDOW), as ReactOS
+ * browseui desktopipc.cpp SHCreateFromDesktop posts WM_EXPLORER_OPEN_NEW_WINDOW with a shared packet to the running
+ * desktop process. Windows gives each folder window its own thread (desktopipc.cpp SHOpenFolderWindow: CreateThread
+ * BrowserThreadProc, its own message loop); libdeskui keeps per-process state without compiler TLS (ciuki.ld), so one
+ * UI thread serves every window here (du_windows_wait), with the folder, icon and transfer work on their workers. */
+struct files_host {
+    int fd;                                   /* host connection; -1: not (or no longer) resident */
+    uint32_t server_pid;
+    struct files_main *windows[DU_WAIT_WINDOWS]; struct du_window *wait[DU_WAIT_WINDOWS]; int failed[DU_WAIT_WINDOWS]; unsigned count;
+    struct du_completion icons;               /* the icon worker's wake: every window's icons come from it */
+    int icons_on;
+    int pending_fd; uint32_t pending_serial, pending_total, pending_bytes;
+    char pending[DESK_FOLDER_WINDOW_MAX+1];
+    struct ciuki_message tx[4]; unsigned tx_count;   /* HELLO/PONG the channel had no room for */
+};
+/* The host connection speaks the windows' version (libdeskui queue: DESK_SHELL_VERSION, DESK_RESIZE_MINOR); the desktop
+ * stamps what it sends there with the version of its HELLO. */
+static void host_send(struct files_host *h, struct ciuki_message *m)
+{
+    m->data[0]=DESK_SHELL_VERSION; m->data[2]=DESK_RESIZE_MINOR;
+    if (h->fd<0) return;
+    if (!h->tx_count && !ciuki_channel_send(h->fd,m,DONTWAIT)) return;
+    if (h->tx_count<sizeof(h->tx)/sizeof(h->tx[0])) h->tx[h->tx_count++]=*m;
+}
+static void host_flush(struct files_host *h)
+{
+    unsigned sent=0;
+    while (h->fd>=0 && sent<h->tx_count && !ciuki_channel_send(h->fd,&h->tx[sent],DONTWAIT)) sent++;
+    memmove(h->tx,h->tx+sent,(h->tx_count-sent)*sizeof(h->tx[0])); h->tx_count-=sent;
+}
+static void host_pending_drop(struct files_host *h)
+{
+    if (h->pending_fd>=0) close(h->pending_fd);
+    h->pending_fd=-1; h->pending_serial=h->pending_total=h->pending_bytes=0;
+}
+/* No longer resident: the desktop closed the connection (logoff, shutdown, a changed launch environment) or broke the
+ * protocol. The open windows stay; the process ends with the last one, as a single-window Files does. */
+static void host_retire(struct files_host *h, const char *why)
+{
+    if (h->fd<0) return;
+    fprintf(stderr,"[files] host retired reason=%s windows=%u\n",why,h->count);
+    host_pending_drop(h);
+    close(h->fd); h->fd=-1; h->tx_count=0;
+}
+static void host_open(struct files_host *h)
+{
+    int fd=h->pending_fd; h->pending_fd=-1;
+    uint64_t began=du_now();
+    char *argv[8]; int argc=0; argv[argc++]="files";
+    for (uint32_t at=0; at<h->pending_total; ) {
+        if (argc==(int)(sizeof(argv)/sizeof(argv[0]))-1) { close(fd); fprintf(stderr,"[files] host refused: arguments\n"); return; }
+        argv[argc++]=h->pending+at;
+        at+=(uint32_t)strlen(h->pending+at)+1;
+    }
+    argv[argc]=NULL;
+    struct files_request *r=malloc(sizeof(*r));
+    int status=r ? 0 : 1;
+    if (r) { files_request_init(r); status=files_parse(r,argc,argv,1); }
+    if (!status && (!files_request_plain(r) || h->count==DU_WAIT_WINDOWS)) status=2;
+    struct files_main *m=NULL;
+    if (!status) { r->channel=fd; fd=-1; status=files_window_start(r,&m); }
+    if (r) { if (r->shell_paths) fm_drag_free(r->shell_paths,NULL,r->shell_count); free(r); }
+    if (fd>=0) close(fd);
+    if (status || !m) { fprintf(stderr,"[files] host window refused status=%d\n",status); return; }
+    h->windows[h->count]=m; h->failed[h->count]=0; h->count++;
+    fprintf(stderr,"[files] host window pid=%u windows=%u start_us=%llu\n",(unsigned)getpid(),h->count,
+            (unsigned long long)((du_now()-began)/1000u));
+}
+static void host_window_chunk(struct files_host *h, struct ciuki_message *msg)
+{
+    uint32_t offset=msg->length>=16 ? desk_get32(msg->data+4) : 1, total=msg->length>=16 ? desk_get32(msg->data+8) : 0;
+    uint32_t serial=msg->length>=16 ? desk_get32(msg->data+12) : 0, bytes=msg->length>=16 ? msg->length-16 : 0;
+    int first=!offset && msg->fd_count==1;
+    if (first) { host_pending_drop(h); h->pending_fd=msg->fds[0]; h->pending_serial=serial; h->pending_total=total; }
+    else for (unsigned i=0;i<msg->fd_count && i<4;i++) close(msg->fds[i]);
+    if (msg->length<16 || msg->length>16+DESK_ARG_MAX || !serial || h->pending_fd<0 || (!first && msg->fd_count) ||
+        serial!=h->pending_serial || total!=h->pending_total || offset!=h->pending_bytes || total>DESK_FOLDER_WINDOW_MAX ||
+        bytes>total-offset || (total>offset && !bytes)) {
+        fprintf(stderr,"[files] host refused a FOLDER_WINDOW chunk offset=%u total=%u bytes=%u\n",offset,total,bytes);
+        host_pending_drop(h); return;
+    }
+    for (uint32_t k=0;k<bytes;k++) if (msg->data[16+k] && msg->data[16+k]<32) { host_pending_drop(h); return; }
+    memcpy(h->pending+offset,msg->data+16,bytes); h->pending_bytes+=bytes;
+    if (h->pending_bytes<total) return;
+    h->pending[total]=0;
+    if (total && (h->pending[total-1] || !desk_utf8_valid((const uint8_t *)h->pending,total))) { host_pending_drop(h); return; }
+    host_open(h);
+}
+static void host_service(struct files_host *h)
+{
+    for (unsigned n=0; h->fd>=0 && n<32; n++) {
+        struct ciuki_message msg;
+        int r=ciuki_channel_recv(h->fd,&msg,DONTWAIT);
+        if (r<0) { if (errno==EAGAIN || errno==EINTR) break; host_retire(h,"transport"); break; }
+        if (!r) { host_retire(h,"closed"); break; }
+        if (!msg.sender_pid || (h->server_pid && msg.sender_pid!=h->server_pid) || msg.length<4 || msg.length>256 ||
+            msg.data[0]!=DESK_SHELL_VERSION || msg.fd_count>4) {
+            for (unsigned i=0;i<msg.fd_count && i<4;i++) close(msg.fds[i]);
+            host_retire(h,"protocol"); break;
+        }
+        h->server_pid=msg.sender_pid;
+        switch (msg.data[1]) {
+        case DESK_FOLDER_WINDOW: host_window_chunk(h,&msg); break;
+        case DESK_PING: {   /* the desktop's responsiveness check, as for any connection */
+            struct ciuki_message pong; desk_message(&pong,DESK_PONG,8);
+            desk_put32(pong.data+4,msg.length>=8 ? desk_get32(msg.data+4) : 0);
+            for (unsigned i=0;i<msg.fd_count && i<4;i++) close(msg.fds[i]);
+            host_send(h,&pong); break;
+        }
+        case DESK_CLOSE_REQUEST: case DESK_CLOSED: case DESK_END_SESSION:
+            for (unsigned i=0;i<msg.fd_count && i<4;i++) close(msg.fds[i]);
+            host_retire(h,"desktop"); break;
+        default:   /* broadcasts (settings, power) are for windows; their own channels carry them */
+            for (unsigned i=0;i<msg.fd_count && i<4;i++) close(msg.fds[i]);
+        }
+    }
+}
+/* Offers this process as the session's folder-window host: one end of a new channel pair goes to the desktop on the
+ * first window's channel; the other stays here. The desktop closes its end when it refuses. 0 and the fd, or -1. */
+static int files_host_offer(struct files_main *m, int *host_fd)
+{
+    int pair[2];
+    if (ciuki_channel_pair(pair)) return -1;
+    if (fcntl(pair[0],F_SETFD,FD_CLOEXEC) || fcntl(pair[1],F_SETFD,FD_CLOEXEC)) { close(pair[0]); close(pair[1]); return -1; }
+    struct ciuki_message offer; desk_message(&offer,DESK_FOLDER_HOST,4); offer.fd_count=1; offer.fds[0]=pair[1];
+    if (du_window_queue(&m->window,&offer)) { close(pair[0]); close(pair[1]); return -1; }   /* the queue owns pair[1] once queued */
+    *host_fd=pair[0];
+    return 0;
+}
+static int files_host_run(struct files_main *first, int host_fd)
+{
+    struct files_host *h=calloc(1,sizeof(*h));
+    if (!h) { close(host_fd); int r=du_run(&first->window,idle,&first->app); files_window_end(first); return r; }
+    h->fd=host_fd; h->pending_fd=-1;
+    h->windows[0]=first; h->count=1;
+    struct ciuki_message hello; desk_message(&hello,DESK_HELLO,4); host_send(h,&hello);
+    if (!du_completion_init(&h->icons)) {
+        h->icons_on=1;
+        if (du_file_icons_start(du_completion_notify,&h->icons)) fprintf(stderr, "Files: icon worker unavailable\n");
+    }
+    int result=0;
+    for (;;) {
+        uint64_t now=du_now();
+        for (unsigned i=0;i<h->count;) {
+            struct files_main *m=h->windows[i];
+            int r=h->failed[i] ? -1 : du_window_turn(&m->window,now);
+            if (r>0) { idle(&m->app); i++; continue; }
+            if (r<0 && h->count==1 && h->fd<0) result=r;
+            files_window_end(m);
+            h->windows[i]=h->windows[--h->count]; h->failed[i]=h->failed[h->count];
+        }
+        host_flush(h);
+        host_service(h);
+        if (!h->count && h->fd<0) break;
+        struct pollfd extra[DU_WAIT_EXTRA]; unsigned n=0;
+        if (h->fd>=0) extra[n++]=(struct pollfd){h->fd,POLLIN,0};
+        if (h->icons_on) extra[n++]=(struct pollfd){h->icons.fd[0],POLLIN,0};
+        uint64_t deadline=h->tx_count ? du_now()+10000000ull : UINT64_MAX;
+        for (unsigned i=0;i<h->count;i++) h->wait[i]=&h->windows[i]->window;
+        if (du_windows_wait(h->wait,h->count,extra,n,deadline,h->failed)) { result=-1; break; }
+        for (unsigned k=0;k<n;k++) {
+            if (h->icons_on && extra[k].fd==h->icons.fd[0] && extra[k].revents) {
+                if (du_completion_take(&h->icons)) { du_file_icons_start(NULL,NULL); du_completion_destroy(&h->icons); h->icons_on=0; }
+            } else if (extra[k].fd==h->fd && (extra[k].revents&(POLLERR|POLLNVAL|POLLHUP)) && !(extra[k].revents&POLLIN)) host_retire(h,"hang-up");
+        }
+    }
+    while (h->count) files_window_end(h->windows[--h->count]);
+    host_retire(h,"exit");
+    du_file_icons_stop();   /* joins the worker before its wake object goes */
+    if (h->icons_on) du_completion_destroy(&h->icons);
+    free(h);
+    return result;
+}
+
+int main(int argc, char **argv)
+{
+    (void)setlocale(LC_ALL, ""); /* G24: opt into the user's regional formats. */
+    /* Installer staging can extract before a desktop channel exists. */
+    if (argc==4 && !strcmp(argv[1],"--extract-zip")) {
+        int error=files_zip_extract(fm_native_vfs(),argv[2],argv[3]);
+        fprintf(stderr,"[files] extract-zip result=%d\n",error);
+        if (error) fprintf(stderr,"%s: %s\n",_("ZIP extraction failed"),strerror(-error));
+        return error ? 1 : 0;
+    }
+    struct files_request *req=malloc(sizeof(*req));
+    if (!req) return 1;
+    files_request_init(req);
+    int status=files_parse(req,argc,argv,0);
+    if (status) { free(req); return status; }
+    if (req->people) { int channel=req->channel; free(req); return find_people(channel); }
+    if (req->computer || req->dialup) { int channel=req->channel, dialup=req->dialup; free(req); return files_network_run(channel,dialup); }
+    int hostable=files_request_plain(req), test=req->test;
+    struct files_main *m=NULL;
+    status=files_window_start(req,&m);
+    if (req->shell_paths) fm_drag_free(req->shell_paths,NULL,req->shell_count);
+    free(req);
+    if (status) return status;
+    int host_fd=-1, r;
+    if (hostable && !files_host_offer(m,&host_fd)) r=files_host_run(m,host_fd);
+    else {
+        /* fx-exeicons: own icons are extracted off the UI thread (a CD spinning
+         * up never stalls the window); scripted gate runs extract in line. */
+        if (!test && du_file_icons_start(m->ui.wake, m->ui.wake_ctx)) fprintf(stderr, "Files: icon worker unavailable\n");
+        if(fm_undo_private) {
+            if(setenv("CIUKI_AREATEST_OBSERVE","1",1))return 2;
+            snprintf(areatest_point_path,sizeof(areatest_point_path),"/Documents/SelfTest/ATPOINT%u",(unsigned)getpid());
+            areatest_point_fd=open(areatest_point_path,O_RDWR|O_CREAT|O_EXCL|O_CLOEXEC,0600);
+            if(areatest_point_fd>=0)areatest_point_born=du_now();
+        }
+        r = du_run(&m->window, idle, &m->app);
+        if(areatest_point_fd>=0) {close(areatest_point_fd);unlink(areatest_point_path);areatest_point_fd=-1;}
+        /* The former order: the icon worker wakes the window's completion, so it stops before the window goes. */
+        files_destroy(&m->app);
+        if (fm_undo_private) (void)fm_undo_session_start(fm_native_vfs());
+        fm_network_shutdown();
+        du_file_icons_stop();
+        du_window_destroy(&m->window);
+        free(m);
+        return r < 0 ? 1 : 0;
+    }
+    fm_network_shutdown();
     return r < 0 ? 1 : 0;
 }

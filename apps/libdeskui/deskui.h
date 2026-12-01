@@ -1475,6 +1475,10 @@ struct du_window {
     unsigned owned_next;
     /* fx-bc-ax8: persistent tool windows (du_tool_open). */
     struct du_owned owned_tools[DU_TOOLS];
+    /* fx-filesresident: the process's open top-level windows, newest first
+     * (client.c; internal). One process may serve several windows from one
+     * UI thread (du_windows_wait), as Files' folder windows do. */
+    struct du_window *process_next;
 };
 enum { DU_SESSION_VETO = 0, DU_SESSION_AGREE = 1, DU_SESSION_ASKING = 2 };
 /* fx-notify: desktop notifications (docs/design/notifications.md), the
@@ -1549,5 +1553,16 @@ int du_run(struct du_window *, void (*idle)(void *), void *);
 /* Absolute monotonic deadline; UINT64_MAX waits indefinitely. Includes
  * input, pending output, worker completions and application descriptors. */
 int du_window_wait(struct du_window *, uint64_t deadline);
+/* fx-filesresident: one wait for several windows of this process and up to
+ * DU_WAIT_EXTRA application descriptors (POLLIN; their revents are written
+ * back). Returns 0 when any window needs a turn, a descriptor is ready or
+ * the deadline passed; -1 only when poll itself fails. failed[i] (optional)
+ * is set when window i's descriptors are invalid or its worker completion
+ * failed: the caller ends that window as du_run would. */
+#define DU_WAIT_EXTRA 2u
+#define DU_WAIT_WINDOWS 64u   /* windows one du_windows_wait serves */
+#include <poll.h>   /* the SDK names it struct ciuki_pollfd (#define pollfd) */
+int du_windows_wait(struct du_window *const *windows, unsigned count, struct pollfd *extra, unsigned extra_count,
+                    uint64_t deadline, int *failed);
 uint64_t du_now(void);
 #endif

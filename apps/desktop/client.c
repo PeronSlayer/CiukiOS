@@ -109,7 +109,8 @@ static void session_pong(struct desktop *, int, uint32_t);
 static void session_ping_sent(struct desktop *, int);
 static void queued_attachments_close(struct desktop *d,const struct ciuki_message *m)
 {
-    if (m->data[0]==DESK_V3_VERSION && m->data[1]==DESK_DROP_FILES)
+    if ((m->data[0]==DESK_V3_VERSION && m->data[1]==DESK_DROP_FILES) ||
+        (m->data[0]==DESK_SHELL_VERSION && m->data[1]==DESK_FOLDER_WINDOW))   /* fx-filesresident: the window's channel */
         for (unsigned k=0;k<m->fd_count && k<4;k++) if (m->fds[k]>=0) d->ops.close(m->fds[k]);
 }
 /* Called only after the existing native peer / v3 tuple authentication. */
@@ -799,6 +800,11 @@ void desk_drop_client(struct desktop *d, int i)
     int program_window=c->window && !c->internal;   /* fx-endtask */
     if (c->gpu_state || c->gpu_published) desk_gpu_release(d,i,"closed");
     if (!strcmp(c->application,"help")) { d->help_starting=0; d->help_pending[0]=0; memset(d->help_users,0,sizeof(d->help_users)); }
+    if (c->files_host && d->files_host_slot==i+1) {   /* fx-filesresident: the resident Files is gone or retired */
+        char line[64]; int n=snprintf(line,sizeof(line),"[desktop] files host closed pid=%u",(unsigned)c->pid);
+        if (n>0 && (size_t)n<sizeof(line)) desk_diag_record(line,n);
+        d->files_host_slot=0; d->files_host_pid=0;
+    }
     if (c->version==DESK_V3_VERSION && !c->v3_peer)
         for (unsigned k=0;k<DESK_CLIENTS;k++) if (d->help_users[k]==c->pid) d->help_users[k]=0;
     /* fx-dosfromwin: a DOS agent gone before its program ended was
@@ -2015,10 +2021,12 @@ static int animation_cap(struct desktop *d)
  * shown; returns whether it runs. fx-animfluid round 2: index is the window
  * whose image moves; `image` the box of the screen it is taken from
  * (from_screen) or none (the window drawn alone at its frame). */
+static void animation_boost_click(struct desktop *d, uint64_t click);
 static int animation_start_held(struct desktop *d, struct desk_box from, struct desk_box to, int kind,
                                 struct desk_box hold, int at_end, int need_hold, int index, struct desk_box image)
 {
     uint64_t click=d->time_ns ? d->time_ns() : d->now_ns;   /* fx-anim3d round 2: the record's start_us */
+    animation_boost_click(d,click);   /* fx-animprep: the click's turn runs boosted too */
     if (d->animation.active) desk_sprite_damage_clear(d);
     if (desk_anim3d_end) desk_anim3d_end(d);   /* fx-anim3d: a replaced motion's device goes back */
     /* fx-deskopen round 2 (interaction golden minimize-outline): a hold
@@ -2338,6 +2346,20 @@ void desk_animation_finish(struct desktop *d)
  * while another program leases the display (its frames are refused: a hold
  * could stay active) */
 #define DESK_FRAME_BOOST_LIMIT_NS 600000000ull
+/* fx-animprep (T23 upd12z boot 99: a Files open's turn took 206 ms, prep_us,
+ * beside the program still starting at the compositor's level): the boost is
+ * asked at the click, before the image, the hold and its staging, not only
+ * from the first frame. A start that runs no motion leaves it to the next
+ * turn's desk_animation_boost, which ends it. */
+static void animation_boost_click(struct desktop *d, uint64_t click)
+{
+    if (!d->frame_boost || d->frame_boost_state<0 || d->v3_lease_state) return;
+    if (d->frame_boost_ns && click>=d->frame_boost_ns && click-d->frame_boost_ns<DESK_FRAME_BOOST_EVERY_NS) return;
+    int e=d->frame_boost(DESK_FRAME_BOOST_MS);
+    if (e==-EPERM || e==-EINVAL || e==-ENOSYS) { d->frame_boost_state=-1; d->frame_boost_ns=0; return; }
+    if (e) return;
+    d->frame_boost_state=1; d->frame_boost_ns=click ? click : 1;
+}
 void desk_animation_boost(struct desktop *d)
 {
     if (!d->frame_boost || d->frame_boost_state<0) return;
@@ -3214,6 +3236,27 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
             desk_put32(reply.data+8,DESK_LAUNCH); desk_put32(reply.data+12,(uint32_t)result);
             desk_queue(d,i,&reply);
         }
+        break;
+    }
+    case DESK_FOLDER_HOST: {
+        /* fx-filesresident: a Files folder window the desktop launched offers its process as the session's
+         * folder-window host (protocol.h). Kept while the session has none and the sender's launch environment is
+         * the current one; otherwise closed, and the sender stays a single-window process. */
+        int fd=m->fds[0], k=-1;
+        if (c->program==DESK_APP_FILES && !strcmp(c->application,"files") && !c->files_host && !c->owned_sub &&
+            c->pid && c->launch_env && !d->files_host_slot && !d->power.state && !desk_session_busy(d)) {
+            k=desk_add_client_tier(d,fd,DESK_SLOT_PROGRAM);
+            if (k>=0) {
+                struct desk_client *h=&d->clients[k];
+                h->pid=c->pid; h->files_host=1; h->program=DESK_APP_FILES; h->launch_env=c->launch_env;
+                memcpy(h->application,c->application,sizeof(h->application));   /* two slots of one table: never the same */
+                memcpy(h->application_path,c->application_path,sizeof(h->application_path));
+                d->files_host_slot=k+1; d->files_host_pid=c->pid;
+                char line[64]; int n=snprintf(line,sizeof(line),"[desktop] files host pid=%u slot=%d",(unsigned)c->pid,k);
+                if (n>0 && (size_t)n<sizeof(line)) desk_diag_record(line,n);
+            }
+        }
+        if (k<0) close_attachments(d,m,-1);
         break;
     }
     case DESK_FOLDER_PATH: case DESK_FOLDER_OPEN: {
@@ -5423,6 +5466,8 @@ static uint32_t power_serials;
 void desk_power_begin(struct desktop *d, int action)
 {
     if (!d->shell || d->sh.gate || d->power.state || action<1 || action>DESK_ACTION_DOSMODE) return;
+    /* fx-filesresident: the resident Files ends with its windows, which the sequence closes like any other. */
+    if (desk_files_host_retire) desk_files_host_retire(d,"session");
     memset(&d->power,0,sizeof(d->power));
     if (!++power_serials) ++power_serials;
     d->power.serial=power_serials;

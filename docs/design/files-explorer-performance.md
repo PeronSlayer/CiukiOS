@@ -705,3 +705,77 @@ and the drop on a `.zip` icon of the desktop are the lead's.
 (a protected archive is listed), `tests.host.desktop.test_files_explorerperf` (the T23 twin, 0 failures, with the drag
 inside an archive and `--zip-drop`), `tests.host.desktop.test_system_clipboard`, `tests.host.desktop.test_window_model`
 (the `.zip` icon drop target), and the i686 compiles of every touched file with the 4 KiB frame limit.
+
+## Round 7 (2026-12-01): a Files window in one process, as Explorer (fx-filesresident)
+
+Owner decision, 2026-12-01 12:41, on update upd12z: "sì, procedi anche con la B": Files stays in memory after its
+first window, and every new folder window opens as a window of that same program, as Windows 98's Explorer does.
+The lead implements it alone (owner, 2026-11-30: "finiscili tu, senza lane"); no teammate review was available.
+
+### Evidence (trial machine, upd12z, boot 99, read in place)
+
+The owner's Files open measured 925 ms from the click to the window on screen (`[desktop] first-frame`):
+
+- 297 ms process: spawn and loading of the 2.7 MB ELF (241 ms);
+- 401 ms first paint: toolkit setup 308 ms (widgets 59, of which the toolbar 50; folder scan 39; folder worker 113),
+  render 71 ms, copy 19 ms;
+- 226 ms present, 206 ms of them the open animation's preparation (fx-animprep, `docs/design/desktop-acceleration.md`).
+
+### Sources (round 7)
+
+- Raymond Chen, The Old New Thing, 2011-03-25 (devblogs.microsoft.com/oldnewthing/20110325-00/?p=11133): "When you
+  open an Explorer window, the request is handed off to a running copy of Explorer, and the copy of Explorer you
+  launched exits"; Explorer is "a single-instance program (well, limited-instance)".
+- ReactOS `dll/win32/browseui/desktopipc.cpp` (master, read 2026-12-01): `SHCreateFromDesktop` finds the running
+  desktop process (`FindShellProxy`: `GetShellWindow()`, else the "Proxy Desktop" window), packs the folder and flags
+  into shared memory (`SHAllocShared`) and posts `WM_EXPLORER_OPEN_NEW_WINDOW`; the receiver (`SHOnCWMCommandLine`)
+  calls `SHOpenFolderWindow`, which starts one thread per window (`CreateThread(..., BrowserThreadProc, ...)`), each
+  with its own message loop (`ExplorerMessageLoop`).
+- Microsoft, Windows 2000 Registry Reference, DesktopProcess (learn.microsoft.com, cc938262): "All of the components of
+  Windows Explorer (Explorer, Desktop, and Taskbar) run as separate threads in a single, multithreaded process called
+  Explorer.exe."
+
+### Decisions and what changed (round 7)
+
+1. **Hand-off through the desktop (protocol.h `FOLDER_HOST`, `FOLDER_WINDOW`).** CiukiOS's desktop does not link
+   Files, so the resident process is Files itself and the desktop is the hand-off point, where Windows has the
+   desktop process. The first Files process started for a plain folder window creates a channel pair and offers one
+   end to the desktop (`FOLDER_HOST`, on its window's channel). The desktop keeps it as a windowless connection of that
+   process when the sender is a Files window it launched, the session has no resident Files yet and no power sequence
+   is running; otherwise it closes the end and the sender stays an ordinary single-window process. One resident
+   process per session.
+2. **Which windows go there.** A launch of `files` whose arguments are those of a plain folder window (none, a folder
+   path or namespace name such as Computer or Recycle Bin, `--select=<path>`, `--explore`, `--open`; at most two
+   words) is routed (`desktop.c launch_files_host`): the desktop creates the window's channel pair, admits the client
+   end as a new connection of the resident process (same launch bookkeeping, `launch_bind`: AppStarting cursor, the
+   open animation from the click, `first-frame` records with `process_ms` close to 0) and sends the other end with the
+   arguments (`FOLDER_WINDOW`, ordered chunks like `FOLDER_OPEN`). Files opens the window on it as main would. Every
+   other Files mode (Properties, Find, People, dial-up and network dialogs, disk tools, file actions, ZIP drops, the
+   self-tests with `--test` or `--areatest-undo`) and any launch with a working directory start a process as before,
+   so the behaviour of those windows does not change in this round. A host whose queue cannot take the request, that
+   is closing or unresponsive, gets no window: a new process opens it.
+3. **One UI thread for the resident windows.** Windows gives each folder window a thread. libdeskui keeps per-process
+   state (clipboard transport, caches) and native programs have no compiler TLS (`sdk/ciuki.ld`, `ciuki-cc` refuses
+   it), so the resident process serves all its windows from one UI thread: `du_windows_wait` polls every window's
+   channel, worker completion and descriptors, the host connection and the icon worker's wake. The slow work of a
+   window already runs on workers (folder enumeration, icons, transfers, ZIP jobs). Consequence: a window busy on
+   the UI thread delays the other windows of the process until that turn ends.
+4. **Clipboard transport.** The process's clipboard calls use one window's channel. Before, every new window took it,
+   and the destruction of that window left the others without one. Now the oldest open window keeps it. When that
+   window closes, the process's delayed formats are rendered first (Windows renders them when the owner window is
+   destroyed: WM_RENDERALLFORMATS), and the transport moves to the newest remaining window.
+5. **Lifetime.** The resident process stays after its last window closes, as Explorer does. It stops being resident
+   when the desktop closes the host connection, and then ends with its last window. The desktop closes it:
+   - when a power sequence begins (log off, restart, shut down, CiukiDOS mode), so the process does not wait for
+     the close deadline;
+   - when a launch finds that the environment the process was started with changed. The signature covers display
+     size, keyboard layout, time zone, regional formats, UI language, profile and temporary paths: an FNV-1a hash of
+     the spawn environment, `launch_prepare`. The next folder window then starts a fresh process, which becomes the
+     resident one.
+
+   If the resident process dies, its connections close and the next folder window starts a new process.
+6. **Updates.** The update's holder check names programs in use and never closes them
+   (`docs/design/ciukios-update.md`, fx-updateux). While Files is resident, a package that replaces `/Programs/files`
+   lists it as in use and asks for a restart, as replacing Explorer does on Windows.
+7. **Records.** `[desktop] files host pid=... slot=...`, `[desktop] launch name=files ... route=host`,
+   `[desktop] files host retired|closed ...`, `[files] host window ... start_us=...`, `[files] host retired reason=...`.

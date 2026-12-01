@@ -24,6 +24,14 @@
 #define DU_PROCESS_LOCAL
 #endif
 static DU_PROCESS_LOCAL struct du_window *clip_window;
+/* fx-filesresident: the process's open top-level windows, newest first. The
+ * clipboard transport (native_clip) uses one live window's channel for the
+ * whole process: the oldest open one keeps it; when that window closes, the
+ * process's clipboard formats are rendered first (Windows: the owner window's
+ * destruction sends WM_RENDERALLFORMATS, Microsoft Learn, WM_RENDERALLFORMATS)
+ * and the transport moves to the newest remaining window. Before, every new
+ * window took the transport and its destruction left the others without one. */
+static DU_PROCESS_LOCAL struct du_window *open_windows;
 /* Observe the process's opening window without changing the public window
  * record or protocol. PID + UI address joins Files/toolkit records even when
  * concurrent launches share the console; the address is a local window token,
@@ -38,6 +46,21 @@ struct clip_saved { struct clip_saved *next; struct du_window *window; struct ci
 static DU_PROCESS_LOCAL struct clip_saved *clip_saved_head,*clip_saved_tail;
 static DU_PROCESS_LOCAL unsigned clip_saved_count;
 static int native_clip(void *ctx, struct desk_clip_wire *w, const void *data, struct desk_clip_wire *reply, void **out);
+static void process_unlink(struct du_window *w)
+{
+    for (struct du_window **at=&open_windows; *at; at=&(*at)->process_next)
+        if (*at==w) { *at=w->process_next; w->process_next=NULL; return; }
+}
+/* The clipboard transport leaves w: its formats are rendered while its channel is live, then the newest other open
+ * window that is not closing takes the transport (none: unbound). */
+static void clip_leave(struct du_window *w)
+{
+    if (clip_window!=w) return;
+    du_clip_release();
+    struct du_window *next=NULL;
+    for (struct du_window *o=open_windows; o && !next; o=o->process_next) if (o!=w && !o->closing && !o->closed) next=o;
+    clip_window=next; du_clip_bind(next ? native_clip : NULL,next);
+}
 static int next_message(struct du_window *w, struct ciuki_message *m)
 {
     struct clip_saved **at=&clip_saved_head,*previous=NULL;
@@ -129,7 +152,8 @@ static int connection_lost(struct du_window *w, int error, const char *reason)
 /* Owned CREATE attachments belong to the FIFO until sent or discarded. */
 static void queued_surface_release(struct ciuki_message *m)
 {
-    if (m->data[3] && m->data[1] == DESK_CREATE_WINDOW && m->fd_count == 1) {
+    if (m->fd_count == 1 && ((m->data[3] && m->data[1] == DESK_CREATE_WINDOW) ||
+                             (!m->data[3] && m->data[1] == DESK_FOLDER_HOST))) {   /* fx-filesresident: the queue owns the offer */
         close(m->fds[0]); m->fds[0] = 0; m->fd_count = 0;
     }
 }
@@ -169,6 +193,7 @@ static int window_open(struct du_window *w, struct du_ui *u, int channel, int wi
                        const char *title, int min_width, int min_height)
 {
     uint64_t began=du_now();
+    process_unlink(w);   /* fx-filesresident: a record reopened without du_window_destroy leaves the list first */
     memset(w, 0, sizeof(*w)); w->surface = w->old_surface = -1; w->channel = channel; w->ui = u;
     w->owned.surface = -1;
     for (unsigned k = 0; k < DU_DIALOG_DEPTH; k++) w->owned_levels[k].surface = -1;
@@ -227,7 +252,8 @@ static int window_open(struct du_window *w, struct du_ui *u, int channel, int wi
     /* G3: this window answers QUERY_END_SESSION (registration: serial 0, AGREE). */
     desk_message(&m, DESK_SESSION_ANSWER, 12); desk_put32(m.data + 8, DU_SESSION_AGREE); queue(w, &m);
     desk_message(&m,DESK_INPUT_SETTINGS,16);queue(w,&m);
-    clip_window=w; du_clip_bind(native_clip,w);
+    w->process_next=open_windows; open_windows=w;
+    if (!clip_window) { clip_window=w; du_clip_bind(native_clip,w); }
     desk_message(&m, DESK_POWER_REPLY, 12); desk_put32(m.data+8,1); queue(w,&m);
     int result=flush(w);
     if (result) goto fail;
@@ -1369,7 +1395,7 @@ int du_window_turn(struct du_window *w, uint64_t now)
     }
     if (w->closing) {
         if (w->closing == 1 && w->count < DU_TX_MAX) {
-            if (clip_window==w) du_clip_release(); /* render while the channel is still live */
+            clip_leave(w); /* render while the channel is still live; another open window takes the transport */
             struct ciuki_message m; desk_message(&m, DESK_CLOSE, 4);
             if (!queue(w, &m)) w->closing = 2;
         }
@@ -1453,31 +1479,41 @@ protocol_error:
     return connection_lost(w, EIO, "invalid protocol message");   /* l10n-ignore: stderr log reason */
 }
 
-int du_window_wait(struct du_window *w, uint64_t deadline)
+/* fx-filesresident: du_window_wait split in three so that du_windows_wait serves several windows with one poll.
+ * wait_now: the window needs a turn at once (its deadline may be lowered to a held paint's end). */
+static int wait_now(struct du_window *w, uint64_t *deadline)
 {
-    for (struct clip_saved *p=clip_saved_head;p;p=p->next) if (p->window==w) return 0;
+    for (struct clip_saved *p=clip_saved_head;p;p=p->next) if (p->window==w) return 1;
     struct du_ui *u=w->ui;
     int held=u->paint_hold && du_now()<u->paint_hold;   /* fx-explorerperf round 4: a held first paint waits, then wakes at its end */
     if (w->closed || (w->closing==1 && w->count < DU_TX_MAX) || (w->configured && u->dirty && !held &&
-        !w->swap_sent && !w->present_pending && w->count < DU_TX_MAX)) return 0;
-    if (held && u->paint_hold<deadline) deadline=u->paint_hold;
+        !w->swap_sent && !w->present_pending && w->count < DU_TX_MAX)) return 1;
+    if (held && u->paint_hold<*deadline) *deadline=u->paint_hold;
     /* fx-owned-dialogs-2: the owned windows of the dialogs below the current
      * one and the pop-ups: their damage is written, and a pop-up that needs
      * painting is served at once. */
-    int owned_damage=w->owned.damaged, popup_open=0;
-    for (unsigned k=0;k<DU_DIALOG_DEPTH;k++) owned_damage|=w->owned_levels[k].damaged;
-    for (unsigned k=0;k<DU_POPUPS;k++) { owned_damage|=w->owned_popups[k].damaged; popup_open|=w->owned_popups[k].state>0; }
+    int popup_open=0;
+    for (unsigned k=0;k<DU_POPUPS;k++) popup_open|=w->owned_popups[k].state>0;
     /* fx-bc-ax8: a tool window that needs painting is served at once. */
     for (unsigned k=0;k<DU_TOOLS;k++) {
         const struct du_owned *t=&w->owned_tools[k];
-        owned_damage|=t->damaged;
-        if (t->state==2 && t->tool && (t->tool->dirty || t->tool->popup_dirty) && !w->closing && w->count<DU_TX_MAX-2) return 0;
+        if (t->state==2 && t->tool && (t->tool->dirty || t->tool->popup_dirty) && !w->closing && w->count<DU_TX_MAX-2) return 1;
     }
     /* fx-owned-dialogs: a dialog that needs its window, or whose window
      * needs painting, is served at once like the main window. */
     if (!w->closing && w->count<DU_TX_MAX-2 && ((u->dialog_owned && u->dialog.kind && !w->owned.state) ||
-        (w->owned.state==2 && u->dialog_dirty) || (u->popup_windows && u->popup_dirty && popup_open))) return 0;
-    struct pollfd fds[6]; unsigned n=0;
+        (w->owned.state==2 && u->dialog_dirty) || (u->popup_windows && u->popup_dirty && popup_open))) return 1;
+    return 0;
+}
+/* wait_fill: the window's descriptors (at most 6) and its timers' deadline. */
+static unsigned wait_fill(struct du_window *w, struct pollfd *fds, uint64_t *deadline)
+{
+    struct du_ui *u=w->ui;
+    int owned_damage=w->owned.damaged;
+    for (unsigned k=0;k<DU_DIALOG_DEPTH;k++) owned_damage|=w->owned_levels[k].damaged;
+    for (unsigned k=0;k<DU_POPUPS;k++) owned_damage|=w->owned_popups[k].damaged;
+    for (unsigned k=0;k<DU_TOOLS;k++) owned_damage|=w->owned_tools[k].damaged;
+    unsigned n=0;
     fds[n++]=(struct pollfd){w->channel,POLLIN | ((w->count ||
         (w->configured && w->damaged && !w->manual_damage && !w->swap_sent) || owned_damage) ? POLLOUT : 0),0};
     if (w->completion) fds[n++]=(struct pollfd){w->completion->fd[0],POLLIN,0};
@@ -1485,20 +1521,49 @@ int du_window_wait(struct du_window *w, uint64_t deadline)
         if (u->wait_fds[i]>=0) fds[n++]=(struct pollfd){u->wait_fds[i],POLLIN,0};
     /* Callers with their own I/O deadline must still wake every focused caret,
      * including owned tool windows sharing this channel. */
-    uint64_t next=du_next_deadline(u);if(next<deadline)deadline=next;
+    uint64_t next=du_next_deadline(u);if(next<*deadline)*deadline=next;
     for(unsigned k=0;k<DU_TOOLS;k++) if(w->owned_tools[k].state==2 && w->owned_tools[k].tool) {
-        next=du_next_deadline(w->owned_tools[k].tool);if(next<deadline)deadline=next;
+        next=du_next_deadline(w->owned_tools[k].tool);if(next<*deadline)*deadline=next;
     }
-    int r=poll(fds,n,du_wait_ms(du_now(),deadline));
-    if (r<0) return temporary_io(errno) ? 0 : -1;
+    return n;
+}
+/* wait_done: after the poll; -1 when the window's descriptors are invalid or its completion failed. */
+static int wait_done(struct du_window *w, const struct pollfd *fds, unsigned n)
+{
     for (unsigned i=0;i<n;i++) if (fds[i].revents&POLLNVAL) { errno=EBADF; return -1; }
-    if (w->completion && fds[1].revents) {
+    if (w->completion && n>1 && fds[1].revents) {
         if (fds[1].revents&(POLLERR|POLLHUP)) { errno=EIO; return -1; }
         if (du_completion_take(w->completion)) return -1;
     }
     return 0;
 }
-
+int du_window_wait(struct du_window *w, uint64_t deadline)
+{
+    if (wait_now(w,&deadline)) return 0;
+    struct pollfd fds[6];
+    unsigned n=wait_fill(w,fds,&deadline);
+    int r=poll(fds,n,du_wait_ms(du_now(),deadline));
+    if (r<0) return temporary_io(errno) ? 0 : -1;
+    return wait_done(w,fds,n);
+}
+/* The arrays live off the stack (native threads have small stacks); du_windows_wait runs on the process's UI thread. */
+static DU_PROCESS_LOCAL struct pollfd wait_fds_all[DU_WAIT_WINDOWS*6+DU_WAIT_EXTRA];
+static DU_PROCESS_LOCAL unsigned wait_first[DU_WAIT_WINDOWS], wait_used[DU_WAIT_WINDOWS];
+int du_windows_wait(struct du_window *const *windows, unsigned count, struct pollfd *extra, unsigned extra_count,
+                    uint64_t deadline, int *failed)
+{
+    if (count>DU_WAIT_WINDOWS || extra_count>DU_WAIT_EXTRA) { errno=EINVAL; return -1; }
+    for (unsigned i=0;i<extra_count;i++) extra[i].revents=0;
+    for (unsigned i=0;i<count;i++) { if (failed) failed[i]=0; if (wait_now(windows[i],&deadline)) return 0; }
+    struct pollfd *fds=wait_fds_all; unsigned *first=wait_first, *used=wait_used, n=0;
+    for (unsigned i=0;i<count;i++) { first[i]=n; used[i]=wait_fill(windows[i],fds+n,&deadline); n+=used[i]; }
+    for (unsigned i=0;i<extra_count;i++) fds[n++]=(struct pollfd){extra[i].fd,POLLIN,0};
+    int r=poll(fds,n,du_wait_ms(du_now(),deadline));
+    if (r<0) return temporary_io(errno) ? 0 : -1;
+    for (unsigned i=0;i<count;i++) if (wait_done(windows[i],fds+first[i],used[i]) && failed) failed[i]=1;
+    for (unsigned i=0;i<extra_count;i++) extra[i].revents=fds[n-extra_count+i].revents;
+    return 0;
+}
 int du_run(struct du_window *w, void (*idle)(void *), void *arg)
 {
     int r;
@@ -1540,7 +1605,8 @@ void du_window_destroy(struct du_window *w)
 {
     du_at_close();
     if (startup.window==w) startup.window=NULL;
-    if (clip_window==w) { du_clip_release(); du_clip_bind(NULL,NULL); clip_window=NULL; }
+    clip_leave(w);
+    process_unlink(w);
     struct clip_saved **at=&clip_saved_head,*previous=NULL;
     while (*at) {
         struct clip_saved *p=*at;

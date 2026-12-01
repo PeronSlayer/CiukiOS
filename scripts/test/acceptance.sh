@@ -13,6 +13,7 @@
 #   scripts/test/acceptance.sh --suite acc-starcraft fx-scinst: local-only StarCraft CD install (tests/suites/acc-starcraft.json)
 #   scripts/test/acceptance.sh --suite acc-d3dsav    fx-d3dsav: authored Direct3D 7/8 program (tests/suites/acc-d3dsav.json)
 #   scripts/test/acceptance.sh --suite acc-disk-resize   fx-accresize: Disk Management Resize/Move (tests/suites/acc-disk-resize.json)
+#   scripts/test/acceptance.sh --suite acc-files     fx-filesresident: Files folder windows in one resident process (tests/suites/acc-files.json)
 #   scripts/test/acceptance.sh --suite acc-disk-resize --case acc-disk-extend-big   fx-accextend: the trial machine's C: (10023 MB,
 #                                                   ~930 MB in ~5,500 files) extended by DISKPART to the end of a 64 GiB disk
 #                                                   security runtime cases, tests/suites/sec-users.json)
@@ -47,7 +48,7 @@ for arg in "$@"; do
     case $arg in --suite|--suite=*|--list) ;; *) [ "$previous" = --suite ] || args+=("$arg") ;; esac
     previous=$arg
 done
-case $suite in acc-t23|sec-users|lan-t23|acc-disk-resize|acc-installers|acc-worms|acc-hl|acc-d3dsav|acc-starcraft) ;; *) echo "acceptance: unknown acceptance suite: $suite" >&2; exit 2 ;; esac
+case $suite in acc-t23|sec-users|lan-t23|acc-disk-resize|acc-installers|acc-worms|acc-hl|acc-d3dsav|acc-starcraft|acc-files) ;; *) echo "acceptance: unknown acceptance suite: $suite" >&2; exit 2 ;; esac
 if [ "$list" -eq 1 ]; then
     # Parses every case exactly as run.py does before a boot; no QEMU, no image.
     python3 -B scripts/test/acceptance.py validate "$suite"

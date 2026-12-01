@@ -2285,6 +2285,63 @@ static int folder_launch(struct desktop *desktop,const struct desk_program *prog
     if (folder_launch_mode==2) { desktop->launch_deferred=1; return 0; }
     return 701;
 }
+/* fx-filesresident (docs/design/files-explorer-performance.md round 7): FOLDER_HOST, one descriptor and no payload, only
+ * from a program; the desktop keeps the offer of a Files window it launched as a windowless connection of that process,
+ * one per session, and closes every other offer; the host connection's end forgets the resident process. */
+static void test_files_host(void)
+{
+    setup(1024,768); desk_shell_enable(&d);
+    struct ciuki_message m; struct desk_packet p;
+    request(&m,DESK_FOLDER_HOST,4); m.data[0]=DESK_SHELL_VERSION; m.fd_count=1; m.fds[0]=7;
+    assert(desk_parse(&m,1,NULL,&p) && p.opcode==DESK_FOLDER_HOST && !desk_parse(&m,0,NULL,&p));
+    m.fd_count=0; m.fds[0]=0; assert(!desk_parse(&m,1,NULL,&p));                       /* the descriptor is required */
+    request(&m,DESK_FOLDER_HOST,8); m.data[0]=DESK_SHELL_VERSION; m.fd_count=1; m.fds[0]=7; assert(!desk_parse(&m,1,NULL,&p));   /* no payload */
+    int ids[3];
+    for (int k=0;k<3;k++) {   /* version 2 windows, as test_folder_windows */
+        fake_channel(80+2*k); int i=ids[k]=desk_add_client(&d,80+2*k); assert(i>=0);
+        request(&m,DESK_HELLO,4); m.data[0]=DESK_SHELL_VERSION; desk_receive(&d,i,&m);
+        fake_surface(81+2*k,200,150,0); create_message(&m,81+2*k,200,150); m.data[0]=DESK_SHELL_VERSION;
+        desk_receive(&d,i,&m); assert(d.clients[i].window);
+    }
+    int files=ids[0], other=ids[1], second=ids[2];
+    d.clients[files].program=d.clients[second].program=DESK_APP_FILES;
+    strcpy(d.clients[files].application,"files"); strcpy(d.clients[second].application,"files");
+    strcpy(d.clients[other].application,"ciuknote");
+    d.clients[files].launch_env=d.clients[second].launch_env=d.clients[other].launch_env=0x1234;
+    /* Not a Files window: refused, the descriptor closed. */
+    unsigned closed=fake_closed;
+    fake_channel(90); request(&m,DESK_FOLDER_HOST,4); m.data[0]=DESK_SHELL_VERSION; m.fd_count=1; m.fds[0]=90;
+    desk_receive(&d,other,&m);
+    assert(!d.files_host_slot && fake_closed==closed+1);
+    /* A Files window launched without a recorded environment (not by the desktop's launcher): refused. */
+    d.clients[files].launch_env=0;
+    fake_channel(90); request(&m,DESK_FOLDER_HOST,4); m.data[0]=DESK_SHELL_VERSION; m.fd_count=1; m.fds[0]=90;
+    desk_receive(&d,files,&m);
+    assert(!d.files_host_slot && fake_closed==closed+2);
+    d.clients[files].launch_env=0x1234;
+    /* The session's first offer: kept, windowless, the sender's process and environment. */
+    fake_channel(91); request(&m,DESK_FOLDER_HOST,4); m.data[0]=DESK_SHELL_VERSION; m.fd_count=1; m.fds[0]=91;
+    desk_receive(&d,files,&m);
+    assert(d.files_host_slot && d.files_host_pid==42);
+    int h=d.files_host_slot-1;
+    assert(d.clients[h].channel==91 && d.clients[h].files_host && !d.clients[h].window && d.clients[h].pid==42 &&
+           d.clients[h].program==DESK_APP_FILES && d.clients[h].launch_env==0x1234 && !strcmp(d.clients[h].application,"files"));
+    assert(fake_closed==closed+2);
+    /* A second resident process is not admitted. */
+    fake_channel(92); request(&m,DESK_FOLDER_HOST,4); m.data[0]=DESK_SHELL_VERSION; m.fd_count=1; m.fds[0]=92;
+    desk_receive(&d,second,&m);
+    assert(d.files_host_slot==h+1 && fake_closed==closed+3);
+    /* The host connection says HELLO; the first window closing leaves it. */
+    request(&m,DESK_HELLO,4); m.data[0]=DESK_SHELL_VERSION; desk_receive(&d,h,&m);
+    assert(d.clients[h].hello && d.files_host_slot==h+1);
+    desk_drop_client(&d,files);
+    assert(d.files_host_slot==h+1 && d.clients[h].channel==91);
+    /* Its end forgets the resident process. */
+    desk_drop_client(&d,h);
+    assert(!d.files_host_slot && !d.files_host_pid);
+    cleanup();
+    puts("PASS fx-filesresident FOLDER_HOST: program-only wire with one descriptor, kept only from a Files window the desktop launched, one resident process per session, windowless host connection of the sender's process, its end forgets it");
+}
 static void test_folder_windows(void)
 {
     setup(1024,768); desk_shell_enable(&d);
@@ -2687,7 +2744,7 @@ int main(void)
     test_web_desktop_layer();
     test_creation_typeahead();
     test_joystick_broker();
-    test_protocol(); test_motion_profiles(); test_titles(); test_folder_windows(); test_cursor_requests(); test_resize_protocol(); test_damage();
+    test_protocol(); test_motion_profiles(); test_titles(); test_folder_windows(); test_files_host(); test_cursor_requests(); test_resize_protocol(); test_damage();
     test_resize(); test_resize_title_buttons(); test_input(); test_modkeys(); test_console_typing(); test_lifecycle(); test_ping_receive_budget();
     test_compositor(); test_icon_full_label(); test_icon_typeahead_run(); test_shell(); test_rclick(); test_media_shell(); test_graphics_menu();
     test_graphics_service(); test_native_lease(); test_menu(); test_ide_launch(); test_note_wordpad(); test_mail_send(); test_mail_url_open(); test_wordpad_media_launch(); test_sharing_launch(); test_terminal(); test_dos_pipe(); test_dos_run();

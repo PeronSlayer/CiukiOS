@@ -1,0 +1,170 @@
+{
+ "schema_version": 1,
+ "image": "full",
+ "acceptance": true,
+ "directive": "fx-filesresident (owner decision 2026-12-01 12:41): Files folder windows open in one resident Files process, as Windows 98 hands Explorer windows to the running Explorer (docs/design/files-explorer-performance.md, round 7). Run: scripts/test/acceptance.sh --suite=acc-files",
+ "cases": [
+  {
+   "kind": "acceptance",
+   "probe": "acceptance",
+   "profile": "qemu-t23",
+   "expected": {
+    "evidence_kind": "acceptance"
+   },
+   "id": "acc-files-resident",
+   "item": 1,
+   "timeout": 900,
+   "items": {
+    "1": [
+     "boot",
+     "resident"
+    ]
+   },
+   "title": "Files folder windows open in one resident process, as Windows 98 hands Explorer windows to the running Explorer: the second Win+E window and a window opened after every Files window closed come from the first Files process, which no new Files process replaces",
+   "devices": {
+    "optical": "empty"
+   },
+   "assertions": [
+    {
+     "name": "no-second-files-process",
+     "check": "resident",
+     "from": "second-open",
+     "to": "third-frame",
+     "max": 0,
+     "pattern": "^\\[user \\d+\\] \\[desktop\\] launch name=files pid=\\d+ error=",
+     "note": "a spawned Files would log the launcher's record (desktop.c launch_timing_record); routed windows log route=host instead"
+    },
+    {
+     "name": "host-kept",
+     "check": "resident",
+     "from": "first-host",
+     "to": "third-frame",
+     "max": 0,
+     "pattern": "^\\[user \\d+\\] \\[desktop\\] files host (?:closed|retired) pid=<<files_host>>"
+    }
+   ],
+   "steps": [
+    {
+     "template": "boot",
+     "prefix": "b1",
+     "check": "boot",
+     "settle": 15
+    },
+    {
+     "name": "b1-welcome-close",
+     "check": "boot",
+     "since": "boot",
+     "timeout": 60,
+     "required": false,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] first-frame name=welcome pid=\\d+ ",
+     "settle": 2,
+     "actions": [
+      {
+       "keys": "alt+f4"
+      }
+     ],
+     "note": "fx-bc-ux1: Welcome to CiukiOS opens at every logon (Windows 98 Welcome, shown at startup); close it so that the AutoPlay prompt, a background notice, owns the keyboard"
+    },
+    {
+     "name": "first-open",
+     "check": "resident",
+     "settle": 1,
+     "actions": [
+      {
+       "keys": "meta_l+e"
+      }
+     ],
+     "note": "Win+E: Files on My Computer (--explore Computer), the session's first Files window (docs/design/files-explorer-performance.md round 7)"
+    },
+    {
+     "name": "first-host",
+     "check": "resident",
+     "since": "first-open",
+     "timeout": 90,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] files host pid=(?P<files_host>\\d+) slot=\\d+$",
+     "note": "the first Files process offered its host connection and the desktop kept it"
+    },
+    {
+     "name": "first-frame",
+     "check": "resident",
+     "since": "first-open",
+     "timeout": 90,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] first-frame name=files pid=<<files_host>> ",
+     "settle": 2,
+     "actions": [
+      {
+       "keys": "meta_l+e"
+      }
+     ]
+    },
+    {
+     "name": "second-open",
+     "check": "resident",
+     "timeout": 60,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] launch name=files pid=<<files_host>> route=host slot=\\d+ words=2 ",
+     "fail": [
+      "^\\[user \\d+\\] \\[desktop\\] launch name=files pid=\\d+ error="
+     ],
+     "note": "the second window goes to the resident process: no spawn"
+    },
+    {
+     "name": "second-frame",
+     "check": "resident",
+     "since": "second-open",
+     "timeout": 60,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] first-frame name=files pid=<<files_host>> ",
+     "settle": 2,
+     "actions": [
+      {
+       "keys": "alt+f4",
+       "pause": 2
+      },
+      {
+       "keys": "alt+f4",
+       "pause": 2
+      }
+     ],
+     "note": "both windows close; the process stays resident"
+    },
+    {
+     "name": "closed",
+     "check": "resident",
+     "since": "second-frame",
+     "timeout": 60,
+     "settle": 3,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] window pid=<<files_host>> window=\\d+ owner=\\d+ modal=\\d state=closed",
+     "actions": [
+      {
+       "keys": "meta_l+e"
+      }
+     ],
+     "note": "Win+E again with no Files window open"
+    },
+    {
+     "name": "third-open",
+     "check": "resident",
+     "since": "closed",
+     "timeout": 60,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] launch name=files pid=<<files_host>> route=host slot=\\d+ words=2 ",
+     "fail": [
+      "^\\[user \\d+\\] \\[desktop\\] launch name=files pid=\\d+ error="
+     ]
+    },
+    {
+     "name": "third-frame",
+     "check": "resident",
+     "since": "third-open",
+     "timeout": 60,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] first-frame name=files pid=<<files_host>> ",
+     "settle": 2,
+     "actions": [
+      {
+       "keys": "alt+f4",
+       "pause": 2
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

@@ -824,8 +824,30 @@ enum desk_opcode {
      * fx-mail round 4: 133, not 130 (DESK_ACCESS_LISTENERS, fx-t23logs X1);
      * 131 DESK_V3_FOREGROUND and 132 DESK_V3_WINDOW_AT belong to fx-xprocwin.
      * tests/host/desk_opcode_unique.py fails when two opcodes share a number. */
-    DESK_URL_OPEN = 133
+    DESK_URL_OPEN = 133,
+    /* fx-filesresident (docs/design/files-explorer-performance.md, round 7):
+     * Files serves every folder window of the session from one resident
+     * process, as Windows 98's single-instance Explorer does.
+     * FOLDER_HOST (Files to the desktop, v2, on a folder window's channel,
+     * 4 bytes, one descriptor): one end of a channel pair Files created, the
+     * host connection. The desktop keeps it as a windowless connection of the
+     * sender's process when the sender is a Files window the desktop launched
+     * and the session has no host yet; otherwise it closes the descriptor
+     * (Files sees the hang-up and stays an ordinary single-window process).
+     * Files then sends HELLO on the host connection, answers PING there, and
+     * sends nothing else on it.
+     * FOLDER_WINDOW (desktop to the host connection, v2): a new folder
+     * window. Header followed by u32 offset, total argument bytes
+     * (1..DESK_FOLDER_WINDOW_MAX), launch serial (nonzero, the same in every
+     * chunk), then 0..DESK_ARG_MAX bytes: the program arguments a spawned
+     * Files would have received after its name and --channel-fd, each
+     * followed by one NUL. Ordered chunks begin at offset zero, as
+     * FOLDER_OPEN; the first carries the window's channel (one descriptor,
+     * the end a spawned Files would have had as fd 3). Files opens the window
+     * on it once the arguments are complete, or closes it. */
+    DESK_FOLDER_HOST = 140, DESK_FOLDER_WINDOW = 141   /* 134-137 are DESK_APPEARANCE_SPI and the fx-xprocwin v3 opcodes */
 };
+#define DESK_FOLDER_WINDOW_MAX 2200u         /* two words of at most 1,039 path bytes, prefixes and NULs */
 #define DESK_URL_OPEN_MAX 2047u             /* the hosted view's URL limit (help_bridge.h CIUKI_HELP_URL_MAX) less its NUL */
 #define DESK_SYSCOLORS_COUNT 29u            /* COLOR_SCROLLBAR (0) .. COLOR_GRADIENTINACTIVECAPTION (28) */
 #define DESK_SYSCOLORS_MASK 0x1fffffffu

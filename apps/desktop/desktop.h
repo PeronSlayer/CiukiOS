@@ -343,6 +343,8 @@ struct desk_client {
     char folder_pending[FM_PATH]; /* ordered identity/open request assembly */
     unsigned folder_bytes, folder_total, folder_opcode, folder_serial;
     int folder_valid;
+    uint32_t launch_env;          /* fx-filesresident: the launch environment's signature (desktop.c launch_bind) */
+    int files_host;               /* fx-filesresident: the resident Files process's windowless host connection */
     int32_t shade_height;
     int taskman;                  /* f2-33: launched /Programs/tasks; may send task requests */
     int sysapp;                   /* G30: launched sysinfo/sysmon/schedtask/resmeter; window list and argument-free catalogue launches */
@@ -1387,6 +1389,10 @@ struct desktop {
     int launch_async, launch_deferred;
     int help_starting;
     char help_pending[DESK_ARG_MAX+1];
+    /* fx-filesresident: the session's resident Files (client index + 1 of its host connection; 0 none), its PID and
+     * the last FOLDER_WINDOW serial. desktop.c launch_files_host routes folder windows there. */
+    int files_host_slot;
+    uint32_t files_host_pid, files_host_serial;
     uint32_t help_users[DESK_CLIENTS];
     struct desk_launch_request launch_request;
     /* fx-mail round 3: DESK_URL_OPEN assembly (one sender at a time: the client slot, its PID and serial). */
@@ -1845,6 +1851,9 @@ int desk_help_argument(const char *argument);   /* G15: LAUNCH help from any cli
 /* Launch results: a PID, -errno, or 0 when d->launch_async queued the spawn
  * (fx-8); desk_launch_completed reports the late result to its origin. */
 int desk_task_launch(struct desktop *, const char *name, const char *argument);
+/* fx-filesresident: forget the resident Files (its host connection closes; its open windows stay). Weak for the
+ * harnesses that link client.c without desktop.c. */
+void desk_files_host_retire(struct desktop *, const char *why) __attribute__((weak));
 void desk_close_folder_parents(struct desktop *, int);
 /* G14 startup recovery (recovery.c; weak where host tests link without it). */
 void desk_recovery_init(struct desktop *, int safe, int terminal);
