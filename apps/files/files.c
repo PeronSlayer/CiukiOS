@@ -831,7 +831,10 @@ static void host_service(struct files_host *h)
     for (unsigned n=0; h->fd>=0 && n<32; n++) {
         struct ciuki_message msg;
         int r=ciuki_channel_recv(h->fd,&msg,DONTWAIT);
-        if (r<0) { if (errno==EAGAIN || errno==EINTR) break; host_retire(h,"transport"); break; }
+        if (r<0) {
+            if (errno==EAGAIN || errno==EINTR) break;
+            fprintf(stderr,"[files] host receive failed errno=%d\n",errno); host_retire(h,"transport"); break;
+        }
         if (!r) { host_retire(h,"closed"); break; }
         if (!msg.sender_pid || (h->server_pid && msg.sender_pid!=h->server_pid) || msg.length<4 || msg.length>256 ||
             msg.data[0]!=DESK_SHELL_VERSION || msg.fd_count>4) {
@@ -839,6 +842,7 @@ static void host_service(struct files_host *h)
             host_retire(h,"protocol"); break;
         }
         h->server_pid=msg.sender_pid;
+        fprintf(stderr,"[files] host message op=%u length=%u\n",(unsigned)msg.data[1],(unsigned)msg.length);
         switch (msg.data[1]) {
         case DESK_FOLDER_WINDOW: host_window_chunk(h,&msg); break;
         case DESK_CLOSE_REQUEST: case DESK_CLOSED: case DESK_END_SESSION:
@@ -855,6 +859,7 @@ static int files_host_run(struct files_main *first, int host_fd, int spare_base,
     if (!h) { close(host_fd); int r=du_run(&first->window,idle,&first->app); files_window_end(first); return r; }
     h->fd=host_fd; h->pending_fd=-1; h->spare_base=spare_base; h->spare_count=spare_count;
     h->windows[0]=first; h->count=1;
+    fprintf(stderr,"[files] host start pid=%u fd=%d spares=%d+%d\n",(unsigned)getpid(),host_fd,spare_base,spare_count);
     if (!du_completion_init(&h->icons)) {
         h->icons_on=1;
         if (du_file_icons_start(du_completion_notify,&h->icons)) fprintf(stderr, "Files: icon worker unavailable\n");
@@ -920,7 +925,10 @@ int main(int argc, char **argv)
     /* fx-filesresident: the desktop started this process as the resident Files (it inherited the connections) */
     if (hostable && host_fd>0) r=files_host_run(m,host_fd,spare_base,spare_count);
     else {
-        if (host_fd>0) { close(host_fd); for (int k=0;k<spare_count;k++) close(spare_base+k); }
+        if (host_fd>0) {
+            fprintf(stderr,"[files] host not used plain=%d\n",hostable);
+            close(host_fd); for (int k=0;k<spare_count;k++) close(spare_base+k);
+        }
         /* fx-exeicons: own icons are extracted off the UI thread (a CD spinning
          * up never stalls the window); scripted gate runs extract in line. */
         if (!test && du_file_icons_start(m->ui.wake, m->ui.wake_ctx)) fprintf(stderr, "Files: icon worker unavailable\n");
