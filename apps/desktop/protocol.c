@@ -915,7 +915,6 @@ int desk_parse(const struct ciuki_message *m, int client,
     if (client && p->opcode == DESK_DOS_RUN && m->length >= 12 && (desk_get32(m->data + 8) & DESK_DOS_RUN_STDIO)) fds = 3;
     if (client && resize && p->opcode == DESK_DAMAGE && m->length == 24 && desk_get32(m->data + 20)) fds = 1;
     if (client && resize && p->opcode==DESK_GFX_FRAME && (m->length==68 || m->length==84) && desk_get32(m->data+64)) fds=1;
-    if (client && p->opcode==DESK_FOLDER_HOST) fds=1;   /* fx-filesresident: the host connection */
     if (m->fd_count != fds) return 0;
     unsigned n = 4;
     if (p->opcode==DESK_SETTING_CHANGED) {   /* fx-sshchk round 5: WM_SETTINGCHANGE, desktop to program */
@@ -1286,9 +1285,6 @@ int desk_parse(const struct ciuki_message *m, int client,
         }
         n=m->length; break;
     }
-    case DESK_FOLDER_HOST:   /* fx-filesresident: Files offers its host connection (one descriptor, no payload) */
-        if (!client || m->data[0]!=DESK_SHELL_VERSION || m->length!=4) return 0;
-        n=4; break;
     case DESK_SET_CURSOR:
         if (!client || m->data[0] != DESK_SHELL_VERSION || m->length != 8) return 0;
         p->flags = desk_get32(m->data + 4);

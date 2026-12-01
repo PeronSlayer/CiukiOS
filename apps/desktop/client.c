@@ -109,8 +109,7 @@ static void session_pong(struct desktop *, int, uint32_t);
 static void session_ping_sent(struct desktop *, int);
 static void queued_attachments_close(struct desktop *d,const struct ciuki_message *m)
 {
-    if ((m->data[0]==DESK_V3_VERSION && m->data[1]==DESK_DROP_FILES) ||
-        (m->data[0]==DESK_SHELL_VERSION && m->data[1]==DESK_FOLDER_WINDOW))   /* fx-filesresident: the window's channel */
+    if (m->data[0]==DESK_V3_VERSION && m->data[1]==DESK_DROP_FILES)
         for (unsigned k=0;k<m->fd_count && k<4;k++) if (m->fds[k]>=0) d->ops.close(m->fds[k]);
 }
 /* Called only after the existing native peer / v3 tuple authentication. */
@@ -295,7 +294,13 @@ int desk_client_descriptors(const struct desktop *d)
         n+=c->channel>=0 && !c->v3_peer && !c->channel_invalid;
         n+=c->surface>=0;
     }
-    return n;
+    return n+__builtin_popcount(d->files_spare_free);   /* fx-filesresident: the spare window channels */
+}
+/* fx-filesresident: the desktop's ends of the resident Files' unused spare window channels. */
+void desk_files_spares_close(struct desktop *d)
+{
+    for (unsigned k=0;k<DESK_FILES_SPARES;k++) if (d->files_spare_free&(1u<<k)) d->ops.close(d->files_spare[k]);
+    d->files_spare_free=0;
 }
 int desk_add_client_tier(struct desktop *d, int fd, int tier)
 {
@@ -801,6 +806,7 @@ void desk_drop_client(struct desktop *d, int i)
     if (c->gpu_state || c->gpu_published) desk_gpu_release(d,i,"closed");
     if (!strcmp(c->application,"help")) { d->help_starting=0; d->help_pending[0]=0; memset(d->help_users,0,sizeof(d->help_users)); }
     if (c->files_host && d->files_host_slot==i+1) {   /* fx-filesresident: the resident Files is gone or retired */
+        desk_files_spares_close(d);
         char line[64]; int n=snprintf(line,sizeof(line),"[desktop] files host closed pid=%u",(unsigned)c->pid);
         if (n>0 && (size_t)n<sizeof(line)) desk_diag_record(line,n);
         d->files_host_slot=0; d->files_host_pid=0;
@@ -2964,6 +2970,12 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
         return;
     }
     c->pid = m->sender_pid;
+    if (c->files_host && d->files_host_slot==i+1 && !d->files_host_pid) {
+        /* fx-filesresident: the resident Files answers on the connection it inherited (desktop.c launch_files_host_spawn) */
+        d->files_host_pid=c->pid;
+        char line[64]; int n=snprintf(line,sizeof(line),"[desktop] files host pid=%u slot=%d",(unsigned)c->pid,i);
+        if (n>0 && (size_t)n<sizeof(line)) desk_diag_record(line,n);
+    }
     d->received++;
     struct ciuki_message reply;
     switch (p.opcode) {
@@ -3236,27 +3248,6 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
             desk_put32(reply.data+8,DESK_LAUNCH); desk_put32(reply.data+12,(uint32_t)result);
             desk_queue(d,i,&reply);
         }
-        break;
-    }
-    case DESK_FOLDER_HOST: {
-        /* fx-filesresident: a Files folder window the desktop launched offers its process as the session's
-         * folder-window host (protocol.h). Kept while the session has none and the sender's launch environment is
-         * the current one; otherwise closed, and the sender stays a single-window process. */
-        int fd=m->fds[0], k=-1;
-        if (c->program==DESK_APP_FILES && !strcmp(c->application,"files") && !c->files_host && !c->owned_sub &&
-            c->pid && c->launch_env && !d->files_host_slot && !d->power.state && !desk_session_busy(d)) {
-            k=desk_add_client_tier(d,fd,DESK_SLOT_PROGRAM);
-            if (k>=0) {
-                struct desk_client *h=&d->clients[k];
-                h->pid=c->pid; h->files_host=1; h->program=DESK_APP_FILES; h->launch_env=c->launch_env;
-                memcpy(h->application,c->application,sizeof(h->application));   /* two slots of one table: never the same */
-                memcpy(h->application_path,c->application_path,sizeof(h->application_path));
-                d->files_host_slot=k+1; d->files_host_pid=c->pid;
-                char line[64]; int n=snprintf(line,sizeof(line),"[desktop] files host pid=%u slot=%d",(unsigned)c->pid,k);
-                if (n>0 && (size_t)n<sizeof(line)) desk_diag_record(line,n);
-            }
-        }
-        if (k<0) close_attachments(d,m,-1);
         break;
     }
     case DESK_FOLDER_PATH: case DESK_FOLDER_OPEN: {

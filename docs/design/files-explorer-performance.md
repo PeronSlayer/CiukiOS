@@ -737,23 +737,33 @@ The owner's Files open measured 925 ms from the click to the window on screen (`
 
 ### Decisions and what changed (round 7)
 
-1. **Hand-off through the desktop (protocol.h `FOLDER_HOST`, `FOLDER_WINDOW`).** CiukiOS's desktop does not link
-   Files, so the resident process is Files itself and the desktop is the hand-off point, where Windows has the
-   desktop process. The first Files process started for a plain folder window creates a channel pair and offers one
-   end to the desktop (`FOLDER_HOST`, on its window's channel). The desktop keeps it as a windowless connection of that
-   process when the sender is a Files window it launched, the session has no resident Files yet and no power sequence
-   is running; otherwise it closes the end and the sender stays an ordinary single-window process. One resident
+1. **Hand-off through the desktop (protocol.h `FOLDER_WINDOW`, inherited connections).** CiukiOS's desktop does
+   not link Files, so the resident process is Files itself and the desktop is the hand-off point, where Windows has
+   the desktop process. The kernel passes surfaces and anonymous pipe ends in a message, never a message endpoint
+   (`channel.c pipe_attachment`, the attachment row of `user-security-kernel.md`). The first design sent channel ends
+   both ways; QEMU case `acc-files-resident` showed the first window losing its connection (`EBADF` on the offer).
+   So the connections are inherited instead. When a folder-window launch finds no resident Files and no power
+   sequence is running, the desktop starts that Files with its host connection as fd 4 and
+   `DESK_FILES_SPARES` (8) window channels from fd 5, through the ordinary spawn mappings, and tells it with
+   `--host-fds=4,5,8` (`desktop.c launch_files_host_spawn`). The desktop's ends are the host slot (windowless; its PID
+   is bound at its HELLO) and `d->files_spare`. They count against the desktop's descriptor budget. One resident
    process per session.
 2. **Which windows go there.** A launch of `files` whose arguments are those of a plain folder window (none, a folder
    path or namespace name such as Computer or Recycle Bin, `--select=<path>`, `--explore`, `--open`; at most two
-   words) is routed (`desktop.c launch_files_host`): the desktop creates the window's channel pair, admits the client
-   end as a new connection of the resident process (same launch bookkeeping, `launch_bind`: AppStarting cursor, the
-   open animation from the click, `first-frame` records with `process_ms` close to 0) and sends the other end with the
-   arguments (`FOLDER_WINDOW`, ordered chunks like `FOLDER_OPEN`). Files opens the window on it as main would. Every
-   other Files mode (Properties, Find, People, dial-up and network dialogs, disk tools, file actions, ZIP drops, the
-   self-tests with `--test` or `--areatest-undo`) and any launch with a working directory start a process as before,
-   so the behaviour of those windows does not change in this round. A host whose queue cannot take the request, that
-   is closing or unresponsive, gets no window: a new process opens it.
+   words) is routed (`desktop.c launch_files_host`). The desktop admits one unused spare's end as a new connection of
+   the resident process, with the same launch bookkeeping (`launch_bind`: AppStarting cursor, the open animation from
+   the click, `first-frame` records with `process_ms` close to 0). It sends the arguments and the spare's number
+   (`FOLDER_WINDOW`, ordered chunks like `FOLDER_OPEN`, no descriptor), and Files opens the window on that inherited
+   channel as main would.
+
+   When every spare is used, the desktop retires the resident process (it ends with its windows), and the launch
+   starts a new resident Files with new spares. That is one process start every eight routed windows.
+
+   Every other Files mode starts a process as before, so the behaviour of those windows does not change in this
+   round: Properties, Find, People, the dial-up and network dialogs, disk tools, file actions, ZIP drops, and the
+   self-tests with `--test` or `--areatest-undo`. So does any launch with a working directory. A host that has not
+   answered yet, is closing or is unresponsive, or whose queue cannot take the request, gets no window: a new
+   process opens it.
 3. **One UI thread for the resident windows.** Windows gives each folder window a thread. libdeskui keeps per-process
    state (clipboard transport, caches) and native programs have no compiler TLS (`sdk/ciuki.ld`, `ciuki-cc` refuses
    it), so the resident process serves all its windows from one UI thread: `du_windows_wait` polls every window's
@@ -777,5 +787,10 @@ The owner's Files open measured 925 ms from the click to the window on screen (`
 6. **Updates.** The update's holder check names programs in use and never closes them
    (`docs/design/ciukios-update.md`, fx-updateux). While Files is resident, a package that replaces `/Programs/files`
    lists it as in use and asks for a restart, as replacing Explorer does on Windows.
-7. **Records.** `[desktop] files host pid=... slot=...`, `[desktop] launch name=files ... route=host`,
-   `[desktop] files host retired|closed ...`, `[files] host window ... start_us=...`, `[files] host retired reason=...`.
+7. **Records.**
+   - `[desktop] files host slot=... spares=8`: the resident Files started.
+   - `[desktop] files host pid=... slot=...`: its HELLO.
+   - `[desktop] launch name=files ... route=host ... spare=...`.
+   - `[desktop] files host retired|closed ...`.
+   - `[files] host window ... start_us=...`.
+   - `[files] host retired reason=...`.

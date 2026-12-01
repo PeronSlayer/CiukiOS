@@ -152,8 +152,7 @@ static int connection_lost(struct du_window *w, int error, const char *reason)
 /* Owned CREATE attachments belong to the FIFO until sent or discarded. */
 static void queued_surface_release(struct ciuki_message *m)
 {
-    if (m->fd_count == 1 && ((m->data[3] && m->data[1] == DESK_CREATE_WINDOW) ||
-                             (!m->data[3] && m->data[1] == DESK_FOLDER_HOST))) {   /* fx-filesresident: the queue owns the offer */
+    if (m->data[3] && m->data[1] == DESK_CREATE_WINDOW && m->fd_count == 1) {
         close(m->fds[0]); m->fds[0] = 0; m->fd_count = 0;
     }
 }

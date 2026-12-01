@@ -827,28 +827,32 @@ enum desk_opcode {
     DESK_URL_OPEN = 133,
     /* fx-filesresident (docs/design/files-explorer-performance.md, round 7):
      * Files serves every folder window of the session from one resident
-     * process, as Windows 98's single-instance Explorer does.
-     * FOLDER_HOST (Files to the desktop, v2, on a folder window's channel,
-     * 4 bytes, one descriptor): one end of a channel pair Files created, the
-     * host connection. The desktop keeps it as a windowless connection of the
-     * sender's process when the sender is a Files window the desktop launched
-     * and the session has no host yet; otherwise it closes the descriptor
-     * (Files sees the hang-up and stays an ordinary single-window process).
-     * Files then sends HELLO on the host connection, answers PING there, and
-     * sends nothing else on it.
-     * FOLDER_WINDOW (desktop to the host connection, v2): a new folder
-     * window. Header followed by u32 offset, total argument bytes
-     * (0..DESK_FOLDER_WINDOW_MAX; 0: no argument, My Computer, one chunk
-     * without bytes), launch serial (nonzero, the same in every
-     * chunk), then 0..DESK_ARG_MAX bytes: the program arguments a spawned
-     * Files would have received after its name and --channel-fd, each
-     * followed by one NUL. Ordered chunks begin at offset zero, as
-     * FOLDER_OPEN; the first carries the window's channel (one descriptor,
-     * the end a spawned Files would have had as fd 3). Files opens the window
-     * on it once the arguments are complete, or closes it. */
-    DESK_FOLDER_HOST = 140, DESK_FOLDER_WINDOW = 141   /* 134-137 are DESK_APPEARANCE_SPI and the fx-xprocwin v3 opcodes */
+     * process, as Windows 98's single-instance Explorer does. The kernel
+     * passes no message endpoint in a message (channel.c pipe_attachment),
+     * so the process the desktop starts as the resident Files inherits its
+     * host connection (DESK_FILES_HOST_FD) and DESK_FILES_SPARES window
+     * channels (from DESK_FILES_SPARE_FD) and is told so by --host-fds.
+     * It sends HELLO on the host connection, answers PING there, and sends
+     * nothing else on it.
+     * FOLDER_WINDOW (desktop to the host connection, v2, no descriptors): a
+     * new folder window on spare channel `spare`. Header followed by u32
+     * offset, total argument bytes (0..DESK_FOLDER_WINDOW_MAX; 0: no
+     * argument, My Computer, one chunk without bytes), launch serial
+     * (nonzero, the same in every chunk), spare (0..DESK_FILES_SPARES-1,
+     * the same in every chunk), then 0..DESK_ARG_MAX bytes: the program
+     * arguments a spawned Files would have received after its name and
+     * --channel-fd, each followed by one NUL. Ordered chunks begin at offset
+     * zero, as FOLDER_OPEN. Files opens the window on that spare once the
+     * arguments are complete, or closes the spare. A spare serves one
+     * window. 134-137 are DESK_APPEARANCE_SPI and the fx-xprocwin v3 opcodes. */
+    DESK_FOLDER_WINDOW = 140
 };
 #define DESK_FOLDER_WINDOW_MAX 2200u         /* two words of at most 1,039 path bytes, prefixes and NULs */
+/* fx-filesresident: the resident Files inherits its host connection as DESK_FILES_HOST_FD and DESK_FILES_SPARES window
+ * channels from DESK_FILES_SPARE_FD on (--host-fds=<host>,<first spare>,<count>). */
+#define DESK_FILES_SPARES 8u
+#define DESK_FILES_HOST_FD 4
+#define DESK_FILES_SPARE_FD 5
 #define DESK_URL_OPEN_MAX 2047u             /* the hosted view's URL limit (help_bridge.h CIUKI_HELP_URL_MAX) less its NUL */
 #define DESK_SYSCOLORS_COUNT 29u            /* COLOR_SCROLLBAR (0) .. COLOR_GRADIENTINACTIVECAPTION (28) */
 #define DESK_SYSCOLORS_MASK 0x1fffffffu

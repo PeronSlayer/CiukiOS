@@ -534,6 +534,7 @@ static int find_people(int channel)
 struct files_request {
     int channel, find_target, test, bin_properties, find, people, computer, dialup, shell_action, folder_options;
     int documents_properties, cleanup_drive, presentation, network_drive, disk_tool, disk_tool_drive, builtin, zip_drop_move;
+    int host_fd, spare_base, spare_count;   /* fx-filesresident: --host-fds, the inherited connection and spares */
     const char *network_password, *shell_path, *open_document, *select_target, *zip_drop_archive;
     const char *builtin_program, *builtin_argument, *builtin_label, *path, *property;
     char **shell_paths; unsigned shell_count;
@@ -557,6 +558,12 @@ static int files_parse(struct files_request *r, int argc, char **argv, int route
             if (routed || !argv[i][13] || *end || n < 3 || n >= 128) return 2;
             r->channel = (int)n;
         } else if (!strcmp(argv[i], "--test=files")) { if (routed) return 2; r->test = 1; }
+        else if (!strncmp(argv[i],"--host-fds=",11)) {   /* fx-filesresident: only the desktop's launch passes it */
+            int host,base,count; char tail;
+            if (routed || sscanf(argv[i]+11,"%d,%d,%d%c",&host,&base,&count,&tail)!=3 || host<3 || host>=128 ||
+                base<3 || count<1 || count>(int)DESK_FILES_SPARES || base+count>128 || (host>=base && host<base+count)) return 2;
+            r->host_fd=host; r->spare_base=base; r->spare_count=count;
+        }
         else if (!strncmp(argv[i],"--cleanup=",10)) {
             if (argv[i][10]<'C' || argv[i][10]>'Z' || argv[i][11]) return 2;
             r->cleanup_drive=argv[i][10]-'A';
@@ -738,9 +745,10 @@ static void files_window_end(struct files_main *m)
 /* fx-filesresident: the resident process. Windows 98's Explorer is one process for every folder window: "When you
  * open an Explorer window, the request is handed off to a running copy of Explorer, and the copy of Explorer you
  * launched exits" (Raymond Chen, The Old New Thing, 2011-03-25). The desktop is the hand-off point here: it sends the
- * host connection each new window's channel and arguments (protocol.h FOLDER_HOST, FOLDER_WINDOW), as ReactOS
- * browseui desktopipc.cpp SHCreateFromDesktop posts WM_EXPLORER_OPEN_NEW_WINDOW with a shared packet to the running
- * desktop process. Windows gives each folder window its own thread (desktopipc.cpp SHOpenFolderWindow: CreateThread
+ * host connection each new window's arguments and the spare channel to open it on (protocol.h FOLDER_WINDOW), as
+ * ReactOS browseui desktopipc.cpp SHCreateFromDesktop posts WM_EXPLORER_OPEN_NEW_WINDOW with a shared packet to the
+ * running desktop process. The kernel passes no message endpoint in a message (channel.c pipe_attachment), so the
+ * connection and the spares are inherited when the desktop starts this process (--host-fds). Windows gives each folder window its own thread (desktopipc.cpp SHOpenFolderWindow: CreateThread
  * BrowserThreadProc, its own message loop); libdeskui keeps per-process state without compiler TLS (ciuki.ld), so one
  * UI thread serves every window here (du_windows_wait), with the folder, icon and transfer work on their workers. */
 struct files_host {
@@ -749,7 +757,8 @@ struct files_host {
     struct files_main *windows[DU_WAIT_WINDOWS]; struct du_window *wait[DU_WAIT_WINDOWS]; int failed[DU_WAIT_WINDOWS]; unsigned count;
     struct du_completion icons;               /* the icon worker's wake: every window's icons come from it */
     int icons_on;
-    int pending_fd; uint32_t pending_serial, pending_total, pending_bytes;
+    int spare_base, spare_count; uint32_t spares_used;   /* the inherited window channels; bit k: spare k taken */
+    int pending_fd; uint32_t pending_serial, pending_total, pending_bytes, pending_spare;
     char pending[DESK_FOLDER_WINDOW_MAX+1];
     struct ciuki_message tx[4]; unsigned tx_count;   /* HELLO/PONG the channel had no room for */
 };
@@ -771,7 +780,7 @@ static void host_flush(struct files_host *h)
 static void host_pending_drop(struct files_host *h)
 {
     if (h->pending_fd>=0) close(h->pending_fd);
-    h->pending_fd=-1; h->pending_serial=h->pending_total=h->pending_bytes=0;
+    h->pending_fd=-1; h->pending_serial=h->pending_total=h->pending_bytes=h->pending_spare=0;
 }
 /* No longer resident: the desktop closed the connection (logoff, shutdown, a changed launch environment) or broke the
  * protocol. The open windows stay; the process ends with the last one, as a single-window Files does. */
@@ -808,19 +817,26 @@ static void host_open(struct files_host *h)
 }
 static void host_window_chunk(struct files_host *h, struct ciuki_message *msg)
 {
-    uint32_t offset=msg->length>=16 ? desk_get32(msg->data+4) : 1, total=msg->length>=16 ? desk_get32(msg->data+8) : 0;
-    uint32_t serial=msg->length>=16 ? desk_get32(msg->data+12) : 0, bytes=msg->length>=16 ? msg->length-16 : 0;
-    int first=!offset && msg->fd_count==1;
-    if (first) { host_pending_drop(h); h->pending_fd=msg->fds[0]; h->pending_serial=serial; h->pending_total=total; }
-    else for (unsigned i=0;i<msg->fd_count && i<4;i++) close(msg->fds[i]);
-    if (msg->length<16 || msg->length>16+DESK_ARG_MAX || !serial || h->pending_fd<0 || (!first && msg->fd_count) ||
-        serial!=h->pending_serial || total!=h->pending_total || offset!=h->pending_bytes || total>DESK_FOLDER_WINDOW_MAX ||
-        bytes>total-offset || (total>offset && !bytes)) {
-        fprintf(stderr,"[files] host refused a FOLDER_WINDOW chunk offset=%u total=%u bytes=%u\n",offset,total,bytes);
+    for (unsigned i=0;i<msg->fd_count && i<4;i++) close(msg->fds[i]);   /* FOLDER_WINDOW carries none */
+    int ok=msg->length>=20 && msg->length<=20+DESK_ARG_MAX && !msg->fd_count;
+    uint32_t offset=ok ? desk_get32(msg->data+4) : 1, total=ok ? desk_get32(msg->data+8) : 0;
+    uint32_t serial=ok ? desk_get32(msg->data+12) : 0, spare=ok ? desk_get32(msg->data+16) : 0, bytes=ok ? msg->length-20 : 0;
+    if (ok && !offset) {
+        /* a new window: its spare is one this process inherited and has not used */
+        host_pending_drop(h);
+        if (spare<(uint32_t)h->spare_count && !(h->spares_used&(1u<<spare))) {
+            h->spares_used|=1u<<spare;
+            h->pending_fd=h->spare_base+(int)spare; h->pending_serial=serial; h->pending_total=total; h->pending_spare=spare;
+        }
+    }
+    if (!ok || !serial || h->pending_fd<0 || serial!=h->pending_serial || total!=h->pending_total ||
+        spare!=h->pending_spare || offset!=h->pending_bytes || total>DESK_FOLDER_WINDOW_MAX || bytes>total-offset ||
+        (total>offset && !bytes)) {
+        fprintf(stderr,"[files] host refused a FOLDER_WINDOW chunk offset=%u total=%u spare=%u bytes=%u\n",offset,total,spare,bytes);
         host_pending_drop(h); return;
     }
-    for (uint32_t k=0;k<bytes;k++) if (msg->data[16+k] && msg->data[16+k]<32) { host_pending_drop(h); return; }
-    memcpy(h->pending+offset,msg->data+16,bytes); h->pending_bytes+=bytes;
+    for (uint32_t k=0;k<bytes;k++) if (msg->data[20+k] && msg->data[20+k]<32) { host_pending_drop(h); return; }
+    memcpy(h->pending+offset,msg->data+20,bytes); h->pending_bytes+=bytes;
     if (h->pending_bytes<total) return;
     h->pending[total]=0;
     if (total && (h->pending[total-1] || !desk_utf8_valid((const uint8_t *)h->pending,total))) { host_pending_drop(h); return; }
@@ -855,23 +871,11 @@ static void host_service(struct files_host *h)
         }
     }
 }
-/* Offers this process as the session's folder-window host: one end of a new channel pair goes to the desktop on the
- * first window's channel; the other stays here. The desktop closes its end when it refuses. 0 and the fd, or -1. */
-static int files_host_offer(struct files_main *m, int *host_fd)
-{
-    int pair[2];
-    if (ciuki_channel_pair(pair)) return -1;
-    if (fcntl(pair[0],F_SETFD,FD_CLOEXEC) || fcntl(pair[1],F_SETFD,FD_CLOEXEC)) { close(pair[0]); close(pair[1]); return -1; }
-    struct ciuki_message offer; desk_message(&offer,DESK_FOLDER_HOST,4); offer.fd_count=1; offer.fds[0]=pair[1];
-    if (du_window_queue(&m->window,&offer)) { close(pair[0]); close(pair[1]); return -1; }   /* the queue owns pair[1] once queued */
-    *host_fd=pair[0];
-    return 0;
-}
-static int files_host_run(struct files_main *first, int host_fd)
+static int files_host_run(struct files_main *first, int host_fd, int spare_base, int spare_count)
 {
     struct files_host *h=calloc(1,sizeof(*h));
     if (!h) { close(host_fd); int r=du_run(&first->window,idle,&first->app); files_window_end(first); return r; }
-    h->fd=host_fd; h->pending_fd=-1;
+    h->fd=host_fd; h->pending_fd=-1; h->spare_base=spare_base; h->spare_count=spare_count;
     h->windows[0]=first; h->count=1;
     struct ciuki_message hello; desk_message(&hello,DESK_HELLO,4); host_send(h,&hello);
     if (!du_completion_init(&h->icons)) {
@@ -930,14 +934,17 @@ int main(int argc, char **argv)
     if (req->people) { int channel=req->channel; free(req); return find_people(channel); }
     if (req->computer || req->dialup) { int channel=req->channel, dialup=req->dialup; free(req); return files_network_run(channel,dialup); }
     int hostable=files_request_plain(req), test=req->test;
+    int host_fd=req->host_fd, spare_base=req->spare_base, spare_count=req->spare_count;
     struct files_main *m=NULL;
     status=files_window_start(req,&m);
     if (req->shell_paths) fm_drag_free(req->shell_paths,NULL,req->shell_count);
     free(req);
     if (status) return status;
-    int host_fd=-1, r;
-    if (hostable && !files_host_offer(m,&host_fd)) r=files_host_run(m,host_fd);
+    int r;
+    /* fx-filesresident: the desktop started this process as the resident Files (it inherited the connections) */
+    if (hostable && host_fd>0) r=files_host_run(m,host_fd,spare_base,spare_count);
     else {
+        if (host_fd>0) { close(host_fd); for (int k=0;k<spare_count;k++) close(spare_base+k); }
         /* fx-exeicons: own icons are extracted off the UI thread (a CD spinning
          * up never stalls the window); scripted gate runs extract in line. */
         if (!test && du_file_icons_start(m->ui.wake, m->ui.wake_ctx)) fprintf(stderr, "Files: icon worker unavailable\n");
