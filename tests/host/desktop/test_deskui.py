@@ -132,7 +132,7 @@ PIN = "PIN-FROM-FIRST-RUN"
 # fixtures' slots (fake_vfs.h fake_session_prefix): only the Modified times behind the dialogs moved.
 G6_FRAMES = {'fx-areafix-life2-program-page.xrgb': '365a016afcb226164c201b082c0f4ce7d4bb845e04f73ad203da165b56c408a0',   # fx-areafix-life2: console shortcut Program page
              'fx-ntfswrite-r4-progress.xrgb': '8a7a2628900a0c096d790d7641c2a7c4669e087b0de69adbc25a1cedc29557b0',   # fx-ntfswrite round 4 (reviewed 2026-11-22; re-pinned after the fx-rtfm merge, times only, 2026-11-23): Applying attributes..., half done
-             'fx-ntfswrite-r4-tints.xrgb': '36cb4ac495b612c5d125d0ec5659249b071a6967568c29801b1afc43bf89e14e',      # fx-ntfswrite round 4 (reviewed 2026-11-22; re-pinned after the fx-rtfm merge, times only, 2026-11-23): compressed blue, encrypted green (Details)
+             'fx-ntfswrite-r4-tints.xrgb': '09597ed3a3619634bb98c2b3d8c3a10550c56e6ea7a7fa22144cf7a3b72d8760',      # fx-ntfswrite round 4 (reviewed 2026-11-22): compressed blue, encrypted green (Details); re-pinned 2026-12-01 after fx-explorerkeys r2 D5 (a folder just opened has no focus rectangle)
              'fx-props-duke.xrgb': '72149e338736f09c50809761b5e2946fa68755306ee7a37107da474a9ad465c9',
  'fx-props-permissions.xrgb': '95fb3ba90afa09bd52ccc25f5fd55c8374d6b68526a989751f4b67a4ec7c127b',
  'fx-props-shortcut.xrgb': '4555b4f4f619aff95e8c78058e0559c89aa24e270d0baa78f184453c22036502',
