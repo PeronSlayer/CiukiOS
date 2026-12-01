@@ -18,6 +18,13 @@
 #include "../../../src/shared/native_locations.h"
 #endif
 #include "src/shared/caret_clock.h"
+#if __has_include(<ciuki/sizefmt.h>)   /* fx-winunits2: Windows StrFormatByteSize */
+#include <ciuki/sizefmt.h>
+#elif __has_include("sdk/sysroot-overlay/include/ciuki/sizefmt.h")
+#include "sdk/sysroot-overlay/include/ciuki/sizefmt.h"
+#else
+#include "../../sysroot-overlay/include/ciuki/sizefmt.h"
+#endif
 #include <limits.h>
 #include <unistd.h>
 #include <libnsfb.h>
@@ -2686,12 +2693,17 @@ static void downloads_poll(void)
     if(progress_download && ui.dialog.id==DOWNLOAD_PROGRESS) {
         struct gui_download_window *d=progress_download;char message[256];
         if(d->task) {
-            snprintf(message,sizeof(message),_("%s\n%s (%zu of %zu bytes copied)"),d->store.name,
-                     d->cancelling ? _("Cancelling...") : d->save_task ? _("Saving and flushing...") : _("Flushing..."),d->progress,d->store.bytes);
+            char done[32],whole[32];   /* fx-winunits2: Internet Explorer's "(1.25 MB of 4.50 MB copied)", StrFormatByteSize */
+            ciuki_format_size_as(done,sizeof(done),d->progress,_("%llu bytes"));ciuki_format_size_as(whole,sizeof(whole),d->store.bytes,_("%llu bytes"));
+            snprintf(message,sizeof(message),_("%s\n%s (%s of %s copied)"),d->store.name,
+                     d->cancelling ? _("Cancelling...") : d->save_task ? _("Saving and flushing...") : _("Flushing..."),done,whole);
             unsigned value=d->store.bytes?(unsigned)((uint64_t)d->progress*1000/d->store.bytes):0;
             du_progress(&ui,DOWNLOAD_PROGRESS,_("File Download"),message,value,d->store.bytes?1000:0);
         } else {
-            snprintf(message,sizeof(message),_("%s\n%llu of %llu bytes received (limit %zu MB)"),d->store.name,(unsigned long long)d->store.bytes,(unsigned long long)d->total,d->store.quota/(1024u*1024u));
+            char done[32],whole[32],limit[32];
+            ciuki_format_size_as(done,sizeof(done),d->store.bytes,_("%llu bytes"));ciuki_format_size_as(whole,sizeof(whole),d->total,_("%llu bytes"));
+            ciuki_format_size_as(limit,sizeof(limit),d->store.quota,_("%llu bytes"));
+            snprintf(message,sizeof(message),_("%s\n%s of %s received (limit %s)"),d->store.name,done,whole,limit);
             unsigned value=d->total?(unsigned)((uint64_t)d->store.bytes*1000/d->total):0;if(value>1000)value=1000;
             du_progress(&ui,DOWNLOAD_PROGRESS,_("File Download"),message,value,d->total?1000:0);
         }

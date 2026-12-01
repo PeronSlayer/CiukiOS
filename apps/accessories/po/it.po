@@ -2878,15 +2878,20 @@ msgstr "Impossibile leggere %s: %s"
 msgid "%s (not available)"
 msgstr "%s (non disponibile)"
 
-#: apps/accessories/logview_view.c
+#: apps/accessories/logview_view.c apps/accessories/quickview_view.c
 #, c-format
-msgid "%s (read-only): last %u of %lu bytes"
-msgstr "%s (sola lettura): ultimi %u di %lu byte"
+msgid "%llu bytes"
+msgstr "%llu byte"
 
 #: apps/accessories/logview_view.c
 #, c-format
-msgid "%s (read-only): %lu bytes"
-msgstr "%s (sola lettura): %lu byte"
+msgid "%s (read-only): last %s of %s"
+msgstr "%s (sola lettura): ultimi %s di %s"
+
+#: apps/accessories/logview_view.c
+#, c-format
+msgid "%s (read-only): %s"
+msgstr "%s (sola lettura): %s"
 
 #: apps/accessories/logview_view.c
 msgctxt "menu:logview-file"
@@ -3877,8 +3882,8 @@ msgstr "%.80s: non esiste un visualizzatore per questo tipo di file."
 
 #: apps/accessories/quickview_view.c
 #, c-format
-msgid "Partial preview: the first %u KB of %llu bytes"
-msgstr "Anteprima parziale: primi %u KB di %llu byte"
+msgid "Partial preview: the first %s of %s"
+msgstr "Anteprima parziale: primi %s di %s"
 
 #: apps/accessories/quickview_view.c
 msgid "not a supported picture (BMP, PNG, JPEG, GIF)"
@@ -4111,13 +4116,13 @@ msgstr "stereo"
 
 #: apps/accessories/recorder.c
 #, c-format
-msgid "GSM 6.10, %u Hz, %s\n%u frames, %u.%03u seconds\nEditing: 48000 Hz, stereo, 16-bit (60 second limit)"
-msgstr "GSM 6.10, %u Hz, %s\n%u fotogrammi, %u.%03u secondi\nModifica: 48000 Hz, stereo, 16 bit (limite 60 secondi)"
+msgid "GSM 6.10, %u Hz, %s\n%u frames, %u%s%03u seconds\nEditing: 48000 Hz, stereo, 16-bit (60 second limit)"
+msgstr "GSM 6.10, %u Hz, %s\n%u fotogrammi, %u%s%03u secondi\nModifica: 48000 Hz, stereo, 16 bit (limite 60 secondi)"
 
 #: apps/accessories/recorder.c
 #, c-format
-msgid "%s, %u Hz, %s, %u-bit\n%u frames, %u.%03u seconds\nEditing: 48000 Hz, stereo, 16-bit (60 second limit)"
-msgstr "%s, %u Hz, %s, %u bit\n%u fotogrammi, %u.%03u secondi\nModifica: 48000 Hz, stereo, 16 bit (limite 60 secondi)"
+msgid "%s, %u Hz, %s, %u-bit\n%u frames, %u%s%03u seconds\nEditing: 48000 Hz, stereo, 16-bit (60 second limit)"
+msgstr "%s, %u Hz, %s, %u bit\n%u fotogrammi, %u%s%03u secondi\nModifica: 48000 Hz, stereo, 16 bit (limite 60 secondi)"
 
 #: apps/accessories/recorder.c
 msgid "Microsoft ADPCM"

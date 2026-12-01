@@ -571,11 +571,13 @@ static void disk_service(struct files_app *a)
                 }
             }
             if (w->mode==DISK_BACKUP_RUN && du_dialog_id(a->ui)==D_DISK_PROGRESS) {
-                char text[200]; snprintf(text,sizeof(text),_("Files: %u    Folders: %u    Skipped: %u\nProcessed: %llu bytes"),backup.files,backup.folders,backup.skipped,(unsigned long long)backup.bytes);
+                char text[200], processed[32]; group(processed,sizeof(processed),backup.bytes);   /* fx-winunits2: grouped, as Windows prints exact byte counts */
+                snprintf(text,sizeof(text),_("Files: %u    Folders: %u    Skipped: %u\nProcessed: %s bytes"),backup.files,backup.folders,backup.skipped,processed);
                 if (strcmp(a->ui->dialog.text,text)) { snprintf(a->ui->dialog.text,sizeof(a->ui->dialog.text),"%s",text); du_invalidate(a->ui,a->ui->dialog.box); }
             }
             if (w->mode==DISK_CLEAN_RUN && du_dialog_id(a->ui)==D_DISK_PROGRESS) {
-                char text[200]; snprintf(text,sizeof(text),_("Deleted %u file(s), %llu bytes.\nSkipped: %u    Errors: %u"),view.items,(unsigned long long)view.bytes,view.skipped,view.errors);
+                char text[200], freed[32]; files_size_text(freed,sizeof(freed),view.bytes);   /* fx-winunits2: StrFormatByteSize, as Disk Cleanup's own sizes */
+                snprintf(text,sizeof(text),_("Deleted %u file(s), %s.\nSkipped: %u    Errors: %u"),view.items,freed,view.skipped,view.errors);
                 if (strcmp(a->ui->dialog.text,text)) { snprintf(a->ui->dialog.text,sizeof(a->ui->dialog.text),"%s",text); du_invalidate(a->ui,a->ui->dialog.box); }
             }
             return;
@@ -587,7 +589,8 @@ static void disk_service(struct files_app *a)
         if (error && w->mode==DISK_SPACE_QUERY) { /* A background warning query is best effort. */ }
         else if (error && error!=-ECANCELED) error_box(a,w->mode==DISK_BACKUP_RUN ? _("Backup") : w->mode==DISK_COPY_READ || w->mode==DISK_COPY_WRITE ? _("Copy Disk") : w->mode==DISK_CLEAN_SCAN || w->mode==DISK_CLEAN_RUN ? _("Disk Cleanup") : _("Format"),_("The operation could not be completed:"),error);
         else if (w->mode==DISK_BACKUP_RUN) {
-            char text[320]; snprintf(text,sizeof(text),_("%s\nFiles: %u    Folders: %u    Skipped: %u\nProcessed: %llu bytes"),error==-ECANCELED ? _("Backup job cancelled.") : _("Backup job completed."),backup.files,backup.folders,backup.skipped,(unsigned long long)backup.bytes);
+            char text[320], processed[32]; group(processed,sizeof(processed),backup.bytes);
+            snprintf(text,sizeof(text),_("%s\nFiles: %u    Folders: %u    Skipped: %u\nProcessed: %s bytes"),error==-ECANCELED ? _("Backup job cancelled.") : _("Backup job completed."),backup.files,backup.folders,backup.skipped,processed);
             /* fx-bc-st2: Compare and compare-after report their differences. */
             if (!error && (w->backup_mode==4 || (w->backup_compare && w->backup_mode<2))) {
                 size_t used=strlen(text);
@@ -610,18 +613,21 @@ static void disk_service(struct files_app *a)
             if (!(w->space.flags & CIUKI_MEDIA_SPACE_COUNTING))
                 w->warning=fm_cleanup_space_warning(&a->disk_low_seen,(char)('A'+w->drive),(uint64_t)w->space.total_clusters*w->space.cluster_bytes,(uint64_t)w->space.free_clusters*w->space.cluster_bytes);
         } else if (w->mode==DISK_CLEAN_RUN || w->mode==DISK_FORMAT_RUN) {
-            char text[256];
+            char text[256], amount[32], unit[32];
+            /* fx-winunits2: Windows 98's Format Results group the exact byte counts */
+            group(amount,sizeof(amount),(uint64_t)w->format.total_sectors*512); group(unit,sizeof(unit),w->format.cluster_bytes);
             if (w->mode==DISK_CLEAN_RUN) {
                 char first[96]; first[0]=0;
                 if (view.first_error) snprintf(first,sizeof(first),_("\nFirst error: %s"),ciuki_strerror(-view.first_error));
-                snprintf(text,sizeof(text),_("%s\nDeleted: %u file(s), %llu bytes\nSkipped: %u    Errors: %u%s"),view.state==FM_CLEAN_CANCELLED ? _("Disk Cleanup cancelled.") : _("Disk Cleanup finished."),
-                    view.items,(unsigned long long)view.bytes,view.skipped,view.errors,first);
+                files_size_text(amount,sizeof(amount),view.bytes);
+                snprintf(text,sizeof(text),_("%s\nDeleted: %u file(s), %s\nSkipped: %u    Errors: %u%s"),view.state==FM_CLEAN_CANCELLED ? _("Disk Cleanup cancelled.") : _("Disk Cleanup finished."),
+                    view.items,amount,view.skipped,view.errors,first);
             }
             else if (error==-ECANCELED) snprintf(text,sizeof(text),_("Format cancelled.\nCheck drive %c: before using it."),'A'+w->drive);
             else if (w->format.filesystem==CIUKI_FORMAT_FS_EXFAT)
-                snprintf(text,sizeof(text),_("%s\nDrive %c:    exFAT\nCapacity: %llu bytes\nAllocation unit: %u bytes\nLabel: %s"),_("Format complete."),
-                         'A'+w->drive,(unsigned long long)w->format.total_sectors*512,w->format.cluster_bytes,w->format.long_label);
-            else snprintf(text,sizeof(text),_("%s\nDrive %c:    FAT%u\nCapacity: %llu bytes\nAllocation unit: %u bytes\nLabel: %.11s%s"),w->system_only ? _("System files copied and boot sector verified.") : _("Format complete."),'A'+w->drive,w->format.filesystem,(unsigned long long)w->format.total_sectors*512,w->format.cluster_bytes,w->format.long_label,w->system_files && !w->system_only ? _("\nCiukiDOS system files and bootstrap installed.") : "");
+                snprintf(text,sizeof(text),_("%s\nDrive %c:    exFAT\nCapacity: %s bytes\nAllocation unit: %s bytes\nLabel: %s"),_("Format complete."),
+                         'A'+w->drive,amount,unit,w->format.long_label);
+            else snprintf(text,sizeof(text),_("%s\nDrive %c:    FAT%u\nCapacity: %s bytes\nAllocation unit: %s bytes\nLabel: %.11s%s"),w->system_only ? _("System files copied and boot sector verified.") : _("Format complete."),'A'+w->drive,w->format.filesystem,amount,unit,w->format.long_label,w->system_files && !w->system_only ? _("\nCiukiDOS system files and bootstrap installed.") : "");
             du_message(a->ui,D_DISK_SUMMARY,w->mode==DISK_CLEAN_RUN ? _("Disk Cleanup") : _("Format"),text,view.errors ? DU_DLG_ICON_WARNING : DU_DLG_ICON_INFO,NULL,0,0,0);
             if (a->worker) { a->drive_labels[w->drive].valid=0; scan_submit(a,SCAN_REFRESH,NULL,0); }
         }

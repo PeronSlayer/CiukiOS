@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "../../sdk/sysroot-overlay/include/ciuki/sizefmt.h"   /* CIUKI_SIZEFMT_DECIMAL: the user's decimal separator */
 static const unsigned save_rates[]={8000,11025,16000,22050,32000,44100,48000};
 static const char *const rate_names[]={N_("8000 Hz"),N_("11025 Hz"),N_("16000 Hz"),N_("22050 Hz"),N_("32000 Hz"),N_("44100 Hz"),N_("48000 Hz")};
 static const struct du_item channel_items_en[]={{.text={N_("Mono")}},{.text={N_("Stereo")}}};
@@ -50,8 +51,9 @@ static void show(struct recorder_app *a)
     for (unsigned i=0;i<8;i++) a->edit_menu[i].flags=a->recording || a->playing ? DU_ITEM_DISABLED : 0;
     for (unsigned i=0;i<6;i++) a->effects_menu[i].flags=a->recording || a->playing || !a->frames ? DU_ITEM_DISABLED : 0;
     struct du_widget *w=du_get(a->ui,REC_STATUS);
-    char text[256]; snprintf(text,sizeof(text),"%s  %u.%02u / %u.%02u s%s",a->status,
-        a->position/REC_RATE,a->position%REC_RATE/480,a->frames/REC_RATE,a->frames%REC_RATE/480,
+    const char *point=CIUKI_SIZEFMT_DECIMAL();   /* the user's decimal separator, as Windows 98's Sound Recorder */
+    char text[256]; snprintf(text,sizeof(text),"%s  %u%s%02u / %u%s%02u s%s",a->status,
+        a->position/REC_RATE,point,a->position%REC_RATE/480,a->frames/REC_RATE,point,a->frames%REC_RATE/480,
         a->dirty ? _("  (unsaved)") : "");
     if (w && strcmp(w->text,text)) { du_set_text(w,text); du_invalidate(a->ui,w->box); }
     for (unsigned i=0;i<a->ui->count;i++) {
@@ -302,13 +304,13 @@ static void properties_text(struct recorder_app *a,char *text,size_t size)
     if (!f->rate && a->frames) f=&editing_format;
     unsigned count=f->rate ? (unsigned)((uint64_t)a->frames*f->rate/REC_RATE) : 0;
     if (f->rate && f->tag==49) snprintf(text,size,
-        _("GSM 6.10, %u Hz, %s\n%u frames, %u.%03u seconds\nEditing: 48000 Hz, stereo, 16-bit (60 second limit)"),
-        f->rate,f->channels==1 ? _("mono") : _("stereo"),count,count/f->rate,
+        _("GSM 6.10, %u Hz, %s\n%u frames, %u%s%03u seconds\nEditing: 48000 Hz, stereo, 16-bit (60 second limit)"),
+        f->rate,f->channels==1 ? _("mono") : _("stereo"),count,count/f->rate,CIUKI_SIZEFMT_DECIMAL(),
         (unsigned)((uint64_t)(count%f->rate)*1000/f->rate));
     else if (f->rate) snprintf(text,size,
-        _("%s, %u Hz, %s, %u-bit\n%u frames, %u.%03u seconds\nEditing: 48000 Hz, stereo, 16-bit (60 second limit)"),
+        _("%s, %u Hz, %s, %u-bit\n%u frames, %u%s%03u seconds\nEditing: 48000 Hz, stereo, 16-bit (60 second limit)"),
         f->tag==1 ? "PCM" /* l10n-ignore: format identifier */ : f->tag==2 ? _("Microsoft ADPCM") : _(bit_items_en[format_index(f)].text[0]),f->rate,f->channels==1 ? _("mono") : _("stereo"),
-        f->bits,count,count/f->rate,
+        f->bits,count,count/f->rate,CIUKI_SIZEFMT_DECIMAL(),
         (unsigned)((uint64_t)(count%f->rate)*1000/f->rate));
     else snprintf(text,size,"%s",_("No file opened or saved.\nEditing: 48000 Hz, stereo, 16-bit (60 second limit)"));
 }

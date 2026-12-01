@@ -3453,7 +3453,7 @@ msgstr "Evento"
 msgid "Assigned sound"
 msgstr "Suono assegnato"
 
-#: apps/control/app.c
+#: apps/control/app.c apps/control/midisf.inc
 #, c-format
 msgid "%llu bytes"
 msgstr "%llu byte"
@@ -4206,6 +4206,318 @@ msgstr "(GMT+13:00) Nuku'alofa"
 #: apps/control/datetime.inc
 msgid "(GMT+14:00) Kiritimati Island"
 msgstr "(GMT+14:00) Isola Kiritimati"
+
+#: apps/control/datetime.inc
+msgid "Dateline Standard Time"
+msgstr "ora solare linea cambiamento"
+
+#: apps/control/datetime.inc
+msgid "UTC-11"
+msgstr "UTC-11"
+
+#: apps/control/datetime.inc
+msgid "Hawaiian Standard Time"
+msgstr "ora solare Hawaii"
+
+#: apps/control/datetime.inc
+msgid "Marquesas Standard Time"
+msgstr "ora solare Isole Marchesi"
+
+#: apps/control/datetime.inc
+msgid "Alaskan Standard Time"
+msgstr "ora solare Alaska"
+
+#: apps/control/datetime.inc
+msgid "Alaskan Daylight Time"
+msgstr "ora legale Alaska"
+
+#: apps/control/datetime.inc
+msgid "Pacific Standard Time"
+msgstr "Pacifico (ora solare)"
+
+#: apps/control/datetime.inc
+msgid "Pacific Daylight Time"
+msgstr "Pacifico (ora legale)"
+
+#: apps/control/datetime.inc
+msgid "US Mountain Standard Time"
+msgstr "ora solare fuso occ. USA"
+
+#: apps/control/datetime.inc
+msgid "Mountain Standard Time"
+msgstr "ora solare fuso occ."
+
+#: apps/control/datetime.inc
+msgid "Mountain Daylight Time"
+msgstr "ora legale fuso occ."
+
+#: apps/control/datetime.inc
+msgid "Central Standard Time"
+msgstr "ora solare fuso cen."
+
+#: apps/control/datetime.inc
+msgid "Central Daylight Time"
+msgstr "ora legale fuso cen."
+
+#: apps/control/datetime.inc
+msgid "Central Standard Time (Mexico)"
+msgstr "ora solare fuso cen. (Messico)"
+
+#: apps/control/datetime.inc
+msgid "Canada Central Standard Time"
+msgstr "ora solare Canada cen."
+
+#: apps/control/datetime.inc
+msgid "Eastern Standard Time"
+msgstr "ora solare fuso or."
+
+#: apps/control/datetime.inc
+msgid "Eastern Daylight Time"
+msgstr "ora legale fuso or."
+
+#: apps/control/datetime.inc
+msgid "SA Pacific Standard Time"
+msgstr "ora solare Pacifico SA"
+
+#: apps/control/datetime.inc
+msgid "Atlantic Standard Time"
+msgstr "ora solare Atlantico"
+
+#: apps/control/datetime.inc
+msgid "Atlantic Daylight Time"
+msgstr "ora legale Atlantico"
+
+#: apps/control/datetime.inc
+msgid "SA Western Standard Time"
+msgstr "ora solare SA occ."
+
+#: apps/control/datetime.inc
+msgid "Newfoundland Standard Time"
+msgstr "ora solare Terranova"
+
+#: apps/control/datetime.inc
+msgid "Newfoundland Daylight Time"
+msgstr "ora legale Terranova"
+
+#: apps/control/datetime.inc
+msgid "E. South America Standard Time"
+msgstr "ora solare SA Est"
+
+#: apps/control/datetime.inc
+msgid "Argentina Standard Time"
+msgstr "ora solare Argentina"
+
+#: apps/control/datetime.inc
+msgid "UTC-02"
+msgstr "UTC-02"
+
+#: apps/control/datetime.inc
+msgid "Azores Standard Time"
+msgstr "ora solare Azzorre"
+
+#: apps/control/datetime.inc
+msgid "Azores Daylight Time"
+msgstr "ora legale Azzorre"
+
+#: apps/control/datetime.inc
+msgid "Cape Verde Standard Time"
+msgstr "ora solare Capo Verde"
+
+#: apps/control/datetime.inc
+msgid "Coordinated Universal Time"
+msgstr "ora universale coordinata"
+
+#: apps/control/datetime.inc
+msgid "GMT Standard Time"
+msgstr "ora solare GMT"
+
+#: apps/control/datetime.inc
+msgid "GMT Daylight Time"
+msgstr "ora legale GMT"
+
+#: apps/control/datetime.inc
+msgid "W. Europe Standard Time"
+msgstr "ora solare Europa occ."
+
+#: apps/control/datetime.inc
+msgid "W. Europe Daylight Time"
+msgstr "ora legale Europa occ."
+
+#: apps/control/datetime.inc
+msgid "Romance Standard Time"
+msgstr "ora solare area romanza"
+
+#: apps/control/datetime.inc
+msgid "Romance Daylight Time"
+msgstr "ora legale area romanza"
+
+#: apps/control/datetime.inc
+msgid "W. Central Africa Standard Time"
+msgstr "ora solare Africa centro-occ."
+
+#: apps/control/datetime.inc
+msgid "GTB Standard Time"
+msgstr "ora solare GTB"
+
+#: apps/control/datetime.inc
+msgid "GTB Daylight Time"
+msgstr "ora legale GTB"
+
+#: apps/control/datetime.inc
+msgid "FLE Standard Time"
+msgstr "ora solare FLE"
+
+#: apps/control/datetime.inc
+msgid "FLE Daylight Time"
+msgstr "ora legale FLE"
+
+#: apps/control/datetime.inc
+msgid "Egypt Standard Time"
+msgstr "ora solare Egitto"
+
+#: apps/control/datetime.inc
+msgid "Egypt Daylight Time"
+msgstr "ora legale Egitto"
+
+#: apps/control/datetime.inc
+msgid "Israel Standard Time"
+msgstr "ora solare Gerusalemme"
+
+#: apps/control/datetime.inc
+msgid "Israel Daylight Time"
+msgstr "ora legale Gerusalemme"
+
+#: apps/control/datetime.inc
+msgid "South Africa Standard Time"
+msgstr "ora solare Sudafrica"
+
+#: apps/control/datetime.inc
+msgid "Russian Standard Time"
+msgstr "ora solare Russia"
+
+#: apps/control/datetime.inc
+msgid "Turkey Standard Time"
+msgstr "ora solare Turchia"
+
+#: apps/control/datetime.inc
+msgid "E. Africa Standard Time"
+msgstr "ora solare Africa or."
+
+#: apps/control/datetime.inc
+msgid "Iran Standard Time"
+msgstr "ora solare Iran"
+
+#: apps/control/datetime.inc
+msgid "Arabian Standard Time"
+msgstr "ora solare Emirati Arabi Uniti"
+
+#: apps/control/datetime.inc
+msgid "Azerbaijan Standard Time"
+msgstr "ora solare Azerbaigian"
+
+#: apps/control/datetime.inc
+msgid "Afghanistan Standard Time"
+msgstr "ora solare Afganistan"
+
+#: apps/control/datetime.inc
+msgid "Pakistan Standard Time"
+msgstr "ora solare Pakistan"
+
+#: apps/control/datetime.inc
+msgid "West Asia Standard Time"
+msgstr "ora solare Asia occ."
+
+#: apps/control/datetime.inc
+msgid "India Standard Time"
+msgstr "ora solare India"
+
+#: apps/control/datetime.inc
+msgid "Nepal Standard Time"
+msgstr "ora solare Nepal"
+
+#: apps/control/datetime.inc
+msgid "Bangladesh Standard Time"
+msgstr "ora solare Bangladesh"
+
+#: apps/control/datetime.inc
+msgid "Myanmar Standard Time"
+msgstr "ora solare Myanmar"
+
+#: apps/control/datetime.inc
+msgid "SE Asia Standard Time"
+msgstr "ora solare Asia SE"
+
+#: apps/control/datetime.inc
+msgid "China Standard Time"
+msgstr "ora solare Rep. Popolare Cinese"
+
+#: apps/control/datetime.inc
+msgid "Singapore Standard Time"
+msgstr "ora solare Singapore"
+
+#: apps/control/datetime.inc
+msgid "W. Australia Standard Time"
+msgstr "ora solare Australia occ."
+
+#: apps/control/datetime.inc
+msgid "Tokyo Standard Time"
+msgstr "ora solare Tokyo"
+
+#: apps/control/datetime.inc
+msgid "Korea Standard Time"
+msgstr "ora solare Corea"
+
+#: apps/control/datetime.inc
+msgid "Cen. Australia Standard Time"
+msgstr "ora solare Australia centr."
+
+#: apps/control/datetime.inc
+msgid "Cen. Australia Daylight Time"
+msgstr "ora legale Australia centr."
+
+#: apps/control/datetime.inc
+msgid "AUS Central Standard Time"
+msgstr "ora solare Australia cen."
+
+#: apps/control/datetime.inc
+msgid "E. Australia Standard Time"
+msgstr "ora solare Australia orient."
+
+#: apps/control/datetime.inc
+msgid "AUS Eastern Standard Time"
+msgstr "ora solare Australia or."
+
+#: apps/control/datetime.inc
+msgid "AUS Eastern Daylight Time"
+msgstr "ora legale Australia or."
+
+#: apps/control/datetime.inc
+msgid "West Pacific Standard Time"
+msgstr "ora solare Pacifico O"
+
+#: apps/control/datetime.inc
+msgid "Central Pacific Standard Time"
+msgstr "ora solare Pacifico cen."
+
+#: apps/control/datetime.inc
+msgid "New Zealand Standard Time"
+msgstr "ora solare Nuova Zelanda"
+
+#: apps/control/datetime.inc
+msgid "New Zealand Daylight Time"
+msgstr "ora legale Nuova Zelanda"
+
+#: apps/control/datetime.inc
+msgid "Fiji Standard Time"
+msgstr "ora solare Figi"
+
+#: apps/control/datetime.inc
+msgid "Tonga Standard Time"
+msgstr "ora solare Tonga"
+
+#: apps/control/datetime.inc
+msgid "Line Islands Standard Time"
+msgstr "ora solare Isole della Linea"
 
 #: apps/control/datetime.inc
 msgctxt "ordinal"
@@ -7390,11 +7702,6 @@ msgstr "Tutti gli utenti"
 #: apps/control/midisf.inc
 msgid "Windows folder"
 msgstr "Cartella Windows"
-
-#: apps/control/midisf.inc
-#, c-format
-msgid "%u.%u MB"
-msgstr "%u,%u MB"
 
 #: apps/control/midisf.inc
 msgid "SoundFont"

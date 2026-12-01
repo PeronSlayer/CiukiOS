@@ -506,3 +506,24 @@ Control catalogue carries the same 60 msgids and msgstr as Setup's (`apps/contro
 `dt_zone_label`; "&" spelled "and" in the key as in Setup). The toolbar label "Su" stays (no media text).
 The "Current time zone: ..." line still prints the kernel's standard/daylight zone names (`ciuki/tzdata.h`), which are
 English Windows registry names.
+
+### 5.6 Round 4 (2026-12-01, lead): names of the zone in force, High Contrast names in Accessibility
+
+- **Current time zone.** Italian Windows 98 SE localises the standard and daylight names of every zone: `timezone.inf`
+  writes `Std`/`Dlt` from its `[Strings]` (for example `W. Europe` → "ora solare Europa occ." / "ora legale Europa
+  occ."; `Central Europe` → "ora solare Eur. Cen."; `Pacific` → "Pacifico (ora solare)"). The Control catalogue now
+  carries the 78 standard/daylight names of `ciuki/tzdata.h` (`dt_zone_time_names` in `apps/control/datetime.inc`), and
+  the "Current time zone: %s" line translates the name. 62 names are the media's terms (key `<name>` of the English
+  registry name `<name> Standard Time` / `<name> Daylight Time`). 16 zones do not exist in Windows 98; their names are
+  CiukiOS's, in the same style: Argentina, Azerbaigian, Bangladesh, Capo Verde, fuso cen. (Messico), Isole della Linea,
+  Isole Marchesi, Myanmar, Nepal, Pakistan, Tonga, Turchia, Africa centro-occ. ("ora solare ..."), "ora universale
+  coordinata" for UTC, and "UTC-02"/"UTC-11" unchanged. The terminal's `TZUTIL` keeps the English identifiers (command
+  output, as in Windows).
+- **High Contrast schemes.** The Accessibility page and the Accessibility Wizard listed the scheme names and colour
+  descriptions in English although the Desktop catalogue translates them (`apps/desktop/l10n_shared.inc`, "Contrasto
+  elevato nero", "Bianco su nero, selezione viola"): the two display sites looked the strings up in the Control
+  catalogue. They now use the Desktop domain (`D_("desktop", ...)`), as Display Properties does; the stored scheme name
+  stays the English identifier.
+- **Power Schemes column headers.** "Alimentazione da rete elettrica" (round 1, `powercfg.cpl` dialog 100) did not fit the
+  150-pixel column. In that dialog the headers are two-line static texts (52x17 dialog units, `SS_LEFT`); the Power
+  Schemes tab now gives the headers two lines in every language (top-aligned, the timer rows below them).

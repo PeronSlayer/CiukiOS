@@ -3800,8 +3800,13 @@ msgstr "&Più tardi"
 
 #: apps/desktop/shell.c
 #, c-format
-msgid "Game data: %u bytes of %u MB"
-msgstr "Dati del gioco: %u byte su %u MB"
+msgid "%llu bytes"
+msgstr "%llu byte"
+
+#: apps/desktop/shell.c
+#, c-format
+msgid "Game data: %s of %s"
+msgstr "Dati del gioco: %s su %s"
 
 #: apps/desktop/shell.c
 msgid "Reset this game's saved games, high scores and setup choices? This cannot be undone."

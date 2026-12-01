@@ -6849,7 +6849,11 @@ void desk_internal_paint(struct desktop *d, int index, struct desk_box content, 
         char size[96];
         du_icon_blit(&c,content.x+14,content.y+16,desk_shell_icon("input-gaming",32),32,DU_ICON_NORMAL);
         bold(&c,content.x+60,content.y+16,desk_games[d->sh.save_game-1].title,SH_INK);
-        snprintf(size,sizeof(size),_("Game data: %u bytes of %u MB"),d->sh.save_bytes,d->sh.save_quota/(1024u*1024u));
+        {   /* fx-winunits2: sizes as Windows prints them (StrFormatByteSize) */
+            char used[32],quota[32];
+            ciuki_format_size_as(used,sizeof(used),d->sh.save_bytes,_("%llu bytes")); ciuki_format_size_as(quota,sizeof(quota),d->sh.save_quota,_("%llu bytes"));
+            snprintf(size,sizeof(size),_("Game data: %s of %s"),used,quota);
+        }
         du_text(&c,content.x+14,content.y+62,size,SH_INK);
         du_text_wrap(&c,(struct du_rect){content.x+14,content.y+90,content.w-28,85},
             d->sh.save_confirm ? _("Reset this game's saved games, high scores and setup choices? This cannot be undone.") : d->sh.save_status,SH_INK);

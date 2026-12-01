@@ -5,8 +5,9 @@
  * Windows 98/ME/XP label sizes bytes / KB / MB / GB / TB on a binary base
  * (1 KB = 1024 bytes) and format them with Shell StrFormatByteSize and
  * StrFormatKBSize: the largest unit that keeps the integer part below 1000
- * (below 1024 for bytes), three significant digits, the locale's decimal
- * separator ("1,25 MB" in Italian Windows). Never KiB/MiB/GiB/TiB.
+ * (below 1024 for bytes), three significant digits, the user's Regional
+ * Settings decimal separator ("1,25 MB" in Italian Windows), also in programs
+ * that keep the C locale. Never KiB/MiB/GiB/TiB.
  * docs/validation/fx-winunits.md.
  *
  * Header-only (static inline) so that host tests and SDK programs need no
@@ -19,12 +20,22 @@
 #include <stdint.h>
 #include <stdio.h>
 
+/* The decimal separator: the user's Regional Settings, as StrFormatByteSize uses them whatever the program's C
+ * library locale (libciuki, fx-winunits2). Programs built on CiukiOS's C library (newlib with libciuki) take it
+ * from libciuki; host builds (glibc, where ciuki/abi.h also defines __CIUKIOS__) use the C library's locale. */
+#if defined(__CIUKIOS__) && defined(__NEWLIB_H__)   /* <newlib.h>, included by <stdio.h> above */
+const char *__ciuki_user_decimal_point(void);
+#define CIUKI_SIZEFMT_DECIMAL() __ciuki_user_decimal_point()
+#else
+#define CIUKI_SIZEFMT_DECIMAL() (localeconv()->decimal_point)
+#endif
+
 /* StrFormatByteSize: "512 bytes", "1,00 KB", "12,3 MB", "123 GB".
  * bytes_format is the translated "%llu bytes" format (NULL: English). */
 static inline void ciuki_format_size_as(char *out, size_t n, uint64_t bytes, const char *bytes_format)
 {
     static const char *const units[] = {"KB", "MB", "GB", "TB"};
-    const char *point = localeconv()->decimal_point;
+    const char *point = CIUKI_SIZEFMT_DECIMAL();
     uint64_t scaled = bytes, hundredths;
     unsigned unit = 0;
     if (!out || !n) return;
@@ -32,7 +43,9 @@ static inline void ciuki_format_size_as(char *out, size_t n, uint64_t bytes, con
         snprintf(out, n, bytes_format ? bytes_format : "%llu bytes", (unsigned long long)bytes);
         return;
     }
-    while (scaled >= 1024ull * 1024ull && unit < 3) { scaled /= 1024; unit++; }
+    /* fx-winunits2: the next unit from 1000 of the current one, as shlwapi's table (Wine 10.0 dlls/shlwapi/string.c
+     * StrFormatByteSizeW: KB below 1,024,000 bytes, then MB): 1000 KB is "0.97 MB", never "1000 KB". */
+    while (scaled >= 1000ull * 1024ull && unit < 3) { scaled /= 1024; unit++; }
     hundredths = scaled * 100 / 1024;
     if (hundredths < 1000)
         snprintf(out, n, "%llu%s%02llu %s", (unsigned long long)(hundredths / 100), point, (unsigned long long)(hundredths % 100), units[unit]);

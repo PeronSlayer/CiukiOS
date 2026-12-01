@@ -30,6 +30,11 @@ msgid " [Offline]"
 msgstr " [Non in linea]"
 
 #: apps/printers/main.c
+#, c-format
+msgid "%llu bytes"
+msgstr "%llu byte"
+
+#: apps/printers/main.c
 msgid "Print jobs continue in the background. Offline jobs retry automatically."
 msgstr "La stampa prosegue in background. I processi non in linea vengono ritentati automaticamente."
 
@@ -296,8 +301,8 @@ msgid "Document Name"
 msgstr "Nome documento"
 
 #: apps/printers/main.c
-msgid "Status / progress"
-msgstr "Stato / avanzamento"
+msgid "Status"
+msgstr "Stato"
 
 #: apps/printers/main.c
 msgid "Owner"

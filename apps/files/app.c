@@ -5614,18 +5614,15 @@ static void property_changed(struct du_ui *u,const struct du_event *e,void *ctx)
 }
 /* Group bytes without locale state; Windows 98 drive properties show
  * exact bytes alongside binary megabytes, even on small volumes. */
+/* fx-winunits2: Windows 98's drive page prints "2,146,467,840 bytes   1.99 GB": the byte count grouped with the
+ * locale's separator, then StrFormatByteSize (not always megabytes: 100 KB is "100 KB", not "0 MB"). */
 static void drive_space_text(char out[64], uint64_t bytes)
 {
-    char digits[24], grouped[32];
-    snprintf(digits,sizeof(digits),"%llu",(unsigned long long)bytes);
-    size_t len=strlen(digits), n=0;
-    for (size_t i=0;i<len;i++) {
-        if (i && (len-i)%3==0) grouped[n++]=',';
-        grouped[n++]=digits[i];
-    }
-    grouped[n]=0;
-    char left[40]; snprintf(left,sizeof(left),_("%s bytes"),grouped);
-    snprintf(out,64,"%s %llu MB",left,(unsigned long long)(bytes/1048576));   /* "<n> bytes <m> MB": drive_row splits it at the space before <m> */
+    char grouped[32], left[40], size[32];
+    group(grouped,sizeof(grouped),bytes);
+    snprintf(left,sizeof(left),_("%s bytes"),grouped);
+    files_size_text(size,sizeof(size),bytes);
+    snprintf(out,64,"%s\t%s",left,size);   /* drive_row splits it at the tab */
 }
 /* Windows 98 drive General page: icon and label, Type / File system,
  * Used and Free rows with colour swatches, Capacity, then the 3D pie with its
@@ -5644,15 +5641,11 @@ static void drive_row(struct du_ui *u,int bx,int by,int y,const char *name,const
     }
     du_text(c,x,by+y,name,DU_INK);
     size_t row_length=strlen(row);
-    const char *split=NULL;   /* the space before the megabytes number of "<n> bytes <m> MB" */
-    if (row_length>3 && !strcmp(row+row_length-3," MB")) {
-        const char *last=row+row_length-3;
-        for (const char *p=last;p>row;p--) if (p[-1]==' ') { split=p-1; break; }
-    }
+    const char *split=strchr(row,'\t');   /* "<n> bytes\t<size>" (drive_space_text) */
     char bytes[40]; size_t n=split ? (size_t)(split-row) : row_length;
     if (n>=sizeof(bytes)) n=sizeof(bytes)-1;
     memcpy(bytes,row,n); bytes[n]=0;
-    if (split) { /* bytes column right-aligned, then the MB column */
+    if (split) { /* bytes column right-aligned, then the size column */
         du_text(c,bx+PD_BTN_X-8-du_text_width(bytes),by+y,bytes,DU_INK);
         const char *mb=split+1; du_text(c,bx+PD_BTN_X+120-du_text_width(mb),by+y,mb,DU_INK);
     } else du_text(c,bx+PD_BTN_X-8-du_text_width(bytes),by+y,bytes,DU_INK);
@@ -5824,12 +5817,13 @@ static void properties_dialog(struct files_app *a)
     struct fm_job *j=&a->job; const char *path=j->sources[0];
     static char parent[FM_PATH];
     char size[48],allocated[48],type[48],created[24]="-",modified[24]="-",accessed[24]="-",title[96];
+    char exact[32],exact_allocated[32];   /* fx-winunits2: Windows prints the byte count grouped, "1.30 KB (1,340 bytes)" */
     struct fm_entry e={0}; e.meta=j->property_meta; e.name=fm_basename(path);
     struct ciuki_file_info *info=&a->property_info;
     int have=a->property_have_info; uint32_t common=a->property_common,either=a->property_either;
     a->property_options=0;
     fm_parent(parent,path); fm_display_path(parent,parent);
-    files_size_text(size,sizeof(size),j->bytes);
+    files_size_text(size,sizeof(size),j->bytes); group(exact,sizeof(exact),j->bytes); group(exact_allocated,sizeof(exact_allocated),j->allocated);
     if (j->allocated_unknown) snprintf(allocated,sizeof(allocated),_("Unavailable"));
     else files_size_text(allocated,sizeof(allocated),j->allocated);
     if (have && j->count==1 && (info->mask & CIUKI_FILE_INFO_CREATED)) time_text(created,sizeof(created),info->created);
@@ -5850,13 +5844,13 @@ static void properties_dialog(struct files_app *a)
         snprintf(title,sizeof(title),_("%.70s Properties"),shown);
     }
     snprintf(a->property_text,sizeof(a->property_text),
-        _("%.120s\nType:\t%s\nLocation:\t%.130s\nSize:\t%s (%llu bytes)\nSize on disk:\t%s\nContains:\t%llu Files, %llu Folders\nMS-DOS name:\t%s\nCreated:\t%s\nModified:\t%s\nAccessed:\t%s"),
-        j->count==1 ? caption : _("Multiple items"),kind,parent,size,(unsigned long long)j->bytes,allocated,
+        _("%.120s\nType:\t%s\nLocation:\t%.130s\nSize:\t%s (%s bytes)\nSize on disk:\t%s\nContains:\t%llu Files, %llu Folders\nMS-DOS name:\t%s\nCreated:\t%s\nModified:\t%s\nAccessed:\t%s"),
+        j->count==1 ? caption : _("Multiple items"),kind,parent,size,exact,allocated,
         (unsigned long long)j->files,(unsigned long long)j->folders,
         have && j->count==1 && (info->mask & CIUKI_FILE_INFO_SHORT_NAME) ? info->short_name : "-",created,modified,accessed);
     if (!j->allocated_unknown) {
         size_t used=strlen(a->property_text);
-        snprintf(a->property_text+used,sizeof(a->property_text)-used,_("\nAllocated bytes:\t%llu bytes"),(unsigned long long)j->allocated);
+        snprintf(a->property_text+used,sizeof(a->property_text)-used,_("\nAllocated bytes:\t%s bytes"),exact_allocated);
     }
     if (a->property_opens[0]) {
         size_t used=strlen(a->property_text);
@@ -5865,9 +5859,9 @@ static void properties_dialog(struct files_app *a)
     snprintf(a->property_general[0],260,"%s",j->count==1 ? caption : _("Multiple items"));
     snprintf(a->property_general[1],260,"%s",kind);
     snprintf(a->property_general[2],260,"%s",a->property_opens[0] ? a->property_opens : "-");
-    snprintf(a->property_general[4],260,_("%s (%llu bytes)"),size,(unsigned long long)j->bytes);
+    snprintf(a->property_general[4],260,_("%s (%s bytes)"),size,exact);
     if (j->allocated_unknown) snprintf(a->property_general[5],260,"%s",_("Unavailable"));
-    else snprintf(a->property_general[5],260,_("%s (%llu bytes)"),allocated,(unsigned long long)j->allocated);
+    else snprintf(a->property_general[5],260,_("%s (%s bytes)"),allocated,exact_allocated);
     snprintf(a->property_general[6],260,_("%llu Files, %llu Folders"),(unsigned long long)j->files,(unsigned long long)j->folders);
     if (j->count==1 && e.meta.type!=FM_DIR) a->property_general[6][0]=0;   /* fx-w98audit: Contains: is a folder (or selection) row, as in Windows 98 */
     snprintf(a->property_general[7],260,"%s",have && j->count==1 && (info->mask&CIUKI_FILE_INFO_SHORT_NAME) ? info->short_name : "-");

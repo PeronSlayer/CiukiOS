@@ -310,51 +310,115 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_DATETIME, "(GMT-11:00) Midway Island, Samoa | (GMT-11:00) Is. Midway, Samoa"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "(GMT-12:00) International Date Line West | (GMT-12:00) Eniwetok, Kwajalein"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "24-hour clock | Orologio a 24 ore"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "AUS Central Standard Time | ora solare Australia cen."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "AUS Eastern Daylight Time | ora legale Australia or."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "AUS Eastern Standard Time | ora solare Australia or."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Afghanistan Standard Time | ora solare Afganistan"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Alaskan Daylight Time | ora legale Alaska"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Alaskan Standard Time | ora solare Alaska"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "April | aprile"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Arabian Standard Time | ora solare Emirati Arabi Uniti"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Argentina Standard Time | ora solare Argentina"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Atlantic Daylight Time | ora legale Atlantico"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Atlantic Standard Time | ora solare Atlantico"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "August | agosto"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Automatic synchronization runs weekly when connected. | Sincronizzazione automatica settimanale quando connesso."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Automatically adjust clock for daylight saving changes | Regola automaticamente l'orologio per l'ora legale"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Automatically synchronize with an Internet time server | Sincronizza automaticamente con un server ora Internet"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Azerbaijan Standard Time | ora solare Azerbaigian"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Azores Daylight Time | ora legale Azzorre"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Azores Standard Time | ora solare Azzorre"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Bangladesh Standard Time | ora solare Bangladesh"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Canada Central Standard Time | ora solare Canada cen."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Cape Verde Standard Time | ora solare Capo Verde"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Cen. Australia Daylight Time | ora legale Australia centr."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Cen. Australia Standard Time | ora solare Australia centr."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Central Daylight Time | ora legale fuso cen."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Central Pacific Standard Time | ora solare Pacifico cen."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Central Standard Time (Mexico) | ora solare fuso cen. (Messico)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Central Standard Time | ora solare fuso cen."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "China Standard Time | ora solare Rep. Popolare Cinese"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Choose Apply to use this time zone. | Scegliere Applica per usare questo fuso orario."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Choose a date from 1980 to 2079 and type the time as hh:mm:ss. | Scegliere una data dal 1980 al 2079 e digitare l'ora nel formato hh:mm:ss."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Choose the nearest representative location; use the list for exact zone selection. | Scegliere la località rappresentativa più vicina; usare l'elenco per selezionare il fuso esatto."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Click a location or use the list below. | Fare clic sulla mappa o usare l'elenco."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Clock correction accepted (slew). | Correzione graduale dell’ora accettata."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Coordinated Universal Time | ora universale coordinata"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Current time zone: %s | Fuso orario corrente: %s"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Date  Time | Data e ora"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Date and Time | Data e ora"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Date | Data"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Dateline Standard Time | ora solare linea cambiamento"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Daylight saving time applies (rule %s). | Si applica l'ora legale (regola %s)."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Daylight time: %s to %s | Ora legale: da %s a %s"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "December | dicembre"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "E. Africa Standard Time | ora solare Africa or."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "E. Australia Standard Time | ora solare Australia orient."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "E. South America Standard Time | ora solare SA Est"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Eastern Daylight Time | ora legale fuso or."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Eastern Standard Time | ora solare fuso or."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Egypt Daylight Time | ora legale Egitto"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Egypt Standard Time | ora solare Egitto"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "FLE Daylight Time | ora legale FLE"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "FLE Standard Time | ora solare FLE"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "February | febbraio"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Fiji Standard Time | ora solare Figi"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "First | Prima"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "First | Primo"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Fourth | Quarta"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Fourth | Quarto"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Fr | Ve"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Friday | venerdì"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "GMT Daylight Time | ora legale GMT"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "GMT Standard Time | ora solare GMT"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "GTB Daylight Time | ora legale GTB"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "GTB Standard Time | ora solare GTB"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Hawaiian Standard Time | ora solare Hawaii"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "India Standard Time | ora solare India"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Internet Time is unavailable. | Ora Internet non è disponibile."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Internet Time settings could not be applied. | Impossibile applicare le impostazioni di Ora Internet."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Internet Time settings queued. | Impostazioni di Ora Internet in attesa di applicazione."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Internet Time | Ora Internet"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Iran Standard Time | ora solare Iran"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Israel Daylight Time | ora legale Gerusalemme"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Israel Standard Time | ora solare Gerusalemme"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "January | gennaio"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "July | luglio"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "June | giugno"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Korea Standard Time | ora solare Corea"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Last synchronization (UTC): %04d-%02d-%02d %02d:%02d:%02d | Ultima sincronizzazione (UTC): %04d-%02d-%02d %02d:%02d:%02d"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Last synchronization: never | Ultima sincronizzazione: mai"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Last | Ultima"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Last | Ultimo"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Line Islands Standard Time | ora solare Isole della Linea"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Locations, not time zone boundaries. | Località, non confini dei fusi orari."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "March | marzo"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Marquesas Standard Time | ora solare Isole Marchesi"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "May | maggio"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Mo | Lu"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Monday | lunedì"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Mountain Daylight Time | ora legale fuso occ."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Mountain Standard Time | ora solare fuso occ."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Myanmar Standard Time | ora solare Myanmar"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Nepal Standard Time | ora solare Nepal"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "New Zealand Daylight Time | ora legale Nuova Zelanda"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "New Zealand Standard Time | ora solare Nuova Zelanda"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Newfoundland Daylight Time | ora legale Terranova"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Newfoundland Standard Time | ora solare Terranova"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "No changes to apply. | Nessuna modifica da applicare."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "No synchronization yet. | Nessuna sincronizzazione effettuata."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "November | novembre"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "October | ottobre"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Only the desktop and Control Panel may change the clock. | Solo il desktop e il Pannello di controllo possono modificare l'orologio."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Pacific Daylight Time | Pacifico (ora legale)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Pacific Standard Time | Pacifico (ora solare)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Pakistan Standard Time | ora solare Pakistan"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Romance Daylight Time | ora legale area romanza"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Romance Standard Time | ora solare area romanza"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Russian Standard Time | ora solare Russia"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "SA Pacific Standard Time | ora solare Pacifico SA"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "SA Western Standard Time | ora solare SA occ."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "SE Asia Standard Time | ora solare Asia SE"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Sa | Sa"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Saturday | sabato"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Second | Seconda"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -365,6 +429,8 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_DATETIME, "Settings saved and applied. | Impostazioni salvate e applicate."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Settings saved. Choose Apply to retry updating the desktop. | Impostazioni salvate. Scegliere Applica per aggiornare il desktop."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Show seconds | Mostra i secondi"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Singapore Standard Time | ora solare Singapore"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "South Africa Standard Time | ora solare Sudafrica"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Su | Do"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Sunday | domenica"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Synchronization could not start; check the network and try again later. | Impossibile avviare la sincronizzazione; verifica la rete e riprova più tardi."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -393,13 +459,25 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_DATETIME, "Time zone | Fuso orario"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Time | Ora e lingua"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Time: | Ora:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Tokyo Standard Time | ora solare Tokyo"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Tonga Standard Time | ora solare Tonga"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Tu | Ma"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Tuesday | martedì"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "Turkey Standard Time | ora solare Turchia"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Type the time as hh:mm:ss (24-hour) or h:mm AM/PM. | Digitare l'ora nel formato hh:mm:ss (24 ore) o h:mm AM/PM."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "US Mountain Standard Time | ora solare fuso occ. USA"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "UTC-02 | UTC-02"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "UTC-11 | UTC-11"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Update Now | Aggiorna ora"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "W. Australia Standard Time | ora solare Australia occ."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "W. Central Africa Standard Time | ora solare Africa centro-occ."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "W. Europe Daylight Time | ora legale Europa occ."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "W. Europe Standard Time | ora solare Europa occ."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Waiting for a network connection. | In attesa di una connessione di rete."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "We | Me"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Wednesday | mercoledì"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "West Asia Standard Time | ora solare Asia occ."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DATETIME, "West Pacific Standard Time | ora solare Pacifico O"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "You do not have permission to change the system time. | Non si dispone dell'autorizzazione per modificare l'ora di sistema."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEFAULT_PROGRAMS, "%s (current) | %s (corrente)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEFAULT_PROGRAMS, "(No e-mail program is registered) | (Nessun programma di posta registrato)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -1330,11 +1408,11 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_MULTIMEDIA, " (display shortened) |  (visualizzazione abbreviata)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_MULTIMEDIA, " (preferred) |  (preferita)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_MULTIMEDIA, " (unavailable) |  (non disponibile)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_MULTIMEDIA, "%llu bytes | %llu byte"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_MULTIMEDIA, "%s\n%s\nFile size: %u bytes\nMapped image: %u bytes\nFormat: Intel i386 PE32; DriverProc export verified.\nConfigure opens this driver's own property dialog.\nRemove a third-party package with Add/Remove Programs. | %s\n%s\nDimensione file: %u byte\nImmagine mappata: %u byte\nFormato: Intel i386 PE32; esportazione DriverProc verificata.\nConfigura apre la finestra delle proprietà del driver.\nRimuovere un pacchetto di terze parti con Installazione applicazioni."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_MULTIMEDIA, "%s\nDevice identity: %u\n%s\n%s\nUse Device Manager for driver and resource properties. | %s\nIdentità della periferica: %u\n%s\n%s\nUsare Gestione periferiche per le proprietà di driver e risorse."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_MULTIMEDIA, "%s\nType: %s compression\nRegistration: %s\nModule%s: %s\n%s | %s\nTipo di compressione: %s\nRegistrazione: %s\nModulo%s: %s\n%s"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_MULTIMEDIA, "%u installed codecs. Select a codec to view its properties. | %u codec installato. Selezionare un codec per visualizzarne le proprietà."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_MULTIMEDIA, "%u.%u MB | %u,%u MB"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_MULTIMEDIA, "< Back | < Indietro"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_MULTIMEDIA, "A SoundFont with this file name is already installed. | È già installato un SoundFont con questo nome file."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_MULTIMEDIA, "A codec with this video handler is already installed. | È già installato un codec con questo gestore video."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
