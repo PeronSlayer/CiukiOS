@@ -57,5 +57,19 @@ each allocation unit") and Microsoft KB 245436 (allocation unit in bytes,
 of the period ("Estimated time left: 2 minutes - 2.57MB copied",
 <https://discmaster.textfiles.com/file/23861/010307_0816.iso/HSCREEN/006JUL98.HTM>).
 
+Two corrections of the shared formatter in the same round:
+
+- **Unit change at 1000.** The formatter kept a unit up to 1023 of it ("1016 MB", "1000 KB"). Shlwapi's table changes
+  unit at 1000 (Wine 10.0 `dlls/shlwapi/string.c`, `bfFormats`: KB below 1,024,000 bytes, MB below 1000 MB, ...,
+  truncating), so 1,024,000 bytes is "0.97 MB" and 1016 MB is "0.99 GB". `test_winunits` now checks Microsoft's five
+  examples (532, 1340, 23506, 2400016, 2400000000) and the two boundary values.
+- **Decimal separator of the user.** StrFormatByteSize uses the user's Regional Settings whatever the program's C
+  library locale. Only Files opted into the user's formats (`setlocale(LC_ALL, "")`); the desktop, Control Panel,
+  Disk Management, the accessories, NetSurf and the terminal printed "1.25 MB" in Italian. A program cannot simply
+  opt in (its own `printf`/`strtod` of decimals would change), so libciuki gives the formatter the user's decimal
+  separator: `__ciuki_user_decimal_point()` (`sdk/libciuki/locale.c`) returns the opted-in separator, else the
+  session's regional settings read once (machine defaults, then the user's own values, as `setlocale` reads them).
+  Host builds keep `localeconv()`.
+
 Tests: the frames of the touched dialogs re-pinned after visual review (English and Italian); the drive-row
 expectations of `files_properties_test.c` (C locale on the host: no separator); `test_winunits`; `l10n.py check`.
