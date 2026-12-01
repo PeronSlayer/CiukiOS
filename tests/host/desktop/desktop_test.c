@@ -2285,35 +2285,31 @@ static int folder_launch(struct desktop *desktop,const struct desk_program *prog
     if (folder_launch_mode==2) { desktop->launch_deferred=1; return 0; }
     return 701;
 }
-/* fx-filesresident (docs/design/files-explorer-performance.md round 7): the resident Files' host connection is a
- * windowless connection of its process (bound at its HELLO) and its spare window channels count against the desktop's
- * descriptor budget; when the host connection ends, the unused spares close and the session forgets the process. */
+/* fx-filesresident (docs/design/files-explorer-performance.md round 7): the desktop's end of the resident Files' host
+ * connection (send only, no client slot) and of its spare window channels count against the descriptor budget; the
+ * resident process's exit closes them and the session forgets it. */
 static void test_files_host(void)
 {
     setup(1024,768); desk_shell_enable(&d);
-    struct ciuki_message m;
     int base=desk_client_descriptors(&d);
-    fake_channel(90); int h=desk_add_client(&d,90); assert(h>=0);
-    d.clients[h].files_host=1; d.clients[h].program=DESK_APP_FILES; d.clients[h].launch_env=0x1234;
-    strcpy(d.clients[h].application,"files");
-    d.files_host_slot=h+1; d.files_host_pid=0;
+    fake_channel(90); d.files_host_on=1; d.files_host_fd=90; d.files_host_pid=77; d.files_host_env=0x1234;
     for (unsigned k=0;k<DESK_FILES_SPARES;k++) { fake_channel(100+(int)k); d.files_spare[k]=100+(int)k; d.files_spare_free|=1u<<k; }
     assert(desk_client_descriptors(&d)==base+1+(int)DESK_FILES_SPARES);
-    /* Its HELLO names the process. */
-    request(&m,DESK_HELLO,4); m.data[0]=DESK_SHELL_VERSION; m.sender_pid=77; desk_receive(&d,h,&m);
-    assert(d.clients[h].hello && d.clients[h].pid==77 && d.files_host_pid==77 && !d.clients[h].window);
-    /* A spare taken by a routed window leaves the budget's spare count (its slot counts it). */
+    /* A spare taken by a routed window: its slot counts it now. */
     d.files_spare_free&=~1u; int w=desk_add_client(&d,100); assert(w>=0);
     assert(desk_client_descriptors(&d)==base+1+(int)DESK_FILES_SPARES);
     desk_drop_client(&d,w);
-    /* The host connection's end: every unused spare closes, the session has no resident Files. */
+    /* Another process's exit changes nothing. */
+    desk_child_exited(&d,78,0);
+    assert(d.files_host_on && d.files_host_pid==77);
+    /* The resident process's exit: the host connection and every unused spare close. */
     unsigned closed=fake_closed;
-    desk_drop_client(&d,h);
-    assert(!d.files_host_slot && !d.files_host_pid && !d.files_spare_free);
+    desk_child_exited(&d,77,0);
+    assert(!d.files_host_on && !d.files_host_pid && !d.files_spare_free);
     assert(fake_closed==closed+1+(DESK_FILES_SPARES-1));
     assert(desk_client_descriptors(&d)==base);
     cleanup();
-    puts("PASS fx-filesresident host connection: windowless, PID bound at its HELLO, spares in the descriptor budget, closed with it");
+    puts("PASS fx-filesresident host connection: send-only end and spares in the descriptor budget, closed when the resident process exits");
 }
 static void test_folder_windows(void)
 {

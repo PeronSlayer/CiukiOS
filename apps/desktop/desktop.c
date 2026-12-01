@@ -968,13 +968,10 @@ static int files_host_word(const char *w)
 static struct launch_job files_host_job;   /* the input thread's: the environment the routed window would get */
 void desk_files_host_retire(struct desktop *d, const char *why)
 {
-    if (!d->files_host_slot) return;
-    int h=d->files_host_slot-1;
+    if (!d->files_host_on) return;
     char line[96]; int n=snprintf(line,sizeof(line),"[desktop] files host retired pid=%u reason=%s",(unsigned)d->files_host_pid,why);
     if (n>0 && (size_t)n<sizeof(line)) desk_diag_record(line,n);
-    d->files_host_slot=0; d->files_host_pid=0;
-    desk_files_spares_close(d);
-    if (h>=0 && h<DESK_CLIENTS && d->clients[h].files_host) desk_drop_client(d,h);
+    desk_files_host_close(d);
 }
 /* The words of a launch the resident Files serves (none counts: My Computer); 0 when the launch is another kind. */
 static int files_host_words(struct desktop *d, const struct desk_program *program, char *args, unsigned *total, unsigned *count)
@@ -996,46 +993,47 @@ static int files_host_words(struct desktop *d, const struct desk_program *progra
 }
 static int launch_files_host(struct desktop *d, const struct desk_program *program, uint64_t click_ns)
 {
-    if (!d->files_host_slot) return 0;
-    int h=d->files_host_slot-1;
-    struct desk_client *host=&d->clients[h];
+    if (!d->files_host_on || !d->files_host_pid) return 0;   /* none, or its spawn has not reported yet */
     char args[DESK_FOLDER_WINDOW_MAX]; unsigned total=0, count=0;
     if (!files_host_words(d,program,args,&total,&count)) return 0;
-    /* Not yet answering (no HELLO), closing or hung: a process of its own, as before. */
-    if (host->channel<0 || !host->files_host || host->closing || host->unresponsive || !host->hello || !host->pid ||
-        host->pid!=d->files_host_pid) return 0;
+    /* A process whose windows do not answer: a process of its own, as before. */
+    for (int k=0;k<DESK_CLIENTS;k++)
+        if (d->clients[k].channel>=0 && d->clients[k].pid==d->files_host_pid && d->clients[k].unresponsive) return 0;
     if (launch_prepare(d,program,&files_host_job)) return 0;
-    if (files_host_job.env_sig!=host->launch_env) { desk_files_host_retire(d,"environment"); return 0; }
+    if (files_host_job.env_sig!=d->files_host_env) { desk_files_host_retire(d,"environment"); return 0; }
     /* Every spare used: the next launch starts a new resident Files with new spares; this one ends with its windows. */
     if (!d->files_spare_free) { desk_files_host_retire(d,"spares"); return 0; }
     unsigned chunks=total ? (total+DESK_ARG_MAX-1)/DESK_ARG_MAX : 1;
-    if (host->tx_count+chunks+2>DESK_TX_MAX) return 0;   /* a backed-up host: a new process instead */
     unsigned spare=(unsigned)__builtin_ctz(d->files_spare_free);
     int fd=d->files_spare[spare];
     d->files_spare_free&=~(1u<<spare);   /* the slot owns the end from here */
     int index=desk_add_client_tier(d,fd,DESK_SLOT_PROGRAM);
     if (index<0) { close(fd); return 0; }
-    d->clients[index].pid=host->pid;
-    launch_bind(d,index,program,click_ns,host->launch_env);
+    d->clients[index].pid=d->files_host_pid;
+    launch_bind(d,index,program,click_ns,d->files_host_env);
     if (!++d->files_host_serial) ++d->files_host_serial;
     for (unsigned c=0,offset=0;c<chunks;c++) {
         unsigned bytes=total-offset>DESK_ARG_MAX ? DESK_ARG_MAX : total-offset;
-        struct ciuki_message m; desk_message(&m,DESK_FOLDER_WINDOW,20+bytes);
+        struct ciuki_message m; desk_message(&m,DESK_FOLDER_WINDOW,20+bytes); m.data[0]=DESK_SHELL_VERSION;
         desk_put32(m.data+4,offset); desk_put32(m.data+8,total); desk_put32(m.data+12,d->files_host_serial);
         desk_put32(m.data+16,spare);
         if (bytes) memcpy(m.data+20,args+offset,bytes);
-        desk_queue(d,h,&m);
+        if (d->ops.send(d->files_host_fd,&m,DONTWAIT|CIUKI_CHANNEL_NOTIFY)<0) {
+            /* gone or backed up: this window starts a process of its own; the next folder window a new resident Files */
+            desk_drop_client(d,index); desk_files_host_retire(d,errno==EAGAIN ? "busy" : "gone"); return 0;
+        }
         offset+=bytes;
     }
     char line[160];   /* no kernel launch mark: no process starts */
     int n=snprintf(line,sizeof(line),"[desktop] launch name=files pid=%u route=host slot=%d words=%u spare=%u queue_ms=%llu",
-                   (unsigned)host->pid,index,count,spare,(unsigned long long)((monotonic()-click_ns)/1000000u));
+                   (unsigned)d->files_host_pid,index,count,spare,(unsigned long long)((monotonic()-click_ns)/1000000u));
     if (n>0 && (size_t)n<sizeof(line)) desk_diag_record(line,n);
-    return (int)host->pid;
+    return (int)d->files_host_pid;
 }
 /* Starts this Files launch as the session's resident Files: its host connection and spare window channels, the child's
- * ends mapped into the launch (job->mapping), the desktop's as the host slot and d->files_spare. 1, or 0 (an
- * ordinary launch; nothing changed). Runs after launch_prepare, which saw d->launch_files_host. */
+ * ends mapped into the launch (job->mapping), the desktop's kept in d->files_host_fd and d->files_spare (no client
+ * slot: the desktop only sends there). 1, or 0 (an ordinary launch; nothing changed). Runs after launch_prepare, which
+ * saw d->launch_files_host. */
 static int launch_files_host_spawn(struct desktop *d, struct launch_job *job)
 {
     int pairs[1+DESK_FILES_SPARES][2]; unsigned made=0;
@@ -1043,22 +1041,27 @@ static int launch_files_host_spawn(struct desktop *d, struct launch_job *job)
         if (ciuki_channel_pair(pairs[made])) break;
         if (fcntl(pairs[made][1],F_SETFD,0)) { close(pairs[made][0]); close(pairs[made][1]); break; }
     }
-    int host=-1;
-    if (made==1+DESK_FILES_SPARES) host=desk_add_client_tier(d,pairs[0][0],DESK_SLOT_PROGRAM);
-    if (host<0) { for (unsigned k=0;k<made;k++) { close(pairs[k][0]); close(pairs[k][1]); } return 0; }
-    struct desk_client *c=&d->clients[host];
-    c->files_host=1; c->program=DESK_APP_FILES; c->launch_env=job->env_sig;
-    snprintf(c->application,sizeof(c->application),"%s",job->program.name);
-    snprintf(c->application_path,sizeof(c->application_path),"%s",job->program.path);
-    d->files_host_slot=host+1; d->files_host_pid=0;   /* the PID arrives with its HELLO (desk_receive) */
+    /* within the descriptor budget: the host connection and the spares, beside a slot for this launch's window */
+    if (made<1+DESK_FILES_SPARES || desk_client_descriptors(d)+(int)(1+DESK_FILES_SPARES)+2>DESK_CLIENT_DESCRIPTORS-DESK_TASKMAN_DESCRIPTORS) {
+        for (unsigned k=0;k<made;k++) { close(pairs[k][0]); close(pairs[k][1]); }
+        return 0;
+    }
+    d->files_host_on=1; d->files_host_fd=pairs[0][0]; d->files_host_env=job->env_sig;
+    d->files_host_pid=0;   /* the spawn reports it (launch_program, launch_service) */
     for (unsigned k=0;k<DESK_FILES_SPARES;k++) { d->files_spare[k]=pairs[1+k][0]; d->files_spare_free|=1u<<k; }
     job->mapping[job->mappings++]=(struct ciuki_spawn_fd){pairs[0][1],DESK_FILES_HOST_FD};
     for (unsigned k=0;k<DESK_FILES_SPARES;k++) job->mapping[job->mappings++]=(struct ciuki_spawn_fd){pairs[1+k][1],DESK_FILES_SPARE_FD+(int32_t)k};
     for (unsigned k=0;k<1+DESK_FILES_SPARES;k++) job->host_child[job->host_children++]=pairs[k][1];
     job->files_host=1;
-    char line[64]; int n=snprintf(line,sizeof(line),"[desktop] files host slot=%d spares=%u",host,DESK_FILES_SPARES);
-    if (n>0 && (size_t)n<sizeof(line)) desk_diag_record(line,n);
     return 1;
+}
+/* The resident Files' spawn reported its PID: routed windows are bound to it from here. */
+static void files_host_started(struct desktop *d, uint32_t pid)
+{
+    if (!d->files_host_on || d->files_host_pid) return;
+    d->files_host_pid=pid;
+    char line[64]; int n=snprintf(line,sizeof(line),"[desktop] files host pid=%u spares=%u",(unsigned)pid,DESK_FILES_SPARES);
+    if (n>0 && (size_t)n<sizeof(line)) desk_diag_record(line,n);
 }
 static int launch_program(struct desktop *d, const struct desk_program *program)
 {
@@ -1096,8 +1099,10 @@ static int launch_program(struct desktop *d, const struct desk_program *program)
         if (!job) return launch_failed(program,EAGAIN,"launch-queue");
     }
     /* A FREE job belongs to the input thread until it is queued. */
-    /* fx-filesresident: a folder window while the session has no resident Files starts it. */
-    d->launch_files_host=!d->files_host_slot && !d->power.state && files_host_words(d,program,NULL,NULL,NULL);
+    /* fx-filesresident: in the ordinary desktop (its launcher worker running; gate scenarios and harnesses launch
+     * synchronously and keep one process a Files window), a folder window while the session has no resident Files
+     * starts it. */
+    d->launch_files_host=d->launch_async && !d->files_host_on && !d->power.state && files_host_words(d,program,NULL,NULL,NULL);
     int error=launch_prepare(d,program,job);
     int resident=d->launch_files_host && !error;
     d->launch_files_host=0;
@@ -1157,6 +1162,7 @@ static int launch_program(struct desktop *d, const struct desk_program *program)
         if (index>=0) desk_drop_client(d,index); else close(pair[0]);
         return launch_failed(program,error,operation);
     }
+    if (resident_job) files_host_started(d,(uint32_t)pid);   /* fx-filesresident */
     /* Bind launch ownership before accepting the first kernel-stamped message.
      * This also permits cleanup if a child exits without ever sending HELLO. */
     d->clients[index].pid=(uint32_t)pid;
@@ -1296,7 +1302,9 @@ static unsigned launch_service(struct desktop *d)
             continue;
         }
         uint32_t pid=(uint32_t)job->pid;
+        if (job->files_host) files_host_started(d,pid);   /* fx-filesresident */
         int exit_status=0, gone=launch_exited(pid,&exit_status);
+        if (gone && job->files_host) desk_files_host_retire(d,"exited");
         if (live) {
             c->spawn_pending=0; c->pid=pid;
             /* Keep the request time: a slow spawn must also time out. */

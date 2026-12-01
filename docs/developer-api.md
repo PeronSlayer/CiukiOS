@@ -13557,8 +13557,8 @@ passes no message endpoint in a message (channel.c pipe_attachment),
 so the process the desktop starts as the resident Files inherits its
 host connection (DESK_FILES_HOST_FD) and DESK_FILES_SPARES window
 channels (from DESK_FILES_SPARE_FD) and is told so by --host-fds.
-It sends HELLO on the host connection, answers PING there, and sends
-nothing else on it.
+The host connection carries only FOLDER_WINDOW, desktop to Files; the
+desktop holds no client slot for it and learns the PID from the spawn.
 FOLDER_WINDOW (desktop to the host connection, v2, no descriptors): a
 new folder window on spare channel `spare`. Header followed by u32
 offset, total argument bytes (0..DESK_FOLDER_WINDOW_MAX; 0: no

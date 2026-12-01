@@ -40,7 +40,7 @@
      "from": "first-host",
      "to": "third-frame",
      "max": 0,
-     "pattern": "^\\[user \\d+\\] \\[desktop\\] files host (?:closed|retired) pid=<<files_host>>"
+     "pattern": "^\\[user \\d+\\] \\[desktop\\] files host (?:exited|retired) pid=<<files_host>>"
     }
    ],
    "steps": [
@@ -81,8 +81,8 @@
      "check": "resident",
      "since": "first-open",
      "timeout": 90,
-     "wait": "^\\[user \\d+\\] \\[desktop\\] files host pid=(?P<files_host>\\d+) slot=\\d+$",
-     "note": "the first Files process offered its host connection and the desktop kept it"
+     "wait": "^\\[user \\d+\\] \\[desktop\\] files host pid=(?P<files_host>\\d+) spares=\\d+$",
+     "note": "the desktop started the first Files as the session's resident Files (inherited host connection and spare window channels)"
     },
     {
      "name": "first-frame",

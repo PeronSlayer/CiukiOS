@@ -345,7 +345,6 @@ struct desk_client {
     unsigned folder_bytes, folder_total, folder_opcode, folder_serial;
     int folder_valid;
     uint32_t launch_env;          /* fx-filesresident: the launch environment's signature (desktop.c launch_bind) */
-    int files_host;               /* fx-filesresident: the resident Files process's windowless host connection */
     int32_t shade_height;
     int taskman;                  /* f2-33: launched /Programs/tasks; may send task requests */
     int sysapp;                   /* G30: launched sysinfo/sysmon/schedtask/resmeter; window list and argument-free catalogue launches */
@@ -1390,12 +1389,13 @@ struct desktop {
     int launch_async, launch_deferred;
     int help_starting;
     char help_pending[DESK_ARG_MAX+1];
-    /* fx-filesresident: the session's resident Files (client index + 1 of its host connection; 0 none), its PID (0
-     * until its HELLO) and the last FOLDER_WINDOW serial; the desktop's ends of the spare window channels the
+    /* fx-filesresident: the session's resident Files: files_host_on while the desktop holds its end of the host
+     * connection (files_host_fd; send only, no client slot), its PID (0 until the spawn reports it), its launch
+     * environment's signature, the last FOLDER_WINDOW serial, and the desktop's ends of the spare window channels the
      * process inherited (bit k of files_spare_free: files_spare[k] is open and unused). desktop.c launch_files_host
-     * routes folder windows there; launch_files_host_spawn starts it. */
-    int files_host_slot;
-    uint32_t files_host_pid, files_host_serial;
+     * routes folder windows there; launch_files_host_spawn starts it; desk_files_host_close forgets it. */
+    int files_host_on, files_host_fd;
+    uint32_t files_host_pid, files_host_serial, files_host_env;
     int files_spare[DESK_FILES_SPARES];
     uint32_t files_spare_free;
     int launch_files_host;        /* the launch being prepared starts the resident Files (launch_prepare adds --host-fds) */
@@ -1860,7 +1860,7 @@ int desk_task_launch(struct desktop *, const char *name, const char *argument);
 /* fx-filesresident: forget the resident Files (its host connection and unused spare channels close; its open windows
  * stay). Weak for the harnesses that link client.c without desktop.c. desk_files_spares_close closes the spares. */
 void desk_files_host_retire(struct desktop *, const char *why) __attribute__((weak));
-void desk_files_spares_close(struct desktop *);
+void desk_files_host_close(struct desktop *);
 void desk_close_folder_parents(struct desktop *, int);
 /* G14 startup recovery (recovery.c; weak where host tests link without it). */
 void desk_recovery_init(struct desktop *, int safe, int terminal);

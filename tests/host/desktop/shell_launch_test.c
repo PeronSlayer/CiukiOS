@@ -515,6 +515,7 @@ static void spawn_hold(void)
     pthread_mutex_unlock(&spawn_hold_lock);
 }
 static int real_spawn_mode;
+static unsigned files_resident_spawns __attribute__((unused));   /* fx-filesresident */
 static unsigned areatest_spawns __attribute__((unused));   /* read only by the non-footprint includes */
 static int areatest_argc __attribute__((unused));
 static char areatest_argv[8][256];
@@ -531,11 +532,18 @@ ciuki_pid_t ciuki_spawn(const char *path,char *const argv[],char *const env[],
     if (icon_spawn_path) {
         assert(!strcmp(path,icon_spawn_path) && !strcmp(argv[0],strrchr(path,'/')+1) && !argv[1] && count==1);
     } else if (!strcmp(path,"/Programs/files")) {
-        assert(!strcmp(argv[0],"files") && !strcmp(argv[1],"--channel-fd=3") && count==1);
+        assert(!strcmp(argv[0],"files") && !strcmp(argv[1],"--channel-fd=3"));
         unsigned at=2;
         if(expect_files_test) { assert(argv[at] && !strcmp(argv[at],"--test=files"));at++; }
         if(expect_files_private) {assert(argv[at] && !strcmp(argv[at],"--areatest-undo"));at++;}
         if(expect_files_arg) { assert(argv[at] && !strcmp(argv[at],expect_files_arg));at++; }
+        /* fx-filesresident: a folder window while the session has no resident Files starts it with its host
+         * connection (fd 4) and spare window channels (fd 5..) */
+        if (argv[at] && !strncmp(argv[at],"--host-fds=",11)) {
+            assert(!strcmp(argv[at],"--host-fds=4,5,8") && count==2+DESK_FILES_SPARES && mapping[1].target==DESK_FILES_HOST_FD);
+            for (unsigned k=0;k<DESK_FILES_SPARES;k++) assert(mapping[2+k].target==DESK_FILES_SPARE_FD+(int32_t)k);
+            at++; files_resident_spawns++;
+        } else assert(count==1);
         if (expect_builtin_args[0]) for (unsigned i=0;i<4;i++) { assert(argv[at] && !strcmp(argv[at],expect_builtin_args[i])); at++; }
         if(argv[at])fprintf(stderr,"Unexpected Files argument: %s (test=%d, expected=%s)\n",argv[at],expect_files_test,expect_files_arg?expect_files_arg:"none");
         assert(!argv[at]);
@@ -640,7 +648,10 @@ ciuki_pid_t ciuki_spawn_cwd(const char *path,char *const argv[],char *const env[
 }
 
 static void drop_all(struct desktop *d)
-{ for (int i=0;i<DESK_CLIENTS;i++) if (d->clients[i].channel>=0) desk_drop_client(d,i); }
+{
+    for (int i=0;i<DESK_CLIENTS;i++) if (d->clients[i].channel>=0) desk_drop_client(d,i);
+    desk_files_host_close(d);   /* fx-filesresident: a first folder window started the resident Files */
+}
 static struct ciuki_proc_record fake_records[8];
 static int fake_record_count;
 /* Desktop shell services with explicit device boundaries. */

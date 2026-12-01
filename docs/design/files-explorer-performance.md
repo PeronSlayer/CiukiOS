@@ -742,12 +742,14 @@ The owner's Files open measured 925 ms from the click to the window on screen (`
    the desktop process. The kernel passes surfaces and anonymous pipe ends in a message, never a message endpoint
    (`channel.c pipe_attachment`, the attachment row of `user-security-kernel.md`). The first design sent channel ends
    both ways; QEMU case `acc-files-resident` showed the first window losing its connection (`EBADF` on the offer).
-   So the connections are inherited instead. When a folder-window launch finds no resident Files and no power
-   sequence is running, the desktop starts that Files with its host connection as fd 4 and
-   `DESK_FILES_SPARES` (8) window channels from fd 5, through the ordinary spawn mappings, and tells it with
-   `--host-fds=4,5,8` (`desktop.c launch_files_host_spawn`). The desktop's ends are the host slot (windowless; its PID
-   is bound at its HELLO) and `d->files_spare`. They count against the desktop's descriptor budget. One resident
-   process per session.
+   So the connections are inherited instead. When a folder-window launch of the ordinary desktop finds no
+   resident Files and no power sequence is running, the desktop starts that Files with its host connection as fd 4
+   and `DESK_FILES_SPARES` (8) window channels from fd 5, through the ordinary spawn mappings, and tells it with
+   `--host-fds=4,5,8` (`desktop.c launch_files_host_spawn`). The gate scenarios and the host harnesses launch
+   synchronously, without the launcher worker, and keep one process a window. The desktop keeps its end of the host connection
+   (`d->files_host_fd`) and of the spares (`d->files_spare`), all counted against its descriptor budget. It takes no
+   client slot for the host connection: the desktop only sends there. The PID comes from the spawn's result, and the
+   desktop forgets the process when it reaps it (`client.c desk_child_exited`). One resident process per session.
 2. **Which windows go there.** A launch of `files` whose arguments are those of a plain folder window (none, a folder
    path or namespace name such as Computer or Recycle Bin, `--select=<path>`, `--explore`, `--open`; at most two
    words) is routed (`desktop.c launch_files_host`). The desktop admits one unused spare's end as a new connection of
@@ -761,9 +763,9 @@ The owner's Files open measured 925 ms from the click to the window on screen (`
 
    Every other Files mode starts a process as before, so the behaviour of those windows does not change in this
    round: Properties, Find, People, the dial-up and network dialogs, disk tools, file actions, ZIP drops, and the
-   self-tests with `--test` or `--areatest-undo`. So does any launch with a working directory. A host that has not
-   answered yet, is closing or is unresponsive, or whose queue cannot take the request, gets no window: a new
-   process opens it.
+   self-tests with `--test` or `--areatest-undo`. So does any launch with a working directory. A resident process
+   whose spawn has not reported yet, whose windows do not answer, or whose connection refuses the request gets no
+   window: a new process opens it.
 3. **One UI thread for the resident windows.** Windows gives each folder window a thread. libdeskui keeps per-process
    state (clipboard transport, caches) and native programs have no compiler TLS (`sdk/ciuki.ld`, `ciuki-cc` refuses
    it), so the resident process serves all its windows from one UI thread: `du_windows_wait` polls every window's
@@ -788,9 +790,8 @@ The owner's Files open measured 925 ms from the click to the window on screen (`
    (`docs/design/ciukios-update.md`, fx-updateux). While Files is resident, a package that replaces `/Programs/files`
    lists it as in use and asks for a restart, as replacing Explorer does on Windows.
 7. **Records.**
-   - `[desktop] files host slot=... spares=8`: the resident Files started.
-   - `[desktop] files host pid=... slot=...`: its HELLO.
+   - `[desktop] files host pid=... spares=8`: the resident Files started.
    - `[desktop] launch name=files ... route=host ... spare=...`.
-   - `[desktop] files host retired|closed ...`.
+   - `[desktop] files host retired|exited ...`.
    - `[files] host window ... start_us=...`.
    - `[files] host retired reason=...`.

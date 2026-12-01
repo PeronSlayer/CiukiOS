@@ -760,23 +760,7 @@ struct files_host {
     int spare_base, spare_count; uint32_t spares_used;   /* the inherited window channels; bit k: spare k taken */
     int pending_fd; uint32_t pending_serial, pending_total, pending_bytes, pending_spare;
     char pending[DESK_FOLDER_WINDOW_MAX+1];
-    struct ciuki_message tx[4]; unsigned tx_count;   /* HELLO/PONG the channel had no room for */
 };
-/* The host connection speaks the windows' version (libdeskui queue: DESK_SHELL_VERSION, DESK_RESIZE_MINOR); the desktop
- * stamps what it sends there with the version of its HELLO. */
-static void host_send(struct files_host *h, struct ciuki_message *m)
-{
-    m->data[0]=DESK_SHELL_VERSION; m->data[2]=DESK_RESIZE_MINOR;
-    if (h->fd<0) return;
-    if (!h->tx_count && !ciuki_channel_send(h->fd,m,DONTWAIT)) return;
-    if (h->tx_count<sizeof(h->tx)/sizeof(h->tx[0])) h->tx[h->tx_count++]=*m;
-}
-static void host_flush(struct files_host *h)
-{
-    unsigned sent=0;
-    while (h->fd>=0 && sent<h->tx_count && !ciuki_channel_send(h->fd,&h->tx[sent],DONTWAIT)) sent++;
-    memmove(h->tx,h->tx+sent,(h->tx_count-sent)*sizeof(h->tx[0])); h->tx_count-=sent;
-}
 static void host_pending_drop(struct files_host *h)
 {
     if (h->pending_fd>=0) close(h->pending_fd);
@@ -789,7 +773,7 @@ static void host_retire(struct files_host *h, const char *why)
     if (h->fd<0) return;
     fprintf(stderr,"[files] host retired reason=%s windows=%u\n",why,h->count);
     host_pending_drop(h);
-    close(h->fd); h->fd=-1; h->tx_count=0;
+    close(h->fd); h->fd=-1;
 }
 static void host_open(struct files_host *h)
 {
@@ -857,12 +841,6 @@ static void host_service(struct files_host *h)
         h->server_pid=msg.sender_pid;
         switch (msg.data[1]) {
         case DESK_FOLDER_WINDOW: host_window_chunk(h,&msg); break;
-        case DESK_PING: {   /* the desktop's responsiveness check, as for any connection */
-            struct ciuki_message pong; desk_message(&pong,DESK_PONG,8);
-            desk_put32(pong.data+4,msg.length>=8 ? desk_get32(msg.data+4) : 0);
-            for (unsigned i=0;i<msg.fd_count && i<4;i++) close(msg.fds[i]);
-            host_send(h,&pong); break;
-        }
         case DESK_CLOSE_REQUEST: case DESK_CLOSED: case DESK_END_SESSION:
             for (unsigned i=0;i<msg.fd_count && i<4;i++) close(msg.fds[i]);
             host_retire(h,"desktop"); break;
@@ -877,7 +855,6 @@ static int files_host_run(struct files_main *first, int host_fd, int spare_base,
     if (!h) { close(host_fd); int r=du_run(&first->window,idle,&first->app); files_window_end(first); return r; }
     h->fd=host_fd; h->pending_fd=-1; h->spare_base=spare_base; h->spare_count=spare_count;
     h->windows[0]=first; h->count=1;
-    struct ciuki_message hello; desk_message(&hello,DESK_HELLO,4); host_send(h,&hello);
     if (!du_completion_init(&h->icons)) {
         h->icons_on=1;
         if (du_file_icons_start(du_completion_notify,&h->icons)) fprintf(stderr, "Files: icon worker unavailable\n");
@@ -893,13 +870,12 @@ static int files_host_run(struct files_main *first, int host_fd, int spare_base,
             files_window_end(m);
             h->windows[i]=h->windows[--h->count]; h->failed[i]=h->failed[h->count];
         }
-        host_flush(h);
         host_service(h);
         if (!h->count && h->fd<0) break;
         struct pollfd extra[DU_WAIT_EXTRA]; unsigned n=0;
         if (h->fd>=0) extra[n++]=(struct pollfd){h->fd,POLLIN,0};
         if (h->icons_on) extra[n++]=(struct pollfd){h->icons.fd[0],POLLIN,0};
-        uint64_t deadline=h->tx_count ? du_now()+10000000ull : UINT64_MAX;
+        uint64_t deadline=UINT64_MAX;
         for (unsigned i=0;i<h->count;i++) h->wait[i]=&h->windows[i]->window;
         if (du_windows_wait(h->wait,h->count,extra,n,deadline,h->failed)) { result=-1; break; }
         for (unsigned k=0;k<n;k++) {
