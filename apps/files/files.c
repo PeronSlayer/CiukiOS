@@ -819,11 +819,20 @@ static void host_window_chunk(struct files_host *h, struct ciuki_message *msg)
         fprintf(stderr,"[files] host refused a FOLDER_WINDOW chunk offset=%u total=%u spare=%u bytes=%u\n",offset,total,spare,bytes);
         host_pending_drop(h); return;
     }
-    for (uint32_t k=0;k<bytes;k++) if (msg->data[20+k] && msg->data[20+k]<32) { host_pending_drop(h); return; }
+    for (uint32_t k=0;k<bytes;k++) if (msg->data[20+k] && msg->data[20+k]<32) {
+        fprintf(stderr,"[files] host refused a FOLDER_WINDOW: control character\n"); host_pending_drop(h); return;
+    }
     memcpy(h->pending+offset,msg->data+20,bytes); h->pending_bytes+=bytes;
     if (h->pending_bytes<total) return;
     h->pending[total]=0;
-    if (total && (h->pending[total-1] || !desk_utf8_valid((const uint8_t *)h->pending,total))) { host_pending_drop(h); return; }
+    /* each word ends with one NUL; the validator takes the words, not the separators */
+    int valid=!total || !h->pending[total-1];
+    for (uint32_t at=0; valid && at<total; ) {
+        size_t n=strlen(h->pending+at);
+        valid=desk_utf8_valid((const uint8_t *)h->pending+at,(unsigned)n);
+        at+=(uint32_t)n+1;
+    }
+    if (!valid) { fprintf(stderr,"[files] host refused a FOLDER_WINDOW: arguments\n"); host_pending_drop(h); return; }
     host_open(h);
 }
 static void host_service(struct files_host *h)
