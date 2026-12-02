@@ -3841,6 +3841,51 @@ static void crash_notice_in_front(void)
     for (int i=0;i<DESK_CLIENTS;i++) if (d.clients[i].internal==DESK_INTERNAL_MESSAGE) notice=i;
     assert(notice>=0 && d.focus==notice && !d.clients[notice].notice_flash_ns && !d.clients[notice].owner_id);
 }
+static void glerror_recovery(void)
+{
+    /* A process remains alive after renderer shutdown. Its helper's release
+     * must restore composition before the ordinary error console takes input. */
+    setup(); int root=peer(10,42);
+    int console=create(root,22,3,1,0,0);
+    int carrier=create_size(root,21,2,1,DESK_V3_POPUP|DESK_V3_NOTASK|DESK_V3_FRAME_EXACT,0,32,32);
+    int game=create_at(root,20,1,DESK_V3_POPUP|DESK_V3_TOPMOST,0,0,320,200);
+    d.v3_lease=lease; desk_focus(&d,carrier); lease_flags(root,2,DESK_V3_LEASE_CARRIER);
+    desk_focus(&d,game); flush();
+    assert(d.v3_lease_state==1);
+    lease_flags(root,2,0); /* ChangeDisplaySettings(NULL, 0) */
+    desk_drop_client(&d,game); desk_drop_client(&d,carrier);
+    desk_focus(&d,console); flush();
+    assert(!d.v3_lease_state && !d.v3_lease_window && !d.v3_lease_pid && !d.v3_lease_tuple.token);
+    assert(d.focus==console && !d.clients[console].minimized);
+    unsigned presents=fake_presents;
+    assert(!desk_redraw(&d) && fake_presents>presents);
+    unsigned before=fake_sent; key(0x1c,1); key(0x1c,0); flush();
+    assert(window_message(before,DESK_KEY,3,40,0x1c)>=0);
+    cleanup();
+    /* Held fault: no application cleanup can run. Both a direct exclusive
+     * window and the CDS helper must yield to the system crash dialog. */
+    for (unsigned cds=0;cds<2;cds++) {
+        setup(); root=peer(10,42);
+        game=create_at(root,20,1,DESK_V3_POPUP|DESK_V3_TOPMOST,0,0,320,200);
+        d.v3_lease=lease; desk_focus(&d,game);
+        if (cds) {
+            carrier=create_size(root,21,2,1,DESK_V3_POPUP|DESK_V3_NOTASK|DESK_V3_FRAME_EXACT,0,32,32);
+            desk_focus(&d,carrier); lease_flags(root,2,DESK_V3_LEASE_CARRIER); desk_focus(&d,game);
+        } else request_lease(root,1);
+        assert(d.v3_lease_state==1); flush();
+        struct ciuki_w32_fault f={.kind=W32_REPORT_CRASH,.pid=42,.tid=1,.code=0xc0000005};
+        strcpy(f.exe,"fixture.exe"); d.terminate=terminate;
+        desk_w32_fault_dialog(&d,&f); flush(); crash_notice_in_front();
+        assert(!d.v3_lease_state && !d.v3_pointer_window);
+        presents=fake_presents; assert(!desk_redraw(&d) && fake_presents>presents);
+        unsigned ended=terminated;
+        key(0x1c,1); key(0x1c,0); flush();
+        assert(terminated==ended+1 && !d.v3_dialog_kind);
+        cleanup();
+    }
+    terminated=0;
+    puts("PASS fx-glerror desktop: live console after CDS release, desktop repaint and Enter; direct/CDS exclusive crash dialogs visible and Close accepts input");
+}
 static void activate_service_notice(void)
 {
     int notice=-1;
@@ -5618,6 +5663,6 @@ int main(int argc,char **argv)
     xprocwin_round6();
     wormsmouse_round6();
     wormsmouse_round7();
-    win32_tooltip_fade(); shell_window_band(); native_session(); userr7_protocol(); many_windows(); web_admission(); creation_typeahead(); protocol(); appearance_snapshots(); regional_request(); setting_changed(); syscolors_session(); hotkey_request(); high_contrast_snapshot(); ownership(); captionless_popups(); modal_page_shown(); owned_dialog_sheets(); stale_updates(); window_order(); about_closed(); help_broker(); context_help(); input_and_lease(); lease_cost_trace(); lease_route_tick_test(); wormsupd12u_mode_change_capture(); deskfocus_pointer_state(); deskfocus_thread_input(); deskfocus_round3(); mouse_route_settings(); lease_route_race_test(); q3vid_lease_screen_test(); hl_application_lease(); alt_tab_leaves_lease_holder(); alttab_minimises_full_screen(); q3tab_hidden_console(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); progress_notifications(); phantom_slow_client(); gamekeys_slow_client(); bksp_text_routing(); ghl_busy_program(); exclusive_liveness_test(); ping_receive_budget(); frames(argv[2]); q3keys_stale_alt(); scperf_cover_route_test(); scperf_receive_skip_test();
+    win32_tooltip_fade(); shell_window_band(); native_session(); userr7_protocol(); many_windows(); web_admission(); creation_typeahead(); protocol(); appearance_snapshots(); regional_request(); setting_changed(); syscolors_session(); hotkey_request(); high_contrast_snapshot(); ownership(); captionless_popups(); modal_page_shown(); owned_dialog_sheets(); stale_updates(); window_order(); about_closed(); help_broker(); context_help(); input_and_lease(); lease_cost_trace(); lease_route_tick_test(); wormsupd12u_mode_change_capture(); deskfocus_pointer_state(); deskfocus_thread_input(); deskfocus_round3(); mouse_route_settings(); lease_route_race_test(); q3vid_lease_screen_test(); hl_application_lease(); alt_tab_leaves_lease_holder(); alttab_minimises_full_screen(); q3tab_hidden_console(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); progress_notifications(); phantom_slow_client(); gamekeys_slow_client(); bksp_text_routing(); ghl_busy_program(); exclusive_liveness_test(); ping_receive_budget(); glerror_recovery(); frames(argv[2]); q3keys_stale_alt(); scperf_cover_route_test(); scperf_receive_skip_test();
     puts("PASS desktop v3 integration (host only)"); return 0;
 }

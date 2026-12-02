@@ -51,6 +51,7 @@ static struct {
   HWND carrier;
 } cds_mode;
 static void release_window(struct u32_window *);
+static void cds_release(void);
 static BOOL subtract(struct u32_region *r, RECT cut) {
   struct u32_region out = {0};
   for (UINT i = 0; i < r->n; i++) {
@@ -433,10 +434,47 @@ void W32API w32_user_display_window_changes(uintptr_t hwnd, BOOL allowed) {
   if (!w || w->parent || w->tid != u32_tid()) return;
   w->lease_keep = !allowed;
 }
+/* A CDS helper exists before WGL can bind the real drawable. A failed
+ * renderer can destroy that window without ever borrowing the helper's
+ * tuple. Retire the process mode when its last full-screen window goes,
+ * including the helper, rather than requiring a successful GL bind first.
+ * Visibility is deliberately irrelevant: GLimp_Shutdown hides then destroys.
+ * Children, owned dialogs and small extension probes do not own this mode. */
+static BOOL cds_drawable(struct u32_window *w) {
+  if (!w->handle || w->handle == cds_mode.carrier || w->parent || w->owner ||
+      !(w->style & WS_POPUP) || (w->style & WS_CAPTION))
+    return 0;
+  if (w->lease_carrier == cds_mode.carrier)
+    return 1; /* a borrowed drawable may have moved before destruction */
+  RECT r;
+  return client_screen(w, &r) && r.left == 0 && r.top == 0 &&
+         (DWORD)(r.right - r.left) == cds_mode.width &&
+         (DWORD)(r.bottom - r.top) == cds_mode.height;
+}
 void W32API w32_user_display_release(uintptr_t hwnd) {
   U32_GUARD;
   struct u32_window *w = u32_window((HWND)hwnd);
   if (!w || w->parent || (!w->destroying && w->tid != u32_tid())) return;
+  if (w->destroying && cds_mode.active && cds_drawable(w)) {
+    BOOL another = 0;
+    for (UINT i = 0; i < u32_window_end; i++)
+      if (&u32_windows[i] != w && !u32_windows[i].destroying && cds_drawable(&u32_windows[i])) {
+        another = 1;
+        break;
+      }
+    if (!another) {
+      cds_release();
+      return;
+    }
+    if (w->lease_carrier == cds_mode.carrier) {
+      /* Other drawables still use this private helper. Destruction removes
+       * only this alias; an explicit release continues to retire the tuple. */
+      w->lease_carrier = 0;
+      w32_fill(&w->lease, 0, sizeof(w->lease));
+      u32_display_cache();
+      return;
+    }
+  }
   release_window(w);
 }
 void u32_display_event(struct u32_window *w, const struct desk_packet *p) {
@@ -1174,8 +1212,15 @@ static void cds_release(void) {
   cds_mode.active = 0;
   cds_mode.carrier = 0;
   if (carrier) {
-    w32_user_display_release((uintptr_t)carrier);
-    DestroyWindow(carrier);
+    struct u32_window *w = u32_window(carrier);
+    if (w) {
+      release_window(w);
+      /* This private STATIC has no application callbacks. A drawable can
+       * be torn down on another GUI thread; public DestroyWindow/release
+       * intentionally reject that thread, leaving the helper behind. */
+      if (u32_window(carrier) == w && !w->destroying)
+        u32_destroy(w, U32_TEARDOWN); /* the release wait can retire/reuse W */
+    }
   }
   /* Clear aliases of the carrier tuple as well as leases reacquired by the
    * real drawable after Alt-Tab. No stale exclusive snapshot survives CDS(0). */

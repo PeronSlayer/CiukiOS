@@ -94,6 +94,23 @@ static void *tick_worker(void *unused) {
   __atomic_store_n(&ticking, 0, __ATOMIC_RELEASE);
   return 0;
 }
+void host_ddraw_glerror(uintptr_t hwnd, unsigned normal) {
+  DD *d = 0;
+  CHECK(!DirectDrawCreateEx(0, (void **)&d, &dd_iids[3], 0));
+  CHECK(!COOP(d, hwnd, DDSCL_EXCLUSIVE | DDSCL_FULLSCREEN));
+  CHECK(!SETMODE(d, 800, 600, 16));
+  struct dd_lease l = {0};
+  extern void API w32_user_display_poll(uintptr_t, struct dd_lease *);
+  w32_user_display_poll(hwnd, &l);
+  CHECK(l.active);
+  if (normal) CHECK(!COOP(d, hwnd, DDSCL_NORMAL));
+  else CHECK(!METHOD(d, 19, DDRESULT (*)(DD *))(d));
+  w32_user_display_poll(hwnd, &l);
+  CHECK(!l.active);
+  CHECK(!COOP(d, hwnd, DDSCL_NORMAL));
+  CHECK(!RELEASE(d));
+  w32_ddraw_process_exit();
+}
 void host_ddraw_seam(uintptr_t hwnd, const struct seam_hooks *h) {
   extern BOOL API IsWindowVisible(uintptr_t);
   DWORD token = 0, generation = 0, refused = 0;

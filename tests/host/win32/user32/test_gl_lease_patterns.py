@@ -31,6 +31,7 @@ class GlLeasePatternTests(unittest.TestCase):
                        check=True)
         result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('PASS fx-glerror last drawable destroyed before GL bind:', result.stdout)
         for line in ('pattern A (CDS before CreateWindow)', 'pattern B (hidden window, CDS, MakeCurrent while hidden',
                      'pattern C (no CDS, hidden desktop-sized popup', 'negative: hidden 1x1 probe'):
             self.assertIn('PASS fx-hlplay-gl ' + line, result.stdout)

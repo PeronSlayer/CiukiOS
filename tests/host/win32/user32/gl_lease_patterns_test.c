@@ -109,6 +109,10 @@ BOOL W32API DestroyWindow(HWND h) {
     if (foreground == h) foreground = 0;
     return 1;
 }
+BOOL u32_destroy(struct u32_window *w, UINT mode) {
+    assert(mode == U32_TEARDOWN);
+    return DestroyWindow(w->handle);
+}
 DWORD W32API GetLastError(void) { return last_error; }
 void W32API SetLastError(DWORD error) { last_error = error; }
 int wsprintfA(char *out, const char *format, ...) {
@@ -193,6 +197,17 @@ int main(void) {
     for (int frame = 0; frame < 3; frame++) assert(gl_lease(game, 640, 480, 16) == token);
     restore(game);
     puts("PASS fx-hlplay-gl pattern A (CDS before CreateWindow): carrier grant aliased, 3 presents on one token");
+
+    /* fx-glerror: GL initialisation failed before MakeCurrent borrowed the
+     * CDS tuple. DestroyWindow reaches this release with DESTROYING set;
+     * the private helper must not keep the process's last full-screen mode. */
+    cds(640, 480, 16);
+    game = window(1, WS_POPUP | WS_VISIBLE, 640, 480);
+    u32_window(game)->destroying = 1;
+    w32_user_display_release((uintptr_t)game);
+    assert(!w32_user_display_mode(0) && !u32_windows[0].handle && !held_token && !holder);
+    assert(DestroyWindow(game));
+    puts("PASS fx-glerror last drawable destroyed before GL bind: CDS helper and mode retired");
 
     /* B: Half-Life. The main window exists hidden (WS_POPUP, full-screen
      * size of the launcher), CDS 640x480x16, SetWindowPos to 640x480 (still
