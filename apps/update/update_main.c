@@ -20,6 +20,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include "../../src/kernel/include/ciuki/system_settings.h"
 #include "../../sdk/private/machine_folders.h" /* fx-folderids */
 
 static const char *state_name(uint32_t s)
@@ -137,6 +138,7 @@ static int display3d(int argc, char **argv)
     static const char *const keys[] = { "agp", "present_overlap" };
     static const char *const shadows[] = { "auto", "0", "1" };
     const char *shadow = shadows[0];
+    unsigned capture=0;
     char spelled[96]; /* fx-folderids */
     FILE *f = fopen(ciuki_settings_path("/System/Settings/display3d.cfg", spelled, sizeof(spelled)), "r");
     if (f) {
@@ -148,6 +150,7 @@ static int display3d(int argc, char **argv)
                 if (n == kl + 2 && !strncmp(line, keys[k], kl) && line[kl] == '=' && (line[kl + 1] == '0' || line[kl + 1] == '1'))
                     values[k] = line[kl + 1] == '1' ? "1" : "0";
             }
+            if (!strncmp(line,"capture=",8) && !system_capture_value(line+8,n-8,&capture)) capture=0;
             if (!strcmp(line, "agp=auto")) values[0] = "auto";
             for (unsigned i = 0; i < 3; i++)
                 if (!strncmp(line, "shadow=", 7) && !strcmp(line + 7, shadows[i])) shadow = shadows[i];
@@ -165,17 +168,26 @@ static int display3d(int argc, char **argv)
         if (!strcmp(argv[i], "agp=auto")) { values[0] = "auto"; known = true; }
         for (unsigned v = 0; v < 3; v++)
             if (!strncmp(argv[i], "shadow=", 7) && !strcmp(argv[i] + 7, shadows[v])) { shadow = shadows[v]; known = true; }
+        if (!strncmp(argv[i],"capture=",8)) {
+            if (!system_capture_value(argv[i]+8,strlen(argv[i]+8),&capture)) return 2;
+            known=true;
+        }
         if (!known) return 2;
     }
     bool explicit_shadow = strcmp(shadow, shadows[0]) != 0;
-    char text[80];
+    char text[96];
     snprintf(text, sizeof(text), "agp=%s\npresent_overlap=%s\n%s%s%s", values[0], values[1],
              explicit_shadow ? "shadow=" : "", explicit_shadow ? shadow : "", explicit_shadow ? "\n" : "");
+    if (capture) {
+        size_t used=strlen(text);
+        snprintf(text+used,sizeof(text)-used,"capture=%u\n",capture);
+    }
     if (ciuki_system_setting_set(CIUKI_SYSTEM_SETTING_DISPLAY3D, text, strlen(text))) {
         printf("display3d=refused error=%d\n", errno);
         return 1;
     }
     printf("display3d=written (next boot)\nagp=%s\npresent_overlap=%s\nshadow=%s\n", values[0], values[1], shadow); /* l10n-ignore: machine-readable CLI record */
+    printf("capture=%u\n",capture); /* l10n-ignore: machine-readable CLI record */
     return 0;
 }
 int main(int argc, char **argv)

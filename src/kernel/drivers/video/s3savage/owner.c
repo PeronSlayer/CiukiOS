@@ -2265,6 +2265,8 @@ static void owner_wait_point(void)
 {
     hw_poll_point(&owner_poll_budget);
 }
+/* Shadow, MMIO, ports and bulk emission share one elapsed/access budget. */
+void savage2d_wait_point(void) { owner_wait_point(); }
 static uint32_t hw_read(void *ctx, uint32_t offset)
 {
     (void)ctx;
@@ -2298,7 +2300,10 @@ static void hw_write_bci(void *ctx, const uint32_t *words, unsigned count)
     volatile uint32_t *bci = (volatile uint32_t *)(registers + SAVAGE_BCI);
     /* Linux savage_fake_dma_flush: one ascending MMIO store per word.
      * No status read, WC alias or SIMD; the caller owns proven FIFO credit. */
-    for (unsigned i = 0; i < count; i++) bci[i] = words[i];
+    for (unsigned i = 0; i < count; i++) {
+        owner_wait_point();
+        bci[i] = words[i];
+    }
 }
 static uint16_t hw_read16(void *ctx, uint32_t offset)
 {

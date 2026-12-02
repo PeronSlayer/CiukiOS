@@ -989,6 +989,13 @@ static void scenario_switches(void)
         CHECK(ok == shadow_cases[i].ok);
         if (ok) CHECK(d.shadow == shadow_cases[i].shadow);
     }
+    static const char *const capture_bad[]={"capture=121\n","capture=-1\n","capture=1x\n","capture=\n"};
+    struct system_display3d capture;
+    CHECK(system_display3d_parse("agp=0\n capture=120 \r\n",strlen("agp=0\n capture=120 \r\n"),&capture));
+    CHECK(system_capture_request("capture=120\n",12)==120);
+    CHECK(system_capture_request("capture=1\ncapture=0\n",20)==0);
+    for (unsigned i=0;i<sizeof(capture_bad)/sizeof(capture_bad[0]);i++)
+        CHECK(!system_display3d_parse(capture_bad[i],strlen(capture_bad[i]),&capture));
     /* The writers' text: shadow only when not auto, parsed back unchanged. */
     for (unsigned bits = 0; bits < 12; bits++) {
         struct system_display3d d = {(bits & 1) != 0, (bits & 2) != 0, bits >> 2}, back = {true, true, 7};

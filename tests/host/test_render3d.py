@@ -208,6 +208,15 @@ class RenderTests(unittest.TestCase):
             'src/kernel/drivers/video/render3d_native.c',
             'src/kernel/drivers/video/s3savage/savage3d.c'],args=['q3'])
 
+    def test_connected_fault_recovery(self):
+        OUT.mkdir(parents=True,exist_ok=True)
+        source=(ROOT/'tests/host/savage2d_test.c').read_text()
+        (OUT/'savage2d_fixture.inc').write_text(source.replace('\nint main(void)\n','\nint frozen_2d_main(void)\n'))
+        self.build_run('connected',['tests/host/savage_connected_test.c','tests/host/savage_connected_owner.c',
+            'src/kernel/drivers/video/s3savage/savage3d.c','src/kernel/drivers/video/s3savage/mesa_drm.c',
+            'src/kernel/drivers/video/render3d.c','src/kernel/drivers/video/render3d_scalar.c',
+            'src/kernel/drivers/video/drm/drm.c','src/kernel/lib/fmt.c'])
+
     def test_owner(self):
         OUT.mkdir(parents=True, exist_ok=True)
         # The marker deadline is checked through the real block-request scope
@@ -303,6 +312,7 @@ class RenderTests(unittest.TestCase):
         # transient until the lease's activation is reported and admitted.
         for variant in range(1,92):
             subprocess.run([str(OUT/'owner'),str(variant)],check=True)
+        subprocess.run([str(OUT/'owner'),'76','open-fault'],check=True)
         # Initial service/resources, both full-size services, texture staging,
         # and texture copies all fail once, with bounded heap fidelity active.
         for failure in range(24):

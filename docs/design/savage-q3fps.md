@@ -1,6 +1,29 @@
 # Savage frame CPU and attempt recovery
 
-Directive: [fx-q3fps](../directives/fx-q3fps.md).
+## Integrated review correction (fx-u13savage)
+
+Research checked on 2026-12-02 against the integrated owners: Linux
+[DRM file release](https://raw.githubusercontent.com/torvalds/linux/v6.1/drivers/gpu/drm/drm_file.c)
+separates file destruction from last-close hardware restoration. Retain only
+GPU cleanup metadata after a terminal close; an idle proof may later retire
+it. The pinned Linux `savage_bci.c` fake-DMA stores remain ascending and
+FIFO-credit bounded. X.Org 2.3.9 `ShadowWait` and `ShadowWaitQueue` poll the
+shadow directly, so their callback needs the same scheduling budget as MMIO
+and bulk PIO. Preserve presenter serialization while scheduling, following
+[Linux delay guidance](https://docs.kernel.org/timers/delay_sleep_functions.html).
+The owner's Resource Kit `wrkc28_4.htm` describes preemptive Win32 scheduling;
+`wrkc26_5.htm` describes graphics compatibility settings. Neither specifies
+CiukiOS's explicit checkpoint implementation. Classified disk lockup/stall
+events count even without a TCO breadcrumb; explicit terminal containment
+records also veto an unrelated-reset retry.
+
+Lead scope decision: capture the private retail stream on the trial machine
+after this package, using the opt-in `ciuki-update display3d capture=<frames>`
+switch. The same-chip Linux/Mesa comparison is deferred to that measurement.
+Synthetic replay measures verifier/FIFO CPU only and establishes no 30 fps
+floor. Retail assets and traces stay private and are never committed.
+
+Active directive: [fx-u13savage](../directives/fx-u13savage.md); historical fx-q3fps research and policy are retained below.
 
 Research before implementation:
 
@@ -106,3 +129,41 @@ Once linked, ASan also found a stale seven-word lease tuple in
 `render3d_cds_bridge.c`: the current `dd_lease` has eight words, and the
 fixture copied its full size from the shorter array. Size that temporary
 from the destination record and retain zero defaults for optional fields.
+
+## One-shot stream acquisition
+
+Run `ciuki-update display3d capture=N`, where N is 1 through 120 (0 cancels).
+Like the other display3d settings this applies at the next boot. The first
+successful non-desktop Savage Mesa OPEN consumes the request durably, then
+records accepted command-buffer snapshots from that client. Choose the first
+3D application deliberately; the recorder does not identify a retail title.
+It counts accepted SWAP buffers as frame boundaries. INIT/events, texture
+uploads and raster time are outside this verifier/FIFO replay format.
+
+The complete stream is written to `C:\CiukiOS\Logs\SAVAGE.CQ3F` when N frames
+have arrived. It uses CQ3F0001, the existing benchmark format, with the exact
+64-byte private configuration and pointer-free CONTROL records. Both inline
+and CONTROL_REF inputs use the verifier's staged bytes, never a later reread
+of application memory. A rejected or partially failed control is not recorded.
+
+Capture uses at most 8 MiB of transient NORMAL memory and 65,536 records.
+Only initialized bytes are written; copies checkpoint every 16 KiB and page
+retirement checkpoints every 16 pages. The kernel allocation skips an
+unnecessary whole-buffer zero-fill. The recorder creates the requested
+`C:\CiukiOS\Logs` directory through the ordinary VFS mkdir operation,
+accepting existing parents. This directory is distinct from the system LOGS
+folder (`C:\CiukiOS\System\Logs`).
+Capacity exhaustion, failed allocation, early close or failed file I/O ends
+the one-shot attempt with a diagnostic; an incomplete capture is not valid
+performance evidence. A failed durable disarm refuses recording. The default
+off path allocates no capture buffer and performs no capture settings I/O.
+File output runs after the verifier has parked/returned presenter ownership,
+under a bounded background VFS request. Capture perturbs CPU/frame timing, so
+collect timedemo measurements separately with capture off.
+
+Keep the retail trace private. Replay it with
+`nice -n 19 python3 -B tests/host/q3fps_bench.py --trace "$CIUKI_Q3FPS_TRACE" --loops 200`
+and the `--sanitize` form. Compare the same-chip Linux/Mesa result, control and
+desktop CPU attribution, menu and match frame distribution separately. Those
+trial measurements, including a sustained 30 fps claim, remain deferred by
+the lead's explicit scope decision.

@@ -713,7 +713,8 @@ static void return_heap(void *ctx)
 {
     (void)ctx;
     if (!cache_borrowed) { cache_return_pending=false; return; }
-    if (stopping || probe_active || device->lost) return;
+    if (stopping || probe_active || device->lost ||
+        (device->consumer && device->consumer->quarantined)) return;
     if (device->consumer && device->consumer->drm) return;
     if (device->consumer) for (unsigned i=0;i<R3D_CONTEXTS;i++)
         if (device->consumer->contexts[i].live && device->consumer->contexts[i].hardware) return;
@@ -812,6 +813,7 @@ static int reserve_heap(void *ctx)
 }
 static void probe_exit_request(void);
 static int savage3d_owner_stop_run(struct savage2d *engine);
+static int mesa_terminal_retire(struct savage2d *engine);
 /* fx-kmod K2 (docs/design/kernel-modules.md KM10.4 step 4.3, KM10.7.1): a 3D
  * stop that settled (0, every path) asks the probe worker to leave its
  * deferred retry wait (probe_exit_request: a store and a wake, no wait; this
@@ -868,8 +870,8 @@ static int savage3d_owner_stop_run(struct savage2d *engine)
          * engine idle. */
         if (device->consumer) device->consumer->admission=false;   /* as every family's lost stop */
         bool held=claims[0]>=0 || claims[1]>=0, idle=lost_idle(engine);
-        int retired=0;
-        if (idle) for (int i=1;i>=0;i--) if (claims[i]>=0) {
+        int retired=idle ? mesa_terminal_retire(engine) : 0;
+        if (idle && !retired) for (int i=1;i>=0;i--) if (claims[i]>=0) {
             int e=render3d_lease_retire(&claims[i],&generations[i],"savage-3d",lost_proof);
             if (e) retired=e;
         }
@@ -882,6 +884,8 @@ static int savage3d_owner_stop_run(struct savage2d *engine)
         return 0;
     }
     if (device->consumer) {
+        int retired=mesa_terminal_retire(engine);
+        if (retired) { stopping=false; return retired; }
         presenter_close=true;   /* fx-q3exit round 2: marker clears owed, not written here */
         int e=render3d_close(device->consumer);
         presenter_close=false;
@@ -893,7 +897,7 @@ static int savage3d_owner_stop_run(struct savage2d *engine)
          * is closed normally and the stop goes on as a clean one, so the
          * next mode qualifies 3D again. A real fault keeps the path below. */
         if (e && render3d_close_refused_only(device->consumer,e) && engine->cpu_safe && !engine->event_pending &&
-            !engine->quarantined && !engine->render3d_hang) {
+            !engine->quarantined && !engine->render3d_hang && !mesa_terminal_retire(engine)) {
             int closed=render3d_close_requalified(device->consumer);
             klog("[3d] stop state=refused-close-requalified close_error=%d error=%d generation=%u cpu_safe=%u event_pending=%u",
                 e,closed,device->generation,engine->cpu_safe,engine->event_pending);
@@ -2146,7 +2150,6 @@ struct savage_mesa_client {
     struct mesa_drm *drm;
     struct xddx_dri1 dri1;
     bool async_ready;
-    bool close_refused_logged;
     /* fx-q3mesa2 diagnostics (rate-limited records, no per-frame output). */
     uint64_t frames,control_errors,scanouts_at_open,idle_at_open,poll_at_open;
     /* fx-anim3d round 2: the device's texture upload counters at OPEN. */
@@ -2191,11 +2194,20 @@ struct savage_mesa_client {
     /* fx-savageagp: this client began the durable AGP attempt (cleared only
      * by its clean close), and the fetch gate's refusals. fx-q3cpu round 6:
      * the same for the shadow status page (savage_shadow_client). */
-    bool agp_marker, shadow_marker;
+    bool agp_marker, shadow_marker, agp_fallback;
     uint64_t agp_refused;
     /* fx-savagefam: this client began the family session attempt. */
     bool family_marker;
+    uint8_t *capture_data;
+    uint32_t capture_used,capture_records,capture_frames,capture_target;
 };
+/* Only one hardware client can own this device. File/verifier storage is
+ * destroyed on a terminal close; these GPU obligations outlive the file. */
+static struct {
+    bool pending, agp, shadow, family;
+    uint32_t agp_handle;
+    struct mesa_drm_config config;
+} terminal_cleanup;
 static uint64_t mesa_clock(const struct savage_mesa_client *m)
 { return m->device->engine->io.now_us(m->device->engine->io.ctx); }
 static int mesa_submit(void *ctx,const uint32_t *words,unsigned count)
@@ -2636,7 +2648,7 @@ static int savage_family_marker(struct savage2d *engine,bool clear,bool *previou
 static const char *savage_agp_fallback(struct savage_mesa_client *m)
 {
     savage_agp_fallen=true;
-    m->agp_marker=true;
+    m->agp_marker=true; m->agp_fallback=true;
     klog("[agp] fallback agp=0 reason=previous_attempt display3d=unchanged marker=retained retry=clean_session");
     return "previous_attempt";
 }
@@ -2645,7 +2657,7 @@ static void savage_agp_client(struct savage_mesa_client *m)
     struct mesa_drm_config *c=&m->config;
     /* agp=0: no marker I/O and no agpgart call (fx-agpport variant 73). */
     if (!system_agp_switch()) { m->agp_reason=savage_agp_screen(); return; }
-    if (savage_agp_fallen) { m->agp_reason="previous_attempt"; return; }
+    if (savage_agp_fallen) { m->agp_reason="previous_attempt"; m->agp_marker=m->agp_fallback=true; return; }
     bool previous=false;
     int marker=savage_agp_marker(m->device->engine,false,&previous);
     if (!marker && previous) { m->agp_reason=savage_agp_fallback(m); return; }
@@ -2938,6 +2950,31 @@ static void savage_shadow_client(struct savage_mesa_client *m)
      * client runs on the registers; its attempt ends now. */
     if (!engine->shadow_on && !savage_shadow_marker(m->device->engine,true,0)) m->shadow_marker=false;
 }
+/* A refused close can requalify only after fresh full idle and guard proof.
+ * Faulted clients keep their attempt records; unsafe GPU allocations stay pinned. */
+static int mesa_terminal_retire(struct savage2d *engine)
+{
+    if (!terminal_cleanup.pending) return 0;
+    if (!lost_idle(engine)) return -EIO;
+    bool fault=device->lost || engine->quarantined || engine->render3d_hang ||
+               (device->consumer && device->consumer->faulted);
+    if (!fault) {
+        int e=savage3d_mesa_retire(device,&terminal_cleanup.config);
+        if (e) return e;
+    }
+    if (terminal_cleanup.agp_handle) {
+        int e=ciuki_agp_drm_free(terminal_cleanup.agp_handle);
+        if (e) return e;
+        engine->agp_heap=false;
+    }
+    if (!fault) {
+        attempt_end_owe(terminal_cleanup.agp,terminal_cleanup.shadow);
+        if (terminal_cleanup.family) __atomic_store_n(&owed_family_end,true,__ATOMIC_RELEASE);
+    }
+    memset(&terminal_cleanup,0,sizeof(terminal_cleanup));
+    return 0;
+}
+#include "capture.h"
 static int mesa_open(struct render3d_service *s,const struct ciuki_w32_render3d_args *a,
     struct ciuki_drm_info *info,void **out)
 {
@@ -3098,7 +3135,14 @@ static int mesa_open(struct render3d_service *s,const struct ciuki_w32_render3d_
         if(m->dri1.state)(void)xddx_dri1_close_screen(&m->dri1);
         /* No AGP fetch was ever queued: only the heap clear and guards ran. */
         if(savage_agp_release(m)) { klog("[3d] mesa agp release_failed handle=%u",m->agp_handle); }
-        else { d->engine->agp_heap=false; if(m->agp_marker) (void)savage_agp_marker(m->device->engine,true,0); }
+        else {
+            d->engine->agp_heap=false;
+            if(m->agp_marker && !m->agp_fallback && !d->lost && !d->engine->quarantined &&
+               !d->engine->render3d_hang && !s->quarantined)
+                (void)savage_agp_marker(m->device->engine,true,0);
+            else if(m->agp_marker)
+                klog("[agp] fault reason=open_failed marker=retained next=agp_off");
+        }
         /* fx-q3cpu round 6: an engine fault keeps the shadow attempt (as a
          * refused close); any other open failure ends it. */
         if(m->shadow_marker) {
@@ -3116,6 +3160,7 @@ static int mesa_open(struct render3d_service *s,const struct ciuki_w32_render3d_
         }
         s->host.free(s->host.ctx,m); return e;
     }
+    if (a->token!=CIUKI_DRM_DESKTOP_TOKEN) capture_begin(m);
     m->async_ready=true;
     m->scanouts_at_open=d->scanouts;
     m->wc_at_open=d->texture_wc_bytes; m->uc_at_open=d->texture_uc_bytes;
@@ -3180,18 +3225,32 @@ static int mesa_close(void *ctx)
     if(!ctx) return 0;
     struct savage_mesa_client *m=ctx;
     if(m->service->busy || m->service->queued) return -EBUSY;
+    if (m->capture_data) klog("[3d] capture result=incomplete frames=%u requested=%u",m->capture_frames,m->capture_target);
+    capture_discard(m);
     /* A lost file closes once, independently of GPU health. Its verifier
      * and DRI1 screen are CPU objects, never command/DMA targets. The owner
      * keeps the lost device's VRAM claims, and any bound AGP heap stays
      * pinned; only its existing idle-proof teardown may return GPU memory.
      * Do not retry sync/retire on a permanently lost device at every reap. */
-    int e=m->device->lost || m->device->engine->quarantined ? -EIO : savage3d_mesa_sync(m->device);
+    int e=m->device->mesa_active ? savage3d_mesa_sync(m->device) :
+        m->device->lost || m->device->engine->quarantined ? -EIO : savage3d_mesa_sync(m->device);
+    if(!e && m->service->faulted) e=-EIO;
     if(!e) e=m->service->backend->idle(m->device);
     if(!e) e=savage3d_mesa_retire(m->device,&m->config);
     if(e) {
         bool lost=m->device->lost || m->device->engine->quarantined;
         if (e==-EBUSY || e==-EAGAIN || e==-EINTR) return e;
-        if (lost) {
+        /* Nontransient file-close failure is terminal even when only the
+         * service has been quarantined. No repeated sync/retire on reaps. */
+        m->service->quarantined=true; m->service->admission=false;
+        m->service->close_refused=true;
+        terminal_cleanup.pending=true;
+        terminal_cleanup.config=m->config;
+        terminal_cleanup.agp_handle=m->agp_handle;
+        terminal_cleanup.agp=m->agp_marker;
+        terminal_cleanup.shadow=m->shadow_marker;
+        terminal_cleanup.family=m->family_marker;
+        if (lost || m->service->faulted) {
             /* Also closes admission when a 2D fault reached us before the
              * service's next poll. unreserve then keeps the lost heap. */
             if (!m->device->lost) m->service->backend->quarantine(m->device);
@@ -3206,17 +3265,12 @@ static int mesa_close(void *ctx)
             if(m->family_marker && (m->device->lost || m->device->engine->quarantined))
                 klog("[3d] family fault reason=%s marker=retained next=software",
                     m->device->engine->reason ? m->device->engine->reason : "engine_fault");
-            klog("[3d] mesa close_quarantined frames=%llu error=%d cpu_safe=%u event_pending=%u agp_handle=%u markers=retained gpu_memory=retained",
-                m->frames,e,m->device->engine->cpu_safe,m->device->engine->event_pending,m->agp_handle);
-            /* dri_close is an infallible CPU-only verifier destructor. No
-             * AGP free or attempt END without the owner's idle proof. */
-            (void)xddx_dri1_close_screen(&m->dri1);
-            m->service->host.free(m->service->host.ctx,m);
-            return 0;
         }
-        if (!m->close_refused_logged) mesa_totals(m,"close_refused",e);
-        m->close_refused_logged=true;
-        return e;
+        klog("[3d] mesa close_quarantined frames=%llu error=%d cpu_safe=%u event_pending=%u agp_handle=%u markers=retained gpu_memory=retained",
+            m->frames,e,m->device->engine->cpu_safe,m->device->engine->event_pending,m->agp_handle);
+        (void)xddx_dri1_close_screen(&m->dri1);
+        m->service->host.free(m->service->host.ctx,m);
+        return 0;
     }
     mesa_totals(m,"close",0);
     struct render3d_service *s=m->service;

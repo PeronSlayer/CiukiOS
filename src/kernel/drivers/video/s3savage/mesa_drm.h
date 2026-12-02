@@ -4,6 +4,7 @@
 #ifndef CIUKI_MESA_DRM_H
 #define CIUKI_MESA_DRM_H
 #include <stdint.h>
+#include <stdbool.h>
 #include <stddef.h>
 struct mesa_drm;
 struct mesa_drm_host {
@@ -78,4 +79,9 @@ struct ciuki_drm_cmdbuf_ref;
 int mesa_drm_wire_control_ref(struct mesa_drm *,unsigned,unsigned,const struct ciuki_drm_cmdbuf_ref *,
     int (*)(void *,void *,uintptr_t,uint32_t),void *,uint32_t *);
 void mesa_drm_get_stats(const struct mesa_drm *,struct mesa_drm_stats *);
+
+/* Private diagnostic observer: only successful, fully staged/verified buffers.
+ * The callback must consume borrowed bytes before returning. */
+typedef void (*mesa_drm_capture_fn)(void *,const uint32_t [4],const void *,const void *,const void *,bool);
+void mesa_drm_set_capture(struct mesa_drm *,mesa_drm_capture_fn,void *);
 #endif

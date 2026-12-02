@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / 'build/host/q3fps'
 
 
-def synthetic(path):
+def synthetic(path, swap=False):
     # Independent indexed triangles, no commercial vertices or textures.
     # Same private tiled layout as mesa_savage_test.c, 640x480 ARGB/D24.
     config = [7, 640, 480, 32, 24, 0x300000, 0x800000,
@@ -32,7 +32,7 @@ def synthetic(path):
                      struct.pack('<4H', (i * 3) % 40, (i * 3 + 1) % 40, (i * 3 + 2) % 40, 0)
                      for i in range(3000))
     vertices = b'\0' * (40 * 10 * 4)
-    commands = state + draws
+    commands = state + draws + (struct.pack('<2I', 6, 0) if swap else b'')
     wire = struct.pack('<4I', len(commands), len(vertices), 10, 1) + commands + vertices + struct.pack('<4H', 0, 0, 640, 480)
     path.write_bytes(b'CQ3F0001' + struct.pack('<16II', *config, 1) + struct.pack('<4I', 1, 0, len(wire), 1) + wire)
 
@@ -62,6 +62,23 @@ def main():
     subprocess.run(['clang', *flags, str(ROOT/'tests/host/savage_q3fps_bench.c'),
                     str(ROOT/'src/kernel/drivers/video/s3savage/mesa_drm.c'),
                     str(ROOT/'src/kernel/lib/fmt.c'), *map(str, sources), '-o', str(binary)], check=True)
+    cli_source=(ROOT/'apps/update/update_main.c').read_text()
+    begin=cli_source.index('static int display3d(')
+    end=cli_source.index('\nint main(',begin)
+    (OUT/'update_display3d.inc').write_text(cli_source[begin:end])
+    cli_binary=OUT/'update-capture-test'
+    subprocess.run(['clang',*flags,str(ROOT/'tests/host/update_capture_test.c'),'-o',str(cli_binary)],check=True)
+    subprocess.run([str(cli_binary)],check=True)
+    capture_binary=OUT/'capture-test'
+    subprocess.run(['clang', *flags, str(ROOT/'tests/host/savage_capture_test.c'),
+                    str(ROOT/'src/kernel/drivers/video/s3savage/mesa_drm.c'),
+                    str(ROOT/'src/kernel/lib/fmt.c'), *map(str,sources), '-o',str(capture_binary)],check=True)
+    capture_input=OUT/'capture-input.cq3f'
+    captured=OUT/'captured.cq3f'
+    synthetic(capture_input,swap=True)
+    subprocess.run([str(capture_binary),str(capture_input),str(captured)],check=True)
+    for mode in ('word','bulk'):
+        subprocess.run([str(binary),str(captured),mode,'2'],check=True)
     print('input=' + ('recorded' if args.trace else 'synthetic') + ' scope=verifier_fifo_cpu gpu_timing=unmodeled', flush=True)
     for shadow in (False, True):
         results = []

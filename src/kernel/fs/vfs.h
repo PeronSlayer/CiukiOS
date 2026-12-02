@@ -827,7 +827,7 @@ int vfs_rename(struct vfs_table *, const char *from, const char *to);
  * The target must be absent: no replacement of another object. */
 int vfs_rename_relocate(struct vfs_table *,const char *from,const char *to);
 int vfs_delete(struct vfs_table *, const char *);
-int vfs_mkdir(struct vfs_table *, const char *, uint8_t attr);
+CKM_EXPORT int vfs_mkdir(struct vfs_table *, const char *, uint8_t attr);
 int vfs_rmdir(struct vfs_table *, const char *);
 int vfs_chdir(struct vfs_table *, const char *);
 int vfs_set_drive(struct vfs_table *, unsigned drive);
