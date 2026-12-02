@@ -570,10 +570,12 @@ static void sync_model(void)
     printf("SAVAGE_SYNC_MODEL poll_total_us=%llu sleep_total_us=%llu fence_sleeps=%llu fed_sleeps=%llu starved_sleeps=%llu sleep_spin_us=%llu\n",
         (unsigned long long)poll.total_us,(unsigned long long)slept.total_us,(unsigned long long)slept.fence_sleeps,
         (unsigned long long)slept.fed,(unsigned long long)slept.starved,(unsigned long long)slept.spin_us);
-    /* The engine never waits for a sleeping CPU: the time of the polling run. */
+    /* fx-kstall: completion can happen during a tick sleep. Keep the
+     * throughput bound and prove that the CPU was actually relinquished. */
     CHECK(slept.total_us<=poll.total_us+poll.total_us/50);
-    CHECK(!slept.starved);
-    puts("Savage feed rule: upload-sync batches keep the polling time, no sleep leaves the engine idle PASS");
+    CHECK(slept.fence_sleeps && slept.starved==slept.fence_sleeps);
+    CHECK(slept.spin_us*2<poll.spin_us);
+    puts("Savage completion waits: upload-sync throughput within 2 %, CPU spin below half, completion during a tick sleep accounted PASS");
 }
 /* fx-savageagp: the status word classifies every runtime read; a GPU that
  * stops consuming is named (feed-stop, frozen=1) before the 3d-hang line
@@ -599,7 +601,8 @@ static void feed_model(void)
         for (unsigned at=0;at<n;) { unsigned done=0; CHECK(!savage2d_drm_queue(s,frame+at,n-at,&done,!rep && !at)); at+=done; }
     CHECK(!savage2d_drm_finish(s));
     CHECK(s->feed_busy+s->feed_queued>busy0 && s->feed_idle>0 && s->drain_peak_wpms>0);
-    CHECK(s->fed_sleeps>0 && !s->starved_sleeps && !s->frozen_stops && !feed_notices);
+    CHECK(s->fed_sleeps>0 && !s->frozen_stops && !feed_notices);
+    CHECK(s->starved_sleeps<=s->fence_sleeps+s->idle_sleeps);
     printf("SAVAGE_FEED_MODEL reads busy_or_queued=%llu idle=%llu fed_sleeps=%llu drain_wpms=%u tick_us=%u\n",
         (unsigned long long)(s->feed_busy+s->feed_queued),(unsigned long long)s->feed_idle,
         (unsigned long long)s->fed_sleeps,s->drain_peak_wpms,s->sleep_tick_us);

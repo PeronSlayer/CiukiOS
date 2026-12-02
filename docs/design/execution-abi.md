@@ -774,6 +774,16 @@ cumulative. All formatting/output happens on the cpustat task, never the IRQ.
 Sleeping mutexes and filesystem mutexes count automatic-preemption holds per
 task. Generic points defer under those holds; the existing audited `fs_service`
 blocking/yield path remains responsible for progress under filesystem locks.
+Graphics hardware waits have a separate audited boundary, `fbdev_hw_wait_point`
+(fx-kstall): with the presenter as the calling task's only hold, retain its
+mutex and drawing/generation/lease claims, lift just that hold around
+`kpreempt_point`, then restore it. Another display user blocks on the mutex;
+no partial mode or cache transfer is published. Nested holds and IF-clear
+sections remain excluded. Checked Savage DDX/owner accesses bound polling
+slices, including loops without delays. Runtime fence/final-idle waits spin
+briefly then sleep one tick through the existing claimed-job callback. See
+`docs/validation/fx-kstall.md`. Stretch records retain the active `udelay`
+caller's return address alongside EIP, including the peak across quiet windows.
 The UHCI schedule dump releases only its transfer mutex between records,
 retaining the per-controller general-transfer reservation. Address-map zeroing
 publishes a non-readable provisional extent before yielding: overlapping

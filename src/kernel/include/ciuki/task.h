@@ -177,6 +177,9 @@ struct task {
     uint64_t firmware_credit;
     enum task_prio account_prio;
     uint32_t stretch_eip, active_stretch_eip;
+    /* fx-kstall: only the current udelay's caller, latched with the first
+     * stretch sample; retained after the delay/task has returned. */
+    uint32_t delay_caller, active_stretch_caller, stretch_caller;
     bool stretch_sampled;
     /* scheduler statistics */
     uint32_t dispatches, preempt_dispatches;

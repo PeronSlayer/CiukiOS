@@ -329,7 +329,7 @@ static void accounting_test(void)
 static void stretch_peak_test(void)
 {
     reset(); g_boot.flags=0;
-    stretch_peak=0; stretch_peak_eip=stretch_peak_id=stretch_peak_windows=stretch_peak_over=0;
+    stretch_peak=0; stretch_peak_eip=stretch_peak_id=stretch_peak_windows=stretch_peak_over=stretch_peak_caller=0;
     cycles=100001; cpu_switch(&idle,&normal); g_current=&normal;
     threshold=true; cycles+=2000*per_ms(); cpu_emit();      /* emitted: the minute starts */
     CHECK(record_bytes && strstr(records,"[kernel] stretch_peak ms=0 "));
@@ -337,20 +337,22 @@ static void stretch_peak_test(void)
     /* The next window: the desktop's watch job runs 39 ms in the kernel. */
     cycles+=1000; cpu_switch(&normal,&ui); g_current=&ui; ui.state=T_RUNNING;
     for (unsigned i=0;i<39;i++) {
+        ui.delay_caller=i<5 ? 0xc0123456 : 0xc0654321; /* preserve the first sample's caller */
         cycles+=1000; struct trap_frame tf={.vector=0x20,.cs=8,.eip=0xc0abcdef};
         uint64_t start=cpu_irq_enter(&tf); cpu_irq_leave(start);
     }
+    ui.delay_caller=0; /* caller must outlive the delay and the task/window */
     cpu_switch(&ui,&normal); g_current=&normal;
     CHECK(threshold);
     cycles+=2000*per_ms(); cpu_emit(); CHECK(!record_bytes);   /* within the minute: not emitted */
     /* Quiet windows; the minute's next emitted window carries the stretch. */
     for (unsigned i=0;i<28;i++) { cycles+=2000*per_ms(); cpu_emit(); CHECK(!record_bytes); }
     threshold=true; cycles+=2000*per_ms(); cpu_emit();
-    CHECK(strstr(records,"[kernel] stretch_peak ms=39 task=desktop#4 eip=c0abcdef windows=30 over20=1\n"));
+    CHECK(strstr(records,"[kernel] stretch_peak ms=39 task=desktop#4 eip=c0abcdef caller=c0123456 windows=30 over20=1\n"));
     CHECK(strstr(records,"[kernel] stretch_max_ms=0 "));       /* that window's own stretch */
     record_bytes=0; records[0]=0;
     threshold=true; cycles+=60000*per_ms(); cpu_emit();
-    CHECK(strstr(records,"[kernel] stretch_peak ms=0 task=none#0 eip=00000000 windows=1 over20=0\n"));
+    CHECK(strstr(records,"[kernel] stretch_peak ms=0 task=none#0 eip=00000000 caller=00000000 windows=1 over20=0\n"));
     printf("fx-duke3dperf cpustat: a 39 ms stretch of a window not emitted reaches the next emitted window PASS\n");
 }
 static void maximum_tasks_test(void)

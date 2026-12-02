@@ -105,8 +105,10 @@ static int platform_release(void)
     for(unsigned i=0;i<RESOURCE_COUNT;i++) {int r=xddx_release(&resources[i],platform_idle);if (r && !e) e=r;}
     return e;
 }
+static struct hw_poll_budget platform_poll_budget;
 static int platform_checkpoint(void)
 {
+    hw_poll_point(&platform_poll_budget);
     if (deadline_passed(bios_lease.deadline_ms)) return -ETIMEDOUT;
     for (unsigned i=0;i<4;i++) if (!xddx_resource_valid(&resources[i])) return -EIO;
     return 0;

@@ -373,6 +373,12 @@ class RealTree(unittest.TestCase):
         self.assertEqual(self.res["exports"]["pmm_free_owned"]["target"], "kmod_checked_pmm_free_owned")
         self.assertNotIn("kmod_checked_kfree", self.res["exports"])
 
+    def test_graphics_wait_point_is_exported(self):
+        # fx-kstall: loadable hardware owners must reach the presenter's
+        # audited scheduling boundary, without importing mutable CPU data.
+        self.assertEqual(self.res["exports"]["fbdev_hw_wait_point"]["kind"], "code")
+        self.assertNotIn("g_tsc_per_ms", self.res["exports"])
+
     def test_retains_registrations_are_paired(self):
         ex = self.res["exports"]
         for name, (table, release) in {n: e["retains"] for n, e in ex.items() if e["retains"]}.items():

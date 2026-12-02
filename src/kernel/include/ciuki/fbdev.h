@@ -8,6 +8,9 @@
 #include <ciuki/sync.h>
 #include <ciuki/ckm_export.h>
 
+/* Hardware waits retain presenter ownership and lift only its own hold. */
+CKM_EXPORT void fbdev_hw_wait_point(void);
+
 #ifndef EBUSY
 #define EBUSY 16
 #endif

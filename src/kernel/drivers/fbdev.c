@@ -282,6 +282,17 @@ static void accel_defer(const char *stage, bool marker_written)
     klog("[accel] attempt deferred stage=%s reason=mode_change settled=%u", stage, settled);
     if (settled && accel_vfs) fbdev_accel_schedule(accel_vfs);
 }
+/* fx-kstall: a hardware wait with the presenter held is a safe scheduling
+ * boundary, not a publication boundary. Keep the mutex, drawing claims and
+ * generation pins: another display user must block on this very mutex.
+ * Lift only its one hold; nested locks and IRQ exclusion remain effective. */
+void fbdev_hw_wait_point(void)
+{
+    bool own = g_current && presenter.owner == g_current && g_current->preempt_holds == 1;
+    if (own) kpreempt_release();
+    kpreempt_point();
+    if (own) kpreempt_hold();
+}
 static void presenter_unlock(void)
 {
     if (!accel_initializing && display_driver_refresh() && !accel_blocked) {

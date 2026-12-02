@@ -662,7 +662,7 @@ bool ktime_elapsed_us(uint64_t start, uint32_t us)
     return g_cpu_tsc && g_tsc_per_ms && ktime_cycles() - start >= us_cycles(us);
 }
 
-int udelay(uint32_t us)
+__attribute__((noinline)) int udelay(uint32_t us)
 {
     if (us > 1000 || (!(read_eflags() & 0x200) && us > 50))
         return -EINVAL;
@@ -670,12 +670,16 @@ int udelay(uint32_t us)
         return 0;
     if (!g_cpu_tsc || !g_tsc_per_ms)
         return -ENOSYS;
+    struct task *task = g_current;
+    uint32_t previous = task ? task->delay_caller : 0;
+    if (task) task->delay_caller = (uint32_t)(uintptr_t)__builtin_return_address(0);
     uint64_t start = ktime_cycles(), cycles = us_cycles(us);
+    int result = -EFAULT;
     /* A broken clock must not turn pacing into an infinite port-I/O wait. */
     for (unsigned n = 0; n < 1000000; n++)
-        if (ktime_cycles() - start >= cycles)
-            return 0;
-    return -EFAULT;
+        if (ktime_cycles() - start >= cycles) { result = 0; break; }
+    if (task) task->delay_caller = previous;
+    return result;
 }
 
 gen_t gen_alloc(void)
