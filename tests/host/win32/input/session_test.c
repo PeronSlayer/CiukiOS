@@ -1146,6 +1146,7 @@ static void q3keys_session(HWND h) {
          "through a 16-record DirectInput buffer overflowed by stalls; keys balanced, buttons reconciled from state, motion exact\n",
          events, clicks);
 }
+#include "wormscrash_test.inc"
 static void input_run(void) {
   ui_kernel_init();
   struct wr_io io;
@@ -1176,6 +1177,7 @@ static void input_run(void) {
   q3keys_session(h);
   versions(h);
   stream(h);
+  wormscrash_session(h);
   CHECK(DestroyWindow(h));
   CHECK(UnregisterClassA("input fixture", 0));
   /* fx-cxkeys: input storage now belongs to the USER thread heap. Exercise

@@ -268,8 +268,8 @@ char input_unshifted(uint16_t code) { return code < sizeof(us) ? us[code] : 0; }
 
 /* Decoder producers never yield. Native IRQs only append raw bytes, so the
  * thread consumer may decode with IF enabled; USB/firmware producers retain
- * their short queue exclusion. One byte produces at most twelve events plus
- * RESYNC, without allocation, logging, polling or sleeping. */
+ * their short queue exclusion. A keyboard error may release every PS/2-held
+ * key; decoding does not allocate, log, poll or sleep. */
 static void queue_event(struct controller *c, uint16_t type, uint16_t code, int32_t value,
                         uint64_t tick, uint64_t lost)
 {
@@ -481,8 +481,8 @@ static void key_emit(struct controller *c, uint16_t code, bool down, uint64_t ti
     }
 }
 
-/* fx-gamekeys: keyboard bytes were lost (a corrupt byte, the raw FIFO cut,
- * a device overrun code): a held key's break may be among them. The RESYNC
+/* fx-gamekeys: the mixed raw FIFO was cut: a held key's break may be among
+ * the lost bytes. The RESYNC
  * that follows makes every consumer release its keys; the queue forgets the
  * keys only the PS/2 device held as well, so that a key that is in fact
  * still down reaches the consumers as a fresh press with its next typematic
@@ -501,27 +501,40 @@ static void keys_forget(struct controller *c)
         q->stats.forgotten++;
     }
 }
+/* fx-wormscrash: a keyboard-only error is not loss of the mouse or of the
+ * console. INPUT_RESYNC cancels desktop/USER capture and DirectInput mouse
+ * acquisition. Balance only PS/2-held keys through
+ * the ordinary key path (including the DOS full-screen hook), after the
+ * already decoded events. USB-held keys, lock LEDs and pointer state stay.
+ * A real merged-queue overflow still uses enqueue's global recovery.
+ * Sources and the class audit: docs/validation/fx-wormscrash.md. */
+static void keyboard_lost(struct controller *c, uint64_t tick)
+{
+    struct input_queue *q = &c->queue;
+    q->extended = q->breaking = false;
+    q->pause_pos = 0;
+    q->fold_text = false;
+    q->stats.resync++;
+    for (unsigned code = 0; code < ARRAY_SIZE(q->native_down); code++) {
+        if (!q->native_down[code]) continue;
+        q->native_down[code] = false;
+        if (q->usb_keys[code] || !q->down[code]) continue;
+        q->stats.forgotten++;
+        key_emit(c, (uint16_t)code, false, tick);
+    }
+}
 /* fx-gamekeys: the device reported a key detection error or buffer overrun
  * (IBM Keyboard and Auxiliary Device technical reference: 00h in scan code
  * sets 2 and 3, FFh in set 1 and behind a controller that translates set 2
  * to set 1; Linux v6.12
  * drivers/input/keyboard/atkbd.c only counts ATKBD_RET_ERR 0xff in
  * err_count and leaves its key bitmap held). Its buffer discarded keystrokes,
- * possibly a break, so CiukiOS releases instead of counting only. Unlike a
- * corrupt byte nothing already queued is in doubt: the RESYNC follows the
- * queued events instead of replacing them. */
+ * possibly a break, so CiukiOS releases instead of counting only.
+ * fx-wormscrash: keyboard-only releases, never a global INPUT_RESYNC. */
 static void keyboard_overrun(struct controller *c, uint64_t tick)
 {
-    struct input_queue *q = &c->queue;
-    q->stats.overruns++;
-    q->extended = q->breaking = false;
-    keys_forget(c);
-    if (q->stats.pending + 1 >= INPUT_CAPACITY) { queue_resync(c, tick); return; }
-    if (c == native_storage && dosvm_fullscreen_input) dosvm_fullscreen_input(INPUT_RESYNC, 0, 0);
-    q->stats.resync++;
-    uint32_t f = irq_save();
-    queue_event(c, INPUT_RESYNC, 0, (int32_t)q->stats.buttons, tick, q->stats.overflow);
-    irq_restore(f);
+    c->queue.stats.overruns++;
+    keyboard_lost(c, tick);
 }
 static void key_transition(struct controller *c, uint16_t code, bool down, uint64_t tick)
 {
@@ -1069,12 +1082,10 @@ static void capture_at(struct controller *c, uint8_t status, uint8_t b, uint64_t
         q->stats.state_lost = true;
         if (aux) { q->mouse_pos = 0; touchpad_loss(c); }
         else {
-            q->extended = q->breaking = false; q->pause_pos = 0;
             /* fx-dukekeys: the corrupt byte may have been a release.
              * Notify consumers, including the direct full-screen hook;
              * a diagnostic flag alone leaves their key table held. */
-            keys_forget(c);   /* fx-gamekeys */
-            queue_resync(c, tick);
+            keyboard_lost(c, tick);   /* fx-wormscrash: keyboard-only loss */
         }
         if (c->stats.pending_command && aux == c->reply_aux) {
             c->reply_error = -I8042_EIO;
