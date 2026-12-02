@@ -199,6 +199,13 @@ is not met in the check's BOOT.LOG slice (`log_expect_missing`, `log_reject_seen
 `log_marks_missing`). Figures use the T-boot value alphabet. `done (runtime)` in the inventory is
 still set by the lead from this evidence, for the image SHA-256 it ran on (AGENTS.md, Testing).
 
+fx-u13anim: the existing 300 ms post-check repaint grace ends before the `end`
+log marker. Window/process disappearance can precede the compositor's close
+record (upd13b: Task Manager's close followed its check's end marker). Keep
+that record in the originating slice. The check's duration and close/exit
+figures are finalised before the grace as before; no threshold or delay is
+added. A motion outliving that grace remains a measurement coverage limit.
+
 fx-deskopen: every check that opens a window (program, input, files, win32, dos, installer) also
 reads the desktop's `[desktop] first-show pid=<pid> ...` record of its window and every
 `[desktop] animate ...` record in its slice, without manifest predicates (`model.c`

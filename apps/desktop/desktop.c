@@ -330,11 +330,11 @@ static uint64_t desktop_pause_ns(const struct desktop *d,uint64_t now,int input_
     if (!d->v3_lease_state && !desk_display_refused(d) && d->pointer_next) loop_deadline(now,d->pointer_next,&wait);
     /* fx-gamecursor2: the next frame of an animated pointer over a lease. */
     if (d->v3_lease_state==1 && d->lease_pointer.next_ns) loop_deadline(now,d->lease_pointer.next_ns,&wait);
-    /* fx-deskmotion: one outline position per refresh while it runs, on the
-     * animation's own clock (desk_animation_tick). */
+    /* Sample the motion at the compositor's next frame, on the same phase.
+     * A separate timer anchored at the click woke a second full service turn
+     * per refresh when preparation put those two phases apart. */
     if (!d->v3_lease_state && d->animation.active) {
-        uint64_t age=now>d->animation.started ? now-d->animation.started : 0;
-        loop_deadline(now,d->animation.started+(age/DESK_FRAME_NS+1)*DESK_FRAME_NS,&wait);
+        loop_deadline(now,desk_frame_time(d,now),&wait);
     }
     /* fx-deskmotion2: a fading tooltip, one step a refresh (shell.c). */
     if (!d->v3_lease_state && d->shell && d->sh.tooltip && d->sh.tooltip_shown_ns) {

@@ -35,13 +35,31 @@ def sources(test):
 
 
 class DeskAccelTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        # Each replay runs in a fresh process. Compile identical source/flag
+        # sets once per suite instead of rebuilding the same compositor for
+        # every case (especially the animation and recovery replays).
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        cls._compiled = tempfile.TemporaryDirectory(prefix="deskaccel-build-", dir=parent)
+        cls._binaries = {}
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._compiled.cleanup()
+
     def build(self, folder, test, extra=()):
-        binary = Path(folder) / Path(test).stem
+        key = (test, tuple(extra))
+        if key in self._binaries:
+            return self._binaries[key]
+        binary = Path(self._compiled.name) / f"{len(self._binaries)}-{Path(test).stem}"
         subprocess.run(["clang", "-std=c17", "-D_POSIX_C_SOURCE=200809L", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
                         "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined", *extra,
                         "-include", str(ROOT / "tests/host/desktop/replay_base.h"),
                         "-I", str(ROOT / "src/kernel/include"), "-I", str(ROOT / "apps/desktop"),
                         *map(str, sources(test)), "-o", str(binary)], check=True)
+        self._binaries[key] = binary
         return binary
 
     def test_views_current(self):
@@ -219,6 +237,24 @@ class DeskAccelTests(unittest.TestCase):
                                     env={**base, **trial, "SMOOTH_STRICT": ""})
             self.assertEqual(result.returncode, 0, result.stdout[-4000:] + result.stderr[-4000:])
             self.assertNotIn("animsmooth missed=0", result.stdout)
+
+    def test_u13anim(self):
+        """RGB565 T23 animation replay including cold preparation and poll rounding."""
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="deskaccel-u13anim-", dir=parent) as folder:
+            binary = self.build(folder, "deskaccel_test.c", ("-fno-builtin-memcmp", "-Wl,--wrap=memcmp"))
+            for mode in ("u13anim", "reveal"):
+                result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=1800,
+                                        env={**os.environ, "DESKACCEL_ONLY": mode, "DESKACCEL_BPP": "16"})
+                print(result.stdout, end="")
+                if os.environ.get("SMOOTH_DEBUG"):
+                    print(result.stderr, end="")
+                self.assertEqual(result.returncode, 0, result.stdout[-8000:] + result.stderr[-4000:])
+                if mode == "u13anim":
+                    self.assertIn("PASS fx-u13anim RGB565 animation replay", result.stdout)
+                else:
+                    self.assertIn("over_refresh=0", result.stdout)
 
     def test_visible_frames_with_backend(self):
         parent = ROOT / "build/host"

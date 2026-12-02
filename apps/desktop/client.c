@@ -1857,7 +1857,9 @@ static int64_t gpu_fade_from(const struct desktop *d)
 {
     int64_t from=DESK_SPRITE_FADE_OUT;
     if (!desk_anim3d_budget_px || desk_anim3d_budget_px(d)!=UINT64_MAX || d->animation.sprite.slide) return from;
-    uint64_t limit=desk_sprite_budget_px(d)/2u;
+    /* This is a CPU frame again, including the scene under the fading
+     * image. Keep the CPU margin for device bursts at that handoff too. */
+    uint64_t limit=desk_sprite_cap_px(d,0)/2u;
     int64_t lo=d->animation.e_lo, hi=d->animation.e_hi, a=from, b=4096;
     for (int k=0;k<13 && a<b;k++) {
         int64_t mid=(a+b)/2;
@@ -2025,6 +2027,15 @@ static int animation_cap(struct desktop *d)
  * whose image moves; `image` the box of the screen it is taken from
  * (from_screen) or none (the window drawn alone at its frame). */
 static void animation_boost_click(struct desktop *d, uint64_t click);
+/* Preparation is click latency, not playback. now_ns belongs to the loop
+ * turn and can predate an image/hold upload by several refreshes. */
+static void animation_prepared(struct desktop *d, uint64_t click)
+{
+    uint64_t ready=d->time_ns ? d->time_ns() : d->now_ns;
+    if (ready<click) ready=click;
+    d->animation.started=ready;
+    d->animation.stats.prep_ns=ready-click;
+}
 static int animation_start_held(struct desktop *d, struct desk_box from, struct desk_box to, int kind,
                                 struct desk_box hold, int at_end, int need_hold, int index, struct desk_box image)
 {
@@ -2142,7 +2153,7 @@ static int animation_start_held(struct desktop *d, struct desk_box from, struct 
         if (at_end) d->animation.duration=DESK_ANIM_DIALOG_NS;
         d->animation.box=to;
         desk_animation_boost(d);   /* fx-animsmooth */
-        d->animation.stats.prep_ns=(d->time_ns ? d->time_ns() : d->now_ns)-click;
+        animation_prepared(d,click);
         return 1;
     }
     animation_place(d,0);
@@ -2159,7 +2170,7 @@ static int animation_start_held(struct desktop *d, struct desk_box from, struct 
         else (void)desk_hold_prefill(d,index);   /* a capped path: the commit shows the whole window */
     }
     desk_animation_boost(d);   /* fx-animsmooth: from the first frame */
-    d->animation.stats.prep_ns=(d->time_ns ? d->time_ns() : d->now_ns)-click;   /* fx-animsmooth: the click's turn */
+    animation_prepared(d,click);
     /* The screen shows the window (a close or minimise: its outer box, shadow
      * included, is what the image's first move uncovers; the image is where the
      * window is, whatever part of the path the cap leaves) or nothing of it yet. */

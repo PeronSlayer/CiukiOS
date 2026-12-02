@@ -29,6 +29,7 @@
 #include "../../../apps/libdeskui/deskui.h"
 #include "../../../apps/desktop/accel_backend.h"
 #include "../../../apps/desktop/anim3d.h"
+#include "../../../apps/libdeskui/wait_time.h"
 #include <ciuki/display_batch.h>
 #include <assert.h>
 #include <errno.h>
@@ -82,6 +83,17 @@ static uint64_t intf_period, intf_burst;  /* device-level work (PIO reads, SMIs)
  * the compositor's frame boost (abi.h CIUKI_PRIORITY_FRAME) is granted */
 static uint64_t peer_period, peer_burst;
 static int smooth_boost, smooth_boosted;
+/* fx-u13anim: include the native millisecond poll and a cold preparation
+ * delay. The older replay advanced straight to exact ns deadlines and
+ * charged no time for the image/hold captured outside a frame. */
+static int u13_replay, u13_preparing, u13_cold;
+static unsigned u13_queued;
+static unsigned u13_exact_queued;
+static uint64_t u13_prepare_ns;
+static void u13_prepare_begin(void)
+{ if (u13_replay) u13_preparing=1; }
+static void u13_prepare_end(void)
+{ if (u13_preparing) { vnow+=u13_prepare_ns; u13_preparing=0; } }
 static int smooth_frame_boost(unsigned ms) { smooth_boosted=ms>0; return 0; }
 static uint32_t *video;              /* 1024 x 4096 video memory (rows [0, vram_rows) offered) */
 /* fx-anim3d round 4: the video rows the fake kernel offers (OFFSCREEN, FLIP,
@@ -298,8 +310,13 @@ static void text_upload(const struct ciuki_rect *r)
 static int display_info(int display, struct ciuki_framebuffer_info *out)
 {
     (void)display; k.entries++;
-    *out=(struct ciuki_framebuffer_info){.size=sizeof(*out),.width=d.width,.height=d.height,.bpp=32,.generation=55};
-    if (batch_on) { out->red_size=out->green_size=out->blue_size=8; out->red_pos=16; out->green_pos=8; }
+    *out=(struct ciuki_framebuffer_info){.size=sizeof(*out),.width=d.width,.height=d.height,
+        .bpp=u13_replay || (getenv("DESKACCEL_BPP") && atoi(getenv("DESKACCEL_BPP"))==16) ? 16u : 32u,.generation=55};
+    if (batch_on) {
+        out->red_size=out->blue_size=out->bpp==16 ? 5 : 8;
+        out->green_size=out->bpp==16 ? 6 : 8;
+        out->red_pos=out->bpp==16 ? 11 : 16; out->green_pos=out->bpp==16 ? 5 : 8;
+    }
     return 0;
 }
 static int commands_info(int fd, uint32_t generation, struct ciuki_command_info *out)
@@ -926,6 +943,7 @@ static void setup(int engine)
     if (&desk_accel_spin_hook) desk_accel_spin_hook=model_spin;
     fake_reset(); struct desk_ops ops=fake_ops; ops.present=present;
     desk_init(&d,&ops,1024,768); d.display=7; d.time_ns=vclock; d.display_info=display_info;
+    d.lfb_bytes_per_pixel=u13_replay || (getenv("DESKACCEL_BPP") && atoi(getenv("DESKACCEL_BPP"))==16) ? 2 : 4;
     d.pixels=calloc((size_t)d.width*d.height,4); assert(d.pixels);
     memset(video,0,(size_t)1024*4096*4);
     caps=engine ? 3u : 0u; fail_copy_at=copy_count=0; memset(&k,0,sizeof(k)); memcmp_bytes=0; engine_busy_until=0;
@@ -1690,6 +1708,7 @@ static struct anim_result animation_run(int win, int what, int other)
     struct anim_result r={0};
     d.now_ns=vnow;
     if (what!=ANIM_SHEET && what!=ANIM_RESTORE) desk_focus(&d,win);   /* a taskbar click minimises the active window */
+    if (what!=ANIM_OPEN) u13_prepare_begin();
     switch (what) {
     case ANIM_MINIMISE: case ANIM_RESTORE: case ANIM_MINIMISE_DRAG: desk_minimize(&d,win); break;
     case ANIM_MAXIMISE: case ANIM_UNMAXIMISE: desk_zoom(&d,win); break;
@@ -1700,7 +1719,7 @@ static struct anim_result animation_run(int win, int what, int other)
         c->awaiting_frame=1; c->placeholder=0; c->animated=0; c->launch_zoomed=0; c->window_ns=vnow;
         desk_damage_add(&d.damage,desk_outer(c),d.width,d.height);
         idle(300000000ull); check("open: hidden before its first frame");
-        d.now_ns=vnow; client_damage(win,(struct desk_box){0,0,(int)c->info.width,(int)c->info.height});
+        d.now_ns=vnow; u13_prepare_begin(); client_damage(win,(struct desk_box){0,0,(int)c->info.width,(int)c->info.height});
         if (anim_open_paints) {
             /* fx-animsmooth: the program paints again in the open's own turn
              * (a dialog's controls after its background): new pixels the image
@@ -1726,6 +1745,11 @@ static struct anim_result animation_run(int win, int what, int other)
         } else desk_animate_close(&d,win);
         break;
     }
+    if (u13_replay && what==ANIM_OPEN && d.animation.hold.prefill==1 && d.animation.hold.vram_slot) {
+        assert(d.animation.hold.upload.count); /* no cache upload on the first frame's preparation path */
+        u13_queued++;
+    }
+    u13_prepare_end();
     vnow+=click_gpu_ns; click_gpu_ns=0;   /* fx-anim3d: the click's 3D work before the first frame */
     if (!d.animation.active && anim_allow_immediate) {
         /* fx-animfluid round 2: an image larger than a refresh's budget: the
@@ -1755,12 +1779,21 @@ static struct anim_result animation_run(int win, int what, int other)
         }
         if (desk_frame_due(&d,vnow)) {
             uint64_t ops=k.engine_ops, rep=k.replay_bytes, begin=vnow, recs=k.records, cmpb=memcmp_bytes, waits=k.vblank_ns+k.spin_ns+k.marker_ns;
+            unsigned exact_before=gpu_exact;
             int held=d.animation.hold.active;
             if (smooth_turn_ns) { vnow+=smooth_turn_ns; d.now_ns=vnow; }   /* fx-animsmooth: the turn's work before its frame */
             struct timespec hc0, hc1; clock_gettime(CLOCK_THREAD_CPUTIME_ID,&hc0);
             uint64_t staged0=d.animation.hold.staged_px, hold0=d.animation.stats.hold_ns;
             (void)staged0; (void)hold0;
             double c=timed();
+            if (u13_replay && what==ANIM_OPEN && gpu_exact>exact_before && gk.inflight) {
+                assert(d.animation.active && d.animation.hold.active);
+                d.now_ns=vnow; desk_animation_tick(&d);
+                /* An early loop tick cannot commit a queued exact image.
+                 * The next redraw must fence it first. */
+                assert(d.animation.active && d.animation.hold.active);
+                u13_exact_queued++;
+            }
             clock_gettime(CLOCK_THREAD_CPUTIME_ID,&hc1);
 #ifdef DESK_HAS_FRAME_BOOST
             if (getenv("SMOOTH_DEBUG"))
@@ -1818,7 +1851,7 @@ static struct anim_result animation_run(int win, int what, int other)
             continue;
         }
         uint64_t wake=desk_frame_time(&d,vnow);
-        if (d.animation.active) {
+        if (d.animation.active && !u13_replay) {
             uint64_t age=vnow-d.animation.started, tick=d.animation.started+(age/DESK_FRAME_NS+1)*DESK_FRAME_NS;
             /* fx-animhw: desktop.c desktop_pause_ns: a frame deadline also for a zoom waiting for its slices.
              * fx-anim3d round 2: and for present damage, as desktop_pause_ns (an image waiting for
@@ -1826,7 +1859,10 @@ static struct anim_result animation_run(int win, int what, int other)
             if (!(d.damage.count || d.move_damage.count || d.present_damage.count || d.copy_pending || desk_hold_pending(&d)) || tick<wake) wake=tick;
         }
         if (what==ANIM_MINIMISE_DRAG && d.animation.active && next_input<wake) wake=next_input;
-        vnow=wake>vnow ? wake : vnow+1000000ull;
+        if (u13_replay) {
+            int ms=du_wait_ms(vnow,wake);
+            vnow+=(uint64_t)(ms>0 ? ms : 1)*1000000ull;
+        } else vnow=wake>vnow ? wake : vnow+1000000ull;
     }
     assert(!d.animation.hold.active);   /* fx-deskopen: the held change is on the screen by the end */
     if (shown_early) fprintf(stderr,"animation %d: %llu pixels of the new scene shown before the bands ended\n",what,(unsigned long long)shown_early);
@@ -3036,6 +3072,7 @@ static uint64_t smooth_wall_of(uint64_t start, uint64_t work) { return smooth_wa
 static uint64_t smooth_clock(void)
 {
     uint64_t t=timed_frame ? smooth_wall(vnow,(uint64_t)frame_cost_ns()) : vclock();
+    if (u13_preparing && d.animation.hold.active) t+=u13_prepare_ns;
     return smooth_trial ? t/1000000ull*1000000ull : t;   /* the 1 ms clock, or the sub-millisecond one (precise_clock.h) */
 }
 struct smooth_case { const char *name; unsigned w, h; int what, dialog; const char *trial; };
@@ -3060,6 +3097,7 @@ static struct smooth_row smooth_run(const struct smooth_case *c, const char *tag
 {
     struct smooth_row row={0};
     setup(1);
+    if (u13_replay) d.lfb_bytes_per_pixel=2; /* 1024x768 RGB565 scanout, XRGB8888 scene */
     if (smooth_trial || intf_period || peer_period) d.time_ns=smooth_clock;
     smooth_boosted=0;
 #ifdef DESK_HAS_FRAME_BOOST
@@ -3072,9 +3110,19 @@ static struct smooth_row smooth_run(const struct smooth_case *c, const char *tag
     int x=(int)(1024u-c->w)/2, y=DESK_TOPBAR+(int)(700u-c->h)/2;
     int win=window_new(10,20,c->w,c->h,x,y,1), owner=-1;
     if (c->dialog) owner=window_new(14,24,c->w+120,c->h+160,x-60,y-60,0);
+    if (u13_replay && c->w==1018 && c->h==685) {
+        /* Browser/DOS maximised size class: make the real maximised state,
+         * so the production idle path can keep its 3D strips resident. */
+        anim_resizable(win);
+        int active=desk_appearance_active; unsigned effects=desk_appearance.effects;
+        desk_appearance_active=1; desk_appearance.effects|=AP_NO_WINDOW_ANIMATION;
+        d.now_ns=vnow; desk_zoom(&d,win); assert(d.clients[win].zoomed);
+        desk_appearance_active=active; desk_appearance.effects=effects;
+    }
     /* the window opened with its motion (client.c c->animated) and has the focus */
     d.clients[win].animated=1; desk_focus(&d,win);
     idle(3000000000ull); check("animsmooth setup");
+    if (u13_cold) desk_damage_add(&d.damage,desk_outer(&d.clients[win]),d.width,d.height);
     if (c->dialog) d.clients[win].owner_id=d.clients[owner].window_id;
     struct anim_result r=animation_run(win,c->what,-1);
     if (c->dialog) d.clients[win].owner_id=0;
@@ -3086,6 +3134,7 @@ static struct smooth_row smooth_run(const struct smooth_case *c, const char *tag
      * clock measures whole milliseconds on the trial machine: 16 ms is the
      * largest reading inside 16.7 ms), at the refresh rate. */
     row.ok=row.frame_max<=(smooth_trial ? 16000u : DESK_FRAME_NS/1000u) && row.fps>=58 && row.frames>=(c->what==ANIM_SHEET ? 6u : 12u);
+    if (u13_replay) row.ok=row.ok && r.first_ms<=(double)DESK_FRAME_NS/1e6 && r.max_ms<=(double)DESK_FRAME_NS/1e6;
     printf("TABLE animsmooth %s %s frames=%llu fps=%llu frame_max_us=%llu work_max_ms=%.2f wait_max_ms=%.2f span_ms=%.1f extend_ms=%llu "
            "held_frames=%llu cap=%llu commit_us=%llu path=%s prestaged_px=%llu stage_us=%llu target=%s | trial: %s\n",
            c->name,tag,row.frames,row.fps,row.frame_max,row.work_max_ms,row.wait_max_ms,row.span_ms,row.extend,row.held,row.cap,row.commit,
@@ -3149,6 +3198,65 @@ static int animsmooth(const char *tag, int strict)
         if (!r.ok || !f.ok) missed++;
     }
     anim_close_removes=0; offscreen_wc=0; t23hw_profile_end(native);
+    return missed;
+}
+
+/* fx-u13anim: the self-test's window-size classes, including Control Panel
+ * (control.h), Task Manager (view.h), System Configuration and Welcome
+ * (accessories headers), the Files frame and a maximised window. This uses
+ * the same production compositor and pixel oracle as every animation above.
+ * RGB565 scanout is charged at two bytes/pixel; engine/offscreen traffic
+ * keeps the older 32-bit price as a conservative bound. */
+static int u13anim(void)
+{
+    static const struct smooth_case cases[]={
+        {"control-open",560,436,ANIM_OPEN,0,"Control Panel"},
+        {"control-close",560,436,ANIM_CLOSE,0,"Control Panel"},
+        {"tasks-open",560,420,ANIM_OPEN,0,"Task Manager"},
+        {"tasks-close",560,420,ANIM_CLOSE,0,"Task Manager"},
+        {"msconfig-open",600,410,ANIM_OPEN,0,"System Configuration"},
+        {"msconfig-close",600,410,ANIM_CLOSE,0,"System Configuration"},
+        {"welcome-open",600,400,ANIM_OPEN,0,"Welcome"},
+        {"welcome-close",600,400,ANIM_CLOSE,0,"Welcome"},
+        {"calculator-open",440,300,ANIM_OPEN,0,"Calculator"},
+        {"calculator-close",440,300,ANIM_CLOSE,0,"Calculator"},
+        {"files-open",760,520,ANIM_OPEN,0,"Files"},
+        {"files-close",760,520,ANIM_CLOSE,0,"Files"},
+        {"large-open",800,600,ANIM_OPEN,0,"large accessory/browser"},
+        {"large-close",800,600,ANIM_CLOSE,0,"large accessory/browser"},
+        {"maximised-open",1018,685,ANIM_OPEN,0,"maximised browser/DOS"},
+        {"maximised-close",1018,685,ANIM_CLOSE,0,"maximised browser/DOS"},
+        {"sheet-open",442,299,ANIM_SHEET,1,"owned dialog"},
+    };
+    uint32_t native=batch_native; t23hw_profile_begin(); offscreen_wc=1; anim_close_removes=1;
+    u13_replay=1; u13_prepare_ns=72000000ull;
+    smooth_boost=1; smooth_turn_ns=1500000ull;
+    intf_period=15000000ull; intf_burst=1500000ull;
+    peer_period=20000000ull; peer_burst=10000000ull;
+    int missed=0; unsigned tested=0, exact_expected=0;
+    const char *only=getenv("U13_CASE");
+    for (unsigned i=0;i<sizeof(cases)/sizeof(cases[0]);i++) {
+        if (only && !strstr(cases[i].name,only)) continue;
+        tested++;
+        if (cases[i].w==1018 && cases[i].what==ANIM_OPEN) exact_expected=1;
+        desk_anim3d_reset(); desk_gpu_backend_override=cases[i].w==1018 ? &fake_gpu : NULL;
+        struct smooth_row r=smooth_run(&cases[i],"u13anim-16bpp-poll-ms");
+        if (!r.ok) missed++;
+        if (cases[i].what==ANIM_CLOSE) {
+            desk_anim3d_reset();
+            u13_cold=1;
+            r=smooth_run(&cases[i],"u13anim-cold-close");
+            if (!r.ok) missed++;
+            u13_cold=0;
+        }
+    }
+    assert(tested);
+    if (!only) assert(u13_queued); /* at least one capped image transferred in frame slices */
+    if (exact_expected) assert(u13_exact_queued);
+    smooth_turn_ns=intf_period=intf_burst=peer_period=peer_burst=0;
+    desk_anim3d_reset(); desk_gpu_backend_override=NULL;
+    u13_replay=0; u13_prepare_ns=0; anim_close_removes=0;
+    offscreen_wc=0; t23hw_profile_end(native);
     return missed;
 }
 
@@ -3415,6 +3523,13 @@ int main(void)
         uint32_t native=batch_native; t23hw_profile_begin(); int missed=animations_hw("animhw",0); t23hw_profile_end(native);
         offscreen_wc=0;
         printf("animhw missed=%d\n",missed); free(video); return 0;
+    }
+    if (getenv("DESKACCEL_ONLY") && !strcmp(getenv("DESKACCEL_ONLY"),"u13anim")) {
+        int missed=u13anim();
+        printf("u13anim missed=%d\n",missed);
+        assert(!missed);
+        puts("PASS fx-u13anim RGB565 animation replay with preparation, poll rounding and task interference");
+        free(video); return 0;
     }
     if (getenv("DESKACCEL_ONLY") && !strcmp(getenv("DESKACCEL_ONLY"),"animsmooth")) {   /* fx-animsmooth: the logged cases alone */
         smooth_trial=getenv("SMOOTH_MS_CLOCK") && atoi(getenv("SMOOTH_MS_CLOCK"));

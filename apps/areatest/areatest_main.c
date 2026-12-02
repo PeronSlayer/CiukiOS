@@ -1483,8 +1483,12 @@ static void run_check(struct app *a, struct at_check *c)
     }
     shots_check_figures(c);   /* fx-areashots: the check's own time excludes the shots' */
     at_check_finish(c, s, elapsed_ms(t0) > shots.spent_ms ? elapsed_ms(t0) - (unsigned)shots.spent_ms : 0);
+    /* Window/process disappearance precedes the desktop's closing motion.
+     * Keep the existing repaint grace inside the log slice, so its close
+     * record is judged with the check that caused it. Timing figures above
+     * still end at the same point; no delay or threshold is added. */
+    sleep_ms(a, 300);
     mark("end", c->id, extra);
-    sleep_ms(a, 300);   /* the desktop repaints what the program covered */
 }
 
 static int read_text(const char *path, char **out, size_t *length)
