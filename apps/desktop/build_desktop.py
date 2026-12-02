@@ -100,7 +100,7 @@ def inputs():
     files = [p for directory in (ROOT / "apps/desktop", ROOT / "apps/demo", ROOT / "apps/gfxdemo", ROOT / "apps/dosbox", ROOT / "apps/libdeskui",
                                  ROOT / "apps/files", ROOT / "apps/netshare", ROOT / "apps/tasks", ROOT / "apps/ciuknote", ROOT / "apps/control",
                                  ROOT / "apps/ciukide", ROOT / "apps/wordpad", ROOT / "apps/regedit", ROOT / "apps/hwreport", ROOT / "apps/systools", ROOT / "apps/accessories", ROOT / "apps/paint",
-                                 ROOT / "apps/music", ROOT / "apps/mplayer", ROOT / "apps/terminal", ROOT / "apps/printers", ROOT / "apps/libprint", ROOT / "apps/games", ROOT / "apps/serial", ROOT / "apps/mail", ROOT / "apps/sysrecovery", ROOT / "apps/logon", ROOT / "apps/update", ROOT / "apps/areatest", ROOT / "third_party/minimp3", ROOT / "third_party/stb", ROOT / "assets/fonts/native")
+                                 ROOT / "apps/music", ROOT / "apps/mplayer", ROOT / "apps/terminal", ROOT / "apps/printers", ROOT / "apps/libprint", ROOT / "apps/games", ROOT / "apps/serial", ROOT / "apps/mail", ROOT / "apps/sysrecovery", ROOT / "apps/logon", ROOT / "apps/update", ROOT / "apps/areatest", ROOT / "third_party/minimp3", ROOT / "third_party/stb", ROOT / "third_party/ijg-wallpaper", ROOT / "third_party/zlib-wallpaper", ROOT / "assets/fonts/native")
              for p in directory.rglob("*") if p.is_file() and "__pycache__" not in p.parts]
     files.extend(p for p in (ROOT / "assets/emoji").iterdir() if p.is_file())
     files.append(ROOT / "scripts/build_emoji.py")

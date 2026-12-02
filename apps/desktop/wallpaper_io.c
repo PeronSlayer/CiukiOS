@@ -3,6 +3,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "wallpaper_io.h"
 #include "worker_role.h"
+#include "personal_dir.h"
 #include "../libdeskui/mailbox.h"
 #include <dirent.h>
 #include <errno.h>
@@ -28,6 +29,8 @@ struct desk_wall_memory {
     struct desk_image source;
     char path[CFG_PATH_MAX];
     int64_t size, mtime;
+    uint32_t decode_w, decode_h;
+    int decode_mode;
     uint32_t *layer;
     struct desk_wall_request layout;
 };
@@ -127,6 +130,21 @@ void desk_wall_cache_name(char out[DESK_WALL_NAME_MAX], const struct desk_wall_r
     if (r->pattern) { size_t used=strlen(identity); snprintf(identity+used,sizeof(identity)-used,"pattern=%d\n",r->pattern); }
     snprintf(out,DESK_WALL_NAME_MAX,"%08x-%ux%u-%s.raw",sha8(identity),r->width,r->height,cfg_mode_names[r->mode]);
 }
+const char *desk_wall_runtime_cache(char out[512])
+{ return desk_personal_path(out,512,"wallpaper-cache"); }
+static void cache_record(const char *operation,const char *name,int error)
+{
+    char line[192];
+    int n=snprintf(line,sizeof(line),"[desktop] wallpaper-cache operation=%s key=%s error=%d\n",operation,name,error);
+    if (n>0 && (size_t)n<sizeof(line)) (void)write(STDERR_FILENO,line,(size_t)n);
+}
+static void cache_identity(const char *name,const struct desk_wall_request *r,const struct stat *s)
+{
+    char line[512];
+    int n=snprintf(line,sizeof(line),"[desktop] wallpaper-key key=%s source=\"%s\" size=%llu mtime=%lld\n",
+        name,r->path,(unsigned long long)s->st_size,(long long)s->st_mtime);
+    if (n>0 && (size_t)n<sizeof(line)) (void)write(STDERR_FILENO,line,(size_t)n);
+}
 static int join_path(char *out, size_t n, const char *dir, const char *name)
 {
     int length=snprintf(out,n,"%s/%s",dir,name);
@@ -159,8 +177,22 @@ static int write_atomic(const char *path, const void *data, size_t bytes)
         if (n<=0) { error=n<0 ? errno : EIO; break; } done+=(size_t)n;
     }
     if (!error && fsync(fd)) error=errno;
-    if (close(fd) && !error) error=errno;
     if (!error && rename(temporary,path)) error=errno;
+    /* Native fsync commits the volume, including the renamed directory entry.
+     * Keep the description open through rename so that commit is not left to
+     * a later session sync. POSIX hosts additionally sync the parent below. */
+    if (!error && fsync(fd)) error=errno;
+    if (close(fd) && !error) error=errno;
+    if (!error) {
+        char parent[544]; strcpy(parent,path); char *slash=strrchr(parent,'/');
+        if (slash) {
+            *slash=0; int directory=open(parent,O_RDONLY|O_CLOEXEC);
+            if (directory>=0) { if (fsync(directory)) error=errno; close(directory); }
+            /* An implementation without directory handles may return EISDIR;
+             * the retained native file fsync above commits its FAT volume. */
+            else if (errno!=EISDIR) error=errno;
+        }
+    }
     if (error) unlink(temporary);
     return error;
 }
@@ -200,19 +232,20 @@ static void cache_promote(const char *dir, const char *name)
 static int read_frame(const char *path, uint32_t *pixels, size_t bytes,struct desk_wall_worker *w)
 {
     wall_activity(w,"cache-open");
-    int fd=open(path,O_RDONLY|O_CLOEXEC); if (fd<0) return -1;
+    int fd=open(path,O_RDONLY|O_CLOEXEC); if (fd<0) return errno;
     wall_activity(w,"cache-stat");
     struct stat s;
-    int valid=!fstat(fd,&s) && S_ISREG(s.st_mode) && s.st_size==(int64_t)bytes;
+    int error=fstat(fd,&s) ? errno : !S_ISREG(s.st_mode) || s.st_size!=(int64_t)bytes ? EINVAL : 0;
+    int valid=!error;
     size_t done=0;
     while (valid && done<bytes) {
         size_t request=bytes-done<WALL_IO_CHUNK ? bytes-done : WALL_IO_CHUNK;
         wall_activity(w,"cache-read");
         ssize_t n=read(fd,(char *)pixels+done,request);
         if (n<0 && errno==EINTR) continue;
-        if (n<=0) break; done+=(size_t)n;
+        if (n<=0) { error=n<0 ? errno : EIO; break; } done+=(size_t)n;
     }
-    wall_activity(w,"cache-close"); close(fd); return done==bytes ? 0 : -1;
+    wall_activity(w,"cache-close"); close(fd); return error ? error : done==bytes ? 0 : EIO;
 }
 static int wall_prepare(const struct desk_wall_request *r, const char *dir, uint32_t **out, int *hit,
                         void (*stage)(const char *),struct desk_wall_memory *memory,struct desk_wall_worker *w)
@@ -223,10 +256,12 @@ static int wall_prepare(const struct desk_wall_request *r, const char *dir, uint
     if (!file && strcmp(r->path,"none") && strcmp(r->path,"ciuki") && strncmp(r->path,"builtin:",8)) return EINVAL;
     struct stat s={0};
     wall_activity(w,"source-stat");
-    if (file && stat(r->path,&s)) return errno;
+    if (file && stat(r->path,&s)) { int e=errno; cache_record("source-stat","none",e); return e; }
     if (file && (!S_ISREG(s.st_mode) || s.st_size<=0 || s.st_size>DESK_IMAGE_FILE_MAX)) return EFBIG;
     char name[DESK_WALL_NAME_MAX], path[512];
     desk_wall_cache_name(name,r,(uint64_t)s.st_size,(int64_t)s.st_mtime);
+    if (w) strcpy(w->prepared_key,name);
+    if (dir) cache_identity(name,r,&s);
     size_t bytes=(size_t)r->width*r->height*4;
     uint32_t *pixels=malloc(bytes); if (!pixels) return ENOMEM;
     wall_activity(w,"memory-frame");
@@ -237,15 +272,22 @@ static int wall_prepare(const struct desk_wall_request *r, const char *dir, uint
             *out=pixels; *hit=1; if (stage) stage("wallpaper_memory_read"); return 0;
         }
     }
-    if (dir && !join_path(path,sizeof(path),dir,name) && !read_frame(path,pixels,bytes,w)) {
+    int cache_error=dir ? join_path(path,sizeof(path),dir,name) : ENOENT;
+    if (dir && !cache_error) cache_error=read_frame(path,pixels,bytes,w);
+    if (dir && !cache_error) {
         *out=pixels; *hit=1;
         if (stage) stage("wallpaper_cache_read");
         wall_activity(w,"memory-store"); memory_store(memory,name,pixels,bytes);
         if (!w) cache_promote(dir,name);
         return 0;
     }
+    if (dir) cache_record("read-miss",name,cache_error);
+    uint32_t decode_h=r->mode!=CFG_WALL_TILE && r->height>r->top+r->bottom ? r->height-r->top-r->bottom : r->height;
     int reuse=file && memory && memory->source.pixels && !strcmp(memory->path,r->path) &&
-        memory->size==s.st_size && memory->mtime==s.st_mtime;
+        memory->size==s.st_size && memory->mtime==s.st_mtime &&
+        ((memory->decode_w==r->width && memory->decode_h==decode_h && memory->decode_mode==r->mode) ||
+         (r->mode!=CFG_WALL_CENTER && r->mode!=CFG_WALL_TILE && memory->source.width>=r->width &&
+          memory->source.height>=decode_h));
     if (memory && file && !reuse) { desk_image_free(&memory->source); memory->path[0]=0; }
     wall_activity(w,"source-open");
     int fd=file && !reuse ? open(r->path,O_RDONLY|O_CLOEXEC) : -1;
@@ -264,7 +306,7 @@ static int wall_prepare(const struct desk_wall_request *r, const char *dir, uint
     if (!error && stage && file && !reuse) stage("wallpaper_file_read");
     struct desk_image image=reuse ? memory->source : (struct desk_image){0};
     wall_activity(w,"decode");
-    if (!error && file && !reuse && desk_image_decode(data,n,&image)) error=EINVAL;
+    if (!error && file && !reuse && desk_image_decode_wallpaper(data,n,r->width,decode_h,r->mode,&image)) error=EINVAL;
     free(data);
     if (!error && stage && file) stage(reuse ? "wallpaper_source_reused" : "wallpaper_decoded");
     wall_activity(w,"scale-blend");
@@ -278,15 +320,19 @@ static int wall_prepare(const struct desk_wall_request *r, const char *dir, uint
     if (!error && file && (stat(r->path,&after) || after.st_size!=s.st_size || after.st_mtime!=s.st_mtime)) error=EAGAIN;
     if (!reuse && !error && memory && image.pixels && (size_t)image.width*image.height*4<=WALL_SOURCE_BYTES) {
         memory->source=image; strcpy(memory->path,r->path); memory->size=s.st_size; memory->mtime=s.st_mtime;
+        memory->decode_w=r->width; memory->decode_h=decode_h; memory->decode_mode=r->mode;
     } else if (!reuse) desk_image_free(&image);
     if (error) { free(pixels); return error; }
     *out=pixels;
     wall_activity(w,"memory-store");
     memory_store(memory,name,pixels,bytes);
-    /* Optional persistence must never delay runtime publication or block the
-     * shell behind the volume lock. Keep seed generation on the explicit
-     * synchronous API; runtime reuse is bounded worker-owned memory. */
-    if (!w && dir && !make_directory(dir) && !join_path(path,sizeof(path),dir,name) && !write_atomic(path,pixels,bytes)) cache_promote(dir,name);
+    if (!w && dir) {
+        int e=make_directory(dir);
+        if (!e) e=join_path(path,sizeof(path),dir,name);
+        if (!e) e=write_atomic(path,pixels,bytes);
+        cache_record("write",name,e);
+        if (!e) cache_promote(dir,name);
+    }
     return 0;
 }
 /* f2-90: synchronous start-up read of the build-seeded native-format frame
@@ -302,14 +348,19 @@ int desk_wall_preload(const struct desk_wall_request *r, const char *dir, uint32
     int file=r->path[0]=='/';
     if (!file && strcmp(r->path,"none") && strcmp(r->path,"ciuki") && strncmp(r->path,"builtin:",8)) return EINVAL;
     struct stat s={0};
-    if (file && (stat(r->path,&s) || !S_ISREG(s.st_mode) || s.st_size<=0 || s.st_size>DESK_IMAGE_FILE_MAX)) return ENOENT;
+    if (file && stat(r->path,&s)) { int e=errno; cache_record("preload-source-stat","none",e); return e; }
+    if (file && (!S_ISREG(s.st_mode) || s.st_size<=0 || s.st_size>DESK_IMAGE_FILE_MAX)) {
+        cache_record("preload-source-format","none",EFBIG); return EFBIG;
+    }
     char name[DESK_WALL_NAME_MAX], path[512];
     desk_wall_cache_name(name,r,(uint64_t)s.st_size,(int64_t)s.st_mtime);
+    cache_identity(name,r,&s);
     if (join_path(path,sizeof(path),dir,name)) return ENAMETOOLONG;
     size_t bytes=(size_t)r->width*r->height*4;
-    int fd=open(path,O_RDONLY|O_CLOEXEC); if (fd<0) return errno;
+    int fd=open(path,O_RDONLY|O_CLOEXEC); if (fd<0) { int e=errno; cache_record("preload-open",name,e); return e; }
     struct stat f;
-    if (fstat(fd,&f) || !S_ISREG(f.st_mode) || f.st_size!=(int64_t)bytes) { close(fd); return EINVAL; }
+    int invalid=fstat(fd,&f) ? errno : !S_ISREG(f.st_mode) || f.st_size!=(int64_t)bytes ? EINVAL : 0;
+    if (invalid) { close(fd); cache_record("preload-format",name,invalid); return invalid; }
     uint32_t *pixels=malloc(bytes); if (!pixels) { close(fd); return ENOMEM; }
     size_t done=0; int error=0;
     while (done<bytes) {
@@ -320,7 +371,7 @@ int desk_wall_preload(const struct desk_wall_request *r, const char *dir, uint32
         done+=(size_t)n;
     }
     close(fd);
-    if (error) { free(pixels); return error; }
+    if (error) { free(pixels); cache_record("preload-read",name,error); return error; }
     *out=pixels;
     if (stage) stage("wallpaper_cache_read");
     return 0;
@@ -343,16 +394,39 @@ static void *wall_worker(void *arg)
         struct timespec begin,end; clock_gettime(CLOCK_MONOTONIC,&begin);
         int error=wall_prepare(&r,w->cache_dir,&pixels,&hit,w->stage,w->memory,w);
         clock_gettime(CLOCK_MONOTONIC,&end);
+        /* The UI may free its frame as soon as notified. Retain a separate
+         * bounded copy for persistence, then do every write after publication. */
+        size_t bytes=(size_t)r.width*r.height*4;
+        uint32_t *save=!error && !hit && w->cache_dir ? malloc(bytes) : NULL;
+        if (save) memcpy(save,pixels,bytes);
+        int published=0;
         wall_activity(w,"publish-lock"); pthread_mutex_lock(&w->lock); w->busy=0;
         uint32_t *old=w->pixels;
         w->pixels=NULL;
         if (!w->stopping && serial==w->serial) {
-            w->pixels=pixels; pixels=NULL; w->ready=1; w->completed_serial=serial; w->error=error; w->cache_hit=hit;
+            published=1; w->pixels=pixels; pixels=NULL; w->ready=1; w->completed_serial=serial; w->error=error; w->cache_hit=hit;
             w->prepare_ns=(uint64_t)(end.tv_sec-begin.tv_sec)*1000000000ull+end.tv_nsec-begin.tv_nsec;
         }
         pthread_mutex_unlock(&w->lock);
         if (w->notify) w->notify(w->notify_ctx);
         wall_activity(w,"release-frame"); free(old); free(pixels);
+        if (published && !error && w->cache_dir) {
+            char name[DESK_WALL_NAME_MAX],path[512];
+            int e=0;
+            /* A source changed after publication must never create a frame
+             * named with the newer source's metadata. wall_prepare saved the
+             * exact identity used to render, including builtins. */
+            snprintf(name,sizeof(name),"%s",w->prepared_key);
+            wall_activity(w,"cache-persist");
+            if (save) {
+                e=make_directory(w->cache_dir);
+                if (!e) e=join_path(path,sizeof(path),w->cache_dir,name);
+                if (!e) e=write_atomic(path,save,bytes);
+                cache_record("write",name,e);
+            } else if (!hit) { e=ENOMEM; cache_record("write",name,e); }
+            if (!e) cache_promote(w->cache_dir,name);
+        }
+        free(save);
         wall_activity(w,"mailbox-lock"); pthread_mutex_lock(&w->lock);
     }
     pthread_mutex_unlock(&w->lock); return NULL;

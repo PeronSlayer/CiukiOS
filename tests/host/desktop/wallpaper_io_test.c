@@ -33,6 +33,7 @@ ssize_t __wrap_read(int fd, void *data, size_t n)
 }
 ssize_t __wrap_write(int fd, const void *data, size_t n)
 {
+    if (fd==STDERR_FILENO) return __real_write(fd,data,n);
     assert(n<=65536);
     full_writes+=n==65536;
     if (!write_calls++) { errno=EINTR; return -1; }

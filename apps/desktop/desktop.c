@@ -1409,6 +1409,7 @@ static char settings_directory_notice[USERS_PATH];
 static int theme_read_pending;
 static struct desk_wall_worker wallpaper_worker;
 static int wallpaper_worker_started, wallpaper_worker_failed;
+static char wallpaper_cache_directory[512];
 static struct desk_wall_request wallpaper_request;
 static unsigned wallpaper_serial;
 /* fx-b2acc: an icon lookup the UI was refused (the cache's lock was held)
@@ -2592,7 +2593,9 @@ static void wallpaper_preload(struct desktop *d)
     if (!d->shell || d->sh.gate || !d->sh.wallpaper_pending || wallpaper_worker_failed) return;
     uint32_t *pixels=NULL;
     uint64_t preload_begin=monotonic();
-    int preload_error=desk_wall_preload(&wallpaper_request,DESK_WALL_CACHE,&pixels,startup_stage);
+    const char *runtime=desk_wall_runtime_cache(wallpaper_cache_directory);
+    int preload_error=runtime ? desk_wall_preload(&wallpaper_request,runtime,&pixels,startup_stage) : ENOENT;
+    if (preload_error) preload_error=desk_wall_preload(&wallpaper_request,DESK_WALL_CACHE,&pixels,startup_stage);
     wallpaper_record(d,!preload_error && pixels ? "preload" : "miss",monotonic()-preload_begin,!preload_error && pixels,preload_error);
     if (preload_error || !pixels) return;
     if (d->scanout_valid) { free(pixels); return; }
@@ -2609,7 +2612,7 @@ static void wallpaper_preload(struct desktop *d)
 static void wallpaper_worker_prepare(struct desktop *d)
 {
     if (!d->shell || d->sh.gate || wallpaper_worker_started || wallpaper_worker_failed) return;
-    int e=desk_wall_worker_start(&wallpaper_worker,DESK_WALL_CACHE,startup_stage);
+    int e=desk_wall_worker_start(&wallpaper_worker,desk_wall_runtime_cache(wallpaper_cache_directory),startup_stage);
     if (e) { wallpaper_worker_failed=1; desk_shell_notify_error(d,_("The wallpaper cannot be shown"),e); return; }
     wallpaper_worker.notify=d->wake; wallpaper_worker.notify_ctx=d->wake_ctx;
     wallpaper_worker_started=1;
@@ -2620,7 +2623,7 @@ static void wallpaper_poll(struct desktop *d)
     wallpaper_update(d);
     if (!d->sh.wallpaper_pending) return;
     if (!wallpaper_worker_started && !wallpaper_worker_failed) {
-        int e=desk_wall_worker_start(&wallpaper_worker,DESK_WALL_CACHE,startup_stage);
+        int e=desk_wall_worker_start(&wallpaper_worker,desk_wall_runtime_cache(wallpaper_cache_directory),startup_stage);
         if (e) {
             wallpaper_worker_failed=1; d->sh.wallpaper_pending=0;
             desk_shell_notify_error(d,_("The wallpaper cannot be shown"),e); return;

@@ -163,6 +163,8 @@ mouse adaptation's exact upstream file and authors are in its notice above.
 | ALSA Trident trident_main.c | Linux v6.12 | GPL-2.0-or-later | `docs/licenses/f1-120-alsa-NOTICES.txt` | image |
 | ALSA ALi ali5451.c | Linux v6.12 | GPL-2.0-or-later | `docs/licenses/f1-120-alsa-NOTICES.txt` | image |
 | Linux ALi PCI IRQ readback | Linux v6.12 | GPL-2.0 | `docs/licenses/f1-120-alsa-NOTICES.txt` | image |
+| IJG wallpaper decoder | 9f | IJG | `third_party/ijg-wallpaper/README` | image |
+| Wallpaper zlib inflate | 1.3.1 | zlib | `third_party/zlib-wallpaper/LICENSE` | image |
 | stb_image | 2.30 | MIT or Public Domain | `third_party/stb/LICENSE` | image |
 | Linux EMU10K1/Audigy/P16V/EMU10K1X | Linux v6.12 | GPL-2.0-or-later | `third_party/linux-emu10k1/NOTICE.txt` | image |
 | stb_vorbis and dr_libs | pinned | MIT or Unlicense | `third_party/audio/README.md` | image |

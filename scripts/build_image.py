@@ -73,6 +73,12 @@ def wallpaper_cache_payloads(out=None):
     units = ("render_wallpaper.c", "wallpaper_io.c", "wallpaper.c", "image.c", "settings.c", "theme.c")
     inputs = {"sources": {name: sha256(ROOT / "apps/desktop" / name) for name in (*units, "wallpaper_io.h", "wallpaper.h", "settings.h", "theme.h", "ui_fonts.h", "desktop.h", "start-orb.h", "shell.h", "credits.inc", "protocol.h")},
               "stb_sha256": sha256(ROOT / "third_party/stb/stb_image.h"),
+              "wallpaper_decoders": {str(p.relative_to(ROOT)): sha256(p) for p in
+                  sorted([ROOT / "apps/desktop/image_jpeg.inc", ROOT / "apps/desktop/image_png.inc",
+                          ROOT / "apps/desktop/personal_dir.h", ROOT / "apps/desktop/profile_path.h",
+                          ROOT / "sdk/private/machine_folders.h",
+                          *(ROOT / "third_party/ijg-wallpaper").glob("*.[ch]"),
+                          *(ROOT / "third_party/zlib-wallpaper").glob("*.[ch]")])},
               "source_sha256": sha256(source), "source_size": source.stat().st_size}
     manifest = out / "manifest.json"
     try:
@@ -114,6 +120,12 @@ def wallpaper_thumbnail_payloads(out=None):
     inputs = {"sources": {name: sha256(ROOT / "apps/desktop" / name) for name in
                          (*units, "wallpaper_io.h", "wallpaper.h", "settings.h", "theme.h", "ui_fonts.h", "desktop.h", "start-orb.h", "shell.h", "protocol.h")},
               "stb_sha256": sha256(ROOT / "third_party/stb/stb_image.h"),
+              "wallpaper_decoders": {str(p.relative_to(ROOT)): sha256(p) for p in
+                  sorted([ROOT / "apps/desktop/image_jpeg.inc", ROOT / "apps/desktop/image_png.inc",
+                          ROOT / "apps/desktop/personal_dir.h", ROOT / "apps/desktop/profile_path.h",
+                          ROOT / "sdk/private/machine_folders.h",
+                          *(ROOT / "third_party/ijg-wallpaper").glob("*.[ch]"),
+                          *(ROOT / "third_party/zlib-wallpaper").glob("*.[ch]")])},
               "wallpapers": {name: sha256(ROOT / "assets/wallpapers/ciuki" / name) for name in WALLPAPERS},
               "format": "XRGB8888 little-endian B,G,R,0", "width": 192, "height": 144}
     names = {Path(name).stem + "-192x144.raw" for name in WALLPAPERS}
@@ -305,6 +317,10 @@ def desktop_license_payloads(nouveau61_link=None):
     scripts/build_kernel.py; tests pass the other value)."""
     sources = {f"/system/licenses/{name}": ROOT / "third_party/stb/LICENSE"
                for name in ("stb_image.txt", "stb_image_write.txt", "stb_vorbis.txt")}
+    sources["/system/licenses/Wallpaper-IJG.txt"] = ROOT / "third_party/ijg-wallpaper/README"
+    sources["/system/licenses/Wallpaper-IJG-UPSTREAM.md"] = ROOT / "third_party/ijg-wallpaper/UPSTREAM.md"
+    sources["/system/licenses/Wallpaper-zlib.txt"] = ROOT / "third_party/zlib-wallpaper/LICENSE"
+    sources["/system/licenses/Wallpaper-zlib-UPSTREAM.md"] = ROOT / "third_party/zlib-wallpaper/UPSTREAM.md"
     # Retained binary inputs reconciled by fx-audiomore's integration inventory.
     for name, source in (
         ("Forcedeth-NOTICE.txt", "linux-forcedeth/README.md"),
