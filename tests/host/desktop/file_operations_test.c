@@ -767,6 +767,22 @@ static __attribute__((noinline)) void run_resolver_tests(void)
     }
     assert(!desk_run_resolve(&fake_vfs,"  C:\\work\\game  ",run_env,NULL,r) && !strcmp(r->target,"/work/game.exe"));
     assert(!desk_run_resolve(&fake_vfs,"HTTPS://example.com/ciuki",run_env,NULL,r) && !strcmp(r->target,"/Programs/netsurf"));
+    /* fx-stockapps: Run finds the Windows-path launcher without an explicit
+     * suffix and preserves the document argument for its CreateProcess. */
+    assert(fake_create("/WINDOWS",FM_DIR)>=0);
+    int note=fake_file("/WINDOWS/notepad.exe",4,0);memcpy(fake_nodes[note].data,"MZ\0\0",4);
+    int write=fake_file("/WINDOWS/write.exe",4,0);memcpy(fake_nodes[write].data,"MZ\0\0",4);
+    assert(!desk_run_resolve(&fake_vfs,"notepad readme.txt",run_env,NULL,r));
+    assert(!strcmp(r->target,"/WINDOWS/notepad.exe") && !strcmp(r->arguments,"readme.txt"));
+    struct desk_launch_record readme={.show=1};
+    strcpy(readme.label,"Read Me");strcpy(readme.target,"C:\\WINDOWS\\write.exe");
+    strcpy(readme.arguments,"\"c:\\Team17\\Worms Armageddon\\readme.rtf\"");
+    int shortcut=fake_file("/work/Read Me.lnk",DESK_LINK_BYTES,0);
+    fake_nodes[shortcut].meta.size=desk_link_encode(&readme,fake_nodes[shortcut].data,FAKE_DATA);
+    assert(fake_nodes[shortcut].meta.size);
+    assert(!desk_run_resolve(&fake_vfs,"\"C:\\work\\Read Me.lnk\"",run_env,NULL,r));
+    assert(!strcmp(r->target,"/WINDOWS/write.exe") && !strcmp(r->arguments,readme.arguments));
+    puts("PASS fx-stockapps Run notepad readme.txt and Worms CIUKLNK3 Read Me launch resolution");
     assert(desk_run_resolve(&fake_vfs,"missing",run_env,NULL,r)==-ENOENT);
     assert(desk_run_resolve(&fake_vfs,"%unknown%/missing",run_env,NULL,r)==-ENOENT);
     assert(desk_run_resolve(&fake_vfs,"\"unfinished",run_env,NULL,r)==-EINVAL);

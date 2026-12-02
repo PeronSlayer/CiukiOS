@@ -878,6 +878,7 @@ static int loader_open(void *cwd,const char *path,struct ciuki_file *out){
         {*out=(struct ciuki_file){pe_data,sizeof(pe_data),pe_read,0};return 0;}
     /* fx-inst-engines: a native program (ELF, no extension); no ".exe" twin. */
     if(!strcmp(path,"/Programs/ciuknote")){*out=fixture_file();return 0;}
+    if(!strcmp(path,"/Programs/wordpad")){*out=fixture_file();return 0;}   /* fx-stockapps WRITE.EXE child */
     if(!strcmp(path,"/Programs/ciuknote.exe"))return -ENOENT;
     /* fx-dosfromwin: the DOS agent (a PE), a batch file found by
      * CreateProcess, and no native COMMAND.COM anywhere on the search path. */
@@ -1290,6 +1291,26 @@ static void test_advpack_process_flags(struct proc_thread *parent)
         proc_discard(child);
         native_path_drive=false;
         puts("PASS fx-inst-engines CreateProcess: a native program by its own name, argv split by the C runtime rules, drive paths native");
+    }
+    /* fx-stockapps: WRITE.EXE's native child gets the exact Worms-style
+     * document as one UTF-8 native argv entry, without the launcher name. */
+    {
+        const char image[]="/Programs/wordpad";
+        const char line[]="\"/Programs/wordpad\" \"c:\\Team17\\Worms Armageddon\\readme.rtf\"";
+        const char expected[]="/Programs/wordpad\0/Team17/Worms Armageddon/readme.rtf\0A=B";
+        CHECK(!ua_write(parent->process->memory,scratch.address+1024,image,sizeof(image)));
+        CHECK(!ua_write(parent->process->memory,scratch.address+1280,line,sizeof(line)));
+        native_path_drive=true;
+        struct ciuki_w32_spawn_args a={.image=scratch.address+1024,.command=scratch.address+1280,
+            .environment=scratch.address+512,.environment_bytes=sizeof(env),.handle_flags=W32_SPAWN_EXPLICIT_IMAGE};
+        CHECK(!w32_process_call(parent,&a) && !a.error);
+        struct process *child=proc_find(a.pid);CHECK(child && child->personality!=PROC_WIN32);
+        char got[sizeof(expected)];
+        CHECK(!ua_read(child->memory,got,CIUKI_MAIN_STACK_LIMIT-sizeof(expected),sizeof(expected)));
+        CHECK(!memcmp(got,expected,sizeof(expected)));
+        CHECK(!w32_handle_close(parent->process,a.process_handle) && !w32_handle_close(parent->process,a.thread_handle));
+        proc_discard(child);native_path_drive=false;
+        puts("PASS fx-stockapps WRITE child: explicit native WordPad, quoted Worms RTF path in argv");
     }
     /* fx-dosfromwin: CreateProcess of a batch file and of the command
      * interpreter (no native COMMAND.COM: the DOS session's own, through the

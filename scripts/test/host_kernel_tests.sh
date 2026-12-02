@@ -1562,6 +1562,8 @@ python3 -B -m unittest discover -s "$root/tests/host/security" -p test_identity_
 # F5 personality mechanisms, fixture parity and core selector wiring.
 python3 -B -m unittest discover -s "$root/tests/host/win32" -p test_kernel_core.py
 python3 -B -m unittest discover -s "$root/tests/host/win32" -p test_registry.py
+# fx-stockapps: authored Windows-path launchers, App Paths and Read Me icons (H0 only).
+nice -n 19 python3 -B -m unittest discover -s "$root/tests/host/win32" -p test_stockapps.py
 python3 -B -m unittest discover -s "$root/tests/host/proc" -p test_w32srv.py
 
 # F0-46: instrument executed production IRQ and deferred paths.
