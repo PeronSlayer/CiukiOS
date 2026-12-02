@@ -600,12 +600,18 @@ static HDC acquire(HWND h, DWORD flags, const struct u32_region *paint) {
   }
   RECT exclude[U32_WINDOWS];
   UINT n = 0;
+  BOOL lease_peer=!clip_owner->parent && !clip_owner->lease_wanted && !clip_owner->lease_cds &&
+                  !clip_owner->lease.active && u32_display_leased() &&
+                  clip_owner->handle==GetForegroundWindow();
   for (UINT i = 0; i < U32_WINDOWS; i++) {
     struct u32_window *q = &u32_windows[i];
     if (!q->handle || !IsWindowVisible(q->handle))
       continue;
     if (q->exstyle & 0x20u /* WS_EX_TRANSPARENT */)
       continue;
+    /* DESKTOP raises the foreground GDI peer above the retained drawable.
+     * Its local TOPMOST bit must not clip all of the console's DC away. */
+    if (lease_peer && !q->parent && (q->lease_wanted || q->lease_cds || q->lease.active)) continue;
     if (((flags & 0x8) && q->parent == h) ||
         (((flags & 0x10) || (parent_clip && (parent_clip->style & WS_CLIPSIBLINGS))) &&
          q->parent == clip_owner->parent && q->z > clip_owner->z)) {

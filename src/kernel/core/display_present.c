@@ -36,10 +36,11 @@ static bool present_client(struct process *desktop, uint32_t pid)
  * fx-5 follow-up: the presenter lives in drivers/fbdev.c, so the lease is an
  * outer level rather than an address that only the link order puts below it. */
 static struct kmutex lease_lock = KMUTEX_CLASS("display.lease", KMUTEX_LEVEL_OUTER);
-static bool active, transfer;
+static bool active, transfer, composing; /* held mode, desktop presentation authority */
 /* Invalid presentation and unfinished desktop restoration are separate states.
  * Keep the tuple across a failed restore; a retry must never become EACCES. */
 static bool restore_pending;
+#pragma weak grants_display_busy
 static unsigned restore_attempts;
 static bool restore_transient(int error)
 {
@@ -94,6 +95,7 @@ static int palette_result=1; /* last DAC load result of this lease (1: none) */
  * CPU frames show the same ramp once. gamma_result: the last hardware load
  * result of this lease (1: none), for one record per outcome. */
 static bool gamma_hw;
+static uint8_t gamma_dac[1024]; /* last successfully installed hardware ramp */
 static int gamma_result=1;
 extern int biosvm_video_palette(unsigned, unsigned, const uint8_t *) __attribute__((weak));
 extern unsigned biosvm_video_dac_bits(void) __attribute__((weak));
@@ -559,7 +561,7 @@ static bool dac_retrace_ready(void)
 static bool dac_lease_live(uint32_t lease_token)
 {
     const struct fb_device *f=fbdev_get();
-    return token==lease_token && active && !transfer && f->present && f->generation==fb_generation;
+    return token==lease_token && active && !transfer && !composing && f->present && f->generation==fb_generation;
 }
 /* Lease lock not held, the caller owns the loader of LEASE_TOKEN and passes
  * a copy of the lease's retrace timing (updated here when a retrace is
@@ -711,7 +713,7 @@ static void dac_fallback(void)
     kmutex_lock(&lease_lock);
     uint32_t key=token;
     if (active && dac_deferred && dac_dirty_first>=dac_dirty_end) dac_deferred=false;
-    if (active && !transfer && dac_deferred && !frame_running && !dac_loading && g_ticks-dac_deferred_at>=DAC_DEFER_MS &&
+    if (active && !transfer && !composing && dac_deferred && !frame_running && !dac_loading && g_ticks-dac_deferred_at>=DAC_DEFER_MS &&
         dac_fail_streak<DAC_FAIL_MAX) {
         dac_loading=true;
         struct dac_outcome o;
@@ -781,7 +783,7 @@ static void flip_stop(const char *why)
 bool display_present_active(void) { return active || transfer || restore_pending; }
 /* fx-dinputdirect: the routed mouse input (proc/lease_input.c) belongs to the
  * holder of the active lease only; a single-word read of the current tuple. */
-bool display_present_holder(uint32_t pid) { return pid && active && !transfer && holder==pid; }
+bool display_present_holder(uint32_t pid) { return pid && active && !transfer && !composing && holder==pid; }
 /* fx-gamecursor: the system pointer over a leased screen (f5-presenter-display.md
  * "Lease pointer"). Windows 98 keeps the display driver's cursor over an
  * exclusive DirectDraw primary while the program's ShowCursor count is >= 0
@@ -797,7 +799,7 @@ bool display_present_holder(uint32_t pid) { return pid && active && !transfer &&
 bool display_present_cursor_admit(uint32_t desktop, uint32_t generation)
 {
     kmutex_lock(&lease_lock);
-    bool ok=desktop && generation && active && !transfer && desktop==desktop_pid && generation==fb_generation;
+    bool ok=desktop && generation && active && !transfer && !composing && desktop==desktop_pid && generation==fb_generation;
     kmutex_unlock(&lease_lock);
     return ok;
 }
@@ -816,12 +818,20 @@ static bool owner_live(uint32_t pid)
     struct process *p=proc_find(pid);
     return p && p->state==PROC_LIVE;
 }
-static bool valid(struct process *p, const struct ciuki_w32_display_args *a)
+static bool valid_tuple(struct process *p, const struct ciuki_w32_display_args *a)
 {
-    return active && !transfer && p && p->state==PROC_LIVE && p->pid==holder &&
+    return active && p && p->state==PROC_LIVE && p->pid==holder &&
         a->token==token && a->generation==fb_generation && owner_live(desktop_pid) &&
         grants_display_owner(proc_find(desktop_pid)) &&
         fbdev_get()->present && fbdev_get()->generation==fb_generation;
+}
+static bool valid(struct process *p, const struct ciuki_w32_display_args *a)
+{
+    return !transfer && !composing && valid_tuple(p,a);
+}
+static int admission(struct process *p, const struct ciuki_w32_display_args *a)
+{
+    return !valid_tuple(p,a) ? -EACCES : transfer || composing ? -EAGAIN : 0;
 }
 #include <ciuki/display_addin.h>
 #pragma weak display_addin_display_event   /* fx-integfix6 (DM12): 3D add-in boards */
@@ -844,6 +854,7 @@ static int revoke(uint32_t expected_token, uint32_t expected_generation, uint32_
     /* fx-dinputdirect: input returns to the desktop with the lease, at once. */
     if (lease_input_disarm) lease_input_disarm("revoke");
     if (lease_perf_end) lease_perf_end(token);
+    bool drain_desktop=composing;
     bool fallback=restore_attempts>=3;
     if (restore_attempts<3) restore_attempts++;
     uint32_t pid=desktop_pid, key=token;
@@ -851,6 +862,24 @@ static int revoke(uint32_t expected_token, uint32_t expected_generation, uint32_
     struct present_record summary=record;
     uint32_t dac_total=dac_loads; int dac_result=palette_result;
     kmutex_unlock(&lease_lock);
+    if (drain_desktop) {
+        /* Composition admitted desktop frames in the held mode. Drain them
+         * before the ordinary restore transaction touches scanout. */
+        /* Once the old USER grant is concealed/reaped, it cannot admit new
+         * work. Only its already admitted frames must finish; suspending
+         * an inactive grant would otherwise retry EBUSY forever. */
+        bool owned=grants_display_owner(proc_find(pid));
+        int drain=owned ? grants_display_suspend(true) :
+            grants_display_busy && grants_display_busy() ? -EBUSY : 0;
+        kmutex_lock(&lease_lock);
+        if (drain) {
+            transfer=false;
+            kmutex_unlock(&lease_lock);
+            return drain;
+        }
+        composing=false;
+        kmutex_unlock(&lease_lock);
+    }
     /* fx-wormsflick round 2: a DAC loader in flight ends before the mode
      * changes (it sees the lease invalid and loads nothing). */
     if (retiring) {
@@ -930,7 +959,7 @@ static int revoke(uint32_t expected_token, uint32_t expected_generation, uint32_
         attempts=++orphan_attempts; orphan_ms=g_ticks-orphan_since;
     }
     if (!e) {
-        retired_holder=holder; holder=desktop_pid=0; restore_pending=false;
+        composing=false; retired_holder=holder; holder=desktop_pid=0; restore_pending=false;
         orphan_since=0; orphan_attempts=0;
     } else {
         restore_retry_after=deadline_after_ms(orphan ? (attempts>=ORPHAN_ATTEMPTS ? ORPHAN_SLOW_MS : 1000u) :
@@ -1007,7 +1036,7 @@ void display_present_poll(void)
         (active && (!owner_live(holder) || !owner_live(desktop_pid) ||
         !grants_display_owner(proc_find(desktop_pid)) ||
         !present_client(proc_find(desktop_pid),holder) ||
-        (awaiting_first_frame && deadline_passed(first_frame_deadline))));
+        (!composing && awaiting_first_frame && deadline_passed(first_frame_deadline))));
     if (!active && !restore_pending) attention_revoke=false;
     kmutex_unlock(&lease_lock);
     if (attention) klog("[display] present_lease=attention holder=%u active=%d restore_pending=%d",pid,(int)was_active,(int)was_pending);
@@ -1103,6 +1132,7 @@ static int grant(struct process *d, struct ciuki_w32_display_args *a)
         /* The mode transaction's system palette, which the fbdev index
          * encoding describes, is on the DAC until the first load. */
         for (unsigned i=0;i<256;++i) dac_shown[i]=f->bpp==8 ? capture_masked(f,i) : 0;
+        composing=false;
         active=true;
         if (lease_perf_begin) lease_perf_begin(holder,desktop_pid,token,fb_generation);
         a->token=token; a->generation=fb_generation; a->scale=scale; a->surface=leased;
@@ -1232,6 +1262,7 @@ static int frame(struct proc_thread *t, struct ciuki_w32_display_args *a, bool *
     struct process *p=t->process;
     unsigned damage[4]={0};
     kmutex_lock(&lease_lock);
+    if ((composing || transfer) && valid_tuple(p,a)) { kmutex_unlock(&lease_lock); return -EAGAIN; }
     if (!valid(p,a)) { kmutex_unlock(&lease_lock); return -EACCES; }
     if (frame_running) { record.cadence.busy++; kmutex_unlock(&lease_lock); return -EBUSY; }
     struct ciuki_present_surface s=layout;
@@ -1453,7 +1484,8 @@ int display_present_render3d(void *service, uint32_t pid,
     /* NULL pixels: the frame is GPU-resident; only the direct native path
      * may run, -EOPNOTSUPP asks the caller for the read-back CPU copy. */
     kmutex_lock(&lease_lock);
-    int e=!valid(p,&a) ? -EACCES : frame_running ? -EBUSY : 0;
+    int e=admission(p,&a);
+    if (!e && frame_running) e=-EBUSY;
     /* fx-hlplay round 4: a lease that presents through the 3D path keeps
      * its scanout at row 0 (the engine's buffers live in the offscreen
      * rows); a flip in progress ends first. */
@@ -1462,7 +1494,8 @@ int display_present_render3d(void *service, uint32_t pid,
     kmutex_unlock(&lease_lock);
     if (stop_flip) flip_stop("3d");
     kmutex_lock(&lease_lock);
-    if (!e) e=!valid(p,&a) ? -EACCES : frame_running ? -EBUSY : 0;
+    if (!e) e=admission(p,&a);
+    if (!e && frame_running) e=-EBUSY;
     struct ciuki_present_surface s=layout;
     struct fb_device f=*fbdev_get();
     unsigned n=scale;
@@ -1550,7 +1583,7 @@ bool display_present_drm_live(uint32_t pid,uint32_t t,uint32_t generation)
 {
     struct ciuki_w32_display_args a={.token=t,.generation=generation};
     kmutex_lock(&lease_lock);
-    bool live=valid(proc_find(pid),&a);
+    bool live=valid_tuple(proc_find(pid),&a);
     kmutex_unlock(&lease_lock); return live;
 }
 /* Static Mesa control shares the present lease and frame exclusion. The
@@ -1559,8 +1592,14 @@ int display_present_drm_control(void *opaque,uint32_t pid,struct ciuki_w32_rende
     void *data,uint32_t bytes,int (*dispatch)(void *,uint32_t,struct ciuki_w32_render3d_args *,void *,uint32_t,const struct fb_device *))
 {
     struct ciuki_w32_display_args lease={.token=r->token,.generation=r->generation};
+    bool lifecycle=r->kind==CIUKI_DRM_CLOSE || r->kind==CIUKI_DRM_OPEN;
     kmutex_lock(&lease_lock);
-    int e=!valid(proc_find(pid),&lease) ? -EACCES : frame_running ? -EBUSY : 0;
+    /* Opening/closing a retained context is not a scanout submission.
+     * Keep tuple authentication and frame/transfer exclusion while GDI owns
+     * presentation; Mesa must be able to release its private DRM client. */
+    int e=lifecycle && !transfer ?
+        (valid_tuple(proc_find(pid),&lease) ? 0 : -EACCES) : admission(proc_find(pid),&lease);
+    if (!e && frame_running) e=-EBUSY;
     struct fb_device fb=*fbdev_get();
     if(!e && (scale!=1 || layout.width!=r->width || layout.height!=r->height)) e=-EOPNOTSUPP;
     if(!e) frame_running=true;
@@ -1572,7 +1611,7 @@ int display_present_drm_control(void *opaque,uint32_t pid,struct ciuki_w32_rende
     e=dispatch(opaque,pid,r,data,bytes,&fb);
     if (excluded && fbdev_lease_cursor_include) fbdev_lease_cursor_include(lease.generation);
     kmutex_lock(&lease_lock);
-    if(!e && !valid(proc_find(pid),&lease)) e=-EACCES;
+    if(!e && (lifecycle ? transfer || !valid_tuple(proc_find(pid),&lease) : !valid(proc_find(pid),&lease))) e=-EACCES;
     bool first=false;
     struct method_record method={0}; bool method_log_now=false;
     if(!e && r->kind==CIUKI_DRM_PRESENT) {
@@ -1914,6 +1953,79 @@ int display_capture_system(struct process *p, uint32_t record)
     return e ? e : copy_to_user(record,&q,sizeof(q));
 }
 #pragma weak display_drawable_call
+/* Desktop RGB encoding uses the mode's identity colormap. Preserve the
+ * application's indexed palette/hardware ramp across composition too. */
+static int compose_colormap(bool pause)
+{
+    const struct fb_device *f=fbdev_get();
+    bool indexed=f->bpp==8;
+    if (!indexed && !gamma_hw) return 0;
+    uint8_t dac[1024];
+    for (unsigned i=0;i<256;i++) {
+        uint32_t v=indexed ? (pause ? capture_masked(f,i) : palette[i]) : i*0x010101u;
+        dac[i*4]=(uint8_t)(pause ? v : gamma.blue[v&255]>>8);
+        dac[i*4+1]=(uint8_t)(pause ? v>>8 : gamma.green[(v>>8)&255]>>8);
+        dac[i*4+2]=(uint8_t)(pause ? v>>16 : gamma.red[(v>>16)&255]>>8);
+        dac[i*4+3]=0;
+    }
+    if (!indexed && !pause) memcpy(dac,gamma_dac,sizeof(dac));
+    const char *path="none";
+    int e=indexed ? (display_present_palette ? display_present_palette(0,256,dac,&path) : -EOPNOTSUPP) :
+        (display_present_gamma ? display_present_gamma(dac,&path) : -EOPNOTSUPP);
+    if (!e && indexed) {
+        unsigned bits=display_present_dac_bits ? display_present_dac_bits() : 6;
+        kmutex_lock(&lease_lock);
+        for (unsigned i=0;i<256;i++) dac_shown[i]=dac_entry_shown(dac+i*4,bits);
+        if (!pause) { dac_dirty_first=256; dac_dirty_end=0; dac_deferred=false; }
+        kmutex_unlock(&lease_lock);
+    }
+    return e>0 ? -EIO : e;
+}
+/* Keep the mode and tuple, exchange only presentation authority. Refuse an
+ * in-flight frame/DAC operation and let the desktop retry; transfer excludes
+ * new lease work while the grant layer drains desktop work on resume. */
+static int compose(struct process *p, const struct ciuki_w32_display_args *a)
+{
+    kmutex_lock(&lease_lock);
+    int e=0;
+    if (p->pid!=supervisor_desktop_pid() || p->pid!=desktop_pid || !grants_display_owner(p)) e=-EPERM;
+    else if (!active || a->pid!=holder || a->token!=token || a->generation!=fb_generation) e=-EACCES;
+    else if (transfer || frame_running || dac_loading) e=-EBUSY;
+    else if (composing==!!a->first) { kmutex_unlock(&lease_lock); return 0; }
+    if (e) { kmutex_unlock(&lease_lock); return e; }
+    transfer=true;
+    kmutex_unlock(&lease_lock);
+    if (a->first) {
+        if (lease_input_disarm) lease_input_disarm("compose");
+        if (pointer_track_disarm) pointer_track_disarm();
+        fbdev_cursor_hide();
+        if (fbdev_lease_cursor_end) fbdev_lease_cursor_end(NULL);
+        flip_stop("compose");
+    }
+    if (a->first) {
+        e=compose_colormap(true);
+        if (!e) e=grants_display_suspend(false);
+    } else {
+        e=grants_display_suspend(true);
+        if (!e) {
+            e=compose_colormap(false);
+            if (e) (void)grants_display_suspend(false);
+        }
+    }
+    kmutex_lock(&lease_lock);
+    if (!e) {
+        composing=!!a->first;
+        if (!composing) {
+            first_frame_deadline=deadline_after_ms(10000);
+            next_frame=0;
+            whole_frame=true; /* the desktop overwrote the old direct frame */
+            if (fbdev_lease_cursor_begin) fbdev_lease_cursor_begin(fb_generation,lease_indexed(&layout,fbdev_get()));
+        }
+    }
+    transfer=false;
+    kmutex_unlock(&lease_lock);
+    return e;
+}
 uint32_t w32_display_call(struct proc_thread *t, struct ciuki_w32_display_args *a)
 {
     struct process *p=t->process;
@@ -1926,7 +2038,8 @@ uint32_t w32_display_call(struct proc_thread *t, struct ciuki_w32_display_args *
             e=a->token ? revoke(a->token,a->generation,a->pid) : -EACCES;
             if (e>0) e=0;
         }
-    } else if (a->action==W32_DISPLAY_DRAWABLE) {
+    } else if (a->action==W32_DISPLAY_COMPOSE) e=compose(p,a);
+    else if (a->action==W32_DISPLAY_DRAWABLE) {
         /* fx-glwindow: the desktop publishes a client's GPU window region;
          * the client must be its connected peer (as for a lease grant). A
          * destroy needs no live peer: the client may already be gone. */
@@ -1947,7 +2060,7 @@ uint32_t w32_display_call(struct proc_thread *t, struct ciuki_w32_display_args *
         unsigned bytes=a->action==W32_DISPLAY_GAMMA ? sizeof(gamma) : a->count*4;
         if (a->action==W32_DISPLAY_PALETTE && (!a->count || a->first>=256 || a->count>256-a->first)) e=-EINVAL;
         kmutex_lock(&lease_lock);
-        if (!e && !valid(p,a)) e=-EACCES;
+        if (!e) e=admission(p,a);
         kmutex_unlock(&lease_lock);
         struct frame_operation op={.memory=p->memory};
         t->cleanup=frame_cleanup; t->operation=&op;
@@ -1958,7 +2071,8 @@ uint32_t w32_display_call(struct proc_thread *t, struct ciuki_w32_display_args *
         if (!e && !(op.page=pmm_alloc())) e=-ENOMEM;
         if (!e) e=copy_from_user(P2V(op.page),a->address,bytes);
         kmutex_lock(&lease_lock);
-        if (!e && (!valid(p,a) || frame_running)) e=frame_running ? -EBUSY : -EACCES;
+        if (!e) e=admission(p,a);
+        if (!e && frame_running) e=-EBUSY;
         bool indexed=false, loader=false, hardware=false, shown=false;
         uint8_t *dac=op.page ? (uint8_t *)P2V(op.page)+2048 : 0; /* B,G,R,0 x 256 after the user bytes */
         if (!e) {
@@ -2000,6 +2114,7 @@ uint32_t w32_display_call(struct proc_thread *t, struct ciuki_w32_display_args *
         }
         uint32_t lease_token=token;
         if (!e && hardware) {
+            frame_running=true; op.running=true; /* exclude pause until the CLUT load completes */
             const struct ciuki_present_gamma *ramp=P2V(op.page);
             for (unsigned i=0;i<256;i++) {
                 dac[i*4]=(uint8_t)(ramp->blue[i]>>8); dac[i*4+1]=(uint8_t)(ramp->green[i]>>8);
@@ -2011,11 +2126,14 @@ uint32_t w32_display_call(struct proc_thread *t, struct ciuki_w32_display_args *
             kmutex_lock(&lease_lock);
             if (token!=lease_token || !active) e=-EACCES; /* a later grant owns the colormap */
             else if (loaded) e=loaded<0 ? loaded : -EIO;
-            else if (!gamma_hw) {
-                /* The software ramp of earlier CPU frames gives way to the
-                 * colormap; the next frame is whole. */
-                for (unsigned i=0;i<256;i++) gamma.red[i]=gamma.green[i]=gamma.blue[i]=(uint16_t)(i*257);
-                gamma_hw=true; whole_frame=true;
+            else {
+                memcpy(gamma_dac,dac,sizeof(gamma_dac));
+                if (!gamma_hw) {
+                    /* The software ramp of earlier CPU frames gives way to
+                     * the colormap; the next frame is whole. */
+                    for (unsigned i=0;i<256;i++) gamma.red[i]=gamma.green[i]=gamma.blue[i]=(uint16_t)(i*257);
+                    gamma_hw=true; whole_frame=true;
+                }
             }
             if (token==lease_token && loaded!=gamma_result) {
                 gamma_result=loaded;

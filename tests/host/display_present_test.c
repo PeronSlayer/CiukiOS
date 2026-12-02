@@ -51,7 +51,7 @@ bool grants_display_owner(const struct process *p){return p==&desktop&&grant_ava
 bool w32_service_desktop_client(struct process *p,uint32_t pid){assert(pid!=native.pid);return p==&desktop&&pid==game.pid&&connected;}
 bool display_fullscreen_active(void){return false;}
 int display_worker_start(void){return 0;}
-void fbdev_cursor_hide(void){assert(suspended);}
+void fbdev_cursor_hide(void){assert(suspended || desktop_reaped || !grant_available);}
 void display_present_returned(void){returns++;}
 int display_set_for_present(struct process *p,uint16_t mode,bool delegated){
     assert(p==&desktop&&delegated);mode_calls++;
@@ -70,7 +70,8 @@ int display_recover_for_present(struct process *p,uint16_t mode)
 { recovery_calls++; return mode_fail_sticky ? -EBUSY : display_set_for_present(p,mode,true); }
 int display_recovery_query(struct ciuki_display_recovery *q)
 { q->state=CIUKI_DISPLAY_RECOVERY_NORMAL; return 0; }
-int grants_display_suspend(bool on){assert(!on||!suspended);suspended=on;return 0;}
+static unsigned suspend_busy;
+int grants_display_suspend(bool on){if(on && suspend_busy){suspend_busy--;return -EBUSY;}assert(!on||!suspended);suspended=on;return 0;}
 gen_t gen_alloc(void){return ++fresh;}
 static pthread_mutex_t host_mutex=PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t rendezvous=PTHREAD_MUTEX_INITIALIZER;
@@ -127,6 +128,14 @@ void klog_periodic(const char *fmt,...){(void)fmt;}
 static unsigned hw_gamma_calls;
 static int hw_gamma_result;
 static uint8_t hw_gamma_bgr0[1024];
+static uint8_t composed_palette[1024];
+int display_present_palette(unsigned first,unsigned count,const uint8_t *bgr0,const char **path)
+{
+    assert(suspended && first==0 && count==256);
+    memcpy(composed_palette,bgr0,sizeof(composed_palette));
+    if (path) *path="fixture-dac";
+    return 0;
+}
 int display_present_gamma(const uint8_t *bgr0,const char **path)
 {
     hw_gamma_calls++;memcpy(hw_gamma_bgr0,bgr0,sizeof(hw_gamma_bgr0));
@@ -165,6 +174,12 @@ static struct ciuki_w32_display_args grant_args(void){return (struct ciuki_w32_d
     .surface={320,200,320,64000,CIUKI_PRESENT_INDEX8}};}
 static struct ciuki_w32_display_args holder_args(const struct ciuki_w32_display_args *g,unsigned action){
     return (struct ciuki_w32_display_args){.action=action,.pid=3,.token=g->token,.generation=g->generation};
+}
+static void compose_at_pin(void)
+{
+    on_pin=NULL;
+    struct ciuki_w32_display_args q={.action=W32_DISPLAY_COMPOSE,.pid=holder,.token=token,.generation=fb_generation,.first=1};
+    w32_display_call(&dt,&q);assert(!q.error && composing);
 }
 static void revoke_now(void){
     on_pin=on_read=on_yield=on_sleep=NULL;
@@ -470,6 +485,84 @@ static void process_owner_exit_tests(void)
     game.status=native.status=0;game.fault_vector=native.fault_vector=0;
     puts("PASS fx-t23lease kernel owners: native/Win32 normal/kill/fault release, idempotent exit and another PID grants");
 }
+static void composition_tests(void)
+{
+    for (unsigned exit_path=0;exit_path<2;exit_path++) {
+        uint16_t old_mode=device.mode_id;
+        struct ciuki_w32_display_args a=grant_args(),q;
+        w32_display_call(&dt,&a);assert(!a.error && active && suspended);
+        unsigned modes=mode_calls;
+        q=holder_args(&a,W32_DISPLAY_COMPOSE);q.first=1;
+        assert(ciuki_w32_display_record_valid(&q));
+        q.first=2;assert(!ciuki_w32_display_record_valid(&q));q.first=1;
+        q.address=1;assert(!ciuki_w32_display_record_valid(&q));q.address=0;
+        w32_display_call(&gt,&q);assert(q.error==EPERM && !composing);
+        q=holder_args(&a,W32_DISPLAY_COMPOSE);q.first=1;q.token++;
+        w32_display_call(&dt,&q);assert(q.error==EACCES && !composing);
+        frame_running=true;q=holder_args(&a,W32_DISPLAY_COMPOSE);q.first=1;
+        w32_display_call(&dt,&q);assert(q.error==EBUSY && !composing);frame_running=false;
+        dac_loading=true;q=holder_args(&a,W32_DISPLAY_COMPOSE);q.first=1;
+        w32_display_call(&dt,&q);assert(q.error==EBUSY && !composing);dac_loading=false;
+        q=holder_args(&a,W32_DISPLAY_COMPOSE);q.first=1;w32_display_call(&dt,&q);
+        assert(!q.error && composing && active && !suspended && mode_calls==modes);
+        assert(!display_present_holder(game.pid) && !display_present_cursor_admit(desktop.pid,a.generation));
+        q=holder_args(&a,W32_DISPLAY_FRAME);w32_display_call(&gt,&q);
+        assert(q.error==EAGAIN && active); /* paused, still owns the tuple */
+        g_ticks+=11000;display_present_poll();assert(active); /* no first-frame expiry while composed */
+        suspend_busy=1;q=holder_args(&a,W32_DISPLAY_COMPOSE);w32_display_call(&dt,&q);
+        assert(q.error==EBUSY && composing && !suspended && active);
+        q=holder_args(&a,W32_DISPLAY_COMPOSE);w32_display_call(&dt,&q);
+        assert(!q.error && !composing && suspended && active && mode_calls==modes);
+        assert(display_present_holder(game.pid) && whole_frame && token==a.token && fb_generation==a.generation);
+        q=holder_args(&a,W32_DISPLAY_FRAME);w32_display_call(&gt,&q);assert(!q.error);
+        q=holder_args(&a,W32_DISPLAY_COMPOSE);q.first=1;w32_display_call(&dt,&q);assert(!q.error);
+        if (exit_path) {
+            game.state=PROC_STOPPING;display_present_process_exit(&game);game.state=PROC_LIVE;
+        } else {
+            suspend_busy=1;q=holder_args(&a,W32_DISPLAY_REVOKE);w32_display_call(&dt,&q);
+            assert(q.error==EBUSY && restore_pending && composing && !suspended && !transfer && device.mode_id==0x111);
+            q=holder_args(&a,W32_DISPLAY_REVOKE);w32_display_call(&dt,&q);assert(!q.error);
+        }
+        assert(!active && !composing && !suspended && device.mode_id==old_mode);complete();
+    }
+    puts("PASS fx-u13glerror presenter: authenticated/busy compose, paused frames, same-tuple resume, reset and process exit restore");
+    struct fb_device old=device;
+    for (unsigned indexed=0;indexed<2;indexed++) {
+        if (indexed) {
+            device.bpp=8;device.pitch=640;
+            device.red_size=3;device.red_pos=5;device.green_size=3;device.green_pos=2;device.blue_size=2;device.blue_pos=0;
+        }
+        struct ciuki_w32_display_args a=grant_args(),q;
+        w32_display_call(&dt,&a);assert(!a.error);
+        if (indexed) palette[17]=0x123456;
+        else {
+            struct ciuki_present_gamma *ramp=(void *)(user+65000);
+            for (unsigned i=0;i<256;i++) ramp->red[i]=ramp->green[i]=ramp->blue[i]=(uint16_t)((255-i)*257);
+            q=holder_args(&a,W32_DISPLAY_GAMMA);q.address=65000;q.first=W32_DISPLAY_GAMMA_HARDWARE;
+            w32_display_call(&gt,&q);assert(!q.error);
+        }
+        q=holder_args(&a,W32_DISPLAY_COMPOSE);q.first=1;w32_display_call(&dt,&q);assert(!q.error);
+        if (indexed) assert(dac_shown[17]==dac_entry_shown(composed_palette+17*4,6));
+        else assert(hw_gamma_bgr0[0]==0 && hw_gamma_bgr0[1020]==255);
+        assert(display_present_drm_live(game.pid,a.token,a.generation)); /* reap keeps the context */
+        q=holder_args(&a,W32_DISPLAY_COMPOSE);w32_display_call(&dt,&q);assert(!q.error);
+        if (indexed) assert(composed_palette[17*4]==0x56 && composed_palette[17*4+1]==0x34 && composed_palette[17*4+2]==0x12);
+        else assert(hw_gamma_bgr0[0]==255 && hw_gamma_bgr0[1020]==0);
+        assert(display_present_revoke_kernel()==1);complete();
+        device=old;
+    }
+    puts("PASS fx-u13glerror composition preserves indexed palette and hardware gamma; DRM context remains live");
+    struct ciuki_w32_display_args a=grant_args(),q;
+    w32_display_call(&dt,&a);assert(!a.error);
+    on_pin=compose_at_pin;
+    q=holder_args(&a,W32_DISPLAY_GAMMA);q.address=65000;q.first=W32_DISPLAY_GAMMA_HARDWARE;
+    w32_display_call(&gt,&q);assert(q.error==EAGAIN && composing && !pins && !allocations);
+    q=holder_args(&a,W32_DISPLAY_COMPOSE);q.first=1;w32_display_call(&dt,&q);assert(!q.error);
+    desktop_reaped=true;grant_available=false;display_present_poll();
+    assert(!active && !composing && !suspended && !restore_pending);
+    desktop_reaped=false;grant_available=true;
+    puts("PASS fx-u13glerror composed desktop death returns the orphaned mode without waiting on its inactive grant");
+}
 int main(void)
 {
     memset(user,1,sizeof(user));
@@ -634,6 +727,7 @@ int main(void)
     assert(display_present_revoke_kernel()==1);complete();
     puts("PASS fx-ddraw8: a faulted lease holder (process still live behind its crash dialog) loses the lease at the next poll");
     orphan_tests();
+    composition_tests();
     return 0;
 }
 #ifdef DESKTOP_ADAPTER_FIXTURE
@@ -662,4 +756,28 @@ void presenter_adapter_frame(void)
     struct ciuki_w32_display_args a={.action=W32_DISPLAY_FRAME,.token=token,.generation=fb_generation};
     w32_display_call(&gt,&a);assert(!a.error && !awaiting_first_frame);
 }
+#endif
+#ifdef MESA_PRESENT_FIXTURE
+/* Real WGL/Mesa uses this production lease controller; only mode/MMIO and
+ * process/user-memory services above are host seams. */
+void mesa_presenter_begin(uint32_t *out_token,uint32_t *out_generation)
+{
+    assert(!active); game.pid=10; game.state=PROC_LIVE;
+    device.generation=*out_generation;
+    struct ciuki_w32_display_args a={.action=W32_DISPLAY_GRANT,.pid=10,.mode=device.mode_id,.scale=1,
+        .surface={640,480,2560,sizeof(scanout),CIUKI_PRESENT_XRGB8888}};
+    w32_display_call(&dt,&a); assert(!a.error && active);
+    *out_token=a.token; *out_generation=a.generation;
+}
+void mesa_presenter_compose(int pause)
+{
+    struct ciuki_w32_display_args a={.action=W32_DISPLAY_COMPOSE,.pid=10,.token=token,
+        .generation=fb_generation,.first=(uint32_t)pause};
+    w32_display_call(&dt,&a); assert(!a.error && composing==!!pause);
+}
+int mesa_presenter_control(void *opaque,struct ciuki_w32_render3d_args *a,void *data,
+    int (*dispatch)(void *,uint32_t,struct ciuki_w32_render3d_args *,void *,uint32_t,const struct fb_device *))
+{ return display_present_drm_control(opaque,10,a,data,a->bytes,dispatch); }
+void mesa_presenter_end(void)
+{ assert(display_present_revoke_kernel()==1); complete(); }
 #endif

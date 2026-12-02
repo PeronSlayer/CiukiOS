@@ -4,6 +4,28 @@
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 extern void host_ddraw_glerror(uintptr_t hwnd, unsigned normal) __attribute__((weak));
 static UINT glerror_clicks;
+static UINT glerror_copies, glerror_clears;
+static HWND glerror_buffer;
+static void glerror_mouse(HWND console, HWND button) {
+  struct u32_window *w = u32_window(console);
+  RECT b;
+  CHECK(w && GetWindowRect(button, &b));
+  POINT origin = u32_surface_origin(w);
+  UINT motion[10] = {0, 0, 0, CIUKI_INPUT_MOTION, 0, 0, 0,
+                     (UINT)((b.left + b.right) / 2 - origin.x),
+                     (UINT)((b.top + b.bottom) / 2 - origin.y), 0};
+  UINT down[10] = {0, 0, 0, CIUKI_INPUT_BUTTON, 0, 0, 1, 1, 0, 0};
+  UINT up[10] = {0, 0, 0, CIUKI_INPUT_BUTTON, 0, 0, 1, 0, 0, 0};
+  event(w, DESK_MOTION, motion, 10);
+  event(w, DESK_BUTTON, down, 10);
+  event(w, DESK_BUTTON, up, 10);
+}
+static void glerror_pump(void) {
+  MSG message;
+  for (UINT n = 0; n < 1000 && PeekMessageA(&message, 0, 0, 0, 1); n++) {
+    TranslateMessage(&message); DispatchMessageA(&message);
+  }
+}
 static void glerror_activate(HWND h) {
   CHECK(SetForegroundWindow(h));
   /* The fixture transport answers ACTIVATE requests; the desktop's later
@@ -14,8 +36,20 @@ static void glerror_activate(HWND h) {
   CHECK(GetForegroundWindow() == h);
 }
 static LRESULT W32API glerror_console_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
+  if (m == WM_COMMAND && (wp & 0xffffu) == 1) {
+    glerror_copies++;
+    SendMessageA(glerror_buffer, 0x00b1 /* EM_SETSEL */, 0, (LPARAM)-1);
+    SendMessageA(glerror_buffer, 0x0301 /* WM_COPY */, 0, 0);
+    return 0;
+  }
+  if (m == WM_COMMAND && (wp & 0xffffu) == 3) {
+    glerror_clears++;
+    SetWindowTextA(glerror_buffer, "");
+    return 0;
+  }
   if (m == WM_COMMAND && (wp & 0xffffu) == 2) {
     glerror_clicks++;
+    PostQuitMessage(0); /* Sys_Error's GetMessage loop ends here */
     return 0;
   }
   return gm_proc(h, m, wp, lp);
@@ -32,7 +66,7 @@ static void test_glerror(void) {
   CHECK(RegisterClassA(&wc));
   /* Reset before destroy, destroy before reset, no borrow (partial GL init),
    * borrowed CDS tuple, and a drawable with its own depth-specific lease. */
-  for (UINT path = 0; path < 5; path++) {
+  for (UINT path = 0; path < 6; path++) {
     HWND console = CreateWindowExA(0, wc.lpszClassName, "Quake 3 Console", WS_CAPTION | WS_SYSMENU,
                                    215, 183, 541, 451, 0, 0, 0, 0);
     CHECK(console);
@@ -42,6 +76,13 @@ static void test_glerror(void) {
     HWND quit = CreateWindowExA(0, "Button", "Quit", WS_CHILD | WS_VISIBLE, 430, 390, 80, 24,
                                 console, (HMENU)(uintptr_t)2, 0, 0);
     CHECK(edit && quit);
+    glerror_buffer = CreateWindowExA(0, "Edit", "fixture error", WS_CHILD | WS_VISIBLE | 4 /* ES_MULTILINE */,
+                                    6, 40, 510, 300, console, (HMENU)(uintptr_t)100, 0, 0);
+    HWND copy = CreateWindowExA(0, "Button", "Copy", WS_CHILD | WS_VISIBLE, 250, 390, 80, 24,
+                                console, (HMENU)(uintptr_t)1, 0, 0);
+    HWND clear = CreateWindowExA(0, "Button", "Clear", WS_CHILD | WS_VISIBLE, 340, 390, 80, 24,
+                                 console, (HMENU)(uintptr_t)3, 0, 0);
+    CHECK(glerror_buffer && copy && clear);
     uint8_t dm[156];
     q3_devmode(dm, 156, 0x1c0000, 800, 600, 16);
     CHECK(ChangeDisplaySettingsA(dm, 4) == 0);
@@ -51,25 +92,42 @@ static void test_glerror(void) {
         carrier = u32_windows[i].handle;
     CHECK(carrier && carrier != console);
     HWND game = CreateWindowExA(WS_EX_TOPMOST, "USER fixture", "Quake 3: Arena",
-                                WS_POPUP | WS_VISIBLE | WS_SYSMENU, 0, 0, 800, 600, 0, 0, 0, 0);
+                                WS_POPUP | (path==5 ? 0 : WS_VISIBLE) | WS_SYSMENU, 0, 0, 800, 600, 0, 0, 0, 0);
     CHECK(game);
-    glerror_activate(game);
+    if (path!=5) glerror_activate(game);
+    UINT associations=sent_count(DESK_V3_LEASE);
     struct dd_lease l = {0};
-    if (path != 2) {
+    if (path != 2
+#ifdef U32_TEST_GL
+        && path != 5
+#endif
+       ) {
       CHECK(!w32_user_display_lease((uintptr_t)game, 800, 600, path == 4 ? 32 : 16, &l) && l.active);
     }
 #ifdef U32_TEST_GL
     extern void ui_gl_open_hl(DWORD, DWORD);
     HDC dc = 0;
-    if (!path) {
+    if (path != 2 && path != 3) {
       dc = GetDC(game);
       CHECK(dc);
-      ui_gl_open_hl(U32_PTR(dc), 16);
+      ui_gl_open_hl(U32_PTR(dc), path == 4 ? 32 : 16);
       CHECK(ui_gl_frame(U32_PTR(dc)));
-      ui_gl_close();
-      CHECK(ReleaseDC(game, dc));
+      if (path==5) { w32_user_display_poll((uintptr_t)game,&l); CHECK(l.active); }
+      if (path != 5) {
+        ui_gl_close();
+        CHECK(ReleaseDC(game, dc));
+      }
     }
 #endif
+    if (path==5) {
+      CHECK(!IsWindowVisible(game));
+      CHECK(sent_count(DESK_V3_LEASE)>associations);
+      BOOL borrowed=0;
+      for (UINT n=0;n<outgoing_count;n++)
+        if (outgoing[n].data[1]==DESK_V3_LEASE && desk_get32(outgoing[n].data+16)==DESK_V3_LEASE_BORROW &&
+            desk_get32(outgoing[n].data+8)==u32_window(game)->wire) borrowed=1;
+      CHECK(borrowed); /* the hidden WGL target was associated before any activation */
+    }
     /* A helper/child is not the last full-screen window. */
     HWND probe = CreateWindowExA(0, "STATIC", "", WS_POPUP, 0, 0, 1, 1, 0, 0, 0, 0);
     CHECK(probe && DestroyWindow(probe) && w32_user_display_mode(0));
@@ -89,11 +147,13 @@ static void test_glerror(void) {
       game = second; /* only the last drawable's destruction restores */
       CHECK(MoveWindow(game, 20, 20, 640, 480, 0));
     }
-    if (!path) CHECK(ChangeDisplaySettingsA(0, 0) == 0);
-    ShowWindow(game, 0);
-    CHECK(DestroyWindow(game));
-    CHECK(!w32_user_display_mode(0) && !IsWindow(carrier) && !u32_display_leased());
-    CHECK(ChangeDisplaySettingsA(0, 0) == 0); /* repeated reset is harmless */
+    if (path != 5) {
+      if (!path) CHECK(ChangeDisplaySettingsA(0, 0) == 0);
+      ShowWindow(game, 0);
+      CHECK(DestroyWindow(game));
+      CHECK(!w32_user_display_mode(0) && !IsWindow(carrier) && !u32_display_leased());
+      if (path == 1) CHECK(ChangeDisplaySettingsA(0, 0) == 0); /* destroy before reset */
+    } /* path 5: GLimp_Shutdown returned early; both windows survive */
     HWND text = CreateWindowExA(0, "STATIC", "User Interface is version 3, expected 4",
                                 WS_CHILD | WS_VISIBLE, 6, 5, 526, 30, console, 0, 0, 0);
     CHECK(text && DestroyWindow(edit));
@@ -101,18 +161,52 @@ static void test_glerror(void) {
     glerror_activate(console);
     InvalidateRect(console, 0, 1);
     gm_settle();
-    CHECK(IsWindowVisible(console) && GetForegroundWindow() == console && !u32_display_leased());
+    CHECK(IsWindowVisible(console) && GetForegroundWindow() == console);
+    if (path == 5) CHECK(IsWindow(game) && IsWindow(carrier) && w32_user_display_mode(0) && u32_display_leased());
+    else CHECK(!u32_display_leased());
     /* Its normal desktop surface is painted; it is no longer hidden behind
      * a live exclusive presenter. Input still dispatches in its message loop. */
     struct u32_window *w = u32_window(console);
     POINT o = u32_surface_origin(w);
     POINT c = u32_origin(w);
     const uint8_t *pixel = (const uint8_t *)w->surface.pixels +
-                           (c.y - o.y + 100) * w->surface.pitch + (c.x - o.x + 100) * 4;
+                           (c.y - o.y + 35) * w->surface.pitch + (c.x - o.x + 100) * 4;
+    if ((w32_u32(pixel)&0xffffffu)!=0x123456)
+      fprintf(stderr,"glerror path=%u pixel=%06x format=%u pitch=%u root=%u foreground=%u\n",
+              path,w32_u32(pixel)&0xffffffu,w->surface.format,w->surface.pitch,U32_PTR(w->handle),U32_PTR(GetForegroundWindow()));
     CHECK((w32_u32(pixel) & 0xffffffu) == 0x123456);
     UINT clicks = glerror_clicks;
-    SendMessageA(quit, 0x00f5 /* BM_CLICK */, 0, 0);
+    UINT copies = glerror_copies, clears = glerror_clears;
+    glerror_mouse(console, copy); glerror_pump();
+    CHECK(glerror_copies == copies + 1);
+    CHECK(OpenClipboard(console));
+    HANDLE copied = GetClipboardData(1 /* CF_TEXT */);
+    CHECK(copied && !strcmp(GlobalLock(copied), "fixture error"));
+    GlobalUnlock(copied); CHECK(CloseClipboard());
+    glerror_mouse(console, clear); glerror_pump();
+    CHECK(glerror_clears == clears + 1 && !GetWindowTextLengthA(glerror_buffer));
+    if (path & 1) {
+      CHECK(SetFocus(quit) || GetFocus() == quit);
+      g12_input_event(w, CIUKI_INPUT_KEY, 0x39, 1); /* real Space down/up */
+      g12_input_event(w, CIUKI_INPUT_KEY, 0x39, 0);
+    } else glerror_mouse(console, quit);
+    MSG message; BOOL quit_seen = 0;
+    for (UINT n = 0; n < 1000 && PeekMessageA(&message, 0, 0, 0, 1); n++) {
+      if (message.message == WM_QUIT) { quit_seen = 1; break; }
+      TranslateMessage(&message); DispatchMessageA(&message);
+    }
     CHECK(glerror_clicks == clicks + 1);
+    CHECK(quit_seen);
+    if (path == 5) {
+#ifdef U32_TEST_GL
+      ui_gl_close(); CHECK(ReleaseDC(game, dc));
+#endif
+      /* Model process teardown after Sys_Quit: ordinary USER cleanup, then
+       * the kernel peer-death path (covered by the presenter fixture). */
+      CHECK(u32_destroy(u32_window(game), U32_TEARDOWN));
+      CHECK(!w32_user_display_mode(0) && !IsWindow(carrier) && !u32_display_leased());
+    }
+    CHECK(ChangeDisplaySettingsA(0, 0) == 0);
     CHECK(DestroyWindow(console));
     discard();
   }

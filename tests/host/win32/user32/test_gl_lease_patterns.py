@@ -10,7 +10,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[4]
 OUT = ROOT / 'build/host/win32/gl-lease'
-FLAGS = ['-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
+FLAGS = ['-std=c17', '-pthread', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
          '-fno-sanitize-recover=undefined', '-ffunction-sections', '-fdata-sections', '-DW32_HOST_MODEL',
          '-I', str(ROOT / 'sdk/win32/include'), '-I', str(ROOT / 'src/kernel/include')]
 
@@ -27,7 +27,7 @@ class GlLeasePatternTests(unittest.TestCase):
             subprocess.run(['clang', *FLAGS, *extra, '-c', str(ROOT / source), '-o', str(obj)], check=True)
             objects.append(str(obj))
         binary = OUT / 'gl_lease_patterns'
-        subprocess.run(['clang', '-fsanitize=address,undefined', '-Wl,--gc-sections', *objects, '-o', str(binary)],
+        subprocess.run(['clang', '-pthread', '-fsanitize=address,undefined', '-Wl,--gc-sections', *objects, '-o', str(binary)],
                        check=True)
         result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

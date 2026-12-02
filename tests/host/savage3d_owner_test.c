@@ -395,6 +395,8 @@ void klog(const char *fmt,...)
         strstr(line,"[agp] attempt ") || strstr(line,"[agp] fallback ") || strstr(line,"[agp] fault ") ||
         strstr(line,"[agp] recovery decision=retry reason=clean_session ") ||
         strstr(line,"[3d] shadow recovery decision=retry reason=clean_session ") ||
+        (variant3==86 && (!strcmp(line,"[3d] shadow fault reason=engine_fault shadow=1 marker=retained next=shadow_off") ||
+                         !strcmp(line,"[3d] family fault reason=engine_fault marker=retained next=software"))) ||
         strstr(line,"[agp] fetch refused ") || strstr(line,"[3d] mesa control_error ") ||
         strstr(line,"[3d] admission ") || strstr(line,"[3d] quarantined ") || strstr(line,"[3d] shadow screen ") ||
         strstr(line,"[3d] shadow attempt ") || strstr(line,"[3d] shadow fallback ") || strstr(line,"[3d] shadow off ") ||

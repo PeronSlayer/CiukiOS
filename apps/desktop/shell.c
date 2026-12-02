@@ -7724,10 +7724,10 @@ void desk_shell_tick(struct desktop *d)
 {
     if (!d->shell) return;
     osd_tick(d);   /* fx-powerdisp: the brightness OSD's two seconds */
-    /* The lease covers every shell pixel. Keep service/power recovery live,
+    /* A direct lease covers every shell pixel. Keep service/power recovery live,
      * and defer caret, hover, icon inventory and panel refresh until return.
      * Their retained deadlines are ignored by desktop_pause_ns as well. */
-    if (d->v3_lease_state) {
+    if (d->v3_lease_state && !d->v3_lease_composed) {
         service_notice_next(d);
         desk_power_policy_tick(d);
         if (desk_recovery_tick && !d->sh.gate) desk_recovery_tick(d);

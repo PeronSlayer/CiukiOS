@@ -23,6 +23,7 @@ struct cm_device {
     int bootstrapped;
     /* q3vid: the lease this device was opened on is gone (cm_device_follow). */
     int lost;
+    int paused,restoring;
     unsigned rebinds;
     uint32_t refused_token,refused_generation; /* a lease whose layout differs: not reopened again */
     int last_follow_error;
@@ -84,15 +85,51 @@ static int aperture_access(struct cm_device *d)
 static int lease_bound(unsigned kind) {
     return kind!=CIUKI_DRM_OPEN && kind!=CIUKI_DRM_QUERY && kind!=CIUKI_DRM_CLOSE;
 }
+static int replay(struct cm_device *d);
+/* A composed CDS lease keeps its DRM client and tuple. Unlike a lost lease
+ * it resumes without OPEN. Probe using a read-only request before allowing
+ * commands through; restore textures changed while covered and invalidate
+ * the driver's cached registers/fences before its next hardware lock. */
+static int resume(struct cm_device *d) {
+    if(!d->paused || d->restoring) return 0;
+    struct ciuki_drm_ages ages={0};
+    struct ciuki_w32_render3d_args q=d->request;
+    q.header=(struct ciuki_w32_header){1,sizeof(q),W32_RENDER3D,0};
+    q.action=CIUKI_R3D_DRM; q.kind=CIUKI_DRM_AGES; q.bytes=sizeof(ages);
+    int e=d->exchange(d->opaque,&q,&ages);
+    if(e==-11 || e==-16) return 0;
+    if(e==-13) { d->paused=0; d->lost=1; return 0; }
+    /* Unsupported ages still proves admission succeeded: the callback only
+     * sees this read-only request after the presentation fence admitted it. */
+    if(e && e!=-95) return e;
+    d->paused=0; d->restoring=1;
+    e=replay(d);
+    d->restoring=0;
+    if(!e && !d->paused) d->driver->rebound(d);
+    return e;
+}
 static int exchange(struct cm_device *d,struct ciuki_w32_render3d_args *a,void *data) {
     if(d->probe) return -13; /* No hardware operation on capability contexts. */
     if(d->error && a->kind!=CIUKI_DRM_CLOSE) return d->error;
     if(d->lost && a->kind!=CIUKI_DRM_CLOSE) return 0;
+    if(d->paused && lease_bound(a->kind)) {
+        int e=resume(d); if(e) return e;
+        if(d->lost) return 0;
+        if(d->paused && !d->restoring) {
+            if(a->kind==CIUKI_DRM_READ && data) memset(data,0,a->bytes);
+            return 0;
+        }
+    }
     a->header=(struct ciuki_w32_header){1,sizeof(*a),W32_RENDER3D,0};
     a->action=CIUKI_R3D_DRM; a->context=d->request.context;
     a->token=d->request.token; a->generation=d->request.generation;
     a->width=d->request.width; a->height=d->request.height;
     int e=d->exchange(d->opaque,a,data);
+    if(e==-11 && d->request.context && lease_bound(a->kind) && d->driver && d->driver->rebound) {
+        d->paused=1;
+        if(a->kind==CIUKI_DRM_READ && data) memset(data,0,a->bytes);
+        return 0;
+    }
     if(e==-13 && d->request.context && lease_bound(a->kind) && d->driver && d->driver->rebound) { d->lost=1; return 0; }
     return e;
 }
@@ -363,7 +400,10 @@ int cm_device_follow(struct cm_device *d,const struct ciuki_w32_render3d_args *a
     if(!d->driver || !d->driver->rebound) return cm_device_matches(d,a)?1:-1;
     if(d->request.width!=a->width || d->request.height!=a->height || d->request.format!=a->format ||
        d->request.levels!=a->levels) return -1;
-    if(d->request.token==a->token && d->request.generation==a->generation) return d->lost?0:1;
+    if(d->request.token==a->token && d->request.generation==a->generation) {
+        int e=resume(d); if(e) { d->last_follow_error=e; return 0; }
+        return d->lost?0:1;
+    }
     if(d->refused_token==a->token && d->refused_generation==a->generation) return -1;
     /* Another lease of the same layout: open it (DRM_OPEN on the new
      * tuple). Until that succeeds the device keeps its own lease; an
@@ -383,7 +423,7 @@ int cm_device_follow(struct cm_device *d,const struct ciuki_w32_render3d_args *a
     }
     d->request.token=a->token; d->request.generation=a->generation; d->request.context=o.context;
     d->info.generation=info.generation;
-    d->lost=0; d->rebinds++;
+    d->lost=0; d->paused=0; d->rebinds++;
     e=replay(d);
     if(e) { d->last_follow_error=e; return 0; }
     if(d->driver->rebound) d->driver->rebound(d);
