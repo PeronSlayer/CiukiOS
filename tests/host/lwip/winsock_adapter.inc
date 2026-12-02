@@ -10,7 +10,7 @@ int32_t ws_native_model(uint32_t op,uintptr_t a,uintptr_t b,uintptr_t c,uintptr_
         *t=(struct ciuki_timespec){.tv_sec=(int64_t)(now/1000),.tv_nsec=(int)(now%1000)*1000000};return 0;
     }
     if(op==CIUKI_SYS_SOCKET)return net_socket_create(&client,(int)a,(int)b,(int)c);
-    if(op==CIUKI_SYS_CLOSE)return file_close_mode(&client,(int)a,(unsigned)b);
+    if(op==CIUKI_SYS_CLOSE)return file_close(&client,(int)a);
     if(op==CIUKI_SYS_OPEN)return -ENOENT;
     if(op==CIUKI_SYS_FCNTL) {
         sys_prot_t f=sys_arch_protect();struct proc_object *o=file_fd_object(&client,(int)a);int r=-EBADF;
@@ -31,7 +31,9 @@ int32_t ws_native_model(uint32_t op,uintptr_t a,uintptr_t b,uintptr_t c,uintptr_
     if(op==CIUKI_SYS_SHUTDOWN)return net_socket_shutdown(&client,(int)a,(unsigned)b,NULL);
     if(op==CIUKI_SYS_SOCKNAME) { int r=net_socket_name(&client,(int)a,(unsigned)b,(void *)c,NULL);if(!r)*(unsigned *)d=16;return r; }
     if(op==CIUKI_SYS_SOCKOPT) {
-        struct ciuki_socket_option *q=(void *)a;unsigned n=q->operation?q->length:*(unsigned *)ws_test_pointer(q->length);
+        struct ciuki_socket_option *q=(void *)a;
+        if(q->operation==CIUKI_SOCKOPT_CLOSE_WAIT_UDP)return file_socket_close_wait_udp(&client,q->fd);
+        unsigned n=q->operation?q->length:*(unsigned *)ws_test_pointer(q->length);
         int r=net_socket_option(&client,q->fd,q->operation,q->level,q->name,ws_test_pointer(q->value),&n,NULL);
         if(!q->operation && q->name==SO_TX_BYTES && facade_close_option) {
             void (*probe)(void)=facade_close_option;facade_close_option=NULL;probe();

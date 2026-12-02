@@ -176,7 +176,7 @@ int file_description_close(struct file_description *);
 /* Metadata reference only; does not enable mmap or create a dirty page copy. */
 int file_mapping_identity(struct file_description *, uint64_t page_index, struct vfs_page_identity **);
 int file_close(struct process *, int32_t fd);
-int file_close_mode(struct process *, int32_t fd, unsigned mode);
+int file_socket_close_wait_udp(struct process *, int32_t fd);
 int file_dup(struct process *, int32_t fd, int32_t target, bool exact, uint32_t flags);
 int file_fcntl(struct process *, int32_t fd, uint32_t cmd, uint32_t arg);
 /* fx-11: the F_SETFL argument as POSIX.1-2017 fcntl() and Linux fcntl(2)

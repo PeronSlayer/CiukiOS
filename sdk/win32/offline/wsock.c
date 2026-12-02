@@ -20,6 +20,8 @@ struct ws_slot {
     int errors[6];
     int connecting,listening,nonblocking,overlapped;
     unsigned send_ms,receive_ms;
+    uintptr_t close_owner,close_tid;
+    uint64_t close_serial;
 };
 static void async_cleanup(void);
 static unsigned async_pending(void);
@@ -150,7 +152,7 @@ static int create_native(int family,int type,int protocol) {
 static uintptr_t adopt(int fd,int type,int family) {
     uintptr_t handle=WS_INVALID; int error=10024; lock();
     if(!starts || (leases[fd].used && (leases[fd].cancelled || leases[fd].generation!=generation))) error=10004;
-    else if(next_handle<0x7fffffffU) for(unsigned i=0;i<WS_SLOTS;i++) if(!sockets[i].handle) {
+    else if(next_handle<0x7fffffffU) for(unsigned i=0;i<WS_SLOTS;i++) if(!sockets[i].handle && !sockets[i].close_serial) {
         handle=next_handle++; sockets[i]=(struct ws_slot){.handle=handle,.fd=fd,.type=type,.family=family,.overlapped=1};leases[fd].used=0;break;
     }
     unlock(); if(handle==WS_INVALID) { release(fd); fail(error); } return handle;
@@ -182,6 +184,7 @@ int W32API WSACleanup(void) {
                 (void)native(CIUKI_SYS_CLOSE,i,0,0,0);leases[i].used=0;
             }
             for(unsigned i=0;i<64;i++)if(threads[i])threads[i]->resolving=threads[i]->blocked=0;
+            for(unsigned i=0;i<WS_SLOTS;i++)sockets[i].close_serial=0;
             creating=0;
         }
         async_cleanup();
@@ -199,6 +202,7 @@ int W32API WSACleanup(void) {
     }
     for(;;) {
         lock();unsigned active=async_pending()+creating;
+        for(unsigned i=0;i<WS_SLOTS;i++)active+=sockets[i].close_serial!=0;
         for(unsigned i=0;i<CIUKI_OPEN_MAX;i++)active+=leases[i].used;
         for(unsigned i=0;i<64;i++)if(threads[i])active+=threads[i]->resolving!=0;
         if(!active) { for(unsigned i=0;i<64;i++)if(threads[i])thread_free(i);draining=0;unlock();break; }
@@ -213,13 +217,18 @@ uintptr_t W32API socket(int family,int type,int protocol) {
     int fd=create_native(family,type,protocol);
     return fd<0 ? (uintptr_t)result(fd) : adopt(fd,type,family);
 }
-static __attribute__((noinline)) int close_finish(uintptr_t socket_,int fd,int r,int restore,unsigned mode) {
+static __attribute__((noinline)) int close_finish(uintptr_t socket_,int fd,int r,int restore,int wait_udp) {
     lock();int cancelled=leases[fd].cancelled || leases[fd].generation!=generation;
+    uint32_t epoch=leases[fd].generation;uint64_t serial=leases[fd].serial;
+    struct ws_slot *closing_slot=0;
     /* Thread-local hook cancellation leaves an uncommitted close available
      * for retry. Process cleanup invalidates the generation/handle instead. */
     restore=restore && starts && leases[fd].generation==generation;
-    for(unsigned i=0;i<WS_SLOTS;i++)if(sockets[i].handle==socket_ && sockets[i].fd<0) {
-        if(restore)sockets[i].fd=fd;else sockets[i].handle=0;
+    for(unsigned i=0;i<WS_SLOTS;i++)if(sockets[i].close_serial==serial) {
+        if(restore) { sockets[i].fd=fd;sockets[i].close_serial=0; }
+        else {
+            sockets[i].handle=0;closing_slot=&sockets[i];
+        }
         break;
     }
     if(!restore) {
@@ -230,9 +239,24 @@ static __attribute__((noinline)) int close_finish(uintptr_t socket_,int fd,int r
                 .name=SO_LINGER,.value=WP(&abortive),.length=sizeof(abortive)};
             (void)native(CIUKI_SYS_SOCKOPT,(uintptr_t)&q,0,0,0);
         }
-        int closed=native(CIUKI_SYS_CLOSE,(uintptr_t)fd,mode,0,0);if(!r)r=closed;
+        unlock();
+        /* UDP deletion may sleep. Other handles must progress through the
+         * facade while the native fd can already be reused by their leases. */
+        int closed;
+        if(wait_udp) {
+            struct ciuki_socket_option q={.size=sizeof(q),.version=1,.fd=fd,
+                .operation=CIUKI_SOCKOPT_CLOSE_WAIT_UDP};
+            closed=native(CIUKI_SYS_SOCKOPT,(uintptr_t)&q,0,0,0);
+        } else closed=native(CIUKI_SYS_CLOSE,(uintptr_t)fd,0,0,0);
+        if(!r)r=closed;
+        lock();
+        cancelled|=!starts || epoch!=generation;
+        if(closing_slot && closing_slot->close_serial==serial)closing_slot->close_serial=0;
     }
-    leases[fd].used=0;unlock();return result(cancelled?-EINTR:r);
+    if(leases[fd].generation==epoch && leases[fd].serial==serial) {
+        cancelled|=leases[fd].cancelled;leases[fd].used=0;
+    }
+    unlock();return result(cancelled?-EINTR:r);
 }
 int W32API closesocket(uintptr_t socket_) {
     /* Transfer the table's fd, reserving the slot for a possible nonblocking
@@ -242,7 +266,8 @@ int W32API closesocket(uintptr_t socket_) {
     else if(blocking_current())error=10036;
     else for(unsigned i=0;i<WS_SLOTS;i++)if(sockets[i].handle==socket_ && socket_ && sockets[i].fd>=0) {
         fd=sockets[i].fd;type=sockets[i].type;ipv4=sockets[i].family==AF_INET;
-        lease_add(fd,sockets[i].nonblocking,socket_);sockets[i].fd=-1;break;
+        lease_add(fd,sockets[i].nonblocking,socket_);sockets[i].fd=-1;
+        sockets[i].close_serial=leases[fd].serial;sockets[i].close_owner=leases[fd].owner;sockets[i].close_tid=leases[fd].tid;break;
     }
     unlock();if(fd<0)return fail(error);
     if(ipv4 && type==SOCK_STREAM) {
@@ -264,7 +289,7 @@ int W32API closesocket(uintptr_t socket_) {
             }
         }
     }
-    return close_finish(socket_,fd,0,0,ipv4 && type==SOCK_DGRAM ? CIUKI_CLOSE_WAIT_UDP : 0);
+    return close_finish(socket_,fd,0,0,ipv4 && type==SOCK_DGRAM);
 }
 static int family_of(uintptr_t s) {
     int family=AF_INET; lock();

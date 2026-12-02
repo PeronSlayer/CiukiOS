@@ -215,7 +215,13 @@ static int dispatch(struct user_operation *o, struct trap_frame *tf)
         if (tf->ecx || tf->edx) return -EINVAL;
         struct ciuki_socket_option r; int e = copy_from_user(&r, tf->ebx, sizeof(r));
         if (e) return e;
-        if (r.size != sizeof(r) || r.version != 1 || r.operation > 1 || r.reserved[0] || r.reserved[1]) return -EINVAL;
+        if (r.size != sizeof(r) || r.version != 1 || r.operation > CIUKI_SOCKOPT_CLOSE_WAIT_UDP || r.reserved[0] || r.reserved[1]) return -EINVAL;
+        if (r.operation == CIUKI_SOCKOPT_CLOSE_WAIT_UDP) {
+            if (r.level || r.name || r.value || r.length) return -EINVAL;
+            /* Do not capture/retain: final deletion needs exclusive ownership.
+             * The close consumes this fd before waiting, just like CLOSE. */
+            return file_socket_close_wait_udp(p, r.fd);
+        }
         e = net_socket_capture(p, r.fd, &o->socket); if (e) return e;
         unsigned length = r.length; uint8_t value[32] = {0};
         if (r.operation) {

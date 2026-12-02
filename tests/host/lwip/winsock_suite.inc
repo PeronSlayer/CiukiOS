@@ -5,6 +5,8 @@
 extern int pthread_timedjoin_np(pthread_t,void **,const struct timespec *);
 extern void ws_test_enter(void),ws_test_exit(void),ws_test_step(void);
 extern unsigned ws_test_allocations(void),ws_test_blocked(void),ws_test_leases(void);
+extern int ws_test_socket_fd(uintptr_t),ws_test_hold_lease(uintptr_t),ws_test_release_lease(int);
+extern int ws_test_draining(void);
 extern int ws_test_startup(void),ws_test_async_variants(void),ws_test_catalog(void);
 extern int ws_test_teb_reuse(void),ws_test_wsc(void);
 extern int ws_test_pointer_growth(void);
@@ -328,11 +330,52 @@ static void facade_self_termination(void)
     }
     puts("PASS Winsock real duplicated self-handle termination from blocked recv/DNS: pre-cleanup, bounded restart and fd/allocation baselines");
 }
-struct udp_close_job { uintptr_t socket; _Atomic bool done; int result; };
+struct udp_close_job { uintptr_t socket; _Atomic bool done; int result,error; };
 static void *udp_close_run(void *arg)
 {
     struct udp_close_job *job=arg;ws_test_enter();
-    job->result=closesocket(job->socket);job->done=true;ws_test_exit();return NULL;
+    job->result=closesocket(job->socket);job->error=WSAGetLastError();job->done=true;ws_test_exit();return NULL;
+}
+static void *udp_cleanup_run(void *arg)
+{
+    struct udp_close_job *job=arg;ws_test_enter();
+    job->result=WSACleanup();job->done=true;ws_test_exit();return NULL;
+}
+static void *udp_other_socket_run(void *arg)
+{
+    struct udp_close_job *job=arg;ws_test_enter();uint32_t nonblocking=1;char byte;
+    CHECK(!ioctlsocket(job->socket,(int)0x8004667eU,&nonblocking));
+    CHECK(ws_recv(job->socket,&byte,1,0)==-1 && WSAGetLastError()==10035);
+    job->result=0;job->done=true;ws_test_exit();return NULL;
+}
+static int udp_close_call(int fd)
+{
+    struct ciuki_socket_option q={.size=sizeof(q),.version=1,.fd=fd,.operation=CIUKI_SOCKOPT_CLOSE_WAIT_UDP};
+    memcpy(user+4096,&q,sizeof(q));return call(CIUKI_SYS_SOCKOPT,4096,0,0,0);
+}
+static void udp_close_validation(int fd)
+{
+    struct ciuki_socket_option base={.size=sizeof(base),.version=1,.fd=fd,.operation=CIUKI_SOCKOPT_CLOSE_WAIT_UDP};
+    for(unsigned i=0;i<9;i++) {
+        struct ciuki_socket_option q=base;
+        switch(i) {
+        case 0:q.size--;break;case 1:q.version++;break;case 2:q.operation++;break;
+        case 3:q.level=1;break;case 4:q.name=1;break;case 5:q.value=UINT32_MAX;break;
+        case 6:q.length=1;break;case 7:q.reserved[0]=1;break;case 8:q.reserved[1]=1;break;
+        }
+        memcpy(user+4096,&q,sizeof(q));
+        CHECK(call(CIUKI_SYS_SOCKOPT,4096,0,0,0)==-EINVAL && file_fd_object(&client,fd) && !live_pins);
+    }
+    memcpy(user+4096,&base,sizeof(base));
+    CHECK(call(CIUKI_SYS_SOCKOPT,4096,1,0,0)==-EINVAL && file_fd_object(&client,fd));
+    CHECK(call(CIUKI_SYS_SOCKOPT,4096,0,1,0)==-EINVAL && file_fd_object(&client,fd));
+    CHECK(call(CIUKI_SYS_SOCKOPT,4096,0,0,1)==-EINVAL && file_fd_object(&client,fd));
+    CHECK(call(CIUKI_SYS_SOCKOPT,UINT32_MAX,0,0,0)==-EFAULT);
+    CHECK(udp_close_call(-1)==-EBADF);
+    int regular_fd=file_fd_slot(&client,0);CHECK(regular_fd>=0);
+    client.fds[regular_fd]=(struct proc_fd){&regular.object,0};
+    CHECK(udp_close_call(regular_fd)==-ENOTSOCK && file_fd_object(&client,regular_fd)==&regular.object);
+    client.fds[regular_fd]=(struct proc_fd){0};
 }
 static void winsock_udp_close_wait_tests(void)
 {
@@ -341,33 +384,66 @@ static void winsock_udp_close_wait_tests(void)
     uintptr_t s=ws_socket(AF_INET,SOCK_DGRAM,IPPROTO_UDP);CHECK(s!=UINTPTR_MAX);
     struct ciuki_sockaddr_in a={.family=AF_INET,.port=PP_HTONS(27960)};
     CHECK(!ws_bind(s,&a,sizeof(a)));
+    int old_fd=ws_test_socket_fd(s);CHECK(old_fd>=0);
+    uintptr_t other=ws_socket(AF_INET,SOCK_DGRAM,IPPROTO_UDP);CHECK(other!=UINTPTR_MAX);
+    struct ciuki_sockaddr_in other_address=address(27961);CHECK(!ws_bind(other,&other_address,sizeof(other_address)));
     control_paused=control_unpause=false;pause_control=true;
     struct udp_close_job job={.socket=s};pthread_t worker;
     CHECK(!pthread_create(&worker,NULL,udp_close_run,&job));
     uint64_t end=cu_now()+2000;while(!control_paused) { CHECK(cu_now()<end);cu_sleep(1); }
     cu_sleep(20);CHECK(!job.done);
-    /* The worker owns the old endpoint but has not deleted its PCB yet.
-     * Native calls avoid the facade lock held by the pending close. */
+    /* A third thread must finish a real nonblocking facade receive while
+     * close waits. A bounded join catches the old process-wide spinlock. */
+    struct udp_close_job progress={.socket=other};pthread_t peer;
+    CHECK(!pthread_create(&peer,NULL,udp_other_socket_run,&progress));
+    struct timespec deadline;CHECK(!clock_gettime(CLOCK_REALTIME,&deadline));deadline.tv_sec+=3;
+    CHECK(!pthread_timedjoin_np(peer,NULL,&deadline) && progress.done && !progress.result && !job.done);
+    /* Keep a NEW lease at the old native fd across close completion. A
+     * startup generation alone cannot distinguish these two uses. */
+    int held=ws_test_hold_lease(other);CHECK(held==old_fd && ws_test_leases()==1);
+    /* The worker still owns the old endpoint and its UDP port. */
     int fresh=net_socket_create(&client,AF_INET,SOCK_DGRAM,0);CHECK(fresh>=0);
     CHECK(net_socket_bind(&client,fresh,&a,NULL)==-EADDRINUSE);
     pause_control=false;control_unpause=true;
-    struct timespec deadline;clock_gettime(CLOCK_REALTIME,&deadline);deadline.tv_sec+=3;
+    CHECK(!clock_gettime(CLOCK_REALTIME,&deadline));deadline.tv_sec+=3;
     CHECK(!pthread_timedjoin_np(worker,NULL,&deadline) && job.done && !job.result);
+    CHECK(ws_test_leases()==1 && !ws_test_release_lease(held) && !ws_test_leases());
+    CHECK(!closesocket(other));
     CHECK(!net_socket_bind(&client,fresh,&a,NULL));
-    /* Unknown modes do not consume the fd; a retained duplicate keeps the
-     * endpoint live until its own final close. */
-    CHECK(file_close_mode(&client,fresh,2)==-EINVAL && file_fd_object(&client,fresh));
+    /* Exercise the production SOCKOPT dispatcher, not only the facade's
+     * descriptor adapter. Malformed controls do not consume the descriptor. */
+    udp_close_validation(fresh);
     sys_prot_t f=sys_arch_protect();int duplicate=file_fd_slot(&client,0);CHECK(duplicate>=0);
     struct proc_object *o=file_fd_object(&client,fresh);o->retain(o);
     client.fds[duplicate]=(struct proc_fd){o,0};net_fd_changed(&client,(unsigned)duplicate);sys_arch_unprotect(f);
-    CHECK(!file_close_mode(&client,fresh,CIUKI_CLOSE_WAIT_UDP));
+    CHECK(!udp_close_call(fresh));
     int conflict=net_socket_create(&client,AF_INET,SOCK_DGRAM,0);CHECK(conflict>=0);
     CHECK(net_socket_bind(&client,conflict,&a,NULL)==-EADDRINUSE);
-    CHECK(!file_close_mode(&client,duplicate,CIUKI_CLOSE_WAIT_UDP));
+    CHECK(!udp_close_call(duplicate));
     CHECK(!net_socket_bind(&client,conflict,&a,NULL));
-    CHECK(!file_close_mode(&client,conflict,CIUKI_CLOSE_WAIT_UDP));
+    CHECK(!udp_close_call(conflict));
     CHECK(!WSACleanup());ws_test_exit();CHECK(net_socket_count()==before);
-    puts("PASS Winsock UDP close waits for paused PCB deletion, immediate rebind, duplicate lifetime and invalid close mode");
+
+    /* A reused and then released lease must not hide a still pending close
+     * from final cleanup. Cleanup cancels it and waits before restart. */
+    ws_test_enter();CHECK(!ws_test_startup());
+    s=ws_socket(AF_INET,SOCK_DGRAM,IPPROTO_UDP);other=ws_socket(AF_INET,SOCK_DGRAM,IPPROTO_UDP);
+    CHECK(s!=UINTPTR_MAX && other!=UINTPTR_MAX && !ws_bind(s,&a,sizeof(a)));
+    old_fd=ws_test_socket_fd(s);control_paused=control_unpause=false;pause_control=true;
+    job=(struct udp_close_job){.socket=s};CHECK(!pthread_create(&worker,NULL,udp_close_run,&job));
+    end=cu_now()+2000;while(!control_paused) { CHECK(cu_now()<end);cu_sleep(1); }
+    held=ws_test_hold_lease(other);CHECK(held==old_fd && !ws_test_release_lease(held) && !ws_test_leases());
+    struct udp_close_job cleanup={0};CHECK(!pthread_create(&peer,NULL,udp_cleanup_run,&cleanup));
+    end=cu_now()+2000;while(!ws_test_draining()) { CHECK(cu_now()<end);cu_sleep(1); }
+    cu_sleep(20);CHECK(!cleanup.done && !job.done);
+    pause_control=false;control_unpause=true;
+    CHECK(!clock_gettime(CLOCK_REALTIME,&deadline));deadline.tv_sec+=3;
+    CHECK(!pthread_timedjoin_np(worker,NULL,&deadline) && job.done && job.result==-1 && job.error==10004);
+    CHECK(!pthread_timedjoin_np(peer,NULL,&deadline) && cleanup.done && !cleanup.result);
+    CHECK(!ws_test_leases() && !ws_test_startup() && !WSACleanup());ws_test_exit();drain();
+    CHECK(net_socket_count()==before);
+    puts("PASS Winsock UDP paused deletion: unrelated facade progress, fd/lease generation reuse, immediate rebind, duplicate lifetime and production SOCKOPT validation");
+    puts("PASS Winsock final cleanup waits for pending UDP deletion after fd/lease reuse, cancels close and restarts cleanly");
 }
 static void native_linger_bound(void)
 {

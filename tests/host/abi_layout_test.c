@@ -6938,7 +6938,7 @@ static const struct expectation expectations[] = {
     {"constant.CIUKI_SYS_PWRITE", (uint32_t)(CIUKI_SYS_PWRITE), 33u},
     {"constant.CIUKI_SYS_LSEEK64", (uint32_t)(CIUKI_SYS_LSEEK64), 34u},
     {"constant.CIUKI_SYS_CLOSE", (uint32_t)(CIUKI_SYS_CLOSE), 35u},
-    {"constant.CIUKI_CLOSE_WAIT_UDP", CIUKI_CLOSE_WAIT_UDP, 1u},
+    {"constant.CIUKI_SOCKOPT_CLOSE_WAIT_UDP", CIUKI_SOCKOPT_CLOSE_WAIT_UDP, 2u},
     {"constant.CIUKI_SYS_FSTAT", (uint32_t)(CIUKI_SYS_FSTAT), 36u},
     {"constant.CIUKI_SYS_STAT", (uint32_t)(CIUKI_SYS_STAT), 37u},
     {"constant.CIUKI_SYS_GETDENTS", (uint32_t)(CIUKI_SYS_GETDENTS), 38u},

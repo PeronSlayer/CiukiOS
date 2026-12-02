@@ -75,16 +75,17 @@ struct desktop_description *desktop_fd(const struct process *p,int32_t fd) {
         channel_description && o==&channel_description->object ? channel_description : NULL;
 }
 uint32_t file_description_count(void) { return 0; }
-int file_close_mode(struct process *p,int32_t fd,unsigned mode)
+static int file_close_wait(struct process *p,int32_t fd,bool wait_udp)
 {
-    if(mode & ~CIUKI_CLOSE_WAIT_UDP)return -EINVAL;
     sys_prot_t f=sys_arch_protect();
     struct proc_object *o=file_fd_object(p,fd); if (!o) { sys_arch_unprotect(f);return -EBADF; }
+    if(wait_udp && !net_socket_object(o)) { sys_arch_unprotect(f);return -ENOTSOCK; }
     p->fds[fd]=(struct proc_fd){0}; net_fd_changed(p,(unsigned)fd);
-    if(mode && net_socket_object(o)) { sys_arch_unprotect(f);return net_socket_close_wait_udp(o); }
+    if(wait_udp) { sys_arch_unprotect(f);return net_socket_close_wait_udp(o); }
     o->release(o);sys_arch_unprotect(f);return 0;
 }
-int file_close(struct process *p,int32_t fd) { return file_close_mode(p,fd,0); }
+int file_close(struct process *p,int32_t fd) { return file_close_wait(p,fd,false); }
+int file_socket_close_wait_udp(struct process *p,int32_t fd) { return file_close_wait(p,fd,true); }
 void input_snapshot(struct input_stats *out) { memset(out,0,sizeof(*out));out->pending=input_pending; }
 static unsigned char user[65536];
 static void (*access_hook)(void);
