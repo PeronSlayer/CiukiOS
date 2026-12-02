@@ -580,7 +580,14 @@ FAMILIES = [
             "transform-and-lighting engine as the ICD programs it (copied, round 9): the model evaluates GL's per-vertex "
             "lighting from the material, light-model and slot words and adds the separate specular colour before texturing; "
             "the per-vertex/per-pixel rules and clamp points are the board check (draw zlit, compare pixels); E17 the chip's "
-            "provoking vertex for flat shading (CiukiOS sends the GL provoking vertex's colour and normal for every vertex). "
+            "provoking vertex for flat shading (CiukiOS sends the GL provoking vertex's colour and normal for every vertex); "
+            "E18 vertex packets beyond the largest capture (33792 words), up to SIS315_3D_MAX_PACKET (37520), as the "
+            "ICD capacity rule permits for eleven-word vertex arrays; E19 fx-sis315win's distinct-surface 2D copy: "
+            "source/destination bases 0x8200/0x8210, pitches 0x8204/0x8214, DEV_HEIGHT 0xFFF, ROP 0xCC and "
+            "colour depth in 0x823C, in VRAM-queue records between 3D records as xf86-video-sis 0.12.0's "
+            "SiSPrepareCopy/SiSCopy programs it (sis315-3d-commands.md Section 12 in the window-present lane). "
+            "The first board run must present a window and read back its pixels; the lane's first-use test also "
+            "checks the copy on each session. "
             "A 315PRO/650/661/741 (class 0x400) or "
             "330/660/760 (class 0x800) board is needed for the first hardware run."),
     F("display.via.unichrome", "display", "VIA/S3 UniChrome / UniChrome Pro", "unichrome",

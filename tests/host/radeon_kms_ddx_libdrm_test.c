@@ -56,7 +56,9 @@ static void *allocate(void *ctx, size_t bytes)
 { (void)ctx; void *p = calloc(1, bytes); if (p) live++; return p; }
 static void release(void *ctx, void *p, size_t bytes)
 { (void)ctx; (void)bytes; if (p) { live--; free(p); } }
-static const struct xddx_services services = {.alloc = allocate, .free = release};
+/* fx-gpumerge round 6: the server's one libdrm core over the bound
+ * transport (radeon_drm_transport.c), as the activation installs it. */
+static const struct xddx_services services = {.alloc = allocate, .free = release, .drm = &ciuki_radeon_drm_ops};
 static const struct xddx_hooks native_hooks = {.dri2_master = drmIsMaster, .dri2_auth = drmAuthMagic,
     .event_ready = ciuki_radeon_drm_event_ready};
 static const struct xddx_driver native_driver = {.hooks = &native_hooks};
@@ -122,7 +124,7 @@ static int native_retained_present(ScreenPtr screen, RADEONInfoPtr info)
          * the KMS provider's DRI2 back naming, the client's back path
          * (sdk/gallium/r300.c: blit, flush without a wait, PRESENT). */
         for (unsigned frame = 0; frame < 3; frame++) {
-            LEASE_CHECK(!rk_gallium_render_back(peer_fd, image.name, image.pitch,
+            LEASE_CHECK(!rk_gallium_render_back(ciuki_radeon_drm_transport_fd(peer_fd), image.name, image.pitch,
                                                image.width, image.height, frame, frame == 2));
             LEASE_CHECK(!rk_ddx_model_3d_errors());
             LEASE_CHECK(!radeon_ddx_present_submit(screen, token) && !instance.fault);
@@ -297,9 +299,10 @@ static int native_shadow(ScreenPtr screen, RADEONInfoPtr info)
 }
 /* This advances the real CRTC ioctls and ATI VT callbacks. It deliberately
  * does not represent a complete PreInit/ScreenInit or native fbdev takeover. */
+/* fd is the raw transport token, as kms_front.c uses it. */
 struct front_context { int fd, calls, fail, applied; struct radeon_kms_front *held; };
 int rk_native_front_provider(int fd, const struct radeon_kms_front *held);
-int rk_native_fbdev_test(int fd, const struct radeon_kms_front *held);
+int rk_native_fbdev_test(int transport_fd, const struct radeon_kms_front *held, int libdrm_fd);
 int rk_ddx_native_master(int fd, int acquire)
 { return acquire ? drmSetMaster(fd) : drmDropMaster(fd); }
 static int front_pixels(void *argument, void *pixels, const struct radeon_kms_front *front)
@@ -330,63 +333,63 @@ static int native_front(int fd, unsigned fb, unsigned crtc, struct radeon_kms_fr
 #define FRONT_CHECK(c) do { if (!(c)) { fprintf(stderr, "front check line %d: %s\n", __LINE__, #c); return __LINE__; } } while (0)
     struct radeon_kms_front unchanged = {.token = 999}, out = unchanged;
     FRONT_CHECK(radeon_kms_ddx_front_acquire(-1, fb, crtc, &out) == -9 && out.token == 999);
-    FRONT_CHECK(radeon_kms_ddx_front_acquire(fd, 0xffffffffU, crtc, &out) == -2 && out.token == 999);
-    FRONT_CHECK(radeon_kms_ddx_front_acquire(fd, fb, 0xffffffffU, &out) == -19 && out.token == 999);
+    FRONT_CHECK(radeon_kms_ddx_front_acquire(ciuki_radeon_drm_transport_fd(fd), 0xffffffffU, crtc, &out) == -2 && out.token == 999);
+    FRONT_CHECK(radeon_kms_ddx_front_acquire(ciuki_radeon_drm_transport_fd(fd), fb, 0xffffffffU, &out) == -19 && out.token == 999);
     int peer = drmOpen("radeon", "pci:0000:00:00.0"); FRONT_CHECK(peer > 0);
-    FRONT_CHECK(radeon_kms_ddx_front_acquire(peer, fb, crtc, &out) == -13 && out.token == 999);
+    FRONT_CHECK(radeon_kms_ddx_front_acquire(ciuki_radeon_drm_transport_fd(peer), fb, crtc, &out) == -13 && out.token == 999);
     FRONT_CHECK(!drmClose(peer));
     int pins = rk_front_probe(fb, 0); FRONT_CHECK(pins > 0);
     FRONT_CHECK(!rk_front_probe(fb, 1));
-    FRONT_CHECK(radeon_kms_ddx_front_acquire(fd, fb, crtc, &out) == -22 && out.token == 999);
+    FRONT_CHECK(radeon_kms_ddx_front_acquire(ciuki_radeon_drm_transport_fd(fd), fb, crtc, &out) == -22 && out.token == 999);
     FRONT_CHECK(!rk_front_probe(fb, 2) && rk_front_probe(fb, 0) == pins);
     FRONT_CHECK(!rk_front_probe(fb, 8));
-    FRONT_CHECK(radeon_kms_ddx_front_acquire(fd, fb, crtc, &out) == -22 && out.token == 999);
+    FRONT_CHECK(radeon_kms_ddx_front_acquire(ciuki_radeon_drm_transport_fd(fd), fb, crtc, &out) == -22 && out.token == 999);
     FRONT_CHECK(!rk_front_probe(fb, 9));
     FRONT_CHECK(!rk_front_probe(fb, 10));
-    FRONT_CHECK(radeon_kms_ddx_front_acquire(fd, fb, crtc, &out) == -22 && out.token == 999);
+    FRONT_CHECK(radeon_kms_ddx_front_acquire(ciuki_radeon_drm_transport_fd(fd), fb, crtc, &out) == -22 && out.token == 999);
     FRONT_CHECK(!rk_front_probe(fb, 11));
     /* Acquisition must not pin or publish a front with unverifiable or
      * mismatched mapping metadata. The caller's descriptor stays intact. */
     const int cache_errors[] = {0, 0, -95, -13, -5, -95, -95};
     for (int fault = 2; fault <= 6; fault++) {
         rk_iomap_fault(fault);
-        FRONT_CHECK(radeon_kms_ddx_front_acquire(fd, fb, crtc, &out) == cache_errors[fault] && out.token == 999);
+        FRONT_CHECK(radeon_kms_ddx_front_acquire(ciuki_radeon_drm_transport_fd(fd), fb, crtc, &out) == cache_errors[fault] && out.token == 999);
         FRONT_CHECK(rk_front_probe(fb, 0) == pins);
     }
     rk_iomap_fault(1); /* actual UC from a WC request is a valid stronger mapping */
-    FRONT_CHECK(!radeon_kms_ddx_front_acquire(fd, fb, crtc, &out));
-    FRONT_CHECK(!radeon_kms_ddx_front_release(fd, &out));
+    FRONT_CHECK(!radeon_kms_ddx_front_acquire(ciuki_radeon_drm_transport_fd(fd), fb, crtc, &out));
+    FRONT_CHECK(!radeon_kms_ddx_front_release(ciuki_radeon_drm_transport_fd(fd), &out));
     out = unchanged;
     rk_iomap_fault(0);
     struct radeon_kms_front leases[8];
-    for (unsigned i = 0; i < 8; i++) FRONT_CHECK(!radeon_kms_ddx_front_acquire(fd, fb, crtc, &leases[i]));
+    for (unsigned i = 0; i < 8; i++) FRONT_CHECK(!radeon_kms_ddx_front_acquire(ciuki_radeon_drm_transport_fd(fd), fb, crtc, &leases[i]));
     FRONT_CHECK(rk_front_probe(fb, 0) == pins + 8);
-    FRONT_CHECK(radeon_kms_ddx_front_acquire(fd, fb, crtc, &out) == -28 && out.token == 999);
-    FRONT_CHECK(radeon_kms_ddx_close(fd) == -16);
+    FRONT_CHECK(radeon_kms_ddx_front_acquire(ciuki_radeon_drm_transport_fd(fd), fb, crtc, &out) == -28 && out.token == 999);
+    FRONT_CHECK(radeon_kms_ddx_close(ciuki_radeon_drm_transport_fd(fd)) == -16);
     *held = leases[0];
-    struct front_context q = {.fd = fd, .held = held};
+    struct front_context q = {.fd = ciuki_radeon_drm_transport_fd(fd), .held = held};
     for (int fault = 2; fault <= 6; fault++) {
         rk_iomap_fault(fault);
-        FRONT_CHECK(radeon_kms_ddx_front_access(fd, held, front_pixels, &q) == cache_errors[fault] && !q.calls);
+        FRONT_CHECK(radeon_kms_ddx_front_access(ciuki_radeon_drm_transport_fd(fd), held, front_pixels, &q) == cache_errors[fault] && !q.calls);
     }
     rk_iomap_fault(1); q.applied = 2;
-    FRONT_CHECK(!radeon_kms_ddx_front_access(fd, held, front_pixels, &q) && q.calls == 1);
+    FRONT_CHECK(!radeon_kms_ddx_front_access(ciuki_radeon_drm_transport_fd(fd), held, front_pixels, &q) && q.calls == 1);
     q.calls = 0; q.applied = 0;
     rk_iomap_fault(0);
-    FRONT_CHECK(!rk_native_front_provider(fd, held));
+    FRONT_CHECK(!rk_native_front_provider(ciuki_radeon_drm_transport_fd(fd), held));
     peer = drmOpen("radeon", "pci:0000:00:00.0"); FRONT_CHECK(peer > 0);
-    FRONT_CHECK(radeon_kms_ddx_front_access(peer, held, front_pixels, &q) == -22 && !q.calls);
-    FRONT_CHECK(radeon_kms_ddx_front_release(peer, held) == -22);
+    FRONT_CHECK(radeon_kms_ddx_front_access(ciuki_radeon_drm_transport_fd(peer), held, front_pixels, &q) == -22 && !q.calls);
+    FRONT_CHECK(radeon_kms_ddx_front_release(ciuki_radeon_drm_transport_fd(peer), held) == -22);
     FRONT_CHECK(!drmClose(peer));
-    FRONT_CHECK(!radeon_kms_ddx_front_access(fd, held, front_pixels, &q) && q.calls == 1);
+    FRONT_CHECK(!radeon_kms_ddx_front_access(ciuki_radeon_drm_transport_fd(fd), held, front_pixels, &q) && q.calls == 1);
     q.fail = -22;
-    FRONT_CHECK(radeon_kms_ddx_front_access(fd, held, front_pixels, &q) == -22 && q.calls == 2);
+    FRONT_CHECK(radeon_kms_ddx_front_access(ciuki_radeon_drm_transport_fd(fd), held, front_pixels, &q) == -22 && q.calls == 2);
     q.fail = 0;
-    FRONT_CHECK(!radeon_kms_ddx_front_access(fd, held, front_pixels, &q) && q.calls == 3);
+    FRONT_CHECK(!radeon_kms_ddx_front_access(ciuki_radeon_drm_transport_fd(fd), held, front_pixels, &q) && q.calls == 3);
     /* Every descriptor field participates in identity. */
 #define EDIT(field) do { struct radeon_kms_front edited = *held; edited.field ^= 0x80000000U; \
-    FRONT_CHECK(radeon_kms_ddx_front_access(fd, &edited, front_pixels, &q) == -22); \
-    FRONT_CHECK(radeon_kms_ddx_front_release(fd, &edited) == -22); } while (0)
+    FRONT_CHECK(radeon_kms_ddx_front_access(ciuki_radeon_drm_transport_fd(fd), &edited, front_pixels, &q) == -22); \
+    FRONT_CHECK(radeon_kms_ddx_front_release(ciuki_radeon_drm_transport_fd(fd), &edited) == -22); } while (0)
     EDIT(token); EDIT(framebuffer); EDIT(crtc); EDIT(width); EDIT(height); EDIT(pitch);
     EDIT(format); EDIT(ttm_caching); EDIT(physical); EDIT(bytes);
 #undef EDIT
@@ -394,29 +397,29 @@ static int native_front(int fd, unsigned fb, unsigned crtc, struct radeon_kms_fr
     for (unsigned i = 0; i < sizeof(faults) / sizeof(faults[0]); i++) {
         int fault = faults[i];
         FRONT_CHECK(!rk_front_probe(fb, fault));
-        FRONT_CHECK(radeon_kms_ddx_front_access(fd, held, front_pixels, &q) == -22 && q.calls == 3);
+        FRONT_CHECK(radeon_kms_ddx_front_access(ciuki_radeon_drm_transport_fd(fd), held, front_pixels, &q) == -22 && q.calls == 3);
         FRONT_CHECK(!rk_front_probe(fb, fault + 1));
     }
     FRONT_CHECK(!rk_front_probe(fb, 3));
-    FRONT_CHECK(radeon_kms_ddx_front_access(fd, held, front_pixels, &q) == -16);
-    FRONT_CHECK(radeon_kms_ddx_front_release(fd, held) == -16);
+    FRONT_CHECK(radeon_kms_ddx_front_access(ciuki_radeon_drm_transport_fd(fd), held, front_pixels, &q) == -16);
+    FRONT_CHECK(radeon_kms_ddx_front_release(ciuki_radeon_drm_transport_fd(fd), held) == -16);
     FRONT_CHECK(!rk_front_probe(fb, 4));
     for (int fence = 5; fence <= 6; fence++) {
         FRONT_CHECK(!rk_front_probe(fb, fence));
-        FRONT_CHECK(radeon_kms_ddx_front_access(fd, held, front_pixels, &q) == -16 && q.calls == 3);
+        FRONT_CHECK(radeon_kms_ddx_front_access(ciuki_radeon_drm_transport_fd(fd), held, front_pixels, &q) == -16 && q.calls == 3);
         FRONT_CHECK(!rk_front_probe(fb, 7));
     }
-    FRONT_CHECK(!radeon_kms_ddx_front_access(fd, held, front_pixels, &q) && q.calls == 4);
+    FRONT_CHECK(!radeon_kms_ddx_front_access(ciuki_radeon_drm_transport_fd(fd), held, front_pixels, &q) && q.calls == 4);
     FRONT_CHECK(!drmDropMaster(fd));
-    FRONT_CHECK(radeon_kms_ddx_front_access(fd, held, front_pixels, &q) == -13 && q.calls == 4);
-    FRONT_CHECK(!radeon_kms_ddx_front_release(fd, &leases[7]));
+    FRONT_CHECK(radeon_kms_ddx_front_access(ciuki_radeon_drm_transport_fd(fd), held, front_pixels, &q) == -13 && q.calls == 4);
+    FRONT_CHECK(!radeon_kms_ddx_front_release(ciuki_radeon_drm_transport_fd(fd), &leases[7]));
     FRONT_CHECK(!drmSetMaster(fd));
-    FRONT_CHECK(!radeon_kms_ddx_front_access(fd, held, front_pixels, &q) && q.calls == 5);
-    for (unsigned i = 1; i < 7; i++) FRONT_CHECK(!radeon_kms_ddx_front_release(fd, &leases[i]));
+    FRONT_CHECK(!radeon_kms_ddx_front_access(ciuki_radeon_drm_transport_fd(fd), held, front_pixels, &q) && q.calls == 5);
+    for (unsigned i = 1; i < 7; i++) FRONT_CHECK(!radeon_kms_ddx_front_release(ciuki_radeon_drm_transport_fd(fd), &leases[i]));
     FRONT_CHECK(rk_front_probe(fb, 0) == pins + 1);
-    FRONT_CHECK(!radeon_kms_ddx_front_acquire(fd, fb, crtc, &out) && out.token > leases[7].token);
-    FRONT_CHECK(radeon_kms_ddx_front_release(fd, &leases[7]) == -22);
-    FRONT_CHECK(!radeon_kms_ddx_front_release(fd, &out));
+    FRONT_CHECK(!radeon_kms_ddx_front_acquire(ciuki_radeon_drm_transport_fd(fd), fb, crtc, &out) && out.token > leases[7].token);
+    FRONT_CHECK(radeon_kms_ddx_front_release(ciuki_radeon_drm_transport_fd(fd), &leases[7]) == -22);
+    FRONT_CHECK(!radeon_kms_ddx_front_release(ciuki_radeon_drm_transport_fd(fd), &out));
     return 0;
 #undef FRONT_CHECK
 }
@@ -480,7 +483,7 @@ static int native_modeset(int fd, struct radeon_bo_manager *manager)
     struct radeon_kms_front held;
     int front = native_front(fd, info.drmmode.fb_id, kernel_crtc->crtc_id, &held);
     MODE_CHECK(!front);
-    MODE_CHECK(!rk_native_fbdev_test(fd, &held));
+    MODE_CHECK(!rk_native_fbdev_test(ciuki_radeon_drm_transport_fd(fd), &held, fd));
     MODE_CHECK(!radeon_bo_map(info.front_bo, 0));
     MODE_CHECK(((const unsigned *)info.front_bo->ptr)[0] == 0x12345678);
     MODE_CHECK(((const unsigned *)info.front_bo->ptr)[1] == 0x00aabbcc);
@@ -505,18 +508,18 @@ static int native_modeset(int fd, struct radeon_bo_manager *manager)
     MODE_CHECK(crtc->mode.HDisplay == 640 && crtc->rotation == RR_Rotate_0 && !info.front_bo->ptr);
     crtc->desiredMode = mode; crtc->desiredRotation = RR_Rotate_0;
     MODE_CHECK(!xddx_leave(&instance) && !drmIsMaster(fd) && !scrn.vtSema && instance.state == XDDX_AWAY);
-    struct front_context front_ctx = {.fd = fd, .held = &held};
-    MODE_CHECK(radeon_kms_ddx_front_access(fd, &held, front_pixels, &front_ctx) == -13 && !front_ctx.calls);
+    struct front_context front_ctx = {.fd = ciuki_radeon_drm_transport_fd(fd), .held = &held};
+    MODE_CHECK(radeon_kms_ddx_front_access(ciuki_radeon_drm_transport_fd(fd), &held, front_pixels, &front_ctx) == -13 && !front_ctx.calls);
     MODE_CHECK(RADEONEnterVT_KMS(0, 0) == TRUE && scrn.vtSema && drmIsMaster(fd) && !instance.fault);
     instance.state = XDDX_ACTIVE;
     MODE_CHECK(!drmModeSetCrtc(fd, id, 0, 0, 0, NULL, 0, NULL));
     MODE_CHECK(!drmModeRmFB(fd, info.drmmode.fb_id));
-    MODE_CHECK(radeon_kms_ddx_front_access(fd, &held, front_pixels, &front_ctx) == -19 && !front_ctx.calls);
+    MODE_CHECK(radeon_kms_ddx_front_access(ciuki_radeon_drm_transport_fd(fd), &held, front_pixels, &front_ctx) == -19 && !front_ctx.calls);
     /* Neither the CRTC nor any userspace GEM handle owns the front now.
      * Its final object lifetime is the retained framebuffer/extra pin. */
     radeon_bo_unref(info.front_bo); info.front_bo = NULL;
-    MODE_CHECK(!radeon_kms_ddx_front_release(fd, &held));
-    MODE_CHECK(radeon_kms_ddx_front_release(fd, &held) == -22);
+    MODE_CHECK(!radeon_kms_ddx_front_release(ciuki_radeon_drm_transport_fd(fd), &held));
+    MODE_CHECK(radeon_kms_ddx_front_release(ciuki_radeon_drm_transport_fd(fd), &held) == -22);
     puts("native front lease: real BO pins, independent pixels, descriptor/fence/reservation/refusal, VT and last-handle retirement PASS");
     xf86OutputDestroy(output); xf86CrtcDestroy(crtc);
     xfree(config->output); xfree(config->crtc); xfree(config);
@@ -822,7 +825,9 @@ int rk_ddx_libdrm(void)
     REQUIRE(!rk_ddx_queue_event(99));
     REQUIRE(!drmHandleEvent(fd, &events) && delivered == 4);
     REQUIRE(!rk_ddx_queue_event(DRM_EVENT_VBLANK | 0x80000000U));
-    REQUIRE(drmHandleEvent(fd, &events) == -1 && *xddx_errno_location() == 22 && delivered == 4);
+    /* The shared core latches a provider's malformed record (EIO). */
+    REQUIRE(drmHandleEvent(fd, &events) == -1 && *xddx_errno_location() == 5 && instance.fault && delivered == 4);
+    instance.fault = NULL; /* isolated fixture recovery, never a production reset */
     REQUIRE(!rk_ddx_queue_event(DRM_EVENT_VBLANK | 0x80000000U));
     REQUIRE(xddx_dispatch(&instance) == -5 && instance.fault && delivered == 4);
     instance.fault = NULL; /* isolated fixture recovery, never a production reset */

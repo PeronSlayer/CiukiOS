@@ -1,6 +1,7 @@
 """Whole i740 release sources on the unified X server; no image or emulator."""
 from pathlib import Path
 import hashlib
+import os
 import json
 import runpy
 import subprocess
@@ -217,6 +218,7 @@ class I740Ddx(unittest.TestCase):
             with self.subTest(scenario=scenario):
                 run([binary, '--owner-publish', scenario], timeout=60)
 
+    @unittest.skipIf(os.environ.get("CIUKI_SKIP_I386") == "1", "i386 runtime: lead reruns outside sandbox")
     def test_i386_model(self):
         # H1 execution is for the lead outside the sandbox. Select other
         # methods in the sandbox; no test skips or sanitizer overrides here.

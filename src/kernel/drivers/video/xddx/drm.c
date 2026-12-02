@@ -1,11 +1,19 @@
 /* libdrm file personality over display-owner leases, based on xf86drm.c
  * 2.4.110. No process descriptors or second hardware owner.
+ * fx-gpumerge round 6: the server's one libdrm core for every DDX port
+ * (nouveau over its provider's file operations, ATI over RADEON.CKM's
+ * primary-file transport, both as struct xddx_drm_ops). Where the two
+ * former copies differed, the libdrm 2.4.110 xf86drm.c/xf86drmMode.c form
+ * is kept (drmGetLibVersion 1.3.0, drmGetMagic/drmAuthMagic -errno,
+ * drmIsMaster by AUTH_MAGIC 0, drmSetInterfaceVersion, drmHandleEvent
+ * versions 1-4 and its -1/EAGAIN without an event).
  * SPDX-License-Identifier: MIT */
 #include "xddx_dri.h"
 #include "xddx_drm.h"
 #include "xddx_objects.h"
 #include <string.h>
 #include <stdio.h>
+#include <stdarg.h>
 
 struct xddx_drm_file {
     struct xddx_drm_file *next;
@@ -18,6 +26,7 @@ struct xddx_drm_map {
     struct xddx_drm_file *file;
     void *address, *lease;
     size_t bytes;
+    unsigned scoped;
 };
 static int fail(int error) { *xddx_errno_location() = error < 0 ? -error : error; return -1; }
 static const struct xddx_drm_ops *ops(void)
@@ -34,6 +43,9 @@ static struct xddx_drm_file *lookup(int fd)
     return NULL;
 }
 int xddx_drm_fd_valid(int fd) { return lookup(fd) != NULL; }
+/* The provider's file behind a libdrm descriptor (a port's own transport
+ * calls on the same file: ATI's front lease, its event readiness). */
+void *xddx_drm_file_of(int fd) { struct xddx_drm_file *f = lookup(fd); return f ? f->file : NULL; }
 int drmOpen(const char *name, const char *busid)
 {
     if (!xddx_drm_available()) return fail(38);
@@ -99,11 +111,13 @@ void *drmMalloc(int bytes) { return bytes > 0 ? xcalloc(1, bytes) : NULL; }
 void drmFree(void *p) { xfree(p); }
 void drmFreeVersion(drmVersionPtr v)
 { if (v) { xfree(v->name); xfree(v->date); xfree(v->desc); xfree(v); } }
+/* xf86drm.c 1361-1380: the interface version ("MUST NOT GO ABOVE VERSION
+ * 1.X"), not the package version. */
 drmVersionPtr drmGetLibVersion(int fd)
 {
     (void)fd;
     drmVersionPtr v = xcalloc(1, sizeof(*v));
-    if (v) { v->version_major = 2; v->version_minor = 4; v->version_patchlevel = 110; }
+    if (v) { v->version_major = 1; v->version_minor = 3; v->version_patchlevel = 0; }
     return v;
 }
 drmVersionPtr drmGetVersion(int fd)
@@ -124,10 +138,44 @@ drmVersionPtr drmGetVersion(int fd)
 char *drmGetDeviceNameFromFd(int fd) { return lookup(fd) ? xddx_strdup("/dev/dri/card0") : NULL; }
 int drmSetMaster(int fd) { return drmIoctl(fd, DRM_IOCTL_SET_MASTER, NULL); }
 int drmDropMaster(int fd) { return drmIoctl(fd, DRM_IOCTL_DROP_MASTER, NULL); }
+/* xf86drm.c 1480-1502 */
 int drmAuthMagic(int fd, drm_magic_t magic)
-{ drm_auth_t a = {.magic = magic}; return drmIoctl(fd, DRM_IOCTL_AUTH_MAGIC, &a); }
+{
+    drm_auth_t a = {.magic = magic};
+    return drmIoctl(fd, DRM_IOCTL_AUTH_MAGIC, &a) ? -*xddx_errno_location() : 0;
+}
 int drmGetMagic(int fd, drm_magic_t *magic)
-{ drm_auth_t a = {0}; int e = drmIoctl(fd, DRM_IOCTL_GET_MAGIC, &a); if (!e && magic) *magic = a.magic; return e; }
+{
+    drm_auth_t a = {0};
+    if (!magic) return -22;
+    *magic = 0;
+    if (drmIoctl(fd, DRM_IOCTL_GET_MAGIC, &a)) return -*xddx_errno_location();
+    *magic = a.magic;
+    return 0;
+}
+/* xf86drm.c 3201-3217: a master answers AUTH_MAGIC 0 with EINVAL, any
+ * other file with EACCES (the ioctl is DRM_MASTER). */
+int drmIsMaster(int fd) { return drmAuthMagic(fd, 0) != -13; }
+/* xf86drm.c 2990-3011 */
+int drmSetInterfaceVersion(int fd, drmSetVersion *version)
+{
+    if (!version) return -22;
+    drm_set_version_t sv = {.drm_di_major = version->drm_di_major, .drm_di_minor = version->drm_di_minor,
+                            .drm_dd_major = version->drm_dd_major, .drm_dd_minor = version->drm_dd_minor};
+    int r = drmIoctl(fd, DRM_IOCTL_SET_VERSION, &sv) ? -*xddx_errno_location() : 0;
+    version->drm_di_major = sv.drm_di_major; version->drm_di_minor = sv.drm_di_minor;
+    version->drm_dd_major = sv.drm_dd_major; version->drm_dd_minor = sv.drm_dd_minor;
+    return r;
+}
+/* xf86drm.c drmMsg: the server's log instead of stderr. */
+void drmMsg(const char *format, ...)
+{
+    if (!xddx_current || !xddx_current->sv->log || !format) return;
+    va_list args;
+    va_start(args, format);
+    xddx_current->sv->log(xddx_current->sv->ctx, format, args);
+    va_end(args);
+}
 int drmGetCap(int fd, uint64_t capability, uint64_t *value)
 {
     struct drm_get_cap cap = {.capability = capability};
@@ -138,11 +186,13 @@ int drmCloseBufferHandle(int fd, uint32_t handle)
 { struct drm_gem_close c = {.handle = handle}; return drmIoctl(fd, DRM_IOCTL_GEM_CLOSE, &c); }
 int drmPrimeFDToHandle(int fd, int prime, uint32_t *handle)
 {
+    if (!handle) return fail(22);
     struct drm_prime_handle p = {.fd = prime};
     int e = drmIoctl(fd, DRM_IOCTL_PRIME_FD_TO_HANDLE, &p); if (!e && handle) *handle = p.handle; return e;
 }
 int drmPrimeHandleToFD(int fd, uint32_t handle, uint32_t flags, int *prime)
 {
+    if (!prime) return fail(22);
     struct drm_prime_handle p = {.handle = handle, .flags = flags};
     int e = drmIoctl(fd, DRM_IOCTL_PRIME_HANDLE_TO_FD, &p); if (!e && prime) *prime = p.fd; return e;
 }
@@ -170,29 +220,59 @@ Bool DRIOpenDRMMaster(ScrnInfoPtr scrn, unsigned long sarea, const char *busid, 
 int DRIMasterFD(ScrnInfoPtr scrn)
 { struct xddx_screen *s = xddx_screen(scrn); return s && lookup(s->drm_master_fd) ? s->drm_master_fd : -1; }
 
-void *xddx_mmap(void *address, size_t bytes, int protection, int flags, int fd, int64_t offset)
+static struct xddx_drm_map *map(int fd, int64_t offset, size_t bytes)
 {
     struct xddx *p = xddx_current;
     struct xddx_drm_file *f = lookup(fd);
-    if (!f || address || !bytes || bytes > (64u << 20) || offset < 0 || (offset & 4095) ||
-        protection != 3 || flags != 1) { fail(22); return (void *)-1; }
+    if (!f || !bytes || bytes > (64u << 20) || offset < 0 || (offset & 4095)) { fail(22); return NULL; }
     struct xddx_drm_map *m = xddx_global_alloc(sizeof(*m), 1);
-    if (!m) { fail(12); return (void *)-1; }
+    if (!m) { fail(12); return NULL; }
     int e = ops()->map(p->sv->drm_ctx, f->file, offset, bytes, &m->address, &m->lease);
-    if (e || !m->address || !m->lease) { xfree(m); fail(e ? e : -5); return (void *)-1; }
+    if (e || !m->address || !m->lease) { xfree(m); fail(e ? e : -5); return NULL; }
     m->file = f; m->bytes = bytes; m->next = p->drm_maps; p->drm_maps = m; f->maps++;
-    return m->address;
+    return m;
+}
+static int unmap(struct xddx_drm_map **link)
+{
+    struct xddx *p = xddx_current;
+    struct xddx_drm_map *m = *link;
+    int e = ops()->unmap(p->sv->drm_ctx, m->lease);
+    if (e) return fail(e);
+    *link = m->next; m->file->maps--; xfree(m); return 0;
+}
+void *xddx_mmap(void *address, size_t bytes, int protection, int flags, int fd, int64_t offset)
+{
+    if (address || protection != 3 || flags != 1) { fail(22); return (void *)-1; }
+    struct xddx_drm_map *m = map(fd, offset, bytes);
+    return m ? m->address : (void *)-1;
 }
 int xddx_munmap(void *address, size_t bytes)
 {
     struct xddx *p = xddx_current;
     struct xddx_drm_map **link = p ? &p->drm_maps : NULL;
-    while (link && *link && ((*link)->address != address || (*link)->bytes != bytes)) link = &(*link)->next;
+    while (link && *link && ((*link)->scoped || (*link)->address != address || (*link)->bytes != bytes)) link = &(*link)->next;
     if (!link || !*link) return fail(22);
-    struct xddx_drm_map *m = *link;
-    int e = ops()->unmap(p->sv->drm_ctx, m->lease);
-    if (e) return fail(e);
-    *link = m->next; m->file->maps--; xfree(m); return 0;
+    return unmap(link);
+}
+/* A BO library's view (libdrm_radeon bo_map/bo_unmap): the mmap of the
+ * offset GEM_MMAP returned, released by its own record. Kernel views of one
+ * object opened under two handles share an address; munmap by address
+ * could release the other view (and its file's reference). */
+void *xddx_drm_map_view(int fd, int64_t offset, size_t bytes, void **view)
+{
+    if (!view) { fail(22); return (void *)-1; }
+    struct xddx_drm_map *m = map(fd, offset, bytes);
+    if (m) m->scoped = 1;
+    *view = m;
+    return m ? m->address : (void *)-1;
+}
+int xddx_drm_unmap_view(void *view, void *address, size_t bytes)
+{
+    struct xddx *p = xddx_current;
+    struct xddx_drm_map **link = p && view ? &p->drm_maps : NULL;
+    while (link && *link && *link != view) link = &(*link)->next;
+    if (!link || !*link || !(*link)->scoped || (*link)->address != address || (*link)->bytes != bytes) return fail(22);
+    return unmap(link);
 }
 long xddx_drm_read(int fd, void *buffer, size_t bytes)
 {
@@ -208,12 +288,18 @@ static int bad_event(void)
     if (xddx_current && !xddx_current->fault) xddx_current->fault = "xddx_drm_malformed_event";
     return fail(5);
 }
+/* xf86drmMode.c 999-1065 (drmHandleEvent), over the provider's bounded
+ * nonblocking read: no event is read's -1/EAGAIN, as upstream; a record the
+ * read cannot hold whole is the provider's fault (upstream trusts the
+ * kernel's complete-event guarantee). */
 int drmHandleEvent(int fd, drmEventContextPtr context)
 {
-    if (!context || context->version < 1 || context->version > DRM_EVENT_CONTEXT_VERSION) return fail(22);
+    if (!context) return fail(22);
     unsigned char buffer[1024];
     long got = xddx_drm_read(fd, buffer, sizeof(buffer));
-    if (got < 0) return *xddx_errno_location() == 11 ? 0 : -1;
+    if (got == 0) return 0;
+    if (got < 0) return -1;
+    if ((size_t)got < sizeof(struct drm_event)) return bad_event();
     for (size_t at = 0; at < (size_t)got;) {
         struct drm_event event;
         if ((size_t)got - at < sizeof(event)) return bad_event();
@@ -223,10 +309,20 @@ int drmHandleEvent(int fd, drmEventContextPtr context)
             struct drm_event_vblank v;
             if (event.length < sizeof(v)) return bad_event();
             memcpy(&v, buffer + at, sizeof(v));
-            if (event.type == DRM_EVENT_VBLANK && context->vblank_handler)
-                context->vblank_handler(fd, v.sequence, v.tv_sec, v.tv_usec, (void *)(uintptr_t)v.user_data);
-            if (event.type == DRM_EVENT_FLIP_COMPLETE && context->version >= 2 && context->page_flip_handler)
-                context->page_flip_handler(fd, v.sequence, v.tv_sec, v.tv_usec, (void *)(uintptr_t)v.user_data);
+            void *data = (void *)(uintptr_t)v.user_data;
+            if (event.type == DRM_EVENT_VBLANK) {
+                if (context->version >= 1 && context->vblank_handler)
+                    context->vblank_handler(fd, v.sequence, v.tv_sec, v.tv_usec, data);
+            } else if (context->version >= 3 && context->page_flip_handler2)
+                context->page_flip_handler2(fd, v.sequence, v.tv_sec, v.tv_usec, v.crtc_id, data);
+            else if (context->version >= 2 && context->page_flip_handler)
+                context->page_flip_handler(fd, v.sequence, v.tv_sec, v.tv_usec, data);
+        } else if (event.type == DRM_EVENT_CRTC_SEQUENCE) {
+            struct drm_event_crtc_sequence q;
+            if (event.length < sizeof(q)) return bad_event();
+            memcpy(&q, buffer + at, sizeof(q));
+            if (context->version >= 4 && context->sequence_handler)
+                context->sequence_handler(fd, q.sequence, q.time_ns, q.user_data);
         }
         at += event.length;
     }
@@ -235,10 +331,9 @@ int drmHandleEvent(int fd, drmEventContextPtr context)
 int xddx_drm_fini(struct xddx *p)
 {
     if (p != xddx_current) return -22;
-    while (p->drm_maps) {
-        struct xddx_drm_map *m = p->drm_maps;
-        if (xddx_munmap(m->address, m->bytes)) return -*xddx_errno_location();
-    }
+    /* Release each identity directly, including BO views which plain
+     * munmap must never select by their possibly shared address. */
+    while (p->drm_maps) if (unmap(&p->drm_maps)) return -*xddx_errno_location();
     while (p->drm_files) if (drmClose(p->drm_files->fd)) return -*xddx_errno_location();
     return 0;
 }

@@ -94,8 +94,9 @@ const struct xddx_driver ciuki_radeon_kms_driver = {
 };
 
 /* The process exit of a server that never reached a screen, or whose
- * screen closed: views, files, lease (radeon_drm.c ciuki_radeon_drm_exit),
- * then the instance. */
+ * screen closed: views, files, lease (radeon_drm_transport.c
+ * ciuki_radeon_drm_exit over the shared core's xddx_drm_fini), then the
+ * instance. */
 static int finish(struct xddx *p)
 {
     int e = ciuki_radeon_drm_exit();
@@ -112,8 +113,17 @@ int ciuki_radeon_kms_activate(const struct xddx_pci *pci, const struct xddx_serv
     if (!out || !pci || !sv || !layout || !mode || !generation || pci->vendor != 0x1002) return -22;
     *out = NULL;
     if (kms_mode_valid(pci->device, layout, mode, 0)) return -22;
+    /* fx-gpumerge round 6: the server's one libdrm core (xddx/drm.c) opens,
+     * maps and reads through these services' DRM file operations, here the
+     * bound RADEON.CKM transport. One activated server at a time (the
+     * transport binds one generation), so one record. */
+    static struct xddx_services kms_services;
+    if (xddx_current) return -16;
+    kms_services = *sv;
+    kms_services.drm = &ciuki_radeon_drm_ops;
+    kms_services.drm_ctx = NULL;
     struct xddx *p = NULL;
-    int e = xddx_open(&ciuki_radeon_kms_driver, pci, sv, options, count, &p);
+    int e = xddx_open(&ciuki_radeon_kms_driver, pci, &kms_services, options, count, &p);
     if (e) return e;
     e = ciuki_radeon_drm_begin(pid, generation);
     if (e) {
@@ -193,7 +203,9 @@ int ciuki_radeon_kms_scanout(struct xddx *p, struct ciuki_radeon_kms_scanout *ou
         drmmode_crtc_private_ptr dc = crtc ? crtc->driver_private : NULL;
         if (!crtc || !crtc->enabled || !dc || !dc->mode_crtc || crtc->rotatedData) continue;
         *out = (struct ciuki_radeon_kms_scanout){
-            .fd = info->dri2.drm_fd, .framebuffer = info->drmmode.fb_id, .crtc = dc->mode_crtc->crtc_id,
+            /* the transport's token of that libdrm descriptor */
+            .fd = ciuki_radeon_drm_transport_fd(info->dri2.drm_fd), .framebuffer = info->drmmode.fb_id,
+            .crtc = dc->mode_crtc->crtc_id,
             .width = (unsigned)scrn->virtualX, .height = (unsigned)scrn->virtualY,
             .pitch = (unsigned)(scrn->displayWidth * (scrn->bitsPerPixel / 8)), .bpp = (unsigned)scrn->bitsPerPixel,
             .depth = (unsigned)scrn->depth};

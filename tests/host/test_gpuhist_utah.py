@@ -97,6 +97,7 @@ class UtahNV03(unittest.TestCase):
         archive = RECIPE['UTAH'] / 'upstream/debian-cvs-20010702/servGL/hwglx/nv/riva_glx.c'
         self.assertNotIn('ciuki_riva', archive.read_text())
 
+    @unittest.skipIf(os.environ.get("CIUKI_SKIP_I386") == "1", "i386 runtime: lead reruns outside sandbox")
     def test_verifier_mutations_and_executor(self):
         """nv3_3d_verify/nv3_3d_exec on their own: refusals, 4608 single-bit
         mutants executed on a guarded surface model, executor ordering."""
@@ -111,6 +112,7 @@ class UtahNV03(unittest.TestCase):
         sys.stderr.write(done.stderr)
         self.assertEqual(done.returncode, 0)
 
+    @unittest.skipIf(os.environ.get("CIUKI_SKIP_I386") == "1", "i386 runtime: lead reruns outside sandbox")
     def test_owner_session(self):
         """nv3_3d_owner: VRAM partition/mode admission, generations, copy-once,
         quarantine, revoke and the 2D hand-back on a recording FIFO model."""
@@ -125,6 +127,7 @@ class UtahNV03(unittest.TestCase):
         sys.stderr.write(done.stderr)
         self.assertEqual(done.returncode, 0)
 
+    @unittest.skipIf(os.environ.get("CIUKI_SKIP_I386") == "1", "i386 runtime: lead reruns outside sandbox")
     def test_whole_driver_to_first_triangle(self):
         binary = link_harness(self.out, self.result, ROOT / 'tests/host/gpuhist_utah_test.c', 'utah-nv03')
         done = subprocess.run([str(binary)], cwd=self.out, text=True, capture_output=True)

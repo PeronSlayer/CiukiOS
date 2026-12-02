@@ -44,8 +44,16 @@ static const struct xddx_services services = {.alloc = allocate, .free = release
 /* The model is the only synthetic boundary. BO/CS allocation, reference
  * counts, relocations, DRI2 throttle, EXA command encoding and clipping run
  * the real pinned code. GEM_OPEN remains restricted to the primary. */
-int drmIsMaster(int fd) { assert(fd == 3); master_checks++; return master; }
-int drmIoctl(int fd, unsigned long request, void *data)
+/* fx-gpumerge round 6: ATI calls the server's one libdrm core; the model
+ * replaces these entries at link time (test_radeon_ddx.py --wrap). */
+int __wrap_drmIsMaster(int fd);
+int __wrap_drmIoctl(int fd, unsigned long request, void *data);
+int __wrap_drmCloseBufferHandle(int fd, uint32_t handle);
+int __wrap_drmCommandWrite(int fd, unsigned long request, void *data, unsigned long bytes);
+int __wrap_drmCommandWriteRead(int fd, unsigned long request, void *data, unsigned long bytes);
+int __wrap_drmCommandNone(int fd, unsigned long request);
+int __wrap_drmIsMaster(int fd) { assert(fd == 3); master_checks++; return master; }
+int __wrap_drmIoctl(int fd, unsigned long request, void *data)
 {
     assert(fd == 3);
     if (request == DRM_IOCTL_GEM_OPEN) {
@@ -54,15 +62,15 @@ int drmIoctl(int fd, unsigned long request, void *data)
     }
     abort();
 }
-int drmCloseBufferHandle(int fd, uint32_t handle)
+int __wrap_drmCloseBufferHandle(int fd, uint32_t handle)
 { assert(fd == 3 && (handle == front_handle || handle == source_handle)); closes++; return 0; }
-int drmCommandWrite(int fd, unsigned long request, void *data, unsigned long bytes)
+int __wrap_drmCommandWrite(int fd, unsigned long request, void *data, unsigned long bytes)
 {
     assert(fd == 3 && request == DRM_RADEON_GEM_WAIT_IDLE && bytes == sizeof(struct drm_radeon_gem_wait_idle));
     assert(((struct drm_radeon_gem_wait_idle *)data)->handle == front_handle);
     waits++; return wait_error;
 }
-int drmCommandWriteRead(int fd, unsigned long request, void *data, unsigned long bytes)
+int __wrap_drmCommandWriteRead(int fd, unsigned long request, void *data, unsigned long bytes)
 {
     assert(fd == 3);
     if (request == DRM_RADEON_GEM_CREATE) {
@@ -95,7 +103,8 @@ __attribute__((noreturn)) void forbidden(void) { abort(); }
 #define FORBID_SYMBOL(name) __asm__(".globl " #name "\n.set " #name ", forbidden\n")
 #define FORBID(name) FORBID_SYMBOL(name)
 FORBID(radeon_pick_best_crtc);
-FORBID(drmDMA); FORBID(drmCommandNone);
+FORBID(drmDMA);
+int __wrap_drmCommandNone(int fd, unsigned long request) { (void)fd; (void)request; abort(); }
 
 int main(void)
 {
@@ -103,7 +112,13 @@ int main(void)
     struct xddx_screen *s = &instance.screens[0];
     s->used = TRUE; s->open = TRUE; s->screen.myNum = 0;
     struct radeon_accel_state accel = {.engineMode = EXA_ENGINEMODE_2D};
+    /* The KMS EXA record's storage flags and offscreen test as
+     * radeon_exa_funcs.c 6.14.6 825-895 sets them with a CS (fx-gpumerge
+     * round 6: the server's one CopyArea path, exaCopyNtoN, decides from
+     * them whether the engine copies). */
     ExaDriverRec exa = {.pixmapPitchAlign = 64, .pixmapOffsetAlign = 1024, .maxX = 4096, .maxY = 4096,
+        .flags = EXA_OFFSCREEN_PIXMAPS | EXA_HANDLES_PIXMAPS | EXA_MIXED_PIXMAPS,
+        .PixmapIsOffscreen = RADEONEXAPixmapIsOffscreen,
         .PrepareCopy = RADEONPrepareCopyCP,
         .Copy = RADEONCopyCP, .DoneCopy = RADEONDone2DCP};
     accel.exa = &exa; s->exa = &exa;

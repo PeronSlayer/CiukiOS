@@ -73,34 +73,45 @@ int main(int argc,char **argv)
     acceleration=&test_acceleration; accel_ports_owned=true;
     kms_pixels=calloc(1,1280u*1024u*4u); assert(kms_pixels);
     struct display_kms_provider provider={provider_query,provider_refresh,provider_set,provider_blank,
-        provider_begin,provider_end,provider_poll,0x118,0xe0000000};
+        provider_begin,provider_end,provider_poll,0x118,0xe0000000,.id="test-kms"};
+    struct display_kms_provider invalid=provider;
+    invalid.handover=scanout_handover; /* incomplete/mixed operations never retain an owner */
+    assert(display_kms_register(&invalid)==-EINVAL && !kms);
+    invalid=provider;invalid.id=NULL;
+    assert(display_kms_register(&invalid)==-EINVAL && !kms);
     if (argc>1 && !strcmp(argv[1],"worker-failure")) {
         /* fx-nvvieux round 11 merge: one native scanout owner. An adopted
          * v3.3 render console refuses the KMS registration (no worker), a
          * registered KMS provider refuses the adoption. */
         static const struct display_mode_provider console_owner;
         render_console_provider=&console_owner;
-        assert(display_kms_register(&provider)==-EBUSY && !kms_provider && !watchdog && !workers_started);
+        assert(display_kms_register(&provider)==-EBUSY && !kms && !watchdog && !workers_started);
         render_console_provider=NULL;
         worker_create_failure=true;
-        assert(display_kms_register(&provider)==-ENOMEM && !kms_provider && !watchdog && !workers_started);
+        assert(display_kms_register(&provider)==-ENOMEM && !kms && !watchdog && !workers_started);
         worker_create_failure=false;
-        assert(!display_kms_register(&provider) && kms_provider==&provider && watchdog && workers_started==1);
+        assert(!display_kms_register(&provider) && kms==&provider && watchdog && workers_started==1);
         assert(fbdev_get()->present && display_render3d_adopt(fbdev_get()->generation)==-EBUSY && !render_console_provider);
         /* fx-gpumerge round 3: one KMS display owner. A registered console
          * provider refuses a KMS scanout hand-over (fx-r300's registration)
          * and the hand-over, while registered, refuses the console provider. */
-        static const struct display_kms_scanout scanout={.id="other-kms",.handover=scanout_handover,
+        static const struct display_kms_provider scanout={.id="other-kms",.handover=scanout_handover,
             .handback=scanout_handback,.restore=scanout_restore};
-        assert(display_kms_scanout_register(&scanout)==-EBUSY && !kms);
-        display_kms_unregister(&provider); assert(!kms_provider);
-        assert(!display_kms_scanout_register(&scanout) && kms==&scanout);
-        assert(display_kms_register(&provider)==-EBUSY && !kms_provider);
-        assert(!display_kms_scanout_unregister(&scanout) && !kms);
+        assert(display_kms_register(&scanout)==-EBUSY && kms==&provider);
+        display_kms_unregister(&provider); assert(!kms);
+        assert(!display_kms_register(&scanout) && kms==&scanout);
+        assert(display_kms_unregister(&provider)==-EINVAL && kms==&scanout);
+        switching=true;
+        assert(display_kms_unregister(&scanout)==-EBUSY && kms==&scanout);
+        switching=false;
+        assert(display_kms_register(&provider)==-EBUSY && kms==&scanout);
+        assert(!display_kms_unregister(&scanout) && !kms);
         free(kms_pixels);free(aperture);free(window);free(firmware_window);
         puts("PASS KMS worker allocation: registration refuses failure, retry starts service; one scanout owner with the v3.3 render console and the KMS scanout hand-over");return 0;
     }
     assert(!display_kms_register(&provider));
+    uint32_t callback=(uint32_t)(uintptr_t)provider_query;
+    assert(display_kms_references(callback,callback+1)>=1);
     if (argc>1 && !strcmp(argv[1],"worker")) {
         assert(watchdog && workers_created==1 && workers_started==1);
         assert(!display_kms_register(&provider) && workers_created==1 && workers_started==1);
@@ -124,7 +135,7 @@ int main(int argc,char **argv)
     }
     if (argc>1 && !strcmp(argv[1],"handback")) {
         assert(!display_handback_admit());
-        display_kms_unregister(&provider);
+        assert(!display_kms_unregister(&provider) && !kms);
         struct display_handback result;
         display_handback_run(&result);
         assert(!result.result && result.state==CIUKI_DISPLAY_RECOVERY_NORMAL && result.mode==provider.firmware_mode);

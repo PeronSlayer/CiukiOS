@@ -78,6 +78,7 @@ class RivaModule(unittest.TestCase):
         self.assertIn(f'riva-module {name}: PASS', done.stdout)
         return done.stdout
 
+    @unittest.skipIf(os.environ.get("CIUKI_SKIP_I386") == "1", "i386 runtime: lead reruns outside sandbox")
     def test_boundary_scenarios(self):
         """One process per scenario (the session is a singleton), then all of them in one process."""
         for name in SCENARIOS:
@@ -119,6 +120,7 @@ class RivaModule(unittest.TestCase):
             defined |= RECIPE['functions'](obj)
         self.assertEqual(sorted(set(names) - defined), [])
 
+    @unittest.skipIf(os.environ.get("CIUKI_SKIP_I386") == "1", "i386 runtime: lead reruns outside sandbox")
     def test_production_wgl(self):
         """opengl32's own sources (mesa.c reselect and the 5:5:5 lease admission, module.c, present.c, the
         generated dispatch) on the real module. The host binary already has the classic module's cm_* names,

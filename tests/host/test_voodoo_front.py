@@ -12,6 +12,7 @@ module that imports it (Half-Life's gldrv\\3dfxgl.dll), as there.
 """
 # SPDX-License-Identifier: MIT
 from pathlib import Path
+import os
 import subprocess
 import unittest
 
@@ -31,6 +32,7 @@ def build(api, source=ROOT / 'sdk/voodoo/glide/front.c'):
     return binary
 
 
+@unittest.skipIf(os.environ.get("CIUKI_SKIP_I386") == "1", "i386 front adapter: lead reruns outside sandbox")
 class VoodooFrontTests(unittest.TestCase):
     def test_front_loads_only_with_a_board(self):
         for api in ('glide2x', 'glide3x'):

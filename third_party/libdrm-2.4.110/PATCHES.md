@@ -179,3 +179,22 @@ RADEON.CKM transport (`ciuki/radeon_drm.c`). Neither changes an upstream
 byte; their namespaces do not meet (the ATI composition localizes every
 library name before the module link, `xddx/build.py link_ports` refuses a
 port that defines a server name).
+
+## fx-gpumerge round 6: one native libdrm core
+
+The round-3 parallel native core personalities are superseded. Both DDX
+compositions use `xddx/drm.c`, the port of this release's core over
+`xddx_drm_ops`. ATI's `radeon_drm_transport.c` binds its primary-file
+operations; it defines no libdrm core functions. Only libdrm_radeon's
+exports remain in `ciuki_ddx_libdrm_`. `radeon_drm_platform.h` binds mmap
+and munmap to the shared core, and the generated native BO view releases
+its own shared-core map record, not another same-address mapping. Original
+archive members, inventory and hashes are unchanged. The included-C mode
+and selected legacy views remain source-stage and raw-`nm` checked before
+localization; the integrated target links prove unique strong definitions.
+
+The shared core marks BO views as scoped: plain `xddx_munmap` cannot
+release one by an aliased kernel address. Process exit walks the mapping
+records directly, including scoped views, before closing files. The host
+fixture mixes plain and scoped same-address views and verifies independent
+release, refusal retention and exit cleanup.

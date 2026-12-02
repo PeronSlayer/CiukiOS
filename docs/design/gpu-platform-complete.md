@@ -3872,3 +3872,76 @@ activated ATI server's `DRI2Authenticate`. The i915 and nouveau61 KMS lanes
 can use the same hook with their own DDX. This is for fx-gpuplat to adopt,
 as D25/D26 were.
 
+
+## GPU integration: shared native services (fx-gpumerge round 6, 2026-12-02)
+
+The integration uses one native server service for each upstream layer:
+
+- `xddx/gc_copy.c` serves every port's `GetScratchGC`/`ValidateGC`/`CopyArea`.
+  The pixmap subset follows X.Org 1.7.7 `mi/micopy.c` (`miDoCopy`,
+  `miCopyRegion`) and `exa/exa_accel.c` (`exaCopyNtoN`, including the two
+  direction BitBLT case). `xddx/exa.c` submits the ordered boxes once, marks
+  synchronization, or uses the driver's CPU access hooks and the shared FB
+  copy when acceleration refuses. Ports with `sync_pixmap` also complete
+  the destination before this synchronous native service returns. ATI's
+  present command dump is diagnostic; wire and lifetime checks still gate.
+- `xddx/drm.c` is the shared native libdrm 2.4.110 core. ATI's former
+  `ciuki/radeon_drm.c` is removed; `radeon_drm_transport.c` supplies only
+  `xddx_drm_ops` over the real RADEON.CKM primary file. Its libdrm_radeon
+  BO/CS library retains its private namespace. The core follows upstream
+  `xf86drm.c` interface version 1.3.0, auth error conventions and master
+  query, and `xf86drmMode.c` event-context versions 1–4, including EAGAIN
+  for an empty nonblocking read. Each BO view owns a distinct map record,
+  even when two views share a kernel address. Plain munmap excludes BO
+  views; exit releases each mapping by its record. Refused unmap/close retains
+  the record; shutdown releases views, files, then the transport generation.
+- Every Linux DRM KMS console registers the same `display_kms_provider`
+  through `display_kms_register`, retaining one exclusive owner in the
+  display core. i915 supplies its native mode-inventory operations;
+  Radeon supplies firmware-inventory handover, handback, restore and
+  optional mode operations. These preserve the providers' upstream
+  sequences, with one registration, worker-start transaction, unregister
+  and module-reference scan. An adopted render console excludes this
+  owner. Failed worker startup retains nothing. Active handovers, owed
+  firmware restoration and full-screen use prevent unregister; a native
+  inventory owner may unregister during an admitted display handback.
+  The earlier separate `display_kms_scanout_*` API is removed.
+
+Primary sources checked against the pinned repository sources:
+[X.Org 1.7.7 release archive](https://www.x.org/releases/individual/xserver/xorg-server-1.7.7.tar.bz2)
+(`mi/micopy.c`, `exa/exa_accel.c`, `exa/exa_unaccel.c`),
+[DDX lifecycle design](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt),
+[libdrm 2.4.110 release archive](https://dri.freedesktop.org/libdrm/libdrm-2.4.110.tar.xz)
+(`xf86drm.c`, `xf86drmMode.c`, `radeon/radeon_bo_gem.c`),
+[Linux 6.1 KMS object model](https://docs.kernel.org/6.1/gpu/drm-kms.html) and
+[DRM primary files and master ownership](https://docs.kernel.org/6.1/gpu/drm-uapi.html#primary-nodes-drm-master-and-authentication).
+The release indexes were available online; the source browser endpoints
+refused access, so the exact source functions were read from the retained
+release archives. No upstream source bytes are changed by this round.
+
+The ledger's SiS E19 note follows the completed `fx-sis315win` lane and
+[xf86-video-sis 0.12.0](https://www.x.org/releases/individual/driver/xf86-video-sis-0.12.0.tar.bz2)
+`src/sis310_accel.c:1755–1816` (`SiSPrepareCopy`/`SiSCopy`) and the queue
+macros in `sis310_accel.h`: distinct source/destination bases and pitches,
+`DEV_HEIGHT = 0xfff`, the copy ROP and queued rectangle commands. This is
+an exact-chip verification item, not new hardware evidence. The window
+lane's merge and its SiS/i740 integration checks remain the lead's work.
+
+The native-layout snapshot keeps exact line/tag fingerprints and explicit
+folder decisions. Its discovery subtracts unstaged deletions from the
+cached/untracked list, matching the documented
+[`git ls-files --deleted`](https://git-scm.com/docs/git-ls-files) behavior.
+This lets the required read-only audit run before the lead stages the
+removed private implementations. Direct missing inputs still fail; no
+classification catch-all or runtime layout change is introduced.
+
+The host desktop replay records exact screen points. Its fixture now feeds
+`CIUKI_INPUT_ABSOLUTE` coordinates normalized to 0..65535 and checks that
+the resulting pointer position equals the recording. Raw relative counts
+pass through session pointer ballistics. The fake launcher also captures
+`desk_fg_request_grants` and the launch origin as `desktop.c:launch_bind`
+does, so its first window exercises the normal foreground admission path.
+The protocol behavior was checked against Microsoft's
+[MOUSEINPUT reference](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-mouseinput),
+[mouse_event reference](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-mouse_event) and
+[SetForegroundWindow rules](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setforegroundwindow).

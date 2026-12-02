@@ -28,6 +28,7 @@
    rendered, pixels checked against the GL scenes and the decoded clear.
 --ubsan selects the UBSan-only tier; --compile-only stops after step 2;
 --skip-h1 runs every tier except the i386 host adapter (step 3).
+--host-compile-only compiles and links that adapter without executing it.
 --gallium-ddx additionally builds/loads the real LP64 Gallium host module
 into a separate LP64 instance of the module/DDX model. It preserves the
 official ILP32 tier and does not replace its process-mapping/H1 oracle."""
@@ -386,7 +387,7 @@ def native_ddx_objects(hdir, common, peers):
     shared = ddx["XDDX"]
     vendor = ddx["DDX"]
     libdrm = ROOT / "third_party/libdrm-2.4.110"
-    sources = [*shared["server_sources"](), vendor / "ciuki/radeon_drm.c",
+    sources = [*shared["server_sources"](), vendor / "ciuki/radeon_drm_transport.c",
                vendor / "ciuki/gen/libdrm_mode.c",
                vendor / "ciuki/gen/libdrm_legacy.c",
                vendor / "ciuki/radeon_wait.c",
@@ -649,6 +650,9 @@ def host_tier(common=None):
     run(["clang", *link_flags(common), "-Wno-incompatible-library-redeclaration", "-fno-builtin", test, model, stubs,
          *objects, *backend_objects, *lobjs, gallium_bridge, "-Wl,--gc-sections", *exports, "-lm", "-ldl", "-pthread",
          "-o", binary])
+    if "--host-compile-only" in sys.argv:
+        print("Radeon i386 host adapter: compile/link and raw nm audits PASS; execution omitted", flush=True)
+        return
     runtime_env = dict(ENV)
     runtime_env.pop("CIUKI_R300_GALLIUM_DDX_MODULE", None)
     if connected:

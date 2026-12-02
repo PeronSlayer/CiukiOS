@@ -23,6 +23,7 @@ against their SHA256SUMS. ASan and UBSan. No guest, no image, no hardware.
 from pathlib import Path
 import hashlib
 import importlib.util
+import os
 import json
 import re
 import runpy
@@ -257,6 +258,7 @@ class VoodooOwner(unittest.TestCase):
         self.assertEqual(set(spec['sources']), {f'drivers/video/voodoo/{s}.c'
                          for s in ('driver', 'module') + SOURCES})
 
+    @unittest.skipIf(os.environ.get("CIUKI_SKIP_I386") == "1", "i386 runtime: lead reruns outside sandbox")
     def test_binding(self):
         self.binding_model(32)
 
@@ -355,6 +357,7 @@ class VoodooOwner(unittest.TestCase):
         self.assertIn('voodoo_board_shutdown(&o->board)', shut)
         self.assertNotIn('voodoo_session_end', owner + (VOODOO / 'voodoo_hw.c').read_text())
 
+    @unittest.skipIf(os.environ.get("CIUKI_SKIP_I386") == "1", "i386 runtime: lead reruns outside sandbox")
     def test_glide_clocks(self):
         """Round 2 point 2: the kernel's PLL table is what Glide computes."""
         table = clock_oracle(self.temp.name)

@@ -1446,3 +1446,14 @@ read-only); no upstream file, archive or hash changes. Design:
 | --- | --- | --- |
 | R5 | rrtransform.c `RRTransformCompute` | Backport of `80d1a548d6ce`: rotation offsets `height`, `width`/`height`, `width` and reflection offsets the whole extent instead of `-1` (ten replacements, each line as the upstream commit writes it). The cursor half of the commit is native (H2 glue, `transform.c`). |
 | X8 | xf86Rotate.c `xf86RotateDestroy` | Backport of the `xf86RotateDestroy` hunk of `245cb8e94fd1`: keep the rotation damage while any CRTC still has `rotatedData` instead of `transform_in_use`. `driverIsPerformingTransform` (1.12 ABI) not carried. |
+
+## fx-gpumerge round 6: one native pixmap CopyArea
+
+No retained upstream file changes. `xddx/gc_copy.c` is the shared pixmap
+port of `mi/micopy.c`'s clipping and band/rectangle ordering. Its one
+`xddx_exa_copy_boxes` backend follows `exa/exa_accel.c`'s `exaCopyNtoN`
+including `EXA_TWO_BITBLT_DIRECTIONS`, `exaMarkSync` and the
+`ExaCheckCopyNtoN` CPU-access fallback. The server has pixmap drawables
+only, so drawable offsets are zero. ATI's private copy-only GC is removed;
+every DDX uses these same scratch-GC entry points. Native synchronous
+providers can additionally fence through their `sync_pixmap` hook.

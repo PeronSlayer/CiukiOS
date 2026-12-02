@@ -26,12 +26,11 @@
 #define HAVE_XF86CRTCCLIPVIDEOHELPER 1
 #define DAMAGE 1
 #include "xddx_dri.h"
-#include "xddx_copy.h"
-/* This release uses scratch GCs only for the pixmap CopyArea operation.
- * Keep that slice private rather than publish a partial screen GCOps. */
-#define GetScratchGC xddx_copy_gc_get
-#define FreeScratchGC xddx_copy_gc_free
-#define ValidateGC xddx_copy_gc_validate
+/* This release uses scratch GCs only for the pixmap CopyArea operation:
+ * the shared server's GetScratchGC/ValidateGC/FreeScratchGC (xddx
+ * gc_copy.c, fx-gpumerge round 6), the one X.Org CopyArea path. */
+#include "xddx_gc.h"
+#include "xddx_events.h"
 #endif
 /* radeon_drm.h: BO domain used by the UMS memory allocator. */
 #define RADEON_GEM_DOMAIN_VRAM 0x4

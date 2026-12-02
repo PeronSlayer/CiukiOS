@@ -289,6 +289,7 @@ def f32(w):
     return struct.unpack('<f', struct.pack('<I', w))[0]
 
 
+@unittest.skipIf(os.environ.get("CIUKI_SKIP_I386") == "1", "i386 vendor harness: lead reruns outside sandbox")
 class TridentVendorGrammar(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

@@ -58,7 +58,7 @@ def sources(dri1=False, exa=False, kms=False):
     if kms:
         drivers += [DDX / 'ciuki/radeon_present.c', DDX / 'ciuki/radeon_shadow.c', DDX / 'ciuki/gen/radeon_kms.c',
                     DDX / 'ciuki/gen/drmmode_display.c', DDX / 'upstream/src/radeon_vbo.c']
-        drivers += [DDX / 'ciuki/radeon_drm.c', DDX / 'ciuki/gen/libdrm_mode.c',
+        drivers += [DDX / 'ciuki/radeon_drm_transport.c', DDX / 'ciuki/gen/libdrm_mode.c',
                     DDX / 'ciuki/gen/libdrm_legacy.c']
         # f7-family-radeon-r300 21.22: drmmode_display.c's references to the
         # DRI2 scheduler's handlers, which the pinned DRI2 v3 server compiles

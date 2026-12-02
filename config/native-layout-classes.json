@@ -15601,10 +15601,6 @@
          ["6768e6c33d00c27ce1d0c4d92cf6b7b0f293985700950ffd1b4fd5fb986878e2", [914]],
          ["cf39c120ab0e9cb0f9cf69b6cfc61209006da5d4db42db4cdeb5aaea3d2d4856", [657]]
        ]},
-      {"action": "move", "folders": ["SETTINGS"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["293f44bb9682170b7b7166332163741c8b6fe3a20d88df5205eb8066c9807044", [10]]
-       ]},
       {"action": "view", "folders": ["COMPAT_WINDOWS"],
        "reason": "Compatibility spelling/API resolves through committed folder/OWNER bindings; retain callable semantics, suffixes and actual short names.", "hits": [
          ["9905224787af6115fa5b8671539155488133dcc9858c09dcedf02c0dd3c2f2f3", [19]]
@@ -15612,6 +15608,10 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
          ["739e6f9d8b7704d118ff8993624212502e55e3cc54e9a1e06fd145c3660bf9ca", [188]]
+       ]},
+      {"action": "reference", "folders": ["SETTINGS"],
+       "reason": "DISPLAY3D help comment names the SETTINGS configuration leaf; no path lookup or allocation on this line.", "hits": [
+         ["66f84cf469eb2bfcd17bcc6ba414e231c15d8c655269193ee7caca1d5d5bbb39", [10]]
        ]}
     ],
     "apps/terminal/admin_system.h": [
@@ -18054,12 +18054,6 @@
        ]}
     ],
     "config/cd-components.json": [
-      {"action": "move", "folders": ["APPLICATIONS", "COMMON_DESKTOP", "COMMON_DOCUMENTS", "PROGRAM_FILES", "SYSTEM"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-       ]},
-      {"action": "move", "folders": ["APPLICATIONS", "DOS", "PROGRAM_FILES"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-       ]},
       {"action": "move", "folders": ["APPLICATIONS", "NETSURF", "PROGRAM_FILES"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
          ["f16f1b929b8e80333403209fd02e5bb7fbf90455cf8a246e6122f1ed293c689f", [63]]
@@ -18085,12 +18079,6 @@
          ["e6c6ae76188845bfebc5017893e7c4dbda21b65b96772d82bb0913f54aabbe3f", [157]],
          ["e8aa7f3f74ddebc5fb9e5b501576197deab076a2c2f2d8c47e1671e292704009", [145]],
          ["fc4a25f5ad43c8463f971fdf16410d417f3b6873121c1d995500d2b3c1804e5d", [166]]
-       ]},
-      {"action": "move", "folders": ["APPLICATIONS", "PROGRAM_FILES", "SYSTEM"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-       ]},
-      {"action": "move", "folders": ["COMMON_DESKTOP", "COMMON_DOCUMENTS"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
        ]},
       {"action": "move", "folders": ["DOS"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
@@ -18179,12 +18167,8 @@
          ["07c3e56590c439a569a96b3bcb22909ac120fb4dfd8e27223ccf3e1e1f30b176", [78]],
          ["9933a9e73b95ce218f958ee7c01dc568daa094abe9bae3ba57918f32e620b2f6", [46]]
        ]},
-      {"action": "move", "folders": ["LICENSES"],
-       "reason": "Integrated-base system payload backing; native builder conversion remains an explicit L4 gate.", "hits": [
-       ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Release-audit text (fx-relbeta): names installed paths, notices or third_party imports as audit evidence and source descriptions; not an installed namespace operation.", "hits": [
-         ["59c36bdfe0e295e55632d73b849b9eb7066a62dd64f24c8cebf749024f1e626f", [99]],
          ["5cfdb56968a8e8a9c44fbe9b8983823006f4e2f9a29d1807948b112d346cfa45", [167]],
          ["5b82f67321447b87c31bb194dfd008d08a07508508c94a91d2a8ed41fc0b6139", [159]],
          ["b3383cc1fd29786c4cdbc3c9114c5e523ea2e3d590f02dda9b4fc9c5b5a3d30c", [148]],
@@ -18193,7 +18177,8 @@
          ["00adad1ade95ba79681d17a318ceda89bc53fe1935f954feb567259c71b2b43d", [92]],
          ["1fc0c07262cd21748eb156d61bd27f3799a93a06b9a95ca70b486e0496c53d73", [68]],
          ["75cf80ddf4eed28c70e4cb621aa7bb17deb5cd99495ffc0c8b9ee8006d48d1eb", [64]],
-         ["5c40e326a112f5cd2bb2e09c6d935316e57a5bb9482d105dd955ae60703e3d96", [47]]
+         ["5c40e326a112f5cd2bb2e09c6d935316e57a5bb9482d105dd955ae60703e3d96", [47]],
+         ["dbd3b2516b6cc7d085049685eca1d41349247ca60584e5a405d149be031ec942", [102]]
        ]},
       {"action": "move", "folders": ["APPLICATIONS", "ASSETS", "COMMANDS", "COMMON_DOCUMENTS", "COMPAT_COMMAND", "HARDWARE", "LOCALE", "MODULES", "PROGRAM_FILES", "REGISTRY", "SECURITY", "SERVICES"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
@@ -18234,7 +18219,18 @@
          ["3f8d48e96f2965a6d74a24f932d50d0e5f2f289ec2d860d3f35def2f45daa2a9", [2455]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
-       "reason": "Comment or documentation text that names a location; not a path the code opens.", "hits": [
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["1ea08657c72a6067ac6de86192d4241b4228f656f291c6f0f1cbcecb13d3c6b7", [200]],
+         ["3ff8572937b71684dbc246ecfbe02d394951ba33f6a1f2af952afbf5f929babd", [258]],
+         ["74ccc9aa550bd347cf47a34a639a2c883a96c3d1a23b21a93a89e6f6cc4bfd38", [1547]],
+         ["388af2f6d274ac6ee8a7b5d20c65ead8150fb97fe5fc9f459f8aba2ba2edcc61", [3363]],
+         ["26024c8073400c2a2caa6e6dbf47f8e627c7a45341a7bd7e23ad3a54321ee4f1", [3384]],
+         ["3f46297a02a0a995b3239c6f0567e60c74405501624def845c9b4a631e1356e0", [4122]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "GPU provenance or packaging documentation names display objects or DLL locations; executable placement is classified separately at its builder boundary.", "hits": [
+         ["7c4bd2fb825c0140a122bca299b30e6985de4958862ffc679db25d39d6b1ea52", [1532]],
+         ["f7cc6d1f9ba1cd08690369cb971f0fd64dc008261d69c3dddc1cc1e55cd60b59", [4040]]
        ]}
     ],
     "config/l10n.json": [
@@ -18311,13 +18307,16 @@
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["2c127f769cdecbf43123004747cccef824fa711ae5c92875e2d8bac90d56513e", [147]],
          ["6b711f75f2645bdcad4a001c13fb47080bc7874f67bc7bbd7ed60bd25337c1c2", [117]],
-         ["adbace550ca1fb526bff90abe5ef14059982bf834dd5cb65302fa5f5132d79f7", [110]],
          ["2809edc50d83918fb423b914475e4158d6b023e2fc8083c3facb6f7c615873c0", [105]],
          ["cc3ff4a3e81212a515f51423dffb2f1f53abd8ec5288935a241f833e4d00d01f", [103]],
          ["5943878c6396e7677394c9d2cdf1a26696e193887ed049da56cf8d7836139ea4", [95]],
          ["7d53dbf359e688c3b242de81549a50f72e0f777e7468625649993df9e0f8ce08", [61]],
          ["a110c6f1b54ad30f08029d022b910085ff126c8ea823412435d8ad2aafd94f94", [43]],
          ["622c0efd1b4277df23238584dd7c3e09e99a65e69c266548286287036556da93", [19]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["f4af35a34a95349b778b46a09ffe2556416b0d798cd0f512b6915435d5568789", [129]]
        ]}
     ],
     "config/sdk-pins.json": [
@@ -18990,7 +18989,23 @@
          ["0ec086d8faace71b087dc606a8e47ca7ff3b31acf0f6ae6e6d0e926856ae53df", [350]],
          ["154104a0d8a709be34e7f4be4bc77ac920da8d8ef979975dd0b8f976a9ff6291", [352]],
          ["52b7c5034c2444015c8c222eb34ca0a42a03a6fa7c478ee3d87833fa73705d56", [353]],
-         ["503ceab1967b19cf8e887cc9b1223d6f6be5487002db2d23a1a40cdfbbb7b5ba", [361]]
+         ["503ceab1967b19cf8e887cc9b1223d6f6be5487002db2d23a1a40cdfbbb7b5ba", [361]],
+         ["3efd7b1be430ddb5e19b702c412f3019f12fa9e8b44bf52028a702144ed05679", [337]],
+         ["20b92b9aae56863cccdf7b1aeaa5f5d702b87f761188a2ca93ed932e3b3ba234", [338]],
+         ["e8a38ac8d9c7f4f58012daf643f48f04dde900ba4f2cdc0281289b9b99b1e320", [339]],
+         ["ded6e9dab7b6fba9f891523ccd37751b1a81438fbe0a596882316d1184a0f933", [341]],
+         ["8f373cc0b6ede39695b87fdcbed7ac57308853622533851cfc8b2ce779415828", [342]],
+         ["4699943dfa58623b29bab1e6ad4d41e8f3745551e8d035ec9a4324faf846433e", [343]],
+         ["3bfc661adf6e5ad3545a7b308e32e9637cfae81ba9b52f4b798c7d6bbee5159e", [344]],
+         ["b67b8361f1f2ed1d97ef89f9cf4a631038aead3c8f252fe8b3f05a2bd853f32a", [345]],
+         ["820fd92e221475cf41bc6bc62a269a1f29ae0e959d28f07935cff04295a15fc2", [346]],
+         ["c5cac3ce5faeb8d36657ef8b193075967ae6e5918b669579f7f9b602df5c02ef", [347]],
+         ["60c0bdf673a4c1f6288752b7d421f1a9370d58b67b1f459512d6f172d9166233", [348]],
+         ["d09ca346865bc706db80dad551a84b7ab07b7d2b7bdf7f9696c1b37bf3aabc7e", [349]],
+         ["7ff3c53f0b2da8d86c2fc5a6d4b1e02c9f12f026c0431a3465b76eda582657ff", [350]],
+         ["2c2cdb742335e1a1d1310641ecfbdd6f012897c35be042c03fb29fc914c10f39", [489]],
+         ["c4e05b03cd6561ab3f09b89640a18e467672964cafafdce3e857503249f87d05", [490]],
+         ["0b15932176a4e788000d86eed28ca4904ae8f662c118f248ff9b692c87dd9ddd", [491]]
        ]},
       {"action": "move", "folders": ["LOCALE"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
@@ -19651,6 +19666,27 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Comment or documentation text that names a location; not a path the code opens.", "hits": [
          ["d4046f5d049a1118bb4a6c831278bd28dc675f64ae568391866d230aeab6568c", [375]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["5980ba6a8a510099a65b17a2f046e1dc96a719985d824e4a241faacc3547385a", [260]],
+         ["97f6602e4be64354aa781254a0146edd6dc3be198aabeacf1f3c8f99667dae31", [269]],
+         ["f7c3afcde7cccad073c17a896d9238244be24cf3cd61dadab92e7e46d3076e1b", [270]],
+         ["970a8c448c229d43414567f35b8c1580a9060f8e615f225f6adf91692dd740c3", [276]],
+         ["a4474793b28fef101c8332803750e34831811b0143cf2b5a1e0da3621ee7c418", [282]],
+         ["368812c26bbe68face23fa514b2e09232801c6ae0a3bf4857445fad0d6cf5b25", [283]],
+         ["5934b5631d387fc325a1c482c6185fa35a525d825b275d5271b6f47a86bdcd84", [367]],
+         ["9f9a239b33f567805d16b0a31037802084414336bc85cc1979eb3f78e58626b2", [369]],
+         ["70bacf2504bd737fe6096714e2f1e1e8b8013b46eb8895e3bfa180ab371d86e6", [370]],
+         ["0c30e6a27368f032da963aa7c579eac4355bb8c1a1ba23cd211b4206a1e9d87d", [371]],
+         ["324432c1c09044af8bda4e0d6a6f7cf57640defe63a0cd295302a1a4f2284d9e", [474]],
+         ["4ecbaaf200fc928e3f3a63cec276ec45aa9b0de823d6520caa37a046f809dd30", [482]],
+         ["5dcee3943c980a34ad05d49eeb7d1a740f4abfc1b74f3ea74b3fcbb70ea32c26", [641]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "GPU provenance or packaging documentation names display objects or DLL locations; executable placement is classified separately at its builder boundary.", "hits": [
+         ["c39f1f64c375b77d7aaa53442477a949433754eb050835673bcd5a58f3da699a", [354]],
+         ["32abc68aaaffdbebd237e3d162cb8a25eee5168d49b50666ef4c964d15abcbad", [616]]
        ]}
     ],
     "scripts/inspect_input_snapshot.py": [
@@ -22679,13 +22715,15 @@
          ["1dae5cd1d3ec4969e822e205b6e2225324854559999d07f4b65721a4cfd3270f", [743]],
          ["5116f0e3c4b175f0d1ca5f6c28848133fcb0a7f5dc1b538133bff9b2d7a1581d", [741]],
          ["8b1be14eaf5fdf9f90b04f2826eee80a8d9d9dc6e207473fb58a79fdd504f9e9", [223]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["6957f489ac21ceb3cefcb4a333e772f2b20418319151b2e75152ed8005e3a69d", [1218]],
+         ["6682fe4034338e97f895756498e630cf90331005988509b2357260fbe9392c4c", [1401]],
+         ["2f2dec9942bb66249d921c3d43d5173e299794b00c8202ac6164688efd705895", [1500]]
        ]}
     ],
     "sdk/mesa-historical/s3v_records.h": [
-      {"action": "reference", "folders": ["SYSTEM"],
-       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["55f9f5bb163877290aad73221d19e58e2affb61b004c2b610098efc19830f1c6", [4]]
-       ]}
     ],
     "sdk/mesa-historical/s3v_transport.c": [
       {"action": "reference", "folders": ["SYSTEM"],
@@ -22695,6 +22733,12 @@
          ["82a47ebe5be5cdd65fba4218d24b9bd77b711d93aa9e65dbe51409be6f931eb8", [80]],
          ["8568d7b87bb6526f9597af906a829edb947ed56638d4f8c4605a48839f7f774c", [78]],
          ["fb472db4ef315c7e1d832b7b75b00c4a9977d9c43985552abe93cdd6904961b5", [75]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["bd33239c712b33931c33fe9429e75a5b1b93bb9d1594843a81f59d040fc4a7ee", [176]],
+         ["1dc2ad5c401b092e02cb76f48cc724d94e1c3a332553ad1114e5a0bf8894cd7c", [183]],
+         ["6b96c8711506c67b6d0ef3c37842827477e2b578efe9a5e7702b1e41ab252f83", [322]]
        ]}
     ],
     "sdk/mesa/build.py": [
@@ -25450,6 +25494,15 @@
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
          ["ed2db7d16820536d4634153691ffcec0b480db3d5cbe4c8bc35033544eb96053", [28]],
          ["f73d0eeca370f5051621c72228cf330750b42e28d11797ac9e8ad975a2ce7060", [331]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["200ba320c2fbf01c7146387adee01676ca59f8ac4b1149fa200d20f55b1aee21", [97]],
+         ["212730e58ed6e483e36e437d43d33c9be7089657069c8b1427592b2aff486038", [112]],
+         ["ae53046ee70cd8fd44210668facaafce758607c34894d16a864926523eefbd0a", [113]],
+         ["9bf59fa5a21da91c862a1902c70a9ea3635529317e9293b34220110b25da856d", [115]],
+         ["6156061fe5338588fa453b8b11cb2e01080c48185b1150647f8eff136c2b231e", [275]],
+         ["4f653042e6134e923a2a3e3fd7febb5155771af10f515077b8ff01492a03e31e", [276]]
        ]}
     ],
     "sdk/win32/opengl32/pixels.c": [
@@ -25462,6 +25515,19 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
          ["b641dec3aaf098f66e73e1acc61867afbb9ad4976aa7f824ded291dec53df42a", [347]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["2e183fc3406824be66b4b7ae79fec7152980152e9851db608246a68b1fe0053b", [28]],
+         ["7df5ef8c40d889e2a35869ec8fb98439950fad9093c4f7d4449ba71caa088312", [29]],
+         ["3a74cca90b43dbaa2dddb2939973b8937b5530e8da50e296c063990a255385e6", [91]],
+         ["d641536deabcc0ccb9d7b69a5ff01c22b4c85b94c6c2942b5ea66ed691bac45a", [93]],
+         ["8c7f430418856fa831e25948bc8140debe4d0b1e22383c86a6ebbf00c0a80536", [236]],
+         ["68ace04ad6abf5e12497d3d17df5f1547d71de1dc593f55538b0bff785904766", [237]],
+         ["9d2bbaff717cb214348af2134e5c584fc9359bd019131858b8d719a375cd5d1d", [238]],
+         ["37f334f1db71651059a2cc4413eb97f2e12c41392782d82d565a401397dda7a8", [256]],
+         ["53de6708bac552520053f37a3064167f84e36c0333a04776a89714f9b6e2c805", [257]],
+         ["aac3033100155e56908d8d6858d66280ba50c929b597267288386d1bcb8c0235", [258]]
        ]}
     ],
     "sdk/win32/opengl32/provider.inc": [
@@ -27776,6 +27842,10 @@
          ["67cccae3c52374286f369219c0238c83a0ec30da570db97e3491ac7ced0c048b", [1055]],
          ["d3f600a6c2af2527fd2388e9ffc61157b3b6e3a1daf5e2cb98512a6aba701bff", [1107]],
          ["0b3280cb7c9cc68b05bbcc06f6260edff4c4cacbd307169df52bf0e120b73dba", [1108]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["27bd93420a40b9d8ef90d2a945001d01c7bb70d303a21db811b29915a449d162", [914]]
        ]}
     ],
     "src/kernel/core/display_drawable.c": [
@@ -27820,6 +27890,13 @@
          ["6fa9c7852541f753819998ffc60d8963f248b48cd22bbf4d017a5ab667dc7a18", [347]],
          ["6264c80cf0418066238bbf474cb3cbd71c892519e6c08d063d90aaa8b9511974", [350]],
          ["ccf7257e29d867c57314c1b9987ba03483dfbb8474297f626ef30c2d82a031f9", [103]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["fa17dca5c09bb2bbf066d1f8769e8adfb2bbaf193e3a1ba36e30bfd25c206d65", [187]],
+         ["52df5160d75c7989c28c4ec1b24fd5290716649a4e86d6dadcd255585b7bb866", [222]],
+         ["f675c1463e05d0a33d440aab71003b665aec049151d7dbf06ec3dc2c02d9438e", [228]],
+         ["6407709732da28f05dddfa4cdfa3471ab9ea58c83458cbfbfd025a2b92774539", [229]]
        ]}
     ],
     "src/kernel/include/ciuki/display_addin.h": [
@@ -28048,6 +28125,12 @@
          ["c7c30cd7927ef552704072ee861ddf42683826fbd8a9b0967616b79e5c091f86", [308]],
          ["8411361fe1dedab5499ff357eb2e1a21d0920a11de7abc6fae0ca5ef904063fd", [544]],
          ["db0df742ded458072aaf2281035abfd60b2a85243db2ef30be31440c12855b8b", [546]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["b1346970fe71dbd3c0dae2ff2c1001d2eb4c1ef04fea0327eb7d0905d6940e6f", [349]],
+         ["d7831348becfd742b33cde0bdafa890bbc1c21b50583248c97862bffef89d3f6", [350]],
+         ["4300e48b90f95d53b98426a56b054cb3fec15af8173e1710917aa5a3b875d9fa", [356]]
        ]}
     ],
     "src/kernel/core/selftest_checks.c": [
@@ -28949,6 +29032,10 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["699ad0ab3f0822e637ad63d93ad9f48f82c1dbb6a535e44d828f9f41f2e0dfa5", [38]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["4e17e959dadb0875400b1fda706c5a4e2ccf97397af1c1df55632d441fd2df46", [209]]
        ]}
     ],
     "src/kernel/drivers/video/i740/platform.c": [
@@ -28982,6 +29069,13 @@
        "reason": "Reviewed lexical command/rendering/desktop IPC vocabulary; no installed filesystem location or relocation authority.", "hits": [
          ["0807919159860617c6a225918039b1926dc47b0ed56ff746a319b48139b07573", [418]],
          ["f7be2d70d52bd8b29d8c8c50aa0ad2c4879e650c13845d8c2225465144ff0bcc", [403]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["32deaa7125f1f797d527a0749e22cf7e5a877557c144dd1f6259cf6ad3b00bab", [12]],
+         ["9c613c3c6e0284e894d1570654786dd911d646a0f8d324417de604f7d4aafa52", [470]],
+         ["c23ce7a9f8efa96a4e52ed604781aec2a83336aa3fb7999cecbbb0e611599690", [506]],
+         ["2033f11c9d3723b2812574fbd78a5a8a57439a5919d1185ef7542d012ed142a0", [507]]
        ]}
     ],
     "src/kernel/drivers/video/i810/i8103d_runtime.c": [
@@ -29062,6 +29156,10 @@
          ["4d9ab28bdae1adf6319487661d88b484f894c2dd15d33bc8ac0369208fd865f1", [406]],
          ["71a9f83d8605832902900c840b45b128d2ca9d8e03dd0c2fceeaa972610e4aa7", [52]],
          ["f2cf3393d5ab1055b8ca947abb56578c35807ae733b4fb605f43ebb216a371b6", [48]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["858c72589a8e36a7ba4c6837d9678dc49fbd9a65783c46e0ab630ab6f4af435d", [441]]
        ]}
     ],
     "src/kernel/drivers/video/intel2d/i915_platform.h": [
@@ -29077,12 +29175,21 @@
          ["b0a19e70b67569e4d339b2561f96908a1515dd5d582938f206b1a7bd4c977c10", [345]],
          ["bc9f115d8c21e610776f39a1452fed82c93a8934f4c9d2c9552c39defedbaaa2", [83]],
          ["5bbc12b5a330d169f2cfdc1d8c670c31b18d47fe66e5715ad16cc0359f26ff91", [80]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["b19f99a2fe6b1414a6fa67536bd0bf3363b02dc4f2ca59aaaec90e177064a7ee", [339]]
        ]}
     ],
     "src/kernel/drivers/video/linuxdrm/adapter.h": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["23eb8c181da5750ff17707276f56303165752c488051afae7e368a3901a0cd38", [116]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["57a81beed84e22c07f1cf638c8726380aafef8227f8a625460a3817563323ce4", [56]],
+         ["b38d7bdf1d44e9f14bd26d1d88a048e88b6aaaa46c7e63796ce4344ed0dfa3c7", [185]]
        ]}
     ],
     "src/kernel/drivers/video/linuxdrm/build.py": [
@@ -29151,6 +29258,11 @@
          ["b13dbc9fab6c0935ea0251524c862d521ebcbc300879813b34072932aa539ccd", [4]],
          ["5243973a8261e650444545bdfabb34e7702b0e11166f07a5830247013f515fbb", [14]],
          ["a713c597c3fbb4406317bd7d6383e053f13ea0b069f09e152b32cd08587f5450", [157]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["e02cf2f24ee87bccf4c4a6f1ed205a3fcd1df8047bdbb1fc05e870e0caac3110", [260]],
+         ["6587745f496138e4e7fc981718338e468249782fd67ff836d9e4fb7c7f8e857a", [308]]
        ]}
     ],
     "src/kernel/drivers/video/matrox/driver.c": [
@@ -29177,6 +29289,11 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Reviewed lexical command/rendering/desktop IPC vocabulary; no installed filesystem location or relocation authority.", "hits": [
          ["06b9bc5338e5a215acb193d34c48dd9d571db2c83ed3f9d880638945dfd55fd4", [1294]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["32deaa7125f1f797d527a0749e22cf7e5a877557c144dd1f6259cf6ad3b00bab", [1276]],
+         ["a677bc5a7f131bb845d3b972223b89247ce9efbed93543f2749a7bdfe452c45c", [1446]]
        ]}
     ],
     "src/kernel/drivers/video/matrox/matrox3d_owner.c": [
@@ -29201,6 +29318,10 @@
          ["2f010285db15757c005d4c0cc085466384e81338547ca5b8af4bb15d362ff26e", [223]],
          ["64b18d57d9bf1ddd21b362c18817dbac174ce01484a209efd35c3bb5a5c1244c", [213]],
          ["f83872cace9109945b6142ad78d488f1bf7dd2ab0963e420782792f6f2be92ad", [195]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["18119514108971b101a02ee4a22ce3c733fe7d9ac1442078f7a77c13b7026a69", [439]]
        ]}
     ],
     "src/kernel/drivers/video/neomagic/driver.c": [
@@ -29291,6 +29412,11 @@
          ["e35a3358ac8bacab2620dabbc435fafea8b9e4ad5f8447450dff469d956a2346", [719]],
          ["6fe6c732f39f4ffe20946abb05730dbafb131603cb3a740f14a8c6ace471bb47", [896]],
          ["3b8f1e6fa4c72a7755629381d9ae4f96335d2d17bb9a07d0e4800250060556ed", [956]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["e2e351b69bd98fcb8fec2d850fc282bf79de43afa3ddb33ca020e4e9b4f82eb0", [1075]],
+         ["6d02de5c4b9ad070a05476132d38159a542e3362cd529746e1cc20e7b281a5bc", [1102]]
        ]}
     ],
     "src/kernel/drivers/video/nv2d/mesa/nv_mesa.h": [
@@ -29305,6 +29431,10 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
          ["56064f8800f9c3d7ea94c06c7e5778bbef0cd6fae1e0e16a0e173e36c272453b", [86]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["34d0172c862b9f990a6eeeae1cc4475e85695cfa27762d9e24c175bb22d42aa1", [270]]
        ]}
     ],
     "src/kernel/drivers/video/nv2d/mesa_platform.c": [
@@ -29382,6 +29512,10 @@
          ["5243973a8261e650444545bdfabb34e7702b0e11166f07a5830247013f515fbb", [73]],
          ["870fcb0b967255a3c8f803eec84e28d5c118c025e683a56691645fe513265813", [66]],
          ["4d92d41305678d5a1f626ea7691bbc84316528d60a7818f434b7c6da6e8ca0d6", [56]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["819ddbcc66ad87e5ac1e25cd64468dcc7e74bf4d430502d44c37b17d9b6dd0c6", [1382]]
        ]}
     ],
     "src/kernel/drivers/video/nv2d/nv2d.h": [
@@ -29469,6 +29603,11 @@
          ["349e81569ccd75ed477aec24b9291e3e577ecb9f114047e091697a1e2b672790", [257]],
          ["e28342970de4513b2897a4ef15368d43950dee226305123607fe0e800f6fa8f4", [206]],
          ["018f796b111d31079780b3788cd58f7b080bdee11f153aa5a5beb799f0ee68fc", [205]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["1fb6d23600f2ceabc73a4062d4b6e987eec25c4648de7f277930a2076df55d97", [285]],
+         ["9d991d0b612496e3d579da690f43175321b6df2e76f9ddce1a8e8093f3d0927d", [359]]
        ]}
     ],
     "src/kernel/drivers/video/radeon2d/mesa_owner.h": [
@@ -29554,6 +29693,10 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["a4140b2c8ff1f63f1c307b0923b207c7ae156d53bd673253de81014f30679585", [207]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["8e96c0631aee0b10893cff4b71d35814d731872a3be9f3ee43fa5378e19fbeba", [277]]
        ]}
     ],
     "src/kernel/drivers/video/rage128/mesa_platform.c": [
@@ -29569,6 +29712,10 @@
       {"action": "reference", "folders": ["FIRMWARE"],
        "reason": "Folder-ID helper (src/kernel/include/ciuki/folder_path.h, fx-folderids): the line names the machine folder by its ID or is vocabulary around the helper call, not a literal location.", "hits": [
          ["a7682181609b02c39451eb6b670c7b786a07b89db38e1421e677f0acc8c1f541", [290]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["1d062d293fd25fd07b7ed125b215af2fce78f608354b03e86feb68bb15f5df2b", [360]]
        ]}
     ],
     "src/kernel/drivers/video/rage128/rage3d.h": [
@@ -29618,6 +29765,16 @@
          ["3bc80ffc56b17b9f6fc2b44f35c2fb8fb3e9351a1c38cc460140e973346b128a", [214]],
          ["2767a968e3e4f81e2778bee71fdd58970800d84f4036aa9ea5dc8fe8a9613a9c", [356]],
          ["d9e419248fae5a880a811fed2ad2777ca2c55486929c730c1e87984ee7259dfd", [295]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["0a68117d881544e387b83b5a5deb62bc300e0dae80895819dbde35952e4dccfd", [222]],
+         ["f04d7c38bbced1a0cedb0636ad33614736eaac0ccfad5158f44a58060d7cc4cc", [310]],
+         ["344ee8a0c2e1e47c6864a5d6edf388110267c11765f54208d246a055be0d4e8b", [312]],
+         ["a6d3dc6ed1ea28d3aa7079a67499e259e98038d96eabffe5c3319ab65ddcea77", [313]],
+         ["761f2bacb94b60542cd292cfbe109ee99d5c76367a0a7319824b063b631db701", [318]],
+         ["d62fe42fb1a8f7305bb46e8f4732c204e03949bb050e2386d7a72e8b5ac740a2", [355]],
+         ["d8deee3c6f8506e289c113a3ec91bc12343eb5a7fda3b5bd385bbba8a83a9987", [358]]
        ]}
     ],
     "src/kernel/drivers/video/render3d_probe_worker.h": [
@@ -29641,6 +29798,12 @@
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["29f34af755804bf35fc8b06d529019d38f29702614b00fdb6d96a653f4e05cb2", [70]],
          ["ed6e88f44cddede3e196517ce7af505b4ad2017b5a9c7df6f60124e037b5d63c", [71]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["6ae81405a233836a5bfcb7fa532dc32d2032c3c070da93d87f81e4f1425fde4d", [421]],
+         ["0d57c415b1fa0773eeb416c3ffda5f6c058258325466783a4a4822c1721571d3", [451]],
+         ["48d423bdd87ef0c62fe2180cdc590f26b555e1b8ed00a3adda8f4ab2aa78c4db", [506]]
        ]}
     ],
     "src/kernel/drivers/video/s3legacy/platform.c": [
@@ -29848,6 +30011,11 @@
          ["d883809d318b473286ec18dfc2042b448414746f50a364ea434337403dee9044", [3164]],
          ["9c88d26ba45c494ec3d9deae104e57026b53021b23272993ae6ad9a8b61c6494", [3267]],
          ["ca5a33311e5269c6f8ccf0c3296684bc1b0da47e47e427abb765abc47504e622", [3387]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["7cd635ca410487b24bdf2c11941c464400184ab6acacb35daaf74582163d6201", [3217]],
+         ["bb0c187d1b313261986f0df17450eafbf73d3c75452cdd96e2f6626e3cb1b635", [3423]]
        ]}
     ],
     "src/kernel/drivers/video/s3savage/savage3d.h": [
@@ -29856,6 +30024,10 @@
          ["421357b5ee7a35e3a530bb96da7daf8b958ef42ac66e12fb0b8d87efc2082637", [288]],
          ["c836472ab1ebe46cf7c081b20b5f52b94782dc864c870fdfb41bfef7f707e471", [279]],
          ["570826b13a000398fa172509831db0a1b3b8873f27b7f025e01398b63f363636", [29]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["78ff4f4d970021bf63e76936de1b3632b0c0a1e3470c55953e66c18ae86b259c", [54]]
        ]}
     ],
     "src/kernel/drivers/video/s3savage/savage3d_owner.c": [
@@ -29920,6 +30092,10 @@
          ["be37df17dc09603e42a4243aae839eede25afdec99ae0a41558fd44b63d8f30c", [2647]],
          ["77553c387ce008a3da67159f62ed7c84c4a3f59ac509017be8502d6996787cc7", [1201]],
          ["913dde95be0e31da1f0790e1b219d797827ec2a2847d16858de09ba26f4fda76", [1200]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["29bfef7d917fc53eb7ca9fd9234e381cfd1cb1b40e3cd655979f51711e161002", [3459]]
        ]}
     ],
     "src/kernel/drivers/video/s3savage/savage_family.h": [
@@ -29940,6 +30116,18 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["f586315788f389426673e8e7433bc1c4de7b9fa7a535183c2fa181a39b735578", [223]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["223d880ee51cff360a0c509d0bea7b4cd630020d58e401801b03c181152b848a", [96]],
+         ["d0adfe7b2e4f17e38a636e76a6cb9dc6e4be8ba325787f1352adaeb666dc7d37", [152]],
+         ["2185d44b2a97950cb1f8e86fee2bd8929d6511bb3d9c5db7078399f4339ea700", [180]],
+         ["8f21f1febd2be78a5f30a22d17c8bb0cda2cad873a61be64bf1587403267073d", [182]],
+         ["f2206165642eed7788f7832750de497fc8eeb4571c7b9d509fda342f8a46775a", [186]],
+         ["b3909a1de7871c69a9d5be2c826478c15a097e2f16076476cba3c5c2809c40a3", [190]],
+         ["04d9ca280280d8676f09ab872a3bf6cab87fa6156dc2562864500821d49dd058", [425]],
+         ["cd7e779847246f7ac9d7f0bf0df8468ea80f4a65b78a318eb987d397491c0811", [459]],
+         ["f4725d9815d934bd192aba6142a6e1b6edfd1c407da4d71f653c3cba839f1dc1", [469]]
        ]}
     ],
     "src/kernel/drivers/video/sis/engine.c": [
@@ -29965,6 +30153,10 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["8bdfe058fbf2f20a3d379e2eda19ae35c9a16fc1d5a31125de4815691376f8ec", [62]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["f0b6537cb18405a742db29b3de5be5bda9be21969c645f760a3bbe72eda6518b", [32]]
        ]}
     ],
     "src/kernel/drivers/video/sis/sis3d_owner.c": [
@@ -30037,8 +30229,18 @@
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
          ["196872660118092c6062221471d9208a8938828787a1f80bed33cf3abbc73ec5", [5]],
          ["343981d7bd2723528f435db9b1278844299b0041ab129bb36c24034d2253a6bb", [3]],
-         ["bcb04bc11ff487a1f7356f047dbaf9dbc71e47e4541bda362162f0f03c66891e", [147]],
-         ["c8b767ecd4296ca2441c4444560f4e4b6987e8274a4ea61c3f7676bb21d790f9", [165]]
+         ["bcb04bc11ff487a1f7356f047dbaf9dbc71e47e4541bda362162f0f03c66891e", [147]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["f912e6b50bbbc4187a7bc4a6ec6b6354a245750852bcc173cdc6d8b418226f1a", [148]],
+         ["2f79af2872571bcca566385db41562ca9c7f98c90ea841b42ec7b62ff0ef8068", [149]],
+         ["c8902a9355cc22dd02c5eed52ea382c83fc39ebbb63a86420a199d15648dc2f4", [152]],
+         ["598554d6902ba510faabcbf8a080d1397e5259ed64b8c7038dec974112fd2959", [175]],
+         ["4e9ae4fa712ecfccb65a5ba71b1584c187492e859ba8c5f52eeb8e98040be56b", [189]],
+         ["b1b74bf6807dfa1ded19ea4876088cc67c7fe23642e15af3158b0603300da1ec", [194]],
+         ["e155aa72a87da570541bd21966c83114af3b682f1161a635ec377ed4041e9be5", [287]],
+         ["ad0fab6a28035c25a1bf42b3ff7dbc573f477a5e6089c2e0ef16ae1dbc6ba289", [291]]
        ]}
     ],
     "src/kernel/drivers/video/tdfx/mesa_owner.h": [
@@ -30114,6 +30316,17 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["3f3fed187feaf25b6d629247d1b6fb8c94f376b250861fb964741ccafc9cd821", [212]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["223d880ee51cff360a0c509d0bea7b4cd630020d58e401801b03c181152b848a", [89]],
+         ["6fa8c5b76d7fb60f46efc9127391f813290cf00584a3666f9e619e9e9c1bcd44", [150]],
+         ["8722c894e28d3c750147de34b11d30acadf3787284b3c6ece8701b7d97d6d4b9", [160]],
+         ["2710fa9c5f1ef60e493fcfac3be1061e77c48b4f180de33dec537c2aa413c9ee", [205]],
+         ["0eb69adf5e2feef013321e20e9324052270f07c4994f365091191c8402908f05", [250]],
+         ["4dc88dcfbed77b6aa6705ad59f67c552db89b8ad117d4d664802a124293356e6", [384]],
+         ["21c2e556843c05e673e6c2d12325c6ba3884d0f7ac100c14ac692cadb4f93ba0", [455]],
+         ["7bd004847c9365081c868e659375bd2506cf6b0b5462676c25d5f98cb8aaded7", [475]]
        ]}
     ],
     "src/kernel/drivers/video/unichrome/driver.c": [
@@ -30173,6 +30386,11 @@
          ["9dc3545fe6f3611085e4c7ff38a8668e1854852fbd06c04ec1d1d3159d624852", [564]],
          ["b3399894591de3ede99b043bf110acd5887dfca099ffd5cbc7554c3ab0a79980", [464]],
          ["fa428447c7e29d5f2f06c818df4bb11abc1874035b13529ed6f36397fb7984a8", [353]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["785ff61fde6ae5ababb497d829835e83989971bae7260299bf531577953683dc", [845]],
+         ["d7f6a372e1a3bd5303c66005c175bb003afd06cb86bcf353d81465a9988cb69b", [847]]
        ]}
     ],
     "src/kernel/drivers/video/unichrome/unichrome3d_owner.c": [
@@ -30333,6 +30551,15 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Documentation, upstream vocabulary/import exports, translations or test infrastructure; preserve semantics and audit consumers in its lane.", "hits": [
          ["95f02a72f32d737a885ef1a61c19097042d19118d14a2a37a1bf9e1512219227", [3]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["35081670931e2e8892baa5f92b6cfa258340a3881aa8ea26c99cb0996b80e2e0", [74]],
+         ["00a8b06b780bb557a487abfec782ceec42158c26d3a6a5f1005c9b7446de096b", [85]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "GPU provenance or packaging documentation names display objects or DLL locations; executable placement is classified separately at its builder boundary.", "hits": [
+         ["e1c3dda6b1bf86b5d19e1202e0b22792a8e2a4b59255caa9fe3b9ded85bb1b67", [94]]
        ]}
     ],
     "src/kernel/drivers/video/xddx/gen/vbe.c.inc": [
@@ -35082,6 +35309,11 @@
          ["8539c6f03eb3e3733daec8b1ff6e5776e256d787b30b5aac05ef8b27f4b1610c", [165]],
          ["d013d9544b0d22755c2b83df4458b3a31c0384cc1a4cd0590fea2214feaf365e", [1]],
          ["e1c9c65d10375c6840f76f4e54a81dd6f1267a2781f78832c60fdc599a977df0", [175]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["ad38e3d6da30a540e9df8d516a948113f7e6c1fff3db06a4927dbf8232e860bf", [17]],
+         ["018742db92b372884325322e7cde9b6118ad7b29cd4a6910519268915d72e2bb", [21]]
        ]}
     ],
     "src/kernel/vm/floppy_model.h": [
@@ -36339,6 +36571,16 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
          ["dab85e8839b02b5b0e7be7bc3d4b9096aa8b3f506b58333650ba711d6f9aca82", [158]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["12a041e5fd110a8da3fa4cb7678f3c32a5cfcbcfff4663d676a2852a402781f8", [235]],
+         ["e706098d9a8e418329e6b953b16a2fc04dce811ed864c7fae3fcf259c696ba2d", [249]],
+         ["3a69d350328194f5a3e9da708df652b1f8bcf406c01959ada0c2679b958adfaa", [337]],
+         ["a1e617b07f3e50cd62848ec6277d07f2f1caf497f0a2561dde2aacdd3569d7cf", [343]],
+         ["a1129eb98de559b7904b8409f8a3a344702fdeb286732ec25ecd5057ffe97883", [503]],
+         ["f8c95d0595fac8fb657e756c651aab93ce5d8c874b986781d634338f011e6b2c", [592]],
+         ["542cc634a8295c15c06319c501b5fe383dbbbbfc9bd3329eafa7f34ee2dda7a7", [653]]
        ]}
     ],
     "src/kernel/drivers/video/drm/drm.h": [
@@ -36353,6 +36595,13 @@
          ["b3568e68662abf0c0f28df65fa75e301d33142a215ede95ced5b554337d89ecf", [60]],
          ["07299bbc7ab7e0889bd8923cef05b634c476430613aeedb35af19caadc027d15", [62]],
          ["ae374f8ac839e3ae77d53e6318b1dfdec418ffac36c1654f9fe5170a89bab1ab", [76]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["d5f7fb39516f385d3cf8935aca38846c8305b557349fef585b6dd6f9ad0a1be3", [89]],
+         ["a8e29c2797003ddd0bebe4919a7424ce164824c349a30cd0e542302e2b5681ac", [90]],
+         ["bc66008b99e4f39e14a33118a1948e1bfa48a33446f488c4cca790a10536a36b", [119]],
+         ["0c27e75669869c95fe8ee771765e07567a53f9be04869b11a2ce9859c5e10bce", [170]]
        ]}
     ],
     "src/kernel/drivers/video/matrox/mesa_drm.c": [
@@ -37766,6 +38015,10 @@
          ["9824dafa6239a2c96972d2bec516bd3376e84559b9b42483f682a0f05170960a", [131]],
          ["97b90daaf6cf2540f89d66f513e9025c53e154c5c1dfb21a084ef35ca3d84c29", [134]],
          ["9767c4210163a0a06a8a50a673dfd9a03f0612ffe3738ef5db76302192619ce2", [135]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["b09f3a1216a4caa9f9c166246d4398bce98cd544ada0341aba825d4573b9ec4f", [36]]
        ]}
     ],
     "src/kernel/drivers/video/drm/shared_map.h": [
@@ -37955,6 +38208,10 @@
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["e14d3dcb6f8b6dfa8515d2618f12441da2786b856192a0c9b028250ca5a98fa9", [129]],
          ["1e04db1e425f36d0e6642c51294505466cbee31b422d2109412de665066492fb", [131]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["52be508832e9d722c737cf3174dd0183c720ed9ba26f9c0798a204fe46f0a7ab", [207]]
        ]}
     ],
     "src/kernel/include/ciuki/ata_eh.h": [
@@ -38002,6 +38259,877 @@
          ["0a3619301ad3ab4304e4cf0d6ede10d2f48f7fcb91badea1223288e375732e52", [31]],
          ["ffd88f802fa744b0a599ff57337e8025a45abb0a2d83874452e6f1d8451a8526", [33]],
          ["317e881b394999c52624b4a9842ebd0ffe1361a9743ba7c446b41faee3fb6fcf", [253]]
+       ]}
+    ],
+    "scripts/win32/glmodules.py": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["2b53b7df3862d1bbfb4a6b1827fdf8fb102e22666517a3ce461e3b333fb9e630", [28]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "GPU provenance or packaging documentation names display objects or DLL locations; executable placement is classified separately at its builder boundary.", "hits": [
+         ["7669b4a1525dc6e2e8775ae1b74f404566d05b1788dda015e306003af3cb4b0d", [33]],
+         ["95932d7796bd0a2d7b77cceed66a616cfd71b4251f7bcbc7b30a7eb3b3f70e95", [34]]
+       ]},
+      {"action": "retain", "folders": ["SYSTEM"],
+       "reason": "Image builder placement boundary (fx-layout R3-8): records keep the logical name, the bytes are placed by scripts/native_layout_image.py.", "hits": [
+         ["b74f23123b49a10197846089073c71bd936fe82063123019a208e7ae065f07b2", [66]]
+       ]},
+      {"action": "move", "folders": ["LICENSES"],
+       "reason": "Integrated-base system payload backing; native builder conversion remains an explicit L4 gate.", "hits": [
+         ["b10d5c8650379f35ef99f6299ee19b3051c586bef8cd98fe8fef9384d376a564", [85]],
+         ["4117032a8941bb70b3569d71888a9694eee6072431289833b32c311becf9a825", [86]],
+         ["b0dfe5190952940109a94ba3c39c2b225b783513a91568c49fae3b315348e600", [87]],
+         ["bf87864fba168cfa37961195f0345ef0f81e0bda6a352509364d57c19bc3fe6a", [88]],
+         ["4560996ee2ff6a7b492416ae0b8f5def531bdfcc28c00ffe98691e211f3e2f22", [89]],
+         ["0e317d33b7d230a82191a73bf377cc529a13ed0df38961613bb4189a11361b5a", [90]],
+         ["77ab09043a2735fa4221a6a32218d9b8361d4b196062bedda63c18858774ed85", [91]],
+         ["23433e2aa97f8cac4b6d6463cccf0fa40ca04f6e8bc69a07b6154344baa34289", [92]],
+         ["33b2ac08f8b222d43f8daa83d6a266c5996ba453c1493dce717887f4ead4240c", [93]],
+         ["cd227f5253b19dd25fbc480204e0398e91a4ff42bc4ef130c40766930e64c32f", [242]]
+       ]}
+    ],
+    "sdk/mesa-historical/i740/PATCHES.md": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "GPU provenance or packaging documentation names display objects or DLL locations; executable placement is classified separately at its builder boundary.", "hits": [
+         ["d9a2216cc27ec533c52a6c40c7d75a9482c56b00ef2adf71caf9244f2cb6af75", [65]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["8a6468a3902fbad1f3640c6ed391ec2abba33920cd0897548438b2718f7b127c", [108]],
+         ["d2d82ee74e0eb399b71d226aa9e51c6ada320e625742035ed8b5602fbaed3deb", [110]]
+       ]}
+    ],
+    "sdk/mesa-historical/i740/build.py": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["432e98ab4657d8d697a625092aa7e41b9c277dc03cac50d9c27c0a02d20a7df9", [129]],
+         ["8438b1fc2a0d61ba8ba8249eaefcab543ac689958cec28e9b7c90bf12f0cbd6c", [165]],
+         ["af7b81e4fa2e6b1dc299c0a803a0b40c17a1899801bfa08fc21f08b41d9dd9d8", [204]],
+         ["9611689422258da9529875ddbf5c65c8eb6a2b7fc356532ebad3ef6c67409c4e", [206]],
+         ["5f3f8b2524da2042f6239a4c4d4018d19e0dd9e6a5971bc81b51a698e3bf85ab", [235]],
+         ["33d655261366f7b2dbbad1788e35f29eccbb0a6828401836e7a75797c57b5af7", [236]]
+       ]}
+    ],
+    "sdk/mesa-historical/i740/i740_dri.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["a640870a3a49cec200253ad806752a91f31e6d02243fa087bb475f95a643bef7", [89]],
+         ["e44322ed8f5b234f8a87ab8d646b75ad5285568d22ce4a4a8cdef565bdf0a005", [91]],
+         ["c95b3e765986f18ad53098b72335a55f380d34bd590e9baa29f3aac8c122b1d0", [93]],
+         ["0532b347e12b463f54ad579e2a603dcbfe19b681e7a95ed0890d2b4e548cf5e8", [94]]
+       ]}
+    ],
+    "sdk/mesa-historical/probe.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["5bce9e786e17a6ba012e4d23905369fc769db3c7fac6222f8e1b5a8a10bf440e", [22]]
+       ]}
+    ],
+    "sdk/mesa-historical/s3v_gl.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["a6b63c1257476f6b44e584b2b06540027d1fcb8065b001e339c3572936d39e2a", [5]],
+         ["4c45a3a44c95033ac6861d082c80944a433e5d516262462d4add2b7c399cf0ef", [143]],
+         ["738e2a6826326664cf2692eb3d15b2ebbd94cf057993fe9d7ebc2e86df9e0611", [144]],
+         ["fe3d0c46339126f87e8d75b3ff7eec713dfffdc4c63cac717a002611a02cb70f", [226]],
+         ["96c1356de87aa2a02de779c7ae641a2ef6d99147a4524a9e6193f46c42941fd4", [287]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Upstream XFree86 source archive member or host extraction path, not an installed Programs folder.", "hits": [
+         ["3e3547df9d11c00c7ae58c4a055c7015cb34ec0f267205faf8947c3b4a4bbf4d", [20]]
+       ]}
+    ],
+    "sdk/mesa-historical/s3v_gl.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Upstream XFree86 source archive member or host extraction path, not an installed Programs folder.", "hits": [
+         ["3d54dbf21c50bc6dff566b187d3661974e9f367a93b9fb9305ba94a82f9899c9", [8]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["6559f6ca68e367a9450a6768caa5957592e87551c8eb05062b0a174d5f72ffc4", [12]]
+       ]}
+    ],
+    "sdk/mesa-historical/s3v_module.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["84b77597747bf12817213d8affd1c542b922c979ca748c1faf481ad06be1037f", [285]],
+         ["1988f3a8a8ec6b9f47d32bd2abd80f79887b759a92bbc6df4dbb98d68ee6d841", [340]]
+       ]}
+    ],
+    "sdk/mesa-historical/s3v_records.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["2d489b3587a296f6e9a7524a934b350bfc254499cc45642ae13f476018120b78", [8]]
+       ]}
+    ],
+    "sdk/mesa-historical/s3v_session.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["04d9ca280280d8676f09ab872a3bf6cab87fa6156dc2562864500821d49dd058", [247]]
+       ]}
+    ],
+    "sdk/mesa-historical/sis315_dri.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["a640870a3a49cec200253ad806752a91f31e6d02243fa087bb475f95a643bef7", [128]],
+         ["c160e8a697db4222b220e6a927b41bdf047695a068da9e0dbb1e617e37516d62", [131]],
+         ["b48e1982b10bacb3d6a8ce6fb3549d021ecd979654eb21aade7dc687cac32aec", [133]],
+         ["49c5667a5a2a6aa969e0f97d3bc452c3ac2e4666997262e2acf3fcd4dcf3063a", [138]]
+       ]}
+    ],
+    "sdk/mesa-historical/sis315_emit.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["1d16cbdee3bf3127d36aa7f91eab42314f804b01330713ef598e9c5a86b81539", [2]]
+       ]}
+    ],
+    "sdk/mesa-historical/sis315_emit.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["614bb155efcabd163c9f2e439f5835d633d7e764bfa47b2f2c6a695537d4aa49", [3]]
+       ]}
+    ],
+    "sdk/mesa-historical/sis315_module.py": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["432e98ab4657d8d697a625092aa7e41b9c277dc03cac50d9c27c0a02d20a7df9", [35]],
+         ["8438b1fc2a0d61ba8ba8249eaefcab543ac689958cec28e9b7c90bf12f0cbd6c", [65]]
+       ]}
+    ],
+    "sdk/mesa-historical/sis315_render.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["254a977b413ab7d70b23d3a7475b8974a147d4fc874bd4ab0bee25577e3eb958", [3]],
+         ["e75fd00c2a17a40bbdcd68ee12bfb96aaac057985d23c12516860287494c6104", [870]],
+         ["82e932961d1f3bf4e070371058c171f99d56cb5cb0323fb4bee31413aefcce2e", [1718]]
+       ]}
+    ],
+    "sdk/mesa-historical/sis315_wire.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["5bfa5d78f23a9493c9832418b755690b14db1cc204792bdc19c8fc9a3e2edf3b", [6]]
+       ]}
+    ],
+    "sdk/mesa-historical/target.py": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["7efef327fc8c831741014e2370ced12850d836e1199d79095e5268750428e7dc", [206]],
+         ["a8672a8e890fdb76d31a833a1d234bc2207bf6556972b1c31b652e163d524806", [227]]
+       ]}
+    ],
+    "sdk/mesa-historical/trident_client.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["e1dfbe518831b1c0cd7ebce36bb1b6b3684f6c3899dd32e83297d6ec8416ce10", [130]],
+         ["059a1bacd90200b3bb5ea70180fbea4a4b4554b20ce68bf2d648d8f0593921ea", [329]]
+       ]}
+    ],
+    "sdk/mesa-historical/trident_client.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["602975d5de667ac2b9d6ea6e878d68fef1bfbba739df0ac2f055a42a15c7eb29", [14]],
+         ["0e4fa244e2433919a419daba5e7cc8d4fbeac087ffa88fd56b9b63c4f6965ffc", [15]],
+         ["65a484eff56faf5b8ea17f71085737d74f73d72db279251ee73e232754d46352", [31]]
+       ]}
+    ],
+    "sdk/mesa-historical/trident_gl.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["da556d7a27ab0c56b063adc2714918316ea94d18fb6e8694045d6dbe2af13383", [143]],
+         ["738e2a6826326664cf2692eb3d15b2ebbd94cf057993fe9d7ebc2e86df9e0611", [144]],
+         ["46f669f1f820a6b6b083441c8e215a9258919ff10212304d0ed4526ecfa39e3f", [206]],
+         ["9aab433b1b27c319ca0600cdd33599b8491c22d714f2dd4bcfaeed9dd7a43dcf", [229]],
+         ["bb20d3c0f26c11e9541fee626b633c79a926afe70b95d842856c4113962a24f0", [230]],
+         ["d52cce3b072a17c2700eb7e3e61f3f25722fb00484ec1297252d59b6d463219d", [244]]
+       ]}
+    ],
+    "sdk/mesa-historical/trident_gl.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["6ffee6cf51f7d0be9b7e2e037217faf377e7bbd95c58f6e5711d04688b7698bf", [9]],
+         ["9106edf2668aa47ddabb4601f9714136de040d9ba9f1efa3fe5b5b27f7898fde", [11]],
+         ["e44aebf12ae9d6a8dbab8c73200d4d4be7d5d369a0efd4b72c640b9dabcbf5b2", [12]],
+         ["122edacc5a5ca2ae31d6e07113245c8124f08839f177d25c8ac7e73bf87b010f", [28]]
+       ]}
+    ],
+    "sdk/mesa-historical/trident_module.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["aaf18fa388d0cb1b971eab44e060b3e113de8c6bbc536b216c100ddaab073d64", [281]],
+         ["1988f3a8a8ec6b9f47d32bd2abd80f79887b759a92bbc6df4dbb98d68ee6d841", [335]]
+       ]}
+    ],
+    "sdk/mesa-historical/trident_probe.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["91d1703322ad9cfcf95453257be1892352d8ef5f358921b4774caadb1ad250f3", [128]],
+         ["0335ed1b6a5c3a99007fa31852649cb6cb24876c1eeea87f0a495515246f1ac9", [723]]
+       ]}
+    ],
+    "sdk/mesa-historical/trident_render.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["c7fa73666fddd059897584a0f2984b6a604cb74740fd18d47ffe29a810c04bbd", [35]],
+         ["e7e6670224003b20ba24eedcfa991f2fe4d986a91f4991513714cdf6a8ad2bdf", [94]],
+         ["bfa8defdd40e3127c15344b5c1f53abab7bf38962ad8048acd6ab54264b59f9a", [97]],
+         ["211145a9d5a0971edbf59930dc2101311967e25e42466ce0612c58687cbe2eef", [156]],
+         ["e06695b6150580a01b3705b149516b4cb077046a63fcce20c3c017574261e511", [293]],
+         ["039836dce2eacf16033537693e191c47da725cb28525f9dda503076bd15aade1", [294]]
+       ]}
+    ],
+    "sdk/mesa-historical/trident_render.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["4882362d7eee5550bbd202de0abc99806cb55b99635be6ce2362a0245fbe763d", [3]],
+         ["a03e74d06ca2fa00c2a147b3a88174755f2224596b466811f9eed476feaa03d7", [98]],
+         ["6fd74b924fd8fb08aa9d6dabfff3031dff50dca18693bdeba91f509fba6c1bf7", [108]],
+         ["e63430abe2c1a8a6a7984b87f26801fadec70f99253ea92988b96b73000de827", [125]],
+         ["765ce92edc1a511ee1912f45751fda9f49292a2193d6c01c5d7ba8ec0e80fd54", [163]]
+       ]}
+    ],
+    "sdk/mesa-historical/trident_span.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["67820a8dc06ec2fe5c96cf1ab28968a04e9dde958ba1089d102b72d7bb0a2846", [34]],
+         ["565bc8a26cc7596fbb0ef0f0dd374f7f1700120ca7a34903bd44f98934e318fe", [36]],
+         ["51626dd9b0b19965d9c74040a8104b45eb00b224bd7d679bc492be73ae5f6248", [38]],
+         ["68e1aab8f5a5927e176e4f7a76ab1d5e706eda111aa80522bf264b52eff8078c", [131]],
+         ["7c2c58655b03565b9a07001274a4cbfa690d8e1c8d729386342710ed7a358889", [474]],
+         ["6c38435b26ab90ff506e13a8dd49fadbca59809ba6ef214ef53c4acdb22ad89a", [718]],
+         ["e4ac5d914678a7d67f23ed7f7d4b2059401c420c907b2bf03b58bdfa3a6434fb", [859]],
+         ["34ccb1042954a0e72efae4d333f4872b93a80a78b6498bdd209909e42fc607bd", [886]]
+       ]}
+    ],
+    "sdk/mesa-historical/trident_span.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["5bdd3a7c14d206249cb82f52fcd7e2cd029cf4667954a4a64de68b2684b1538e", [40]]
+       ]}
+    ],
+    "sdk/mesa-historical/trident_wire.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["ef13c5b08ef9b959bbeed9a6be1e385144bc9658da14a350d3968e6032636d50", [4]],
+         ["2d500f95e7bee119a27b10e5c49b57a5707b3251761124b79b66ece23a0b523c", [27]]
+       ]}
+    ],
+    "sdk/mesa-historical/trident_xp.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["e3d6910c213de5122e3a33bfe0f48e1a7c2e7b1f0220d359125b9b79aa74cdcc", [3]]
+       ]}
+    ],
+    "sdk/mesa-historical/trident_xp.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["2c22e60f71b37f57b04fcf5b3ecc2d36bc799cdd1611760db468eaf709d4414c", [5]],
+         ["d7afa47e6f443370edfad57b5cb272a323b3fc46cf5e064f93894a2a1890f6e9", [220]],
+         ["a4eeb78eda6729019141b4a90990e3d442ac0ddbab93ef8e60a06ea9664be340", [222]]
+       ]}
+    ],
+    "sdk/utah-historical/build.py": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Upstream XFree86 source archive member or host extraction path, not an installed Programs folder.", "hits": [
+         ["3136eba1c4154980118db3cfc5c0dd5af84c5134a0698ceb2f1a61939c5a8060", [280]]
+       ]}
+    ],
+    "sdk/utah-historical/riva_capture.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Upstream XFree86 source archive member or host extraction path, not an installed Programs folder.", "hits": [
+         ["b4c01c77faf57edb086c646a69d897df631779023136362e904f876b04fe742f", [3]]
+       ]}
+    ],
+    "sdk/utah-historical/riva_drm.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["0da76c74d02cce4971cf0f5a535c7dbbe8513c1ca11d354307c0e637fd4def2a", [21]],
+         ["421c05eab618193786457a689c4945916f46768817bd044523e948006dd385fd", [25]]
+       ]}
+    ],
+    "sdk/utah-historical/riva_gl.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["1e03051df5cf1bda0277c01b30fa52d343050c946eab4385a956da22db557e74", [14]]
+       ]}
+    ],
+    "sdk/utah-historical/riva_glue.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["c0e15564fc276b343f64323500a0244d0e1590f2ae62ac7b5c677a536bf3f020", [64]]
+       ]}
+    ],
+    "sdk/utah-historical/riva_glue.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["b4d4bc9197f907e4b229fd2a68280c3c73e19b6c0e86b625d8d9f43d1b0d2abc", [36]]
+       ]}
+    ],
+    "sdk/utah-historical/riva_module.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["57013deb0a1901e04f54564d9484ca17df1b55f1205debc062650d4f8d63a962", [31]],
+         ["8e6001bd527c4a9f757590d086ee3c515eaa84ea8ac27823aee8280d4be514f8", [143]],
+         ["d43af1e4c3a579b3c3a5f5ba81d046ad4dcc75cdebed23033899c1d88a185930", [230]],
+         ["9101ac6cee3ddaf0461d663e29cb5a0caf9fc8d37977d236fdbedca8d8044c65", [363]],
+         ["c67592532a7d42cbd4cce2a313ff01775b22f844f54c21dc094fc99bd52ee18f", [377]],
+         ["e155293b478aee39a34367534b7009d7431fa1276edadc95be919fb7554afb04", [424]]
+       ]}
+    ],
+    "sdk/utah-historical/riva_wire.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["edafb85d685e35934a27aa5a58d69017bd380b2e6f593b423e7d849eaf8adc92", [125]],
+         ["8d1cfa149e700b6a849790623f6ea56e1d2b1d9e04b62d7d29f74337145f5cd4", [126]]
+       ]}
+    ],
+    "sdk/utah-historical/target.py": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["0826adbc6ddaea2712fa8116597b3aed628423b63aa6d8d74adb26f91b012cdd", [25]],
+         ["a7bde721fe197e1bc707d973740fc17771326a9d9be8cd762bfd6a6470db56d0", [155]]
+       ]}
+    ],
+    "sdk/win32/opengl32/internal.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["aac0769bc7d5c6ebdf52fdf904ee0dc3d332889085459f8853625e5e54090a00", [166]]
+       ]}
+    ],
+    "sdk/win32/opengl32/mesa.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["a99c0d9457cbbff29354de925fe9d59407ae7d6eacafba34941c6535fd2ab834", [32]],
+         ["ef0082e097c2c1db83b0f6a45eed0882b881b9438d99ac8efb2cd201c89f579b", [33]]
+       ]}
+    ],
+    "sdk/win32/opengl32/module.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["6ac1ad6252263a7e74df40a02049e7b743391a6b4e14c30fd3f11c55055bb704", [113]]
+       ]}
+    ],
+    "sdk/win32/opengl32/module.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["c7986b156144e785be49b32387fa85d64e11ab0d0f3b203469619ca6b5a68900", [54]],
+         ["e6ec426c8366247d82cba865915747f910bb1759f46c5f6ff5d39778a9a1c633", [56]],
+         ["e1a38e7711be346d74decb0929fe57edcbde9c5de0a40e5c0ff4b2b0fedfff78", [57]],
+         ["491163864d9d7bbb1a6d28909691fc9df2316cd4f97bb6534c4a9e3870bde96d", [63]],
+         ["759b919f9816589c25be737f45c833656faf6927febc12d09b1b8c38274cc935", [76]]
+       ]}
+    ],
+    "src/kernel/drivers/video/drm/dri1_dma.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["56b4b7e93f1de374313d670cebf1b52e17e66ad7df84567902b21e890c64abc4", [345]]
+       ]}
+    ],
+    "src/kernel/drivers/video/drm/dri1_dma.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["1cadb40f4e30d324dcdd17cb9d6d8ad3c9658759dead10066e33fe4547dc644a", [184]]
+       ]}
+    ],
+    "src/kernel/drivers/video/drm/dri1_server.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["0790d73eeb3763a00fed6b6f6c284f6ebcdbd8aae78662fdb549fb302db66206", [252]],
+         ["98aa6840c807e6f48150dd63a06ab885284a7c53f85c3d50e3138590f6ae2f22", [254]]
+       ]}
+    ],
+    "src/kernel/drivers/video/drm/dri1_server.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["d1b44a0f9a5ab876f5ea8721ce6588e5b2565161605adc02f7282d2a0cd7feec", [47]]
+       ]}
+    ],
+    "src/kernel/drivers/video/historical/dri_clip.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["693ac832401f3a8d94dc959f6dd8230574bf4b4a16628c48cd2f207378ab57da", [3]],
+         ["0136ddaff934ee3b4969abab8aa24a13df82b9eab0bf6ec4c6287ac0b2d74bc3", [5]],
+         ["dac82a425a247ca367b0b41e0fc8b48906dd6fad749b7b5d92978d2a1523e81e", [6]],
+         ["217e09eeab484a59e0c01b735338d847a861753e03187d630dc9639d165c6843", [42]]
+       ]}
+    ],
+    "src/kernel/drivers/video/historical/dri_owner.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["6db71e299b48afddf21abde73d09ae4a1037bcf667c7f8981255115beed73083", [23]],
+         ["9a7623fc10ed9716f5ce224d178949e5d422cc019a21822a64c7cfe50e91b412", [151]],
+         ["ff06a4f0ebef9e8b592a7658902d62638fa262f063c84e0ef3e493c16d3917fe", [155]],
+         ["75104724b4930327dc763ecea8b587147cd571c68ad0a82fcce8f1edc6e3cff4", [278]]
+       ]}
+    ],
+    "src/kernel/drivers/video/historical/dri_owner.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["f7574072c57c63587dc42e208c8c34a62eba096a494b9ede48d61d90a9d485de", [17]],
+         ["1cfe07cd7e73e0a4eedeaf7c99ee1388efbd78983d63968165fe865a739fd8f9", [60]]
+       ]}
+    ],
+    "src/kernel/drivers/video/historical/dri_screen.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["b3b58989d6631ed9995c6b3520256da116d403d30dd90a4df79f02dea00b193f", [22]]
+       ]}
+    ],
+    "src/kernel/drivers/video/historical/dri_server.py": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Upstream XFree86 source archive member or host extraction path, not an installed Programs folder.", "hits": [
+         ["bdd4474055e1c6a78419d5501c811eee2759f5708142f90ef7778f2463605489", [15]],
+         ["02e338c2a1e7613a16a2277f79123dbc188d7d8a8e600b7b4e2631c32b6107d9", [653]],
+         ["624cb9e467c93da91dbfd250bb979be4dae33dc427ec819b713fc452d1ee8de5", [748]]
+       ]}
+    ],
+    "src/kernel/drivers/video/historical/dri_transport.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["f635724710d2a09008f4777f8cce39cda37d580ae892ad61381a674b8840f245", [56]]
+       ]}
+    ],
+    "src/kernel/drivers/video/historical/module_build.py": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["a29de8dcc1dc2fce9584ec7f79d0c6a9b7bab8e4de2614b2389fca928faf0050", [48]]
+       ]}
+    ],
+    "src/kernel/drivers/video/historical/s3v_3d_owner.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["a2cee12eae17ee217f7db3a68219a3fa44e4a2d2f7dc023a3fddf4b6a561eb1e", [3]],
+         ["f9fa2639e80d0d79126099f1c49e0126618efbda57b629c3cb78aadf1d6b667c", [12]],
+         ["751efd1b564119aa6955d5fdf26b9606ab17daac4a1b9f3a4e6040b40bf4f27a", [72]]
+       ]}
+    ],
+    "src/kernel/drivers/video/historical/s3v_3d_owner.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["bff7ba16bf91a2bbeeee105e7a0c975698f7ef5d16da9d01d863288ec1ec949d", [14]],
+         ["9598794b3d09a68fc4421d1a74c0600e738a61a84fa803f349ffbf09a078d702", [57]],
+         ["25471f6cd6527dbfdd9f229b5fe4bb19a894312f0b3d59e1813a811c13fd0a4a", [59]],
+         ["83e013e0ccecabb53476245f54e6f6ec3921c1167c5d60c0f6e75b8b504ffe55", [60]],
+         ["f3715d4be1f90aeb3b2c24c67bf4b67f835f7e3fc57dddbe11866c545e178a4a", [69]]
+       ]}
+    ],
+    "src/kernel/drivers/video/historical/s3v_ddx.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["3bc4be3606676e1fb57c3745c4040cf9ab38c67e6c8aa62ce88209d17875b94e", [99]]
+       ]}
+    ],
+    "src/kernel/drivers/video/historical/s3v_dma.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["6a09a93f86c8abf762864c2907455fc594c6d5b616e8d3e451310657cadd4bdf", [373]]
+       ]}
+    ],
+    "src/kernel/drivers/video/historical/s3v_verify.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["2831ba4a6685d7c6f0393ca01f44779cd95cf52053947146c6ae94318c68e1a6", [10]],
+         ["40d95ce23c85fe01c6c66bb10590a3884d1b4a4a3b101be2f88b65590775913c", [16]],
+         ["83d49efc3365e3130974151a514e863ee6773bee98a0d47ced1046c35c40a9fa", [22]],
+         ["69e5c71c72c775fa8a9a6a078c4509e3925cbe3d295bd3c2a96034efe21d01ab", [29]],
+         ["f29680e8318c81c47a52ab3d5d15a94c3698092fb12241e60b36817ac5cca4e5", [44]],
+         ["7c8a39a194457262b4ec8b529ff90b9d2e0b4328c86e8be1cfd76f4f6ac20d2a", [116]],
+         ["26d2067d30e8af15f1b60a7ae4c8eaaed8b7d1128363b4cb87488366bc719fb1", [185]],
+         ["fd97648c16d7638dbbe5d98e98992a1ad5f1d3efebd9919aeb867858c090c04c", [219]],
+         ["87987d4a919a1414c7ec8233ec45a43b37227e6fd7eb4684c07d01319e1ec7d3", [231]],
+         ["26c64e7ef20d6e6db7e3f1928e25d2f640d0b87e76db053ee7d687895312b91a", [252]],
+         ["66fac74dfb5862c78866c7b1c75467328a08a7eb3bac3cedf2e132f0f987959b", [286]],
+         ["351f11fe214593c5fba41465055e2f6216cd00589ce829f53ba7c1715ea04d47", [288]],
+         ["2345d44361d7d9be17fed9a547f2e5166e1233a5702792cac398fbfa7d03d559", [290]],
+         ["1c780095fd0eea2d53d93081f6a9a2203b62c0ca20205cede33d678b3fadabdb", [307]],
+         ["c5b0a83ce3c6869aaf77026ccc436a2ae785198c21983b0286f736a715effdb4", [314]],
+         ["b1fbd4ffa29a119cc83dff83dcea8c6264047233b21980383fe6a720a7f8ad84", [329]],
+         ["a4568d9b103cb263fa0f1eeb49a484fbf8a0a46ebcce1e8c3ad8a5d794f5f7f2", [337]],
+         ["60fd6ea7ea6fbe43c24d5e2a718117706d0a4b132a1f2b66e460e83cfa1883b5", [345]],
+         ["da8ede9212f69c2ca552ba253870720e6a278b91881b44baa5c9de78185009c7", [346]],
+         ["86469fda787bc40c507965fa247805bc35b47c2d95656c20d0d3f2c41e0b1741", [368]],
+         ["a3b543a3e2ff34e0d0bfc029fd03d34bff137ba488ad88130150f6f57ebe7fcf", [422]]
+       ]}
+    ],
+    "src/kernel/drivers/video/historical/s3v_verify.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["9df8ef77a78b1e4d40998fb4af775b536458a7c984843083d65cf504321184ea", [45]],
+         ["bf3309f5e953496ded1da4efe49aa46cfefe80e8bade5539f66e769b66fb0559", [52]],
+         ["ba308b2c38b19e81d1a09c8bfd1911fcc6fe13b950cb54a4f090d4de57af51b9", [60]]
+       ]}
+    ],
+    "src/kernel/drivers/video/historical/trident_3d_owner.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["68de781fc4e664e85386601aded75c325cf0143b62160a26ea7f79a06bd995d9", [111]]
+       ]}
+    ],
+    "src/kernel/drivers/video/historical/trident_3d_owner.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["c6f79ff87d294a2074e537aee6ae429f0873a355feaec0d17c0ba2cf9640e1ad", [10]],
+         ["6979cfa2f7a9da008c3241084f9172e4cafef669e606cdf0483ebeadd11f650b", [53]],
+         ["fa34bc59bb28d551fa7d7f030011a4f92e4453a8025a8666a94b856d9673edaa", [55]]
+       ]}
+    ],
+    "src/kernel/drivers/video/historical/trident_submit.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["e0d4dc7ec85dbe817cbb7677e40aca73a388b9aa412206a566c030278607dde8", [31]],
+         ["0cda112066d2280d820e05ad8f6b7c1b2c944da9892e31109479572465f3fa50", [118]]
+       ]}
+    ],
+    "src/kernel/drivers/video/historical/trident_submit.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["597e314459c4eae420eae24405d22eb32adf2786427dc9db1e418fc8ff75f73f", [22]],
+         ["110751466aa00e6a2728d71988a74f52a5a1a92ad88f435f58e2ff018eb1e48c", [33]]
+       ]}
+    ],
+    "src/kernel/drivers/video/historical/trident_verify.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["a92c9925eae197c60cdfc88f5081cbce9af0fad7546c61fb8efe3dbb44889237", [67]],
+         ["f1a92628e3f3d9817d9e294109e9cf6d6b68e56c7bf17f43ad2961a2cdc47618", [68]],
+         ["85c720abc0db56377721b6e5f8b08487f46d1d903a56d667ac9ddcf04cd9a0e6", [69]],
+         ["5aea6da80ea177d5cf1eab94964ee24497393eeffa20bcd9171446091db2df27", [220]],
+         ["988368a83e9fe46c9a34ce7a208e1207069dd35c9dc08dab6737ada835777bc4", [221]],
+         ["87663407d031de3a90fc65b9c4f3a0d9dc4d6ce5dc44ed31de4e135b689d3ac9", [327]],
+         ["fe1890667a07223e30d46d21c4bda26c553a67f7b8f7132204565f514e3e8f9d", [342]],
+         ["cf843f29e8f47c26553fd62603bee5e7342797d927e91b7524205582ce479653", [343]],
+         ["5e5a51c274e58fa60594484592451a1c8e9e50d6297c888ef032de489fb4de54", [344]],
+         ["62aaf06da44a897ad335462ed1513a50c43746216291de76bc6e48a11d3a3cb3", [390]]
+       ]}
+    ],
+    "src/kernel/drivers/video/historical/trident_verify.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["53fdcd2fb542fcaf0ad2b013b91020a5994097a7bf9b8fadc3ac69d1e65267dc", [2]],
+         ["5c6e3c1839bc9d45e6d30f33e949625d18ee4caaf21baec1cb45fb94d3763c38", [63]],
+         ["ef51b4e955c719adcb4362cbfbe2a0956b19390840158f43c70393d79f2ec37a", [73]]
+       ]}
+    ],
+    "src/kernel/drivers/video/historical/trident_xp_dma.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["679169debc0a22d897a8f95e697743b35c34be912da0263630f79196325d2531", [2]],
+         ["4e273358a0f465ab15f72ada5f43c91020013be6ee5971a04f4f108280aceaa0", [5]]
+       ]}
+    ],
+    "src/kernel/drivers/video/historical/trident_xp_verify.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["de9e24bbfd41c6574e8cb721734ee3e002cba9e8811fcd3d0be95500a07558c9", [2]]
+       ]}
+    ],
+    "src/kernel/drivers/video/i740/i740_3d_drm.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["e5f4d1d73afb1b8ab56a5fffab5700d447ad13e67932cb0aa95161e39711cd9b", [77]]
+       ]}
+    ],
+    "src/kernel/drivers/video/i740/i740_3d_owner.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["243e8782c0adca676cd049d316186d61064aa17afd6fb261465282f5990a91d4", [39]]
+       ]}
+    ],
+    "src/kernel/drivers/video/i740/i740_3d_verify.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["1534093623cd00a8d31ade00c02480b9e875d2b2388db54b5382e85d730f1a79", [2]]
+       ]}
+    ],
+    "src/kernel/drivers/video/i810/mesa_drm.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["5fd29e79cd28c4ad119860f0639084060f4a0fda85cb8b32d8bbc6225772fcd4", [36]]
+       ]}
+    ],
+    "src/kernel/drivers/video/mach64/mesa_owner.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["898b469255059ad32b7d0701c67df81cfb3991c30bf99ca4f5cb0fdf4168ca38", [200]]
+       ]}
+    ],
+    "src/kernel/drivers/video/matrox/matrox3d.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["4e7af866ef9f0b87706a71e74167e70a7a581b14b1244daf44b9949f713e0d03", [152]]
+       ]}
+    ],
+    "src/kernel/drivers/video/radeon2d/ddx_build.py": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["2e0ec8245ebc9080013c510b21da4651efd3b2a69732e6eb2f1054447f91aa75", [20]]
+       ]}
+    ],
+    "src/kernel/drivers/video/radeon2d/kms_owner.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["61c60b518835f84f4933f2173223e41a24a4fce2b8769b6fe62fe7eaa263e242", [471]]
+       ]}
+    ],
+    "src/kernel/drivers/video/radeon2d/kms_worker.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["44a060e8e0c4f18f066a098016ebf4806e2599ef19c6ffce6b0b75c1bcebd71d", [40]],
+         ["2bd201b69826d8c03d1e782bb2e51a3a744ba63dc8d4baefd31f8ba3e2bec535", [314]]
+       ]}
+    ],
+    "src/kernel/drivers/video/radeon2d/kms_worker.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["fd7cdab46cf9f4f993986eb8b9447d21248c453bfb4e61258489a0b8fb35be1f", [31]]
+       ]}
+    ],
+    "src/kernel/drivers/video/radeon_kms/ciuki_radeon_kms.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["318fa5fc8373acd72375a38564a7270d503f80d17cf9fc659f2ebc679e647f5c", [188]]
+       ]}
+    ],
+    "src/kernel/drivers/video/radeon_kms/ddx_transport.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["8de9b82ec2b3efa6fa0e20ff67a7dda68302cb2d5858f8fffc24796e6f547711", [93]],
+         ["7cb8a9856e2ee7c04205ecbefd26532dca7048d1ab83ca0fa70edd737aea361c", [98]],
+         ["7b7161de045f83a47ce17e7b10fee55fbc3f1e0678b0c5569ead9fae60684ae2", [99]],
+         ["14ae433619fdd72d824c734fa6c903aadb4a2736cfa4eab4fff813f03be77c95", [101]],
+         ["1c70a2a35bf518e26662814b604e289b185e0c86cf590c6e2b65adcd3c44428d", [116]],
+         ["1b16f406719cfa088f951e675eb3e1db1a499c37ec5ad74558a8367956dd5561", [118]],
+         ["19a94c38bcf243eafa785a8e12e0310c73130dc88e3a5ba18abeeb42af2cb033", [125]]
+       ]}
+    ],
+    "src/kernel/drivers/video/radeon_kms/ddx_transport.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["cc3f95297f7d63a72868b207db3daa19e97d5a5690373f2ebc1449518ac0e85d", [11]]
+       ]}
+    ],
+    "src/kernel/drivers/video/radeon_kms/provider.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["ac06e5c836d273dccb6b4ae598f0590e554ff1c540c4a3398549909019ceb0c8", [25]],
+         ["20164dc9b143a19291fc4d3ea669d8b045714b864953bdc22262857b4dde1888", [233]],
+         ["7982a9513d46dabac4d83f7b9a0d70a72ec3ca2bc491aeeab8814187c006abd3", [245]],
+         ["1fc156ee6c0cd385d2633285059979cf86587230c9c9d02ade2f642926b3a7dd", [246]]
+       ]}
+    ],
+    "src/kernel/drivers/video/radeon_kms/provider.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["f3abcb8d3440088dc8f2519a8ba8631339ee6d4c697633ec5a42967ba933d256", [77]],
+         ["0edc8ef57417425b97cbb6dd7f5090b7fb86b2a2a33fe7628a69d20aaefa9dff", [79]]
+       ]}
+    ],
+    "src/kernel/drivers/video/rage128/mesa_convert.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["d1915ceff1d48dbbd7d63c1b22695ad12839264584853af9d8bc9a995f8c96de", [2]]
+       ]}
+    ],
+    "src/kernel/drivers/video/riva128/gl3d.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["af4841c950971f2449fed0da8508715c6893516d36b392b46cd75d85b935ad00", [54]],
+         ["8d2446f99cf2c092cc7e2629a3695e0cdedab97a9866f341bfa14acae0110ada", [65]],
+         ["b1d5fd80643ede7537eedc6709de691da226de38802f2fd2e8107e74e6540f63", [68]],
+         ["eaa4695378cb4d9fdbbe0e6cea3451f4e75517b36ff0d0b071a470afbe33a537", [70]]
+       ]}
+    ],
+    "src/kernel/drivers/video/riva128/nv3_3d_drm.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["7f9382d44098ec76952f4e8960fbf73bfb5fd46e2257a0f6c35f75b79a3aebd8", [19]],
+         ["27f25f09ae9eedee5622d7a88994a96920b7c95d21cce80a0c4ec8908f29fe94", [22]],
+         ["6a8fe1751f400f41fb050edc97c9e4d43ff6cd21b7888f893877ce238ac0675e", [39]],
+         ["e5f4d1d73afb1b8ab56a5fffab5700d447ad13e67932cb0aa95161e39711cd9b", [73]],
+         ["411a1304db8aa7287d7ed3ed1d68d2d7b343c0a2da3e8ea77644b9eb5df2fdc5", [113]],
+         ["e213b2bbc56d2bcc4f293427b27c787202c3a8174f4d4a5c8466fa2651e3c0c6", [173]],
+         ["a74a30a63857bb72a80441fafaba278c8f9661cc148123ed014da8b8de489ebf", [217]],
+         ["f87d03e582b9d2958584a90482097ceef0b5a8e7d206869193e543d9631712f7", [219]],
+         ["f74c6ca61e5d3a456590848a5a949a475c469fb7328f8fb23345564bf31c4e2a", [229]],
+         ["0b5ae513b6592fed600c58817a8d2615cff82020b3bdd740976c8392481c4cb0", [237]]
+       ]}
+    ],
+    "src/kernel/drivers/video/riva128/nv3_3d_owner.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["0390c8947d1fa3edabec2fa9a457f08a5002b64eac53c9dbd7c80deafdd0ab86", [166]],
+         ["8de2b21bede29a7827e850e017fc2c0cd60d2a7232496a998f70040c274cf6bb", [206]],
+         ["dc65b11834b11c9727c1fe71997ea631f509c8e4697c15e198cf8c20c14f61db", [207]]
+       ]}
+    ],
+    "src/kernel/drivers/video/riva128/nv3_3d_owner.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["72c618d6d4418bec2dcf6dfe9195a4bc4a43329be4ded31fdf4c03d4f2c479c1", [95]],
+         ["5f229866755453dbb57732408a6704e7a100fc10bad31e9dd67caad733029f35", [110]]
+       ]}
+    ],
+    "src/kernel/drivers/video/riva128/nv3_3d_verify.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["aff13895e8048eda0ae7a163ffb3913460be156d3276c1a0a5b2c565a77027e5", [98]]
+       ]}
+    ],
+    "src/kernel/drivers/video/riva128/nv3_3d_verify.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["d87995fff81bc5337cd178ec28494b84be48a11a92cafefb7fd907e7485c8223", [2]],
+         ["aa08f55ac9a502531123542522f9c9a6733a480f28c7391e01171199fdaed174", [50]]
+       ]}
+    ],
+    "src/kernel/drivers/video/s3virge/dri.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["3c59dff2f063c612eafa7e0f63aede7d0834b75543377d3a249a2afb66c5ea9a", [69]]
+       ]}
+    ],
+    "src/kernel/drivers/video/s3virge/s3v_3d_drm.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["727a29b784f3afb3f9f663c8595dfec8beaa9f0be69e0bbbab98a2a00fce7f61", [13]],
+         ["ec999d65bc139baf03a6e8a4f9f4d9d455e1b08f6b9a1ed6352601673db5c2e7", [114]],
+         ["e5f4d1d73afb1b8ab56a5fffab5700d447ad13e67932cb0aa95161e39711cd9b", [142]],
+         ["667036da767caed8a3fed63052aeadd898abed9162b8047993b8c0a45b7d6343", [166]],
+         ["847a01567a48d0ff6226b4a57fd7bcf4438ee3369637026b0b5594c402c6f05e", [228]],
+         ["5585c7c8f8fab2e2b96da47c985bb738c6b294357f6b28478b739c994688a482", [399]],
+         ["25837d8d3c0cbd02423f1fc86a402cc18eccefa23bfbd41dda962df99a3c0f8b", [471]],
+         ["b7a8cb8ee8f463624bd83840cd283434a424b2ce890b7ea25a924abb29f61bc7", [472]],
+         ["218028f4a4f7cce228bf61605d5d08d4475ca47ca106748dc3fa2fcc75b0f7dc", [482]]
+       ]}
+    ],
+    "src/kernel/drivers/video/sis/mesa_drm.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["78ff4f4d970021bf63e76936de1b3632b0c0a1e3470c55953e66c18ae86b259c", [41]]
+       ]}
+    ],
+    "src/kernel/drivers/video/sis/mesa_owner.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["9003972d7afd12f85305db509c2afbfec21dace666a2b97ef3c8d24369285bf5", [27]],
+         ["d83198e581f89cec77b7fe5a39dca02313c2687fcbbcfcc7f95c7c69356bca16", [81]]
+       ]}
+    ],
+    "src/kernel/drivers/video/sis/sis315_3d_exec.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["dae7f01573ba77eacde9682066eea1d11bb337a72efc70699ca49e53a223eeae", [3]]
+       ]}
+    ],
+    "src/kernel/drivers/video/sis/sis315_3d_owner.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["bed8cad81efff5280d557df9fbc792094f81b0bf7f768cbb78ad2ec713a51c3d", [28]]
+       ]}
+    ],
+    "src/kernel/drivers/video/sis/sis315_3d_verify.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["587e5090e9f6023d44c9ea0cb86bbb3800659d0706ce90fbe02fda0cd79fbbf7", [2]]
+       ]}
+    ],
+    "src/kernel/drivers/video/sis/sis3d.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["a543fcdab9cde464edcc903dca78a7cb3eaa51c6b53ccbf33976f09977d3f382", [74]],
+         ["d411d38a43575d06f93cfa5943d6d56305be75b83aed0d0de7649245b337169b", [543]],
+         ["f9048cf6ee63353593bf712ff4b7581ac72f6a8870e63f7bebeea20fec94fd6e", [544]],
+         ["dcca60d9658b3fa24d5eeadc3cd62395610796da81dd35c51067165ef1295f1a", [1065]],
+         ["6a11a0899c91e487416ba1feee1d006ef4ba417a5e49ceb7e2fed97d93ae3a52", [1068]]
+       ]}
+    ],
+    "src/kernel/drivers/video/trident/dri.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["9b1dc1c6b54d6efa52f08ed7bf40b584ff0164324fbb74a4815eebb0bbcb4352", [51]],
+         ["1c0b3f91f6e509a7b074f24130afd9d7b2f8d42b3a640712d59307d3d98084d8", [61]],
+         ["b75add60deec7f6b29d2a679072afdba5adf0a31ba8642226ed35b0bd1b1f338", [62]]
+       ]}
+    ],
+    "src/kernel/drivers/video/trident/trident_3d_drm.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["482d88d10064513d3655eba445d306da0cd09f57feb6c7c40013ed45c1aa3c97", [35]],
+         ["f44c579c4fad4735e958ee2dbb6f8b91865b872f3bec1c364cdd7fdd02c7a7d2", [57]],
+         ["ec999d65bc139baf03a6e8a4f9f4d9d455e1b08f6b9a1ed6352601673db5c2e7", [115]],
+         ["e5f4d1d73afb1b8ab56a5fffab5700d447ad13e67932cb0aa95161e39711cd9b", [134]],
+         ["401f3b48ffde4bb0e06d883930c0c238fbcccbccaf0c1cfbe5536a7d0609f3c8", [139]],
+         ["667036da767caed8a3fed63052aeadd898abed9162b8047993b8c0a45b7d6343", [165]],
+         ["847a01567a48d0ff6226b4a57fd7bcf4438ee3369637026b0b5594c402c6f05e", [235]],
+         ["900e0e0f0a6325baf97a1af90c7b53c7ebdcbaf387699fe1661c7ed1dd657e0f", [290]],
+         ["e8c465cd659ac86188b85c481d8261a192b723e73a5582f436528307d922401f", [327]],
+         ["a7d872c9315ad199660ac1c0be22db2d05bab2a2660be1f677ceeeab315694bb", [336]],
+         ["0d1923328ce8055c2294fac33b2191f32992ddb1c28730879082f09dd3cbb1b3", [415]],
+         ["32128f94371619ebdd1a5008e789cadce2b06992e80f6ad9cfe745771c70593c", [416]]
+       ]}
+    ],
+    "src/kernel/drivers/video/trident/trident_3d_drm.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["6253ce1a8117fdb939752a9e4e3249eeaa17d88def8d5ee8033c1986ec580506", [6]],
+         ["d77d7b32df2e7b204305d7783f04bd07e9397e3e65d6a8c98aa64f22af91e6ca", [28]],
+         ["6380cc8de88a783381fd80a1f64866f03afe5f8e4e3b36f2bcf720690db74219", [49]],
+         ["6ca68151ad1138eed1f17c510e10eb9d80bc44755ad59bf148ddab4a888e03cc", [50]]
+       ]}
+    ],
+    "src/kernel/drivers/video/unichrome/unichrome3d.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["2cc70ff672338784eccb4bb368db64906dbd39b38629905a8e927da93aec7e15", [29]]
+       ]}
+    ],
+    "src/kernel/drivers/video/vmwaresvga/vmwgfx_owner.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["13d89b7cbbee0be2ec0943000935153cc2c8bfed507f646d67039c9cf9372ebd", [68]]
+       ]}
+    ],
+    "src/kernel/drivers/video/xddx/gen/filter.c.inc": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["1397d08dd792faed103500ad1c95dc90a2f2d3014569ee7f27d636405e2f6669", [297]]
+       ]}
+    ],
+    "src/kernel/drivers/video/xddx/glx.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["435454c6fedcec9ab3f5b15f48c3adbdd6eb740536b47c8ba1e7e3c8dbd09ada", [2]]
+       ]}
+    ],
+    "src/kernel/drivers/video/xddx/include/GL/glxint.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["f32ee1a6d750f9d9cf21ca0099abaaa98e68f237358a71f03c76d008b9238ef7", [1]]
+       ]}
+    ],
+    "src/kernel/drivers/video/xddx/include/sys/ioccom.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["460b761a5e6173f19abac41358c67e1493cdcbb8ac89b93c1de6b34edd01dd26", [1]]
+       ]}
+    ],
+    "src/kernel/drivers/video/xddx/pixman_build.py": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["aa59dbb730a2c6d9a237de6c4cb8c517d39d3ec793cabd5682d447b91b2c94a2", [28]],
+         ["9a0f98dd0e35a0300f25a9e020ee39cdb94b4338c0dd21ae88c1730ef417fd32", [33]]
+       ]}
+    ],
+    "src/kernel/drivers/video/xddx/render.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["bfa86f9b6947995818aa3a74b531f571450dca84b583966d3863bc90bfec8a42", [11]]
+       ]}
+    ],
+    "src/kernel/include/ciuki/fbdev_native.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["4494ef81df551fc94af7781fdd9c4f59c5076cf61144b2b3e885d58283c41368", [46]]
        ]}
     ]
   }

@@ -17,6 +17,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <limits.h>
 static struct xddx owner;
 static ScrnInfoRec scrn;
 static struct xddx_screen *s;
@@ -51,9 +52,15 @@ static long drm_read(void *ctx,void *file,void *buffer,size_t bytes)
 {
     assert(ctx==file);
     if(!event_mode)return -11;
+    if(event_mode==4){
+        struct drm_event_crtc_sequence q={.base={.type=DRM_EVENT_CRTC_SEQUENCE,.length=sizeof(q)},
+            .user_data=0x4567,.time_ns=12345,.sequence=99};
+        assert(bytes>=sizeof(q));memcpy(buffer,&q,sizeof(q));event_mode=0;return sizeof(q);
+    }
     struct drm_event_vblank e={.base={.type=DRM_EVENT_VBLANK,.length=sizeof(e)},
         .user_data=0x1234,.tv_sec=2,.tv_usec=3,.sequence=9};
     if(event_mode==2)e.base.length=1;
+    if(event_mode==3){e.base.type=DRM_EVENT_FLIP_COMPLETE;e.crtc_id=4;}
     assert(bytes>=sizeof(e));memcpy(buffer,&e,sizeof(e));event_mode=0;return sizeof(e);
 }
 static const struct xddx_drm_ops drm_ops={drm_open,drm_close,drm_ioctl,drm_map,drm_unmap,drm_read};
@@ -78,13 +85,17 @@ static Bool prepare_solid(PixmapPtr p,int a,Pixel m,Pixel color)
 static void solid(PixmapPtr p,int x,int y,int x2,int y2) { (void)p;(void)x;(void)y;(void)x2;(void)y2; }
 static void done(PixmapPtr p) { (void)p; }
 static PixmapPtr copy_source;
+static int copy_xd,copy_yd,copy_rows[8],copy_fault;
 static Bool prepare_copy(PixmapPtr a,PixmapPtr b,int xd,int yd,int alu,Pixel mask)
-{ (void)b;(void)xd;(void)yd;assert(alu==GXcopy && (uint32_t)mask==~0u);copy_source=a;return accelerated; }
+{ (void)b;assert(alu==GXcopy && (uint32_t)mask==~0u);copy_source=a;copy_xd=xd;copy_yd=yd;return accelerated; }
 static void copy(PixmapPtr p,int sx,int sy,int dx,int dy,int w,int h)
 {
+    if(copies<8)copy_rows[copies]=dy;
     copies++;
-    for(int y=0;y<h;y++)memmove((char*)bo(p)->bits+(dy+y)*p->devKind+dx*4,
-        (char*)bo(copy_source)->bits+(sy+y)*copy_source->devKind+sx*4,w*4);
+    if(copy_fault){owner.fault="fake_copy_fault";return;}
+    /* The engine walks rows in the prepared vertical direction. */
+    for(int n=0;n<h;n++){int y=copy_yd<0 ? h-1-n : n;memmove((char*)bo(p)->bits+(dy+y)*p->devKind+dx*4,
+        (char*)bo(copy_source)->bits+(sy+y)*copy_source->devKind+sx*4,w*4);}
 }
 static void wait_marker(ScreenPtr screen,int marker) { (void)screen;(void)marker; }
 /* nouveau_exa_upload_to_screen / download_from_screen over the model BO. */
@@ -144,6 +155,11 @@ static void completed(ClientPtr c,void *data,int type,CARD64 ust,CARD64 msc,CARD
 }
 static void vblank(int fd,unsigned sequence,unsigned sec,unsigned usec,void *data)
 { assert(fd>=32 && sequence==9 && sec==2 && usec==3 && data==(void*)0x1234);callbacks++; }
+static unsigned flip2s,seqs;
+static void page_flip2(int fd,unsigned sequence,unsigned sec,unsigned usec,unsigned crtc,void *data)
+{ assert(crtc==4);vblank(fd,sequence,sec,usec,data);flip2s++; }
+static void sequence_event(int fd,uint64_t sequence,uint64_t ns,uint64_t data)
+{ assert(fd>=32 && sequence==99 && ns==12345 && data==0x4567);seqs++; }
 static unsigned xv_calls,xv_stops;
 static int image_size(ScrnInfoPtr p,int id,unsigned short *w,unsigned short *h,int *pitch,int *offset)
 { (void)p;assert(id==0x32595559);pitch[0]=*w*2;offset[0]=0;return *w * *h * 2; }
@@ -179,11 +195,38 @@ int main(void)
     assert(drmClose(fd)==-1 && *xddx_errno_location()==16);
     unmap_error=-16;assert(xddx_munmap(view,sizeof(mapping))==-1 && !unmaps);
     unmap_error=0;assert(!xddx_munmap(view,sizeof(mapping)) && unmaps==1);
-    drmEventContext events={.version=2,.vblank_handler=vblank};event_mode=1;
+    /* Independent records must release the right file reference even
+     * when the provider gives both mappings the same kernel address. */
+    assert(xddx_mmap(NULL,sizeof(mapping),3,1,fd,4096)==mapping);
+    void *first=NULL,*second=NULL;
+    assert(xddx_drm_map_view(fd,4096,sizeof(mapping),&first)==mapping && first);
+    assert(xddx_drm_map_view(fd,4096,sizeof(mapping),&second)==mapping && second && second!=first);
+    /* Plain munmap cannot select either newer BO view at this address. */
+    assert(!xddx_munmap(mapping,sizeof(mapping)));
+    assert(xddx_munmap(mapping,sizeof(mapping))==-1 && *xddx_errno_location()==22);
+    assert(drmClose(fd)==-1 && *xddx_errno_location()==16);
+    unmap_error=-16;
+    assert(xddx_drm_unmap_view(first,mapping,sizeof(mapping))==-1);
+    unmap_error=0;
+    assert(!xddx_drm_unmap_view(first,mapping,sizeof(mapping)));
+    assert(drmClose(fd)==-1 && *xddx_errno_location()==16);
+    assert(xddx_drm_unmap_view(second,mapping,sizeof(mapping)-1)==-1);
+    assert(!xddx_drm_unmap_view(second,mapping,sizeof(mapping)) && maps==unmaps);
+    version=drmGetLibVersion(fd);
+    assert(version && version->version_major==1 && version->version_minor==3 && !version->version_patchlevel);
+    drmFreeVersion(version);
+    drmEventContext events={.version=2,.vblank_handler=vblank};
+    assert(drmHandleEvent(fd,&events)==-1 && *xddx_errno_location()==11 && !owner.fault);
+    event_mode=1;
     assert(!drmHandleEvent(fd,&events) && callbacks==1);event_mode=2;
     assert(drmHandleEvent(fd,&events)==-1 && *xddx_errno_location()==5 && owner.fault);
     owner.fault=NULL; /* isolated stopped event fixture */
-    assert(!drmHandleEvent(fd,&events));
+    assert(drmHandleEvent(fd,&events)==-1 && *xddx_errno_location()==11 && !owner.fault);
+    events.page_flip_handler=vblank;events.page_flip_handler2=page_flip2;events.sequence_handler=sequence_event;
+    events.version=1;event_mode=3;assert(!drmHandleEvent(fd,&events) && callbacks==1 && !flip2s);
+    events.version=2;event_mode=3;assert(!drmHandleEvent(fd,&events) && callbacks==2 && !flip2s);
+    events.version=3;event_mode=3;assert(!drmHandleEvent(fd,&events) && callbacks==3 && flip2s==1);
+    events.version=4;event_mode=4;assert(!drmHandleEvent(fd,&events) && seqs==1);
     assert(RegisterBlockAndWakeupHandlers(event_block,event_wake,&event_blocks));
     assert(!xddx_dispatch(&owner) && event_blocks==1 && !event_wakes);
     assert(!xddx_dispatch(&owner) && event_blocks==1 && !owner.event_handlers);
@@ -206,6 +249,40 @@ int main(void)
     accelerated=0;bo(b)->bits[18]=0;
     gc->ops->CopyArea(&a->drawable,&b->drawable,gc,0,0,16,8,0,0);assert(!owner.fault && bo(b)->bits[18]==bo(a)->bits[18]);
     assert(!a->devPrivate.ptr && !b->devPrivate.ptr);FreeScratchGC(gc);accelerated=1;
+    /* fx-gpumerge round 6: one CopyArea path (miDoCopy/miCopyRegion +
+     * exaCopyNtoN). A self copy whose source is above and left of the
+     * destination walks the clip's bands bottom to top with one PrepareCopy
+     * (xdir -1, ydir -1); the CPU fallback gives the same pixels. */
+    for(unsigned pass=0;pass<2;pass++){
+        accelerated=!pass;
+        for(unsigned i=0;i<128;i++)bo(b)->bits[i]=i+0x200;
+        gc=GetScratchGC(24,&s->screen);assert(gc);
+        BoxRec bands[2]={{0,1,16,3},{0,5,16,7}};RegionPtr two=REGION_CREATE(&s->screen,NULL,0);
+        RegionPtr one=REGION_CREATE(&s->screen,&bands[0],1),other=REGION_CREATE(&s->screen,&bands[1],1);
+        assert(two && one && other && REGION_UNION(&s->screen,two,one,other) && REGION_NUM_RECTS(two)==2);
+        REGION_DESTROY(&s->screen,one);REGION_DESTROY(&s->screen,other);
+        gc->funcs->ChangeClip(gc,CT_REGION,two,0);ValidateGC(&b->drawable,gc);
+        copies=0;gc->ops->CopyArea(&b->drawable,&b->drawable,gc,0,0,15,7,1,1);
+        assert(!owner.fault && !b->devPrivate.ptr);
+        if(!pass)assert(copies==2 && copy_xd==-1 && copy_yd==-1 && copy_rows[0]==5 && copy_rows[1]==1);
+        for(unsigned y=0;y<8;y++)for(unsigned x=0;x<16;x++){
+            uint32_t v=bo(b)->bits[y*(bo(b)->pitch/4)+x];
+            int in=x>=1 && ((y>=1 && y<3)||(y>=5 && y<7));
+            assert(v==(in ? (y-1)*16+(x-1)+0x200u : y*16+x+0x200u));
+        }
+        FreeScratchGC(gc);
+    }
+    accelerated=1;
+    /* A failed first box never submits the next one or falls back to CPU. */
+    BoxRec fault_boxes[2]={{0,0,2,2},{3,0,5,2}};
+    for(unsigned pass=0;pass<2;pass++){
+        copies=0;copy_fault=1;accelerated=1;
+        if(pass)exa.flags|=EXA_TWO_BITBLT_DIRECTIONS;
+        assert(xddx_exa_copy_boxes(a,b,fault_boxes,2,0,0,FALSE,pass!=0,GXcopy,~0u)==-5 && copies==1 && owner.fault);
+        owner.fault=NULL;copy_fault=0; /* stopped fake engine only */
+        exa.flags&=~EXA_TWO_BITBLT_DIRECTIONS;
+    }
+    assert(xddx_exa_copy_boxes(a,b,fault_boxes,2,INT_MAX,0,FALSE,FALSE,GXcopy,~0u)==-22);
     refuse_bo=1;PixmapPtr cpu=s->screen.CreatePixmap(&s->screen,8,4,24,0);
     assert(cpu && !bo(cpu));exaMoveInPixmap(cpu);assert(!bo(cpu)); /* declined: stays in system memory */
     assert(xddx_exa_prepare_access(cpu,EXA_PREPARE_DEST) && cpu->devPrivate.ptr);
@@ -273,7 +350,11 @@ int main(void)
     PictTransform identity={.matrix={{65536,0,0},{0,65536,0},{0,0,65536}}};PictVector point={{65536,-131072,65536}};
     assert(PictureTransformPoint(&identity,&point) && point.vector[0]==65536 && point.vector[1]==-131072);
     identity.matrix[2][2]=0;PictVector before=point;assert(!PictureTransformPoint(&identity,&point) && !memcmp(&before,&point,sizeof(point)));
-    assert(!drmClose(fd) && closes==1);assert(!xddx_drm_fini(&owner));xddx_objects_screen_fini(&s->screen);xddx_free_all();
+    void *exit_view=NULL;
+    assert(xddx_drm_map_view(fd,4096,sizeof(mapping),&exit_view)==mapping && exit_view);
+    assert(drmClose(fd)==-1 && *xddx_errno_location()==16);
+    assert(!xddx_drm_fini(&owner) && closes==1 && maps==unmaps);
+    xddx_objects_screen_fini(&s->screen);xddx_free_all();
     assert(!live);
     puts("native DRM/DRI2: nested version, bounded retries, mapping retention, malformed events, CopyArea GPU dispatch/CPU access, authentication boundaries, deferred lifetime, fence-fault retention PASS");
     return 0;

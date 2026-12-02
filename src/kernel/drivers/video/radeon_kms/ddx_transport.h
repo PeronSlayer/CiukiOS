@@ -15,7 +15,10 @@ int radeon_kms_ddx_ready(int fd);
 void *radeon_kms_ddx_map(int fd, unsigned long long offset, size_t bytes, int *error);
 int radeon_kms_ddx_unmap(void *address, size_t bytes);
 /* BO-library views have identity independent of their possibly equal
- * kernel addresses. *lease is nonzero on success; release exactly once. */
+ * kernel addresses. *lease is nonzero on success; release exactly once.
+ * fx-gpumerge round 6: handle 0 takes the view of any handle whose
+ * GEM_MMAP published offset (the shared libdrm core maps by offset, as
+ * mmap(2) of the GEM_MMAP offset does). */
 void *radeon_kms_ddx_map_bo(int fd, unsigned int handle, unsigned long long offset,
                           size_t bytes, unsigned int *lease, int *error);
 int radeon_kms_ddx_unmap_bo(unsigned int lease, void *address, size_t bytes);

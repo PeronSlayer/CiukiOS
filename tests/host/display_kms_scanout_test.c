@@ -177,9 +177,9 @@ static int mode(void *ctx, const struct fb_device *t)
     if (!e) step('A');
     return e;
 }
-static const struct display_kms_scanout provider = {.id = "kms-test", .ctx = &lease,
+static const struct display_kms_provider provider = {.id = "kms-test", .ctx = &lease,
     .handover = handover, .handback = handback, .restore = restore_frame};
-static const struct display_kms_scanout randr_provider = {.id = "kms-test", .ctx = &lease,
+static const struct display_kms_provider randr_provider = {.id = "kms-test", .ctx = &lease,
     .handover = handover, .handback = handback, .restore = restore_frame, .mode_valid = mode_valid, .mode = mode};
 
 static void kms_fixture(void)
@@ -208,11 +208,11 @@ int main(void)
 
     /* Registration, then the hand-over on the display worker. */
     kms_fixture();
-    struct display_kms_scanout bad = provider; bad.restore = NULL;
-    assert(display_kms_scanout_register(NULL) == -EINVAL && display_kms_scanout_register(&bad) == -EINVAL);
-    assert(!display_kms_scanout_register(&provider) && kms == &provider && watchdog);
-    struct display_kms_scanout other_provider = provider;
-    assert(display_kms_scanout_register(&other_provider) == -EBUSY);
+    struct display_kms_provider bad = provider; bad.restore = NULL;
+    assert(display_kms_register(NULL) == -EINVAL && display_kms_register(&bad) == -EINVAL);
+    assert(!display_kms_register(&provider) && kms == &provider && watchdog);
+    struct display_kms_provider other_provider = provider;
+    assert(display_kms_register(&other_provider) == -EBUSY);
     unsigned before = display_change_counter();
     display_watchdog_poll();
     attached();
@@ -222,7 +222,7 @@ int main(void)
     struct fb_surface s = {&rgb, 1, 1, 4, 4}; struct fb_rect r = {0, 0, 1, 1};
     assert(!fbdev_present(&s, &r) && window[0] == 0x00 && window[1] == 0x80 && window[2] == 0xFF);
     display_watchdog_poll(); assert(handovers_run == 1);      /* attached: no second hand-over */
-    assert(display_kms_scanout_unregister(&provider) == -EBUSY);
+    assert(display_kms_unregister(&provider) == -EBUSY);
     assert(display_slot_references((uint32_t)(uintptr_t)&provider, (uint32_t)(uintptr_t)&provider + 1) == 1);
     /* Firmware-only operations that set no mode are refused, not run under
      * the module; the accelerator's own DPMS serves the monitor. */
@@ -251,7 +251,7 @@ int main(void)
 
     /* A refused hand-back re-attaches: no firmware call beside the module. */
     kms_fixture();
-    assert(!display_kms_scanout_register(&provider)); display_watchdog_poll(); attached();
+    assert(!display_kms_register(&provider)); display_watchdog_poll(); attached();
     handback_error = -EBUSY; steps[0] = 0;
     assert(display_set(&desktop, 0x111) == -EIO && !switches && !strcmp(steps, "sBm"));
     attached();
@@ -267,7 +267,7 @@ int main(void)
     /* Hand-over failures: nothing touched (the firmware frame re-committed)
      * and after the lease (quiesced, then the BIOS mode set and restore). */
     kms_fixture(); fail_step = 1;
-    assert(!display_kms_scanout_register(&provider)); display_watchdog_poll();
+    assert(!display_kms_register(&provider)); display_watchdog_poll();
     assert(handovers_run == 1 && kms_failures == 1 && !kms_latched && !switches);
     assert(fbdev_get()->present && fbdev_get()->mode_id == 0x118 && fbdev_get()->phys == 0xE0000000u && !changing && !switching);
     fail_step = 2; steps[0] = 0;
@@ -276,17 +276,17 @@ int main(void)
     assert(kms_failures == 2 && kms_latched && !kms_returned && aperture_phase == APERTURE_NONE);
     assert(fbdev_get()->present && fbdev_get()->mode_id == 0x118 && fbdev_get()->phys == 0xE0000000u && !changing);
     fail_step = 0; display_watchdog_poll(); assert(handovers_run == 2);   /* latched: VESA keeps it */
-    assert(!display_kms_scanout_unregister(&provider) && !kms && !kms_latched);
+    assert(!display_kms_unregister(&provider) && !kms && !kms_latched);
     puts("PASS P2 failed hand-overs: untouched device re-committed, quiesced lease returned through the BIOS and restore, latched after two");
 
     /* Attach refused after publication: withdraw, quiesce, firmware back. */
     kms_fixture(); fail_step = 3;
-    assert(!display_kms_scanout_register(&provider)); display_watchdog_poll();
+    assert(!display_kms_register(&provider)); display_watchdog_poll();
     assert(!strcmp(steps, "HwqR") && kms_failures == 1 && !display_kms_attached() && !views_open);
     assert(fbdev_get()->present && fbdev_get()->mode_id == 0x118 && aperture_phase == APERTURE_NONE);
     /* A failed firmware restore keeps the change for the next transaction. */
     kms_fixture();
-    assert(!display_kms_scanout_register(&provider)); display_watchdog_poll(); attached();
+    assert(!display_kms_register(&provider)); display_watchdog_poll(); attached();
     restore_error = -EIO; steps[0] = 0;
     assert(display_set(&desktop, 0x111) == -EIO && kms_returned && changing && !fbdev_get()->present);
     assert(!strcmp(steps, "sBwqRR"));                        /* the mode, then the rollback's restore */
@@ -306,7 +306,7 @@ int main(void)
      * provider's aperture restore; the worker hands over again only after
      * the desktop's first frame. */
     kms_fixture();
-    assert(!display_kms_scanout_register(&provider)); display_watchdog_poll(); attached();
+    assert(!display_kms_register(&provider)); display_watchdog_poll(); attached();
     const struct fb_device firmware_frame = kms_firmware_frame;
     assert(firmware_frame.phys == 0xE0000000u && firmware_frame.pitch != fbdev_get()->pitch);
     steps[0] = 0;
@@ -329,7 +329,7 @@ int main(void)
     /* A refused hand-back at DOS entry: the provider re-attaches, no video
      * BIOS call runs, the grant is resumed and the VM stays windowed. */
     kms_fixture();
-    assert(!display_kms_scanout_register(&provider)); display_watchdog_poll(); attached();
+    assert(!display_kms_register(&provider)); display_watchdog_poll(); attached();
     handback_error = -EBUSY; steps[0] = 0;
     assert(display_fullscreen_begin(0x13) == -EBUSY);       /* transient: the parked VM retries */
     assert(!strcmp(steps, "sBm") && !suspended && !fullscreen_display && !switches);
@@ -344,7 +344,7 @@ int main(void)
     /* A failed provider restore at the DOS return: the fallback mode set
      * continues the returned change through the provider's restore. */
     kms_fixture();
-    assert(!display_kms_scanout_register(&provider)); display_watchdog_poll(); attached();
+    assert(!display_kms_register(&provider)); display_watchdog_poll(); attached();
     assert(!display_fullscreen_begin(0x13));
     restore_error = -EIO; steps[0] = 0;
     assert(display_fullscreen_end() == -EIO && kms_returned && !fbdev_get()->present);
@@ -360,7 +360,7 @@ int main(void)
      * power path alone, no firmware state save or restore beside it, the
      * scanout kept attached across the cycle. */
     kms_fixture();
-    assert(!display_kms_scanout_register(&provider)); display_watchdog_poll(); attached();
+    assert(!display_kms_register(&provider)); display_watchdog_poll(); attached();
     unsigned frame_generation = fbdev_get()->generation;
     steps[0] = 0;
     assert(!display_power_suspend());
@@ -377,7 +377,7 @@ int main(void)
     /* The module refuses the suspend: the suspend aborts (no firmware stop
      * path beside a live module), the grant resumes, nothing handed back. */
     kms_fixture();
-    assert(!display_kms_scanout_register(&provider)); display_watchdog_poll(); attached();
+    assert(!display_kms_register(&provider)); display_watchdog_poll(); attached();
     ops_leave_error = -EBUSY; steps[0] = 0;
     assert(display_power_suspend() == -EBUSY);
     assert(!strcmp(steps, "L") && !suspended && !power_state_saves && !switches && !handbacks_run);
@@ -400,7 +400,7 @@ int main(void)
     /* EnterVT fails on resume: the accelerator is dropped and the recovery
      * of the mode hands the scanout back to the firmware frame. */
     kms_fixture();
-    assert(!display_kms_scanout_register(&provider)); display_watchdog_poll(); attached();
+    assert(!display_kms_register(&provider)); display_watchdog_poll(); attached();
     assert(!display_power_suspend());
     ops_enter_error = -EIO; steps[0] = 0;
     assert(!display_power_resume());
@@ -417,7 +417,7 @@ int main(void)
      * lease's return sets the desktop's mode the same way. */
     kms_fixture(); mode_error = 0; mode_cannot_reattach = false; modes_run = 0; whole_front.width = 0;
     g_boot.display.modes[g_boot.display.mode_count++] = (struct ciuki_boot_display_mode){0x112, 640, 480, 32, 2560, 1, 0};
-    assert(!display_kms_scanout_register(&randr_provider)); display_watchdog_poll(); attached();
+    assert(!display_kms_register(&randr_provider)); display_watchdog_poll(); attached();
     const uint32_t desk_pitch = fbdev_get()->pitch, desk_phys = fbdev_get()->phys;
     const gen_t desk_generation = fbdev_get()->generation;
     steps[0] = 0;
@@ -451,7 +451,7 @@ int main(void)
     /* A refusal that left no frame latches the provider, as a failed hand-back. */
     kms_fixture(); modes_run = 0; whole_front.width = 0;
     g_boot.display.modes[g_boot.display.mode_count++] = (struct ciuki_boot_display_mode){0x112, 640, 480, 32, 2560, 1, 0};
-    assert(!display_kms_scanout_register(&randr_provider)); display_watchdog_poll(); attached();
+    assert(!display_kms_register(&randr_provider)); display_watchdog_poll(); attached();
     mode_error = -EIO; mode_cannot_reattach = true;
     int latched_set = display_set_for_present(&desktop, 0x112, true);
     if (latched_set != -EIO || switches)

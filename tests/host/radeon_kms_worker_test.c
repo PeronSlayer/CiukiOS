@@ -70,12 +70,12 @@ int rkb_present_back(void *file, unsigned handle, unsigned pitch, unsigned width
                      unsigned back);
 struct linuxdrm_file;
 struct linuxdrm_file *radeon_kms_ddx_layer_file(int fd);
-/* The DDX's libdrm (radeon_drm.c) as the composition names it (the DDX
- * flags prefix every libdrm entry: ciuki_ddx_libdrm_). */
-int ciuki_ddx_libdrm_drmOpen(const char *name, const char *busid);
-int ciuki_ddx_libdrm_drmClose(int fd);
-#define drmOpen ciuki_ddx_libdrm_drmOpen
-#define drmClose ciuki_ddx_libdrm_drmClose
+/* The server's one libdrm core (xddx/drm.c, fx-gpumerge round 6) over the
+ * bound transport; ciuki_radeon_drm_transport_fd gives a descriptor's
+ * transport token. */
+int drmOpen(const char *name, const char *busid);
+int drmClose(int fd);
+int ciuki_radeon_drm_transport_fd(int fd);
 static unsigned live_runs, live_skips;
 static unsigned wdevice;   /* the board under test (defined again below: one tentative definition) */
 struct live { struct linuxdrm_file *lf; unsigned back; unsigned presents; unsigned queries; int fd; };
@@ -131,7 +131,7 @@ static struct {
     unsigned accesses, takes, attaches, withdraws, quiesces, restores;
     int publish_error, withdraw_error, last_applied;
     uint32_t draw_x, draw_y, draw_colour;
-    const struct display_kms_scanout *registered;
+    const struct display_kms_provider *registered;
 } f;
 int fbdev_change_take_aperture(uint32_t start, uint32_t bytes, const char *owner, struct fbdev_aperture_lease *out)
 {
@@ -220,13 +220,13 @@ int fbdev_aperture_restore(const struct fbdev_aperture_lease *lease, const struc
     f.restores++; f.lease = f.active = f.quiesced = false;
     return 0;
 }
-int display_kms_scanout_register(const struct display_kms_scanout *p)
+int display_kms_register(const struct display_kms_provider *p)
 {
     if (!p || !p->handover || !p->handback || !p->restore || f.registered) return -16;
     f.registered = p;
     return 0;
 }
-int display_kms_scanout_unregister(const struct display_kms_scanout *p)
+int display_kms_unregister(const struct display_kms_provider *p)
 {
     if (p != f.registered) return -22;
     f.registered = NULL;
@@ -311,9 +311,9 @@ static int live_mesa(struct radeon_kms_worker *w, rk_worker_scanout_fn scanout, 
     WCHECK(rkb_reserve() == 0);
     int fd = drmOpen("radeon", "pci:0000:01:00.0");
     WCHECK(fd > 0);
-    struct live l = {.lf = radeon_kms_ddx_layer_file(fd), .back = back};
+    struct live l = {.lf = radeon_kms_ddx_layer_file(ciuki_radeon_drm_transport_fd(fd)), .back = back};
     WCHECK(l.lf && rkb_authenticate(l.lf) == 0);
-    int e = rk_gallium_render_provider(fd, back, pitch, 640, 480, frame, live_present, &l);
+    int e = rk_gallium_render_provider(ciuki_radeon_drm_transport_fd(fd), back, pitch, 640, 480, frame, live_present, &l);
     WCHECK(!e && l.presents == 1);
     /* render(): clear (frame odd: green, even: blue), flat triangle (odd:
      * blue, even: red) from (-0.75,-0.75), (0.75,-0.75), (0,0.75). */
@@ -347,7 +347,7 @@ static int live_requery_open(struct radeon_kms_worker *w)
     WCHECK(rkb_reserve() == 0);
     requery.fd = drmOpen("radeon", "pci:0000:01:00.0");
     WCHECK(requery.fd > 0);
-    requery.lf = radeon_kms_ddx_layer_file(requery.fd);
+    requery.lf = radeon_kms_ddx_layer_file(ciuki_radeon_drm_transport_fd(requery.fd));
     WCHECK(requery.lf && rkb_authenticate(requery.lf) == 0);
     return 0;
 }
@@ -357,7 +357,7 @@ struct requery_mode { struct radeon_kms_worker *w; const struct fb_device *game;
 static int requery_between(void *ctx)
 {
     struct requery_mode *q = ctx;
-    const struct display_kms_scanout *s = f.registered;
+    const struct display_kms_provider *s = f.registered;
     int e = change_begin();
     if (!e) e = s->mode(s->ctx, q->game);
     if (e) { q->error = e; return e; }
@@ -371,7 +371,7 @@ static int live_requery_run(struct radeon_kms_worker *w, rk_worker_scanout_fn sc
     if (!requery.fd) return 1;   /* no live module: the caller sets the mode itself */
     const unsigned stale = requery.back;
     struct requery_mode q = {w, game, 0};
-    int e = rk_gallium_render_requery(requery.fd, stale, requery_pitch, 640, 480, frame, live_present, &requery,
+    int e = rk_gallium_render_requery(ciuki_radeon_drm_transport_fd(requery.fd), stale, requery_pitch, 640, 480, frame, live_present, &requery,
                                       live_buffers, &requery, requery_between, &q);
     WCHECK(!e && !q.error && requery.presents == 3 && requery.queries == 1 && requery.back && requery.back != stale);
     const uint32_t clear = (frame & 1u) ? 0x0000ff00u : 0x000000ffu, tri = (frame & 1u) ? 0x000000ffu : 0x00ff0000u;
@@ -409,7 +409,7 @@ static int attached(struct radeon_kms_worker *w, const struct fb_device *fw, rk_
 }
 static int handover_ok(struct radeon_kms_worker *w, const struct fb_device *fw, uint32_t colour)
 {
-    const struct display_kms_scanout *s = f.registered;
+    const struct display_kms_provider *s = f.registered;
     bool owed = true;
     f.draw_x = 5; f.draw_y = 7; f.draw_colour = colour;
     int e = s->handover(s->ctx, fw, &owed);
@@ -421,7 +421,7 @@ static int handover_ok(struct radeon_kms_worker *w, const struct fb_device *fw, 
  * and the provider record (away); the restore leaves them SUSPENDED. */
 static int handback_kept(struct radeon_kms_worker *w, const struct fb_device *fw)
 {
-    const struct display_kms_scanout *s = f.registered;
+    const struct display_kms_provider *s = f.registered;
     const unsigned w0 = withdrawn, releases0 = host_releases, quiesces0 = f.quiesces, aways0 = aways;
     struct xddx *server = w->server;
     WCHECK(!change_begin());
@@ -443,7 +443,7 @@ static int handback_kept(struct radeon_kms_worker *w, const struct fb_device *fw
 static int cycle(struct radeon_kms_worker *w, const struct fb_device *fw, rk_worker_scanout_fn scanout, void *ctx,
                  uint32_t colour)
 {
-    const struct display_kms_scanout *s = f.registered;
+    const struct display_kms_provider *s = f.registered;
     int c = handover_ok(w, fw, colour);
     if (!c) c = attached(w, fw, scanout, ctx, colour);
     if (c) return c;
@@ -536,7 +536,7 @@ int rk_ddx_activation_worker(unsigned device, const struct radeon_kms_provider_h
     /* c22 (design 21.35): the module kept across the firmware's use, as
      * Linux keeps radeon.ko across a VT switch: a 3D client kept open. */
     {
-        const struct display_kms_scanout *s = f.registered;
+        const struct display_kms_provider *s = f.registered;
         c = handover_ok(&w, &fw, 0x00224466u);
         if (!c) c = attached(&w, &fw, scanout, ctx, 0x00224466u);
         if (c) return c;
@@ -604,7 +604,7 @@ int rk_ddx_activation_worker(unsigned device, const struct radeon_kms_provider_h
      * and the adapter kept across the hand-back: parked while the module is
      * frozen, moved to the new generation at the resume, swapping again. */
     {
-        const struct display_kms_scanout *s = f.registered;
+        const struct display_kms_provider *s = f.registered;
         c = handover_ok(&w, &fw, 0x00446688u);
         if (!c) c = attached(&w, &fw, scanout, ctx, 0x00446688u);
         if (c) return c;
@@ -636,7 +636,7 @@ int rk_ddx_activation_worker(unsigned device, const struct radeon_kms_provider_h
      * no hand-back: a 1024x768 desktop, the game at 640x480 (the CRTC's
      * window of the same front), back to 1024x768. */
     {
-        const struct display_kms_scanout *s = f.registered;
+        const struct display_kms_provider *s = f.registered;
         WCHECK(s->mode_valid && s->mode);
         struct fb_device desk = fw;
         desk.width = 1024; desk.height = 768; desk.pitch = 4096; desk.size = 4096u * 768u; desk.mode_id = 0x118;
@@ -745,7 +745,7 @@ int rk_ddx_activation_worker(unsigned device, const struct radeon_kms_provider_h
      * desktop, the game at 800x600 (ATI's resize aligns the pitch to 64
      * pixels: 832, drmmode_get_pitch_align). */
     {
-        const struct display_kms_scanout *s = f.registered;
+        const struct display_kms_provider *s = f.registered;
         const struct fb_device desk = fw;
         f.draw_x = 5; f.draw_y = 7; f.draw_colour = 0x00246802u;
         bool owed = true;
@@ -808,7 +808,7 @@ int rk_ddx_activation_worker(unsigned device, const struct radeon_kms_provider_h
      * a multiple of 64 pixels at 800 and 1400. The monitor offers the four
      * widths (rk_ddc_monitor's second EDID). */
     {
-        const struct display_kms_scanout *s = f.registered;
+        const struct display_kms_provider *s = f.registered;
         static const struct { unsigned width, height, bpp; uint16_t mode_id; } desktops[] = {
             {800, 600, 32, 0x115}, {1024, 768, 32, 0x118}, {1152, 864, 32, 0x160}, {1400, 1050, 32, 0x161},
             {800, 600, 16, 0x114}};
@@ -890,7 +890,7 @@ int rk_ddx_activation_worker(unsigned device, const struct radeon_kms_provider_h
     WCHECK(!f.registered->restore(&w, &fw) && w.stage == RADEON_KMS_WORKER_IDLE);
     f.publish_error = 0;
     /* A refused withdraw keeps the module: the front is attached again. */
-    const struct display_kms_scanout *s = f.registered;
+    const struct display_kms_provider *s = f.registered;
     f.draw_colour = 0x00777777u;
     WCHECK(!s->handover(&w, &fw, &owed) && !owed && f.attached);
     WCHECK(!change_begin());

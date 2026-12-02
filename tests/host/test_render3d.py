@@ -411,7 +411,7 @@ class RenderTests(unittest.TestCase):
             'sis': 'R3D_UNQUALIFIED',
             'unichrome': 'R3D_UNQUALIFIED',
             'vmwaresvga': 'R3D_UNQUALIFIED',
-            'i740': 'R3D_NOT_IMPLEMENTED',
+            'i740': 'R3D_UNQUALIFIED',
             # fx-gpuhist rounds 24-28: the Riva 128 (NV3) and ViRGE register their
             # historical DRI owners' backends, still unqualified.
             'riva128': 'R3D_UNQUALIFIED',
@@ -436,7 +436,10 @@ class RenderTests(unittest.TestCase):
         }
         found=set()
         for folder in expected:
-            descriptors=[p for p in (VIDEO/folder).glob('*.c') if 'render_family =' in p.read_text()]
+            # The i740 lane installs owner.c. Its retained pre-port driver.c
+            # is not in the canonical display module and describes the old backend.
+            descriptors=([VIDEO/folder/'owner.c'] if folder=='i740' else
+                [p for p in (VIDEO/folder).glob('*.c') if 'render_family =' in p.read_text()])
             self.assertEqual(len(descriptors),1,folder)
             source=descriptors[0].read_text()
             self.assertIn(status[folder], source)
@@ -464,8 +467,8 @@ class RenderTests(unittest.TestCase):
                 self.assertIn('intel2d_gen3_driver={ADAPTER(gen3_matches,2,gen3_family)}',source)
             elif folder=='sis':
                 self.assertIn('"sis300.cfg",&render_family',source)   # fx-folderids: a leaf of the SETTINGS folder
-                self.assertIn('"sis315.cfg",&software_family',source)
-                self.assertIn('.status=R3D_SOFTWARE_ONLY',source)
+                self.assertIn('"sis315.cfg",&sis315_family',source)
+                self.assertRegex(source,r'sis315_family\s*=\s*\{\s*\.status=R3D_UNQUALIFIED')
             else:
                 self.assertRegex(source,r'render3d *= *&render_family|S3_RENDER_FAMILY \(&render_family\)')
             found.add(folder)

@@ -31,12 +31,11 @@ int ciuki_radeon_drm_fprintf(void *, const char *, ...);
 #ifndef O_CLOEXEC
 #define O_CLOEXEC 02000000
 #endif
-void *ciuki_radeon_drm_mmap(void *, size_t, int, int, int, int64_t);
-int ciuki_radeon_drm_munmap(void *, size_t);
-void *ciuki_radeon_drm_bo_map(int fd, unsigned handle, uint64_t offset, size_t bytes, unsigned *lease);
-int ciuki_radeon_drm_bo_unmap(unsigned lease, void *, size_t);
+/* fx-gpumerge round 6: the server's one libdrm core (xddx/drm.c) maps for
+ * every port, as nouveau's native_libc.h binds it. */
+#include "xddx_drm.h"
 #undef mmap
 #undef munmap
-#define mmap ciuki_radeon_drm_mmap
-#define munmap ciuki_radeon_drm_munmap
+#define mmap xddx_mmap
+#define munmap xddx_munmap
 #endif

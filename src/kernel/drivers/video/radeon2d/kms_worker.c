@@ -684,11 +684,11 @@ int radeon_kms_worker_register(struct radeon_kms_worker *w, const struct radeon_
         !env->aperture_base || !env->aperture_bytes) return -EINVAL;
     if (w->stage != RADEON_KMS_WORKER_IDLE) return -EBUSY;
     w->env = *env;
-    w->scanout = (struct display_kms_scanout){.id = "radeon-kms", .ctx = w,
+    w->scanout = (struct display_kms_provider){.id = "radeon-kms", .ctx = w,
         .handover = handover, .handback = handback, .restore = restore, .release = release,
         .mode_valid = mode_valid, .mode = mode};
     w->reason = "registered";
-    return display_kms_scanout_register(&w->scanout);
+    return display_kms_register(&w->scanout);
 }
 
 int radeon_kms_worker_unregister(struct radeon_kms_worker *w)
@@ -699,5 +699,5 @@ int radeon_kms_worker_unregister(struct radeon_kms_worker *w)
         if (e) return e;
     }
     if (w->stage != RADEON_KMS_WORKER_IDLE) return -EBUSY;
-    return display_kms_scanout_unregister(&w->scanout);
+    return display_kms_unregister(&w->scanout);
 }

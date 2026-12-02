@@ -25,7 +25,7 @@ static int real_pixels(void *ctx, const struct fb_device *frame)
     scoped_calls++;
     return 0;
 }
-int rk_native_fbdev_test(int fd, const struct radeon_kms_front *held)
+int rk_native_fbdev_test(int fd, const struct radeon_kms_front *held, int libdrm_fd)
 {
     CHECK(!fake_lfb && !test_window && native_front.state == NATIVE_NONE);
     fake_lfb = calloc(1, 2u << 20); test_window = calloc(1, 2u << 20);
@@ -66,9 +66,9 @@ int rk_native_fbdev_test(int fd, const struct radeon_kms_front *held)
     rk_iomap_fault(1); /* actual WC-to-UC strengthening */
     CHECK(!fbdev_native_access(scoped_publication, real_pixels, &front) && scoped_calls == 2);
     rk_iomap_fault(0);
-    CHECK(!rk_ddx_native_master(fd, 0));
+    CHECK(!rk_ddx_native_master(libdrm_fd, 0));
     CHECK(fbdev_native_access(scoped_publication, real_pixels, &front) == -13 && scoped_calls == 2);
-    CHECK(!rk_ddx_native_master(fd, 1));
+    CHECK(!rk_ddx_native_master(libdrm_fd, 1));
     CHECK(!fbdev_native_access(scoped_publication, real_pixels, &front) && scoped_calls == 3);
     CHECK(rk_front_probe(held->framebuffer, 0) == pins);
     CHECK(fbdev_aperture_quiesce(&token, stop_native) == -EBUSY);

@@ -689,6 +689,9 @@ def main():
     if '--ddx-compile-only' in sys.argv:
         print('whole Nouveau DDX i386 model executable compiled and linked (not executed)',flush=True)
         return
+    if os.environ.get('CIUKI_SKIP_I386') == '1' and not ddx_lp64:
+        print('SKIP i386 NV30 adapter execution: compiled and linked; lead reruns outside sandbox', flush=True)
+        return
     env=dict(ENV, NV30_DDX_MODEL='1') if ddx else ENV
     subprocess.run([str(binary)], check=True, cwd=ROOT, env=env)
     # Round 6: the GeForce 7 / NV44A models in a second process, i.e. a

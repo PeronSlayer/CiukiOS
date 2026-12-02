@@ -248,37 +248,112 @@ void xddx_exa_finish_cpu(PixmapPtr p, int index, void *saved)
         exaFinishAccess(&p->drawable, index);
     p->devPrivate.ptr = saved;
 }
-int xddx_exa_copy_pixmaps(PixmapPtr src, PixmapPtr dst, int sx, int sy, int dx, int dy,
-                          int w, int h, int alu, uint32_t mask)
+/* fx-gpumerge round 6: the server's one CopyArea path (gc_copy.c) and the
+ * native single-rectangle helper below both end here, a port of
+ * exaCopyNtoN (exa_accel.c 1.7.7, 559-589): exaHWCopyNtoN (364-556), else
+ * ExaCheckCopyNtoN (exa_unaccel.c 122-140) on CPU views. box[] are
+ * destination rectangles in miCopyRegion's order; the source of a box is the
+ * box moved by (dx, dy); reverse/upsidedown are miCopyRegion's.
+ * Completion is upstream's exaMarkSync. A port that registers sync_pixmap
+ * (a KMS DDX whose WaitMarker does not fence: nouveau) also waits for the
+ * destination before returning, as every other synchronous service of
+ * this server does (complete()). */
+static int copy_done(PixmapPtr dst)
+{
+    if (xddx_current->fault) return -5;
+    exaMarkSync(dst->drawable.pScreen);
+    if (!xddx_current->fault && XDDX_HOOK(sync_pixmap)) return complete(dst);
+    return xddx_current->fault ? -5 : 0;
+}
+/* exaCopyNtoNTwoDir (exa_accel.c 242-361) for drivers with
+ * EXA_TWO_BITBLT_DIRECTIONS when reverse != upsidedown. Pixmaps only, so
+ * every drawable offset is 0. */
+static Bool copy_two_dir(ExaDriverPtr e, PixmapPtr src, PixmapPtr dst, const BoxRec *box, int n,
+                         int dx, int dy, int alu, uint32_t mask)
+{
+    int dir = 0;
+    for (; n && !xddx_current->fault; box++, n--) {
+        int want = dx >= 0 && dy ? -1 : dx < 0 && dy ? 1 : dx >= 0 ? 1 : -1;
+        if (dir != want) {
+            if (dir) e->DoneCopy(dst);
+            dir = want;
+            if (!e->PrepareCopy(src, dst, want, want, alu, mask)) return FALSE;
+        }
+        int w = box->x2 - box->x1, h = box->y2 - box->y1;
+        if (dy) e->Copy(dst, box->x1 + dx, box->y1 + dy, box->x1, box->y1, w, h);
+        else if (dx >= 0) /* xdir 1, ydir -1: line by line, going up */
+            for (int i = h - 1; i >= 0 && !xddx_current->fault; i--) e->Copy(dst, box->x1 + dx, box->y1 + i, box->x1, box->y1 + i, w, 1);
+        else /* xdir -1, ydir 1: line by line, going down */
+            for (int i = 0; i < h && !xddx_current->fault; i++) e->Copy(dst, box->x1 + dx, box->y1 + i, box->x1, box->y1 + i, w, 1);
+    }
+    if (dir) e->DoneCopy(dst);
+    return TRUE;
+}
+int xddx_exa_copy_boxes(PixmapPtr src, PixmapPtr dst, const BoxRec *box, int n, int dx, int dy,
+                        Bool reverse, Bool upsidedown, int alu, uint32_t mask)
 {
     struct xddx_screen *s = dst ? screen(dst->drawable.pScreen) : NULL;
-    if (!s || !src || src->drawable.pScreen != dst->drawable.pScreen ||
-        !xddx_pixmap_tracked(src) || !xddx_pixmap_tracked(dst) || w <= 0 || h <= 0 ||
-        sx < 0 || sy < 0 || dx < 0 || dy < 0 || sx > (int)src->drawable.width - w ||
-        sy > (int)src->drawable.height - h || dx > (int)dst->drawable.width - w ||
-        dy > (int)dst->drawable.height - h || !xddx_fb_copy_storage(&src->drawable, &dst->drawable) ||
+    if (!s || !src || src->drawable.pScreen != dst->drawable.pScreen || n < 0 || (n && !box) ||
+        !xddx_pixmap_tracked(src) || !xddx_pixmap_tracked(dst) ||
+        !xddx_fb_copy_storage(&src->drawable, &dst->drawable) ||
         src->drawable.bitsPerPixel != dst->drawable.bitsPerPixel || alu < GXclear || alu > GXset) return -22;
+    for (int i = 0; i < n; i++)
+        if (box[i].x1 < 0 || box[i].y1 < 0 || box[i].x1 >= box[i].x2 || box[i].y1 >= box[i].y2 ||
+            box[i].x2 > (int)dst->drawable.width || box[i].y2 > (int)dst->drawable.height ||
+            dx < -box[i].x1 || dy < -box[i].y1 || dx > (int)src->drawable.width - box[i].x2 ||
+            dy > (int)src->drawable.height - box[i].y2) return -22;
     if (xddx_current->fault || xddx_current->state != XDDX_ACTIVE) return -16;
-    if (usable(s) && xddx_exa_pixmap_valid(src) && xddx_exa_pixmap_valid(dst)) {
-        int xd = src == dst && sx < dx ? -1 : 1, yd = src == dst && sy < dy ? -1 : 1;
-        if (s->exa->flags & EXA_TWO_BITBLT_DIRECTIONS) xd = yd = sy < dy || (sy == dy && sx < dx) ? -1 : 1;
-        if (s->exa->PrepareCopy(src, dst, xd, yd, alu, mask)) {
-            s->exa->Copy(dst, sx, sy, dx, dy, w, h); s->exa->DoneCopy(dst);
-            return complete(dst);
-        }
+    if (!n) return 0; /* exaHWCopyNtoN: no copy operations without boxes */
+    if (usable(s)) {
+        /* exaDoMigration_mixed with can_accel: both pixmaps to the GPU. */
+        exaMoveInPixmap(dst);
+        if (src != dst) exaMoveInPixmap(src);
         if (xddx_current->fault) return -5;
+        if (xddx_exa_pixmap_valid(src) && xddx_exa_pixmap_valid(dst)) {
+            ExaDriverPtr e = s->exa;
+            if ((e->flags & EXA_TWO_BITBLT_DIRECTIONS) && reverse != upsidedown) {
+                if (copy_two_dir(e, src, dst, box, n, dx, dy, alu, mask)) return copy_done(dst);
+            } else if (e->PrepareCopy(src, dst, reverse ? -1 : 1, upsidedown ? -1 : 1, alu, mask)) {
+                for (int i = 0; i < n && !xddx_current->fault; i++)
+                    e->Copy(dst, box[i].x1 + dx, box[i].y1 + dy, box[i].x1, box[i].y1,
+                            box[i].x2 - box[i].x1, box[i].y2 - box[i].y1);
+                e->DoneCopy(dst);
+                return copy_done(dst);
+            }
+            if (xddx_current->fault) return -5;
+        }
     }
+    /* ExaCheckCopyNtoN: CPU access to both (one view for a self copy), the
+     * FB copy of each box in order, then FinishAccess. A system-memory
+     * source is copied here rather than by UploadToScreen (exaHWCopyNtoN's
+     * sys_ptr branch): the same pixels through the driver's access hooks. */
     void *sp, *dp;
-    int e = xddx_exa_prepare_cpu(src, src == dst ? EXA_PREPARE_DEST : EXA_PREPARE_SRC, &sp);
+    int e = xddx_exa_prepare_cpu(dst, EXA_PREPARE_DEST, &dp);
     if (e) return e;
     if (src != dst) {
-        e = xddx_exa_prepare_cpu(dst, EXA_PREPARE_DEST, &dp);
-        if (e) { xddx_exa_finish_cpu(src, EXA_PREPARE_SRC, sp); return e; }
-    } else dp = sp;
-    e = xddx_fb_copy(src, dst, sx, sy, dx, dy, w, h, alu, mask);
+        e = xddx_exa_prepare_cpu(src, EXA_PREPARE_SRC, &sp);
+        if (e) { xddx_exa_finish_cpu(dst, EXA_PREPARE_DEST, dp); return e; }
+    } else sp = dp;
+    for (int i = 0; i < n && !e; i++)
+        e = xddx_fb_copy(src, dst, box[i].x1 + dx, box[i].y1 + dy, box[i].x1, box[i].y1,
+                         box[i].x2 - box[i].x1, box[i].y2 - box[i].y1, alu, mask);
     if (src != dst) xddx_exa_finish_cpu(src, EXA_PREPARE_SRC, sp);
     xddx_exa_finish_cpu(dst, EXA_PREPARE_DEST, dp);
     return e;
+}
+/* One rectangle through the same path, ordered as miCopyRegion orders a
+ * single box (careful only for a self copy). */
+int xddx_exa_copy_pixmaps(PixmapPtr src, PixmapPtr dst, int sx, int sy, int dx, int dy,
+                          int w, int h, int alu, uint32_t mask)
+{
+    if (!src || !dst || w <= 0 || h <= 0 || sx < 0 || sy < 0 || dx < 0 || dy < 0 ||
+        dx > INT_MAX - w || dy > INT_MAX - h) return -22;
+    BoxRec box = {(short)dx, (short)dy, (short)(dx + w), (short)(dy + h)};
+    if (box.x1 != dx || box.y1 != dy || box.x2 != dx + w || box.y2 != dy + h) return -22;
+    int ddx = sx - dx, ddy = sy - dy;
+    Bool careful = src == dst;
+    return xddx_exa_copy_boxes(src, dst, &box, 1, ddx, ddy, careful && ddx < 0 && ddy <= 0,
+                               careful && ddy < 0, alu, mask);
 }
 int xddx_exa_composite(int op, PicturePtr source, PicturePtr mask, PicturePtr dest,
                        int sx, int sy, int mx, int my, int dx, int dy, int w, int h)

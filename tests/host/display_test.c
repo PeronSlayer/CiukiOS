@@ -607,7 +607,7 @@ static void fixture(void)
     render_console_provider=NULL;
     provider_override=NULL;cache_alias_hook=NULL;
     fixture_bound_driver = NULL;
-    kms_provider=0; kms_fullscreen=false;
+    kms=0; kms_fullscreen=false;
     power_kms=false;
     kms_changing=kms_locked=kms_drawing=kms_view=kms_blocked=kms_firmware=false;
     monitor_acpi_blocks=monitor_acpi_panel_blocks=0;dos_mode_cache_ready=false;memset(dos_mode_cache,0,sizeof(dos_mode_cache));

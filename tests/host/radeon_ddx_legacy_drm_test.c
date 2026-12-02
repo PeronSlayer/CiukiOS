@@ -20,22 +20,26 @@ static void *allocate(void *ctx, size_t bytes)
 static void release(void *ctx, void *p, size_t bytes)
 { (void)ctx; (void)bytes; assert(live); live--; free(p); }
 static const struct xddx_services services = {.alloc = allocate, .free = release};
-void *drmMalloc(int bytes) { return bytes > 0 ? xcalloc(1, (unsigned)bytes) : NULL; }
-void drmFree(void *p) { xfree(p); }
-void *ciuki_radeon_drm_mmap(void *address, size_t bytes, int protection, int flags, int fd, int64_t offset)
+/* fx-gpumerge round 6: the legacy view calls the server's one libdrm core
+ * (drmMalloc/drmFree, drmIoctl, mmap as xddx_mmap); the model replaces
+ * its transport-facing entries at link time (test_radeon_ddx.py --wrap). */
+void *__wrap_xddx_mmap(void *address, size_t bytes, int protection, int flags, int fd, int64_t offset);
+int __wrap_xddx_munmap(void *address, size_t bytes);
+int __wrap_drmIoctl(int fd, unsigned long command, void *data);
+void *__wrap_xddx_mmap(void *address, size_t bytes, int protection, int flags, int fd, int64_t offset)
 {
     assert(!address && bytes == 8192 && protection == (PROT_READ | PROT_WRITE) && flags == MAP_SHARED);
     assert(fd == 7 && offset == 0x2000); map_calls++;
     if (error_code) { *xddx_errno_location() = error_code; return MAP_FAILED; }
     return (void *)0x10000;
 }
-int ciuki_radeon_drm_munmap(void *address, size_t bytes)
+int __wrap_xddx_munmap(void *address, size_t bytes)
 {
     assert(address == (void *)0x10000 && bytes == 8192); unmap_calls++;
     if (unmap_error) { *xddx_errno_location() = unmap_error; return -1; }
     return 0;
 }
-int drmIoctl(int fd, unsigned long command, void *data)
+int __wrap_drmIoctl(int fd, unsigned long command, void *data)
 {
     assert(fd == 7 && command == expected_command); calls++;
     if (error_code) { *xddx_errno_location() = error_code; return -1; }

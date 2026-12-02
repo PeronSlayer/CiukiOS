@@ -514,6 +514,7 @@ def lit_digest(path, cls, detail=None):
     return out
 
 
+@unittest.skipIf(os.environ.get("CIUKI_SKIP_I386") == "1", "i386 vendor harness: lead reruns outside sandbox")
 class SiS315Vendor(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

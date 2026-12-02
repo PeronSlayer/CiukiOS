@@ -493,7 +493,9 @@ int main(void) {
     /* fx-q3exit round 3 (review finding 2): the OPEN transaction and the
      * service teardown share the exclusion. */
     struct owner o={0};
-    const struct render3d_backend owned={.drm=&(struct drm_driver){1,owner_open,owner_close,control,transfer,present,NULL,NULL,NULL,NULL,NULL,NULL /* fx-legacydrm wait_vblank */,NULL /* fx-legacydrm round 5 ages */},
+    const struct render3d_backend owned={.drm=&(struct drm_driver){
+        .id=1,.open=owner_open,.close=owner_close,.control=control,
+        .transfer=transfer,.present=present},
         .qualified=owner_qualified,.reserve=owner_reserve,.unreserve=owner_unreserve,.detach=owner_detach};
     struct render3d_service *t=calloc(1,sizeof(*t)); assert(t);
     t->backend=&owned; t->device=&o; t->generation=7; t->admission=true;

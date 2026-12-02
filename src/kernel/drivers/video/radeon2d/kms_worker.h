@@ -3,7 +3,7 @@
  *
  * fx-r300 continuation 19 (docs/design/f7-family-radeon-r300.md 21.30): the
  * RADEON.CKM worker, the display's KMS scanout provider on R300/R4xx. It is
- * registered with core/display.c (display_kms_scanout_register), which runs its
+ * registered with core/display.c (display_kms_register), which runs its
  * three steps inside its own mode-change transactions (P2):
  *   handover: BAR2 for the provider host, the aperture lease
  *     (fbdev_change_take_aperture), radeon_kms_provider_load, ATI's KMS
@@ -42,6 +42,7 @@
 #ifndef CIUKI_RADEON2D_KMS_WORKER_H
 #define CIUKI_RADEON2D_KMS_WORKER_H
 #include <ciuki/display_driver.h>
+#include <ciuki/display_kms.h>
 #include <ciuki/fbdev_native.h>
 #include "kms_ddx.h"
 #include "kms_front.h"
@@ -79,7 +80,7 @@ enum radeon_kms_worker_stage {
 
 struct radeon_kms_worker {
     struct radeon_kms_worker_env env;
-    struct display_kms_scanout scanout;
+    struct display_kms_provider scanout;
     enum radeon_kms_worker_stage stage;
     struct radeon_kms_provider_host host;
     struct fbdev_aperture_lease lease;
@@ -112,7 +113,7 @@ struct radeon_kms_worker {
  * layout pitch is ATI's own displayWidth for the mode's width
  * (CIUKI_RADEON_KMS_PITCH), not the firmware's pitch. */
 int radeon_kms_worker_layout(const struct fb_device *firmware, struct xddx_layout *layout, struct xddx_mode *mode);
-/* Registers the worker with the display (display_kms_scanout_register). The record
+/* Registers the worker with the display (display_kms_register). The record
  * and env are retained until radeon_kms_worker_unregister. */
 int radeon_kms_worker_register(struct radeon_kms_worker *, const struct radeon_kms_worker_env *);
 /* -EBUSY while the scanout is attached or handed back without restore; a

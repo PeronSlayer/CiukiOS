@@ -47,6 +47,7 @@ class VoodooPageTests(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             self.assertIn('voodoo settings: PASS', r.stderr)
 
+    @unittest.skipIf(os.environ.get("CIUKI_SKIP_I386") == "1", "i386 Glide loader: lead reruns outside sandbox")
     def test_glideenv_loader(self):
         glide = load('voodoo_glide_runner', ROOT / 'tests/host/test_voodoo_glide.py')
         case = glide.VoodooGlide('test_1_recipe_and_patches')

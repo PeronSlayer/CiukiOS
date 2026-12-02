@@ -132,6 +132,8 @@ class VoodooGlide(unittest.TestCase):
         return binary
 
     def _sessions(self, chip):
+        if os.environ.get('CIUKI_SKIP_I386') == '1':
+            self.skipTest('i386 Glide sessions: lead reruns outside sandbox')
         glide2 = chip.startswith('g2-')
         binary = self._build(chip, 'voodoo_glide2_test.c' if glide2 else 'voodoo_glide_test.c')
         env = dict(os.environ, ASAN_OPTIONS='detect_leaks=1:abort_on_error=0', UBSAN_OPTIONS='print_stacktrace=1')
@@ -155,6 +157,8 @@ class VoodooGlide(unittest.TestCase):
         self._sessions('g2-cvg')
 
     def _window(self, chip):
+        if os.environ.get('CIUKI_SKIP_I386') == '1':
+            self.skipTest('i386 Glide window sessions: lead reruns outside sandbox')
         binary = self._build(chip, 'voodoo_glide_window_test.c', extra=('window.c',))
         env = dict(os.environ, ASAN_OPTIONS='detect_leaks=1:abort_on_error=0', UBSAN_OPTIONS='print_stacktrace=1')
         for scenario in ('refused', 'revoke', 'deactivate'):

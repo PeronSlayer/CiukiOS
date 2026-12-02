@@ -7,7 +7,8 @@ It is xf86-video-ati 6.14.6's KMS composition, exactly ddx_build.py
 sources(kms=True) with its flags and includes: the whole UMS/DRI1/EXA source
 set plus the KMS units (radeon_kms.c, drmmode_display.c, radeon_dri2.c,
 radeon_vbo.c), libdrm 2.4.110's radeon units, the CiukiOS transport
-(ciuki/radeon_drm.c) and the activation worker
+(ciuki/radeon_drm_transport.c: the shared libdrm core's file operations, fx-gpumerge
+round 6) and the activation worker
 (ciuki/radeon_kms_activation.c). A native port: it imports the kernel's one
 X server (fx-kmod K2) and compiles none of the server's sources.
 
@@ -32,8 +33,12 @@ XDDX = DDX["XDDX"]
 EXPORTS = "ciuki_radeon_kms_*"
 ALLOWED_UNDEFINED = XDDX["ALLOWED_UNDEFINED"]
 # radeon_kms/ddx_transport.h, in its order.
+# fx-gpumerge round 6: the shared libdrm core's file operations
+# (radeon_drm_transport.c) use the leased view for every map and the
+# master query is drmIsMaster's AUTH_MAGIC 0, so radeon_kms_ddx_map/unmap/
+# master are no longer imported.
 MODULE_IMPORTS = frozenset("""radeon_kms_ddx_open radeon_kms_ddx_close radeon_kms_ddx_ioctl
-radeon_kms_ddx_master radeon_kms_ddx_read radeon_kms_ddx_ready radeon_kms_ddx_map radeon_kms_ddx_unmap
+radeon_kms_ddx_read radeon_kms_ddx_ready
 radeon_kms_ddx_map_bo radeon_kms_ddx_unmap_bo radeon_kms_ddx_end""".split())
 
 

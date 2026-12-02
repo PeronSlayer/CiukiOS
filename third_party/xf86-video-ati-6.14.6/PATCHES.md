@@ -618,3 +618,34 @@ alignment, and `kms_mode_valid` requires the layout's pitch to equal it (it
 previously admitted any 64-aligned pitch not below the width, which the
 server then used as the screen width: an 800x600 mode became an 832x600
 screen). No upstream byte changes.
+
+## fx-gpumerge round 6: common server CopyArea and libdrm core
+
+The former private copy-only scratch GC (`xddx/copy.c`, `xddx_copy.h`) and
+its `config.h` aliases are removed. ATI uses the server's
+`GetScratchGC`/`ValidateGC`/`FreeScratchGC` in `xddx/gc_copy.c`, the same
+ordered EXA copy and CPU fallback as every other port. The present dump
+remains a diagnostic of that path; command-wire and lifetime checks gate.
+
+`ciuki/radeon_drm.c` is removed. `ciuki/radeon_drm_transport.c` implements
+only the shared server's `xddx_drm_ops`, generation binding, transport-token
+lookup and ready query. `radeon_kms_activation.c` installs these operations
+in its service record before activation. All core `drm*`, event, mmap and
+munmap calls resolve to `xddx/drm.c`. The generator namespaces only
+libdrm_radeon's exports; the existing legacy selected functions and mode
+view use that shared core. The generated BO view owns an opaque shared-core
+mapping record (`native_view`); the transport retains the kernel lease,
+address and size. Same-address aliases release independently; a refused
+release retains the view and BO. Process exit releases mappings, files and
+then the generation, stopping on refusal. The unchanged upstream BO cache
+still applies to the separate Gallium client personality.
+
+No upstream file is modified. The source-stage tests compile/link the
+shared server and each ATI composition, check raw external definitions
+with `nm` before localization, and link against the peer DDX libraries.
+
+The scoped BO records are excluded from plain munmap address lookup, as
+the former private native lease path excluded them. Shared-core exit
+releases those records directly. Front/scanout host fixtures now keep
+libdrm descriptors and raw transport tokens separate, including the native
+fbdev fixture's master operations.

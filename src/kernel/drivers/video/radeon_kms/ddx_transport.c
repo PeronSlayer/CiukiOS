@@ -160,7 +160,7 @@ static void *map_view(int fd, unsigned int handle, unsigned long long offset, si
     if (lease && map_serial == 0xffffffffU) { *error = -28; return NULL; }
     for (unsigned int i = 0; i < DDX_MAPS; i++) {
         if (maps[i].file != file || maps[i].offset != offset || maps[i].bytes != bytes || maps[i].closed) continue;
-        if (lease && maps[i].handle != handle) continue;
+        if (lease && handle && maps[i].handle != handle) continue;
         if (maps[i].view.pixels) { if (lease) continue; *error = -16; return NULL; }
         int e = linuxdrm_bo_vmap(file, maps[i].handle, &maps[i].view);
         if (e) { *error = e; return NULL; }
