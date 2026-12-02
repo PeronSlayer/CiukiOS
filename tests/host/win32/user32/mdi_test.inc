@@ -792,6 +792,18 @@ static void mdi_window_menu_keys(HWND kid[3]) {
   mdi_pump();
   HWND active = mdi_active(0);
   CHECK(active == kid[0] && GetFocus() == active);
+  /* Actual AREATEST named Alt+Minus scan, without injecting a character
+   * or a menu notification. It must translate through USER on both layouts. */
+  uintptr_t previous=GetKeyboardLayout(0);
+  for (unsigned layout=0;layout<2;layout++) {
+    CHECK(ActivateKeyboardLayout(layout ? 0x04100410u : 0x04090409u,0));
+    mdi_popups=0;
+    mdi_key(56,1); mdi_key(74,1); mdi_key(74,0); mdi_key(56,0);
+    mdi_pump();
+    CHECK(mdi_popups==1 && mdi_popup==GetSystemMenu(active,0));
+    u32_clear_input();
+  }
+  CHECK(ActivateKeyboardLayout(previous,0));
   mdi_popups = 0;
   mdi_key(0x38, 1), mdi_key(0x0c, 1);
   input_event(u32_window(mdi_frame), CIUKI_INPUT_TEXT, '-', 0);

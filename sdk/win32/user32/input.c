@@ -350,7 +350,9 @@ static int key_character(UINT key, UINT code, BOOL *keypad) {
   if (c != -2)
     return c;
   if (pad) {
-    if (alt)
+    /* Alt+keypad subtract is the layout-independent Alt+Hyphen MDI
+     * command. Alt+digits remain reserved for numeric character entry. */
+    if (alt && key != 0x6d)
       return -1;
     static const char ops[] = {'*', '+', 0, '-', '.', '/'};
     *keypad = 1;

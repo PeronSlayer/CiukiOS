@@ -74,6 +74,14 @@ void desk_drop_client(struct desktop *d, int index) {
   memset(&d->clients[index], 0, sizeof(d->clients[index]));
   d->clients[index].channel = -1;
 }
+/* These unrelated paths must not be used by the console exit replay. */
+void desk_files_host_close(struct desktop *d) { (void)d; assert(0); }
+static void desk_diag_record(const char *line,int n) { (void)line;(void)n;assert(0); }
+void desk_schedsvc_exited(struct desktop *,uint32_t,int) __attribute__((weak));
+static void dos_pipe_reply(struct desktop *d,int i,int channel,uint32_t pid,uint32_t serial,int32_t status)
+{ (void)d;(void)i;(void)channel;(void)pid;(void)serial;(void)status;assert(0); }
+void desk_end_task_choice(struct desktop *d,int choice) { (void)d;(void)choice;assert(0); }
+#include "child_exit_impl.h"
 static uint32_t client(unsigned pid, unsigned action, uint32_t key,
                        uint32_t type, const void *data, unsigned bytes,
                        void *out, unsigned cap, struct w32r_reply *reply) {
@@ -207,7 +215,25 @@ int main(int argc, char **argv) {
   assert(reply.count==1 && committed.EventType==KEY_EVENT && committed.Event.KeyEvent.bKeyDown &&
          committed.Event.KeyEvent.uChar.UnicodeChar==0x20ac && !committed.Event.KeyEvent.wVirtualKeyCode);
   puts("PASS fx-rfix-gaps committed console Unicode reaches the production service input queue");
+  assert(!client(11,W32C_ATTACH,10,0,NULL,0,NULL,0,&reply));
+  uint32_t window=d->clients[i].window_id;
+  struct desk_box frame=d->clients[i].frame;
+  d->children[0].pid=10;
   assert(!wr_exit(&server, 10));
+  /* The represented parent exits before the presenter can refresh. The
+   * actual desktop callback must not close the surviving child's console. */
+  desk_child_exited(d,10,0);
+  assert(!d->children[0].pid && d->clients[i].console_view==v && d->clients[i].window_id==window);
+  assert(!memcmp(&frame,&d->clients[i].frame,sizeof(frame)));
+  assert(!client(11,W32C_CONTROL,0,0,NULL,0,NULL,0,&reply) && !reply.count);
+  d->now_ns+=100000001;
+  desk_console_poll(d);
+  assert(d->clients[i].console_view==v && d->clients[i].window_id==window && d->clients[i].pid==11);
+  assert(v->state.processes==1 && v->cells[0].Char.UnicodeChar=='C');
+  assert(!client(11,W32C_CONTROL,0,0,NULL,0,NULL,0,&reply) && !reply.count);
+  puts("PASS console parent exit before presenter refresh: child survives, same window, no close event");
+  assert(!wr_exit(&server,11));
+  desk_child_exited(d,11,0);
   d->now_ns += 100000001;
   desk_console_poll(d);
   assert(!d->clients[i].window && !d->clients[i].console_view);

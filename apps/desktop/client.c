@@ -4930,7 +4930,9 @@ void desk_child_exited(struct desktop *d, uint32_t pid, int status)
         if (d->power.targets[i].pid==pid) d->power.targets[i].gone=1;
     int owned=0;
     for (int i=0; i<DESK_CLIENTS; i++) {
-        if (d->clients[i].pid==pid && pid) desk_drop_client(d,i);
+        /* W32SRV owns console lifetime; pid is only the represented member,
+         * which can exit before the presenter observes a surviving child. */
+        if (d->clients[i].pid==pid && pid && !d->clients[i].console_view) desk_drop_client(d,i);
         if (d->children[i].pid==pid && pid) { owned=1; memset(&d->children[i],0,sizeof(d->children[i])); }
     }
     /* fx-dosmode: a session DOS Box tracked by its PID only (no channel). */
