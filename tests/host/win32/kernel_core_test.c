@@ -878,6 +878,7 @@ static int loader_open(void *cwd,const char *path,struct ciuki_file *out){
         {*out=(struct ciuki_file){pe_data,sizeof(pe_data),pe_read,0};return 0;}
     /* fx-inst-engines: a native program (ELF, no extension); no ".exe" twin. */
     if(!strcmp(path,"/Programs/ciuknote")){*out=fixture_file();return 0;}
+    if(!strcmp(path,"/Programs/files")){*out=fixture_file();return 0;}   /* native service delegation */
     if(!strcmp(path,"/Programs/wordpad")){*out=fixture_file();return 0;}   /* fx-stockapps WRITE.EXE child */
     if(!strcmp(path,"/Programs/ciuknote.exe"))return -ENOENT;
     /* fx-dosfromwin: the DOS agent (a PE), a batch file found by
@@ -2635,6 +2636,7 @@ static void test_win32_handover(void)
 #ifdef CIUKI_H11_IDENTITY /* sec-user-05: H11 identity facade over these kernel tokens */
 #include "../security/identity_kernel_test.inc"
 #endif
+#include "stockapps_native_kernel.inc"
 int main(int argc, char **argv)
 {
     struct image_entry *bootmap_backing=image_cache;
@@ -2655,6 +2657,9 @@ int main(int argc, char **argv)
         free(parsed);free(b.data);return 0;
     }
     ram=calloc(HOST_PAGES,PAGE_SIZE);CHECK(ram);controller.state=T_RUNNING;g_current=&controller;
+    if(argc==2 && !strcmp(argv[1],"--stock-native-desktop")) {
+        test_stock_native_desktop();free(ram);return 0;
+    }
     if(argc==2 && (!strcmp(argv[1],"--session-services") || !strcmp(argv[1],"--service-records"))){
         setvbuf(stdout,NULL,_IONBF,0);
         if(!strcmp(argv[1],"--session-services"))test_session_services();else test_service_records();

@@ -23,6 +23,12 @@ def last_enumerator(header, enum):
 
 
 class KernelCoreTests(unittest.TestCase):
+    def test_native_desktop_connection(self):
+        result = subprocess.run([str(self.program), '--stock-native-desktop'], capture_output=True,
+                                text=True, env=self.env, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('PASS fx-u13stockapps native desktop:', result.stdout)
+
     def test_context_extended_precedence(self):
         result = subprocess.run([str(self.program), '--context-extended'], capture_output=True,
                                 text=True, env=self.env, timeout=30)

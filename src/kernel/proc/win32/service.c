@@ -217,6 +217,26 @@ static uint32_t connect_service(struct process *client, uint32_t service, uint32
         secure_service_notify) secure_service_notify(credential->session_id);
     return 0;
 }
+/* A native CreateProcess child uses the same authenticated session ledger
+ * as USER, but its toolkit expects descriptor 3. Enrol before publication;
+ * ACCEPT admits only live clients, so the desktop never sees a partial child.
+ * Console-only boots have no desktop and can still run native CLI tools. */
+uint32_t w32_native_desktop(struct process *child)
+{
+    uint32_t fd=0, error=connect_service(child,W32_SERVICE_DESKTOP,&fd);
+    if (error==1062) return 0;
+    if (error || fd==3) return error;
+    int e=desktop_dup(child,(int32_t)fd,3,true,0);
+    if (e<0) return w32_last_error(w32_status(e));
+    for (struct service_link *l=links;l;l=l->next)
+        if (l->client==child && l->service==W32_SERVICE_DESKTOP && l->client_fd==(int)fd) {
+            l->client_fd=3;
+            child->w32->endpoint[0]=4;
+            break;
+        }
+    desktop_close(child,(int32_t)fd);
+    return 0;
+}
 /* A registered server whose authority is gone: a window server whose
  * desktop died (orphans are adopted by PID 1, so its parent is no longer the
  * desktop the supervisor runs) or a desktop PID 1 no longer recognises. Such
@@ -348,6 +368,7 @@ static bool accept_authorized(struct process *p, uint32_t service)
 static bool link_acceptable(const struct service_link *l, struct process *p, uint32_t service)
 {
     return l->server==p && l->service==service && !l->accepted &&
+        (l->client->personality!=PROC_NATIVE || l->client->state==PROC_LIVE) &&
         security_same(p,l->client) && security_process_live(l->client) &&
         p->fds && p->fds[l->server_fd].object==l->server_end &&
         l->client->fds && l->client->fds[l->client_fd].object==l->client_end;
@@ -372,7 +393,7 @@ static bool service_work_ready(void *opaque)
         if (l->server!=p || l->service!=w->service || !p->fds ||
             p->fds[l->server_fd].object!=l->server_end) continue;
         if (!l->accepted) {
-            if (security_process_live(l->client) && security_same(p,l->client) &&
+            if ((l->client->personality!=PROC_NATIVE || l->client->state==PROC_LIVE) && security_process_live(l->client) && security_same(p,l->client) &&
                 l->client->fds && l->client->fds[l->client_fd].object==l->client_end) return true;
             continue;
         }

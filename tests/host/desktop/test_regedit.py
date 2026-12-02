@@ -18,7 +18,7 @@ class RegeditTests(unittest.TestCase):
             directory = work / "registry"
             directory.mkdir()
             env = dict(os.environ, TMPDIR=str(work), ASAN_OPTIONS="detect_leaks=0")
-            sources = [ROOT / "tests/host/desktop/regedit_test.c", ROOT / "apps/regedit/app.c", ROOT / "apps/regedit/cmdline.c",
+            sources = [ROOT / "tests/host/desktop/regedit_test.c", ROOT / "apps/regedit/app.c", ROOT / "apps/regedit/cmdline.c", ROOT / "apps/regedit/windows.c",
                        *sorted((ROOT / "sdk/libreg").glob("*.c")),
                        *(ROOT / "apps/libdeskui" / (s + ".c") for s in ("draw", "widgets", "list", "menu", "dialog", "controls", "commdlg", "textarea", "icons", "icon_map", "iconx", "fileicon")),
                        ROOT / "apps/desktop/compositor.c", ROOT / "apps/desktop/theme.c"]

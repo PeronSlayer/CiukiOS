@@ -3,6 +3,7 @@
  * (ELF) child gets it split into argv (native_arguments).
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/files.h>
+#include <ciuki/desktop.h>
 #include <ciuki/kernel.h>
 #include <ciuki/security.h>
 #include <ciuki/w32_core.h>
@@ -445,6 +446,11 @@ uint32_t w32_process_call(struct proc_thread *t,
     err = -EINTR;
   if (!err && w32_process_init(child))
     err = -ENOMEM;
+  if (!err && !pe) {
+    w32_service_delegate(t->process, child, resolved);
+    a->error = w32_native_desktop(child);
+    if (a->error) err = -EACCES;
+  }
   /* f5-19b P6: attachment is honoured only for the group's host. */
   if (!err && (a->flags & W32_SPAWN_WIN16_ATTACH)) w32_win16_attach(child, t->process);
   if (!err) {
@@ -478,6 +484,12 @@ uint32_t w32_process_call(struct proc_thread *t,
     /* NEW_CONSOLE takes precedence over NEW_PROCESS_GROUP. */
     proc_publish(child, (a->flags & 0x200u) && !(a->flags & 0x10u)
                             ? CIUKI_SPAWN_NEW_GROUP : 0);
+    if (!pe && child->w32->endpoint[0]) {
+      /* The prepared child was deliberately invisible to ACCEPT. Wake
+       * the server again now that publication makes the link admissible. */
+      channel_service_offered(true, W32_SERVICE_DESKTOP);
+      w32_service_wake();
+    }
     if (realtime) klog("[win32] start pid=%u prio=realtime→high",child->pid);
     a->pid = child->pid;
     a->tid = main->tid;
