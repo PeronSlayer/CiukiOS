@@ -6,6 +6,12 @@
 #include <stddef.h>
 void ndis_installed_start(void);
 int ndis_installed_isa_query(struct ciuki_isa_device *);
+struct kmod_device;
+int ndis_installed_isa_kmod_device(uint32_t,struct kmod_device *);
+struct ndp_device;
+/* Installed-package service observations for enumerator-backed devices;
+ * manual ROOT devices are present by the administrator's installation. */
+int ndis_installed_nonpci(const struct ndp_device *,bool *busy);
 int ndis_installed_isa_record(unsigned,struct ciuki_device_record *);
 /* kmod worker hook: -ENODEV means no installed NDIS owner. */
 int ndis_installed_control(const struct pci_func *,bool enabled);
@@ -17,6 +23,8 @@ const char *ndis_installed_name(const struct pci_func *);
  * 0 stopped, 1 not active, -EBUSY a control request is in progress,
  * -ETIMEDOUT the halt did not complete (contained as a fault). */
 int ndis_installed_service_stop(const struct pci_func *);
+/* The same service stop for a validated Configuration Manager identity. */
+int ndis_installed_nonpci_stop(const struct ndp_device *);
 /* fx-ndis round 27: the children of the bus driver running on out's
  * function (abi.h struct ciuki_device_children; version, size and the
  * function set by the caller, the rest zero). Always 0. */

@@ -15,7 +15,7 @@ class AdmissionTests(unittest.TestCase):
                         '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
                         '-I.', '-Isrc/kernel/include', 'tests/host/ndis/installed_test.c',
                         # fx-ndis round 14: the v8 builder for its variable-length record case
-                        'src/kernel/ndis/package.c', 'src/kernel/lib/sha256.c',
+                        'src/kernel/ndis/package.c', 'src/kernel/lib/sha256.c', 'src/kernel/ndis/isa_cm.c',
                         '-o', str(binary)], cwd=ROOT, check=True)
         result = subprocess.run([binary], cwd=ROOT, capture_output=True, text=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

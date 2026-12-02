@@ -9,6 +9,29 @@
  * SPDX-License-Identifier: GPL-2.0-only */
 static void r33_seq_reset(void) { m32.seqn=0;m32.seq[0]=0; }
 static uint32_t r33_refs(uint32_t object) { uint32_t refs=0;assert(rd(0,object+4,&refs,4));return refs; }
+static unsigned r34_notify_wait,r34_notify_query,r34_notify_cancel;
+static bool r34_notify_veto;
+static int r34_net_notify(void *ctx,uint32_t device,bool cancel,uint32_t *status)
+{
+    (void)ctx;*status=0;if(device!=m32.g[0]) return 1;
+    if(cancel) { r34_notify_cancel++;return 1; }
+    assert(!strstr(m32.seq,"qg")); /* no lower QUERY_REMOVE before the protocol finishes */
+    if(r34_notify_wait) { r34_notify_wait--;return -EAGAIN; }
+    r34_notify_query++;if(r34_notify_veto) *status=0xc0000001u;return 1;
+}
+static void round34_net_notify(void)
+{
+    for(unsigned vetoed=0;vetoed<2;vetoed++) {
+        r32_setup(true);assert(r32_up(R32_NET)==0);r33_seq_reset();
+        host.bus.ops.net_pnp=r34_net_notify;r34_notify_wait=2;r34_notify_query=r34_notify_cancel=0;r34_notify_veto=vetoed!=0;
+        assert(ndis_bus_host_remove(&host));
+        assert(r32_remove()==-EAGAIN && !r34_notify_query && !m32.seq[0]);
+        assert(r32_remove()==-EAGAIN && !r34_notify_query && !m32.seq[0]);
+        assert(r32_remove()==(vetoed?-EBUSY:0) && r34_notify_query==1 && r34_notify_cancel==vetoed);
+        assert(vetoed?!strcmp(m32.seq,"xg"):!strncmp(m32.seq,"qg",2));
+    }
+    puts("PASS NT round 34 protocol notification before lower query-remove, pending notification, veto and cancel");
+}
 /* 3a: the orderly removal of the whole tree with a removal relation. */
 static void round33b_removal_order(void)
 {
@@ -215,5 +238,6 @@ static void round33b_bus(void)
     round33b_selection();
     round33b_in_place();
     round33b_net_in_place();
+    round34_net_notify();
     ndis_bus_release(&host.bus);assert(r30_bus_blocks==blocks && !host.bus.targets);
 }

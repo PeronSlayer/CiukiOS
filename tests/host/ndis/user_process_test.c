@@ -79,10 +79,10 @@ static void handler(int signal,siginfo_t *info,void *context)
             .user_esp=(uint32_t)uc->uc_mcontext.gregs[REG_ESP]};
         int result;
         if(signal==SIGTRAP) {
-            struct ndis_flag_access access={0,flag_read,flag_write,flag_probe_write,flag_input,0};
+            struct ndis_flag_access access={0,flag_read,flag_write,flag_probe_write,flag_input,0,0,0};
             result=tf.vector==1?ndis_host_debug(&h,&tf):ndis_flags_breakpoint(&h,&tf,&access);
         } else if(tf.vector==14) {
-            struct ndis_flag_access access={0,flag_read,flag_write,flag_probe_write,flag_input,0};write_faults++;
+            struct ndis_flag_access access={0,flag_read,flag_write,flag_probe_write,flag_input,0,0,0};write_faults++;
             result=ndis_flags_page_fault(&h,&tf,(uint32_t)(uintptr_t)info->si_addr,&access);
             if(!result && emulating==3) {
                 ndis_host_stop(&h,"immutable-site-write",14,tf.eip,0);

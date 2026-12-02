@@ -2366,7 +2366,6 @@ static void test_driver_snapshots(void)
     test_checkpoint_journal(&link);
     test_live_journal(&link);
     test_joined_ndis_transaction(&link);
-    test_joined_ndis_companion(&link);   /* fx-ndis round 33 (agent D) */
     if(pages_used!=base_pages || heap_blocks!=base_heap || fs_host_contig_live!=base_contig || snapshot_watch_refs()!=base_watches)
         fprintf(stderr,"NDIS resource baseline: pages %u/%u heap %u/%u contiguous %u/%u watches %u/%u\n",
                 pages_used,base_pages,heap_blocks,base_heap,fs_host_contig_live,base_contig,snapshot_watch_refs(),base_watches);
@@ -3522,7 +3521,8 @@ int main(int argc,char **argv)
     /* fx-ndis round 12 decision 4: "driver-pack-files" runs only the
      * destination-file transaction cases (their own runner and time limit). */
     bool files_only=argc==4 && !strcmp(argv[3],"driver-pack-files");
-    CHECK(argc==3 || files_only); setvbuf(stdout,0,_IONBF,0);
+    bool companion_only=argc==4 && !strcmp(argv[3],"ndis-companion");
+    CHECK(argc==3 || files_only || companion_only); setvbuf(stdout,0,_IONBF,0);
     ram=calloc(HOST_PAGES,PAGE_SIZE); CHECK(ram); controller.state=T_RUNNING; g_current=&controller; proc_init();
     CHECK(!fake_open(&disk[0],argv[1]) && !fake_open(&disk[1],argv[2])); disk[0].undo_enabled=disk[1].undo_enabled=true;
     CHECK(!cache_init(&cache,0)); vfs_init(&vfs);
@@ -3538,7 +3538,14 @@ int main(int argc,char **argv)
     security_sessions[3].bootstrap=true; /* the interim session of a first boot (security_bootstrap_desktop) */
     /* fx-folderids: before the legacy policy table is installed (its OWNER store knows no /CiukiOS root);
      * the settings service writes as SYSTEM either way, only the spelling of the folder is under test. */
-    if (files_only) { bind_policy(); test_driver_pack_files_suite(); }
+    if(companion_only) {
+        bind_policy();systemp.p->subject->role=CIUKI_SECURITY_ROLE_REGISTRY;snapshot_pci_visible=true;
+        manifest=calloc(1,NDP_MANIFEST_MAX);CHECK(manifest);
+        { int e=make_dir("/Program Files/pack/bin");CHECK(!e || e==-EEXIST); }
+        kernel_file("C:/Program Files/pack/bin/netdrv.sys",driver_bytes,sizeof(driver_bytes)-1);
+        ndtx_setup_identity();struct snapshot_link link=snapshot_link(&admin);test_joined_ndis_companion(&link);
+        free(manifest);manifest=NULL;
+    } else if (files_only) { bind_policy(); test_driver_pack_files_suite(); }
     else {
     test_settings_native();
     bind_policy();

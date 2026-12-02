@@ -85,6 +85,7 @@ static int ndtx_call(void *ctx,uintptr_t lease,struct nds_request *r,const void 
         if(r->action==NDS_CHECKPOINT) CHECK(!ua_write(systemp.p->memory,r->buffer,out,r->bytes));
     }
     int e=service(&systemp,CIUKI_RECOVERY_DRIVER_PACK,r,sizeof(*r));
+    if(e) fprintf(stderr,"ndtx SYSTEM action=%u result=%d\n",r->action,e);
     if(!e && r->action==NDS_APPLY) { ndtx_step=0;ndtx_fail=ndtx_apply_fail; }
     if(!e && (r->action==NDS_READ || r->action==NDS_RECOVER_READ)) CHECK(!ua_read(systemp.p->memory,out,r->buffer,r->bytes));
     return e;
@@ -218,10 +219,8 @@ static void ndtx_clear_hives(void)
     vfs_table_destroy(t);free(t);
 }
 #include "tests/host/ndis/pack_media.h"
-static void test_joined_ndis_transaction_codec(struct snapshot_link *link,unsigned codec)
+static void ndtx_setup_identity(void)
 {
-    ndtx_build_inf();
-    ndtx_link=link;ndtx_io=(struct wr_io){NULL,ndtx_read,ndtx_write,ndtx_patch,ndtx_sync,ndtx_log};
     ndtx_identity=(struct rb_identity){.uid=1000,.session=2,.groups={544},.group_count=1,.process_generation=1,
         .account_generation=1,.volume=1,.machine_sid={1,2,3}};
     strcpy(ndtx_identity.name,"admin");strcpy(ndtx_identity.profile,"/Windows/Profiles/u000003e8");
@@ -230,6 +229,12 @@ static void test_joined_ndis_transaction_codec(struct snapshot_link *link,unsign
     struct vfs_table *t=calloc(1,sizeof(*t));CHECK(t);CHECK(!vfs_table_init(&vfs,t,2));
     for(unsigned i=0;i<sizeof(dirs)/sizeof(dirs[0]);i++) { int e=vfs_mkdir(t,dirs[i],0);CHECK(!e || e==-FS_EEXIST); }
     vfs_table_destroy(t);free(t);
+}
+static void test_joined_ndis_transaction_codec(struct snapshot_link *link,unsigned codec)
+{
+    ndtx_build_inf();
+    ndtx_link=link;ndtx_io=(struct wr_io){NULL,ndtx_read,ndtx_write,ndtx_patch,ndtx_sync,ndtx_log};
+    ndtx_setup_identity();
     struct dp_plan *parsed=malloc(sizeof(*parsed));CHECK(parsed);make_manifest(0);char reason[160];
     CHECK(!dp_parse_language(parsed,"netdrv.inf",&manifest->device,2,0x410,ndtx_fetch,NULL,reason));
     memcpy(manifest,&parsed->manifest,parsed->manifest.size);manifest->enabled=0;strcpy(manifest->reason,NDP_DISABLED);
@@ -411,10 +416,11 @@ static const char ndtx_proto_inf[]=
     "[P.svc]\nServiceType=1\nStartType=3\nErrorControl=1\nServiceBinary=%12%\\fxproto.sys\nLoadOrderGroup=NDIS\n"
     "[DestinationDirs]\nDefaultDestDir=11\nP.files=12\n";
 static const char ndtx_proto_sys[]="MZ fixture protocol driver image";
+static const char *ndtx_proto_source=ndtx_proto_inf;
 static int ndtx_proto_fetch(void *ctx,const char *name,uint8_t **out,size_t *bytes)
 {
     (void)ctx;if(strcmp(name,"fxproto.inf")) return -ENOENT;
-    *bytes=sizeof(ndtx_proto_inf)-1;*out=malloc(*bytes);CHECK(*out);memcpy(*out,ndtx_proto_inf,*bytes);return 0;
+    *bytes=strlen(ndtx_proto_source);*out=malloc(*bytes);CHECK(*out);memcpy(*out,ndtx_proto_source,*bytes);return 0;
 }
 /* An installation upload (header, manifest, sources, root). */
 static uint8_t *ndtx_upload(const struct ndp_manifest *m,const char (*src)[192],const char *root,size_t *bytes)
@@ -489,9 +495,10 @@ static void test_joined_ndis_companion(struct snapshot_link *link)
     snprintf(proto_files,sizeof(proto_files),"C:/System/drivers/%s/files.ndp",proto->package);
     const char *target="C:/WINDOWS/SYSTEM32/DRIVERS/fxproto.sys";
     const char *cuts[]={NULL,"companion-ownership-prepared","companion-ownership-published","companion-previous-detached",
-                        "companion-published","files-applied","apply-durable","commit-durable","recovered-commit",
+                        "companion-published","files-applied","companion-files-ready-bytes","companion-files-ready",
+                        "companion-files-applied","apply-durable","commit-durable","recovered-commit",
                         "companion-recovered-commit","journal-retired"};
-    const unsigned forward_from=7;   /* commit-durable: COMMIT is durable */
+    const unsigned forward_from=10;   /* commit-durable: COMMIT is durable */
     unsigned trials=0;
     for(unsigned trial=0;trial<sizeof(cuts)/sizeof(cuts[0]);trial++) {
         ndtx_clear_hives();ndtx_step=ndtx_fail=ndtx_apply_fail=0;ndtx_start();ndtx_preference();
@@ -527,17 +534,52 @@ static void test_joined_ndis_companion(struct snapshot_link *link)
         CHECK(!kernel_exists(proto_dir) && !kernel_exists(target));
         ndtx_state(0);ndtx_stop();trials++;
     }
-    /* A fresh companion with CopyFiles destinations installs alone: refused
-     * before any change. */
+    /* A fresh companion's destination queue, including a target the first
+     * package just wrote: preparation sees that first queue's real result.
+     * Every durable cut is replayed with one joined decision. */
+    free(pair);
+    char shared_inf[sizeof(ndtx_proto_inf)+32];
+    const char *copy=strstr(ndtx_proto_inf,"fxproto.sys,,,2");CHECK(copy);
+    snprintf(shared_inf,sizeof(shared_inf),"%.*snetdrv.sys,fxproto.sys,,2%s",(int)(copy-ndtx_proto_inf),ndtx_proto_inf,copy+strlen("fxproto.sys,,,2"));
+    char *dir=strstr(shared_inf,"P.files=12");CHECK(dir);dir[strlen("P.files=1")]='1';ndtx_proto_source=shared_inf;
+    parsed=malloc(sizeof(*parsed));CHECK(parsed);
+    CHECK(!dp_parse_component_media(parsed,"fxproto.inf","fx_proto",2,0x0409u,NULL,0,ndtx_proto_fetch,NULL,reason));
+    memcpy(proto,&parsed->manifest,parsed->manifest.size);memcpy(proto_sources,parsed->source,sizeof(proto_sources));
+    free(parsed);proto->enabled=0;strcpy(proto->reason,NDP_DISABLED);
+    for(unsigned i=0;i<proto->file_count;i++) {
+        bool inf=!strcmp(proto->files[i].name,"fxproto.inf");const void *bytes=inf?(const void *)shared_inf:(const void *)ndtx_proto_sys;
+        size_t length=inf?strlen(shared_inf):sizeof(ndtx_proto_sys)-1;proto->files[i].bytes=(uint32_t)length;sha256(bytes,length,proto->files[i].hash);
+    }
+    ndp_seal(proto);kernel_file("C:/Program Files/pack/fxproto.inf",shared_inf,strlen(shared_inf));
+    pair=ndtx_pair(a,an,proto,(const char (*)[192])proto_sources,root,&pn);
+    const char *shared="C:/Windows/SYSTEM/netdrv.sys";
+    const char *fresh_cuts[]={NULL,"companion-published","companion-files-ready-bytes","companion-files-ready",
+        "companion-files-applied","apply-durable","commit-durable","companion-recovered-commit","journal-retired"};
+    for(unsigned trial=0;trial<sizeof(fresh_cuts)/sizeof(fresh_cuts[0]);trial++) {
     ndtx_clear_hives();ndtx_step=ndtx_fail=ndtx_apply_fail=0;ndtx_start();ndtx_preference();
     unsigned slot;CHECK(!rb_connect(&ndtx_broker,1,&slot));
-    int e=ndtx_execute(slot,pair,pn);CHECK(e==-EXDEV && !ndtx_broker.faulted);
-    CHECK(!kernel_exists(main_dir) && !kernel_exists(proto_dir) && !kernel_exists(proto_stage) &&
+    pack_cut_step=fresh_cuts[trial];pack_cut_hit=false;
+    int e=ndtx_execute(slot,pair,pn);
+    fprintf(stderr,"fresh companion shared destination trial=%u cut=%s result=%d\n",trial,fresh_cuts[trial]?fresh_cuts[trial]:"none",e);
+    CHECK(e==(trial?-EIO:0));if(trial) CHECK(pack_cut_hit && ndtx_broker.faulted);
+    pack_cut_step=NULL;pack_cut_hit=false;ndtx_stop();ndtx_recover();
+    const int forward=!trial || trial>=6;
+    CHECK(kernel_exists(main_dir)==forward && kernel_exists(proto_dir)==forward && kernel_exists(shared)==forward && !kernel_exists(proto_stage) &&
           !kernel_exists("C:/System/drivers/netpkg.stage") && !kernel_exists("C:/System/drivers/_ndp.transaction"));
-    ndtx_state(0);ndtx_stop();
+    if(forward) {
+    uint8_t bytes[128];size_t got;CHECK(!kernel_read(shared,bytes,sizeof(bytes),&got) && got==sizeof(ndtx_proto_sys)-1 &&
+        !memcmp(bytes,ndtx_proto_sys,got));
+    { uint8_t removal[68]={0};rb_put32(removal,1);rb_put32(removal+4,1);rb_put32(removal+8,36);
+      memcpy(removal+32,&manifest->device,32);rb_put32(removal+64,manifest->tail.kind);
+      CHECK(!rb_connect(&ndtx_broker,1,&slot));CHECK(!ndtx_execute(slot,removal,sizeof(removal))); }
+    ndtx_remove_component(proto);
+    }
+    ndtx_state(0);ndtx_stop();trials++;
+    }
+    ndtx_proto_source=ndtx_proto_inf;
     free(a);free(b);free(pair);free(proto);ndtx_clear_hives();make_manifest(0);
     kernel_file("C:/Program Files/pack/netdrv.inf",inf_bytes,sizeof(inf_bytes)-1);
     printf("PASS fx-ndis round 33 two-package transaction: a component carried with an installation, %u cuts (companion "
            "ownership, namespace, files, COMMIT, recovery), both records or neither after recovery, owned files carried, "
-           "fresh companion with file effects refused\n",trials);
+           "fresh companion with destination files installed atomically\n",trials);
 }

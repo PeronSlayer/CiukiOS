@@ -121,6 +121,9 @@ struct ndis_bus_ops {
      * reports; no fixed number of children per bus. */
     void *(*alloc)(void *,unsigned bytes);
     void (*free)(void *,void *,unsigned bytes);
+    /* NDIS's upper-edge PnP pass before the lower QUERY/CANCEL_REMOVE.
+     * 1 with NT status, -EAGAIN while a protocol owes completion. */
+    int (*net_pnp)(void *,uint32_t device,bool cancel,uint32_t *status);
 };
 struct ndis_bus_child {
     uint32_t pdo;
@@ -242,6 +245,7 @@ enum ndis_bus_phase {
     NDIS_BUS_SUBTREE                          /* round 32: the devnode tree walk (child buses) */
 };
 struct ndis_bus {
+    bool net_notified;
     struct ndis_nt_services *services;
     struct ndis_bus_ops ops;
     uint32_t driver,registry_path,pdo,resources_raw,resources_translated,capabilities_block;

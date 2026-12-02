@@ -86,6 +86,8 @@ static uint32_t bind_mode;          /* 0 success, 1 pend, 2 fail, 3 complete ins
 static uint32_t unbind_mode;        /* 0 close + success, 1 leave open, 2 pend close, 3 pend unbind */
 static uint32_t pending_bind_context,pending_unbind_context;
 static unsigned binds,unbinds,pnp_events[8],close_completes,send_completes,request_completes,receives,receive_completes;
+static unsigned pnp_mode;
+static uint32_t pending_pnp;
 static unsigned statuses,status_completes,receive_packets,reset_completes;
 static uint32_t last_complete_status,last_complete_packet,last_status_code,last_status_bytes,got_packet,receive_hold=1;
 static uint8_t last_status_data[8];
@@ -141,7 +143,18 @@ static void execute(unsigned i)
         if(unbind_mode==3) { pending_unbind_context=a[2];wr32(a[0],NDIS_BIND_PENDING);break; }
         wr32(a[0],NDIS_BIND_SUCCESS);break;
     }
-    case F_PNP: { uint32_t code=rd32(a[1]);assert(code<8);pnp_events[code]++;value=NDIS_BIND_SUCCESS;break; }
+    case F_PNP: {
+        uint32_t code=rd32(a[1]);assert(code<8);pnp_events[code]++;value=NDIS_BIND_SUCCESS;
+        if(code==NDIS_NET_EVENT_QUERY_REMOVE) {
+            assert(a[0]==0xc0de && !unbinds);
+            if(pnp_mode==1) value=NDIS_BIND_FAILURE;
+            if(pnp_mode==2 || pnp_mode==3) {
+                pending_pnp=a[1];value=NDIS_BIND_PENDING;
+                if(pnp_mode==3) ndis_bind_complete_pnp(&e,NDIS_BIND_SUCCESS,open_handle,pending_pnp);
+            }
+        }
+        break;
+    }
     case F_CLOSE_COMPLETE:close_completes++;assert(a[1]==NDIS_BIND_SUCCESS);break;
     case F_SEND_COMPLETE:send_completes++;last_complete_packet=a[1];last_complete_status=a[2];break;
     case F_REQUEST_COMPLETE:request_completes++;last_complete_packet=a[1];last_complete_status=a[2];break;
@@ -214,6 +227,7 @@ static void fresh(void)
 {
     memset(q,0,sizeof(q));memset(mem,0,sizeof(mem));brk_at=BASE+0x1000;allocations=0;faulted[0]=0;clock_us=1000;
     protocol_handle=second_handle=im_handle=open_handle=0;bind_mode=unbind_mode=0;
+    pnp_mode=0;pending_pnp=0;queued=0;
     send_answer=request_answer=reset_answer=NDIS_BIND_PENDING;hang_fn=0;start_refuse=false;pool_dry=false;receive_hold=1;
     binds=unbinds=close_completes=send_completes=request_completes=receives=receive_completes=0;
     statuses=status_completes=receive_packets=reset_completes=starts=halts=returned_count=0;memset(pnp_events,0,sizeof(pnp_events));
@@ -234,9 +248,38 @@ static void round34_eight_member_capacity(void)
     for(unsigned i=0;i<9;i++) assert(e.adapter[i].live && e.adapter[i].running);
     puts("PASS round 34 eight physical team ports plus the virtual adapter");
 }
+static void round34_query_remove(void)
+{
+    for(unsigned mode=0;mode<4;mode++) {
+        fresh();
+        assert(ndis_bind_adapter_add(&e,0,"\\Device\\{PHYS-0}",0,0x2000000u,0x77) && ndis_bind_adapter_running(&e,0,true));
+        assert(reg(make_chars(5,"Removal",true,true),108,&protocol_handle)==NDIS_BIND_SUCCESS);
+        settle();pnp_mode=mode;uint32_t status=0;
+        assert(ndis_bind_pnp_step(&e,0,NDIS_NET_EVENT_QUERY_REMOVE,&status)==-EAGAIN);
+        settle();
+        if(mode==2) {
+            assert(pending_pnp && ndis_bind_pnp_step(&e,0,NDIS_NET_EVENT_QUERY_REMOVE,&status)==-EAGAIN);
+            clock_us+=2*NDIS_BIND_PENDING_US;assert(ndis_bind_poll(&e)!=-EIO && !faulted[0]);
+            assert(ndis_bind_complete_pnp(&e,NDIS_BIND_SUCCESS,open_handle,pending_pnp)==0);
+        }
+        assert(ndis_bind_pnp_step(&e,0,NDIS_NET_EVENT_QUERY_REMOVE,&status)==1);
+        assert(status==(mode==1?NDIS_BIND_FAILURE:NDIS_BIND_SUCCESS) && pnp_events[2]==1 && !unbinds);
+        assert(ndis_bind_pnp_step(&e,0,NDIS_NET_EVENT_CANCEL_REMOVE,&status)==-EAGAIN);settle();
+        assert(ndis_bind_pnp_step(&e,0,NDIS_NET_EVENT_CANCEL_REMOVE,&status)==1 && !status && pnp_events[3]==1);
+        assert(e.open[ndis_bind_open_index(&e,open_handle)].calls==0 && !faulted[0]);
+        assert(ndis_bind_adapter_running(&e,0,false));settle();assert(unbinds==1);
+    }
+    fresh();
+    assert(ndis_bind_adapter_add(&e,0,"\\Device\\{PHYS-0}",0,0x2000000u,0x77) && ndis_bind_adapter_running(&e,0,true));
+    assert(reg(make_chars(5,"Hang",true,true),108,&protocol_handle)==NDIS_BIND_SUCCESS);settle();hang_fn=F_PNP;
+    uint32_t status;assert(ndis_bind_pnp_step(&e,0,NDIS_NET_EVENT_QUERY_REMOVE,&status)==-EAGAIN);
+    clock_us+=NDIS_BIND_CALL_US;assert(ndis_bind_poll(&e)==-EIO && !strcmp(faulted,"ndis-bind-handler-hang"));
+    puts("PASS round 34 protocol query-remove, veto, cancel, early and deferred completion, dispatch hang containment");
+}
 int main(void)
 {
     round34_eight_member_capacity();
+    round34_query_remove();
     static const uint8_t frame[60]={1,2,3,4,5,6,7,8,9,10,11,12,0x08,0x00,0x45,0,0,46};
     /* ---- registration checks ---- */
     fresh();

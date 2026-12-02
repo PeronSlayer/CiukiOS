@@ -15,7 +15,8 @@ static const struct ciuki_device_record *selected(struct cp_app *a)
         /* fx-ndis round 27: also a System device: a function a WDM bus
          * package serves (nForce networking is PCI class 06/80), or the
          * parent of a selected bus child. */
-        return (d->class_id==CIUKI_DEVICE_NETWORK || d->class_id==CIUKI_DEVICE_SYSTEM) && d->bus_type==CIUKI_BUS_PCI &&
+        return (d->class_id==CIUKI_DEVICE_NETWORK || d->class_id==CIUKI_DEVICE_SYSTEM) &&
+            (d->bus_type==CIUKI_BUS_PCI || d->bus==NDP_DEVICE_NONPCI) &&
             d->state!=CIUKI_DEVICE_ABSENT ? d : NULL;
     }
     return NULL;

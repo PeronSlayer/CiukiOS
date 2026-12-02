@@ -989,6 +989,44 @@ static void round34_release_snapshot(void)
     release_until=saved;free(newcomer);
     puts("PASS round 34 a new host defers its component snapshot during package release");
 }
+static struct ndis_isa_device r34_node;
+static unsigned r34_isa_nodes,r34_pins;
+unsigned ndis_isa_count(void) { return r34_isa_nodes; }
+const struct ndis_isa_device *ndis_isa_get(unsigned i) { return i<r34_isa_nodes?&r34_node:NULL; }
+void ndis_isa_pin(unsigned i) { assert(i<r34_isa_nodes);r34_pins++; }
+static void round34_isa_inventory(void)
+{
+    memset(&r34_node,0,sizeof(r34_node));
+    assert(ndis_isa_root_identity(&r34_node.id,"*PNP80D6",7));r34_node.source=7;r34_isa_nodes=1;
+    struct ciuki_isa_device row={.index=0};
+    struct installed *was[NDIS_HOST_MAX];memcpy(was,installed,sizeof(was));memset(installed,0,sizeof(installed));
+    assert(!ndis_installed_isa_query(&row) && row.total==1 && row.device.state==CIUKI_DEVICE_READY &&
+        row.device.id==CIUKI_ISA_DEVICE_BASE && row.device.bus==NDP_DEVICE_NONPCI && row.device.slot==NDIS_ISA_ROOT &&
+        row.device.function==7 && !strcmp(row.hardware_ids,"*PNP80D6"));
+    struct ciuki_device_record record;
+    assert(ndis_installed_isa_record(0,&record) && record.bus==NDP_DEVICE_NONPCI && !ndis_installed_isa_record(1,&record));
+    struct ndp_device key={record.bus,record.slot,record.function,record.vendor,record.device,record.sub_vendor,record.sub_device,record.revision};
+    bool busy=true;assert(ndis_installed_nonpci(&key,&busy) && !busy);
+    key.slot=NDIS_ISA_ACPI;assert(!ndis_installed_nonpci(&key,&busy) && busy);
+    struct kmod_device control;
+    assert(!ndis_installed_isa_kmod_device(CIUKI_ISA_DEVICE_BASE,&control) && control.kind==KMOD_DEVICE_CM &&
+        control.bus==0 && control.dev==NDIS_ISA_ROOT && control.fn==7 && r34_pins==1);
+    assert(ndis_installed_isa_kmod_device(CIUKI_ISA_DEVICE_BASE+1,&control)==-ENODEV);
+    key.slot=NDIS_ISA_ROOT;
+    assert(ndis_installed_nonpci_stop(&key)==1 && ndis_installed_nonpci_stop(NULL)==-EINVAL);
+    static struct installed saved_card;saved_card=card;
+    memset(&card,0,sizeof(card));installed[0]=&card;
+    card.native.nonpci=true;card.native.isa_id=r34_node.id;
+    card.native.host.state=NDIS_HOST_LIVE;card.activation.state=NDIS_ACT_STARTING;
+    assert(ndis_installed_nonpci(&key,&busy) && busy);
+    card.control_busy=true;assert(ndis_installed_nonpci_stop(&key)==-EBUSY);card.control_busy=false;
+    unsigned stops=host_stops;
+    assert(!ndis_installed_nonpci_stop(&key) && host_stops==stops+1 && card.activation.state==NDIS_ACT_SKIPPED);
+    assert(ndis_installed_nonpci(&key,&busy) && !busy && ndis_installed_nonpci_stop(&key)==1);
+    card=saved_card;
+    memcpy(installed,was,sizeof(was));r34_isa_nodes=0;
+    puts("PASS round 34 ISA Device Manager identity, missing-driver row, kmod worker key and DelService stop");
+}
 int main(void)
 {
     /* fx-ndis round 14/15: the host's package is a v9 record of its own
@@ -997,6 +1035,7 @@ int main(void)
     card.package->version=NDP_VERSION;card.package->size=sizeof(*card.package);
     names();persistence();devices();controls();service_stop();dll_initialize();round27_children();round32_children_tree();round28_child_removed();round28_config();round30_protocol();round31_protocols();round32_hot_binding();round32_teams();round33c_teams();round33c_prepare();round33_release();
     round34_release_snapshot();
+    round34_isa_inventory();
     round33b_installed();round33b_installed_net();                       /* fx-ndis round 33 (agent B) */
     struct ndp_manifest *own=card.package;round26_bus();card.package=own;free(card.package);
     puts("PASS installed NDIS: INF friendly name, durable fault retry, skipped Device Manager state, update ownership, completed Disable/Enable and timeout, "

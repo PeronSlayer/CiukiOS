@@ -19,7 +19,7 @@ static int system_values(void *c,unsigned which,bool operand16,uint8_t out[6])
     if(operand16 && (which==2 || which==3)) out[5]=0;
     return 1;
 }
-static const struct ndis_flag_access system_access={0,read_mem,write_mem,probe_mem,0,system_values};
+static const struct ndis_flag_access system_access={0,read_mem,write_mem,probe_mem,0,system_values,0,0};
 static int system_store(struct trap_frame *tf,uint32_t at) { return ndis_flags_page_fault(&host,tf,at,&system_access); }
 static void system_refused(const uint8_t *code,unsigned bytes,const struct ndis_flag_access *a,uint32_t fault,const char *what)
 {

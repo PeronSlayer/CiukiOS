@@ -24,7 +24,7 @@ bool ndis_package_busy(const struct pci_func *p)
     if(!p) return false;
     for(unsigned i=0;i<NDIS_HOST_MAX;i++) {
         const struct ndis_native *n=adapters[i];
-        if(n && n->pci.bus==p->bus && n->pci.dev==p->dev && n->pci.fn==p->fn)
+        if(n && !n->nonpci && n->pci.bus==p->bus && n->pci.dev==p->dev && n->pci.fn==p->fn)
             return !ndis_installed_replaceable || !ndis_installed_replaceable(p);
         /* fx-ndis round 33 (decision 4): a team member's function runs in
          * its group's host; its package (its driver image, its own record)

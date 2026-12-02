@@ -2,10 +2,12 @@
  * SPDX-License-Identifier: GPL-2.0-only */
 #include "userhost_kernel.h"
 #include "native.h"
+#include "x87.h"
 #include <ciuki/cpu.h>
 #include <ciuki/kernel.h>
 #include <ciuki/timing.h>
 #include <ciuki/process.h>
+#include <ciuki/signal.h>
 static struct task *hosts[NDIS_HOST_MAX];
 extern int copy_user(void *,const void *,uint32_t);
 static uint64_t now_us(void)
@@ -267,6 +269,17 @@ static int flag_system(void *ctx,unsigned which,bool operand16,uint8_t out[6])
     else { out[0]=(uint8_t)word;out[1]=(uint8_t)(word>>8); }
     return 1;
 }
+static int flag_x87(void *ctx,unsigned op,unsigned modrm,bool small,const struct trap_frame *tf,
+                     uint32_t address,uint8_t state[108],uint8_t data[108])
+{
+    struct task *t=ctx;uint32_t eax,ebx,ecx,edx;
+    cpuid(1,&eax,&ebx,&ecx,&edx);
+    fpu_signal_export(t,state);
+    uint32_t flags=irq_save(),cr0=read_cr0();clts();
+    int r=ndis_x87_store(op,modrm,small,!!(ecx&1u),tf->eip,(uint16_t)tf->cs,address,(uint16_t)tf->ds,state,data);
+    write_cr0(cr0);irq_restore(flags);return r;
+}
+static void flag_x87_commit(void *ctx,const uint8_t state[108]) { fpu_x87_import(ctx,state); }
 bool ndis_user_trap(struct trap_frame *tf)
 {
     if(!g_current || !g_current->ndis_user_host || (tf->cs&3)!=3 ||
@@ -280,11 +293,12 @@ bool ndis_user_trap(struct trap_frame *tf)
         int emulated=0;
         if(tf->vector==1) emulated=ndis_host_debug(h,tf);
         if(tf->vector==14) {
-            struct ndis_flag_access access={g_current,flag_read,flag_write,flag_probe_write,flag_input,flag_system};
+            struct ndis_flag_access access={g_current,flag_read,flag_write,flag_probe_write,flag_input,flag_system,flag_x87,flag_x87_commit};
             emulated=ndis_flags_page_fault(h,tf,cr2,&access);
+            if(emulated==3) { tf->vector=16;tf->err=0;cr2=0;emulated=0; }
         }
         if(tf->vector==3) {
-            struct ndis_flag_access access={g_current,flag_read,flag_write,flag_probe_write,flag_input,flag_system};
+            struct ndis_flag_access access={g_current,flag_read,flag_write,flag_probe_write,flag_input,flag_system,flag_x87,flag_x87_commit};
             emulated=ndis_flags_breakpoint(h,tf,&access);
         }
         if(tf->vector==13 && as_range_ok(&g_current->as,tf->eip,1,false) &&

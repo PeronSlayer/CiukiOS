@@ -43,6 +43,7 @@ _Static_assert(NDS_CHECKPOINT_MAX==3u*(4u*1024u*1024u+40u)+4u*NDP_MANIFEST_MAX+2
                "private checkpoint extent bound");
 #define COPY_BYTES 4096u
 #define PACK_JOURNAL "_ndp.transaction"
+#define PACK_FILES2 "_ndp.transaction/files2"
 #define PACK_PENDING "_ndp.pending" /* fx-ndis round 11: committed restart operations */
 #define PACK_LOCK "_ndp.lock"
 /* The begin record is immutable. A separately committed copy of its digest
@@ -110,17 +111,20 @@ struct store {
     /* fx-ndis round 12 (lead decision 1): the adapters whose service the
      * prepared plan deletes with SPSVCINST_STOPSERVICE; stopped after COMMIT. */
     unsigned stops;
-    struct { char package[64], service[64]; struct ndp_device device; } stop[NDP_SERVICE_DELETES];
+    struct { char package[64], service[64]; struct ndp_device device; } stop[2*NDP_SERVICE_DELETES];
     /* fx-ndis round 33 (agent D, lead decision 5): the companion package of
      * a two-package transaction, read from the NDJ2 checkpoint by recovery. */
     struct pack_record companion_next, companion_old;
     bool companion, companion_has_old;
+    bool files_second; /* destination-file participant under the one BEGIN */
 };
 static void sysvc_pack_snapshot_reap(void);
 struct store;
 static int pack_files_recover(struct store *, bool commit, const struct ndp_manifest *next, const struct ndp_manifest *previous);
 static int pack_files_pending(struct store *);
 static int pack_files_cleanup(struct store *, const char *directory, const char *record, char kind);
+static int companion_files_cleanup(struct store *);
+static int companion_files_recover(struct store *,bool);
 static bool pending_consumed;
 static void reason_set(char reason[SYSVC_REASON], const char *text)
 {
@@ -156,6 +160,7 @@ static void store_close(struct store *st)
 }
 static int entry_path(const struct store *st, const char *directory, const char *name, char out[FS_PATH_BYTES])
 {
+    if(st->files_second && directory && !strncmp(directory,PACK_JOURNAL,sizeof(PACK_JOURNAL))) directory=PACK_FILES2;
     size_t a = strlen(st->root), b = directory ? strlen(directory) : 0, c = name ? strlen(name) : 0;
     if (a + b + c + 3 > FS_PATH_BYTES) return -ENAMETOOLONG;
     memcpy(out, st->root, a);
@@ -408,6 +413,7 @@ static int journal_clear(struct store *st)
      * cleanup into a rollback after its old package had already been deleted. */
     int e = remove_entry(st, PACK_JOURNAL, "begin.ndp");
     if (!e) e = pack_barrier(st, "journal-retired");
+    if(!e) e=companion_files_cleanup(st);
     const char *files[] = { "begin.tmp", "commit.tmp", "commit.ndp", "new.ndp", "old.ndp", "checkpoint.tmp", "checkpoint.ndp", "bound.ndp",
                             "new2.ndp", "old2.ndp", "bound2.ndp" };   /* round 33: the companion's */
     for (unsigned i = 0; !e && i < sizeof(files)/sizeof(files[0]); i++) e = remove_entry(st, PACK_JOURNAL, files[i]);
@@ -552,6 +558,7 @@ static int journal_recover(struct store *st)
     if(b->version==3 && (e=companion_load(st))) return e;
     /* fx-ndis round 11: destination files first (their undo needs only the
      * journal's before-images), then the package namespace. */
+    if ((e = companion_files_recover(st,commit))) return e;
     if ((e = pack_files_recover(st, commit, b->removing ? NULL : st->scratch.m, old ? st->previous.m : NULL))) return e;
     if (commit) {
         if (!b->removing && (e = record_matches(st, b->next, st->scratch.m->seal))) return e;
@@ -1476,7 +1483,7 @@ static int services_resolve(struct store *st, struct pack_work *w, const struct 
                     memcpy(v->event_name, d->event_name, sizeof(v->event_name)); v->flags = d->flags;
                     int found = read_blob(st, name, "deleted.ndp", &w->marker, sizeof(w->marker));
                     v->existing = found != -ENOENT;
-                    if (!v->existing && (d->flags & NDP_SPSVCINST_STOPSERVICE) && st->stops < NDP_SERVICE_DELETES) {
+                    if (!v->existing && (d->flags & NDP_SPSVCINST_STOPSERVICE) && st->stops < sizeof(st->stop)/sizeof(st->stop[0])) {
                         memcpy(st->stop[st->stops].package, name, n + 1);
                         memcpy(st->stop[st->stops].service, d->name, sizeof(st->stop[0].service));
                         st->stop[st->stops++].device = st->observed.m->device;
@@ -1716,7 +1723,7 @@ static bool plan_required(const struct ndp_manifest *next, const struct ndp_mani
 static int pack_files_prepare(struct store *st, const struct ndp_manifest *next, const char *stage,
                               const struct ndp_manifest *previous, const char *previous_dir, bool class_apply)
 {
-    st->stops = 0;
+    if(!st->files_second) st->stops = 0;
     if (!plan_required(next, previous)) return 0;
     int made = entry_path(st, PACK_JOURNAL, 0, st->path);
     if (!made) { made = sysvc_error(vfs_mkdir(&st->t, st->path, 0)); if (!made) st->begin_prepared = true; else if (made == -EEXIST) made = 0; }
@@ -2942,40 +2949,8 @@ static uint32_t checkpoint_u32(const uint8_t *p)
  * (NDJ2, which carries the companion's two manifests and its registry plan
  * after the initiator's), APPLY binds both ownership ledgers and switches
  * both namespaces, one COMMIT decides both, recovery rolls both back or
- * finishes both. The companion has no destination-file step of its own: a
- * reconfiguration has exactly the files and destinations of the installed
- * package (its owned-file record and originals are carried into the stage
- * at SEAL), a fresh companion has no file effects (a component with
- * CopyFiles destinations is installed by its own transaction). ---- */
-#define COMPANION_NOT_CARRIED (-EXDEV)
-static bool same_text(const char *a, const char *b, size_t n) { return !strncmp(a, b, n); }
-static bool same_file_effects(const struct ndp_manifest *a, const struct ndp_manifest *b)
-{
-    if (a->file_count != b->file_count || a->file_count > NDP_FILES || a->delete_count != b->delete_count ||
-        a->delete_count > NDP_DELETES || a->service_delete_count != b->service_delete_count ||
-        a->service_delete_count > NDP_SERVICE_DELETES || ndp_setup_count(a) != ndp_setup_count(b)) return false;
-    for (unsigned i = 0; i < a->file_count; i++) {
-        const struct ndp_file *x = &a->files[i], *y = &b->files[i];
-        const struct ndp_destination *u = &a->destinations[i], *v = &b->destinations[i];
-        if (!same_text(x->name, y->name, sizeof(x->name)) || x->bytes != y->bytes || memcmp(x->hash, y->hash, 32) ||
-            u->dirid != v->dirid || u->flags != v->flags || !same_text(u->subdir, v->subdir, sizeof(u->subdir)) ||
-            !same_text(a->destination_names[i], b->destination_names[i], sizeof(a->destination_names[i]))) return false;
-    }
-    for (unsigned i = 0; i < a->delete_count; i++) {
-        const struct ndp_delete *x = &a->deletes[i], *y = &b->deletes[i];
-        if (x->dirid != y->dirid || x->flags != y->flags || !same_text(x->subdir, y->subdir, sizeof(x->subdir)) ||
-            !same_text(x->name, y->name, sizeof(x->name))) return false;
-    }
-    if (a->service_delete_count && memcmp(a->service_deletes, b->service_deletes, a->service_delete_count * sizeof(a->service_deletes[0])))
-        return false;
-    for (unsigned i = 0; i < ndp_setup_count(a); i++) {
-        struct ndp_setup_view x, y;
-        if (!ndp_setup_at(a, i, &x) || !ndp_setup_at(b, i, &y) || x.kind != y.kind || x.flags != y.flags || x.dirid != y.dirid ||
-            x.fields != y.fields || !same_text(x.subdir, y.subdir, 64) || !same_text(x.name, y.name, 64)) return false;
-        for (unsigned k = 0; k < x.fields; k++) if (!same_text(x.field[k], y.field[k], NDP_SETUP_FIELD_MAX)) return false;
-    }
-    return true;
-}
+ * finishes both. The companion's ordered destination queue is durable in
+ * files2 under that same journal (companion_files_run). ---- */
 static void companion_stage_name(const struct ndp_manifest *m, char out[80])
 { size_t n = strlen(m->package); memcpy(out, m->package, n); memcpy(out + n, ".stage", 7); }
 static void companion_backup_name(const char *package, char out[80])
@@ -2989,34 +2964,6 @@ static int with_stage(struct store *st, const char stage[80], int (*fn)(struct s
     int e = entry_path(st, st->stage, 0, st->stage_path);
     if (!e) e = fn(st, ctx);
     memcpy(st->stage, saved, sizeof(saved)); memcpy(st->stage_path, saved_path, sizeof(saved_path));
-    return e;
-}
-/* The owned-file record and the originals of an installed package, copied
- * byte-exact (verified against the record) into another folder: a
- * reconfiguration keeps owning exactly the destination files it owned. */
-static int companion_owned_carry(struct store *st, const char *from, const char *to)
-{
-    /* The record and both paths on the heap: kernel frames stay small. */
-    struct carry { struct pack_owned_file o; char a[FS_PATH_BYTES], b[FS_PATH_BYTES]; } *c = fs_contig_alloc(sizeof(*c));
-    if (!c) return -ENOMEM;
-    struct pack_owned_file *o = &c->o; char *a = c->a, *b = c->b;
-    int e = owned_read(st, from, o);
-    if (e == -ENOENT) { fs_contig_free(c, sizeof(*c)); return 0; }
-    for (unsigned i = 0; !e && i < o->count; i++) {
-        const struct pack_owned *it = &o->item[i];
-        char name[16];
-        if (it->kind == OWN_INI) index_name(name, 'u', i);
-        else if (it->original) index_name(name, 'o', i);
-        else continue;
-        e = entry_path(st, from, name, a);
-        if (!e) e = entry_path(st, to, name, b);
-        int there = e ? e : file_present(&st->t, a);
-        if (there < 0) { e = there; break; }
-        if (!there) { if (it->deferred && it->kind != OWN_INI) continue; e = -EILSEQ; break; }  /* a restart original appears later */
-        e = file_copy(&st->t, a, VFS_DENY_WRITE, &st->t, b, it->original_bytes, it->original_hash, st->buffer);
-    }
-    if (!e) e = write_new(st, to, "files.ndp", o, sizeof(*o));
-    fs_contig_free(c, sizeof(*c));
     return e;
 }
 /* The checkpoint's layout (NDJ1, or NDJ2 with a companion). */
@@ -3180,9 +3127,6 @@ int sysvc_pack_snapshot_companion(struct security_subject *service, struct secur
         if (!e && (equal(p->found2, p->next.m->package) || ((p->flags & NDS_OLD) && equal(p->found2, st->previous.m->package)))) e = -EINVAL;
         if (!e) e = frozen_open(p, 3, p->found2, p->old2.m);
     }
-    /* A reconfiguration: the very files at the very destinations; a fresh
-     * companion has none. */
-    if (!e && !lookup && (p->has_old2 ? !same_file_effects(m, p->old2.m) : ndp_manifest_file_effects(m) != 0)) e = COMPANION_NOT_CARRIED;
     memcpy(st->found, saved, sizeof(saved));
     if (!e && lookup) {
         p->looked2 = true;
@@ -3207,16 +3151,69 @@ int sysvc_pack_snapshot_companion(struct security_subject *service, struct secur
     pack_log("[sysvc] driver pack companion package=%s with=%s result=%d", m->package, p->next.m->package, e);
     return e;
 }
-/* SEAL: the companion's folders are free, and a reconfiguration's owned
- * destination files go with it. */
+/* SEAL verifies the companion's namespace. Its file queue is prepared
+ * against the initiator's applied result, before its own first mutation. */
 static int companion_seal(struct store *st, struct pack_snapshot *p)
 {
     char backup[80];
     int e = 0;
     if (!p->has_old2 || !equal(p->next2.m->package, p->old2.m->package)) { e = directory_present(st, p->next2.m->package); if (e > 0) e = -EEXIST; }
     if (!e && p->has_old2) { companion_backup_name(p->old2.m->package, backup); e = directory_present(st, backup); if (e > 0) e = -EEXIST; }
-    if (!e && p->has_old2) e = companion_owned_carry(st, p->found2, p->stage2);
     return e;
+}
+/* A second destination queue under the same BEGIN/COMMIT decision. It is
+ * prepared after the first queue applied so overlapping destinations see
+ * precisely the bytes the preceding package installed (SetupAPI order).
+ * No destination is changed until ready.ndp was published and flushed.
+ * A crash before readiness therefore has no second-queue effects to undo. */
+static int companion_files_run(struct store *st,const struct ndp_manifest *next,const struct ndp_manifest *old,bool prepare,bool commit)
+{
+    struct pack_begin saved=st->begin;
+    memset(&st->begin,0,sizeof(st->begin));
+    memcpy(st->begin.next,next->package,64);memcpy(st->begin.next_seal,next->seal,32);
+    char backup[80]={0};
+    if(old) {
+        memcpy(st->begin.previous,old->package,64);memcpy(st->begin.previous_seal,old->seal,32);
+        companion_backup_name(old->package,backup);
+    }
+    st->files_second=true;
+    int e=0;
+    if(prepare) {
+        e=pack_files_prepare(st,next,next->package,old,old?backup:NULL,false);
+        if(!e && plan_required(next,old)) {
+            e=write_new(st,PACK_JOURNAL,"ready.tmp",next->seal,32);
+            if(!e) e=pack_barrier(st,"companion-files-ready-bytes");
+            char a[FS_PATH_BYTES],b[FS_PATH_BYTES];
+            if(!e) e=entry_path(st,PACK_JOURNAL,"ready.tmp",a);
+            if(!e) e=entry_path(st,PACK_JOURNAL,"ready.ndp",b);
+            if(!e) e=sysvc_error(vfs_rename(&st->t,a,b));
+            if(!e) e=pack_barrier(st,"companion-files-ready");
+        }
+        if(!e) e=pack_files_apply(st);
+        if(!e) e=pack_barrier(st,"companion-files-applied");
+    } else {
+        uint8_t ready[32];e=read_blob(st,PACK_JOURNAL,"ready.ndp",ready,32);
+        if(e==-ENOENT) e=0;
+        else if(!e && memcmp(ready,next->seal,32)) e=-EILSEQ;
+        else if(!e) e=pack_files_recover(st,commit,next,old);
+    }
+    st->files_second=false;st->begin=saved;return e;
+}
+static int companion_files_recover(struct store *st,bool commit)
+{
+    return st->companion?companion_files_run(st,st->companion_next.m,
+        st->companion_has_old?st->companion_old.m:NULL,false,commit):0;
+}
+static int companion_files_cleanup(struct store *st)
+{
+    int present=directory_present(st,PACK_FILES2);if(present<=0) return present;
+    st->files_second=true;
+    int e=remove_entry(st,PACK_JOURNAL,"ready.tmp");
+    if(!e) e=remove_entry(st,PACK_JOURNAL,"ready.ndp");
+    if(!e) e=pack_files_cleanup(st,PACK_JOURNAL,"files.ndp",'b');
+    if(!e) e=entry_path(st,PACK_JOURNAL,0,st->path);
+    if(!e) e=sysvc_error(vfs_rmdir(&st->t,st->path));
+    st->files_second=false;return e;
 }
 struct companion_rebind { const uint8_t *from, *to; };
 static int companion_rebind_config(struct store *st, void *ctx)
@@ -3522,6 +3519,7 @@ int sysvc_pack_live(struct security_subject *service,struct security_subject *in
         if(!e) e=pack_barrier(st,"next-published");
         if(!e && (p->flags&NDS_NEXT2)) e=companion_publish(st,p);   /* round 33 */
         if(!e) { st->subject=p->initiator;e=pack_files_apply(st); }
+        if(!e && (p->flags&NDS_NEXT2)) e=companion_files_run(st,p->next2.m,p->has_old2?p->old2.m:NULL,true,false);
         if(!e) p->applied=true;
     } else if(!e && r->action==NDS_COMMIT) {
         if(p->flags&NDS_NEXT) {

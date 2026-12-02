@@ -189,3 +189,5 @@ ND(NdisMReadDmaCounter,1,4,true)
 ND(NdisIMSwitchToMiniport,2,8,true)
 ND(NdisIMRevertBack,2,8,true)
 ND(NdisIMQueueMiniportCallback,3,12,true)
+/* NDIS 5.x asynchronous ProtocolPnPEvent completion. */
+ND(NdisCompletePnPEvent,3,12,true)

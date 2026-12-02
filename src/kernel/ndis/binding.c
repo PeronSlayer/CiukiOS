@@ -279,7 +279,7 @@ uint32_t ndis_bind_deregister_protocol(struct ndis_binding *e,uint32_t status_ou
     /* Its bindings must be closed first (the unbind handlers close them). */
     for(unsigned i=0;i<NDIS_BIND_OPENS;i++) if((e->open[i].state!=NDIS_OPEN_FREE && e->open[i].protocol==(unsigned)p) ||
         (e->work[i].state!=NDIS_BW_FREE && e->work[i].protocol==(unsigned)p)) return put(e,status_out,NDIS_BIND_FAILURE),0;
-    for(unsigned i=0;i<NDIS_BIND_CALLS;i++) if(e->call[i].kind==NDIS_BC_PNP && e->call[i].index==(unsigned)p)
+    for(unsigned i=0;i<NDIS_BIND_CALLS;i++) if(e->pnp[i].live && e->pnp[i].protocol==(unsigned)p)
         return put(e,status_out,NDIS_BIND_FAILURE),0;
     struct ndis_bind_protocol *q=&e->protocol[p];
     if(e->im.live && e->im.protocol==p) e->im.protocol=-1;
@@ -292,15 +292,66 @@ uint32_t ndis_bind_deregister_protocol(struct ndis_binding *e,uint32_t status_ou
     return put(e,status_out,NDIS_BIND_SUCCESS),0;
 }
 /* ---- binding work: ProtocolBindAdapter / ProtocolUnbindAdapter ---- */
-static void send_pnp(struct ndis_binding *e,unsigned p,uint32_t context,uint32_t code)
+static int pnp_start(struct ndis_binding *e,unsigned p,unsigned open,uint32_t context,uint32_t code)
 {
     struct ndis_bind_protocol *q=&e->protocol[p];
-    if(!q->chars.pnp || q->chars_bytes<76) return;
+    if(!q->chars.pnp || q->chars_bytes<76) return 1;
+    unsigned i=0;
+    while(i<NDIS_BIND_CALLS && e->pnp[i].live) i++;
+    if(i==NDIS_BIND_CALLS) return fail(e,"ndis-bind-pnp-records");
     uint32_t event=e->ops.alloc(e->ops.context,NDIS_PNP_EVENT_BYTES);
-    if(!event) { fail(e,"ndis-bind-pnp-pool");return; }
-    if(!put(e,event,code)) return;
+    if(!event) return fail(e,"ndis-bind-pnp-pool");
+    if(!put(e,event,code)) { release(e,&event);return 0; }
     uint32_t a[2]={context,event};
-    if(!start_call(e,NDIS_BC_PNP,NDIS_HOST_PASSIVE,q->chars.pnp,2,a,p,event)) release(e,&event);
+    e->pnp[i]=(struct ndis_bind_pnp){.live=true,.protocol=p,.open=open,.event=event,
+        .binding=open<NDIS_BIND_OPENS?e->open[open].block:0};
+    if(!start_call(e,NDIS_BC_PNP,NDIS_HOST_PASSIVE,q->chars.pnp,2,a,i,0)) {
+        release(e,&e->pnp[i].event);e->pnp[i].live=false;return 0;
+    }
+    if(open<NDIS_BIND_OPENS) e->open[open].calls++;
+    return 1;
+}
+static void send_pnp(struct ndis_binding *e,unsigned p,uint32_t context,uint32_t code)
+{ (void)pnp_start(e,p,NDIS_BIND_OPENS,context,code); }
+static void pnp_finish(struct ndis_binding *e,unsigned i)
+{
+    struct ndis_bind_pnp *v=&e->pnp[i];
+    if(v->open<NDIS_BIND_OPENS) {
+        unsigned o=v->open,a=e->open[o].adapter;
+        if(e->pnp_pass[a].active && v->status!=NDIS_BIND_SUCCESS) e->pnp_pass[a].status=v->status;
+        e->open[o].calls--;close_check(e,o);
+    }
+    release(e,&v->event);*v=(struct ndis_bind_pnp){0};
+}
+uint32_t ndis_bind_complete_pnp(struct ndis_binding *e,uint32_t status,uint32_t binding,uint32_t event)
+{
+    if(!e || !e->live) return 0;
+    for(unsigned i=0;i<NDIS_BIND_CALLS;i++) {
+        struct ndis_bind_pnp *v=&e->pnp[i];
+        if(!v->live || v->event!=event) continue;
+        if(v->binding!=binding || v->completed || status==NDIS_BIND_PENDING) return fail(e,"ndis-pnp-complete-context"),0;
+        v->completed=true;v->status=status;
+        if(v->returned) pnp_finish(e,i);
+        return 0;
+    }
+    return fail(e,"ndis-pnp-complete-context"),0;
+}
+int ndis_bind_pnp_step(struct ndis_binding *e,unsigned a,uint32_t code,uint32_t *status)
+{
+    if(!e || !e->live || a>=NDIS_BIND_ADAPTERS || !e->adapter[a].live || !status) return -EIO;
+    if(!e->pnp_pass[a].active) {
+        e->pnp_pass[a].active=true;e->pnp_pass[a].next=0;e->pnp_pass[a].code=code;e->pnp_pass[a].status=NDIS_BIND_SUCCESS;
+    } else if(e->pnp_pass[a].code!=code) return -EBUSY;
+    for(unsigned i=0;i<NDIS_BIND_CALLS;i++) if(e->pnp[i].live && e->pnp[i].open<NDIS_BIND_OPENS &&
+        e->open[e->pnp[i].open].adapter==a) return -EAGAIN;
+    while(e->pnp_pass[a].next<NDIS_BIND_OPENS) {
+        unsigned o=e->pnp_pass[a].next++;
+        struct ndis_bind_open *v=&e->open[o];
+        if(v->state!=NDIS_OPEN_OPEN || v->adapter!=a || !e->protocol[v->protocol].chars.pnp) continue;
+        if(!pnp_start(e,v->protocol,o,v->protocol_context,code)) return -EIO;
+        return -EAGAIN;
+    }
+    *status=e->pnp_pass[a].status;e->pnp_pass[a].active=false;return 1;
 }
 static void work_release(struct ndis_binding *e,struct ndis_bind_work *w)
 {
@@ -1051,7 +1102,12 @@ static void call_done(struct ndis_binding *e,struct ndis_bind_call *c,uint32_t v
         if(w->early) { fail(e,kind==NDIS_BC_BIND?"ndis-complete-bind-unpended":"ndis-complete-unbind-unpended");return; }
         work_finish(e,index,status);return;
     }
-    case NDIS_BC_PNP:release(e,&argument);return;
+    case NDIS_BC_PNP: {
+        struct ndis_bind_pnp *v=&e->pnp[index];v->returned=true;
+        if(value==NDIS_BIND_PENDING) { if(v->completed) pnp_finish(e,index);return; }
+        if(v->completed) { fail(e,"ndis-pnp-complete-unpended");return; }
+        v->status=value;pnp_finish(e,index);return;
+    }
     case NDIS_BC_CLOSE_COMPLETE:e->open[index].calls--;free_open(e,index);return;   /* CLOSED with this call its last */
     case NDIS_BC_RECEIVE_PACKET: {
         struct ndis_bind_packet *k=&e->packet[argument];
@@ -1109,6 +1165,7 @@ bool ndis_bind_idle(const struct ndis_binding *e)
 {
     if(!e) return true;
     for(unsigned i=0;i<NDIS_BIND_CALLS;i++) if(e->call[i].kind!=NDIS_BC_NONE) return false;
+    for(unsigned i=0;i<NDIS_BIND_CALLS;i++) if(e->pnp[i].live) return false;
     for(unsigned i=0;i<NDIS_BIND_OPENS;i++) if(e->work[i].state!=NDIS_BW_FREE) return false;
     for(unsigned i=0;i<NDIS_BIND_REQUESTS;i++) if(e->request[i].live) return false;
     for(unsigned i=0;i<NDIS_BIND_PACKETS;i++) if(e->packet[i].live || e->sent[i].live) return false;
@@ -1164,7 +1221,7 @@ bool ndis_bind_owner_quiet(const struct ndis_binding *e,unsigned owner)
         if(!owned_protocol(e,p,owner)) continue;
         for(unsigned i=0;i<NDIS_BIND_OPENS;i++) if((e->open[i].state!=NDIS_OPEN_FREE && e->open[i].protocol==p) ||
             (e->work[i].state!=NDIS_BW_FREE && e->work[i].protocol==p)) return false;
-        for(unsigned i=0;i<NDIS_BIND_CALLS;i++) if(e->call[i].kind==NDIS_BC_PNP && e->call[i].index==p) return false;
+        for(unsigned i=0;i<NDIS_BIND_CALLS;i++) if(e->pnp[i].live && e->pnp[i].protocol==p) return false;
     }
     if(owned_im(e,owner)) for(unsigned i=0;i<NDIS_BIND_INSTANCES;i++)
         if(e->instance[i].state>=NDIS_IM_STARTING && e->instance[i].state<=NDIS_IM_HALTING) return false;

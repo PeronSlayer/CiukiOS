@@ -958,7 +958,7 @@ int kmod_request_execute(uint32_t action, const struct kmod_device *dev, const c
     struct kmod_error local;
     if (!err) err = &local;
     __builtin_memset(err, 0, sizeof(*err));
-    if(ndis_installed_kmod && dev && dev->kind==KMOD_DEVICE_PCI && (action==3 || action==4)) {
+    if(ndis_installed_kmod && dev && (dev->kind==KMOD_DEVICE_PCI || dev->kind==KMOD_DEVICE_CM) && (action==3 || action==4)) {
         int e=ndis_installed_kmod(dev,action==4);
         if(e!=-ENODEV) { if(e) { err->reason=KMOD_R_BUSY;err->error=e; }return e; }
     }

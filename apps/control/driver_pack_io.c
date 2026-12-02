@@ -337,7 +337,8 @@ static int preview_media(struct dp_plan *plan,const char *root,const char *inf,c
     char missing[160]="";uint8_t from_disk[NDP_FILES];
     for(unsigned flags=0;;flags=DP_PARSE_NT_ONLY) {
         r=component?dp_parse_component_media(plan,name,component,2,language,media,flags,fetch,folder,reason):
-          hardware?dp_parse_child_media(plan,name,dev,hardware,compatible,2,language,media,flags,fetch,folder,reason):
+          hardware?(ndp_device_nonpci(dev)?dp_parse_nonpci_media(plan,name,dev,hardware,compatible,2,language,media,flags,fetch,folder,reason):
+                    dp_parse_child_media(plan,name,dev,hardware,compatible,2,language,media,flags,fetch,folder,reason)):
                    dp_parse_media(plan,name,dev,2,language,media,flags,fetch,folder,reason);
         /* No NT install either: the Windows 98 install's missing file. */
         if(r==-EINVAL && flags && !plan->nt_alternative) { snprintf(reason,160,"%s",missing);return r; }

@@ -786,6 +786,8 @@ void pic_unmask(unsigned line) { assert(line==11);isa_unmasks++; }
 static void round34_isa(const struct ntimage *base)
 {
     static struct ndis_native saved; saved=n;
+    struct ndis_native *saved_adapters[NDIS_HOST_MAX];
+    memcpy(saved_adapters,adapters,sizeof(saved_adapters));memset(adapters,0,sizeof(adapters));
     struct ntimage image=*base;image.quarantined=false;image.entered=false;
     n=(struct ndis_native){.nonpci=true,.pci={.irq_line=11},.shared_address=0x300000,
         .wake_worker=worker,.complete_tx=tx};
@@ -799,6 +801,7 @@ static void round34_isa(const struct ntimage *base)
     assert(!ndis_native_bind(&n,&task,&image,999,2,3,owner,7,0x200000,0x290000,4096,&shared,true));
     assert(ndis_native_bind(&n,&task,&image,999,2,3,owner,7,0x200000,0x290000,4096,&shared,false));
     assert(isa_masks && n.hardware==&n.isa_hardware && ndis_host_live(&n.host));
+    const struct pci_func zero_bdf={0};assert(!ndis_package_busy(&zero_bdf));
     assert(n.hardware->mask(&n,false) && isa_unmasks && n.hardware->mask(&n,true));
     assert(n.host.dirql==16 && ndis_native_irq_bind(&n,0x101000,0x101010) && n.isrs[0].latched);
     assert(ndis_native_irq_unbind(&n));n.isa.item[0].flags=NDIS_CM_IRQ_LEVEL;
@@ -813,7 +816,7 @@ static void round34_isa(const struct ntimage *base)
     unsigned pci_fences=fences,mask_before=isa_masks;
     ndis_host_stop(&n.host,"isa-model-fault",14,0x101000,0);
     assert(isa_masks>mask_before && (isa_mask_bits&0x1800u)==0x1800u && fences==pci_fences && n.retained && !claim_live && !line12_live && !ndis_host_live(&n.host));
-    n=saved;
+    n=saved;memcpy(adapters,saved_adapters,sizeof(saved_adapters));
     puts("PASS round 34 ISA host: no PCI access, CM ranges, PIC mask, claim quarantine and backing retained");
 }
 int main(void)

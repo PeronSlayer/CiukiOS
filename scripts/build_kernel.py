@@ -58,6 +58,17 @@ FPU_ALLOWED_MNEMONICS = {"fxsave", "fxrstor", "fnsave", "frstor", "fninit", "ldm
 # cache lines only after its probe saw CPUID.1:EDX[19] (CLFSH); no other
 # function may contain CLFLUSH.
 FPU_ALLOWED_PER_FUNCTION = {"intel2d_clflush_range": {"clflush"}}
+# The isolated x87 store evaluator is the only additional x87 boundary.
+# Each assembly label is restricted to its own opcode; no driver code runs
+# here, and SSE/MMX remain forbidden. FISTTP is reached only after SSE3 CPUID.
+FPU_ALLOWED_PER_FUNCTION.update({
+    "fpu_x87_store_eval": {"fnsave", "frstor"},
+    "fpu_x87_store_eval.done": {"fnsave", "frstor"},
+})
+for _x87_index, _x87_opcode in enumerate(("fsts", "fstps", "fstl", "fstpl", "fstpt", "fists", "fistps",
+                                         "fistl", "fistpl", "fistpll", "fbstp", "fnstcw", "fnstsw", "fnstenv",
+                                         "fnsave", "fnstenv", "fnsave", "fisttps", "fisttpl", "fisttpll")):
+    FPU_ALLOWED_PER_FUNCTION[f"fpu_x87_store_eval.op{_x87_index}"] = {_x87_opcode}
 
 
 def frame_flags(source: Path) -> list[str]:

@@ -1,6 +1,7 @@
 /* Intel SDM Vol. 2 PUSHF/POPF/IRET/INT3; PE base relocations.
  * See docs/design/ndis-user-host.md. SPDX-License-Identifier: GPL-2.0-only */
 #include "flags.h"
+#include "x87.h"
 #include "scan.h"
 #include "userhost.h"
 #include <ciuki/kernel.h>
@@ -986,6 +987,20 @@ int ndis_flags_page_fault(struct ndis_user_host *h,struct trap_frame *tf,uint32_
     }
     if(at>=length) return 0;
     unsigned op=c[at++],reg=0;uint32_t address=0,value=0,old=0,high=0;bool read_old=false;
+    if(op>=0xd8 && op<=0xdf) {
+        bool small=width==2;
+        if(lock || rep || at>=length || !a->x87 || !a->x87_commit || !a->probe_write) return 0;
+        unsigned modrm=c[at];width=ndis_x87_store_bytes(op,modrm,small);
+        if(!width || !effective(c,length,&at,tf,address16,&address,&reg) || at!=length ||
+           fault<address || fault-address>=width || !a->probe_write(a->context,address,width)) return 0;
+        uint8_t state[108],data[108];
+        if(!a->read(a->context,address,data,width)) return 0;
+        int r=a->x87(a->context,op,modrm,small,tf,address,state,data);
+        if(r==2) return 3;                  /* dispatch #MF at the original EIP */
+        if(r!=1 || !ndis_flags_store(h,address,data,width)) return 0;
+        a->x87_commit(a->context,state);
+        next.eip+=length;ndis_host_retired(h,&next);*tf=next;return 1;
+    }
     if(op==0xc8) { /* ENTER: stage ordered pushes, including overlapping reads. */
         if(lock || rep || length-at!=3 || !a->probe_write) return 0;
         unsigned allocation=pe_u16(c+at),level=c[at+2]&31u;

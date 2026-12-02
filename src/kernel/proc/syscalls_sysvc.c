@@ -136,11 +136,19 @@ static int pack_open(void *ctx, const char *relative, struct ciuki_file *out)
 static bool component_device(const struct ndp_device *d)
 { static const struct ndp_device none; return d && !memcmp(d, &none, sizeof(none)); }
 extern bool ndis_installed_components_busy(void) __attribute__((weak));
-static int pack_present(void *ctx, const struct ndp_device *d) { (void)ctx; return component_device(d) || adapter(d) ? 1 : 0; }
+extern int ndis_installed_nonpci(const struct ndp_device *,bool *) __attribute__((weak));
+extern int ndis_installed_nonpci_stop(const struct ndp_device *) __attribute__((weak));
+static int pack_present(void *ctx, const struct ndp_device *d)
+{
+    (void)ctx;
+    if(ndp_device_nonpci(d)) return ndis_installed_nonpci?ndis_installed_nonpci(d,NULL):0;
+    return component_device(d) || adapter(d) ? 1 : 0;
+}
 static int pack_busy(void *ctx, const struct ndp_device *d)
 {
     (void)ctx;
     if (component_device(d)) return !ndis_installed_components_busy ? 0 : ndis_installed_components_busy() ? 1 : 0;
+    if(ndp_device_nonpci(d)) { bool busy=true;return ndis_installed_nonpci && ndis_installed_nonpci(d,&busy)?busy:1; }
     const struct pci_func *f = adapter(d);
     /* Fail closed: an unobservable host counts as busy. */
     return !f || !ndis_package_busy ? 1 : ndis_package_busy(f) ? 1 : 0;
@@ -151,6 +159,7 @@ static int pack_busy(void *ctx, const struct ndp_device *d)
 extern int ndis_installed_devnode_busy(const struct pci_func *, const char *) __attribute__((weak));
 static int pack_busy_devnode(void *ctx, const struct ndp_device *d, const char *devnode)
 {
+    if(ndp_device_nonpci(d)) return pack_busy(ctx,d);
     const struct pci_func *f = adapter(d);
     if (!f) return 1;                                                    /* fail closed */
     return ndis_installed_devnode_busy ? (ndis_installed_devnode_busy(f, devnode) ? 1 : 0) : pack_busy(ctx, d);
@@ -159,6 +168,7 @@ static int pack_busy_devnode(void *ctx, const struct ndp_device *d, const char *
  * absent adapter or no NDIS host is ERROR_SERVICE_NOT_ACTIVE (1). */
 static int pack_stop(void *ctx, const struct ndp_device *d)
 {
+    if(ndp_device_nonpci(d)) return ndis_installed_nonpci_stop?ndis_installed_nonpci_stop(d):1;
     (void)ctx; const struct pci_func *f = adapter(d);
     return !f || !ndis_installed_service_stop ? 1 : ndis_installed_service_stop(f);
 }
@@ -182,6 +192,7 @@ static int pack_qualified(void *ctx, const struct ndp_device *d, const uint8_t h
 {
     (void)ctx;
     if (component_device(d)) return 1;
+    if(ndp_device_nonpci(d)) return ndis_installed_nonpci?ndis_installed_nonpci(d,NULL):0;
     const struct pci_func *f = adapter(d);
     return f && ndis_qualified_package && ndis_qualified_package(hash, f, seal) ? 1 : 0;
 }

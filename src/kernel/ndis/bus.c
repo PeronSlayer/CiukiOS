@@ -63,9 +63,17 @@ static int irp_call(struct ndis_bus *b,uint64_t now,uint32_t device,uint8_t mino
 static int irp_step(struct ndis_bus *b,uint64_t now,uint32_t device,uint8_t minor,uint32_t parameter,
                     uint32_t *status,uint32_t *information)
 {
+    if(b->ops.net_pnp && (minor==MN_QUERY_REMOVE || minor==MN_CANCEL_REMOVE) && !b->net_notified) {
+        int r=b->ops.net_pnp(b->ops.context,device,minor==MN_CANCEL_REMOVE,status);
+        if(r!=1) return r;
+        if(minor==MN_QUERY_REMOVE && NT_ERROR(*status)) { *information=0;return 1; }
+        b->net_notified=true;
+    }
     uint32_t parameters[4]={parameter,0,0,0};
     if(minor==MN_START) { parameters[0]=b->resources_raw;parameters[1]=b->resources_translated; }
-    return irp_call(b,now,device,minor,parameters,status,information);
+    int r=irp_call(b,now,device,minor,parameters,status,information);
+    if(r!=-EAGAIN) b->net_notified=false;
+    return r;
 }
 static int fail(struct ndis_bus *b,const char *why,uint32_t status)
 { b->phase=NDIS_BUS_FAILED;b->reason=why;b->failure=status;return -ENODEV; }

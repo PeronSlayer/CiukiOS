@@ -2103,6 +2103,16 @@ static unsigned teams_regroup_with(int (*halt)(const struct pci_func *),int (*re
     return moved;
 }
 static void teams_regroup(void) { (void)teams_regroup_with(ndis_installed_service_stop,regroup_start,team_wanted,regroup_refresh); }
+static int isa_assignment(struct installed *s)
+{
+    if(ndis_isa_allocate_exclusive(s->index,NULL)) return -EBUSY;
+    const struct ndis_isa_device *d=ndis_isa_get(s->index);if(!d) return -ENODEV;
+    s->native.isa=d->assignment;
+    for(unsigned k=0;k<d->assignment.count;k++) if(d->assignment.item[k].type==NDIS_CM_IRQ) {
+        s->native.pci.irq_line=(uint8_t)d->assignment.item[k].start;return 0;
+    }
+    return -ENODEV;
+}
 static void isa_candidates(struct installed **fresh,unsigned *count)
 {
     const unsigned cap=NDIS_HOST_MAX;
@@ -2126,11 +2136,8 @@ static void isa_candidates(struct installed **fresh,unsigned *count)
         if(!ndis_isa_attempt_key(d,&s->attempt)) { ndis_package_release(s->package);kpages_free_owner(s,sizeof(*s),MM_NET);continue; }
         ksnprintf(s->owner,sizeof(s->owner),"%s",s->attempt.id);
         installed[slot]=s;
-        if(ndis_isa_allocate_exclusive(i,NULL)) { s->activation.state=NDIS_ACT_SKIPPED;reason(s,d->why?d->why:"resource-conflict");continue; }
-        s->native.isa=d->assignment;
-        for(unsigned k=0;k<d->assignment.count;k++) if(d->assignment.item[k].type==NDIS_CM_IRQ) {
-            s->native.pci.irq_line=(uint8_t)d->assignment.item[k].start;break;
-        }
+        if(!system_admit(CIUKI_ISA_DEVICE_BASE+i,s->package->service)) { s->activation.state=NDIS_ACT_SKIPPED;reason(s,"disabled");continue; }
+        if(isa_assignment(s)) { s->activation.state=NDIS_ACT_SKIPPED;reason(s,d->why?d->why:"resource-conflict");continue; }
         components(s);fresh[(*count)++]=s;
     }
     for(unsigned i=0;i<packages;i++) ndis_package_release(list[i].package);
@@ -2406,7 +2413,12 @@ int ndis_installed_isa_query(struct ciuki_isa_device *out)
     struct installed *s=isa_installed(d);
     const struct ndis_cm_assignment *a=s?&s->native.isa:d->allocated?&d->assignment:&d->boot;
     out->device=(struct ciuki_device_record){.id=CIUKI_ISA_DEVICE_BASE+index,.class_id=CIUKI_DEVICE_NETWORK,
-        .bus_type=CIUKI_BUS_LEGACY,.state=d->problem?CIUKI_DEVICE_QUARANTINED:CIUKI_DEVICE_ABSENT};
+        .bus_type=CIUKI_BUS_LEGACY,.state=d->problem?CIUKI_DEVICE_QUARANTINED:CIUKI_DEVICE_READY};
+    uint32_t key[8];
+    if(ndis_isa_device_key(&d->id,key)) {
+        out->device.bus=key[0];out->device.slot=key[1];out->device.function=key[2];out->device.vendor=key[3];
+        out->device.device=key[4];out->device.sub_vendor=key[5];out->device.sub_device=key[6];out->device.revision=key[7];
+    }
     ksnprintf(out->device.name,sizeof(out->device.name),"%s",d->id.device_id);
     ksnprintf(out->device.reason,sizeof(out->device.reason),"%s",d->why?d->why:"driver-not-installed");
     if(s) {
@@ -2430,10 +2442,25 @@ int ndis_installed_isa_query(struct ciuki_isa_device *out)
 int ndis_installed_isa_record(unsigned i,struct ciuki_device_record *out)
 {
     const struct ndis_isa_device *d=ndis_isa_get(i);
-    if(!out || !isa_installed(d)) return 0;
+    if(!out || !d) return 0;
     struct ciuki_isa_device row={.index=i};
     if(ndis_installed_isa_query(&row)) return 0;
     *out=row.device;return 1;
+}
+int ndis_installed_nonpci(const struct ndp_device *key,bool *busy)
+{
+    if(busy) *busy=true;
+    if(!key || !ndp_device_valid(key) || !ndp_device_nonpci(key)) return 0;
+    for(unsigned i=0;i<ndis_isa_count();i++) {
+        const struct ndis_isa_device *d=ndis_isa_get(i);uint32_t actual[8];
+        if(!d || !ndis_isa_device_key(&d->id,actual) || memcmp(actual,key,sizeof(*key))) continue;
+        const struct installed *s=isa_installed(d);
+        if(busy) *busy=s && (s->control_busy || (s->activation.state!=NDIS_ACT_DISABLED &&
+            s->activation.state!=NDIS_ACT_FAILED && s->activation.state!=NDIS_ACT_SKIPPED));
+        return 1;
+    }
+    if(key->slot==NDIS_ISA_ROOT) { if(busy) *busy=false;return 1; }
+    return 0;
 }
 
 /* fx-ndis round 27: Device Manager's view of a bus driver's children
@@ -2654,8 +2681,42 @@ int ndis_installed_service_stop(const struct pci_func *p)
         return service_stop_one(installed[i]);
     return 1;
 }
+int ndis_installed_nonpci_stop(const struct ndp_device *key)
+{
+    if(!key || !ndp_device_valid(key) || !ndp_device_nonpci(key)) return -EINVAL;
+    for(unsigned i=0;i<ndis_isa_count();i++) {
+        const struct ndis_isa_device *node=ndis_isa_get(i);uint32_t actual[8];
+        if(!node || !ndis_isa_device_key(&node->id,actual) || memcmp(actual,key,sizeof(*key))) continue;
+        struct installed *s=isa_installed(node);return s?service_stop_one(s):1;
+    }
+    return 1;
+}
+int ndis_installed_isa_kmod_device(uint32_t id,struct kmod_device *out)
+{
+    if(!out || id<CIUKI_ISA_DEVICE_BASE || id-CIUKI_ISA_DEVICE_BASE>=ndis_isa_count()) return -ENODEV;
+    unsigned index=id-CIUKI_ISA_DEVICE_BASE;const struct ndis_isa_device *node=ndis_isa_get(index);uint32_t key[8];
+    if(!node || !ndis_isa_device_key(&node->id,key)) return -ENODEV;
+    *out=(struct kmod_device){.kind=KMOD_DEVICE_CM,.bus=(uint8_t)index,.dev=(uint8_t)node->id.origin,
+        .fn=(uint8_t)node->source,.reserved=(uint8_t)(node->source>>8),.vendor=(uint16_t)key[3],.device=(uint16_t)key[4]};
+    ndis_isa_pin(index);return 0;
+}
 int ndis_installed_kmod(const struct kmod_device *d,bool enabled)
 {
+    if(d && d->kind==KMOD_DEVICE_CM) {
+        struct kmod_device current;
+        if(ndis_installed_isa_kmod_device(CIUKI_ISA_DEVICE_BASE+d->bus,&current) || memcmp(d,&current,sizeof(current))) return -ENODEV;
+        struct installed *s=isa_installed(ndis_isa_get(d->bus));
+        if(!s && enabled) {
+            ndis_installed_start();s=isa_installed(ndis_isa_get(d->bus));
+            if(s && s->activation.state==NDIS_ACT_STARTING) return 0;
+        }
+        if(!s) return -ENODEV;
+        if(enabled && s->activation.state==NDIS_ACT_SKIPPED) {
+            int e=isa_assignment(s);if(e) return e;
+            components(s);return regroup_start(s);
+        }
+        return ndis_activation_enable(&s->activation,enabled)?0:-EBUSY;
+    }
     if(!d || d->kind!=KMOD_DEVICE_PCI) return -ENODEV;
     for(unsigned i=0;i<pci_count();i++) {
         const struct pci_func *p=pci_get(i);

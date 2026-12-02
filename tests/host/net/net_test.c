@@ -190,6 +190,13 @@ static struct file_description net_description = { .node = &net_node, .flags = O
 static struct file_description other_description = { .node = &other_node };
 static struct ciuki_net_state user_state;
 static struct ciuki_net_counters user_counters;
+static struct ciuki_driver_pack_query user_pack;
+static bool isa_present,isa_busy;
+int ndis_installed_nonpci(const struct ndp_device *d,bool *busy)
+{
+    CHECK(d->bus==NDP_DEVICE_NONPCI && d->slot==CIUKI_ISA_ORIGIN_ACPI && d->function==0xffff);
+    if(busy) *busy=isa_busy;return isa_present;
+}
 static int copy_read_error, copy_write_error;
 struct proc_object *file_fd_object(const struct process *p, int32_t fd)
 { (void)p; return fd == 3 ? &net_description.object : fd == 4 ? &other_description.object : 0; }
@@ -198,12 +205,28 @@ struct file_description *file_fd(const struct process *p, int32_t fd)
 int copy_from_user(void *dst, uint32_t src, uint32_t bytes)
 {
     if (src != 0x1000 || copy_read_error) return -EFAULT;
-    CHECK(bytes == sizeof(user_state)||bytes==sizeof(user_counters)); memcpy(dst,bytes==sizeof(user_state)?(void *)&user_state:(void *)&user_counters,bytes); return 0;
+    CHECK(bytes == sizeof(user_state)||bytes==sizeof(user_counters)||bytes==sizeof(user_pack));
+    memcpy(dst,bytes==sizeof(user_state)?(void *)&user_state:bytes==sizeof(user_pack)?(void *)&user_pack:(void *)&user_counters,bytes); return 0;
 }
 int copy_to_user(uint32_t dst, const void *src, uint32_t bytes)
 {
     if (dst != 0x1000 || copy_write_error) return -EFAULT;
-    CHECK(bytes == sizeof(user_state)||bytes==sizeof(user_counters)); memcpy(bytes==sizeof(user_state)?(void *)&user_state:(void *)&user_counters,src,bytes); return 0;
+    CHECK(bytes == sizeof(user_state)||bytes==sizeof(user_counters)||bytes==sizeof(user_pack));
+    memcpy(bytes==sizeof(user_state)?(void *)&user_state:bytes==sizeof(user_pack)?(void *)&user_pack:(void *)&user_counters,src,bytes); return 0;
+}
+static void test_nonpci_pack_query(void)
+{
+    const unsigned before=config_writes;
+    for(unsigned present=0;present<2;present++) for(unsigned busy=0;busy<2;busy++) {
+        isa_present=present;isa_busy=busy;
+        user_pack=(struct ciuki_driver_pack_query){.version=CIUKI_DRIVER_PACK_VERSION,.size=sizeof(user_pack),
+            .bus=NDP_DEVICE_NONPCI,.slot=CIUKI_ISA_ORIGIN_ACPI,.function=0xffff,.vendor=0x4d13,.device=0xf010};
+        CHECK(!driver_pack_query(0x1000,sizeof(user_pack)) && user_pack.qualified==present && user_pack.busy==(present && busy));
+    }
+    user_pack.qualified=user_pack.busy=0;user_pack.revision=1;CHECK(driver_pack_query(0x1000,sizeof(user_pack))==-EINVAL);
+    user_pack.revision=0;user_pack.function=0x10000;CHECK(driver_pack_query(0x1000,sizeof(user_pack))==-EINVAL);
+    CHECK(driver_pack_query(0x1000,sizeof(user_pack)-1)==-EINVAL && config_writes==before);
+    puts("PASS round 34 non-PCI package query: enumerator key, eligibility/busy, validation, no PCI writes");
 }
 
 static unsigned record_count;
@@ -1082,6 +1105,7 @@ int main(int argc, char **argv)
     for (enum model_kind kind = M_RTL; kind <= M_NE; kind++) test_probe(kind);
     test_arp();
     test_public_state();
+    test_nonpci_pack_query();
     test_second_set();
     test_sis900();
     test_forcedeth();

@@ -1,5 +1,5 @@
-; FPU state management routines: the only x87/SSE instructions allowed in
-; the kernel image (docs/design/execution-abi.md, "FPU policy").
+; FPU state management routines. The other x87 boundary is the isolated
+; store evaluator in x87_store.asm (docs/design/ndis-user-host.md).
 ; SPDX-License-Identifier: GPL-2.0-only
 bits 32
 section .text

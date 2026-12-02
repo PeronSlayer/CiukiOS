@@ -187,6 +187,13 @@ struct ndis_bind_call {
     unsigned index;                      /* open, work or protocol */
     uint64_t due;
 };
+/* A protocol can pend a NET_PNP_EVENT, completing it even before its
+ * handler returns. Keep the event and binding alive until both halves end. */
+struct ndis_bind_pnp {
+    bool live,returned,completed;
+    unsigned protocol,open;
+    uint32_t event,binding,status;
+};
 struct ndis_bind_request {
     bool live,submitted;
     unsigned open;
@@ -220,6 +227,8 @@ struct ndis_binding {
     struct ndis_bind_open open[NDIS_BIND_OPENS];
     struct ndis_bind_work work[NDIS_BIND_OPENS];
     struct ndis_bind_call call[NDIS_BIND_CALLS];
+    struct ndis_bind_pnp pnp[NDIS_BIND_CALLS];
+    struct { bool active; unsigned next; uint32_t code,status; } pnp_pass[NDIS_BIND_ADAPTERS];
     struct ndis_bind_request request[NDIS_BIND_REQUESTS];
     struct ndis_bind_packet packet[NDIS_BIND_PACKETS];
     struct ndis_bind_sent sent[NDIS_BIND_PACKETS];
@@ -241,6 +250,11 @@ int ndis_bind_adapter_running(struct ndis_binding *,unsigned index,bool running)
 /* fx-ndis round 32 (teams): a stopped, quiet physical adapter leaves the
  * engine (its slot and name free for a later start). */
 int ndis_bind_adapter_remove(struct ndis_binding *,unsigned index);
+/* One ordered protocol notification pass, before forwarding QUERY_REMOVE
+ * to the lower device stack, or on CANCEL_REMOVE. -EAGAIN while pending,
+ * 1 with the aggregate NDIS status, -EIO after a contained fault. */
+int ndis_bind_pnp_step(struct ndis_binding *,unsigned adapter,uint32_t code,uint32_t *status);
+uint32_t ndis_bind_complete_pnp(struct ndis_binding *,uint32_t status,uint32_t binding,uint32_t event);
 /* Linkage\Bind of a protocol service, before or after registration: the
  * adapters it binds, as a REG_MULTI_SZ in ASCII ("a\0b\0\0"). */
 int ndis_bind_protocol_linkage(struct ndis_binding *,const char *name,const char *multi_sz,unsigned bytes);

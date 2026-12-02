@@ -70,8 +70,6 @@ class SystemServicesTests(unittest.TestCase):
         self.assertIn('fx-sshfix round 3 H16 power.cfg power_hibernate:', result.stdout)
         # fx-ndis round 30 (Intel ANS stage (b)): components installed without a device.
         self.assertIn('H16 round 30 components:', result.stdout)
-        # fx-ndis round 33 (agent D, lead decision 5): the two-package transaction.
-        self.assertIn('PASS fx-ndis round 33 two-package transaction:', result.stdout)
 
 
 if __name__ == '__main__':

@@ -4223,7 +4223,25 @@ preference, on a PCI function or a recursive devnode. Microsoft permits any
 package on a full tie; enumeration order is the lead's deterministic choice
 ([driver selection](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/overview-of-the-driver-selection-process)).
 
-The companion-package no-new-destination-files restriction still exists in
-`sysvc_drivers.c`; it has **not** been established as Windows behavior and
-has **not** been removed. Completing the joined file journal/recovery is
-implementation work, not a new policy decision for the owner.
+The continuation removes the companion-package destination-file rejection.
+Both packages are staged and verified before BEGIN. After the initiator's
+file queue applies, the companion's queue is prepared against that result,
+under `_ndp.transaction/files2`. This preserves package order for overlapping
+CopyFiles/DelFiles, version checks, originals and INI/RenFiles effects.
+The ordinary file planner and apply/undo implementation are reused, with
+the companion's own seals, package directories and ownership inventory.
+
+The second queue's plan, sources and originals are flushed before a
+`ready.tmp` marker is renamed to `ready.ndp` and flushed; only then can its
+destination mutations start. Recovery without this marker has no second
+queue to undo. With it, recovery validates the seal and reverses the second
+queue before the first. COMMIT remains the single decision for registry,
+both file queues and both namespaces. Cleanup retires both queue journals.
+There is no companion-file `-EXDEV` rule. The durable-cut tests include
+fresh companions and two packages writing the same destination.
+
+This implements the existing Round 9 transaction contract and the
+[SetupAPI copy queue semantics](https://learn.microsoft.com/en-us/windows/win32/api/setupapi/nf-setupapi-setupcommitfilequeuea),
+alongside the Resource Kit's `wrkappc_6.htm` INF installation effects.
+It does not claim that Windows' installer provides CiukiOS's crash-atomic
+multi-package store; that is the approved CiukiOS transaction boundary.

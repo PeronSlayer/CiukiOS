@@ -19,6 +19,7 @@
 /* fx-ndis round 33 (lead decision 7): network component packages. */
 extern bool ndis_installed_component_restart(const uint8_t image_hash[32]) __attribute__((weak));
 extern bool ndis_installed_components_busy(void) __attribute__((weak));
+extern int ndis_installed_nonpci(const struct ndp_device *,bool *) __attribute__((weak));
 
 static int driver_pack_query(uint32_t address,uint32_t bytes)
 {
@@ -27,8 +28,14 @@ static int driver_pack_query(uint32_t address,uint32_t bytes)
     int err=copy_from_user(&q,address,sizeof(q)); if(err) return err;
     if(q.version!=CIUKI_DRIVER_PACK_VERSION) return -EOPNOTSUPP;
     if(q.size!=sizeof(q) || q.qualified || q.busy || q.reserved[0] || q.reserved[1] ||
-       q.bus>255 || q.slot>31 || q.function>7 || q.vendor>65535 || q.device>65535 ||
+       (q.bus!=NDP_DEVICE_NONPCI && (q.bus>255 || q.slot>31 || q.function>7)) || q.vendor>65535 || q.device>65535 ||
        q.sub_vendor>65535 || q.sub_device>65535 || q.revision>255) return -EINVAL;
+    if(q.bus==NDP_DEVICE_NONPCI) {
+        const struct ndp_device d={q.bus,q.slot,q.function,q.vendor,q.device,q.sub_vendor,q.sub_device,q.revision};
+        if(!ndp_device_valid(&d)) return -EINVAL;
+        bool busy=true;q.qualified=ndis_installed_nonpci && ndis_installed_nonpci(&d,&busy);q.busy=q.qualified && busy;
+        return copy_to_user(address,&q,sizeof(q));
+    }
     /* fx-ndis round 33 (lead decision 7): the all-zero device names a network
      * component package (abi.h CIUKI_DRIVER_PACK_BUSY_RESTART). */
     if(!q.bus && !q.slot && !q.function && !q.vendor && !q.device && !q.sub_vendor && !q.sub_device && !q.revision) {

@@ -615,7 +615,21 @@ static int pack_query(const struct ndp_device *d,const struct ndp_manifest *m,st
 static int pack_preview(void *ctx,struct dp_plan *plan,const char *root,const char *inf,const struct ndp_device *d,
                         const char *disk,unsigned flags,char reason[160])
 {
-    (void)ctx; int r=dp_preview_media(plan,root,inf,d,disk,flags,reason); if(r) return r;
+    (void)ctx; int r;
+    if(ndp_device_nonpci(d)) {
+        struct ciuki_isa_device *row=calloc(1,sizeof(*row));if(!row) return -ENOMEM;
+        r=-ENODEV;
+        for(unsigned i=0;;i++) {
+            *row=(struct ciuki_isa_device){.version=CIUKI_ISA_DEVICE_VERSION,.size=sizeof(*row),.index=i};
+            if(ciuki_isa_device(row) || i>=row->total) break;
+            const struct ciuki_device_record *v=&row->device;
+            struct ndp_device key={v->bus,v->slot,v->function,v->vendor,v->device,v->sub_vendor,v->sub_device,v->revision};
+            if(memcmp(&key,d,sizeof(key))) continue;
+            r=dp_preview_child_media(plan,root,inf,d,row->hardware_ids,row->compatible_ids,disk,flags,reason);break;
+        }
+        free(row);
+    } else r=dp_preview_media(plan,root,inf,d,disk,flags,reason);
+    if(r) return r;
     struct ndp_manifest *m=&plan->manifest; struct ciuki_driver_pack_query q;
     m->enabled=1; snprintf(m->reason,sizeof(m->reason),"%s",NDP_QUALIFIED); ndp_seal(m);
     if(pack_query(d,m,&q) || !q.qualified) { m->enabled=0; snprintf(m->reason,sizeof(m->reason),"%s",NDP_DISABLED); ndp_seal(m); }
@@ -642,7 +656,7 @@ static int pack_present(const struct ndp_device *d)
         const struct ciuki_device_record *r=&info->devices[i];
         struct ndp_device actual={r->bus,r->slot,r->function,r->vendor,r->device,r->sub_vendor,r->sub_device,r->revision};
         /* fx-ndis round 27: a bus package's function is a System device. */
-        if(r->bus_type==CIUKI_BUS_PCI && (r->class_id==CIUKI_DEVICE_NETWORK || r->class_id==CIUKI_DEVICE_SYSTEM) &&
+        if((r->bus_type==CIUKI_BUS_PCI || r->bus==NDP_DEVICE_NONPCI) && (r->class_id==CIUKI_DEVICE_NETWORK || r->class_id==CIUKI_DEVICE_SYSTEM) &&
            r->state!=CIUKI_DEVICE_QUARANTINED && r->state!=CIUKI_DEVICE_ABSENT && !memcmp(&actual,d,sizeof(*d))) found=1;
     }
     free(info); return found;

@@ -1103,5 +1103,15 @@ static int bus_result(void *c,uint32_t token,uint32_t *status)
 static bool bus_live(void *c) { struct ndis_native *n=c;return ndis_host_live(&n->host); }
 static void bus_stop(void *c,const char *why,uint32_t routine)
 { struct ndis_native *n=c;ndis_host_stop(&n->host,why,0,routine,ndis_execution_now()); }
+static int bus_net_pnp(void *c,uint32_t device,bool cancel,uint32_t *status)
+{
+    struct ndis_native *n=c;const struct ndis_bus_host *h=n->bus_host;
+    *status=0;
+    if(!h || h->child>=h->bus.children || h->bus.child[h->child].pdo!=device || !n->binding.adapter[0].live) return 1;
+    uint32_t result=0;
+    int r=ndis_bind_pnp_step(&n->binding,0,cancel?NDIS_NET_EVENT_CANCEL_REMOVE:NDIS_NET_EVENT_QUERY_REMOVE,&result);
+    if(r==1 && !cancel && result!=NDIS_BIND_SUCCESS) *status=0xc0000001u;
+    return r;
+}
 void ndis_native_bus_ops(struct ndis_native *n,struct ndis_bus_ops *ops)
-{ if(ops) *ops=(struct ndis_bus_ops){n,bus_call,bus_result,bus_live,bus_stop,upper_alloc,upper_free}; }
+{ if(ops) *ops=(struct ndis_bus_ops){n,bus_call,bus_result,bus_live,bus_stop,upper_alloc,upper_free,bus_net_pnp}; }

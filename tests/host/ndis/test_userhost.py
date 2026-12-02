@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import signal
+import importlib.util
 import subprocess
 import unittest
 
@@ -9,6 +10,18 @@ ROOT = Path(__file__).resolve().parents[3]
 OUT = ROOT / 'build/host/ndis/userhost'
 
 class UserHostTests(unittest.TestCase):
+    def test_x87_object_audit(self):
+        OUT.mkdir(parents=True, exist_ok=True)
+        obj=OUT/'x87-store-i686.o'
+        subprocess.run(['nasm', '-f', 'elf32', 'src/kernel/arch/x87_store.asm', '-o', str(obj)], cwd=ROOT, check=True)
+        dis=subprocess.check_output(['llvm-objdump', '-d', '--no-show-raw-insn', str(obj)], text=True)
+        spec=importlib.util.spec_from_file_location('ndis_kernel_audit', ROOT/'scripts/build_kernel.py')
+        audit=importlib.util.module_from_spec(spec);spec.loader.exec_module(audit)
+        self.assertEqual(audit.audit_disassembly(dis, audit.FPU_ALLOWED_PER_FUNCTION), [])
+        self.assertTrue(audit.audit_disassembly(dis, {}))
+        changed=dis.replace('fsts\t', 'addss\t', 1)
+        self.assertTrue(audit.audit_disassembly(changed, audit.FPU_ALLOWED_PER_FUNCTION))
+
     def test_input_service(self):
         OUT.mkdir(parents=True, exist_ok=True)
         functions = []
@@ -219,13 +232,17 @@ class UserHostTests(unittest.TestCase):
     def test_channel_sanitizers(self): self.channel("address,undefined")
 
     def flags(self, sanitizer):
+        OUT.mkdir(parents=True, exist_ok=True)
+        assembly = OUT/'x87-store.o'
+        subprocess.run(['nasm', '-f', 'elf64', 'src/kernel/arch/x87_store.asm', '-o', str(assembly)], cwd=ROOT, check=True)
         out = self.native("flags-"+sanitizer.replace(",", "-"),
                     ["src/kernel/ndis/flags.c", "src/kernel/ndis/scan.c",
                      "src/kernel/ndis/userhost.c", "src/kernel/ndis/ntimage.c",
-                     "tests/host/ndis/flags_test.c"], sanitizer)
+                     "src/kernel/ndis/x87.c", str(assembly), "tests/host/ndis/flags_test.c"], sanitizer)
         # fx-ndis round 33 (agent G): the store census's refused forms, and the bounded decoder fuzz.
         self.assertIn('PASS round 33 mediated SLDT/STR/SGDT/SIDT/SMSW stores', out)
         self.assertIn('PASS round 33 bounded store fuzz', out)
+        self.assertIn('PASS round 34 x87 stores', out)
 
     def test_flags_undefined(self): self.flags("undefined")
     def test_flags_sanitizers(self): self.flags("address,undefined")

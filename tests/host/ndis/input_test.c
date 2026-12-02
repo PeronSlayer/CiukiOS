@@ -34,7 +34,7 @@ static int input(void *c,uint16_t port,unsigned width,uint32_t *out)
     assert(!memcmp(memory,before,sizeof(memory))); /* no memory publication */
     if(!input_ok) return 0;inputs++;*out=supplied;return 1;
 }
-static const struct ndis_flag_access access={NULL,read_mem,write_mem,probe,input,0};
+static const struct ndis_flag_access access={NULL,read_mem,write_mem,probe,input,0,0,0};
 static void setup(const uint8_t *code,unsigned n)
 {
     memset(memory,0x90,sizeof(memory));memcpy(memory+0x8000,code,n);

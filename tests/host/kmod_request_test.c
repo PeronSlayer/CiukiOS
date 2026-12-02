@@ -38,6 +38,11 @@ void klog(const char *fmt, ...)
     va_end(a);
 }
 #include "../../src/kernel/core/kmod_request.c"
+int ndis_installed_isa_kmod_device(uint32_t id,struct kmod_device *dev)
+{
+    if(id!=CIUKI_ISA_DEVICE_BASE+3) return -ENODEV;
+    *dev=(struct kmod_device){.kind=KMOD_DEVICE_CM,.bus=3,.dev=CIUKI_ISA_ORIGIN_ACPI,.fn=7,.vendor=0x4d13,.device=0xf010};return 0;
+}
 
 /* ---- fakes: loader, worker, task, registry, file ------------------------ */
 static const char *const module_names[] = { "M0.CKM", "M1.CKM", "M2.CKM", "M3.CKM", "M4.CKM", "M5.CKM",
@@ -442,11 +447,23 @@ static void syscall_path(void)
     assert(kmod_request_call(0x1000, sizeof(c)) == 0);
     memcpy(&out, user, sizeof(out)); assert(out.status == CIUKI_DRIVER_REQ_DONE);
 }
+static void isa_request(void)
+{
+    reset();worker_on_sleep=true;
+    struct ciuki_driver_control c=mk(CIUKI_DRIVER_UNBIND_DEVICE,CIUKI_ISA_DEVICE_BASE+3,NULL,100,0);
+    assert(!sub(&c) && c.status==CIUKI_DRIVER_REQ_DONE && executed==1 && persists==1 && last_exec.dev.kind==KMOD_DEVICE_CM &&
+        last_exec.dev.bus==3 && last_exec.dev.dev==CIUKI_ISA_ORIGIN_ACPI && last_exec.dev.device==0xf010);
+    c=mk(CIUKI_DRIVER_BIND_DEVICE,CIUKI_ISA_DEVICE_BASE+3,NULL,100,0);
+    assert(!sub(&c) && c.status==CIUKI_DRIVER_REQ_DONE && executed==2 && persists==2);
+    c=mk(CIUKI_DRIVER_BIND_DEVICE,CIUKI_ISA_DEVICE_BASE+4,NULL,100,0);assert(sub(&c)==-ENODEV);
+    puts("kmod ISA: administrator request, CM lookup, persisted Disable/Enable, worker completion PASS");
+}
 int main(void)
 {
     wait_expires_then_query(); wait_completes(); retry_coalesces(); conflict_is_busy(); cancel_queued();
     cancel_running(); caller_exit_leaves_request(); reused_slot_expires(); full_table(); validation_and_privilege();
     persistence(); edit_cases(); syscall_path();
+    isa_request();
     puts("kmod_request_test: PASS (kmod_request_call)");
     return 0;
 }

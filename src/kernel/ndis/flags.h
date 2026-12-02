@@ -79,6 +79,12 @@ struct ndis_flag_access {
      * Optional: without it these stores refuse. Must refuse when the CPU
      * would fault them at CPL3 (CR4.UMIP). */
     int (*system)(void *,unsigned which,bool operand16,uint8_t out[6]);
+    /* Stage an x87 store from this task's saved state, without importing
+     * the result yet. 2 means a prior unmasked #MF, 0 an invalid form.
+     * commit cannot fail; it runs only after the entire PE write succeeds. */
+    int (*x87)(void *,unsigned opcode,unsigned modrm,bool operand16,const struct trap_frame *,
+               uint32_t address,uint8_t state[108],uint8_t data[108]);
+    void (*x87_commit)(void *,const uint8_t state[108]);
 };
 /* A failed emulation has no virtual-state change. Caller quarantines. */
 int ndis_flags_breakpoint(struct ndis_user_host *,struct trap_frame *,const struct ndis_flag_access *);

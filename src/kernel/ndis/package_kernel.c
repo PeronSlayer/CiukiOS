@@ -121,7 +121,7 @@ int ndis_package_admit(const char *path,const uint8_t hash[32],const struct pci_
     }
     if(!p && ndp_device_nonpci(&m->device)) for(unsigned i=0;i<ndis_isa_count();i++) {
         const struct ndis_isa_device *d=ndis_isa_get(i);uint32_t key[8];
-        if(d && ndis_isa_device_key(&d->id,key) && !memcmp(key,&m->device,sizeof(m->device)) &&
+        if(d && system_admit(CIUKI_ISA_DEVICE_BASE+i,m->service) && ndis_isa_device_key(&d->id,key) && !memcmp(key,&m->device,sizeof(m->device)) &&
            ndis_isa_id_rank(&d->id,m->hardware_id)) { present=1;break; }
     }
     if(present && ndp_verify(m,&m->device,read_package,r) && catalog_idle(r,false)) ok=1;

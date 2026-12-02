@@ -2532,7 +2532,7 @@ static void r25_stop(void *c,const char *why,uint32_t routine) { (void)c;ndis_ho
 static unsigned r30_bus_blocks;
 static void *r30_bus_alloc(void *c,unsigned n) { (void)c;r30_bus_blocks++;return calloc(1,n); }
 static void r30_bus_free(void *c,void *p,unsigned n) { (void)c;(void)n;assert(p);r30_bus_blocks--;free(p); }
-static const struct ndis_bus_ops r25_ops={0,r25_call,r25_result,r25_live,r25_stop,r30_bus_alloc,r30_bus_free};
+static const struct ndis_bus_ops r25_ops={0,r25_call,r25_result,r25_live,r25_stop,r30_bus_alloc,r30_bus_free,0};
 static void r25_complete(uint32_t irp,uint32_t status,uint32_t information)
 { uint32_t io[2]={status,information},call[4];assert(wr(0,irp+0x18,io,8) && r22_loop(OP_IRP_COMPLETE,2,irp,0,call)==0); }
 static uint32_t r25_multi(const char *a,const char *b)

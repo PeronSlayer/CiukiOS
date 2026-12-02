@@ -348,6 +348,7 @@ int kmod_elf_validate(const struct kmod_elf *elf, const struct kmod_validate_ctx
 /* A device a binding is for. */
 #define KMOD_DEVICE_PCI    1u
 #define KMOD_DEVICE_ISAPNP 2u
+#define KMOD_DEVICE_CM     3u /* enumerator-backed NDIS node, not a PCI BDF */
 struct kmod_device {
     uint32_t kind;
     uint8_t bus, dev, fn, reserved;

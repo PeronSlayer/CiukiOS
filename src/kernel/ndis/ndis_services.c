@@ -961,6 +961,7 @@ static uint32_t binding_service(struct ndis_services *s,uint32_t op,const uint32
     case NDIS_OP_NdisCloseAdapter:return ndis_bind_close_adapter(e,a[0],a[1]);
     case NDIS_OP_NdisCompleteBindAdapter:return ndis_bind_complete_bind(e,a[0],a[1],a[2]);
     case NDIS_OP_NdisCompleteUnbindAdapter:return ndis_bind_complete_unbind(e,a[0],a[1]);
+    case NDIS_OP_NdisCompletePnPEvent:return ndis_bind_complete_pnp(e,a[0],a[1],a[2]);
     case NDIS_OP_NdisRequest:(void)ndis_bind_request_service(e,a[0],a[1],a[2]);return 0;
     case NDIS_OP_NdisReset:(void)ndis_bind_reset_service(e,a[0],a[1]);return 0;
     case NDIS_OP_CiukiOpenRequest:return ndis_bind_request_service(e,0,a[0],a[1]);
@@ -1159,7 +1160,8 @@ static uint32_t service_call(struct ndis_services *s,uint32_t op,uint32_t argume
     _Static_assert(sizeof(a)/4>=11,"NdisOpenAdapter takes eleven arguments");
     if(specs[op].argc>sizeof(a)/4) return fault(s,"ndis-service-arguments");
     if(specs[op].argc && !rd(s,arguments,a,specs[op].argc*4)) return NDIS_FAILURE;
-    if(op>=NDIS_OP_NdisRegisterProtocol && op<=NDIS_OP_CiukiOpenRequest) return binding_service(s,op,a);
+    if((op>=NDIS_OP_NdisRegisterProtocol && op<=NDIS_OP_CiukiOpenRequest) || op==NDIS_OP_NdisCompletePnPEvent)
+        return binding_service(s,op,a);
     if(op>=NDIS_OP_NdisMRegisterDmaChannel && op<=NDIS_OP_NdisMReadDmaCounter) return system_dma(s,op,a);   /* round 32 (agent G) */
     if(op>=NDIS_OP_NdisIMSwitchToMiniport && op<=NDIS_OP_NdisIMQueueMiniportCallback) return im_context(s,op,a);
     struct ndis_miniport *m=s->miniport;struct ndis_nt_runtime *r=m->nt;uint8_t old=0;

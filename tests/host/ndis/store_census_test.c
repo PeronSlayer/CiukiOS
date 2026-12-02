@@ -239,7 +239,7 @@ static int probe_mem(void *c,uint32_t at,uint32_t n) { (void)c;return ndis_flags
 static int system_value(void *c,unsigned which,bool operand16,uint8_t out[6])
 { (void)c;(void)operand16;static const uint8_t v[5][6]={{0x28,0},{0x30,0},{0xff,0x07,0,0x10,0,0xc0},{0xff,0x07,0,0x20,0,0xc0},{0x3b,0x80}};
   if(which>4) return 0;memcpy(out,v[which],6);return 1; }
-static struct ndis_flag_access access={0,read_mem,write_mem,probe_mem,0,system_value};
+static struct ndis_flag_access access={0,read_mem,write_mem,probe_mem,0,system_value,0,0};
 static void model_setup(void)
 {
     memset(memory,0x5a,sizeof(memory));memset(memory,0x90,128);memset(&model_table,0,sizeof(model_table));

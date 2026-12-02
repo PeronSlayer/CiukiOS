@@ -3470,7 +3470,8 @@ Round 34 implementation boundary:
   by an ADD encoding rather than data; a relocated one-character sequence
   must not hide an instruction from patching.
 
-Still absent in this implementation: the write side of the Resources tab,
+At the Round 34 part-1 boundary, the following remained (the continuation
+below records the subsequent changes): the write side of the Resources tab,
 forced-configuration SYSTEM persistence and automatic-settings UI, the
 non-PCI Device Manager control/update and Add New Hardware application
 wiring, general multi-range ISA PnP activation (the existing enumerator's
@@ -3478,3 +3479,52 @@ single I/O/IRQ/DMA tuple is used and other tuples return an explicit activation
 error), PnP BIOS calls, IrDA medium/runtime integration for `smcirda.sys`, the
 NDIS 3.0 full-MAC engine/Windows 9x services, x87 mediated stores, and companion
 transaction destination-file effects. No new hardware success is claimed.
+
+### Round 34 continuation: protocol removal and x87 store transactions
+
+The protocol upper edge now receives `NetEventQueryRemoveDevice` before the
+lower device stack receives QUERY_REMOVE, and `NetEventCancelRemoveDevice`
+when removal is cancelled. Each open retains its event and callback reference
+until the handler returns and, if pended, `NdisCompletePnPEvent` arrives.
+Completion inside the handler is supported. A protocol failure vetoes this
+orderly removal; the cancellation pass still reaches the queried protocol.
+NDIS 3 protocols without a PnP handler are skipped. The existing dispatch
+watchdog contains a callback which never returns; a returned pending event has
+no invented completion deadline. The bus IRP and its existing order resume
+after the protocol pass. Sources: Microsoft's
+[NDIS 5.1 NET_PNP_EVENT](https://learn.microsoft.com/en-us/previous-versions/windows/hardware/network/ff559141(v=vs.85)),
+[Removing a NIC](https://learn.microsoft.com/en-us/windows-hardware/drivers/network/removing-a-nic),
+and [ReactOS NdisCompletePnPEvent](https://doxygen.reactos.org/de/d01/network_2ndis_2ndis_2miniport_8c_source.html)
+(the completion continues the bound-protocol pass).
+
+The x87 store emulator stages FST/FSTP, FIST/FISTP, FBSTP, FNSTCW/FNSTSW,
+FNSTENV/FNSAVE in either protected-mode environment format. FISTTP is served
+only when CPUID reports SSE3. The processor evaluates the original task's
+108-byte saved state and control word in `arch/x87_store.asm`, preserving the
+caller's hardware FPU. No waiting instruction follows the foreign operation:
+an exception newly raised by it stays pending in the staged state. Existing
+pending exceptions on waiting forms dispatch #MF at the original EIP; FN
+control forms remain nonwaiting. FIP/FCS/FOP/FDP/FDS refer to the foreign
+instruction and operand, while control/environment stores preserve the
+previous pointers. A complete PE write and flag-site check precede the
+x87-only state import, which preserves the task's MXCSR/XMM area. A refused
+write changes neither destination, registers nor saved x87 state. The build's
+FPU audit admits only the exact opcodes of this assembly boundary's labels.
+
+Primary source: [Intel SDM Vol. 2A](https://www.intel.la/content/dam/www/public/us/en/documents/manuals/64-ia-32-architectures-software-developer-vol-2a-manual.pdf),
+FST/FSTP, FIST/FISTP/FISTTP, FBSTP, FSTCW/FNSTCW, FSTSW/FNSTSW,
+FSTENV/FNSTENV, FSAVE/FNSAVE; Vol. 1 chapter 8 describes the saved state,
+rounding and deferred exception model. Host CPU tests exercise rounding,
+stack pops, pointers, both environment sizes, pending/unmasked exceptions
+and atomic refusal; this is not original-driver runtime evidence.
+
+ISA Device Manager records now include the manifest's full non-PCI key,
+including devices with no installed driver. INF previews use the enumerator
+ID lists and the non-PCI importer. Enable/Disable is routed through the kmod
+worker using a CM device key, with the existing administrator check and
+HWPROF persistence; the non-PCI package admission also respects that profile.
+ISA DelService with STOPSERVICE now resolves the complete enumerator key and
+runs the same halt/unload/fence path as PCI. A control transition refuses the
+stop, and an absent or already stopped service reports not active. The
+Resources write UI, general firmware activation and IrDA/full-MAC
+runtime paths remain distinct work, not implied by these controls.
