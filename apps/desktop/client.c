@@ -3413,6 +3413,8 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
              ((!strcmp(p.title,"printers") || !strcmp(p.title,"schedtask")) && !p.argument[0]) ||
              /* fx-bc-fm1: Tools > Find > People... */
              (!strcmp(p.title,"files") && !strcmp(p.argument,"people:")) ||
+             /* fx-deskprops: Find Target opens a folder with one absolute target selected. */
+             (!strcmp(p.title,"files") && !strncmp(p.argument,"--select=/",10)) ||
              desk_files_network_launch(p.title,p.argument));
         /* fx-sshfix L6: the Terminal's START of a file opens it as a
          * double-click does (cmd.exe's start uses ShellExecute), the same

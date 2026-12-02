@@ -5038,3 +5038,13 @@ msgid "Cancelled; %u item(s) extracted"
 msgid_plural "Cancelled; %u item(s) extracted"
 msgstr[0] "Annullato; estratto %u elemento"
 msgstr[1] "Annullato; estratti %u elementi"
+
+# fx-deskprops: Find Target keeps the shortcut sheet below the error.
+msgid "Cannot find the target: %s"
+msgstr "Impossibile trovare la destinazione: %s"
+
+msgid "Cannot open the target folder: %s"
+msgstr "Impossibile aprire la cartella di destinazione: %s"
+
+msgid "The item '%s' that this shortcut refers to has been changed or moved."
+msgstr "L'elemento '%s' a cui si riferisce questo collegamento è stato modificato o spostato."

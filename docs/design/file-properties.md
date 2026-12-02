@@ -202,3 +202,42 @@ persistence location for the shell objects described by Microsoft's
 [Shell Links](https://learn.microsoft.com/en-us/windows/win32/shell/links),
 not a new PIF or link format. Existing native and installed Start-menu link
 paths retain their physical source identity.
+
+
+## fx-deskprops: desktop sheets and resident Find Target
+
+Research before implementation: the local Windows 98 Resource Kit
+`wrkappg_1.htm` (ALT+ENTER) and `wrkc27_3.htm` (MS-DOS-based Programs)
+direct Properties to the selected object's sheet. Microsoft's
+[Property Sheets](https://learn.microsoft.com/en-us/windows/win32/controls/property-sheets)
+defines that sheet as a dialog, not a folder-open operation.
+[IShellLink::GetPath](https://learn.microsoft.com/en-us/windows/win32/api/shobjidl_core/nf-shobjidl_core-ishelllinka-getpath)
+retrieves the target separately from arguments; a raw target need not exist.
+[IShellLink::Resolve](https://learn.microsoft.com/en-us/windows/win32/api/shobjidl_core/nf-shobjidl_core-ishelllinka-resolve)
+distinguishes finding the target from simply reading its stored path.
+[SHOpenFolderAndSelectItems](https://learn.microsoft.com/en-us/windows/win32/api/shlobj_core/nf-shlobj_core-shopenfolderandselectitems)
+documents opening the parent and selecting the object; that API is XP-era,
+so it is a description of the outcome, not a Windows 98 API dependency.
+Wine 10.0's upstream [shelllink.c](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/shell32/shelllink.c)
+provides the independent IShellLink/target-resolution reference.
+ReactOS's upstream [CShellLink::OnCommand, IDC_SHORTCUT_FIND](https://github.com/reactos/reactos/blob/master/dll/win32/shell32/CShellLink.cpp)
+calls folder-and-selection opening directly; its DoOpenFileLocation route
+uses Explorer's `/select` argument. These are implementation references,
+not evidence for the exact Windows 98 error text. No upstream code is imported.
+
+Repository comparison: desktop resident admission already excludes
+`--properties=`, `--find-target=`, Find and Recycle Bin policy requests.
+Files nevertheless creates a normal folder window for standalone sheets.
+Its Find Target callback sends `files --select=<absolute target>` but the
+desktop's Files-client allowlist omits that request. DOS property page
+switches also reuse controls, so Find Target must read the stored draft
+unless the Shortcut page is actually active.
+
+Use the existing detached-owner mechanism for standalone Properties:
+only the owned sheet is visible and listed, and its process exits after
+the sheet and any child error close. Keep folder requests on the resident
+route and special requests on their existing independent route. Admit only
+Files' absolute `--select=/...` request. Check target existence on the
+existing Files worker before requesting the new window; errors retain the
+sheet and its draft. No shortcut repair, deletion or program execution is
+implied by Find Target.
