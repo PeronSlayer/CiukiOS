@@ -13,8 +13,9 @@
 static pthread_mutex_t gate=PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t changed=PTHREAD_COND_INITIALIZER;
 static int block_write,writing,released,failure;
-static unsigned sync_calls,frame_writes,geometry_decodes;
+static unsigned sync_calls,frame_writes,geometry_decodes,memory_reads;
 static void geometry_stage(const char *name) { if (!strcmp(name,"wallpaper_decoded")) geometry_decodes++; }
+static void persistence_stage(const char *name) { if (!strcmp(name,"wallpaper_memory_read")) memory_reads++; }
 static size_t largest;
 void *__real_malloc(size_t);
 void *__wrap_malloc(size_t n)
@@ -49,6 +50,30 @@ static uint32_t *take(struct desk_wall_worker *w,unsigned serial,int want_hit)
         assert(ns()-begin<5000000000ull); struct timespec pause={0,1000000}; nanosleep(&pause,NULL);
     }
     assert(!error && pixels && hit==want_hit); return pixels;
+}
+static void wait_idle(struct desk_wall_worker *w)
+{
+    uint64_t begin=ns();
+    while (desk_wall_worker_busy(w)) {
+        assert(ns()-begin<5000000000ull); struct timespec pause={0,1000000}; nanosleep(&pause,NULL);
+    }
+}
+static void max_jpeg(const char *path)
+{
+    FILE *f=fopen(path,"rb"); assert(f); assert(!fseek(f,0,SEEK_END)); long size=ftell(f); rewind(f);
+    assert(size>0 && size<DESK_IMAGE_FILE_MAX);
+    uint8_t *data=malloc(size); assert(data && fread(data,1,size,f)==(size_t)size); fclose(f);
+    struct desk_image image={0};
+    assert(!desk_image_decode_wallpaper(data,size,1024,712,CFG_WALL_FILL,&image));
+    /* Full output proves the existing stb path ran after private IJG cleanup.
+     * 4:4:4 coefficient arrays alone consume the entire private 96 MiB cap. */
+    assert(image.width==4096 && image.height==4096);
+    uint32_t colour=image.pixels[0];
+    assert(colour>>24==255 && abs((int)((colour>>16)&255)-73)<=3 &&
+           abs((int)((colour>>8)&255)-101)<=3 && abs((int)(colour&255)-149)<=3);
+    for (size_t i=0;i<4096u*4096u;i++) assert(image.pixels[i]==colour);
+    desk_image_free(&image); free(data);
+    puts("PASS 4096x4096 progressive 4:4:4 JPEG falls back after private resource-limit cleanup");
 }
 static void decode(const char *path)
 {
@@ -99,6 +124,27 @@ static void png_reference(const char *path)
 int main(int argc,char **argv)
 {
     assert(argc>=3);
+    if (!strcmp(argv[1],"eviction")) {
+        struct desk_wall_request r={.width=256,.height=256,.colour=0x2b4a63,.mode=CFG_WALL_FILL};
+        strcpy(r.path,"none");
+        char name[DESK_WALL_NAME_MAX],file[1024]; desk_wall_cache_name(name,&r,0,0);
+        snprintf(file,sizeof(file),"%s/%s",argv[2],name);
+        struct desk_wall_worker w; assert(!desk_wall_worker_start(&w,argv[2],NULL));
+        unsigned serial=desk_wall_worker_submit(&w,&r); uint32_t *expected=take(&w,serial,0); wait_idle(&w);
+        /* These frames exceed the memory-cache budget but still enter the
+         * three-entry disk journal, evicting the smaller retained frame. */
+        struct desk_wall_request large=r; large.width=2048; large.height=1280;
+        for (unsigned i=0;i<3;i++) {
+            large.colour++;
+            serial=desk_wall_worker_submit(&w,&large); free(take(&w,serial,0)); wait_idle(&w);
+        }
+        struct stat s; assert(stat(file,&s) && errno==ENOENT);
+        serial=desk_wall_worker_submit(&w,&r); free(take(&w,serial,1)); wait_idle(&w);
+        uint32_t *preloaded=NULL; assert(!desk_wall_preload(&r,argv[2],&preloaded,NULL));
+        assert(!memcmp(expected,preloaded,256u*256u*4)); free(expected); free(preloaded);
+        desk_wall_worker_stop(&w);
+        puts("PASS disk eviction marks a retained memory frame dirty for republication and persistence"); return 0;
+    }
     if (!strcmp(argv[1],"geometry")) {
         struct desk_wall_request r={.width=1024,.height=768,.top=250,.bottom=250,.mode=CFG_WALL_FILL};
         assert(strlen(argv[2])<sizeof(r.path)); strcpy(r.path,argv[2]);
@@ -123,6 +169,14 @@ int main(int argc,char **argv)
         puts("PASS persistent profile cache location; profile-less and machine-settings profiles never write machine frames"); return 0;
     }
     if (!strcmp(argv[1],"png-reference")) { png_reference(argv[2]); return 0; }
+    if (!strcmp(argv[1],"png-invalid")) {
+        FILE *f=fopen(argv[2],"rb"); assert(f); assert(!fseek(f,0,SEEK_END)); long size=ftell(f); rewind(f);
+        uint8_t *data=malloc(size); assert(data && fread(data,1,size,f)==(size_t)size); fclose(f);
+        struct desk_image image={0};
+        assert(desk_image_decode_wallpaper(data,size,32,20,CFG_WALL_FILL,&image) && !image.pixels);
+        free(data); puts("PASS malformed PNG rejected despite trailing-padding tolerance"); return 0;
+    }
+    if (!strcmp(argv[1],"max-jpeg")) { max_jpeg(argv[2]); return 0; }
     if (!strcmp(argv[1],"decode")) { decode(argv[2]); return 0; }
     assert(argc==4 || argc==5);
     struct desk_wall_request r={.width=1024,.height=768,.top=24,.bottom=32,.colour=0x2b4a63,.mode=CFG_WALL_FILL};
@@ -137,17 +191,27 @@ int main(int argc,char **argv)
     }
     if (argc==5) failure=atoi(argv[4]);
     block_write=1;
-    struct desk_wall_worker w; assert(!desk_wall_worker_start(&w,argv[3],NULL));
+    struct desk_wall_worker w; assert(!desk_wall_worker_start(&w,argv[3],persistence_stage));
     uint64_t start=ns(); unsigned serial=desk_wall_worker_submit(&w,&r);
     pixels=take(&w,serial,0); free(pixels);
     /* Persistence can be indefinitely stalled and the completed wallpaper
      * is already collectible. A new UI request can still enter the mailbox. */
     pthread_mutex_lock(&gate); while (!writing) pthread_cond_wait(&changed,&gate);
     assert(!pthread_mutex_trylock(&w.lock)); pthread_mutex_unlock(&w.lock);
+    assert(desk_wall_worker_busy(&w)); /* shutdown must still wait; no pending request */
     assert(ns()-start<2000000000ull);
-    serial=desk_wall_worker_submit(&w,&r);
+    unsigned queued=0;
+    if (strcmp(argv[1],"recover")) { queued=desk_wall_worker_submit(&w,&r); assert(queued); }
     released=1; pthread_cond_broadcast(&changed); pthread_mutex_unlock(&gate);
+    wait_idle(&w);
+    if (!strcmp(argv[1],"recover")) {
+        assert(failure);
+        failure=0; /* storage recovers; the same frame remains in memory */
+    }
+    serial=queued ? queued : desk_wall_worker_submit(&w,&r);
     pixels=take(&w,serial,1); free(pixels);
+    wait_idle(&w);
+    assert(memory_reads==1);
     desk_wall_worker_stop(&w);
     char file[1024]; snprintf(file,sizeof(file),"%s/%s",argv[3],name);
     struct stat s;
@@ -155,6 +219,6 @@ int main(int argc,char **argv)
     else assert(!stat(file,&s) && s.st_size==3145728);
     snprintf(file,sizeof(file),"%s/%s.new",argv[3],name);
     assert(stat(file,&s) && errno==ENOENT);
-    puts("PASS publication before persistence, responsive mailbox, synced frame, write/sync/rename failures optional");
+    puts("PASS collectible frame with shutdown waiting; barrier clears after persistence, memory-hit retry and sync");
     return 0;
 }

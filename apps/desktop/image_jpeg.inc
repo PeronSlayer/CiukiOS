@@ -239,11 +239,15 @@ void jpeg_open_backing_store(j_common_ptr cinfo,backing_store_ptr info,long byte
 void jinit_arith_decoder(j_decompress_ptr cinfo) { ERREXIT(cinfo,JERR_NOT_COMPILED); }
 static int wall_jpeg_decode(const uint8_t *data,size_t size,uint32_t target_w,uint32_t target_h,struct desk_image *out)
 {
-    struct wall_jpeg *j=calloc(1,sizeof(*j)); if (!j) return -1;
+    struct wall_jpeg *j=calloc(1,sizeof(*j)); if (!j) return -2;
     j->error.error_exit=wall_jpeg_error; j->error.emit_message=wall_jpeg_message; j->error.reset_error_mgr=wall_jpeg_reset;
     j->decoder.err=&j->error;
     if (__builtin_setjmp(j->jump)) {
-        jpeg_destroy_decompress(&j->decoder); free(j->row); free(j->pixels); free(j); return -1;
+        /* Progressive coefficient storage is independent of reduced IDCT.
+         * Release the capped decoder before retrying with the existing stb
+         * path; malformed streams must still fail rather than fall through. */
+        int result=j->error.msg_code==JERR_OUT_OF_MEMORY || j->error.msg_code==JERR_NO_BACKING_STORE ? -2 : -1;
+        jpeg_destroy_decompress(&j->decoder); free(j->row); free(j->pixels); free(j); return result;
     }
     jpeg_create_decompress(&j->decoder);
     j->source.init_source=wall_jpeg_noop; j->source.fill_input_buffer=wall_jpeg_eof;

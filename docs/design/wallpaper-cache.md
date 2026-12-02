@@ -103,3 +103,33 @@ solid desktop and input must appear before background decoding completes.
 Do not claim a few-tens-of-ms 3 MiB T23 read until it is measured; that depends
 on actual storage throughput. Keep private source paths and trial captures
 outside tracked documentation.
+
+## Integrated review corrections (fx-u13wallcache)
+
+Research before the corrections confirmed the following decisions against the
+integrated implementation. The Resource Kit chapter 6 and Microsoft wallpaper
+API cited above still establish the source/background model; they do not prove
+a particular Windows 98 SE cache filename or native durability measurements.
+
+- Keep `busy` set until persistence and journal promotion finish. Publishing a
+  frame and notifying its consumer remain independent of this shutdown barrier.
+- Track confirmed persistence separately from memory availability. A decoded
+  frame starts dirty, a successful disk read starts clean, and only a successful
+  atomic write makes a dirty frame clean. Retry dirty memory hits after
+  publication; disk eviction also invalidates their persistence confirmation.
+- The [upstream IJG API manual, Memory usage and Error handling](https://raw.githubusercontent.com/libjpeg-turbo/libjpeg-turbo/main/doc/libjpeg.txt)
+  describes full-image progressive coefficients (six bytes per pixel for 4:4:4)
+  and destruction after fatal errors. Local `jdcoefct.c` requests these arrays
+  regardless of reduced IDCT. Keep the 96 MiB private cap, destroy the private
+  decoder after resource errors, then allow the existing stb fallback. Malformed
+  input errors remain failures. No memory limit increase is qualified here.
+- [PNG section 11.2.3](https://www.w3.org/TR/png/#11IDAT) recommends ignoring
+  unused trailing IDAT bytes. Local streaming inflate rejected those bytes.
+  Accept padding after a complete, checksum-validated stream and exactly the
+  expected rows, including consecutive IDAT chunks, while checking every chunk
+  CRC and retaining consecutive-IDAT ordering and excess-output rejection.
+
+The focused regressions reproduce the original JPEG, padding and early-busy
+failures before correction. Final commands, results and remaining native checks
+are recorded in `build/codex/u13wallcache-report.md`; the lead owns the package's
+Italian development-diary entry.

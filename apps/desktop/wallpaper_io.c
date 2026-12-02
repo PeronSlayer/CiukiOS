@@ -22,7 +22,7 @@
  * Larger requests still render, but are not retained in these caches. */
 #define WALL_FRAME_BYTES (9u * 1024u * 1024u)
 #define WALL_SOURCE_BYTES (8u * 1024u * 1024u)
-struct wall_frame { char key[DESK_WALL_NAME_MAX]; uint32_t *pixels; size_t bytes; unsigned used; };
+struct wall_frame { char key[DESK_WALL_NAME_MAX]; uint32_t *pixels; size_t bytes; unsigned used; int persisted; };
 struct desk_wall_memory {
     struct wall_frame frames[3];
     size_t bytes; unsigned clock;
@@ -42,7 +42,7 @@ static struct wall_frame *oldest_frame(struct desk_wall_memory *m)
     for (unsigned i=0;i<3;i++) if (m->frames[i].pixels && (!old || m->frames[i].used<old->used)) old=&m->frames[i];
     return old;
 }
-static void memory_store(struct desk_wall_memory *m,const char *key,const uint32_t *pixels,size_t bytes)
+static void memory_store(struct desk_wall_memory *m,const char *key,const uint32_t *pixels,size_t bytes,int persisted)
 {
     if (!m || bytes>WALL_FRAME_BYTES) return;
     while (m->bytes>WALL_FRAME_BYTES-bytes) {
@@ -53,7 +53,12 @@ static void memory_store(struct desk_wall_memory *m,const char *key,const uint32
     if (!slot) { slot=oldest_frame(m); m->bytes-=slot->bytes; free(slot->pixels); memset(slot,0,sizeof(*slot)); }
     uint32_t *copy=malloc(bytes); if (!copy) return;
     memcpy(copy,pixels,bytes); strcpy(slot->key,key); slot->pixels=copy; slot->bytes=bytes;
-    slot->used=++m->clock; m->bytes+=bytes;
+    slot->used=++m->clock; slot->persisted=persisted; m->bytes+=bytes;
+}
+static void memory_persisted(struct desk_wall_memory *m,const char *key,int persisted)
+{
+    if (m) for (unsigned i=0;i<3;i++)
+        if (m->frames[i].pixels && !strcmp(m->frames[i].key,key)) m->frames[i].persisted=persisted;
 }
 static void memory_free(struct desk_wall_memory *m)
 {
@@ -198,7 +203,7 @@ static int write_atomic(const char *path, const void *data, size_t bytes)
 }
 /* Persist a tiny use-order journal: cache hits are promoted as well as writes.
  * The five build seeds are trimmed on first use. Ignore unrelated files. */
-static void cache_promote(const char *dir, const char *name)
+static void cache_promote(const char *dir, const char *name,struct desk_wall_memory *memory)
 {
     char path[512], keep[3][DESK_WALL_NAME_MAX]={{0}};
     if (join_path(path,sizeof(path),dir,"recent")) return;
@@ -225,7 +230,9 @@ static void cache_promote(const char *dir, const char *name)
     if (!write_atomic(path,journal,n)) while ((e=readdir(d))) {
         if (!raw_name(e->d_name)) continue;
         unsigned i=0; while (i<count && strcmp(keep[i],e->d_name)) i++;
-        if (i==count && !join_path(path,sizeof(path),dir,e->d_name)) unlink(path);
+        if (i==count && !join_path(path,sizeof(path),dir,e->d_name)) {
+            if (!unlink(path) || errno==ENOENT) memory_persisted(memory,e->d_name,0);
+        }
     }
     closedir(d);
 }
@@ -248,9 +255,9 @@ static int read_frame(const char *path, uint32_t *pixels, size_t bytes,struct de
     wall_activity(w,"cache-close"); close(fd); return error ? error : done==bytes ? 0 : EIO;
 }
 static int wall_prepare(const struct desk_wall_request *r, const char *dir, uint32_t **out, int *hit,
-                        void (*stage)(const char *),struct desk_wall_memory *memory,struct desk_wall_worker *w)
+                        void (*stage)(const char *),struct desk_wall_memory *memory,struct desk_wall_worker *w,int *persisted)
 {
-    *out=NULL; *hit=0;
+    *out=NULL; *hit=0; *persisted=0;
     if (!r->width || !r->height || r->width>2048 || r->height>2048 || r->mode<0 || r->mode>=CFG_WALL_MODES || r->pattern<0 || r->pattern>=DESK_WALL_PATTERNS) return EINVAL;
     int file=r->path[0]=='/';
     if (!file && strcmp(r->path,"none") && strcmp(r->path,"ciuki") && strncmp(r->path,"builtin:",8)) return EINVAL;
@@ -269,16 +276,17 @@ static int wall_prepare(const struct desk_wall_request *r, const char *dir, uint
         struct wall_frame *f=&memory->frames[i];
         if (f->pixels && f->bytes==bytes && !strcmp(f->key,name)) {
             memcpy(pixels,f->pixels,bytes); f->used=++memory->clock;
-            *out=pixels; *hit=1; if (stage) stage("wallpaper_memory_read"); return 0;
+            *out=pixels; *hit=1; *persisted=f->persisted;
+            if (stage) stage("wallpaper_memory_read"); return 0;
         }
     }
     int cache_error=dir ? join_path(path,sizeof(path),dir,name) : ENOENT;
     if (dir && !cache_error) cache_error=read_frame(path,pixels,bytes,w);
     if (dir && !cache_error) {
-        *out=pixels; *hit=1;
+        *out=pixels; *hit=1; *persisted=1;
         if (stage) stage("wallpaper_cache_read");
-        wall_activity(w,"memory-store"); memory_store(memory,name,pixels,bytes);
-        if (!w) cache_promote(dir,name);
+        wall_activity(w,"memory-store"); memory_store(memory,name,pixels,bytes,1);
+        if (!w) cache_promote(dir,name,memory);
         return 0;
     }
     if (dir) cache_record("read-miss",name,cache_error);
@@ -325,13 +333,13 @@ static int wall_prepare(const struct desk_wall_request *r, const char *dir, uint
     if (error) { free(pixels); return error; }
     *out=pixels;
     wall_activity(w,"memory-store");
-    memory_store(memory,name,pixels,bytes);
+    memory_store(memory,name,pixels,bytes,0);
     if (!w && dir) {
         int e=make_directory(dir);
         if (!e) e=join_path(path,sizeof(path),dir,name);
         if (!e) e=write_atomic(path,pixels,bytes);
         cache_record("write",name,e);
-        if (!e) cache_promote(dir,name);
+        if (!e) { memory_persisted(memory,name,1); cache_promote(dir,name,memory); }
     }
     return 0;
 }
@@ -377,7 +385,7 @@ int desk_wall_preload(const struct desk_wall_request *r, const char *dir, uint32
     return 0;
 }
 int desk_wall_prepare(const struct desk_wall_request *r, const char *dir, uint32_t **out, int *hit, void (*stage)(const char *))
-{ return wall_prepare(r,dir,out,hit,stage,NULL,NULL); }
+{ int persisted; return wall_prepare(r,dir,out,hit,stage,NULL,NULL,&persisted); }
 static void *wall_worker(void *arg)
 {
     desk_worker_role("wallpaper");
@@ -390,17 +398,17 @@ static void *wall_worker(void *arg)
         if (w->stopping) break;
         struct desk_wall_request r=w->request; unsigned serial=w->serial;
         w->pending=0; w->busy=1; pthread_mutex_unlock(&w->lock);
-        uint32_t *pixels; int hit;
+        uint32_t *pixels; int hit,persisted;
         struct timespec begin,end; clock_gettime(CLOCK_MONOTONIC,&begin);
-        int error=wall_prepare(&r,w->cache_dir,&pixels,&hit,w->stage,w->memory,w);
+        int error=wall_prepare(&r,w->cache_dir,&pixels,&hit,w->stage,w->memory,w,&persisted);
         clock_gettime(CLOCK_MONOTONIC,&end);
         /* The UI may free its frame as soon as notified. Retain a separate
          * bounded copy for persistence, then do every write after publication. */
         size_t bytes=(size_t)r.width*r.height*4;
-        uint32_t *save=!error && !hit && w->cache_dir ? malloc(bytes) : NULL;
+        uint32_t *save=!error && !persisted && w->cache_dir ? malloc(bytes) : NULL;
         if (save) memcpy(save,pixels,bytes);
         int published=0;
-        wall_activity(w,"publish-lock"); pthread_mutex_lock(&w->lock); w->busy=0;
+        wall_activity(w,"publish-lock"); pthread_mutex_lock(&w->lock);
         uint32_t *old=w->pixels;
         w->pixels=NULL;
         if (!w->stopping && serial==w->serial) {
@@ -423,11 +431,15 @@ static void *wall_worker(void *arg)
                 if (!e) e=join_path(path,sizeof(path),w->cache_dir,name);
                 if (!e) e=write_atomic(path,save,bytes);
                 cache_record("write",name,e);
-            } else if (!hit) { e=ENOMEM; cache_record("write",name,e); }
-            if (!e) cache_promote(w->cache_dir,name);
+                if (!e) memory_persisted(w->memory,name,1);
+            } else if (!persisted) { e=ENOMEM; cache_record("write",name,e); }
+            if (!e) cache_promote(w->cache_dir,name,w->memory);
         }
         free(save);
         wall_activity(w,"mailbox-lock"); pthread_mutex_lock(&w->lock);
+        /* Frame collection is independent; shutdown waits through every write,
+         * sync, rename and journal operation, including optional failures. */
+        w->busy=0;
     }
     pthread_mutex_unlock(&w->lock); return NULL;
 }

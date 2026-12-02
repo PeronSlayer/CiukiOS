@@ -77,6 +77,14 @@ class WallcacheTests(unittest.TestCase):
             with self.subTest(source=source):
                 self.run_fixture("decode", self.folder / source)
 
+    def test_maximum_progressive_444_jpeg(self):
+        source = self.folder / "maximum-progressive-444.jpg"
+        with Image.new("RGB", (4096, 4096), (73, 101, 149)) as image:
+            image.save(source, progressive=True, subsampling=0)
+        self.assertLess(source.stat().st_size, 24 * 1024 * 1024)
+        print(f"MAXIMUM progressive 4:4:4 JPEG encoded_bytes={source.stat().st_size}")
+        self.run_fixture("max-jpeg", source)
+
     def test_fresh_process_and_fat_remount(self):
         self.assertTrue(all(shutil.which(n) for n in ("mkfs.fat", "mcopy")), "FAT fixture tools required")
         with tempfile.TemporaryDirectory(dir=self.folder) as temp:
@@ -165,6 +173,40 @@ class WallcacheTests(unittest.TestCase):
         image.save(source)
         self.run_fixture("geometry", source)
 
+    def test_png_trailing_idat_padding_and_integrity(self):
+        def chunk(kind, data):
+            return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+        width, height = 130, 94
+        header = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+        rows = b"".join(b"\0" + bytes((x + y) % 256 for x in range(width * 3)) for y in range(height))
+        compressed = zlib.compress(rows)
+        padding = b"\0\xffpadding\0"
+        end = chunk(b"IEND", b"")
+        valid = (
+            chunk(b"IDAT", compressed + padding),
+            chunk(b"IDAT", compressed + padding[:2]) + chunk(b"IDAT", padding[2:]),
+            chunk(b"IDAT", compressed[:-2]) + chunk(b"IDAT", compressed[-2:]) +
+            chunk(b"IDAT", b"") + chunk(b"IDAT", padding),
+        )
+        invalid = (
+            valid[1][:-1] + bytes([valid[1][-1] ^ 1]),  # padding-chunk CRC
+            chunk(b"IDAT", compressed) + chunk(b"tEXt", b"key\0value") + chunk(b"IDAT", padding),
+            chunk(b"IDAT", compressed[:-1] + bytes([compressed[-1] ^ 1]) + padding),  # Adler32
+            chunk(b"IDAT", compressed[:-2]),  # incomplete zlib trailer
+            chunk(b"IDAT", zlib.compress(rows[:-1]) + padding),  # incomplete row
+            chunk(b"IDAT", zlib.compress(rows + b"\0") + padding),  # excess expanded data
+        )
+        path = self.folder / "padded.png"
+        for i, body in enumerate(valid):
+            with self.subTest(valid=i):
+                path.write_bytes(header + body + end)
+                self.run_fixture("png-reference", path)
+        for i, body in enumerate(invalid):
+            with self.subTest(invalid=i):
+                path.write_bytes(header + body + end)
+                self.run_fixture("png-invalid", path)
+
     def test_persistent_profile_location(self):
         self.run_fixture("profile", self.folder / "profile/Settings/desktop.cfg")
 
@@ -173,3 +215,16 @@ class WallcacheTests(unittest.TestCase):
             with self.subTest(fault=fault), tempfile.TemporaryDirectory(dir=self.folder) as temp:
                 result = self.run_fixture("boot1", self.source, Path(temp) / "cache", fault)
                 self.assertRegex(result.stderr, r"wallpaper-cache operation=write key=.* error=(28|5|13)")
+
+    def test_dirty_memory_hit_retries_after_storage_recovers(self):
+        for fault in (1, 2, 3, 4, 5):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory(dir=self.folder) as temp:
+                cache = Path(temp) / "cache"
+                result = self.run_fixture("recover", self.source, cache, fault)
+                self.assertRegex(result.stderr, r"wallpaper-cache operation=write key=.* error=(28|5|13)")
+                self.assertRegex(result.stderr, r"wallpaper-cache operation=write key=.* error=0")
+                self.run_fixture("boot2", self.source, cache)
+
+    def test_disk_eviction_invalidates_memory_persistence(self):
+        with tempfile.TemporaryDirectory(dir=self.folder) as temp:
+            self.run_fixture("eviction", Path(temp) / "cache")

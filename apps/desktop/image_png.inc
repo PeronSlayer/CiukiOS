@@ -94,7 +94,10 @@ static int wall_png_decode(const uint8_t *data,size_t size,uint32_t target_w,uin
                 trans_n=n; memcpy(trans,p,n);
             }
         } else if (!memcmp(kind,"IDAT",4)) {
-            if (idat_closed || (type==3 && !entries) || (ended && n)) goto done;
+            if (idat_closed || (type==3 && !entries)) goto done;
+            /* PNG 11.2.3: ignore unused compressed-input padding after the
+             * validated zlib stream, still checking each chunk's CRC/order. */
+            if (ended) { pos+=(size_t)n+12; continue; }
             saw_idat=1; z.next_in=(Bytef *)p; z.avail_in=n;
             do {
                 /* After the final row, permit only zlib's trailer. */
@@ -148,7 +151,7 @@ static int wall_png_decode(const uint8_t *data,size_t size,uint32_t target_w,uin
                     }
                     memcpy(prev,row+1,rowbytes); filled=0; y++;
                 }
-                if (status==Z_STREAM_END) { ended=1; if (z.avail_in || y!=sh || filled) goto done; break; }
+                if (status==Z_STREAM_END) { ended=1; if (y!=sh || filled) goto done; break; }
                 if (status!=Z_OK && status!=Z_BUF_ERROR) goto done;
                 if (before==z.avail_in && !got) { if (z.avail_in) goto done; break; }
             } while (z.avail_in || !z.avail_out);
