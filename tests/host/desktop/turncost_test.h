@@ -130,6 +130,31 @@ static void tc_policy(void)
     d.sh.gate = 0; assert(!desk_heartbeat_owed(&d));
     /* The Win32 poll's owed work without the Win32 adapter: none (weak). */
     assert(!desk_w32_poll_owed(&d));
+    /* No damage, traffic or external timer: a composed CDS lease must
+     * still wake on the frame phase until its animation finishes. */
+    d.v3_lease_state=1; d.v3_lease_composed=1;
+    d.damage.count=d.move_damage.count=d.present_damage.count=0; d.cursor_dirty=0;
+    d.animation.active=1; d.animation.started=base+2*ms; d.animation.duration=60*ms;
+    d.animation.client=-1;
+    d.animation.from=(struct desk_box){10,10,20,20}; d.animation.to=(struct desk_box){20,20,40,40};
+    d.next_frame_ns=base+8*ms; d.last_frame_ns=0;
+    uint64_t now=base;
+    for (unsigned frame=0;frame<8 && d.animation.active;frame++) {
+        uint64_t wait=desktop_pause_ns(&d,now,0,UINT64_MAX);
+        assert(wait>0 && wait<=DESK_FRAME_NS && now+wait==d.next_frame_ns);
+        now+=wait; d.now_ns=now; desk_animation_tick(&d);
+        /* Model the compositor having drained the frame's damage. */
+        d.damage.count=d.move_damage.count=d.present_damage.count=0; d.cursor_dirty=0;
+        d.next_frame_ns=now+DESK_FRAME_NS;
+    }
+    assert(!d.animation.active);
+    d.sh.tooltip=1; d.sh.tooltip_shown_ns=now;
+    uint64_t tip_wait=desktop_pause_ns(&d,now,0,UINT64_MAX);
+    assert(tip_wait>0 && tip_wait<=SH_TIP_FADE_NS/SH_TIP_FADE_STEPS);
+    d.v3_lease_composed=0;
+    assert(desktop_pause_ns(&d,now,0,UINT64_MAX)>tip_wait);
+    d.sh.tooltip=0; d.sh.tooltip_shown_ns=0;
+    puts("PASS fx-u13glerror loop: composed animation wakes on frame phase with no damage/external wake until completion; tooltip wakes only while composed");
     free(d.sh.autoplay.workspace); d.sh.autoplay.workspace = NULL;
     puts("PASS fx-turncost policy: full wakes, first runs, owed work and planned deadlines run a service at once; "
          "client-only turns defer it to their first turn after 100 ms, a timer at 200 ms at the latest; "

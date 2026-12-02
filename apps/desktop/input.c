@@ -373,6 +373,7 @@ int desk_same_app_thread(const struct desktop *d, int a, int b)
  * WM_ACTIVATEAPP FALSE. A holder that is gone falls back to the process. */
 static int lease_keeps_activation(const struct desktop *d, int i)
 {
+    if (d->v3_lease_cds) return desk_lease_same_app(d,i,d->v3_lease_pid);
     int holder=d->v3_lease_window ? desk_window_slot(d,d->v3_lease_window) : -1;
     if (holder<0) return desk_lease_same_app(d,i,d->v3_lease_pid);
     return desk_same_app_thread(d,i,holder);
@@ -489,7 +490,11 @@ void desk_focus(struct desktop *d, int i)
         focus_damage(d,d->focus);
     }
     if (revoke) desk_v3_revoke(d);
-    if (left_pid) desk_v3_lease_minimize(d,left_pid);
+    /* A cross-thread CDS peer changes input activation, but its retained
+     * drawable must remain visible behind the console. DirectDraw still
+     * applies its ordinary focus-thread minimization policy. */
+    if (left_pid && !(d->v3_lease_cds && desk_lease_same_app(d,i,left_pid)))
+        desk_v3_lease_minimize(d,left_pid);
     if (d->focus>=0) {
         d->clients[d->focus].text_caret=(struct desk_box){0};
         d->clients[d->focus].text_caret_stamp=0;

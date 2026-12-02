@@ -1278,6 +1278,7 @@ _Static_assert(DESK_V3_ICON_ABOUT == 256u, "fx-aboutui ShellAbout one-shot icon 
 #include "../../sdk/win32/include/w32/window_handles.h"
 _Static_assert((uintptr_t)HWND_MESSAGE == (uintptr_t)(intptr_t)-3, "fx-hiddencreate HWND_MESSAGE");
 _Static_assert(DESK_V3_LEASE_CARRIER == 2u, "fx-q3hang CDS carrier lease action");
+_Static_assert(DESK_V3_LEASE_BORROW == 3u, "CDS borrower association action");
 /* fx-alttab: a LEASE request (action 1 or 2) may add KEEP_WINDOW (DDSCL_NOWINDOWCHANGES); the action is the low two bits. */
 _Static_assert(DESK_V3_LEASE_KEEP_WINDOW == 4u, "fx-alttab LEASE request keep-window bit");
 _Static_assert(DESK_V3_LEASE_ACTION == 3u, "fx-alttab LEASE request action mask");

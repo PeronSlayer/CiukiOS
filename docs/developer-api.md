@@ -12549,6 +12549,12 @@ Internal CDS preflight: one carrier-to-drawable focus handoff.
 #define DESK_V3_LEASE_CARRIER 2u
 ```
 
+USER associates an actual CDS borrower without a mode switch or focus.
+
+```c
+#define DESK_V3_LEASE_BORROW 3u
+```
+
 fx-alttab: LEASE request bit, with action 1 or 2 (v3 only): the program
 set DirectDraw's exclusive mode with DDSCL_NOWINDOWCHANGES ("DirectDraw is
 not allowed to minimize or restore the application window on
@@ -12594,7 +12600,7 @@ TITLE: byte-count,UTF-8; CURSOR: shape,id,visibility-count;
 CURSOR_BITMAP: id,hot-x,hot-y + one 32x32 ARGB8888 surface fd;
 POINTER: flags,clip-x,clip-y,clip-w,clip-h; WARP: logical client x,y (a request
   is answered DESK_V3_WINDOW_AT before its RESULT 0, fx-wormsmouse round 6);
-LEASE: action (0 release,1 request,2 CDS carrier request; a request may add DESK_V3_LEASE_KEEP_WINDOW),w,h,bpp;
+LEASE: action (0 release,1 request,2 CDS carrier request,3 associate CDS borrower; a request may add DESK_V3_LEASE_KEEP_WINDOW),w,h,bpp;
 RESULT: request-opcode,signed errno; CONFIGURE: w,h,scale,configure-serial,physical-client-x,physical-client-y,show,style;
 ACTIVATE: focus,active[,opposite-win32-tid] (server extension only); LEASE_EVENT: state,generation,w,h,bpp;
 additive 72-byte LEASE_EVENT: above + token,fb-generation,mode,scale,

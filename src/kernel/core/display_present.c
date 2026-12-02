@@ -1592,8 +1592,13 @@ int display_present_drm_control(void *opaque,uint32_t pid,struct ciuki_w32_rende
     void *data,uint32_t bytes,int (*dispatch)(void *,uint32_t,struct ciuki_w32_render3d_args *,void *,uint32_t,const struct fb_device *))
 {
     struct ciuki_w32_display_args lease={.token=r->token,.generation=r->generation};
+    bool lifecycle=r->kind==CIUKI_DRM_CLOSE || r->kind==CIUKI_DRM_OPEN;
     kmutex_lock(&lease_lock);
-    int e=admission(proc_find(pid),&lease);
+    /* Opening/closing a retained context is not a scanout submission.
+     * Keep tuple authentication and frame/transfer exclusion while GDI owns
+     * presentation; Mesa must be able to release its private DRM client. */
+    int e=lifecycle && !transfer ?
+        (valid_tuple(proc_find(pid),&lease) ? 0 : -EACCES) : admission(proc_find(pid),&lease);
     if (!e && frame_running) e=-EBUSY;
     struct fb_device fb=*fbdev_get();
     if(!e && (scale!=1 || layout.width!=r->width || layout.height!=r->height)) e=-EOPNOTSUPP;
@@ -1606,7 +1611,7 @@ int display_present_drm_control(void *opaque,uint32_t pid,struct ciuki_w32_rende
     e=dispatch(opaque,pid,r,data,bytes,&fb);
     if (excluded && fbdev_lease_cursor_include) fbdev_lease_cursor_include(lease.generation);
     kmutex_lock(&lease_lock);
-    if(!e && !valid(proc_find(pid),&lease)) e=-EACCES;
+    if(!e && (lifecycle ? transfer || !valid_tuple(proc_find(pid),&lease) : !valid(proc_find(pid),&lease))) e=-EACCES;
     bool first=false;
     struct method_record method={0}; bool method_log_now=false;
     if(!e && r->kind==CIUKI_DRM_PRESENT) {

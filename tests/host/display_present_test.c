@@ -757,3 +757,27 @@ void presenter_adapter_frame(void)
     w32_display_call(&gt,&a);assert(!a.error && !awaiting_first_frame);
 }
 #endif
+#ifdef MESA_PRESENT_FIXTURE
+/* Real WGL/Mesa uses this production lease controller; only mode/MMIO and
+ * process/user-memory services above are host seams. */
+void mesa_presenter_begin(uint32_t *out_token,uint32_t *out_generation)
+{
+    assert(!active); game.pid=10; game.state=PROC_LIVE;
+    device.generation=*out_generation;
+    struct ciuki_w32_display_args a={.action=W32_DISPLAY_GRANT,.pid=10,.mode=device.mode_id,.scale=1,
+        .surface={640,480,2560,sizeof(scanout),CIUKI_PRESENT_XRGB8888}};
+    w32_display_call(&dt,&a); assert(!a.error && active);
+    *out_token=a.token; *out_generation=a.generation;
+}
+void mesa_presenter_compose(int pause)
+{
+    struct ciuki_w32_display_args a={.action=W32_DISPLAY_COMPOSE,.pid=10,.token=token,
+        .generation=fb_generation,.first=(uint32_t)pause};
+    w32_display_call(&dt,&a); assert(!a.error && composing==!!pause);
+}
+int mesa_presenter_control(void *opaque,struct ciuki_w32_render3d_args *a,void *data,
+    int (*dispatch)(void *,uint32_t,struct ciuki_w32_render3d_args *,void *,uint32_t,const struct fb_device *))
+{ return display_present_drm_control(opaque,10,a,data,a->bytes,dispatch); }
+void mesa_presenter_end(void)
+{ assert(display_present_revoke_kernel()==1); complete(); }
+#endif

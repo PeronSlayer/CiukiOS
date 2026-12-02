@@ -299,6 +299,7 @@ struct desk_client {
      * cursor_serial), 0 none; a native client's only while it holds a lease. */
     uint32_t cursor_serial;
     uint32_t v3_lease_w, v3_lease_h, v3_lease_bpp, v3_lease_wanted, v3_lease_mode;
+    uint32_t v3_cds_borrower;
     /* fx-alttab: the granted request carried DESK_V3_LEASE_KEEP_WINDOW
      * (DDSCL_NOWINDOWCHANGES): deactivation never minimises this program.
      * v3_lease_minimized: the deactivation minimised this window; the next
@@ -896,6 +897,7 @@ struct desktop {
     unsigned v3_cursor_id, v3_cursor_slot, v3_cursor_hidden;
     uint32_t v3_lease_window, v3_lease_generation, v3_lease_state, v3_lease_pid;
     unsigned v3_lease_composed; /* desktop presents in the held CDS mode */
+    unsigned v3_lease_cds; /* CDS policy survives the one-time focus handoff */
     int (*v3_present_pause)(struct desktop *, int pause);
     uint32_t v3_lease_drawable; /* actual window after the private CDS handoff */
     uint32_t v3_lease_carrier; /* window id, cleared after the single drawable handoff */

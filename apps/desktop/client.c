@@ -905,6 +905,9 @@ void desk_drop_client(struct desktop *d, int i)
     int subscriber=c->access_events && !c->v3_peer;   /* fx-t23logs X1 */
     memset(c, 0, sizeof(*c));
     c->channel = c->surface = -1;
+    /* A background borrower's destruction need not change focus. Retire
+     * its presentation identity now, before another frame or restack. */
+    if (d->v3_lease_cds && d->v3_lease_drawable==id) desk_v3_restack(d);
     if (subscriber) desk_access_listeners(d);
     if (d->animation.client==i) { d->animation.client=-1; d->animation.launch=0; }   /* fx-deskopen */
     for (int j=0;j<DESK_CLIENTS;j++) if (d->clients[j].owner_id==id) d->clients[j].owner_id=0;
@@ -6544,27 +6547,45 @@ static unsigned stack_band(const struct desktop *d, int i, int full)
 /* Direct presentation is only valid for the topmost visible drawable. The
  * private CDS helper is never a drawable. Keep the mode while GDI windows
  * above the drawable are composed by the session desktop. */
-void desk_v3_present_update(struct desktop *d)
+static void lease_drawable_select(struct desktop *d)
 {
     if (d->v3_lease_state!=1) return;
-    if (!d->v3_lease_drawable && d->v3_lease_carrier) {
+    int current=desk_window_slot(d,d->v3_lease_drawable);
+    if (current<0) d->v3_lease_drawable=0;
+    if (d->v3_lease_cds) {
         /* CDS may run with the game already active, or while a console is
          * active, so no activation from the private helper is guaranteed. */
-        unsigned order=0;
+        unsigned order=0; uint32_t member=0, fallback=0; unsigned fallback_order=0; int member_visible=0;
         for (int k=0;k<DESK_CLIENTS;k++) {
             const struct desk_client *q=&d->clients[k];
             struct desk_box b=desk_content(q);
-            if (q->window_id!=d->v3_lease_window && q->pid==d->v3_lease_pid &&
-                q->version==DESK_V3_VERSION && (q->v3_style&(3u|DESK_V3_MODAL))==DESK_V3_POPUP &&
-                !q->owner_id && q->v3_scale && desk_scene_visible(d,q) &&
-                (uint32_t)b.w/q->v3_scale==d->v3_lease_w && (uint32_t)b.h/q->v3_scale==d->v3_lease_h && q->order>order) {
-                order=q->order; d->v3_lease_drawable=q->window_id;
+            if (q->window && q->window_id!=d->v3_lease_window && q->pid==d->v3_lease_pid &&
+                q->version==DESK_V3_VERSION) {
+                int visible=desk_scene_visible(d,q);
+                if (q->v3_cds_borrower && (!member || visible>member_visible ||
+                    (visible==member_visible && q->order>order))) {
+                    order=q->order; member=q->window_id; member_visible=visible;
+                }
+                /* Compatibility for clients predating BORROW. Visibility
+                 * never decides whether a hidden drawable exists. */
+                if (!q->owner_id && q->v3_scale && (q->v3_style&(3u|DESK_V3_MODAL))==DESK_V3_POPUP &&
+                    (uint32_t)b.w/q->v3_scale==d->v3_lease_w &&
+                    (uint32_t)b.h/q->v3_scale==d->v3_lease_h && (!fallback || q->order>fallback_order)) {
+                    fallback_order=q->order; fallback=q->window_id;
+                }
             }
         }
+        if (member) d->v3_lease_drawable=member;
+        else if (!d->v3_lease_drawable) d->v3_lease_drawable=fallback;
     }
+}
+void desk_v3_present_update(struct desktop *d)
+{
+    if (d->v3_lease_state!=1) return;
+    lease_drawable_select(d);
     if (!d->v3_lease_drawable) return;
     int i=desk_window_slot(d,d->v3_lease_drawable);
-    if (i<0) return; /* destruction follows the ordinary release path */
+    if (i<0) return;
     const struct desk_client *c=&d->clients[i];
     int pause=!desk_scene_visible(d,c);
     for (int k=0;!pause && k<DESK_CLIENTS;k++) {
@@ -6582,6 +6603,9 @@ void desk_v3_present_update(struct desktop *d)
 }
 void desk_v3_restack(struct desktop *d)
 {
+    /* Effective bands (including an activated CDS console) need the live
+     * drawable identity before sorting, rather than after it disappeared. */
+    lease_drawable_select(d);
     /* Stable band partition, then owner-before-owned topological sorting. */
     int full=foreground_fullscreen(d);
     int list[DESK_CLIENTS+1], n=0, any=d->shell;
@@ -6739,7 +6763,15 @@ static int lease_request(struct desktop *d, int i, const struct desk_packet *p)
 {
     struct desk_client *c=&d->clients[i]; int error=0;
     uint32_t action=p->flags&DESK_V3_LEASE_ACTION;   /* fx-alttab: KEEP_WINDOW rides on a request */
-    if (!action) {
+    if (action==DESK_V3_LEASE_BORROW) {
+        if (d->v3_lease_state!=1 || !d->v3_lease_cds || c->pid!=d->v3_lease_pid ||
+            c->window_id==d->v3_lease_window ||
+            p->width!=d->v3_lease_w || p->height!=d->v3_lease_h || p->bpp!=d->v3_lease_bpp) return -EINVAL;
+        c->v3_cds_borrower=1;
+        d->v3_lease_drawable=c->window_id;
+        desk_v3_restack(d);
+    }
+    else if (!action) {
         c->v3_lease_wanted=0; c->v3_lease_keep=0;
         if(d->v3_reactivate_pending==i+1)d->v3_reactivate_pending=0;
         /* fx-hlvideo: a window that does not hold the lease has nothing to
@@ -6786,6 +6818,7 @@ static int lease_request(struct desktop *d, int i, const struct desk_packet *p)
             d->v3_lease_started=d->now_ns; d->v3_lease_state=1; d->v3_lease_window=c->window_id; d->v3_lease_pid=c->pid;
             exclusive_liveness(d);
             d->v3_lease_carrier=action==DESK_V3_LEASE_CARRIER ? c->window_id : 0;
+            d->v3_lease_cds=action==DESK_V3_LEASE_CARRIER;
             d->v3_lease_drawable=action==DESK_V3_LEASE_CARRIER ? 0 : c->window_id;
             d->v3_lease_composed=0;
             d->v3_lease_w=p->width; d->v3_lease_h=p->height; d->v3_lease_bpp=p->bpp; c->v3_lease_mode=d->v3_lease_tuple.mode; v3_lease_event(d,i,1);
@@ -6859,6 +6892,8 @@ static void v3_revoke(struct desktop *d)
 {
     if (!d->v3_lease_state) {
         d->v3_lease_pid=d->v3_lease_window=d->v3_lease_carrier=0;
+        d->v3_lease_cds=d->v3_lease_composed=d->v3_lease_drawable=0;
+        for (int k=0;k<DESK_CLIENTS;k++) d->clients[k].v3_cds_borrower=0;
         memset(&d->v3_lease_tuple,0,sizeof(d->v3_lease_tuple));
         d->v3_revoke_keep_pointer=0;
         return;
@@ -6926,7 +6961,8 @@ static void v3_revoke(struct desktop *d)
     /* Publish the final event before retiring its tuple. Failed restores
      * retain the complete owner above so the retry cannot repaint early. */
     if (d->v3_lease_pid) desk_gamekeys_lease(d,0,d->v3_lease_pid);   /* fx-gamekeys */
-    d->v3_lease_composed=0; d->v3_lease_drawable=0;
+    d->v3_lease_composed=0; d->v3_lease_drawable=0; d->v3_lease_cds=0;
+    for (int k=0;k<DESK_CLIENTS;k++) d->clients[k].v3_cds_borrower=0;
     d->v3_lease_state=0; d->v3_lease_window=0; d->v3_lease_carrier=0; d->v3_lease_pid=0;
     d->v3_lease_w=d->v3_lease_h=d->v3_lease_bpp=0; d->v3_lease_started=0;
     d->v3_revoke_attempts=0; d->v3_revoke_after=0;
@@ -8536,6 +8572,7 @@ void desk_v3_reactivate(struct desktop *d, int i)
     d->v3_lease_state=1; d->v3_lease_window=c->window_id; d->v3_lease_pid=c->pid;
     exclusive_liveness(d);
     d->v3_lease_carrier=0;
+    d->v3_lease_cds=0;
     d->v3_lease_drawable=c->window_id; d->v3_lease_composed=0;
     d->v3_lease_w=c->v3_lease_w; d->v3_lease_h=c->v3_lease_h; d->v3_lease_bpp=c->v3_lease_bpp;
     v3_lease_event(d,j,1);

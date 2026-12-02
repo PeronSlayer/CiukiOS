@@ -330,20 +330,19 @@ static uint64_t desktop_pause_ns(const struct desktop *d,uint64_t now,int input_
     if ((!d->v3_lease_state || d->v3_lease_composed) && !desk_display_refused(d) && d->pointer_next) loop_deadline(now,d->pointer_next,&wait);
     /* fx-gamecursor2: the next frame of an animated pointer over a lease. */
     if ((d->v3_lease_state==1 && !d->v3_lease_composed) && d->lease_pointer.next_ns) loop_deadline(now,d->lease_pointer.next_ns,&wait);
-    /* fx-deskmotion: one outline position per refresh while it runs, on the
-     * animation's own clock (desk_animation_tick). */
-    if (!d->v3_lease_state && d->animation.active) {
-        uint64_t age=now>d->animation.started ? now-d->animation.started : 0;
-        loop_deadline(now,d->animation.started+(age/DESK_FRAME_NS+1)*DESK_FRAME_NS,&wait);
+    /* u13anim: sample motion on the compositor's frame phase. Composition
+     * in a held CDS mode needs the same wake even after damage drains. */
+    if ((!d->v3_lease_state || d->v3_lease_composed) && d->animation.active) {
+        loop_deadline(now,desk_frame_time(d,now),&wait);
     }
     /* fx-deskmotion2: a fading tooltip, one step a refresh (shell.c). */
-    if (!d->v3_lease_state && d->shell && d->sh.tooltip && d->sh.tooltip_shown_ns) {
+    if ((!d->v3_lease_state || d->v3_lease_composed) && d->shell && d->sh.tooltip && d->sh.tooltip_shown_ns) {
         uint64_t step=SH_TIP_FADE_NS/SH_TIP_FADE_STEPS, age=now>d->sh.tooltip_shown_ns ? now-d->sh.tooltip_shown_ns : 0;
         loop_deadline(now,d->sh.tooltip_shown_ns+(age/step+1)*step,&wait);
     }
     /* fx-followups1: tooltip windows fading in, tooltips fading out (client.c desk_tip_deadline). */
-    if (!d->v3_lease_state) { uint64_t tip=desk_tip_deadline(d); if (tip) loop_deadline(now,tip,&wait); }
-    if (!d->v3_lease_state) for(unsigned k=0;k<d->pointer_trail_count;k++)loop_deadline(now,d->pointer_trail[k].until,&wait);
+    if (!d->v3_lease_state || d->v3_lease_composed) { uint64_t tip=desk_tip_deadline(d); if (tip) loop_deadline(now,tip,&wait); }
+    if (!d->v3_lease_state || d->v3_lease_composed) for(unsigned k=0;k<d->pointer_trail_count;k++)loop_deadline(now,d->pointer_trail[k].until,&wait);
     reason=PAUSE_TIMER;
     if (d->shell && !d->sh.gate && !d->power.state && input_settings_retry_ns)
         loop_deadline(now,input_settings_retry_ns,&wait);
@@ -353,7 +352,7 @@ static uint64_t desktop_pause_ns(const struct desktop *d,uint64_t now,int input_
     loop_deadline(now,endtask_registry_deadline(d),&wait);
     loop_deadline(now,icon_retry_deadline(),&wait);   /* fx-b2acc */
     if (desk_clip_wake) loop_deadline(now,desk_clip_wake(d,now),&wait);
-    if(!d->v3_lease_state && d->shell && d->shell_caret_next)loop_deadline(now,d->shell_caret_next,&wait);
+    if((!d->v3_lease_state || d->v3_lease_composed) && d->shell && d->shell_caret_next)loop_deadline(now,d->shell_caret_next,&wait);
     loop_deadline(now,timer,&wait);
     extern uint64_t desk_w32_storage_deadline(void) __attribute__((weak));
     if (desk_w32_storage_deadline) loop_deadline(now,desk_w32_storage_deadline(),&wait);
@@ -390,9 +389,9 @@ static uint64_t desktop_pause_ns(const struct desktop *d,uint64_t now,int input_
     }
     if (d->shell && !d->power.state) {
         reason=PAUSE_TIMER;
-        for (int i=0;!d->v3_lease_state && i<DESK_CLIENTS;i++) if (d->clients[i].window && d->clients[i].notice_flash_ns)
+        for (int i=0;(!d->v3_lease_state || d->v3_lease_composed) && i<DESK_CLIENTS;i++) if (d->clients[i].window && d->clients[i].notice_flash_ns)
             loop_deadline(now,d->clients[i].notice_flash_ns,&wait);
-        if (!d->v3_lease_state && d->sh.band) {
+        if ((!d->v3_lease_state || d->v3_lease_composed) && d->sh.band) {
             int scrolling=d->mouse_x<=0 && d->sh.icon_scroll>0;
             if (d->mouse_x>=(int)d->width-1) for (int k=0;k<d->sh.icon_count;k++)
                 if (d->sh.icons[k].box.x+d->sh.icons[k].box.w>(int)d->width) { scrolling=1; break; }
@@ -411,8 +410,8 @@ static uint64_t desktop_pause_ns(const struct desktop *d,uint64_t now,int input_
         if (desk_access_wake) { uint64_t access=desk_access_wake(d,now); if (access) loop_deadline(now,access,&wait); }
         if (desk_serialkeys_wake) { uint64_t serial=desk_serialkeys_wake(d,now); if (serial) loop_deadline(now,serial,&wait); }
         reason=PAUSE_HOVER;
-        if (!d->v3_lease_state && d->sh.rename_click_ns) loop_deadline(now,d->sh.rename_click_ns,&wait);   /* fx-deskbasics: slow-click rename */
-        if (!d->v3_lease_state && !d->sh.tooltip && d->sh.hover_since && d->sh.hover_target && !d->sh.notify_history_open &&
+        if ((!d->v3_lease_state || d->v3_lease_composed) && d->sh.rename_click_ns) loop_deadline(now,d->sh.rename_click_ns,&wait);   /* fx-deskbasics: slow-click rename */
+        if ((!d->v3_lease_state || d->v3_lease_composed) && !d->sh.tooltip && d->sh.hover_since && d->sh.hover_target && !d->sh.notify_history_open &&
             !d->sh.levels && !d->sh.volume_open && !d->sh.network_open && !d->sh.media_open && !d->sh.power_open)
             loop_deadline(now,d->sh.hover_since+600000000ull,&wait);
         /* fx-powerdisp: the brightness OSD's end (its 200 ms read is in desk_idle_wake; fx-lockspin: not while the display refuses frames). */

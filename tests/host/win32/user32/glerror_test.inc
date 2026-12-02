@@ -92,11 +92,16 @@ static void test_glerror(void) {
         carrier = u32_windows[i].handle;
     CHECK(carrier && carrier != console);
     HWND game = CreateWindowExA(WS_EX_TOPMOST, "USER fixture", "Quake 3: Arena",
-                                WS_POPUP | WS_VISIBLE | WS_SYSMENU, 0, 0, 800, 600, 0, 0, 0, 0);
+                                WS_POPUP | (path==5 ? 0 : WS_VISIBLE) | WS_SYSMENU, 0, 0, 800, 600, 0, 0, 0, 0);
     CHECK(game);
-    glerror_activate(game);
+    if (path!=5) glerror_activate(game);
+    UINT associations=sent_count(DESK_V3_LEASE);
     struct dd_lease l = {0};
-    if (path != 2) {
+    if (path != 2
+#ifdef U32_TEST_GL
+        && path != 5
+#endif
+       ) {
       CHECK(!w32_user_display_lease((uintptr_t)game, 800, 600, path == 4 ? 32 : 16, &l) && l.active);
     }
 #ifdef U32_TEST_GL
@@ -107,12 +112,22 @@ static void test_glerror(void) {
       CHECK(dc);
       ui_gl_open_hl(U32_PTR(dc), path == 4 ? 32 : 16);
       CHECK(ui_gl_frame(U32_PTR(dc)));
+      if (path==5) { w32_user_display_poll((uintptr_t)game,&l); CHECK(l.active); }
       if (path != 5) {
         ui_gl_close();
         CHECK(ReleaseDC(game, dc));
       }
     }
 #endif
+    if (path==5) {
+      CHECK(!IsWindowVisible(game));
+      CHECK(sent_count(DESK_V3_LEASE)>associations);
+      BOOL borrowed=0;
+      for (UINT n=0;n<outgoing_count;n++)
+        if (outgoing[n].data[1]==DESK_V3_LEASE && desk_get32(outgoing[n].data+16)==DESK_V3_LEASE_BORROW &&
+            desk_get32(outgoing[n].data+8)==u32_window(game)->wire) borrowed=1;
+      CHECK(borrowed); /* the hidden WGL target was associated before any activation */
+    }
     /* A helper/child is not the last full-screen window. */
     HWND probe = CreateWindowExA(0, "STATIC", "", WS_POPUP, 0, 0, 1, 1, 0, 0, 0, 0);
     CHECK(probe && DestroyWindow(probe) && w32_user_display_mode(0));

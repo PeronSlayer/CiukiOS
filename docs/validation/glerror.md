@@ -30,6 +30,20 @@ windows or an activation rule for an unowned same-thread error console.
 
 ## Repository comparison and decision
 
+Second-review continuation, 2026-12-02: Mesa 7.11.2's
+`src/mesa/drivers/dri/savage/savageioctl.c` treats failed command submissions
+as fatal; `savage_xmesa.c` normally waits for the DRI hardware lock before
+submitting. See the [upstream Mesa 7.11.2 source archive](https://archive.mesa3d.org/older-versions/7.x/7.11.2/).
+The copied-device boundary must absorb temporary composition refusals, discard
+covered rendering, replay retained texture images and invalidate driver state
+before resuming on the same tuple. Context close remains legal while composed.
+USER must identify borrowers independently of activation/visibility; the
+desktop keeps CDS origin after handoff and reselects surviving members after
+destruction. CDS activation uses process identity; DirectDraw retains its
+existing thread activation policy. Composed animations/tooltips use ordinary
+frame deadlines, including when damage has drained. These decisions implement
+the directive's existing policy; they add no new mode-reset trigger.
+
 USER's CDS mode is held by an off-screen STATIC helper. A real GL drawable can
 borrow its tuple, but a failed initialisation can destroy the drawable before
 the borrow. Previously only an explicit CDS reset or a borrower release retired
@@ -76,13 +90,31 @@ deactivation, restore and regrant paths remain covered by the desktop suite.
 kernel and SDK headers: desktop-only PID/token/generation authentication,
 `first=1` to compose, `first=0` to resume, no surface/mode/address/count payload.
 The ABI oracle pins the new constant. Transition exclusion covers frames, DAC
-and hardware gamma work. Paused application frames/3D control return EAGAIN;
-the DRM tuple remains live so its context is not reaped. The desktop uses the
+and hardware gamma work. Paused application frames/3D submissions return EAGAIN;
+the DRM tuple remains live so its context is not reaped. Authenticated DRM
+OPEN/CLOSE may create/retire a private context while composed; they cannot
+submit scanout work. Mesa absorbs suspension for replay-capable drivers before
+upstream ioctl error handling, discards covered commands, keeps texture RAM
+images, and probes the same tuple with AGES through the presentation fence.
+Resume replays texture granules and resets driver state/fences without OPEN
+or a mode switch. A revoke while paused still follows the ordinary lost-device
+path. The desktop uses the
 mode's identity colormap while composing; indexed palettes and hardware ramps
 are restored on resume. The first resumed frame is whole. The first-frame
 watchdog waits while composed; the desktop explicitly checks retained tuple
 liveness even though framebuffer queries now succeed. Reset/exit drains any
 desktop frame before restoring the saved mode, retaining retry state on busy.
+
+USER's `DESK_V3_LEASE_BORROW` association (action 3, pinned in the ABI oracle)
+names the actual borrower even when initially hidden. It neither switches
+mode nor activates a window. The desktop validates process/layout authority,
+keeps explicit membership across geometry changes, clears a deleted identity
+and selects a surviving member (visible members first). The one-time focus
+handoff no longer erases CDS origin. A console on another GUI thread of that
+process composes without DirectDraw's focus-thread revoke/minimization;
+ordinary DirectDraw leases retain that policy. Composed animations, tooltip
+fades, pointer trails and carets receive the normal scheduler deadlines. Motion
+uses the compositor's frame phase, matching `wt/u13anim`'s scheduling change.
 
 USER records CDS drawable membership independently of geometry, including
 mixed-size/depth independent grants and moved holders. The complete automatic
@@ -103,7 +135,30 @@ fixture models exit with internal window teardown rather than exiting its
 whole test runner. Exact commands/results and lead reruns are in
 `build/codex/u13glerror-report.md`.
 
+The second-review regressions use real WGL/Mesa command submissions through
+the production kernel presentation controller, with mode/MMIO at host seams:
+three composed frames with Clear/triangles/Flush/Finish/Swap, no hardware work,
+texture replay and same-tuple resume, first bind while composed, context close
+and revoke while composed. The USER/WGL fixture creates its retained drawable
+hidden and verifies the borrower notification before any activation. Both the
+desktop and presenter adapter cover two borrowers, destruction of the tracked
+background borrower, console pixels and surviving-member resume. Explicit GUI
+thread IDs exercise the consumed-handoff case. The production loop policy test
+drains damage between animation frames and supplies no external wake, verifying
+frame-phase wakeups through completion and composed tooltip wakeups.
+
 ## Trial check
+
+Second-review host checks include the complete Savage owner battery, real
+Mesa/WGL pause/resume/close, kernel presentation, USER input, the desktop's
+production presenter adapter, and animation/reveal, wallpaper and footprint
+checks. LeakSanitizer and the i386 H1 adapters require the lead's outside-sandbox
+reruns listed in the report. An additional `RenderTests.test_shared_transport`
+audit fails five fence-yield/reset assertions in `savage3d_transport_test.c`;
+its fixture/driver/header inputs are unchanged by this continuation. It does
+not exercise the modified core transport route. This separate integration
+failure remains recorded; no Savage timing behavior or assertion was changed
+to conceal it. The lead also owns the package diary/index and image/trial gates.
 
 `glerror-q3-console-recovery`: on the canonical trial image, reproduce the
 owner's Quake III startup failure using the local trial installation. Check

@@ -368,6 +368,21 @@ int32_t W32API w32_user_display_lease(uintptr_t hwnd, DWORD width, DWORD height,
   struct u32_window *carrier = u32_window(cds_mode.carrier);
   if (cds_mode.active && carrier && carrier != w && carrier->lease.active) {
     if (width == cds_mode.width && height == cds_mode.height && bpp == cds_mode.bpp) {
+      if (w->lease_carrier != carrier->handle || w->lease.token != carrier->lease.token ||
+          w->lease.generation != carrier->lease.generation) {
+        HWND helper=carrier->handle;
+        struct dd_lease tuple=carrier->lease;
+        uint8_t b[16]; desk_put32(b,DESK_V3_LEASE_BORROW);
+        desk_put32(b+4,width); desk_put32(b+8,height); desk_put32(b+12,bpp);
+        if (!u32_wire(w,DESK_V3_LEASE,b,sizeof(b),-1)) return DD_EXCLUSIVE;
+        /* The synchronous wait drops USER. The tuple and both handles must
+         * still be the ones whose association the desktop acknowledged. */
+        carrier=u32_window(helper);
+        if (u32_window((HWND)hwnd)!=w || w->destroying || w->closing ||
+            !cds_mode.active || cds_mode.carrier!=helper || !carrier || !carrier->lease.active ||
+            carrier->lease.token!=tuple.token || carrier->lease.generation!=tuple.generation)
+          return DD_EXCLUSIVE;
+      }
       w->lease = carrier->lease;
       w->lease_carrier = carrier->handle;
       w->lease_cds = 1;
