@@ -621,15 +621,28 @@ int np_handle_list(struct np_router *r,struct np_identity who,int token,np_emit 
     if(!e) { struct np_connection *c=h->connection; e=result(r,c,c->ops->list(c->context,h->directory,emit,arg)); }
     fs_lock_drop(&r->lock);return e;
 }
-uint32_t np_mapped_drive_mask(struct np_router *r)
+static uint32_t mapped_drive_mask_locked(struct np_router *r)
 {
-    if (!r) return 0;
-    fs_lock_take(&r->lock); uint32_t mask=0;
+    uint32_t mask=0;
     for (unsigned i=0;i<NP_CONNECTIONS;i++) {
         struct np_connection *c=r->connections[i]; unsigned d=c ? c->mapping.letter : 0;
         if (c && !c->detached && d>='A' && d<='Z') mask|=1u<<(d-'A');
     }
+    return mask;
+}
+uint32_t np_mapped_drive_mask(struct np_router *r)
+{
+    if (!r) return 0;
+    fs_lock_take(&r->lock);
+    uint32_t mask=mapped_drive_mask_locked(r);
     fs_lock_drop(&r->lock); return mask;
+}
+int np_with_mapped_drive_mask(struct np_router *r,int (*publish)(void *,uint32_t),void *arg)
+{
+    if (!r || !publish) return -EINVAL;
+    fs_lock_take(&r->lock);
+    int e=publish(arg,mapped_drive_mask_locked(r));
+    fs_lock_drop(&r->lock); return e;
 }
 uint32_t np_drive_mask(struct np_router *r,struct np_identity who)
 {

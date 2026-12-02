@@ -33,9 +33,22 @@ int atapi_ready(struct ata_device *d) { CHECK(d); physical_checks++; return 0; }
 int atapi_eject(struct ata_device *d) { CHECK(d); physical_ejects++; return 0; }
 static unsigned request_copies;
 static bool mutate_request;
+static int blockers_fd;
+static bool interleave_blockers;
 int image_copy_from_user(void *out,uint32_t address,uint32_t bytes)
 {
     int e=copy_from_user(out,address,bytes); request_copies++;
+    if (!e && interleave_blockers && bytes==sizeof(struct ciuki_media_blockers)) {
+        /* Preempt the first call immediately after its input copy. The
+         * nested call has a different drive AND generation. */
+        interleave_blockers=false;
+        struct ciuki_media_blockers second={.version=CIUKI_MEDIA_VERSION,
+            .size=sizeof(second),.drive=24,.generation=456};
+        CHECK(!ua_write(client->memory,USER+4096,&second,sizeof(second)));
+        CHECK(!media_devctl(client,blockers_fd,MEDIA_GET_BLOCKERS,USER+4096,sizeof(second)));
+        CHECK(!ua_read(client->memory,&second,USER+4096,sizeof(second)));
+        CHECK(second.drive==24 && second.generation==456);
+    }
     if (!e && mutate_request) {
         struct ciuki_media_remove physical={CIUKI_MEDIA_VERSION,sizeof(physical),4,123};
         CHECK(!ua_write(client->memory,address,&physical,sizeof(physical)));
@@ -81,6 +94,7 @@ static uint32_t net_occupied(void *ctx)
     vfs_unlock(v); return mask;
 }
 static bool map_race,map_after_slot;
+static unsigned revalidation_reads;
 static const struct np_identity net_who={1001,99};
 static const struct np_mapping net_mapping={.letter='D',.target="\\\\server\\share"};
 uint32_t __real_np_mapped_drive_mask(struct np_router *);
@@ -88,11 +102,38 @@ uint32_t __wrap_np_mapped_drive_mask(struct np_router *r)
 {
     uint32_t mask=__real_np_mapped_drive_mask(r);
     if (map_race) { map_race=false; CHECK(!np_map(r,net_who,&net_mapping,"")); }
-    else if (map_after_slot && media_observation.vfs.slot_type[4]) {
+    return mask;
+}
+int __real_np_with_mapped_drive_mask(struct np_router *,int (*)(void *,uint32_t),void *);
+static int (*publish_slot)(void *,uint32_t);
+static void *publish_arg;
+static int checked_publish_slot(void *arg,uint32_t mask)
+{
+    struct np_router *r=arg;
+    CHECK(!fs_lock_try_take(&r->lock)); /* FS_HOST mutexes expose no owner token. */
+    int e=publish_slot(publish_arg,mask);
+    /* Router is still locked: check the mapping's occupied-device view
+     * exactly where publication and final validation are serialized. */
+    CHECK(!(net_occupied(&media_observation.vfs)&(1u<<3)));
+    return e;
+}
+int __wrap_np_with_mapped_drive_mask(struct np_router *r,int (*publish)(void *,uint32_t),void *arg)
+{
+    /* D was mapped after the stale first snapshot. Read it DURING final
+     * revalidation, before the allocator can repair a conflicting slot. */
+    struct np_info info;
+    CHECK(!np_stat(r,net_who,"D:/file",&info) && info.size==19);
+    int handle=np_open(r,net_who,"D:/file",0,&info); CHECK(handle>=0);
+    char bytes[4]={0};
+    CHECK(np_io(r,net_who,handle,0,bytes,3,false)==3 && !strcmp(bytes,"xxx"));
+    CHECK(!np_close(r,net_who,handle)); revalidation_reads++;
+    publish_slot=publish; publish_arg=arg;
+    int e=__real_np_with_mapped_drive_mask(r,checked_publish_slot,r);
+    if (!e && map_after_slot) {
         struct np_mapping later=net_mapping; later.letter='E';
         CHECK(np_map(r,net_who,&later,"")==-EEXIST); map_after_slot=false;
     }
-    return mask;
+    return e;
 }
 static int image_call(int fd,uint32_t op,struct ciuki_media_image *r)
 {
@@ -154,6 +195,16 @@ static void physical_coexist(struct storage *s,const char *iso,int fd)
         .media=ATAPI_READY,.block={.read=physical_read,.ctx=f,.capacity=(uint64_t)ftello(f)/2048u,.sector_size=2048,.media_generation=7}};
     CHECK(!optical_bind(s,0,&physical)); s->next_drive=25; optical_service(s,fs_now_ms());
     CHECK(s->optical_bindings[0].drive==25 && s->vfs.ro_volumes[25]==&s->optical[0]);
+    struct blkdev second={.media_generation=456};
+    s->optical[1].dev=&second; s->vfs.ro_volumes[24]=&s->optical[1];
+    struct ciuki_media_blockers blockers={.version=CIUKI_MEDIA_VERSION,
+        .size=sizeof(blockers),.drive=25,.generation=physical.block.media_generation};
+    blockers_fd=fd; interleave_blockers=true; request_copies=0;
+    CHECK(!sweep_devctl(fd,MEDIA_GET_BLOCKERS,&blockers,sizeof(blockers)));
+    CHECK(!interleave_blockers && request_copies==2 && blockers.drive==25 &&
+        blockers.generation==physical.block.media_generation);
+    s->vfs.ro_volumes[24]=0; s->optical[1].dev=0;
+    puts("PASS isomount: interleaved blockers calls retain independent complete request snapshots");
     struct ciuki_media_image r=request("C:/disc.iso"); CHECK(!image_call(fd,MEDIA_IMAGE_MOUNT,&r) && r.drive==3);
     struct ciuki_media_volume snapshots[2][26]={0};
     CHECK(desktop_volume_sweep(fd,snapshots[0]));
@@ -166,6 +217,81 @@ static void physical_coexist(struct storage *s,const char *iso,int fd)
     client->subject->credential=owner; client->subject->session=&security_sessions[0];
     CHECK(!eject_call(fd,3,r.generation) && s->vfs.ro_volumes[25]);
     puts("PASS isomount: production physical binding/service coexists with virtual D, two-session desktop sweep includes both and absent letters");
+}
+static struct {
+    struct vfs *v;
+    struct fs_ro_volume *source;
+    uintptr_t owner[2],token[2];
+    uint8_t mode[2];
+    uint64_t sequence[2];
+    struct vfs_hold_info hold[2];
+    unsigned checks,reads,expires;
+} guard_probe;
+static void guard_preserved(void)
+{
+    struct vfs *v=guard_probe.v;
+    CHECK(v && !v->active && (v->mutating&0x18u)==0x18u && !(v->reserved&0x18u));
+    for (unsigned i=0;i<2;i++) {
+        unsigned d=i+3;
+        CHECK(v->io_owner[d]==guard_probe.owner[i] && v->io_mode[d]==guard_probe.mode[i] &&
+            v->io_sequence[d]==guard_probe.sequence[i] && v->hold_token[d]==guard_probe.token[i]);
+        CHECK(!memcmp(&v->holds[d],&guard_probe.hold[i],sizeof(v->holds[d])));
+    }
+}
+int __real_fs_ro_check(struct fs_ro_volume *);
+int __wrap_fs_ro_check(struct fs_ro_volume *ro)
+{
+    bool probe=guard_probe.v && ro==guard_probe.source;
+    if (probe) { guard_preserved(); guard_probe.checks++; }
+    int e=__real_fs_ro_check(ro);
+    if (probe) guard_preserved();
+    return e;
+}
+int __real_fs_ro_read(struct fs_ro_volume *,uint64_t,uint64_t,void *,size_t,size_t *);
+int __wrap_fs_ro_read(struct fs_ro_volume *ro,uint64_t id,uint64_t offset,void *out,size_t bytes,size_t *done)
+{
+    bool probe=guard_probe.v && ro==guard_probe.source;
+    if (probe) { guard_preserved(); guard_probe.reads++; }
+    int e=__real_fs_ro_read(ro,id,offset,out,bytes,done);
+    if (probe) guard_preserved();
+    return e;
+}
+void __real_fs_ro_unmount(struct fs_ro_volume *);
+void __wrap_fs_ro_unmount(struct fs_ro_volume *ro)
+{
+    bool probe=guard_probe.v && ro==guard_probe.source;
+    if (probe) { guard_preserved(); guard_probe.expires++; }
+    __real_fs_ro_unmount(ro);
+    if (probe) guard_preserved();
+}
+static struct vfs_io_state guard_window_begin(struct vfs *v,struct fs_ro_volume *source)
+{
+    struct vfs_io_state state=vfs_io_begin_mode_locked(v,VFS_WINDOW_FREE);
+    guard_probe.v=v; guard_probe.source=source;
+    guard_probe.checks=guard_probe.reads=guard_probe.expires=0;
+    for (unsigned i=0;i<2;i++) {
+        unsigned d=i+3;
+        /* Distinct sequence sentinels detect temporary clearing, even on
+         * RO volumes whose ordinary mutation sequence is zero. */
+        v->io_sequence[d]=0x12340000u+d;
+        guard_probe.owner[i]=v->io_owner[d]; guard_probe.mode[i]=v->io_mode[d];
+        guard_probe.sequence[i]=v->io_sequence[d]; guard_probe.token[i]=v->hold_token[d];
+        guard_probe.hold[i]=v->holds[d];
+        CHECK(guard_probe.owner[i]==fs_task_token() && guard_probe.mode[i]==VFS_WINDOW_FREE &&
+            guard_probe.token[i]==fs_task_token());
+    }
+    guard_preserved(); return state;
+}
+static void guard_window_end(struct vfs *v,struct vfs_io_state state)
+{
+    guard_preserved(); guard_probe.v=0;
+    vfs_io_end_locked(v,state);
+    CHECK(v->active==0x18u && !v->io_owner[3] && !v->io_owner[4]);
+    for (unsigned i=0;i<2;i++) {
+        unsigned d=i+3;
+        CHECK(v->hold_token[d]==guard_probe.token[i] && v->io_sequence[d]==guard_probe.sequence[i]);
+        CHECK(!memcmp(&v->holds[d],&guard_probe.hold[i],sizeof(v->holds[d])));
+    }
 }
 static void cross_volume_source(struct storage *s,int fd,struct vfs_table *table,
                                 const char *path,const char *iso,bool exfat)
@@ -200,13 +326,15 @@ static void cross_volume_source(struct storage *s,int fd,struct vfs_table *table
     CHECK(!vfs_handle_stat(table,handle,&file,0)); CHECK(!vfs_close(table,handle));
     uint32_t mask=(1u<<3)|(1u<<4);
     vfs_lock(&s->vfs,mask);
+    struct vfs_io_state state=guard_window_begin(&s->vfs,&ro);
+    vfs_lock(&s->vfs,0);
     CHECK(!vfs_ro_check_locked(&s->vfs,3));
-    CHECK(s->vfs.active==mask && !s->vfs.io_owner[3] && !s->vfs.io_owner[4]);
+    vfs_unlock(&s->vfs); CHECK(guard_probe.checks); guard_window_end(&s->vfs,state);
     char hello[32]={0}; size_t done=0;
-    CHECK(!VFS_IO_MODE(&s->vfs,VFS_WINDOW_FREE,
-        fs_ro_read(s->vfs.ro_volumes[3],file.identity,0,hello,18,&done)) && done==18);
+    state=guard_window_begin(&s->vfs,&ro);
+    CHECK(!fs_ro_read(s->vfs.ro_volumes[3],file.identity,0,hello,18,&done) && done==18);
     CHECK(!strcmp(hello,"hello mounted ISO\n"));
-    CHECK(s->vfs.active==mask && !s->vfs.io_owner[3] && !s->vfs.io_owner[4]);
+    CHECK(guard_probe.checks && guard_probe.reads); guard_window_end(&s->vfs,state);
     vfs_unlock(&s->vfs);
     CHECK(!eject_call(fd,3,r.generation));
     r=request("E:/disc.iso"); CHECK(!image_call(fd,MEDIA_IMAGE_MOUNT,&r));
@@ -214,8 +342,9 @@ static void cross_volume_source(struct storage *s,int fd,struct vfs_table *table
     /* Invalidate the source during a cross-volume check: nested expiry
      * must retain the caller's guards as well as avoiding the read panic. */
     backing.dev.media_generation++;
-    vfs_lock(&s->vfs,mask); CHECK(vfs_ro_check_locked(&s->vfs,3)==-FS_EIO);
-    CHECK(s->vfs.active==mask && !s->vfs.io_owner[3] && !s->vfs.io_owner[4]); vfs_unlock(&s->vfs);
+    vfs_lock(&s->vfs,mask); state=guard_window_begin(&s->vfs,&ro);
+    vfs_lock(&s->vfs,0); CHECK(vfs_ro_check_locked(&s->vfs,3)==-FS_EIO); vfs_unlock(&s->vfs);
+    CHECK(guard_probe.checks && guard_probe.expires); guard_window_end(&s->vfs,state); vfs_unlock(&s->vfs);
     optical_service(s,fs_now_ms()); CHECK(!vfs_letter_taken(&s->vfs,3));
     CHECK(!vfs_drive_present(&s->vfs,4)); fake_close(&backing);
     printf("PASS isomount %s source: /mnt/e and E aliases, borrowed readiness/read/expiry, outer guards preserved\n",exfat ? "exFAT" : "NTFS");
@@ -327,7 +456,7 @@ int main(int argc,char **argv)
     struct np_router router; np_init(&router,(struct np_host){.ctx=&s->vfs,.occupied=net_occupied});
     CHECK(!np_register(&router,&net_ops,s)); s->vfs.network=&router;
     map_race=map_after_slot=true; r=request("C:/disc.iso"); CHECK(!image_call(fd,MEDIA_IMAGE_MOUNT,&r) && r.drive==4);
-    CHECK(!map_after_slot && np_mapped_drive_mask(&router)==(1u<<3));
+    CHECK(!map_after_slot && revalidation_reads==2 && np_mapped_drive_mask(&router)==(1u<<3));
     struct np_info net_info; CHECK(!np_stat(&router,net_who,"D:/file",&net_info) && net_info.size==19);
     int network_handle=np_open(&router,net_who,"D:/file",0,&net_info); CHECK(network_handle>=0);
     char network_bytes[4]={0}; CHECK(np_io(&router,net_who,network_handle,0,network_bytes,3,false)==3 && !strcmp(network_bytes,"xxx"));
@@ -336,7 +465,7 @@ int main(int argc,char **argv)
     client->subject->credential.groups[1]=CIUKI_GID_ADMINISTRATORS;
     CHECK(!eject_call(fd,r.drive,r.generation)); client->subject->credential=mounting;
     CHECK(!np_disconnect(&router,net_who,'D',0)); s->vfs.network=0; np_destroy(&router);
-    puts("PASS isomount: mapped D from another session wins allocation race, E selected, network access preserved, admin eject");
+    puts("PASS isomount: mapped D wins race, reads during both revalidations succeed, atomic router/namespace publication, E selected, admin eject");
     cross_volume_source(s,fd,&source,argv[3],argv[2],false);
     cross_volume_source(s,fd,&source,argv[4],argv[2],true);
     r=request("C:/truncated.iso"); CHECK(image_call(fd,MEDIA_IMAGE_MOUNT,&r)==-EINVAL && !vfs_letter_taken(&s->vfs,3));

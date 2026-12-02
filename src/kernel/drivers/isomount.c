@@ -3,6 +3,7 @@
 #include <ciuki/security_storage.h>
 #include "../fs/network_provider.h"
 #pragma weak np_mapped_drive_mask
+#pragma weak np_with_mapped_drive_mask
 #include "isomount.h"
 #include <ciuki/media_events.h>
 #include <ciuki/vfs_hooks.h>
@@ -77,6 +78,33 @@ static bool image_path_terminated(const char *path)
 {
     for (unsigned i=0;i<CIUKI_MEDIA_IMAGE_PATH;i++) if (!path[i]) return true;
     return false;
+}
+struct image_publication {
+    struct storage *s;
+    struct optical_image *image;
+    const struct security_subject *subject;
+    unsigned drive;
+    uint32_t mapped;
+};
+/* Caller retains the candidate drive guard with namespace released. The
+ * router serializes mapping validation and this namespace publication. */
+static int image_publish_slot(void *arg,uint32_t mapped)
+{
+    struct image_publication *p=arg;
+    struct storage *s=p->s;
+    p->mapped=mapped;
+    if (mapped&(1u<<p->drive)) return -FS_EAGAIN;
+    vfs_lock(&s->vfs,0);
+    int e=s->images_stopping || s->stopped || !security_subject_live(p->subject) ? -FS_EACCES :
+        vfs_letter_taken(&s->vfs,p->drive) ? -FS_EAGAIN : 0;
+    if (!e) {
+        storage_reserve_slot_locked(s,p->drive,VFS_SLOT_OPTICAL);
+        p->image->drive=p->drive;
+        s->vfs.image_uid[p->drive]=p->image->uid;
+        s->vfs.image_session[p->drive]=p->image->session;
+    }
+    vfs_unlock(&s->vfs);
+    return e;
 }
 int optical_image_mount(struct storage *s, struct security_subject *subject, struct ciuki_media_image *r)
 {
@@ -156,7 +184,7 @@ int optical_image_mount(struct storage *s, struct security_subject *subject, str
     }
     uint32_t mapped=0;
     if (!e && s->vfs.network) {
-        if (!np_mapped_drive_mask) e=-FS_EOPNOTSUPP;
+        if (!np_mapped_drive_mask || !np_with_mapped_drive_mask) e=-FS_EOPNOTSUPP;
         else mapped=np_mapped_drive_mask(s->vfs.network);
     }
     while (!e) {
@@ -168,18 +196,18 @@ int optical_image_mount(struct storage *s, struct security_subject *subject, str
         if (e) { vfs_unlock(&s->vfs); break; }
         vfs_reserve_locked(&s->vfs,vfs_drive_mask(drive));
         if (vfs_letter_taken(&s->vfs,drive)) { vfs_unlock(&s->vfs); continue; }
-        /* Publish a provisional slot before dropping namespace for the
-         * router recheck. A concurrent np_map now observes it as occupied.
-         * Retain the drive guard so pending physical mounts cannot publish
-         * at this letter between the recheck and descriptor validation. */
-        storage_reserve_slot_locked(s,drive,VFS_SLOT_OPTICAL);
-        m->drive=drive;
-        s->vfs.image_uid[drive]=m->uid; s->vfs.image_session[drive]=m->session;
-        if (s->vfs.network) mapped=(uint32_t)VFS_IO(&s->vfs,(int)np_mapped_drive_mask(s->vfs.network));
-        if (mapped&(1u<<drive)) {
-            s->vfs.slot_type[drive]=0;
-            s->vfs.image_uid[drive]=s->vfs.image_session[drive]=0;
-            media_notify_changed(); vfs_unlock(&s->vfs); continue;
+        /* Retain the drive guard, but take router before namespace for the
+         * final mapping check and publication. Never expose a conflicting
+         * slot, even transiently, to mapped-path or Win32 drive queries. */
+        struct image_publication publication={s,m,subject,drive,mapped};
+        e=VFS_IO(&s->vfs,s->vfs.network ?
+            np_with_mapped_drive_mask(s->vfs.network,image_publish_slot,&publication) :
+            image_publish_slot(&publication,0));
+        mapped=publication.mapped;
+        if (e) {
+            vfs_unlock(&s->vfs);
+            if (e==-FS_EAGAIN) { e=0; continue; }
+            break;
         }
         if (s->images_stopping || s->stopped || !security_subject_live(subject)) e=-FS_EACCES;
         if (!e) e=VFS_IO(&s->vfs,fs_ro_mount(&m->ro,&iso9660_ops,&s->cache,&m->dev,0,m->dev.capacity));

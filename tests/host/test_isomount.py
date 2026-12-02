@@ -118,7 +118,8 @@ class ImageMountTests(unittest.TestCase):
                             '-fsanitize=address,undefined', '-fno-sanitize-recover=undefined',
                             '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
                             '-Wl,--wrap=storage_get', '-Wl,--wrap=task_create_kernel',
-                            '-Wl,--wrap=np_mapped_drive_mask', '-Wl,--wrap=cache_reserve', '-Wl,--wrap=cache_reserve_ordered',
+                            '-Wl,--wrap=np_mapped_drive_mask', '-Wl,--wrap=np_with_mapped_drive_mask',
+                            '-Wl,--wrap=fs_ro_check', '-Wl,--wrap=fs_ro_read', '-Wl,--wrap=fs_ro_unmount', '-Wl,--wrap=cache_reserve', '-Wl,--wrap=cache_reserve_ordered',
                             '-DFS_HOST', '-DCIUKI_OPTICAL_HOST_LIFECYCLE', '-DNATIVE_DISK_TEST', '-D_POSIX_C_SOURCE=200809L', '-pthread',
                             '-I'+str(out), '-Isrc/kernel/include', '-Isrc/kernel/fs', *sources, *exfat_objects, '-o', str(binary)],
                            cwd=ROOT, check=True)

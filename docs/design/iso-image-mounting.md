@@ -99,10 +99,12 @@ fx-u13isomount review implementation decisions (2026-12-02):
 - Native `/mnt/<letter>/...` source names become equivalent absolute legacy
   drive paths before the subject-bound open; ordinary native-root names use C:.
 - Virtual letter allocation snapshots every session's network mapping outside
-  namespace, publishes a provisional optical slot, then revalidates the router
-  snapshot outside namespace before probing. Router mapping publication holds
-  router then namespace (`np_host.occupied`); the provisional slot blocks a later
-  mapping. No namespace-to-router lock acquisition is introduced.
+  namespace, retains the candidate drive guard, then validates the current
+  mapping mask and publishes the slot in one router-locked callback that takes
+  namespace. A conflicting candidate is never published. Router mapping and
+  local slot publication both take router then namespace; the callback does no
+  device I/O and acquires no drive reservation. No namespace-to-router lock
+  acquisition is introduced.
 - Production optical poller startup, service, physical coexistence and storage
   shutdown refusal/retry must be covered by the canonical ISO host gate.
 
@@ -112,3 +114,16 @@ Sources rechecked for this revision: [Mount-DiskImage](https://learn.microsoft.c
 and [Linux v6.12 loop.c](https://github.com/torvalds/linux/blob/v6.12/drivers/block/loop.c).
 The local Resource Kit `wrkc10_7.htm` and `wrkc28_5.htm` confirm reuse of the
 CDFS/storage layering, including redirected network device support.
+
+Second-review corrections (2026-12-02; workstation `date` checked): blockers
+input uses a complete per-call allocated snapshot; namespace protects shared
+output only. Nested source-provider boundary regressions check outer owners,
+modes, sequences, hold tokens and hold records during readiness, reads and
+expiry as well as after each call. AutoPlay tests retain keyboard navigation
+and use deskprops' offered-row calculation for mouse selection and disabled
+rows. [WNetAddConnection2](https://learn.microsoft.com/en-us/windows/win32/api/winnetwk/nf-winnetwk-wnetaddconnection2w)
+defines local-device redirection and rejects assigned local devices; mapping
+access must remain valid throughout ISO allocation, including revalidation.
+The local Resource Kit `wrkc28_5.htm` describes IFSMgr arbitration of local
+and redirected devices. These sources motivate atomic namespace publication;
+the lock protocol is an implementation decision specific to this VFS/router.

@@ -1,5 +1,6 @@
 /* Copied removable-media control. SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/pager.h>
+#include <ciuki/kpages.h>
 #include <ciuki/system_settings.h>
 #include "../fs/pagefile.h"
 #pragma weak pager_snapshot
@@ -283,13 +284,17 @@ int media_devctl_subject(struct process *p, const struct security_subject *subje
     /* Namespace publication selects immutable mount identity/label fields.
      * Queries never invoke filesystem/transport callbacks or reserve a drive. */
     if (op==MEDIA_GET_BLOCKERS) {
-        /* Static copied output avoids a large device-worker stack frame.
-         * No wait between clearing/filling this record and copying it out. */
+        /* Namespace protects shared output. Input must remain per-call even
+         * when preempted immediately after the complete user copy. */
         static struct ciuki_media_blockers out;
         struct ciuki_media_remove r;
         if (bytes!=sizeof(out)) return -EINVAL;
-        int e=copy_from_user(&out,address,sizeof(out)); if (e) return e;
-        r=(struct ciuki_media_remove){out.version,out.size,out.drive,out.generation};
+        struct ciuki_media_blockers *input=kpages_alloc(sizeof(*input));
+        if (!input) return -ENOMEM;
+        int e=copy_from_user(input,address,sizeof(*input));
+        if (!e) r=(struct ciuki_media_remove){input->version,input->size,input->drive,input->generation};
+        kpages_free(input,sizeof(*input));
+        if (e) return e;
         if (r.version!=CIUKI_MEDIA_VERSION) return -EOPNOTSUPP;
         if (r.size!=sizeof(out) || r.drive<3 || r.drive>=26 || !r.generation) return -EINVAL;
         if (!s || !s->ready || s->stopped) return -ENODEV;
