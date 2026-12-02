@@ -244,17 +244,40 @@ class DeskAccelTests(unittest.TestCase):
         parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="deskaccel-u13anim-", dir=parent) as folder:
             binary = self.build(folder, "deskaccel_test.c", ("-fno-builtin-memcmp", "-Wl,--wrap=memcmp"))
-            for mode in ("u13anim", "reveal"):
-                result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=1800,
-                                        env={**os.environ, "DESKACCEL_ONLY": mode, "DESKACCEL_BPP": "16"})
-                print(result.stdout, end="")
-                if os.environ.get("SMOOTH_DEBUG"):
-                    print(result.stderr, end="")
-                self.assertEqual(result.returncode, 0, result.stdout[-8000:] + result.stderr[-4000:])
-                if mode == "u13anim":
-                    self.assertIn("PASS fx-u13anim RGB565 animation replay", result.stdout)
-                else:
-                    self.assertIn("over_refresh=0", result.stdout)
+            result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=1800,
+                                    env={**os.environ, "DESKACCEL_ONLY": "u13anim", "DESKACCEL_BPP": "16"})
+            print(result.stdout, end="")
+            if os.environ.get("SMOOTH_DEBUG"):
+                print(result.stderr, end="")
+            self.assertEqual(result.returncode, 0, result.stdout[-8000:] + result.stderr[-4000:])
+            self.assertIn("PASS fx-u13anim RGB565 animation replay", result.stdout)
+
+    def test_u13anim_reveal(self):
+        """The reveal budget is checked even when window cadence fails."""
+        binary = self.build(None, "deskaccel_test.c", ("-fno-builtin-memcmp", "-Wl,--wrap=memcmp"))
+        result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=600,
+                                env={**os.environ, "DESKACCEL_ONLY": "reveal", "DESKACCEL_BPP": "16"})
+        print(result.stdout, end="")
+        self.assertEqual(result.returncode, 0, result.stdout[-8000:] + result.stderr[-4000:])
+        self.assertIn("over_refresh=0", result.stdout)
+
+    def test_u13anim_preparation(self):
+        """Sustained real producer damage shares the preparation budget."""
+        binary = self.build(None, "deskaccel_test.c", ("-fno-builtin-memcmp", "-Wl,--wrap=memcmp"))
+        result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=600,
+                                env={**os.environ, "DESKACCEL_ONLY": "u13anim-preparation", "DESKACCEL_BPP": "16"})
+        print(result.stdout, end="")
+        self.assertEqual(result.returncode, 0, result.stdout[-8000:] + result.stderr[-4000:])
+        self.assertIn("REPAINT turns=", result.stdout)
+
+    def test_u13anim_recovery_budget(self):
+        """Fault/replacement frame cost has its own one-period gate."""
+        binary = self.build(None, "deskaccel_test.c", ("-fno-builtin-memcmp", "-Wl,--wrap=memcmp"))
+        result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=600,
+                                env={**os.environ, "DESKACCEL_ONLY": "u13anim-fences", "DESKACCEL_BPP": "16", "U13_RECOVERY_GATE": "1"})
+        print(result.stdout, end="")
+        self.assertEqual(result.returncode, 0, result.stdout[-8000:] + result.stderr[-4000:])
+        self.assertIn("RECOVERY timing_misses=0", result.stdout)
 
     def test_u13anim_fences(self):
         """The scanout oracle distinguishes submission from completion."""

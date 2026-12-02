@@ -167,6 +167,84 @@ static void preparation_liveness(void)
     cleanup();
     puts("PASS fx-u13anim preparation liveness: exact scene after invalidation bound");
 }
+/* A charged clock forces preparation across real compositor slices. */
+static uint64_t sliced_clock(void)
+{ return d.now_ns+d.frame_stats.scene_px*100u+d.frame_stats.copy_bytes*2u; }
+static void preparing_geometry(void)
+{
+    setup(); settle();
+    uint32_t *was=malloc((size_t)W*H*4u); assert(was);
+    memcpy(was,screen,(size_t)W*H*4u);
+    fake_channel(10); int root=desk_add_client(&d,10); assert(root>=0);
+    struct ciuki_message m; desk_v3_message(&m,DESK_HELLO,0,0,0,0); m.sender_pid=42;
+    assert(!desk_v3_receive(&d,root,&m));
+    fake_surface(11,400,300,COLOUR);
+    desk_v3_message(&m,DESK_CREATE_WINDOW,40,1,1,1); m.sender_pid=42; m.fd_count=1; m.fds[0]=11;
+    desk_put32(m.data+28,40); desk_put32(m.data+32,80);
+    desk_put32(m.data+36,400); desk_put32(m.data+40,300); desk_put32(m.data+44,1);
+    desk_put32(m.data+48,4); memcpy(m.data+52,"Open",4);
+    assert(!desk_v3_receive(&d,root,&m));
+    int i=-1;
+    for (int k=0;k<DESK_CLIENTS;k++) if (d.clients[k].v3_peer==(unsigned)root+1 && d.clients[k].v3_id==1) i=k;
+    assert(i>=0);
+    desk_animate_open(&d,i); assert(d.animation.hold.preparing==1);
+    d.time_ns=sliced_clock;
+    /* Invalidate the whole held scene to reproduce a cold multi-slice open. */
+    desk_hold_gpu_uncover(&d); d.animation.hold.cpu_cover=d.animation.hold.prefill=0;
+    d.animation.hold.todo.count=1; d.animation.hold.todo.boxes[0]=d.animation.hold.box;
+    memset(&d.frame_stats,0,sizeof(d.frame_stats)); assert(turn());
+    assert(d.animation.hold.preparing && box_kept((struct desk_box){0,DESK_TOPBAR,(int)W,(int)H-DESK_BARS},was));
+    for (unsigned pass=0;pass<2;pass++) {
+        /* First PLACE grows beyond the old hold. The next moves/shrinks
+         * inside it, invalidating geometry without growing its union. */
+        desk_v3_message(&m,DESK_V3_PLACE,28,2+pass*2,1,1); m.sender_pid=42;
+        desk_put32(m.data+16,pass ? 70 : 25); desk_put32(m.data+20,pass ? 100 : 65);
+        desk_put32(m.data+24,pass ? 450 : 600); desk_put32(m.data+28,pass ? 320 : 420);
+        desk_put32(m.data+32,1); assert(!desk_v3_receive(&d,root,&m));
+        memset(&d.frame_stats,0,sizeof(d.frame_stats)); assert(turn());
+        assert(d.animation.hold.preparing && box_kept((struct desk_box){0,DESK_TOPBAR,(int)W,(int)H-DESK_BARS},was));
+        assert(!memcmp(&d.animation.hold.window_frame,&d.clients[i].frame,sizeof(struct desk_box)));
+        assert(d.animation.to.w==d.clients[i].frame.w && d.animation.sprite.img_w==d.clients[i].frame.w);
+        if (!pass) {
+            /* Apply the producer's resized surface between preparation
+             * slices too; the next contained PLACE must take this image. */
+            fake_surface(12,600,420,0x55aa66u);
+            desk_v3_message(&m,DESK_V3_RESIZE,12,3,1,1); m.sender_pid=42;
+            m.fd_count=1; m.fds[0]=12;
+            desk_put32(m.data+16,600); desk_put32(m.data+20,420);
+            desk_put32(m.data+24,d.clients[i].resize_serial);
+            assert(!desk_v3_receive(&d,root,&m));
+            assert(d.clients[i].info.width==600 && d.clients[i].info.height==420);
+        }
+    }
+    unsigned frames=0;
+    while (d.animation.active || d.animation.hold.active) {
+        memset(&d.frame_stats,0,sizeof(d.frame_stats)); (void)turn();
+        if (d.animation.hold.preparing) assert(box_kept((struct desk_box){0,DESK_TOPBAR,(int)W,(int)H-DESK_BARS},was));
+        else if (d.animation.active) assert(box_kept((struct desk_box){0,DESK_TOPBAR,(int)W,(int)H-DESK_BARS},was));
+        assert(++frames<60);
+    }
+    assert(box_complete((struct desk_box){0,0,(int)W,(int)H}));
+    free(was); cleanup();
+    puts("PASS fx-u13anim PLACE/resize between preparation slices: every scanout pixel stays frozen, new image/scene complete before playback");
+}
+static void finish_preparing(void)
+{
+    for (unsigned phase=1;phase<=3;phase++) for (unsigned arrange=0;arrange<4;arrange++) {
+        setup(); settle();
+        int i=launched_slot(10); create(i,11,400,300); damage(i);
+        assert(d.animation.hold.preparing==1);
+        d.animation.hold.preparing=(int)phase;
+        if (arrange) assert(desk_arrange(&d,arrange==1 ? DESK_ARRANGE_CASCADE : arrange==2 ? DESK_ARRANGE_TILE_H : DESK_ARRANGE_TILE_V)>0);
+        else desk_animation_finish(&d);
+        assert(!d.animation.active && !d.animation.hold.active && !d.animation.hold.preparing);
+        assert(!d.animation.sprite.img && !d.animation.count);
+        assert(!d.frame_boost_ns);
+        settle(); assert(box_complete((struct desk_box){0,0,(int)W,(int)H}));
+        cleanup();
+    }
+    puts("PASS fx-u13anim explicit finish/cascade/tile synchronously cancel every preparation phase");
+}
 /* Runs until the window shows; checks every frame of the way. Returns the frames it took. */
 static unsigned until_shown(int i, const uint32_t *was, int zoom)
 {
@@ -268,7 +346,12 @@ static void about_and_close(void)
     unsigned kept = 0, shown = 0;
     while (d.animation.active) {
         if (!turn()) continue;
-        if (d.animation.active) { assert(box_kept(outer, was)); kept++; }
+        if (d.animation.active) {
+            assert(box_kept(outer,was));
+            /* Preparation freezes pixels too, but is not a playback frame.
+             * Keep the original frame-count and total-response bounds. */
+            if (!d.animation.hold.preparing) kept++;
+        }
         else { assert(box_complete(outer)); shown = 1; }   /* the frame that clears the bands shows About, whole */
     }
     if (!shown) { assert(turn() && box_complete(outer)); }
@@ -557,6 +640,8 @@ int main(void)
     reveal_concealed();
     playback_after_preparation();
     preparation_liveness();
+    preparing_geometry();
+    finish_preparing();
     launched_window_opens_after_its_zoom();
     launch_zoom_hands_over();
     about_and_close();

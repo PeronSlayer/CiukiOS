@@ -151,3 +151,60 @@ apart, and the fault/replacement escape paths take 24.614/169.280 ms. Savage
 commit `832e75e73` is not integrated here; its connected waits/recovery replay
 remains with the lead. The report retains these gaps and the finite 300 ms
 self-test attribution grace instead of classifying them as passes.
+
+
+Third-review continuation above `3e7197ede` (2026-12-02):
+
+- Reconcile the opening window's geometry before any preparation return.
+  Record the frame used by the snapshot, including contained moves and
+  shrinks. An extended hold captures the newly protected frozen pixels
+  before rendering; geometry changes invalidate the old scene and GPU
+  textures. Retake and recap the image under that hold and complete the
+  affected preparation before playback. The first playback sample still
+  counts as preparation for this reconciliation if no image was drawn yet.
+- Explicit finish is cancellation, independent of the playback clock:
+  end GPU work, damage and free the sprite, clear animation/preparation and
+  launch state, then release the hold and end its bounded boost. Cascade
+  and tile use the same synchronous operation. Tests cover phases 1/2/3.
+- Reserve outside damage (composition plus publication), measured overhead
+  and elapsed frame work before assigning a preparation slice. There is no
+  compulsory minimum slice when that remaining budget is empty. The saved
+  underlay and GPU loader share the same deadline rather than each receiving
+  an independent full allowance. Account their preparation as staging when
+  learning other work. Once available, pair measured outside cost with its
+  damage area instead of permanently charging a cold upload-rate estimate
+  for a cheaper CPU repaint. A sustained real surface producer exercises
+  these reservations in the production-compositor cost model.
+- The About ordering test previously counted frozen preparation slices as
+  playback frames. Count its playback frames separately while comparing
+  frozen pixels on every frame; preserve its original 6–8 playback-frame
+  bound and its unchanged total-response limit below 200 ms. Geometry
+  reconciliation can legitimately require another frozen preparation slice.
+- A one-period completed render is insufficient evidence of continuous
+  motion. The cadence gate now permits one display period plus only the
+  explicit 1 ms polling tolerance between advancing publication events.
+  CPU publication is recorded at completed redraw; deferred GPU progress is
+  recorded by the simulated scanout-completion event, never at submission.
+  A final open's later hold bookkeeping is not another image advance.
+  Exceeding that gate remains a product failure, not a pass attributed to
+  another lane. Current host results belong in the implementation report.
+- Fault and replacement frames have a separate one-period compositor-cost
+  gate. The existing connected Savage owner/MMIO/restore fixture also checks
+  fault containment separately: the current 500 ms stream deadline plus
+  four 20 ms idle/reset allowances, not a refresh-rate claim. In the pinned
+  X.Org 2.3.9 `SavageGEReset`, the successful first reset attempt itself
+  contains four 10 ms sleeps. The upstream archive index is
+  <https://xorg.freedesktop.org/releases/individual/driver/>; the local
+  pristine source is `third_party/xf86-video-savage-2.3.9/upstream/src/savage_driver.c`.
+  Direct archive/cgit retrieval failed in this session; the pinned pristine
+  source was read in place. The renewed Microsoft
+  [glFinish](https://learn.microsoft.com/en-us/windows/win32/opengl/glfinish)
+  and [glFlush](https://learn.microsoft.com/en-us/windows/win32/opengl/glflush)
+  contracts support the completion/publication distinction; they do not
+  promise a particular recovery latency. The
+  [Linux delay guidance](https://docs.kernel.org/timers/delay_sleep_functions.html)
+  supports sleeping for long waits rather than spinning through them.
+- No Savage lane was merged, no driver-owned file was edited, and no ABI or
+  SDK layout changed. The lead must repeat the compositor and connected
+  wait/recovery evidence after integrating `wt/u13savage`; the current
+  connected fixture is not evidence for the unmerged driver implementation.

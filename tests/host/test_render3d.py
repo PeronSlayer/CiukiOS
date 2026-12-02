@@ -195,6 +195,17 @@ class RenderTests(unittest.TestCase):
 
         subprocess.run([str(OUT/'backend'),'gate-policy'],check=True)
 
+    def test_u13anim_recovery_timing(self):
+        """Current connected owner/MMIO recovery, with separate fault bounds."""
+        OUT.mkdir(parents=True, exist_ok=True)
+        source=(ROOT/'tests/host/savage2d_test.c').read_text()
+        (OUT/'savage2d_fixture.inc').write_text(source.replace('\nint main(void)\n','\nint frozen_2d_main(void)\n'))
+        self.build_run('backend-recovery',['tests/host/savage3d_backend_test.c','src/kernel/lib/fmt.c',
+            'sdk/libgl/software/renderer.c',
+            'src/kernel/drivers/video/render3d.c','src/kernel/drivers/video/render3d_scalar.c',
+            'src/kernel/drivers/video/render3d_native.c',
+            'src/kernel/drivers/video/s3savage/savage3d.c'],args=['u13anim-recovery'])
+
     def test_q3_savage(self):
         # fx-q3-savage (T23 982b2c54): Mesa's heap texture limit, hardware
         # scissor and clip-box clears against the scalar path, and the 640x480

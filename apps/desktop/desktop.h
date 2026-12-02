@@ -1133,6 +1133,7 @@ struct desktop {
             int vram_slot;          /* > 0: d->vram[vram_slot] is DESK_VRAM_HOLD */
             uint8_t *clean;         /* per box row: video memory equals next */
             struct desk_box box;
+            struct desk_box window_frame; /* geometry used for the prepared image */
             /* fx-deskopen round 2: the part of box a drag released (a close
              * or minimise: the dragged window's old and new places, their
              * bounding box). It is composed live, as the scene outside the
@@ -1178,6 +1179,7 @@ struct desktop {
              * work, smoothed. */
             uint64_t stage_ns, rate_px, frame_stage_ns, other_ns;
             uint64_t stage_deadline_ns; /* finite staging stops between row bands */
+            uint64_t outside_px; /* outside work paired with the measured other_ns */
         } hold;
         int client, launch;   /* launch: a launch zoom (desk_animate_launch) waiting for its window */
         /* fx-animfluid round 2 (lead decision 2026-11-21, docs/design/window-animations.md
@@ -2214,6 +2216,7 @@ void desk_hold_release(struct desktop *, struct desk_box);   /* fx-deskopen roun
 /* fx-deskopen: a launch zoom from the click, before the program's window
  * exists (desktop.c launch_program); the window takes it over. */
 void desk_animate_launch(struct desktop *, int index, struct desk_box source);
+void desk_animation_reframe(struct desktop *);
 void desk_animation_retarget(struct desktop *, struct desk_box to);
 /* fx-deskopen: launched native window still before its first frame. */
 #define DESK_OPEN_PLACEHOLDER_NS 3000000000ull

@@ -2134,6 +2134,7 @@ static int animation_start_held(struct desktop *d, struct desk_box from, struct 
         }
     }
     d->animation.from=from; d->animation.to=to; d->animation.duration=DESK_ANIM_NS; d->animation.kind=kind;
+    if (held) d->animation.hold.window_frame=d->clients[index].frame;
     d->animation.started=d->now_ns; d->animation.step=0; d->animation.frames=0; d->animation.active=1;
     memset(&d->animation.stats,0,sizeof(d->animation.stats)); d->animation.stats.kind=kind;
     d->animation.stats.click_ns=click;
@@ -2309,6 +2310,33 @@ void desk_animate_launch(struct desktop *d, int i, struct desk_box source)
     d->clients[i].launch_source=source;
     d->clients[i].launch_source_ns=d->now_ns ? d->now_ns : 1;
 }
+/* A PLACE/resize during preparation invalidates both scene and texture
+ * geometry. Rebuild under the extended hold before any visible playback. */
+void desk_animation_reframe(struct desktop *d)
+{
+    int i=d->animation.client;
+    struct desk_hold *h=&d->animation.hold;
+    if (desk_anim3d_end) desk_anim3d_end(d);
+    desk_hold_gpu_uncover(d); h->cpu_cover=h->prefill=0;
+    d->animation.to=d->clients[i].frame;
+    if (!desk_sprite_take(d,i,0)) { desk_animation_imageless(d); return; }
+    int gpu=desk_anim3d_prepare && desk_anim3d_prepare(d,h->box,d->animation.to,d->animation.kind,i);
+    if (gpu && !desk_hold_gpu_cover(d,i,d->animation.to)) {
+        if (desk_anim3d_end) desk_anim3d_end(d);
+        gpu=0;
+    }
+    if (desk_anim3d_start) desk_anim3d_start(d);
+    d->animation.e_lo=0; d->animation.e_hi=4096;
+    if (!animation_cap(d)) { desk_animation_imageless(d); return; }
+    animation_place(d,0);
+    if (!gpu && !d->clients[i].internal && (d->animation.kind==DESK_ANIM_OPEN || d->animation.kind==DESK_ANIM_SHEET)) {
+        if (d->animation.e_lo==0 && d->animation.e_hi==4096) (void)desk_hold_cpu_cover(d,i);
+        else (void)desk_hold_prefill(d,i);
+    }
+    if (d->animation.kind==DESK_ANIM_OPEN) desk_hold_seed_prestage(d,i);
+    d->animation.sprite.shown=(struct desk_box){0};
+    d->animation.final_cpu=0;
+}
 /* The running motion turns towards `to` from where it is, over the rest of
  * its time (at least half an animation). */
 void desk_animation_retarget(struct desktop *d, struct desk_box to)
@@ -2344,11 +2372,20 @@ static void open_placeholders(struct desktop *d)
  * frame); a screen captured for review shows the settled screen. */
 void desk_animation_finish(struct desktop *d)
 {
-    if (!d->animation.active) { desk_hold_commit(d); return; }
-    if (d->animation.hold.cpu_cover && d->animation.final_cpu!=2) d->animation.final_cpu=3;   /* fx-animsmooth: no exact last frame: ends now */
-    d->animation.started=d->now_ns>=d->animation.duration ? d->now_ns-d->animation.duration : 0;
-    desk_animation_tick(d);
+    /* Explicit finish is cancellation, including preparation. Backdating a
+     * tick cannot cross its preparation/final-fence gates synchronously. */
+    if (desk_anim3d_end) desk_anim3d_end(d);
+    desk_sprite_damage_clear(d);
+    desk_sprite_drop(d);
+    d->animation.active=0; d->animation.count=0;
+    d->animation.hold.preparing=0;
+    if (d->animation.launch && d->animation.client>=0)
+        d->clients[d->animation.client].zoom_end_ns=d->now_ns;
+    d->animation.launch=0;
+    d->animation.stats.closing=1;
+    desk_hold_gpu_uncover(d);
     desk_hold_commit(d);
+    desk_animation_boost(d);
 }
 /* fx-animsmooth: the compositor thread runs at the high level while a motion
  * or its hold runs (abi.h CIUKI_PRIORITY_FRAME, desktop.c frame_boost):

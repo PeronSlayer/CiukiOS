@@ -692,6 +692,12 @@ static void load_step(struct desktop *d, uint64_t frame_begin)
     const struct desk_gpu_backend *b=g.b;
     uint64_t t0=clock_ns(d);
     int e=0;
+    uint64_t until=frame_begin && frame_begin<=t0 ? frame_begin+DESK_GPU_FRAME_WORK_NS : t0+DESK_GPU_LOAD_SLICE_NS;
+    /* The compositor reserved outside repaint work and elapsed overhead.
+     * Texture loading shares that same residual preparation budget. */
+    const struct desk_hold *hold=&d->animation.hold;
+    if (hold->preparing && d->time_ns && hold->stage_deadline_ns<until) until=hold->stage_deadline_ns;
+    if (d->time_ns && t0>=until) return;
     if (g.state==G_PENDING) {
         /* The device is open (prepare: the kernel reserved the 3D heap from
          * the desktop's 2D off-screen rows, wrote its guard pages and started
@@ -712,7 +718,6 @@ static void load_step(struct desktop *d, uint64_t frame_begin)
          * a strip more only when the last one's time still fits. Round 3:
          * the strips still needed (the resident ones are in), then the image
          * box's front-plane pages, as many rows as the budget allows. */
-        uint64_t until=frame_begin && frame_begin<=t0 ? frame_begin+DESK_GPU_FRAME_WORK_NS : t0+DESK_GPU_LOAD_SLICE_NS;
         uint64_t last=0;
         const struct desk_sprite *img=&d->animation.sprite;
         while (!e && g.need) {
@@ -751,7 +756,9 @@ static void load_step(struct desktop *d, uint64_t frame_begin)
         }
         if (!e && !g.need && (g.touch.w<=0 || g.touched>=g.touch.h)) g.state=G_RUNNING;
     }
-    d->animation.stats.tex_upload_ns+=clock_ns(d)-t0;
+    uint64_t spent=clock_ns(d)-t0;
+    d->animation.stats.tex_upload_ns+=spent;
+    if (hold->preparing) d->animation.hold.frame_stage_ns+=spent;
     if (e) lose(d,e);
 }
 void desk_anim3d_frame(struct desktop *d, uint64_t frame_begin)

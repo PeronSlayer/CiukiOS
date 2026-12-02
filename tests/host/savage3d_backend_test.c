@@ -1256,6 +1256,7 @@ static void mesa_transfers3d(void)
     }
     puts("Mesa attachment transfers: full-height front/back/depth, RGB565/RGBA8888 x D16/D24, physical rows and guard sentinel PASS");
 }
+static int u13_recovery_timing3d;
 static void mesa_submit3d(void)
 {
     for (unsigned variant=0;variant<3;variant++) {
@@ -1273,7 +1274,19 @@ static void mesa_submit3d(void)
         bad_restore3d=variant==1;draw3d=bad_restore3d ? 1 : 0;
         m.event_wrong=variant==2;
         unsigned before=m.event_reads;
+        uint64_t submit_begin=m.us;
         int e=savage3d_mesa_submit(&gpu3d,&c,words,ARRAY_SIZE(words));
+        if (u13_recovery_timing3d) {
+            uint64_t elapsed=m.us-submit_begin;
+            /* Normal display cadence is distinct from fault containment.
+             * Existing production policy: one 500 ms stream deadline plus
+             * four 20 ms idle/reset allowances, never a restarted stream. */
+            uint64_t budget=variant ? RENDER3D_WAIT_US+4ull*WAIT_US : 16667ull;
+            printf("U13_SAVAGE_RECOVERY variant=%u error=%d elapsed_us=%llu reset_us=%llu budget_us=%llu locks=%u dirty=%u quarantined=%u\n",
+                   variant,e,(unsigned long long)elapsed,(unsigned long long)test_engine.reset_us,
+                   (unsigned long long)budget,locks,gpu3d.dirty,test_engine.quarantined);
+            CHECK(elapsed<=budget);
+        }
         CHECK(variant!=1 || restore_drops3d);
         if (!variant) {
             CHECK(!e && !gpu3d.dirty && !gpu3d.lost && !locks);
@@ -1309,6 +1322,11 @@ int main(int argc,char **argv)
 #endif
     if(argc==2 && !strcmp(argv[1],"mesa-transfer")) { mesa_transfers3d();return failures?1:0; }
     if(argc==2 && !strcmp(argv[1],"mesa-submit")) { mesa_submit3d();return failures?1:0; }
+    if (argc==2 && !strcmp(argv[1],"u13anim-recovery")) {
+        u13_recovery_timing3d=1; mesa_submit3d();
+        puts("fx-u13anim existing connected Savage owner/MMIO/restore recovery timing PASS");
+        return failures ? 1 : 0;
+    }
     if (argc==2 && !strcmp(argv[1],"gate-policy")) {
         savage3d_precision_gate=false; probe_color_bias3d=24; backend3d(0,false);
         probe_color_bias3d=0; backend3d(1,false); backend3d(4,false);
