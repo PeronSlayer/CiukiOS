@@ -44,9 +44,12 @@ Their letters are independent of the physical ATAPI slots and are released
 on eject. The retained device record outlives stale handles, while namespace
 and device generations prevent those handles from observing a replacement.
 
-CiukiOS does not copy an NT security descriptor to a virtual disk. Its
-conservative equivalent limits visibility to the mounting uid (including
-that user's SSH and console sessions); SYSTEM can inspect and retire it.
+Lead decision fx-u13isomount: an attached image is globally visible to local
+sessions, like a physical CD drive. This is the project's explicit device
+policy; AttachVirtualDisk's source-descriptor inheritance is not implemented.
+Opening the source still uses the mounting user's retained subject. Eject
+is permitted to that uid and administrators, with authority rechecked under
+the target reservation.
 The original session owns the lifetime. Its end retires the device through
 the optical service; logoff and shutdown release the backing handle. No
 mount state is saved. Mount permission always comes from the source file
@@ -75,8 +78,9 @@ can already own both letters' guards. The source's retained deny-write
 description then borrows the same task's existing guard; it still reads
 through the ordinary private FAT reader and checks its frozen grant and
 generation. The cross-volume MoveFile host case caught a self-wait before
-this admission was added. RO-provider checks likewise recognize a guard
-already owned by their logical caller. No new panic path is introduced.
+this admission was added. RO-provider readiness, reads and expiry use namespace-only I/O windows when
+borrowing a guard already owned by their logical caller. These nested windows
+do not replace or clear the outer io_owner, io_mode, sequence or hold state. No new panic path is introduced.
 
 DOS follows the existing data-CD selection: at VM creation E: maps the first
 removable volume, otherwise the first mounted ISO volume visible to that
@@ -84,3 +88,27 @@ VM's retained subject. This includes file-backed images. DOS D: remains the
 host system-volume view. An already running VM keeps its existing mapping;
 its generation checks reject removed media. The separate MSCDEX CD-audio
 transport still describes physical TOCs/WAV tracks, not a Mode 1 image.
+
+
+fx-u13isomount review implementation decisions (2026-12-02):
+
+- Media commands copy their request once. Safe Remove determines image versus
+  physical authority under the target reservation, and checks session authority
+  again before any physical fallback. Mutable user memory cannot change the
+  authorized drive.
+- Native `/mnt/<letter>/...` source names become equivalent absolute legacy
+  drive paths before the subject-bound open; ordinary native-root names use C:.
+- Virtual letter allocation snapshots every session's network mapping outside
+  namespace, publishes a provisional optical slot, then revalidates the router
+  snapshot outside namespace before probing. Router mapping publication holds
+  router then namespace (`np_host.occupied`); the provisional slot blocks a later
+  mapping. No namespace-to-router lock acquisition is introduced.
+- Production optical poller startup, service, physical coexistence and storage
+  shutdown refusal/retry must be covered by the canonical ISO host gate.
+
+Sources rechecked for this revision: [Mount-DiskImage](https://learn.microsoft.com/en-us/powershell/module/storage/mount-diskimage),
+[AttachVirtualDisk](https://learn.microsoft.com/en-us/windows/win32/api/virtdisk/nf-virtdisk-attachvirtualdisk),
+[AutoRun](https://learn.microsoft.com/en-us/windows/win32/shell/autoplay-reg),
+and [Linux v6.12 loop.c](https://github.com/torvalds/linux/blob/v6.12/drivers/block/loop.c).
+The local Resource Kit `wrkc10_7.htm` and `wrkc28_5.htm` confirm reuse of the
+CDFS/storage layering, including redirected network device support.

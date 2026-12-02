@@ -1440,6 +1440,7 @@ static unsigned media_cd_calls;
 int media_cd_devctl(struct process *p,struct storage *s,uint32_t op,uint32_t a,uint32_t b)
 { (void)p;(void)s;(void)a;(void)b; media_cd_calls++; return op==MEDIA_CD_STATE ? 0 : -ENOTTY; }
 static unsigned optical_removals;
+#ifndef ISO_PRODUCTION_LIFECYCLE
 int optical_eject(struct storage *s,unsigned drive,uint32_t gen)
 {
     CHECK(s==&media_observation);
@@ -1455,6 +1456,7 @@ int optical_eject_as(struct storage *s,unsigned drive,uint32_t gen,const struct 
     }
     return optical_eject(s,drive,gen);
 }
+#endif
 /* fx-usbstick round 2: this observation backend has no USB card reader
  * (the empty-reader letter is tested by test_storage_namespace). Weak:
  * harnesses that also link mount.c (native disk, diskmgmt2) get the real one. */
@@ -1462,7 +1464,14 @@ __attribute__((weak)) struct blkdev *storage_removable_empty_locked(struct stora
 { (void)s;(void)drive; return 0; }
 /* MEDIA_GET_VOLUME formats stable IDs with the production bounded formatter. */
 #include "../../../src/kernel/lib/fmt.c"
+#ifdef ISO_PRODUCTION_LIFECYCLE
+int image_copy_from_user(void *,uint32_t,uint32_t);
+#define copy_from_user image_copy_from_user
+#endif
 #include "../../../src/kernel/drivers/media_dev.c"
+#ifdef ISO_PRODUCTION_LIFECYCLE
+#undef copy_from_user
+#endif
 static void test_media_node(void)
 {
     struct px_path path;CHECK(!resolve_path("/dev/media",&path)&&path.node==space->media);

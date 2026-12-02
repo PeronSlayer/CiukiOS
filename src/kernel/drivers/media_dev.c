@@ -17,6 +17,7 @@
 #pragma weak optical_image_mount
 #pragma weak optical_image_list
 #pragma weak optical_image_visible
+#pragma weak optical_image_eject_as
 #pragma weak optical_eject_as
 #pragma weak np_volume
 
@@ -196,27 +197,16 @@ int media_devctl_subject(struct process *p, const struct security_subject *subje
         if (e==-VFS_ESHARE || e==-VFS_ECRITICAL_SHARE) return -EBUSY;
         return e ? px_error(e) : copy_to_user(address,&r,sizeof(r));
     }
-    bool image_request=false;
-    if (optical_image_visible && s && s->ready && (op==MEDIA_SAFE_REMOVE || op==MEDIA_GET_VOLUME ||
-        op==MEDIA_GET_SPACE || op==MEDIA_GET_LABEL || op==MEDIA_GET_FILESYSTEM || op==MEDIA_GET_BLOCKERS)) {
-        uint32_t header[3];
-        if (bytes<sizeof(header)) return -EINVAL;
-        int e=copy_from_user(header,address,sizeof(header)); if (e) return e;
-        vfs_lock(&s->vfs,0);
-        bool visible=optical_image_visible(&s->vfs,header[2],subject);
-        image_request=header[2]<26 && s->vfs.image_session[header[2]];
-        vfs_unlock(&s->vfs);
-        if (!visible) return -ENOENT;
-    }
     switch (op) {
     case MEDIA_FLOPPY_READ: case MEDIA_FLOPPY_WRITE:
     case MEDIA_FORMAT: case MEDIA_CANCEL_FORMAT: case MEDIA_CONVERT: case MEDIA_DEFRAG_ANALYZE: case MEDIA_DEFRAG_STEP:
         if (!admin) return -EPERM;
         break;
-    case MEDIA_SAFE_REMOVE: case MEDIA_FLOPPY_LOAD:
+    case MEDIA_FLOPPY_LOAD:
     case MEDIA_CD_READ_AUDIO: case MEDIA_CD_TRAY: case MEDIA_CD_PLAY: case MEDIA_CD_PAUSE:
-        if (!security_device_session(p) && !security_device_system(p) && !(op==MEDIA_SAFE_REMOVE && image_request)) return -EPERM;
+        if (!security_device_session(p) && !security_device_system(p)) return -EPERM;
         break;
+    case MEDIA_SAFE_REMOVE: /* authority checked on the copied target below */
     case MEDIA_GET_STATE: case MEDIA_GET_VOLUME: case MEDIA_GET_SPACE: case MEDIA_GET_BLOCKERS:
     case MEDIA_GET_LABEL: case MEDIA_SET_LABEL: case MEDIA_GET_FORMAT: case MEDIA_GET_FORMAT_STATUS: case MEDIA_GET_CONVERT:
     case MEDIA_CD_STATE: case MEDIA_CD_INFO: case MEDIA_CD_TOC: case MEDIA_CD_POSITION:
@@ -298,7 +288,8 @@ int media_devctl_subject(struct process *p, const struct security_subject *subje
         static struct ciuki_media_blockers out;
         struct ciuki_media_remove r;
         if (bytes!=sizeof(out)) return -EINVAL;
-        int e=copy_from_user(&r,address,sizeof(r)); if (e) return e;
+        int e=copy_from_user(&out,address,sizeof(out)); if (e) return e;
+        r=(struct ciuki_media_remove){out.version,out.size,out.drive,out.generation};
         if (r.version!=CIUKI_MEDIA_VERSION) return -EOPNOTSUPP;
         if (r.size!=sizeof(out) || r.drive<3 || r.drive>=26 || !r.generation) return -EINVAL;
         if (!s || !s->ready || s->stopped) return -ENODEV;
@@ -588,12 +579,21 @@ int media_devctl_subject(struct process *p, const struct security_subject *subje
         if (r.version!=CIUKI_MEDIA_VERSION && r.version!=CIUKI_MEDIA_VERSION_1) return -EOPNOTSUPP;
         if (r.size!=sizeof(r) || r.drive<3 || r.drive>=26 || !r.generation) return -EINVAL;
         if (!s || !s->ready) return -ENODEV;
-        vfs_lock(&s->vfs,0);
+        vfs_lock(&s->vfs,vfs_drive_mask(r.drive));
+        bool image=s->vfs.image_session[r.drive]!=0;
+        bool physical=security_device_session(p) || security_device_system(p);
         bool live=security_subject_live(subject) && security_process_live(p);
         bool protected=security_storage_system_drive(s,r.drive);
         vfs_unlock(&s->vfs);
         if (!live) return -EACCES;
         if (protected) return -EBUSY;
+        if (image) {
+            e=optical_image_eject_as ? optical_image_eject_as(s,r.drive,r.generation,subject) : -FS_ENOENT;
+            if (e!=-FS_ENOENT) return px_error(e);
+        }
+        /* The image could disappear while admission sleeps. Its owner-only
+         * exemption never authorizes a fallback to a physical device. */
+        if (!physical || (!security_device_session(p) && !security_device_system(p))) return -EPERM;
         e=optical_eject_as ? optical_eject_as(s,r.drive,r.generation,subject) : optical_eject(s,r.drive,r.generation);
         if (e!=-FS_ENOENT) return px_error(e);
         return px_error(usb_storage_eject(s,r.drive,r.generation));

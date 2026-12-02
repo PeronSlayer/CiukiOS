@@ -621,6 +621,16 @@ int np_handle_list(struct np_router *r,struct np_identity who,int token,np_emit 
     if(!e) { struct np_connection *c=h->connection; e=result(r,c,c->ops->list(c->context,h->directory,emit,arg)); }
     fs_lock_drop(&r->lock);return e;
 }
+uint32_t np_mapped_drive_mask(struct np_router *r)
+{
+    if (!r) return 0;
+    fs_lock_take(&r->lock); uint32_t mask=0;
+    for (unsigned i=0;i<NP_CONNECTIONS;i++) {
+        struct np_connection *c=r->connections[i]; unsigned d=c ? c->mapping.letter : 0;
+        if (c && !c->detached && d>='A' && d<='Z') mask|=1u<<(d-'A');
+    }
+    fs_lock_drop(&r->lock); return mask;
+}
 uint32_t np_drive_mask(struct np_router *r,struct np_identity who)
 {
     if(!r || !who.session) return 0;

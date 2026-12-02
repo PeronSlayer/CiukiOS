@@ -1615,12 +1615,20 @@ static bool io_guard_owned(struct vfs *v,unsigned d)
     return d<26 && (v->mutating&vfs_drive_mask(d)) &&
         __atomic_load_n(&v->io_owner[d],__ATOMIC_RELAXED)==fs_task_token();
 }
+/* A retained image source may reenter while an outer logical I/O owns its
+ * guard. A namespace-only nested window leaves that guard's owner, mode,
+ * sequence and diagnostics intact; normal callers keep ordinary admission. */
+#define RO_SOURCE_IO(v, d, expression) __extension__ ({ \
+    int ro_result_; \
+    if (!(v)->active && io_guard_owned((v),(d))) ro_result_=VFS_PROVIDER_IO((v),(expression)); \
+    else ro_result_=VFS_IO((v),(expression)); \
+    ro_result_; })
 int vfs_ro_check_locked(struct vfs *v, unsigned d)
 {
     if (!io_guard_owned(v,d)) vfs_reserve_locked(v,vfs_drive_mask(d));
     if (d >= 26 || !v->ro_volumes[d]) return -FS_EIO;
     struct fs_ro_volume *ro = v->ro_volumes[d];
-    if (!VFS_IO(v,fs_ro_check(ro))) return 0;
+    if (!RO_SOURCE_IO(v,d,fs_ro_check(ro))) return 0;
     vfs_ro_expire_locked(v, d);
     return -FS_EIO;
 }
@@ -1631,7 +1639,7 @@ void vfs_ro_expire_locked(struct vfs *v, unsigned d)
     if(v->policy[d]) { v->policy[d]->ready=false; v->policy[d]=0; }
     struct fs_ro_volume *ro = v->ro_volumes[d];
     if (px_volume_detached) px_volume_detached(v, d);
-    VFS_IO_VOID(v,fs_ro_unmount(ro)); v->ro_volumes[d] = 0; v->generation[d]++; namespace_changed();
+    (void)RO_SOURCE_IO(v,d,(fs_ro_unmount(ro),0)); v->ro_volumes[d] = 0; v->generation[d]++; namespace_changed();
     ro->changed = 0; ro->changed_ctx = 0; watch_drive_changed(v, d, ro); /* fx-gap61 w32r4: media gone */
     for (unsigned i = 0; i < VFS_TABLES; i++) if (v->tables[i]) {
         memcpy(v->tables[i]->cwd[d], "/", 2); v->tables[i]->cwd_cluster[d] = 0;
@@ -3790,7 +3798,7 @@ static int read_impl(struct vfs_table *t, int h, void *buf, size_t n, size_t *do
     else if (d->node->generation!=t->vfs->generation[d->node->drive] || !vfs_identity_live(t->vfs,d->node->identity)) e=-FS_EIO;
     else if (!(d->access&VFS_READ)) e=-FS_EACCES;
     else if ((e=table_range_check(t,d->node,d,d->position,n,false))) { }
-    else if (d->node->ro) { e=ro_handle(t->vfs,d->node); if (!e) e=VFS_IO(t->vfs,fs_ro_read(d->node->ro,d->node->ro_id,d->position,buf,n,done)); if (e) ro_handle(t->vfs,d->node); d->position+=*done; }
+    else if (d->node->ro) { e=ro_handle(t->vfs,d->node); if (!e) e=RO_SOURCE_IO(t->vfs,d->node->drive,fs_ro_read(d->node->ro,d->node->ro_id,d->position,buf,n,done)); if (e) ro_handle(t->vfs,d->node); d->position+=*done; }
     else { e=VFS_IO(t->vfs,fat_read_cursor(d->node->volume,&d->node->entry,&d->cursor,d->position,buf,n,done)); d->position+=*done; }
     vfs_unlock(t->vfs); return e;
 }

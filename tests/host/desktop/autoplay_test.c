@@ -72,8 +72,10 @@ static int window(void)
 static void key(int k) { assert(desk_shell_key(&d,k,1)); desk_shell_key(&d,k,0); }
 static void select_action(int action)
 {
-    int w=window(); assert(w>=0); struct desk_box content=desk_content(&d.clients[w]);
-    assert(desk_internal_click(&d,w,content.x+30,content.y+58+action*24+5));
+    assert(window()>=0 && desk_autoplay_enabled(&d,action));
+    /* The integrated dialog compacts unavailable actions. Navigate its
+     * enabled choices rather than assuming action == painted row. */
+    for (unsigned i=0;d.sh.autoplay.selected!=action && i<AP_CHOICES;i++) key(DU_KEY_DOWN);
     assert(d.sh.autoplay.selected==action);
 }
 static void render(void)
@@ -352,6 +354,30 @@ static void test_remembered_fullscreen(void)
     puts("PASS fx-lowdisk remembered AutoPlay: all launch actions stay pending across DOS fullscreen and exclusive display, then resume exactly once");
 }
 
+/* Metadata is produced by /dev/media and the exact desktop drive sweep in
+ * the ISO kernel fixture, rather than manufactured volume records. */
+static void test_image_session_snapshots(void)
+{
+    const char *path=getenv("CIUKI_TEST_MEDIA_SNAPSHOT"); if (!path) return;
+    struct ciuki_media_volume snapshots[2][26]; FILE *in=fopen(path,"rb");
+    assert(in && fread(snapshots,sizeof(snapshots),1,in)==1 && !fclose(in));
+    for (unsigned session=0;session<2;session++) {
+        fake_reset(); fake_tree_reset(); desk_init(&d,&fake_ops,640,480); desk_shell_enable(&d); d.presents=1;
+        d.autoplay_fs=&fake_vfs; d.launch=launch; assert(!desk_autoplay_prepare(&d));
+        assert(fake_create("/mnt",FM_DIR)>=0 && fake_create("/mnt/d",FM_DIR)>=0 && fake_create("/mnt/z",FM_DIR)>=0);
+        file("/mnt/d/HELLO.TXT","authored data"); file("/mnt/z/HELLO.TXT","authored data");
+        desk_autoplay_update(&d,snapshots[session]); autoplay_drain(&d);
+        assert(d.sh.autoplay.open && desk_autoplay_enabled(&d,AP_FOLDER));
+        key(DU_KEY_ESC); autoplay_drain(&d);
+        assert(d.sh.autoplay.open && desk_autoplay_enabled(&d,AP_FOLDER));
+        key(DU_KEY_ESC); autoplay_drain(&d);
+        desk_autoplay_update(&d,snapshots[session]); autoplay_drain(&d); assert(!d.sh.autoplay.open);
+        for (int i=0;i<DESK_CLIENTS;i++) desk_drop_client(&d,i);
+        desk_autoplay_stop(&d); desk_render_release(&d); sh_icons_free(&d); free(d.sh.autoplay.workspace);
+        assert(!fake_live()); fake_assert_clean();
+    }
+    puts("PASS isomount AutoPlay: production two-session sweeps prompt both virtual and physical CDs once");
+}
 int main(int argc,char **argv)
 {
     assert(argc==2); registry_dir=argv[1];
@@ -552,6 +578,7 @@ int main(int argc,char **argv)
     test_second_cd_autoplay();
     test_session_start();
     test_remembered_fullscreen();
+    test_image_session_snapshots();
     puts("PASS AutoPlay: mount music/CD/pictures, typed DOS launch, Windows PE and IS5 NE autoruns from the disc root (fx-autorun), refusal/failure wording, missing program, Shift skip, LE/OS2 as DOS, drive verb record, registry across letters, cancellation/eject/replacement/queue, sounds seam, bounded parser");
     return 0;
 }

@@ -115,11 +115,12 @@ static int space(unsigned drive, uint64_t *total, uint64_t *free_bytes, uint32_t
 }
 static int serial(unsigned drive, uint32_t *s) { *s = drive == 2 ? 0x1234abcdu : 0; return 0; }
 static int image_mounted,image_error;
+static const char *image_expected="/Documents/disc image.iso";
 static int image(uint32_t op,struct ciuki_media_image *r)
 {
     if (image_error) return image_error;
     if (op==MEDIA_IMAGE_MOUNT) {
-        assert(!strcmp(r->path,"/Documents/disc image.iso"));
+        assert(!strcmp(r->path,image_expected));
         if (image_mounted) return -EBUSY;
         image_mounted=1; r->drive=4; r->generation=99; strcpy(r->label,"FIXTURE"); return 0;
     }
@@ -316,6 +317,11 @@ int main(void)
     image_error=-ENOSPC; HAS("IMGMOUNT \"disc image.iso\"",-ENOSPC,"No drive letter or image slot");
     image_error=0; HAS("IMGMOUNT /?",0,"IMGMOUNT path.iso | /LIST | /EJECT drive:");
     HAS("HELP",0,"IMGMOUNT path.iso | /LIST | /EJECT drive:");
+    image_expected="/mnt/e/disc.iso";
+    HAS("IMGMOUNT /mnt/e/disc.iso",0,"Mounted as CD-ROM E: (FIXTURE).");
+    HAS("IMGMOUNT /EJECT E:",0,"Drive E: ejected.");
+    HAS("IMGMOUNT E:/disc.iso",0,"Mounted as CD-ROM E: (FIXTURE).");
+    HAS("IMGMOUNT /EJECT E:",0,"Drive E: ejected.");
     puts("PASS IMGMOUNT Terminal/SSH: quoted relative path, mount/list/eject, sharing/format/capacity refusals and HELP");
     term_detach(&app); du_release(&ui);
     puts("terminal-disk: PASS");
