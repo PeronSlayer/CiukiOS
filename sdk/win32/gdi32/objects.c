@@ -492,8 +492,14 @@ HDC W32API CreateDCA(const char *driver, const char *device, const char *output,
   GDI_GUARD;
   if (!display_driver(driver, device))
     return gdi_printer_create(driver, device, output, mode, 0);
-  if (output || !w32_dib_validate(&desktop))
+  if (output)
     return 0;
+  /* fx-demoshield: DISPLAY is a device, independent of application window
+   * surfaces (Microsoft CreateDC; Wine 10.0 NtGdiOpenDCW). Runtime USER
+   * never installs the host model's desktop DIB. Use its GetDC(NULL)
+   * display DC so compatible canvases take the display's colour format. */
+  if (!w32_dib_validate(&desktop))
+    return w32_gdi_display_dc();
   return new_dc(0, &desktop);
 }
 HDC W32API CreateDCW(const WCHAR *driver, const WCHAR *device,

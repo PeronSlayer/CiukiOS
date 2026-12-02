@@ -1363,6 +1363,65 @@ BOOL W32API w32_user_display_mode(DWORD *out) {
     memcpy(out, q3_mode, sizeof(q3_mode));
   return 1;
 }
+static void demoshield(unsigned depth) {
+  /* Runtime USER never calls w32_gdi_set_desktop. The old state test did,
+   * hiding CreateDC(DISPLAY)'s rejection of a normal application. */
+  q3_display_on = 1;
+  q3_display[0] = 1024, q3_display[1] = 768, q3_display[2] = depth;
+  static const WCHAR display_w[] = {'D','I','S','P','L','A','Y',0};
+  for (unsigned api = 0; api < 3; api++) {
+    HDC display = api == 0 ? CreateDCA("DISPLAY", 0, 0, 0)
+        : api == 1 ? CreateDCW(display_w, 0, 0, 0)
+        : CreateDCA("\\\\.\\DISPLAY1", "\\\\.\\DISPLAY1", 0, 0);
+    assert(display);
+    assert(GetDeviceCaps(display, 8) == 1024 && GetDeviceCaps(display, 10) == 768);
+    assert(GetDeviceCaps(display, 12) == (int)depth);
+    HDC memory = CreateCompatibleDC(display);
+    HBITMAP canvas = CreateCompatibleBitmap(display, 4, 2);
+    HBITMAP mono = CreateCompatibleBitmap(memory, 4, 2);
+    BITMAP bm;
+    assert(memory && canvas && mono);
+    assert(GetObjectA(canvas, sizeof(bm), &bm) && bm.bmBitsPixel == depth);
+    assert(GetObjectA(mono, sizeof(bm), &bm) && bm.bmBitsPixel == 1);
+    HGDIOBJ old = SelectObject(memory, canvas);
+    assert(old);
+    struct {
+      BITMAPINFOHEADER header;
+      RGBQUAD colors[2];
+    } info = {{40, 4, 2, 1, 8, BI_RGB, 8, 0, 0, 2, 0},
+              {{0,0,255,0}, {0,255,0,0}}};
+    uint8_t bits[8] = {0,1,0,1, 1,0,1,0};
+    HBITMAP image = CreateDIBitmap(display, &info.header, CBM_INIT, bits,
+                                   (BITMAPINFO *)&info, DIB_RGB_COLORS);
+    assert(image && GetObjectA(image, sizeof(bm), &bm) && bm.bmBitsPixel == depth);
+    HDC image_dc = CreateCompatibleDC(display);
+    assert(image_dc);
+    HGDIOBJ image_old = SelectObject(image_dc, image);
+    assert(image_old && BitBlt(memory, 0, 0, 4, 2, image_dc, 0, 0, SRCCOPY));
+    assert(GetPixel(memory, 0, 0) == RGB(0,255,0) && GetPixel(memory, 1, 0) == RGB(255,0,0));
+    assert(SelectObject(image_dc, image_old) == image);
+    assert(DeleteObject(image) && DeleteDC(image_dc));
+    assert(StretchDIBits(memory, 0, 0, 4, 2, 0, 0, 4, 2, bits,
+                         (BITMAPINFO *)&info, DIB_RGB_COLORS, SRCCOPY) == 2);
+    uint32_t pixels[8] = {0};
+    struct w32_dib surface = test_dib(pixels, 4, 2, 32, 0, 1);
+    HDC window = dc_for(&surface);
+    assert(BitBlt(window, 0, 0, 4, 2, memory, 0, 0, SRCCOPY));
+    for (unsigned i = 0; i < 8; i++)
+      assert(pixels[i] == ((i % 4 + i / 4) % 2 ? 0xff0000u : 0x00ff00u));
+    assert(SelectObject(memory, old) == canvas);
+    assert(DeleteObject(canvas) && DeleteObject(mono));
+    assert(DeleteDC(memory) && DeleteDC(display) && DeleteDC(window));
+    test_reset();
+  }
+  /* Refusal is recoverable and leaves no object behind. */
+  test_fail_after = 0;
+  assert(!CreateDCA("DISPLAY", 0, 0, 0));
+  test_fail_after = -1;
+  test_reset();
+  q3_display_on = 0;
+  puts("PASS demoshield DISPLAY DC without desktop DIB, compatible canvas and exact indexed pixels, A/W/device name and OOM");
+}
 static void quake3(void) {
   /* Screen DC of GetDC(NULL) is a memory DC: before the fix it reported its
    * 1x1 monochrome default bitmap (Quake III then asked "Low Desktop Color
@@ -1839,6 +1898,12 @@ int main(int argc, char **argv) {
     faults();
   else if (!strcmp(argv[1], "quake3"))
     quake3();
+  else if (!strcmp(argv[1], "demoshield"))
+    demoshield(32);
+  else if (!strcmp(argv[1], "demoshield-16"))
+    demoshield(16);
+  else if (!strcmp(argv[1], "demoshield-8"))
+    demoshield(8);
   else if (!strcmp(argv[1], "text")) {
     assert(argc == 3);
     text(argv[2]);
