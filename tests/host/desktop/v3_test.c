@@ -2401,6 +2401,7 @@ static int df_button_to(unsigned from, unsigned id)
         if (fake_messages[k].data[1]==DESK_BUTTON && desk_get32(fake_messages[k].data+8)==id) return 1;
     return 0;
 }
+#include "wormscrash_test.h"
 static void deskfocus_pointer_state(void)
 {
     struct ciuki_message m; unsigned before;
@@ -5649,6 +5650,7 @@ int main(int argc,char **argv)
     mouse_volatile_repaint();
     mouse_motion_sources();
     mouse_gate_motion();
+    wormscrash_keyboard_loss();
     tracking_outline();
     w32resize_desktop();   /* fx-w32resize */
     display_recovery_ui();

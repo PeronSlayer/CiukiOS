@@ -78,10 +78,12 @@ static void test_dukekeys_physical(void)
         uint32_t flags = irq_save();
         struct trap_frame frame = {.vector=0x21}; host_handlers[1](&frame);
         irq_restore(flags);
-        CHECK(dukekeys_input.resyncs == 1 && dukekeys_input.makes == 1 && dukekeys_input.breaks == 1);
+        CHECK(!dukekeys_input.resyncs && dukekeys_input.makes == 1 && dukekeys_input.breaks == 1);
         CHECK(!dukekeys_input.held[right ? 0x11D : 0x1D]);
         struct input_event event;
-        CHECK(input_read(&event) && event.type == INPUT_RESYNC);
+        CHECK(input_read(&event) && event.type == INPUT_KEY && event.value == 1);
+        CHECK(input_read(&event) && event.type == INPUT_KEY && !event.value &&
+              event.code == (right ? 0x11D : 0x1D) && !input_read(&event));
         CHECK(!native_storage->queue.extended && !native_storage->queue.breaking && !native_storage->queue.pause_pos);
         dukekeys_native_ctrl(right, false);
         dukekeys_native_ctrl(right, true); dukekeys_native_ctrl(right, false);

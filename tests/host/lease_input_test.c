@@ -534,12 +534,13 @@ static void test_gamekeys_lease(void)
     /* W held through the revoke; the desktop reads nothing meanwhile. */
     key_transition(native_storage, 0x11, true, 1);
     for (unsigned i = 0; i < 10; i++) key_transition(native_storage, 0x11, true, 2 + i);
-    keyboard_byte(native_storage, 0x00, 20);   /* set-2 overrun: W forgotten, RESYNC queued */
+    keyboard_byte(native_storage, 0x00, 20);   /* set-2 overrun: W's key-up queued, mouse route intact */
+    CHECK(lease.armed && lease.holder == 90);
     key_transition(native_storage, 0x11, true, 21);   /* still held: a fresh press */
     lease_input_disarm("revoke");
     struct ciuki_input_lease off = { .size = sizeof(off), .width = 800, .height = 600 };
     CHECK(!lease_input_route(&desktop_proc, &off) && !(off.flags & CIUKI_INPUT_LEASE_ARM));
-    CHECK(strstr(last_log, "[input] lease keys holder=90 presses=2 releases=0 repeats=10 coalesced=9 held=1 "
+    CHECK(strstr(last_log, "[input] lease keys holder=90 presses=2 releases=1 repeats=10 coalesced=9 held=1 "
                            "overruns=1 resyncs=1 overflow=0 forgotten=1"));
     /* The desktop reads the whole lease afterwards, in order. */
     struct input_event e; unsigned keys = 0, resyncs = 0, folded = 0;
@@ -547,7 +548,7 @@ static void test_gamekeys_lease(void)
         if (e.type == INPUT_RESYNC) resyncs++;
         if (e.type == INPUT_KEY) { keys++; if (e.value == 2) folded = e.repeats; }
     }
-    CHECK(keys == 3 && resyncs == 1 && folded == 9);
+    CHECK(keys == 4 && !resyncs && folded == 9);
     key_transition(native_storage, 0x11, false, 30); drain_native();
     /* A second lease ended by the desktop, one balanced tap: no record due
      * twice, nothing held. */
