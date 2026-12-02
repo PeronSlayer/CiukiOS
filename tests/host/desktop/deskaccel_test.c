@@ -113,6 +113,8 @@ static void u13_displayed(struct desk_box box, int alpha, uint64_t at)
     } else u13_motion.first=at;
     u13_motion.box=box; u13_motion.alpha=alpha;
     u13_motion.last=at; u13_motion.frames++;
+    if (getenv("U13_TRACE")) printf("PUBLISH at=%llu box=%d,%d,%d,%d alpha=%d\n",
+                                   (unsigned long long)at,box.x,box.y,box.w,box.h,alpha);
 }
 static uint64_t u13_sprite_px0, u13_sprite_extra_ps;
 static uint64_t u13_prepare_ns;
@@ -1009,13 +1011,30 @@ static void model_spin(struct desktop *dp, uint64_t until)
     uint64_t now=vclock();
     if (until>now) k.spin_ns+=until-now;
 }
+static int model_output_create(uint32_t w, uint32_t h, uint32_t format)
+{
+    assert(format==CIUKI_SURFACE_XRGB8888);
+    for (int fd=100;fd<FAKE_FDS;fd++) if (fake_fd_free(fd)) {
+        fake_surface(fd,w,h,0); return fd;
+    }
+    errno=ENOMEM; return -1;
+}
+static void *model_output_map(int fd, int prot)
+{
+    assert(prot==PROT_READ || prot==(PROT_READ|PROT_WRITE));
+    return fake_ops.map(fd,PROT_READ);
+}
 static void setup(int engine)
 {
     if (&desk_accel_spin_hook) desk_accel_spin_hook=model_spin;
     fake_reset(); struct desk_ops ops=fake_ops; ops.present=present;
     desk_init(&d,&ops,1024,768); d.display=7; d.time_ns=vclock; d.display_info=display_info;
     d.lfb_bytes_per_pixel=u13_replay || (getenv("DESKACCEL_BPP") && atoi(getenv("DESKACCEL_BPP"))==16) ? 2 : 4;
-    d.pixels=calloc((size_t)d.width*d.height,4); assert(d.pixels);
+    if (u13_replay) {
+        d.ops.map=model_output_map; d.output_create=model_output_create;
+        d.output=model_output_create(d.width,d.height,CIUKI_SURFACE_XRGB8888);
+        d.pixels=d.ops.map(d.output,PROT_READ|PROT_WRITE);
+    } else { d.pixels=calloc((size_t)d.width*d.height,4); assert(d.pixels); }
     memset(video,0,(size_t)1024*4096*4);
     caps=engine ? 3u : 0u; fail_copy_at=copy_count=0; memset(&k,0,sizeof(k)); memcmp_bytes=0; engine_busy_until=0;
     display_row=0; front_writes=0; desk_accel_flip_mode=0; cache_epoch=1; flip_supported=1;
@@ -1032,7 +1051,11 @@ static void teardown(void)
 {
     for (int i=0;i<DESK_CLIENTS;i++) desk_drop_client(&d,i);
     desk_render_release(&d); assert(!d.accel_state);
-    free(d.pixels); sh_icons_free(&d); free(d.sh.wall); free(d.sh.autoplay.workspace);
+    if (d.output_create) {
+        struct ciuki_surface_info info; assert(!d.ops.info(d.output,&info));
+        assert(!d.ops.unmap(d.pixels,info.allocation_bytes)); assert(!d.ops.close(d.output));
+    } else free(d.pixels);
+    sh_icons_free(&d); free(d.sh.wall); free(d.sh.autoplay.workspace);
     assert(!fake_live());
 }
 /* The scanout equals the software composition of the scene; the RAM frame
@@ -1887,6 +1910,13 @@ static struct anim_result animation_run(int win, int what, int other)
             double c=timed();
             uint64_t complete=gk.pending_copy.w && gk.completed_ns>vnow ? gk.completed_ns : vnow;
             double completion_ms=(double)(complete-begin-smooth_turn_ns)/1e6;
+            if (getenv("U13_TRACE"))
+                printf("TRACE start=%llu complete=%llu prepare=%d active=%d cpu_ms=%.3f stage_ms=%.3f composite_ms=%.3f present_ms=%.3f sprite_px=%llu scene_px=%llu copy_bytes=%llu lfb_bytes=%llu replay_bytes=%llu gpu_ms=%.3f\n",
+                       (unsigned long long)begin,(unsigned long long)complete,preparing,playing,c/1e6,
+                       (double)(d.animation.stats.hold_ns-hold0)/1e6,(double)d.frame_stats.composite_ns/1e6,
+                       (double)d.frame_stats.present_ns/1e6,(unsigned long long)(d.animation.sprite.px-u13_sprite_px0),
+                       (unsigned long long)d.frame_stats.scene_px,(unsigned long long)d.frame_stats.copy_bytes,
+                       (unsigned long long)d.frame_stats.lfb_bytes,(unsigned long long)(k.replay_bytes-rep),(double)(k.gpu_ns-t0.gpu_ns)/1e6);
             if (preparing) {
                 r.preparation_frames++;
                 if (completion_ms>r.preparation_max_ms) r.preparation_max_ms=completion_ms;

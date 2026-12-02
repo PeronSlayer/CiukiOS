@@ -2046,6 +2046,12 @@ static int animation_start_held(struct desktop *d, struct desk_box from, struct 
     animation_boost_click(d,click);   /* fx-animprep: the click's turn runs boosted too */
     if (d->animation.active) desk_sprite_damage_clear(d);
     if (desk_anim3d_end) desk_anim3d_end(d);   /* fx-anim3d: a replaced motion's device goes back */
+    if (kind==DESK_ANIM_CLOSE && desk_hold_close_prepared && desk_hold_close_prepared(d,index)) {
+        desk_sprite_drop(d);
+        d->animation.active=0; d->animation.count=0; d->animation.launch=0;
+        d->animation.stats.closing=1;
+        return 0;
+    }
     /* fx-deskopen round 2 (interaction golden minimize-outline): a hold
      * interrupted before its commit leaves the screen showing its frozen
      * image, not the scene; a new hold over it would freeze that (a minimise

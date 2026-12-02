@@ -2192,6 +2192,7 @@ void desk_hold_gpu_uncover(struct desktop *);   /* fx-anim3d round 2: the 3D pat
  * none); the window's own damage (its removal, deactivation, minimise) is no
  * change of the scene behind it inside its frame (-1 ends the attribution). */
 uint64_t desk_hold_adopt_prestage(struct desktop *, int client) __attribute__((weak));
+int desk_hold_close_prepared(struct desktop *, int client) __attribute__((weak));
 uint64_t desk_prestage_px(const struct desktop *, int client, struct desk_box box) __attribute__((weak));
 void desk_damage_owner(struct desktop *, int client) __attribute__((weak));
 /* fx-animfluid round 3: the same for a filtered (upscaled) image. */

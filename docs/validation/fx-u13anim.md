@@ -1,5 +1,51 @@
 # Animation pacing and bounded preparation (fx-u13anim)
 
+Round 4 decisions (2026-12-02; results in the report above):
+
+- Keep the strict publication gate at one refresh plus the existing 1 ms
+  polling allowance, and keep the separate one-refresh recovery-cost gate.
+  Start-phase pacing adds changes in composition/publication cost to the
+  interval between completed images. Reserve the next image's work before
+  its publication deadline: price growth from the measured current frame;
+  retain the larger estimate when shrinking; reserve the CPU-image budget
+  before a GPU-to-CPU fade. Keep the existing 4 ms other-work allowance for
+  native service work, polling and device-level work. This is completion-based
+  scheduling on the fallback clock, with no busy wait or extra service turn.
+  A queued GPU submission is an earlier bound on publication; its next-frame
+  fence retains completion backpressure, and the gate still measures the
+  actual deferred publication event.
+  It can prepare more than 60 images per second; it does not change the panel's
+  refresh rate or claim physical vertical-blank synchronisation.
+- A close's choice of ring versus CPU must use the existing protected CPU
+  budget (13/16 of a refresh), rather than the unreserved 15/16 budget. Otherwise
+  a rate learned from earlier small frames can select an uncapped large cold
+  close whose first image leaves no time for other work. The image, duration
+  and gate remain; use the existing ring when that CPU choice is too costly.
+- The two existing pooled screen buffers can be shared output surfaces,
+  allocated/mapped through the existing desktop surface hooks. A large ready
+  hold exchanges its prepared surface with the output and copies only the
+  complement of its frozen region. Preserve live releases, descriptor guards,
+  mapping sizes and the heap fallback. Refuse exchange with pending moves,
+  stale RAM, magnification or separately swapping GPU windows. Release the
+  associated grants with the renderer; no buffer count or memory limit grows.
+  Cursor save-under reads the cursor-free prepared scene: the new output after
+  an exchange, and `next` on the ordinary copy path. Reading an already painted
+  cursor back into save-under corrupts later viewport/scroll exposure.
+  [DirectDraw 7 Flip](https://learn.microsoft.com/en-us/windows/win32/api/ddraw/nf-ddraw-idirectdrawsurface7-flip)
+  supplies the contemporary principle of exchanging surface roles. Ciuki's
+  exchange is between software composition surfaces, not a physical CRTC flip.
+- A close replacing a drained final open reuses the already prepared saved
+  underlay. Keep closing-owner damage attribution until the commit; clearing
+  the sprite-hold tag early invalidates the entire saved scene when the closing
+  window's own removal arrives. The new scene is still published by the normal
+  compositor and checked against its scene oracle.
+- Submission alone still establishes no coverage (Microsoft
+  [glFinish](https://learn.microsoft.com/en-us/windows/win32/opengl/glfinish),
+  [glFlush](https://learn.microsoft.com/en-us/windows/win32/opengl/glflush)).
+  The deferred exact-copy fence, error, revocation and premature-copy negative
+  control stay intact. Exchanging a prepared CPU surface does not authorise
+  retaining or publishing unfinished GPU pixels.
+
 Research date: 2026-12-02. The directive is `docs/directives/fx-u13anim.md`.
 Host results and the per-check attribution are in `build/codex/u13anim-report.md`.
 
