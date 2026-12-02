@@ -720,7 +720,7 @@ static __attribute__((unused)) struct savage_io model_io(void)
 {
     return (struct savage_io){&m,model_read,model_write_hook ? model_write_hook : model_write,
         model_now,model_delay,model_drain,model_fault,model_read8,model_write8,model_port_read,model_port_write,model_read16,model_write16,
-        NULL};   /* fx-q3cpu round 7: read_status, a plain load */
+        NULL, NULL};   /* plain status load, per-word PIO model */
 }
 const struct accel_ops *boot_init(const struct fb_device *d, struct vfs *vfs)
 { CHECK(marker_thread_running); boot_calls++; struct savage_io io=model_io(); return init_with_io(d,vfs,&io); }
