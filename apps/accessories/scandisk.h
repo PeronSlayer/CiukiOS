@@ -16,12 +16,13 @@ struct scandisk_app {
     struct ciuki_scandisk last;
     char report[DU_DIALOG_TEXT];
     struct du_menu_item file_items[1], help_items[1]; struct du_menu menus[2];
-    int checking, test, stopping, close_pending;
+    int checking, test, stopping, close_pending, preview;
     unsigned completed, selected_count;
     struct scandisk_worker *worker;
     void (*quit)(void *); void *host;      /* closes the window (main) */
 };
 /* drive: the drive to select first (0 = A:), or -1 for C:. */
+int scandisk_arguments(int argc, char **argv, int *channel, int *test, const char **path, int *preview);
 void scandisk_attach(struct scandisk_app *, struct du_ui *, int drive);
 void scandisk_event(struct du_ui *, const struct du_event *, void *);
 /* Drive letter index of an absolute path ("/" C:, "/mnt/d/..." D:), or -1. */

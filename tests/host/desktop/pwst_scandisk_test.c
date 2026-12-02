@@ -80,6 +80,17 @@ int main(int argc,char **argv)
     event(a,DU_EV_ACTIVATE,SD_START); event(a,DU_EV_TICK,SD_TIMER); wait_entered(); complete(a);
     assert(du_dialog_id(u)==SD_RESULT && strstr(u->dialog.text,"could not check") && logs==2);
     du_dialog_close(u); event(a,DU_EV_DIALOG,SD_RESULT);
+    /* The Windows alias's /P is a per-process read-only invariant, even
+     * if a stale/programmatic UI value tries to re-enable repair. */
+    scandisk_destroy(a);du_release(u);memset(a,0,sizeof(*a));du_init(u,pixels,SD_W,SD_H);
+    a->preview=1;scandisk_attach(a,u,2);
+    assert(!du_get(u,SD_AUTOFIX)->value&&du_get(u,SD_AUTOFIX)->disabled);
+    du_get(u,SD_AUTOFIX)->value=1;du_get(u,SD_SAVE_LOST)->value=0;du_get(u,SD_COPY_CROSS)->value=0;
+    entered=released=0;fail=0;event(a,DU_EV_ACTIVATE,SD_START);event(a,DU_EV_TICK,SD_TIMER);wait_entered();complete(a);
+    assert(!(seen_flags&(CIUKI_SCANDISK_FIX|CIUKI_SCANDISK_FREE_LOST|CIUKI_SCANDISK_NO_COPY))&&logs==2);
+    assert(du_get(u,SD_AUTOFIX)->disabled);
+    du_dialog_close(u);event(a,DU_EV_DIALOG,SD_RESULT);
+    puts("PASS ScanDisk Preview: no write/repair flags, disabled autofix, no persistence");
     scandisk_destroy(a); du_release(u); free(pixels); free(u); free(a);
     puts("PASS pwst ScanDisk: worker-only surface call/log, responsive Stop/Close, drive boundaries, truthful progress and I/O refusal");
     fflush(stdout);

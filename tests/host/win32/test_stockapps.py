@@ -40,6 +40,8 @@ class StockAppsTests(unittest.TestCase):
 
     def execute(self, command, **kwargs):
         result = subprocess.run(list(map(str, command)), capture_output=True, text=True, timeout=180, **kwargs)
+        if result.returncode:
+            print(result.stdout[-8000:] + result.stderr[-8000:], flush=True)
         self.assertEqual(result.returncode, 0, result.stdout[-8000:] + result.stderr[-8000:])
         return result.stdout
 
@@ -48,9 +50,15 @@ class StockAppsTests(unittest.TestCase):
             binary = OUT / (stockapps.fixture_name(row) + '-host')
             self.execute([*FLAGS, '-DSTOCK_PROGRAM=' + json.dumps(row['program']),
                           '-DSTOCK_ARGUMENTS=' + json.dumps(row['arguments']),
+                          '-DSTOCK_MODE=' + str(stockapps.mode(row)),
                           ROOT / 'apps/accessories/stock_launcher.c',
                           ROOT / 'tests/host/win32/stockapps_launcher_test.c', '-o', binary])
+            if stockapps.mode(row) in (1, 2, 3, 4):
+                self.compatibility_cases(binary, row)
+                continue
             prefix = '"' + row['program'] + '"' + (' ' + row['arguments'] if row['arguments'] else '')
+            if stockapps.mode(row) == 5:
+                prefix += ' --windows'
             for tail in ('', 'readme.txt', '"C:\\Team17\\Worms Armageddon\\readme.rtf"',
                          '/p "C:\\A B\\readme.txt"', '"" "a\\\"b" "C:\\Games\\\\"',
                          '\t"a b"  /p  ', '"relative file.txt"', '"C:\\caf\u00e9.txt"'):
@@ -69,6 +77,100 @@ class StockAppsTests(unittest.TestCase):
             n = 32766 - len(prefix) - 1
             self.execute([binary, 'x ' + 'a' * n, prefix + ' ' + 'a' * n, 0, 0])
             self.execute([binary, 'x ' + 'a' * (n + 1), '', 206, 0])
+
+    def compatibility_cases(self, binary, row):
+        mode = stockapps.mode(row)
+        cases = {
+            1: [('', ''), ('desk.cpl', ' --panel=display'), ('DESKTOP', ' --panel=display'),
+                ('"C:\\WINDOWS\\SYSTEM\\desk.cpl"', ' --panel=display'),
+                ('timedate.cpl', ' --panel=datetime'), ('date/time', ' --panel=datetime'), ('DATE/TIME', ' --panel=datetime'), ('main.cpl', ' --panel=mouse')],
+            2: [('', ''), ('/e,C:\\WINDOWS', ' --explore "/WINDOWS"'),
+                ('/n,C:\\WINDOWS', ' --open "/WINDOWS"'),
+                ('/select,C:\\WINDOWS\\CALC.EXE', ' "--select=/WINDOWS/CALC.EXE"'),
+                ('/e, /select,"D:\\A B\\file.txt"', ' --explore "--select=/mnt/d/A B/file.txt"'),
+                ('"C:\\A B"', ' "/A B"')],
+            3: [('', ''), ('D:', ' "/mnt/d/"'), ('/P', ' --preview'),
+                ('/Preview d:', ' --preview "/mnt/d/"'), ('C: /p', ' --preview "/"')],
+            4: [('', ' --disk-tool=defrag'), ('D:', ' --disk-tool=defrag:D'),
+                ('c:', ' --disk-tool=defrag:C')],
+        }[mode]
+        prefix = '"' + row['program'] + '"'
+        for tail, native in cases:
+            self.execute([binary, 'stock.exe ' + tail, prefix + native, 0, 0])
+        for tail in {1: ['unknown.cpl', 'desk.cpl,,2', '/bad'],
+                     2: ['/root,C:\\WINDOWS', '/select,', '/e,C:\\A C:\\B'],
+                     3: ['/N', '/A', '/bad', 'D: E:', 'D:\\folder', 'A:'],
+                     4: ['/all', '/Q', '/noprompt', 'D: E:', 'A:']}[mode]:
+            self.execute([binary, 'stock.exe ' + tail, '', 87, 0])
+        self.execute([binary, 'stock.exe', prefix + cases[0][1], 2, 2])
+        self.execute([binary, '"unterminated', '', 87, 0])
+        self.execute([binary, 'x ' + 'a' * 32767, '', 206, 0])
+
+    def test_native_compatibility_parsers(self):
+        include = OUT / 'include'
+        include.mkdir(exist_ok=True)
+        if not (include / 'ciuki').exists():
+            (include / 'ciuki').symlink_to(ROOT / 'sdk/sysroot-overlay/include/ciuki')
+        binary = OUT / 'native-parsers'
+        sources = ['tests/host/win32/stockapps_parsers_test.c', 'apps/files/app.c', 'apps/files/model.c',
+                   'apps/files/transfer.c', 'apps/control/app.c', 'apps/accessories/scandisk_view.c', 'apps/accessories/acc.c']
+        self.execute(['clang', '-I' + str(include), *FLAGS[1:], '-Wno-macro-redefined',
+                      '-include', ROOT / 'tests/host/desktop/replay_base.h',
+                      '-mllvm', '-asan-globals=0',
+                      *[ROOT / p for p in sources], '-pthread', '-o', binary])
+        self.assertIn('PASS stock compatibility native parsers:', self.execute([binary]))
+
+    def test_scandisk_preview_worker(self):
+        ui = load('stockapps_preview_toolkit', 'tests/host/desktop/test_deskui.py')
+        include = OUT / 'include'
+        include.mkdir(exist_ok=True)
+        if not (include / 'ciuki').exists():
+            (include / 'ciuki').symlink_to(ROOT / 'sdk/sysroot-overlay/include/ciuki')
+        binary = OUT / 'preview'
+        sources = ['tests/host/desktop/pwst_scandisk_test.c', 'apps/accessories/scandisk_view.c', 'apps/accessories/acc.c', *ui.TOOLKIT]
+        self.execute(['clang', '-I' + str(include), *FLAGS[1:], '-Wno-macro-redefined',
+                      *ui.ICONS.defines(), *[ROOT / p for p in sources], '-pthread', '-o', binary])
+        self.assertIn('PASS ScanDisk Preview:', self.execute([binary]))
+
+    def test_native_child_window_handshake(self):
+        from tests.host.win32.test_kernel_core import last_enumerator
+        desktop = load('stockapps_handshake_desktop', 'tests/host/desktop/test_desktop.py')
+        assets = load('stockapps_handshake_assets', 'tests/host/desktop/icon_assets.py')
+        sources = ['tests/host/win32/kernel_core_test.c', 'src/kernel/fs/path.c',
+                   'tests/host/proc/signal_legacy.c', 'tests/host/proc/desktop_legacy.c',
+                   'tests/host/win32/stockapps_native_desktop.c',
+                   *['apps/desktop/' + n + '.c' for n in ('client', 'protocol', 'input', 'compositor', 'theme', 'image')]]
+        binary = OUT / 'native-handshake'
+        kernel = OUT / 'native-kernel.o'
+        self.execute([*[f for f in FLAGS if not f.startswith('-Wl,')],
+                      '-Wno-macro-redefined',
+                      '-DW32_TEST_LAST_FILE=' + last_enumerator('src/kernel/include/ciuki/w32_core.h', 'w32_file_action'),
+                      '-DW32_TEST_LAST_SYSTEM=' + last_enumerator('src/kernel/include/ciuki/w32_core.h', 'w32_system_action'),
+                      '-c', ROOT / sources[0], '-o', kernel])
+        self.execute([*FLAGS, '-Wno-macro-redefined', '-include', ROOT / 'tests/host/desktop/replay_base.h',
+                      *assets.defines(), kernel,
+                      *dict.fromkeys([*[ROOT / p for p in sources[1:]], *desktop.SHELL_SOURCES,
+                                      *[ROOT / p for p in assets.SOURCES]]), '-pthread', '-o', binary])
+        self.assertIn('PASS fx-u13stockapps actual native HELLO', self.execute([binary, '--stock-native-desktop']))
+
+    def test_windows_regedit_broker(self):
+        work = OUT / 'registry'
+        work.mkdir(exist_ok=True)
+        include = work / 'include'
+        include.mkdir(exist_ok=True)
+        if not (include / 'ciuki').exists():
+            (include / 'ciuki').symlink_to(ROOT / 'sdk/sysroot-overlay/include/ciuki')
+        sources = ['tests/host/win32/stockapps_registry_test.c', 'apps/regedit/cmdline.c', 'apps/regedit/windows.c',
+                   'apps/registry/broker.c', 'apps/registry/checker.c', 'apps/sysrecovery/regcheck.c',
+                   *['apps/w32srv/' + n + '.c' for n in ('registry', 'storage', 'defaults', 'directory')],
+                   *['sdk/libreg/' + n + '.c' for n in ('registry', 'storage', 'transport')],
+                   'sdk/win32/advapi32/registry.c', 'sdk/win32/advapi32/text.c', 'sdk/win32/services/bytes.c']
+        binary = work / 'regedit'
+        self.execute(['clang', '-I' + str(include), *FLAGS[1:], '-Wno-macro-redefined', '-Wno-misleading-indentation',
+                      '-DCIUKI_REG_TRANSPORT_FAKE', '-DRC_REMOTE_TEST', '-I' + str(include),
+                      *[ROOT / p for p in sources], '-pthread', '-o', binary])
+        with tempfile.TemporaryDirectory(dir=work) as drive:
+            self.assertIn('PASS Windows REGEDIT:', self.execute([binary, drive]))
 
     def test_pe_resources_imports_and_identity(self):
         for row in self.rows:
@@ -254,14 +356,23 @@ class StockAppsH1Tests(unittest.TestCase):
                 else:
                     for row in self.rows:
                         image = stockapps.windows_path(row['path'])
-                        for tail in ('', '"C:\\Team17\\Worms Armageddon\\readme.rtf"', '/p "C:\\A B\\readme.txt"'):
+                        mode = stockapps.mode(row)
+                        cases = {
+                            1: [('', ''), ('desk.cpl', ' --panel=display')],
+                            2: [('', ''), ('/e,/select,C:\\WINDOWS\\CALC.EXE', ' --explore "--select=/WINDOWS/CALC.EXE"')],
+                            3: [('', ''), ('D: /P', ' --preview "/mnt/d/"')],
+                            4: [('', ' --disk-tool=defrag'), ('D:', ' --disk-tool=defrag:D')],
+                            5: [('', ' --windows'), ('/s "C:\\A B\\install.reg"', ' --windows /s "C:\\A B\\install.reg"')],
+                        }.get(mode)
+                        if cases is None:
+                            tails = ('', '"C:\\Team17\\Worms Armageddon\\readme.rtf"', '/p "C:\\A B\\readme.txt"')
+                            cases = [(tail, (' ' + row['arguments'] if row['arguments'] else '') + (' ' + tail if tail else '')) for tail in tails]
+                        for tail, suffix in cases:
                             before = len(service.native_launches)
                             child = service.start(image, '"' + image + '"' + (' ' + tail if tail else ''))
                             code, output = child.finish(120)
                             self.assertEqual(code, 0, output[-8000:])
-                            expected = '"' + row['program'] + '"'
-                            expected += ' ' + row['arguments'] if row['arguments'] else ''
-                            expected += ' ' + tail if tail else ''
+                            expected = '"' + row['program'] + '"' + suffix
                             self.assertEqual(service.native_launches[before:], [(row['program'], expected)])
                     service.finish_descendants(120)
                 self.assertFalse(service.failures, service.failures)

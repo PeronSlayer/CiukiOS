@@ -19,12 +19,29 @@ struct scandisk_worker {
     struct du_ui *ui;
     unsigned drive;
     uint32_t flags;
+    int preview;
     int done, error;
     struct ciuki_scandisk result;
     char report[DU_DIALOG_TEXT];
 };
 static void scandisk_service(struct du_ui *,void *);
 
+int scandisk_arguments(int argc, char **argv, int *channel, int *test, const char **path, int *preview)
+{
+    char **filtered=calloc((size_t)argc+1,sizeof(*filtered));
+    if (!filtered) return 2;
+    int n=0; *preview=0;
+    for(int i=0;i<argc;i++) {
+        if(i && !strcmp(argv[i],"--preview")) {
+            if(*preview){free(filtered);return 2;}
+            *preview=1;
+        } else filtered[n++]=argv[i];
+    }
+    int e=acc_args(n,filtered,"scandisk",channel,test,path);
+    free(filtered);
+    if(!e && *path && scandisk_drive_of(*path)<0)e=2;
+    return e;
+}
 int scandisk_drive_of(const char *path)
 {
     if (!path || path[0] != '/') return -1;
@@ -67,13 +84,14 @@ void scandisk_attach(struct scandisk_app *a, struct du_ui *u, int drive)
     w->total = 1; w->value = 1;
     w = du_add(u, DU_RADIO, SD_THOROUGH, (struct du_rect){24, 186, 370, 18}, C_("dialog:scandisk", "&Thorough (also scans the disk surface for errors)"));
     w->total = 1;
-    du_add(u, DU_CHECKBOX, SD_AUTOFIX, (struct du_rect){12, 222, 396, 18}, C_("dialog:scandisk", "Automatically &fix errors"))->value = 1;
+    du_add(u, DU_CHECKBOX, SD_AUTOFIX, (struct du_rect){12, 222, 396, 18}, C_("dialog:scandisk", "Automatically &fix errors"))->value = !a->preview;
     du_add(u, DU_CHECKBOX, SD_SAVE_LOST, (struct du_rect){12, 242, 196, 18}, C_("dialog:scandisk", "Save &lost fragments as files"))->value = 1;
     du_add(u, DU_CHECKBOX, SD_COPY_CROSS, (struct du_rect){212, 242, 196, 18}, C_("dialog:scandisk", "&Copy cross-linked files"))->value = 1;
     du_add(u, DU_BUTTON, SD_START, (struct du_rect){246, 266, 78, 23}, C_("scandisk start", "&Start"))->def = 1;
     du_add(u, DU_BUTTON, SD_CLOSE, (struct du_rect){330, 266, 78, 23}, _("Close"));
     du_add(u, DU_PROGRESS, SD_PROGRESS, (struct du_rect){12, 270, 226, 16}, "")->total = 1;
     du_add(u, DU_STATUS, SD_STATUS, (struct du_rect){0, SD_H - 20, SD_W, 20}, _("Ready"));
+    if(a->preview)du_get(u,SD_AUTOFIX)->disabled=1;
     u->focus = SD_START;
 }
 static unsigned selected_mask(struct scandisk_app *a)
@@ -90,6 +108,7 @@ static void status(struct scandisk_app *a, const char *text)
 static uint32_t flags(struct scandisk_app *a)
 {
     struct du_ui *u = a->ui;
+    if(a->preview)return du_get(u,SD_THOROUGH)->value ? CIUKI_SCANDISK_THOROUGH : 0;
     return (du_get(u, SD_THOROUGH)->value ? CIUKI_SCANDISK_THOROUGH : 0) |
            (du_get(u, SD_AUTOFIX)->value ? CIUKI_SCANDISK_FIX : 0) |
            (du_get(u, SD_SAVE_LOST)->value ? 0 : CIUKI_SCANDISK_FREE_LOST) |
@@ -98,7 +117,7 @@ static uint32_t flags(struct scandisk_app *a)
 static void enable(struct scandisk_app *a, int on)
 {
     static const int ids[] = { SD_DRIVES, SD_STANDARD, SD_THOROUGH, SD_AUTOFIX, SD_SAVE_LOST, SD_COPY_CROSS };
-    for (unsigned i = 0; i < sizeof(ids) / sizeof(ids[0]); i++) { du_get(a->ui, ids[i])->disabled = !on; du_invalidate_widget(a->ui, ids[i]); }
+    for (unsigned i = 0; i < sizeof(ids) / sizeof(ids[0]); i++) { du_get(a->ui, ids[i])->disabled = !on || (a->preview && ids[i]==SD_AUTOFIX); du_invalidate_widget(a->ui, ids[i]); }
 }
 static void finish(struct scandisk_app *a)
 {
@@ -114,7 +133,7 @@ static void *check_worker(void *ctx)
         w->error=errno;
         snprintf(w->report,sizeof(w->report),_("ScanDisk could not check drive %c: (%s)."),'A'+w->drive,ciuki_strerror(w->error));
     } else {
-        (void)scandisk_log("",&w->result,(int64_t)time(NULL));
+        if(!w->preview)(void)scandisk_log("",&w->result,(int64_t)time(NULL));
         size_t n=scandisk_text(&w->result,w->report,sizeof(w->report));
         if ((w->result.flags&CIUKI_SCANDISK_SCHEDULED) && n+80<sizeof(w->report))
             snprintf(w->report+n,sizeof(w->report)-n,_("\nRestart CiukiOS (Start, Shut Down, Restart) to fix them now."));
@@ -136,7 +155,7 @@ static void check_next(struct scandisk_app *a)
     struct scandisk_worker *w=calloc(1,sizeof(*w));
     int e=w ? 0 : ENOMEM;
     if (w) {
-        w->ui=a->ui; w->drive=a->drives[i]; w->flags=flags(a);
+        w->ui=a->ui; w->drive=a->drives[i]; w->flags=flags(a); w->preview=a->preview;
         e=pthread_create(&w->thread,NULL,check_worker,w);
     }
     if (e) {

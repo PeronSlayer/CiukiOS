@@ -28,6 +28,7 @@ struct w32_handle_entry {
 };
 struct w32_process {
     bool desktop_ready;
+    char native_image[260]; /* resolved executable, assigned before publication */
     struct w32_process *next;
     struct process *owner;
     struct w32_handle_entry *chunks[64];
@@ -299,6 +300,7 @@ int w32_file_sync(struct px_node *node);
 void w32_file_changed(struct px_node *node, uint64_t off, const void *buffer, uint32_t bytes);
 uint32_t w32_service_call(struct proc_thread *t, struct ciuki_w32_service_args *a);
 bool w32_service_desktop_client(struct process *, uint32_t pid);
+uint32_t w32_native_desktop(struct process *child);
 void w32_service_delegate(struct process *parent, struct process *child, const char *path);
 int w32_services_attach(struct process *p, uint32_t endpoints[2]);
 void w32_services_cleanup(struct process *p);

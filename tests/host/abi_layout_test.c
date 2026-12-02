@@ -4679,6 +4679,11 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_netctl.payload", __builtin_offsetof(struct ciuki_netctl, payload), 20u},
     {"offsetof.ciuki_netctl.payload_bytes", __builtin_offsetof(struct ciuki_netctl, payload_bytes), 24u},
     {"offsetof.ciuki_netctl.reserved", __builtin_offsetof(struct ciuki_netctl, reserved), 28u},
+    {"sizeof.ciuki_w32_native_identity", sizeof(struct ciuki_w32_native_identity), 268u},
+    {"alignof.ciuki_w32_native_identity", _Alignof(struct ciuki_w32_native_identity), 4u},
+    {"offsetof.ciuki_w32_native_identity.pid", __builtin_offsetof(struct ciuki_w32_native_identity, pid), 0u},
+    {"offsetof.ciuki_w32_native_identity.endpoint", __builtin_offsetof(struct ciuki_w32_native_identity, endpoint), 4u},
+    {"offsetof.ciuki_w32_native_identity.path", __builtin_offsetof(struct ciuki_w32_native_identity, path), 8u},
     {"sizeof.ciuki_socket_timeval", sizeof(struct ciuki_socket_timeval), 16u},
     {"alignof.ciuki_socket_timeval", _Alignof(struct ciuki_socket_timeval), 4u},
     {"offsetof.ciuki_socket_timeval.seconds", __builtin_offsetof(struct ciuki_socket_timeval, seconds), 0u},
@@ -8601,3 +8606,9 @@ _Static_assert(__builtin_offsetof(ciukizip_entry,is_dir)==1084,"ZIP entry.is_dir
 _Static_assert(__builtin_offsetof(ciukizip_entry,encrypted)==1088,"ZIP entry.encrypted");
 _Static_assert(__builtin_offsetof(ciukizip_entry,name_safe)==1092,"ZIP entry.name_safe");
 #endif
+
+_Static_assert(W32_SVC_NATIVE_IDENTITY==12u,"native identity action");
+_Static_assert(sizeof(struct ciuki_w32_native_identity)==268,"native identity extent");
+_Static_assert(__builtin_offsetof(struct ciuki_w32_native_identity,pid)==0,"native identity pid");
+_Static_assert(__builtin_offsetof(struct ciuki_w32_native_identity,endpoint)==4,"native identity endpoint");
+_Static_assert(__builtin_offsetof(struct ciuki_w32_native_identity,path)==8,"native identity path");

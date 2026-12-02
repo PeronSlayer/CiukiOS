@@ -1753,6 +1753,8 @@ struct desk_box desk_menu_box(const struct desktop *);
 int32_t desk_menu_row(const struct desktop *);
 int desk_contains(struct desk_box, int32_t, int32_t);
 int desk_hit(const struct desktop *, int32_t, int32_t);
+void desk_bind_application(struct desk_client *,const struct desk_program *);
+int desk_w32_accept_client(struct desktop *,uint32_t,int,const struct ciuki_w32_native_identity *);
 int desk_program_add(struct desktop *, const char *name, const uint8_t *elf, size_t);
 int desk_program_graphical(const char *name);
 int desk_program_console(const char *name);   /* fx-areafix1: started in the Terminal (shell.c) */

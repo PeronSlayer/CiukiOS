@@ -928,17 +928,8 @@ static void launch_bind(struct desktop *d, int index, const struct desk_program 
 {
     struct desk_client *c=&d->clients[index];
     c->launch_env=env;   /* fx-filesresident */
-    int kind=desk_program_kind(program->name);
-    snprintf(c->application,sizeof(c->application),"%s",program->name);
-    snprintf(c->application_path,sizeof(c->application_path),"%s",program->path);
-    c->program=kind;
-    c->taskman=!strcmp(program->name,"tasks");
-    c->sysapp=!strcmp(program->name,"sysinfo") || !strcmp(program->name,"sysmon") || !strcmp(program->name,"schedtask") || !strcmp(program->name,"resmeter");
+    desk_bind_application(c,program);
     c->selftest=desk_areatest_claim && desk_areatest_claim(program->name);   /* fx-area-selftest */
-    c->gfxdemo=!strcmp(program->name,"gfxdemo");
-    c->dosbox=!strcmp(program->name,"dosbox");
-    c->mixer=!strcmp(program->name,"mixer") || !strcmp(program->name,"music") || !strcmp(program->name,"terminal");
-    c->awaiting_frame=desk_program_graphical(program->name);
     c->initial_show=d->launch_show;
     c->launch_origin=d->launch_request.origin;
     /* fx-xprocwin round 2: started for the user, it may take the foreground (client.c desk_fg_allowed). */

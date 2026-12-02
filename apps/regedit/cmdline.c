@@ -35,6 +35,7 @@
 #include <strings.h>
 #include <unistd.h>   /* before regedit.h: the host's unistd.h and ciuki/abi.h both name _SC_* */
 #include "regedit.h"
+#include "windows.h"
 #include "../libdeskui/native_path.h"
 #include "l10n.h"
 
@@ -51,6 +52,7 @@ static int switch_letter(const char *arg)
 /* The launcher's own arguments: --channel-fd=N (3..127, as acc_args) and --test=NAME. */
 static int launcher_arg(struct re_cmd *c, const char *arg)
 {
+    if (!strcmp(arg, "--windows")) { c->windows_mode=1; return 1; }
     if (!strncmp(arg, "--test=", 7)) return 1;
     if (strncmp(arg, "--channel-fd=", 13)) return 0;
     char *end; long n = strtol(arg + 13, &end, 10);
@@ -204,6 +206,7 @@ static int import_one(const struct re_cmd *c, const char *directory, const char 
 }
 int re_cmd_run(const struct re_cmd *c, const char *directory)
 {
+    if(c->windows_mode && c->action!=RE_CMD_USAGE && c->action!=RE_CMD_CREATE) return re_windows_run(c);
     char *text = malloc(768);
     if (!text) return 1;
     int failed = 0;

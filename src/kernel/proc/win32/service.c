@@ -144,6 +144,10 @@ void w32_service_delegate(struct process *parent, struct process *child, const c
         role = NATIVE_FILES_REGISTRY;
     if (role && !w32_process_init(child))
         child->w32->service = role;
+    /* CreateProcess initializes native children before delegation. Do not
+     * allocate Win32 state for unrelated native desktop launches. */
+    if (child->w32 && strlen(path)<sizeof(child->w32->native_image))
+        memcpy(child->w32->native_image,path,strlen(path)+1);
     /* f1-98: the Win32 window server serves the desktop's windows; it keeps
      * the desktop's minimum CPU share beside a game. */
     if (role == W32_SERVICE_W32SRV && child->w32 && child->w32->service == role)
@@ -215,6 +219,26 @@ static uint32_t connect_service(struct process *client, uint32_t service, uint32
      * child_service_fd instead of only by polling ACCEPT. */
     if (service == W32_SERVICE_W32SRV && security_role(server) == CIUKI_SECURITY_ROLE_W32SRV &&
         secure_service_notify) secure_service_notify(credential->session_id);
+    return 0;
+}
+/* A native CreateProcess child uses the same authenticated session ledger
+ * as USER, but its toolkit expects descriptor 3. Enrol before publication;
+ * ACCEPT admits only live clients, so the desktop never sees a partial child.
+ * Console-only boots have no desktop and can still run native CLI tools. */
+uint32_t w32_native_desktop(struct process *child)
+{
+    uint32_t fd=0, error=connect_service(child,W32_SERVICE_DESKTOP,&fd);
+    if (error==1062) return 0;
+    if (error || fd==3) return error;
+    int e=desktop_dup(child,(int32_t)fd,3,true,0);
+    if (e<0) return w32_last_error(w32_status(e));
+    for (struct service_link *l=links;l;l=l->next)
+        if (l->client==child && l->service==W32_SERVICE_DESKTOP && l->client_fd==(int)fd) {
+            l->client_fd=3;
+            child->w32->endpoint[0]=4;
+            break;
+        }
+    desktop_close(child,(int32_t)fd);
     return 0;
 }
 /* A registered server whose authority is gone: a window server whose
@@ -348,6 +372,7 @@ static bool accept_authorized(struct process *p, uint32_t service)
 static bool link_acceptable(const struct service_link *l, struct process *p, uint32_t service)
 {
     return l->server==p && l->service==service && !l->accepted &&
+        (l->client->personality!=PROC_NATIVE || l->client->state==PROC_LIVE) &&
         security_same(p,l->client) && security_process_live(l->client) &&
         p->fds && p->fds[l->server_fd].object==l->server_end &&
         l->client->fds && l->client->fds[l->client_fd].object==l->client_end;
@@ -372,7 +397,7 @@ static bool service_work_ready(void *opaque)
         if (l->server!=p || l->service!=w->service || !p->fds ||
             p->fds[l->server_fd].object!=l->server_end) continue;
         if (!l->accepted) {
-            if (security_process_live(l->client) && security_same(p,l->client) &&
+            if ((l->client->personality!=PROC_NATIVE || l->client->state==PROC_LIVE) && security_process_live(l->client) && security_same(p,l->client) &&
                 l->client->fds && l->client->fds[l->client_fd].object==l->client_end) return true;
             continue;
         }
@@ -525,6 +550,19 @@ uint32_t w32_service_call(struct proc_thread *t, struct ciuki_w32_service_args *
                 a->result = 1;
                 break;
             }
+    } else if (a->action == W32_SVC_NATIVE_IDENTITY) {
+        a->error=5;
+        if (a->service!=W32_SERVICE_DESKTOP || !w32_service_desktop_client(p,a->pid)) return 0;
+        for (struct service_link *l=links;l;l=l->next) {
+            if (l->server!=p || l->client->pid!=a->pid || !l->accepted) continue;
+            struct process *client=l->client;
+            if (client->personality!=PROC_NATIVE || !client->w32 || !client->w32->native_image[0]) break;
+            struct ciuki_w32_native_identity identity={.pid=client->pid,.endpoint=(uint32_t)l->server_fd};
+            memcpy(identity.path,client->w32->native_image,sizeof(identity.path));
+            a->error=ua_write(p->memory,a->endpoint,&identity,sizeof(identity)) ? 998 : 0;
+            a->result=!a->error;
+            break;
+        }
     } else if (a->action == W32_SVC_PRIORITY) {
         /* class in pid, signed relative in endpoint; only own normal/idle
          * mappings are unprivileged, HIGH is desktop-authorized. */

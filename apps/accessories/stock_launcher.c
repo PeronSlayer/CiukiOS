@@ -23,6 +23,9 @@ static int append(unsigned *at, const char *text)
     return 1;
 }
 
+
+#include "stock_arguments.h"
+
 void W32API entry(void)
 {
     const char *line = GetCommandLineA();
@@ -43,8 +46,11 @@ void W32API entry(void)
     while (*line == ' ' || *line == '\t') line++;
     unsigned at = 0;
     if (!append(&at, "\"" STOCK_PROGRAM "\"")) ExitProcess(206);
+#if STOCK_MODE != 4
     if (STOCK_ARGUMENTS[0] && (!append(&at, " ") || !append(&at, STOCK_ARGUMENTS))) ExitProcess(206);
-    if (*line && (!append(&at, " ") || !append(&at, line))) ExitProcess(206);
+#endif
+    unsigned argument_error = stock_arguments(&at, line);
+    if (argument_error) ExitProcess(argument_error);
     struct shell_startup startup;
     struct shell_process process;
     /* Avoid a CRT dependency (the launchers link with /nodefaultlib). */

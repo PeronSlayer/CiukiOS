@@ -18,6 +18,11 @@ def programs():
     return json.loads((ROOT / 'config/stockapps.json').read_text())['programs']
 
 
+def mode(row):
+    return {"CONTROL.EXE": 1, "EXPLORER.EXE": 2, "SCANDSKW.EXE": 3,
+            "DEFRAG.EXE": 4, "REGEDIT.EXE": 5}.get(Path(row["path"]).name.upper(), 0)
+
+
 def fixture_name(row):
     # MPLAYER.EXE is also the existing Win32 media broker fixture; keep it.
     return 'stock-' + Path(row['path']).name.lower()
@@ -107,7 +112,8 @@ def build(out, dlls=None):
         work = out / (name + '-objects')
         work.mkdir(parents=True, exist_ok=True)
         flags = [*gdi32.FLAGS, '-DSTOCK_PROGRAM=' + json.dumps(row['program']),
-                 '-DSTOCK_ARGUMENTS=' + json.dumps(row['arguments'])]
+                 '-DSTOCK_ARGUMENTS=' + json.dumps(row['arguments']),
+                 '-DSTOCK_MODE=' + str(mode(row))]
         units = tapi32.compile_units(work, [ROOT / 'apps/accessories/stock_launcher.c'], flags, 'launcher')
         libraries = tapi32.import_libraries(work, units, 'launcher')
         res = resource(work, row, icons)
