@@ -51,7 +51,7 @@ msgid "Bad command or file name"
 msgstr "Comando o nome file non valido"
 
 #: apps/dosbox/dosbox.c
-msgid "The DOS working directory could not be entered. Launch cancelled."
+msgid "The DOS working directory could not be entered. Launch canceled."
 msgstr "Impossibile accedere alla cartella di lavoro DOS. Avvio annullato."
 
 #: apps/dosbox/dosbox.c
@@ -91,7 +91,7 @@ msgid "The parameters are too long."
 msgstr "I parametri sono troppo lunghi."
 
 #: apps/dosbox/dosbox.c
-msgid "Launch cancelled."
+msgid "Launch canceled."
 msgstr "Avvio annullato."
 
 #: apps/dosbox/dosbox.c

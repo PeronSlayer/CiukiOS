@@ -1268,8 +1268,8 @@ msgstr "Errore durante la lettura del file o della cartella"
 
 #: apps/files/app.c
 #, c-format
-msgid "Cancelled; %u item(s) completed"
-msgid_plural "Cancelled; %u item(s) completed"
+msgid "Canceled; %u item(s) completed"
+msgid_plural "Canceled; %u item(s) completed"
 msgstr[0] "Annullato; completato %u elemento"
 msgstr[1] "Annullato; completati %u elementi"
 
@@ -1834,7 +1834,7 @@ msgid "Enter\tOpen the selection\nBackspace\tUp one level\nAlt+Left/Right\tBack 
 msgstr "Invio\tApre la selezione\nCanc. indietro\tCartella superiore\nAlt+Sinistra/Destra\tIndietro e Avanti\nAlt+D, F4, Ctrl+G\tBarra degli indirizzi\nF6\tRiquadro successivo\nNum +, -, *\tEspandi, comprimi, espandi tutto\nF2\tRinomina\nF5\tAggiorna\nCanc\tSposta nel Cestino\nMaiusc+Canc\tElimina definitivamente\nAlt+Invio\tProprietà\nCtrl+C/X/V\tCopia, Taglia, Incolla\nCtrl+Z\tAnnulla (le ultime 10 operazioni)\nCtrl+A\tSeleziona tutto\n---\nDigitare le prime lettere di un nome per selezionarlo.\nLe copie conservano la data di modifica e gli attributi."
 
 #: apps/files/app.c
-msgid "Browses disks and folders.\nlibdeskui and Files: MIT licence."
+msgid "Browses disks and folders.\nlibdeskui and Files: MIT license."
 msgstr "Esplora unità e cartelle.\nlibdeskui e Files: licenza MIT."
 
 #: apps/files/app.c
@@ -1842,7 +1842,7 @@ msgid "About Files"
 msgstr "Informazioni su Files"
 
 #: apps/files/app.c
-msgid "CiukiOS Files\nClassic computing, one woof at a time.\n---\nDedicated to Ciuki.\nTango 0.8.90 icons: Public Domain.\nCiuki portrait: separate project asset.\nlibdeskui and Files: MIT licence."
+msgid "CiukiOS Files\nClassic computing, one woof at a time.\n---\nDedicated to Ciuki.\nTango 0.8.90 icons: Public Domain.\nCiuki portrait: separate project asset.\nlibdeskui and Files: MIT license."
 msgstr "CiukiOS Files\nClassic computing, one woof at a time.\n---\nDedicato a Ciuki.\nIcone Tango 0.8.90: pubblico dominio.\nRitratto di Ciuki: risorsa separata del progetto.\nlibdeskui e Files: licenza MIT."
 
 #: apps/files/app.c apps/files/zip_stage.inc
@@ -2031,7 +2031,7 @@ msgid "Cannot read the file clipboard:"
 msgstr "Impossibile leggere gli Appunti dei file:"
 
 #: apps/files/compress.inc
-msgid "Cancelling..."
+msgid "Canceling..."
 msgstr "Annullamento in corso..."
 
 #: apps/files/compress.inc
@@ -2285,7 +2285,7 @@ msgid "Enter absolute file or folder paths."
 msgstr "Digitare percorsi assoluti di file o cartelle."
 
 #: apps/files/disk_ui.inc
-msgid "Differential needs the full backup's catalogue."
+msgid "Differential needs the full backup's catalog."
 msgstr "Il backup differenziale richiede il catalogo del backup completo."
 
 #: apps/files/disk_ui.inc
@@ -2428,7 +2428,7 @@ msgid "Restore files using the selected overwrite policy?\nExisting files may be
 msgstr "Ripristinare i file con il criterio di sovrascrittura selezionato?\nI file esistenti potrebbero essere sostituiti. Una cartella di ripristino vuota indica i percorsi originali."
 
 #: apps/files/disk_ui.inc
-msgid "Verify the complete backup catalogue and every file checksum?"
+msgid "Verify the complete backup catalog and every file checksum?"
 msgstr "Verificare l'intero catalogo del backup e il checksum di ogni file?"
 
 #: apps/files/disk_ui.inc
@@ -2505,7 +2505,7 @@ msgid "%s\n%llu of %llu sectors%s"
 msgstr "%s\n%llu di %llu settori%s"
 
 #: apps/files/disk_ui.inc
-msgid "\nCancelling..."
+msgid "\nCanceling..."
 msgstr "\nAnnullamento in corso..."
 
 #: apps/files/disk_ui.inc
@@ -2532,7 +2532,7 @@ msgid "%s\nFiles: %u    Folders: %u    Skipped: %u\nProcessed: %s bytes"
 msgstr "%s\nFile: %u    Cartelle: %u    Ignorati: %u\nElaborati: %s byte"
 
 #: apps/files/disk_ui.inc
-msgid "Backup job cancelled."
+msgid "Backup job canceled."
 msgstr "Processo di backup annullato."
 
 #: apps/files/disk_ui.inc
@@ -2571,7 +2571,7 @@ msgid "%s\nDeleted: %u file(s), %s\nSkipped: %u    Errors: %u%s"
 msgstr "%s\nEliminati: %u file, %s\nIgnorati: %u    Errori: %u%s"
 
 #: apps/files/disk_ui.inc
-msgid "Disk Cleanup cancelled."
+msgid "Disk Cleanup canceled."
 msgstr "Pulitura disco annullata."
 
 #: apps/files/disk_ui.inc
@@ -2580,7 +2580,7 @@ msgstr "Pulitura disco completata."
 
 #: apps/files/disk_ui.inc
 #, c-format
-msgid "Format cancelled.\nCheck drive %c: before using it."
+msgid "Format canceled.\nCheck drive %c: before using it."
 msgstr "Formattazione annullata.\nControllare l'unità %c: prima di usarla."
 
 #: apps/files/disk_ui.inc
@@ -2852,7 +2852,7 @@ msgid "ZIP extraction failed"
 msgstr "Estrazione ZIP non riuscita"
 
 #: apps/files/folder_custom.inc
-msgid "Type the text colour as 0x00BBGGRR, or leave it empty."
+msgid "Type the text color as 0x00BBGGRR, or leave it empty."
 msgstr "Digitare il colore del testo come 0x00BBGGRR o lasciarlo vuoto."
 
 #: apps/files/folder_custom.inc
@@ -2889,7 +2889,7 @@ msgid "Bro&wse..."
 msgstr "S&foglia..."
 
 #: apps/files/folder_custom.inc
-msgid "Icon caption &colour (0x00BBGGRR, empty for the default):"
+msgid "Icon caption &color (0x00BBGGRR, empty for the default):"
 msgstr "&Colore delle etichette (0x00BBGGRR, vuoto per il predefinito):"
 
 #: apps/files/folder_custom.inc
@@ -3120,7 +3120,7 @@ msgid "Conversion will run at the next start.\n"
 msgstr "La conversione verrà eseguita al prossimo avvio.\n"
 
 #: apps/files/maintenance_ui.inc
-msgid "Compatibility checks (catalogue 1):\n"
+msgid "Compatibility checks (catalog 1):\n"
 msgstr "Controlli di compatibilità (catalogo 1):\n"
 
 #: apps/files/maintenance_ui.inc
@@ -5009,7 +5009,7 @@ msgstr "Selezionare una nuova cartella di destinazione per i file estratti:"
 
 #: apps/files/zip_ui.inc
 #, c-format
-msgid "Cancelled; %u item(s) extracted"
-msgid_plural "Cancelled; %u item(s) extracted"
+msgid "Canceled; %u item(s) extracted"
+msgid_plural "Canceled; %u item(s) extracted"
 msgstr[0] "Annullato; estratto %u elemento"
 msgstr[1] "Annullato; estratti %u elementi"

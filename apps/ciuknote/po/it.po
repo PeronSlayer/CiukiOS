@@ -273,7 +273,7 @@ msgid "File: Ctrl+N New, Ctrl+O Open, Ctrl+S Save\nEdit: Ctrl+Z Undo, Ctrl+X Cut
 msgstr "File: Ctrl+N Nuovo, Ctrl+O Apri, Ctrl+S Salva\nModifica: Ctrl+Z Annulla, Ctrl+X Taglia, Ctrl+C Copia, Ctrl+V Incolla\nCtrl+A Seleziona tutto, F5 Ora e data\nRicerca: Ctrl+F Trova, F3 Trova successivo, Ctrl+H Sostituisci, Ctrl+G Vai a\nMenu: F10 o Alt+lettera\n---\nUn doppio clic seleziona una parola. Limite: %s byte.\nIn una finestra di dialogo dei file, un modello come *.* mostra gli altri file."
 
 #: apps/ciuknote/app.c
-msgid "Plain text editor.\nlibdeskui and CiukNote: MIT licence."
+msgid "Plain text editor.\nlibdeskui and CiukNote: MIT license."
 msgstr "Editor di testo semplice.\nlibdeskui e CiukNote: licenza MIT."
 
 #: apps/ciuknote/app.c
@@ -281,7 +281,7 @@ msgid "About CiukNote"
 msgstr "Informazioni su CiukNote"
 
 #: apps/ciuknote/app.c
-msgid "CiukiOS CiukNote\nClassic computing, one woof at a time.\n---\nDedicated to Ciuki.\nTango 0.8.90 icons: Public Domain.\nCiuki portrait: separate project asset.\nlibdeskui and CiukNote: MIT licence."
+msgid "CiukiOS CiukNote\nClassic computing, one woof at a time.\n---\nDedicated to Ciuki.\nTango 0.8.90 icons: Public Domain.\nCiuki portrait: separate project asset.\nlibdeskui and CiukNote: MIT license."
 msgstr "CiukiOS CiukNote\nClassic computing, one woof at a time.\n---\nDedicato a Ciuki.\nIcone Tango 0.8.90: pubblico dominio.\nRitratto di Ciuki: risorsa separata del progetto.\nlibdeskui e CiukNote: licenza MIT."
 
 #: apps/ciuknote/app.c

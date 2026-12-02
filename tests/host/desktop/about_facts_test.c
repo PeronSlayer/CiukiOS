@@ -295,7 +295,7 @@ static void report(void)
     size_t n = about_report(text, sizeof(text), &f, "CiukiOS 1.0.0 Beta 1", "", 1024, 768, 0, NULL);
     assert(n == strlen(text) && strstr(text, "Build: unknown\n") && strstr(text, "Memory: unknown\n") && strstr(text, "Display adapter: not detected\n"));
     assert(strstr(text, "Sound: not detected\n") && strstr(text, "Network: not detected\n") && strstr(text, "Disk C: unknown\n"));
-    assert(strstr(text, "Screen mode: 1024 x 768, 32-bit colour\n") && strstr(text, "Processor: Intel Pentium III (family 6, model 11, stepping 1)\n"));
+    assert(strstr(text, "Screen mode: 1024 x 768, 32-bit color\n") && strstr(text, "Processor: Intel Pentium III (family 6, model 11, stepping 1)\n"));
     f.disk_state = ABOUT_DISK_COUNTING; f.disk_total = 6442450944ull;
     about_report(text, sizeof(text), &f, "CiukiOS", "abc", 800, 600, 0, NULL); assert(strstr(text, "Disk C: 6.0 GB, free space being counted\n"));
     f.cpu_family = 0; about_report(text, sizeof(text), &f, "CiukiOS", "abc", 800, 600, 0, NULL); assert(strstr(text, "Processor: Intel Pentium III\n"));

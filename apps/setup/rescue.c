@@ -535,7 +535,7 @@ int st_rescue_run(struct st_app *a, struct st_rescue_job *j, const struct hr_bun
         else if (left) snprintf(result,cap,_("Logs collected in %s (%u KB); %u parts could not be read, see MANIFEST.TXT."),to,(unsigned)((sink.n+1023)/1024),left);
         else snprintf(result,cap,_("Logs collected in %s (%u KB)."),to,(unsigned)((sink.n+1023)/1024));
     }
-    if (e==-ECANCELED) snprintf(result,cap,_("Collection cancelled: nothing was saved on the USB drive."));
+    if (e==-ECANCELED) snprintf(result,cap,_("Collection canceled: nothing was saved on the USB drive."));
     else if (e && !attempted) snprintf(result,cap,e==-EFBIG ? _("The logs are too large for the rescue console (error %d).") : _("Collecting the logs failed (error %d)."),-e);
     free(sink.p);
     st_record(a,"[rescue] action=collect_logs result=%s error=%d",e ? (e==-ECANCELED ? "cancelled" : "failed") : "ok",e);

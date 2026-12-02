@@ -2176,7 +2176,7 @@ static int object_accept(struct du_ui *u, int button, void *ctx)
             if(a->object_cancel){if(p)wp_pic_unref(p);p=NULL;r=-ECANCELED;}
         }
         if(!u->dialog.kind){if(p)wp_pic_unref(p);return 0;}
-        if(r) return du_dialog_problem(u,r==-ECANCELED?DU_DLG_ICON_INFO:DU_DLG_ICON_ERROR,"%s",r==-ECANCELED?_("Object insertion cancelled."):_("The registered OLE server could not create this object."));
+        if(r) return du_dialog_problem(u,r==-ECANCELED?DU_DLG_ICON_INFO:DU_DLG_ICON_ERROR,"%s",r==-ECANCELED?_("Object insertion canceled."):_("The registered OLE server could not create this object."));
     }
     if (r) return du_dialog_problem(u, DU_DLG_ICON_WARNING, "%s", picture_error(r));   /* fx-nestdlg: owned by Insert Object */
     du_dialog_close(u);
@@ -2823,10 +2823,10 @@ static void command(struct wp_app *a, int id)
     case M_COLORMENU: case W_COLORBTN: popup_colors(a); break;
     case M_HELP: if (!du_help(a->ui, NULL)) break; help_box(a); break;   /* G15: the WordPad topics in CiukiOS Help */
     case M_ABOUT:
-        if (du_about(a->ui, "WordPad", _("Fonts: Liberation (SIL OFL 1.1).\nlibdeskui and WordPad: MIT licence.")))
+        if (du_about(a->ui, "WordPad", _("Fonts: Liberation (SIL OFL 1.1).\nlibdeskui and WordPad: MIT license.")))
         box(a, D_INFO, _("About WordPad"), DU_DLG_ICON_INFO, NULL, 0, 0, 0,
             _("CiukiOS WordPad\nClassic computing, one woof at a time.\n---\nDedicated to Ciuki.\nFonts: Liberation (SIL OFL 1.1).\n"
-            "Tango 0.8.90 icons: Public Domain.\nlibdeskui and WordPad: MIT licence."));
+            "Tango 0.8.90 icons: Public Domain.\nlibdeskui and WordPad: MIT license."));
         break;
     case W_FNEXT: find_next(a); break;
     case W_FDIR: a->find_up = !a->find_up; du_set_text(W(a, W_FDIR), a->find_up ? C_("dialog:wordpad-find", "&Up") : C_("dialog:wordpad-find", "&Down")); break;

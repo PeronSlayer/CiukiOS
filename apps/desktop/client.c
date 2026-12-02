@@ -5517,7 +5517,7 @@ void desk_power_cancel(struct desktop *d)
         int e=d->dosmode_cancel(d);
         if(e){
             d->power.last_error=e<0 ? -e : e;
-            snprintf(d->power.text,sizeof(d->power.text),_("CiukiDOS restart could not be cancelled (error %d).\nRetry Cancel to clear the boot selection."),d->power.last_error);
+            snprintf(d->power.text,sizeof(d->power.text),_("CiukiDOS restart could not be canceled (error %d).\nRetry Cancel to clear the boot selection."),d->power.last_error);
             power_changed(d);return;
         }
     }
@@ -6180,7 +6180,7 @@ int desk_dosmode_request_guest(struct desktop *d, const char *command, int warn,
     if (d->dosmode_restricted) {
         /* Windows 98 System Policy "Disable single-mode MS-DOS applications"
          * (Resource Kit table 8.8); the text Windows shows for a restriction. */
-        desk_shell_message(d,_("Restrictions"),_("This operation has been cancelled due to restrictions in effect on this computer. "
+        desk_shell_message(d,_("Restrictions"),_("This operation has been canceled due to restrictions in effect on this computer. "
                            "Please contact your system administrator."),1);
         fprintf(stderr,"[desktop] ms-dos mode refused: restricted account\n");
         return -EACCES;

@@ -345,7 +345,7 @@ static void unit_library(void)
 	/* state names */
 	assert(!strcmp(ciuki_download_state_name(CIUKI_DL_SAVED), "Saved"));
 	assert(!strcmp(ciuki_download_state_name(CIUKI_DL_FAILED), "Failed"));
-	assert(!strcmp(ciuki_download_state_name(CIUKI_DL_CANCELLED), "Cancelled"));
+	assert(!strcmp(ciuki_download_state_name(CIUKI_DL_CANCELLED), "Canceled"));
 	assert(!strcmp(ciuki_download_state_name(CIUKI_DL_RUNNING), "Downloading") && !strcmp(ciuki_download_state_name(CIUKI_DL_READY), "Ready to save"));
 	assert(!strcmp(ciuki_download_state_name(CIUKI_DL_FLUSHING), "Saving"));
 	assert(!ciuki_download_live(CIUKI_DL_SAVED) && !ciuki_download_live(CIUKI_DL_FAILED) && !ciuki_download_live(CIUKI_DL_CANCELLED));

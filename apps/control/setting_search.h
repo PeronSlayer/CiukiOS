@@ -29,15 +29,15 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_ACCESS, "Cancel | Annulla"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "Change the font size to the text size you chose | Cambia le dimensioni dei caratteri in quelle scelte"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "Changes are pending. Choose Apply to save. | Modifiche in sospeso. Scegliere Applica per salvarle."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ACCESS, "Choose a colour scheme: | Scegliere una combinazione di colori:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ACCESS, "Choose a color scheme: | Scegliere una combinazione di colori:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "Choose a high contrast scheme: | Scegliere una combinazione a contrasto elevato:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "Choose a mouse pointer: | Scegliere un puntatore del mouse:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "Choose the display settings that make the screen easier to read: | Scegliere le impostazioni che rendono lo schermo più leggibile:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "Choose the serial port and the baud rate of your SerialKey device: | Scegliere la porta seriale e la velocità in baud della periferica alternativa:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "Choose the warning for sounds from programs and windowed DOS programs: | Scegliere l'avviso per i suoni dei programmi e dei programmi DOS in finestra:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ACCESS, "Colours | Colori"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ACCESS, "Colors | Colori"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "Ctrl speed-up: | Accelerazione CTRL:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ACCESS, "Default colour scheme | Combinazione di colori predefinita"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ACCESS, "Default color scheme | Combinazione di colori predefinita"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "Display | Schermo"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "Do you want programs to show captions for the speech and sounds they make (ShowSounds)? | Fare in modo che i programmi mostrino didascalie per il parlato e i suoni (Mostra suoni)?"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "Do you want to hear a tone when pressing Caps Lock, Num Lock or Scroll Lock (ToggleKeys)? | Emettere un segnale alla pressione di BLOC MAIUSC, BLOC NUM o BLOC SCORR (Segnali acustici)?"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -73,7 +73,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_ACCESS, "Idle time: | Tempo di inattività:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "Ignore quick keystrokes and slow down the repeat rate (SlowKeys and RepeatKeys) | Ignora le battiture rapide e rallenta la ripetizione (SlowKeys e RepeatKeys)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "Ignore repeated keystrokes (BounceKeys) | Ignora le battiture ripetute (BounceKeys)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ACCESS, "Invert colours | Inverti colori"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ACCESS, "Invert colors | Inverti colori"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "Keyboard | Tastiera"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "Large pointers use the bigger drawings; inverted ones swap black and white. | I puntatori grandi usano disegni più ampi; quelli invertiti scambiano il nero e il bianco."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "Large text (120 dpi) | Testo grande (120 dpi)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -513,10 +513,10 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_DESKTOP_THEMES, "Bold | Grassetto"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DESKTOP_THEMES, "Brick | Mattone"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DESKTOP_THEMES, "Built-in schemes cannot be deleted. | Impossibile eliminare le combinazioni predefinite."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_DESKTOP_THEMES, "Choose a unique name; the user scheme catalogue may be full. | Scegliere un nome univoco; l'elenco delle combinazioni utente potrebbe essere pieno."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DESKTOP_THEMES, "Choose a unique name; the user scheme catalog may be full. | Scegliere un nome univoco; l'elenco delle combinazioni utente potrebbe essere pieno."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DESKTOP_THEMES, "Ciuki Blue | Blu Ciuki"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_DESKTOP_THEMES, "Colour 1 | Colore 1"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_DESKTOP_THEMES, "Colour 2 | Colore 2"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DESKTOP_THEMES, "Color 1 | Colore 1"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DESKTOP_THEMES, "Color 2 | Colore 2"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DESKTOP_THEMES, "Custom: %u dpi | Personalizzato: %u dpi"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DESKTOP_THEMES, "Delete | Elimina"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DESKTOP_THEMES, "Desert | Deserto"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -577,7 +577,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_DESKTOP_THEMES, "Spruce | Abete"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DESKTOP_THEMES, "Storm (VGA) | Temporale (VGA)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DESKTOP_THEMES, "Teal (VGA) | Verde acqua (VGA)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_DESKTOP_THEMES, "Text colour | Colore testo"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DESKTOP_THEMES, "Text color | Colore testo"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DESKTOP_THEMES, "Tooltip | Descrizione comandi"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DESKTOP_THEMES, "Type a name for this scheme: | Digitare un nome per la combinazione:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DESKTOP_THEMES, "Wheat | Grano"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -757,13 +757,13 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_DISPLAY, "Chip: %s | Chip: %s"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Choose a BMP, PNG, JPEG or GIF image. | Scegliere un'immagine BMP, PNG, JPEG o GIF."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Choose a desktop background | Scegliere uno sfondo per il desktop"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_DISPLAY, "Choose a unique name; the user scheme catalogue may be full. | Scegliere un nome univoco; l'elenco delle combinazioni utente potrebbe essere pieno."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DISPLAY, "Choose a unique name; the user scheme catalog may be full. | Scegliere un nome univoco; l'elenco delle combinazioni utente potrebbe essere pieno."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Circles | Cerchi"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Ciuki Blue | Blu Ciuki"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Ciuki logo | Logo di Ciuki"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DISPLAY, "Color 1 | Colore 1"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DISPLAY, "Color 2 | Colore 2"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Colors: | Colori:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_DISPLAY, "Colour 1 | Colore 1"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_DISPLAY, "Colour 2 | Colore 2"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Configure monitor power saving. | Configurare il risparmio energia del monitor."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Could not re-arm acceleration; the marker was retained. | Impossibile riattivare l'accelerazione; l'indicatore è stato mantenuto."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Current files: built into VMM.ELF | File correnti: integrati in VMM.ELF"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -771,7 +771,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_DISPLAY, "Custom: %u dpi | Personalizzato: %u dpi"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Delete | Elimina"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Desert | Deserto"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_DISPLAY, "Desktop colour: | Colore del desktop:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DISPLAY, "Desktop color: | Colore del desktop:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Desktop | Desktop"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Detection: Plug and Play (EDID) | Rilevamento: Plug and Play (EDID)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Detection: built-in LCD panel; no EDID | Rilevamento: pannello LCD integrato; EDID assente"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -898,7 +898,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_DISPLAY, "Supported refresh: %u to %u Hz | Frequenze supportate: da %u a %u Hz"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Supported refresh: firmware timings | Frequenze supportate: definite dal firmware"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Teal (VGA) | Verde acqua (VGA)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_DISPLAY, "Text colour | Colore testo"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DISPLAY, "Text color | Colore testo"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "The 3D board settings could not be read; the defaults are shown. | Impossibile leggere le impostazioni della scheda 3D; vengono mostrati i valori predefiniti."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "The 3D board settings could not be saved. | Impossibile salvare le impostazioni della scheda 3D."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "The 3D board shows full-screen 3D through its pass-through cable. Changes apply to programs started afterwards. | La scheda 3D mostra il 3D a schermo intero attraverso il cavo pass-through. Le modifiche valgono per i programmi avviati in seguito."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -1305,14 +1305,14 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_JOYSTICK, "Game properties... | Proprietà del gioco..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_JOYSTICK, "Game properties: %s | Proprietà del gioco: %s"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_JOYSTICK, "Game: | Gioco:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_JOYSTICK, "Invalid points. Start again with minimum < centre < maximum. | Punti non validi. Ricominciare con minimo < centro < massimo."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_JOYSTICK, "Invalid points. Start again with minimum < center < maximum. | Punti non validi. Ricominciare con minimo < centro < massimo."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_JOYSTICK, "Joystick properties unavailable. Refresh to try again. | Proprietà del joystick non disponibili. Aggiornare per riprovare."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_JOYSTICK, "Joystick: | Joystick:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_JOYSTICK, "LPT conflict | Conflitto LPT"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_JOYSTICK, "LPT1: | LPT1:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_JOYSTICK, "Loading game properties... | Caricamento delle proprietà del gioco in corso..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_JOYSTICK, "Move all axes to maximum, then Capture. | Portare tutti gli assi al massimo, quindi Acquisisci."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_JOYSTICK, "Move all axes to minimum, then Capture. Next: centre, then maximum. | Portare tutti gli assi al minimo, quindi Acquisisci. Poi: centro, quindi massimo."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_JOYSTICK, "Move all axes to minimum, then Capture. Next: center, then maximum. | Portare tutti gli assi al minimo, quindi Acquisisci. Poi: centro, quindi massimo."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_JOYSTICK, "Next | Successiva"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_JOYSTICK, "No matching controller. Next restarts discovery. | Nessun controller corrispondente. Successivo riavvia il rilevamento."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_JOYSTICK, "None | Nessuno"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -1326,7 +1326,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_JOYSTICK, "Print spooler | Spooler di stampa"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_JOYSTICK, "Print to file | Stampa su file"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_JOYSTICK, "Refresh | Aggiorna"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_JOYSTICK, "Release axes to their centre, then Capture. | Rilasciare gli assi al centro, quindi Acquisisci."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_JOYSTICK, "Release axes to their center, then Capture. | Rilasciare gli assi al centro, quindi Acquisisci."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_JOYSTICK, "Saved controller missing | Controller salvato non presente"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_JOYSTICK, "Saved controller missing; first available joystick (or none) at start. | Controller salvato mancante; all'avvio il primo joystick disponibile (o nessuno)."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_JOYSTICK, "Saving could not start. Try Apply again. | Impossibile avviare il salvataggio. Scegliere di nuovo Applica."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -1545,7 +1545,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_MULTIMEDIA, "The SoundFont operation could not start. | Impossibile avviare l'operazione SoundFont."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_MULTIMEDIA, "The SoundFonts supplied with CiukiOS are system files and cannot be removed. | I SoundFont forniti con CiukiOS sono file di sistema e non possono essere rimossi."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_MULTIMEDIA, "The codec change failed and its registration could not be restored. | La modifica del codec non è riuscita e la sua registrazione non è stata ripristinata."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_MULTIMEDIA, "The codec driver cancelled the change. | Il driver del codec ha annullato la modifica."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_MULTIMEDIA, "The codec driver canceled the change. | Il driver del codec ha annullato la modifica."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_MULTIMEDIA, "The codec driver requests a restart to finish the change. | Il driver del codec richiede un riavvio per completare la modifica."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_MULTIMEDIA, "The codec installer could not be started. | Impossibile avviare il programma di installazione del codec."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_MULTIMEDIA, "The codec name, handler or request is invalid. | Il nome, il gestore o la richiesta del codec non sono validi."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -1949,7 +1949,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_SOUNDS, "Master volume: | Volume principale:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SOUNDS, "Menu open | Apertura menu"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SOUNDS, "Menu select | Selezione comando di menu"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SOUNDS, "Minimise | Riduzione a icona"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_SOUNDS, "Minimize | Riduzione a icona"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SOUNDS, "Mute all | Disattiva audio"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SOUNDS, "Name (letters, digits, hyphen or underscore): | Nome (lettere, cifre, trattino o carattere di sottolineatura):"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SOUNDS, "Named scheme deleted; active sounds retained. | Combinazione con nome eliminata; i suoni attivi sono stati mantenuti."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -2149,7 +2149,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_UNINSTALL, "CiukiDOS file and log recovery commands are included. | Sono inclusi i comandi di CiukiDOS per il recupero di file e registri."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_UNINSTALL, "CiukiOS Setup | Installazione di CiukiOS"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_UNINSTALL, "Close every DOS window to list the programs installed in your DOS Box. | Chiudere tutte le finestre DOS per elencare i programmi installati in DOS Box."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_UNINSTALL, "Component changes cancelled. Choose Apply to try again. | Modifiche ai componenti annullate. Scegliere Applica per riprovare."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_UNINSTALL, "Component changes canceled. Choose Apply to try again. | Modifiche ai componenti annullate. Scegliere Applica per riprovare."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_UNINSTALL, "Component operation could not start. Refresh and try again. | Impossibile avviare l'operazione sui componenti. Aggiornare e riprovare."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_UNINSTALL, "Component operation incomplete: %s. Refresh to inspect installed files. | Operazione sui componenti incompleta: %s. Aggiornare per controllare i file installati."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_UNINSTALL, "Components (clear a check box to remove its installed files): | Componenti (deselezionare una casella per rimuoverne i file installati):"}, /* l10n-ignore: bilingual index from marked source text; never displayed */

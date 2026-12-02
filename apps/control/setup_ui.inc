@@ -102,7 +102,7 @@ static int setup_event(struct cp_app *a,const struct du_event *e)
     }
     if (e->id==CP_SETUP_CD && e->type==DU_EV_DIALOG) {
         if (!e->index) setup_next(a);
-        else { a->setup_todo=0; text(a,C_STATUS,_("Component changes cancelled. Choose Apply to try again.")); }
+        else { a->setup_todo=0; text(a,C_STATUS,_("Component changes canceled. Choose Apply to try again.")); }
         return 1;
     }
     if (e->id==CP_SETUP_CONFIRM && e->type==DU_EV_DIALOG) {

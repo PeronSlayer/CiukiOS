@@ -433,8 +433,8 @@ static void ac_build_wizard(struct cp_app *a)
         break;
     case WZ_COLOR: {
         int on = (s->contrast & ACC_ON) != 0;
-        ac_note(a, C_AC_NOTE0, 28, 46, 500, _("Choose a colour scheme:"));
-        ac_wiz_radio(a, C_AC_WZ_COLOR0, 40, 64, 480, _("Default colour scheme"), 2, !on);
+        ac_note(a, C_AC_NOTE0, 28, 46, 500, _("Choose a color scheme:"));
+        ac_wiz_radio(a, C_AC_WZ_COLOR0, 40, 64, 480, _("Default color scheme"), 2, !on);
         for (unsigned k = 0; k < 4; k++) {
             const char *name = acc_high_contrast_names[ac_wiz_scheme(k, (unsigned)a->ac_wiz_text)];
             ac_wiz_radio(a, C_AC_WZ_COLOR0 + 1 + (int)k, 40, 88 + 24 * (int)k, 480, D_("desktop", name), 2, on && !strcmp(s->scheme, name));
@@ -548,7 +548,7 @@ static void ac_build_sub(struct cp_app *a)
         for (unsigned k = 0; acc_high_contrast_names[k]; k++)
             a->ac_items[k] = (struct du_item){.text = {D_("desktop", acc_high_contrast_names[k]), D_("desktop", hc_palettes[k].description)}, .selected = !strcmp(s->scheme, acc_high_contrast_names[k])};
         w = add(a, DU_LISTVIEW, C_AC_SCHEMES, 28, 148, 500, 90, ""); w->items = a->ac_items; w->count = HC_COUNT; w->view = DU_DETAILS;
-        w->column_count = 2; w->columns[0] = (struct du_column){_("Scheme"), 254, 0}; w->columns[1] = (struct du_column){_("Colours"), 226, 0};
+        w->column_count = 2; w->columns[0] = (struct du_column){_("Scheme"), 254, 0}; w->columns[1] = (struct du_column){_("Colors"), 226, 0};
         for (unsigned k = 0; k < HC_COUNT; k++) if (!strcmp(s->scheme, acc_high_contrast_names[k])) w->active = k;
         du_list_ensure(w,w->active);
         ac_note(a, C_AC_NOTE1, 28, 246, 500, _("The scheme applies to the desktop, the Control Panel and every program that follows the system theme."));
@@ -583,7 +583,7 @@ static void ac_build_sub(struct cp_app *a)
         ac_check(a, C_AC_G_MOUSE, 48, 156, 210, _("Follow &mouse cursor"), s->mag_follow, ACC_MAG_MOUSE);
         ac_check(a, C_AC_G_FOCUS, 48, 180, 210, _("Follow &keyboard focus"), s->mag_follow, ACC_MAG_FOCUS);
         ac_check(a, C_AC_G_TEXT, 48, 204, 210, _("Follow &text editing"), s->mag_follow, ACC_MAG_TEXT);
-        ac_check(a, C_AC_G_INVERT, 28, 232, 230, _("&Invert colours"), s->mag_invert ? ACC_ON : 0, ACC_ON);
+        ac_check(a, C_AC_G_INVERT, 28, 232, 230, _("&Invert colors"), s->mag_invert ? ACC_ON : 0, ACC_ON);
         /* Windows 98 Magnifier, Colors: "Use High Contrast scheme" switches the system-wide High Contrast flag. */
         ac_check(a, C_AC_G_CONTRAST, 28, 256, 230, _("Use &High Contrast scheme"), s->contrast, ACC_ON);
         w = add(a, DU_RADIO, C_AC_G_TOP, 270, 156, 240, 22, _("Dock at the &top")); w->total = 4; w->value = s->mag_dock == ACC_DOCK_TOP;

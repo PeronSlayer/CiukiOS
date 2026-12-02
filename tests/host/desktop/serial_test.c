@@ -349,7 +349,7 @@ static void cable_tests(const char *scratch)
     assert(!a.xm_active); /* local cancellation finishes even while CTS blocks CAN */
     fa.modem_inputs=fb.modem_inputs=0x10;
     for (int turn = 0; turn < 20 && (a.xm_active || b.xm_active); turn++) { serial_pump(&a, 20); serial_pump(&b, 20); }
-    assert(!a.xm_active && !b.xm_active && strstr(a.message, "cancelled") && strstr(b.message, "cancelled"));
+    assert(!a.xm_active && !b.xm_active && strstr(a.message, "canceled") && strstr(b.message, "canceled"));
     serial_xmodem_cancel(&a);                                                                      /* nothing running: no effect */
     /* G27B protocols use the same UART pump, staged destinations and partial writes. */
     for(int protocol=TRANSFER_YMODEM;protocol<=TRANSFER_YMODEMG;protocol++) {
@@ -921,10 +921,10 @@ static void modem_tests(const char *root,const char *frames)
     uint32_t *px=calloc(SERIAL_W*SERIAL_H,4); assert(px);
     du_init(&u,px,SERIAL_W,SERIAL_H); serial_attach(&app,&u);
     serial_tick(&app,20); du_render(&u); at_save(frames,"serial-modem-dialling",&u);
-    assert(strstr(du_get(&u,SV_STATUS)->text,"Initializing") && strstr(du_get(&u,SV_STATUS)->text,"Dialling"));
+    assert(strstr(du_get(&u,SV_STATUS)->text,"Initializing") && strstr(du_get(&u,SV_STATUS)->text,"Dialing"));
     assert(!(app.call_items[1].flags & DU_ITEM_DISABLED) && (app.call_items[0].flags & DU_ITEM_DISABLED));
     unsigned closes=fm_closes; serial_disconnect(t);
-    assert(!t->call && !t->connected && fm_closes==closes+1 && !(fm_outputs & SERIAL_DTR) && strstr(t->message,"cancelled"));
+    assert(!t->call && !t->connected && fm_closes==closes+1 && !(fm_outputs & SERIAL_DTR) && strstr(t->message,"canceled"));
     fm_mute(fmodem,0);
     /* Connected: the modem's INF Init and Settings, the dial string, then the port is the terminal's. */
     fm_outcome(fmodem,FM_OUTCOME_CONNECT,"CONNECT 28800/ARQ/V34/LAPM/V42BIS");

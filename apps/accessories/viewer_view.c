@@ -920,7 +920,7 @@ void viewer_event(struct du_ui *u, const struct du_event *e, void *user)
             a->export_format = formats[e->index];
             if (a->export_format == VIEWER_JPEG) {
                 char quality[8]; snprintf(quality, sizeof(quality), "%d", a->jpeg_quality ? a->jpeg_quality : 90);
-                du_input_box(u, V_D_QUALITY, _("JPEG Quality"), _("Quality (1-100). Higher quality makes a larger file.\nJPEG is lossy; choose PNG to keep exact picture colours."), quality);
+                du_input_box(u, V_D_QUALITY, _("JPEG Quality"), _("Quality (1-100). Higher quality makes a larger file.\nJPEG is lossy; choose PNG to keep exact picture colors."), quality);
                 u->dialog.accept = quality_accept; u->dialog.accept_ctx = a;
             } else save_dialog(a);
         }
@@ -976,7 +976,7 @@ void viewer_event(struct du_ui *u, const struct du_event *e, void *user)
         case V_M_SAVE_AS:
             if (a->loaded && !a->loading) {
                 const char *formats[] = {"&PNG", "&JPEG...", "&BMP", _("Cancel")};  /* l10n-ignore */
-                du_message(u, V_D_FORMAT, _("Save Picture Format"), _("Save the displayed picture as:\nPNG and BMP keep exact colours. JPEG is smaller and lossy.\nUse File > Save All Pages as TIFF for a multipage document."), DU_DLG_ICON_NONE, formats, 4, 0, 3);
+                du_message(u, V_D_FORMAT, _("Save Picture Format"), _("Save the displayed picture as:\nPNG and BMP keep exact colors. JPEG is smaller and lossy.\nUse File > Save All Pages as TIFF for a multipage document."), DU_DLG_ICON_NONE, formats, 4, 0, 3);
             }
             break;
         case V_M_SAVE_TIFF:if(a->loaded && !a->loading) { a->export_format=VIEWER_TIFF;save_dialog(a); }break;

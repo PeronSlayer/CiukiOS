@@ -143,7 +143,7 @@ static void format_progress_tests(const char *frames)
         disk_test_settle();
         if (close) assert(closed==before+1);
         else {
-            assert(du_dialog_id(u)==219 && strstr(u->dialog.text,"Format cancelled") && !strstr(u->dialog.text,"Format complete"));
+            assert(du_dialog_id(u)==219 && strstr(u->dialog.text,"Format canceled") && !strstr(u->dialog.text,"Format complete"));
             disk_test_frame(frames ? review_frame : NULL,"format cancelled",(void *)frames);
         }
         files_destroy(a); du_release(u); free(pixels); free(a); free(u); fake_assert_clean();

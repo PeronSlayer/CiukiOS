@@ -13,7 +13,7 @@ static const char *codec_error(unsigned e){
     case 183:return _("A codec with this video handler is already installed.");
     case 193:return _("The selected module is not a compatible multimedia codec.");
     case 234:return _("The installed-codec list exceeds its 48-entry capacity.");
-    case 1223:return _("The codec driver cancelled the change.");
+    case 1223:return _("The codec driver canceled the change.");
     default:return _("The codec operation could not finish.");}
 }
 static void codec_submit(struct cp_app *a,unsigned operation){

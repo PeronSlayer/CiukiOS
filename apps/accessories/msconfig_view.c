@@ -168,7 +168,7 @@ static void sv_start(struct msconfig_app *a)
     sv_show(a);
     if (e == -EINVAL) snprintf(a->message, sizeof(a->message), _("Type a folder that starts with / to look for other files."));
     else if (e) snprintf(a->message, sizeof(a->message), _("Signature Verification could not complete: %s."), ciuki_strerror(-e));
-    else if (a->sv.catalog < 0) snprintf(a->message, sizeof(a->message), _("%u files scanned. The system catalogue does not match the signed update: no file is trusted."), a->sv.scanned);
+    else if (a->sv.catalog < 0) snprintf(a->message, sizeof(a->message), _("%u files scanned. The system catalog does not match the signed update: no file is trusted."), a->sv.scanned);
     else snprintf(a->message, sizeof(a->message), _("%u files scanned: %u signed, %u not signed."), a->sv.scanned, a->sv.signed_files, a->sv.unsigned_files);
     status(a, a->message);
 }
@@ -266,7 +266,7 @@ void msconfig_attach(struct msconfig_app *a, struct du_ui *u)
     add(u, DU_BUTTON, MC_T_SFC_UPDATE, 258, 322, 96, 23, C_("dialog:msconfig-tools", "&Update"))->disabled = 1;
     add(u, DU_BUTTON, MC_T_SFC_RESTORE, 364, 322, 96, 23, C_("dialog:msconfig-tools", "&Restore..."))->disabled = 1;
     /* Signature Verification (Sigverif.exe and its Advanced dialog) */
-    add(u, DU_LABEL, MC_S_LABEL, 16, 48, MC_W - 32, 16, _("Signature Verification checks that files are listed in the signed CiukiOS system catalogue"));
+    add(u, DU_LABEL, MC_S_LABEL, 16, 48, MC_W - 32, 16, _("Signature Verification checks that files are listed in the signed CiukiOS system catalog"));
     add(u, DU_LABEL, MC_S_LABEL2, 16, 64, MC_W - 32, 16, _("and were not changed after signing."));
     w = add(u, DU_RADIO, MC_S_SYSTEM, 20, 84, 560, 18, _("Notify me if any &system files are not signed")); w->total = 5; w->value = 1;
     w = add(u, DU_RADIO, MC_S_OTHER, 20, 106, 560, 18, _("Look for &other files that are not digitally signed")); w->total = 5;

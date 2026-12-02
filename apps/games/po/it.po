@@ -84,7 +84,7 @@ msgid "FreeCell Help"
 msgstr "Guida di FreeCell"
 
 #: apps/games/freecell_view.c
-msgid "Build the four foundations from ace to king in suit.\nMove one card at a time to a free cell, or a run of alternating colours down a column; the run length is limited by the free cells and empty columns.\nClick a card, then where it goes, or drag it. Double click or right click sends a card on.\nF2 starts a new game, F3 selects a game number, F10 undoes."
+msgid "Build the four foundations from ace to king in suit.\nMove one card at a time to a free cell, or a run of alternating colors down a column; the run length is limited by the free cells and empty columns.\nClick a card, then where it goes, or drag it. Double click or right click sends a card on.\nF2 starts a new game, F3 selects a game number, F10 undoes."
 msgstr "Costruire le quattro pile base dall'asso al re dello stesso seme.\nSpostare una carta alla volta in una cella libera, oppure una sequenza a colori alterni lungo una colonna; la lunghezza della sequenza dipende dalle celle libere e dalle colonne vuote.\nFare clic su una carta e poi sulla destinazione, oppure trascinarla. Con un doppio clic o con il pulsante destro la carta va alla pila base.\nF2 avvia una nuova partita, F3 seleziona un numero di partita, F10 annulla l'ultima mossa."
 
 #: apps/games/freecell_view.c
@@ -374,7 +374,7 @@ msgid "Minesweeper Help"
 msgstr "Guida di Prato fiorito"
 
 #: apps/games/mines_view.c
-msgid "Left click opens a square, right click flags it (twice for ? with Marks).\nBoth buttons, or the middle button, on a number opens its neighbours when the flags match.\nOpen every square without a mine to win. The first click is always safe.\nF2 starts a new game."
+msgid "Left click opens a square, right click flags it (twice for ? with Marks).\nBoth buttons, or the middle button, on a number opens its neighbors when the flags match.\nOpen every square without a mine to win. The first click is always safe.\nF2 starts a new game."
 msgstr "Il pulsante sinistro scopre una casella, il destro la segna con una bandierina (due volte per ? con Segni attivato).\nEntrambi i pulsanti, o il pulsante centrale, su un numero scoprono le caselle vicine quando le bandierine corrispondono.\nPer vincere bisogna scoprire tutte le caselle senza mine. Il primo clic non trova mai una mina.\nF2 avvia una nuova partita."
 
 #: apps/games/mines_view.c
@@ -483,7 +483,7 @@ msgid "Solitaire Help"
 msgstr "Guida di Solitario"
 
 #: apps/games/solitaire_view.c
-msgid "Drag cards, or runs of alternating colours, down the columns; build the four foundations from ace to king in suit.\nClick the stock to draw; click the empty stock to turn the waste over.\nDouble click, or right click, sends a card to a foundation.\nF2 deals again; Ctrl+Z undoes the last move.\nStandard scoring: waste to column +5, to foundation +10, turning a card +5, foundation to column -15."
+msgid "Drag cards, or runs of alternating colors, down the columns; build the four foundations from ace to king in suit.\nClick the stock to draw; click the empty stock to turn the waste over.\nDouble click, or right click, sends a card to a foundation.\nF2 deals again; Ctrl+Z undoes the last move.\nStandard scoring: waste to column +5, to foundation +10, turning a card +5, foundation to column -15."
 msgstr "Trascinare le carte, o le sequenze a colori alterni, lungo le colonne; costruire le quattro pile base dall'asso al re dello stesso seme.\nFare clic sul mazzo per pescare; fare clic sul mazzo vuoto per rigirare gli scarti.\nCon un doppio clic o con il pulsante destro una carta va alla pila base.\nF2 distribuisce di nuovo; Ctrl+Z annulla l'ultima mossa.\nPunteggio standard: dagli scarti a una colonna +5, a una pila base +10, carta girata +5, da una pila base a una colonna -15."
 
 #: apps/games/solitaire_view.c

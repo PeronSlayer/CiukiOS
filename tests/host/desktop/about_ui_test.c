@@ -168,7 +168,7 @@ static void test_actions(void)
     assert(strstr(text, "Processor: Mobile Intel Pentium III Processor-M (family 6, model 11, stepping 1, signature 000006B1, brand 6)\n"));
     assert(strstr(text, "Cache: L1 16 KB data + 16 KB instruction, L2 512 KB\n"));
     assert(strstr(text, "Memory: 512 MB, 402 MB free\n") && strstr(text, "Display adapter: S3 Graphics SuperSavage/IXC 1014\n"));
-    assert(strstr(text, "Screen mode: 800 x 600, 32-bit colour\n") && strstr(text, "Sound: Realtek AC97 Audio\n"));
+    assert(strstr(text, "Screen mode: 800 x 600, 32-bit color\n") && strstr(text, "Sound: Realtek AC97 Audio\n"));
     assert(strstr(text, "Network: Intel PRO/100 Network Connection\n") && strstr(text, "Disk C: 4.3 GB free of 6.0 GB\n"));
     assert(strstr(text, "Up time: 0:00:12:34\n") == NULL && strstr(text, "Up time: 0:12:34\n"));
     d.sh.about_copied = 0; click(desk_about_control(&d, ABOUT_CTL_COPY)); assert(d.sh.about_copied);

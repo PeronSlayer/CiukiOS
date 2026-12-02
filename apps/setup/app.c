@@ -142,7 +142,7 @@ int st_licences_load(struct st_app *a)
     if (a->licence_count + 2 > ST_LICENCES_MAX) return -EOVERFLOW;
     unsigned i=a->licence_count++;
     snprintf(a->licence_names[i], sizeof(a->licence_names[i]), "D:\\LICENSES\\INDEX.TXT");
-    snprintf(a->licence_labels[i], sizeof(a->licence_labels[i]), _("Licence files and origin mapping (INDEX.TXT)"));
+    snprintf(a->licence_labels[i], sizeof(a->licence_labels[i]), _("License files and origin mapping (INDEX.TXT)"));
     i=a->licence_count++;
     snprintf(a->licence_names[i], sizeof(a->licence_names[i]), "D:\\LICENSES\\SOURCES.TXT");
     snprintf(a->licence_labels[i], sizeof(a->licence_labels[i]), _("Corresponding source archives and origins (SOURCES.TXT)"));
@@ -948,7 +948,7 @@ static void rescue_collect_ui(struct st_app *a)
     if (modal(a, ST_DLG_COLLECT) != 0) {
         st_rescue_free(job);
         st_record(a, "[rescue] action=collect_logs result=declined");
-        snprintf(a->status_line, sizeof(a->status_line), _("Collection cancelled: nothing was saved on the USB drive."));
+        snprintf(a->status_line, sizeof(a->status_line), _("Collection canceled: nothing was saved on the USB drive."));
         a->ui->dirty = 1; return;
     }
     a->collecting = 1; a->collect_cancel = 0;

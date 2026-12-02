@@ -21,7 +21,7 @@
  * never move with the theme. */
 static const struct desk_theme themes[] = {
     {
-        .name = "Platinum", .description = N_("Platinum greys with Ciuki's arcade stripes and a blue accent"),   /* l10n-ignore: the name is an identity (msgid in settings.c) */
+        .name = "Platinum", .description = N_("Platinum grays with Ciuki's arcade stripes and a blue accent"),   /* l10n-ignore: the name is an identity (msgid in settings.c) */
         .desktop = 0x375564u, .desktop_label = 0xf6dfb6u,
         .topbar = 0xdcdcdcu, .topbar_edge = 0x8a8a8au, .topbar_text = 0x161616u, .topbar_accent = 0x31639cu,
         .taskbar = 0xbfbfbfu, .taskbar_text = 0x161616u, .start = 0xf2f2f2u, .start_open = 0xb9b9b9u,

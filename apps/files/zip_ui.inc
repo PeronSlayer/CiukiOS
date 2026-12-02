@@ -339,7 +339,7 @@ static void zip_finish(struct files_app *a)
     if (a->close_pending) { if (a->close) a->close(a); return; }
     folder_cache_clear(a);
     if (error==-ECANCELED) {
-        snprintf(a->note,sizeof(a->note),P_("Cancelled; %u item(s) extracted","Cancelled; %u item(s) extracted",files),files);
+        snprintf(a->note,sizeof(a->note),P_("Canceled; %u item(s) extracted","Canceled; %u item(s) extracted",files),files);
         scan_submit(a,SCAN_REFRESH,NULL,0);
     } else if (error) zip_error_box(a,error);
     else (void)files_navigate(a,destination);

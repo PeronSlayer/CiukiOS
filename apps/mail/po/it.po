@@ -70,7 +70,7 @@ msgid "The connection was lost after the article was sent. It may have been post
 msgstr "La connessione si è interrotta dopo l'invio dell'articolo. L'articolo potrebbe essere stato pubblicato: controllare il newsgroup prima di pubblicarlo di nuovo."
 
 #: apps/mail/mail_view.c
-msgid "The operation was cancelled."
+msgid "The operation was canceled."
 msgstr "L'operazione è stata annullata."
 
 #: apps/mail/mail_view.c

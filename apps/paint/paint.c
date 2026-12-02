@@ -211,7 +211,7 @@ static void commit_op(void)
     if (!op_open) return;
     if (!op_ok) {
         restore_all(); op_open=0; drop_undo();
-        strcpy(status,_("There was not enough memory. The operation was cancelled."));
+        strcpy(status,_("There was not enough memory. The operation was canceled."));
         return;
     }
     op_open = 0;
@@ -869,17 +869,17 @@ static int resize_canvas(int w, int h)
 }
 
 static const char *const tool_names[NTOOLS] = {
-    N_("Select"), N_("Eraser"), N_("Fill"), N_("Pick Colour"), N_("Magnifier"), N_("Pencil"), N_("Brush"), N_("Airbrush"),
+    N_("Select"), N_("Eraser"), N_("Fill"), N_("Pick Color"), N_("Magnifier"), N_("Pencil"), N_("Brush"), N_("Airbrush"),
     N_("Text"), N_("Line"), N_("Curve"), N_("Rectangle"), N_("Polygon"), N_("Ellipse"), N_("Rounded Rectangle") };
 static const char *const tool_hints[NTOOLS] = {
     N_("Drag to select a rectangle; drag inside it to move it (Ctrl: a copy)."),
-    N_("Erases to the background colour. Right button: only the foreground colour."),
-    N_("Fills a closed area with the colour."),
-    N_("Takes a colour from the picture."),
+    N_("Erases to the background color. Right button: only the foreground color."),
+    N_("Fills a closed area with the color."),
+    N_("Takes a color from the picture."),
     N_("Left click: closer. Right click: farther."),
     N_("Draws freehand lines one pixel wide."),
     N_("Paints with the brush shape chosen below."),
-    N_("Sprays the colour; hold the button to spray more."),
+    N_("Sprays the color; hold the button to spray more."),
     N_("Click where the text goes, then type. Click again to place it."),
     N_("Draws a straight line with the width chosen below."),
     N_("Draw a line, then drag twice to bend it."),
@@ -1621,7 +1621,7 @@ static struct du_menu_item edit_items[] = {
     ITEM(NC_("menu:paint-edit", "Select &All"), M_SELALL, 0x1e, DU_CTRL), SEP,
     ITEM(NC_("menu:paint-edit", "C&opy To..."), M_COPYTO, 0, 0), ITEM(NC_("menu:paint-edit", "Paste &From..."), M_PASTEFROM, 0, 0) };
 static struct du_menu_item view_items[] = {
-    ITEM(NC_("menu:paint-view", "&Tool Box"), M_TOOLBOX, 0x14, DU_CTRL), ITEM(NC_("menu:paint-view", "&Colour Box"), M_COLORBOX, 0x26, DU_CTRL),
+    ITEM(NC_("menu:paint-view", "&Tool Box"), M_TOOLBOX, 0x14, DU_CTRL), ITEM(NC_("menu:paint-view", "&Color Box"), M_COLORBOX, 0x26, DU_CTRL),
     ITEM(NC_("menu:paint-view", "&Status Bar"), M_STATUS, 0, 0), SEP, ITEM(NC_("menu:paint-view", "Zoom &In"), M_ZOOMIN, DU_KEY_PGDN, DU_CTRL),
     ITEM(NC_("menu:paint-view", "Zoom &Out"), M_ZOOMOUT, DU_KEY_PGUP, DU_CTRL), ITEM(NC_("menu:paint-view", "&1x (Actual Size)"), M_Z1, 0, 0),
     ITEM("&2x", M_Z2, 0, 0), ITEM("&4x", M_Z4, 0, 0), ITEM("&6x", M_Z6, 0, 0), ITEM("&8x", M_Z8, 0, 0), /* l10n-ignore: zoom factors */
@@ -1629,7 +1629,7 @@ static struct du_menu_item view_items[] = {
     ITEM(NC_("menu:paint-view", "Show &Grid"), M_GRID, 0x22, DU_CTRL), ITEM(NC_("menu:paint-view", "Show T&humbnail"), M_THUMB, 0, 0), SEP,
     ITEM(NC_("menu:paint-view", "View &Bitmap"), M_VIEWBMP, 0x21, DU_CTRL), ITEM(NC_("menu:paint-view", "Text &Font..."), M_FONT, 0, 0) };
 static struct du_menu_item image_items[] = {
-    ITEM(NC_("menu:paint-image", "&Flip/Rotate..."), M_FLIP, 0x13, DU_CTRL), ITEM(NC_("menu:paint-image", "&Stretch/Skew..."), M_STRETCH, 0x11, DU_CTRL), ITEM(NC_("menu:paint-image", "&Invert Colours"), M_INVERT, 0x17, DU_CTRL),
+    ITEM(NC_("menu:paint-image", "&Flip/Rotate..."), M_FLIP, 0x13, DU_CTRL), ITEM(NC_("menu:paint-image", "&Stretch/Skew..."), M_STRETCH, 0x11, DU_CTRL), ITEM(NC_("menu:paint-image", "&Invert Colors"), M_INVERT, 0x17, DU_CTRL),
     ITEM(NC_("menu:paint-image", "&Attributes..."), M_ATTR, 0x12, DU_CTRL), ITEM(NC_("menu:paint-image", "&Clear Image"), M_CLEARIMG, 0, 0), SEP,
     ITEM(NC_("menu:paint-image", "&Draw Opaque"), M_OPAQUE, 0, 0) };
 static struct du_menu_item color_items[] = {ITEM(NC_("menu:paint-colors", "&Edit Colors..."), M_COLOURS, 0, 0)};
@@ -1639,7 +1639,7 @@ static struct du_menu menus[] = {MENU(NC_("menu:paint-bar", "&File"), file_items
 static struct du_menu_item context_items[] = {
     ITEM(NC_("menu:paint-context", "Cu&t"), M_CUT, 0, 0), ITEM(NC_("menu:paint-context", "&Copy"), M_COPY, 0, 0), ITEM(NC_("menu:paint-context", "&Paste"), M_PASTE, 0, 0),
     ITEM(NC_("menu:paint-context", "C&lear Selection"), M_CLEARSEL, 0, 0), ITEM(NC_("menu:paint-context", "Select &All"), M_SELALL, 0, 0), SEP,
-    ITEM(NC_("menu:paint-context", "&Flip/Rotate..."), M_FLIP, 0, 0), ITEM(NC_("menu:paint-context", "&Invert Colours"), M_INVERT, 0, 0) };
+    ITEM(NC_("menu:paint-context", "&Flip/Rotate..."), M_FLIP, 0, 0), ITEM(NC_("menu:paint-context", "&Invert Colors"), M_INVERT, 0, 0) };
 /* The File menu: the fixed items, then (when there are any) the recent files between the last separator and Exit. */
 static void mru_sync(void)
 {
@@ -2413,7 +2413,7 @@ static void attributes_dialog(void)
     /* Put the third button last among button slots, fields start at 3. */
     char width[12],height[12]; snprintf(width,sizeof(width),"%d",cv.w); snprintf(height,sizeof(height),"%d",cv.h);
     control(3,DU_EDIT,width,92,60,70,22); control(4,DU_LABEL,_("&Height:"),174,60,56,22);
-    control(5,DU_EDIT,height,235,60,70,22); control(6,DU_LABEL,_("Units: pixels. Colours: 24-bit RGB."),14,108,370,22);
+    control(5,DU_EDIT,height,235,60,70,22); control(6,DU_LABEL,_("Units: pixels. Colors: 24-bit RGB."),14,108,370,22);
     control(7,DU_LABEL,_("&Width:"),14,60,70,22);
     d->focus=3; d->accept=accept_controls;
 }
@@ -2729,7 +2729,7 @@ void paint_command(int id)
     case M_OPAQUE: opaque=!opaque; if (floating) float_render(); if (text_on) text_render(); break;
     case M_HELP:
         if (!du_help(ui, NULL)) break;   /* G15: the CiukPaint topic in CiukiOS Help */
-        message(_("Choose a tool; its options appear below the tool box.\nLeft: foreground. Right: background. Palette: left/right click.\nSelect: choose Rect or Free, then drag the selection.\nDrag inside to move (Ctrl: copy). Arrows move it.\nRight-click a selection for the edit menu.\nText: click, type, click outside to place. Esc cancels.\nCurve: draw a line, then drag twice to bend it.\nPolygon: drag first side, click corners, double-click to close.\nRight eraser: erase only the foreground colour.\nCtrl+Z Undo, Ctrl+Y Repeat, Ctrl+X/C/V Cut/Copy/Paste.\nCtrl+A Select All, Del Clear, Ctrl+I Invert, Ctrl+R Rotate.\nCtrl+E Attributes, Ctrl+T/L Tool/Colour Box, Ctrl+G Grid.\nCtrl+PgDn/PgUp Zoom. Arrows scroll; PgUp/PgDn page.")); break;
+        message(_("Choose a tool; its options appear below the tool box.\nLeft: foreground. Right: background. Palette: left/right click.\nSelect: choose Rect or Free, then drag the selection.\nDrag inside to move (Ctrl: copy). Arrows move it.\nRight-click a selection for the edit menu.\nText: click, type, click outside to place. Esc cancels.\nCurve: draw a line, then drag twice to bend it.\nPolygon: drag first side, click corners, double-click to close.\nRight eraser: erase only the foreground color.\nCtrl+Z Undo, Ctrl+Y Repeat, Ctrl+X/C/V Cut/Copy/Paste.\nCtrl+A Select All, Del Clear, Ctrl+I Invert, Ctrl+R Rotate.\nCtrl+E Attributes, Ctrl+T/L Tool/Color Box, Ctrl+G Grid.\nCtrl+PgDn/PgUp Zoom. Arrows scroll; PgUp/PgDn page.")); break;
     case M_ABOUT:
         if (!du_about(ui,"CiukPaint",_("Original CiukiOS bitmap editor.\nBMP and PNG import; BMP and PNG save."))) break;
         du_message(ui,999,_("About CiukPaint"),_("CiukPaint\nClassic computing, one woof at a time.\nOriginal CiukiOS bitmap editor, native desktop edition.\nBMP (1/4/8/24/32-bit) and PNG import.\nOriginal 8-bit BMP, 24-bit BMP and PNG save.\nOne undo/redo level. Maximum 2048 x 1200 pixels."),DU_DLG_ICON_INFO,NULL,0,0,0);

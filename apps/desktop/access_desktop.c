@@ -221,7 +221,7 @@ static void confirm_dialog(struct desktop *d, unsigned feature)
             "MouseKeys lets you control the pointer with the numeric keypad.\n\nDo you want to use MouseKeys?")},
         [ACC_F_CONTRAST] = {N_("High Contrast"),
             N_("You pressed the left ALT, left SHIFT and PRINT SCREEN keys together. This is the keyboard shortcut for the High Contrast feature.\n\n"
-            "High Contrast shows the screen in colours that are easier to read.\n\nDo you want to use High Contrast?")},
+            "High Contrast shows the screen in colors that are easier to read.\n\nDo you want to use High Contrast?")},
     };
     if (feature <= ACC_F_NONE || feature >= ACC_F_COUNT) return;
     char text[640];

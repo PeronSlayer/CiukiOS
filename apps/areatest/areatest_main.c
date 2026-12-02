@@ -159,7 +159,7 @@ static int cancelled(struct app *a, uint64_t now)
 static int pump(struct app *a, uint64_t deadline, done_fn done)
 {
     for (;;) {
-        if (!a->cleaning && !a->closed && cancelled(a, du_now())) { a->closed = 1; status(a, ID_STATUS, _("Cancelled over SSH.")); }
+        if (!a->cleaning && !a->closed && cancelled(a, du_now())) { a->closed = 1; status(a, ID_STATUS, _("Canceled over SSH.")); }
         if (a->closed) return 0;
         if (done && done(a)) return 1;
         uint64_t now = du_now();

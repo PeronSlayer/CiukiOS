@@ -199,7 +199,7 @@ void st_hw_evaluate(struct st_app *a)
     unsigned vbe = a->display_ok ? a->display.vbe_version : 0;
     if (!a->fb_ok || a->fb_w < ST_W || a->fb_h < ST_H || a->fb_bpp < 15 || (a->display_ok && vbe < 0x200)) {
         video = ST_STOP_VIDEO;
-        row(a, ST_MARK_STOP, N_("Display"), N_("%.60s, %ux%ux%u: Setup needs a VBE 2.0 linear frame buffer of at least 640x480 with 15-bit colour"),
+        row(a, ST_MARK_STOP, N_("Display"), N_("%.60s, %ux%ux%u: Setup needs a VBE 2.0 linear frame buffer of at least 640x480 with 15-bit color"),
             name, a->fb_w, a->fb_h, a->fb_bpp);
     } else if (a->display_ok && a->display.pci_vendor == 0x5333)
         row(a, ST_MARK_WARN, N_("Display"), N_("%.60s, VBE %u.%u, %u\xc3\x97%u\xc3\x97%u; 2D accelerator will be tested at first boot"),

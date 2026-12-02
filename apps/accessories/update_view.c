@@ -330,7 +330,7 @@ void upd_event(struct du_ui *u, const struct du_event *e, void *user)
     case UPD_SCAN: upd_refresh(a, 1); break;
     case UPD_RESTART: restart(a); break;
     case UPD_CONFIRM: simple(a, CIUKI_UPDATE_CONFIRM, _("The new version is confirmed. The previous version stays available from the Startup menu.")); break;
-    case UPD_CANCEL_STAGED: simple(a, CIUKI_UPDATE_CANCEL, _("The update was cancelled. Nothing changes at the next restart.")); break;
+    case UPD_CANCEL_STAGED: simple(a, CIUKI_UPDATE_CANCEL, _("The update was canceled. Nothing changes at the next restart.")); break;
     case UPD_RESTORE: ask(a, UPD_D_RESTORE, _("Restore the previous version of CiukiOS? The files of the last update are replaced by the saved ones.")); break;
     case UPD_RETRY: start_install(a,CIUKI_UPDATE_RETRY); break;
     case UPD_CLOSE: if(!a->worker)a->closing = 1; break;

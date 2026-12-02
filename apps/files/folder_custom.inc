@@ -249,7 +249,7 @@ static int customize_accept(struct du_ui *u, int button, void *ctx)
     const char *icon=button==2 ? "" : d->items[CF_ICON].text, *index=button==2 ? "" : d->items[CF_INDEX].text;
     char *end; unsigned long v;
     /* fx-nestdlg: errors in a message box owned by Customize this Folder. */
-    if (color[0] && ((v=strtoul(color,&end,0)), end==color || *end || v>0xffffffu)) { d->focus=CF_COLOR; return du_dialog_problem(u,DU_DLG_ICON_WARNING,"%s",_("Type the text colour as 0x00BBGGRR, or leave it empty.")); }
+    if (color[0] && ((v=strtoul(color,&end,0)), end==color || *end || v>0xffffffu)) { d->focus=CF_COLOR; return du_dialog_problem(u,DU_DLG_ICON_WARNING,"%s",_("Type the text color as 0x00BBGGRR, or leave it empty.")); }
     if (index[0] && (strtol(index,&end,10), *end)) { d->focus=CF_INDEX; return du_dialog_problem(u,DU_DLG_ICON_WARNING,"%s",_("The icon index is a number.")); }
     for (const char *s[]={image,icon,NULL},**p=s;*p;p++) for (const unsigned char *c=(const unsigned char *)*p;*c;c++) if (*c<32)
         return du_dialog_problem(u,DU_DLG_ICON_WARNING,"%s",_("The path contains a character that is not allowed."));
@@ -285,7 +285,7 @@ static void customize_folder(struct files_app *a, const char *image)
     bin_control(a,CF_LABEL,DU_LABEL,_("&Background picture:"),16,36,w-32,20);
     bin_control(a,CF_IMAGE,DU_EDIT,current,16,56,w-32-104,24);
     bin_control(a,CF_BROWSE,DU_BUTTON,_("Bro&wse..."),w-16-96,56,96,24);
-    bin_control(a,CF_LABEL+1,DU_LABEL,_("Icon caption &colour (0x00BBGGRR, empty for the default):"),16,88,w-32,20);
+    bin_control(a,CF_LABEL+1,DU_LABEL,_("Icon caption &color (0x00BBGGRR, empty for the default):"),16,88,w-32,20);
     bin_control(a,CF_COLOR,DU_EDIT,color,16,108,140,24);
     bin_control(a,CF_LABEL+2,DU_LABEL,_("Folder &icon (an .ico, .exe or .dll file) and its index:"),16,140,w-32,20);
     bin_control(a,CF_ICON,DU_EDIT,icon,16,160,w-32-84,24);

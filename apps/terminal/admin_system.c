@@ -544,7 +544,7 @@ static int cmd_printers(struct terminal *t, int n, char **a)
         else {
             audit(t, "printers job=%ld control=%u", job, control);   /* l10n-ignore */
             r = h->print_control(h->ctx, (unsigned)job, control);
-            if (!r) term_printf(t, op == 'X' ? _("Job %ld has been cancelled.\n") : op == 'Z' ? _("Job %ld has been paused.\n") :
+            if (!r) term_printf(t, op == 'X' ? _("Job %ld has been canceled.\n") : op == 'Z' ? _("Job %ld has been paused.\n") :
                                 op == 'M' ? _("Job %ld has been resumed.\n") : _("Job %ld will print again.\n"), job);
         }
     } else {

@@ -411,7 +411,7 @@ static bool start(void *context)
         if(f->job->error || offline_start(f,options,true)<0) {f->error=_("This document is not available offline.");f->active=true;}
         return true;
     }
-    if(gate<0) {f->error=_("The connection was cancelled.");f->active=true;return true;}
+    if(gate<0) {f->error=_("The connection was canceled.");f->active=true;return true;}
     if(options->pac_url[0] && !f->job->error && !f->routed) {
         int ready=pac_routes(f,options);if(!ready) {f->active=f->waiting=true;return true;}
         if(ready<0) {f->error=_("Automatic proxy configuration failed.");f->active=true;return true;}

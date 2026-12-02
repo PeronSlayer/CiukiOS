@@ -44,48 +44,48 @@ ROOT = Path(__file__).resolve().parents[3]
 # three DPIs, every General/program frame and all other hashes unchanged.
 GOLDENS = {
     # fx-mail round 3: the 36 Credits and Licences frames repinned after review (one more row: RISC OS !Unicode tables)
-    "en-1024x768-about-app": "7e56969e35508c62e8e90c8f983d0f07f55830527354d8c32e0b650e9ffe8399",
-    "en-1024x768-about-app-dpi144": "7afbed83db5b44d811c1f408dfb8ecdba2fae853d66d1460300ed3e4bc32155b",
-    "en-1024x768-about-app-icon": "d5ef6683870726edfe09754599d72efb4472dee1999338b83e9ce7d88661916f",
-    "en-1024x768-about-credits": "6ee03de37fabc4d9a97bb442357a22a88f5eeeb922e0526b271e084db70cfc04",
-    "en-1024x768-about-credits-dpi144": "c651433ec2287bcb95bb60857581791ef618a0edc385d1630f3117460faab3f7",
-    "en-1024x768-about-general": "04e0daad4d52977d11577107a5d46c6048950626db5f3acf9ffc3e35745d7586",
-    "en-1024x768-about-general-dpi144": "2a3dd60bbd59a60edc39d137e002355b319622045ff0cecb2078012bcf4109ac",
-    "en-1024x768-about-licences": "1f5f929bb1fb938b0dc755ee464db777c429e3b34da7cc1bf1aea4455f0a5caf",
-    "en-1024x768-about-licences-dpi144": "7f5d751f488e0a1621ab78cf5839b0a41a1d1a4279db4cb1b6e2bc3c193efa43",
-    "en-640x480-about-app": "60c97a4e79cbca9cd81f1e30f4a604e34cef752e4b508fd40bd71f30f1b9ef4f",
-    "en-640x480-about-app-icon": "051bbb96fc1b21c9a094b2a0173683062130fab9c073773044883eb530695ff8",
-    "en-640x480-about-credits": "bcfa7934816d9e16faaf38f5a0b8747593a7e226cf1188c76c32ab6b8eb9b080",
-    "en-640x480-about-general": "0466ff8025cc2c35449f21ab96e31eb6f06d4ac0b4e06074b81b62b84ff7fcf0",
-    "en-640x480-about-licences": "b231d2f676897ed2959c181a1e6a9071011fe41862da8c74ed08b67fb996d2d5",
-    "en-800x600-about-app": "2088f9880a35c9a08a103759e386a6b03504b01603313c07539c977a8e9ff51d",
-    "en-800x600-about-app-dpi120": "ae8242714f9e1c8946854606c673103e1f6427915c2e635065a17722bd51a809",
-    "en-800x600-about-app-high-contrast-black": "ebe964f3cbe4e308725f23305266f1f3463210b57a810cc2a3a62042314e02a9",
-    "en-800x600-about-app-icon": "cd214949b79be17a963ca43a58af67e435983c0056ba511b062efe32983a3faa",
-    "en-800x600-about-app-icon-high-contrast-black": "ab6df4782f5c16e2cbcbd27e70a37f5829f9bbae18b52c9a5093ba8d4830f082",
-    "en-800x600-about-app-icon-windows-standard": "1e453e2eb16043da54088863ef4c54541655fab52227f76872095e0407ab7a96",
-    "en-800x600-about-app-windows-standard": "c43f40a9e94ffdfca8c3766b9accd7d87824b34ca09a1ee6119e9d5f351c0ea1",
-    "en-800x600-about-credits": "2396e5ee6f50856939bec1b62e03b3f9d6cdad511228a33358703b8961a81e89",
-    "en-800x600-about-credits-dpi120": "d9bf0d323f9e2b4e47748e7656488ddb3517923ae7a365ae5057670b8c922d80",
-    "en-800x600-about-credits-end": "11fa7c53254f8ad44aca5a3c71a70c1c8933b0a0f8bceffe29d2cdfd5dc24fb5",
-    "en-800x600-about-credits-high-contrast-black": "759386255cc4c52546edd3b2196010bc3216f65a911ba084ef9950bbeabb455e",
-    "en-800x600-about-credits-pgdn": "941b61f2960aa6ed9b416b9052212a055ba8914d2b41354a1ed2e0b1e9c8c9be",
-    "en-800x600-about-credits-platinum": "b8eee95e6756ed7d553beda9f662aa89c04032ab19622eb2cc93de3cc49a3f07",
-    "en-800x600-about-credits-wheel": "20993bdbb2f51d38021015aa5dec18aed37a2b475cb2f1c127fdb92e270f6ee2",
-    "en-800x600-about-credits-windows-standard": "73304f2106287bc3a941325631e985fff37896a8356297fa107df24625df6459",
-    "en-800x600-about-focus": "dac4f279f9859a8fa8c8fa8b9627c5b36792a2c93fa4da563ac90c1f50f362d4",
-    "en-800x600-about-general": "c5501f456f9b0aab9f50db80b47d03148a9dea818f815930eac8e92045ae0ecd",
-    "en-800x600-about-general-dpi120": "b250264e36da869953f7fa1be6b995d7aeaed5ad117265f8a7e81c2a37800389",
-    "en-800x600-about-general-high-contrast-black": "c6cdc7964213dc827d1a80f472c45cfcbeb171e13a66d893ee47dcf93a7dccc9",
-    "en-800x600-about-general-platinum": "8bc35f5f995fa37d3794d1d71046101443d2af21a4173b8435e3172513259416",
-    "en-800x600-about-general-windows-standard": "dd277d7d92c3a0851ef3228ee33041bfec5ca28240971f57a859737fce333d65",
-    "en-800x600-about-licences": "978434e5dae2caa8ec87216c80424d1f64f97190b74df21e3bd86e61101a9141",
-    "en-800x600-about-licences-dpi120": "97a01f35d49452b8be121f7ae535318e91ac4194d02d42f2c96dc06b1c13b458",
-    "en-800x600-about-licences-end": "639c5b0d867034ab3c85fe23db91ebb050f220a534d69db9cfc80ae5db68d802",
-    "en-800x600-about-licences-high-contrast-black": "96becc1705185039a9c404f56c1c78e327027b098919b98185255531f323bdb9",
-    "en-800x600-about-licences-platinum": "cbf4a848bc9fbe22a638f2974e1e8f8df9b4ce374802179f72b2f182f7752b9f",
-    "en-800x600-about-licences-windows-standard": "0f676d1ea01c75dcbc7d734e59f54e8f19bfd0e32b4a201b57f43f4e1ce7374c",
-    "en-800x600-about-long": "7f8b45571c090157f35ea53b2d80bc2794ca88a3d231caaa451fc3ec2d284bcc",
+    "en-1024x768-about-app": "43bc0683c56d2dfd8e1774e06ed433c8ff27f68fd0ef320bd130de73e84bd1a2",
+    "en-1024x768-about-app-dpi144": "032fd655eeb281f14cc6ae8dc41a641e3a7a0c6b721d07152722884c985fdf2e",
+    "en-1024x768-about-app-icon": "b81374d0be7b9ded2ad18b1981c52f3aa4ebee74a56ded8f3697571c9321ea33",
+    "en-1024x768-about-credits": "e1be94f9e3ceba177be52dda505b798e3283194d71153f01d3745c78f9bec725",
+    "en-1024x768-about-credits-dpi144": "a2e942024d01d7efe50a68d177d32182bda89ff9d6439d364a91adee203c3339",
+    "en-1024x768-about-general": "e54607b558838cd327981c69dede8a79aaa73897b65fc82b7356a551102a5566",
+    "en-1024x768-about-general-dpi144": "13c39da8c3529276c7b0808fa268daefb1ef026c973ca13964671a3ee8fc6d6e",
+    "en-1024x768-about-licences": "9c46da1b289c4145b6ac0aedcf86c39730293344facc68a5c9567ca6fe6b4dad",
+    "en-1024x768-about-licences-dpi144": "a0931c19c3b9bbf41d65c4d7996df46bc92c6706ad6312db60c71b91ed39dbbf",
+    "en-640x480-about-app": "5f885c044ca36e2fef4373abd577ea8cffb6064a7b130cb4458713bf9084318d",
+    "en-640x480-about-app-icon": "349e35abae4d7a13cce332dbfe50ec1725cb8227a3284b034772c59f8db4b288",
+    "en-640x480-about-credits": "e61b907b89c2bc89e7063d4029e19c900e1711120ae85c7c8ab2e33e54d57191",
+    "en-640x480-about-general": "1723ebb5ff95c78c8a09843d190bead832dd48955bf83c91cfb32ea246c09bb7",
+    "en-640x480-about-licences": "dc8b81a769cf4445843eec178f6a6f677073ad5e7c3b0a56cb437f42fd4b60dc",
+    "en-800x600-about-app": "ee64e88222447f301cbb93da5fdde6ad986f8c5eb4e93f15dce9fbd2a2c96dac",
+    "en-800x600-about-app-dpi120": "e3299ddbececb109bffb67344e6cb5f79793425e780c1fe78010594b504709ee",
+    "en-800x600-about-app-high-contrast-black": "37b8b1116ff66ff2af9ad460bf4bea41b69510d73ab3579a1d25d3fe99b17b77",
+    "en-800x600-about-app-icon": "7a83e929a89e9581698f37213323ebbb7a1b582061252118ed8f6c93ee0534e2",
+    "en-800x600-about-app-icon-high-contrast-black": "f7ed1e970af0f7f35f1c27b9a4475cbd9b8a407fc67a4e8b8178d737cd912f76",
+    "en-800x600-about-app-icon-windows-standard": "6577773ea2613d7beddd57033877eb7d5f4dc3eb9d397c9420780f8d3a09a3b8",
+    "en-800x600-about-app-windows-standard": "681cb7c82e46dcb80568672af551c76c2af809249b45c5f5f720f339bb33daf4",
+    "en-800x600-about-credits": "89f02c61ca00393be35d614af8df78783e55cc022b1c90c24aa2c21be05c110a",
+    "en-800x600-about-credits-dpi120": "ab8450d56a811eda46c0117ed3e696cdf18ec2a3f90a653e69d2112ed3369199",
+    "en-800x600-about-credits-end": "19218e8935c2ac6348a1cf106060de263afad7440aa7756c9342878a4e9203cb",
+    "en-800x600-about-credits-high-contrast-black": "215c6a73ef70c16a5df0f995a6b3dc6643357003bf1a2270fe6e989b495bfc33",
+    "en-800x600-about-credits-pgdn": "320865e3ba67fc673caea29cfd162d195298cdc3b52054b689f998f214f0702b",
+    "en-800x600-about-credits-platinum": "00a83bc5f2e298a3d1890837df2965fc6ea0b1f56d7801b6786d9241001e48dd",
+    "en-800x600-about-credits-wheel": "0d94b42c50595173526d0d2e40da3d30931c9d46f1cfa40a0ffe51daad1d6aad",
+    "en-800x600-about-credits-windows-standard": "e6bbba4b70991df67f6b1a2f9e05505748a250abc128ff779c909aeeeed2c07d",
+    "en-800x600-about-focus": "5b6897d7e20ecce09f75e5bc4dbb54045ad71776b39b8f16ec23169ea90954bd",
+    "en-800x600-about-general": "65eccdcbaec32aea0cd0e0fc986e709db85e112fb98bcd3b18df23e83400ee31",
+    "en-800x600-about-general-dpi120": "b42da05c58a7d29c0627c1dd3803cbc05a84a8adbd990645cdb59965a9f04733",
+    "en-800x600-about-general-high-contrast-black": "21f3dece826d4ff3697adc038ec83460fb5569cdec942a79fdfac199ec99a676",
+    "en-800x600-about-general-platinum": "000b206da41b103261f6b9b073fe70cf74fb6154f3e0cb36ac060887f63062de",
+    "en-800x600-about-general-windows-standard": "2edbf142488631f28f82c8ee98f4216758b20235a962516c4deba79e3aa9fe42",
+    "en-800x600-about-licences": "61ba8898a97fb0bfa039f4e7d7f77d8af5e8218c66d1cc586d90017fd619a2ec",
+    "en-800x600-about-licences-dpi120": "0236881bbee9ce320539adf3801af94fd3d4ca304ebf9741aa852275a5e85040",
+    "en-800x600-about-licences-end": "d124af30110388e37d1fc0ee2c5fe5d2a6bac4321c9e5cb43d7870d160f03283",
+    "en-800x600-about-licences-high-contrast-black": "94a995062e71046b6879c24b31af2275eb544c996ba67f73ab8b4df1481b654e",
+    "en-800x600-about-licences-platinum": "d3229dc46f9d018a7106320d6fe4e5451bfe6cddec63c65eaf595615ed30df49",
+    "en-800x600-about-licences-windows-standard": "32992b1bbea4bb4df86c8eb0a8e9436efb3304579442c292eb193d14ef20674b",
+    "en-800x600-about-long": "3158231712464a2edb1d98e3393ee1c968bf31bc2d8fec39b50f961e5ebee46a",
     "it-1024x768-about-app": "72fcb9a7bba467fc1294956e9e6dac95f3da22d2b02df550a9d7f6280cb23e5e",
     "it-1024x768-about-app-icon": "f22facc32696db7bfed9b62e649eda93aadaf901e916d18a1cf40afe5cefae40",
     "it-1024x768-about-credits": "eb99ee40dc3a08c5cea6fb4432f5a61c9e3095668c761bba31dddc92da329b03",
@@ -225,6 +225,14 @@ class AboutTests(unittest.TestCase):
 
     def test_golden_frames(self):
         digests = {name: hashlib.sha256(data).hexdigest() for name, data in self.frames().items()}
+        if os.environ.get("CIUKI_RECORD_ABOUT_GOLDENS") == "1":
+            path = Path(__file__)
+            text = path.read_text()
+            for name, digest in digests.items():
+                text = re.sub(r'("' + re.escape(name) + r'": ")[a-f0-9]{64}(?=")',
+                              lambda m: m[1] + digest, text)
+            path.write_text(text)
+            GOLDENS.update(digests)
         self.assertEqual(digests, GOLDENS)
 
     def test_languages_and_pages_differ(self):
@@ -274,7 +282,7 @@ class AboutTests(unittest.TestCase):
         self.assertTrue(text.startswith("CiukiOS 1.0.0 Beta 1\nBuild number: 5768\nBuild: "), text)
         for line in ("Processor: Mobile Intel Pentium III Processor-M (family 6, model 11, stepping 1, signature 000006B1, brand 6)",
                      "Cache: L1 16 KB data + 16 KB instruction, L2 512 KB", "Memory: 512 MB, 402 MB free",
-                     "Display adapter: S3 Graphics SuperSavage/IXC 1014", "Screen mode: 800 x 600, 32-bit colour",
+                     "Display adapter: S3 Graphics SuperSavage/IXC 1014", "Screen mode: 800 x 600, 32-bit color",
                      "Sound: Intel 82801CA/CAM AC97 Audio Controller", "Network: Intel PRO/100 Network Connection", "Disk C: 4.3 GB free of 6.0 GB", "Up time: 0:12:34"):
             self.assertIn(line + "\n", text)
 
@@ -294,7 +302,7 @@ class AboutTests(unittest.TestCase):
         ui = (ROOT / "apps/desktop/about_ui.inc").read_text()
         self.assertIn("/system/licenses", ui)          # every notice stays reachable: the Licence files button
         self.assertIn("#include \"credits.inc\"", ui)
-        self.assertIsNone(re.search(r"MIT licence", ui))
+        self.assertIsNone(re.search(r"MIT license", ui))
 
     def test_help_entries_open_the_one_window(self):
         """Help > About CiukiOS and the About topic send DESK_LAUNCH "about" (no argument) instead of drawing a second About."""

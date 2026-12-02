@@ -1248,7 +1248,7 @@ static void appearance_build(struct cp_app *a)
     { int need=du_list_text_width(w,0)+48; if(need>w->box.w) w->box.w=need>219 ? 219 : need; }
     w->active=(unsigned)a->appearance_item; list_style(w,_("Item")); du_list_ensure(w,w->active);
     struct ap_item *v=&a->cfg.appearance.item[a->appearance_item];
-    const char *const labels[]={_("Colour 1"),_("Colour 2"),_("Text colour")};
+    const char *const labels[]={_("Color 1"),_("Color 2"),_("Text color")};
     const uint32_t colours[]={v->colour,v->gradient,v->text}; char value[32];
     for(int i=0;i<3;i++) {
         /* fx-w98ui: one label column and one field column for the three colours, all clear of the
@@ -1353,7 +1353,7 @@ static int appearance_event(struct cp_app *a,const struct du_event *e)
         changed=!(a->display_tab==CP_THEMES ? cfg_desktop_theme_save(&a->cfg,e->text,&a->sounds) : cfg_scheme_save(&a->cfg,e->text));
         if(changed && a->display_tab==CP_THEMES) snprintf(a->cfg.desktop_theme_name,sizeof(a->cfg.desktop_theme_name),"%s",e->text);
         rebuild=1;
-        if(!changed) text(a,C_STATUS,_("Choose a unique name; the user scheme catalogue may be full."));
+        if(!changed) text(a,C_STATUS,_("Choose a unique name; the user scheme catalog may be full."));
     } else if(e->id==A_DELETE && e->type==DU_EV_ACTIVATE) {
         changed=!(a->display_tab==CP_THEMES ? cfg_desktop_theme_delete(&a->cfg,a->cfg.desktop_theme_name) : cfg_scheme_delete(&a->cfg,a->cfg.scheme)); rebuild=1;
         if(!changed) text(a,C_STATUS,_("Built-in schemes cannot be deleted."));
@@ -3093,7 +3093,7 @@ static void build(struct cp_app *a)
             add(a,DU_LABEL,C_POS_L,24,224,100,14,_("Position:"));
             const char *const pos[CP_POSITIONS]={_("Center"),_("Tile"),_("Stretch"),_("Fit"),_("Fill")};
             for (int k=0;k<CP_POSITIONS;k++) add(a,DU_BUTTON,C_POS0+k,24+k%3*70,240+k/3*24,68,22,pos[k]);
-            add(a,DU_LABEL,C_COL_L,24,296,180,14,_("Desktop colour:"));
+            add(a,DU_LABEL,C_COL_L,24,296,180,14,_("Desktop color:"));
             for (int k=0;k<6;k++) add(a,DU_BUTTON,C_COL0+k,24+k*34,312,30,24,"");
             add(a,DU_BUTTON,4130,248,206,100,22,_("Browse..."));
             add(a,DU_LABEL,2002,356,209,48,16,_("Pattern:"));   /* G19: a mask drawn behind the picture */

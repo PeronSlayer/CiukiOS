@@ -47,7 +47,7 @@ static const char *error_text(struct mail_app *a, int e, char *out, size_t cap)
         e == -EOPNOTSUPP ? _("The server does not offer the authentication or the secure connection this account requires.") :
         e == -ECONNABORTED ? _("A secure connection (SSL) to the server could not be established.") :
         e == -EDESTADDRREQ ? _("The message has no recipients.") : e == -EINPROGRESS ? _("The connection was lost after the article was sent. It may have been posted; check the newsgroup before posting it again.") :
-        e == -ECANCELED ? _("The operation was cancelled.") : ciuki_strerror(-e);
+        e == -ECANCELED ? _("The operation was canceled.") : ciuki_strerror(-e);
     snprintf(out, cap, a->job_message[0] ? "%s\n\n%s" : "%s", what, a->job_message);
     return out;
 }
