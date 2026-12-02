@@ -73,7 +73,7 @@ class UserHostTests(unittest.TestCase):
     def native(self, name, sources, sanitizer):
         OUT.mkdir(parents=True, exist_ok=True)
         sources = list(sources)
-        for extra in ('src/kernel/ndis/flags.c', 'src/kernel/ndis/scan.c'):
+        for extra in ('src/kernel/ndis/flags.c', 'src/kernel/ndis/scan.c', 'src/kernel/ndis/isa_cm.c'):
             if extra not in sources: sources.append(extra)
         subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
                         '-DCIUKI_NDIS_HOST_MODEL', '-fsanitize='+sanitizer,
@@ -314,7 +314,8 @@ class UserHostTests(unittest.TestCase):
                         '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
                         '-I.', '-Isrc/kernel/include', 'src/kernel/ndis/userhost.c',
                         'src/kernel/ndis/ntimage.c', 'src/kernel/ndis/nt_runtime.c', 'src/kernel/ndis/nt_services.c',
-                        'src/kernel/ndis/exports.c', 'src/kernel/ndis/flags.c', 'src/kernel/ndis/scan.c', 'sdk/pe/pe.c',
+                        'src/kernel/ndis/exports.c', 'src/kernel/ndis/flags.c', 'src/kernel/ndis/scan.c',
+                        'src/kernel/ndis/isa_cm.c', 'sdk/pe/pe.c',
                         'tests/host/ndis/nt_native_test.c', 'tests/host/ndis/nt_native_harness.c', '-o', str(OUT/'nt-native-i386')], cwd=ROOT, check=True)
         result = subprocess.run([OUT/'nt-native-i386'], cwd=ROOT, text=True, capture_output=True, timeout=30)
         if result.returncode == -signal.SIGSYS:

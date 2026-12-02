@@ -9,6 +9,7 @@
 #include "../../../sdk/private/ndis_names.h"
 #include "package.h"
 #include "config_store.h"
+#include "isa_cm.h"
 /* code: a native user veneer (no trap) of code_bytes; a native body longer
  * than one 32-byte slot spans the following filler entries (name NULL).
  * patch: offset+1 of the byte receiving the entry's own operation number
@@ -1660,7 +1661,8 @@ static uint32_t pdo_capabilities(struct ndis_nt_services *s,uint32_t at,uint32_t
     if(pe_u16(c)<0x40 || pe_u16(c+2)!=1) return 1;
     uint8_t config[256]={0};uint16_t pmc=0;
     const uint32_t slot=member<0?s->pci_slot:s->member_pdo[member].slot,function=member<0?s->pci_function:s->member_pdo[member].function;
-    if(pdo_pci(s,member,false,0,config,64)==64 && (config[6]&0x10)) {
+    const bool nonpci=member<0 && s->isa;
+    if(!nonpci && pdo_pci(s,member,false,0,config,64)==64 && (config[6]&0x10)) {
         unsigned n=pdo_pci(s,member,false,64,config+64,192);
         for(unsigned p=config[0x34]&0xfcu,hops=0;p>=0x40 && p+4<=64u+n && hops<48;hops++) {
             if(config[p]==1) { pmc=pe_u16(config+p+2);break; }
@@ -1668,13 +1670,14 @@ static uint32_t pdo_capabilities(struct ndis_nt_services *s,uint32_t at,uint32_t
         }
     }
     uint32_t flags=pe_u32(c+4)&~0x1e003u;
+    if(nonpci && s->isa->origin==NDIS_ISA_PNP) flags|=0x40u; /* IsaPdoQueryCapabilities: UniqueID */
     if(pmc&0x0200u) flags|=1u;                                                 /* DeviceD1 */
     if(pmc&0x0400u) flags|=2u;                                                 /* DeviceD2 */
     if(pmc&0x0800u) flags|=0x2000u;                                            /* WakeFromD0 */
     if(pmc&0x1000u) flags|=0x4000u;
     if(pmc&0x2000u) flags|=0x8000u;
     if(pmc&0x4000u || pmc&0x8000u) flags|=0x10000u;                            /* WakeFromD3 (hot or cold) */
-    pe_put32(c+4,flags);pe_put32(c+8,slot<<16|function);pe_put32(c+0xc,slot);
+    pe_put32(c+4,flags);pe_put32(c+8,nonpci?UINT32_MAX:slot<<16|function);pe_put32(c+0xc,nonpci?UINT32_MAX:slot);
     pe_put32(c+0x10,0);pe_put32(c+0x14,1);
     for(unsigned i=2;i<7;i++) pe_put32(c+0x10+i*4,4);
     pe_put32(c+0x2c,0);pe_put32(c+0x30,0);
@@ -2816,9 +2819,9 @@ static unsigned wide_list(uint8_t *out,const char *list,unsigned cap)
     for(const char *id=list;id && *id;id+=strlen(id)+1) { at=wide_ascii(out,at,id,cap-2);if(at>cap-2) return cap+1; }
     out[at++]=0;out[at++]=0;return at;
 }
-static uint64_t child_property(struct ndis_nt_services *s,const uint32_t *a)
+static uint64_t devnode_property(struct ndis_nt_services *s,const uint32_t *a,
+                                 const __typeof__(((struct ndis_nt_services *)0)->child) *c)
 {
-    const __typeof__(s->child) *c=&s->child;
     uint8_t out[1024];unsigned bytes=0;char text[96];size_t produced=0,required=0;
     switch(a[1]) {
     case 0:
@@ -2881,7 +2884,24 @@ static uint64_t io_device_property(struct ndis_nt_services *s,const uint32_t *a)
 {
     struct ndis_nt_runtime *r=s->runtime;
     if(r->host->irql || !a[4]) return fault(s,"nt-device-property-arguments");
-    if(a[0] && a[0]==s->child.pdo && a[0]==r->device_child) return child_property(s,a);   /* round 27 */
+    if(a[0] && a[0]==s->child.pdo && a[0]==r->device_child) return devnode_property(s,a,&s->child);   /* round 27 */
+    if(s->isa && a[0] && a[0]==r->device_pdo) {
+        /* Round 34: no synthetic PCI configuration access for an ISA PDO.
+         * IoGetDeviceProperty returns the enumerator's devnode values. */
+        static const uint8_t isapnp[16]={0x54,0xf8,0x76,0xe6,0x7d,0xd8,0xd0,0x11,0x92,0xb2,0,0xa0,0xc9,5,0x5f,0xc5};
+        static const uint8_t internal[16]={0x73,0xea,0x30,0x15,0x6b,8,0xd1,0x11,0xa0,0x9f,0,0xc0,0x4f,0xc3,0x40,0xb1};
+        static const uint8_t acpi[16]={0x8a,0xa0,0x91,0xb0,0x97,0xba,0xd0,0x11,0xbd,0x14,0,0xaa,0,0xb7,0xb3,0x2a};
+        uint8_t boot[20+NDIS_CM_ASSIGNED*16];uint32_t bytes=0;
+        if(s->isa_resources && !ndis_cm_resource_list(s->isa_resources,boot,sizeof(boot),&bytes))
+            return fault(s,"nt-isa-resource-list");
+        __typeof__(s->child) c={.device_id=s->isa->device_id,.hardware=s->isa->hardware_ids,
+            .compatible=s->isa->compatible_ids,.name=s->parameters?s->parameters->name:NULL,
+            .class_name="Net",.class_guid="{4D36E972-E325-11CE-BFC1-08002BE10318}",
+            .boot=boot,.boot_bytes=bytes,.bus_info=true,.legacy_bus=s->isa->origin==NDIS_ISA_ACPI?13u:1u,
+            .bus_guid=s->isa->origin==NDIS_ISA_PNP?isapnp:s->isa->origin==NDIS_ISA_ACPI?acpi:internal};
+        if(bytes && s->isa->origin==NDIS_ISA_ACPI) pe_put32(boot+4,0); /* ACPI boot resources: Internal */
+        return devnode_property(s,a,&c);
+    }
     /* Round 27: a device object without a devnode (NDIS's FDO, the file
      * system's, one a driver created: ReactOS "Only PDOs can call this"). */
     /* Round 32 (agent H): a team member's own PDO answers for its function. */
@@ -3712,6 +3732,7 @@ static void tx_lx(struct nt_text *t,uint32_t value)
   c[digits]=0;tx_s(t,c); }
 static bool pnp_instance_id(struct ndis_nt_services *s,struct nt_text *t)
 {
+    if(s->isa) { tx_s(t,s->isa->instance);return t->at+1<t->cap; }
     char parent[160]="ACPI\\PNP0A03\\0",instance[40];uint8_t level=3;
     struct nt_text own={instance,sizeof(instance),0};instance[0]=0;
     tx_x(&own,(uint32_t)(s->pci_slot<<3|s->pci_function),2);
@@ -3739,10 +3760,17 @@ static uint64_t io_register_interface(struct ndis_nt_services *s,const uint32_t 
         return fault(s,"nt-interface-arguments");
     if(!(flags&0x1000u)) return 0xc0000010u;                                 /* STATUS_INVALID_DEVICE_REQUEST */
     char text[192];struct nt_text t={text,sizeof(text),0};text[0]=0;
-    uint8_t config[0x30]={0};
-    if(s->pci) (void)s->pci(s->context,false,0,config,sizeof(config));
-    tx_s(&t,"\\??\\PCI#VEN_");tx_x(&t,pe_u16(config),4);tx_s(&t,"&DEV_");tx_x(&t,pe_u16(config+2),4);
-    tx_s(&t,"&SUBSYS_");tx_x(&t,pe_u32(config+0x2c),8);tx_s(&t,"&REV_");tx_x(&t,config[8],2);
+    if(s->isa) {
+        tx_s(&t,"\\??\\");
+        const char *id=s->isa->device_id;size_t n=strlen(id);
+        if(s->isa->origin==NDIS_ISA_ROOT) { while(n && id[n-1]!='\\') n--;if(n) n--; }
+        for(size_t i=0;i<n;i++) { char c[2]={id[i]=='\\'?'#':id[i],0};tx_s(&t,c); }
+    } else {
+        uint8_t config[0x30]={0};
+        if(s->pci) (void)s->pci(s->context,false,0,config,sizeof(config));
+        tx_s(&t,"\\??\\PCI#VEN_");tx_x(&t,pe_u16(config),4);tx_s(&t,"&DEV_");tx_x(&t,pe_u16(config+2),4);
+        tx_s(&t,"&SUBSYS_");tx_x(&t,pe_u32(config+0x2c),8);tx_s(&t,"&REV_");tx_x(&t,config[8],2);
+    }
     tx_s(&t,"#");if(!pnp_instance_id(s,&t)) return 0xc000009au;tx_s(&t,"#");
     char g[40];guid_text(g,guid);tx_s(&t,g);
     if(a[2]) {

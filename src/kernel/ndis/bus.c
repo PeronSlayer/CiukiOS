@@ -660,12 +660,13 @@ static int subtree_step(struct ndis_bus *b,uint64_t now)
             if(b->exclude && b->exclude[0]) {
                 /* Round 33 (decision 3b): the network package and the bus
                  * package compete as Windows' driver selection ranks them
-                 * (bus.h ndis_bus_better); the network package keeps a full
-                 * tie (the first candidate). Never code 28 for both. */
+                 * (bus.h ndis_bus_better); INF enumeration order breaks a full
+                 * tie. Never code 28 for both. */
                 const char *model[1]={b->exclude};
                 const uint32_t net=ndis_bus_id_score(c->hardware_ok?c->hardware_ids:0,c->compatible_ok?c->compatible_ids:0,model,1);
                 const struct ndis_bus_driver *v=&b->drivers[d-1u];
-                if(net!=NDIS_BUS_NO_MATCH && ndis_bus_better(net,b->exclude_date,b->exclude_version,score,v->date,v->version)>=0) {
+                const int better=ndis_bus_better(net,b->exclude_date,b->exclude_version,score,v->date,v->version);
+                if(net!=NDIS_BUS_NO_MATCH && (better>0 || (!better && v->net_precedes))) {
                     b->walk_step=W_NEXT;break;                                 /* the network package's device */
                 }
             }

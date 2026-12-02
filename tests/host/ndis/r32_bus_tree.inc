@@ -278,6 +278,7 @@ static void round32_bus_tree(unsigned *faults)
      * package, the devnode's first candidate, keeps it (r33b_bus.inc has
      * the tie-breakers). */
     r32_setup(true);
+    host.bus.drivers[0].net_precedes=true; /* the network INF was enumerated first */
     assert(r32_drive("R32\\CHILDBUS")==0 && !host.bus.child[0].problem && !m32.b_entries && !host.bus.child[0].driver &&
            host.child==0 && !host.child_problem);
     /* 12. Without a child bus package nothing changes: C0 is a leaf. */

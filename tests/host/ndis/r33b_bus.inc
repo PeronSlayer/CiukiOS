@@ -72,6 +72,11 @@ static void round33b_selection(void)
     assert(ndis_bus_add_driver(&host.bus,"R32\\GENERIC",0x100000,0x10000,R25_ROUTINE,"cbus","Model Child Bus")==0);
     ndis_bus_driver_dated(&host.bus,0,"01/01/2004,9.9");ndis_bus_net_dated(&host.bus,"01/01/1999");
     assert(r32_drive("R32\\CHILDBUS")==0 && !m32.b_entries && host.child==0);
+    /* Round 34: either class can win a full tie; INF enumeration decides. */
+    r32_setup(true);host.bus.drivers[0].net_precedes=true;
+    assert(r32_drive("R32\\CHILDBUS")==0 && !m32.b_entries && host.child==0);
+    r32_setup(true);host.bus.drivers[0].net_precedes=false;
+    assert(r32_drive("R32\\CHILDBUS")==0 && m32.b_entries && host.child==NDIS_BUS_NO_CHILD);
     /* Two bus packages for C0: the first registered on a full tie, the
      * newer one otherwise. */
     r32_setup(true);
@@ -82,7 +87,7 @@ static void round33b_selection(void)
     assert(ndis_bus_driver_dated(&host.bus,1,"03/03/2003") && !ndis_bus_driver_dated(&host.bus,2,"03/03/2003"));
     assert(r32_drive(R32_NET)==0 && !m32.b_entries && m32.b2_entries==1 && m32.b2_adds==1 && host.bus.child[0].driver==2 &&
            r32_at(m32.j)!=NDIS_BUS_NO_CHILD && host.bus.child[r32_at(m32.j)].parent==1 && host.child==NDIS_BUS_NO_CHILD);
-    puts("PASS NT round 33 driver selection: rank, then DriverVer date, then version; the network package keeps a full tie; "
+    puts("PASS NT round 33 driver selection: rank, then DriverVer date, then version; INF enumeration order breaks a full tie; "
          "never code 28 for both (agent B)");
 }
 /* 3c: a child bus's driver replaced and removed in place. */

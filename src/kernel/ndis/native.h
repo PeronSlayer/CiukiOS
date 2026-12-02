@@ -8,6 +8,7 @@
 #include "ndis_services.h"
 #include "upper.h"
 #include "sysdma.h"
+#include "isa_kernel.h"
 struct ndis_native;
 /* fx-ndis round 24: an export driver loaded into the host before the driver
  * that imports it (ntimage.h module set, Windows' MiResolveImageReferences):
@@ -33,7 +34,7 @@ struct ndis_native_module_source { const char *name;const void *file;uint32_t by
  * team host holds, the first included. Bounded by what one host can
  * describe (six I/O port ranges, NDIS_HOST_MAPS memory views, the binding
  * engine's adapters beside the IM's virtual miniports). */
-#define NDIS_TEAM_MEMBERS 4u
+#define NDIS_TEAM_MEMBERS 8u
 struct ndis_native;
 /* A team member beside the host's first adapter: its PCI function, the
  * resource description measured at enumeration, the interrupt line's claim
@@ -96,6 +97,9 @@ struct ndis_hardware {
     int (*cause)(struct ndis_native *);
     bool (*stop)(struct ndis_native *);
 };
+/* Non-PCI grants are exact Configuration Manager ranges, never PCI BARs. */
+bool ndis_native_isa_setup(struct ndis_native *);
+bool ndis_native_isa_range(const struct ndis_native *,unsigned type,uint32_t base,uint32_t bytes);
 const struct ndis_hardware *ndis_hardware_resources(const struct ntimage *,const struct pci_func *);
 bool ndis_qualified_package(const uint8_t hash[32],const struct pci_func *,const uint8_t seal[32]);
 bool ndis_package_busy(const struct pci_func *);
@@ -105,10 +109,15 @@ struct ndis_native {
     struct ndis_channel channel;
     struct task *task;
     struct pci_func pci;
+    bool nonpci;
+    struct ndis_isa_identity isa_id;
+    struct ndis_cm_assignment isa;
+    struct ndis_isa_claims isa_claims;
+    struct ndis_hardware isa_hardware;
     const struct ndis_hardware *hardware;
     const char *owner;
     int irq_claim;
-    int port_claim[6];gen_t port_generation[6];
+    int port_claim[48];gen_t port_generation[48];
     unsigned port_count;
     gen_t irq_generation;
     /* isr/dpc: a MiniportISR registration made before ndis_native_bind
@@ -348,6 +357,7 @@ int ndis_native_first_disable(struct ndis_native *,bool disabled);
 bool ndis_native_first_feeds(struct ndis_native *);
 /* The "\Device\{GUID}" name the host gives function p's adapter (the same
  * as package.c ndp_adapter_guid). */
+void ndis_native_device_name(const struct ndis_native *,char out[NDIS_BIND_NAME]);
 void ndis_native_adapter_name(const struct pci_func *,char out[80]);
 /* fx-ndis round 32 (agent H): a team member's instance tag "@<bus>:<dev>.<fn>"
  * (lowercase hex): its written adapter values are kept under

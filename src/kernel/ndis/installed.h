@@ -5,6 +5,8 @@
 #include <ciuki/abi.h>
 #include <stddef.h>
 void ndis_installed_start(void);
+int ndis_installed_isa_query(struct ciuki_isa_device *);
+int ndis_installed_isa_record(unsigned,struct ciuki_device_record *);
 /* kmod worker hook: -ENODEV means no installed NDIS owner. */
 int ndis_installed_control(const struct pci_func *,bool enabled);
 void ndis_installed_device(const struct pci_func *,struct ciuki_device_record *);

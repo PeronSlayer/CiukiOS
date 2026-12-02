@@ -14,7 +14,7 @@ class MiniportTests(unittest.TestCase):
         sources = ['userhost', 'ntimage', 'nt_runtime', 'nt_services', 'exports',
                    'miniport', 'ndis_services', 'binding', 'upper', 'channel', 'packet_ring', 'activation', 'bus', 'pnp_resources',
                    'control_device',   # fx-ndis round 31: call 108's request sequence
-                   'sysdma']           # fx-ndis round 32 (agent G): system DMA
+                   'sysdma', 'isa_cm']           # fx-ndis round 32 (agent G): system DMA
         subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
                         '-DCIUKI_NDIS_HOST_MODEL', '-fsanitize=' + sanitizers,
                         '-fno-sanitize-recover=all', '-ffunction-sections', '-fdata-sections',

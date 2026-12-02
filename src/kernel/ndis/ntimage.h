@@ -48,7 +48,7 @@ uint32_t ndis_get_routine_address(const uint16_t *, uint16_t);
  * DriverEntry of an export driver is not called. Here they load into the
  * same isolated host as the driver that imports them; the set lists the
  * modules already loaded there, searched before the host's export table. */
-#define NDIS_HOST_MODULES 8u
+#define NDIS_HOST_MODULES 16u /* eight distinct team miniports, IM/protocols and dependencies */
 #define NDIS_MODULE_NAME 32u
 struct ntimage;
 struct ndis_module_set {

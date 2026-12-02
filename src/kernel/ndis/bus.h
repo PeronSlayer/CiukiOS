@@ -226,6 +226,7 @@ struct ndis_bus_driver {
     uint32_t date;
     uint64_t version;
     bool retiring;
+    bool net_precedes; /* full tie: network INF enumerated before this bus INF */
 };
 /* fx-ndis round 33 (decision 3a): one device of an orderly removal, in the
  * order its IRP_MN_QUERY_REMOVE_DEVICE went: a devnode (or the function's
@@ -410,9 +411,8 @@ bool ndis_bus_in_subtree(const struct ndis_bus *,unsigned k,unsigned root);
  * undated package ranks after every dated one). ndis_bus_driver_dated
  * records it for registered driver index (0 when index is invalid);
  * ndis_bus_net_dated for the network package (the child package NDIS
- * binds). On a full tie between the network package and a bus package the
- * network package keeps the devnode: it is the first candidate of the
- * devnode's driver list, and SetupAPI keeps the earlier of equally ranked
+ * binds). On a full tie the installed worker records INF enumeration
+ * order in net_precedes, and SetupAPI keeps the earlier of equally ranked
  * and dated drivers (ReactOS 0.4.15 dll/win32/setupapi/driver.c
  * AddKnownDriverToList inserts a driver after its equals;
  * SetupDiSelectBestCompatDrv takes the first); among bus packages, the one
@@ -609,7 +609,7 @@ int ndis_bus_host_begin(struct ndis_bus_host *,struct ndis_nt_services *,struct 
  *     on a tie; round 33 (decision 3b): a devnode the network package and a
  *     bus package both match goes to the one Windows' driver selection
  *     picks, ndis_bus_better: rank, then DriverVer date, then version, the
- *     network package on a full tie; never code 28 for both): 0 in
+ *     first INF enumerated on a full tie; never code 28 for both): 0 in
  *     NDIS_BUS_HOST_ENUMERATED (h->child set, or
  *     NDIS_BUS_NO_CHILD with child_reason); -ENODEV when the bus itself has
  *     a problem (NDIS_BUS_HOST_PROBLEM); -EIO a fault; -EAGAIN.

@@ -43,6 +43,18 @@ class IsaConfigurationManagerTests(unittest.TestCase):
             self.assertIn('corpus %s: ' % WIN98SE_INF, result.stdout)
         return result.stdout
 
+    def test_inventory_syscall(self):
+        OUT.mkdir(parents=True, exist_ok=True)
+        binary = OUT / 'isa-syscall'
+        subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                        '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                        '-I.', '-Isrc/kernel/include', 'tests/host/ndis/isa_syscall_test.c',
+                        '-o', str(binary)], cwd=ROOT, check=True)
+        result = subprocess.run([binary], cwd=ROOT, capture_output=True, text=True, timeout=30,
+                                env=dict(os.environ, ASAN_OPTIONS='detect_leaks=1'))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('PASS round 34 call 109', result.stdout)
+
     def test_cm_undefined(self):
         print(self.run_cm('undefined')[-1500:])
 

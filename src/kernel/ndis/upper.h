@@ -19,7 +19,7 @@
 #include "ndis_services.h"
 /* Physical adapters beside the first one in a team's host (native.h
  * NDIS_TEAM_MEMBERS - 1). */
-#define NDIS_UPPER_MEMBERS 3u
+#define NDIS_UPPER_MEMBERS 7u
 struct ndis_upper_ops {
     void *context;
     /* Kernel memory for a virtual miniport model (zeroed), and its release. */

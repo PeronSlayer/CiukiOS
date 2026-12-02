@@ -3379,3 +3379,102 @@ image cannot load because an earlier image of the same name is still held by dev
 Device Manager code 14) until the restart Windows asks for (lead decision 7). The transaction side, the order's
 sources and the restart prompt are in [the install design](ndis-driver-pack-install.md), "Round 33: a network
 component leaves before its files are deleted".
+
+
+### Round 34: ISA host contract and ANS capacity
+
+The approved non-PCI interface uses the same isolated task, functional admission,
+watchdog, generation checks and durable attempt record as PCI. The Configuration
+Manager assigns and claims the complete tuple before any foreign execution. PCI
+configuration services transfer zero bytes on an ISA device. Port, memory, IRQ
+and DMA services use the assignment; no fabricated PCI BAR grants are used.
+Fault containment masks the exclusive PIC line and every assigned 8237 channel,
+then quarantines the claims. It never writes PCI configuration for an ISA node.
+Unproved bus-master idle retains the host backing, as on PCI.
+
+Sources checked for this round:
+
+* Windows 98 Resource Kit, ch. 28 Configuration Manager (`wrkc28_6.htm`),
+  ch. 24 Configuring Device Settings (`wrkc24_3.htm`), ch. 15 Network
+  Adapters (`wrkc15_7.htm`), owner's read-only `build/rskt`: enumerate,
+  arbitrate I/O/memory/IRQ/DMA, then notify the driver; legacy settings must
+  agree with the card's jumpers or vendor configuration.
+* [Microsoft interrupt descriptors](https://learn.microsoft.com/en-us/windows-hardware/drivers/kernel/using-interrupt-resource-descriptors):
+  the resource list determines latched/level and sharing semantics.
+* [Microsoft IoGetDeviceProperty](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nf-wdm-iogetdeviceproperty)
+  and [bus information](https://learn.microsoft.com/en-us/windows-hardware/drivers/kernel/irp-mn-query-bus-information):
+  properties describe the enumerator's PDO, including its IDs, bus type and
+  boot configuration. ISA must not read or invent PCI configuration data.
+  The existing research copies of ReactOS 0.4.15
+  `drivers/bus/isapnp/pdo.c::IsaPdoQueryBusInformation` and
+  `drivers/bus/acpi/buspdo.c::Bus_PDO_QueryBusInformation` distinguish the
+  ISA bus GUID/legacy type Isa from ACPI's interface GUID/InternalPowerBus;
+  ACPI boot lists use InterfaceType Internal. This is separate from the
+  miniport's PNPISABus configuration keyword.
+* [Intel ANS](https://www.intel.com/content/www/us/en/support/articles/000005667/ethernet-products.html)
+  and [Intel I350 product brief](https://www.intel.co.uk/content/dam/doc/product-brief/ethernet-i350-server-adapter-brief.pdf):
+  eight adapters per team. Host and member capacities must permit eight
+  physical adapters plus the intermediate driver's virtual adapters. Records
+  remain allocated on demand and charged to the existing memory budget.
+* [Microsoft driver selection](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/overview-of-the-driver-selection-process):
+  rank, date, version; a complete tie permits any package. The lead selects
+  INF enumeration order for that final tie, with no network-class preference.
+
+NDIS 3.0 full MAC is approved for subsequent rounds after the ISA host. The
+Windows 98 Resource Kit distinguishes its VxD full MAC drivers from .sys
+miniports; they require OpenAdapter/CloseAdapter/Send/TransferData/Reset/Request
+and NdisRegisterMac/NdisRegisterAdapter, not a miniport registration alias.
+The existing LE conversion and link census are the loader boundary. A MAC
+engine must preserve asynchronous completion, binding ownership, IRQ/DMA and
+fault containment before any original MAC driver can run.
+
+
+Round 34 implementation boundary:
+
+* `NDIS_HOST_MAX` and `NDIS_TEAM_MEMBERS` are eight; seven member service
+  views/upper edges, 48 port/MMIO records, 16 binding adapters (eight physical
+  plus eight existing virtual-instance slots), 64 protocol opens and 16 image
+  records allow an eight-port team. Records stay allocated on demand; the
+  existing 4 MiB F6 accounting is unchanged.
+* `native.c` accepts a non-PCI identity with its CM assignment and live claims.
+  It validates the sealed image, excludes PCI configuration accesses, checks
+  port/memory grants against that assignment, masks the PIC line and masks
+  every assigned DMA channel before quarantine. The allocator acquires the
+  IRQ exclusively even when the card supports sharing: masking that line
+  must never suppress another owner's interrupt. Unproved bus-master idle
+  retains backing. The ISA service path reports BusType/InterfaceType,
+  `resc`, CM lists including DMA, and IRQ translation. NT device properties
+  use the enumerator IDs, boot assignment and bus metadata; capability queries
+  have no fabricated PCI address/slot. Interface registration uses the
+  enumerator's device/instance path without a PCI access.
+* The installed worker enumerates non-PCI packages/candidates, allocates and
+  claims them, uses their durable identity-based attempt keys and enters the
+  same functional bring-up. Network publication uses an enumerator instance
+  path instead of a PCI BDF. Already-owned candidates survive a rescan.
+* Call **109**, `CIUKI_SYS_ISA_DEVICE`, is the next free number after 108
+  (107 remains reserved for fx-cardbus). Its 1,600-byte copied read-only
+  record exposes device/instance IDs, full ID lists, problem code, a compact
+  Device Manager row and all 24 CM resource slots. Every field and constant
+  has an ABI oracle row. Installed non-PCI devices join the ordinary device
+  snapshot. This version does not write forced configurations or control a
+  device.
+* Device selection uses rank, date, version and actual installed-package
+  enumeration order on full ties, including recursive bus devnodes. An
+  adapter starting during a component release defers its component snapshot
+  until the transaction ends, rather than reading a half-applied catalogue.
+* Code 14 uses original English/Italian wording. VxD fixtures use
+  `build/win98se/vxd` (or `CIUKI_WIN98SE_VXDS`), with an explicit original-media
+  test skip when absent; the model tests still run.
+* The ASCII-string exclusion needs at least two characters. Intel SDM Vol. 2
+  **INS/INSB/INSW/INSD** and **ADD** explain why `6d 00` can be INSD followed
+  by an ADD encoding rather than data; a relocated one-character sequence
+  must not hide an instruction from patching.
+
+Still absent in this implementation: the write side of the Resources tab,
+forced-configuration SYSTEM persistence and automatic-settings UI, the
+non-PCI Device Manager control/update and Add New Hardware application
+wiring, general multi-range ISA PnP activation (the existing enumerator's
+single I/O/IRQ/DMA tuple is used and other tuples return an explicit activation
+error), PnP BIOS calls, IrDA medium/runtime integration for `smcirda.sys`, the
+NDIS 3.0 full-MAC engine/Windows 9x services, x87 mediated stores, and companion
+transaction destination-file effects. No new hardware success is claimed.

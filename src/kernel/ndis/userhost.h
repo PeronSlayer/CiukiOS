@@ -6,8 +6,8 @@
 #include "seh.h"
 #include <ciuki/arch.h>
 #include "../arch/io_permissions.h"
-#define NDIS_HOST_MAX 2u /* existing NETIF_MAX, no new network tasks */
-#define NDIS_HOST_MAPS 16u
+#define NDIS_HOST_MAX 8u /* Intel ANS: up to eight physical adapters per team */
+#define NDIS_HOST_MAPS 48u
 #define NDIS_HOST_QUEUE 16u
 #define NDIS_HOST_DEPTH 8u
 #define NDIS_HOST_TIMER_US 1000u
@@ -54,7 +54,7 @@ struct ndis_user_host {
     struct ndis_host_ops ops;
     enum ndis_host_state state;
     uint32_t generation, retired_generation, next_token;
-    struct arch_io_range ports[6];
+    struct arch_io_range ports[48];
     unsigned port_count;
     struct ndis_host_map mappings[NDIS_HOST_MAPS];
     struct ndis_host_event queue[NDIS_HOST_QUEUE], active[NDIS_HOST_DEPTH];

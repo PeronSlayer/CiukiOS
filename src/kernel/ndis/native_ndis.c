@@ -91,6 +91,7 @@ static const struct pci_func *current_function(struct ndis_native *n,const struc
  * first adapter's ranges, nor the reverse). */
 static bool own_bar(struct ndis_native *n,uint32_t base,uint32_t bytes,bool io)
 {
+    if(n->nonpci) return ndis_native_isa_range(n,io?NDIS_CM_IO:NDIS_CM_MEM,base,bytes);
     if(!n->member_count) return true;                                   /* rounds 1-31: the host's ranges */
     const struct ndis_hardware *q;const struct pci_func *f=current_function(n,&q);
     for(unsigned b=0;b<6;b++) if(q->bar_bytes[b] && !!(f->bar[b]&1)==io && (f->bar[b]&(io?~3u:~15u))==base && q->bar_bytes[b]==bytes) return true;
@@ -98,7 +99,8 @@ static bool own_bar(struct ndis_native *n,uint32_t base,uint32_t bytes,bool io)
 }
 static unsigned pci(void *ctx,bool write,unsigned offset,void *data,unsigned bytes)
 {
-    struct ndis_native *n=ctx;struct ndis_native_member *e=current_member(n);
+    struct ndis_native *n=ctx;if(n->nonpci) return 0;
+    struct ndis_native_member *e=current_member(n);
     if(e) return ndis_native_member_pci(n,e,write,offset,data,bytes);
     return write?ndis_native_pci_write(ctx,offset,data,bytes):ndis_native_pci_read(ctx,offset,data,bytes);
 }
@@ -106,7 +108,7 @@ static uint32_t ports(void *ctx,unsigned first,unsigned bytes,bool release)
 {
     (void)release;struct ndis_native *n=ctx;
     if(!bytes || first>=65536 || bytes>65536-first || !own_bar(n,first,bytes,true)) return 0;
-    for(unsigned i=0;i<n->host.port_count;i++) if(first==n->host.ports[i].first && first+bytes==n->host.ports[i].end) return first;
+    for(unsigned i=0;i<n->host.port_count;i++) if(first>=n->host.ports[i].first && first+bytes<=n->host.ports[i].end) return first;
     return 0;
 }
 static uint32_t mmio(void *ctx,uint32_t address,unsigned bytes,bool release)
@@ -125,7 +127,9 @@ static uint32_t mmio(void *ctx,uint32_t address,unsigned bytes,bool release)
 }
 static unsigned resources(void *ctx,void *out,unsigned capacity)
 {
-    struct ndis_native *n=ctx;uint8_t list[128]={1,0,1,0};unsigned count=0;
+    struct ndis_native *n=ctx;
+    if(n->nonpci) { uint32_t bytes=0;return ndis_cm_partial_list(&n->isa,out,capacity,&bytes)?bytes:0; }
+    uint8_t list[128]={1,0,1,0};unsigned count=0;
     const struct ndis_hardware *q;const struct pci_func *f=current_function(n,&q);   /* round 32: the named adapter's */
     for(unsigned i=0;i<6;i++) {
         uint32_t bytes=q->bar_bytes[i];if(!bytes) continue;
@@ -481,6 +485,14 @@ void ndis_native_adapter_name(const struct pci_func *p,char out[NDIS_BIND_NAME])
               p->fn,p->vendor,p->device,p->sub_vendor,p->sub_device);
     sha256(identity,strlen(identity),digest);ndis_upper_device_name(out,digest);
 }
+void ndis_native_device_name(const struct ndis_native *n,char out[NDIS_BIND_NAME])
+{
+    if(!n->nonpci) { ndis_native_adapter_name(&n->pci,out);return; }
+    uint32_t key[8];char identity[96];uint8_t digest[32];
+    if(!ndis_isa_device_key(&n->isa_id,key)) { out[0]=0;return; }
+    ksnprintf(identity,sizeof(identity),"ciukios-netcfg:%03x:%02x.%04x:%04x:%04x:%04x:%04x",key[0],key[1],key[2],key[3],key[4],key[5],key[6]);
+    sha256(identity,strlen(identity),digest);ndis_upper_device_name(out,digest);
+}
 int ndis_native_members_attach(struct ndis_native *n)
 {
     if(!n || !n->upper.live) return 0;
@@ -604,7 +616,8 @@ int ndis_native_miniport_init(struct ndis_native *n)
     if(!ndis_mp_init(&n->miniport,&n->nt,&n->channel,&ops)) return 0;
     n->miniport.raw_irq=n->pci.irq_line;
     if(!ndis_services_init(&n->ndis,&n->miniport,&services,n->runtime_base+256+NDIS_NT_EXPORTS*32)) return 0;
-    n->ndis.bus_number=n->pci.bus;
+    n->ndis.bus_number=n->nonpci?0:n->pci.bus;
+    if(n->nonpci) { n->ndis.isa=&n->isa;n->ndis.isa_pnp=n->isa_id.origin==NDIS_ISA_PNP; }
     if(ndis_sysdma_kernel_ops) ndis_sysdma_kernel_ops(n);                  /* round 32 (agent G): system DMA (kernel only) */
     {
         const uint32_t veneers=n->runtime_base+256+NDIS_NT_EXPORTS*32;
@@ -617,7 +630,7 @@ int ndis_native_miniport_init(struct ndis_native *n)
         /* The physical adapter's name for protocols, "\Device\{GUID}":
          * name-based from the function's identity until the package record
          * carries the NetCfgInstanceId (ANS stage (b)). */
-        char name[NDIS_BIND_NAME];ndis_native_adapter_name(&n->pci,name);
+        char name[NDIS_BIND_NAME];ndis_native_device_name(n,name);
         /* Round 31: package.c ndp_adapter_guid computes the same name for
          * Device Manager's INetCfg (host test netcfg_ids). */
         struct ndis_upper_ops u={n,upper_alloc,upper_free};

@@ -4211,3 +4211,19 @@ containment. The exact interface needed, in the order it can be built:
    number after 108 on main at that time; 107 stays reserved for fx-cardbus).
 6. ISA PnP activation of a configuration other than the boot one (the enumerator writes the logical device's
    resource registers), and PnP BIOS node calls (disabled in `src/kernel/acpi/inventory.c`).
+
+
+## Round 34: selection and the non-PCI runtime boundary
+
+[The user-host Round 34 section](ndis-user-host.md#round-34-isa-host-contract-and-ans-capacity)
+records the implemented ISA host, read-only call 109, eight-port ANS capacity
+and the exact application/activation gaps. On a complete driver rank/date/
+version tie the package enumerated first wins; there is no Net-class
+preference, on a PCI function or a recursive devnode. Microsoft permits any
+package on a full tie; enumeration order is the lead's deterministic choice
+([driver selection](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/overview-of-the-driver-selection-process)).
+
+The companion-package no-new-destination-files restriction still exists in
+`sysvc_drivers.c`; it has **not** been established as Windows behavior and
+has **not** been removed. Completing the joined file journal/recovery is
+implementation work, not a new policy decision for the owner.

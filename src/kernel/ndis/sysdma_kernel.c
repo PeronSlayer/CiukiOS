@@ -19,6 +19,15 @@ static void restore(void *c,uint32_t flags) { (void)c;irq_restore(flags); }
 static int claim(void *c,unsigned channel,int *handle,uint32_t *generation)
 {
     struct ndis_native *n=c;
+    if(n->nonpci) {
+        for(unsigned i=0;i<n->isa.count;i++) if(n->isa.item[i].type==NDIS_CM_DMA && n->isa.item[i].start==channel) {
+            const int h=n->isa_claims.handle[i];const gen_t g=n->isa_claims.generation[i];
+            const struct resource *r=registry_get((unsigned)h);
+            if(!registry_valid(h,g) || !r || r->owner!=n->owner || r->state!=RS_ACTIVE) return -EBUSY;
+            *handle=h;*generation=g;return 0;
+        }
+        return -EBUSY;
+    }
     int k=registry_claim(RES_DMA,channel,channel+1,n->owner?n->owner:"ndis",false);
     if(k<0) return -EBUSY;
     const struct resource *r=registry_get((unsigned)k);
@@ -39,6 +48,7 @@ static void release(void *c,unsigned channel,int handle,uint32_t generation,bool
 {
     struct ndis_native *n=c;
     if(handle<0) return;
+    if(n->nonpci && !quarantine) return; /* assignment remains owned until the device stops */
     if(quarantine) { (void)registry_quarantine(handle,generation);return; }
     int e=registry_quiesce(handle,generation,masked);
     if(!e) e=registry_release(handle,generation);

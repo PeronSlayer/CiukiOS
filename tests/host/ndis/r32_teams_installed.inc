@@ -11,6 +11,11 @@ int kattempt_status(const struct kattempt_key *k,struct kattempt_status *out)
 { int i=r32_key(k);assert(i>=0);memset(out,0,sizeof(*out));out->present=true;out->open=r32_open[i];return 0; }
 void ndis_native_adapter_name(const struct pci_func *p,char out[80])
 { snprintf(out,80,"\\Device\\{%02X%02X%X}",p->bus,p->dev,p->fn); }
+void ndis_native_device_name(const struct ndis_native *n,char out[80])
+{ ndis_native_adapter_name(&n->pci,out); }
+static int package_order=-1;
+int ndis_package_compare_order(const struct ndp_manifest *a,const struct ndp_manifest *b)
+{ (void)a;(void)b;return package_order; }
 static struct ndis_miniport r32_member;static bool r32_member_live,r32_halted=true;
 static unsigned r32_member_disables;static bool r32_member_last;
 struct ndis_miniport *ndis_native_member_miniport(struct ndis_native *n,unsigned k)

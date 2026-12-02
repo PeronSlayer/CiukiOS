@@ -980,6 +980,15 @@ static void round32_hot_binding(void)
 #include "tests/host/ndis/r33a_release.inc"
 /* fx-ndis round 33 (agent B, decision 3c): a devnode bus package replaced in place. */
 #include "tests/host/ndis/r33b_installed.inc"
+static void round34_release_snapshot(void)
+{
+    struct installed *newcomer=calloc(1,sizeof(*newcomer));assert(newcomer);
+    uint64_t saved=release_until;release_until=clock_us+NDIS_RELEASE_HOLD_US;
+    components(newcomer);
+    assert(newcomer->components_dirty && !newcomer->component_count);
+    release_until=saved;free(newcomer);
+    puts("PASS round 34 a new host defers its component snapshot during package release");
+}
 int main(void)
 {
     /* fx-ndis round 14/15: the host's package is a v9 record of its own
@@ -987,6 +996,7 @@ int main(void)
     card.package=calloc(1,sizeof(*card.package));assert(card.package);
     card.package->version=NDP_VERSION;card.package->size=sizeof(*card.package);
     names();persistence();devices();controls();service_stop();dll_initialize();round27_children();round32_children_tree();round28_child_removed();round28_config();round30_protocol();round31_protocols();round32_hot_binding();round32_teams();round33c_teams();round33c_prepare();round33_release();
+    round34_release_snapshot();
     round33b_installed();round33b_installed_net();                       /* fx-ndis round 33 (agent B) */
     struct ndp_manifest *own=card.package;round26_bus();card.package=own;free(card.package);
     puts("PASS installed NDIS: INF friendly name, durable fault retry, skipped Device Manager state, update ownership, completed Disable/Enable and timeout, "

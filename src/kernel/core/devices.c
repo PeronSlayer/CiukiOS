@@ -324,6 +324,7 @@ static const char *legacy_name(const char *owner)
 }
 /* No driver callbacks or hardware access: only pinned boot NIC contexts.
  * IRQ quarantine updates status, so copy the fields under the same IRQ lock. */
+extern int ndis_installed_isa_record(unsigned,struct ciuki_device_record *) __attribute__((weak));
 extern void ndis_installed_device(const struct pci_func *,struct ciuki_device_record *) __attribute__((weak));
 static void network_binding(struct ciuki_device_record *d, const struct pci_func *p)
 {
@@ -586,6 +587,12 @@ void devices_snapshot(struct ciuki_devices_info *out)
         string(l->owner, sizeof(l->owner), r->owner);
         l->type = r->type; l->state = r->state; l->generation = r->generation;
         l->start = r->start; l->end = r->end;
+    }
+    if(ndis_installed_isa_record) for(unsigned i=0;i<16;i++) {
+        struct ciuki_device_record row;
+        if(!ndis_installed_isa_record(i,&row)) continue;
+        if(out->count==CIUKI_DEVICES_MAX) { out->flags|=CIUKI_DEVICES_TRUNCATED;break; }
+        out->devices[out->count++]=row;
     }
     for (unsigned k = 0; k < device_inventory.function_count; k++) {
         const struct pci_func *p = &device_inventory.functions[k];

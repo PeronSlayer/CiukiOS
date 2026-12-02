@@ -779,6 +779,43 @@ static void bus_ops(void)
 #include "tests/host/ndis/r33c_native.inc"
 /* fx-ndis round 33 (agent B): the host stop during a devnode removal in place. */
 #include "tests/host/ndis/r33b_native.inc"
+/* Round 34: the production ISA host, including its containment callback. */
+static unsigned isa_masks,isa_unmasks,isa_mask_bits;
+void pic_mask(unsigned line) { assert(line==11 || line==12);isa_masks++;isa_mask_bits|=1u<<line; }
+void pic_unmask(unsigned line) { assert(line==11);isa_unmasks++; }
+static void round34_isa(const struct ntimage *base)
+{
+    static struct ndis_native saved; saved=n;
+    struct ntimage image=*base;image.quarantined=false;image.entered=false;
+    n=(struct ndis_native){.nonpci=true,.pci={.irq_line=11},.shared_address=0x300000,
+        .wake_worker=worker,.complete_tx=tx};
+    n.memory.generation=7;
+    assert(!ndis_native_isa_setup(&n)); /* a polling-only tuple must never mask IRQ0 */
+    n.isa=(struct ndis_cm_assignment){.count=2,.item={{.type=NDIS_CM_IRQ,.start=11,.length=1},
+        {.type=NDIS_CM_IRQ,.start=12,.length=1}}};
+    n.isa_claims=(struct ndis_isa_claims){.handle={2,5},.generation={3,6},.count=2};
+    line12_live=true;irq12.owner=owner;
+    task.state=T_BLOCKED;task.ndis_user_host=NULL;claim_live=true;irq.owner=owner;irq_handler=NULL;adapters[0]=NULL;
+    assert(!ndis_native_bind(&n,&task,&image,999,2,3,owner,7,0x200000,0x290000,4096,&shared,true));
+    assert(ndis_native_bind(&n,&task,&image,999,2,3,owner,7,0x200000,0x290000,4096,&shared,false));
+    assert(isa_masks && n.hardware==&n.isa_hardware && ndis_host_live(&n.host));
+    assert(n.hardware->mask(&n,false) && isa_unmasks && n.hardware->mask(&n,true));
+    assert(n.host.dirql==16 && ndis_native_irq_bind(&n,0x101000,0x101010) && n.isrs[0].latched);
+    assert(ndis_native_irq_unbind(&n));n.isa.item[0].flags=NDIS_CM_IRQ_LEVEL;
+    assert(ndis_native_irq_bind(&n,0x101000,0x101010) && !n.isrs[0].latched);
+    uint8_t bytes[4]={1,2,3,4};unsigned config_before=config_selected;
+    assert(!ndis_native_pci_read(&n,0,bytes,4) && !ndis_native_pci_write(&n,0x40,bytes,4));
+    assert(config_selected==config_before && bytes[0]==1 && bytes[3]==4);
+    assert(ndis_native_isa_range(&n,NDIS_CM_IRQ,11,1) && !ndis_native_isa_range(&n,NDIS_CM_IRQ,13,1));
+    n.isa.item[2]=(struct ndis_cm_item){.type=NDIS_CM_IO,.start=0x300,.length=32};n.isa.count=3;
+    assert(ndis_native_isa_range(&n,NDIS_CM_IO,0x31f,1) && !ndis_native_isa_range(&n,NDIS_CM_IO,0x31f,2));
+    assert(!ndis_native_isa_range(&n,NDIS_CM_IO,UINT32_MAX,2));n.isa.count=2;
+    unsigned pci_fences=fences,mask_before=isa_masks;
+    ndis_host_stop(&n.host,"isa-model-fault",14,0x101000,0);
+    assert(isa_masks>mask_before && (isa_mask_bits&0x1800u)==0x1800u && fences==pci_fences && n.retained && !claim_live && !line12_live && !ndis_host_live(&n.host));
+    n=saved;
+    puts("PASS round 34 ISA host: no PCI access, CM ranges, PIC mask, claim quarantine and backing retained");
+}
 int main(void)
 {
     round10_glue();
@@ -855,5 +892,6 @@ int main(void)
     assert(n2.retained && killed==1 && wakes==before_wakes); /* no raw pre-attach wake, even for initial credits */
     assert(task2.state==T_ZOMBIE && !task2.ndis_user_host && adapters[1]==&n2);
     round32_team_hardware(&image);
+    round34_isa(&image);
     puts("PASS native admission gate, registry IRQ->ISR->DPC->rearm, fence, TX cancellation and quarantine");fflush(stdout);return 0;
 }

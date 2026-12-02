@@ -93,8 +93,8 @@ struct ndis_request32 {
  * host can describe, not what a driver may ask (beyond them a call answers
  * NDIS_STATUS_RESOURCES, as Windows does when its pool is exhausted). */
 #define NDIS_BIND_PROTOCOLS 4u
-#define NDIS_BIND_ADAPTERS 8u
-#define NDIS_BIND_OPENS 16u
+#define NDIS_BIND_ADAPTERS 16u
+#define NDIS_BIND_OPENS 64u
 #define NDIS_BIND_CALLS 64u
 #define NDIS_BIND_REQUESTS 16u
 #define NDIS_BIND_PACKETS 64u

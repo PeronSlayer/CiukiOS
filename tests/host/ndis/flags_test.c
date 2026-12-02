@@ -915,6 +915,10 @@ static void code_strings_rule(void)
     cd_pointer(0x2000,0x800);assert(cd_patch() && !cw->strings);
     cd_setup();memset(cd+0x800,'A',NDIS_TEST_STRING_LIMIT);cd[0x800+NDIS_TEST_STRING_LIMIT]=0;
     cd_pointer(0x2000,0x800);assert(cd_patch() && cw->strings==1);
+    /* Round 34: a relocated one-character "m" is still an INSD instruction;
+     * the following NUL byte starts ADD. No instruction site is hidden. */
+    cd_setup();cd[0x100]=0x6d;cd[0x101]=0;cd_pointer(0x2000,0x100);
+    assert(cd_patch() && !cw->strings && cd_site(0x100) && cd[0x100]==0xcc);
     /* No memory for the exclusion list: a clean refusal, no byte changed. */
     cd_setup();cd[0]=0x9c;memcpy(cd+0x100,ascii,sizeof(ascii));cd_pointer(0x2000,0x100);
     cd_fill(0x3000,NDIS_RELOC_OPERANDS/1024);cw->allocate=NULL;  /* the initial array full */

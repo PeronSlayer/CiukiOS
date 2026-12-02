@@ -10,6 +10,7 @@
 #include <ciuki/keyed_attempt.h>
 #include "package.h"
 int audiomore_pnp_inventory_describe(unsigned,struct ciuki_isapnp_logical *) __attribute__((weak));
+int audiomore_pnp_inventory_activate(const struct ciuki_isapnp_device *,int,gen_t,int,gen_t,int,gen_t) __attribute__((weak));
 int firmware_inventory_page(struct ciuki_firmware_page *) __attribute__((weak));
 static struct ndis_isa_device *devices[NDIS_ISA_DEVICES];
 static unsigned device_count;
@@ -170,7 +171,7 @@ int ndis_isa_enumerate(void)
     /* Root devices (installed legacy cards) are kept; the enumerated ones
      * are found again. */
     unsigned kept=0;
-    for(unsigned i=0;i<device_count;i++) if(devices[i]->id.origin==NDIS_ISA_ROOT) {
+    for(unsigned i=0;i<device_count;i++) if(devices[i]->id.origin==NDIS_ISA_ROOT || devices[i]->pinned) {
         struct ndis_isa_device *t=devices[kept];devices[kept++]=devices[i];devices[i]=t;
     }
     device_count=kept;
@@ -178,6 +179,7 @@ int ndis_isa_enumerate(void)
     return firmware_candidates();
 }
 unsigned ndis_isa_count(void) { return device_count; }
+void ndis_isa_pin(unsigned i) { if(i<device_count) devices[i]->pinned=true; }
 const struct ndis_isa_device *ndis_isa_get(unsigned i) { return i<device_count?devices[i]:0; }
 static int same_id(const char *a,const char *b)
 {
@@ -198,15 +200,21 @@ int ndis_isa_add_root(const char *inf_id,unsigned instance,const struct ndis_cm_
     d->id=id;d->requirements=*r;d->source=instance;device_count++;
     return 0;
 }
-int ndis_isa_allocate(unsigned i,const struct ndis_cm_assignment *forced)
+static int busy_exclusive(void *owner,unsigned type,uint32_t start,uint32_t length,bool shared)
+{ (void)shared;return ndis_isa_registry_busy(owner,type,start,length,false); }
+static int allocate(unsigned i,const struct ndis_cm_assignment *forced,bool exclusive)
 {
     if(i>=device_count) return -ENODEV;
     struct ndis_isa_device *d=devices[i];
-    const struct ndis_cm_claims claims={ndis_isa_registry_busy,0};
+    const struct ndis_cm_claims claims={exclusive?busy_exclusive:ndis_isa_registry_busy,0};
     d->allocated=ndis_cm_allocate(&d->requirements,forced,d->has_boot?&d->boot:0,&claims,&d->assignment,&d->problem,&d->why)!=0;
     if(!d->allocated) klog("[ndis] %s: no resources (code %u, %s)",d->id.device_id,(unsigned)d->problem,d->why?d->why:"?");
+    if(d->allocated && exclusive) for(unsigned j=0;j<d->assignment.count;j++)
+        if(d->assignment.item[j].type==NDIS_CM_IRQ) d->assignment.item[j].flags&=(uint8_t)~NDIS_CM_IRQ_SHARE;
     return d->allocated?0:-EBUSY;
 }
+int ndis_isa_allocate(unsigned i,const struct ndis_cm_assignment *forced) { return allocate(i,forced,false); }
+int ndis_isa_allocate_exclusive(unsigned i,const struct ndis_cm_assignment *forced) { return allocate(i,forced,true); }
 int ndis_isa_claim(const struct ndis_cm_assignment *a,const char *owner,struct ndis_isa_claims *c)
 {
     if(!a || !owner || !c || a->count>NDIS_CM_ASSIGNED) return -EINVAL;
@@ -232,6 +240,32 @@ int ndis_isa_claim(const struct ndis_cm_assignment *a,const char *owner,struct n
 void ndis_isa_quarantine(struct ndis_isa_claims *c)
 {
     for(unsigned i=0;c && i<c->count;i++) (void)registry_quarantine(c->handle[i],c->generation[i]);
+}
+int ndis_isa_activate(unsigned index,const struct ndis_cm_assignment *a,const struct ndis_isa_claims *claims)
+{
+    const struct ndis_isa_device *d=ndis_isa_get(index);
+    if(!d || !a || !claims || a->count!=claims->count) return -EINVAL;
+    if(d->id.origin!=NDIS_ISA_PNP) return 0; /* root jumpers or firmware _CRS */
+    if(!audiomore_pnp_inventory_activate || !audiomore_pnp_inventory_describe) return -ENOTSUP;
+    struct ciuki_isapnp_logical *l=desktop_buffer_alloc(sizeof(*l),MM_NET);if(!l) return -ENOMEM;
+    int e=audiomore_pnp_inventory_describe(d->source,l);
+    struct ciuki_isapnp_device tuple={.index=d->source};
+    int h[3]={-1,-1,-1};gen_t g[3]={0};
+    if(!e) {
+        tuple.id_count=l->id_count;tuple.active=l->active;memcpy(tuple.ids,l->ids,sizeof(tuple.ids));
+        for(unsigned i=0;i<a->count;i++) {
+            const struct ndis_cm_item *x=&a->item[i];
+            unsigned slot=x->type==NDIS_CM_IO && !(x->flags&NDIS_CM_IO_MEMORY)?0u:x->type==NDIS_CM_IRQ?1u:x->type==NDIS_CM_DMA?2u:3u;
+            if(slot==3 || h[slot]>=0) { e=-ENOTSUP;break; }
+            h[slot]=claims->handle[i];g[slot]=claims->generation[i];
+            if(!slot) { tuple.base=x->start;tuple.span=x->length; }
+            else if(slot==1) tuple.irq=x->start;else tuple.dma=x->start;
+        }
+        if(!e) e=audiomore_pnp_inventory_activate(&tuple,h[0],g[0],h[1],g[1],h[2],g[2]);
+    }
+    desktop_buffer_free(l,sizeof(*l),MM_NET);
+    if(e) klog("[ndis] %s: ISA PnP activation failed (%d)",d->id.device_id,e);
+    return e;
 }
 /* HKR\LogConfig\<NNNN> values (the importer's multi-strings of "Key=Value"
  * lines) back into requirements, in value-name order. */

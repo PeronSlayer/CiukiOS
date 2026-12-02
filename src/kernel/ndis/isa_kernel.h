@@ -29,7 +29,7 @@ struct ndis_isa_device {
     struct ndis_isa_identity id;
     struct ndis_cm_requirements requirements;
     struct ndis_cm_assignment boot,assignment;
-    bool has_boot,allocated;
+    bool has_boot,allocated,pinned;
     uint32_t problem;
     const char *why;
     unsigned source;                 /* ISA PnP inventory index, firmware record id, root instance */
@@ -38,6 +38,7 @@ struct ndis_isa_device {
  * have completed). 0, -ENOMEM, or -EAGAIN while the firmware walk runs. */
 int ndis_isa_enumerate(void);
 unsigned ndis_isa_count(void);
+void ndis_isa_pin(unsigned);
 const struct ndis_isa_device *ndis_isa_get(unsigned);
 /* The candidate with this device ID (case-insensitive), or NULL. */
 const struct ndis_isa_device *ndis_isa_find(const char *device_id);
@@ -50,6 +51,8 @@ int ndis_isa_add_root(const char *inf_id,unsigned instance,const struct ndis_cm_
  * configuration, or NULL). 0, or -EBUSY with the device's problem code
  * (NDIS_CM_PROB_*) and reason recorded in it. */
 int ndis_isa_allocate(unsigned i,const struct ndis_cm_assignment *forced);
+/* PIC containment requires an exclusive line even when a card can share. */
+int ndis_isa_allocate_exclusive(unsigned i,const struct ndis_cm_assignment *forced);
 /* The registry view the allocator uses (isa_cm.h busy): other owners'
  * live claims; context: the owner to ignore (its own claims), or NULL. */
 int ndis_isa_registry_busy(void *owner,unsigned type,uint32_t start,uint32_t length,bool shared);
@@ -61,6 +64,8 @@ int ndis_isa_claim(const struct ndis_cm_assignment *,const char *owner,struct nd
 /* The host's fault fence: every claim quarantined (the host's I/O ports,
  * IRQ line, DMA channel and memory window stay unusable until restart). */
 void ndis_isa_quarantine(struct ndis_isa_claims *);
+/* Activate the allocated ISA PnP tuple after all claims are active. */
+int ndis_isa_activate(unsigned,const struct ndis_cm_assignment *,const struct ndis_isa_claims *);
 /* --- Packages on non-PCI devices (package_kernel.c) --- */
 struct ndp_manifest;
 struct ndis_nonpci_package { struct ndp_manifest *package;char path[240]; };

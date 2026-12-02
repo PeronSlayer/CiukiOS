@@ -112,12 +112,17 @@ int ndis_package_admit(const char *path,const uint8_t hash[32],const struct pci_
      * against the IDs the bus driver reports), not a PCI ID. */
     /* fx-ndis round 32: a bus package installed on a devnode below the
      * function names that devnode's ID as a child package does. */
-    if(m->tail.kind==NDP_KIND_CHILD || (m->tail.kind==NDP_KIND_BUS && ndp_child_id(m->hardware_id))?!ndp_child_id(m->hardware_id):
-       !ndp_id_rank(m->hardware_id,&m->device,0)) goto close;
+    if(!ndp_device_nonpci(&m->device) && ((m->tail.kind==NDP_KIND_CHILD || (m->tail.kind==NDP_KIND_BUS && ndp_child_id(m->hardware_id)))?!ndp_child_id(m->hardware_id):
+       !ndp_id_rank(m->hardware_id,&m->device,0))) goto close;
     int present=p ? system_admit(system_pci_id(p->bus,p->dev,p->fn),m->service) && match_device(&m->device,p,m->tail.kind) : 0;
     if(!p) for(unsigned i=0;i<pci_count();i++) {
         const struct pci_func *candidate=pci_get(i);
         if(system_admit(system_pci_id(candidate->bus,candidate->dev,candidate->fn),m->service) && match_device(&m->device,candidate,m->tail.kind)) { present=1; break; }
+    }
+    if(!p && ndp_device_nonpci(&m->device)) for(unsigned i=0;i<ndis_isa_count();i++) {
+        const struct ndis_isa_device *d=ndis_isa_get(i);uint32_t key[8];
+        if(d && ndis_isa_device_key(&d->id,key) && !memcmp(key,&m->device,sizeof(m->device)) &&
+           ndis_isa_id_rank(&d->id,m->hardware_id)) { present=1;break; }
     }
     if(present && ndp_verify(m,&m->device,read_package,r) && catalog_idle(r,false)) ok=1;
  close: vfs_table_destroy(&r->table);
@@ -130,6 +135,32 @@ static struct ndp_manifest *package_load(struct package_reader *r)
 {
     struct ndp_manifest *m=0;
     return ndp_load("manifest.ndp",read_package,r,&net_allocator,&m)?0:m;
+}
+int ndis_package_compare_order(const struct ndp_manifest *a,const struct ndp_manifest *b)
+{
+    struct storage *s=storage_get();
+    if(!a || !b || !s || !s->ready || s->stopped) return 0;
+    struct search { struct package_reader r;struct vfs_find f;struct fat_entry entry; };
+    struct search *q=desktop_buffer_alloc(sizeof(*q),MM_IO_REQUEST);if(!q) return 0;
+    memset(q,0,sizeof(*q));int order=0;bool seen_a=false,seen_b=false;
+    if(!vfs_table_init(&s->vfs,&q->r.table,2)) {
+        char pattern[180];
+        if(catalog_idle(&q->r,true) && folder_path(pattern,sizeof(pattern),"C:",FOLDER_ID_DRIVERS,"*")) {
+            int e=vfs_find_first(&q->r.table,pattern,FAT_ATTR_DIR|FAT_ATTR_HIDDEN|FAT_ATTR_SYSTEM,&q->f,&q->entry);
+            while(!e) {
+                if(q->entry.attr&FAT_ATTR_DIR) {
+                    if(!strncmp(q->entry.name,a->package,sizeof(a->package))) { seen_a=true;if(!order) order=-1; }
+                    if(!strncmp(q->entry.name,b->package,sizeof(b->package))) { seen_b=true;if(!order) order=1; }
+                    if(seen_a && seen_b) break;
+                }
+                e=vfs_find_next(&q->r.table,&q->f,&q->entry);
+            }
+            const bool idle=catalog_idle(&q->r,false);
+            if(!seen_a || !seen_b || !idle) order=0;
+        }
+        vfs_table_destroy(&q->r.table);
+    }
+    desktop_buffer_free(q,sizeof(*q),MM_IO_REQUEST);return order;
 }
 int ndis_package_find(const struct pci_func *p,struct ndp_manifest **out,char path[240])
 { return ndis_package_find_kind(p,NDP_KIND_MINIPORT,out,path); }
@@ -164,7 +195,16 @@ int ndis_package_find_kind(const struct pci_func *p,uint32_t kind,struct ndp_man
             char candidate[240];
             ksnprintf(candidate,sizeof(candidate),NDP_ROOT "/%s/%s",name,m->files[m->binary].name);
             if(ndis_package_admit(candidate,m->files[m->binary].hash,p,m->seal)) {
-                if(found) { found=0;goto close; } /* contradictory installations */
+                if(found) {
+                    const unsigned rank=ndp_id_rank(m->hardware_id,&m->device,0),old=ndp_id_rank((*out)->hardware_id,&(*out)->device,0);
+                    uint32_t date=0,old_date=0;uint64_t version=0,old_version=0;
+                    (void)ndis_bus_driver_ver(m->driver_version,&date,&version);
+                    (void)ndis_bus_driver_ver((*out)->driver_version,&old_date,&old_version);
+                    /* Full ties retain the first INF enumerated. */
+                    if(ndis_bus_better(~rank,date,version,~old,old_date,old_version)<=0) {
+                        e=vfs_find_next(&q->reader.table,&q->find,&q->entry);continue;
+                    }
+                }
                 ndis_package_release(*out);*out=m;m=0;memcpy(path,candidate,strlen(candidate)+1);found=1;
             }
         }

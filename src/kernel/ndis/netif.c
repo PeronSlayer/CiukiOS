@@ -93,8 +93,11 @@ static int power_resume(struct netif *d) { return power_change(d, false); }
 int ndis_netif_publish(struct ndis_native *n)
 {
     if(!n || !n->bringup_passed || !ndis_host_live(&n->host) || n->netif || n->miniport.state!=NDIS_MP_RUNNING ||
-       !n->hardware || n->hardware!=ndis_hardware_resources(n->host.image,&n->pci)) return 0;
-    n->netif=netif_publish_external(&n->pci,&net_ndis,n,n->miniport.address,n->host.generation,n->miniport.carrier,fault);
+       !n->hardware || (n->nonpci?n->hardware!=&n->isa_hardware:n->hardware!=ndis_hardware_resources(n->host.image,&n->pci))) return 0;
+    if(n->nonpci) {
+        char instance[96];ksnprintf(instance,sizeof(instance),"%s\\%s",n->isa_id.device_id,n->isa_id.instance);
+        n->netif=netif_publish_external_isa(instance,n->pci.irq_line,&net_ndis,n,n->miniport.address,n->host.generation,n->miniport.carrier,fault);
+    } else n->netif=netif_publish_external(&n->pci,&net_ndis,n,n->miniport.address,n->host.generation,n->miniport.carrier,fault);
     if (n->netif) {
         n->netif->power_ready = power_ready;
         n->netif->power_suspend = power_suspend;

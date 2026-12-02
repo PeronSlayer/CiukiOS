@@ -33,7 +33,8 @@ int ndis_host_init(struct ndis_user_host *h,struct ntimage *image,uint32_t gener
 {
 #ifndef CIUKI_NDIS_HOST_MODEL
     if(!ndis_user_host_available() || !h || !h->admitted || !h->native || &h->native->host!=h ||
-       h->native->hardware!=ndis_hardware_resources(image,&h->native->pci)) return 0;
+       (h->native->nonpci?h->native->hardware!=&h->native->isa_hardware:
+        h->native->hardware!=ndis_hardware_resources(image,&h->native->pci))) return 0;
 #endif
     if(!h || h->state!=NDIS_HOST_NEW || !image || !image->loaded ||
        !image->platform.user_host || image->quarantined || !generation || !ops ||

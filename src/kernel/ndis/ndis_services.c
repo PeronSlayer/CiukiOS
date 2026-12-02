@@ -340,6 +340,23 @@ static int config_text(struct ndis_services *s,uint32_t address,struct config_te
 static int config_parameter(struct ndis_services *s,unsigned handle,const uint16_t *name,unsigned length,struct ndp_value_view *out)
 {
     struct config_view v;config_view_of(s,handle,&v);const char *path=s->configuration[handle].path,*rest;
+    if(s->isa && !path[0] && (s->configuration[handle].view==0 || s->configuration[handle].view==5)) {
+        uint32_t value=0;bool supplied=false;
+        if(config_equal("BusType",name,length,false) || config_equal("InterfaceType",name,length,false)) {
+            value=s->isa_pnp?14u:1u;supplied=true;
+        } else for(unsigned k=0;k<v.count && !supplied;k++) {
+            const struct ndp_manifest *m=v.m[k];
+            for(unsigned i=0;m && i<m->parameter_count;i++) {
+                struct ndp_value_view p;
+                if(!ndp_value_at(m,i,&p) || !ciuki_ndis_ansi_compare(p.name,"resc",0) || p.bytes!=4 ||
+                   !ciuki_ndis_ansi_compare(p.key,"adapter/NDI\\params",1)) continue;
+                if(config_equal(p.key+19,name,length,false)) supplied=ndis_cm_resc_value(s->isa,pe_u32(p.data),0,&value)!=0;
+            }
+        }
+        if(supplied) {
+            pe_put32(s->isa_value,value);*out=(struct ndp_value_view){"adapter/","",NDP_DWORD,4,s->isa_value};return 1;
+        }
+    }
     /* fx-ndis round 20: values the driver wrote (NdisWriteConfiguration)
      * replace the installed ones, as a registry value does. */
     struct ndp_value_view w;
@@ -661,11 +678,20 @@ static uint32_t device_property(struct ndis_services *s,const uint32_t *a)
     if(!s->resources_raw && !s->child_resources) {
         /* Round 26: one builder for the function's pair (pnp_resources.c),
          * shared with the bus driver's START. */
-        uint8_t partial[128],raw_list[160],translated_list[160];uint32_t bytes=0;
-        unsigned n=s->ops.resources(s->ops.context,partial,sizeof(partial));
-        if(n<8 || n>sizeof(partial) || (n-8)%16 ||
-           !ndis_pnp_function_lists(partial,n,s->bus_number,raw_list,translated_list,sizeof(raw_list),&bytes))
-            return fault(s,"ndis-resource-list");
+        uint8_t partial[8+NDIS_CM_ASSIGNED*16],raw_list[20+NDIS_CM_ASSIGNED*16],translated_list[20+NDIS_CM_ASSIGNED*16];uint32_t bytes=0;
+        if(s->isa) {
+            if(!ndis_cm_resource_list(s->isa,raw_list,sizeof(raw_list),&bytes)) return fault(s,"ndis-resource-list");
+            memcpy(translated_list,raw_list,bytes);
+            for(unsigned i=0;i<s->isa->count;i++) if(translated_list[20+i*16]==2) {
+                uint8_t *d=translated_list+20+i*16;pe_put32(d+8,0x30u+pe_u32(d+4));
+                pe_put32(d+4,27u-pe_u32(d+4));
+            }
+        } else {
+            unsigned n=s->ops.resources(s->ops.context,partial,sizeof(partial));
+            if(n<8 || n>sizeof(partial) || (n-8)%16 ||
+               !ndis_pnp_function_lists(partial,n,s->bus_number,raw_list,translated_list,sizeof(raw_list),&bytes))
+                return fault(s,"ndis-resource-list");
+        }
         uint32_t raw=pool_alloc(s,bytes),translated=pool_alloc(s,bytes);
         if(!raw || !translated || !wr(s,raw,raw_list,bytes)) return fault(s,"ndis-device-property-pool");
         if(!wr(s,translated,translated_list,bytes)) return NDIS_FAILURE;

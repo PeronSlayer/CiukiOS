@@ -263,6 +263,8 @@ MAP = {
         # handles are bound to the opening process (EBADF for any other) and closed at its exit.
         'CIUKI_SYS_NDIS_DEVICE': ('administrator or SYSTEM (as call 106); handles bound to the opening process',
                                   'tests/host/ndis/r31_control_device.inc::r31_ioctl(k,8,buffered,in,2,out,2,&io)==-EBADF'),
+        'CIUKI_SYS_ISA_DEVICE': ('any live process; copied read-only CM inventory',
+                               'tests/host/ndis/isa_syscall_test.c::main'),
     },
     'call101': {
         'CIUKI_SECURITY_QUERY_SELF': (ANY, CRED + '::security_args(1)'),

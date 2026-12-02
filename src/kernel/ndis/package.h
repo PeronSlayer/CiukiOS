@@ -959,6 +959,9 @@ struct pci_func;
 int ndis_package_admit(const char *path, const uint8_t hash[32], const struct pci_func *, const uint8_t qualified_seal[32]);
 /* Installed catalogue, with no native takeover. *out: the manifest in a
  * kernel record of its own length (NDP v9), freed with ndis_package_release. */
+/* -1 if a precedes b in installed INF enumeration, +1 if b precedes a;
+ * 0 on an unavailable/changing catalogue. */
+int ndis_package_compare_order(const struct ndp_manifest *a,const struct ndp_manifest *b);
 int ndis_package_find(const struct pci_func *,struct ndp_manifest **out,char path[240]);
 /* fx-ndis round 26: the installed package of one kind for the function
  * (ndis_package_find: NDP_KIND_MINIPORT). Two packages of the kind for one

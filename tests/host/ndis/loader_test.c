@@ -349,7 +349,7 @@ static uint8_t *chain_file(const char *const *modules,unsigned count,uint32_t *b
     put(at(0x2100),0x2140);put(at(0x2120),0x2140);strcpy((char *)raw+at(0x2142),"Anything");
     uint8_t *copy=malloc(sizeof(raw));assert(copy);memcpy(copy,raw,sizeof(raw));*bytes=sizeof(raw);return copy;
 }
-struct plan_files { const char *name[10]; uint8_t *file[10]; uint32_t bytes[10]; unsigned count,fetches; };
+struct plan_files { const char *name[NDIS_HOST_MODULES+2]; uint8_t *file[NDIS_HOST_MODULES+2]; uint32_t bytes[NDIS_HOST_MODULES+2]; unsigned count,fetches; };
 static int plan_fetch(void *ctx,const char *module,const void **file,uint32_t *bytes) {
     struct plan_files *f=ctx;f->fetches++;
     for(unsigned i=0;i<f->count;i++) if(!strcmp(f->name[i],module)) { *file=f->file[i];*bytes=f->bytes[i];return 1; }
@@ -440,13 +440,14 @@ static void modules(void) {
       const char *const folder[]={"..\\X.SYS"};plan_add(&files,"F.SYS",folder,1);
       assert(!ndis_module_plan("f.sys",files.file[2],files.bytes[2],plan_fetch,&files,&plan,&why) && !strcmp(why,"module-name"));
       plan_free(&files); }
-    { static const char *const names[]={"M0.SYS","M1.SYS","M2.SYS","M3.SYS","M4.SYS","M5.SYS","M6.SYS","M7.SYS","M8.SYS"};
-      for(unsigned i=0;i<9;i++) plan_add(&files,names[i],i<8?&names[i+1]:0,i<8);
+    { char text[NDIS_HOST_MODULES+1][16];const char *names[NDIS_HOST_MODULES+1];
+      for(unsigned i=0;i<=NDIS_HOST_MODULES;i++) { snprintf(text[i],sizeof(text[i]),"M%u.SYS",i);names[i]=text[i]; }
+      for(unsigned i=0;i<=NDIS_HOST_MODULES;i++) plan_add(&files,names[i],i<NDIS_HOST_MODULES?&names[i+1]:0,i<NDIS_HOST_MODULES);
       const char *const root[]={"M1.SYS"};plan_add(&files,"R.SYS",root,1);
       assert(!ndis_module_plan("m0.sys",files.file[0],files.bytes[0],plan_fetch,&files,&plan,&why) && !strcmp(why,"module-limit"));
-      /* Seven export drivers (the set's eight slots less the root) fit. */
-      assert(ndis_module_plan("m1.sys",files.file[2],files.bytes[2],plan_fetch,&files,&plan,&why) && plan.count==6 &&
-             !strcmp(plan.name[0],"M8.SYS") && !strcmp(plan.name[5],"M3.SYS"));
+      /* The capacity boundary follows the host's supported image count. */
+      assert(ndis_module_plan("m1.sys",files.file[2],files.bytes[2],plan_fetch,&files,&plan,&why) && plan.count==NDIS_HOST_MODULES-2 &&
+             !strcmp(plan.name[0],names[NDIS_HOST_MODULES]) && !strcmp(plan.name[NDIS_HOST_MODULES-3],"M3.SYS"));
       files.bytes[3]=64;
       assert(!ndis_module_plan("m1.sys",files.file[2],files.bytes[2],plan_fetch,&files,&plan,&why) && !strcmp(why,"module-malformed") &&
              !strcmp(plan.failed,"M3.SYS"));

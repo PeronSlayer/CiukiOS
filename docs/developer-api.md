@@ -1606,6 +1606,12 @@ next free number on `main` and on the package line wt/beta-img53L.
 
 ```c
 CIUKI_SYS_NDIS_DEVICE = 108,
+```
+
+Non-PCI Configuration Manager inventory; ebx=record, ecx=size.
+
+```c
+CIUKI_SYS_ISA_DEVICE = 109,
 };
 ```
 
@@ -2653,6 +2659,41 @@ char reason[48];
 out: the KM10.8 reason
 
 ```c
+};
+```
+
+fx-ndis round 34: call 109, read-only non-PCI device and resource query.
+Initialize version, size and index; total is the candidate count, index
+>= total returns an empty row. Identity includes the enumerator instance;
+resource ends are exclusive. Device Manager's compact row is in device,
+and resources[] preserves the complete CM assignment beyond its eight
+summary slots. No firmware access or device activation during a query.
+
+```c
+#define CIUKI_ISA_DEVICE_VERSION 1u
+#define CIUKI_ISA_DEVICE_RESOURCES 24u
+#define CIUKI_ISA_DEVICE_ALLOCATED 1u
+#define CIUKI_ISA_DEVICE_RUNNING 2u
+#define CIUKI_ISA_DEVICE_BASE 0x80000u
+#define CIUKI_ISA_ORIGIN_PNP 1u
+#define CIUKI_ISA_ORIGIN_ACPI 2u
+#define CIUKI_ISA_ORIGIN_BIOS 3u
+#define CIUKI_ISA_ORIGIN_ROOT 4u
+struct ciuki_isa_device {
+    uint32_t version;
+    uint32_t size;
+    uint32_t index;
+    uint32_t total;
+    uint32_t origin;
+    uint32_t problem;
+    uint32_t resource_count;
+    uint32_t flags;
+    char device_id[64];
+    char instance[24];
+    char hardware_ids[200];
+    char compatible_ids[200];
+    struct ciuki_device_record device;
+    struct ciuki_device_resource resources[CIUKI_ISA_DEVICE_RESOURCES];
 };
 ```
 
@@ -14409,6 +14450,14 @@ IOCTL), or -1 with errno.
 
 ```c
 int ciuki_ndis_device(struct ciuki_ndis_device *request);
+```
+
+Call 109: read-only Configuration Manager inventory of non-PCI devices.
+Set version=CIUKI_ISA_DEVICE_VERSION, size=sizeof(*record), index=0;
+increment index until index >= total. 0, or -1 with errno.
+
+```c
+int ciuki_isa_device(struct ciuki_isa_device *record);
 ```
 
 Call 106: a driver control request (administrators and SYSTEM). Set

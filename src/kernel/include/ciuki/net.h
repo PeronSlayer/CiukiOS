@@ -165,6 +165,10 @@ struct netif *net_get(unsigned);
 struct netif *netif_publish_external(const struct pci_func *,const struct netif_driver *,
                                       void *context,const uint8_t mac[6],gen_t,bool carrier,
                                       void (*fault)(struct netif *,const char *));
+/* Non-PCI external owner, keyed by its enumerator's stable instance path. */
+struct netif *netif_publish_external_isa(const char *instance,unsigned irq,const struct netif_driver *,
+                                        void *context,const uint8_t mac[6],gen_t,bool carrier,
+                                        void (*fault)(struct netif *,const char *));
 /* fx-11: the net-input worker sleeps until an interrupt, a transmit, a
  * shutdown or a deadline. One pass returns the milliseconds to wait before
  * the next one: 0 = a frame was received; NET_WORKER_IDLE_MS when every

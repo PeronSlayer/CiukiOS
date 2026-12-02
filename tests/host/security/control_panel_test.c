@@ -255,6 +255,10 @@ int ciuki_time_zone(struct ciuki_time_zone *zone,uint32_t op)
 { (void)zone; (void)op; errno=ENOSYS; return -1; }
 int ciuki_devices(struct ciuki_devices_info *record)
 { (void)record; errno=ENOSYS; return -1; }
+int ciuki_device_children(struct ciuki_device_children *record)
+{ (void)record; errno=ENOSYS; return -1; }
+int ciuki_device_children_page(struct ciuki_device_children_page *record)
+{ (void)record; errno=ENOSYS; return -1; }
 int ciuki_display_monitor(struct ciuki_monitor_info *record)
 { (void)record; errno=ENOSYS; return -1; }
 int ciuki_display_query(struct ciuki_display_info *record)

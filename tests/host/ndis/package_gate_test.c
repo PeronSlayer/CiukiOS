@@ -38,6 +38,9 @@ static int native_owned,fail_read,extra_manifest,allocations,tables,opens,tamper
 static bool native_match;
 static bool catalog_locked,catalog_pending;
 static bool catalog_has_lock;
+static const char *catalog_names[3];
+static unsigned catalog_count,catalog_at;
+static bool catalog_find_fail,catalog_changes;
 bool net_native_preferred(const struct pci_func *p) { assert(p==&pci);return native_match; }
 static int allocation_fail_after=-1;
 static const unsigned char binary[]="synthetic native binary",inf[]="synthetic INF";
@@ -62,6 +65,19 @@ void vfs_table_destroy(struct vfs_table *t)
     for(unsigned i=0;i<8;i++) if(handles[i].live && handles[i].table==t) {
         handles[i].live=0;opens--;
     }
+}
+int vfs_find_first(struct vfs_table *t,const char *pattern,uint8_t mask,struct vfs_find *f,struct fat_entry *out)
+{
+    (void)f;assert(t->vfs==&storage.vfs && pattern && (mask&FAT_ATTR_DIR));catalog_at=0;
+    if(!catalog_count) return -FS_ENOENT;
+    memset(out,0,sizeof(*out));out->attr=FAT_ATTR_DIR;strcpy(out->name,catalog_names[0]);return 0;
+}
+int vfs_find_next(struct vfs_table *t,struct vfs_find *f,struct fat_entry *out)
+{
+    (void)f;assert(t->vfs==&storage.vfs);
+    if(catalog_find_fail) return -FS_EIO;
+    if(++catalog_at>=catalog_count) { if(catalog_changes) catalog_pending=true;return -FS_ENOENT; }
+    memset(out,0,sizeof(*out));out->attr=FAT_ATTR_DIR;strcpy(out->name,catalog_names[catalog_at]);return 0;
 }
 int vfs_open(struct vfs_table *t,const char *path,unsigned flags,enum vfs_share share,uint8_t attr)
 {
@@ -111,6 +127,24 @@ int vfs_read(struct vfs_table *t,int fd,void *out,size_t cap,size_t *got)
 static const char *path="/System/drivers/synthetic-00-03-0/mini.sys";
 static int admit(const struct pci_func *p,const uint8_t *seal)
 { int r=ndis_package_admit(path,approved_hash,p,seal); assert(!opens && !tables && !allocations); return r; }
+static void round34_catalog_order(void)
+{
+    static struct ndp_manifest other;
+    strcpy(other.package,"bus-package");
+    catalog_names[0]=manifest->package;catalog_names[1]=other.package;catalog_count=2;
+    assert(ndis_package_compare_order(manifest,&other)==-1 && !opens && !tables && !allocations);
+    assert(ndis_package_compare_order(&other,manifest)==1 && !opens && !tables && !allocations);
+    catalog_names[0]=other.package;catalog_names[1]=manifest->package;
+    assert(ndis_package_compare_order(manifest,&other)==1);
+    catalog_count=1;assert(!ndis_package_compare_order(manifest,&other)); /* both candidates must still exist */
+    catalog_count=2;catalog_find_fail=true;assert(!ndis_package_compare_order(manifest,&other));catalog_find_fail=false;
+    catalog_locked=true;assert(!ndis_package_compare_order(manifest,&other));catalog_locked=false;
+    allocation_fail_after=0;assert(!ndis_package_compare_order(manifest,&other));allocation_fail_after=-1;
+    catalog_names[0]=manifest->package;catalog_count=1;catalog_changes=true;
+    assert(!ndis_package_compare_order(manifest,&other));catalog_changes=false;catalog_pending=false;
+    assert(!opens && !tables && !allocations);catalog_count=0;
+    puts("PASS round 34 INF enumeration ties: either class first; absent, changing, locked and unreadable catalogues refuse");
+}
 /* manifest: the header with the value Value=<value> and, with effect,
  * one declared global effect; sealed, served, ownership not bound. */
 static void rebuild(const char *value,int effect)
@@ -125,6 +159,10 @@ static void rebuild(const char *value,int effect)
     struct ndp_manifest *m=NULL;assert(!ndp_build_finish(&b,&header,&m));ndp_build_free(&b);
     ndp_seal(m);assert(ndp_manifest_valid(m));free(manifest);manifest=m;serve(m);
 }
+/* Round 34: this fixture's inventory contains PCI only. */
+#include "src/kernel/ndis/isa_kernel.h"
+unsigned ndis_isa_count(void) { return 0; }
+const struct ndis_isa_device *ndis_isa_get(unsigned i) { (void)i;return NULL; }
 int main(void)
 {
     storage.ready=true; native.pci=pci;
@@ -135,6 +173,7 @@ int main(void)
     strcpy(header.files[1].name,"synthetic.inf"); header.files[1].bytes=sizeof(inf); sha256(inf,sizeof(inf),header.files[1].hash);
     strcpy(header.hardware_id,"PCI\\VEN_1234&DEV_5678");
     rebuild("one",0); memcpy(approved_hash,manifest->files[0].hash,32); memcpy(approved_seal,manifest->seal,32);
+    round34_catalog_order();
     assert(admit(NULL,NULL)); assert(admit(&pci,approved_seal));
     catalog_locked=true;assert(!admit(&pci,approved_seal));catalog_locked=false;
     catalog_pending=true;assert(!admit(&pci,approved_seal));catalog_pending=false;

@@ -2579,8 +2579,8 @@ msgid "Restart Computer"
 msgstr "Riavvia il computer"
 
 #: apps/control/app.c
-msgid "This device cannot work properly until you restart your computer. (Code 14.)\n\nTo restart your computer now, click Restart Computer."
-msgstr "La periferica non può funzionare correttamente se non si riavvia il sistema (Codice 14.)\n\nPer riavviare il sistema adesso, fare clic su Riavvia il computer."
+msgid "Device Manager needs a restart to finish changing this driver (Code 14).\n\nChoose Restart Computer to restart now."
+msgstr "Gestione periferiche richiede un riavvio per completare la modifica del driver (Codice 14).\n\nScegliere Riavvia il computer per riavviare ora."
 
 #: apps/control/app.c
 #, c-format

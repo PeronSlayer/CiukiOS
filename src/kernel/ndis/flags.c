@@ -298,7 +298,7 @@ static uint32_t zero_padding(const struct pe_image *p,const struct pe_section *s
     return next;
 }
 /* Rule (a): a string a HIGHLOW relocation points at. UTF-16LE: two or more
- * printable characters, each followed by 00, then 00 00; ASCII: one or
+ * printable characters, each followed by 00, then 00 00; ASCII: two or
  * more printable bytes (20-7e, tab, CR, LF), then 00. At most
  * NDIS_CODE_STRING characters, inside one executable section, no
  * relocation operand inside. The flag opcodes 9c/9d/cf are not printable;
@@ -314,7 +314,9 @@ static uint32_t code_string(const struct pe_image *p,const struct pe_section *s,
     if(n>=2 && limit-at>=2*n+2 && !p->image[at+2*n] && !p->image[at+2*n+1]) return at+2*n+2;
     n=0;
     while(n<NDIS_CODE_STRING && limit-at>n && printable(p->image[at+n])) n++;
-    if(n && limit-at>n && !p->image[at+n]) return at+n+1;
+    /* Intel SDM Vol. 2, INS and ADD: 6d 00 is INSD followed by ADD
+     * bytes, so a one-byte printable run cannot establish string data. */
+    if(n>=2 && limit-at>n && !p->image[at+n]) return at+n+1;
     return 0;
 }
 static int code_strings(struct pe_image *p,struct ndis_flag_workspace *w)

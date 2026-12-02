@@ -6,6 +6,8 @@
 struct ndis_user_export;
 struct ndp_manifest;
 struct ndp_value_view;
+struct ndis_isa_identity;
+struct ndis_cm_assignment;
 /* 199 slots (177 functions; the second slots of memcpy, memmove and
  * RtlCompareMemory; slots 3, 101 and 114, which IofCompleteRequest,
  * IofCallDriver and IoCancelIrp left for their loops; eight callback loops
@@ -161,6 +163,8 @@ struct ndis_nt_services {
      * host's ZwOpenFile handles and the file-system device they lie on;
      * PnP notification registrations; error-log entries not yet written. */
     uint8_t pci_bus,pci_slot,pci_function;
+    const struct ndis_isa_identity *isa;
+    const struct ndis_cm_assignment *isa_resources;
     uint32_t file_type,fs_device;
     struct { uint32_t address,references,handle;bool live; } file_object[NDIS_NT_OBJECTS];
     /* fx-ndis round 32 (agent G): the key objects (CM_KEY_BODY) behind the
@@ -238,7 +242,7 @@ struct ndis_nt_services {
      * ("@<bus>:<dev>.<fn>/service/": the first member's own record,
      * native.h NDIS_CONFIG_PART_MEMBER, stored there as "service/<path>", the
      * keys that device's own host uses). Unused entries: parameters NULL. */
-#define NDIS_NT_MEMBER_SERVICES 3u
+#define NDIS_NT_MEMBER_SERVICES 7u
     struct { const struct ndp_manifest *parameters;char prefix[24]; } member_service[NDIS_NT_MEMBER_SERVICES];
     /* fx-ndis round 27: the bus child NDIS's FDO is attached to (set by the
      * bus host's AddDevice, cleared when NDIS leaves its stack), for

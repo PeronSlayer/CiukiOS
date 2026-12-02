@@ -40,6 +40,10 @@ int ciuki_device_children_page(struct ciuki_device_children_page *page);
  * NTSTATUS in status; STATUS_PENDING with request for a pended overlapped
  * IOCTL), or -1 with errno. */
 int ciuki_ndis_device(struct ciuki_ndis_device *request);
+/* Call 109: read-only Configuration Manager inventory of non-PCI devices.
+ * Set version=CIUKI_ISA_DEVICE_VERSION, size=sizeof(*record), index=0;
+ * increment index until index >= total. 0, or -1 with errno. */
+int ciuki_isa_device(struct ciuki_isa_device *record);
 /* Call 106: a driver control request (administrators and SYSTEM). Set
  * version=CIUKI_DRIVER_CONTROL_VERSION and size=sizeof(*control). Returns 0
  * when the request is DONE (or for QUERY/CANCEL), or -1 with errno; the

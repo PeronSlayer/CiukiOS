@@ -640,7 +640,7 @@ void ndp_adapter_guid(const struct ndp_device *d,char out[39])
     char id[64];size_t at=put_text(id,0,sizeof(id),"ciukios-netcfg:");
     at=put_hex(id,at,sizeof(id),d->bus,d->bus>255?3:2);   /* round 33: a non-PCI device's bus 0x100 kept whole */
     at=put_text(id,at,sizeof(id),":");at=put_hex(id,at,sizeof(id),d->slot,2);
-    at=put_text(id,at,sizeof(id),".");at=put_hex(id,at,sizeof(id),d->function,1);
+    at=put_text(id,at,sizeof(id),".");at=put_hex(id,at,sizeof(id),d->function,ndp_device_nonpci(d)?4:1);
     const uint32_t ids[4]={d->vendor,d->device,d->sub_vendor,d->sub_device};
     for(unsigned i=0;i<4;i++) { at=put_text(id,at,sizeof(id),":");at=put_hex(id,at,sizeof(id),ids[i],4); }
     netcfg_guid(id,out);

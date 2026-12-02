@@ -5,6 +5,7 @@
 #include "user_memory.h"
 #include "configuration.h"
 #include "binding.h"
+#include "isa_cm.h"
 struct ndis_upper;
 struct ndis_sysdma;
 enum ndis_service_operation {
@@ -80,6 +81,9 @@ struct ndis_service_ops {
 #define NDIS_ERROR_READING_FILE 0xc001001cu
 #define NDIS_ALREADY_MAPPED 0xc001001du
 struct ndis_services {
+    const struct ndis_cm_assignment *isa;
+    bool isa_pnp;
+    uint8_t isa_value[4];
     struct ndis_miniport *miniport;
     struct ndis_service_ops ops;
     uint32_t veneer_base;

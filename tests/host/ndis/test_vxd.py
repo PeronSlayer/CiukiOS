@@ -13,7 +13,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 OUT = ROOT/'build/host/ndis'
-WIN98SE = Path(os.environ.get('CIUKI_WIN98SE_VXDS', ROOT/'build/codex/r33/f/win98se'))
+WIN98SE = Path(os.environ.get('CIUKI_WIN98SE_VXDS', ROOT/'build/win98se/vxd'))
 # The Windows 98 SE NIC VxDs: every .vxd/.386 an adapter INF of the media
 # names in DeviceVxDs with DevLoader *ndis (protocols, clients and services
 # excluded).
@@ -61,6 +61,11 @@ class VxdTests(unittest.TestCase):
         if 'CIUKI_VXD_PACK_LOG' in env:
             self.assertIn('PASS round 33 driver pack VxDs', result.stdout)
         print(result.stdout.strip())
+
+    def test_original_windows98_vxds(self):
+        if not WIN98SE.is_dir() or not any(WIN98SE.glob('*.vxd')):
+            self.skipTest('Windows 98 SE VxDs absent from build/win98se/vxd; extract the owner media there or set CIUKI_WIN98SE_VXDS')
+        self.build_run('undefined', 'vxd-original')
 
     def test_le_vxd_address_undefined_leak(self):
         self.build_run('address,undefined', 'vxd-asan')

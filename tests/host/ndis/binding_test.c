@@ -222,8 +222,21 @@ static void fresh(void)
     medium_array=scratch(8);wr32(medium_array,5);wr32(medium_array+4,0);   /* 802.5 first: the adapter's 802.3 is index 1 */
     virtual_name=wide("\\Device\\{VIRT-1}");device_context_area=scratch(16);
 }
+static void round34_eight_member_capacity(void)
+{
+    fresh();
+    for(unsigned i=0;i<9;i++) {
+        char name[80];snprintf(name,sizeof(name),"\\Device\\{TEAM-%u}",i);
+        assert(ndis_bind_adapter_add(&e,i,name,0,0x2000000u+i*0x10000u,0x77+i));
+        assert(ndis_bind_adapter_running(&e,i,true));
+    }
+    /* Eight physical ports plus the virtual team adapter coexist. */
+    for(unsigned i=0;i<9;i++) assert(e.adapter[i].live && e.adapter[i].running);
+    puts("PASS round 34 eight physical team ports plus the virtual adapter");
+}
 int main(void)
 {
+    round34_eight_member_capacity();
     static const uint8_t frame[60]={1,2,3,4,5,6,7,8,9,10,11,12,0x08,0x00,0x45,0,0,46};
     /* ---- registration checks ---- */
     fresh();

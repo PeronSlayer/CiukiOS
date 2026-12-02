@@ -506,3 +506,11 @@ miniports; the Windows 98 SE CD's 41 adapter VxDs are NDIS 3.0 full MAC drivers,
 pack's non-PCI network INFs (`UIU/netX500.inf`, Cisco Aironet ISA `ISAPNP\AWL*`; `Driver/D/A0500/IRDASMC.INF`,
 `*SMCF010`) parse and their LogConfig sections allocate; they wait for the non-PCI host (the install design's
 "Round 33: the non-PCI device path").
+
+
+Round 34: the native host now accepts CM assignments and non-PCI identities,
+with PIC/8237 fencing instead of PCI command writes. This is host-model and
+compile evidence only. `smcirda.sys` still needs the Infrared-class install
+and IrDA-medium runtime path; the existing Ethernet path is not a substitute.
+Windows 98 SE adapter VxDs still need the separate NDIS 3.0 full-MAC engine.
+No hardware family ledger row changes from this structural work.

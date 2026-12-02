@@ -984,6 +984,28 @@ static void test_external_publication(void)
     reset_netifs();device_count=0;worker=0;initialized=false;
     puts("PASS external netif publication, private RX copy, EAGAIN, netctl state, stop and quarantine ownership");
 }
+/* Round 34: identical zero PCI fields do not collapse two ISA instances. */
+static void test_external_isa_publication(void)
+{
+    reset_netifs();device_count=0;initialized=true;shutting_down=false;net_sleeping=false;
+    worker=(struct task *)(uintptr_t)1;g_boot.flags=0;host_flags=0x200;external_stop_result=0;
+    struct netif_driver driver=net_e100;driver.name="ndis-isa-model";driver.stop=external_stop;
+    driver.receive_poll=external_rx;driver.transmit=external_tx;driver.link_state=external_link;driver.irq_enable=external_irq;
+    uint8_t mac[6]={2,0,0,0,0,1};unsigned context=1,writes=config_writes;
+    kmutex_init(&registration_mutex);
+    CHECK(!netif_publish_external_isa(NULL,11,&driver,&context,mac,1,true,external_fault));
+    CHECK(!netif_publish_external_isa("",11,&driver,&context,mac,1,true,external_fault));
+    struct netif *a=netif_publish_external_isa("ISAPNP\\XYZ0001\\00000001",11,&driver,&context,mac,1,true,external_fault);
+    CHECK(a && a->isa && a->external_owner && !a->pci.vendor && !a->pci.device && a->pci.irq_line==11 && net_count()==1);
+    CHECK(!netif_publish_external_isa("ISAPNP\\XYZ0001\\00000001",11,&driver,&context,mac,2,true,external_fault));
+    struct netif *b=netif_publish_external_isa("ISAPNP\\XYZ0001\\00000002",5,&driver,&context,mac,1,false,external_fault);
+    CHECK(b && b!=a && b->pci.irq_line==5 && b->link==NET_LINK_DOWN && net_count()==2 && config_writes==writes);
+    CHECK(!netif_stop(a) && !netif_stop(b) && config_writes==writes);
+    CHECK(netif_publish_external_isa("ISAPNP\\XYZ0001\\00000001",11,&driver,&context,mac,2,true,external_fault)==a);
+    CHECK(!netif_publish_external_isa("ROOT\\NET\\0001",16,&driver,&context,mac,1,true,external_fault));
+    reset_netifs();device_count=0;worker=0;initialized=false;
+    puts("PASS round 34 ISA netif instance identities, distinct adapters and stopped-slot reuse without PCI writes");
+}
 /* f6-06 x f1-110: the S5 barrier stops an NDIS-published netif through its
  * external owner: EAGAIN refuses the barrier, success is idempotent. */
 static void test_external_power_barrier(void)
@@ -1050,6 +1072,7 @@ int main(int argc, char **argv)
     }
     test_profile_admission(); test_power_sleep(); test_media_options();
     test_external_publication();
+    test_external_isa_publication();
     test_smi_budget();
     test_e100_irq();
     for (enum model_kind kind = M_RTL; kind <= M_NE; kind++) { test_paths(kind); test_faults(kind); test_admission(kind); }

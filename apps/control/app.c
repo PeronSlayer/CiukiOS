@@ -2913,17 +2913,15 @@ static void virtual_properties(struct cp_app *a, unsigned index)
 {
     if (index >= a->virtual_count) return;
     const struct cp_virtual_adapter *v = &a->virtual_adapters[index];
-    /* fx-ndis round 33 (agent A, lead decision 7): its intermediate driver
-     * waits for the restart Windows asks for: Windows 98's General page for
-     * CM_PROB_NEED_RESTART (code 14; sysdm.cpl string 919) with its Restart
-     * Computer button (string 2073). */
+    /* The driver waits for a restart (CM_PROB_NEED_RESTART, code 14).
+     * Round 34: original wording with the Windows Device Manager terms. */
     if (v->restart && a->host.restart) {
         char name[384], title[220];
         ciuki_ansi_label_utf8(v->name, sizeof(v->name), name, sizeof(name));
         snprintf(title, sizeof(title), _("%.180s Properties"), name);
         const char *const buttons[] = {_("Restart Computer"), _("Close")};
         du_message(a->ui, CP_PACK_NEED_RESTART, title,
-                   _("This device cannot work properly until you restart your computer. (Code 14.)\n\nTo restart your computer now, click Restart Computer."),
+                   _("Device Manager needs a restart to finish changing this driver (Code 14).\n\nChoose Restart Computer to restart now."),
                    DU_DLG_ICON_WARNING, buttons, 2, 1, 1);
         return;
     }

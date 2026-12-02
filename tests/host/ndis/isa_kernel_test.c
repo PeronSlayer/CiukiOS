@@ -145,6 +145,22 @@ int firmware_inventory_page(struct ciuki_firmware_page *p)
     r->resources[0]=(struct ciuki_firmware_resource){0,0,0x3f8,0x400};
     return 0;
 }
+static void round34_exclusive_irq(void)
+{
+    reg_count=0;
+    struct ndis_cm_requirements r;ndis_cm_requirements_init(&r);
+    const char *why=NULL;
+    assert(ndis_cm_config_begin(&r) && ndis_cm_config_line(&r,"IRQConfig","LS:5,7",&why));
+    assert(!ndis_isa_add_root("*XYZ0001",12,&r));
+    const struct ndis_isa_device *d=ndis_isa_find("ROOT\\NET\\0012");assert(d);
+    unsigned at=0;while(ndis_isa_get(at)!=d) at++;
+    other(RES_IRQ,5,6,true);
+    assert(!ndis_isa_allocate(at,NULL) && d->assignment.item[0].start==5 && (d->assignment.item[0].flags&NDIS_CM_IRQ_SHARE));
+    assert(!ndis_isa_allocate_exclusive(at,NULL) && d->assignment.item[0].start==7 && !(d->assignment.item[0].flags&NDIS_CM_IRQ_SHARE));
+    other(RES_IRQ,7,8,true);
+    assert(ndis_isa_allocate_exclusive(at,NULL)==-EBUSY && d->problem==NDIS_CM_PROB_NORMAL_CONFLICT);
+    puts("PASS round 34 exclusive ISA IRQ arbitration preserves another owner's shared line");
+}
 int main(void)
 {
     /* Two ISA PnP cards (the second leased by a native client), the
@@ -204,5 +220,6 @@ int main(void)
     assert(ndis_isa_claim(&three,"ndis-isa-2",&c)==-5 && quarantined==5);   /* an activation failed: all quarantined */
     printf("PASS round 33 non-PCI candidates, allocation and claims\n");
     packages_and_attempts();
+    round34_exclusive_irq();
     return 0;
 }

@@ -374,6 +374,27 @@ static uint32_t config_read(uint32_t buf,uint32_t handle,const char *text,uint32
     assert(config_status(buf)==status && rd(0,buf+4,&value,4));
     assert(status==NDIS_SUCCESS || value==0x12345678);return value;
 }
+static void round34_isa_configuration(void)
+{
+    mp_setup(false);
+    struct ndis_cm_assignment isa={.count=3,.item={
+        {.type=NDIS_CM_IO,.start=0x300,.length=32},
+        {.type=NDIS_CM_IRQ,.start=11,.length=1},
+        {.type=NDIS_CM_DMA,.start=3,.length=1}}};
+    ns.isa=&isa;
+    memset(&configuration,0,sizeof(configuration));configuration.version=7;ns.parameters=CONFIG;
+    configuration.parameter_count=1;
+    struct ndp_parameter *p=&configuration.parameters[0];
+    strcpy(p->key,"adapter/NDI\\params\\IoBase");strcpy(p->name,"resc");p->type=NDP_BINARY;p->bytes=4;p->data[0]=2;
+    uint32_t buf=ndis_nt_pool(&r,0,512,1);assert(buf);uint32_t handle=config_root(buf),v[3];
+    uint32_t at=config_read(buf,handle,"BusType",NDIS_SUCCESS);assert(rd(0,at,v,12) && !v[0] && v[1]==1);
+    ns.isa_pnp=true;at=config_read(buf,handle,"InterfaceType",NDIS_SUCCESS);assert(rd(0,at,v,12) && v[1]==14);
+    at=config_read(buf,handle,"IoBase",NDIS_SUCCESS);assert(rd(0,at,v,12) && !v[0] && v[1]==0x300);
+    config_read(buf,handle,"NoSuchResource",NDIS_FAILURE);
+    assert(!svc(NDIS_OP_NdisCloseConfiguration,&handle,1));ns.isa=NULL;ns.isa_pnp=false;
+    assert(ndis_nt_free(&r,buf));
+    puts("PASS round 34 ISA configuration: BusType, InterfaceType and resc use the assigned resources");
+}
 static void configuration_subkeys(void)
 {
     mp_setup(false);memset(&configuration,0,sizeof(configuration));configuration.version=7;ns.parameters=CONFIG;
@@ -1546,6 +1567,28 @@ static void round21_nt_services(void)
     assert(r21_property(r21_pdo,9,1024,data,&result)==0xc0000034u);                     /* no friendly name */
     assert(r21_property(r21_pdo,21,1024,data,&result)==0xc00000f0u);                    /* not provided */
     assert(r21_property(r21_fdo,1,1024,data,&result)==0xc0000010u && ndis_host_live(&h)); /* NDIS's FDO: no device node */
+    /* Round 34: the same PDO on ISA answers CM data without a PCI callback. */
+    struct ndis_isa_identity isa={.origin=NDIS_ISA_PNP,.device_id="ISAPNP\\AWL4800",
+        .hardware_ids="ISAPNP\\AWL4800\0*AWL4800\0",.compatible_ids="*PNP80D6\0"};
+    struct ndis_cm_assignment assigned={.count=2,.item={{.type=NDIS_CM_IO,.start=0x300,.length=32},
+                                                        {.type=NDIS_CM_IRQ,.start=11,.length=1}}};
+    services.isa=&isa;services.isa_resources=&assigned;services.pci=NULL;
+    assert(!r21_property(r21_pdo,1,1024,data,&result) && r21_wide_is(data,"ISAPNP\\AWL4800"));
+    assert(!r21_property(r21_pdo,2,1024,data,&result) && r21_wide_is(data,"*PNP80D6"));
+    assert(!r21_property(r21_pdo,3,1024,data,&result) && result==52 && pe_u32(data+4)==1 && pe_u32(data+16)==2);
+    assert(r21_property(r21_pdo,4,1024,data,&result)==0xc00000bbu);
+    assert(!r21_property(r21_pdo,12,1024,data,&result) && result==16 && pe_u32(data)==0xe676f854u);
+    assert(!r21_property(r21_pdo,13,1024,data,&result) && pe_u32(data)==1);
+    assert(!r21_property(r21_pdo,15,1024,data,&result) && r21_wide_is(data,"ISAPNP"));
+    assert(r21_property(r21_pdo,16,1024,data,&result)==0xc0000034u); /* no fabricated PCI address */
+    isa.origin=NDIS_ISA_ROOT;strcpy(isa.device_id,"ROOT\\NET\\0000");
+    assert(!r21_property(r21_pdo,13,1024,data,&result) && pe_u32(data)==1);
+    assert(!r21_property(r21_pdo,15,1024,data,&result) && r21_wide_is(data,"ROOT"));
+    isa.origin=NDIS_ISA_ACPI;strcpy(isa.device_id,"ACPI\\SMCF010");
+    assert(!r21_property(r21_pdo,12,1024,data,&result) && pe_u32(data)==0xb091a08au);
+    assert(!r21_property(r21_pdo,13,1024,data,&result) && pe_u32(data)==13);
+    assert(!r21_property(r21_pdo,3,1024,data,&result) && pe_u32(data+4)==0);
+    services.isa=NULL;services.isa_resources=NULL;services.pci=irp_pci;
     /* The error log: a packet of the requested size for a device or driver object; written to the log and freed. */
     uint32_t log[2]={r21_pdo,0x30};uint32_t packet=(uint32_t)nt_op(OP_ERRLOG_ALLOC,log,2);
     uint8_t p[0x30]={0};p[0]=0x0e;pe_put32(p+0xc,0xc0040001u);pe_put32(p+0x10,7);pe_put32(p+0x14,0xc0000001u);
@@ -2374,6 +2417,14 @@ static void round23_bus(unsigned *faults)
     assert(wr(0,g,guid2,16));services.pnp_instance=r24_pnp;ri[3]=again;assert(nt_op(R23_REGISTER_IF,ri,4)==0);
     assert(rd(0,again,&link2,8) && r23_wide_at(link2.buffer,
         "\\??\\PCI#VEN_10EC&DEV_8139&SUBSYS_813910EC&REV_10#4&90bbf7c0&00F0#{04030201-0605-0807-090a-0b0c0d0e0f10}"));
+    struct ndis_isa_identity isa={.origin=NDIS_ISA_PNP,.device_id="ISAPNP\\AWL4800",.instance="12345678"};
+    services.isa=&isa;services.pci=NULL;ri[3]=again;
+    assert(nt_op(R23_REGISTER_IF,ri,4)==0 && rd(0,again,&link2,8) && r23_wide_at(link2.buffer,
+        "\\??\\ISAPNP#AWL4800#12345678#{04030201-0605-0807-090a-0b0c0d0e0f10}"));
+    isa.origin=NDIS_ISA_ROOT;strcpy(isa.device_id,"ROOT\\NET\\0003");strcpy(isa.instance,"0003");
+    assert(nt_op(R23_REGISTER_IF,ri,4)==0 && rd(0,again,&link2,8) && r23_wide_at(link2.buffer,
+        "\\??\\ROOT#NET#0003#{04030201-0605-0807-090a-0b0c0d0e0f10}"));
+    services.isa=NULL;services.pci=irp_pci;
     r24_pnp_fail=true;assert(nt_op(R23_REGISTER_IF,ri,4)==0xc000009au);r24_pnp_fail=false;
     services.pnp_instance=0;assert(wr(0,g,guid,16));
     ri[0]=fdo;assert(nt_op(R23_REGISTER_IF,ri,4)==0xc0000010u);
@@ -3586,7 +3637,7 @@ int main(void)
     round32_system_dma();
     round33b_deferred_module();                                          /* fx-ndis round 33 (agent B) */
     legacy_registration();
-    functional_admission();power_sleep_test(); census_resolution();refusal_paths();instance_names();configuration_values();configuration_subkeys();configuration_writes();irp_services();round21_nt_services();round22_nt_services();round23_nt_services();attribute_services();registry_services();shared_async();contiguous_services();wmi_services();per_packet_info();protocol_configuration();round30_component_views();round31_services();configuration_network_address();configuration_faults();original_package_services();list_time_work_services();file_and_packet_stack_services();shared_memory_growth();round19_services();
+    functional_admission();power_sleep_test(); census_resolution();refusal_paths();instance_names();configuration_values();round34_isa_configuration();configuration_subkeys();configuration_writes();irp_services();round21_nt_services();round22_nt_services();round23_nt_services();attribute_services();registry_services();shared_async();contiguous_services();wmi_services();per_packet_info();protocol_configuration();round30_component_views();round31_services();configuration_network_address();configuration_faults();original_package_services();list_time_work_services();file_and_packet_stack_services();shared_memory_growth();round19_services();
     mp_setup(false);uint8_t frame[60]={0};frame[12]=8;uint32_t token;
     assert(ndis_channel_send(&channel,frame,14,&token)==1);send_status=NDIS_RESOURCES;tick();assert(mp.tx_blocked && completed==0);
     uint32_t token2;assert(ndis_channel_send(&channel,frame,60,&token2)==1);tick();assert(mp.tx_consumed==1);
