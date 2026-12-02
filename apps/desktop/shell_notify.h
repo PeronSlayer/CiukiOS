@@ -362,8 +362,12 @@ static void nv_dispatch(struct desktop *d)
 }
 static int nv_fullscreen(const struct desktop *d)
 { return d->sh.lowres.memory.fullscreen || d->v3_lease_state; }
-static int nv_idle(const struct desktop *d)
-{ return d->last_input_ns && d->now_ns>d->last_input_ns && d->now_ns-d->last_input_ns>=NC_IDLE_NS; }
+/* upd13c (owner 2026-12-02 12:55: "le notifiche telegram o altro rimangono sempre, non spariscono dopo un po', e questa
+ * cosa è fastidiosa"): a notification's time runs whether or not the desktop saw input. The balloon rule that stopped it
+ * after 30 s without input (Shell_NotifyIcon NIF_INFO: "the system does not count this time toward the timeout")
+ * kept panels up while the owner read without touching the mouse and during every full-screen game, whose input never
+ * reaches the desktop. The pointer over a panel still holds it (nc_paused); critical ones still stay until closed. */
+static int nv_idle(const struct desktop *d) { (void)d; return 0; }
 /* A panel that moved since it was last damaged repaints its old and new
  * boxes (entry and exit animations, stack shifts); nothing else is touched.
  * Called after every change of the stack. */

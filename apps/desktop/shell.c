@@ -1188,7 +1188,8 @@ static void build(struct desktop *d, struct sh_menu *m, int kind)
             if (!strcmp(label,_("My Documents"))) item_text(m,C_("menu:documents","&My Documents"),"user-home",SH_ACT_ICON_OPEN,1,0);
             else item(m,label,"user-home",SH_ACT_ICON_OPEN,1,0);
         }
-        item_text(m, C_("menu:documents","&Clear Recent Documents"), NULL, SH_ACT_CLEAR_RECENT, 0, d->sh.cfg.recent_count ? 0 : SH_ITEM_DISABLED);
+        /* upd13c: every Start menu entry has its icon (the self-test's menu census found this one without). */
+        item_text(m, C_("menu:documents","&Clear Recent Documents"), "edit-clear", SH_ACT_CLEAR_RECENT, 0, d->sh.cfg.recent_count ? 0 : SH_ITEM_DISABLED);
         break;
     case SH_MENU_SETTINGS: {
         unsigned off = program_index(d, "control") < 0 ? SH_ITEM_DISABLED : 0;
@@ -6817,6 +6818,12 @@ static int programs_entry(const struct desktop *d, int row)
     for (unsigned k=0;k<d->v3_link_count;k++) if (!d->v3_links[k].desktop && row--==0) return (int)k;
     return -1;
 }
+/* upd13c: an AutoPlay action the medium offers (the dialog lists only these, one under the other). */
+static int autoplay_listed(const struct desk_autoplay *a,int k)
+{
+    if (a->content.cd_audio) return k==AP_MUSIC || k==AP_NOTHING;
+    return !((k==AP_MUSIC && !a->content.music[0]) || (k==AP_PICTURES && !a->content.picture[0]) || (k==AP_RUN && !a->content.inf.open[0]));
+}
 static void programs_open_selected(struct desktop *d)
 {
     int k=programs_entry(d,d->sh.programs_selected);
@@ -6884,10 +6891,11 @@ void desk_internal_paint(struct desktop *d, int index, struct desk_box content, 
         du_icon_blit(&c,content.x+12,content.y+12,medium ? medium : desk_shell_icon(a->active.flags & CIUKI_MEDIA_OPTICAL ? "media-optical" : "drive-removable-media",32),32,DU_ICON_NORMAL);
         bold(&c,content.x+56,content.y+12,title,SH_INK);
         du_text(&c,content.x+56,content.y+32,_("What do you want CiukiOS to do?"),SH_INK);
-        for (int k=0;k<AP_CHOICES;k++) {
-            if (a->content.cd_audio ? (k!=AP_MUSIC && k!=AP_NOTHING) :
-                ((k==AP_MUSIC && !a->content.music[0]) || (k==AP_PICTURES && !a->content.picture[0]) || (k==AP_RUN && !a->content.inf.open[0]))) continue;
-            struct du_rect row={content.x+12,content.y+58+k*24,content.w-24,23};
+        for (int k=0,n=0;k<AP_CHOICES;k++) {
+            if (!autoplay_listed(a,k)) continue;
+            /* upd13c: the listed actions one under the other, as Windows XP's AutoPlay lists only what the medium
+             * offers (a data CD left an empty row where Play music would be). */
+            struct du_rect row={content.x+12,content.y+58+(n++)*24,content.w-24,23};
             if (a->selected==k) du_fill(&c,row,SH_HOT);
             char label[100];
             du_text(&c,row.x+8,row.y+4,desk_autoplay_label(d,k,label,sizeof(label)),desk_autoplay_enabled(d,k) ? (a->selected==k ? SH_HOT_INK : SH_INK) : DU_GRAY);
@@ -7076,8 +7084,9 @@ int desk_internal_click(struct desktop *d, int index, int32_t x, int32_t y)
     case DESK_INTERNAL_TRANSFER_PROMPT: desk_folder_prompt_click(d,x,y); return 1;
     case DESK_INTERNAL_AUTOPLAY: {
         struct desk_autoplay *a=&d->sh.autoplay;
-        int row=(y-content.y-58)/24;
-        if (y>=content.y+58 && y<content.y+178 && row<AP_CHOICES && desk_autoplay_enabled(d,row)) a->selected=row;
+        int row=(y-content.y-58)/24, action=-1;
+        for (int k=0,n=0;k<AP_CHOICES && action<0;k++) if (autoplay_listed(a,k) && n++==row) action=k;
+        if (y>=content.y+58 && y<content.y+178 && action>=0 && desk_autoplay_enabled(d,action)) a->selected=action;
         if (y>=content.y+182 && y<content.y+206 && a->active.id[0]) a->always=!a->always;
         if (desk_contains(button_box(content,0,2),x,y)) a->want_commit=1;
         else if (desk_contains(button_box(content,1,2),x,y)) desk_request_close(d,index);

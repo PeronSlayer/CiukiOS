@@ -183,7 +183,7 @@ int aw_select_model(struct aw_wizard *w, int index)
 }
 const char *aw_title(enum aw_page p)
 {
-    static const char *const t[] = { N_("Add New Hardware Wizard"), N_("Do you want Windows to search for your new hardware?"),
+    static const char *const t[] = { N_("Add New Hardware Wizard"), N_("Do you want CiukiOS to search for your new hardware?"),
         N_("Searching for new hardware"), N_("New hardware found"), N_("No new hardware found"), N_("Hardware types"), N_("Select the manufacturer and model"),
         N_("Finish"), N_("Done") };
     return p <= AW_DONE ? _(t[p]) : "";

@@ -1125,6 +1125,18 @@ static void arcade_caps(const char *s, char *out, size_t size)
     }
     out[n] = 0;
 }
+/* The width of the title in spaced capitals (no ellipsis). */
+static int arcade_title_width(int font, const char *title, int spacing)
+{
+    char caps[512]; arcade_caps(title, caps, sizeof caps);
+    int total = 0;
+    for (const char *c = caps; *c;) {
+        size_t used; int a = desk_text_cluster_advance(font, c, &used);
+        if (!used) break;
+        total += a + (total ? spacing : 0); c += used;
+    }
+    return total;
+}
 /* Spaced capitals in `width`, an ellipsis when they do not fit. */
 static void arcade_title(struct desk_paint *p, int font, int x, int baseline, const char *title, int width, int spacing, uint32_t ink)
 {
@@ -1185,17 +1197,32 @@ static void paint_frame(struct desk_paint *p, int x, int y, int w, int h, const 
     desk_paint_fill(&f.p, x + 1, y + T - 1, w - 2, 1, outline);   /* the line under the caption */
     int has_icon = s->icon != NULL, tx = has_icon ? x + 28 : x + 8;
     if (has_icon) desk_paint_icon(&f.p, x + 6, y + (T - 16) / 2, s->icon, 16);
-    int bw = T * 8 / 3, sx = right - 3 - bw, stripes = !k.contrast && sx - 8 - tx >= 40;
+    /* The title: the skin's SemiBold UI face in capitals; a title font set on the Appearance page as chosen. */
+    int font = t->font_title == DESK_FONT_TITLE ? DESK_FONT_BOLD : t->font_title;
+    int bw = T * 8 / 3, sx = right - 3 - bw, spacing = (T + 12) / 24;
+    int stripes = !k.contrast && sx - 8 - tx >= 40;
+    /* upd13c (trial machine self-test, Minesweeper "MINESWEEP..."): the window's name comes before the decoration,
+     * as Windows keeps the caption text and cuts it only when the caption has no room left. A title that does not
+     * fit beside the stripes is first set without the letter spacing, then the stripes give it their place, and
+     * only a title longer than the whole caption ends in an ellipsis. */
+    if (s->title && *s->title) {
+        int with = sx - 8 - tx, without = right - 6 - tx;
+        if (stripes && arcade_title_width(font, s->title, spacing) > with) {
+            if (arcade_title_width(font, s->title, 0) <= with) spacing = 0;
+            else {
+                stripes = 0;
+                if (arcade_title_width(font, s->title, spacing) > without) spacing = 0;
+            }
+        } else if (!stripes && arcade_title_width(font, s->title, spacing) > without) spacing = 0;
+    }
     if (stripes) {
         struct desk_paint band = sub(&f.p, sx, y + 1, bw, T - 2);
         arcade_stripes(&band, sx, y + 1, bw, T - 2, active, k.light);
     }
-    /* The title: the skin's SemiBold UI face in capitals; a title font set on the Appearance page as chosen. */
-    int font = t->font_title == DESK_FONT_TITLE ? DESK_FONT_BOLD : t->font_title;
     int baseline = y + (T - 1 + desk_font_cap(font)) / 2, end = stripes ? sx - 8 : right - 6;
     if (s->title && end > tx) {
         struct desk_paint tp = sub(&f.p, tx, y + 1, end - tx, T - 2);
-        arcade_title(&tp, font, tx, baseline, s->title, end - tx, (T + 12) / 24, k.ink);
+        arcade_title(&tp, font, tx, baseline, s->title, end - tx, spacing, k.ink);
     }
     for (int b = 0; b < 4; b++) {
         if (boxes[b][2] <= 0) continue;

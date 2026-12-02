@@ -85,8 +85,8 @@ static void np_configuration(struct cp_app *a)
     add(a,DU_BUTTON,CP_NP_PROPERTIES,240,220,110,24,_("Properties"))->disabled=!a->np_count;
     add(a,DU_LABEL,9181,24,256,180,18,_("Primary Network Logon:"));
     unsigned client=(a->np_record.head.installed&CIUKI_NETWORK_CLIENT)!=0;
-    a->np_logons[0]=(struct du_item){.text={client ? _("Client for Microsoft Networks") : _("Windows Logon")}};
-    a->np_logons[1]=(struct du_item){.text={_("Windows Logon")}};
+    a->np_logons[0]=(struct du_item){.text={client ? _("Client for Microsoft Networks") : _("CiukiOS Logon")}};
+    a->np_logons[1]=(struct du_item){.text={_("CiukiOS Logon")}};
     w=add(a,DU_COMBO,CP_NP_PRIMARY,210,252,322,26,"");
     du_combo_set(w,a->np_logons,client ? 2 : 1,client && a->np_record.primary_logon==CIUKI_NETWORK_LOGON_WINDOWS ? 1 : 0);
     if(a->host.sharing_open)add(a,DU_BUTTON,CP_NP_SHARING,24,286,180,24,_("File and Print Sharing..."));

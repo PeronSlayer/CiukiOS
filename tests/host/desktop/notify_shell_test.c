@@ -205,16 +205,15 @@ int main(int argc, char **argv)
     puts("PASS stacking: four panels 8 px apart, newest on top, two queued then shown after the timeout");
     clear_all();
 
-    /* Idle: the timeout does not run while the user is away. */
+    /* upd13c (owner 2026-12-02): the timeout runs without input too (no input for a minute: the panel still goes). */
     d.last_input_ns=d.now_ns; desk_shell_notify(&d,"Idle","Waiting for the user.",DU_DLG_ICON_INFO,SH_NOTIFY_DETAILS);
-    settle(); tick(40000*MS); tick(60000*MS); assert(panels(b)==1);
-    d.last_input_ns=d.now_ns; tick(1*MS); tick(8100*MS); settle(); assert(!panels(b));
+    settle(); tick(40000*MS); tick(60000*MS); settle(); assert(!panels(b));
     d.last_input_ns=0;
     /* Critical stays until dismissed (owner-approved N1); the close cross dismisses it. */
     desk_shell_notify_system(&d,SH_NOTIFY_POWER,NC_CRITICAL,"Battery critical","Save your work now.",NULL,NULL);
     settle(); tick(3600000*MS); settle(); assert(panels(b)==1);
     pointer(b[0].x+b[0].w-13,b[0].y+12); press(1); press(0); settle(); assert(!panels(b));
-    puts("PASS timeouts: no countdown while idle; critical persists until its close cross");
+    puts("PASS timeouts: the countdown runs without input (upd13c); critical persists until its close cross");
     clear_all();
 
     /* Native channel: actions and close reasons back to the sender. */

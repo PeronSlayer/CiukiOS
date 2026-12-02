@@ -3054,11 +3054,13 @@ static void build(struct cp_app *a)
         w->anchors = DU_ANCHOR_GROW_X | DU_ANCHOR_GROW_Y;
         /* upd13b: the Accessibility Wizard has only its own Back, Next and Cancel at the bottom, as a Windows 98
          * wizard (the sheet's Control Panel, OK, Cancel and Apply were drawn under it, upd13 self-test). */
-        if (!(a->page == CP_ACCESS && a->ac_view == AC_V_WIZARD))
+        /* upd13c: the Add New Hardware Wizard likewise (the upd13b self-test showed its Back, Next and Cancel above
+         * the sheet's Control Panel and Close). */
+        if (!(a->page == CP_ACCESS && a->ac_view == AC_V_WIZARD) && a->page != CP_ADDHW)
             fit(add(a, DU_BUTTON, C_BACK, 12, CP_HEIGHT - 34, 110, 24, _("Control Panel")))->anchors = DU_ANCHOR_BOTTOM;
     }
-    if (a->page == CP_ACCESS && a->ac_view == AC_V_WIZARD) {
-        /* the wizard's own buttons (access.inc ac_build_wizard) */
+    if ((a->page == CP_ACCESS && a->ac_view == AC_V_WIZARD) || a->page == CP_ADDHW) {
+        /* the wizard's own buttons (access.inc ac_build_wizard, hardware.inc aw_build) */
     } else if (cp_display_page(a->page) || a->preferences) {
         property_commands(a,CP_APPLY);
     } else if (a->page != CP_HOME) add(a, DU_BUTTON, C_CLOSE, CP_WIDTH - 88, CP_HEIGHT - 34, 80, 24, _("Close"))->anchors = DU_ANCHOR_RIGHT | DU_ANCHOR_BOTTOM;
@@ -3502,7 +3504,11 @@ static void build(struct cp_app *a)
             disks+=a->devices.devices[k].class_id==CIUKI_DEVICE_DISK;
             optical+=a->devices.devices[k].class_id==CIUKI_DEVICE_CDROM;
         }
-        char storage[128]; snprintf(storage,sizeof(storage),_("Storage: %u disks, %u optical drives. Remembered media choices:"),disks,optical);
+        /* upd13c: "1 disk, 1 optical drive", as the counts read (the trial machine showed "1 disks"). */
+        char disk_text[48],optical_text[48],storage[160];
+        snprintf(disk_text,sizeof(disk_text),P_("%u disk","%u disks",disks),disks);
+        snprintf(optical_text,sizeof(optical_text),P_("%u optical drive","%u optical drives",optical),optical);
+        snprintf(storage,sizeof(storage),_("Storage: %s, %s. Remembered media choices:"),disk_text,optical_text);
         add(a,DU_LABEL,949,24,48,508,16,a->devices_ok ? storage : _("Storage inventory unavailable. Remembered media choices:"));
         for (unsigned i=0;i<a->autoplay_count;i++) {
             struct ap_preference *p=&a->autoplay[i];

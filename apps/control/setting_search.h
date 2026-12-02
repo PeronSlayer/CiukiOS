@@ -142,9 +142,9 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_ACCESS, "Tracking: | Rilevamento:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "Turn StickyKeys off if two keys are pressed at once | Disattiva Tasti permanenti se si premono due tasti insieme"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "Turn off accessibility features after idle for: | Disattiva le opzioni dopo un'inattività di:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ACCESS, "Use FilterKeys if you want Windows to ignore brief or repeated keystrokes, or slow the repeat rate. | Usare Filtro tasti per ignorare le battiture brevi o ripetute oppure per rallentare la velocità di ripetizione."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ACCESS, "Use FilterKeys if you want CiukiOS to ignore brief or repeated keystrokes, or slow the repeat rate. | Usare Filtro tasti per ignorare le battiture brevi o ripetute oppure per rallentare la velocità di ripetizione."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "Use FilterKeys | Usa Filtro tasti"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ACCESS, "Use High Contrast if you want Windows to use colors and fonts designed for easy reading. | Usare Contrasto elevato per utilizzare colori e caratteri progettati per facilitare la lettura."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ACCESS, "Use High Contrast if you want CiukiOS to use colors and fonts designed for easy reading. | Usare Contrasto elevato per utilizzare colori e caratteri progettati per facilitare la lettura."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "Use High Contrast scheme | Usa combinazione a contrasto elevato"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "Use High Contrast | Usa Contrasto elevato"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "Use Magnifier | Usa Magnifier"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -153,7 +153,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_ACCESS, "Use MouseKeys | Usa Controllo puntatore"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "Use ShowSounds if you want programs to display captions for the speech and sounds they make. The desktop shows a caption for its own alert sounds. | Usare Mostra suoni per far visualizzare ai programmi i sottotitoli del parlato e dei suoni che emettono. Il desktop mostra una didascalia per i propri suoni di avviso."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "Use ShowSounds | Usa Mostra suoni"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ACCESS, "Use SoundSentry if you want Windows to use visual warnings when your system makes a sound. | Usare Segnali visivi per visualizzare un avviso quando il sistema emette un suono."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ACCESS, "Use SoundSentry if you want CiukiOS to use visual warnings when your system makes a sound. | Usare Segnali visivi per visualizzare un avviso quando il sistema emette un suono."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "Use SoundSentry | Usa Segnali visivi"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "Use StickyKeys if you want to use Shift, Ctrl, or Alt by pressing one key at a time. | Usare Tasti permanenti per utilizzare MAIUSC, CTRL o ALT premendo un tasto alla volta."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "Use StickyKeys | Usa Tasti permanenti"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -233,6 +233,8 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_ADDHW, "When you click Next, the system looks for devices that have no working driver. This can take a moment. | Quando si fa clic su Avanti, il sistema cerca le periferiche prive di un driver funzionante. L'operazione può richiedere qualche istante."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "Yes (Recommended) | Sì (consigliato)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "You can still choose the hardware from a list. Click Next to see the hardware types. | È comunque possibile scegliere l'hardware da un elenco. Fare clic su Avanti per visualizzare i tipi di hardware."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_AUTOPLAY, "%u disk | %u disco"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_AUTOPLAY, "%u optical drive | %u unità ottica"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_AUTOPLAY, "Action | Azione"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_AUTOPLAY, "Ask every time | Chiedi ogni volta"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_AUTOPLAY, "Device | Periferica"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -245,7 +247,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_AUTOPLAY, "Select an action in AutoPlay to remember a new choice. | Selezionare un'azione in Esecuzione automatica per memorizzare una nuova scelta."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_AUTOPLAY, "Storage and removable devices | Archiviazione e periferiche rimovibili"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_AUTOPLAY, "Storage inventory unavailable. Remembered media choices: | Inventario dell'archiviazione non disponibile. Scelte memorizzate per i supporti:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_AUTOPLAY, "Storage: %u disks, %u optical drives. Remembered media choices: | Archiviazione: dischi %u, unità ottiche %u. Scelte memorizzate per i supporti:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_AUTOPLAY, "Storage: %s, %s. Remembered media choices: | Archiviazione: %s, %s. Scelte memorizzate per i supporti:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_AUTOPLAY, "The registry could not be read. | Impossibile leggere il Registro di configurazione."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_AUTOPLAY, "View pictures | Visualizza immagini"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "%s %s of %s %02u:%02u | %s %s di %s %02u:%02u"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -1250,8 +1252,8 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_INTERNET, "Underline links: | Sottolinea collegamenti:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Unvisited links: | Collegamenti non visitati:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Use Blank | Pagina vuota"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_INTERNET, "Use CiukiOS colors | Usa colori di CiukiOS"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Use Default | Pagina predefinita"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_INTERNET, "Use Windows colors | Usa colori di Windows"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Use default gateway | Usa gateway predefinito"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Use hover color | Usa colore di selezione"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Use language tags such as it-IT, en-US or fr, separated by commas. | Usare codici di lingua come it-IT, en-US o fr, separati da virgole."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -1598,6 +1600,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_NETWORK, "Change Password | Cambia password"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Choose Apply before refreshing network settings, or Cancel to discard changes. | Scegliere Applica prima di aggiornare i dati o Annulla per ignorare le modifiche."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Choose Apply before selecting another adapter, or Cancel to discard changes. | Scegliere Applica prima di cambiare scheda o Annulla per ignorare le modifiche."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_NETWORK, "CiukiOS Logon | Accesso a CiukiOS"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Click Apply to save the network configuration. | Fare clic su Applica per salvare la configurazione di rete."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Click the network components that will communicate using this protocol. | Selezionare i componenti di rete che comunicheranno tramite questo protocollo."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Click the protocols that this adapter will use: | Selezionare i protocolli che verranno utilizzati da questa scheda:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -1737,7 +1740,6 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_NETWORK, "User name: | Nome utente:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "WINS Configuration | Configurazione WINS"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "WINS Configuration... | Configurazione WINS..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_NETWORK, "Windows Logon | Accesso a Windows"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Windows NT domain: | Dominio Windows NT:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Workgroup: | Gruppo di lavoro:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "You must be an administrator to change clients, bindings or WINS. | Per modificare client, binding o WINS è necessario essere amministratori."}, /* l10n-ignore: bilingual index from marked source text; never displayed */

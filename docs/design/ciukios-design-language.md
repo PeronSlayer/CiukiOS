@@ -187,7 +187,11 @@ theme.c `paint_arcade`; not changed by applications):
 - The 16 px window icon at x + 6, then the title in capitals (ASCII and
   Latin-1 letters) in Inter 12 SemiBold (`font_bold`) with 1 px letter spacing, ellipsised
   before the stripe block. A title font changed on the Appearance page is used
-  as chosen.
+  as chosen. The window's name comes before the decoration (upd13c, the trial
+  machine's Minesweeper showed "MINESWEEP..."): a title that does not fit beside
+  the stripes is set without the letter spacing; if it still does not fit, the
+  stripe block is left out and the title takes its place; only a title longer
+  than the whole caption is ellipsised.
 - The stripe block: four diagonal stripes leaning right (the CSS gradient
   `linear-gradient(115deg, transparent 18%, tan 18-34%, amber 34-50%, coral
   50-66%, teal 66-82%, transparent)`), T × 8/3 wide (64 px at 24 px), 6 px

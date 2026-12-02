@@ -172,7 +172,7 @@ msgid "Use &FilterKeys"
 msgstr "Usa &Filtro tasti"
 
 #: apps/control/access.inc
-msgid "Use FilterKeys if you want Windows to ignore brief or repeated keystrokes, or slow the repeat rate."
+msgid "Use FilterKeys if you want CiukiOS to ignore brief or repeated keystrokes, or slow the repeat rate."
 msgstr "Usare Filtro tasti per ignorare le battiture brevi o ripetute oppure per rallentare la velocità di ripetizione."
 
 #: apps/control/access.inc
@@ -204,7 +204,7 @@ msgid "Use Sound&Sentry"
 msgstr "Usa Segnali &visivi"
 
 #: apps/control/access.inc
-msgid "Use SoundSentry if you want Windows to use visual warnings when your system makes a sound."
+msgid "Use SoundSentry if you want CiukiOS to use visual warnings when your system makes a sound."
 msgstr "Usare Segnali visivi per visualizzare un avviso quando il sistema emette un suono."
 
 #: apps/control/access.inc
@@ -228,7 +228,7 @@ msgid "Use &High Contrast"
 msgstr "Usa &Contrasto elevato"
 
 #: apps/control/access.inc
-msgid "Use High Contrast if you want Windows to use colors and fonts designed for easy reading."
+msgid "Use High Contrast if you want CiukiOS to use colors and fonts designed for easy reading."
 msgstr "Usare Contrasto elevato per utilizzare colori e caratteri progettati per facilitare la lettura."
 
 #: apps/control/access.inc
@@ -3540,8 +3540,22 @@ msgstr "Nessuna azione"
 
 #: apps/control/app.c
 #, c-format
-msgid "Storage: %u disks, %u optical drives. Remembered media choices:"
-msgstr "Archiviazione: dischi %u, unità ottiche %u. Scelte memorizzate per i supporti:"
+msgid "Storage: %s, %s. Remembered media choices:"
+msgstr "Archiviazione: %s, %s. Scelte memorizzate per i supporti:"
+
+#: apps/control/app.c
+#, c-format
+msgid "%u disk"
+msgid_plural "%u disks"
+msgstr[0] "%u disco"
+msgstr[1] "%u dischi"
+
+#: apps/control/app.c
+#, c-format
+msgid "%u optical drive"
+msgid_plural "%u optical drives"
+msgstr[0] "%u unità ottica"
+msgstr[1] "%u unità ottiche"
 
 #: apps/control/app.c
 msgid "Storage inventory unavailable. Remembered media choices:"
@@ -6802,8 +6816,8 @@ msgid "Colors used for pages that do not specify their own."
 msgstr "Colori usati per le pagine che non specificano i propri."
 
 #: apps/control/internet.inc
-msgid "Use &Windows colors"
-msgstr "Usa colori di &Windows"
+msgid "Use &CiukiOS colors"
+msgstr "Usa colori di &CiukiOS"
 
 #: apps/control/internet.inc
 msgid "Use &hover color"
@@ -8264,8 +8278,8 @@ msgid "Primary Network Logon:"
 msgstr "Accesso primario alla rete:"
 
 #: apps/control/network_admin.inc
-msgid "Windows Logon"
-msgstr "Accesso a Windows"
+msgid "CiukiOS Logon"
+msgstr "Accesso a CiukiOS"
 
 #: apps/control/network_admin.inc
 msgid "WINS Configuration..."

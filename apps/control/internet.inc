@@ -116,7 +116,7 @@ static void internet_colors_open(struct cp_app *a)
     du_form_dialog(a->ui,I_D_COLORS,_("Colors"),_("Colors used for pages that do not specify their own."),420,330,buttons,2,1);
     a->ui->dialog.accept=internet_colors_accept;a->ui->dialog.accept_ctx=a;
     const struct cp_internet_options *o=&a->internet;
-    du_property_control(a->ui,4,DU_CHECKBOX,1840,(struct du_rect){16,40,380,22},_("Use &Windows colors"))->value=(int)o->windows_colors;
+    du_property_control(a->ui,4,DU_CHECKBOX,1840,(struct du_rect){16,40,380,22},_("Use &CiukiOS colors"))->value=(int)o->windows_colors;
     du_property_control(a->ui,5,DU_CHECKBOX,1841,(struct du_rect){16,194,380,22},_("Use &hover color"))->value=(int)o->use_hover;
     const char *labels[]={_("&Text:"),_("&Background:"),_("&Visited links:"),_("&Unvisited links:"),_("Hover:")};
     unsigned values[]={o->text_color,o->background_color,o->visited_color,o->link_color,o->hover_color};

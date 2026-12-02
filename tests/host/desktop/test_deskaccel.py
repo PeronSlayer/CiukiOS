@@ -110,12 +110,28 @@ class DeskAccelTests(unittest.TestCase):
             for record in ("engine-recover op=batch record=0 error=22 frame=refused action=reset",
                            "engine-recover op=copy record=0 error=16 frame=refused action=cpu-frame",
                            "engine-recover op=batch record=0 error=16 frame=completed action=cpu",
-                           "engine-recover op=batch record=0 error=11 frame=refused action=cpu-frame"):
+                           "engine-recover op=batch record=0 error=11 frame=refused action=reset"):
                 self.assertIn(record, result.stderr)
             # fx-gldemo2 merge: a claim held when the frames begin (ebusy-claim-held)
             # is met with CPU frames and no refusal: its record, not an engine-recover.
             self.assertRegex(result.stderr, r"\[desktop\] engine-busy window_ms=\d+ runs=\d+ cpu_frames=[1-9]\d* refusals=0 ")
             self.assertNotIn("error=9 ", result.stderr)
+
+    def test_cached_rows_refused(self):
+        """upd13c (owner 2026-12-02 10:53, trial machine boot 106): after a 3D
+        game only the batches that copy from the cached rows are refused
+        (EAGAIN) and every other frame is served; the first refusal learns
+        the caches again, the drag goes on with the engine."""
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="deskaccel-cachedrows-", dir=parent) as folder:
+            binary = self.build(folder, "deskaccel_test.c", ("-fno-builtin-memcmp", "-Wl,--wrap=memcmp"))
+            result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=600,
+                                    env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0", "DESKACCEL_ONLY": "cachedrows"})
+            print(result.stdout, end="")
+            self.assertEqual(result.returncode, 0, result.stdout[-4000:] + result.stderr[-4000:])
+            self.assertIn("PASS upd13c cached rows refused", result.stdout)
+            self.assertIn("engine-recover op=batch record=0 error=11 frame=refused action=reset", result.stderr)
 
     def test_anim3d(self):
         """fx-anim3d: maximised and 800x600 closes and minimises through the 3D

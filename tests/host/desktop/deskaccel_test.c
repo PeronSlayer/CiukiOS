@@ -330,6 +330,11 @@ static uint32_t batch_live_rows(void);   /* round 5 (below, with the 3D model) *
  * fx-gldemo2's kernel): the frame is a CPU frame before it draws
  * (compositor.c engine_busy_frame). */
 static int refuse_batches, refuse_engine, refuse_probe;
+/* upd13c (trial machine boot 106, after a 3D game): the driver refuses only the records that copy from the
+ * cached off-screen rows or into them (Savage owner.c command_target after savage2d_cache_transfer gave the rows back: no
+ * proof yet), and the executor's replay over the unmapped video target answers EAGAIN (batch.c); every other
+ * batch is served. Refused until the desktop learns its caches again (a reset: the re-upload proves them). */
+static int refuse_cached; static unsigned refuse_cached_resets;
 static uint64_t refused_calls;
 static int batch_service(int fd, const void *wire, uint32_t bytes, struct ciuki_batch_reply *reply)
 {
@@ -350,6 +355,14 @@ static int batch_service(int fd, const void *wire, uint32_t bytes, struct ciuki_
         b->targets[1].device.mapped=(uint8_t *)(video+768u*1024u);
     }
     assert(!display_batch_validate(b));
+    if (refuse_cached && d.engine_resets==refuse_cached_resets) {
+        for (unsigned i=0;i<b->header.record_count;i++) {
+            struct swdib_command c; display_batch_command(b,i,&c);
+            if (c.record->dst==2 || c.record->src==2) {   /* owner.c command_target: a video dst, or a COPY's video src */
+                free(b); refused_calls++; *reply=(struct ciuki_batch_reply){.size=64,.version=1,.error=-EAGAIN}; return -EAGAIN;
+            }
+        }
+    }
     int e=0; unsigned done=0;
     for (unsigned i=0;i<b->header.record_count;i++) {
         struct swdib_command c; display_batch_command(b,i,&c);
@@ -3245,7 +3258,7 @@ static void picfreeze_refused(void)
      * repaints: its box goes to the screen by the CPU in the same frame.
      * 4: every batch answers EAGAIN, as the executor does for a record the
      * driver refuses natively over the unmapped video target (batch.c
-     * display_batch_execute): the third refusal in a row resets the caches. */
+     * display_batch_execute): the first refusal resets the caches (upd13c). */
     /* 5 (fx-gldemo2 merge): the claim already held when each frame began
      * (probe): OFFSCREEN says so, every frame is a CPU frame from the start,
      * no drawing request is refused and no frame fails (no engine-recover).
@@ -3284,7 +3297,7 @@ static void picfreeze_refused(void)
         assert(r.completed>r.frames/2 && r.worst_run<=1 && r.frames>=10);
         if (r.failed) assert(r.recovered_ns && r.recovered_ns-r.first_ns<=2u*REFRESH_NS+2000000ull && r.error==-cases[c].batches);
         if (cases[c].failed>=0) assert(cases[c].failed ? r.failed>=1 : !r.failed);   /* 3: the box went by the CPU in its own frame */
-        /* EINVAL, and EAGAIN by its third time: the watchdog's reset, at once;
+        /* EINVAL and EAGAIN (upd13c: at the first): the watchdog's reset, at once;
          * EBUSY: the engine is someone else's for now, nothing to reset. */
         assert(cases[c].resets ? d.engine_resets>=1 : !d.engine_resets);
 #else
@@ -3327,7 +3340,40 @@ static void picfreeze_refused(void)
     puts("BEFORE fx-picfreeze refused engine: every frame refused while the engine refuses, reported as the stale errno 9; a refused repaint stays refused after the engine serves again");
     return;
 #endif
-    puts("PASS fx-picfreeze refused engine: batches refused with EINVAL or EAGAIN, or the engine held by a 3D claim (EBUSY), cost at most one frame (none for a refused repaint batch), the next is a CPU frame equal to the scene, the record names the refusal (not errno 9), EINVAL and a third EAGAIN reset the engine state at once, the engine is used again after the quiet window; a claim already held when the frame begins (fx-gldemo2) costs no frame and no refusal");
+    puts("PASS fx-picfreeze refused engine: batches refused with EINVAL or EAGAIN, or the engine held by a 3D claim (EBUSY), cost at most one frame (none for a refused repaint batch), the next is a CPU frame equal to the scene, the record names the refusal (not errno 9), EINVAL and EAGAIN reset the engine state at once, the engine is used again after the quiet window; a claim already held when the frame begins (fx-gldemo2) costs no frame and no refusal");
+}
+/* upd13c (owner 2026-12-02 10:53 "il trascinamento delle finestre non è più fluido"; trial machine boot 106):
+ * after a 3D game the driver refused only the batches that copy from the cached rows (EAGAIN), every other
+ * frame was served, so the run of refusals never reached three in a row (engine_streak back to 0 at each
+ * served frame) and the caches were never learnt again: 25 refusals, every drag a CPU frame (1.2-1.7 MB of
+ * LFB stores a frame, 17-30 fps). An EAGAIN batch is a stale cache (batch.c: epoch, generation or a replay
+ * over the unmapped video target), never a moment's refusal: the caches are learnt again at the first one. */
+static void cached_rows_refused(void)
+{
+    batch_on=1; setup(1); desk_accel_flip_mode=1;
+    int win=window_new(10,20,640,480,40,DESK_TOPBAR+10,1);
+    int txt=window_new(11,21,180,200,826,DESK_TOPBAR+300,0);
+    uint32_t *tp=(uint32_t *)d.clients[txt].pixels;
+    idle(3000000000ull); check("cached setup");
+    refuse_cached=1; refuse_cached_resets=d.engine_resets; refused_calls=0;
+    uint64_t engine_px=k.engine_px;
+    struct refused_run r=refused_drag(win,txt,tp,1500000000ull,1);
+    refuse_cached=0;
+    printf("TABLE cached-rows-refused frames=%u failed=%u completed=%u worst_run=%u refused_calls=%llu recovered=%u resets=%u streak=%u engine_px=%llu\n",
+           r.frames,r.failed,r.completed,r.worst_run,(unsigned long long)refused_calls,d.engine_recovered,d.engine_resets,d.engine_streak,
+           (unsigned long long)(k.engine_px-engine_px));
+#ifndef PICFREEZE_BEFORE
+    /* The first refusal learns the caches again: one refusal, one reset, then the engine moves the window. */
+    /* Here every frame of the drag writes the cached rows, so the code before reached three refusals in a row
+     * (refused_calls=3); on the trial machine served frames came between them and it never did. */
+    assert(refused_calls==1 && d.engine_resets==refuse_cached_resets+1);
+    assert(r.completed>=r.frames-2 && k.engine_px>engine_px);
+    check("cached rows served again");
+    puts("PASS upd13c cached rows refused after a 3D game: the first EAGAIN batch learns the caches again (one reset), the drag goes on with the engine");
+#else
+    puts("BEFORE upd13c cached rows refused after a 3D game: EAGAIN batches interleaved with served frames never reset the caches");
+#endif
+    teardown(); batch_on=0;
 }
 int main(void)
 {
@@ -3345,6 +3391,7 @@ int main(void)
     model=(struct desk_accel_surface){video,1024,1024,4096,0,0,0,0};
     if (getenv("DESKACCEL_ONLY") && !strcmp(getenv("DESKACCEL_ONLY"),"t23")) { t23_profile(); free(video); return 0; }
     if (getenv("DESKACCEL_ONLY") && !strcmp(getenv("DESKACCEL_ONLY"),"picfreeze")) { picfreeze_refused(); free(video); return 0; }   /* fx-picfreeze round 3 */
+    if (getenv("DESKACCEL_ONLY") && !strcmp(getenv("DESKACCEL_ONLY"),"cachedrows")) { cached_rows_refused(); free(video); return 0; }   /* upd13c */
     if (getenv("DESKACCEL_ONLY") && !strcmp(getenv("DESKACCEL_ONLY"),"animhw")) {   /* fx-animhw: the calibrated rows alone */
         /* fx-animfluid round 4: DESKACCEL_WC=0 models the kernel before it
          * (off-screen WRITE as engine host data); default the round's kernel. */
@@ -3406,6 +3453,7 @@ int main(void)
     fallback_vblank();
     fallback_flip();
     picfreeze_refused();   /* fx-picfreeze round 3 */
+    cached_rows_refused();   /* upd13c */
     flip_text(0,0); flip_text(1,0); flip_text(0,1);
     puts("PASS fx-deskaccel flip text: MONO records on page 1 and page 0, INVERT/KEYED on page 0, no text upload, no front-page write; page 1 without native FILL left to the plain path");
     static const struct { unsigned w, h; const char *name; } sizes[]={{800,600,"drag-image-800x600"},{1000,640,"drag-image-1000x640"}};

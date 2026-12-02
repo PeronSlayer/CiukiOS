@@ -77,7 +77,7 @@ const struct term_usage_row term_system_usage[] = {
                     "PRINTERS -OFFLINE | -ONLINE -P printer   uses a printer offline or online\n"
                     "PRINTERS -Q [-P printer]          lists the print jobs\n"
                     "PRINTERS -Z | -M | -X | -R -J id  pauses, resumes, cancels or restarts a job\n")},
-    {"STARTUP", N_("Programs that start with Windows (System Configuration, Startup).\n\n"
+    {"STARTUP", N_("Programs that start with CiukiOS (System Configuration, Startup).\n\n"
                    "STARTUP [LIST]\nSTARTUP ENABLE | DISABLE name\n")},
     {"DISPLAY3D", N_("3D display settings read at the next start (%s).\n\n"
                      "DISPLAY3D [AGP=0|1] [PRESENT_OVERLAP=0|1] [SHADOW=AUTO|0|1]\n")},
@@ -575,12 +575,12 @@ static int cmd_startup(struct terminal *t, int n, char **a)
     int count = h->startup_list(h->ctx, e, TERM_STARTUP_MAX), r = 0;
     /* fx-sshchk: say what could not be read (an SSH session printed only
      * "startup: Broken pipe (error 32)"). */
-    if (count < 0) { term_printf(t, _("The programs that start with Windows could not be read: %s\n"), term_strerror(-count)); free(e); return 1; }
+    if (count < 0) { term_printf(t, _("The programs that start with CiukiOS could not be read: %s\n"), term_strerror(-count)); free(e); return 1; }
     if (list) {
         for (int i = 0; i < count; i++)
             term_printf(t, "%s %-24.24s %-18s %s\n", e[i].enabled ? "[x]" : "[ ]", e[i].name,
                         h->startup_source ? h->startup_source(h->ctx, e[i].source) : "", e[i].command);
-        if (!count) term_write(t, _("No program starts with Windows.\n"));
+        if (!count) term_write(t, _("No program starts with CiukiOS.\n"));
     } else {
         char name[TERM_STARTUP_NAME] = "";
         for (int i = 2; i < n; i++) { if (i > 2) strncat(name, " ", sizeof(name) - strlen(name) - 1); strncat(name, a[i], sizeof(name) - strlen(name) - 1); }
@@ -592,7 +592,7 @@ static int cmd_startup(struct terminal *t, int n, char **a)
             r = h->startup_enable(h->ctx, &e[i], enable);
         }
         if (!found) { term_printf(t, _("No startup program is named %s.\n"), name); r = 1; }
-        else if (!r) term_printf(t, enable ? _("%s will start with Windows.\n") : _("%s will not start with Windows.\n"), name);
+        else if (!r) term_printf(t, enable ? _("%s will start with CiukiOS.\n") : _("%s will not start with CiukiOS.\n"), name);
     }
     free(e);
     return r;

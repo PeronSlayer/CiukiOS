@@ -207,7 +207,7 @@ static int ac_wiz_event(struct cp_app *a, const struct du_event *e)
         if (!act) return 1;
         if (a->ac_wiz_page == WZ_FINISH) { a->ac_view = AC_V_MAIN; build(a); return 1; }
         a->ac_wiz_page = ac_wiz_step(a->ac_wiz_page, a->ac_wiz_options, 1); build(a); return 1;
-    case C_AC_WZ_BACK: if (act) { a->ac_wiz_page = ac_wiz_step(a->ac_wiz_page, a->ac_wiz_options, -1); build(a); } return 1;
+    case C_AC_WZ_BACK: if (act && a->ac_wiz_page) { a->ac_wiz_page = ac_wiz_step(a->ac_wiz_page, a->ac_wiz_options, -1); build(a); } return 1;
     case C_AC_WZ_CANCEL: if (act) ac_wiz_cancel(a); return 1;
     case C_AC_WZ_TEXT0: case C_AC_WZ_TEXT1: case C_AC_WZ_TEXT2:
         if (pick) { a->ac_wiz_text = e->id - C_AC_WZ_TEXT0; if (a->ac_wiz_font) ac_wiz_font_apply(a); } return 1;
@@ -336,7 +336,7 @@ static void ac_build_main(struct cp_app *a)
         fit(add(a, DU_BUTTON, C_AC_STICKY_SET, 436, 66, 88, 24, _("S&ettings...")));
         add(a, DU_GROUP, 2101, 20, 136, 516, 88, _("FilterKeys"));
         ac_check(a, C_AC_FILTER_ON, 32, 156, 360, _("Use &FilterKeys"), s->filter, ACC_ON);
-        ac_note(a, C_AC_NOTE1, 32, 178, 380, _("Use FilterKeys if you want Windows to ignore brief or repeated keystrokes, or slow the repeat rate."));
+        ac_note(a, C_AC_NOTE1, 32, 178, 380, _("Use FilterKeys if you want CiukiOS to ignore brief or repeated keystrokes, or slow the repeat rate."));
         fit(add(a, DU_BUTTON, C_AC_FILTER_SET, 436, 162, 88, 24, _("Se&ttings...")));
         add(a, DU_GROUP, 2102, 20, 232, 516, 88, _("ToggleKeys"));
         ac_check(a, C_AC_TOGGLE_ON, 32, 252, 360, _("Use &ToggleKeys"), s->toggle, ACC_ON);
@@ -346,7 +346,7 @@ static void ac_build_main(struct cp_app *a)
     case AC_SOUND:
         add(a, DU_GROUP, 2100, 20, 40, 516, 100, _("SoundSentry"));
         ac_check(a, C_AC_SENTRY_ON, 32, 60, 360, _("Use Sound&Sentry"), s->sentry, ACC_ON);
-        ac_note(a, C_AC_NOTE0, 32, 84, 390, _("Use SoundSentry if you want Windows to use visual warnings when your system makes a sound."));
+        ac_note(a, C_AC_NOTE0, 32, 84, 390, _("Use SoundSentry if you want CiukiOS to use visual warnings when your system makes a sound."));
         fit(add(a, DU_BUTTON, C_AC_SENTRY_SET, 436, 66, 88, 24, _("S&ettings...")));
         add(a, DU_GROUP, 2101, 20, 150, 516, 100, _("ShowSounds"));
         ac_check(a, C_AC_SHOW_ON, 32, 170, 400, _("Use S&howSounds"), s->show_sounds ? ACC_ON : 0, ACC_ON);
@@ -356,7 +356,7 @@ static void ac_build_main(struct cp_app *a)
     case AC_DISPLAY:
         add(a, DU_GROUP, 2100, 20, 40, 516, 76, _("High Contrast"));
         ac_check(a, C_AC_HC_ON, 32, 58, 380, _("Use &High Contrast"), s->contrast, ACC_ON);
-        ac_note(a, C_AC_NOTE0, 32, 80, 390, _("Use High Contrast if you want Windows to use colors and fonts designed for easy reading."));
+        ac_note(a, C_AC_NOTE0, 32, 80, 390, _("Use High Contrast if you want CiukiOS to use colors and fonts designed for easy reading."));
         fit(add(a, DU_BUTTON, C_AC_HC_SET, 436, 62, 88, 24, _("Se&ttings...")));
         add(a, DU_GROUP, 2101, 20, 124, 516, 116, _("Mouse pointer"));
         for (unsigned k = 0; k < ACC_POINTERS; k++) a->ac_items[k] = (struct du_item){.text = {acc_pointer_names[k]}, .selected = k == s->pointer};
@@ -478,7 +478,11 @@ static void ac_build_wizard(struct cp_app *a)
     }
     }
     /* upd13b: on the window's command row (app.c leaves it to the wizard), Back and Next together, Cancel apart. */
-    if (a->ac_wiz_page) fit(add(a, DU_BUTTON, C_AC_WZ_BACK, CP_WIDTH - 278, CP_HEIGHT - 34, 84, 24, _("< &Back")))->anchors = DU_ANCHOR_RIGHT | DU_ANCHOR_BOTTOM;
+    /* upd13c: on the first page Back is there, unavailable, as in every Windows 98 wizard. */
+    {
+        struct du_widget *back = fit(add(a, DU_BUTTON, C_AC_WZ_BACK, CP_WIDTH - 278, CP_HEIGHT - 34, 84, 24, _("< &Back")));
+        back->anchors = DU_ANCHOR_RIGHT | DU_ANCHOR_BOTTOM; back->disabled = !a->ac_wiz_page;
+    }
     struct du_widget *next = add(a, DU_BUTTON, C_AC_WZ_NEXT, CP_WIDTH - 194, CP_HEIGHT - 34, 84, 24,
                                  a->ac_wiz_page == WZ_FINISH ? _("Finish") : _("&Next >"));
     next->def = 1; next->anchors = DU_ANCHOR_RIGHT | DU_ANCHOR_BOTTOM;

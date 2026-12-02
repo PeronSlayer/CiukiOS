@@ -8052,13 +8052,22 @@ static void engine_recover(struct desktop *d, int result, uint64_t now)
 {
     int error=d->engine_error ? d->engine_error : EIO;
     if (d->engine_streak<16) d->engine_streak++;
-    /* EAGAIN three times in a row is not a moment's refusal: a batch whose
-     * span copy reads cached rows the driver no longer takes natively ends
-     * in the executor's replay over the unmapped video target, EAGAIN, every
-     * time (batch.c display_batch_execute; Savage owner.c command_target):
-     * the caches are learnt again as for a hard error. EBUSY (another
-     * process's 3D claim) and EINTR never are. */
-    int hard=!accel_retry(-error) || (error==EAGAIN && d->engine_streak>=3);
+    /* EAGAIN is never a moment's refusal: the kernel answers it for a stale
+     * cache epoch or display generation (fbdev.c batch_begin, the COPY and
+     * WRITE requests) and for a record the driver no longer takes natively
+     * over the cached rows, whose replay meets the unmapped video target
+     * (batch.c display_batch_execute; Savage owner.c command_target after
+     * savage2d_cache_transfer gave the rows back from a 3D owner). The caches
+     * are learnt again at the first one, as for a hard error: the re-upload
+     * through CIUKI_ACCEL_WRITE proves the rows again (fbdev.c verify_writes),
+     * as X.Org's EXA swaps its off-screen pixmaps back in after the frame
+     * buffer is given back (xorg-server exa/exa_offscreen.c
+     * ExaOffscreenSwapIn, exa.c exaEnableDisableFBAccess). upd13c: waiting
+     * for three in a row never ended on the trial machine (boot 106, after
+     * Half-Life): served frames came between the refusals, engine_streak went
+     * back to 0 each time and every drag stayed a CPU frame. EBUSY (another
+     * process's 3D claim) and EINTR are a moment's refusal. */
+    int hard=!accel_retry(-error) || error==EAGAIN;
     uint64_t quiet=DESK_ENGINE_QUIET_NS<<(d->engine_streak-1);
     if (quiet>DESK_ENGINE_QUIET_MAX_NS) quiet=DESK_ENGINE_QUIET_MAX_NS;
     d->restore_cpu_frame=1;   /* the next frame, whatever the clock says */

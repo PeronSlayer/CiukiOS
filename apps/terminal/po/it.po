@@ -408,8 +408,8 @@ msgid "Printers: printers, default printer and print queues.\n\nPRINTERS [-L]   
 msgstr "Stampanti: stampanti, stampante predefinita e code di stampa.\n\nPRINTERS [-L]                     elenca le stampanti\nPRINTERS -G                       mostra la stampante predefinita\nPRINTERS -T -P stampante          imposta la stampante predefinita\nPRINTERS -Z | -M | -X -P stampante  sospende, riprende o svuota una stampante\nPRINTERS -OFFLINE | -ONLINE -P stampante   usa una stampante non in linea o in linea\nPRINTERS -Q [-P stampante]        elenca le stampe\nPRINTERS -Z | -M | -X | -R -J id  sospende, riprende, annulla o riavvia una stampa\n"
 
 #: apps/terminal/admin_system.c
-msgid "Programs that start with Windows (System Configuration, Startup).\n\nSTARTUP [LIST]\nSTARTUP ENABLE | DISABLE name\n"
-msgstr "Programmi avviati con Windows (Configurazione di sistema, Avvio).\n\nSTARTUP [LIST]\nSTARTUP ENABLE | DISABLE nome\n"
+msgid "Programs that start with CiukiOS (System Configuration, Startup).\n\nSTARTUP [LIST]\nSTARTUP ENABLE | DISABLE name\n"
+msgstr "Programmi avviati con CiukiOS (Configurazione di sistema, Avvio).\n\nSTARTUP [LIST]\nSTARTUP ENABLE | DISABLE nome\n"
 
 #: apps/terminal/admin_system.c
 #, c-format
@@ -684,12 +684,12 @@ msgstr "%s viene usata in linea.\n"
 
 #: apps/terminal/admin_system.c
 #, c-format
-msgid "The programs that start with Windows could not be read: %s\n"
-msgstr "Impossibile leggere i programmi avviati con Windows: %s\n"
+msgid "The programs that start with CiukiOS could not be read: %s\n"
+msgstr "Impossibile leggere i programmi avviati con CiukiOS: %s\n"
 
 #: apps/terminal/admin_system.c
-msgid "No program starts with Windows.\n"
-msgstr "Nessun programma viene avviato con Windows.\n"
+msgid "No program starts with CiukiOS.\n"
+msgstr "Nessun programma viene avviato con CiukiOS.\n"
 
 #: apps/terminal/admin_system.c
 #, c-format
@@ -698,13 +698,13 @@ msgstr "Nessun programma di avvio si chiama %s.\n"
 
 #: apps/terminal/admin_system.c
 #, c-format
-msgid "%s will start with Windows.\n"
-msgstr "%s verrà avviato con Windows.\n"
+msgid "%s will start with CiukiOS.\n"
+msgstr "%s verrà avviato con CiukiOS.\n"
 
 #: apps/terminal/admin_system.c
 #, c-format
-msgid "%s will not start with Windows.\n"
-msgstr "%s non verrà avviato con Windows.\n"
+msgid "%s will not start with CiukiOS.\n"
+msgstr "%s non verrà avviato con CiukiOS.\n"
 
 #: apps/terminal/admin_system.c
 #, c-format
@@ -1036,8 +1036,8 @@ msgid "Lists, removes and repairs the installed programs (Add/Remove Programs).\
 msgstr "Elenca, rimuove e ripara i programmi installati (Installazione applicazioni).\n\nPROGRAMS [LIST]\nPROGRAMS UNINSTALL {nome | numero} [/Y]\nPROGRAMS REPAIR {nome | numero}\n  numero  il numero del programma in PROGRAMS LIST\n  /Y      rimuove senza chiedere conferma\n"
 
 #: apps/terminal/admin_users.c
-msgid "Adds or removes Windows components and makes a startup disk.\n\nSETUP COMPONENTS [LIST]\nSETUP COMPONENTS {INSTALL | REMOVE} id\nSETUP STARTDISK [A:] [/Y]\n"
-msgstr "Aggiunge o rimuove componenti di Windows e crea un disco di ripristino.\n\nSETUP COMPONENTS [LIST]\nSETUP COMPONENTS {INSTALL | REMOVE} id\nSETUP STARTDISK [A:] [/Y]\n"
+msgid "Adds or removes CiukiOS components and makes a startup disk.\n\nSETUP COMPONENTS [LIST]\nSETUP COMPONENTS {INSTALL | REMOVE} id\nSETUP STARTDISK [A:] [/Y]\n"
+msgstr "Aggiunge o rimuove componenti di CiukiOS e crea un disco di ripristino.\n\nSETUP COMPONENTS [LIST]\nSETUP COMPONENTS {INSTALL | REMOVE} id\nSETUP STARTDISK [A:] [/Y]\n"
 
 #: apps/terminal/admin_users.c
 msgid "Shows and controls the CiukiOS services.\n\nSC QUERY [servicename | state= all]\nSC QC servicename\nSC START servicename\nSC STOP servicename\nSC CONFIG servicename start= {auto | demand | disabled}\n"
@@ -1394,16 +1394,16 @@ msgid "The CD in the drive is not the CiukiOS CD this component comes from.\n"
 msgstr "Il CD nell'unità non è il CD di CiukiOS da cui proviene questo componente.\n"
 
 #: apps/terminal/admin_users.c
-msgid "Access is denied: Windows components are changed by an administrator.\n"
-msgstr "Accesso negato: i componenti di Windows vengono modificati da un amministratore.\n"
+msgid "Access is denied: CiukiOS components are changed by an administrator.\n"
+msgstr "Accesso negato: i componenti di CiukiOS vengono modificati da un amministratore.\n"
 
 #: apps/terminal/admin_users.c
-msgid "No Windows component has that id. SETUP COMPONENTS LIST shows them.\n"
-msgstr "Nessun componente di Windows ha quell'id. SETUP COMPONENTS LIST li mostra.\n"
+msgid "No CiukiOS component has that id. SETUP COMPONENTS LIST shows them.\n"
+msgstr "Nessun componente di CiukiOS ha quell'id. SETUP COMPONENTS LIST li mostra.\n"
 
 #: apps/terminal/admin_users.c
-msgid "Windows Setup is not available.\n"
-msgstr "Installazione di Windows non è disponibile.\n"
+msgid "CiukiOS Setup is not available.\n"
+msgstr "Installazione di CiukiOS non è disponibile.\n"
 
 #: apps/terminal/admin_users.c
 #, c-format
@@ -1473,8 +1473,8 @@ msgstr "Il programma di disinstallazione di questo programma è un programma Win
 
 #: apps/terminal/admin_users.c
 #, c-format
-msgid "%s is repaired by running its setup program again; only Windows components are repaired here.\n"
-msgstr "Per riparare %s eseguire di nuovo il suo programma di installazione; qui si riparano solo i componenti di Windows.\n"
+msgid "%s is repaired by running its setup program again; only CiukiOS components are repaired here.\n"
+msgstr "Per riparare %s eseguire di nuovo il suo programma di installazione; qui si riparano solo i componenti di CiukiOS.\n"
 
 #: apps/terminal/admin_users.c
 #, c-format
