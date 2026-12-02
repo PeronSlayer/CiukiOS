@@ -59,6 +59,7 @@ static bool boot_input(const struct policy_volume *v,const struct policy_label *
         path_equal(name,"SFC.PND") || path_equal(name,"SFC.PNT") || path_equal(name,"SFC.CPN");
     if (!node_named(v,p->trie,"Settings","System")) return false;
     return path_equal(name,"performance.cfg") || path_equal(name,"hwprofiles.cfg") || path_equal(name,"ipx.cfg") ||
+           path_wildcard("isa-*.ckcm",name) || /* privileged CM boot configuration, SYSTEM writes only */
            path_wildcard("accel*.cfg",name) || (display_attempt_file && display_attempt_file(name)) ||
            /* sec-k08: clock.cfg, the time zone store read at boot (S2-5), and
             * power.cfg, the machine power buttons every desktop reads (U4-6). */

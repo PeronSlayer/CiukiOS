@@ -224,6 +224,47 @@ static void netc_lists(const char *renders)
     app.host=saved;
     printf("PASS fx-ndis round 33 network component list boxes: type with description, folder models, Back, remove, properties and every binding\n");
 }
+static unsigned isa_saved;static int isa_save_error;
+static int isa_resource_fake(void *ctx,struct ciuki_isa_resources *r)
+{
+    (void)ctx;assert(r->version==1 && r->size==sizeof(*r) && !r->index && r->key[0]==0x100 && r->key[1]==4);
+    if(r->action==CIUKI_ISA_RES_SAVE || r->action==CIUKI_ISA_RES_AUTOMATIC) {
+        if(isa_save_error) return isa_save_error;
+        isa_saved++;r->flags|=CIUKI_ISA_RES_RESTART;return 0;
+    }
+    if(r->action==CIUKI_ISA_RES_VALUE) {
+        assert(!r->entry);r->item[0]=(struct ciuki_isa_resource_item){CIUKI_ISA_RES_IO,0,0x320+0x20*r->cursor,32};
+        r->start=r->item[0].start;r->length=32;r->next=r->cursor<2?r->cursor+1:0;r->conflict=!!r->cursor;return 0;
+    }
+    r->config=0;r->configs=1;r->count=r->entries=2;
+    r->item[0]=(struct ciuki_isa_resource_item){CIUKI_ISA_RES_IO,0,0x300,32};
+    r->item[1]=(struct ciuki_isa_resource_item){CIUKI_ISA_RES_IRQ,0,5,1};return 0;
+}
+static void isa_press(int id)
+{
+    for(unsigned i=0;i<ui.dialog.count;i++) if(ui.dialog.items[i].id==id) {
+        struct du_rect b=ui.dialog.items[i].box;at_click(&ui,b.x+b.w/2,b.y+b.h/2);return;
+    }
+    assert(!"missing ISA dialog control");
+}
+static void isa_resource_page(void)
+{
+    device_fixture(&sample);sample.devices[7].id=CIUKI_ISA_DEVICE_BASE;
+    sample.devices[7].bus_type=CIUKI_BUS_LEGACY;sample.devices[7].bus=0x100;sample.devices[7].slot=4;
+    app.host.isa_resources=isa_resource_fake;cp_open(&app,CP_DEVICES);
+    struct du_widget *tree=kind(DU_TREE);unsigned row=tree_row(7);tree->active=row;du_post(&ui,DU_EV_SELECT,tree->id,(int)row);
+    click("Properties...");netc_press(1);assert(du_dialog_id(&ui)==9850 && app.isa_automatic);
+    isa_press(9851);assert(!app.isa_automatic); /* Use automatic settings */
+    isa_press(9854);assert(du_dialog_id(&ui)==9855); /* Change Setting */
+    netc_press(1);assert(strstr(ui.dialog.text,"Conflicts")); /* next, conflicting candidate */
+    netc_press(2);assert(app.isa_resources.item[0].start==0x300); /* Cancel discards candidates */
+    isa_press(9854);netc_press(0);assert(app.isa_resources.item[0].start==0x320);
+    isa_save_error=-EPERM;netc_press(0);assert(!isa_saved && strstr(ui.dialog.text,"Administrator rights"));
+    netc_press(0);assert(du_dialog_id(&ui)==9850);
+    isa_save_error=0;netc_press(2);assert(isa_saved==1 && du_dialog_id(&ui)==9850 && strstr(ui.dialog.items[9].text,"Restart")); /* Apply retains sheet */
+    netc_press(1);assert(!du_dialog_id(&ui) && isa_saved==1); /* Cancel */
+    puts("PASS round 34 ISA Resources page: automatic/manual, candidate conflicts, cancel, admin refusal and Apply");
+}
 int main(int argc, char **argv)
 {
     assert(argc == 4); FILE *f = fopen(argv[1], "rb"); assert(f && fread(portrait, 4, 256 * 256, f) == 256 * 256); fclose(f);
@@ -463,6 +504,7 @@ int main(int argc, char **argv)
     cp_engine_refresh(&app);
     assert(!strcmp(app.engine_line,"2D acceleration: enabled") && app.retry_available);
     assert(strstr(app.render3d_line,"the previous startup test did not finish"));
+    isa_resource_page();
     puts("PASS device manager: nine categorized applets, keyboard navigation, bounded class tree, refresh, Properties, drivers/leases, system and preserving BOOT.CFG edits");
     return 0;
 }

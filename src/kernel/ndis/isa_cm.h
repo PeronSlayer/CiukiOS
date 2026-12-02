@@ -61,6 +61,9 @@ enum { NDIS_CM_MEM=1, NDIS_CM_IO=2, NDIS_CM_DMA=3, NDIS_CM_IRQ=4 };
 #define NDIS_CM_DMA_16          0x01u
 #define NDIS_CM_DMA_32          0x02u
 #define NDIS_CM_DMA_MASTER      0x04u
+/* Requirement only: an ISA PnP 8/16-bit descriptor; concrete assignments
+ * select 8-bit on AT channels 0..3, 16-bit on 5..7. Never serialized. */
+#define NDIS_CM_DMA_CHANNEL_WIDTH 0x80u
 #define NDIS_CM_MEM_READONLY    0x01u
 #define NDIS_CM_MEM_WRITEONLY   0x02u
 #define NDIS_CM_MEM_COMBINED    0x04u
@@ -144,6 +147,8 @@ int ndis_cm_fits(const struct ndis_cm_requirements *,const struct ndis_cm_assign
  * when another owner holds it: Windows 98 marks it '*'); 0 at the end. */
 int ndis_cm_value(const struct ndis_cm_requirements *,unsigned c,unsigned e,const struct ndis_cm_claims *,
                   uint32_t *at,uint32_t *start,uint32_t *length,int *conflict);
+/* The full candidate (including the selected alternative's flags). */
+int ndis_cm_choice(const struct ndis_cm_requirements *,unsigned c,unsigned e,uint32_t cursor,struct ndis_cm_item *);
 /* A Windows 98 "resc" parameter (Ndi\params\<name>\resc = type): the
  * value NdisReadConfiguration returns for it, the index-th resource of
  * that type in the assignment (I/O and memory: the base; IRQ, DMA: the

@@ -2771,10 +2771,14 @@ static void test_settings(void)
     kernel_file("C:/System/HWPROF.CFG","0:name=Original Configuration\n",30);
     kernel_file("C:/System/Settings/performance.cfg","version=1\nrole=0\n",17);
     kernel_file("C:/System/Settings/accel.cfg","accel=attempt\n",14);
+    /* The H13 metadata/unlink probes below require an existing sealed leaf,
+     * just as the clock/power fixtures do. This is a policy-only record. */
+    kernel_file("C:/System/Settings/isa-ndisr0001-4d9080d6-0.ckcm","policy fixture",14);
     /* Boot inputs are sealed by name: every direct writer is refused (the
      * administrator too), everyone may read them; ordinary settings stay
      * administrator-writable. */
     static const char *const sealed[]={"/System/Settings/ipx.cfg","/System/HWPROF.CFG","/System/Settings/performance.cfg","/System/Settings/hwprofiles.cfg",
+        "/System/Settings/isa-ndisr0001-4d9080d6-0.ckcm","/System/Settings/ISA-NDISR0001-4D9080D6-1.CKCM",
         "/System/Settings/accel-retry.cfg","/System/Settings/accel.cfg","/System/Settings/ACCEL-S3SAVAGE-5333-8C2E.CFG",
         "/System/Settings/accel-i810.cfg","/System/Settings/trident.cfg","/System/Settings/nv2d0110.cfg"};
     for(unsigned i=0;i<sizeof(sealed)/sizeof(*sealed);i++) {
@@ -3151,7 +3155,7 @@ static void h13_native(void)
         /* The sealed boot/service set: write, truncate, remove, rename, metadata. */
         static const char *const sealed[] = {"/System/VMM.ELF", "/System/BOOT.CFG", "/BOOT.CFG", "/CIUKILDR/stage2.bin",
             "/System/Services/logon.elf", "/System/Drivers/ata.sys", "/Programs/setup/setup.elf", "/System/SFC.LST",
-            "/System/HWPROF.CFG", "/System/Settings/clock.cfg", "/System/Settings/power.cfg", "/System/Settings/performance.cfg"};
+            "/System/Settings/isa-ndisr0001-4d9080d6-0.ckcm", "/System/HWPROF.CFG", "/System/Settings/clock.cfg", "/System/Settings/power.cfg", "/System/Settings/performance.cfg"};
         for (unsigned i = 0; i < sizeof(sealed) / sizeof(*sealed); i++) {
             H13_REFUSED(a, sealed[i], h13_open(a, sealed[i], O_WRONLY), -EACCES, -EACCES);
             H13_REFUSED(a, sealed[i], h13_open(a, sealed[i], O_WRONLY | O_TRUNC), -EACCES, -EACCES);
@@ -3516,6 +3520,57 @@ static void test_settings_native(void)
     CHECK(!kernel_read("C:/CiukiOS/System/Settings/power.cfg",text,sizeof(text),&n) && n==sizeof("power_button=standby\npower_lid=shutdown\n")-1);
     puts("fx-folderids sysvc settings on a native layout: performance, accel-retry, clock, power, display3d, ipx, trial and the DOS startup files are written in C:/CiukiOS/System/Settings (DOS) and none in the compatibility folder; layout 0 writes it again PASS");
 }
+/* Production two-slot CKCM transport on the real FAT/VFS. */
+#include "../../../src/kernel/ndis/isa_kernel.h"
+static void test_isa_settings(void)
+{
+    as(&admin);
+    struct ndis_isa_identity id;CHECK(ndis_isa_pnp_identity(&id,"EDI0216",0,false,0x12345678,"EDI0216",NULL,0));
+    struct ndis_cm_assignment a={.config=0,.count=2,.item={{NDIS_CM_IO,0,0,0x300,0x20},{NDIS_CM_IRQ,0,0,5,1}}},out;
+    uint32_t flags=0;CHECK(ndis_isa_settings_load(&id,&flags,&out)==-ENOENT);
+    CHECK(!ndis_isa_settings_save(&id,NDIS_CM_RECORD_FORCED,&a));
+    CHECK(!ndis_isa_settings_load(&id,&flags,&out) && flags==NDIS_CM_RECORD_FORCED && !memcmp(&out,&a,sizeof(a)));
+    /* Full-size corrupt records, including a foreign identity with a valid
+     * outer checksum, are rejected before exposing any assignment. */
+    {
+        unsigned drive;struct vfs_table t;char path[FS_PATH_BYTES],attempt[16],leaf[64];uint16_t vendor,product;
+        CHECK(!sysvc_table(&t,NULL,&drive) && ndis_isa_attempt_id(&id,attempt,&vendor,&product));
+        snprintf(leaf,sizeof(leaf),"isa-%s-%04x%04x-0.ckcm",attempt,vendor,product);
+        CHECK(!sysvc_folder_path(path,drive,FOLDER_ID_SETTINGS,leaf,NULL));vfs_table_destroy(&t);
+        uint8_t original[424],damaged[424];size_t n=0;CHECK(!kernel_read(path,original,sizeof(original),&n) && n==sizeof(original));
+        memcpy(damaged,original,sizeof(damaged));damaged[100]^=1;kernel_file(path,damaged,sizeof(damaged));
+        CHECK(ndis_isa_settings_load(&id,&flags,&out)==-EILSEQ);
+        memcpy(damaged,original,sizeof(damaged));damaged[12]^=1;uint32_t h=2166136261u;
+        for(unsigned i=0;i<420;i++)h=(h^damaged[i])*16777619u;
+        for(unsigned i=0;i<4;i++)damaged[420+i]=(uint8_t)(h>>(8*i));
+        kernel_file(path,damaged,sizeof(damaged));CHECK(ndis_isa_settings_load(&id,&flags,&out)==-EILSEQ);
+        kernel_file(path,original,sizeof(original));CHECK(!ndis_isa_settings_load(&id,&flags,&out));
+    }
+    a.item[0].start=0x340;CHECK(!ndis_isa_settings_save(&id,NDIS_CM_RECORD_FORCED,&a));
+    CHECK(!ndis_isa_settings_load(&id,&flags,&out) && out.item[0].start==0x340);
+    /* A torn later replacement leaves the other slot valid. */
+    unsigned drive;struct vfs_table t;CHECK(!sysvc_table(&t,NULL,&drive));char path[FS_PATH_BYTES];
+    /* Use the actual vendor encoding and stable attempt spelling. */
+    char attempt[16],leaf[64];uint16_t vendor,product;
+    CHECK(ndis_isa_attempt_id(&id,attempt,&vendor,&product));
+    snprintf(leaf,sizeof(leaf),"isa-%s-%04x%04x-1.ckcm",attempt,vendor,product);
+    CHECK(!sysvc_folder_path(path,drive,FOLDER_ID_SETTINGS,leaf,NULL));vfs_table_destroy(&t);
+    kernel_file(path,"torn",4);
+    CHECK(!ndis_isa_settings_load(&id,&flags,&out) && out.item[0].start==0x300);
+    struct ndis_isa_identity other=id;strcpy(other.instance,"87654321");
+    CHECK(ndis_isa_settings_load(&other,&flags,&out)==-ENOENT);
+    CHECK(!ndis_isa_settings_save(&id,0,&a));
+    CHECK(!ndis_isa_settings_load(&id,&flags,&out) && !flags);
+    /* Neither torn slot can provide a tuple when no valid copy remains. */
+    CHECK(!sysvc_table(&t,NULL,&drive));
+    snprintf(leaf,sizeof(leaf),"isa-%s-%04x%04x-0.ckcm",attempt,vendor,product);
+    CHECK(!sysvc_folder_path(path,drive,FOLDER_ID_SETTINGS,leaf,NULL));vfs_table_destroy(&t);kernel_file(path,"torn",4);
+    CHECK(!sysvc_table(&t,NULL,&drive));
+    snprintf(leaf,sizeof(leaf),"isa-%s-%04x%04x-1.ckcm",attempt,vendor,product);
+    CHECK(!sysvc_folder_path(path,drive,FOLDER_ID_SETTINGS,leaf,NULL));vfs_table_destroy(&t);kernel_file(path,"torn",4);
+    CHECK(ndis_isa_settings_load(&id,&flags,&out)==-EILSEQ);
+    puts("H16 round 34 ISA settings: SYSTEM slots, newest sequence, torn replacement, automatic settings and serial isolation PASS");
+}
 int main(int argc,char **argv)
 {
     /* fx-ndis round 12 decision 4: "driver-pack-files" runs only the
@@ -3548,6 +3603,7 @@ int main(int argc,char **argv)
     } else if (files_only) { bind_policy(); test_driver_pack_files_suite(); }
     else {
     test_settings_native();
+    test_isa_settings();
     bind_policy();
     test_boot_config(); test_machine_logs(); test_user_logs(); test_driver_packs(); test_sfc_restore(); test_components();
     test_driver_snapshots();

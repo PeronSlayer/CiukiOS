@@ -44,6 +44,8 @@ int ciuki_ndis_device(struct ciuki_ndis_device *request);
  * Set version=CIUKI_ISA_DEVICE_VERSION, size=sizeof(*record), index=0;
  * increment index until index >= total. 0, or -1 with errno. */
 int ciuki_isa_device(struct ciuki_isa_device *record);
+/* Call 109 Resources page; version/size/action and the complete device key. */
+int ciuki_isa_resources(struct ciuki_isa_resources *request);
 /* Call 106: a driver control request (administrators and SYSTEM). Set
  * version=CIUKI_DRIVER_CONTROL_VERSION and size=sizeof(*control). Returns 0
  * when the request is DONE (or for QUERY/CANCEL), or -1 with errno; the

@@ -107,7 +107,7 @@ static void packages_and_attempts(void)
 }
 /* --- model ISA PnP inventory: an NE2000-class card with two dependent
  * functions and a leased 3C509B --- */
-static unsigned pnp_cards;static bool card_active,card2_leased;
+static unsigned pnp_cards;static bool card_active,card2_leased,card_irq2;
 int audiomore_pnp_inventory_describe(unsigned index,struct ciuki_isapnp_logical *out)
 {
     if(index>=pnp_cards) return -19;
@@ -121,7 +121,8 @@ int audiomore_pnp_inventory_describe(unsigned index,struct ciuki_isapnp_logical 
         out->active=card_active;
         if(card_active) {
             out->current[out->current_count++]=(struct ciuki_isapnp_current){CIUKI_ISAPNP_IO,0x320,0x33f,0};
-            out->current[out->current_count++]=(struct ciuki_isapnp_current){CIUKI_ISAPNP_IRQ,10,10,0};
+            unsigned irq=card_irq2?2u:10u;
+            out->current[out->current_count++]=(struct ciuki_isapnp_current){CIUKI_ISAPNP_IRQ,irq,irq,0};
         }
     } else {
         memcpy(out->card_id,"TCM5090",8);memcpy(out->ids[0],"TCM5090",8);out->id_count=1;out->devices_on_card=1;
@@ -157,9 +158,63 @@ static void round34_exclusive_irq(void)
     other(RES_IRQ,5,6,true);
     assert(!ndis_isa_allocate(at,NULL) && d->assignment.item[0].start==5 && (d->assignment.item[0].flags&NDIS_CM_IRQ_SHARE));
     assert(!ndis_isa_allocate_exclusive(at,NULL) && d->assignment.item[0].start==7 && !(d->assignment.item[0].flags&NDIS_CM_IRQ_SHARE));
+    struct ciuki_isa_resources page={.index=at,.action=CIUKI_ISA_RES_STATE};
+    assert(ndis_isa_device_key(&d->id,page.key) && !ndis_isa_resources(&page));
+    assert(page.count==1 && page.item[0].flags==(NDIS_CM_IRQ_LEVEL|NDIS_CM_IRQ_SHARE));
     other(RES_IRQ,7,8,true);
     assert(ndis_isa_allocate_exclusive(at,NULL)==-EBUSY && d->problem==NDIS_CM_PROB_NORMAL_CONFLICT);
     puts("PASS round 34 exclusive ISA IRQ arbitration preserves another owner's shared line");
+}
+static struct ndis_cm_assignment saved_assignment;
+static bool saved_forced,saved_present;static int save_error,load_error;
+int ndis_isa_settings_load(const struct ndis_isa_identity *id,uint32_t *flags,struct ndis_cm_assignment *a)
+{
+    if(!saved_present || strcmp(id->device_id,"ROOT\\NET\\0013")) return -ENOENT;
+    if(load_error) return load_error;
+    *flags=saved_forced?NDIS_CM_RECORD_FORCED:0;*a=saved_assignment;return 0;
+}
+int ndis_isa_settings_save(const struct ndis_isa_identity *id,uint32_t flags,const struct ndis_cm_assignment *a)
+{
+    assert(!strcmp(id->device_id,"ROOT\\NET\\0013"));
+    if(save_error) return save_error;
+    saved_assignment=*a;saved_forced=!!flags;saved_present=true;load_error=0;return 0;
+}
+static void round34_resources(void)
+{
+    reg_count=0;
+    struct ndis_cm_requirements q;ndis_cm_requirements_init(&q);const char *why=NULL;
+    assert(ndis_cm_config_begin(&q) && ndis_cm_config_line(&q,"IOConfig","20@300-37F%20(FFFF::)",&why) &&
+           ndis_cm_config_line(&q,"IRQConfig","5,10",&why));
+    assert(!ndis_isa_add_root("*XYZ0002",13,&q));
+    const struct ndis_isa_device *d=ndis_isa_find("ROOT\\NET\\0013");assert(d);
+    unsigned at=0;while(ndis_isa_get(at)!=d) at++;
+    assert(!ndis_isa_allocate_exclusive(at,NULL));
+    struct ndis_cm_assignment original=d->assignment;
+    struct ciuki_isa_resources r={.index=at,.action=CIUKI_ISA_RES_STATE};
+    assert(ndis_isa_device_key(&d->id,r.key));
+    r.key[2]++;assert(ndis_isa_resources(&r)==-ESTALE);r.key[2]--;
+    assert(!ndis_isa_resources(&r) && r.configs==1 && r.count==2 && !(r.flags&CIUKI_ISA_RES_FORCED));
+    r.action=CIUKI_ISA_RES_CONFIG;r.config=0;assert(!ndis_isa_resources(&r));
+    r.action=CIUKI_ISA_RES_VALUE;r.entry=0;r.cursor=1;
+    assert(!ndis_isa_resources(&r) && r.item[0].start==0x320 && r.next==2 && !r.conflict);
+    r.action=CIUKI_ISA_RES_SAVE;save_error=-EIO;
+    assert(ndis_isa_resources(&r)==-EIO && !d->forced && !d->restart);
+    save_error=0;other(RES_PORT,0x320,0x340,false);
+    assert(ndis_isa_resources(&r)==-EBUSY && r.problem==12 && !d->forced);
+    reg_count=0;assert(!ndis_isa_resources(&r) && d->forced && d->restart && saved_forced);
+    assert(!memcmp(&d->assignment,&original,sizeof(original))); /* no live retune */
+    /* Simulate reboot: only the durable record survives. */
+    struct ndis_isa_device *mutable=devices[at];mutable->settings_loaded=false;mutable->forced=false;mutable->restart=false;
+    assert(!ndis_isa_allocate_exclusive(at,NULL) && d->assignment.item[0].start==0x320);
+    other(RES_PORT,0x320,0x340,false);assert(ndis_isa_allocate_exclusive(at,NULL)==-EBUSY); /* no silent move */
+    r.action=CIUKI_ISA_RES_AUTOMATIC;assert(!ndis_isa_resources(&r) && !saved_forced);
+    mutable->settings_loaded=false;reg_count=0;
+    assert(!ndis_isa_allocate_exclusive(at,NULL) && d->assignment.item[0].start==0x300);
+    mutable->settings_loaded=false;load_error=-EILSEQ;
+    assert(ndis_isa_allocate_exclusive(at,NULL)==-EILSEQ && d->problem==27);
+    r.action=CIUKI_ISA_RES_STATE;assert(!ndis_isa_resources(&r) && r.problem==27);
+    r.action=CIUKI_ISA_RES_AUTOMATIC;assert(!ndis_isa_resources(&r) && !d->problem && !load_error);
+    puts("PASS round 34 editable Resources, stale keys, conflicts, failed persistence, forced boot and automatic settings");
 }
 int main(void)
 {
@@ -198,7 +253,15 @@ int main(void)
     card_active=true;other(RES_IRQ,10,11,false);
     assert(!ndis_isa_enumerate() && !ndis_isa_find("ISAPNP\\EDI0216"));
     regs[reg_count-1].state=RS_RELEASED;
-    assert(!ndis_isa_enumerate() && (card=ndis_isa_find("ISAPNP\\EDI0216")) && card->has_boot && card->boot.item[0].start==0x320);
+    uint32_t boot_base=0;
+    assert(!ndis_isa_enumerate() && (card=ndis_isa_find("ISAPNP\\EDI0216")) && card->has_boot &&
+           ndis_cm_resc_value(&card->boot,NDIS_CM_IO,0,&boot_base) && boot_base==0x320);
+    card_irq2=true;
+    assert(!ndis_isa_enumerate() && (card=ndis_isa_find("ISAPNP\\EDI0216")) && card->has_boot &&
+           ndis_cm_resc_value(&card->boot,NDIS_CM_IRQ,0,&boot_base) && boot_base==9);
+    other(RES_IRQ,9,10,false);
+    assert(!ndis_isa_enumerate() && !ndis_isa_find("ISAPNP\\EDI0216"));
+    regs[reg_count-1].state=RS_RELEASED;card_irq2=false;
     /* A legacy card installed from an INF stays across re-enumerations. */
     static struct ndis_cm_requirements legacy;ndis_cm_requirements_init(&legacy);assert(ndis_cm_config_begin(&legacy));
     const char *why;assert(ndis_cm_config_line(&legacy,"IOConfig","20@200-3FF%FFE0(3FF::)",&why));
@@ -206,6 +269,11 @@ int main(void)
     /* The IrCC is gone too: its _CRS now overlaps the serial driver's IRQ 3
      * (an SMC IrCC's SIR port is a UART a native COM driver may own). */
     assert(!ndis_isa_enumerate() && ndis_isa_find("ROOT\\NET\\0000") && ndis_isa_count()==2 && !ndis_isa_find("ACPI\\SMCF010"));
+    card=ndis_isa_find("ISAPNP\\EDI0216");assert(card);
+    unsigned pinned=0;while(ndis_isa_get(pinned)!=card) pinned++;
+    ndis_isa_pin(pinned);
+    assert(!ndis_isa_enumerate() && ndis_isa_count()==2 && ndis_isa_find("ISAPNP\\EDI0216")==card);
+    assert(card->boot.count==2 && card->boot.item[1].length==0x20);
     /* Claims: all or nothing. */
     struct ndis_cm_assignment a={0,2,{{NDIS_CM_IO,NDIS_CM_DECODE_10,0,0x280,0x20},{NDIS_CM_IRQ,0,0,11,1}}};
     struct ndis_isa_claims c;
@@ -221,5 +289,6 @@ int main(void)
     printf("PASS round 33 non-PCI candidates, allocation and claims\n");
     packages_and_attempts();
     round34_exclusive_irq();
+    round34_resources();
     return 0;
 }

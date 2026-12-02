@@ -41,4 +41,19 @@ struct ciuki_isapnp_logical {
     struct ciuki_isapnp_option option[64];
 };
 int audiomore_pnp_inventory_describe(unsigned,struct ciuki_isapnp_logical *);
+/* Full logical-device assignment; one claim per range, in descriptor
+ * order within each type. flags: IRQ bit0 level, memory bit5 32-bit;
+ * otherwise the CM/LogConfig attributes (private kernel contract). */
+#define CIUKI_ISAPNP_ASSIGNMENTS 16u
+struct ciuki_isapnp_assigned {
+    unsigned type,flags,start,length;
+    int claim;
+    gen_t generation;
+};
+struct ciuki_isapnp_assignment {
+    unsigned index,id_count,count;
+    char ids[5][8];
+    struct ciuki_isapnp_assigned item[CIUKI_ISAPNP_ASSIGNMENTS];
+};
+int audiomore_pnp_inventory_configure(const struct ciuki_isapnp_assignment *);
 #endif

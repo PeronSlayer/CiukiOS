@@ -514,3 +514,11 @@ compile evidence only. `smcirda.sys` still needs the Infrared-class install
 and IrDA-medium runtime path; the existing Ethernet path is not a substitute.
 Windows 98 SE adapter VxDs still need the separate NDIS 3.0 full-MAC engine.
 No hardware family ledger row changes from this structural work.
+
+
+The Round 34 resource continuation adds the editable Resources page,
+SYSTEM-owned forced/automatic CKCM settings applied before boot allocation,
+and complete multi-range ISA PnP register programming including both memory
+banks. These host-tested mechanisms do not add an IrDA medium or a full-MAC
+engine; the original-runtime gaps above remain. No hardware-family ledger
+row changes from this continuation.

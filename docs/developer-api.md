@@ -2697,6 +2697,57 @@ struct ciuki_isa_device {
 };
 ```
 
+Call 109 Resources interface. The old inventory record remains valid.
+Supply the full eight-field package key from ciuki_isa_device.device.
+STATE reads the editable current or saved assignment; CONFIG selects a basic configuration;
+VALUE enumerates one entry from cursor (next==0: end); SAVE records the
+edited assignment, AUTOMATIC clears ForcedConfig. Writes require admin
+rights, return RESTART, and take effect on the next boot. Resource types
+follow Windows 98 CONFIGMG; flags are opaque attributes to copy unchanged
+from CONFIG/VALUE when editing the tuple.
+
+```c
+#define CIUKI_ISA_RESOURCES_VERSION 1u
+#define CIUKI_ISA_RES_STATE 1u
+#define CIUKI_ISA_RES_CONFIG 2u
+#define CIUKI_ISA_RES_VALUE 3u
+#define CIUKI_ISA_RES_SAVE 4u
+#define CIUKI_ISA_RES_AUTOMATIC 5u
+#define CIUKI_ISA_RES_FORCED 1u
+#define CIUKI_ISA_RES_RESTART 2u
+#define CIUKI_ISA_RES_MEM 1u
+#define CIUKI_ISA_RES_IO 2u
+#define CIUKI_ISA_RES_DMA 3u
+#define CIUKI_ISA_RES_IRQ 4u
+struct ciuki_isa_resource_item {
+    uint32_t type;
+    uint32_t flags;
+    uint32_t start;
+    uint32_t length;
+};
+struct ciuki_isa_resources {
+    uint32_t version;
+    uint32_t size;
+    uint32_t action;
+    uint32_t index;
+    uint32_t key[8];
+    uint32_t config;
+    uint32_t configs;
+    uint32_t entry;
+    uint32_t entries;
+    uint32_t priority;
+    uint32_t cursor;
+    uint32_t next;
+    uint32_t start;
+    uint32_t length;
+    uint32_t conflict;
+    uint32_t flags;
+    uint32_t count;
+    uint32_t problem;
+    struct ciuki_isa_resource_item item[CIUKI_ISA_DEVICE_RESOURCES];
+};
+```
+
 fx-ndis round 31 (lead decision 4; docs/design/ndis-user-host.md "Round
 31: NdisMRegisterDevice"): call 108, the stand-alone control device an
 NDIS miniport or intermediate driver creates with NdisMRegisterDevice
@@ -14458,6 +14509,12 @@ increment index until index >= total. 0, or -1 with errno.
 
 ```c
 int ciuki_isa_device(struct ciuki_isa_device *record);
+```
+
+Call 109 Resources page; version/size/action and the complete device key.
+
+```c
+int ciuki_isa_resources(struct ciuki_isa_resources *request);
 ```
 
 Call 106: a driver control request (administrators and SYSTEM). Set

@@ -114,7 +114,7 @@ msgstr "%s non è un file di impostazioni dell'Accesso facilitato guidato oppure
 msgid "OK"
 msgstr "OK"
 
-#: apps/control/access.inc apps/control/accounts.inc apps/control/app.c apps/control/certificates.inc apps/control/codecs_ui.inc apps/control/driver_pack_ui.c apps/control/fonts.c apps/control/hardware.inc apps/control/internet.inc apps/control/midicustom.inc apps/control/midisf.inc apps/control/regional.inc apps/control/setup_ui.inc apps/control/users.inc
+#: apps/control/access.inc apps/control/accounts.inc apps/control/app.c apps/control/certificates.inc apps/control/codecs_ui.inc apps/control/driver_pack_ui.c apps/control/fonts.c apps/control/hardware.inc apps/control/internet.inc apps/control/isa_resources.inc apps/control/midicustom.inc apps/control/midisf.inc apps/control/regional.inc apps/control/setup_ui.inc apps/control/users.inc
 msgid "Cancel"
 msgstr "Annulla"
 
@@ -2708,7 +2708,7 @@ msgstr "Le risorse assegnate sono di sola lettura."
 msgid "No resource assignment recorded."
 msgstr "Nessuna assegnazione di risorse registrata."
 
-#: apps/control/app.c
+#: apps/control/app.c apps/control/isa_resources.inc
 msgid "Resources"
 msgstr "Risorse"
 
@@ -7567,6 +7567,96 @@ msgstr "Impossibile salvare le impostazioni Internet: %s (%d)."
 #: apps/control/internet.inc
 msgid "Saved. Open a new browser window to apply."
 msgstr "Salvato. Aprire una nuova finestra del browser per applicare."
+
+#: apps/control/isa_resources.inc
+msgid "Administrator rights are required to change device resources."
+msgstr "Per modificare le risorse della periferica sono necessari i diritti di amministratore."
+
+#: apps/control/isa_resources.inc
+msgid "This configuration conflicts with another device. Choose different settings."
+msgstr "La configurazione è in conflitto con un’altra periferica. Scegliere impostazioni diverse."
+
+#: apps/control/isa_resources.inc
+msgid "The device changed. Refresh Device Manager and open its properties again."
+msgstr "La periferica è cambiata. Aggiornare Gestione periferiche e riaprire le proprietà."
+
+#: apps/control/isa_resources.inc
+msgid "The resource settings could not be saved."
+msgstr "Impossibile salvare le impostazioni delle risorse."
+
+#: apps/control/isa_resources.inc
+msgid "Device Resources"
+msgstr "Risorse della periferica"
+
+#: apps/control/isa_resources.inc
+msgid "Use automatic settings"
+msgstr "Usa impostazioni automatiche"
+
+#: apps/control/isa_resources.inc
+#, c-format
+msgid "Basic configuration %04u"
+msgstr "Configurazione di base %04u"
+
+#: apps/control/isa_resources.inc
+msgid "I/O range"
+msgstr "Intervallo di I/O"
+
+#: apps/control/isa_resources.inc
+msgid "Memory range"
+msgstr "Intervallo di memoria"
+
+#: apps/control/isa_resources.inc
+msgid "Interrupt request"
+msgstr "Richiesta di interrupt"
+
+#: apps/control/isa_resources.inc
+msgid "DMA channel"
+msgstr "Canale DMA"
+
+#: apps/control/isa_resources.inc
+msgid "Resource type"
+msgstr "Tipo di risorsa"
+
+#: apps/control/isa_resources.inc
+msgid "Setting"
+msgstr "Impostazione"
+
+#: apps/control/isa_resources.inc
+msgid "Change Setting..."
+msgstr "Cambia impostazione..."
+
+#: apps/control/isa_resources.inc
+msgid "Restart the computer to use the saved resource settings."
+msgstr "Riavviare il computer per utilizzare le impostazioni delle risorse salvate."
+
+#: apps/control/isa_resources.inc
+msgid "Manual resource settings must agree with the device's hardware configuration."
+msgstr "Le impostazioni manuali delle risorse devono corrispondere alla configurazione hardware della periferica."
+
+#: apps/control/isa_resources.inc
+#, c-format
+msgid "Setting: %08X - %08X\n%s"
+msgstr "Impostazione: %08X - %08X\n%s"
+
+#: apps/control/isa_resources.inc
+msgid "* Conflicts with another device."
+msgstr "* In conflitto con un’altra periferica."
+
+#: apps/control/isa_resources.inc
+msgid "No conflicting device found."
+msgstr "Nessuna periferica in conflitto."
+
+#: apps/control/isa_resources.inc
+msgid "Use setting"
+msgstr "Usa impostazione"
+
+#: apps/control/isa_resources.inc
+msgid "Next setting"
+msgstr "Impostazione successiva"
+
+#: apps/control/isa_resources.inc
+msgid "Change Setting"
+msgstr "Cambia impostazione"
 
 #: apps/control/joystick.inc
 msgid "The desktop joystick service is unavailable."

@@ -3009,6 +3009,7 @@ static void properties(struct cp_app *a, int resources)
         if (at >= sizeof(body)) at = sizeof(body) - 1;
         snprintf(body + at, sizeof(body) - at, _("Hardware profile: %s"), a->hp.p[a->hp.active].name);
     } else {
+        if(d->bus==0x100u && a->host.isa_resources && isa_resources_open(a,d)) return;
         char resolved[65]; const char *name = product(a, d, resolved, sizeof(resolved));
         at = (size_t)snprintf(body, sizeof(body), _("Resources\n\n%s\n"), name);
         for (unsigned k = 0; k < dc_resource_count(hw_devices(a), d) && at + 80 < sizeof(body); k++) {

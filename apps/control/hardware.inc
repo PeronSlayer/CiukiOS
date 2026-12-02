@@ -873,9 +873,12 @@ static int hp_event(struct cp_app *a, const struct du_event *e)
     }
 }
 
+#include "isa_resources.inc"
+
 /* 1 when the event belongs to this file. */
 static int hw_event(struct cp_app *a, const struct du_event *e)
 {
+    if(isa_resources_event(a,e)) return 1;
     if (a->page == CP_DEVICES && e->id == H_DM_PRINT && e->type == DU_EV_ACTIVATE) { dm_report_open(a); return 1; }
     if (e->id == H_DM_PRINT_SHEET && e->type == DU_EV_DIALOG) { if (e->index == 0) dm_report_print(a); return 1; }
     if (e->type == DU_EV_TICK && e->id == H_AW_TIMER) {

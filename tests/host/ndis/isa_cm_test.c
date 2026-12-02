@@ -172,6 +172,19 @@ static void resource_lists(void)
     assert(ndis_cm_partial_list(&l,partial,sizeof(partial),&n) && partial[8]==2 && partial[9]==3 && !g16(partial+10));
     printf("PASS round 33 ISA resource lists\n");
 }
+static void dma_channel_widths(void)
+{
+    struct ndis_cm_requirements r;ndis_cm_requirements_init(&r);assert(ndis_cm_config_begin(&r));
+    assert(ndis_cm_add_mask(&r,NDIS_CM_DMA,NDIS_CM_DMA_CHANNEL_WIDTH,(1u<<1)|(1u<<5)));
+    struct ndis_cm_item low,high;
+    assert(ndis_cm_choice(&r,0,0,0,&low) && low.start==1 && low.flags==NDIS_CM_DMA_8);
+    assert(ndis_cm_choice(&r,0,0,1,&high) && high.start==5 && high.flags==NDIS_CM_DMA_16);
+    assert(!ndis_cm_choice(&r,0,0,2,&high));
+    struct ndis_cm_assignment a={.config=0,.count=1};a.item[0]=high;
+    assert(ndis_cm_fits(&r,&a,NULL));a.item[0].flags=NDIS_CM_DMA_8;
+    assert(!ndis_cm_fits(&r,&a,NULL));a.item[0]=low;assert(ndis_cm_fits(&r,&a,NULL));
+    puts("PASS ISA PnP channel-dependent DMA width and forced-tuple validation");
+}
 static void records(void)
 {
     struct ndis_cm_assignment a={2,2,{{NDIS_CM_IO,NDIS_CM_DECODE_10,0,0x300,0x20},{NDIS_CM_IRQ,0,0,10,1}}},b;
@@ -347,7 +360,7 @@ static void corpus(const char *folder)
 }
 int main(int argc,char **argv)
 {
-    parse_and_allocate();resources_tab_and_resc();resource_lists();records();identities();
+    parse_and_allocate();resources_tab_and_resc();resource_lists();dma_channel_widths();records();identities();
     for(int i=1;i<argc;i++) corpus(argv[i]);
     assert(!corpus_refused && !corpus_unallocated);
     printf("PASS round 33 LogConfig corpora (%u sections)\n",corpus_sections);

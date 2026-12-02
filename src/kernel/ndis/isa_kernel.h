@@ -30,6 +30,8 @@ struct ndis_isa_device {
     struct ndis_cm_requirements requirements;
     struct ndis_cm_assignment boot,assignment;
     bool has_boot,allocated,pinned;
+    bool settings_loaded,forced,restart;
+    struct ndis_cm_assignment saved;
     uint32_t problem;
     const char *why;
     unsigned source;                 /* ISA PnP inventory index, firmware record id, root instance */
@@ -87,4 +89,9 @@ int ndis_isa_package_for(const struct ndis_isa_device *,const struct ndis_nonpci
 /* The device's attempt-record key (keyed_attempt.h KATTEMPT_ISAPNP). */
 struct kattempt_key;
 int ndis_isa_attempt_key(const struct ndis_isa_device *,struct kattempt_key *);
+/* Resources UI, durable boot settings, and store transport (SYSTEM only). */
+struct ciuki_isa_resources;
+int ndis_isa_resources(struct ciuki_isa_resources *);
+int ndis_isa_settings_load(const struct ndis_isa_identity *,uint32_t *,struct ndis_cm_assignment *);
+int ndis_isa_settings_save(const struct ndis_isa_identity *,uint32_t,const struct ndis_cm_assignment *);
 #endif

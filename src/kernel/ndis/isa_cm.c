@@ -306,7 +306,10 @@ static int candidate(const struct ndis_cm_requirements *r,const struct ndis_cm_e
 {
     if(e->type==NDIS_CM_IRQ || e->type==NDIS_CM_DMA) {
         for(unsigned n=0;n<16;n++) if(e->mask&(1u<<n)) {
-            if(!k--) { *out=(struct ndis_cm_item){e->type,e->flags,0,n,1};return 1; }
+            unsigned flags=e->flags;
+            if(e->type==NDIS_CM_DMA && (flags&NDIS_CM_DMA_CHANNEL_WIDTH))
+                flags=(flags&~(NDIS_CM_DMA_CHANNEL_WIDTH|3u))|(n>=5?NDIS_CM_DMA_16:NDIS_CM_DMA_8);
+            if(!k--) { *out=(struct ndis_cm_item){e->type,(uint8_t)flags,0,n,1};return 1; }
         }
         return 0;
     }
@@ -347,7 +350,12 @@ static int assignment_free(const struct ndis_cm_assignment *a,const struct ndis_
 static int item_fits(const struct ndis_cm_requirements *r,const struct ndis_cm_entry *e,const struct ndis_cm_item *i)
 {
     if(i->type!=e->type) return 0;
-    if(e->type==NDIS_CM_IRQ || e->type==NDIS_CM_DMA) return i->start<16 && (e->mask&(1u<<i->start)) && i->length==1 && i->flags==e->flags;
+    if(e->type==NDIS_CM_IRQ || e->type==NDIS_CM_DMA) {
+        unsigned flags=e->flags;
+        if(e->type==NDIS_CM_DMA && (flags&NDIS_CM_DMA_CHANNEL_WIDTH))
+            flags=(flags&~(NDIS_CM_DMA_CHANNEL_WIDTH|3u))|(i->start>=5?NDIS_CM_DMA_16:NDIS_CM_DMA_8);
+        return i->start<16 && (e->mask&(1u<<i->start)) && i->length==1 && i->flags==flags;
+    }
     for(unsigned k=0;k<e->count;k++) {
         const struct ndis_cm_range *g=&r->range[e->first+k];
         if(i->length==g->length && i->flags==g->flags && i->start>=g->min && !(i->start&(g->align-1u)) &&
@@ -405,6 +413,10 @@ int ndis_cm_allocate(const struct ndis_cm_requirements *r,const struct ndis_cm_a
     memset(out,0,sizeof(*out));
     *problem=NDIS_CM_PROB_NORMAL_CONFLICT;
     return no(why,s.steps>NDIS_CM_STEPS?"cm-search-bound":"cm-no-free-configuration");
+}
+int ndis_cm_choice(const struct ndis_cm_requirements *r,unsigned c,unsigned e,uint32_t cursor,struct ndis_cm_item *out)
+{
+    return r && out && c<r->configs && e<r->config[c].count && candidate(r,&r->entry[r->config[c].first+e],cursor,out);
 }
 int ndis_cm_value(const struct ndis_cm_requirements *r,unsigned c,unsigned e,const struct ndis_cm_claims *claims,
                   uint32_t *at,uint32_t *start,uint32_t *length,int *conflict)

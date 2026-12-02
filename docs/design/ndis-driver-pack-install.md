@@ -4245,3 +4245,90 @@ This implements the existing Round 9 transaction contract and the
 alongside the Resource Kit's `wrkappc_6.htm` INF installation effects.
 It does not claim that Windows' installer provides CiukiOS's crash-atomic
 multi-package store; that is the approved CiukiOS transaction boundary.
+
+
+## Round 34 continuation: editable ISA resources
+
+The Resource Kit chapter 24 (`wrkc24_3.htm`, Resources / Use automatic
+settings / Change Setting) and chapter 28 (`wrkc28_6.htm`, enumerators and
+resource arbitrators), read from the owner’s read-only kit, define the UI
+and allocation order. Microsoft’s [LogConfig reference](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/inf-logconfig-directive)
+defines configuration priorities, ranges and manual jumper changes.
+[Linux ISA PnP](https://github.com/torvalds/linux/blob/master/drivers/pnp/isapnp/core.c)
+provides the hardware programming reference; [Linux PnP BIOS calls](https://github.com/torvalds/linux/blob/v6.12/drivers/pnp/pnpbios/bioscalls.c)
+distinguishes current and nonvolatile boot nodes.
+
+Call 109 retains its existing read-only 1,600-byte inventory record. A
+separate exact-size versioned Resources request selects the device by its
+complete package key. It reads configurations and individual candidate
+values, validates conflicts, and saves forced or automatic settings through
+SYSTEM with administrator authorization. Saving never retunes a live card:
+the current tuple remains owned until its orderly stop or restart. The UI
+reports the restart requirement. The stored CKCM is scoped to the complete
+identity (including the ISA PnP serial), with two independently checksummed,
+sequence-numbered slots so a torn replacement preserves the previous slot.
+Boot applies the newest valid slot before the allocator claims resources;
+an invalid forced tuple reports a conflict rather than silently moving it.
+
+
+The implemented Resources record is `ciuki_isa_resources` (484 bytes),
+selected by exact size on call 109. The existing inventory layout and
+version are unchanged. STATE/CONFIG/VALUE are read-only; SAVE/AUTOMATIC
+require a live administrator or SYSTEM subject. The kernel checks the full
+identity, pins it across sleeping store work, verifies every descriptor and
+checks conflicts including intra-device aliases. The selected alternative's
+attributes travel with its value. Own active claims do not mark a current
+value as conflicting; quarantined claims still do. Settings filenames
+`isa-*.ckcm` are sealed privileged boot inputs in the existing security
+policy, including on the native folder layout. Each 424-byte CKCS slot
+contains a version, monotonic sequence, full device key, CKCM payload and
+whole-record checksum. A failed store does not publish an in-memory setting.
+A complete newest valid slot wins after restart; torn slots never provide a
+partial tuple. No live hardware reconfiguration is performed by the dialog.
+
+The ISA PnP activation bridge now validates all claims against one complete
+dependent configuration before programming the logical device. It supports
+the specification's eight port, two IRQ, two DMA and four memory descriptor
+registers. Both 24-bit and 32-bit memory banks retain their actual address
+width; the parser preserves the descriptor-bank bit in private option
+metadata. Snapshots retain the hardware registers and the enumerator's
+resource arrays until byte-exact restore succeeds. Failed readback retains
+the lease for the existing containment/restore path. This is host fixture
+and target compile evidence, not a physical-card result.
+
+Hardware programming source: original **Plug and Play ISA Specification
+1.0a**, sections A.3.1 and Tables A-2 through A-4 ([original specification mirror](https://ethw.org/w/images/7/7f/PNP-ISA-v1.0a.pdf)),
+and the pinned Linux v6.12 ISA PnP parser. The first memory descriptor selects
+the register bank; mixing 24-bit and 32-bit descriptors is invalid. The
+memory control register selects length versus upper-limit interpretation;
+fixed naturally aligned windows may omit programmable length registers.
+The generic bridge also reconstructs boot range lengths from a complete
+matching descriptor set instead of granting Linux's base-only readback as
+one-byte I/O/MMIO windows. If no complete set matches, CM allocates and
+programs a whole tuple; raw boot bases still protect native owners.
+
+Still separate work: ACPI `_PRS`/`_SRS` resource application, PnP BIOS
+Get/Set System Device Node transport, secondary IRQ delivery, full non-PCI
+update/removal and Add New Hardware application flow, the IrDA protocol
+path, and the NDIS 3 full-MAC VxD host. The Resources and ISA PnP tests do
+not discharge any of those items.
+
+Memory control follows the selected descriptor's information byte: 8-bit,
+16-bit, either 8/16, or (32-bit descriptors only) 32-bit data access. The
+programmed control value is read back while preserving its read-only
+length/upper-limit bit (ISA PnP Tables A-3/A-4). Snapshots access only the
+advertised memory bank; PIO-only clients do not read or write either bank.
+Snapshot storage is charged to MM_NET and freed after successful restore.
+
+ISA PnP section 6.2.2.5 encodes DMA transfer capability as 00 = 8-bit,
+01 = 8/16-bit, 10 = 16-bit. The CM requirement retains channel-dependent
+width for a dual-width descriptor; assignments and driver resource lists
+contain the concrete width of the selected AT DMA channel. Section 4.6.2
+requires CM line 9 to be programmed as ISA pin 2 when the descriptor names
+pin 2, and requires unused memory base and limit registers to be zeroed.
+These are deterministic programming rules, covered by the host card model
+([original specification](https://www.osdever.net/documents/PNP-ISA-v1.0a.pdf)).
+Section A.3.1 defines the range-length registers as an address comparator
+mask, not a byte count: a 64 KiB decode uses `FF00` in the 24-bit bank.
+The bridge writes `~(length - 1)` in range mode, with a naturally aligned
+power-of-two window; upper-limit mode writes the exclusive end address.

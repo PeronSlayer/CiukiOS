@@ -11,7 +11,10 @@
 #include "package.h"
 int audiomore_pnp_inventory_describe(unsigned,struct ciuki_isapnp_logical *) __attribute__((weak));
 int audiomore_pnp_inventory_activate(const struct ciuki_isapnp_device *,int,gen_t,int,gen_t,int,gen_t) __attribute__((weak));
+int audiomore_pnp_inventory_configure(const struct ciuki_isapnp_assignment *) __attribute__((weak));
 int firmware_inventory_page(struct ciuki_firmware_page *) __attribute__((weak));
+int ndis_isa_settings_load(const struct ndis_isa_identity *,uint32_t *,struct ndis_cm_assignment *) __attribute__((weak));
+int ndis_isa_settings_save(const struct ndis_isa_identity *,uint32_t,const struct ndis_cm_assignment *) __attribute__((weak));
 static struct ndis_isa_device *devices[NDIS_ISA_DEVICES];
 static unsigned device_count;
 
@@ -25,7 +28,7 @@ int ndis_isa_registry_busy(void *owner,unsigned type,uint32_t start,uint32_t len
         const struct resource *r=registry_get(i);
         if(!r || r->type!=want || r->state==RS_RELEASED || r->state==RS_DISCOVERED) continue;
         if(!(start<r->end && r->start<start+length)) continue;
-        if(owner && r->owner && !strncmp(r->owner,(const char *)owner,64)) continue;
+        if(owner && r->owner && r->state!=RS_QUARANTINED && !strncmp(r->owner,(const char *)owner,64)) continue;
         if(want==RES_IRQ && shared && r->shareable && r->state!=RS_QUARANTINED) continue;
         return 1;
     }
@@ -59,14 +62,20 @@ static int pnp_entry(struct ndis_cm_requirements *r,const struct ciuki_isapnp_op
     }
     if(o->type==CIUKI_ISAPNP_DMA) {
         uint16_t mask=(uint16_t)(o->mask&0xefu);
-        return mask?ndis_cm_add_mask(r,NDIS_CM_DMA,NDIS_CM_DMA_8,mask):1;
+        unsigned width=o->flags&3u,flags=(o->flags&4u)?NDIS_CM_DMA_MASTER:0;
+        if(width==3) return 0;
+        if(width==0) mask&=0x0fu;
+        else if(width==2) { mask&=0xe0u;flags|=NDIS_CM_DMA_16; }
+        else flags|=NDIS_CM_DMA_CHANNEL_WIDTH;
+        return mask?ndis_cm_add_mask(r,NDIS_CM_DMA,flags,mask):0;
     }
     if(!o->size || o->max<o->min || o->max>UINT32_MAX-(o->size-1u)) return 0;
     uint32_t align=o->align?o->align:1u;
     if(align&(align-1u)) align=1u;                            /* a non-power-of-two step: every base */
     if(o->min&(align-1u)) align=o->min&(~o->min+1u);
     struct ndis_cm_range g={o->min,o->max+o->size-1u,o->size,align,
-        o->type==CIUKI_ISAPNP_IO?((o->flags&1u)?NDIS_CM_DECODE_16:NDIS_CM_DECODE_10):0u};
+        o->type==CIUKI_ISAPNP_IO?((o->flags&1u)?NDIS_CM_DECODE_16:NDIS_CM_DECODE_10):
+        ((o->flags&0x80u)?NDIS_CM_MEM_32BIT:0u)|((o->flags&1u)?0u:NDIS_CM_MEM_READONLY)};
     return ndis_cm_add_ranges(r,o->type==CIUKI_ISAPNP_IO?NDIS_CM_IO:NDIS_CM_MEM,0,&g,1);
 }
 static int pnp_requirements(struct ndis_cm_requirements *r,const struct ciuki_isapnp_logical *l)
@@ -99,10 +108,47 @@ static void pnp_boot(struct ndis_isa_device *d,const struct ciuki_isapnp_logical
         unsigned type=c->type==CIUKI_ISAPNP_IO?NDIS_CM_IO:c->type==CIUKI_ISAPNP_MEM?NDIS_CM_MEM:
                       c->type==CIUKI_ISAPNP_IRQ?NDIS_CM_IRQ:NDIS_CM_DMA;
         uint8_t flags=type==NDIS_CM_IO?NDIS_CM_DECODE_10:0;
-        a->item[a->count++]=(struct ndis_cm_item){(uint8_t)type,flags,0,c->start,
+        uint32_t base=type==NDIS_CM_IRQ && c->start==2?9u:c->start;
+        a->item[a->count++]=(struct ndis_cm_item){(uint8_t)type,flags,0,base,
             type==NDIS_CM_IRQ || type==NDIS_CM_DMA?1u:c->end-c->start+1u};
     }
-    d->has_boot=true;
+    /* Linux's current-resource reader reports bases without range lengths.
+     * Recover a complete boot tuple from a single matching option set; a
+     * one-byte port/MMIO grant would fault an otherwise valid driver. */
+    struct ndis_cm_assignment chosen;
+    for(unsigned c=0;c<d->requirements.configs;c++) {
+        const struct ndis_cm_config *config=&d->requirements.config[c];
+        if(config->count!=a->count || config->count>NDIS_CM_ASSIGNED) continue;
+        memset(&chosen,0,sizeof(chosen));chosen.config=(uint16_t)c;chosen.count=config->count;
+        unsigned used[5]={0};bool valid=true;
+        for(unsigned j=0;j<config->count && valid;j++) {
+            const struct ndis_cm_entry *e=&d->requirements.entry[config->first+j];
+            unsigned ordinal=0;const struct ndis_cm_item *current=NULL;
+            for(unsigned k=0;k<a->count;k++) if(a->item[k].type==e->type && ordinal++==used[e->type]) { current=&a->item[k];break; }
+            used[e->type]++;
+            if(!current) { valid=false;break; }
+            chosen.item[j]=*current;chosen.item[j].flags=e->flags;
+            if(e->type==NDIS_CM_DMA && (e->flags&NDIS_CM_DMA_CHANNEL_WIDTH))
+                chosen.item[j].flags=(uint8_t)((e->flags&~(NDIS_CM_DMA_CHANNEL_WIDTH|3u))|
+                    (current->start>=5?NDIS_CM_DMA_16:NDIS_CM_DMA_8));
+            if(e->type==NDIS_CM_IO || e->type==NDIS_CM_MEM) {
+                bool found=false;
+                for(unsigned k=0;k<e->count && !found;k++) {
+                    const struct ndis_cm_range *g=&d->requirements.range[e->first+k];
+                    if(current->start>=g->min && !(current->start&(g->align-1u)) &&
+                       (uint64_t)current->start+g->length-1u<=g->max) {
+                        chosen.item[j].length=g->length;chosen.item[j].flags=(uint8_t)g->flags;found=true;
+                    }
+                }
+                if(!found) valid=false;
+            }
+        }
+        if(valid && ndis_cm_fits(&d->requirements,&chosen,NULL)) { d->boot=chosen;d->has_boot=true;return; }
+    }
+    /* The raw bases remain available for the native-owner exclusion below.
+     * Without a matching descriptor set CM allocates and programs a whole
+     * configuration instead of trusting an incomplete boot tuple. */
+    d->has_boot=false;
 }
 static void pnp_candidates(void)
 {
@@ -113,6 +159,13 @@ static void pnp_candidates(void)
         int e=audiomore_pnp_inventory_describe(index,l);
         if(e) break;
         if(l->leased || !l->id_count) continue;                  /* a native network client owns it */
+        bool retained=false;
+        struct ndis_isa_identity identity;
+        if(ndis_isa_pnp_identity(&identity,l->card_id,l->ldn,l->devices_on_card>1,l->serial,l->ids[0],NULL,0))
+            for(unsigned k=0;k<device_count;k++) if(devices[k]->pinned &&
+                !strncmp(devices[k]->id.device_id,identity.device_id,sizeof(identity.device_id)) &&
+                !strncmp(devices[k]->id.instance,identity.instance,sizeof(identity.instance))) retained=true;
+        if(retained) continue;
         char compatible[4][8];unsigned n=0;
         for(unsigned k=1;k<l->id_count && k<5;k++) memcpy(compatible[n++],l->ids[k],8);
         struct ndis_isa_device *d=slot_new();if(!d) break;
@@ -121,7 +174,7 @@ static void pnp_candidates(void)
             klog("[ndis] ISA PnP device %u (%s): resource data not usable",index,l->ids[0]);continue;
         }
         pnp_boot(d,l);
-        if(d->has_boot && held_by_other(&d->boot)) continue;      /* active and owned (audio, a native driver) */
+        if(l->active && held_by_other(&d->boot)) continue;      /* active and owned (audio, a native driver) */
         d->source=index;device_count++;
     }
     desktop_buffer_free(l,sizeof(*l),MM_NET);
@@ -153,6 +206,9 @@ static int firmware_candidates(void)
             const struct ciuki_firmware_record *r=&p->records[i];
             if(r->origin!=CIUKI_FIRMWARE_ACPI || !r->hid[0] || !r->resource_count || r->state==CIUKI_FIRMWARE_UNSUPPORTED ||
                (r->flags&CIUKI_FIRMWARE_TRUNCATED)) continue;
+            bool retained=false;
+            for(unsigned k=0;k<device_count;k++) if(devices[k]->pinned && devices[k]->id.origin==NDIS_ISA_ACPI && devices[k]->source==r->id) retained=true;
+            if(retained) continue;
             struct ndis_isa_device *d=slot_new();if(!d) break;
             char cid[4][32];unsigned n=0;
             for(unsigned c=0;c<r->cid_count && c<4;c++) { memcpy(cid[n],r->cid[c],32);cid[n][31]=0;if(cid[n][0]) n++; }
@@ -202,10 +258,19 @@ int ndis_isa_add_root(const char *inf_id,unsigned instance,const struct ndis_cm_
 }
 static int busy_exclusive(void *owner,unsigned type,uint32_t start,uint32_t length,bool shared)
 { (void)shared;return ndis_isa_registry_busy(owner,type,start,length,false); }
+static int settings_load(struct ndis_isa_device *d)
+{
+    if(d->settings_loaded) return 0;
+    uint32_t flags=0;int e=ndis_isa_settings_load?ndis_isa_settings_load(&d->id,&flags,&d->saved):-ENOENT;
+    if(e && e!=-ENOENT) { d->problem=NDIS_CM_PROB_NO_VALID_LOG_CONF;d->why="resource-settings-unreadable";return e; }
+    d->forced=!!(flags&NDIS_CM_RECORD_FORCED);d->settings_loaded=true;return 0;
+}
 static int allocate(unsigned i,const struct ndis_cm_assignment *forced,bool exclusive)
 {
     if(i>=device_count) return -ENODEV;
     struct ndis_isa_device *d=devices[i];
+    int stored=settings_load(d);if(stored) return stored;
+    if(!forced && d->forced) forced=&d->saved;
     const struct ndis_cm_claims claims={exclusive?busy_exclusive:ndis_isa_registry_busy,0};
     d->allocated=ndis_cm_allocate(&d->requirements,forced,d->has_boot?&d->boot:0,&claims,&d->assignment,&d->problem,&d->why)!=0;
     if(!d->allocated) klog("[ndis] %s: no resources (code %u, %s)",d->id.device_id,(unsigned)d->problem,d->why?d->why:"?");
@@ -246,22 +311,22 @@ int ndis_isa_activate(unsigned index,const struct ndis_cm_assignment *a,const st
     const struct ndis_isa_device *d=ndis_isa_get(index);
     if(!d || !a || !claims || a->count!=claims->count) return -EINVAL;
     if(d->id.origin!=NDIS_ISA_PNP) return 0; /* root jumpers or firmware _CRS */
-    if(!audiomore_pnp_inventory_activate || !audiomore_pnp_inventory_describe) return -ENOTSUP;
+    if(!audiomore_pnp_inventory_configure || !audiomore_pnp_inventory_describe) return -ENOTSUP;
     struct ciuki_isapnp_logical *l=desktop_buffer_alloc(sizeof(*l),MM_NET);if(!l) return -ENOMEM;
     int e=audiomore_pnp_inventory_describe(d->source,l);
-    struct ciuki_isapnp_device tuple={.index=d->source};
-    int h[3]={-1,-1,-1};gen_t g[3]={0};
+    struct ciuki_isapnp_assignment tuple={.index=d->source};
     if(!e) {
-        tuple.id_count=l->id_count;tuple.active=l->active;memcpy(tuple.ids,l->ids,sizeof(tuple.ids));
-        for(unsigned i=0;i<a->count;i++) {
+        tuple.id_count=l->id_count;memcpy(tuple.ids,l->ids,sizeof(tuple.ids));
+        if(a->count>CIUKI_ISAPNP_ASSIGNMENTS) e=-E2BIG;
+        for(unsigned i=0;!e && i<a->count;i++) {
             const struct ndis_cm_item *x=&a->item[i];
-            unsigned slot=x->type==NDIS_CM_IO && !(x->flags&NDIS_CM_IO_MEMORY)?0u:x->type==NDIS_CM_IRQ?1u:x->type==NDIS_CM_DMA?2u:3u;
-            if(slot==3 || h[slot]>=0) { e=-ENOTSUP;break; }
-            h[slot]=claims->handle[i];g[slot]=claims->generation[i];
-            if(!slot) { tuple.base=x->start;tuple.span=x->length; }
-            else if(slot==1) tuple.irq=x->start;else tuple.dma=x->start;
+            unsigned type=x->type==NDIS_CM_IO && !(x->flags&NDIS_CM_IO_MEMORY)?CIUKI_ISAPNP_IO:
+                          x->type==NDIS_CM_MEM?CIUKI_ISAPNP_MEM:x->type==NDIS_CM_IRQ?CIUKI_ISAPNP_IRQ:
+                          x->type==NDIS_CM_DMA?CIUKI_ISAPNP_DMA:0;
+            if(!type) { e=-EINVAL;break; }
+            tuple.item[tuple.count++]=(struct ciuki_isapnp_assigned){type,x->flags,x->start,x->length,claims->handle[i],claims->generation[i]};
         }
-        if(!e) e=audiomore_pnp_inventory_activate(&tuple,h[0],g[0],h[1],g[1],h[2],g[2]);
+        if(!e) e=audiomore_pnp_inventory_configure(&tuple);
     }
     desktop_buffer_free(l,sizeof(*l),MM_NET);
     if(e) klog("[ndis] %s: ISA PnP activation failed (%d)",d->id.device_id,e);
@@ -322,4 +387,86 @@ int ndis_isa_attempt_key(const struct ndis_isa_device *d,struct kattempt_key *k)
 {
     char id[16];uint16_t vendor,product;
     return d && k && ndis_isa_attempt_id(&d->id,id,&vendor,&product) && kattempt_key_make(k,id,KATTEMPT_ISAPNP,vendor,product);
+}
+
+/* The Resources page operates on copies. No query or save changes a live
+ * assignment; SYSTEM persistence must succeed before the restart flag. */
+int ndis_isa_resources(struct ciuki_isa_resources *r)
+{
+    if(!r || r->index>=device_count) return -ENODEV;
+    struct ndis_isa_device *d=devices[r->index];uint32_t key[8];
+    if(!ndis_isa_device_key(&d->id,key) || memcmp(key,r->key,sizeof(key))) return -ESTALE;
+    ndis_isa_pin(r->index); /* the SYSTEM operation may sleep; retain this identity */
+    /* A bad boot record blocks activation, but must not prevent an
+     * administrator from replacing it through the Resources page. Reads
+     * expose the problem and the firmware/basic configurations. */
+    (void)settings_load(d);
+    const struct ndis_cm_requirements *q=&d->requirements;
+    struct ndis_cm_assignment a={0};
+    char owner[16];uint16_t vendor,product;
+    if(!ndis_isa_attempt_id(&d->id,owner,&vendor,&product)) return -EINVAL;
+    const struct ndis_cm_claims claims={ndis_isa_registry_busy,owner};
+    const char *why=NULL;
+    if(r->action==CIUKI_ISA_RES_STATE) {
+        a=d->allocated?d->assignment:d->has_boot?d->boot:a;
+        /* A pending forced configuration is shown as the editable setting;
+         * inventory still reports the live hardware assignment. */
+        if(d->forced) a=d->saved;
+    } else if(r->action==CIUKI_ISA_RES_CONFIG) {
+        if(r->config>=q->configs) return -EINVAL;
+        const struct ndis_cm_config *c=&q->config[r->config];
+        a.config=(uint16_t)r->config;a.count=c->count;
+        if(a.count>NDIS_CM_ASSIGNED) return -E2BIG;
+        for(unsigned i=0;i<a.count;i++) {
+            if(!ndis_cm_choice(q,r->config,i,0,&a.item[i])) return -EINVAL;
+        }
+    } else if(r->action==CIUKI_ISA_RES_VALUE) {
+        uint32_t cursor=r->cursor;int conflict=0;
+        if(!ndis_cm_value(q,r->config,r->entry,&claims,&cursor,&r->start,&r->length,&conflict)) { r->next=0;return 0; }
+        struct ndis_cm_item x;
+        if(r->entry>=CIUKI_ISA_DEVICE_RESOURCES || !ndis_cm_choice(q,r->config,r->entry,r->cursor,&x)) return -EINVAL;
+        r->item[r->entry]=(struct ciuki_isa_resource_item){x.type,x.flags,x.start,x.length};
+        r->next=cursor;r->conflict=(uint32_t)conflict;return 0;
+    } else if(r->action==CIUKI_ISA_RES_SAVE || r->action==CIUKI_ISA_RES_AUTOMATIC) {
+        bool forced=r->action==CIUKI_ISA_RES_SAVE;
+        if(forced) {
+            if(r->count>NDIS_CM_ASSIGNED || r->config>UINT16_MAX) return -EINVAL;
+            a.config=(uint16_t)r->config;a.count=(uint16_t)r->count;
+            for(unsigned i=0;i<a.count;i++) {
+                const struct ciuki_isa_resource_item *x=&r->item[i];
+                if(x->type>UINT8_MAX || x->flags>UINT8_MAX) return -EINVAL;
+                a.item[i]=(struct ndis_cm_item){(uint8_t)x->type,(uint8_t)x->flags,0,x->start,x->length};
+            }
+            if(!ndis_cm_fits(q,&a,&why)) return -EINVAL;
+            /* Check the complete tuple, including intra-device aliases.
+             * Existing claims of this same identity are ignored, never
+             * quarantined claims (which cannot be reclaimed). */
+            struct ndis_cm_claims own={ndis_isa_registry_busy,owner};
+            struct ndis_cm_assignment checked;uint32_t problem;
+            if(!ndis_cm_allocate(q,&a,NULL,&own,&checked,&problem,&why)) { r->problem=problem;return -EBUSY; }
+        }
+        int e=ndis_isa_settings_save?ndis_isa_settings_save(&d->id,forced?NDIS_CM_RECORD_FORCED:0,&a):-ENOTSUP;
+        if(e) return e;
+        d->forced=forced;d->saved=a;d->settings_loaded=true;d->restart=true;
+        if(d->problem==NDIS_CM_PROB_NO_VALID_LOG_CONF && d->why && same_id(d->why,"resource-settings-unreadable")) {
+            d->problem=0;d->why=NULL;
+        }
+        if(!forced) a=d->allocated?d->assignment:d->has_boot?d->boot:a;
+    } else return -EINVAL;
+    /* The containment claim is exclusive, but the editable assignment
+     * retains the descriptor's allowed sharing attribute. Otherwise saving
+     * an unchanged current tuple would fail ndis_cm_fits. */
+    if(a.config<q->configs && a.count==q->config[a.config].count)
+        for(unsigned i=0;i<a.count;i++) if(a.item[i].type==NDIS_CM_IRQ)
+            a.item[i].flags=q->entry[q->config[a.config].first+i].flags;
+    r->configs=q->configs;r->config=a.config;r->count=a.count;r->entries=a.count;
+    r->priority=a.config<q->configs?q->config[a.config].priority:NDIS_LCPRI_BOOTCONFIG;
+    r->flags=(d->forced?CIUKI_ISA_RES_FORCED:0)|(d->restart?CIUKI_ISA_RES_RESTART:0);
+    r->problem=d->problem;
+    memset(r->item,0,sizeof(r->item));
+    for(unsigned i=0;i<a.count && i<CIUKI_ISA_DEVICE_RESOURCES;i++) {
+        const struct ndis_cm_item *x=&a.item[i];
+        r->item[i]=(struct ciuki_isa_resource_item){x->type,x->flags,x->start,x->length};
+    }
+    return 0;
 }

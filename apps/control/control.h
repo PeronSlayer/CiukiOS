@@ -347,6 +347,7 @@ struct cp_host {
     int (*joystick)(void *, const struct ciuki_joystick_control *);
     int (*joystick_save_game)(void *, unsigned, const struct ciuki_joystick_control *);
     int (*devices)(void *, struct ciuki_devices_info *);
+    int (*isa_resources)(void *, struct ciuki_isa_resources *);
     /* fx-ndis round 27: optional; ciuki_device_children (abi.h). */
     int (*device_children)(void *, struct ciuki_device_children *);
     /* fx-ndis round 30: optional; ciuki_device_children_page (abi.h). When
@@ -795,6 +796,13 @@ struct cp_app {
     struct ciuki_devices_info devices;
     struct ciuki_firmware_page firmware;
     uint32_t firmware_index;
+    struct ciuki_isa_resources isa_resources;
+    struct du_item isa_items[CIUKI_ISA_DEVICE_RESOURCES];
+    struct du_item isa_configs[16];
+    char isa_values[CIUKI_ISA_DEVICE_RESOURCES][64],isa_config_names[16][32];
+    unsigned isa_entry,isa_cursor,isa_next;
+    struct ciuki_isa_resource_item isa_candidate;
+    int isa_automatic;
     int devices_ok, system_tab, properties_device, detail_list;
     int settings_refresh_pending;
     unsigned detail_index;

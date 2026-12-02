@@ -275,6 +275,8 @@ int ciuki_driver_pack(struct ciuki_driver_pack_job *record)
 { (void)record; errno=ENOSYS; return -1; }
 int ciuki_driver_control(struct ciuki_driver_control *record)   /* fx-ndis Device Manager Disable/Enable (main.c pack_control) */
 { (void)record; errno=ENOSYS; return -1; }
+int ciuki_isa_resources(struct ciuki_isa_resources *record)
+{ (void)record; errno=ENOSYS; return -1; }
 int ciuki_isa_device(struct ciuki_isa_device *record)
 { (void)record; errno=ENOSYS; return -1; }
 int ciuki_firmware_inventory(struct ciuki_firmware_page *record)
