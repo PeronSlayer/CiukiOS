@@ -771,6 +771,7 @@ static int render3d_hang(struct savage2d *s)
 {
     if (s->quarantined) return -EIO;
     s->render3d_hang = true; s->render3d_reset = false; s->ge_idle = false;
+    s->hang_shadow=s->shadow_on;
     /* The failing wait's own last read, not the retained completed status. */
     s->hang_status = s->last_raw ? s->last_raw : s->status;
     s->hang_first = s->render3d_first; s->hang_end = s->render3d_end;
@@ -812,12 +813,17 @@ static int render3d_hang(struct savage2d *s)
             s->drm_visible > s->drm_done ? 1u : 0u))
         s->hang_notices++;
     int e = -ENODEV;
+    s->reset3d_done=false; s->reset3d_error=-ENODEV; s->reset3d_step="ddx_unavailable";
+    s->reset_cr66_before=s->reset_cr66_after=0;
     if (s->touched && s->io.read_port && s->io.write_port) {
         s->reason = 0;
         /* H2: the raw status at every step, for the next T23 log. */
         s->reset_raw[0] = s->hang_status; s->reset_raw[1] = s->reset_raw[2] = s->reset_raw[3] = 0;
-        s->reset3d_done = false; s->reset3d_error = 0;
+        s->reset_cr66_before=port_cr_read(s,0x66);
+        s->reset3d_step="upstream_ge_cr66";
         e = reset_engine(s);
+        s->reset3d_done=!e;
+        s->reset_cr66_after=port_cr_read(s,0x66);
         if (!e) s->reset_raw[1] = status_raw(s);
         /* Do not add a second independent 3D reset around the DDX. */
         int e3d=e;
@@ -833,6 +839,7 @@ static int render3d_hang(struct savage2d *s)
         if (!e && s->render3d_restore) (void)s->render3d_restore(s->render3d_restore_ctx);
     }
     s->hang_reset_error = e;
+    s->reset3d_error=e;
     s->render3d_reset = !e;
     s->reason = why;
     s->render3d_fault = true;
@@ -1235,7 +1242,15 @@ int savage2d_drm_poll(struct savage2d *s)
     s->event_status=raw;
     if (raw==UINT32_MAX) { s->reason="dead_event_mmio"; return render3d_hang(s); }
     uint16_t tag=(uint16_t)raw;
-    if (tag!=s->drm_observed) {
+    /* Linux savage_bci_wait_event_{reg,shadow}: an observation older than
+     * the requested event means keep waiting, including across ffff -> 1.
+     * A stale status read must not reset a busy, working engine. The ring
+     * spans at most 64 tags; an exact issued tag still proves retirement.
+     * Zero is not a BIOS idle proof while this owner has work in flight. */
+    uint16_t oldest=s->drm_ring[s->drm_head].tag;
+    bool older=tag && (uint16_t)(tag-oldest)>0x7fffu;
+    if (tag!=s->drm_observed && older) s->drm_stale_events++;
+    if (tag!=s->drm_observed && !older) {
         unsigned i;
         for (i=0;i<s->drm_count;i++)
             if (s->drm_ring[(s->drm_head+i)%SAVAGE_DRM_RING].tag==tag) break;
@@ -2881,7 +2896,12 @@ extern void console_splash_accel(bool, bool, const char *) __attribute__((weak))
 /* f2-92: `used` turns true at the first drawing request the engine executes
  * for a presenter (self-test, setup and cursor excluded); until then the
  * engine is "OK (drawing: software)", never "acceleration: YES". */
-static struct { bool decided, accelerated, used, used_pending, fault_pending; char reason[40]; uint64_t fault_us; } summary_state;
+static struct {
+    bool decided, accelerated, used, used_pending, fault_pending;
+    bool recovery_pending, recovery_ready, recovery_used_pending;
+    char reason[40];
+    uint64_t fault_us, recovery_us;
+} summary_state;
 static void summary_record(void)
 {
     klog("[accel] summary accelerated=%u driver=savage reason=%s used=%u",
@@ -2896,6 +2916,11 @@ static void summary(bool accelerated, const char *reason)
     summary_state.reason[n] = 0;
     summary_state.decided = true; summary_state.accelerated = accelerated;
     summary_record();
+    if (accelerated && summary_state.recovery_pending) {
+        summary_state.recovery_pending=false; summary_state.recovery_ready=true;
+        klog("[accel] savage recovery result=ready self_test=passed requires_mode_change=0 elapsed_us=%llu recoveries=%u",
+            engine.io.now_us(engine.io.ctx)-summary_state.recovery_us,recoveries);
+    }
     if (console_splash_accel)
         console_splash_accel(accelerated, summary_state.used, accelerated ? 0 : summary_state.reason);
 }
@@ -2903,6 +2928,9 @@ static void summary(bool accelerated, const char *reason)
  * the splash text copy; savage2d_record emits after the lock is released. */
 static void note_used(void)
 {
+    if (summary_state.accelerated && summary_state.recovery_ready) {
+        summary_state.recovery_ready=false; summary_state.recovery_used_pending=true;
+    }
     if (summary_state.used || !summary_state.decided || !summary_state.accelerated) return;
     summary_state.used = summary_state.used_pending = true;
     if (console_splash_accel) console_splash_accel(true, true, 0);
@@ -2931,14 +2959,17 @@ static void fault_record(void)
         engine.render3d_fault ? "render3d" : "2d", engine.last_raw,
         now >= summary_state.fault_us ? now - summary_state.fault_us : 0,
         engine.render3d_hang ? 1u : 0u, engine.hang_status);
-    /* fx-t30 review H1/H2: the 3D reset of this hang and the raw status at
-     * each step (before, after CR66, after CR3F, after the idle check). */
+    /* fx-savagehang: the DDX replaced CR3F's independent reset. Say what
+     * actually ran, including its register evidence and final idle proof. */
     if (engine.render3d_hang)
-        klog("[accel] savage reset3d applied=%u error=%d step=%s cr39=%02x cr3f=%02x cr6f=%02x bytes=%02x/%02x/%02x/%02x raw=%08x/%08x/%08x/%08x",
+        klog("[accel] savage reset3d applied=%u error=%d step=%s cr66=%02x/%02x cpu_safe=%u event_pending=%u raw=%08x/%08x/%08x/%08x",
             engine.reset3d_done ? 1u : 0u, engine.reset3d_error, engine.reset3d_step ? engine.reset3d_step : "none",
-            engine.reset3d_cr39, engine.reset3d_cr3f, engine.reset3d_cr6f,
-            engine.reset3d_bytes[0], engine.reset3d_bytes[1], engine.reset3d_bytes[2], engine.reset3d_bytes[3],
+            engine.reset_cr66_before,engine.reset_cr66_after,engine.cpu_safe,engine.event_pending,
             engine.reset_raw[0], engine.reset_raw[1], engine.reset_raw[2], engine.reset_raw[3]);
+    if (engine.render3d_hang && engine.drm_count)
+        klog("[accel] savage event_fault source=%s sample=%04x observed=%04x oldest=%04x newest=%04x stale_reads=%llu",
+            engine.hang_shadow ? "shadow" : "mmio",(uint16_t)engine.event_status,engine.drm_observed,
+            engine.drm_ring[engine.drm_head].tag,engine.event_tag,engine.drm_stale_events);
     summary(false, reason);
 }
 /* Desktop and device list: false until a decision exists. */
@@ -3047,6 +3078,11 @@ void savage2d_record(void)
             write_test.first, write_test.rows);
     }
     fault_record();
+    if (summary_state.recovery_used_pending) {
+        summary_state.recovery_used_pending=false;
+        klog("[accel] savage recovery result=drawing accelerated=1 elapsed_us=%llu operations=%llu",
+            engine.io.now_us(engine.io.ctx)-summary_state.recovery_us,engine.operations);
+    }
     /* fx-accellost: outside the presenter, once the 3D attempt or job that
      * faulted has released its pin and drawing claim (EBUSY: next record). */
     if (recover_pending && fbdev_accel_recover("render3d_fault") != -EBUSY)
@@ -3615,6 +3651,8 @@ int savage2d_recover(const char **why)
     }
     fault_record(); /* never after the new activation's summary */
     recoveries++; recover_pending = false;
+    summary_state.recovery_pending=true;
+    summary_state.recovery_us=summary_state.fault_us;
     engine.quarantined = false; engine.active = false; engine.reason = 0;
     engine.final_idle_checked = false;
     *why = "render3d_fault";

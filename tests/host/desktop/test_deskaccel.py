@@ -47,6 +47,17 @@ class DeskAccelTests(unittest.TestCase):
     def test_views_current(self):
         subprocess.run(["python3", "-B", str(ROOT / "third_party/xorg-server-headers/ciuki/generate.py"), "--check"], check=True)
 
+    def test_savage_recovery(self):
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="deskaccel-recovery-", dir=parent) as folder:
+            binary = self.build(folder, "deskaccel_test.c", ("-fno-builtin-memcmp", "-Wl,--wrap=memcmp"))
+            result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=120,
+                                    env={**os.environ, "DESKACCEL_ONLY": "savage-recovery"})
+            print(result.stdout, end="")
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("PASS fx-savagehang desktop recovery", result.stdout)
+
     def test_stale_sdk_abi_fails_loudly(self):
         """An abi.h without CIUKI_ACCEL_VBLANK (an SDK sysroot built before
         fx-deskaccel) must stop the build instead of compiling the retrace wait

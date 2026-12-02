@@ -95,7 +95,9 @@ BOOL u32_wire(struct u32_window *w,UINT operation,const void *payload,UINT bytes
     assert(w==u32_windows && operation==DESK_V3_LEASE && bytes==16 && reply==-1);
     const uint8_t *p=payload;
     unsigned acquire=desk_get32(p);
-    uint32_t tuple[7]={0};
+    /* The SDK reply gained a word; copy only from a complete reply-sized
+     * fixture, including zeroed fields the mode bridge does not supply. */
+    uint32_t tuple[sizeof(w->lease)/sizeof(uint32_t)]={0};
     if (acquire) assert(acquire==DESK_V3_LEASE_CARRIER && desk_get32(p+4)==640 && desk_get32(p+8)==480 && desk_get32(p+12)==16);
     if (acquire && !desk_v3_lease_carrier_valid(u32_style(w),!!u32_wire_owner(w))) {
         SetLastError(87); return 0;

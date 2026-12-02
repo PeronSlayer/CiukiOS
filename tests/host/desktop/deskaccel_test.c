@@ -1306,8 +1306,23 @@ static void fallback_quarantine(void)
     for (unsigned n=0;n<4;n++) { vnow+=REFRESH_NS; if (desk_frame_due(&d,vnow)) (void)timed(); }
     assert(desk_accel_select(&d)==&desk_accel_software && !desk_accel_stale_boxes(&d,b,64));
     check("quarantine recovered");
+    /* fx-savagehang: the kernel's bounded 2D reset/activation finishes in
+     * the same generation. desktop.c acknowledges accel_lost each turn;
+     * the compositor must relearn the returned engine/cursor/cache rows. */
+    uint32_t generation=d.accel_generation;
+    caps=3; fail_copy_at=0; d.accel_lost=0;
+    uint64_t operations=k.engine_ops;
+    d.drag=win;
+    for (int s=13;s<=20;s++) {
+        desk_move(&d,win,40+s*8,DESK_TOPBAR+10+s*6); (void)timed();
+        check("quarantine acceleration restored");
+    }
+    d.drag=-1;
+    assert(d.accel_generation==generation && (d.accel_caps&3u)==3u && d.hw_cursor &&
+        desk_accel_select(&d)==&desk_accel_engine && k.engine_ops>operations);
     teardown();
     puts("PASS fx-deskaccel fallback: an engine fault mid-drag recomposes the stale rows, later frames are software and equal the oracle");
+    puts("PASS fx-savagehang desktop recovery: same generation, returned 2D capabilities reload cursor/cache and engine drawing resumes, every scanout equals the software oracle");
 }
 static void fallback_vblank(void)
 {
@@ -3389,6 +3404,7 @@ int main(void)
     }
     video=calloc((size_t)1024*4096,4); assert(video);
     model=(struct desk_accel_surface){video,1024,1024,4096,0,0,0,0};
+    if (getenv("DESKACCEL_ONLY") && !strcmp(getenv("DESKACCEL_ONLY"),"savage-recovery")) { fallback_quarantine(); free(video); return 0; }
     if (getenv("DESKACCEL_ONLY") && !strcmp(getenv("DESKACCEL_ONLY"),"t23")) { t23_profile(); free(video); return 0; }
     if (getenv("DESKACCEL_ONLY") && !strcmp(getenv("DESKACCEL_ONLY"),"picfreeze")) { picfreeze_refused(); free(video); return 0; }   /* fx-picfreeze round 3 */
     if (getenv("DESKACCEL_ONLY") && !strcmp(getenv("DESKACCEL_ONLY"),"cachedrows")) { cached_rows_refused(); free(video); return 0; }   /* upd13c */

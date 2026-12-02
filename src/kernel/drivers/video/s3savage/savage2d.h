@@ -96,6 +96,8 @@ struct savage2d {
     unsigned drm_head, drm_count;
     uint16_t drm_observed;
     uint64_t drm_tail, drm_done;
+    /* Older MMIO/shadow observations never retire a ticket or renew its bound. */
+    uint64_t drm_stale_events;
     /* fx-q3cpu round 4: words queued by savage2d_drm_queue_more, which a
      * later fence covers (counter only, for records and tests). */
     uint64_t drm_unfenced;
@@ -142,23 +144,15 @@ struct savage2d {
      * proved the engine idle again (render3d_reset), the busy status that
      * timed out and the reset's error. Cleared by the next activation. */
     bool render3d_hang, render3d_reset;
+    bool hang_shadow;
     uint32_t hang_status;
     int hang_reset_error;
-    /* fx-t30 review H1/H2: the 3D engine reset of the hang path (RE046-B
-     * p. 77 CR3F bit 3, gated by CR6F bit 0, p. 93; Linux savagefb
-     * savage_init_hw) and the raw MM48C60 at each step: before the resets,
-     * after the CR66 (2D) pulse, after the CR3F (3D) pulse, after the idle
-     * check. reset3d_error: 0 applied with readback, else why not. */
+    /* The hang reset uses upstream SavageGEReset (CR66 bit 1).
+     * raw: before reset, after reset (two retained samples), final idle read. */
     bool reset3d_done;
     int reset3d_error;
-    /* review: the step that failed ("none", "cr3f_other_resets", "delay",
-     * "cr3f_assert", "cr3f_clear"), CR39 before the A5h unlock, the CR6F
-     * and CR3F values read, and the four readback bytes (CR6F gated, CR3F
-     * asserted, CR3F cleared, CR6F restored); only the CR3F readbacks
-     * decide, the CR6F bytes are diagnostics. */
+    uint8_t reset_cr66_before, reset_cr66_after;
     const char *reset3d_step;
-    uint8_t reset3d_cr3f, reset3d_cr6f, reset3d_cr39;
-    uint8_t reset3d_bytes[4];
     uint32_t reset_raw[4];
     /* Set by the 3D owner around one job: gives back the MMIO registers the
      * job borrowed once the reset proved idle, before fault() hands the
