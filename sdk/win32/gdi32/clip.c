@@ -5,14 +5,17 @@ extern DWORD W32API GetVersion(void) __attribute__((weak));
 #else
 __declspec(dllimport) DWORD W32API GetVersion(void);
 #endif
-int gdi_visible(void *opaque, int x, int y) {
-  struct dc *d = opaque;
-  struct w32_dib *s = gdi_target(d);
-  return s && x >= 0 && y >= 0 && (DWORD)x < s->width && (DWORD)y < s->height &&
+static int point_visible(struct dc *d, int x, int y, RECT bounds) {
+  return x >= bounds.left && y >= bounds.top && x < bounds.right && y < bounds.bottom &&
          (!d->s.has_clip || gdi_region_point(&d->s.clip, x, y)) &&
          (!d->s.has_meta || gdi_region_point(&d->s.meta, x, y)) &&
          (!d->has_visible || gdi_region_point(&d->visible, x, y)) &&
          (!d->has_shape || gdi_region_point(&d->shape, x, y));
+}
+int gdi_visible(void *opaque, int x, int y) {
+  struct dc *d = opaque;
+  struct w32_dib *s = gdi_target(d);
+  return s && point_visible(d, x, y, (RECT){0, 0, (LONG)s->width, (LONG)s->height});
 }
 /* fx-instpaint: Wine 10.0 dibdrv/graphics.c brush_rect clips rectangles
  * before drawing. Walk the three canonical, disjoint DC regions without
@@ -92,8 +95,7 @@ static int select_device_region(struct dc *d, const struct region *r,
     if (!gdi_region_copy(&d->s.clip, r))
       return ERROR;
   } else {
-    struct w32_dib *s = gdi_target(d);
-    RECT bounds = {0, 0, (LONG)s->width, (LONG)s->height};
+    RECT bounds = gdi_dc_bounds(d);
     struct region all = {&bounds, 1, 0};
     if (!gdi_region_combine(&d->s.clip, d->s.has_clip ? &d->s.clip : &all, r,
                             mode))
@@ -185,7 +187,7 @@ static int effective(struct dc *d, struct region *out) {
   struct w32_dib *s = gdi_target(d);
   if (!s)
     return 0;
-  if (!gdi_region_add(out, (RECT){0, 0, (LONG)s->width, (LONG)s->height}))
+  if (!gdi_region_add(out, gdi_dc_bounds(d)))
     return 0;
   if (d->s.has_clip && !gdi_region_combine(out, out, &d->s.clip, RGN_AND))
     return 0;
@@ -273,7 +275,7 @@ int W32API GetRandomRgn(HDC h, HRGN region, int kind) {
 #endif
     POINT origin = version & 0x80000000u ? (POINT){0, 0} : d->screen_origin;
     struct w32_dib *s = gdi_target(d);
-    if (!s || !gdi_region_add(&out, (RECT){0, 0, (LONG)s->width, (LONG)s->height}) ||
+    if (!s || !gdi_region_add(&out, gdi_dc_bounds(d)) ||
         (d->has_visible && !gdi_region_combine(&out, &out, &d->visible, RGN_AND)) ||
         (d->has_shape && !gdi_region_combine(&out, &out, &d->shape, RGN_AND)) ||
         !gdi_region_shift(&out, origin.x - d->origin.x, origin.y - d->origin.y)) {
@@ -316,7 +318,7 @@ BOOL W32API PtVisible(HDC h, int x, int y) {
   GDI_GUARD;
   struct dc *d = gdi_dc(h);
   POINT p = {x, y};
-  return d && gdi_transform(d, &p, 1, 0) && gdi_visible(d, p.x, p.y);
+  return d && gdi_transform(d, &p, 1, 0) && point_visible(d, p.x, p.y, gdi_dc_bounds(d));
 }
 BOOL W32API RectVisible(HDC h, const RECT *r) {
   GDI_GUARD;

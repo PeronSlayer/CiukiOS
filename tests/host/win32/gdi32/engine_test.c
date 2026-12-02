@@ -1348,12 +1348,18 @@ static void benchmark(void) {
  * pixel formats and device gamma ramps. USER's value-only queries are the
  * weak seams of the host model; they answer only while a case enables them. */
 #include <w32/pixelformat.h>
-static DWORD q3_display[3], q3_mode[3];
+static DWORD q3_display[3], q3_mode[3], q3_masks[3];
 static int q3_display_on, q3_mode_on;
 BOOL W32API w32_user_display_caps(DWORD *out) {
   if (!q3_display_on)
     return 0;
   memcpy(out, q3_display, sizeof(q3_display));
+  return 1;
+}
+BOOL W32API w32_user_display_format(DWORD *out) {
+  if (!w32_user_display_caps(out))
+    return 0;
+  memcpy(out + 3, q3_masks, sizeof(q3_masks));
   return 1;
 }
 BOOL W32API w32_user_display_mode(DWORD *out) {
@@ -1363,28 +1369,91 @@ BOOL W32API w32_user_display_mode(DWORD *out) {
     memcpy(out, q3_mode, sizeof(q3_mode));
   return 1;
 }
-static void demoshield(unsigned depth) {
+static void demoshield(unsigned depth, int rgb565) {
   /* Runtime USER never calls w32_gdi_set_desktop. The old state test did,
    * hiding CreateDC(DISPLAY)'s rejection of a normal application. */
   q3_display_on = 1;
   q3_display[0] = 1024, q3_display[1] = 768, q3_display[2] = depth;
+  q3_masks[0] = depth == 16 ? (rgb565 ? 0xf800 : 0x7c00) : 0xff0000;
+  q3_masks[1] = depth == 16 ? (rgb565 ? 0x7e0 : 0x3e0) : 0xff00;
+  q3_masks[2] = depth == 16 ? 0x1f : 0xff;
   static const WCHAR display_w[] = {'D','I','S','P','L','A','Y',0};
-  for (unsigned api = 0; api < 3; api++) {
+  extern HDC W32API w32_gdi_display_dc(void);
+  extern DWORD W32API SetLayout(HDC, DWORD);
+  for (unsigned api = 0; api < 6; api++) {
     HDC display = api == 0 ? CreateDCA("DISPLAY", 0, 0, 0)
         : api == 1 ? CreateDCW(display_w, 0, 0, 0)
-        : CreateDCA("\\\\.\\DISPLAY1", "\\\\.\\DISPLAY1", 0, 0);
+        : api == 2 ? CreateDCA("\\\\.\\DISPLAY1", "\\\\.\\DISPLAY1", 0, 0)
+        : api == 3 ? CreateICA("DISPLAY", 0, 0, 0)
+        : api == 4 ? CreateICW(display_w, 0, 0, 0) : w32_gdi_display_dc();
     assert(display);
+    assert(GetObjectType(display) == 3); /* OBJ_DC, never OBJ_MEMDC */
     assert(GetDeviceCaps(display, 8) == 1024 && GetDeviceCaps(display, 10) == 768);
     assert(GetDeviceCaps(display, 12) == (int)depth);
+    RECT box;
+    assert(GetClipBox(display, &box) == SIMPLEREGION);
+    assert(box.left == 0 && box.top == 0 && box.right == 1024 && box.bottom == 768);
+    assert(PtVisible(display, 500, 300) && !PtVisible(display, 1024, 300));
+    int saved = SaveDC(display);
+    assert(saved && IntersectClipRect(display, 10, 20, 700, 500) == SIMPLEREGION);
+    assert(GetClipBox(display, &box) == SIMPLEREGION);
+    assert(box.left == 10 && box.top == 20 && box.right == 700 && box.bottom == 500);
+    assert(RestoreDC(display, saved));
+    assert(GetClipBox(display, &box) == SIMPLEREGION && box.right == 1024 && box.bottom == 768);
+    saved = SaveDC(display);
+    assert(saved && ExcludeClipRect(display, 0, 0, 10, 768) == SIMPLEREGION);
+    assert(GetClipBox(display, &box) == SIMPLEREGION && box.left == 10 && box.right == 1024);
+    assert(!PtVisible(display, 5, 300) && PtVisible(display, 500, 300));
+    assert(RestoreDC(display, saved));
+    assert(SetLayout(display, 1) == 0);
+    POINT p = {0, 0};
+    assert(LPtoDP(display, &p, 1) && p.x == 1023 && p.y == 0);
+    assert(GetClipBox(display, &box) == SIMPLEREGION && box.left == 0 && box.right == 1024);
+    assert(SetLayout(display, 0) == 1);
     HDC memory = CreateCompatibleDC(display);
     HBITMAP canvas = CreateCompatibleBitmap(display, 4, 2);
     HBITMAP mono = CreateCompatibleBitmap(memory, 4, 2);
     BITMAP bm;
     assert(memory && canvas && mono);
+    assert(GetObjectType(memory) == 10);
+    assert(GetClipBox(memory, &box) == SIMPLEREGION && box.right == 1 && box.bottom == 1);
+    HGDIOBJ original = GetCurrentObject(display, 7);
+    assert(!SelectObject(display, canvas) && GetCurrentObject(display, 7) == original);
     assert(GetObjectA(canvas, sizeof(bm), &bm) && bm.bmBitsPixel == depth);
     assert(GetObjectA(mono, sizeof(bm), &bm) && bm.bmBitsPixel == 1);
+    HBITMAP empty = CreateCompatibleBitmap(display, 0, 8);
+    assert(empty && GetObjectA(empty, sizeof(bm), &bm));
+    assert(bm.bmWidth == 1 && bm.bmHeight == 1 && bm.bmBitsPixel == 1 && DeleteObject(empty));
     HGDIOBJ old = SelectObject(memory, canvas);
     assert(old);
+    if (depth == 16) {
+      /* Intermediate green distinguishes 5:5:5 from 5:6:5; saturated
+       * primaries round-trip identically through either layout. */
+      uint16_t raw[8] = {0};
+      extern LONG W32API GetBitmapBits(HBITMAP, LONG, void *);
+      SetPixel(memory, 0, 0, RGB(0,128,0));
+      assert(GetPixel(memory, 0, 0) == RGB(0,rgb565 ? 130 : 132,0));
+      assert(GetBitmapBits(canvas, sizeof(raw), raw) == sizeof(raw));
+      assert(raw[0] == (rgb565 ? 0x400 : 0x200));
+      HBITMAP copy = CreateCompatibleBitmap(memory, 4, 2);
+      assert(copy && SelectObject(memory, copy) == canvas);
+      SetPixel(memory, 0, 0, RGB(0,128,0));
+      assert(GetBitmapBits(copy, sizeof(raw), raw) == sizeof(raw));
+      assert(raw[0] == (rgb565 ? 0x400 : 0x200));
+      assert(SelectObject(memory, canvas) == copy && DeleteObject(copy));
+      /* Refresh after a mode switch even inside GetDeviceCaps' cache
+       * interval. Already-created bitmaps retain their original format. */
+      q3_masks[0] = rgb565 ? 0x7c00 : 0xf800;
+      q3_masks[1] = rgb565 ? 0x3e0 : 0x7e0;
+      copy = CreateCompatibleBitmap(display, 4, 2);
+      assert(copy && SelectObject(memory, copy) == canvas);
+      SetPixel(memory, 0, 0, RGB(0,128,0));
+      assert(GetBitmapBits(copy, sizeof(raw), raw) == sizeof(raw));
+      assert(raw[0] == (rgb565 ? 0x200 : 0x400));
+      assert(SelectObject(memory, canvas) == copy && DeleteObject(copy));
+      q3_masks[0] = rgb565 ? 0xf800 : 0x7c00;
+      q3_masks[1] = rgb565 ? 0x7e0 : 0x3e0;
+    }
     struct {
       BITMAPINFOHEADER header;
       RGBQUAD colors[2];
@@ -1899,11 +1968,13 @@ int main(int argc, char **argv) {
   else if (!strcmp(argv[1], "quake3"))
     quake3();
   else if (!strcmp(argv[1], "demoshield"))
-    demoshield(32);
+    demoshield(32, 0);
   else if (!strcmp(argv[1], "demoshield-16"))
-    demoshield(16);
+    demoshield(16, 0);
+  else if (!strcmp(argv[1], "demoshield-565"))
+    demoshield(16, 1);
   else if (!strcmp(argv[1], "demoshield-8"))
-    demoshield(8);
+    demoshield(8, 0);
   else if (!strcmp(argv[1], "text")) {
     assert(argc == 3);
     text(argv[2]);

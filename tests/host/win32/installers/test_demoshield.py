@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import tempfile
 import unittest
 
@@ -21,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[4]
 WATCH = ('GDI32!CreateDCA', 'GDI32!CreateCompatibleBitmap', 'GDI32!CreateDIBitmap',
          'GDI32!BitBlt', 'GDI32!StretchDIBits', 'USER32!DispatchMessageA',
          'USER32!BeginPaint', 'WINMM!timeGetTime', 'KERNEL32!GetUserDefaultLCID')
-OPTIONS = ('gdiframes=1 apicount=2 apilimit=40 defaults=8000,1 answers=# '
+OPTIONS = ('gdiframes=1 apicount=2 apilimit=40 defaults=8000,1 defaultsafter=8000 answers=# '
            'watchdog=45000 apiargs=' + ','.join(WATCH))
 
 
@@ -84,6 +85,16 @@ class DemoShieldFixtureTests(unittest.TestCase):
         self.assertLess(len(','.join(WATCH)), 256)
         self.assertIn('answers=#', OPTIONS)  # close only; never choose Install
         self.assertNotIn('apitext=1', OPTIONS)
+        self.assertIn('defaultsafter=8000', OPTIONS)
+
+    def test_timed_close_despite_continuous_repaints(self):
+        with tempfile.TemporaryDirectory() as directory:
+            binary = Path(directory) / 'default-schedule'
+            subprocess.run(['clang', '-std=c17', '-Wall', '-Wextra', '-Werror',
+                            '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                            str(Path(__file__).with_name('default_schedule_test.c')),
+                            '-o', str(binary)], check=True)
+            subprocess.run([str(binary)], check=True)
 
 
 class DemoShieldH1Tests(unittest.TestCase):
@@ -126,6 +137,8 @@ class DemoShieldH1Tests(unittest.TestCase):
         (run / 'frames.json').write_text(json.dumps(frames, indent=2) + '\n')
         self.assertEqual(code, 0, 'original player did not exit normally; see external adapter.log')
         self.assertNotIn('GAME watchdog:', output)
+        self.assertEqual(output.count('GAME default n=1 '), 1,
+                         'bounded observation must send exactly one close action')
         self.assertFalse(service.failures)
         self.assertRegex(output, r'GAME api name=GDI32!CreateDCA calls=[1-9]\d* zero=0\b')
         self.assertIn('GAME apicall GDI32!CreateCompatibleBitmap ', output)

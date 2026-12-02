@@ -4,6 +4,8 @@
 #include "../../../apps/libdeskui/v3.h"
 #include <w32/server.h>
 #include <w32/user_surface.h>
+/* Private display format query for GDI: width, height, bpp and three RGB masks. */
+BOOL W32API w32_user_display_format(DWORD *);
 #include "../../../apps/desktop/appearance.h"
 void u32_appearance_load(const char *);
 /* fx-xprocwin round 4 (lead decision 1): the desktop's record with its DESK_INPUT_SKIN_CAPTION flag. */

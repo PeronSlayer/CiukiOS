@@ -283,6 +283,7 @@ __attribute__((weak)) BOOL W32API FreeLibrary(HANDLE h) { (void)h; return 1; }
  * gdi32.dll and user32.dll resolve to the production objects linked in. */
 static BOOL host_modules, real_gdi, test_regions;
 static DWORD display_override[3]; /* fx-wormsplay: width, height, bpp the display query reports */
+static BOOL display_rgb555; /* current-mode layout in the authored display inventory */
 static BOOL edid_display_inventory;
 #ifndef U32_TEST_EXTERNAL_MODULES
 static BOOL host_help;
@@ -1164,6 +1165,8 @@ static DWORD desk_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
       info->height = display_override[1];
       info->bpp = display_override[2];
       info->pitch = display_override[0] * (display_override[2] / 8);
+      info->modes[1] = (struct ciuki_display_mode){2, info->width, info->height, info->bpp,
+          info->pitch, CIUKI_DISPLAY_MODE_LINEAR | (display_rgb555 ? CIUKI_DISPLAY_MODE_X1R5G5B5 : 0), 1};
     }
     if (edid_display_inventory) {
       info->mode_count=40;info->width=1366;info->height=768;info->pitch=5464;
@@ -4639,6 +4642,67 @@ static BOOL W32API monitor_callback(HANDLE monitor, HDC dc, RECT *r, LPARAM keep
         EqualRect(r, &monitor_rect));
   monitor_calls++;
   return (BOOL)keep;
+}
+static void test_demoshield_screen_dc(void) {
+  if (!host_gdi_proc) return;
+  BOOL saved_modules = host_modules, saved_real = real_gdi;
+  host_modules = real_gdi = 1;
+  u32_set_gdi(0);
+  DWORD(W32API *type)(DWORD) = host_gdi_proc("GetObjectType");
+  int(W32API *clip)(DWORD, RECT *) = host_gdi_proc("GetClipBox");
+  DWORD(W32API *bitmap)(DWORD, int, int) = host_gdi_proc("CreateCompatibleBitmap");
+  DWORD(W32API *memory)(DWORD) = host_gdi_proc("CreateCompatibleDC");
+  DWORD(W32API *select)(DWORD, DWORD) = host_gdi_proc("SelectObject");
+  BOOL(W32API *delete_object)(DWORD) = host_gdi_proc("DeleteObject");
+  BOOL(W32API *delete_dc)(DWORD) = host_gdi_proc("DeleteDC");
+  LONG(W32API *get_bits)(DWORD, LONG, void *) = host_gdi_proc("GetBitmapBits");
+  /* Drive the actual USER format query through GDI, including a layout
+   * switch inside its capabilities cache interval. */
+  for (unsigned mode = 0; mode < 4; mode++) {
+    display_override[0] = 800; display_override[1] = 600;
+    display_override[2] = mode < 2 ? 16 : mode == 2 ? 8 : 32;
+    display_rgb555 = mode == 1;
+    DWORD format[6], caps[4] = {0, 0, 0, 0xabcdef};
+    CHECK(w32_user_display_caps(caps) && caps[3] == 0xabcdef);
+    CHECK(w32_user_display_format(format));
+    CHECK(format[0] == 800 && format[1] == 600 && format[2] == display_override[2]);
+    CHECK(format[3] == (mode == 0 ? 0xf800u : mode == 1 ? 0x7c00u : mode == 2 ? 0 : 0xff0000u));
+    CHECK(format[4] == (mode == 0 ? 0x7e0u : mode == 1 ? 0x3e0u : mode == 2 ? 0 : 0xff00u));
+    CHECK(format[5] == (mode < 2 ? 0x1fu : mode == 2 ? 0 : 0xffu));
+    HDC screen = GetDC(0);
+    DWORD dc = U32_PTR(screen);
+    RECT box;
+    CHECK(screen && type(dc) == 3 && clip(dc, &box) == 2);
+    CHECK(box.left == 0 && box.top == 0 && box.right == 800 && box.bottom == 600);
+    DWORD canvas = bitmap(dc, 4, 2), mem = memory(dc);
+    CHECK(canvas && mem && !select(dc, canvas));
+    DWORD old = select(mem, canvas);
+    CHECK(old && type(mem) == 10);
+    if (mode < 2) {
+      const struct u32_graphics *g = u32_graphics();
+      uint16_t pixels[8] = {0};
+      CHECK(g && g->patblt);
+      DWORD(W32API *brush)(DWORD) = host_gdi_proc("CreateSolidBrush");
+      DWORD green = brush(0x008000); /* COLORREF RGB(0,128,0) */
+      DWORD old_brush = select(mem, green);
+      CHECK(green && old_brush && g->patblt(mem, 0, 0, 4, 2, 0xf00021)); /* PATCOPY */
+      CHECK(get_bits(canvas, sizeof(pixels), pixels) == sizeof(pixels));
+      CHECK(pixels[0] == (mode == 0 ? 0x400 : 0x200));
+      CHECK(select(mem, old_brush) == green && delete_object(green));
+    }
+    CHECK(select(mem, old) == canvas && delete_object(canvas) && delete_dc(mem));
+    CHECK(ReleaseDC(0, screen) == 1);
+  }
+  memset(display_override, 0, sizeof(display_override));
+  display_rgb555 = 0;
+  CHECK(!w32_user_display_format(0));
+  /* Restore cached display data before unrelated cases. */
+  HDC screen = GetDC(0);
+  RECT box;
+  CHECK(screen && clip(U32_PTR(screen), &box) == 2 && ReleaseDC(0, screen) == 1);
+  host_modules = saved_modules; real_gdi = saved_real;
+  u32_set_gdi(&test_gdi);
+  puts("PASS fx-u13demoshield USER GetDC(NULL): device type, logical bounds, bitmap rejection, RGB555/RGB565 format");
 }
 static void test_quake3(void) {
   BOOL saved = host_modules;
@@ -8919,6 +8983,7 @@ static void run(void) {
   test_hl_primary_surface();
   test_glerror();
   test_quake3();
+  test_demoshield_screen_dc();
   test_production_gdi();
   /* Optional adapter replay shares the production USER/GDI transports. */
   extern void test_w16ui(void) __attribute__((weak));

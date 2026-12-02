@@ -349,23 +349,21 @@ HDC W32API CreateCompatibleDC(HDC ref) {
     return 0;
   return new_dc(1, 0);
 }
-/* fx-hlrun: USER's screen DC (GetDC(NULL), GetWindowDC of the desktop
- * window). A program has no access to the composed screen (f5-20B), so the
- * DC keeps a memory DC's empty target, but it is the display device for
- * everything that asks for the device: GetDeviceCaps reports the display
- * and CreateCompatibleBitmap/CreateDIBitmap make display-format bitmaps.
- * Windows: "the bitmap is compatible with the device identified by hdc"
- * (Microsoft CreateCompatibleBitmap); only a memory DC yields a bitmap in
- * the format of its selected bitmap, monochrome for its default 1x1 one
- * (Wine 10.0 dlls/win32u/bitmap.c NtGdiCreateCompatibleBitmap: the format
- * of the DC's device, the selected bitmap's for a memory DC). InstallShield 5
- * builds its dialog images with CreateCompatibleBitmap(GetDC(NULL)). */
+/* USER's screen DC and CreateDC(DISPLAY) are device DCs (Wine 10.0
+ * NtGdiOpenDCW). Logical clipping uses the display extent; raster work
+ * remains bounded by this private placeholder until screen access exists. */
 HDC W32API w32_gdi_display_dc(void) {
   GDI_GUARD;
-  HDC h = new_dc(1, 0);
+  HDC h = new_dc(0, 0);
   struct dc *d = gdi_dc(h);
-  if (d)
+  if (d) {
+    struct object *placeholder = gdi_object(d->s.bitmap, GDI_BITMAP);
     d->display = 1;
+    if (placeholder) {
+      d->surface = placeholder->u.bitmap.dib;
+      d->surface.bits = d->display_bits;
+    }
+  }
   return h;
 }
 static int surface_layout(struct w32_dib *out, const struct w32_dib *in) {
@@ -890,27 +888,34 @@ int gdi_smoothing(void) { (void)display_dpi(); return !!(display_effects&AP_SMOO
  * as programs see the composed desktop); read at most every 250 ms. */
 #ifdef W32_HOST_MODEL
 extern BOOL W32API w32_user_display_caps(DWORD *) __attribute__((weak));
+extern BOOL W32API w32_user_display_format(DWORD *) __attribute__((weak));
 #else
 extern void *W32API GetModuleHandleA(const char *);
 extern void *W32API GetProcAddress(void *, const char *);
 #endif
-static int display_caps(DWORD *out) {
-  static DWORD cached[3], last;
+/* Private USER query: width, height, bpp, red/green/blue masks. Keep the
+ * older three-value caps query as a fallback for older USER binaries. */
+static int display_format(DWORD *out, int fresh) {
+  static DWORD cached[6], last;
   static int valid;
   DWORD now = GetTickCount();
-  if (valid && (DWORD)(now - last) < 250) {
+  if (!fresh && valid && (DWORD)(now - last) < 250) {
     w32_copy(out, cached, sizeof(cached));
     return 1;
   }
-  BOOL(W32API * query)(DWORD *) = 0;
+  BOOL(W32API * query)(DWORD *) = 0, (W32API *format)(DWORD *) = 0;
 #ifdef W32_HOST_MODEL
   query = w32_user_display_caps;
+  format = w32_user_display_format;
 #else
   void *m = GetModuleHandleA("user32.dll");
   query = m ? GetProcAddress(m, "w32_user_display_caps") : 0;
+  format = m ? GetProcAddress(m, "w32_user_display_format") : 0;
 #endif
-  DWORD v[3] = {0, 0, 0};
-  if (!query || !query(v) || !v[0] || !v[1] || !v[2])
+  DWORD v[6] = {0};
+  if (!(format && format(v)) && !(query && query(v)))
+    return 0;
+  if (!v[0] || !v[1] || !v[2])
     return 0;
   w32_copy(cached, v, sizeof(v));
   last = now;
@@ -918,10 +923,46 @@ static int display_caps(DWORD *out) {
   w32_copy(out, v, sizeof(v));
   return 1;
 }
-unsigned gdi_display_bpp(void) {
-  DWORD shown[3];
-  unsigned bpp = desktop.bpp ? desktop.bpp : display_caps(shown) ? shown[2] : 32;
-  return bpp <= 1 ? 1 : bpp <= 4 ? 4 : bpp <= 8 ? 8 : bpp <= 16 ? 16 : bpp <= 24 ? 24 : 32;
+static int display_caps(DWORD *out) {
+  DWORD shown[6];
+  if (!display_format(shown, 0)) return 0;
+  w32_copy(out, shown, 3 * sizeof(DWORD));
+  return 1;
+}
+void gdi_display_layout(struct w32_dib *out) {
+  DWORD shown[6] = {1, 1, 32, 0, 0, 0};
+  if (desktop.bpp) {
+    *out = desktop;
+    return;
+  }
+  /* A bitmap made immediately after a mode change must use that mode,
+   * even when a capabilities query populated the short-lived cache. */
+  (void)display_format(shown, 1);
+  unsigned bpp = shown[2];
+  bpp = bpp <= 1 ? 1 : bpp <= 4 ? 4 : bpp <= 8 ? 8 : bpp <= 16 ? 16 : bpp <= 24 ? 24 : 32;
+  *out = (struct w32_dib){.width = shown[0], .height = shown[1], .bpp = bpp};
+  if (bpp >= 16) {
+    out->masks[0] = shown[3] ? shown[3] : bpp == 16 ? 0x7c00 : 0xff0000;
+    out->masks[1] = shown[4] ? shown[4] : bpp == 16 ? 0x3e0 : 0xff00;
+    out->masks[2] = shown[5] ? shown[5] : bpp == 16 ? 0x1f : 0xff;
+  } else {
+    DWORD system[256];
+    gdi_system_palette(system);
+    out->color_count = 1u << bpp;
+    for (unsigned i = 0; i < out->color_count; i++)
+      out->colors[i] = bpp == 1 ? (i ? 0xffffff : 0) : system[i];
+  }
+}
+RECT gdi_dc_bounds(struct dc *d) {
+  if (d->display) {
+    if (desktop.width && desktop.height)
+      return (RECT){0, 0, (LONG)desktop.width, (LONG)desktop.height};
+    DWORD shown[6] = {1, 1, 32, 0, 0, 0};
+    (void)display_format(shown, 0);
+    return (RECT){0, 0, (LONG)shown[0], (LONG)shown[1]};
+  }
+  struct w32_dib *s = gdi_target(d);
+  return s ? (RECT){0, 0, (LONG)s->width, (LONG)s->height} : (RECT){0};
 }
 int W32API GetDeviceCaps(HDC h, int cap) {
   GDI_GUARD;
@@ -1431,8 +1472,7 @@ DWORD W32API SetLayout(HDC h, DWORD layout) {
 static int transform_one(struct dc *d, POINT p, int reverse, POINT *out,
                          int buffer) {
   int rtl=(d->s.layout & 1)!=0;
-  struct w32_dib *target=gdi_target(d);
-  int64_t mirror=target ? (int64_t)target->width-1 : 0;
+  int64_t mirror=rtl ? (int64_t)gdi_dc_bounds(d).right-1 : 0;
   if (reverse && rtl) p.x=(LONG)(mirror-p.x);
   if (d->s.world && !reverse && !world_point(d, p, 0, &p))
     return 0;

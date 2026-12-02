@@ -239,12 +239,14 @@ HBITMAP W32API CreateCompatibleBitmap(HDC h, int w, int height) {
   struct w32_dib *s = gdi_target(d);
   if (!s)
     return 0;
-  /* fx-hlrun: the screen DC stands for the display (w32_gdi_display_dc). */
-  if (d->display)
-    return CreateBitmap(w, height, 1, gdi_display_bpp(), 0);
+  struct w32_dib display;
+  if (d->display) {
+    gdi_display_layout(&display);
+    s = &display;
+  }
   HBITMAP bitmap = CreateBitmap(w, height, 1, s->bpp, 0);
   struct object *b = gdi_object(bitmap, GDI_BITMAP);
-  if (b && !b->stock) {
+  if (b && !b->stock && w && height) {
     for (unsigned i = 0; i < 3; i++)
       b->u.bitmap.dib.masks[i] = s->masks[i];
     b->u.bitmap.dib.color_count = s->color_count;

@@ -350,7 +350,7 @@ class Gdi32Tests(unittest.TestCase):
     def test_transactional_region_dc_oom_and_fixed_point_xform(self): self.execute('faults')
     def test_quake3_display_caps_driver_formats_and_gamma_ramps(self): self.execute('quake3')
     def test_demoshield_display_dc_without_desktop_surface(self):
-        for mode in ('demoshield', 'demoshield-16', 'demoshield-8'):
+        for mode in ('demoshield', 'demoshield-16', 'demoshield-565', 'demoshield-8'):
             with self.subTest(mode=mode): self.execute(mode)
     def test_user32_borrowed_surface_defaults_child_origin_and_device_clipping(self): self.execute('child')
     def test_font_provider_metadata_extents_and_saved_stock_lifetime(self): self.execute('font-boundary')

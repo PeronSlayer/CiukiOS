@@ -96,10 +96,10 @@ struct dc {
    * coordinates like the damage rectangles; empty when right <= left. */
   RECT bounds;
   int bounds_enabled;
-  /* fx-hlrun: the screen DC of GetDC(NULL) (w32_gdi_display_dc): a memory
-   * DC without pixels that stands for the display device, so bitmaps made
-   * compatible with it take the display's format. */
+  /* Screen device identity and logical bounds are independent of its
+   * placeholder raster target; no composed-screen access is provided. */
   int display;
+  uint8_t display_bits[2];
   struct gdi_path *path;
   int (W32API *abort_proc)(HDC, int);
 };
@@ -163,7 +163,8 @@ int gdi_transform(struct dc *, POINT *, int, int);
 RECT gdi_rect(struct dc *, RECT);
 void gdi_damage(struct dc *, RECT);
 void gdi_repaint(struct dc *, RECT); /* damage without drawing bounds */
-unsigned gdi_display_bpp(void); /* fx-hlrun: bits per pixel of the display */
+void gdi_display_layout(struct w32_dib *); /* dimensions, depth and masks; no pixels */
+RECT gdi_dc_bounds(struct dc *); /* logical device extent, independent of backing storage */
 DWORD gdi_color(COLORREF);
 DWORD gdi_resolve_color(struct dc *, COLORREF);
 DWORD gdi_encode_color(struct dc *, COLORREF);
