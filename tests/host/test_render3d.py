@@ -25,6 +25,12 @@ class RenderTests(unittest.TestCase):
         # estimate, which never accounted for the i386 64-step divide loop.
         subprocess.run(['python3', '-B', str(ROOT/'tests/host/test_savage_cost.py')], check=True)
 
+    def test_q3fps_fifo_bulk(self):
+        # Production stores/credit and verifier invariants. Synthetic input
+        # is labelled explicitly; timing has no platform-dependent gate.
+        subprocess.run(['python3', '-B', str(ROOT/'tests/host/q3fps_bench.py'),
+                        '--sanitize', '--loops', '2'], check=True)
+
     def test_probe_cost_record_bounds(self):
         # Exercise the production format strings with the widest counters,
         # independent of the clock/work fixture's ordinary zero fields.
@@ -226,10 +232,9 @@ class RenderTests(unittest.TestCase):
             obj=OUT/f'owner_mode_{i}.o'; bridge_objects.append(str(obj))
             subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror',
                 '-fsanitize='+sanitizer,'-fno-sanitize-recover=undefined','-ffunction-sections','-fdata-sections',
-                # ASan puts these globals in COMDAT groups. Localizing only
-                # their symbols after ld -r leaves colliding group signatures
-                # and the final link discards the bridge's private storage.
-                '-Dg_boot=owner_mode_g_boot','-Dg_current=owner_mode_g_current',
+                # Name the fixture before ASan creates its global/ODR group;
+                # objcopy localization alone leaves a colliding COMDAT name.
+                *['-D'+n+'=owner_mode_'+n for n in ('g_boot','g_current','g_ticks','g_cpu_tsc','g_tsc_per_ms')],
                 *(['-Du32_wire=owner_mode_unused_wire'] if source=='sdk/win32/user32/desktop.c' else []),
                 '-DW32_HOST_MODEL','-I',str(ROOT/'sdk/win32/include'),
                 '-I',str(ROOT/'src/kernel/include'),'-c',str(ROOT/source),'-o',str(obj)],check=True)

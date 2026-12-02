@@ -423,10 +423,6 @@ void savage3d_desktop_presented(uint32_t);
  * entry, never by name from built-in code. */
 struct display_3d_report;
 void savage3d_qualification_report(struct display_3d_report *);
-/* fx-q3cpu round 8: the shadow=1 status area's fallback edit of
- * display3d.cfg (shadow one notch down, 1 -> auto, the other keys kept);
- * owner.c calls it weakly. */
-int savage3d_area_fallback_edit(struct savage2d *, char settings[96]);
 int savage3d_owner_stop(struct savage2d *);
 /* fx-q3exit round 2 (lead decision 2026-11-23 11:16 item 2): the attempt
  * ENDs (AGP heap, shadow page) a Mesa client's clean close owed while it ran

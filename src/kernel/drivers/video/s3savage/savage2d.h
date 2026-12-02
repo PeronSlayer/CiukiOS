@@ -47,6 +47,9 @@ struct savage_io {
      * page) as the DDX's 2D waits read it; NULL: a plain volatile load.
      * The host model sets it to give the read its bus time. */
     uint32_t (*read_status)(void *, const volatile uint32_t *);
+    /* Optional bulk PIO: same ascending volatile BCI writes as write32,
+     * only inside FIFO credit already proved by the owner. */
+    void (*write_bci)(void *, const uint32_t *, unsigned);
 };
 struct savage2d {
     struct savage_ddx *ddx;

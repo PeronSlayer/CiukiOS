@@ -2574,116 +2574,19 @@ static const char *savage_agp_screen(void)
  * (accel-agp-<vendor>-<device>.cfg in the SETTINGS folder, the path
  * savage_settings_path gives and the record names): begun before the
  * first bridge or GART access of the client, cleared only by the client's
- * clean close (idle proof, heap freed). A marker an earlier client left
- * (a freeze, a reset, a refused close) turns AGP off: this boot keeps the
- * card heap, display3d.cfg is rewritten with agp=0 (present_overlap kept,
- * a comment says why), the marker is cleared (the decision now lives in
- * display3d.cfg) and [agp] fallback says so. `ciuki-update display3d agp=1`
- * re-enables it. Marker I/O runs here in the display worker with no
- * presenter held (VFS locks never nest under the presenter, fbdev.c),
+ * clean close (idle proof, heap freed). fx-q3fps: a marker backed by
+ * fault evidence temporarily keeps this client on the card heap. The
+ * setting stays user-owned; a healthy fallback close ends the marker and
+ * permits retry. Reset attribution lives in attempt.c. Marker I/O runs
+ * without a presenter held (VFS locks never nest under the presenter, fbdev.c),
  * bounded like the 3D probe's marker. A marker that cannot be written
  * keeps AGP off for that client (fail closed, as the 2D attempt). */
 #define SAVAGE_AGP_MARKER_US 2000000u
-/* fx-q3cpu round 7: fs/sysvc.h sysvc_system_edit (weak: fixtures without
- * the SYSTEM services). */
-extern int sysvc_system_edit(const char *,size_t,size_t (*)(void *,const char *,size_t,bool,char *,size_t),
-                             void *,char *,size_t) __attribute__((weak));
-static bool savage_agp_fallen;   /* this boot found an unfinished attempt */
+/* fx-q3fps: containment lasts until a healthy fallback session closes;
+ * user-selected acceleration is never rewritten by attempt history. */
+static bool savage_agp_fallen, savage_shadow_fallen;
 static uint64_t agp_marker_now(void *ctx) { struct savage2d *e=ctx; return e->io.now_us(e->io.ctx); }
 static void agp_marker_pause(void *ctx) { (void)ctx; task_sleep_ms(1); }
-static bool savage_shadow_fallen;   /* fx-q3cpu round 6: the same for the shadow page */
-static bool savage_area_fallen;     /* fx-q3cpu round 8: and for the shadow=1 status area (owner.c) */
-/* fx-q3cpu round 8 (lead decision 2026-11-22 10:26 item 1): the area's
- * fallback takes shadow one notch down, 1 -> auto, as the Resource Kit's
- * hardware acceleration slider is lowered one notch at a time; auto and 0
- * stay as they are (a fallback never raises a switch). */
-static unsigned savage_area_notch(unsigned shadow)
-{
-    return shadow == SYSTEM_SHADOW_ON ? SYSTEM_SHADOW_AUTO : shadow;
-}
-/* fx-q3cpu round 6: display3d.cfg as this boot now runs it: the switches read
- * at boot, with what a fallback of this boot turned off (the page's: shadow=0;
- * the area's alone: one notch down). Since round 7 only the base of a rewrite
- * whose file cannot be read back (below). */
-static struct system_display3d savage_display3d_now(void)
-{
-    unsigned shadow=system_shadow_switch();
-    if (savage_shadow_fallen) shadow=SYSTEM_SHADOW_OFF;
-    else if (savage_area_fallen) shadow=savage_area_notch(shadow);
-    struct system_display3d d={system_agp_switch() && !savage_agp_fallen,system_present_overlap_switch(),shadow};
-    return d;
-}
-/* fx-q3cpu round 7 (lead decision 2026-11-22 04:38 item 2): a fallback
- * changes only its own key of display3d.cfg as the file says it now. The
- * file is read back under the rewrite's own deny-write handle
- * (sysvc_system_edit), so a DISPLAY3D change made earlier in this boot (the
- * SYSTEM setting service, which writes the same file the same way) keeps its
- * keys, and so does the other fallback's decision, which is in the file
- * already. A file that cannot be read back or does not parse (the boot reader
- * then takes the defaults) gets this boot's switches with the fallback's key,
- * round 6's text. The read buffer is 1023 bytes: the boot reader takes a
- * longer valid file than the 127 bytes the setting service writes. */
-#define SAVAGE_DISPLAY3D_READ 1023u
-struct savage_display3d_edit {
-    const char *comment, *source;
-    bool agp_off, shadow_off, area_off;
-    struct system_display3d next;
-};
-static size_t savage_display3d_apply(void *ctx,const char *current,size_t length,bool readable,char *out,size_t size)
-{
-    struct savage_display3d_edit *e=ctx;
-    struct system_display3d d,check;
-    if (readable && system_display3d_parse(current,length,&d)) e->source=length ? "file" : "empty";
-    else { d=savage_display3d_now(); e->source=readable ? "invalid" : "unreadable"; }
-    if (e->agp_off) d.agp=false;
-    if (e->shadow_off) d.shadow=SYSTEM_SHADOW_OFF;
-    if (e->area_off) d.shadow=savage_area_notch(d.shadow);
-    size_t n=system_display3d_format(&d,e->comment,true,out,size);
-    if (!n || n>127 || !system_display3d_parse(out,n,&check) || check.agp!=d.agp ||
-        check.present_overlap!=d.present_overlap || check.shadow!=d.shadow) { e->source="format"; return 0; }
-    e->next=d;
-    return n;
-}
-/* The SYSTEM rewrite of display3d.cfg with a comment line; 0 or the error,
- * -ENODEV without the service. Record (fx-q3cpu round 7): `[3d] display3d
- * rewrite op=<agp-fallback|shadow-fallback|area-fallback> read=<file|empty|
- * invalid|unreadable|format|none> agp= present_overlap= shadow= error=`, read= what
- * the file held (none: not read), then the switches written (on error=0)
- * or that would have been. */
-static int savage_display3d_rewrite(struct savage2d *engine,const char *operation,struct savage_display3d_edit *e,
-                                    char settings[96])
-{
-    char text[192];
-    e->source="none"; e->next=savage_display3d_now();
-    if (savage_settings_path(settings,96,false,SYSTEM_DISPLAY3D_FILE)) return -ENAMETOOLONG;
-    if (!sysvc_system_edit) return -ENODEV;   /* no record: nothing was read */
-    struct vfs_request request={.arg=engine,.deadline=agp_marker_now(engine)+SAVAGE_AGP_MARKER_US,
-        .now=agp_marker_now,.pause=agp_marker_pause,.operation=operation,.site="native",.background=true};
-    struct fs_request_scope scope;
-    fs_request_enter(&scope,&request);
-    int written=sysvc_system_edit(settings,SAVAGE_DISPLAY3D_READ,savage_display3d_apply,e,text,sizeof(text));
-    fs_request_leave(&scope);
-    klog("[3d] display3d rewrite op=%s read=%s agp=%u present_overlap=%u shadow=%s error=%d",operation,e->source,
-        e->next.agp ? 1u : 0u,e->next.present_overlap ? 1u : 0u,system_shadow_name(e->next.shadow),written);
-    return written;
-}
-/* fx-q3cpu round 8 (lead decision 2026-11-22 08:21 item 2): the shadow=1
- * status area's fallback (owner.c area_fallback, the display marker worker,
- * no presenter) rewrites display3d.cfg with the page fallback's edit: only
- * the shadow key changes, the others as the file has them (op=area-fallback
- * in the record). Lead decision 2026-11-22 10:26 item 1: the value is
- * shadow=auto, one notch down (savage_area_notch: 1 -> auto; auto and 0 as
- * the file has them), so only the area goes and the DRI page keeps its own
- * attempt; auto is written as no shadow line (system_display3d_format).
- * 0 or the error; settings gets the file's path for the caller's record. */
-int savage3d_area_fallback_edit(struct savage2d *engine,char settings[96])
-{
-    savage_area_fallen=true;
-    struct savage_display3d_edit edit={.comment="shadow=auto written by CiukiOS: a shadow status area attempt did not finish (fx-q3cpu)",
-        .area_off=true};
-    return savage_display3d_rewrite(engine,"area-fallback",&edit,settings);
-}
-
 static int savage_agp_marker(struct savage2d *engine,bool clear,bool *previous)
 {
     const struct pci_func *pci=display_driver_owner();
@@ -2694,6 +2597,10 @@ static int savage_agp_marker(struct savage2d *engine,bool clear,bool *previous)
     fs_request_enter(&scope,&request);
     int e=display_attempt_marker(marker_vfs,"agp",pci->vendor,pci->device,0,clear,previous,0);
     fs_request_leave(&scope);
+    if (!e && clear && savage_agp_fallen) {
+        savage_agp_fallen=false;
+        klog("[agp] recovery decision=retry reason=clean_session display3d=unchanged");
+    }
     char leaf[32],path[96];
     ksnprintf(leaf,sizeof(leaf),"accel-agp-%04x-%04x.cfg",pci->vendor,pci->device);
     (void)savage_settings_path(path,sizeof(path),true,leaf);
@@ -2725,20 +2632,12 @@ static int savage_family_marker(struct savage2d *engine,bool clear,bool *previou
         pci->vendor,pci->device,savage_family_class(engine->chip),previous && *previous ? 1u : 0u,e);
     return e;
 }
-/* The fallback: AGP off now, display3d.cfg agp=0 for the next boots (the
- * other keys as the file has them, savage_display3d_rewrite). */
+/* A contained session, with END still owed until its healthy close. */
 static const char *savage_agp_fallback(struct savage_mesa_client *m)
 {
     savage_agp_fallen=true;
-    const bool overlap=system_present_overlap_switch();
-    char settings[96];
-    struct savage_display3d_edit edit={.comment="agp=0 written by CiukiOS: an AGP attempt did not finish (fx-savageagp)",
-        .agp_off=true};
-    int written=savage_display3d_rewrite(m->device->engine,"agp-fallback",&edit,settings);
-    /* The marker is cleared only once display3d.cfg carries the decision. */
-    int cleared=written ? -EAGAIN : savage_agp_marker(m->device->engine,true,0);
-    klog("[agp] fallback agp=0 reason=previous_attempt display3d=%s error=%d marker_cleared=%u present_overlap=%u retry=\"ciuki-update display3d agp=1\" path=C:%s",
-        written ? "unchanged" : "agp=0",written,cleared ? 0u : 1u,overlap ? 1u : 0u,settings);
+    m->agp_marker=true;
+    klog("[agp] fallback agp=0 reason=previous_attempt display3d=unchanged marker=retained retry=clean_session");
     return "previous_attempt";
 }
 static void savage_agp_client(struct savage_mesa_client *m)
@@ -2809,10 +2708,9 @@ static int savage_agp_release(struct savage_mesa_client *m)
  * in the SETTINGS folder), with the AGP attempt's rules (savage_agp_client):
  * begun before the page is programmed (or before the client runs on a page
  * an earlier client programmed), cleared by the client's clean close; a
- * marker an earlier client left (a freeze, a reset, a refused close) turns
- * the page off for the boot (upstream's off program if it is on) and writes
- * shadow=0 into display3d.cfg (the other keys kept), then clears the marker;
- * a marker that cannot be written keeps the page off (fail closed). */
+ * marker backed by fault evidence uses upstream's off program for one
+ * contained session. Its healthy close permits retry; display3d.cfg is
+ * unchanged. A marker that cannot be written keeps the page off. */
 static struct {
     bool tried, platform_done, logged_off;
     const char *reason;
@@ -2895,6 +2793,16 @@ static int savage_shadow_marker(struct savage2d *engine,bool clear,bool *previou
     fs_request_enter(&scope,&request);
     int e=display_attempt_marker(marker_vfs,"shadow",pci->vendor,pci->device,0,clear,previous,0);
     fs_request_leave(&scope);
+    if (!e && clear && savage_shadow_fallen) {
+        /* Disabling a working page for containment uses shadow_off's
+         * refusal latch. A healthy fallback close permits that page to be
+         * qualified again; genuine qualification refusals keep their latch. */
+        if (!engine->shadow_on && engine->shadow_reason &&
+            !strncmp(engine->shadow_reason,"previous_attempt",sizeof("previous_attempt")))
+            engine->shadow_refused=0;
+        savage_shadow_fallen=false;
+        klog("[3d] shadow recovery decision=retry reason=clean_session display3d=unchanged");
+    }
     char leaf[32],path[96];
     ksnprintf(leaf,sizeof(leaf),"accel-shadow-%04x-%04x.cfg",pci->vendor,pci->device);
     (void)savage_settings_path(path,sizeof(path),true,leaf);
@@ -2916,9 +2824,9 @@ static int savage_shadow_marker(struct savage2d *engine,bool clear,bool *previou
  * (savage2d_attempt_settle). Each END keeps its meaning: written only for a
  * clean close, before any later BEGIN of the same key. A crash or power loss
  * between the stop and the END leaves the marker on disk: the next boot's
- * first game client reads it as an unfinished attempt and falls back
- * (display3d.cfg agp=0 / shadow=0, savage_agp_fallback,
- * savage_shadow_fallback): one conservative fallback, never a missed one
+ * first game client attributes it using the previous-boot evidence
+ * (attempt.c); a contained fallback preserves the user switches and ends
+ * only after its own healthy close
  * (docs/validation/fx-q3exit.md section 6). A failed END stays owed. */
 static bool owed_agp_end, owed_shadow_end, owed_family_end;
 static void attempt_end_owe(bool agp,bool shadow)
@@ -2967,19 +2875,14 @@ static int savage_shadow_drop(struct savage_mesa_client *m,const char *reason)
     klog("[3d] shadow off reason=%s on=%u error=%d",reason,engine->shadow_on ? 1u : 0u,e);
     return e;
 }
-/* A marker an earlier client left: the page off now, display3d.cfg
- * shadow=0 for the next boots (the other keys as the file has them). */
+/* Keep the user's switch; the idle/close proof ends this fallback. */
 static void savage_shadow_fallback(struct savage_mesa_client *m)
 {
     savage_shadow_fallen=true;
+    m->shadow_marker=true;
     int dropped=savage_shadow_drop(m,"previous_attempt");
-    char settings[96];
-    struct savage_display3d_edit edit={.comment="shadow=0 written by CiukiOS: a shadow status attempt did not finish (fx-q3cpu)",
-        .shadow_off=true};
-    int written=savage_display3d_rewrite(m->device->engine,"shadow-fallback",&edit,settings);
-    int cleared=written ? -EAGAIN : savage_shadow_marker(m->device->engine,true,0);
-    klog("[3d] shadow fallback shadow=0 reason=previous_attempt display3d=%s error=%d marker_cleared=%u page=%s retry=\"ciuki-update display3d shadow=auto\" path=C:%s",
-        written ? "unchanged" : "shadow=0",written,cleared ? 0u : 1u,dropped==-EBUSY ? "busy" : dropped ? "error" : "off",settings);
+    klog("[3d] shadow fallback shadow=0 reason=previous_attempt display3d=unchanged marker=retained page=%s retry=clean_session",
+        dropped==-EBUSY ? "busy" : dropped ? "error" : "off");
 }
 /* The DRI screen part: the platform once per boot, then the owner's
  * program and qualification (a busy engine tries again on the next client). */
@@ -3294,6 +3197,15 @@ static int mesa_close(void *ctx)
             if (!m->device->lost) m->service->backend->quarantine(m->device);
             render3d_device_lost(m->service);
             if (m->agp_handle && ciuki_agp_disable) ciuki_agp_disable("savage_fault");
+            /* fx-q3cpu round 6: the same for the shadow page: the attempt stays,
+             * so the next client or boot contains it until a healthy close. */
+            if(m->shadow_marker && (m->device->lost || m->device->engine->quarantined))
+                klog("[3d] shadow fault reason=%s shadow=%u marker=retained next=shadow_off",
+                    m->device->engine->reason ? m->device->engine->reason : "engine_fault",m->device->engine->shadow_on ? 1u : 0u);
+            /* fx-savagefam: the family session's attempt stays as well. */
+            if(m->family_marker && (m->device->lost || m->device->engine->quarantined))
+                klog("[3d] family fault reason=%s marker=retained next=software",
+                    m->device->engine->reason ? m->device->engine->reason : "engine_fault");
             klog("[3d] mesa close_quarantined frames=%llu error=%d cpu_safe=%u event_pending=%u agp_handle=%u markers=retained gpu_memory=retained",
                 m->frames,e,m->device->engine->cpu_safe,m->device->engine->event_pending,m->agp_handle);
             /* dri_close is an infallible CPU-only verifier destructor. No
@@ -3326,8 +3238,9 @@ static int mesa_close(void *ctx)
     bool agp_end=m->agp_marker && !m->agp_handle,shadow_end=m->shadow_marker;
     if(presenter_close && (agp_end || shadow_end)) attempt_end_owe(agp_end,shadow_end);
     else {
-        if(agp_end) (void)savage_agp_marker(m->device->engine,true,0);
-        if(shadow_end) (void)savage_shadow_marker(m->device->engine,true,0);
+        bool agp_owed=agp_end && savage_agp_marker(m->device->engine,true,0);
+        bool shadow_owed=shadow_end && savage_shadow_marker(m->device->engine,true,0);
+        if (agp_owed || shadow_owed) attempt_end_owe(agp_owed,shadow_owed);
     }
     /* fx-savagefam: a clean close ends the family session (owed inside the
      * accelerator stop, as the AGP and shadow ENDs). */

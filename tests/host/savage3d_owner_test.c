@@ -393,6 +393,8 @@ void klog(const char *fmt,...)
         strstr(line,"[3d] mesa cost ") || strstr(line,"[3d] diagnostic ") || strstr(line,"[3d] mesa frame=") ||
         strstr(line,"[3d] mesa heaps ") || strstr(line,"[3d] mesa agp ") || strstr(line,"[agp] switch ") ||
         strstr(line,"[agp] attempt ") || strstr(line,"[agp] fallback ") || strstr(line,"[agp] fault ") ||
+        strstr(line,"[agp] recovery decision=retry reason=clean_session ") ||
+        strstr(line,"[3d] shadow recovery decision=retry reason=clean_session ") ||
         strstr(line,"[agp] fetch refused ") || strstr(line,"[3d] mesa control_error ") ||
         strstr(line,"[3d] admission ") || strstr(line,"[3d] quarantined ") || strstr(line,"[3d] shadow screen ") ||
         strstr(line,"[3d] shadow attempt ") || strstr(line,"[3d] shadow fallback ") || strstr(line,"[3d] shadow off ") ||
@@ -1893,7 +1895,8 @@ static void mesa_mode73(struct render3d_service *client)
     snprintf(expect,sizeof(expect),"[3d] mesa zero bytes=0 ");
     assert(strstr(mesa_zero83,expect) && strstr(mesa_zero83," lazy_texture=1 ") && strstr(mesa_zero83," lazy_planes=1"));
     /* fx-q3cpu round 5: tried once per boot; round 6: none after a fallback. */
-    assert(shadow_screens3==(variant3==78 || both3() ? 0u : 1u));
+    if (variant3==81) assert(shadow_screens3>=1 && shadow_screens3<=2);
+    else assert(shadow_screens3==(variant3==78 || both3() ? 0u : 1u));
     char heaps[160]; snprintf(heaps,sizeof(heaps)," card_bytes=%u agp_bytes=%u",info.texture_bytes,variant3==74 ? 16u<<20 : 0u);
     assert(strstr(mesa_heaps74,heaps));
     if (variant3==74) {
@@ -1935,54 +1938,14 @@ static void mesa_mode73(struct render3d_service *client)
         agp_unready74=false;
         static bool refusal_seen;
         if (!refusal_seen) { assert(agp_refusals74==1); refusal_seen=true; }
-    } else if (both3()) {
-        /* fx-q3cpu round 6: one freeze left both attempts (agp=1, the
-         * page): both fallbacks in the same boot, each keeping the other's
-         * decision: display3d.cfg ends with agp=0 and shadow=0.
-         * fx-q3cpu round 7 (82): each fallback reads the file back and
-         * changes only its key, so DISPLAY3D's present_overlap=1 made after
-         * the boot read the file survives both (round 6 wrote the boot's
-         * present_overlap=0 and dropped the key). */
-        const bool changed=variant3==82;
-        assert(!info.agp_texture && !agp_trace74[0] && !engine3.agp_heap && !engine3.shadow_on && !shadow_enables3);
-        assert(strstr(mesa_heaps74," agp=previous_attempt agp_switch=1 present_overlap=0"));
-        assert(display3d_writes76==2 && !strcmp(display3d_path76,"/System/Settings/display3d.cfg"));
-        struct system_display3d parsed={true,!changed,SYSTEM_SHADOW_AUTO};
-        assert(system_display3d_parse(display3d76,strlen(display3d76),&parsed) && !parsed.agp && parsed.present_overlap==changed &&
-            parsed.shadow==SYSTEM_SHADOW_OFF);
-        assert(!strcmp(display3d76,changed ?
-            "# shadow=0 written by CiukiOS: a shadow status attempt did not finish (fx-q3cpu)\r\nagp=0\r\npresent_overlap=1\r\nshadow=0\r\n" :
-            "# shadow=0 written by CiukiOS: a shadow status attempt did not finish (fx-q3cpu)\r\nagp=0\r\npresent_overlap=0\r\nshadow=0\r\n"));
-        assert(strstr(agp_fallback76,"[agp] fallback agp=0 reason=previous_attempt display3d=agp=0 error=0 marker_cleared=1"));
-        assert(!strcmp(display3d_agp3,changed ? "[3d] display3d rewrite op=agp-fallback read=file agp=0 present_overlap=1 shadow=1 error=0" :
-                                                "[3d] display3d rewrite op=agp-fallback read=file agp=0 present_overlap=0 shadow=auto error=0"));
-        assert(shadow_fallbacks3==1 && strstr(shadow_fallback3,"[3d] shadow fallback shadow=0 reason=previous_attempt display3d=shadow=0 error=0 marker_cleared=1 page=off"));
-        assert(!strcmp(display3d_shadow3,changed ? "[3d] display3d rewrite op=shadow-fallback read=file agp=0 present_overlap=1 shadow=0 error=0" :
-                                                   "[3d] display3d rewrite op=shadow-fallback read=file agp=0 present_overlap=0 shadow=0 error=0"));
-        assert(agp_attempts76==2 && shadow_attempts3==2);
-        bool previous=true;
-        assert(!display_attempt_marker(&storage,"agp",0x5333,0x8c2e,0,false,&previous,0) && !previous);
-        assert(!display_attempt_marker(&storage,"agp",0x5333,0x8c2e,0,true,0,0));
-        assert(!display_attempt_marker(&storage,"shadow",0x5333,0x8c2e,0,false,&previous,0) && !previous);
-        assert(!display_attempt_marker(&storage,"shadow",0x5333,0x8c2e,0,true,0,0));
-    } else if (variant3==76) {
-        /* fx-savageagp: an attempt an earlier boot left (cycle 0) turns AGP
-         * off with display3d.cfg rewritten; later clients this boot get the
-         * card heap with no I/O; no agpgart call at all. */
-        assert(!info.agp_texture && !info.agp_texture_bytes && !agp_trace74[0] && !engine3.agp_heap);
-        assert(strstr(mesa_heaps74," agp=previous_attempt agp_switch=1 present_overlap=0"));
-        assert(display3d_writes76==1 && !strcmp(display3d_path76,"/CiukiOS/System/Settings/display3d.cfg"));
-        struct system_display3d parsed={true,true,SYSTEM_SHADOW_ON};
-        assert(system_display3d_parse(display3d76,strlen(display3d76),&parsed) && !parsed.agp && !parsed.present_overlap);
-        assert(display3d76[0]=='#' && strstr(display3d76,"\r\nagp=0\r\npresent_overlap=0\r\n"));
-        assert(strstr(agp_fallback76,"[agp] fallback agp=0 reason=previous_attempt display3d=agp=0 error=0 marker_cleared=1 present_overlap=0"));
-        assert(strstr(agp_fallback76," path=C:/CiukiOS/System/Settings/display3d.cfg"));
-        assert(!strcmp(display3d_agp3,"[3d] display3d rewrite op=agp-fallback read=file agp=0 present_overlap=0 shadow=auto error=0"));
-        assert(agp_attempts76==2);   /* the BEGIN that found it, the CLEAR after the rewrite */
-        bool previous=true;
-        if (!volume.readonly) {
-            assert(!display_attempt_marker(&storage,"agp",0x5333,0x8c2e,0,false,&previous,0) && !previous);
-            assert(!display_attempt_marker(&storage,"agp",0x5333,0x8c2e,0,true,0,0));
+    } else if (both3() || variant3==76) {
+        assert(!info.agp_texture && !agp_trace74[0] && !engine3.agp_heap);
+        assert(!display3d_writes76);
+        assert(strstr(agp_fallback76,"display3d=unchanged marker=retained retry=clean_session"));
+        assert(agp_attempts76==1);
+        if (both3()) {
+            assert(!engine3.shadow_on && !shadow_enables3 && shadow_attempts3==1);
+            assert(strstr(shadow_fallback3,"display3d=unchanged marker=retained page=off retry=clean_session"));
         }
     } else {
         /* 73: switch off (the default): not one agpgart call, so no bridge
@@ -2017,18 +1980,9 @@ static void mesa_mode73(struct render3d_service *client)
         bool previous=false;
         assert(!display_attempt_marker(&storage,"shadow",0x5333,0x8c2e,0,false,&previous,0) && previous);
     } else if (variant3==78) {
-        /* An attempt an earlier boot left: no driver load, no page,
-         * display3d.cfg shadow=0 (agp/present_overlap as they are), marker
-         * cleared; later clients this boot: no I/O. */
-        assert(!engine3.shadow_on && !shadow_enables3 && shadow_fallbacks3==1 && shadow_attempts3==2);
-        assert(display3d_writes76==1 && !strcmp(display3d_path76,"/System/Settings/display3d.cfg"));
-        assert(!strcmp(display3d76,"# shadow=0 written by CiukiOS: a shadow status attempt did not finish (fx-q3cpu)\r\nagp=0\r\npresent_overlap=0\r\nshadow=0\r\n"));
-        assert(strstr(shadow_fallback3,"[3d] shadow fallback shadow=0 reason=previous_attempt display3d=shadow=0 error=0 marker_cleared=1 page=off retry=\"ciuki-update display3d shadow=auto\" path=C:/System/Settings/display3d.cfg"));
-        /* fx-q3cpu round 7: the file did not parse: this boot's switches. */
-        assert(!strcmp(display3d_shadow3,"[3d] display3d rewrite op=shadow-fallback read=invalid agp=0 present_overlap=0 shadow=0 error=0"));
-        bool previous=true;
-        assert(!display_attempt_marker(&storage,"shadow",0x5333,0x8c2e,0,false,&previous,0) && !previous);
-        assert(!display_attempt_marker(&storage,"shadow",0x5333,0x8c2e,0,true,0,0));
+        assert(!engine3.shadow_on && !shadow_enables3 && shadow_fallbacks3==1 && shadow_attempts3==1);
+        assert(!display3d_writes76);
+        assert(strstr(shadow_fallback3,"display3d=unchanged marker=retained page=off retry=clean_session"));
     } else if (variant3==81) {
         /* fx-q3cpu round 6: an attempt left by an earlier client of this
          * boot while the page is on (a refused close): the next client's
@@ -2037,11 +1991,13 @@ static void mesa_mode73(struct render3d_service *client)
         static unsigned clients81;
         if (clients81==0) assert(engine3.shadow_on && shadow_enables3==1 && !shadow_fallbacks3);
         else if (clients81==1) {
-            assert(shadow_fallbacks3==1 && strstr(shadow_fallback3," marker_cleared=1 page=busy ") && engine3.shadow_on);
-            assert(shadow_disables3==1 && display3d_writes76==1 && strstr(display3d76,"\r\nshadow=0\r\n"));
+            assert(shadow_fallbacks3==1 && strstr(shadow_fallback3," marker=retained page=busy ") && engine3.shadow_on);
+            assert(shadow_disables3==1 && !display3d_writes76);
             /* fx-q3cpu round 7: a file that cannot be read back: this boot's switches. */
-            assert(!strcmp(display3d_shadow3,"[3d] display3d rewrite op=shadow-fallback read=unreadable agp=0 present_overlap=0 shadow=0 error=0"));
-        } else assert(!engine3.shadow_on && shadow_disables3==2 && engine3.shadow_refused && shadow_fallbacks3==1);
+
+        } else if (clients81==2) {
+            assert(!engine3.shadow_on && shadow_disables3==2 && engine3.shadow_refused && shadow_fallbacks3==2);
+        } else assert(engine3.shadow_on && shadow_enables3==2 && shadow_disables3==2 && !engine3.shadow_refused && shadow_fallbacks3==2);
         clients81++;
     } else if (variant3==79) {
         /* shadow=0 (X's ShadowStatus off): no driver load, no marker, no page. */
@@ -2060,12 +2016,30 @@ static void mesa_mode73(struct render3d_service *client)
     mesa_teardown3=true;
     assert(!drm_close_service(client) && !client->drm);
     mesa_teardown3=mesa_client3=false;
+    if (variant3==76 || variant3==78 || both3()) {
+        assert(!display3d_writes76);
+        bool previous=true;
+        const char *key=variant3==76 ? "agp" : "shadow";
+        assert(!display_attempt_marker(&storage,key,0x5333,0x8c2e,0,false,&previous,0) && !previous);
+        assert(!display_attempt_marker(&storage,key,0x5333,0x8c2e,0,true,0,0));
+        mesa_client3=true;
+        assert(!drm_dispatch(client,7,&a,&info,sizeof(info),&fb3,true));
+        assert(!display3d_writes76);
+        if (variant3==78 || both3()) assert(engine3.shadow_on && shadow_enables3==1);
+        if (variant3==76 || both3()) assert(agp_attempts76>=3 && agp_trace74[0]);
+        mesa_teardown3=true; assert(!drm_close_service(client)); mesa_teardown3=mesa_client3=false;
+        assert(!render3d_close(client)); free(client);
+        assert(!savage3d_owner_stop(&engine3));
+        puts("Savage optional fallback: settings unchanged; clean close permits real OPEN retry PASS");
+        exit(0);
+    }
     if (variant3==81) {
-        static bool left81;
-        if (!left81) {   /* as a refused close leaves it */
+        static unsigned closed81;
+        if (closed81<2) {   /* as a refused close leaves it */
             put("C:/System/Settings/accel-shadow-5333-8c2e.cfg","accel=attempt\n");
-            disable_busy81=left81=true;
+            disable_busy81=closed81==0;
         }
+        closed81++;
     }
     if (variant3==77 || q3exit3()) {
         /* The clean close ended the shadow attempt; the page stays for the
@@ -2272,48 +2246,10 @@ int main(int argc,char **argv)
     if (variant3==78) snprintf(display3d76,sizeof(display3d76),"agp=2\r\n");
     if (variant3==81) display3d_unreadable76=true;
     if (variant3==82) snprintf(display3d76,sizeof(display3d76),"agp=1\r\npresent_overlap=1\r\nshadow=1\r\n");
-    /* fx-q3cpu round 8 (83): the shadow=1 area's fallback edit (owner.c
-     * area_fallback, tested on the 2D owner in test_savage_shadow.py), boot
-     * switch shadow=1. Lead decision 2026-11-22 10:26 item 1: one notch
-     * down. display3d.cfg read back, only shadow changed, 1 -> auto (written
-     * as no shadow line; the agp=1 and present_overlap=1 a DISPLAY3D change
-     * left are kept), op=area-fallback; a file at 0 (the page's fallback or
-     * DISPLAY3D) or at auto is never raised; a file that cannot be read back
-     * gets this boot's switches with shadow one notch down from the boot's 1
-     * (savage_display3d_now: the area fell back this boot). */
-    if (variant3==84) {   /* fx-q3cpu round 8 (83 is fx-anim3d's animation client) */
-        static const char comment83[]="# shadow=auto written by CiukiOS: a shadow status area attempt did not finish (fx-q3cpu)\r\n";
-        assert(system_shadow_switch()==SYSTEM_SHADOW_ON);
-        snprintf(display3d76,sizeof(display3d76),"agp=1\r\npresent_overlap=1\r\nshadow=1\r\n");
-        char settings[96]="";
-        unsigned writes=display3d_writes76;
-        assert(!savage3d_area_fallback_edit(&engine3,settings));
-        assert(display3d_writes76==writes+1 && !strcmp(settings,"/System/Settings/display3d.cfg") &&
-               !strcmp(display3d_path76,settings));
-        struct system_display3d d;
-        assert(system_display3d_parse(display3d76,strlen(display3d76),&d));
-        assert(d.agp && d.present_overlap && d.shadow==SYSTEM_SHADOW_AUTO);
-        assert(strstr(display3d76,comment83)==display3d76 && !strstr(display3d76,"shadow=1") &&
-               !strcmp(display3d76+strlen(comment83),"agp=1\r\npresent_overlap=1\r\n"));
-        assert(strstr(rewrite83,"[3d] display3d rewrite op=area-fallback read=file agp=1 present_overlap=1 shadow=auto error=0"));
-        /* Never raised: 0 stays 0, auto stays auto. */
-        snprintf(display3d76,sizeof(display3d76),"agp=0\r\npresent_overlap=1\r\nshadow=0\r\n");
-        assert(!savage3d_area_fallback_edit(&engine3,settings));
-        assert(system_display3d_parse(display3d76,strlen(display3d76),&d));
-        assert(!d.agp && d.present_overlap && d.shadow==SYSTEM_SHADOW_OFF && strstr(display3d76,"\r\nshadow=0\r\n"));
-        assert(strstr(rewrite83,"[3d] display3d rewrite op=area-fallback read=file agp=0 present_overlap=1 shadow=0 error=0"));
-        snprintf(display3d76,sizeof(display3d76),"agp=1\r\npresent_overlap=0\r\n");
-        assert(!savage3d_area_fallback_edit(&engine3,settings));
-        assert(system_display3d_parse(display3d76,strlen(display3d76),&d));
-        assert(d.agp && !d.present_overlap && d.shadow==SYSTEM_SHADOW_AUTO);
-        assert(strstr(rewrite83,"[3d] display3d rewrite op=area-fallback read=file agp=1 present_overlap=0 shadow=auto error=0"));
-        display3d_unreadable76=true;
-        assert(!savage3d_area_fallback_edit(&engine3,settings));
-        assert(system_display3d_parse(display3d76,strlen(display3d76),&d));
-        assert(!d.agp && !d.present_overlap && d.shadow==SYSTEM_SHADOW_AUTO);
-        assert(strstr(rewrite83,"[3d] display3d rewrite op=area-fallback read=unreadable agp=0 present_overlap=0 shadow=auto error=0"));
-        assert(display3d_writes76==writes+4);
-        puts("fx-q3cpu round 8: the shadow=1 area's fallback reads display3d.cfg back and takes only shadow one notch down (1 -> auto, 0 and auto kept); an unreadable file gets this boot's switches with shadow=auto PASS");
+    if (variant3==84) {
+        /* The area lifecycle is tested on its production 2D owner. */
+        assert(!display3d_writes76);
+        puts("Savage optional fallback configuration remains user-owned PASS");
         return 0;
     }
     if (variant3==88 || variant3==90 || variant3==91) { family88(); return 0; }

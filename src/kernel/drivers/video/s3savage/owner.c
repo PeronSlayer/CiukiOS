@@ -1082,7 +1082,8 @@ static int fifo_send_budget(struct savage2d *s, const uint32_t *words, unsigned 
         unsigned chunk = n < fifo_free ? n : fifo_free;
         const unsigned page = s->cob_entries ? DMA_PAGE_WORDS : FIFO_CHUNK;
         if (chunk > page) chunk = page;
-        for (unsigned i = 0; i < chunk; i++) s->io.write32(s->io.ctx, SAVAGE_BCI + i * 4, words[i]);
+        if (s->io.write_bci) s->io.write_bci(s->io.ctx, words, chunk);
+        else for (unsigned i = 0; i < chunk; i++) s->io.write32(s->io.ctx, SAVAGE_BCI + i * 4, words[i]);
         fifo_free -= chunk; words += chunk; n -= chunk;
         feed_wrote(chunk);
     }
@@ -2290,6 +2291,15 @@ static void hw_write(void *ctx, uint32_t offset, uint32_t value)
     owner_wait_point();
     if (registers) *(volatile uint32_t *)(registers + offset) = value;
 }
+static void hw_write_bci(void *ctx, const uint32_t *words, unsigned count)
+{
+    (void)ctx;
+    if (!registers) return;
+    volatile uint32_t *bci = (volatile uint32_t *)(registers + SAVAGE_BCI);
+    /* Linux savage_fake_dma_flush: one ascending MMIO store per word.
+     * No status read, WC alias or SIMD; the caller owns proven FIFO credit. */
+    for (unsigned i = 0; i < count; i++) bci[i] = words[i];
+}
 static uint16_t hw_read16(void *ctx, uint32_t offset)
 {
     (void)ctx;
@@ -2836,7 +2846,7 @@ static uint16_t marker_vendor, marker_device;
  * status area's durable attempt (area_attempt_run below). pending: this
  * activation found the area eligible and has not run the area step yet;
  * open: a BEGIN of this boot not yet cleared; fallen: a fallback ran this
- * boot (no area until the next boot); settled: the power settle ended it
+ * session (no area until a healthy stop); settled: the power settle ended it
  * with the area still programmed (a refused shutdown begins it again);
  * timeouts: engine.timeouts at its BEGIN (a quarantine since then keeps it);
  * vendor/device: the PCI identity pinned at its BEGIN. */
@@ -3420,56 +3430,21 @@ int savage2d_attempt_failed(struct vfs *vfs)
     return err;
 }
 
-/* fx-q3cpu round 8 (lead decision 2026-11-22 08:21 item 2): the shadow=1
- * status area gets the durable attempt and the automatic fallback the DRI
- * page has had since round 6 (savage3d_owner.c savage_shadow_client): key
- * "shadow-area" (accel-shadow-area-<vendor>-<device>.cfg in the SETTINGS
- * folder, display_attempt_marker). Its consumer is the 2D activation, as X
- * keeps the area from SavageScreenInit to SavageCloseScreen
- * (xf86-video-savage 2.3.9 savage_driver.c 3256-3257, 3985-3988).
- * - Begun once the 2D attempt has ended (savage2d_attempt_end, in the
- *   display marker worker: no presenter, file I/O allowed; fbdev admits no
- *   drawing request, batch or 3D pin while accel_initializing), before the
- *   area is programmed. The program and the proof then run with the
- *   presenter and the drawing claim held (fbdev_accel_exclusive), since the
- *   activation's ops are already published and a CPU drawer still calls
- *   their sync/cpu_ready; a drawer holding the claim leaves the area off for
- *   that activation (reason=busy) and ends the attempt.
- *   Programming it on the running engine is X's own sequence for a setting
- *   that changes after ScreenInit ("Resetting ShadowStatus":
- *   SavageInitShadowStatus, SavageInitialize2DEngine, savage_driver.c
- *   3483-3486; ddx.c savage_ddx_shadow_config), the order in which the page
- *   is programmed after the 2D activation too. A freeze while the area is
- *   programmed or proven therefore leaves only this marker: the next boot
- *   keeps its 2D acceleration and turns the area off by itself, instead of
- *   finding the 2D attempt retained.
- * - A marker found at BEGIN (a freeze, a reset, an engine fault of an earlier
- *   activation of this boot or of an earlier boot) is the fallback: no area
- *   for the rest of the boot, display3d.cfg shadow one notch down, 1 ->
- *   auto (lead decision 2026-11-22 10:26 item 1: only the area goes, the DRI
- *   page keeps its own attempt; auto and 0 stay), with the other keys as the
- *   file has them (savage3d_owner.c savage3d_area_fallback_edit, the page
- *   fallback's edit), then the marker cleared once the file carries the
- *   decision. `ciuki-update display3d shadow=1` enables it again.
- * - A marker that cannot be written keeps the area off (fail closed).
- * - A refused area (area_qualify ran X's off program) ends the attempt at
- *   once; an engine fault keeps it.
- * - The area's clean close ends it: the engine's healthy stop (the next
- *   activation's attempt_retire, before its BEGIN) or the power settle of a
- *   clean shutdown, when no quarantine happened since the BEGIN; otherwise
- *   it is kept and the next BEGIN falls back, as the page's attempt is kept
- *   by an engine fault.
- * - The page replaces the area while it is on (savage_dri.c 658-686): the
- *   attempt then stays open, since the area returns when the page goes
- *   (shadow_off). */
-extern int savage3d_area_fallback_edit(struct savage2d *, char settings[96]) __attribute__((weak));
+/* fx-q3fps: the area has its own durable attempt. A fault falls back
+ * until a healthy stop/settle, without changing the user's shadow switch. */
 static bool area_retained_logged;
 static int area_marker_io(struct vfs *vfs, bool clear, bool *previous, const char *why)
 {
     if (!clear) { area_attempt.vendor = marker_vendor; area_attempt.device = marker_device; }
     uint64_t start = hw_now(0);
     int err = display_attempt_marker(vfs, "shadow-area", area_attempt.vendor, area_attempt.device, 0, clear, previous, 0);
-    if (!err && clear) area_attempt.open = false;
+    if (!err && clear) {
+        area_attempt.open = false;
+        if (area_attempt.fallen) {
+            area_attempt.fallen = false;
+            klog("[accel] savage shadow area recovery decision=retry reason=clean_session display3d=unchanged");
+        }
+    }
     else if (!err && !*previous) {
         area_attempt.open = true; area_attempt.timeouts = engine.timeouts; area_retained_logged = false;
     }
@@ -3481,17 +3456,15 @@ static int area_marker_io(struct vfs *vfs, bool clear, bool *previous, const cha
         previous && *previous ? 1u : 0u, err, hw_now(0) - start);
     return err;
 }
-/* A marker an earlier activation or boot left: no area this boot,
- * display3d.cfg shadow=auto for the next boots (one notch down). */
+/* END is owed only after a healthy fallback activation stops. */
 static void area_fallback(struct vfs *vfs)
 {
+    (void)vfs;
     area_attempt.fallen = true;
+    area_attempt.open = true;
+    area_attempt.timeouts = engine.timeouts;
     engine.area_reason = "previous_attempt";
-    char settings[96] = "";
-    int written = savage3d_area_fallback_edit ? savage3d_area_fallback_edit(&engine, settings) : -ENODEV;
-    int cleared = written ? -EAGAIN : area_marker_io(vfs, true, 0, "fallback");
-    klog("[accel] savage shadow area fallback shadow=auto reason=previous_attempt display3d=%s error=%d marker_cleared=%u waits=mmio retry=\"ciuki-update display3d shadow=1\" path=C:%s",
-        written ? "unchanged" : "shadow=auto", written, cleared ? 0u : 1u, settings);
+    klog("[accel] savage shadow area fallback shadow=auto reason=previous_attempt display3d=unchanged marker=retained waits=mmio retry=clean_session");
 }
 /* The area on the running engine: X's sequence with the option on, then the
  * owner's proof (area_qualify). With the DRI page programmed the DDX only
@@ -3666,7 +3639,7 @@ const struct accel_ops *savage2d_init(const struct fb_device *d, struct vfs *vfs
 {
     if (savage_display_reserve) (void)savage_display_reserve();
     const struct savage_io io = {0, hw_read, hw_write, hw_now, hw_delay,
-        hw_drain, hw_fault, hw_read8, hw_write8, hw_port_read, hw_port_write, hw_read16, hw_write16, NULL};
+        hw_drain, hw_fault, hw_read8, hw_write8, hw_port_read, hw_port_write, hw_read16, hw_write16, NULL, hw_write_bci};
     return init_with_io(d, vfs, &io);
 }
 
@@ -3782,7 +3755,7 @@ int savage2d_hardware_sweep(uint64_t deadline_ms, savage_sweep_line line, void *
     }
     if (!e) {
         const struct savage_io io={0,hw_read,hw_write,hw_now,hw_delay,hw_drain,0,
-            hw_read8,hw_write8,hw_port_read,hw_port_write,hw_read16,hw_write16,NULL};
+            hw_read8,hw_write8,hw_port_read,hw_port_write,hw_read16,hw_write16,NULL,hw_write_bci};
         /* lowmem2: the sweep's engine record (about 34 KiB) is a NORMAL
          * page run for the duration of this hardware check, not image .bss
          * inside the 16 MiB boot map. */
