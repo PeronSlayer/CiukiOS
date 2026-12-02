@@ -17,6 +17,7 @@ extern const char *ciuki_dgettext(const char *,const char *);
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#include "../desktop/present_stub.h"
 static int authenticated,connected,mapped,acl;
 static unsigned attempts;
 int __real_open(const char *,int,...);

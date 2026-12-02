@@ -380,7 +380,7 @@ msgstr "Nome"
 msgid "Type"
 msgstr "Tipo"
 
-#: apps/regedit/app.c
+#: apps/regedit/app.c apps/regedit/windows.c
 msgid "Data"
 msgstr "Dati"
 
@@ -465,3 +465,61 @@ msgstr "&Sì"
 msgctxt "dialog:regedit merge"
 msgid "&No"
 msgstr "&No"
+
+#: apps/regedit/main.c
+msgid "Windows Registry Editor"
+msgstr "Editor del Registro di configurazione di Windows"
+
+#: apps/regedit/windows.c
+#, c-format
+msgid "Add the information in %.300s to the Windows registry?"
+msgstr "Aggiungere le informazioni contenute in %.300s al Registro di configurazione di Windows?"
+
+#: apps/regedit/windows.c
+msgid "Windows registry operation completed."
+msgstr "Operazione sul Registro di configurazione di Windows completata."
+
+#: apps/regedit/windows.c
+#, c-format
+msgid "type %u, %u bytes"
+msgstr "tipo %u, %u byte"
+
+#: apps/regedit/windows.c
+msgid "Windows registry (current user's hives)"
+msgstr "Registro di configurazione di Windows (hive dell'utente corrente)"
+
+#: apps/regedit/windows.c
+msgid "Delete"
+msgstr "Elimina"
+
+#: apps/regedit/windows.c
+msgid "Cancel"
+msgstr "Annulla"
+
+#: apps/regedit/windows.c
+msgid "Delete Windows registry key"
+msgstr "Elimina chiave del Registro di configurazione di Windows"
+
+#: apps/regedit/windows.c
+msgid "Open"
+msgstr "Apri"
+
+#: apps/regedit/windows.c
+msgid "Up"
+msgstr "Su"
+
+#: apps/regedit/windows.c
+msgid "Key / Value"
+msgstr "Chiave / Valore"
+
+#: apps/regedit/windows.c
+msgid "Import file"
+msgstr "Importa file"
+
+#: apps/regedit/windows.c
+msgid "Export key"
+msgstr "Esporta chiave"
+
+#: apps/regedit/windows.c
+msgid "Delete key"
+msgstr "Elimina chiave"

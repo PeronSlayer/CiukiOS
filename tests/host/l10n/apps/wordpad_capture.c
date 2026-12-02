@@ -1,6 +1,7 @@
 /* fx-l10n apps: WordPad screens (menus, dialogs) in the language of the environment,
  * on the tests/host/desktop/wordpad_test.c fake host (640x440). SPDX-License-Identifier: MIT */
 #define main wordpad_test_main
+#include "../../desktop/present_stub.h"
 #include "../../desktop/wordpad_test.c"
 #undef main
 static void activate(int id) { struct du_event e = {.type = DU_EV_ACTIVATE, .id = id}; wp_event(&ui, &e, &app); settle(); }

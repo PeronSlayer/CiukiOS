@@ -1,6 +1,7 @@
 /* fx-l10n apps: CiukNote screens (menus, Find bar, save prompt) in the language of the
  * environment, on the tests/host/desktop/ciuknote_test.c fake host (640x440). SPDX-License-Identifier: MIT */
 #define main ciuknote_test_main
+#include "../../desktop/present_stub.h"
 #include "../../desktop/ciuknote_test.c"
 #undef main
 static void activate(int id) { struct du_event e = {.type = DU_EV_ACTIVATE, .id = id}; cn_event(&ui, &e, &app); settle(); }

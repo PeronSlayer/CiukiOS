@@ -2,6 +2,7 @@
  * the session language, with the layout_audit.h text-fit audit (fixed disk
  * as in tests/host/desktop/diskmgmt_test.c). usage: diskmgmt_l10n [out-folder]
  * Host review harness; never guest evidence. SPDX-License-Identifier: MIT */
+#include "../desktop/present_stub.h"
 #include "../../../apps/systools/diskmgmt.h"
 #include "layout_audit.h"
 #include <assert.h>

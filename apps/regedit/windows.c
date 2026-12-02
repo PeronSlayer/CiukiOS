@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: MIT */
 #include "regedit.h"
 #include "windows.h"
+#include "l10n.h"
 #include "../libdeskui/native_path.h"
 #include "../../sdk/libreg/transport.h"
 #include "../../sdk/win32/include/w32/server.h"
@@ -237,14 +238,14 @@ int re_windows_run(const struct re_cmd *c)
             if(e<0){failed=1;break;}name=file;
         }
         if(c->action==RE_CMD_IMPORT) {
-            char text[512];snprintf(text,sizeof(text),"Add the information in %.300s to the Windows registry?",name);
+            char text[512];snprintf(text,sizeof(text),_("Add the information in %.300s to the Windows registry?"),name);
             if(!c->silent&&c->box&&c->box(c->box_ctx,RE_BOX_QUESTION,text)==0)continue;
             e=import_file(w,name);
         } else if(c->action==RE_CMD_EXPORT)e=export_file(w,name,c->key);
         else if(c->action==RE_CMD_DELETE)e=delete_branch(w,name,0);
         else {failed=1;break;}
         if(e){fprintf(stderr,"regedit: %s: %s\n",name,strerror(errno));failed=1;}
-        else if(!c->silent&&c->box)c->box(c->box_ctx,RE_BOX_INFO,"Windows registry operation completed.");
+        else if(!c->silent&&c->box)c->box(c->box_ctx,RE_BOX_INFO,_("Windows registry operation completed."));
     }
     /* Flush through the same authorization boundary, including the caller's
      * HKCU mapping. Each operation still has normal Reg* partial-write semantics. */
@@ -291,14 +292,14 @@ static int refresh(struct re_windows *w)
         for(unsigned i=0;!r;i++) {
             if(rpc(w,W32R_ENUM_VALUE,h,NULL,NULL,0,i,0,NULL,0)){if(errno!=ENOENT)r=-1;break;}
             char name[W32R_NAME],value[128];memcpy(name,w->output+sizeof(*w->reply),w->reply->name_bytes+1);
-            snprintf(value,sizeof(value),"type %u, %u bytes",w->reply->type,w->reply->data_bytes);
+            snprintf(value,sizeof(value),_("type %u, %u bytes"),w->reply->type,w->reply->data_bytes);
             r=add_row(w,name,value);
         }
         close_key(w,h);
     }
     list->items=w->rows;list->count=w->count;list->active=list->scroll=0;
     du_set_text(du_get(w->ui,WW_PATH),w->path);
-    du_set_text(du_get(w->ui,WW_STATUS),r?strerror(errno):"Windows registry (current user's hives)");
+    du_set_text(du_get(w->ui,WW_STATUS),r?strerror(errno):_("Windows registry (current user's hives)"));
     du_invalidate(w->ui,(struct du_rect){0,0,RE_WIDTH,RE_HEIGHT});return r;
 }
 static void view_event(struct du_ui *ui,const struct du_event *e,void *ctx)
@@ -316,8 +317,8 @@ static void view_event(struct du_ui *ui,const struct du_event *e,void *ctx)
         const char *name=du_get(ui,WW_FILE)->text;
         int r=e->id==WW_IMPORT?import_file(w,name):e->id==WW_EXPORT?export_file(w,name,w->path):-1;
         if(e->id==WW_DELETE){
-            static const char *const buttons[]={"Delete","Cancel"};
-            du_message(ui,WW_DELETE+100,"Delete Windows registry key",w->path,DU_DLG_ICON_WARNING,buttons,2,1,1);return;
+            const char *const buttons[]={_("Delete"),_("Cancel")};
+            du_message(ui,WW_DELETE+100,_("Delete Windows registry key"),w->path,DU_DLG_ICON_WARNING,buttons,2,1,1);return;
         }
         if(r){du_set_text(du_get(ui,WW_STATUS),strerror(errno));return;}
     } else return;
@@ -339,14 +340,14 @@ struct re_windows *re_windows_attach(struct du_ui *ui)
     struct re_windows *w=new_client();if(!w)return NULL;
     w->ui=ui;ui->event=view_dispatch;ui->user=w;
     du_add(ui,DU_EDIT,WW_PATH,(struct du_rect){8,8,452,23},"");
-    du_add(ui,DU_BUTTON,WW_OPEN,(struct du_rect){466,8,70,23},"Open");
-    du_add(ui,DU_BUTTON,WW_UP,(struct du_rect){542,8,70,23},"Up");
+    du_add(ui,DU_BUTTON,WW_OPEN,(struct du_rect){466,8,70,23},_("Open"));
+    du_add(ui,DU_BUTTON,WW_UP,(struct du_rect){542,8,70,23},_("Up"));
     struct du_widget *list=du_add(ui,DU_LISTVIEW,WW_KEYS,(struct du_rect){8,38,604,248},"");
-    list->view=DU_DETAILS;list->column_count=2;list->columns[0]=(struct du_column){"Key / Value",360,0};list->columns[1]=(struct du_column){"Data",240,0};
+    list->view=DU_DETAILS;list->column_count=2;list->columns[0]=(struct du_column){_("Key / Value"),360,0};list->columns[1]=(struct du_column){_("Data"),240,0};
     du_add(ui,DU_EDIT,WW_FILE,(struct du_rect){8,294,604,23},"");
-    du_add(ui,DU_BUTTON,WW_IMPORT,(struct du_rect){8,324,100,23},"Import file");
-    du_add(ui,DU_BUTTON,WW_EXPORT,(struct du_rect){116,324,100,23},"Export key");
-    du_add(ui,DU_BUTTON,WW_DELETE,(struct du_rect){224,324,100,23},"Delete key");
+    du_add(ui,DU_BUTTON,WW_IMPORT,(struct du_rect){8,324,100,23},_("Import file"));
+    du_add(ui,DU_BUTTON,WW_EXPORT,(struct du_rect){116,324,100,23},_("Export key"));
+    du_add(ui,DU_BUTTON,WW_DELETE,(struct du_rect){224,324,100,23},_("Delete key"));
     du_add(ui,DU_STATUS,WW_STATUS,(struct du_rect){0,358,620,22},"");
     refresh(w);return w;
 }

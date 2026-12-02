@@ -22,6 +22,7 @@ ROOT = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(ROOT))
 from sdk.freetype import build as freetype
 from scripts.win32 import gdi32, user32
+from tests.host.win32.user32.test_user32 import bitmap_header
 
 HERE = Path(__file__).resolve().parent
 EXERCISE = ROOT/'src/probes/win32_dialogs'
@@ -105,6 +106,7 @@ class DialogTests(unittest.TestCase):
             vectors.append('static const unsigned vk_'+key+'[]={'+','.join(map(str, session['virtual_keys'][key]))+'};')
         (OUT/'session.h').write_text('\n'.join(vectors)+'\n')
         user32.icon_header(OUT)
+        bitmap_header(OUT)
         # Deterministic conversions of the approved Tango family for the
         # authored directory-dialog application's WM_DRAWITEM handler.
         spec = importlib.util.spec_from_file_location('dlgdir_icons', ROOT/'apps/desktop/convert_icons.py')

@@ -16,6 +16,7 @@
 #include <ciuki/cpu.h>
 #undef _DEFAULT_SOURCE
 #define DISPLAY_DRIVER_FIXTURE_REAL
+#define FBDEV_FIXTURE_EXTERNAL_PREEMPT
 #define DISPLAY_MAPPING_FIXTURE_CUSTOM
 #define main unused_fbdev_regressions
 #define registry_get old_registry_get

@@ -56,6 +56,7 @@ class W32BShellTests(unittest.TestCase):
     def test_i686_native_objects(self):
         out = ROOT/'build/host/fx-bc-w32b/native'
         out.mkdir(parents=True, exist_ok=True)
+        tree = self.tree_sdk(out)
         sources = ['apps/files/model.c', 'apps/files/app.c', 'apps/desktop/shell.c',
                    'apps/desktop/desktop.c', 'apps/desktop/client.c', 'apps/desktop/folder.c',
                    'apps/files/registry_transport.c',
@@ -65,15 +66,14 @@ class W32BShellTests(unittest.TestCase):
                    'apps/accessories/viewer_stb.c', 'apps/libprint/render.c']
         for source in sources:
             subprocess.run([str(ROOT/'build/tools/ciuki-sdk/bin/ciuki-cc'), '-O2',
-                            '-Wall', '-Wextra', '-Werror', '-I'+str(ROOT/'apps/desktop'),
+                            '-Wall', '-Wextra', '-Werror', '-I'+str(tree/'include'),
+                            '-I'+str(ROOT/'sdk/sysroot-overlay/include'), '-I'+str(ROOT/'apps/desktop'),
                             '-I'+str(ROOT/'sdk/win32/include'),
                             '-idirafter'+str(ROOT/'src/kernel/include'), '-c', str(ROOT/source),
                             '-o', str(out/(source.replace('/','_')+'.o'))], check=True)
         print('PASS fx-bc i686 objects: '+str(len(sources))+' native compilation units')
 
-    def test_i686_printers_link(self):
-        out=ROOT/'build/host/fx-bc-w32b/native'
-        out.mkdir(parents=True,exist_ok=True)
+    def tree_sdk(self, out):
         # fx-integfix11: the SDK headers generated from this tree (ciuki/abi.h,
         # firmware_abi.h, input_abi.h, tz*.h, desktop.h, raw.h) by the SDK
         # builder's own generate(), then the overlay, ahead of the installed
@@ -87,6 +87,12 @@ class W32BShellTests(unittest.TestCase):
         for sub in ('include/ciuki','lib','work'): (tree/sub).mkdir(parents=True)
         builder.generate(tree/'include',tree/'lib',tree/'work')
         self.assertEqual((tree/'include/ciuki/abi.h').read_bytes(),(ROOT/'src/kernel/include/ciuki/abi.h').read_bytes())
+        return tree
+
+    def test_i686_printers_link(self):
+        out=ROOT/'build/host/fx-bc-w32b/native'
+        out.mkdir(parents=True,exist_ok=True)
+        tree=self.tree_sdk(out)
         sources=[ROOT/p for p in ('apps/printers/main.c','apps/files/model.c',
             'apps/files/registry_transport.c','apps/libprint/print.c','apps/libprint/render.c','apps/libprint/dialog.c',
             'apps/accessories/acc.c','apps/accessories/viewer_model.c','apps/accessories/viewer_stb.c',

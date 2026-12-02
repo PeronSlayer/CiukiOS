@@ -1292,6 +1292,10 @@ int savage3d_owner_attach(struct render3d_service *s,const struct render3d_host 
  * prefixes and retained quarantine, under the existing render3d RAM ceiling.
  * Physical ownership is accounted by desktop_buffer_alloc to MM_IO_REQUEST. */
 static uint32_t probe_resident_bytes;
+/* A failed qualification owns this service through host_alloc, whereas an
+ * attached consumer belongs to the transport. Keep that ownership until its
+ * CPU storage has also been collected after physical retirement. */
+static struct render3d_service *retained_scratch;
 static void *host_alloc(void *ctx,size_t bytes)
 {
     (void)ctx;
@@ -1786,7 +1790,7 @@ static void qualification(void)
         if (device->lost) {
             /* Retain shadows/metadata too: a possibly running writer is not
              * an excuse to recycle any referenced object. */
-            device->consumer=scratch; render3d_device_lost(scratch);
+            device->consumer=retained_scratch=scratch; render3d_device_lost(scratch);
             scratch->contexts[0].hardware=true;
         } else { (void)render3d_close(scratch); host_free(0,scratch); }
     }
@@ -2992,11 +2996,12 @@ static int mesa_terminal_retire(struct savage2d *engine)
 }
 /* Record runs outside the presenter, after activation or a later terminal
  * close. Take a fresh pin/idle proof; never resurrect the failed service.
- * Its CPU storage is collected by the transport after the retired publication.
+ * Transport CPU storage is collected after the retired publication; scratch
+ * storage belongs to this owner and must be freed here through host_free.
  * Qualification below then builds a new device on the ordinary probe path. */
 static void fault_cleanup(struct savage2d *engine,const struct fb_device *fb)
 {
-    if (!device->lost || engine!=device->engine || !fb || fb->generation!=device->generation ||
+    if (!device->lost || engine!=device->engine || !fb ||
         !fault_epoch_valid || !savage2d_recovery_epoch || savage2d_recovery_epoch(engine)==fault_epoch ||
         !engine->active || engine->quarantined || !lost_idle(engine) || probe_task) return;
     struct render3d_service *s=device->consumer;
@@ -3011,12 +3016,31 @@ static void fault_cleanup(struct savage2d *engine,const struct fb_device *fb)
             if (r) retired=r;
         }
         if (!e) e=retired;
+        /* A completed mode transition already retired the old 2D cache.
+         * Never return it through an obsolete generation or touch the new
+         * mode's cache. The GPU leases above still use their original gens. */
+        if (!e && fb->generation!=device->generation)
+            cache_borrowed=cache_return_pending=false;
         if (!e && cache_borrowed) e=cache_transfer(false);
         if (!e) {
             if (s) {
                 s->admission=false; s->backend=NULL; s->device=NULL;
-                __atomic_store_n(&s->hardware_retired,true,__ATOMIC_RELEASE);
+                if (s==retained_scratch) {
+                    /* Private readiness only: no transport can collect this
+                     * allocation. close needs the retirement proof to collect
+                     * quarantined hardware shadows and resource arrays. */
+                    s->hardware_retired=true;
+                    render3d_drm_unexclude(s);
+                    e=render3d_close(s);
+                    if (!e) {
+                        host_free(0,s); retained_scratch=NULL;
+                        device->consumer=NULL;
+                    }
+                    s=NULL; /* close released exclusion (or storage is freed) */
+                } else __atomic_store_n(&s->hardware_retired,true,__ATOMIC_RELEASE);
             }
+        }
+        if (!e) {
             device->consumer=NULL;
             device->lost=false; device->qualified=false;
             layout_key.valid=false; reported=false; scheduled_generation=0;

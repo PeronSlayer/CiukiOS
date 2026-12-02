@@ -1721,13 +1721,18 @@ msgstr "Risorse hardware"
 
 #: apps/systools/sysinfo.c
 #, c-format
-msgid "IRQ shared: %s"
-msgstr "IRQ condiviso: %s"
+msgid "Conflict: %s / %s"
+msgstr "Conflitto: %s / %s"
 
 #: apps/systools/sysinfo.c
 #, c-format
-msgid "Conflict: %s / %s"
-msgstr "Conflitto: %s / %s"
+msgid "IRQs %llu"
+msgstr "IRQ %llu"
+
+#: apps/systools/sysinfo.c
+#, c-format
+msgid "IRQ shared: %s"
+msgstr "IRQ condiviso: %s"
 
 #: apps/systools/sysinfo.c
 msgid "No conflicts"

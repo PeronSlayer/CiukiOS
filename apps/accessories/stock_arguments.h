@@ -54,7 +54,7 @@ static int stock_quote(unsigned *at,const char *word)
         while(*word=='\\'){n++;word++;}
         unsigned count=(*word=='"'||!*word)?n*2:n;
         while(count--)if(!append(at,"\\"))return 0;
-        if(*word=='"' && !append(at,"\\"))return 0;
+        if(*word=='"' && !append(at,"\\"))return 0; /* l10n-ignore: CRT quote/backslash syntax, no UI text */
         if(*word){char c[2]={*word++,0};if(!append(at,c))return 0;}
     }
     return append(at,"\"");

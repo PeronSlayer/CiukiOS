@@ -542,7 +542,10 @@ void klog(const char *f,...) {(void)f;}
                     row[field]='1'
 
     def test_live_runner_capture_before_teardown_and_missing_interaction(self):
-        from test_runner import RunnerTests
+        if __package__:
+            from .test_runner import RunnerTests
+        else:
+            from test_runner import RunnerTests
         fixture=RunnerTests();fixture.setUp()
         try:
             width,height=640,480

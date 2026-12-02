@@ -115,7 +115,7 @@ void si_build(struct si_tree *t, const struct si_input *in)
                     if (j<i) first=0;
                 }
             if (!shared || alias) continue;
-            char what[SI_LABEL]; snprintf(what,sizeof(what),"IRQs %llu",(unsigned long long)r->start);
+            char what[SI_LABEL]; snprintf(what,sizeof(what),_("IRQs %llu"),(unsigned long long)r->start);
             add(t,conflicts,SI_ITEM,what,_("IRQ shared: %s"),d->devices[i].name);
             if(first)n_share++;
         }

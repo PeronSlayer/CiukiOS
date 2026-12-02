@@ -538,6 +538,8 @@ MAP['devctl'] = {
     'MEDIA_GET_CONVERT': (ANY + ' (conversion progress)', H13N + '::MEDIA_GET_CONVERT'),
     'MEDIA_GET_FORMAT_STATUS': (ANY + ' (format progress)', DEV + '::MEDIA_GET_FORMAT_STATUS'),
     'MEDIA_GET_PAGER': (ANY + ' (copied pager state)', 'tests/host/proc/pwst_test.c::MEDIA_GET_PAGER'),
+    'MEDIA_IMAGE_MOUNT': ('live retained subject; source read authorization and immutable image pin', 'tests/host/fs/test_isomount.c::MEDIA_IMAGE_MOUNT'),
+    'MEDIA_IMAGE_LIST': ('live retained subject; copied globally mounted optical state', 'tests/host/fs/test_isomount.c::MEDIA_IMAGE_LIST'),
     'MEDIA_CD_STATE': (ANY + ' (copied state)', DEV + '::MEDIA_CD_STATE'),
     'MEDIA_CD_INFO': (ANY + ' (copied state)', 'tests/host/atapi_test.inc::MEDIA_CD_INFO'),
     'MEDIA_CD_TOC': (ANY + ' (copied state)', 'tests/host/atapi_test.inc::MEDIA_CD_TOC'),

@@ -3,6 +3,7 @@
  * the toolkit's scroll bar. Real frames at the default 800x700 window and at 640x480, in every theme: the pixels
  * equal libdeskui's du_sb_draw of the same bar (arrows, track, thumb, pressed parts), the thumb is proportional, the
  * track pages, the arrows move by a line and the thumb drags. */
+#include "../desktop/present_stub.h"
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>

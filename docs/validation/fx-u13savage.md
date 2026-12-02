@@ -8,6 +8,17 @@ The integration retains the other lanes' presentation, settings and accounting
 changes. It changes no syscall or public SDK layout and adds no panic path.
 
 The source decisions are in [savage-q3fps](../design/savage-q3fps.md).
+Third-review source check (2026-12-02): [Linux DRM file destruction](https://raw.githubusercontent.com/torvalds/linux/v6.1/drivers/gpu/drm/drm_file.c)
+unlinks and frees CPU file state separately from driver cleanup;
+[Mesa Savage destruction](https://sources.debian.org/src/mesa/7.7.1-6/src/mesa/drivers/dri/savage/savage_xmesa.c)
+flushes and waits for idle before freeing context storage. Accordingly, physical
+retirement here uses a fresh pin of the current display and the original
+resource handles/generations, independently of the faulted display generation.
+Only transport consumers publish replacement readiness. Qualification-owned
+scratch consumers must instead be closed and freed through their charged
+allocator after physical retirement. The connected fixture drives the
+ordinary background qualification worker and transport replacement, modeling
+only raster probe results and bus/memory/scheduler boundaries.
 The Windows 98 Resource Kit's relevant graphics compatibility section is
 `wrkc26_5.htm`; `wrkc28_4.htm` covers scheduling. The former describes the
 user's acceleration setting and DIB fallback, not an NT display timeout
@@ -17,16 +28,21 @@ and requires a healthy fallback close before ending its attempt.
 Second-review continuation of `832e75e73` (2026-12-02): the lost service stays
 faulted and quarantined until its CPU storage is collected. Recovery now records
 the owner's recovery epoch at the fault. Only a later successful activation,
-strict idle, a fresh display pin, no DRM client/users or queued/busy work and
-successful GPU cleanup can publish `hardware_retired` on that old service.
+strict idle, a fresh pin of the current display, no DRM client/users or
+queued/busy work and successful GPU cleanup can publish `hardware_retired` on that old service.
 The transport closes its CPU resources and constructs a new service even in
 the same framebuffer generation. The periodic worker publishes fresh cached
 capabilities without depending on a new OPEN. Handle/fence numbering survives
 replacement, including allocation/initialization failures; stale identifiers
 cannot name new contexts. Explicit module unbind cancels background replacement
 and frees any retired checkpoint reference. The ordinary background qualification runs
-again; the old context is never re-admitted. A failed reset keeps its parked
-drawing claim, GPU ranges and attempt obligations.
+again; the old context is never re-admitted. Retirement preserves the original
+lease generations and AGP handle even when a completed mode restoration has
+advanced the framebuffer generation. Qualification-owned scratch consumers
+are closed and freed through host_free after physical retirement instead of
+being handed to the transport. Their resource arrays, hardware shadows and
+probe_resident_bytes charge are collected before new qualification starts.
+A failed reset keeps its parked drawing claim, GPU ranges and attempt obligations.
 
 Terminal close after recovery is serviced from the owner's periodic record
 hook under a fresh pin/idle proof. It therefore retires a retained 16 MiB AGP
@@ -75,11 +91,17 @@ claim. The connected regression uses production fbdev, both Savage owners,
 the Mesa verifier and the reaper: an accepted CLEAR queues a physical event,
 an unissued event faults the queue, and recovery resumes accelerated drawing
 in the same generation. Fresh Mesa OPEN/submission/completion and production transport
-service replacement are also exercised, with raster qualification and the
-hardware completion boundary modeled. It covers file close before and after recovery,
-100 additional reaps, and failed reset with drawing/VRAM claims retained.
-Hardware admission itself is pre-established in this host fixture; the fake
-bus does not qualify Savage rasterization.
+service replacement are also exercised. Only the initial boot admission is
+pre-established. After a fault the periodic record automatically nominates a
+real background worker; production qualification allocates scratch resources,
+claims/maps/returns its heap, receives modeled raster probe results, publishes
+admission and feeds production transport replacement. The nine scenarios cover
+file close before/after recovery, framebuffer stop/commit/restoration before
+terminal close (one AGP free), 100 extra reaps, failed reset with drawing/VRAM
+claims retained, and a qualification fault with retained hardware shadows.
+After recovery the last scenario requires balanced allocator calls, zero
+probe_resident_bytes and successful fresh qualification/attachment. The bus
+and raster outcome models do not qualify physical Savage rasterization.
 
 ShadowWait and ShadowWaitQueue now reach the same owner access/time budget as
 MMIO, ports and bulk BCI emission. The status callback checks its deadline
@@ -131,11 +153,12 @@ pass. The ABI gate passes 5,238 target/native contracts; native m32 execution
 remains sandbox-blocked. Canonical translation units and duplicate-symbol
 audits pass; no OS image or guest was built or run.
 
-The continuation's final host checks pass, including the production close /
-requalification timing regression, all seven connected scenarios and a scratch
-source combination with glerror's composed lease membership and anim's
-queued-versus-completed exact final frame. Combined animation, presenter,
-owner, queued-fault and fence/restoration tests pass. The scratch combination
-leaves both lane worktrees unchanged; its input hashes and exact commands are
-recorded alongside the report. That evidence does not replace the lead's final
-merged-source qualification.
+Third-review verification uses the current lead integration at 16330b720,
+which contains glerror be23776ec and anim 9f05e842b, with this continuation
+overlaid on its unchanged owner/connected-test inputs. The input revision and
+continuation hashes are recorded in build/codex/u13-third-inputs.json. Combined
+presenter, animation, recovery and fence checks are recorded in the report;
+they preserve separate lease membership/admission, AGES routing, the single
+asserted USER teardown adapter, variant-86 logging and the exact queued versus
+completed final frame. This supersedes the earlier snapshot evidence using
+glerror 9b782966b. Final integration/image qualification remains the lead's gate.

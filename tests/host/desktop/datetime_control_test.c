@@ -5,6 +5,7 @@
  * The model kernel evaluates the zone rule with src/kernel/lib/tzrule.c.
  * usage: datetime_control_test portrait.xrgb renders-dir
  * SPDX-License-Identifier: MIT */
+#include "present_stub.h"
 #include "control.h"
 #include "acc_test.h"
 #include <ciuki/tzrule.h>

@@ -1898,3 +1898,8 @@ int main(int argc,char **argv)
     fullscreen_tests(); panel_firmware_tests(); query_tests(); detected_inventory_tests(); switch_tests(); watchdog_tests(); free(aperture); free(window); free(firmware_window);
     puts("display host tests: PASS"); return 0;
 }
+
+/* Cooperative scheduler boundary; this fixture runs on one host thread. */
+#ifndef DISPLAY_PRESENT_MODE_TEST
+void kpreempt_point(void) {}
+#endif

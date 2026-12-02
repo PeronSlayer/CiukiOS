@@ -96,14 +96,17 @@ BOOL host_appearance_write(void *h,const void *data,DWORD bytes,DWORD *written) 
 BOOL host_appearance_flush(void *h) {
   return g23_files_enabled && (uintptr_t)h==0x732 && !g23_flush_failure;
 }
+/* Shared bitmap tests are also compiled by the dialogs/input consumers.
+ * Their file-service boundary is selected below; the test state stays in
+ * scope even when an enclosing harness supplies the module callbacks. */
+static const unsigned char *bmp_fixture;
+static DWORD bmp_fixture_bytes;
 #ifndef U32_TEST_EXTERNAL_MODULES
 /* tests/host/win32/dialogs supplies file, module and resource services. */
 #include "../../../../assets/cursors/hourglass.h"
 static const unsigned char *cursor_fixture;
 static DWORD cursor_fixture_bytes;
-/* fx-ddraw8: a .BMP file read through CreateFileA/ReadFile with a position. */
-static const unsigned char *bmp_fixture;
-static DWORD bmp_fixture_bytes, bmp_fixture_at;
+static DWORD bmp_fixture_at;
 static int g18_snapshot_fds[8];
 static unsigned g18_snapshot_closes,g18_snapshot_maps,g18_snapshot_unmaps;
 static int g18_snapshot(const char *);

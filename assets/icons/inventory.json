@@ -2311,6 +2311,17 @@
     "status": "retained"
   },
   {
+    "icon": "edit-clear",
+    "object": "apps/desktop/shell.c:edit-clear",
+    "previous": "edit-clear",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell.c",
+    "status": "retained"
+  },
+  {
     "icon": "edit-copy",
     "object": "apps/desktop/shell.c:edit-copy",
     "previous": "edit-copy",

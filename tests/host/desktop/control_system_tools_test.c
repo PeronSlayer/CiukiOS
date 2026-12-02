@@ -1,6 +1,7 @@
 /* G30 Control Panel: Device Manager actions, Add New Hardware, System Properties Performance and
  * Hardware Profiles tabs, driven through the production widgets with synthetic input.
  * SPDX-License-Identifier: MIT */
+#include "present_stub.h"
 #include "control.h"
 #include "acc_test.h"
 #include "device_fixture.h"
@@ -56,6 +57,24 @@ static int settings_load(void *c, char *s, size_t cap, size_t *n)
 
 static struct du_widget *find(enum du_kind k, const char *label)
 { for (unsigned i = 0; i < ui.count; i++) if (ui.widgets[i].kind == k && !strcmp(ui.widgets[i].text, label)) return &ui.widgets[i]; return NULL; }
+static int wrapped_label(const char *text)
+{
+    /* hw_lines may wrap a sentence across successive label widgets. Check
+     * the complete copy, independently of the current font's line breaks. */
+    for (unsigned i = 0; i < ui.count; i++) {
+        const char *rest = text;
+        for (unsigned j = i; j < ui.count && *rest; j++) {
+            const struct du_widget *w = &ui.widgets[j];
+            if (w->kind != DU_LABEL || !w->text[0]) break;
+            size_t n = strlen(w->text);
+            if (strncmp(rest, w->text, n)) break;
+            rest += n;
+            if (!*rest) return 1;
+            if (*rest++ != ' ') break;
+        }
+    }
+    return 0;
+}
 static struct du_widget *kind(enum du_kind k)
 { for (unsigned i = 0; i < ui.count; i++) if (ui.widgets[i].kind == k) return &ui.widgets[i]; return NULL; }
 static void click_at(const char *label, int line)
@@ -168,7 +187,10 @@ static void add_hardware(void)
     assert(cp_page_index("addhw") == CP_ADDHW);
     cp_open(&app, CP_ADDHW); assert(find(DU_LABEL, "Add New Hardware Wizard") && find(DU_BUTTON, "< Back")->disabled);
     render("g30-addhw-welcome");
-    click("Next >"); assert(find(DU_LABEL, "Do you want Windows to search for your new hardware?") && find(DU_RADIO, "&Yes (Recommended)")->value);
+    /* upd13c: the wizard explains the actual driver search. */
+    click("Next >"); assert(find(DU_LABEL, "Do you want CiukiOS to search for your new hardware?") &&
+        wrapped_label("When you click Next, the system looks for devices that have no working driver. This can take a moment.") &&
+        find(DU_RADIO, "&Yes (Recommended)")->value);
     render("g30-addhw-search");
     click("Next >"); assert(app.aw_searching && kind(DU_PROGRESS) && find(DU_BUTTON, "Next >")->disabled); render("g30-addhw-searching");
     for (unsigned i = 0; i < 5; i++) du_tick(&ui, ui.now + 150000001ull);

@@ -36,7 +36,7 @@ int main(int argc, char **argv)
     }
     if(command.windows_mode) {
         struct re_main *m=calloc(1,sizeof(*m));if(!m)return 1;
-        if(du_window_open(&m->window,&m->ui,command.channel,RE_WIDTH,RE_HEIGHT,"Windows Registry Editor")){free(m);return 1;}
+        if(du_window_open(&m->window,&m->ui,command.channel,RE_WIDTH,RE_HEIGHT,_("Windows Registry Editor"))){free(m);return 1;}
         struct re_windows *view=re_windows_attach(&m->ui);
         int result=view?du_run(&m->window,NULL,NULL):-1;
         re_windows_destroy(view);du_window_destroy(&m->window);free(m);return result<0?1:0;

@@ -5,6 +5,7 @@
  * laid out for the English text, so a longer Italian label was cut ("Applica
  * modifiche" in an 80 px button, a 162 px label in a 160 px box).
  * SPDX-License-Identifier: MIT */
+#include "../../desktop/present_stub.h"
 #include "../../../../apps/libdeskui/deskui.h"
 #include <assert.h>
 #include <stdio.h>
