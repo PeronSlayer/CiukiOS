@@ -13,7 +13,7 @@
                 "docs/licenses/", "assets/fonts/native/", "assets/audio/soundfonts/",
                 "tests/host/desktop/help_fixtures.py", "tests/host/win32/wine/help_fixtures.py", "tests/host/win32/wine/whole_viewer.c",
                 "third_party/bearssl/", "third_party/cacert/", "third_party/jsvendor/", "third_party/minimp3/",
-                "third_party/stb/", "third_party/tcc/", "third_party/tjpgd/", "third_party/vsbhda/", "third_party/wine/",
+                "third_party/ijg-wallpaper/", "third_party/zlib-wallpaper/", "third_party/stb/", "third_party/tcc/", "third_party/tjpgd/", "third_party/vsbhda/", "third_party/wine/",
                 "third_party/acpica/", "third_party/audio/gsm/", "third_party/brotli/", "third_party/exfatprogs/", "third_party/ffmpeg/",
                 "third_party/glide3x/", "third_party/libdrm-headers/", "third_party/libdrm-nouveau/", "third_party/libtxc_dxtn/",
                 "third_party/libdrm-2.4.110/", "third_party/libdrm-intel/", "third_party/linux-i915-6.1.100/", "third_party/linux-radeon-6.1.100/", "third_party/linux-vmwgfx-6.1.100/",

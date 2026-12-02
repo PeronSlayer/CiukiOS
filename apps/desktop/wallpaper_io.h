@@ -30,6 +30,7 @@ struct desk_wall_worker {
     void (*notify)(void *);
     void *notify_ctx;
     struct desk_wall_memory *memory; /* worker-only, bounded reusable frames/source */
+    char prepared_key[DESK_WALL_NAME_MAX]; /* worker-owned render identity */
     uint64_t prepare_ns; /* completed request, published with ready under lock */
     const char *activity; /* atomic diagnostic: literal name of the current operation */
 };
@@ -41,8 +42,10 @@ int desk_wall_prepare(const struct desk_wall_request *, const char *cache_dir,
  * caller, else non-zero and *pixels NULL (solid-colour fallback). */
 int desk_wall_preload(const struct desk_wall_request *, const char *cache_dir,
                       uint32_t **pixels, void (*stage)(const char *));
-/* Runtime reads disk seeds but never persists frames/journals: native FAT
- * full-file COW on short writes can hold the shared filesystem for seconds. */
+/* Persistent per-profile runtime frames; NULL without a user profile. The
+ * build-seeded machine cache remains a read-only startup fallback. */
+const char *desk_wall_runtime_cache(char out[512]);
+/* Publication and notification precede optional cache writes and syncs. */
 int desk_wall_worker_start(struct desk_wall_worker *, const char *, void (*stage)(const char *));
 unsigned desk_wall_worker_submit(struct desk_wall_worker *, const struct desk_wall_request *);
 /* submit serializes only the bounded mailbox copy. */

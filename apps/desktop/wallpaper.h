@@ -21,6 +21,8 @@ uint32_t desk_wallpaper_pattern_pixel(int pattern, uint32_t x, uint32_t y, uint3
 #define DESK_BUILTIN_WALLPAPERS 6
 extern const struct desk_builtin_wallpaper desk_builtin_wallpapers[DESK_BUILTIN_WALLPAPERS];
 int desk_image_decode(const uint8_t *data, size_t size, struct desk_image *out);
+/* Target-aware decode; Center and Tile keep original pixel geometry. */
+int desk_image_decode_wallpaper(const uint8_t *,size_t,uint32_t,uint32_t,int,struct desk_image *);
 void desk_image_free(struct desk_image *);
 /* Renders the wallpaper into out (width*height XRGB). spec is the
  * settings value ("ciuki", "none", "builtin:<id>", or a path whose decoded
