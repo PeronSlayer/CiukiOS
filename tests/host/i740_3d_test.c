@@ -1,6 +1,7 @@
 /* CiukiOS host test: Intel740 3D verifier, executor, owner, chip model and
  * verifier mutation sweep (fx-i740 round 2). Streams are built with the
- * renderer's encoder (sdk/mesa-historical/i740/i740_hw.h). */
+ * renderer's encoder (sdk/mesa-historical/i740/i740_hw.h). fx-i740win: the
+ * windowed session's planner, window present stream, checker and owner. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -681,6 +682,320 @@ static void test_round4_agp(void)
     printf("i740 round 4: VGARTD AGP command, gfxdd32 texture budget, agp family default, agp_rate PASS\n");
 }
 
+/* ---- fx-i740win: the windowed session and its window present ------------
+ * A 320x240 window drawable at 100,50 on a 640x480 RGB565 scanout at local
+ * offset 0 (pitch 1280), its lower right part covered: two visible boxes. The
+ * planes are private (i740_3d_plan_window); the present is one
+ * xf86-video-i740 screen-to-screen copy packet per box (i740_3d_window_blits),
+ * checked by i740_3d_verify_window and run on the chip model, whose screen
+ * region the fixture names (model_screen). */
+enum { WW = 320, WH = 240, SW = 640, SH = 480, SPITCH = 1280, CURSOR_END = 0x97000 };
+static const struct i740_3d_screen wscreen = {.offset = 0, .pitch = SPITCH, .width = SW, .height = SH};
+static const int32_t wboxes[2][4] = {{100, 50, 260, 290}, {260, 50, 420, 170}};
+static struct i740_3d_layout wlayout;
+static struct i740_3d_binding wbind;
+static uint16_t wpattern(unsigned x, unsigned y, unsigned plane) { return (uint16_t)((x * 7u + y * 13u + 1u) ^ (plane << 14)); }
+static void wfill(void)
+{
+    memset(local, 0, LOCAL);
+    for (unsigned y = 0; y < SH; ++y)
+        for (unsigned x = 0; x < SW; ++x) { uint16_t v = 0xaaaau; memcpy(local + y * SPITCH + x * 2u, &v, 2); }
+    for (unsigned y = 0; y < WH; ++y)
+        for (unsigned x = 0; x < WW; ++x) {
+            uint16_t f = wpattern(x, y, 1), b = wpattern(x, y, 2);
+            memcpy(local + wlayout.front + y * wlayout.pitch + x * 2u, &f, 2);
+            memcpy(local + wlayout.back + y * wlayout.pitch + x * 2u, &b, 2);
+        }
+}
+static int winside(const int32_t (*boxes)[4], unsigned count, unsigned x, unsigned y)
+{
+    for (unsigned i = 0; i < count; ++i)
+        if ((int32_t)x >= boxes[i][0] && (int32_t)x < boxes[i][2] && (int32_t)y >= boxes[i][1] && (int32_t)y < boxes[i][3])
+            return 1;
+    return 0;
+}
+/* every screen pixel: the plane's pixel (moved by the origin) inside a box, the untouched desktop elsewhere */
+static unsigned wscreen_errors(const int32_t (*boxes)[4], unsigned count, int32_t ox, int32_t oy, unsigned plane)
+{
+    unsigned errors = 0;
+    for (unsigned y = 0; y < SH; ++y)
+        for (unsigned x = 0; x < SW; ++x) {
+            uint16_t v;
+            memcpy(&v, local + y * SPITCH + x * 2u, 2);
+            uint16_t want = winside(boxes, count, x, y) ? wpattern(x - (unsigned)ox, y - (unsigned)oy, plane) : 0xaaaau;
+            errors += v != want;
+        }
+    return errors;
+}
+static void window_model(struct i740_model *m)
+{
+    model_init(m, &wbind, local, texmem);
+    model_screen(m, wscreen.offset, wscreen.pitch, wscreen.width, wscreen.height);
+}
+
+static void test_window_plan(void)
+{
+    struct i740_3d_layout l;
+    CHECK(i740_3d_plan_window(WW, WH, &wscreen, 16, CURSOR_END, 4u << 20, TEXBUS, TEXBYTES, &wlayout) == 0);
+    /* the planes follow the DDX's cursor page, each of the window's size, page aligned, pitch 640 */
+    CHECK(wlayout.windowed == 1 && wlayout.width == WW && wlayout.height == WH && wlayout.pitch == 640 &&
+          wlayout.front == CURSOR_END && wlayout.back == 0xbd000 && wlayout.depth == 0xe3000 &&
+          wlayout.screen.offset == 0 && wlayout.screen.pitch == SPITCH && wlayout.screen.width == SW &&
+          wlayout.screen.height == SH && wlayout.texture_bus == TEXBUS && wlayout.texture_bytes == TEXBYTES);
+    /* without a reservation the planes still start after the screen; the qword pitch of a linear surface */
+    CHECK(i740_3d_plan_window(WW, WH, &wscreen, 16, 0, 4u << 20, 0, 0, &l) == 0 && l.front == 0x96000);
+    CHECK(i740_3d_plan_window(317, 3, &wscreen, 16, 0, 4u << 20, 0, 0, &l) == 0 && l.pitch == 640);
+    /* The record's height is in groups of four: at 241 rows a 640-byte
+     * pitch needs 244 physical rows, which exceed the old page-alignment gap. */
+    CHECK(i740_3d_plan_window(WW, 241, &wscreen, 16, 0, 4u << 20, 0, 0, &l) == 0 && l.height == 241);
+    CHECK((((i740_3d_colour_info(l.pitch, l.height) >> 9) & 0xffu) + 1u) * 4u == 244u);
+    CHECK(l.back >= l.front + l.pitch * 244u && l.depth >= l.back + l.pitch * 244u);
+    unsigned physical_end = l.depth + l.pitch * 244u, logical_end = l.depth + l.pitch * l.height;
+    CHECK(i740_3d_plan_window(WW, 241, &wscreen, 16, 0, logical_end, 0, 0, &l) == -ENOSPC);
+    CHECK(i740_3d_plan_window(WW, 241, &wscreen, 16, 0, physical_end, 0, 0, &l) == 0);
+    CHECK(i740_3d_plan_window(1, 1, &wscreen, 16, 0, 4u << 20, 0, 0, &l) == 0 && l.pitch == 8);
+    CHECK(i740_3d_plan_window(SW, SH, &wscreen, 16, 0, 4u << 20, 0, 0, &l) == 0 && l.depth + 1280u * 480u <= (4u << 20));
+    CHECK(i740_3d_plan_window(SW + 1, 10, &wscreen, 16, 0, 4u << 20, 0, 0, &l) == -EOPNOTSUPP);
+    CHECK(i740_3d_plan_window(10, SH + 1, &wscreen, 16, 0, 4u << 20, 0, 0, &l) == -EOPNOTSUPP);
+    CHECK(i740_3d_plan_window(0, 10, &wscreen, 16, 0, 4u << 20, 0, 0, &l) == -EOPNOTSUPP);
+    CHECK(i740_3d_plan_window(WW, WH, &wscreen, 32, 0, 4u << 20, 0, 0, &l) == -EOPNOTSUPP);
+    CHECK(i740_3d_plan_window(SW, SH, &wscreen, 16, 0, 2u << 20, 0, 0, &l) == -ENOSPC);
+    CHECK(i740_3d_plan_window(WW, WH, &wscreen, 16, 0, 4u << 20, TEXBUS, 4096, &l) == -EINVAL);
+    /* the colour record's 8-bit height field: no window taller than 1024 rows, even on a 1600x1200 screen */
+    const struct i740_3d_screen big = {.offset = 0, .pitch = 3200, .width = 1600, .height = 1200};
+    CHECK(i740_3d_plan_window(64, 1024, &big, 16, 0, 8u << 20, 0, 0, &l) == 0);
+    CHECK(i740_3d_plan_window(64, 1025, &big, 16, 0, 8u << 20, 0, 0, &l) == -EOPNOTSUPP);
+    CHECK(i740_3d_colour_info(64 * 2, 1024) >> 17 == ((((128u + 7u) | 0x1000u) >> 3)));  /* bit 17 not reached */
+    /* a screen the lease planner refuses is no window's screen either */
+    struct i740_3d_screen odd = wscreen; odd.pitch = 1284;
+    CHECK(i740_3d_plan_window(WW, WH, &odd, 16, 0, 4u << 20, 0, 0, &l) == -EOPNOTSUPP);
+    odd = wscreen; odd.offset = 4;
+    CHECK(i740_3d_plan_window(WW, WH, &odd, 16, 0, 4u << 20, 0, 0, &l) == -EOPNOTSUPP);
+    CHECK(i740_3d_plan_window(WW, WH, NULL, 16, 0, 4u << 20, 0, 0, &l) == -EINVAL);
+    /* the lease planner describes its own screen: the front plane */
+    CHECK(i740_3d_plan(SW, SH, 16, SPITCH, 0, 0, 4u << 20, 0, 0, &l) == 0 && !l.windowed && l.screen.offset == l.front &&
+          l.screen.pitch == SPITCH && l.screen.width == SW && l.screen.height == SH);
+    wbind = (struct i740_3d_binding){.owner = 7, .generation = 1, .width = WW, .height = WH, .pitch = wlayout.pitch,
+        .front = wlayout.front, .back = wlayout.back, .depth = wlayout.depth, .local_bytes = 4u << 20,
+        .texture_bus = TEXBUS, .texture_bytes = TEXBYTES};
+    printf("i740 window planner: private window-sized planes after the screen and the DDX's reservation, pitch "
+           "(width * 2 + 7) & ~7, sizes, height field, screen and texture refusals PASS\n");
+}
+
+static void test_window_blits(void)
+{
+    static uint32_t w[512];
+    unsigned n = i740_3d_window_blits(&wlayout, wlayout.front, wboxes, 2, 100, 50, w, 512);
+    CHECK(n == 26 && w[0] == I740_3D_FLUSH && w[25] == I740_3D_FLUSH);
+    /* box 0: i740_accel.c's twelve dwords, BR00 = screen pitch << 16 | plane pitch */
+    const uint32_t first[12] = {0x6000000Au, (SPITCH << 16) | 640u, 0, 0, 0, 0x000000CCu, 0,
+                                wlayout.front, 50u * SPITCH + 100u * 2u, 0, 0, (240u << 16) | 320u};
+    CHECK(!memcmp(w + 1, first, sizeof first));
+    /* box 1: its source is 160 pixels into the plane */
+    CHECK(w[13] == I740_3D_BLT && w[20] == wlayout.front + 160u * 2u && w[21] == 50u * SPITCH + 260u * 2u &&
+          w[24] == ((120u << 16) | 320u));
+    CHECK(i740_3d_verify_window(&wbind, &wscreen, wlayout.front, wboxes, 2, 100, 50, w, n) == 0);
+    /* executed on the chip model: the two boxes and nothing else */
+    struct i740_model m;
+    wfill(); window_model(&m);
+    CHECK(model_run(&m, w, n) == 0 && !m.violations && m.screen_writes == 240u * 160u + 120u * 160u);
+    CHECK(wscreen_errors(wboxes, 2, 100, 50, 1) == 0);
+    /* BACK, and a window partly off the left edge of the screen: its source starts inside the plane */
+    const int32_t left[1][4] = {{0, 10, 200, 100}};
+    n = i740_3d_window_blits(&wlayout, wlayout.back, left, 1, -20, 10, w, 512);
+    CHECK(n == 14 && w[8] == wlayout.back + 20u * 2u && w[9] == 10u * SPITCH);
+    CHECK(i740_3d_verify_window(&wbind, &wscreen, wlayout.back, left, 1, -20, 10, w, n) == 0);
+    wfill(); window_model(&m);
+    CHECK(model_run(&m, w, n) == 0 && !m.violations && wscreen_errors(left, 1, -20, 10, 2) == 0);
+    /* overlapping boxes copy the same pixels twice: the union, nothing else */
+    const int32_t overlap[2][4] = {{100, 50, 300, 200}, {200, 100, 420, 290}};
+    n = i740_3d_window_blits(&wlayout, wlayout.front, overlap, 2, 100, 50, w, 512);
+    CHECK(n == 26 && i740_3d_verify_window(&wbind, &wscreen, wlayout.front, overlap, 2, 100, 50, w, n) == 0);
+    wfill(); window_model(&m);
+    CHECK(model_run(&m, w, n) == 0 && !m.violations && wscreen_errors(overlap, 2, 100, 50, 1) == 0);
+    /* the builder refuses a box outside the window or the screen, an empty one, a lease layout, a short buffer */
+    int32_t bad[1][4] = {{99, 50, 200, 100}};
+    CHECK(!i740_3d_window_blits(&wlayout, wlayout.front, bad, 1, 100, 50, w, 512));      /* left of the window */
+    bad[0][0] = 100; bad[0][2] = 421;
+    CHECK(!i740_3d_window_blits(&wlayout, wlayout.front, bad, 1, 100, 50, w, 512));      /* past its right edge */
+    bad[0][2] = 200; bad[0][3] = 50;
+    CHECK(!i740_3d_window_blits(&wlayout, wlayout.front, bad, 1, 100, 50, w, 512));      /* empty */
+    const int32_t past[1][4] = {{600, 400, 641, 410}};
+    CHECK(!i740_3d_window_blits(&wlayout, wlayout.front, past, 1, 500, 300, w, 512));    /* past the screen */
+    struct i740_3d_layout lease;
+    CHECK(i740_3d_plan(SW, SH, 16, SPITCH, 0, 0, 4u << 20, 0, 0, &lease) == 0);
+    CHECK(!i740_3d_window_blits(&lease, lease.back, wboxes, 2, 100, 50, w, 512));
+    CHECK(!i740_3d_window_blits(&wlayout, wlayout.front, wboxes, 2, 100, 50, w, 25));
+    CHECK(!i740_3d_window_blits(&wlayout, wlayout.front, wboxes, I740_3D_WINDOW_BOXES + 1u, 100, 50, w, 512));
+    /* the checker: the words must be the boxes' own, the plane the client's front or back, the screen apart */
+    n = i740_3d_window_blits(&wlayout, wlayout.front, wboxes, 2, 100, 50, w, 512);
+    CHECK(i740_3d_verify_window(&wbind, &wscreen, wlayout.depth, wboxes, 2, 100, 50, w, n) == -EINVAL);
+    CHECK(i740_3d_verify_window(&wbind, &wscreen, wlayout.back, wboxes, 2, 100, 50, w, n) == -EINVAL);
+    CHECK(i740_3d_verify_window(&wbind, &wscreen, wlayout.front, wboxes, 1, 100, 50, w, n) == -EINVAL);
+    CHECK(i740_3d_verify_window(&wbind, &wscreen, wlayout.front, wboxes, 2, 101, 50, w, n) == -EINVAL);
+    CHECK(i740_3d_verify_window(&wbind, &wscreen, wlayout.front, wboxes, 2, 100, 50, w, n - 1) == -EINVAL);
+    struct i740_3d_screen inside = wscreen; inside.offset = wlayout.back - 1280u;   /* overlaps the back plane */
+    CHECK(i740_3d_verify_window(&wbind, &inside, wlayout.front, wboxes, 2, 100, 50, w, n) == -EINVAL);
+    struct i740_3d_screen overflow = wscreen; overflow.width = 0x80000140u;   /* width * 2 would wrap to 640 */
+    CHECK(i740_3d_verify_window(&wbind, &overflow, wlayout.front, wboxes, 2, 100, 50, w, n) == -EINVAL);
+    struct i740_3d_binding lease_bind = wbind; lease_bind.front = 0;                 /* a lease: the screen is its front */
+    CHECK(i740_3d_verify_window(&lease_bind, &wscreen, 0, wboxes, 2, 100, 50, w, n) == -EINVAL);
+    printf("i740 window blits: two boxes of a window at 100,50 (i740_accel.c packet, split BR00 pitches), FRONT/BACK, a "
+           "window off the left edge, overlapping boxes, every screen pixel compared; builder and checker refusals PASS\n");
+}
+
+/* The client's streams in a windowed session: the binding is the private planes, so nothing names the screen. */
+static void test_window_client_bounds(void)
+{
+    uint32_t b[64];
+    struct i740_emit e;
+    struct i740_3d_state s;
+#define WVERIFY(n) (memset(&s, 0, sizeof s), i740_3d_verify(&wbind, &s, b, (n)))
+    i740_emit_init(&e, b, 64); i740_emit_colour(&e, wlayout.back, wlayout.pitch, WH);
+    i740_emit_fill(&e, wlayout.pitch, wlayout.back, 0x1234, WW, WH);
+    i740_emit_copy(&e, wlayout.pitch, wlayout.back, wlayout.front, WW, WH);   /* the swap into the private front */
+    CHECK(!e.overflow && WVERIFY(e.n) == 0);
+    i740_emit_init(&e, b, 64); i740_emit_colour(&e, 0, SPITCH, SH);          /* the screen as a colour buffer */
+    CHECK(WVERIFY(e.n) == -EINVAL);
+    i740_emit_init(&e, b, 64); i740_emit_colour(&e, 0, wlayout.pitch, WH);
+    CHECK(WVERIFY(e.n) == -EINVAL);
+    i740_emit_init(&e, b, 64); i740_emit_fill(&e, SPITCH, 0, 0x1234, 16, 16); /* a fill of the screen */
+    CHECK(WVERIFY(e.n) == -EINVAL);
+    i740_emit_init(&e, b, 64); i740_emit_fill(&e, wlayout.pitch, 50u * SPITCH, 0x1234, 16, 16);
+    CHECK(WVERIFY(e.n) == -EINVAL);
+    i740_emit_init(&e, b, 64); i740_emit_copy(&e, wlayout.pitch, wlayout.back, 0, WW, WH);   /* a copy onto the screen */
+    CHECK(WVERIFY(e.n) == -EINVAL);
+    i740_emit_init(&e, b, 64); i740_emit_copy(&e, SPITCH, wlayout.back, 0, WW, WH);
+    CHECK(WVERIFY(e.n) == -EINVAL);
+    i740_emit_init(&e, b, 64); i740_emit_copy(&e, wlayout.pitch, wlayout.back, wlayout.front + wlayout.pitch, WW, WH);
+    CHECK(WVERIFY(e.n) == -EINVAL);   /* past the private front's last row */
+    /* a primitive in the window's own coordinates, its vertices bounded by the window's size */
+    i740_emit_init(&e, b, 64); i740_emit_colour(&e, wlayout.back, wlayout.pitch, WH);
+    uint32_t *v = i740_emit_prim(&e, I740_KIND_TRIANGLES, 1);
+    i740_vertex(v, 10, 10, 0, 1, 0x00ff0000u, 0, 0, 0); i740_vertex(v + 8, 300, 10, 0, 1, 0x00ff0000u, 0, 0, 0);
+    i740_vertex(v + 16, 10, 230, 0, 1, 0x00ff0000u, 0, 0, 0);
+    CHECK(WVERIFY(e.n) == 0);
+    i740_vertex(v + 8, 330, 10, 0, 1, 0x00ff0000u, 0, 0, 0);   /* beyond the window's width plus one */
+    CHECK(WVERIFY(e.n) == -EINVAL);
+#undef WVERIFY
+    printf("i740 windowed client: colour records, fills and copies only inside the private planes (the screen, a screen "
+           "pitch and the screen's offset refused), vertices bounded by the window PASS\n");
+}
+
+static void test_window_owner(void)
+{
+    static struct i740_3d_owner o, lease_owner;
+    static uint32_t w[512];
+    struct i740_3d_owner_ops ops = { .ctx = 0, .io = FAKE_IO(ofio), .batch = test_batch,
+        .copy_from = copy_ok, .reset_graphics = reset_ok, .quarantine = quarantine };
+    unsigned gen = 0;
+    int q0 = quarantines;
+    memset(&o, 0, sizeof o); memset(&ofio, 0, sizeof ofio);
+    CHECK(i740_3d_owner_open(&o, &wlayout, &ops, 9, &gen) == 0 && o.binding.front == wlayout.front &&
+          o.binding.width == WW && o.binding.pitch == wlayout.pitch);
+    /* a forged windowed layout is not the planner's */
+    struct i740_3d_layout forged = wlayout;
+    static struct i740_3d_owner o2;
+    forged.front = 0; CHECK(i740_3d_owner_open(&o2, &forged, &ops, 9, &gen) == -EINVAL);
+    forged = wlayout; forged.pitch = SPITCH; CHECK(i740_3d_owner_open(&o2, &forged, &ops, 9, &gen) == -EINVAL);
+    forged = wlayout; forged.screen.offset = wlayout.back; CHECK(i740_3d_owner_open(&o2, &forged, &ops, 9, &gen) == -EINVAL);
+    forged = wlayout; forged.windowed = 0; CHECK(i740_3d_owner_open(&o2, &forged, &ops, 9, &gen) == -EINVAL);
+    /* FRONT: the checked stream, then the kernel's flush and fence */
+    CHECK(i740_3d_owner_present_window(&o, 9, gen, CIUKI_DRM_FRONT, wboxes, 2, 100, 50) == 0);
+    unsigned n = i740_3d_window_blits(&wlayout, wlayout.front, wboxes, 2, 100, 50, w, 512);
+    CHECK(ofio.n == n && !memcmp(ofio.written, w, n * 4u) && ofio.kicks == 1 && ofio.fence == o.fence_seq &&
+          !ofio.chain_errors && o.presents == 1 && !o.prologue_done);
+    struct i740_model m;
+    wfill(); window_model(&m);
+    CHECK(model_run(&m, ofio.written, ofio.n) == 0 && !m.violations && wscreen_errors(wboxes, 2, 100, 50, 1) == 0);
+    CHECK(i740_3d_owner_present_window(&o, 9, gen, CIUKI_DRM_BACK, wboxes, 2, 100, 50) == 0 && ofio.n == 2u * n &&
+          ofio.written[n + 8] == wlayout.back);
+    /* refusals before the chip: nothing kicked */
+    unsigned kicks = ofio.kicks, refusals = o.refusals;
+    const int32_t outside[1][4] = {{99, 50, 200, 100}};
+    CHECK(i740_3d_owner_present_window(&o, 9, gen, CIUKI_DRM_DEPTH, wboxes, 2, 100, 50) == -EINVAL);
+    CHECK(i740_3d_owner_present_window(&o, 9, gen, CIUKI_DRM_FRONT, outside, 1, 100, 50) == -EINVAL);
+    CHECK(i740_3d_owner_present_window(&o, 9, gen, CIUKI_DRM_FRONT, wboxes, I740_3D_WINDOW_BOXES + 1u, 100, 50) == -EINVAL);
+    CHECK(i740_3d_owner_present_window(&o, 9, gen, CIUKI_DRM_FRONT, NULL, 2, 100, 50) == -EINVAL);
+    CHECK(i740_3d_owner_present_window(&o, 8, gen, CIUKI_DRM_FRONT, wboxes, 2, 100, 50) == -EPERM);
+    CHECK(i740_3d_owner_present_window(&o, 9, gen + 1, CIUKI_DRM_FRONT, wboxes, 2, 100, 50) == -ESTALE);
+    CHECK(ofio.kicks == kicks && o.refusals == refusals + 1 && !o.quarantined);
+    /* nothing visible: the idle proof alone; its failure quarantines */
+    CHECK(i740_3d_owner_present_window(&o, 9, gen, CIUKI_DRM_FRONT, NULL, 0, 100, 50) == 0 && ofio.kicks == kicks);
+    /* a lease session has no window present */
+    memset(&lease_owner, 0, sizeof lease_owner);
+    unsigned lgen = 0;
+    CHECK(i740_3d_owner_open(&lease_owner, &layout, &ops, 9, &lgen) == 0);
+    CHECK(i740_3d_owner_present_window(&lease_owner, 9, lgen, CIUKI_DRM_FRONT, wboxes, 2, 100, 50) == -EOPNOTSUPP);
+    /* a lost fence during the copy: quarantined, nothing more is accepted */
+    ofio.drop_fence = 1;
+    CHECK(i740_3d_owner_present_window(&o, 9, gen, CIUKI_DRM_FRONT, wboxes, 2, 100, 50) == -EBUSY && o.quarantined &&
+          quarantines == q0 + 1);
+    ofio.drop_fence = 0;
+    CHECK(i740_3d_owner_present_window(&o, 9, gen, CIUKI_DRM_FRONT, wboxes, 2, 100, 50) == -EIO);
+    CHECK(i740_3d_owner_revoke(&o) == 0 && i740_3d_owner_restore2d(&o) == 0 && i740_3d_owner_close(&o) == 0);
+    CHECK(i740_3d_owner_open(&o, &wlayout, &ops, 9, &gen) == 0 && o.engine_touched == 0);
+    ofio.idle_rc = -EIO;
+    CHECK(i740_3d_owner_present_window(&o, 9, gen, CIUKI_DRM_FRONT, NULL, 0, 100, 50) == 0);   /* untouched: no proof owed */
+    CHECK(i740_3d_owner_present_window(&o, 9, gen, CIUKI_DRM_FRONT, wboxes, 2, 100, 50) == -EIO && o.quarantined);
+    ofio.idle_rc = 0;
+    CHECK(i740_3d_owner_revoke(&o) == 0 && i740_3d_owner_restore2d(&o) == 0 && i740_3d_owner_close(&o) == 0);
+    CHECK(i740_3d_owner_open(&o, &wlayout, &ops, 9, &gen) == 0);
+    CHECK(i740_3d_owner_present_window(&o, 9, gen, CIUKI_DRM_FRONT, wboxes, 2, 100, 50) == 0);
+    kicks = ofio.kicks;
+    q0 = quarantines;
+    ofio.idle_rc = -EIO;
+    CHECK(i740_3d_owner_present_window(&o, 9, gen, CIUKI_DRM_FRONT, NULL, 0, 100, 50) == -EIO && o.quarantined &&
+          ofio.kicks == kicks && quarantines == q0 + 1);
+    CHECK(i740_3d_owner_present_window(&o, 9, gen, CIUKI_DRM_FRONT, wboxes, 2, 100, 50) == -EIO && ofio.kicks == kicks);
+    ofio.idle_rc = 0;
+    CHECK(i740_3d_owner_revoke(&o) == 0 && i740_3d_owner_restore2d(&o) == 0 && i740_3d_owner_close(&o) == 0);
+    printf("i740 window present (owner): FRONT and BACK through the batch path up to the fence, plane/box/count/client/"
+           "generation refusals before the chip, count 0 the idle proof, a lease refused, a lost fence or idle proof "
+           "quarantines PASS\n");
+}
+
+/* Every single-bit mutant of the present stream and every one-pixel change of its window is refused by the checker:
+ * it decodes every field of every packet against the boxes, so no mutant writes elsewhere on the screen. */
+static void test_window_mutations(void)
+{
+    static uint32_t w[512], mutant[512];
+    unsigned n = i740_3d_window_blits(&wlayout, wlayout.front, wboxes, 2, 100, 50, w, 512), tried = 0, accepted = 0;
+    CHECK(n == 26);
+    for (unsigned i = 0; i < n; ++i)
+        for (unsigned bit = 0; bit < 32; ++bit) {
+            memcpy(mutant, w, n * 4u);
+            mutant[i] ^= 1u << bit;
+            tried++;
+            if (!i740_3d_verify_window(&wbind, &wscreen, wlayout.front, wboxes, 2, 100, 50, mutant, n)) {
+                accepted++;
+                fprintf(stderr, "window present mutant word %u bit %u accepted\n", i, bit);
+            }
+        }
+    for (unsigned cut = 0; cut < n; ++cut) {
+        tried++;
+        if (!i740_3d_verify_window(&wbind, &wscreen, wlayout.front, wboxes, 2, 100, 50, w, cut)) accepted++;
+    }
+    for (unsigned box = 0; box < 2; ++box)
+        for (unsigned k = 0; k < 4; ++k)
+            for (int d = -1; d <= 1; d += 2) {
+                int32_t moved[2][4];
+                memcpy(moved, wboxes, sizeof moved);
+                moved[box][k] += d;
+                tried++;
+                if (!i740_3d_verify_window(&wbind, &wscreen, wlayout.front, (const int32_t (*)[4])moved, 2, 100, 50, w, n))
+                    accepted++;
+            }
+    for (int d = -1; d <= 1; d += 2) {
+        tried += 2;
+        accepted += !i740_3d_verify_window(&wbind, &wscreen, wlayout.front, wboxes, 2, 100 + d, 50, w, n);
+        accepted += !i740_3d_verify_window(&wbind, &wscreen, wlayout.front, wboxes, 2, 100, 50 + d, w, n);
+    }
+    CHECK(accepted == 0);
+    printf("i740 window present mutation sweep: %u mutants (every bit of every word, truncations, boxes and origin "
+           "moved by one pixel), %u accepted PASS\n", tried, accepted);
+}
+
 int main(void)
 {
     setup();
@@ -694,6 +1009,11 @@ int main(void)
     test_lod_bias_register();
     test_mutations();
     test_round4_agp();
+    test_window_plan();          /* fx-i740win */
+    test_window_blits();
+    test_window_client_bounds();
+    test_window_owner();
+    test_window_mutations();
     free(local); free(texmem);
     if (failures) { fprintf(stderr, "%d failures\n", failures); return 1; }
     printf("i740 3D: all checks passed\n");

@@ -438,6 +438,102 @@ renderer implements on the chip; wire the HAL's LOD bias range.
   objects stay unexported. The host evidence is Wine's Direct3D 7/8/9 over the module
   (`tests/host/win32/d3d9`, `--driver i740`, `docs/design/gpu-historical-ports.md` round 23).
 
+## Windowed session (fx-i740win)
+
+Directive `fx-i740win` (fx-gpuhist round 24's window-present contract, `docs/design/gpu-historical-ports.md`
+"Round 24", applied to the i740). A window drawable's client (`drm.c` `window_open`, the drawable's
+size) gets a **windowed session**; a lease keeps the session above (its front plane is the scanout).
+
+- **Planes** (`i740_3d_owner.c` `i740_3d_plan_window`). Front, back and depth are private planes of
+  the window's size, page aligned after the scanout and the DDX's reservation
+  (`i740_port_offscreen_end`), with the qword-aligned pitch of a linear surface,
+  `(width * 2 + 7) & ~7`. Source: Intel's ICD renders a window into its own offscreen surfaces: in every
+  capture the colour and Z records name the window-sized "back" and "zbuffer" DirectDraw surfaces the
+  ICD created (C:size_64x64, 100x50, 32x200; the CiukiOS verifier checks them against such a binding,
+  `tests/host/test_i740_3d.py` `test_vendor_streams_pass_the_verifier`), and its swap is a DirectDraw blit
+  from that surface to the primary (C:swap). The captured colour records carry pitches of the window's
+  width plus four pixels (136, 208 and 72 bytes for 64, 100 and 32 pixels): the ICD's sub-qword phase
+  compensation (D:100030A7), which CiukiOS does not need because the 2D engine copies at any byte
+  offset (XFree86 `I740SubsequentScreenToScreenCopy` computes `BR06`/`BR07` as `y * pitch + x * cpp`
+  for every x). Heights above 1024 are refused: `info` bits 16:9 hold `ceil(height / 4) - 1` in 8
+  bits, so a taller buffer would carry into the pitch field (bit 17).
+  Each allocation reserves `pitch * ((height + 3) & ~3)` bytes before the next page-aligned plane,
+  matching that encoded four-row granularity. Metadata, transfers, vertices and present boxes keep
+  the logical window height; the extra physical rows cannot be presented. Reserving only `pitch * height`
+  would let an encoded final partial group overlap the next plane (for example 320x241 at pitch 640)
+  or pass the end of local memory. Planner boundary and production-owner tests cover this case.
+- **Client streams.** The verifier's binding is the session's planes, so every colour record, Z
+  record, fill, copy and vertex of the client stays inside the window's private planes; the screen
+  (or any offset outside the planes) is refused as before, as is any vertex beyond the window's size
+  plus one pixel. The client's swap packet copies its back plane into its private front; CPU
+  transfers (`CIUKI_DRM_READ`/`UPLOAD`) of FRONT are the private front. `PRESENT` and
+  `PRESENT_PLANE` (the lease's) are refused.
+- **The window present** (`CIUKI_DRM_PRESENT_WINDOW`; `i740_3d_drm.c` `window_present`,
+  `owner.c` `i740_3d_present_window`, `i740_3d_owner.c` `i740_3d_owner_present_window`). The
+  shared admission (`drm_window_boxes_check`), then, inside the presenter section, one 2D copy
+  packet per visible box, built by the kernel (`i740_3d_window_blits`) exactly as
+  xf86-video-i740 1.3.6 (tag `xf86-video-i740-1.3.6`, commit `4ec050e2c080c5b8f24b4a11912489aa515c3b27`,
+  vendored in `third_party/xf86-video-i740-1.3.6`) programs a screen-to-screen copy:
+  `src/i740_accel.c` `I740SetupForScreenToScreenCopy` with `xdir = ydir = 1` and `GXcopy`
+  (`BR04 = SRC_IS_IN_COLOR | SRC_USE_SRC_ADDR | BLT_LEFT_TO_RIGHT | BLT_TOP_TO_BOT | 0xCC`, `BR01 = 0`)
+  and `I740SubsequentScreenToScreenCopy`'s twelve dwords `0x6000000A, BR00, BR01, 0, 0, BR04, 0,
+  BR06 (source), BR07 (destination), 0, 0, h << 16 | w * cpp`. `BR00` is `src/i740_reg.h`
+  `SRC_DST_PITCH`: `DST_PITCH` in bits 28:16 (the screen's pitch) and `SRC_PITCH` in bits 12:0 (the
+  plane's; the XFree86 driver writes `displayWidth * cpp` into both because it copies inside the
+  screen); `BR08` is `BLT_DST_H_W` (13-bit height and byte width). The source is the box minus the
+  window's origin in the named plane (FRONT: the last completed frame, also the desktop's exposure
+  repaint; BACK); the plane never overlaps the scanout, so the top-down left-to-right direction is
+  always the right one. The packets travel as client 3 of the 3D stream between flushes, the way
+  Intel's driver sends its 2D packets (section "2D packet in the 3D stream"), and run from the
+  kernel's batch buffers up to the fence and the idle proof (section "Execution in CiukiOS"). Before
+  execution `i740_3d_verify_window` decodes every field of every packet against the boxes (one packet
+  per box, destination the box on the screen, source the same rectangle of the front or back plane
+  moved by the origin, no other bit set; the screen inside local memory and disjoint from the
+  planes). No box is the idle proof alone. A refusal reaches no hardware; a stall or a failed idle
+  proof quarantines the session as a stream does, and the frontend ends the device for the boot.
+- **The desktop.** Every request of the session ends with its fence and the idle proof, the DDX's 2D
+  packets load every `BR` register they use, and the verifier assumes nothing of the 2D engine
+  between streams, so the desktop's 2D operations and CPU drawing do not end a windowed session
+  (`owner.c` `gl3d_yield_2d`, `gl3d_cpu_ready`), as with the Riva 128 and ViRGE windowed sessions; the
+  owner's stop (a mode change, DOS full screen, shutdown) still ends it. No clip authority is needed
+  (`render3d_backend.drm_window_clip` stays absent): no client request can name the screen.
+- **Client.** `ciukigl-i740.dll` reports `cm_driver.window_present` (`i740_dri.c`), and opengl32
+  lists family 19 among the families whose hardware renders a window at the 16-bit desktop's own
+  format (`module.c` `gl_module_window16`): the i740's 3D session runs only on an R5G6B5 desktop
+  (`owner.c` `gl3d_scanout`) and its planes are R5G6B5, so no frame is converted. A QUERY of a size
+  other than the screen's plans the windowed session (the metadata opengl32 asks for a window
+  drawable before its OPEN).
+
+Host evidence: `tests/host/i740_3d_test.c` (planner, packets, every screen pixel on the chip model,
+checker refusals, the owner's present, an 878-mutant sweep with none accepted),
+`tests/host/i740_window_present_test.c` (`tests/host/test_gpuhist_window_present.py i740`: the
+production owner on the XFree86 DDX register model, the real frontend and `drm.c`),
+`tests/host/test_i740_3d.py` `I740WindowWgl` (the production opengl32 over the real module host
+build and the real frontend), `tests/host/test_presenter_display.py`
+`test_window_present_families`. Exact-chip item 9 below.
+
+Continuation review (2026-12-02): the zero-box present checks the idle proof after the session has
+touched the engine and quarantines on failure; an untouched session owes no engine proof. A regression
+covers the failed proof without a FIFO kick. Attachment qualifies the minimum private window layout;
+the independent screen check bounds width by half the 13-bit byte-pitch field before multiplying by
+two, so a forged unsigned width cannot wrap that geometry check (covered by a regression).
+Window OPEN does not first require a full-screen lease layout. A QUERY falls back to the requested
+window layout when the lease reports `ENOSPC`. The production-owner fixture at 1024x768 with 4 MiB
+checks this case: three screen planes do not fit, but the 320x240 window's planes and its clipped
+present do, with every screen pixel checked. The WGL fixture builds the module with ASan/UBSan and
+checks a single-buffered window's front-plane `glFlush` as well as double-buffered swaps.
+
+Source cross-check: [xf86-video-i740 1.3.6 `i740_accel.c`](https://cgit.freedesktop.org/xorg/driver/xf86-video-i740/tree/src/i740_accel.c?h=xf86-video-i740-1.3.6)
+lines 251–318 and [`i740_reg.h`](https://cgit.freedesktop.org/xorg/driver/xf86-video-i740/tree/src/i740_reg.h?h=xf86-video-i740-1.3.6)
+lines 258–308 in the authenticated vendored tag above define the packet and its separate pitch fields.
+The live source endpoints were unavailable during this continuation; the host inventory verifies the
+vendored file hashes and tag. Intel's [290618-002 datasheet](https://www.vgamuseum.info/images/doc/intel/i740.pdf)
+was readable online: sections 3 and 4.1 describe the shared 3D/2D command transport without encoding it,
+and section 4.4.1 describes colour BitBLTs in framebuffer memory. It supplies the architectural check;
+the actual packet words come from the upstream source and the already documented PV4.0 grammar.
+The read-only Windows 98 Resource Kit, chapter 12 (`wrkc12_1.htm`, DirectX), likewise describes offscreen
+DirectDraw bitmaps and accelerated blits; it supplies no i740 register sequence.
+
 ## Exact-chip items
 
 1. The kernel's batch chain in contiguous system pages runs and stores its fence as the vendor's
@@ -461,3 +557,8 @@ renderer implements on the chip; wire the HAL's LOD bias range.
    sends the sign-extended 16-bit form) and the 8-bit index formats 028B/0293 with a palette of
    fewer than 256 entries (the indices beyond the table are never sampled by the renderer's
    textures; what the chip reads there is not documented).
+9. fx-i740win: the window present's 2D copy with different source and destination pitches in
+   `BR00` (the XFree86 driver only ever writes equal ones) and a source and destination of
+   different qword phase (the XFree86 driver copies at any phase inside the screen; Intel's ICD
+   allocates its back surface four pixels wider, D:100030A7). Both follow `i740_reg.h`'s field
+   definitions; no board has run them.

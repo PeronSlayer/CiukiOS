@@ -16,6 +16,9 @@
  *     SpanRenderStart flushes the hardware stream and reads the three planes
  *     (display.span, CIUKI_DRM_READ), SpanRenderFinish writes them back
  *     (CIUKI_DRM_UPLOAD); the kernel proves the engine idle before each copy.
+ *   - fx-i740win: a window drawable's device is the kernel's windowed session
+ *     (private planes of the window's size); the swap is shown by
+ *     CIUKI_DRM_PRESENT_WINDOW (cm_driver.window_present).
  * No change to upstream Mesa: listed in PATCHES.md as a CiukiOS addition. */
 #include <errno.h>
 #include <stdint.h>
@@ -350,6 +353,14 @@ static void rebound(void *device)
         c->cost.error = 0; c->span_error = 0;
     }
 }
+/* fx-i740win: window_present. The kernel's DRM driver presents a window drawable's client
+ * (src/kernel/drivers/video/i740/i740_3d_drm.c: a windowed session of private planes of the window's
+ * size; CIUKI_DRM_PRESENT_WINDOW copies the named plane into the window's visible boxes with the 2D
+ * blitter), so opengl32 binds a window's context to this device (its swap: the swap packet into the
+ * private front, then PRESENT_WINDOW of the front) and reports windowed rendering to WineD3D
+ * (sdk/win32/opengl32 gl_caps_window, module.h gl_module_window16: the i740 renders at the 16-bit
+ * desktop's own R5G6B5). Nothing else of the device changes: the planes the kernel lays out are the
+ * target as for a lease. */
 const struct cm_driver i740_cm_driver = {.id = CM_I740_DRIVER_ID, .create = create, .destroy = destroy,
     .make_current = make_current, .swap = swap, .finish = finish, .cost = cost, .wire_control = wire_control,
-    .share = share, .transfer_bytes = 65536, .rebound = rebound, .agp_sparse = 1};
+    .share = share, .transfer_bytes = 65536, .rebound = rebound, .window_present = 1, .agp_sparse = 1};

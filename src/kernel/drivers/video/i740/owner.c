@@ -35,6 +35,7 @@ static const struct video_native initial={.id="i740",.name="Intel i740",.marker=
 static const struct render3d_family render_family={.status=R3D_UNQUALIFIED,.potential_units=1,.potential_texture_size=1024,
     .backend=i740_3d_backend};
 static int gl3d_yield(void);
+static int gl3d_yield_2d(void);
 static struct task *gl3d_entering;
 static struct vfs *gl3d_vfs;
 static struct i740_owner *bind(void)
@@ -72,8 +73,9 @@ static int sync_engine(void *ctx)
 {
     struct video_native *s=ctx;
     /* A 3D session never overlaps the 2D engine; the task that enters the 3D
-     * section proves the engine idle through this sync and keeps its session. */
-    int y=gl3d_entering && gl3d_entering==task_current() ? 0 : gl3d_yield();
+     * section proves the engine idle through this sync and keeps its session.
+     * fx-i740win: a windowed session is not ended by the desktop (gl3d_yield_2d). */
+    int y=gl3d_entering && gl3d_entering==task_current() ? 0 : gl3d_yield_2d();
     if(y)return y;
     if(!s->touched)return s->cpu_safe?0:-EIO;
     s->waits++;
@@ -87,11 +89,11 @@ static int sync_engine(void *ctx)
     s->cpu_safe=true;return 0;
 }
 static int fill(void *ctx,const struct fb_rect *r,uint32_t c)
-{struct video_native *s=ctx;int g=gl3d_yield();if(g)return g;return s->ready && !s->quarantined?result(s,i740_ddx_fill(&owner->ddx,r,c)):-EIO;}
+{struct video_native *s=ctx;int g=gl3d_yield_2d();if(g)return g;return s->ready && !s->quarantined?result(s,i740_ddx_fill(&owner->ddx,r,c)):-EIO;}
 static int copy(void *ctx,const struct fb_rect *r,int32_t x,int32_t y)
-{struct video_native *s=ctx;int g=gl3d_yield();if(g)return g;return s->ready && !s->quarantined?result(s,i740_ddx_copy(&owner->ddx,r,x,y)):-EIO;}
+{struct video_native *s=ctx;int g=gl3d_yield_2d();if(g)return g;return s->ready && !s->quarantined?result(s,i740_ddx_copy(&owner->ddx,r,x,y)):-EIO;}
 static int pattern(void *ctx,const struct fb_rect *r,const uint8_t b[8],uint32_t fg,uint32_t bg)
-{struct video_native *s=ctx;int g=gl3d_yield();if(g)return g;return s->ready && !s->quarantined?result(s,i740_ddx_pattern(&owner->ddx,r,b,fg,bg)):-EIO;}
+{struct video_native *s=ctx;int g=gl3d_yield_2d();if(g)return g;return s->ready && !s->quarantined?result(s,i740_ddx_pattern(&owner->ddx,r,b,fg,bg)):-EIO;}
 static int cursor_set(void *ctx,const struct accel_cursor *c)
 {struct video_native *s=ctx;return s->ready && !s->quarantined?result(s,i740_ddx_cursor_set(&owner->ddx,c)):-EIO;}
 static int cursor_move(void *ctx,int32_t x,int32_t y)
@@ -169,7 +171,14 @@ static struct {
 } gl3d_agp;
 static const char *gl3d_reason = "closed";
 int i740_3d_active(void) { return gl3d_state() != I740_3D_CLOSED; }
-static bool gl3d_cpu_ready(void *ctx) { return gl3d_state() == I740_3D_CLOSED && video_cpu_ready(ctx); }
+/* fx-i740win: a window drawable's session (private planes, the screen written only by the kernel's window present).
+ * The desktop keeps drawing around the window with the 2D engine and the CPU: every request of the session ended
+ * with its fence and the idle proof (i740_3d_execute), the 2D packets of the XFree86 DDX load every BR register they
+ * use (i740_accel.c: twelve dwords per operation) and the verifier assumes nothing of the 2D engine between streams,
+ * so a 2D operation does not end it, as the Riva 128 and ViRGE windowed sessions (fx-gpuhist round 19). The owner's
+ * stop (a mode change, DOS full screen, shutdown) still ends it. */
+static bool gl3d_windowed(void) { return gl3d_state() == I740_3D_OPEN && gl3d_rec->layout.windowed; }
+static bool gl3d_cpu_ready(void *ctx) { return (gl3d_state() == I740_3D_CLOSED || gl3d_windowed()) && video_cpu_ready(ctx); }
 
 static void gl3d_requester(const struct xddx_pci *x, struct ciuki_agp_pci *r)
 {
@@ -360,6 +369,7 @@ static int gl3d_end(void)
     return 0;
 }
 static int gl3d_yield(void) { return gl3d_state() == I740_3D_CLOSED ? 0 : gl3d_end(); }
+static int gl3d_yield_2d(void) { return gl3d_windowed() ? 0 : gl3d_yield(); }
 /* Durable attempt marker of the 3D session (a hang of the chip in a stream must
  * not be retried by the next boot); file I/O never under the reservation. */
 static int gl3d_marker_io(struct vfs *vfs, bool clear, bool *previous)
@@ -400,7 +410,8 @@ static bool gl3d_scanout(const struct fb_device *f)
     return f->bpp == 16 && f->red_size == 5 && f->green_size == 6 && f->blue_size == 5 &&
         f->red_pos == 11 && f->green_pos == 5 && !f->blue_pos;
 }
-int i740_3d_query(struct i740_3d_layout *out)
+/* The lease layout (width 0) or, fx-i740win, a window drawable's (its client area of width x height). */
+static int gl3d_plan(unsigned width, unsigned height, struct i740_3d_layout *out)
 {
     if (!out) return -EINVAL;
     if (!owner || !owner->ddx.port || !owner->native.ready || owner->native.quarantined || owner->provider ||
@@ -411,8 +422,20 @@ int i740_3d_query(struct i740_3d_layout *out)
     bool agp = gl3d_agp_screen();
     /* QUERY plans with the aperture base; OPEN binds the range and reports its bus address. */
     uint32_t bus = gl3d_state() == I740_3D_OPEN ? gl3d_rec->layout.texture_bus : agp ? (gl3d_agp.aperture & ~4095u) : 0;
+    if (width) {
+        const struct i740_3d_screen screen = {.offset = f->phys - frame, .pitch = f->pitch, .width = f->width,
+                                              .height = f->height};
+        return i740_3d_plan_window(width, height, &screen, 16, end, owner->ddx.platform.vram, bus,
+                                   agp ? gl3d_agp.bytes : 0, out);
+    }
     return i740_3d_plan(f->width, f->height, 16, f->pitch, f->phys - frame, end, owner->ddx.platform.vram,
                         bus, agp ? gl3d_agp.bytes : 0, out);
+}
+int i740_3d_query(struct i740_3d_layout *out) { return gl3d_plan(0, 0, out); }
+int i740_3d_query_window(unsigned width, unsigned height, struct i740_3d_layout *out)
+{
+    if (!width || !height) return -EOPNOTSUPP;
+    return gl3d_plan(width, height, out);
 }
 bool i740_3d_available(uint32_t generation)
 {
@@ -420,14 +443,15 @@ bool i740_3d_available(uint32_t generation)
         !owner->native.quarantined && !owner->provider && !owner->published && gl3d_scanout(&owner->native.fb);
 }
 void i740_3d_bound_vfs(struct vfs **out) { *out = gl3d_vfs; }
-int i740_3d_open(unsigned process, const struct i740_3d_client *client, struct i740_3d_lease *out)
+int i740_3d_open(unsigned process, const struct i740_3d_client *client, unsigned window_width, unsigned window_height,
+                 struct i740_3d_lease *out)
 {
     struct i740_3d_layout l;
     unsigned generation = 0;
-    if (!process || !client || !client->copy_from || !out) return -EINVAL;
+    if (!process || !client || !client->copy_from || !out || (window_width && !window_height)) return -EINVAL;
     if (gl3d_state() != I740_3D_CLOSED) return -EBUSY;
     if (!gl3d_marker || !gl3d_rec) return -EPERM; /* i740_3d_attempt_begin first */
-    int e = i740_3d_query(&l);
+    int e = gl3d_plan(window_width, window_height, &l);
     if (e) return e;
     e = gl3d_idle(0);          /* the 3D owner takes the engine from here */
     if (!e) e = gl3d_dma_get(owner->native.fb.generation);
@@ -538,6 +562,7 @@ int i740_3d_present_plane(unsigned process, unsigned generation, unsigned plane)
 {
     int e = gl3d_check(process, generation);
     if (e) return e;
+    if (gl3d_rec->layout.windowed) return -EOPNOTSUPP;  /* fx-i740win: a window's frame reaches the screen by its present */
     if (plane == CIUKI_DRM_FRONT) return gl3d_idle(0); /* the front plane is the scanout */
     if (plane != CIUKI_DRM_BACK) return -EINVAL;
     /* The client's own swap packet (docs: 2D packet; C:swap), built by the kernel
@@ -550,6 +575,24 @@ int i740_3d_present_plane(unsigned process, unsigned generation, unsigned plane)
     e = i740_3d_owner_submit(gl3d_rec, process, generation, words, 14);
     gl3d_copy_scope = 0;
     return e;
+}
+/* fx-i740win: the window present (gl3d.h). The screen the caller placed the boxes on must be the scanout this
+ * session was planned on (a mode change ends the session before the screen changes; another generation is not this
+ * session's screen). The copy itself is the owner's (i740_3d_owner_present_window): checked, executed from the batch
+ * buffers up to the fence and the idle proof; nothing reaches the chip when it refuses. */
+int i740_3d_present_window(unsigned process, unsigned generation, unsigned plane, const struct fb_device *fb,
+                           const int32_t (*boxes)[4], unsigned count, int32_t origin_x, int32_t origin_y)
+{
+    int e = gl3d_check(process, generation);
+    if (e) return e;
+    const struct i740_3d_layout *l = &gl3d_rec->layout;
+    const struct fb_device *f = &owner->native.fb;
+    if (!l->windowed) return -EOPNOTSUPP;
+    if (!fb || fb->generation != f->generation) return -EOPNOTSUPP;
+    if (!gl3d_scanout(fb) || fb->phys != f->phys || fb->pitch != l->screen.pitch || fb->width != l->screen.width ||
+        fb->height != l->screen.height) return -EINVAL;
+    if (!i740_platform_live(&owner->ddx.platform)) return -EIO;
+    return i740_3d_owner_present_window(gl3d_rec, process, generation, plane, boxes, count, origin_x, origin_y);
 }
 /* attempt_retire (display_driver.h): the runtime marker of a session a mode change
  * or the client's death closed while the presenter was held. */

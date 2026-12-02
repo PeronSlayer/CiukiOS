@@ -309,3 +309,57 @@ int i740_3d_verify(const struct i740_3d_binding *b, struct i740_3d_state *state,
     *state = s;
     return 0;
 }
+
+/* ---- fx-i740win: the window present (i740_3d_verify.h) ---------------- */
+static int disjoint(uint64_t a, uint64_t a_end, uint64_t b, uint64_t b_end) { return a_end <= b || b_end <= a; }
+
+static int screen_ok(const struct i740_3d_binding *b, const struct i740_3d_screen *s)
+{
+    uint64_t end, size = (uint64_t)b->pitch * b->height;
+    if (!s->width || s->width > I740_3D_BLT_FIELD / 2u || !s->height || (s->offset & 1u) || (s->pitch & 1u) ||
+        s->pitch < s->width * 2u ||
+        s->pitch > I740_3D_BLT_FIELD || s->height > I740_3D_BLT_FIELD) return 0;
+    end = (uint64_t)s->offset + (uint64_t)s->pitch * s->height;
+    if (end > b->local_bytes) return 0;
+    /* the screen is never one of the client's planes */
+    return disjoint(s->offset, end, b->front, b->front + size) && disjoint(s->offset, end, b->back, b->back + size) &&
+           disjoint(s->offset, end, b->depth, b->depth + size);
+}
+
+/* Byte offset of pixel (x, y) of a surface at base with pitch, as the packet carries it
+ * (i740_accel.c: y * displayWidth * cpp + x * cpp); x, y already inside the surface. */
+static int at_pixel(uint32_t word, unsigned base, unsigned pitch, uint64_t x, uint64_t y)
+{
+    return (uint64_t)word == (uint64_t)base + y * pitch + x * 2u;
+}
+
+int i740_3d_verify_window(const struct i740_3d_binding *b, const struct i740_3d_screen *s, unsigned plane,
+                          const int32_t (*boxes)[4], unsigned count, int32_t ox, int32_t oy,
+                          const uint32_t *p, unsigned dwords)
+{
+    if (!b || !s || !p || !binding_ok(b) || !screen_ok(b, s) || count > I740_3D_WINDOW_BOXES || (count && !boxes))
+        return -EINVAL;
+    if (plane != b->front && plane != b->back) return -EINVAL;
+    if (dwords != 2u + 12u * count || p[0] != I740_3D_FLUSH || p[dwords - 1u] != I740_3D_FLUSH) return -EINVAL;
+    for (unsigned i = 0; i < count; ++i) {
+        const uint32_t *q = p + 1u + 12u * i;
+        int64_t x1 = boxes[i][0], y1 = boxes[i][1], x2 = boxes[i][2], y2 = boxes[i][3];
+        int64_t sx = x1 - ox, sy = y1 - oy;
+        /* the box: non-empty, on the screen, inside the window's client area (the plane) */
+        if (x1 < 0 || y1 < 0 || x1 >= x2 || y1 >= y2 || x2 > (int64_t)s->width || y2 > (int64_t)s->height ||
+            sx < 0 || sy < 0 || sx + (x2 - x1) > (int64_t)b->width || sy + (y2 - y1) > (int64_t)b->height)
+            return -EINVAL;
+        /* the packet: the 12-dword 2D client header, GXcopy from a colour source address, top-down left-to-right */
+        if (q[0] != I740_3D_BLT || q[2] || q[3] || q[4] || q[5] != I740_3D_BLT_COPY || q[6] || q[9] || q[10]) return -EINVAL;
+        /* BR00: the destination pitch is the screen's, the source pitch the plane's, no other bit */
+        if ((q[1] & ~((I740_3D_BLT_FIELD << 16) | I740_3D_BLT_FIELD)) || ((q[1] >> 16) & I740_3D_BLT_FIELD) != s->pitch ||
+            (q[1] & I740_3D_BLT_FIELD) != b->pitch) return -EINVAL;
+        /* BR08: the box's height and width in bytes */
+        if ((q[11] & ~((I740_3D_BLT_FIELD << 16) | I740_3D_BLT_FIELD)) || (int64_t)(q[11] >> 16) != y2 - y1 ||
+            (int64_t)(q[11] & I740_3D_BLT_FIELD) != (x2 - x1) * 2) return -EINVAL;
+        /* BR06 source, BR07 destination */
+        if (!at_pixel(q[7], plane, b->pitch, (uint64_t)sx, (uint64_t)sy) ||
+            !at_pixel(q[8], s->offset, s->pitch, (uint64_t)x1, (uint64_t)y1)) return -EINVAL;
+    }
+    return 0;
+}

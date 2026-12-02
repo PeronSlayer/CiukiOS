@@ -8,4 +8,6 @@ void i740_chip3d_bind(const struct i740_3d_binding *, uint8_t *local, const uint
 int i740_chip3d_run(const uint32_t *words, unsigned dwords);
 unsigned i740_chip3d_violations(void);
 unsigned i740_chip3d_pixels(void);
+void i740_chip3d_screen(uint32_t offset, uint32_t pitch, uint32_t width, uint32_t height);   /* fx-i740win */
+unsigned i740_chip3d_screen_writes(void);
 #endif

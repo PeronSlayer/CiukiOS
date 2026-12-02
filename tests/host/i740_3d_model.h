@@ -12,7 +12,12 @@
  * handler writes 16 (bias - 1)), the minification filter applies above LOD 0 and
  * address mode 2 mirrors (D3DPTADDRESSCAPS_MIRROR). Every memory access is bounds-checked against the
  * binding: a write outside the colour/depth surfaces or a texture read outside the
- * granted range is counted, never performed. */
+ * granted range is counted, never performed.
+ * fx-i740win: the 2D packet's BR00 carries the destination pitch in bits 28:16 and the
+ * source pitch in bits 12:0 (xf86-video-i740 i740_reg.h SRC_DST_PITCH; BR08 height and
+ * width in 13 bits each); a fixture may name a screen (model_screen) that 2D copies may
+ * write besides the binding's surfaces: the scanout of a windowed session, which only
+ * the kernel's window present writes. 3D fragments never write it. */
 #ifndef I740_3D_MODEL_H
 #define I740_3D_MODEL_H
 #include <math.h>
@@ -33,6 +38,8 @@ struct i740_model {
     unsigned violations, pixels, instructions;
     float lod;                 /* fx-i740 round 5: log2 of the texel-to-pixel ratio at the fragment */
     float spec[3];             /* fx-i740 round 5: the fragment's specular RGB (added with register 08) */
+    uint32_t screen_offset, screen_pitch, screen_width, screen_height;   /* fx-i740win: 0 width: none */
+    unsigned screen_writes;    /* fx-i740win: 16-bit stores of 2D copies into the screen */
 };
 
 static inline float m_f32(uint32_t w) { float f; memcpy(&f, &w, 4); return f; }
@@ -56,6 +63,17 @@ static inline int m_in_surface(const struct i740_model *m, uint32_t off, unsigne
     for (int i = 0; i < 3; ++i)
         if (off >= base[i] && (uint64_t)off + bytes <= base[i] + size) return 1;
     return 0;
+}
+/* fx-i740win: the screen a fixture names (model_screen): [offset, offset + pitch * height), width pixels per row. */
+static inline void model_screen(struct i740_model *m, uint32_t offset, uint32_t pitch, uint32_t width, uint32_t height)
+{
+    m->screen_offset = offset; m->screen_pitch = pitch; m->screen_width = width; m->screen_height = height;
+}
+static inline int m_in_screen(const struct i740_model *m, uint32_t off, unsigned bytes)
+{
+    if (!m->screen_width || !m->screen_pitch || off < m->screen_offset) return 0;
+    uint32_t rel = off - m->screen_offset;
+    return rel / m->screen_pitch < m->screen_height && rel % m->screen_pitch + bytes <= m->screen_width * 2u;
 }
 static inline void m_w16(struct i740_model *m, uint32_t off, uint16_t v)
 {
@@ -335,12 +353,18 @@ static inline int model_run(struct i740_model *m, const uint32_t *p, unsigned n)
             else for (unsigned i = 0; i + 2 < len && i < 256; ++i) m->palette[i] = (uint16_t)p[at + 2 + i];
         } else if (client == 3) {
             len = 12;
-            unsigned h = p[at + 11] >> 16, wb = p[at + 11] & 0xffff, pitch = p[at + 1] >> 16;
+            unsigned h = (p[at + 11] >> 16) & 0x1fffu, wb = p[at + 11] & 0x1fffu;
+            unsigned pitch = (p[at + 1] >> 16) & 0x1fffu, spitch = p[at + 1] & 0x1fffu;
             for (unsigned y = 0; y < h; ++y)
                 for (unsigned x = 0; x < wb; x += 2) {
                     uint32_t dst = p[at + 8] + y * pitch + x;
-                    if (p[at + 5] == I740_3D_BLT_COPY) m_w16(m, dst, m_r16(m, p[at + 7] + y * pitch + x));
-                    else m_w16(m, dst, (uint16_t)p[at + 2]);
+                    if (p[at + 5] == I740_3D_BLT_COPY) {
+                        uint16_t v = m_r16(m, p[at + 7] + y * spitch + x);
+                        /* fx-i740win: a copy may land on the fixture's screen (the window present) */
+                        if (!m_in_surface(m, dst, 2) && m_in_screen(m, dst, 2) && (uint64_t)dst + 2 <= m->b->local_bytes) {
+                            memcpy(m->local + dst, &v, 2); m->screen_writes++;
+                        } else m_w16(m, dst, v);
+                    } else m_w16(m, dst, (uint16_t)p[at + 2]);
                 }
         } else if (client == 4 || client == 5) len = (w == 0x80000001u) ? 3 : (w >> 16) == 0x8002 ? 2 : 1;
         else return -1;

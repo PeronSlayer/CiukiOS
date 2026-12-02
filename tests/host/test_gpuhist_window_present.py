@@ -42,6 +42,19 @@ def radeon_port():
             *(str(f) for f in rp['sources']())]
 
 
+def i740_owner():
+    """fx-i740win: the i740 owner fixture of tests/host/test_i740_ddx.py (model_objects: the unified X server, the XFree86
+    i740 DDX, the platform/ddx glue, the production owner, its 3D session units, drm.c and render3d.c, the 3D chip
+    model), which tests/host/i740_window_present_test.c links as test_owner_3d links i740_platform_test.c."""
+    import runpy
+    ddx = runpy.run_path(str(ROOT / 'tests/host/test_i740_ddx.py'))
+    out = OUT / 'i740-owner'
+    out.mkdir(parents=True, exist_ok=True)
+    objects, extra = ddx['model_objects'](out, 64, True, True)
+    return ['-Wno-unused-parameter', *map(str, extra), *ddx['XDDX']['SERVER_DEFINES'], *map(str, ddx['RECIPE']['includes'](False)),
+            *map(str, objects)]
+
+
 # family (the kernel folder): (test source, extra sources, extra flags[, prepare() -> more flags/objects])
 FAMILIES = {
     'mach64': ('tests/host/mach64_window_present_test.c',
@@ -72,6 +85,8 @@ FAMILIES = {
     'convert': ('tests/host/drm_present_convert_test.c', [VIDEO + 'drm/drm.c'], []),
     'radeon2d': ('tests/host/radeon_window_present_test.c',
                  [VIDEO + 'radeon2d/mesa_owner.c', VIDEO + 'drm/drm.c', VIDEO + 'drm/dri1_irq.c'], [], radeon_port),
+    # fx-i740win: the Intel740's windowed session on the production owner, DDX register model and 3D chip model
+    'i740': ('tests/host/i740_window_present_test.c', [VIDEO + 'swdib.c'], [], i740_owner),
 }
 
 
@@ -88,12 +103,18 @@ def build(name, source, extra, flags):
 def main():
     only = sys.argv[1:]
     env = dict(os.environ, ASAN_OPTIONS='detect_leaks=0')
+    passed = []
     for name, (source, extra, flags, *prepare) in FAMILIES.items():
         if only and name not in only:
             continue
         flags = [*flags, *(prepare[0]() if prepare else [])]
-        subprocess.run([str(build(name, source, extra, flags))], check=True, env=env, timeout=600)
-    print(f'fx-gpuhist round 24-25: window present of {len(FAMILIES) - 1} families and the 16-bit layout conversion PASS')
+        binary = build(name, source, extra, flags)
+        subprocess.run([str(binary)], check=True, env=env, timeout=600)
+        if name == 'i740':
+            subprocess.run([str(binary), 'small-memory'], check=True, env=env, timeout=600)
+            subprocess.run([str(binary), 'odd-height'], check=True, env=env, timeout=600)
+        passed.append(name)
+    print('fx-gpuhist round 24-25, fx-i740win: window present PASS: ' + ', '.join(passed))
 
 
 if __name__ == '__main__':

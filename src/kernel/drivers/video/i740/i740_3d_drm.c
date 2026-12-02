@@ -19,7 +19,24 @@
  *   PRESENT   the front plane is the scanout (the client's swap packet already
  *             copied the frame); PRESENT_PLANE BACK is the kernel's own copy.
  *   CLOSE/stop   revoke, idle proof, 2D hand-back, memory returned, the marker.
- * Windowed drawables are refused (no present_window). */
+ * fx-i740win: a window drawable's client (drm.c window_open, the drawable's
+ * size) gets a windowed session (i740_3d_plan_window): front, back and depth
+ * are private planes of the window's size, as Intel's ICD renders a window
+ * into its own offscreen back and Z surfaces, so every client stream, transfer
+ * and swap packet stays inside the client's planes (the verifier's binding is
+ * the session's) and the screen is never the client's. Its swap (a copy into
+ * its private front, then CIUKI_DRM_PRESENT_WINDOW) is shown by the kernel:
+ * present_window copies the named plane into each visible box of the window
+ * with the 2D blitter (one xf86-video-i740 screen-to-screen copy packet per
+ * box, i740_3d_owner.c i740_3d_window_blits, checked by i740_3d_verify_window,
+ * executed from the batch buffers up to the fence and the idle proof); count 0
+ * is the idle proof. PRESENT and PRESENT_PLANE (the lease's) are refused. A
+ * QUERY of a size other than the screen's plans the windowed session (the
+ * metadata opengl32 asks for a window drawable before its OPEN). The desktop's
+ * 2D and CPU drawing does not end a windowed session (owner.c gl3d_yield_2d);
+ * no clip authority is needed (render3d_backend drm_window_clip absent): no
+ * client request can reach the screen. Docs: docs/design/i740-3d-commands.md
+ * "Windowed session", docs/design/gpu-historical-ports.md "fx-i740win". */
 #include <ciuki/kernel.h>
 #include <ciuki/abi.h>
 #include <ciuki/fbdev.h>
@@ -32,6 +49,8 @@ struct i740_client {
     struct render3d_service *service;
     unsigned token, generation;  /* the client token (the display lease) and session generation */
     bool open, marker;
+    bool windowed;               /* fx-i740win: a window drawable's session */
+    unsigned width, height;      /* the client's planes (the window's size when windowed) */
     const uint8_t *scope;        /* the transport's copy of the request, valid inside one control */
     unsigned scope_bytes;
 };
@@ -55,12 +74,14 @@ static int scope_copy(void *ctx, void *kernel, const void *client, unsigned byte
 static void fill_info(struct ciuki_drm_info *info, uint32_t generation, const struct i740_3d_layout *l)
 {
     uint32_t plane = l->pitch * l->height;
+    /* fx-i740win: a windowed session's front plane is private, so it belongs to the heap too */
+    uint32_t first = l->windowed ? l->front : l->back;
     *info = (struct ciuki_drm_info){.version = CIUKI_DRM_VERSION, .driver = I740_DRM_DRIVER_ID,
         .chipset = I740_DRM_CHIPSET, .generation = generation, .width = l->width, .height = l->height,
         .color_bits = 16, .depth_bits = 16,
         /* the client's planes are its local-memory heap; no local texture heap (the
          * i740 textures from AGP memory only) */
-        .heap_first = l->back, .heap_bytes = l->depth + plane - l->back,
+        .heap_first = first, .heap_bytes = l->depth + plane - first,
         .front = l->front, .back = l->back, .depth = l->depth, .color_pitch = l->pitch, .depth_pitch = l->pitch,
         .texture = 0, .texture_bytes = 0, .aperture_pitch = l->width * 4u,
         .agp_texture = l->texture_bus, .agp_texture_bytes = l->texture_bytes};
@@ -76,10 +97,23 @@ static int drm_open(struct render3d_service *s, const struct ciuki_w32_render3d_
     *private = 0;
     /* The desktop's animation client never uses this family (it draws on the CPU path). */
     if (a->token == CIUKI_DRM_DESKTOP_TOKEN) return -EOPNOTSUPP;
-    e = i740_3d_query(&l);
-    if (e) return e;
-    /* The 3D surfaces are the whole screen: a context of another size is the software's. */
-    if (a->width != l.width || a->height != l.height) return -EOPNOTSUPP;
+    /* A lease's 3D surfaces are the whole screen. fx-i740win: a window drawable's client (window_open, the drawable's
+     * size) gets the windowed session; a QUERY of another size plans it. Its planes are 16-bit R5G6B5 colour and 16-bit
+     * depth, as the lease's. */
+    bool windowed = s->window_open;
+    if (!windowed) {
+        e = i740_3d_query(&l);
+        /* A smaller window may fit when the lease's screen-sized back/Z do not.
+         * QUERY grants no authority; OPEN still selects its actual session kind. */
+        if (a->kind == CIUKI_DRM_QUERY && (e == -ENOSPC || (!e && (a->width != l.width || a->height != l.height))))
+            windowed = true;
+        else if (e) return e;
+    }
+    if (windowed) {
+        if ((a->format && a->format != 16u) || (a->levels && a->levels != 16u)) return -EOPNOTSUPP;
+        e = i740_3d_query_window(a->width, a->height, &l);
+        if (e) return e;
+    } else if (a->width != l.width || a->height != l.height) return -EOPNOTSUPP;
     fill_info(info, s->generation, &l);
     if (a->kind == CIUKI_DRM_QUERY) return 0;
     if (rec.open || plat.consumer != s || plat.lost) return -EBUSY;
@@ -91,7 +125,7 @@ static int drm_open(struct render3d_service *s, const struct ciuki_w32_render3d_
     if (!e) {
         struct i740_3d_client client = {.ctx = &rec, .copy_from = scope_copy};
         rec = (struct i740_client){.service = s, .token = a->token};
-        e = i740_3d_open(a->token, &client, &lease);
+        e = i740_3d_open(a->token, &client, windowed ? a->width : 0, windowed ? a->height : 0, &lease);
         i740_3d_leave();
     }
     if (e) {
@@ -102,6 +136,8 @@ static int drm_open(struct render3d_service *s, const struct ciuki_w32_render3d_
     fill_info(info, s->generation, &lease.layout); /* the bound AGP range's bus address */
     rec.generation = lease.generation;
     rec.open = rec.marker = true;
+    rec.windowed = lease.layout.windowed != 0;
+    rec.width = lease.layout.width; rec.height = lease.layout.height;
     *private = &rec;
     return 0;
 }
@@ -182,6 +218,7 @@ static int present(struct i740_client *c, const struct fb_device *fb, uint32_t p
 {
     int e;
     if (c != &rec || !c->open) return -EACCES;
+    if (c->windowed) return -EOPNOTSUPP;   /* fx-i740win: the screen is not a window client's: PRESENT_WINDOW */
     if (!fb || fb->generation != c->service->generation) return -EOPNOTSUPP;
     e = i740_3d_enter(c->service->generation);
     if (e) return settle(e);
@@ -193,9 +230,38 @@ static int drm_present(void *private, const struct fb_device *fb) { return prese
 static int drm_present_plane(void *private, const struct fb_device *fb, uint32_t plane)
 { return present(private, fb, plane); }
 
+/* fx-i740win: PRESENT_WINDOW of a windowed client (drm.c drm_present_window: the caller's client, the drawable's
+ * token and generation; core/display_drawable.c placed the boxes and clipped them to the screen, under the drawable
+ * lock). FRONT (the client's swap copied its back plane there; the desktop's exposure repaint names it too, the
+ * last completed frame) or BACK. The shared admission first (drm_window_boxes_check: every box non-empty, on the
+ * screen and inside the window's client area of the planes' size, at most R3D_WINDOW_BOXES), then the owner's copy
+ * inside the presenter section; a refusal touches nothing. The planes are R5G6B5 and a session exists only on an
+ * R5G6B5 scanout (owner.c gl3d_scanout; a mode change ends it first), so no frame is converted
+ * (drm_present_conversion). Synchronous: complete when it returns (R3D_WINDOW_RELEASE). */
+static int window_present(void *private, const struct fb_device *fb, uint32_t plane, const struct render3d_window *w)
+{
+    struct i740_client *c = private;
+    int32_t boxes[R3D_WINDOW_BOXES][4];
+    int e;
+    if (c != &rec || !c->open || !c->windowed) return -EOPNOTSUPP;
+    if (plane != CIUKI_DRM_FRONT && plane != CIUKI_DRM_BACK) return -EINVAL;
+    if (!fb || fb->generation != c->service->generation) return -EOPNOTSUPP;   /* as present(): not this session's screen */
+    if (!w || drm_window_boxes_check(w, fb, c->width, c->height)) return -EINVAL;
+    if (drm_present_conversion(c->service, fb) != DRM_CONVERT_NONE) return -EOPNOTSUPP;
+    for (unsigned i = 0; i < w->count; ++i) {
+        boxes[i][0] = w->box[i].x1; boxes[i][1] = w->box[i].y1; boxes[i][2] = w->box[i].x2; boxes[i][3] = w->box[i].y2;
+    }
+    e = i740_3d_enter(c->service->generation);
+    if (e) return settle(e);
+    e = i740_3d_present_window(c->token, c->generation, plane, fb, (const int32_t (*)[4])boxes, w->count, w->x, w->y);
+    i740_3d_leave();
+    return settle(e);
+}
+
 const struct drm_driver i740_drm_driver = {
     .id = I740_DRM_DRIVER_ID, .open = drm_open, .close = drm_close, .control = drm_control,
     .transfer = drm_transfer, .present = drm_present, .present_plane = drm_present_plane,
+    .present_window = window_present,   /* fx-i740win */
 };
 
 /* ---- the render3d backend (DRM only, like Riva 128's) ------------------ */
@@ -208,7 +274,8 @@ static void backend_quarantine(void *device) { (void)device; plat.lost = true; }
 static int backend_attach(struct render3d_service *s, const struct render3d_host *host, uint32_t generation)
 {
     struct i740_3d_layout l;
-    if (!i740_3d_available(generation) || i740_3d_query(&l)) return -ENODEV;
+    /* Qualify the minimum window layout, rather than requiring room for a full-screen lease. */
+    if (!i740_3d_available(generation) || i740_3d_query_window(1, 1, &l)) return -ENODEV;
     if (plat.consumer && plat.consumer != s && rec.open) return -ENODEV;
     plat.generation = generation;
     plat.lost = false;

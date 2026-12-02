@@ -72,4 +72,32 @@ unsigned i740_3d_insn_dwords(const uint32_t *p, unsigned left);
  * Success grants no lease or execution authority. */
 int i740_3d_verify(const struct i740_3d_binding *, struct i740_3d_state *,
                    const uint32_t *copy, unsigned dwords);
+
+/* fx-i740win: the window present of a window drawable's session. The client's
+ * planes (the binding: front, back and depth, the window's size) are private;
+ * the screen is the scanout, which no client stream can name (every client
+ * record and 2D packet is checked against the binding above). Only the kernel
+ * writes the screen, with one 2D copy per visible box of the window, the
+ * packet of xf86-video-i740 1.3.6 i740_accel.c I740SubsequentScreenToScreenCopy
+ * (GXcopy, xdir = ydir = 1) with the separate pitch fields of i740_reg.h
+ * SRC_DST_PITCH (DST_PITCH 28:16, SRC_PITCH 12:0); docs/design/
+ * i740-3d-commands.md "Windowed session". */
+struct i740_3d_screen {
+    unsigned offset;                 /* local-memory byte offset of pixel (0, 0) */
+    unsigned pitch;                  /* bytes */
+    unsigned width, height;          /* pixels, 16 bits each */
+};
+#define I740_3D_BLT_FIELD 0x1fffu    /* i740_reg.h SRC_PITCH, DST_PITCH, BLT_DST_WIDTH, BLT_DST_HEIGHT: 13 bits */
+#define I740_3D_WINDOW_BOXES 32u     /* render3d.h R3D_WINDOW_BOXES */
+/* Checks a kernel-built window present stream before it is executed: a flush,
+ * then for box i of the window (screen pixels [x1, x2) x [y1, y2), the window's
+ * client area starting at origin_x, origin_y) exactly one 12-dword copy packet
+ * whose destination is that box on the screen and whose source is the same
+ * rectangle of the plane at plane_offset (the binding's front or back) moved by
+ * the origin, then a flush. Every field of every packet is decoded and checked;
+ * the screen must lie inside local memory and overlap none of the binding's
+ * planes. 0, or -EINVAL with nothing executed. */
+int i740_3d_verify_window(const struct i740_3d_binding *, const struct i740_3d_screen *, unsigned plane_offset,
+                          const int32_t (*boxes)[4], unsigned count, int32_t origin_x, int32_t origin_y,
+                          const uint32_t *words, unsigned dwords);
 #endif

@@ -4884,3 +4884,32 @@ unit under nonrecovering `-fsanitize=bounds` (the same fixture on the pristine u
 "index 16 out of bounds for type 'const struct gl_client_array *[16]'" at line 115).
 `tests/host/win32/d3d9/build.py --driver i740 --sanitize --backport` passes D3D7, D3D8 and D3D9
 with no sanitizer report.
+
+
+## fx-i740win: the Intel740 window present (2026-11-30)
+
+Directive `docs/directives/fx-i740win.md`: the i740 port (fx-i740 round 9) predated round 24's rule that every family's
+kernel driver presents GL windows, so on the merged line `test_presenter_display.test_window_present_families` failed and
+windowed GL on the i740 stayed on the software provider. The i740 now presents windows on the same contract as the other
+families; the detail and the sources are in `docs/design/i740-3d-commands.md` "Windowed session".
+
+| Piece | Where | Source followed |
+| --- | --- | --- |
+| windowed session: private front/back/depth of the window's size after the scanout and the DDX's reservation | `i740_3d_owner.c` `i740_3d_plan_window`, `owner.c` `gl3d_plan`, `i740_3d_drm.c` `drm_open` (drm.c `window_open`; a QUERY of a size other than the screen's plans it) | Intel's ICD renders windows into window-sized offscreen back and Z surfaces (the fx-i740 captures) |
+| verifier bounds for the client's windowed requests | the binding is the session's planes: every record, fill, copy and vertex of a client stream stays in them; READ/UPLOAD of FRONT is the private front; PRESENT/PRESENT_PLANE refused | round 24 (the classic owners' private planes) |
+| the copy into the window | `i740_3d_window_blits` (one packet per box), `i740_3d_verify_window` (decodes every field against the boxes), `i740_3d_owner_present_window` (batch buffers, fence, idle proof), `owner.c` `i740_3d_present_window` (the session's scanout), `i740_3d_drm.c` `window_present` (`drm_window_boxes_check` first) | xf86-video-i740 1.3.6 (commit `4ec050e2`) `src/i740_accel.c` `I740SetupForScreenToScreenCopy` / `I740SubsequentScreenToScreenCopy`, `src/i740_reg.h` `SRC_DST_PITCH` and `BLT_DST_H_W`; the 2D packet inside the 3D stream as Intel's driver sends it (`i740-3d-commands.md` "2D packet in the 3D stream", "Transport") |
+| the desktop keeps drawing | `owner.c` `gl3d_yield_2d`, `gl3d_cpu_ready`: 2D fill/copy/pattern/sync and CPU drawing do not end a windowed session; the owner's stop does | round 19 (Riva 128, ViRGE windowed sessions) |
+| the client's windowed request path | `sdk/mesa-historical/i740/i740_dri.c` `cm_driver.window_present = 1`; `sdk/win32/opengl32/module.c` `gl_module_window16` names family 19 (R5G6B5 planes on the R5G6B5 desktop its session requires) | round 22/24 (opengl32's 16-bit window branch) |
+
+Shared code reused unchanged: `drm.c` (`drm_present_window`, `drm_window_boxes_check`, `drm_present_conversion`), the
+i740 verifier/executor/owner core, `render3d.c`. No exemption in the families check: the i740 is in its family set with
+a `present_window`, its copy runs in `tests/host/test_gpuhist_window_present.py` (`i740`: the production owner on the
+XFree86 DDX register model), and, as for the other module families (Riva 128, ViRGE, Trident, whose WGL paths are
+modules), the check now requires each module family's WGL window scenario (`test_i740_3d.py` `I740WindowWgl`: the
+production opengl32 over the real `ciukigl-i740.dll` host build and the real frontend). No public ABI, syscall or SDK
+header changed.
+
+Not done: exact-chip evidence (`i740-3d-commands.md` exact-chip item 9); the WineD3D harness
+(`tests/host/win32/d3d9 --driver i740`) was not run here (no prepared Wine 9 tree in this worktree): with
+`window_present` the i740 now reports windowed rendering on its 16 bpp desktop (round 25 decision 8), which its D3D8
+`CANRENDERWINDOWED` expectation (`mesa_common.inc` `d3d_native_window_rendering`, 32 bpp only) does not yet know.

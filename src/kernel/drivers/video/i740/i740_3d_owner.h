@@ -15,12 +15,18 @@
 
 /* Local-memory partition, computed from the display owner's facts only. */
 struct i740_3d_layout {
-    unsigned width, height;    /* the scanout mode; 16 bits per pixel only */
+    unsigned width, height;    /* the client's planes (the scanout for a lease); 16 bits per pixel only */
     unsigned pitch;            /* bytes, colour and depth alike */
     unsigned local_bytes;
     unsigned reserved_end;     /* first byte past the DDX's own use (scanout, cursor, fbman) */
     unsigned front, back, depth;
     uint32_t texture_bus, texture_bytes; /* the AGP range granted for this session; 0, 0 without AGP */
+    /* fx-i740win: a window drawable's session (i740_3d_plan_window): front, back
+     * and depth are private planes of the window's size after the screen and
+     * reserved_end, and only the kernel's window present writes the screen.
+     * 0 for a lease, whose front plane is the scanout (screen describes it). */
+    unsigned windowed;
+    struct i740_3d_screen screen;
 };
 /* front_offset is the scanout's offset in local memory, reserved_end the first
  * byte the 2D owner does not use (i740_port_offscreen_end); back and depth
@@ -33,6 +39,33 @@ struct i740_3d_layout {
 int i740_3d_plan(unsigned width, unsigned height, unsigned bpp, unsigned pitch_bytes,
                  unsigned front_offset, unsigned reserved_end, unsigned local_bytes, uint32_t texture_bus,
                  uint32_t texture_bytes, struct i740_3d_layout *out);
+/* fx-i740win: the layout of a window drawable's session, the window's client
+ * area of width x height pixels on the screen s (the scanout the lease planner
+ * would take: 16 bpp, 320x200..1600x1200, qword pitch up to 4088 bytes, qword
+ * offset). Three private planes, front, back and depth, each of the window's
+ * size with the qword-aligned pitch of a linear DirectDraw surface
+ * ((width * 2 + 7) & ~7; Intel's ICD renders a window into its own offscreen
+ * back and Z surfaces, docs/design/i740-3d-commands.md "Windowed session"),
+ * page aligned after the screen and reserved_end, reserving height rounded up
+ * to four rows as the colour record encodes it (logical height unchanged).
+ * -EOPNOTSUPP: not 16 bpp, an
+ * empty window, one larger than the screen, taller than
+ * I740_3D_WINDOW_HEIGHT_MAX (the colour record's height field), or a screen the
+ * lease planner refuses; -ENOSPC: the planes do not fit; -EINVAL: as
+ * i740_3d_plan's texture range. Nothing is written on failure. */
+#define I740_3D_WINDOW_HEIGHT_MAX 1024u   /* colour info bits 16:9 = ceil(height / 4) - 1 (8 bits) */
+int i740_3d_plan_window(unsigned width, unsigned height, const struct i740_3d_screen *s, unsigned bpp,
+                        unsigned reserved_end, unsigned local_bytes, uint32_t texture_bus, uint32_t texture_bytes,
+                        struct i740_3d_layout *out);
+/* fx-i740win: the window present stream (pure): a flush, one copy packet per
+ * box from the plane at plane_offset (the layout's front or back) into the box
+ * on the layout's screen, the box minus the window origin being the source
+ * (xf86-video-i740 1.3.6 i740_accel.c I740SetupForScreenToScreenCopy and
+ * I740SubsequentScreenToScreenCopy, xdir = ydir = 1, GXcopy: the plane never
+ * overlaps the screen), a flush. Returns the dword count, 0 when a box is
+ * empty or outside the screen or the plane, or the stream does not fit room. */
+unsigned i740_3d_window_blits(const struct i740_3d_layout *, unsigned plane_offset, const int32_t (*boxes)[4],
+                              unsigned count, int32_t origin_x, int32_t origin_y, uint32_t *out, unsigned room);
 /* fx-i740 round 4: the AGP choices of Intel's own Windows 98 driver (PV4.0,
  * docs/design/i740-3d-commands.md "AGP mode and texture budget").
  *
@@ -87,6 +120,7 @@ struct i740_3d_owner {
     uint64_t budget_us;
     int busy, engine_touched, quarantined, prologue_done;
     unsigned long streams, dwords_accepted, refusals, executions_failed;
+    unsigned long presents;            /* fx-i740win: window presents executed */
     uint32_t stage[I740_3D_MAX_DWORDS];
 };
 
@@ -100,6 +134,17 @@ int i740_3d_owner_open(struct i740_3d_owner *, const struct i740_3d_layout *,
  * (quarantined); -EIO: the idle proof failed (quarantined). */
 int i740_3d_owner_submit(struct i740_3d_owner *, unsigned client, unsigned generation,
                          const void *client_words, unsigned dwords);
+/* fx-i740win: the window present of a windowed session (layout.windowed):
+ * plane CIUKI_DRM_FRONT or CIUKI_DRM_BACK copied into the window's visible
+ * boxes (screen pixels, already clipped to the screen by the caller) through
+ * i740_3d_window_blits, checked by i740_3d_verify_window and executed from the
+ * kernel's batch buffers up to the fence and the idle proof, as a stream.
+ * count 0 (nothing visible): the idle proof alone. -EPERM/-ESTALE as submit;
+ * -EOPNOTSUPP: a lease session; -EINVAL: another plane, more than
+ * I740_3D_WINDOW_BOXES boxes, a box outside the screen or the window (nothing
+ * reaches the chip); -EBUSY/-EIO: a stall or a failed idle proof (quarantined). */
+int i740_3d_owner_present_window(struct i740_3d_owner *, unsigned client, unsigned generation, unsigned plane,
+                                 const int32_t (*boxes)[4], unsigned count, int32_t origin_x, int32_t origin_y);
 /* Stops admission and proves the engine idle. Idempotent; retried after an idle failure. */
 int i740_3d_owner_revoke(struct i740_3d_owner *);
 /* After revoke: idle proof, then ops.reset_graphics. Failure keeps REVOKED. */

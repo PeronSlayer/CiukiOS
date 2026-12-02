@@ -115,8 +115,9 @@ class PresenterTests(unittest.TestCase):
                     continue
                 kernel[path.relative_to(ROOT).parts[4]]=(name,presents)
         # fx-tridentxp round 9: and the Trident (trident_3d_drm.c trident_drm_driver, a present_window since round 3)
+        # fx-i740win: and the Intel740 (i740_3d_drm.c i740_drm_driver: its windowed session's present_window)
         families={'i810','mach64','matrox','nv2d','radeon2d','rage128','s3savage','sis','tdfx','unichrome',
-                  'riva128','s3virge','linuxdrm','trident'}
+                  'riva128','s3virge','linuxdrm','trident','i740'}
         self.assertEqual(set(kernel),families,kernel)
         self.assertEqual({k for k,(_,p) in kernel.items() if not p},set(),kernel)
         # The window copy of each family runs in a host test.
@@ -141,7 +142,13 @@ class PresenterTests(unittest.TestCase):
                'linuxdrm':['mesa_i915_wgl_kernel_test.c']}
         # riva128, s3virge and trident have no classic Mesa adapter: their WGL paths are the Utah and Mesa 6.5.3 modules
         # (test_riva_module.py, test_gpuhist_s3v_module.py 'window', test_trident_module.py 'window'), so no mirrored table.
-        self.assertEqual(families-{'riva128','s3virge','trident'},set(tests))
+        # fx-i740win: nor has the i740 (its Mesa 6.5.3 module, ciukigl-i740.dll). Each module family's window scenario
+        # runs the production opengl32 over its module (the i740's: test_i740_3d.py I740WindowWgl 'window').
+        modules={'riva128':('test_riva_module.py',"'window'"),'s3virge':('test_gpuhist_s3v_module.py',"'window'"),
+                 'trident':('test_trident_module.py',"'window'"),'i740':('test_i740_3d.py',"'window'")}
+        for family,(name,needle) in modules.items():
+            self.assertIn(needle,(ROOT/'tests/host'/name).read_text(),(family,name))
+        self.assertEqual(families-set(modules),set(tests))
         for family,files in tests.items():
             for name in files:
                 text=(ROOT/'tests/host'/name).read_text()
