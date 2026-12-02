@@ -953,20 +953,22 @@ int main(int argc, char **argv)
                r.name, r.first_us / 1000.0, (ui_us(&start) + io_t23_us(&io) + worker_ns / 1000.0 * factor) / 1000.0, r.rows, io_t23_us(&io) / 1000.0, r.worker_cpu_us / 1000.0, io.lists, io.entries, io.stats, io.opens,
                (unsigned long long)(io.read_bytes / 1024), io.writes, io.syncs, io.ioctls, io.autorun, space_first);
         check(find("C:") >= 0 && find("D:") >= 0 && find("E:") >= 0 && find("A:") >= 0, "My Computer lists the fixed, CD-ROM, USB and floppy drives");
-        check(space_first == 2 && app.volume_spaces[2].known && app.volume_spaces[3].known && !app.volume_spaces[4].known,
-              "Computer's first rows include cached fixed/ISO space, with USB and floppy probes deferred");
+        check(space_first == 1 && app.volume_spaces[2].known && !app.volume_spaces[3].known && !app.volume_spaces[4].known,
+              "Computer's cold first rows include fixed space; optical, USB and floppy discovery is deferred");
         int fixed=find("C:");
         check(fixed>=0 && app.model.entries[fixed].volume_known && app.model.entries[fixed].volume_total==536870912ull,
               "fixed capacity and free space are formatted in the first Computer listing");
         int disc=find("D:");
         check(fixed>=0 && disc>=0 && app.rows[fixed].icon16 && app.rows[fixed].icon32 && app.rows[disc].icon16 && app.rows[disc].icon32 &&
-              app.rows[fixed].icon16[0]==0xff1795c1 && app.rows[fixed].icon32[0]==0xff1795c1 &&
-              app.rows[disc].icon16[0]==0xff1795c1 && app.rows[disc].icon32[0]==0xff1795c1,
-              "fixed and mounted optical AutoRun icons are ready in both sizes in the first Computer frame");
-        check(!io.autorun, "Computer defers the CD label/AutoPlay callback while warming only its drive icon");
+              app.rows[fixed].icon16[0]==0xff1795c1 && app.rows[fixed].icon32[0]==0xff1795c1,
+              "fixed AutoRun icons are complete in both sizes in the first Computer frame");
+        check(!io.autorun, "Computer defers optical label, space and icon discovery");
         target(&r, 100000.0, "My Computer <= 100 ms");
         settle();
-        check(app.volume_spaces[2].known && app.volume_spaces[4].known, "the media scan after the rows filled the free space of C: and E:");
+        check(app.volume_spaces[2].known && app.volume_spaces[3].known && app.volume_spaces[4].known, "the media scan after the rows filled fixed, optical and USB space");
+        disc=find("D:");
+        check(disc>=0 && app.rows[disc].icon16 && app.rows[disc].icon32 && app.rows[disc].icon16[0]==0xff1795c1 &&
+              app.rows[disc].icon32[0]==0xff1795c1,"optical discovery publishes both custom icon sizes");
     }
     /* 1b. round 2: the file-icon cache. A listing reads the types' registrations (HKCR) and refreshes the icons of a
      * type whose registration changed since, alone; nothing else (it emptied the whole cache before, so every program

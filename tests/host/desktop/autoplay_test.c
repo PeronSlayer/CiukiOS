@@ -73,7 +73,16 @@ static void key(int k) { assert(desk_shell_key(&d,k,1)); desk_shell_key(&d,k,0);
 static void select_action(int action)
 {
     int w=window(); assert(w>=0); struct desk_box content=desk_content(&d.clients[w]);
-    assert(desk_internal_click(&d,w,content.x+30,content.y+58+action*24+5));
+    /* The integrated upd13c dialog omits unavailable actions. Locate the
+     * visible row of this fixture's action; its enum value is not a row. */
+    const struct ap_content *media=&d.sh.autoplay.content;
+    int row=0;
+    for (int k=0;k<action;k++) {
+        if (media->cd_audio) { if (k==AP_MUSIC || k==AP_NOTHING) row++; }
+        else if (!((k==AP_MUSIC && !media->music[0]) ||
+                   (k==AP_PICTURES && !media->picture[0]) || (k==AP_RUN && !media->inf.open[0]))) row++;
+    }
+    assert(desk_internal_click(&d,w,content.x+30,content.y+58+row*24+5));
     assert(d.sh.autoplay.selected==action);
 }
 static void render(void)

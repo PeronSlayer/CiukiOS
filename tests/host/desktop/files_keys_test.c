@@ -15,6 +15,8 @@
 #include "../../../apps/netshare/browse_view.h"
 #include <assert.h>
 #include <pthread.h>
+/* Preserve the asynchronous entry before files_wait.h aliases the names. */
+static int (*const files_setup_now)(struct files_app *,struct du_ui *,const struct fm_vfs *,const char *)=files_setup;
 #include "files_wait.h"
 
 static struct files_app app;
@@ -614,6 +616,144 @@ static void loading_tests(void)
     puts("PASS fx-explorerkeys loading: keys for the rows typed while a folder loads apply to its rows in order (arrows, type-ahead), panes answer at once, Alt+Left waits for the folder, a failed load drops them");
 }
 
+/* A physical optical query is held independently of the listing worker. */
+static int optical_calls;
+static int optical_state(struct ciuki_media_state *state)
+{
+    memset(state,0,sizeof(*state)); state->type[3]=CIUKI_MEDIA_OPTICAL;
+    state->removable_mask=1u<<3; state->generation[3]=17; return 0;
+}
+static int blocked_optical_space(unsigned d,struct ciuki_media_space *sp)
+{
+    if (d==3) {
+        pthread_mutex_lock(&gate_lock); optical_calls++; gate_waiting=1; pthread_cond_broadcast(&gate_cond);
+        while (gate_closed) pthread_cond_wait(&gate_cond,&gate_lock);
+        gate_waiting=0; pthread_mutex_unlock(&gate_lock);
+    }
+    memset(sp,0,sizeof(*sp)); sp->cluster_bytes=4096; sp->total_clusters=1000; return 0;
+}
+static void stfiles_optical_local(void)
+{
+    fixtures(); fake_create("/mnt/d",FM_DIR);
+    gate_close("optical"); optical_calls=0;
+    memset(&app,0,sizeof(app)); du_init(&ui,pixels,760,520);
+    app.media_read=optical_state; app.media_space=blocked_optical_space;
+    assert(!files_setup_now(&app,&ui,&fake_vfs,"/Documents/Tre"));
+    for (unsigned i=0;i<3000 && !app.listed;i++) {
+        struct du_event e={.type=DU_EV_TICK,.id=3}; files_event_now(&ui,&e,&app);
+        struct timespec t={.tv_nsec=1000000}; nanosleep(&t,NULL);
+    }
+    assert(app.listed && app.model.count==3 && !strcmp(app.model.path,"/Documents/Tre"));
+    /* The deferred media discovery really does reach the closed optical
+     * gate, but only after the local rows have been published. */
+    gate_wait_reached(); assert(optical_calls==1 && gate_closed);
+    gate_open(); files_test_wait(&app); assert(app.volume_spaces[3].known==3); finish();
+    /* A second resident window consumes the completed discovery, including
+     * its generation, before its first Computer rows. No optical call. */
+    unsigned calls=(unsigned)optical_calls;
+    memset(&app,0,sizeof(app)); du_init(&ui,pixels,760,520);
+    app.media_read=optical_state; app.media_space=blocked_optical_space;
+    assert(!files_setup_now(&app,&ui,&fake_vfs,FM_COMPUTER));
+    for (unsigned i=0;i<3000 && !app.listed;i++) {
+        struct du_event e={.type=DU_EV_TICK,.id=3}; files_event_now(&ui,&e,&app);
+        struct timespec t={.tv_nsec=1000000}; nanosleep(&t,NULL);
+    }
+    assert(app.listed && app.volume_spaces[3].known==3 && app.volume_spaces[3].generation==17);
+    pthread_mutex_lock(&gate_lock); assert((unsigned)optical_calls==calls); pthread_mutex_unlock(&gate_lock);
+    files_test_wait(&app); finish();
+    puts("PASS fx-u13stfiles local rows publish while physical optical discovery is blocked; next window uses discovered counters");
+}
+
+/* The native root exposes physical directories; /Documents is a lookup
+ * view, absent from its parent's enumeration (fm_canonical's same rule). */
+static int alias_emit(const char *name,const struct fm_meta *meta,void *arg)
+{
+    struct { fm_emit emit; void *arg; } *sink=arg;
+    if (strcmp(name,"CiukiOS")) return 0;   /* physical layout root; the other names are lookup views */
+    return sink->emit(name,meta,sink->arg);
+}
+static int alias_list(void *ctx,const char *path,unsigned flags,fm_emit emit,void *arg)
+{
+    struct { fm_emit emit; void *arg; } sink={emit,arg};
+    return fake_vfs.list(ctx,path,flags,!strcmp(path,"/") ? alias_emit:emit,!strcmp(path,"/") ? &sink:arg);
+}
+/* Pre-correction picker adapter: a raw enumeration cannot reconstruct a
+ * lookup-only initial ancestor. Keep this control to explain the recorded
+ * replacement dialog, without inserting a destination collision by hand. */
+static int raw_operation_list(void *ctx,const char *path,struct du_file_entry *out,unsigned cap,unsigned *count)
+{
+    struct files_app *a=ctx;
+    struct { struct du_file_entry *rows; unsigned count,capacity; int folders; } l={out,0,cap,1};
+    int e=a->model.fs.list(a->model.fs.ctx,path,FM_LIST_NAMES_ONLY,operation_lister_emit,&l);
+    *count=l.count; return e;
+}
+static void stfiles_scratch_replace_control(void)
+{
+    fixtures(); fake_create("/CiukiOS",FM_DIR);
+    fake_create("/Documents/SelfTest",FM_DIR); fake_create("/Documents/SelfTest/AreaTest",FM_DIR);
+    fake_create("/Documents/SelfTest/AreaTest/sub",FM_DIR);
+    fake_file("/Documents/SelfTest/AreaTest/golf.txt",64,1);
+    fake_file("/Documents/SelfTest/AreaTest/hotel.txt",64,2);
+    for (unsigned repeat=0;repeat<2;repeat++) {
+        memset(&app,0,sizeof(app)); du_init(&ui,pixels,760,520);
+        struct fm_vfs fs=fake_vfs; fs.list=alias_list;
+        assert(!files_setup(&app,&ui,&fs,"/Documents/SelfTest/AreaTest"));
+        fm_select(&app.model,(unsigned)row("golf.txt"),0); files_update(&app);
+        command_id(FILES_COPY_TO); du_dialog_close(&ui);
+        struct du_folder_options o={.root="/",.initial=app.model.path,.lister=raw_operation_list,.lister_ctx=&app};
+        assert(!du_folder_dialog(&ui,D_OP_DEST,&o));
+        struct du_widget *tree=&ui.dialog.items[2]; assert(!strcmp(tree->items[tree->active].text[0],"CiukiOS (C:)"));
+        press(DU_KEY_RIGHT); pause_ms(800); press(0x1f); press(KEY_U); press(KEY_B);
+        tree=&ui.dialog.items[2]; assert(!strcmp(tree->items[tree->active].text[0],"CiukiOS"));
+        press(DU_KEY_TAB); press(DU_KEY_TAB); press(DU_KEY_ENTER);
+        if (!repeat) {
+            job_wait(); assert(fake_lookup("/CiukiOS/golf.txt")>=0);
+            assert(fake_lookup("/Documents/SelfTest/AreaTest/sub/golf.txt")<0);
+        } else {
+            for (unsigned i=0;i<3000 && du_dialog_id(&ui)!=D_REPLACE;i++) {
+                struct du_event e={.type=DU_EV_TICK,.id=T_JOB}; files_event_now(&ui,&e,&app);
+                struct timespec t={.tv_nsec=1000000}; nanosleep(&t,NULL);
+            }
+            assert(du_dialog_id(&ui)==D_REPLACE);
+            transfer_command(&app,0,FM_CANCEL); du_dialog_close(&ui); job_wait();
+        }
+        finish();
+    }
+    puts("PASS fx-u13stfiles replace diagnosis: raw alias traversal copies outside scratch; repeating the recipe asks Confirm File Replace");
+}
+
+static void stfiles_scratch_copy_to(void)
+{
+    fixtures(); fake_create("/CiukiOS",FM_DIR);
+    fake_create("/Documents/SelfTest",FM_DIR); fake_create("/Documents/SelfTest/AreaTest",FM_DIR);
+    fake_create("/Documents/SelfTest/AreaTest/sub",FM_DIR);
+    fake_file("/Documents/SelfTest/AreaTest/golf.txt",64,1);
+    fake_file("/Documents/SelfTest/AreaTest/hotel.txt",64,2);
+    memset(&app,0,sizeof(app)); du_init(&ui,pixels,760,520);
+    struct fm_vfs fs=fake_vfs; fs.list=alias_list;
+    assert(!files_setup(&app,&ui,&fs,"/Documents/SelfTest/AreaTest"));
+    press(KEY_G); press(0x18); press(KEY_L); press(KEY_F); /* golf */
+    assert(only((unsigned)row("golf.txt")));
+    command_id(FILES_COPY_TO); assert(du_dialog_id(&ui)==D_OP_DEST);
+    struct du_widget *tree=&ui.dialog.items[2];
+    printf("scratch picker initial=%s\n",tree->items[tree->active].text[0]);
+    assert(!strcmp(tree->items[tree->active].text[0],"AreaTest"));
+    press(DU_KEY_RIGHT); pause_ms(800); press(0x1f); press(KEY_U); press(KEY_B);
+    tree=&ui.dialog.items[2]; assert(!strcmp(tree->items[tree->active].text[0],"sub"));
+    press(DU_KEY_TAB); press(DU_KEY_TAB); press(DU_KEY_ENTER); job_wait();
+    assert(!du_dialog_id(&ui));
+    int src=fake_lookup("/Documents/SelfTest/AreaTest/golf.txt"),dst=fake_lookup("/Documents/SelfTest/AreaTest/sub/golf.txt");
+    assert(src>=0 && dst>=0 && !memcmp(fake_nodes[src].data,fake_nodes[dst].data,64));
+    pause_ms(1200); press(KEY_H); press(0x18); press(KEY_T); press(KEY_E); press(KEY_L);
+    command_id(FILES_MOVE_TO); assert(du_dialog_id(&ui)==D_OP_DEST);
+    tree=&ui.dialog.items[2]; assert(!strcmp(tree->items[tree->active].text[0],"AreaTest"));
+    press(DU_KEY_RIGHT); pause_ms(800); press(0x1f); press(KEY_U); press(KEY_B);
+    press(DU_KEY_TAB); press(DU_KEY_TAB); press(DU_KEY_ENTER); job_wait();
+    assert(!du_dialog_id(&ui) && fake_lookup("/Documents/SelfTest/AreaTest/hotel.txt")<0);
+    dst=fake_lookup("/Documents/SelfTest/AreaTest/sub/hotel.txt"); assert(dst>=0 && fake_nodes[dst].data[0]==2);
+    finish(); puts("PASS fx-u13stfiles actual scratch Copy To/Move To: lookup-only namespace ancestor, exact destination and bytes, no replace prompt");
+}
+
 static void stfiles_copy_to(void)
 {
     fixtures();fake_create("/Documents/Tre/sub",FM_DIR);
@@ -642,7 +782,7 @@ static void stfiles_copy_to(void)
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
-    stfiles_copy_to();
+    stfiles_optical_local(); stfiles_scratch_replace_control(); stfiles_scratch_copy_to(); stfiles_copy_to();
     views_tests(); selection_tests(); typeahead_tests(); commands_tests(); tree_tests(); menus_tests(); menu_sweep_tests(); namespace_tests(); loading_tests();
     return 0;
 }

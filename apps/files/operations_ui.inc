@@ -58,6 +58,27 @@ static int operation_list(void *ctx,const char *path,struct du_file_entry *out,u
     char *native=malloc(FM_PATH); if (!native) return -ENOMEM;
     int e=fm_posix_path(native,path);
     if (!e) e=a->model.fs.list(a->model.fs.ctx,native,FM_LIST_NAMES_ONLY,operation_lister_emit,&l);
+    /* The initial folder may traverse lookup-only namespace views, e.g.
+     * /Documents -> the session's physical Documents directory. Like
+     * fm_canonical, admit the next verified directory even if its parent
+     * does not enumerate that alias. Otherwise the picker stops at C: and
+     * the unchanged keyboard recipe can select an unrelated destination. */
+    if (!e && l.folders && fm_beneath(a->model.path,native)) {
+        size_t n=strlen(native); const char *part=a->model.path+n;
+        if (n==1 || *part=='/') {
+            while (*part=='/') part++;
+            size_t len=strcspn(part,"/");
+            if (len && len<FM_NAME) {
+                char name[FM_NAME]; memcpy(name,part,len); name[len]=0;
+                int found=0;
+                for (unsigned i=0;i<l.count;i++) if (!strcasecmp(l.rows[i].name,name)) { found=1; break; }
+                char next[FM_PATH]; struct fm_meta meta;
+                if (!found && l.count<cap && !fm_join(next,native,name) &&
+                    !a->model.fs.stat_path(a->model.fs.ctx,next,&meta) && meta.type==FM_DIR)
+                    (void)operation_lister_emit(name,&meta,&l);
+            }
+        }
+    }
     free(native); *count=l.count; return e;
 }
 static int operation_spawn_record(struct files_app *a,struct desk_launch_record *r)

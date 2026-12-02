@@ -15,6 +15,11 @@ _Static_assert(CIUKI_MIXER_TREBLE==8u,"hardware treble line");
 _Static_assert(__builtin_types_compatible_p(__typeof__(&du3_notify),
                int (*)(struct du3_connection *, unsigned, uint32_t, uint32_t, const void *, unsigned)),
                "deskui notification signature");
+/* fx-u13stfiles: appended cache-only lookup and worker completion API. */
+_Static_assert(__builtin_types_compatible_p(__typeof__(&du_file_icon_cached),
+               const uint32_t *(*)(const char *, int64_t, unsigned)), "cache-only icon signature");
+_Static_assert(__builtin_types_compatible_p(__typeof__(&du_file_icon_warm_wait),
+               int (*)(const char *, int64_t, unsigned, int (*)(void *), void *)), "icon completion signature");
 #include "../../apps/desktop/settings_catalog.h"   /* fx-sshchk round 5: DESK_SETTINGS_SHELLSTATE */
 /* fx-w98func2: appended edit state, independent per control and copied with dialogs. */
 _Static_assert(DESK_V3_SYSTEM_MENU==116u,"application-owned task-button system menu opcode");

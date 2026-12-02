@@ -63,6 +63,7 @@ static unsigned shots_submenus(struct desktop *d, int i, int kind, unsigned inde
     }
     return found;
 }
+#include "areatest_pointer_prepare_test.h"
 static void test_areatest_shots(void)
 {
     static struct desktop d;
@@ -99,6 +100,7 @@ static void test_areatest_shots(void)
     /* fx-cxrtstnw: synthetic pointer uses real hit testing, focus, capture
      * and caption dragging, including swapped physical buttons. */
     d.clients[w].resizable=1;
+    test_areatest_pointer_prepare(&d,i,w);
     d.now_ns=1000000000ull;
     assert(shots_ask(&d,i,DESK_AT_POINTER,0,1024,0,NULL,NULL)==-ERANGE);
     assert(shots_ask(&d,i,DESK_AT_POINTER,3,1,0,NULL,NULL)==-EINVAL);

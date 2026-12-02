@@ -290,6 +290,8 @@ int du_file_icon_native(const char *location, const char *base, char *out, size_
  * mtime: the subject's modification time, 0 when unknown. size 16/22/32/48. */
 const uint32_t *du_file_icon(const char *key, int64_t mtime, unsigned size);   /* flags DU_FILE_ICON_DEFAULT */
 const uint32_t *du_file_icon_flags(const char *key, int64_t mtime, unsigned size, unsigned flags);
+/* Cache-only own pixels: no queue, extraction, stat or file reads. */
+const uint32_t *du_file_icon_cached(const char *key, int64_t mtime, unsigned size);
 int du_file_icon_fallback(const char *key, char *out, size_t cap);   /* resolved default; 1 own, 0 none, -1 unknown */
 int du_file_icon_groups(const char *key);   /* cached group count; -1 pending, 0 absent/malformed; queues worker */
 int du_file_icons_start(void (*wake)(void *), void *ctx);   /* background worker; 0 or -errno */
@@ -305,6 +307,10 @@ unsigned du_file_icons_generation(void);                     /* changes when res
 int du_file_icons_cache_load(const char *path);              /* session start: entries read (or -1: cold); also names the file the worker rewrites */
 int du_file_icons_cache_save(void);                          /* write it now (in place, checksummed: fx-w32fix round 4); 0 or -1 */
 int du_file_icon_warm(const char *key, int64_t mtime, unsigned slot_mask);   /* extract on the calling non-UI thread; 1 when the entry has the sizes */
+/* Off-UI completion barrier, including work another window queued. Returns
+ * 1 complete (including a resolved default), 0 refused, -ECANCELED stopped. */
+int du_file_icon_warm_wait(const char *key, int64_t mtime, unsigned slot_mask,
+                          int (*cancelled)(void *), void *ctx);
 unsigned du_file_icons_late(unsigned *max_ms);               /* items that waited for an icon since the last call, and the longest wait */
 const uint32_t *du_file_icon_keep(const char *key, int64_t mtime, unsigned size, unsigned flags);   /* UI thread: du_file_icon_flags, or the icon last drawn for the key while a lookup cannot answer */
 void du_file_icons_snapshot(struct du_file_icon_stats *);

@@ -658,7 +658,7 @@ struct fi_entry {
 };
 static struct {
     pthread_mutex_t lock;
-    pthread_cond_t changed;
+    pthread_cond_t changed, completed;
     pthread_t thread;
     int running, stopping, async_requested;
     void (*wake)(void *); void *wake_ctx;
@@ -670,7 +670,7 @@ static struct {
     struct fi_junk { uint32_t *p; size_t bytes; uint64_t when; struct fi_junk *next; } *junk;
     char cache_path[DU_FILE_ICON_PATH]; int cache_dirty; uint64_t cache_saved_ns;
     unsigned late_items, late_max_ms;
-} C = {.lock = PTHREAD_MUTEX_INITIALIZER, .changed = PTHREAD_COND_INITIALIZER};
+} C = {.lock = PTHREAD_MUTEX_INITIALIZER, .changed = PTHREAD_COND_INITIALIZER, .completed = PTHREAD_COND_INITIALIZER};
 
 static unsigned keep_epoch;   /* bumped when the cache is emptied: remembered pixel pointers are then dead */
 static uint32_t hash_key(const char *s)
@@ -796,6 +796,7 @@ static void publish(struct fi_entry *e, unsigned want, int own, int resolved, in
         if (own && loc) { snprintf(e->loc, sizeof(e->loc), "%s", loc); e->loc_index = loc_index; }
     }
     e->have |= want; e->state = FI_DONE; e->stale = 0; e->warm = 0;
+    pthread_cond_broadcast(&C.completed);
     if (changed) { e->dirty = 1; C.cache_dirty = 1; if (notify) __atomic_add_fetch(&C.generation, 1, __ATOMIC_RELEASE); }
     if (e->missed && e->asked_ns) {
         uint64_t wait = (now - e->asked_ns) / 1000000ull;
@@ -842,7 +843,7 @@ static void *worker(void *arg)
         e->state = FI_WORKING;
         unsigned want = (e->want & ~e->have) | e->redo;
         e->redo = 0;
-        if (!want) { e->state = FI_DONE; continue; }
+        if (!want) { e->state = FI_DONE; pthread_cond_broadcast(&C.completed); continue; }
         char *key = strdup(e->key);
         pthread_mutex_unlock(&C.lock);
         uint32_t *px[DU_FILE_ICON_SLOTS] = {0};
@@ -1079,6 +1080,20 @@ const uint32_t *du_file_icon_flags(const char *key, int64_t mtime, unsigned size
     return result;
 }
 
+const uint32_t *du_file_icon_cached(const char *key, int64_t mtime, unsigned size)
+{
+    int slot=slot_of(size);
+    if (!key || slot<0 || du_mailbox_trylock(&C.lock,&C.retry)) return NULL;
+    const uint32_t *px=NULL;
+    for (unsigned k=0;k<C.count;k++) {
+        struct fi_entry *e=C.entries[k];
+        if (!e->dead && !e->stale && e->state==FI_DONE && (!mtime || e->mtime==mtime) &&
+            !strcmp(e->key,key)) { if (e->own) px=e->px[slot]; e->used=now_ns(); break; }
+    }
+    pthread_mutex_unlock(&C.lock);
+    return px;
+}
+
 const uint32_t *du_file_icon(const char *key, int64_t mtime, unsigned size)
 { return du_file_icon_flags(key, mtime, size, DU_FILE_ICON_DEFAULT); }
 
@@ -1141,7 +1156,7 @@ int du_file_icon_warm(const char *key, int64_t mtime, unsigned mask)
     }
     if (e->state != FI_DONE) { pthread_mutex_unlock(&C.lock); return 0; }
     if (mtime && e->mtime != mtime && !e->warm) { e->mtime = mtime; e->redo |= e->have; C.stats.stale++; }
-    else if (mtime && e->warm) { e->mtime = e->mtime == mtime ? e->mtime : mtime; if (e->mtime != mtime) e->redo |= e->have; }
+    else if (mtime && e->warm) { if (e->mtime != mtime) e->redo |= e->have; e->mtime = mtime; }
     if (e->stale) { e->redo |= e->have; e->stale = 0; }
     unsigned want = (mask & ~e->have) | e->redo;
     if (e->have && !e->own && e->resolved && !e->redo) want = 0;     /* a default is complete */
@@ -1160,6 +1175,36 @@ int du_file_icon_warm(const char *key, int64_t mtime, unsigned mask)
     publish(e, want, own, resolved, groups, fallback, px, 1, loc, loc_index);
     pthread_mutex_unlock(&C.lock);
     return 1;
+}
+
+/* A worker may join another resident window's extraction. Never keep an
+ * entry pointer across a wait: eviction/invalidation may replace it. The
+ * bounded wait checks navigation cancellation even when I/O is still held. */
+int du_file_icon_warm_wait(const char *key, int64_t mtime, unsigned mask,
+                          int (*cancelled)(void *), void *ctx)
+{
+    mask &= (1u<<DU_FILE_ICON_SLOTS)-1;
+    if (!key || key[0]!='/' || !mask || strlen(key)>=DU_FILE_ICON_KEY) return 0;
+    for (;;) {
+        if (cancelled && cancelled(ctx)) return -ECANCELED;
+        int ready=du_file_icon_warm(key,mtime,mask);
+        if (cancelled && cancelled(ctx)) return -ECANCELED;
+        if (ready) return 1;
+        pthread_mutex_lock(&C.lock);
+        int found=0, pending=0;
+        for (unsigned k=0;k<C.count;k++) {
+            struct fi_entry *e=C.entries[k];
+            if (!e->dead && !strcmp(e->key,key)) { found=1; pending=e->state!=FI_DONE; break; }
+        }
+        if (pending) {
+            struct timespec until; clock_gettime(CLOCK_REALTIME,&until);
+            until.tv_nsec+=10000000;
+            if (until.tv_nsec>=1000000000) { until.tv_nsec-=1000000000; until.tv_sec++; }
+            (void)pthread_cond_timedwait(&C.completed,&C.lock,&until);
+        }
+        pthread_mutex_unlock(&C.lock);
+        if (!found) return 0;
+    }
 }
 
 /* Items that waited for an icon (a lookup answered "not yet") since the last call, and the longest wait. */

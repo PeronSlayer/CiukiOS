@@ -600,11 +600,14 @@ static const uint32_t *drive_icon_of(struct files_app *a, int letter, const char
     if (letter >= 0 && letter < 26) {
         int optical = (a->media.removable_mask & (1u << letter)) && a->media.type[letter] == CIUKI_MEDIA_OPTICAL;
         int fixed = !(a->media.removable_mask & (1u << letter)) && a->media.type[letter] != CIUKI_MEDIA_FLOPPY &&
-            a->media.type[letter] != CIUKI_MEDIA_USB;
+            a->media.type[letter] != CIUKI_MEDIA_USB && a->media.type[letter] != CIUKI_MEDIA_OPTICAL;
+        if (optical && (!a->volume_spaces[letter].known ||
+            a->volume_spaces[letter].generation!=a->media.generation[letter])) return named(fallback,size);
         if (optical || fixed) {
             char root[8] = "/";
             if (letter != 2) snprintf(root, sizeof(root), "/mnt/%c", 'a' + letter);
-            const uint32_t *own = du_file_icon_flags(root, (int64_t)a->media.generation[letter] + 1, size, 0);
+            const uint32_t *own = optical ? du_file_icon_cached(root,(int64_t)a->media.generation[letter]+1,size) :
+                du_file_icon_flags(root, (int64_t)a->media.generation[letter] + 1, size, 0);
             if (own) return own;
         }
     }
@@ -1702,6 +1705,17 @@ static int fixed_label_refresh(struct files_app *a, unsigned d, uint32_t mounted
  * show it), bit 1 a drive's free space or size changed (the status bar and Computer's Details only: no
  * folder listing depends on it; any write to C: changes it, and it used to empty the folder cache, so the
  * trial's revisits were never cached). */
+/* Resident windows share discovered optical counters. This lock only copies
+ * memory; it is never held across device queries or icon extraction. A cold
+ * entry remains unknown until a media pass completes, never a navigation. */
+static pthread_mutex_t optical_cache_lock=PTHREAD_MUTEX_INITIALIZER;
+static struct {
+    struct files_space space;
+    int (*source)(unsigned,struct ciuki_media_space *);
+    void *fs_ctx;
+} optical_cache[26];
+static int icons_scan_cancelled(void *ctx) { return scan_cancelled(ctx); }
+
 static int labels_refresh(struct files_app *a, const struct files_scan *s)
 {
     int changed=0, space=0;
@@ -1721,13 +1735,25 @@ static int labels_refresh(struct files_app *a, const struct files_scan *s)
         int drive=fm_volume(a->model.path); if (drive>='A' && drive<='Z') needed|=1u<<(drive-'A');
         for (unsigned d=0;d<26;d++) if (needed&(1u<<d)) {
             if (scan_cancelled(s)) break;
-            /* Mounted fixed and ISO-volume counters are cached in the
-             * kernel. Do not mount/probe an empty drive or a USB/floppy. */
-            int mounted_optical=a->media.type[d]==CIUKI_MEDIA_OPTICAL && (a->media.removable_mask&(1u<<d));
-            if (first_listing && (d<2 || ((a->media.removable_mask&(1u<<d)) && !mounted_optical) ||
-                a->media.type[d]==CIUKI_MEDIA_FLOPPY || a->media.type[d]==CIUKI_MEDIA_USB ||
-                (a->media.type[d]==CIUKI_MEDIA_OPTICAL && !mounted_optical) || a->remote_drives[d][0])) continue;
-            if (a->volume_spaces[d].known==3 && media_unchanged_disc(a,(int)d,a->volume_spaces[d].generation)) continue;
+            int optical=a->media.type[d]==CIUKI_MEDIA_OPTICAL;
+            if (first_listing && optical) {
+                struct files_space value={0};
+                pthread_mutex_lock(&optical_cache_lock);
+                if (optical_cache[d].source==a->media_space && optical_cache[d].fs_ctx==s->source.ctx &&
+                    media_unchanged_disc(a,(int)d,optical_cache[d].space.generation)) value=optical_cache[d].space;
+                pthread_mutex_unlock(&optical_cache_lock);
+                if (value.total!=a->volume_spaces[d].total || value.free!=a->volume_spaces[d].free ||
+                    value.known!=a->volume_spaces[d].known || value.generation!=a->volume_spaces[d].generation) space=1;
+                a->volume_spaces[d]=value;
+                continue;   /* MEDIA_GET_SPACE and AutoRun can touch physical media */
+            }
+            if (first_listing && (d<2 || (a->media.removable_mask&(1u<<d)) ||
+                a->media.type[d]==CIUKI_MEDIA_FLOPPY || a->media.type[d]==CIUKI_MEDIA_USB || a->remote_drives[d][0])) continue;
+            if (a->volume_spaces[d].known==3 && media_unchanged_disc(a,(int)d,a->volume_spaces[d].generation)) {
+                char root[8]; snprintf(root,sizeof(root),"/mnt/%c",'a'+d);
+                (void)du_file_icon_warm_wait(root,(int64_t)a->media.generation[d]+1,5,icons_scan_cancelled,(void *)s);
+                continue;
+            }
             struct ciuki_media_space sp; struct files_space value={0};
             if (!a->media_space(d,&sp)) {
                 value.total=(uint64_t)sp.total_clusters*sp.cluster_bytes;
@@ -1737,13 +1763,19 @@ static int labels_refresh(struct files_app *a, const struct files_scan *s)
             }
             if (value.total!=a->volume_spaces[d].total || value.free!=a->volume_spaces[d].free || value.known!=a->volume_spaces[d].known) space=1;
             a->volume_spaces[d]=value;
-            if(first_listing && !s->target[0] && value.known) {
+            if (value.known && (optical || (first_listing && !s->target[0]))) {
                 char root[8]="/";
                 if(d!=2)snprintf(root,sizeof(root),"/mnt/%c",'a'+d);
-                /* Mounted-drive AutoRun icons share the ordinary icon cache.
-                 * Resolve on this worker before Computer publishes rows;
-                 * no unmounted or writable removable drive is probed. */
-                (void)du_file_icon_warm(root,(int64_t)a->media.generation[d]+1,(1u<<0)|(1u<<2));
+                /* Optical work belongs to discovery; fixed Computer icons
+                 * complete before publication, including another window's work. */
+                int ready=du_file_icon_warm_wait(root,(int64_t)a->media.generation[d]+1,5,icons_scan_cancelled,(void *)s);
+                if (ready<0) break;
+                if (optical) {
+                    pthread_mutex_lock(&optical_cache_lock);
+                    optical_cache[d].space=value; optical_cache[d].source=a->media_space;
+                    optical_cache[d].fs_ctx=s->source.ctx;
+                    pthread_mutex_unlock(&optical_cache_lock);
+                }
             }
         }
     }
