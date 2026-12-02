@@ -165,6 +165,7 @@ class User32Tests(unittest.TestCase):
         self.assertIn('PASS fx-cxstackrec clipboard: terminated RPC',output)
         self.assertIn('PASS fx-cxstackrec frame clip: terminated painter',output)
         self.assertIn('PASS USER production kernel queues and teardown',output)
+        self.assertIn('PASS fx-u13demoshield USER GetDC(NULL):',output)
         self.assertIn('COST fx-scperf empty PeekMessage: window slots scanned per loop',output)   # round 2: empty PeekMessage
         # fx-turncost: the empty peek's scans cut, and its per-process record (2 s windows).
         self.assertIn('COST fx-turncost empty PeekMessage: windows=29 ',output)

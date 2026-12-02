@@ -850,7 +850,8 @@ static void key_frame(void) {
  * TEXT CR, key up) goes to the focused window, at most MAX times, so each
  * dialog takes its default button. It is a separate adapter argument,
  * never part of the program's command line. */
-static uint32_t defaults_idle, defaults_max, defaults_sent, last_activity;
+#include "h1_default_schedule.h"
+static uint32_t defaults_idle, defaults_max, defaults_sent, last_activity, defaults_after;
 static void click_options(const char *text);
 /* fx-hlrun: "secret=PATH" reads up to 47 characters from a local file (the
  * owner's CD key, supplied by the test from the environment and removed
@@ -1124,6 +1125,12 @@ void h1_game_options(const char *text) {
         for (v++; *v >= '0' && *v <= '9'; v++)
             max = max * 10 + (uint32_t)(*v - '0');
     defaults_idle = idle; defaults_max = max;
+    /* Optional bounded observation from adapter startup, independent of
+     * PRESENT/file/window activity. Existing callers retain idle timing. */
+    const char *deadline = after(text, "defaultsafter=");
+    defaults_after = 0;
+    for (; deadline && *deadline >= '0' && *deadline <= '9'; deadline++)
+        defaults_after = defaults_after * 10 + (uint32_t)(*deadline - '0');
     const char *a = after(text, "answers=");
     const char *path = after(text, "secret=");
     if (path) {
@@ -1199,7 +1206,8 @@ static void default_key(void) {
     if (defaults_sent >= defaults_max || !focus_id || INBOX - (in_tail - in_head) < 6)
         return;
     uint32_t t = now_ms();
-    if (t - last_activity < defaults_idle)
+    if (!h1_default_due(t, start_ms, last_activity, defaults_idle, defaults_after,
+                        defaults_sent, defaults_max))
         return;
     int open = 0;
     for (unsigned i = 0; i < H1_WINDOWS; i++)

@@ -1342,6 +1342,24 @@ BOOL W32API w32_user_display_caps(DWORD *out) {
   out[2] = desktop_bpp(&d);
   return 1;
 }
+/* Private GDI seam: the same physical device as display_caps, followed by
+ * RGB masks. Do not extend the public three-DWORD caps output buffer. */
+BOOL W32API w32_user_display_format(DWORD *out) {
+  struct ciuki_display_info d;
+  if (!out || !display_query(&d))
+    return 0;
+  BOOL x555 = 0;
+  for (DWORD i = 0; i < d.mode_count; i++)
+    if (d.modes[i].current && d.modes[i].bpp == 16)
+      x555 = !!(d.modes[i].linear & CIUKI_DISPLAY_MODE_X1R5G5B5);
+  out[0] = d.width;
+  out[1] = d.height;
+  out[2] = desktop_bpp(&d);
+  out[3] = out[2] == 16 ? (x555 ? 0x7c00 : 0xf800) : out[2] == 32 ? 0xff0000 : 0;
+  out[4] = out[2] == 16 ? (x555 ? 0x3e0 : 0x7e0) : out[2] == 32 ? 0xff00 : 0;
+  out[5] = out[2] >= 16 ? (out[2] == 16 ? 0x1f : 0xff) : 0;
+  return 1;
+}
 /* Value-only query for gdi32 (device gamma ramps): the full-screen mode this
  * process set with ChangeDisplaySettings, if any (width, height, bpp). */
 BOOL W32API w32_user_display_mode(DWORD *out) {

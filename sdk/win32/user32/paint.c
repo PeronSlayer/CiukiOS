@@ -478,8 +478,8 @@ static HDC acquire(HWND h, DWORD flags, const struct u32_region *paint) {
   u32_gdi_ensure();
   if (!h || h == U32_DESKTOP) {
     /* f5-20B: an application has no access to the composed screen; its
-     * screen DC (GetDC(NULL), the desktop window) is a memory DC with the
-     * display's device capabilities, for measuring and compatible bitmaps.
+     * screen DC (GetDC(NULL), the desktop window) is a device DC with the
+     * display's logical bounds and format, for measuring and compatible bitmaps.
      * Drawing on it is discarded. */
     const struct u32_graphics *g = u32_graphics();
     struct u32_dc *slot = 0;
