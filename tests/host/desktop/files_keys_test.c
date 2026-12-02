@@ -614,9 +614,35 @@ static void loading_tests(void)
     puts("PASS fx-explorerkeys loading: keys for the rows typed while a folder loads apply to its rows in order (arrows, type-ahead), panes answer at once, Alt+Left waits for the folder, a failed load drops them");
 }
 
+static void stfiles_copy_to(void)
+{
+    fixtures();fake_create("/Documents/Tre/sub",FM_DIR);
+    /* FAT lookups accept this spelling while enumeration keeps Tre's case. */
+    start("/documents/tre");files_test_wait(&app);
+    strcpy(app.model.path,"/documents/tre");
+    fm_select(&app.model,(unsigned)row("Alfa.txt"),0);files_update(&app);
+    command_id(FILES_COPY_TO);assert(du_dialog_id(&ui)==D_OP_DEST);
+    struct du_widget *tree=&ui.dialog.items[2];
+    assert(!strcmp(tree->items[tree->active].text[0],"Tre"));
+    press(DU_KEY_RIGHT);pause_ms(800);
+    press(0x1f);press(KEY_U);press(KEY_B); /* sub */
+    press(DU_KEY_TAB);press(DU_KEY_TAB);press(DU_KEY_ENTER);
+    job_wait();
+    assert(fake_lookup("/Documents/Tre/sub/Alfa.txt")>=0);
+    strcpy(app.model.path,"/documents/tre");
+    fm_select(&app.model,(unsigned)row("Beta.txt"),0);files_update(&app);
+    command_id(FILES_MOVE_TO);assert(du_dialog_id(&ui)==D_OP_DEST);
+    tree=&ui.dialog.items[2];assert(!strcmp(tree->items[tree->active].text[0],"Tre"));
+    press(DU_KEY_RIGHT);pause_ms(800);press(0x1f);press(KEY_U);press(KEY_B);
+    press(DU_KEY_TAB);press(DU_KEY_TAB);press(DU_KEY_ENTER);job_wait();
+    assert(fake_lookup("/Documents/Tre/sub/Beta.txt")>=0 && fake_lookup("/Documents/Tre/Beta.txt")<0);
+    finish();puts("PASS fx-stfiles Copy To recipe selects the destination and copies bytes");
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
+    stfiles_copy_to();
     views_tests(); selection_tests(); typeahead_tests(); commands_tests(); tree_tests(); menus_tests(); menu_sweep_tests(); namespace_tests(); loading_tests();
     return 0;
 }

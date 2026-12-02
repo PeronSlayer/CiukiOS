@@ -1765,7 +1765,9 @@ void dosvm_shell_state(struct dosvm *v, unsigned state, unsigned batch)
 static void launch_input_wait(struct dosvm *v)
 {
     if (!v->launch_enter_consumed || v->launch_ready) return;
-    if (!v->shell.aware) { v->launch_failed = true; return; }
+    /* An EXEC child waiting before its first draw is already running.
+     * Only a wait at the silent shell itself can mean unknown command. */
+    if (!v->shell.aware && shell_level(v)) { v->launch_failed = true; return; }
     if (shell_level(v) && v->shell.prompt) return;
     if (!v->launch_armed || v->launch_failed) return;
     v->launch_ready = true;

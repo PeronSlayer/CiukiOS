@@ -1949,7 +1949,7 @@ int at_ui_parse(const char *steps, struct at_ui_step *out, unsigned cap, char *e
             peers++;
             break;
         case AT_UI_WATCH:
-            if(*watching || (strcmp(operand,"help") && strcmp(operand,"files")) || (!strcmp(operand,"files") && !scope)) UI_FAIL("step %u: bad watch",k);
+            if(*watching || (strcmp(operand,"help") && strcmp(operand,"files") && strcmp(operand,"control")) || (!strcmp(operand,"files") && !scope)) UI_FAIL("step %u: bad watch",k);
             strcpy(watching,operand);
             break;
         case AT_UI_ADOPT:
@@ -1958,7 +1958,7 @@ int at_ui_parse(const char *steps, struct at_ui_step *out, unsigned cap, char *e
             break;
         case AT_UI_USE:
             if(!number_of(operand,3,&st->number) || st->number>=peers || dialog) UI_FAIL("step %u: unknown peer",k);
-            remembered=0;view_saved=0;
+            session=1;remembered=0;view_saved=0;
             break;
         case AT_UI_SELECTED:
             if(!number_of(operand,10000,&st->number)) UI_FAIL("step %u: selected needs count",k);

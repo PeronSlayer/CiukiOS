@@ -129,6 +129,14 @@ def build_and_run(*args):
     with tempfile.TemporaryDirectory(prefix="files-explorerperf-", dir=parent) as temp:
         folder = Path(temp)
         documents = folder / "c/Documents"; documents.mkdir(parents=True)
+        # A solid 32-bpp ICO is an independent first-frame witness for both
+        # mounted drives' AutoRun icons (scaled to 16 and 32 by production).
+        bitmap = struct.pack('<IiiHHIIiiII',40,32,64,1,32,0,4096,0,0,0,0)
+        bitmap += struct.pack('<I',0xff1795c1)*1024 + bytes(128)
+        ico = struct.pack('<HHH',0,1,1) + struct.pack('<BBBBHHII',32,32,0,0,1,32,len(bitmap),22) + bitmap
+        for drive in (folder/'c',folder/'c/mnt/d'):
+            drive.mkdir(parents=True,exist_ok=True)
+            (drive/'drive.ico').write_bytes(ico)
         members = owner_archive(documents / "RetroRobaCiuki.zip")
         assert members == 3997 and (documents / "RetroRobaCiuki.zip").stat().st_size == OWNER_SIZE
         zip64_archive(documents / "zip64.zip"); flat_archive(documents / "flat4000.zip")

@@ -48,6 +48,7 @@ extern int rc_recovery_capture(unsigned) __attribute__((weak));
 extern int rc_recovery_status(struct rc_recovery *) __attribute__((weak));
 #include "people.h"
 #include "zip.h"
+#include "zip_command.h"
 #include "l10n.h"
 #include "../libdeskui/completion.h"   /* fx-filesresident: the resident process's icon wake */
 
@@ -954,8 +955,13 @@ int main(int argc, char **argv)
 {
     (void)setlocale(LC_ALL, ""); /* G24: opt into the user's regional formats. */
     /* Installer staging can extract before a desktop channel exists. */
-    if (argc==4 && !strcmp(argv[1],"--extract-zip")) {
-        int error=files_zip_extract(fm_native_vfs(),argv[2],argv[3]);
+    /* A desktop launch supplies its channel before the command's words.
+     * The extraction consumer remains headless and never opens that channel. */
+    const char *archive=NULL,*destination=NULL;
+    int extraction=files_zip_command(argc,argv,&archive,&destination);
+    if(extraction<0)return 2;
+    if (extraction) {
+        int error=files_zip_extract(fm_native_vfs(),archive,destination);
         fprintf(stderr,"[files] extract-zip result=%d\n",error);
         if (error) fprintf(stderr,"%s: %s\n",_("ZIP extraction failed"),strerror(-error));
         return error ? 1 : 0;

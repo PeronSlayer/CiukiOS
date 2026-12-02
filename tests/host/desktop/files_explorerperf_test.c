@@ -281,7 +281,8 @@ static void fixtures(void)
 {
     make_dir("/Documents"); make_dir("/Games"); make_dir("/Games/DUKE3D"); make_dir("/Program Files"); make_dir("/Windows");
     make_dir("/tmp"); make_dir("/mnt"); make_dir("/mnt/d"); make_dir("/mnt/e"); make_dir("/Documents/Photos");
-    make_file("/mnt/d/AUTORUN.INF", "[autorun]\r\nopen=SETUP.EXE\r\nlabel=Retro Games CD\r\n"); make_file("/mnt/d/SETUP.EXE", "MZ");
+    make_file("/AUTORUN.INF", "[autorun]\r\nicon=drive.ico\r\n");
+    make_file("/mnt/d/AUTORUN.INF", "[autorun]\r\nopen=SETUP.EXE\r\nlabel=Retro Games CD\r\nicon=drive.ico\r\n"); make_file("/mnt/d/SETUP.EXE", "MZ");
     make_file("/mnt/e/notes.txt", "usb");
     for (unsigned i = 0; i < 18; i++) { char p[64]; snprintf(p, sizeof(p), "/Games/DUKE3D/DUKE%02u.%s", i, i % 3 ? "DAT" : "EXE"); make_file(p, "MZ duke"); }
     for (unsigned i = 0; i < 200; i++) { char p[64]; snprintf(p, sizeof(p), "/Documents/Photos/IMG_%04u.JPG", i); make_file(p, "\xff\xd8\xff photo"); }
@@ -915,8 +916,8 @@ int main(int argc, char **argv)
     app.media_read = twin_media_read; app.media_space = twin_media_space; app.volume_label = twin_volume_label;
     app.media_label_key = twin_label_key; app.media_autoplay = twin_autoplay;
 
-    /* 1. My Computer, the window's first listing (the trial: 338,000 us for 6 rows): the drives' rows come before the
-     * slow details (free space), which the media scan that follows fills. */
+    /* Fixed-volume details accompany Computer's first rows. Removable
+     * content/space and AutoRun stay off this path. */
     {
         pthread_mutex_lock(&io_lock); memset(&io_worker, 0, sizeof(io_worker)); memset(&io_ui, 0, sizeof(io_ui)); pthread_mutex_unlock(&io_lock);
         uint64_t cpu = clock_ns(CLOCK_THREAD_CPUTIME_ID);
@@ -952,8 +953,17 @@ int main(int argc, char **argv)
                r.name, r.first_us / 1000.0, (ui_us(&start) + io_t23_us(&io) + worker_ns / 1000.0 * factor) / 1000.0, r.rows, io_t23_us(&io) / 1000.0, r.worker_cpu_us / 1000.0, io.lists, io.entries, io.stats, io.opens,
                (unsigned long long)(io.read_bytes / 1024), io.writes, io.syncs, io.ioctls, io.autorun, space_first);
         check(find("C:") >= 0 && find("D:") >= 0 && find("E:") >= 0 && find("A:") >= 0, "My Computer lists the fixed, CD-ROM, USB and floppy drives");
-        check(space_first == 0, "My Computer's first rows wait for no free-space query (SHCOLSTATE_SLOW: filled in the background)");
-        check(!io.autorun, "My Computer's first rows read no AUTORUN.INF (the CD's label and AutoPlay come in the background)");
+        check(space_first == 2 && app.volume_spaces[2].known && app.volume_spaces[3].known && !app.volume_spaces[4].known,
+              "Computer's first rows include cached fixed/ISO space, with USB and floppy probes deferred");
+        int fixed=find("C:");
+        check(fixed>=0 && app.model.entries[fixed].volume_known && app.model.entries[fixed].volume_total==536870912ull,
+              "fixed capacity and free space are formatted in the first Computer listing");
+        int disc=find("D:");
+        check(fixed>=0 && disc>=0 && app.rows[fixed].icon16 && app.rows[fixed].icon32 && app.rows[disc].icon16 && app.rows[disc].icon32 &&
+              app.rows[fixed].icon16[0]==0xff1795c1 && app.rows[fixed].icon32[0]==0xff1795c1 &&
+              app.rows[disc].icon16[0]==0xff1795c1 && app.rows[disc].icon32[0]==0xff1795c1,
+              "fixed and mounted optical AutoRun icons are ready in both sizes in the first Computer frame");
+        check(!io.autorun, "Computer defers the CD label/AutoPlay callback while warming only its drive icon");
         target(&r, 100000.0, "My Computer <= 100 ms");
         settle();
         check(app.volume_spaces[2].known && app.volume_spaces[4].known, "the media scan after the rows filled the free space of C: and E:");

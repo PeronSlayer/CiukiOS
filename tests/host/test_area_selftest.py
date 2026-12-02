@@ -556,7 +556,8 @@ class UiSessions(unittest.TestCase):
                     dos_fixture = program == "dosbox" and argument in {
                         "--areatest --waited --executable D:\\System\\AreaTest\\" + name + ".COM --arguments x --directory D:\\"
                         for name in ("AREAIN", "AREALFN", "AREAIDLE")}
-                    self.assertTrue(argument in ("", "/") or argument.startswith("%S") or fixture or dos_fixture or (program=="netsurf" and argument.startswith("file://%S/")) or (program=="control" and argument in ("--panel=network","--panel=power","--panel=display")) or (program=="dosbox" and argument=="--areatest --pif %S/probe.pif --properties"), f"{c.id}: {operand}")
+                    zip_fixture = program == "files" and argument == "zip:%S/stage.zip|"
+                    self.assertTrue(argument in ("", "/") or argument.startswith("%S") or fixture or dos_fixture or zip_fixture or (program=="netsurf" and argument.startswith("file://%S/")) or (program=="control" and argument in ("--panel=network","--panel=power","--panel=display")) or (program=="dosbox" and argument=="--areatest --pif %S/probe.pif --properties"), f"{c.id}: {operand}")
                 if verb == "keys" and "ctrl+z" in operand.split():
                     self.assertEqual(operand, "ctrl+z", c.id)   # alone, right after the operation it undoes
             deletes = any(v == "keys" and o in ("del", "shift+del") for v, o in steps)

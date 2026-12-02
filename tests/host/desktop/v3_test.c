@@ -190,6 +190,32 @@ static void cleanup(void)
     free(d.sh.autoplay.workspace); d.sh.autoplay.workspace=NULL; /* desk_shell_enable allocates it for the process lifetime */
     assert(!fake_live());
 }
+static void stfiles_first_paints(void)
+{
+    setup();d.now_ns=1000000000ull;
+    int root=peer(10,42);
+    d.clients[root].awaiting_frame=1;d.clients[root].launched_ns=d.now_ns;
+    int first=create_state(root,20,1,1,DESK_V3_OVERLAPPED,0,2);
+    struct ciuki_message m;msg(&m,DESK_DAMAGE,16,1,1);
+    desk_put32(m.data+24,32);desk_put32(m.data+28,32);
+    d.now_ns+=1000000ull;assert(!desk_v3_receive(&d,root,&m));
+    assert(d.clients[first].damage_ns && !d.clients[root].awaiting_frame);
+    int next=create(root,21,2,1,DESK_V3_OVERLAPPED,0);
+    assert(!d.clients[next].damage_ns);
+    msg(&m,DESK_DAMAGE,16,2,1);desk_put32(m.data+24,32);desk_put32(m.data+28,32);
+    d.now_ns+=1000000ull;assert(!desk_v3_receive(&d,root,&m));
+    assert(d.clients[next].launched_ns && d.clients[next].damage_ns>=d.clients[next].launched_ns);
+    assert(d.clients[next].damages==1);
+    /* The self-test's Switch To is ordinary activation: it can bring its
+     * window above AutoPlay without dismissing or clicking that prompt. */
+    int prompt=desk_internal_notice(&d,DESK_INTERNAL_AUTOPLAY);assert(prompt>=0);
+    d.clients[prompt].frame=d.clients[next].frame;desk_focus(&d,prompt);
+    struct desk_box point=desk_content(&d.clients[next]);
+    assert(desk_hit(&d,point.x+10,point.y+10)==prompt);
+    assert(!desk_task_switch(&d,d.clients[next].window_id));
+    assert(desk_hit(&d,point.x+10,point.y+10)==next && d.clients[prompt].window);
+    cleanup();puts("PASS fx-stfiles every V3 window records its actual first paint after launch feedback is consumed");
+}
 static void mouse_ballistics(void)
 {
     setup(); int root=peer(10,42); struct ciuki_message m;
@@ -5636,6 +5662,7 @@ int main(int argc,char **argv)
     gaps_access();
     t23logs_access_listeners();
     setvbuf(stdout,NULL,_IONBF,0);
+    if(argc==2 && !strcmp(argv[1],"--stfiles-only")){stfiles_first_paints();return 0;}
     lease_event_native8();
     if(argc==2 && !strcmp(argv[1],"--hlmode-only")){input_and_lease();return 0;}
     if(argc==2 && !strcmp(argv[1],"--gl-present-only")){gl_completion();return 0;}
