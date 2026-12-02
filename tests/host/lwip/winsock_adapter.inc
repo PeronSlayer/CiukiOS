@@ -10,7 +10,7 @@ int32_t ws_native_model(uint32_t op,uintptr_t a,uintptr_t b,uintptr_t c,uintptr_
         *t=(struct ciuki_timespec){.tv_sec=(int64_t)(now/1000),.tv_nsec=(int)(now%1000)*1000000};return 0;
     }
     if(op==CIUKI_SYS_SOCKET)return net_socket_create(&client,(int)a,(int)b,(int)c);
-    if(op==CIUKI_SYS_CLOSE) { sys_prot_t f=sys_arch_protect();int r=file_close(&client,(int)a);sys_arch_unprotect(f);return r; }
+    if(op==CIUKI_SYS_CLOSE)return file_close_mode(&client,(int)a,(unsigned)b);
     if(op==CIUKI_SYS_OPEN)return -ENOENT;
     if(op==CIUKI_SYS_FCNTL) {
         sys_prot_t f=sys_arch_protect();struct proc_object *o=file_fd_object(&client,(int)a);int r=-EBADF;
@@ -53,6 +53,11 @@ int32_t ws_native_model(uint32_t op,uintptr_t a,uintptr_t b,uintptr_t c,uintptr_
         struct ciuki_resolve_query *q=(void *)a;
         return net_resolve_query(&client,q,q->action==CIUKI_RESOLVE_START?ws_test_pointer(q->name):NULL);
     }
-    if(op==CIUKI_SYS_NET_INFO) { struct ciuki_net_control *q=(void *)b;q->count=0;return 0; }
+    if(op==CIUKI_SYS_NET_INFO) {
+        struct ciuki_net_control *q=(void *)b;
+        int r=net_stack_config(q->index,CIUKI_NETCTL_GET,q);
+        if(!r)q->count=1;
+        return r;
+    }
     CHECK(false);return -ENOSYS;
 }

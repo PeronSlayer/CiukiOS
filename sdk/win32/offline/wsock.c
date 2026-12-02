@@ -213,7 +213,7 @@ uintptr_t W32API socket(int family,int type,int protocol) {
     int fd=create_native(family,type,protocol);
     return fd<0 ? (uintptr_t)result(fd) : adopt(fd,type,family);
 }
-static __attribute__((noinline)) int close_finish(uintptr_t socket_,int fd,int r,int restore) {
+static __attribute__((noinline)) int close_finish(uintptr_t socket_,int fd,int r,int restore,unsigned mode) {
     lock();int cancelled=leases[fd].cancelled || leases[fd].generation!=generation;
     /* Thread-local hook cancellation leaves an uncommitted close available
      * for retry. Process cleanup invalidates the generation/handle instead. */
@@ -230,7 +230,7 @@ static __attribute__((noinline)) int close_finish(uintptr_t socket_,int fd,int r
                 .name=SO_LINGER,.value=WP(&abortive),.length=sizeof(abortive)};
             (void)native(CIUKI_SYS_SOCKOPT,(uintptr_t)&q,0,0,0);
         }
-        int closed=native(CIUKI_SYS_CLOSE,(uintptr_t)fd,0,0,0);if(!r)r=closed;
+        int closed=native(CIUKI_SYS_CLOSE,(uintptr_t)fd,mode,0,0);if(!r)r=closed;
     }
     leases[fd].used=0;unlock();return result(cancelled?-EINTR:r);
 }
@@ -254,17 +254,17 @@ int W32API closesocket(uintptr_t socket_) {
                 unsigned pending=0;bytes=4;q.name=SO_TX_BYTES;q.value=WP(&pending);
                 int r=native(CIUKI_SYS_SOCKOPT,(uintptr_t)&q,0,0,0);
                 if(r<0 || !pending)break;
-                if(leases[fd].nonblocking)return close_finish(socket_,fd,-EAGAIN,1);
+                if(leases[fd].nonblocking)return close_finish(socket_,fd,-EAGAIN,1,0);
                 r=sync_pause(fd,deadline);
                 if(r==-ETIMEDOUT) {
                     linger.seconds=0;q.name=SO_LINGER;q.value=WP(&linger);q.operation=1;q.length=sizeof(linger);
                     (void)native(CIUKI_SYS_SOCKOPT,(uintptr_t)&q,0,0,0);break;
                 }
-                if(r)return close_finish(socket_,fd,r,1);
+                if(r)return close_finish(socket_,fd,r,1,0);
             }
         }
     }
-    return close_finish(socket_,fd,0,0);
+    return close_finish(socket_,fd,0,0,ipv4 && type==SOCK_DGRAM ? CIUKI_CLOSE_WAIT_UDP : 0);
 }
 static int family_of(uintptr_t s) {
     int family=AF_INET; lock();
@@ -274,8 +274,13 @@ static int family_of(uintptr_t s) {
 static int address_in(void *out,const void *address,int length,int family) {
     int need=family==AF_IPX?14:16;
     if(!address)return -EFAULT;
-    if(length<need || (family!=AF_IPX && length!=16))return -EINVAL;
-    w32_fill(out,0,16);w32_copy(out,address,(uint32_t)need);return 0;
+    if(length<need)return -EFAULT;
+    /* fx-q3net: Winsock's IPv4 sin_zero is padding, while the native ABI
+     * requires zero reserved bytes. Quake III's default-interface bind and
+     * SOCKS connect initialize only family/port/address. Convert those fields
+     * into a zeroed carrier; IPX has 14 meaningful bytes. Larger application
+     * buffers are allowed, but never copied past the family's address. */
+    w32_fill(out,0,16);w32_copy(out,address,family==AF_IPX?14:8);return 0;
 }
 static int addressed(uint32_t op,uintptr_t socket_,const void *address,int length) {
     int fd=acquire(socket_,0); if(fd<0) return -1;
@@ -333,13 +338,17 @@ static int transfer_ex(uintptr_t s,void *data,int64_t n,int flags,void *address,
     if(n<0) r=-EINVAL;
     else if(flags&~(sending?1:3)) r=-EOPNOTSUPP; /* MSG_OOB, MSG_PEEK */
     else if((n && !data)||(!address && length)||(address && !length)) r=-EFAULT;
-    else if(address && sending && (length<need || (!ipx && length!=16))) r=-EINVAL;
+    else if(address && sending && length<need) r=-EFAULT;
     else if(address && !sending && *(int *)length<need) r=-EFAULT;
     else if(sending && type!=SOCK_STREAM && (unsigned)n>CIUKI_SOCKET_IO_MAX) r=-EMSGSIZE;
     else {
-        if(ipx && address) {
-            if(sending) { w32_fill(&carrier,0,16);w32_copy(&carrier,address,14);length=16; }
-            else length=(intptr_t)&capacity;
+        if(address && sending) {
+            /* The same application/native conversion as bind and connect. */
+            r=address_in(&carrier,address,(int)length,ipx?AF_IPX:AF_INET);
+            if(r)return result(finish(fd,r));
+            address=&carrier;length=16;
+        } else if(ipx && address) {
+            length=(intptr_t)&capacity;
             address=&carrier;
         }
         /* fx-cxwssend: blocking streams consume the complete buffer with one

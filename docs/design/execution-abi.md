@@ -1133,7 +1133,7 @@ exactly; process exit MUST use call 0 and MUST NOT receive a duplicate number.
 | 32 | `pread(B=fd,C=buffer*,D=bytes,S=off_lo,I=off_hi)` | Positioned read; description offset unchanged. | I | EBADF, EFAULT, EINVAL, EISDIR, EIO, ESPIPE, EINTR, ENOMEM |
 | 33 | `pwrite(B=fd,C=buffer*,D=bytes,S=off_lo,I=off_hi)` | Positioned write; ignores append status, offset unchanged. | D | EBADF, EFAULT, EINVAL, EISDIR, EIO, ESPIPE, EINTR, EFBIG, ENOSPC, EROFS, ENOMEM |
 | 34 | `lseek64(B=fd,C=off_lo,D=off_hi,S=whence,I=result*)` | 0 with resulting i64 offset; no file allocation. | N | EBADF, EFAULT, EINVAL, ESPIPE, EOVERFLOW |
-| 35 | `close(B=fd)` | 0; closes files and all object descriptors; fd released even on EIO; caught signals deferred throughout. | D | EBADF, EIO |
+| 35 | `close(B=fd,C=mode)` | 0; mode 0 keeps native deferred close; `CIUKI_CLOSE_WAIT_UDP` waits for final IPv4 UDP endpoint deletion (other descriptor references retain it); files and other objects close normally. fd released even on EIO; caught signals deferred throughout. | D | EBADF, EIO, EINVAL (unknown mode) |
 | 36 | `fstat(B=fd,C=stat*)` | 0; coherent regular/directory/stream metadata. | D | EBADF, EFAULT, EIO, ENOMEM, EINTR, EOPNOTSUPP |
 | 37 | `stat(B=path*,C=stat*)` | 0; path lookup and same metadata layout. | D | PATH, EINTR |
 | 38 | `getdents(B=fd,C=records*,D=bytes)` | Bytes of complete dirent records; 0 at end. | I | EBADF, EFAULT, EINVAL, ENOTDIR, EIO, ENOMEM, EINTR |

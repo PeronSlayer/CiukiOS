@@ -360,8 +360,8 @@ int ws_test_failure_records(void)
     struct ciuki_sockaddr_in a={.family=AF_INET,.port=ws_htons(34142)};ULONG on=1;char byte;
     if(ioctlsocket(s,(int)0x8004667eu,&on) || ws_bind(s,&a,16))return 2;
     if(ws_recv(s,&byte,1,0)!=-1 || WSAGetLastError()!=10035 || diagnostics_sent)return 3;
-    if(ws_bind(s,&a,8)!=-1 || WSAGetLastError()!=10022 || diagnostics_sent!=1 ||
-        strcmp(diagnostic_text,"winsock check=addressed:10022 module=wsock32.dll"))return 4;
+    if(ws_bind(s,&a,8)!=-1 || WSAGetLastError()!=10014 || diagnostics_sent!=1 ||
+        strcmp(diagnostic_text,"winsock check=addressed:10014 module=wsock32.dll"))return 4;
     for(unsigned i=0;i<70;i++)(void)ws_bind(s,&a,8);
     if(diagnostics_sent!=65)return 5;
     if(closesocket(s))return 6;

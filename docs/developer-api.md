@@ -841,6 +841,13 @@ fx-ota: an update built for another installed version
 #define CIUKI_PATH_MAX 1040
 #define CIUKI_NAME_MAX 765
 #define CIUKI_ARG_MAX 65536
+```
+
+CLOSE ECX mode: wait for final IPv4 UDP endpoint deletion. Zero keeps
+native deferred close; other descriptor references retain the endpoint.
+
+```c
+#define CIUKI_CLOSE_WAIT_UDP 1u
 #define CIUKI_OPEN_MAX 128
 #define CIUKI_PROCESS_MAX 64
 #define CIUKI_THREAD_MAX 256
