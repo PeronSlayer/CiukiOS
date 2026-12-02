@@ -6242,6 +6242,9 @@ static int present_move(struct desktop *d, int moving, int engine_copy, int scro
  * composes what is left, copies `next` into the RAM frame and presents the
  * box in one frame: the window appears complete, at once. */
 #define DESK_HOLD_SLICE_PX 32768u
+/* Check elapsed time between small CPU/transfer bands. At 1024 columns
+ * four rows are about 0.53 ms at the conservative 130 ns staging rate. */
+#define DESK_HOLD_BAND_ROWS 4
 /* A close or minimise: the bands start over the window, which goes after
  * this many refreshes (what lies behind it composed in as many slices,
  * each within one refresh on the T23 profile: 43 ns a composed pixel). */
@@ -6322,7 +6325,7 @@ static uint64_t hold_fit(const struct desktop *d)
 int desk_hold_pending(const struct desktop *d)
 {
     const struct desk_hold *h=&d->animation.hold;
-    return h->active && h->todo.count && d->time_ns;
+    return h->active && (h->todo.count || h->upload.count) && d->time_ns;
 }
 static void damage_cut(struct desktop *d, struct desk_damage *damage, struct desk_box cut)
 {
@@ -6354,6 +6357,7 @@ void desk_hold_drop(struct desktop *d)
     h->live=(struct desk_box){0,0,0,0}; h->sprite=0; h->ring=0; h->rows_commit=0; h->partial=0; h->changed.count=0;
     h->gpu_cover=(struct desk_box){0,0,0,0}; h->gpu_shown.count=h->gpu_changed.count=0; h->gpu_armed=0;   /* fx-anim3d round 2 */
     h->cpu_cover=0; h->prefill=0;   /* fx-animsmooth */
+    h->upload.count=0; h->stage_deadline_ns=0;
     adopted_client=-1;   /* fx-anim3d round 3 */
     if (ring_early_valid) { pixman_region32_fini(&ring_early); ring_early_valid=0; }
     if (hold_owner==d) hold_owner=NULL;
@@ -6381,8 +6385,24 @@ static void hold_upload(struct desktop *d, struct desk_box part)
     for (int y=part.y;y<part.y+part.h;y++) {
         int due=0;
         for (unsigned i=0;i<h->todo.count && !due;i++) due=y>=h->todo.boxes[i].y && y<h->todo.boxes[i].y+h->todo.boxes[i].h;
+        for (unsigned i=0;i<h->upload.count && !due;i++) due=y>=h->upload.boxes[i].y && y<h->upload.boxes[i].y+h->upload.boxes[i].h;
         h->clean[y-h->box.y]=(uint8_t)!due;
     }
+}
+/* A capped opening image is already in next. Transfer its cache rows in
+ * spare frame time instead of uploading the whole image before frame one.
+ * A row is publishable only after both composition and transfer are done. */
+static void hold_upload_pending(struct desktop *d, int bounded)
+{
+    struct desk_hold *h=&d->animation.hold;
+    while (h->upload.count && h->vram_slot) {
+        if (bounded && d->time_ns && h->stage_deadline_ns && time_now(d)>=h->stage_deadline_ns) break;
+        struct desk_box b=h->upload.boxes[0];
+        if (bounded && b.h>DESK_HOLD_BAND_ROWS) b.h=DESK_HOLD_BAND_ROWS;
+        damage_cut(d,&h->upload,b);
+        hold_upload(d,b);
+    }
+    if (!h->vram_slot) h->upload.count=0;
 }
 /* The off-screen rows the hold may use: its box's top rows, as many as the
  * manager can place (the locked wallpaper takes a screen of rows; window
@@ -6428,26 +6448,35 @@ static uint64_t hold_stage(struct desktop *d, uint64_t budget)
     uint32_t *ram=d->pixels; uint64_t done=0;
     render_cache_prepare(d);
     d->pixels=h->next; hold_staging=1;
+    int bounded=budget!=UINT64_MAX && d->time_ns;
     while (budget && h->todo.count) {
+        if (bounded && h->stage_deadline_ns && time_now(d)>=h->stage_deadline_ns) break;
         unsigned top=0;   /* top first */
         for (unsigned i=1;i<h->todo.count;i++) if (h->todo.boxes[i].y<h->todo.boxes[top].y) top=i;
         struct desk_box b=h->todo.boxes[top];
         uint64_t area=(uint64_t)b.w*(uint64_t)b.h;
         if (b.w<=0 || b.h<=0) { h->todo.boxes[top]=h->todo.boxes[--h->todo.count]; continue; }
-        if (area<=budget) {
+        if (area<=budget && (!bounded || b.h<=DESK_HOLD_BAND_ROWS)) {
             scene_body(d,b); done+=area; budget-=area;
+            d->frame_stats.scene_px+=area;
             h->todo.boxes[top]=h->todo.boxes[--h->todo.count];
             hold_staging=0; d->pixels=ram; hold_upload(d,b); d->pixels=h->next; hold_staging=1;
             continue;
         }
         int rows=(int)(budget/(uint64_t)b.w); if (rows<1) rows=1;
+        if (bounded && rows>DESK_HOLD_BAND_ROWS) rows=DESK_HOLD_BAND_ROWS;
+        if (rows>b.h) rows=b.h;
         struct desk_box part={b.x,b.y,b.w,rows};
         scene_body(d,part); done+=(uint64_t)b.w*(uint64_t)rows;
-        h->todo.boxes[top].y+=rows; h->todo.boxes[top].h-=rows; budget=0;
+        uint64_t pixels=(uint64_t)b.w*(uint64_t)rows;
+        d->frame_stats.scene_px+=pixels;
+        h->todo.boxes[top].y+=rows; h->todo.boxes[top].h-=rows;
+        if (!h->todo.boxes[top].h) h->todo.boxes[top]=h->todo.boxes[--h->todo.count];
+        budget=budget>pixels ? budget-pixels : 0;
         hold_staging=0; d->pixels=ram; hold_upload(d,part); d->pixels=h->next; hold_staging=1;
     }
     hold_staging=0; d->pixels=ram;
-    h->staged_px+=done; d->frame_stats.scene_px+=done;
+    h->staged_px+=done;
     return done;
 }
 /* fx-deskopen: the frozen image is the scene the screen shows, without
@@ -6592,14 +6621,18 @@ int desk_hold_gpu_cover(struct desktop *d, int client, struct desk_box frame)
  * presented then (its off-screen rows by engine copies, section 9); but its
  * `next` takes the window from the image here as well, instead of composing
  * it in slices (trial upd12p: Files opened at cap 629-631 and waited 164-194
- * ms at its end for them, extend_ms). With off-screen rows, the image's
- * part goes there in the click's turn (write-combined copies), so the
- * commit's rows are clean as soon as the rest of their row is staged. */
+ * ms at its end for them, extend_ms). With off-screen rows, queue the
+ * image's transfers for spare frame time; a commit row becomes clean only
+ * after its image transfer and the rest of its composition both finish. */
 int desk_hold_prefill(struct desktop *d, int client)
 {
     struct desk_hold *h=&d->animation.hold;
     if (h->gpu_cover.w>0 || h->partial || !hold_take_image(d,client,d->clients[client].frame,1,&h->gpu_shown)) return 0;
-    for (unsigned k=0;k<h->gpu_shown.count && h->vram_slot;k++) hold_upload(d,h->gpu_shown.boxes[k]);
+    for (unsigned k=0;k<h->gpu_shown.count && h->vram_slot;k++) {
+        struct desk_box rows=h->box, part;
+        rows.h=(int)d->vram[h->vram_slot].height;
+        if (desk_intersect(rows,h->gpu_shown.boxes[k],&part)) desk_damage_add(&h->upload,part,d->width,d->height);
+    }
     /* until the hold's first frame reconciled the scene, damage over that
      * part is the window's appearance itself (hold_note) */
     h->prefill=1; h->gpu_armed=0; h->cover_style=frame_style_key(d,client);
@@ -6851,6 +6884,7 @@ static void sprite_stage_after(struct desktop *d, uint64_t frame_begin)
     if (!h->active || !h->sprite || !h->next || !h->todo.count || !d->time_ns) return;
     uint64_t t0=time_now(d), end=frame_begin+DESK_HOLD_FRAME_NS;
     if (t0>=end) return;
+    h->stage_deadline_ns=end;
     uint64_t fit=(end-t0)*1000ull/sprite_stage_rate(h), done=0;
     struct desk_box nb; int na;
     struct desktop *owner=hold_owner; hold_owner=NULL;
@@ -6935,6 +6969,7 @@ static void hold_commit(struct desktop *d)
         pixman_region32_fini(&shown); pixman_region32_fini(&r);
     } else desk_anim3d_ram_changed(d,h->box);   /* fx-anim3d round 3 */
     hold_stage(d,UINT64_MAX);
+    hold_upload_pending(d,0);
     /* fx-deskopen round 2: only the frozen pieces; a released part is the
      * live scene already (composed and presented with the frames). */
     struct desk_box frozen[4];
@@ -7065,6 +7100,7 @@ static void hold_commit_sprite(struct desktop *d)
     struct desk_hold *h=&d->animation.hold;
     desk_anim3d_ram_changed(d,h->box);   /* fx-anim3d round 3 */
     hold_stage(d,UINT64_MAX);
+    hold_upload_pending(d,0);
     struct desk_box frozen[4], last=d->animation.sprite.shown;
     unsigned nf=hold_frozen(h,h->box,frozen);
     for (unsigned k=0;k<nf;k++) {
@@ -7136,6 +7172,7 @@ static int hold_extend(struct desktop *d)
     if (h->vram_slot>0 && h->vram_slot<DESK_VRAM_ENTRIES && d->vram[h->vram_slot].kind==DESK_VRAM_HOLD) vram_free(&d->vram[h->vram_slot]);
     free(h->under); anim_buffer_put(h->next,h->next_bytes); free(h->clean);
     h->under=under; h->next=next; h->next_bytes=next_bytes; h->clean=NULL; h->vram_slot=0; h->box=box;
+    h->upload.count=0;   /* the old snapshot buffer and cache were replaced */
     h->todo.count=1; h->todo.boxes[0]=box;   /* the band rows already noted stay due */
     hold_vram(d);
     d->animation.to=d->clients[i].frame;
@@ -7223,19 +7260,27 @@ static uint64_t stage_region(struct desktop *d, pixman_region32_t *want, uint64_
     int n; const pixman_box32_t *r=pixman_region32_rectangles(&due,&n);
     uint32_t *ram=d->pixels; uint64_t done=0;
     render_cache_prepare(d);
+    int bounded=budget!=UINT64_MAX && d->time_ns;
     for (int k=0;k<n && budget;k++) {
         struct desk_box b=box_region(r[k]);
-        uint64_t area=(uint64_t)b.w*(uint64_t)b.h;
-        if (area>budget) { int rows=(int)(budget/(uint64_t)b.w); if (rows<1) rows=1; b.h=rows; area=(uint64_t)b.w*(uint64_t)b.h; }
-        d->pixels=h->next; hold_staging=1;
-        scene_body(d,b);
-        hold_staging=0; d->pixels=ram;
-        damage_cut(d,&h->todo,b);
-        if (h->ring) hold_upload(d,b);   /* fx-animfluid round 4: shown from video memory (present_ring) */
-        done+=area; budget=budget>area ? budget-area : 0;
+        while (b.h>0 && budget) {
+            if (bounded && h->stage_deadline_ns && time_now(d)>=h->stage_deadline_ns) { budget=0; break; }
+            struct desk_box part=b;
+            if (bounded && part.h>DESK_HOLD_BAND_ROWS) part.h=DESK_HOLD_BAND_ROWS;
+            uint64_t area=(uint64_t)part.w*(uint64_t)part.h;
+            if (area>budget) { int rows=(int)(budget/(uint64_t)part.w); if (rows<1) rows=1; part.h=rows; area=(uint64_t)part.w*(uint64_t)part.h; }
+            d->pixels=h->next; hold_staging=1;
+            scene_body(d,part);
+            d->frame_stats.scene_px+=area;
+            hold_staging=0; d->pixels=ram;
+            damage_cut(d,&h->todo,part);
+            if (h->ring) hold_upload(d,part);   /* fx-animfluid round 4: shown from video memory (present_ring) */
+            done+=area; budget=budget>area ? budget-area : 0;
+            b.y+=part.h; b.h-=part.h;
+        }
     }
     pixman_region32_fini(&due);
-    h->staged_px+=done; d->frame_stats.scene_px+=done;
+    h->staged_px+=done;
     return done;
 }
 static void sprite_need(struct desktop *d, pixman_region32_t *need)
@@ -7331,6 +7376,7 @@ static void sprite_hold_frame(struct desktop *d, uint64_t released)
     struct desk_hold *h=&d->animation.hold;
 
     uint64_t t0=time_now(d), fit=sprite_fit(d), done=0;
+    h->stage_deadline_ns=t0+fit*sprite_stage_rate(h)/1000ull;
     /* As for every hold: the box's own damage (the window's removal, paints
      * behind it) is no present of its own (the staged scene reaches the
      * screen where the image uncovers it); the image's old and new places
@@ -7360,7 +7406,14 @@ static void sprite_hold_frame(struct desktop *d, uint64_t released)
         /* This refresh draws no image: its budget is what its other damage
          * (a taskbar button, a clock) leaves, for staging ahead. */
         uint64_t whole=sprite_fit(d);
-        if (whole>fit) fit=whole;
+        if (whole>fit) {
+            fit=whole;
+            /* The image was kept in place: its reserved draw time is now
+             * available for staging too. Keep the deadline in step with the
+             * enlarged pixel allowance, or a cold large close progresses
+             * only its old minimal slice until the forced commit. */
+            h->stage_deadline_ns=t0+fit*sprite_stage_rate(h)/1000ull;
+        }
     }
     /* What the image uncovers this frame is on the screen from now on. */
     pixman_region32_t fresh; pixman_region32_init(&fresh);
@@ -7620,7 +7673,9 @@ static void hold_frame(struct desktop *d)
     if (budget>fit) budget=fit;
     if (!budget && !released) budget=1;
     uint64_t t0=time_now(d);
+    h->stage_deadline_ns=t0+budget*hold_rate(h)/1000ull;
     uint64_t done=hold_stage(d,budget);
+    hold_upload_pending(d,1);
     uint64_t spent=time_now(d)-t0;
     h->frame_stage_ns=spent; d->animation.stats.hold_ns+=spent;
     if (done) { h->stage_ns+=spent; h->rate_px+=done; }

@@ -1157,6 +1157,7 @@ struct desktop {
              * (desk_hold_prefill: gpu_shown holds that part; the commit presents the
              * whole box); 2 while hold_note notes the rest */
             int prefill;
+            struct desk_damage upload; /* image rows queued for an opening hold's cache */
             uint64_t cover_style;   /* fx-animsmooth: the window's frame style key its image was drawn with */
             uint64_t began_ns, staged_px, frozen_px, commits;
             /* fx-animhw: the time the slices take on this machine (wall
@@ -1166,6 +1167,7 @@ struct desktop {
              * frame_stage_ns: this frame's; other_ns: the frames' other
              * work, smoothed. */
             uint64_t stage_ns, rate_px, frame_stage_ns, other_ns;
+            uint64_t stage_deadline_ns; /* finite staging stops between row bands */
         } hold;
         int client, launch;   /* launch: a launch zoom (desk_animate_launch) waiting for its window */
         /* fx-animfluid round 2 (lead decision 2026-11-21, docs/design/window-animations.md

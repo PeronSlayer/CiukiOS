@@ -29,7 +29,7 @@ static struct {
     /* round 2 (lead decision 7): an open, restore or maximise of a maximised
      * window (opening); final: 1 its last frame (the whole image at its
      * frame, exact) is placed, 2 drawn. */
-    int opening, final;
+    int opening, final; /* final: 1 exact requested, 2 complete, 3 exact queued */
     /* round 3: the strips still to load (bit k: strip k); the image box whose
      * front-plane pages are still to use before the motion moves (rows used
      * so far: the kernel zeroes a page at its first use); work queued since
@@ -266,7 +266,7 @@ static void lose(struct desktop *d, int e)
     g.lost=1;
     /* An opening motion lost before its last frame: the commit presents the
      * whole box (the screen does not show the window there yet). */
-    if (g.opening && g.final<2 && d) desk_hold_gpu_uncover(d);
+    if (g.opening && g.final!=2 && d) desk_hold_gpu_uncover(d);
 }
 /* Round 3: an error of the resident strips' device outside a motion: a game
  * took it (EACCES, EBUSY: asked again later), or a fault (no 3D path for
@@ -575,6 +575,12 @@ int desk_anim3d_final(struct desktop *d)
 {
     if (g.d!=d || !g.opening || g.state!=G_RUNNING || g.lost || !d->animation.active) return 0;
     struct desk_box to=d->animation.to;
+    if (g.final==3) {
+        /* Queue admission is not completion. Run a small next frame whose
+         * initial fence proves the exact copy before the hold may commit. */
+        desk_damage_add(&d->present_damage,(struct desk_box){to.x,to.y,1,1},d->width,d->height);
+        return 1;
+    }
     if (g.final==2 && g.drawn.x==to.x && g.drawn.y==to.y && g.drawn.w==to.w && g.drawn.h==to.h) return 0;
     if (g.final!=1) {
         struct desk_sprite *s=&d->animation.sprite;
@@ -770,11 +776,11 @@ void desk_anim3d_frame(struct desktop *d, uint64_t frame_begin)
     /* Round 3: the copy queued behind the draw where the kernel can (one
      * frame in flight); the next frame's first access to the screen finishes
      * it (desk_anim3d_fence). Only while the next frame is a 3D frame too: the
-     * last one before the CPU's fade (a close) or the commit (an opening
-     * motion's exact last frame) completes in its own frame, so the CPU frame
-     * after it never starts by waiting for the engine. */
+     * last one before the CPU's fade completes in its own frame. An opening
+     * motion's exact copy may queue too, with a separate completion state:
+     * the hold stays until the next frame's fence confirms its pixels. */
     struct desk_box nb; int na=256;
-    int last=exact || (!g.opening && desk_animation_place_next(d,&nb,&na) && na<256);
+    int last=!g.opening && desk_animation_place_next(d,&nb,&na) && na<256;
     int queued=0;
     if (!e) {
         if (b->present_async && b->finish && !last) { int r=b->present_async(b->ctx,q.x,q.y,q.x+q.w,q.y+q.h); if (r<0) e=r; else queued=r>0; }
@@ -792,7 +798,7 @@ void desk_anim3d_frame(struct desktop *d, uint64_t frame_begin)
     g.queued=queued;
     if (!last) async_seen=queued;
     g.drawn=q;
-    g.final=exact ? 2 : 0;   /* a later frame (the end waiting for slices) replaces the exact one */
+    g.final=exact ? (queued ? 3 : 2) : 0;   /* exact is complete only after its fence */
     set_reason(d,DESK_GPU_ON);
     __typeof__(d->animation.stats) *a=&d->animation.stats;
     a->gpu_frames++;
@@ -820,6 +826,7 @@ uint64_t desk_anim3d_fence(struct desktop *d)
     uint64_t t0=clock_ns(d);
     int e=b->finish(b->ctx);
     uint64_t spent=clock_ns(d)-t0;
+    if (!e && g.final==3) g.final=2;
     if (g.state==G_RUNNING && d->animation.active) {
         __typeof__(d->animation.stats) *a=&d->animation.stats;
         if (spent>a->gpu_wait_ns_max) a->gpu_wait_ns_max=spent;

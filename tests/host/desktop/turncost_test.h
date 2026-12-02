@@ -126,6 +126,16 @@ static void tc_policy(void)
     d.session.state = 0; d.dosmode.state = 1; assert(desk_heartbeat_owed(&d));
     d.dosmode.state = 0; d.power.state = 1; assert(desk_heartbeat_owed(&d));
     d.power.state = 0; d.animation.active = 1; assert(desk_heartbeat_owed(&d));
+    /* A preparation shifted the motion origin away from the frame phase.
+     * With no damage yet, wake once for the next compositor frame, rather
+     * than once for the old motion tick and again for that frame. */
+    d.damage.count=d.move_damage.count=d.present_damage.count=0; d.cursor_dirty=0;
+    d.animation.started=base-6000000ull;
+    d.next_frame_ns=base+DESK_FRAME_NS;
+    assert(desktop_pause_ns(&d,base,0,UINT64_MAX)==DESK_FRAME_NS);
+    assert(!desktop_pause_ns(&d,base,1,UINT64_MAX));
+    d.animation.started=d.next_frame_ns=0;
+    puts("PASS fx-u13anim animation tick shares the compositor phase");
     d.animation.active = 0; d.sh.gate = 1; assert(desk_heartbeat_owed(&d));
     d.sh.gate = 0; assert(!desk_heartbeat_owed(&d));
     /* The Win32 poll's owed work without the Win32 adapter: none (weak). */

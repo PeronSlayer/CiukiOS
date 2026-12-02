@@ -128,6 +128,29 @@ static void damage(int i)
     desk_put32(m.data + 12, d.clients[i].info.width); desk_put32(m.data + 16, d.clients[i].info.height);
     desk_receive(&d, i, &m);
 }
+/* A cold snapshot/hold upload consumes time before the motion is ready.
+ * Keep the loop's timestamp old, as the real IPC/input turn does. */
+static uint64_t prepare_begin;
+static uint64_t preparation_clock(void)
+{ return prepare_begin+(d.animation.hold.active ? 72000000ull : 0); }
+static void playback_after_preparation(void)
+{
+    setup(); settle();
+    int i=launched_slot(10); create(i,11,400,300);
+    prepare_begin=d.now_ns; d.time_ns=preparation_clock;
+    damage(i);
+    assert(d.animation.active && d.animation.stats.prep_ns==72000000ull);
+    assert(d.animation.started==prepare_begin+72000000ull);
+    /* The first present and all playback time still lie ahead. */
+    d.now_ns=d.animation.started;
+    d.time_ns=NULL;
+    unsigned frames=0;
+    while (d.animation.active || d.animation.hold.active) { frames+=(unsigned)turn(); assert(frames<50); }
+    assert(frames>=11);
+    assert(box_complete((struct desk_box){0,0,(int)W,(int)H}));
+    cleanup();
+    puts("PASS fx-u13anim preparation does not consume playback frames");
+}
 /* Runs until the window shows; checks every frame of the way. Returns the frames it took. */
 static unsigned until_shown(int i, const uint32_t *was, int zoom)
 {
@@ -516,6 +539,7 @@ int main(void)
     setvbuf(stdout, NULL, _IONBF, 0);
     reveal_after_logon();
     reveal_concealed();
+    playback_after_preparation();
     launched_window_opens_after_its_zoom();
     launch_zoom_hands_over();
     about_and_close();
