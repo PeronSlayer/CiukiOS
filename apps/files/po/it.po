@@ -1010,12 +1010,12 @@ msgid "File and Printer Sharing for Microsoft Networks\n\nChoose Sharing... to s
 msgstr "Condivisione di file e stampanti per reti Microsoft\n\nScegliere Condivisione... per condividere questa unità o cartella,\nimpostarne il nome di condivisione, il commento, il tipo di accesso\ne le password, oppure per interrompere la condivisione.\n\nUn nome di condivisione che termina con $ non compare negli elenchi."
 
 #: apps/files/app.c
-msgid "Error-checking\nCheck Now checks this drive for errors with ScanDisk.\n\nBackup\n\n\nDefragmentation\nUse Defragment Now below."
-msgstr "Controllo errori\nControlla ora cerca errori in questa unità con ScanDisk.\n\nBackup\n\n\nDeframmentazione\nUsare Deframmenta ora qui sotto."
+msgid "Error-checking\nCheck Now checks this drive for errors with ScanDisk.\n\n\nBackup\nBackup Now copies the files of this drive with Backup.\n\n\nDefragmentation\nDefragment Now rearranges the files of this drive so they open faster."
+msgstr "Controllo errori\nControlla ora cerca errori in questa unità con ScanDisk.\n\n\nBackup\nBackup ora copia i file di questa unità con Backup.\n\n\nDeframmentazione\nDeframmenta ora riordina i file di questa unità perché si aprano più rapidamente."
 
 #: apps/files/app.c
-msgid "Error-checking\nCheck Now checks this drive for errors with ScanDisk.\n\nBackup\nBackup Now: Backup is not installed.\n\nDefragmentation\nUse Defragment Now below."
-msgstr "Controllo errori\nControlla ora cerca errori in questa unità con ScanDisk.\n\nBackup\nBackup ora: Backup non è installato.\n\nDeframmentazione\nUsare Deframmenta ora qui sotto."
+msgid "Error-checking\nCheck Now checks this drive for errors with ScanDisk.\n\n\nBackup\nBackup is not installed.\n\n\nDefragmentation\nDefragment Now rearranges the files of this drive so they open faster."
+msgstr "Controllo errori\nControlla ora cerca errori in questa unità con ScanDisk.\n\n\nBackup\nBackup non è installato.\n\n\nDeframmentazione\nDeframmenta ora riordina i file di questa unità perché si aprano più rapidamente."
 
 #: apps/files/app.c
 #, c-format
@@ -2843,13 +2843,13 @@ msgid "Cannot delete the item."
 msgstr "Impossibile eliminare l'elemento."
 
 #: apps/files/files.c
-msgid "ZIP extraction failed"
-msgstr "Estrazione ZIP non riuscita"
-
-#: apps/files/files.c
 #, c-format
 msgid "Files - %.*s"
 msgstr "Files - %.*s"
+
+#: apps/files/files.c
+msgid "ZIP extraction failed"
+msgstr "Estrazione ZIP non riuscita"
 
 #: apps/files/folder_custom.inc
 msgid "Type the text colour as 0x00BBGGRR, or leave it empty."

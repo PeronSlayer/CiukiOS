@@ -1113,12 +1113,31 @@ int cfg_scheme_delete(struct ciuki_settings *s,const char *name)
     }
     return -1;
 }
+/* fx-arcade (owner decision 2026-12-01 23:00: every theme uniform, no odd sizes): a supplied Windows 98 scheme
+ * brings its colours; its sizes and fonts are the skin's at the scheme's size tier (normal; "(large)" x 3/2;
+ * "(extra large)" x 2), so every normal scheme has the skin's 24 px caption, 3 px border, 18 px caption buttons and
+ * the skin's title, menu and message fonts, and the large schemes are the same design enlarged. The window border
+ * stays 3 px in every tier. Before: each scheme's own Windows 98 metrics (captions 18-23 px, 1 px borders, title
+ * fonts from 8 to 14 points, some not bold). */
+static void scheme_skin_metrics(struct ciuki_settings *s,unsigned index)
+{
+    const char *name=ap_builtin_name((int)index);
+    unsigned num=strstr(name,"(extra large)") ? 2 : strstr(name,"(large)") ? 3 : 1, den=num==3 ? 2 : 1;   /* l10n-ignore: scheme identities */
+    struct appearance skin; desk_skin_appearance(settings_skin(s),&skin,s->appearance.item[AP_DESKTOP].colour);
+    for(int i=0;i<AP_ITEMS;i++) {
+        struct ap_item *v=&s->appearance.item[i]; const struct ap_item *k=&skin.item[i];
+        int scaled=i==AP_SCROLLBAR || i==AP_ACTIVE_TITLE || i==AP_INACTIVE_TITLE || i==AP_SMALL_TITLE || i==AP_PALETTE || i==AP_MENU;
+        v->size=(uint8_t)(scaled ? (k->size*num+den/2)/den : k->size);
+        v->font=k->font; v->style=k->style; v->points=(uint8_t)((k->points*num+den/2)/den);
+    }
+    for(int i=0;i<AP_DIMENSIONS;i++) s->appearance.dimension[i]=(uint8_t)((skin.dimension[i]*num+den/2)/den);
+}
 int cfg_scheme_use(struct ciuki_settings *s,const char *name)
 {
     for(int i=0;i<AP_BUILTINS;i++) if(ap_name_equal(name,ap_builtin_name(i))) {
         if(i==5) return cfg_skin_use(s,DESK_THEME_DEFAULT);
         uint16_t dpi=s->appearance.dpi, effects=s->appearance.effects;
-        ap_builtin(&s->appearance,(unsigned)i);
+        ap_builtin(&s->appearance,(unsigned)i); scheme_skin_metrics(s,(unsigned)i);
         s->appearance.dpi=dpi; s->appearance.effects=effects;
         strcpy(s->scheme,ap_builtin_name(i)); s->appearance_set=1;
         s->desktop_color=s->appearance.item[AP_DESKTOP].colour; return 0;

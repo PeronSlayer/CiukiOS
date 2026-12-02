@@ -57,8 +57,12 @@ the `desk_theme` fields and their `DU_*` macros.
 | Accent | `accent` (`DU_ACCENT`) | `#a96f24` | Check marks, radio dots, selected-tab marker, sorted column. |
 | Focus | `focus` | `#37658d` | Keyboard focus ring. |
 | Hover | `hover` | `#e3eef8` | Hot item under the pointer. |
-| Title (active) | `title[0]` → `title[1]`, `title_text` | `#173f70` → `#3f719d`, white | Horizontal title gradient. |
-| Title (inactive) | `title_inactive`, `title_text_inactive` | `#8c9eaf` → `#c3ced8`, `#233443` | Inactive windows. |
+| Title (active) | `title[0]` → `title[1]`, `title_text` | `#1c3047` → `#19283f`, `#f5f8fb` | Night-blue caption, top to bottom (section 9); the bottom stays more than 8 units (and one RGB565 step) from the kernel console background `#10243c`, so the boot-screen check tells a caption from the console. |
+| Title (inactive) | `title_inactive`, `title_text_inactive` | `#56677a` → `#4a5a6c`, `#e1e7ec` | Inactive windows (slate). |
+| Frame | `frame`, `frame_inactive` | `#0a1520` | 1 px window outline and the line under the caption. |
+| Arcade stripes | `arcade_stripe` (theme.c) | `#f6dfb6`, `#f0a83c`, `#e2654b`, `#3fb8a6` | Ciuki tan, amber, coral, teal: the caption's stripe block only. |
+| Caption buttons | (theme.c `arcade_button`) | outline `#b8c9d9` (inactive `#8d9caa`); Close hot `#e2654b` with outline `#ffb19f` | Flat outlined squares on the caption. |
+| Drop shadow | `drop_shadow` | `#050a10` at 55 % | Hard step shadow (section 6). |
 
 Contrast (WCAG 2 formula): ink on face 13.7:1, secondary ink on face 4.8:1 and
 on content 6.1:1, white on selection 7.6:1. Secondary ink is for disabled and
@@ -71,7 +75,7 @@ colour needs a role here first.
 | --- | --- | --- |
 | `font_ui` | Inter 12 | Every label, control caption, list row, menu. |
 | `font_bold` | Inter 12 SemiBold | Header bands, default emphasis, selected tab. |
-| `font_title` | Inter 13 Bold | Window titles. |
+| `font_title` | Inter 13 Bold | Window titles of the Appearance-page captions and Platinum; the arcade caption uses `font_bold` in capitals (section 9). |
 | `font_large` | Inter 22 Bold | Product name in About and System, big clock. |
 | `DESK_FONT_LABEL` | Inter 13 | Desktop icon captions. |
 | `font_mono` | Inconsolata 12 | Terminal, code, hex values. |
@@ -142,8 +146,12 @@ control in a group box.
 - Ciuki Blue uses the "platinum" control style (`DESK_CONTROLS_PLATINUM`):
   controls have a 1 px outline, a soft gradient face and a 1 px inner light
   line; fields and lists are a soft sunken well (`du_well`).
-- Windows have a 4 px corner radius at the top and a 5 px drop shadow; dialogs
-  and menus share the shadow.
+- Windows have a 2 px corner radius at the top (one pixel cut on the first
+  row) and a hard step shadow: the window offset 4 px right and down at 55 %
+  of `#050a10`, with no blur (`shadow_step`, theme.h `desk_shadow_step`);
+  dialogs share it and menus cast the same shadow 3 px deep. Classic schemes
+  chosen on the Appearance page keep this geometry with their own colours.
+  (Before fx-arcade, 2026-12-01: 4 px radius and a 5 px soft shadow.)
 - Group boxes are an etched frame with the caption inset 10 px into the top
   line (`draw_group`).
 - A page panel is the raised body below a tab strip. A single-page sheet keeps
@@ -169,9 +177,48 @@ their text 4 px from the list edge, under the column caption (section 10).
 
 ## 9. Window and dialog templates
 
-**Window chrome** (owned by the compositor; not changed by applications):
-gradient title with 16 px icon and Inter 13 Bold title, minimize, maximize and
-close buttons on the right.
+**Window chrome — "Strisce arcade"** (owner decision 2026-12-01, proposal E of
+the theme mockups; owned by the compositor, one painter for every window:
+theme.c `paint_arcade`; not changed by applications):
+
+- A 24 px night-blue caption (vertical gradient `#1c3047` → `#19283f`) closed
+  by a 1 px line in the frame colour; frame 1 px `#0a1520`, flat 3 px border
+  in `face`, no bevels.
+- The 16 px window icon at x + 6, then the title in capitals (ASCII and
+  Latin-1 letters) in Inter 12 SemiBold (`font_bold`) with 1 px letter spacing, ellipsised
+  before the stripe block. A title font changed on the Appearance page is used
+  as chosen.
+- The stripe block: four diagonal stripes leaning right (the CSS gradient
+  `linear-gradient(115deg, transparent 18%, tan 18-34%, amber 34-50%, coral
+  50-66%, teal 66-82%, transparent)`), T × 8/3 wide (64 px at 24 px), 6 px
+  before the first button; it is left out when less than 40 px would remain
+  for the title. Inactive captions show it grey at 35 %.
+- Minimize, maximize (restore when maximized) and close on the right, in the
+  same 18 px hit boxes as every theme: flat squares with a 1 px light outline
+  and 9 × 9 glyphs of two-pixel strokes; hot lightens the square by 14 %
+  white, Close turns coral, pressed darkens by 35 % black.
+- Changing the caption colours on the Appearance page draws the classic
+  horizontal gradient caption with those colours (Windows 98 behaviour).
+
+**One chrome for every theme** (owner decision 2026-12-01 23:00: "uniformity,
+no odd sizes"). Platinum, every supplied Windows 98 scheme, every desktop
+theme and High Contrast draw this same chrome with their own colours:
+
+- Caption fill: the theme's two title colours top to bottom (Platinum, Ciuki
+  Blue); a scheme's left to right; High Contrast one solid colour.
+- Title ink, button outline (the title ink mixed 75 % into the caption, 55 %
+  when inactive) and the stripes are derived from the caption, so a light
+  caption (Platinum) gets dark outlines and a darker hover.
+- High Contrast (a High Contrast skin, or a scheme whose 3D face is black or
+  white, as every Windows High Contrast scheme): no stripes, square corners,
+  no shadow; hot and pressed buttons invert (ink fill, caption-coloured glyph).
+- Sizes: a supplied scheme brings its colours; its sizes and fonts are the
+  skin's (24 px caption, 3 px border, 18 px buttons, the skin's title, menu
+  and message fonts) at one of three tiers: normal, "(large)" x 3/2,
+  "(extra large)" x 2 (settings.c `scheme_skin_metrics`). Before: each
+  scheme's own Windows 98 metrics, captions from 18 to 23 px, 1 px borders and
+  title fonts from 8 to 14 points. A size the user changes on the Appearance
+  page is kept as chosen.
 
 **Dialog template:** content 8-16 px from the edges, groups stacked with
 12 px between them, command row at the bottom right (OK, Cancel, Apply from

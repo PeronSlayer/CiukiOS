@@ -26,17 +26,17 @@ ROOT = Path(__file__).resolve().parents[3]
 # fx-aboutui/fx-area-shell window already reviewed and pinned in test_about.py (several commits change it).
 GOLDENS = {
     "balloon": "ecb212844a512c7236e805f0a3a938f0664e23b36a00b56a21c0d8a619e10b29",
-    "error": "310f334a2b31f450caf39691beba785a2fc3b989d24731bcca509449bcdc6d5a",
-    "info": "50e827a231ec558500bc59905d529a42ecaca3851d9a7a2c7ec06c0b9a203c53",
-    "loading": "e4f2516c49a20eedfeec3f0468dddc550a2b1bedf3e123413877f35728bb72b9",
+    "error": "0951a35861812db3c6f5b0c089d8e027c25eee76d58700fcf736559dff201a63",
+    "info": "8b0df4d411815cb7d6977008217db13c8c0a8f5afb5ec4b9284ed6e085c6b275",
+    "loading": "960a9c27ddd10b2e4916cb499dab5ceeb51615d8b642bfb73ec247b739bcf7f4",
     "notification": "b578f13a16817215068dea6fcc94500082dc452cc9bfeb38a808c08bb335eecb",
-    "question": "a1ed1a8b878ff15b9f6a251573a41d6f268d33e137d42ceeaea7e4df665c3c06",
+    "question": "e8bcfd648be551461d23f1ee6ef89cf14b918f34cfe3e483379ed043af54d591",
     "tooltip": "19725a92ce4c1f738aaa19131d20bc08165066179f3b4f29edf00d62badbdd8f",
     "tooltip-media": "aa58199ceb5b38389c5c84c61adfbbfd6ef9e1013ca51ea8c4b23389c1432aa8",
     "tooltip-network": "44ed6434951a28dc431f9c43abd329022180c0a4e05abc903caca2ceb81d053e",
-    "tooltip-task": "a8b38c6cdfbc3d46ffab738404d4411a08699dee199bc39b8afa560cee22d9d5",
+    "tooltip-task": "f4dba32470e333e48599ed5f001912ad8eba1f1d1bd4e4ea0788f6dc2f96ebc3",
     "tooltip-volume": "9af1361c70a469688e50f417c8aac10841bde24d47ee2bcbc355926df72929c6",
-    "warning": "43a94b327cd5807be7f35b7c2aad42f07341c63d8208f757cf6b3000c4951177"
+    "warning": "cf73f36b8ba2a8bce6eca147126ef9cc87e11a3bbc59341469c533ffba7f35af"
 }
 
 

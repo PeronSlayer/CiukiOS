@@ -422,7 +422,7 @@ int fm_clipboard_load(struct fm_model *);
  * set and the list empty: a Paste waits for the files instead of pasting the previous clipboard. publish writes the
  * files (m->clipboard) in place of the promise, -ESTALE when the clipboard changed meanwhile (nothing written);
  * withdraw empties the clipboard when the promise is still there (a cancelled or failed copy). token: nonzero. */
-#define FM_CLIP_PENDING "CiukiOS Delayed File Copy"
+#define FM_CLIP_PENDING "CiukiOS Delayed File Copy"   /* l10n-ignore: registered clipboard format name */
 int fm_clipboard_promise(struct fm_model *, uint32_t token);
 int fm_clipboard_publish(struct fm_model *);
 int fm_clipboard_withdraw(struct fm_model *);

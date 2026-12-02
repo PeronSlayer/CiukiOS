@@ -520,7 +520,7 @@ void W32API entry(void)
     WNDCLASSA wc = {0};
     wc.lpfnWndProc = window_proc; wc.hInstance = instance; wc.hbrBackground = (HBRUSH)(uintptr_t)16; wc.lpszClassName = "CiukiPhoneDialer";
     if (!RegisterClassA(&wc)) ExitProcess(1);
-    window = CreateWindowExA(0, wc.lpszClassName, dtr(N_("Phone Dialer")), 0x00ca0000u, 120, 90, 320, 330, 0, menus(), instance, 0);
+    window = CreateWindowExA(0, wc.lpszClassName, dtr(N_("Phone Dialer")), 0x00ca0000u, 120, 90, 320, 360, 0, menus(), instance, 0);   /* upd13b: 8 speed-dial buttons end at y 290 (330 clipped the last) */
     if (!window) ExitProcess(1);
     child("STATIC", dtr(NC_("dialog:dialer", "&Number to dial:")), 0, 12, 10, 200, 18, 0xffff);
     number_box = child("COMBOBOX", "", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWN | CBS_AUTOHSCROLL, 12, 30, 200, 200, ID_NUMBER);

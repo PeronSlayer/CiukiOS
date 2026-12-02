@@ -45,7 +45,10 @@ void cp_joystick_result(struct cp_app *a, const struct ciuki_joystick_control *c
     if (error) {
         a->joystick_calibrating=0; a->joystick_capture_pending=0;
         if (c->operation==CIUKI_JOY_NEXT) { a->joystick.device=0; a->joystick.generation=0; }
-        text(a,C_STATUS,error==-ENODEV ? _("No matching controller. Next restarts discovery.") : _("Change refused. Check connection and calibration points."));
+        /* upd13b: a discovery (the query when the page opens, Next) that finds no controller is not a refused change
+         * (upd13 self-test: "Change refused" shown on opening with no controller connected). */
+        int discovery=c->operation==CIUKI_JOY_QUERY || c->operation==CIUKI_JOY_NEXT;
+        text(a,C_STATUS,error==-ENODEV || discovery ? _("No matching controller. Next restarts discovery.") : _("Change refused. Check connection and calibration points."));
         return;
     }
     if (c->operation==CIUKI_JOY_SAVE_STATUS) {

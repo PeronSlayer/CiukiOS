@@ -5,6 +5,7 @@
 #include "internal.h"
 #include "areatest_root.h"
 #include "../../src/shared/native_locations.h"
+#include "../../sdk/sysroot-overlay/include/ciuki/sizefmt.h"   /* CIUKI_USER_METRIC: the default paper */
 #include "owner.h"
 #include "details.h"
 #include "provider.h"
@@ -163,7 +164,9 @@ int cp_service_notify(const char *r)
 }
 void cp_service_unlock(const char *r){release_lock(r,"worker.lock");worker_held=0;}
 
-void cp_page_default(struct cp_page *p) { *p=(struct cp_page){612,792,0,36,36,36,36,1,0,0}; }
+/* Letter, or A4 where the Regional Settings are metric (Italian), as Windows' default paper follows the country. */
+void cp_page_default(struct cp_page *p)
+{ *p=CIUKI_USER_METRIC() ? (struct cp_page){595,842,0,36,36,36,36,1,0,0} : (struct cp_page){612,792,0,36,36,36,36,1,0,0}; }
 int cp_page_valid(const struct cp_page *p)
 {
     if(!p || p->width<144 || p->width>2448 || p->height<144 || p->height>2448 || p->landscape>1 || !p->copies || p->copies>99 || (p->last && p->last<p->first))return 0;

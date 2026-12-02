@@ -861,16 +861,16 @@ msgid "CiukiOS always keeps a separate profile for every user account: its own p
 msgstr "CiukiOS mantiene sempre un profilo separato per ogni account utente, con preferenze, icone del desktop, Risorse di rete, menu Avvio e gruppi di programmi propri. Queste impostazioni non possono essere modificate."
 
 #: apps/control/accounts.inc
-msgid "Windows password"
-msgstr "Password di Windows"
+msgid "CiukiOS password"
+msgstr "Password di CiukiOS"
 
 #: apps/control/accounts.inc
-msgid "Click this button to change your Windows password."
-msgstr "Fare clic su questo pulsante per cambiare la password di Windows."
+msgid "Click this button to change your CiukiOS password."
+msgstr "Fare clic su questo pulsante per cambiare la password di CiukiOS."
 
 #: apps/control/accounts.inc
-msgid "Change &Windows Password..."
-msgstr "Cambia password di &Windows..."
+msgid "Change &CiukiOS Password..."
+msgstr "Cambia password di &CiukiOS..."
 
 #: apps/control/accounts.inc
 msgid "Other passwords"
@@ -9596,8 +9596,8 @@ msgid "The change could not be confirmed. Refresh the user list before retrying.
 msgstr "Impossibile confermare la modifica. Aggiornare l'elenco utenti prima di riprovare."
 
 #: apps/control/users.inc
-msgid "Your Windows password was changed."
-msgstr "La password di Windows è stata modificata."
+msgid "Your CiukiOS password was changed."
+msgstr "La password di CiukiOS è stata modificata."
 
 #: apps/control/users.inc
 msgid "The user was created."
@@ -9640,8 +9640,8 @@ msgid "Delete user..."
 msgstr "Elimina utente..."
 
 #: apps/control/users.inc
-msgid "Change Windows password"
-msgstr "Cambia password di Windows"
+msgid "Change CiukiOS password"
+msgstr "Cambia password di CiukiOS"
 
 #: apps/control/users.inc
 msgid "Show logon at startup"

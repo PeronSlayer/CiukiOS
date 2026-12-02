@@ -109,6 +109,7 @@ static void open_page(int page)
         .sf_begin=sf_begin,.sf_poll=sf_poll,.menu_begin=menu_begin,.menu_poll=menu_poll};
     assert(!cp_attach(&app,&ui,page)); assert(app.page==page);
     int apply_id=page==CP_NETWORK ? 1414 : page==CP_REGIONAL ? 1802 : page==CP_DATETIME ? 1610 : page==CP_INTERNET ? 1704 : CP_APPLY;
+    if(page==CP_ACCESS && app.ac_view) { assert(!du_get(&ui,apply_id)); return; }   /* upd13b: the wizard has no sheet Apply */
     assert(du_get(&ui,apply_id) && du_get(&ui,apply_id)->disabled);
 }
 static void defaults(void)
@@ -478,8 +479,9 @@ static void missing_preferences_file(void)
     emit(DU_EV_SELECT,capture,1); emit(DU_EV_ACTIVATE,CP_APPLY,0); assert(app.cfg_loaded && writes==1); cp_detach(&app);
     puts("PASS missing desktop.cfg: first asynchronous creation can fail/retry; mixer-only Apply does not invent a settings file");
     defaults(); assert(cp_page_index("accwiz")==CP_ACCESS); open_page(CP_ACCESS);
-    assert(app.preferences && app.ac_view && du_get(&ui,CP_APPLY)); cp_detach(&app);
-    puts("PASS cold Accessibility Wizard entry creates the same staged preference transaction");
+    /* upd13b: the wizard shows only its own Back/Next/Cancel and applies each page at once (access.inc ac_save). */
+    assert(app.preferences && app.ac_view && !du_get(&ui,CP_APPLY)); cp_detach(&app);
+    puts("PASS cold Accessibility Wizard entry creates the same staged preference transaction, applied page by page");
 }
 static void settings_broadcast(void)
 {

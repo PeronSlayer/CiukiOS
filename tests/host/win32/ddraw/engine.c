@@ -139,7 +139,7 @@ static void revoke(uintptr_t hwnd) {
   (void)hwnd;
   current.active = 0;
 }
-static void poll(uintptr_t hwnd, struct dd_lease *out) {
+static void lease_poll(uintptr_t hwnd, struct dd_lease *out) {   /* not poll(2): deskui.h includes <poll.h> (fx-filesresident) */
   (void)hwnd;
   *out = current;
 }
@@ -224,7 +224,7 @@ static void wait_ns(uint64_t target) {
 /* The recorded backend keeps the whole-frame entry (frame_rect NULL):
  * every fixture's PRESENT digest is of the whole primary. fx-scperf's
  * damage mode installs damage_backend below instead. */
-static const struct dd_backend backend = {display, lease,    revoke, poll,
+static const struct dd_backend backend = {display, lease,    revoke, lease_poll,
                                           frame,   palette,  gamma,  clip,
                                           window,  clock_ns, wait_ns, 0};
 static DD *device(void) {
@@ -2251,7 +2251,7 @@ static DDRESULT damage_frame(const struct dd_lease *l, const struct w32_dib *d,
   }
   return 0;
 }
-static const struct dd_backend damage_backend = {display, lease,    revoke, poll,
+static const struct dd_backend damage_backend = {display, lease,    revoke, lease_poll,
                                                  frame,   palette,  gamma,  clip,
                                                  window,  clock_ns, wait_ns, damage_frame};
 static void lock_rect(DD *p, RECT r) {
@@ -2400,7 +2400,7 @@ static DDRESULT pacing_frame(const struct dd_lease *l, const struct w32_dib *d, 
   kernel_next = model_deadline(tick_clock());
   return 0;
 }
-static const struct dd_backend pacing_backend = {display, lease,      revoke,    poll,
+static const struct dd_backend pacing_backend = {display, lease,      revoke,    lease_poll,
                                                  frame,   palette,    gamma,     clip,
                                                  window,  tick_clock, tick_wait, pacing_frame};
 /* One second of a game that changes its whole primary every millisecond
@@ -2506,7 +2506,7 @@ static DDRESULT worker_frame(const struct dd_lease *l, const struct w32_dib *d, 
   frame_count++;
   return 0;
 }
-static const struct dd_backend worker_backend = {display, lease,    revoke,  poll,
+static const struct dd_backend worker_backend = {display, lease,    revoke,  lease_poll,
                                                  frame,   shown_palette, gamma, clip,
                                                  window,  clock_ns, wait_ns, worker_frame};
 static unsigned worker_rewaits;
@@ -2791,7 +2791,7 @@ static DDRESULT flick_frame(const struct dd_lease *l, const struct w32_dib *d, c
   now = shown + FLICK_COPY_NS;
   return DD_FRAME_RETRACE;
 }
-static const struct dd_backend flick_backend = {display, lease,    revoke,  poll,
+static const struct dd_backend flick_backend = {display, lease,    revoke,  lease_poll,
                                                 frame,   flick_palette, gamma, clip,
                                                 window,  clock_ns, wait_ns, flick_frame};
 static void step_fade(DD *pal, DD *primary_surface, uint8_t n) {

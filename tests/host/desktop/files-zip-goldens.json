@@ -1,28 +1,28 @@
 {
   "en": {
     "zip-encrypted.xrgb": "c5e14113af8cc792fbbac2edb3599f1a79fe3c229ce32e7031a6fc3a5a19bf0a",
-    "zip-extract.xrgb": "ceaa1e2d6e202c4c8cf53d8b42bc2e57fb5c8e14c9751c7762cafe4618270e6c",
+    "zip-extract.xrgb": "972be84f362b7a7380a9774c89c566eca5685516990e7eff58ba20d4f31ad53b",
     "zip-extracted.xrgb": "e7e728b388e3202e927cb57abaab4d639de2929e2980eeef1929555624d26fa9",
     "zip-folder.xrgb": "afb68c9f95b509591718d9d531b087e6e465cc9163230f882a5c7d679be80a63",
-    "zip-invalid.xrgb": "43aa384fbe6831818f3e54aedb432fd37a85534121216c1ebde235a951c48d3a",
-    "zip-menu.xrgb": "4dc23a4ed46115d60facb2a9e3b8aa653a2a7cce412555ebcc35e96ad25bc292",
-    "zip-open-with.xrgb": "b2696735163849fc28cc2ae83d0442bef05014bf0d6933fcf219119e2fa75f58",
-    "zip-readonly.xrgb": "a118c411bf7d0459b623eba3616c1b85bb706b97ee39654a8cf183679e036b5c",
+    "zip-invalid.xrgb": "db7148a3904c973c878d8fa871aa4b635f586001c447721ea1b5b4e83180ce49",
+    "zip-menu.xrgb": "1878ef5ca7b285fe026d280ea2f9a80b40a6e2e09e9ebb94e27da949ae65fd8e",
+    "zip-open-with.xrgb": "83a8c46c86af3fda48b4002989e29c3b38aa8cb7b18178a99293ee1ca613867c",
+    "zip-readonly.xrgb": "652e186f91681e6a8ea2dce4c0b176adf3624c5a89224a4268fa3137d931d269",
     "zip-subfolder.xrgb": "cac72dbfd4af8def27625f700033ee14ed8eaf1701eb7ec1d1a06e88cccd2aaa",
-    "zip-thirdparty-menu.xrgb": "ddf32418f8b7402da7cce3c6c490548f57d10e3950d442c6760b0fa3712acf47",
-    "zip-unsafe.xrgb": "7fcfd7ca9452de34c32fdd2a283a1a1053a0b36cd99f59d412c213623493a9a7"
+    "zip-thirdparty-menu.xrgb": "801146a7f15890c9a6e736c74625bd0df77bc8851f836acce51dcd8a387f5b8c",
+    "zip-unsafe.xrgb": "a1218040ddd84f1395f00efa511a236e339a90f295c5670445cfd6f2b54df915"
   },
   "it": {
     "zip-encrypted.xrgb": "541e749a83a8e63d2002528601c15a5a16bdd44cd330770956970b9f5b51661d",
-    "zip-extract.xrgb": "07f73dbdd865036d8ca544200d548e37f667f6cb328fd092e883d44182f04fb4",
+    "zip-extract.xrgb": "50bda3b3568790cd51f8558a75920f9acb3609ad058595e910260ddf380bfae5",
     "zip-extracted.xrgb": "ada2fa635492c811e83b059a0a948c6e81136b3fa4021168d66da00ab5af4b59",
     "zip-folder.xrgb": "a2907cd15b1f14ad1da370384e88cb2c3fae655200279d7be085a85676dd7429",
-    "zip-invalid.xrgb": "4622bf2a2540dcd1af7ee2d4183acf760c7a9a6d85ce35bcb9bf099f0b582214",
-    "zip-menu.xrgb": "d4234521e92dc08beb6ea2ae05d90ba2625ac765f90b2fa9dcff4397c31791cf",
-    "zip-open-with.xrgb": "9a390a1d25222a016e15a5e9d9fe134063741360479004daaa8b0d45a9de4f06",
-    "zip-readonly.xrgb": "8e27b4a4d46583109c85cb101dc06cd6da8b86a83067ce827264f07c8ed65b34",
+    "zip-invalid.xrgb": "16350df83b716124201380097d36cf25d392beb1a0097149c47539afd65cfcfd",
+    "zip-menu.xrgb": "f7983996aa8fa19ce9d368ee3e348193e20aa89f9790a1e5468d3b873c3c8f65",
+    "zip-open-with.xrgb": "1edb5e088c5040dff6c15e4be42035632822d75080a58dd8cb611dd056e3846b",
+    "zip-readonly.xrgb": "f7588e33878755b4dbf27276b56de6e332f6e0e11f9d0de71807258f73b6061e",
     "zip-subfolder.xrgb": "a28f308a052a1550ddfac897c7617200a7d61861685d36a36efb3222dae39690",
-    "zip-thirdparty-menu.xrgb": "c6cd33a313f352c7eeb0724fa7adbc48c0d43172d61ed79efd5ff683bcd7267a",
-    "zip-unsafe.xrgb": "47291bd4b85ed160fbdbf6e090bc627f96d753dfaea8172d3a654f025977f75d"
+    "zip-thirdparty-menu.xrgb": "6512483eee8d97e588b2c61fc06f989545f5175268996e5894eb6cd4be6c9d9f",
+    "zip-unsafe.xrgb": "41985086f8cd51bbed8fcb46bf5f5eb4a49fdc30ab41923f0a9d99672c0b82b3"
   }
 }

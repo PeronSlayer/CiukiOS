@@ -9,7 +9,7 @@ static int pending,release_job,error,restart,calls;
 static char letter;
 static int begin(void *ctx,const struct dm_request *q)
 { (void)ctx;assert(!pending);request=*q;pending=1;release_job=0;calls++;return 0; }
-static int poll(void *ctx,struct dm_snapshot *s,int *e,char *l,int *r)
+static int job_poll(void *ctx,struct dm_snapshot *s,int *e,char *l,int *r)
 { (void)ctx;if(!pending || !release_job)return 0;*s=snapshot;*e=error;*l=letter;*r=restart;pending=0;return 1; }
 static void settle(struct dm_app *a) { release_job=1;dmv_poll(a);assert(!a->busy); }
 static void choose(struct dm_app *a,unsigned i)
@@ -31,7 +31,7 @@ int main(int argc,char **argv)
     snapshot.region[0]=(struct dm_region){.disk=0,.number=1,.start=2048,.sectors=1048576,.system=1,.active=1,.mounted=1,.letter='C',.filesystem=32,.available=123*1048576u,.space_known=1};strcpy(snapshot.region[0].label,"CIUKIOS");
     snapshot.region[1]=(struct dm_region){.disk=0,.number=2,.start=1050624,.sectors=2097152,.filesystem=32};strcpy(snapshot.region[1].label,"GAMES");
     snapshot.region[2]=(struct dm_region){.disk=0,.start=3147776,.sectors=5240832,.free=1};
-    du_init(u,pixels,DM_WIDTH,DM_HEIGHT);struct dm_host host={.administrator=1,.begin=begin,.poll=poll};dmv_init(a,u,&host);assert(a->busy);settle(a);
+    du_init(u,pixels,DM_WIDTH,DM_HEIGHT);struct dm_host host={.administrator=1,.begin=begin,.poll=job_poll};dmv_init(a,u,&host);assert(a->busy);settle(a);
     choose(a,0);assert(du_get(u,DMV_DELETE)->disabled && du_get(u,DMV_FORMAT)->disabled);frame(a,folder,"diskmgmt-overview");
     choose(a,2);at_click_widget(u,DMV_NEW);assert(a->editing);assert(!strcmp(du_get(u,DMV_SIZE)->text,"2559"));frame(a,folder,"diskmgmt-new");
     du_set_text(du_get(u,DMV_SIZE),"128");at_click_widget(u,DMV_APPLY);assert(du_dialog_id(u)==DMV_CONFIRM);frame(a,folder,"diskmgmt-create-confirm");

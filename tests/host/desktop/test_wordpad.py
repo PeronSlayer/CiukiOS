@@ -35,32 +35,32 @@ PIN = "PIN-FROM-FIRST-RUN"
 # fx-w98audit round 2: Match case and Match whole word ("Whole w&ord") are real check boxes on the find bar; wp-find and wp-replace-bar re-pinned after review.
 APP_SCREENS = {
     'wp-media-object.xrgb': '5d35dc63da3c5480a01e662b90716c5e6f88f35428114e30dacf680925c968ba',
-    'wp-links.xrgb': '15b8ad216a5c27025fc44a3bbe1b35b4e0898f136fbababca5e333614ee6ba19',  # fx-bc-ax8 Edit > Links, reviewed as a screenshot 2026-11-11
-    'wp-context.xrgb': 'c6eadfc7023e5f4b347ea291d3784aee4ce47e3bd6e2c72d3d86735aa21ea89d',
+    'wp-links.xrgb': 'd9ebf66f0c4be8d566d79dca1e16cae5a7db5d485a245c0fcfa93e19f70234e8',  # fx-bc-ax8 Edit > Links, reviewed as a screenshot 2026-11-11
+    'wp-context.xrgb': '580b907ea02be36ac5e8de0dfefe11a815a812a2f966d6c1f458770972f45465',
     'wp-empty.xrgb': 'fdce3bee93d4f53fbab66c84826e5b97a8ae2a7b3af5cc6e7acdd9ef90daf486',
     'wp-find.xrgb': '139434c31bbebaa07dcbefe5a094a8d062b5a4c47665d84009714bbd7d9fd3b1',
-    'wp-font-dialog.xrgb': '49f9faf655e120840704822c2adf4c585c71d4984bc44794632e4ca635e0dbde',
+    'wp-font-dialog.xrgb': 'e89e3bff212c48341cf7d63d141b16d440ee76720201a7385d9c2f004e1e4894',
     'wp-formatted.xrgb': 'e33ff25ce1281954a6abb55dfa261fc88ece39b4f0855736652d2f71867c8e1f',
-    'wp-insert-object.xrgb': '0a95355c30a2915ff95edfdd233dec6bb94ab94e80ee56e0dde8e1dde4d40fce',
+    'wp-insert-object.xrgb': '5e955258a575cc9891972de90ec237eb5791f271de93ea5c1dda1a656914fa53',
     'wp-justified.xrgb': 'e2687a09b93d702efa9ca6316fcd4ff70ff1fd49c2ef11cfb1cd7b10c9f13647',
     'wp-nowrap-hscroll.xrgb': '1cc1efb16fa91e23eae9f3f04be99f3cd2f0596666646c0fca24ee4f4c552d6a',
     'wp-opened.xrgb': '9fb4e1acaf42647b6adb8d56f6c397393c285c60c87fed06ac7ae138e0654bbc',
-    'wp-options-dialog.xrgb': '084b05786aa756a91b580065ec94762442453fb5affd9bc5ccf11d6db6fbefca',
+    'wp-options-dialog.xrgb': 'f92569d1d267eb050d0aad76c5fda9949e50f549461a1572f411a2e974505dcf',
     'wp-paragraphs.xrgb': '5b91037b3b711edb4ef8544f373af34f9f9e1c445d7e4364b11806889580816c',
     'wp-pictures-frame.xrgb': 'efa00753eaa370624faa8dc3a2de7688531cb7fd4bd011b969e502f10e48890d',
     'wp-pictures.xrgb': '0d81ec29be7abfc8eef2637076ab91f3dece54b7d7f3feaabd5920163cf4ae1d',
-    'wp-registered-object.xrgb': 'fe823a5d8bd9c48fa515cf858d0b29e95eb2b2b75edc91e70524a8cf65db8d38',
+    'wp-registered-object.xrgb': 'd191bfcd4a27190a67c192a8efc3e62b00e1a7c8dcaa601ece9a9249bfd1a3de',
     'wp-docked-bars.xrgb': '400004cf241f47862949c4e7954ed9eed3cb5c308bf696ef084c31e9afc16461',  # fx-bc-ax8: format bar at the bottom (it never docks at a side), reviewed 2026-11-11
     'wp-floating-bars.xrgb': '2016feaf74bf0604e801a603d875274766b5938cf3e2d5199c2f2eee9a4bc4dc',  # fx-bc-ax8 floating Toolbar and Format Bar, reviewed as a screenshot 2026-11-11
-    'wp-insert-ole-object.xrgb': 'bebde3500911570d9e61e986b6248458cc4f9de9df16a1ff5398729589d0ef71',
-    'wp-tabs-alignment.xrgb': 'b72ae5823d1d1e7262595bc7b97e510389701f1d6384069f8ab309e8cbd783d4',
+    'wp-insert-ole-object.xrgb': 'f02e149a3e57039601652435ee8d250b59f32c78c0adfac242ae358a923b4277',
+    'wp-tabs-alignment.xrgb': 'f5da80f04f4a4de9eed11a7e441b2f9d9aea41c0b84dcf04eb2ddbec20432a28',
     'wp-preview-1.xrgb': '8f7b08096501d7feb445019f4357a6be24ff8dafb3579b44dbcf4000c87dc184',
-    'wp-send-failed.xrgb': 'fc613bf8d89e6e405674baa6ddd9ea97d7cb7974b97043537fefde3af43a9ab1',  # fx-gap61 G3 round 2, reviewed as a screenshot 2026-11-19
-    'wp-paste-special.xrgb': 'c91faab6eb53395a01e6154b77da1727e934ac5517a0ed694bf5afc274e121a0',  # fx-gap61 axr3 (Paste / Paste Link radios), reviewed as a screenshot 2026-11-19
-    'wp-object-properties.xrgb': '98154fb221a235f6330f39b3ceebb2fca677fead0311cf47d994aafc7d203356',  # fx-gap61 G3 round 2, reviewed as a screenshot 2026-11-19
-    'wp-object-view.xrgb': '97139efdf4b0d841fc030fc977784fc1b2a16869aec772bfd6a64305f5fbb855',  # fx-gap61 G3 round 2, reviewed as a screenshot 2026-11-19
-    'wp-paste-link.xrgb': '00715f9c6b35b39b7211bc932fb7b72dac05a756d288afadcc15fa72d0ffe0f6',  # fx-gap61 axr3, reviewed as a screenshot 2026-11-19
-    'wp-object-link.xrgb': 'fa0c3d9908fc2a7993069a15afdff4134919539733fd76f4f8a691e2f280ef9f',  # fx-gap61 G3 round 2, reviewed as a screenshot 2026-11-19
+    'wp-send-failed.xrgb': '99f96bf1990a0d49779ff0d5008ec0be06ceff33173e7cb7f20982e966026ea7',  # fx-gap61 G3 round 2, reviewed as a screenshot 2026-11-19
+    'wp-paste-special.xrgb': 'c5360c98cefe5f37435c20fa280b1001b2f0520e0e153ac31f8c14cff7f1f59d',  # fx-gap61 axr3 (Paste / Paste Link radios), reviewed as a screenshot 2026-11-19
+    'wp-object-properties.xrgb': 'a4cb46c10f2643745e84ce2357e30dd4a4cc00f142e890d0d3911036677e2c78',  # fx-gap61 G3 round 2, reviewed as a screenshot 2026-11-19
+    'wp-object-view.xrgb': 'c283085eeb190b218fe310fa57783d769428dd3876c1fe3c834c75e041cf6e2d',  # fx-gap61 G3 round 2, reviewed as a screenshot 2026-11-19
+    'wp-paste-link.xrgb': 'e790fe48d275e1d7c3d8d4c4b1fc3cbc1f31f911bed7973a56707cb204f6e4e2',  # fx-gap61 axr3, reviewed as a screenshot 2026-11-19
+    'wp-object-link.xrgb': 'd5d3563460263d1d7572fee81ac501a08f542517232c6584a86bd154e4958c59',  # fx-gap61 G3 round 2, reviewed as a screenshot 2026-11-19
     'wp-replace-bar.xrgb': 'd8021899eaa2413129f59f131827bf324a5fd0cc3c249e4c331b264ca8e02109',
     'wp-ruler-bullet.xrgb': '179484ec54f9fae48c9417b93360c9c2badbc1a91d114227cfec2b773e9a1cb8',
     'wp-ruler-drag.xrgb': 'c37b34c1e74d99b140587ed299e9a5a6068f9a989eb197be7aede9a2cf33f554',

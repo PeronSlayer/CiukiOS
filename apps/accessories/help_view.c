@@ -179,6 +179,14 @@ static void back_state(struct help_app *a)
     }
 }
 static void index_fill(struct help_app *);
+/* A line that starts a numbered step ("1. ", "12) "); a continuation that merely starts with a number ("60 KB.")
+ * is joined to its paragraph (upd13 self-test: "Files may be up to" / "60 KB."). */
+static int numbered_item(const char *s)
+{
+    if (!(*s >= '0' && *s <= '9')) return 0;
+    while (*s >= '0' && *s <= '9') s++;
+    return (*s == '.' || *s == ')') && (s[1] == ' ' || s[1] == '\t');
+}
 static void topic_load(struct help_app *a, int topic)
 {
     if (a->topic<0) search_clear(a);
@@ -199,7 +207,7 @@ static void topic_load(struct help_app *a, int topic)
             size_t len = i - start, next = i + 1;
             int wrapped = len >= 50 && next < tn && flow[i - 1] != ':' && flow[next] != '\n' &&
                           flow[next] != ' ' && flow[next] != '-' && flow[next] != '*' && flow[next] != '\t' && flow[next] != '|' &&
-                          !(flow[next] >= '0' && flow[next] <= '9') && flow[start] != ' ' && flow[start] != '\t';
+                          !numbered_item(flow + next) && flow[start] != ' ' && flow[start] != '\t';
             for (size_t k = start; wrapped && k + 1 < i; k++) if (flow[k] == ' ' && flow[k + 1] == ' ') wrapped = 0;
             if (wrapped) { size_t e = next; while (e < tn && flow[e] != '\n') e++;
                 for (size_t k = next; wrapped && k + 1 < e; k++) if (flow[k] == ' ' && flow[k + 1] == ' ') wrapped = 0; }

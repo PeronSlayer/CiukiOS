@@ -108,9 +108,16 @@ void recorder_inputs(struct recorder_app *a,unsigned mask,unsigned preferred)
         while (preferred<4 && !(a->inputs & (1u<<preferred))) preferred++;
     }
     a->source=preferred<4 ? preferred : 0;
-    char text[64]; snprintf(text,sizeof(text),_("Source: %s"),a->inputs ? _(names[a->source]) : _("Unavailable"));
+    /* upd13b: a drop-down list of the inputs the device has (a push button whose caption carried the input broke
+     * design-language principle 4; Windows 98 chooses the recording source in a list). */
+    unsigned count=0, selected=0;
+    for (unsigned i=0;i<4;i++) if (a->inputs & (1u<<i)) {
+        if (i==a->source) selected=count;
+        a->source_map[count]=i; a->source_items[count++]=(struct du_item){.text={_(names[i])}};
+    }
+    if (!count) a->source_items[count++]=(struct du_item){.text={_("Unavailable")}};
     struct du_widget *w=du_get(a->ui,REC_SOURCE);
-    if (w) { du_set_text(w,text); du_invalidate(a->ui,w->box); }
+    if (w) { du_combo_set(w,a->source_items,count,(int)selected); du_invalidate(a->ui,w->box); }
     show(a);
 }
 static void stop(struct recorder_app *a)
@@ -445,6 +452,7 @@ void recorder_event(struct du_ui *u,const struct du_event *e,void *ctx)
         else if (e->id==REC_RATE_CHOICE && index==7 && du_get(u,REC_RATE_CHOICE)->count==8)
             a->save_format.rate=a->file_format.rate;
         if (e->id==REC_CHANNELS && index<2) a->save_format.channels=index+1;
+        if (e->id==REC_SOURCE && a->inputs && index<4 && (a->inputs & (1u<<a->source_map[index]))) a->source=a->source_map[index];
         if (e->id==REC_BITS && index<FORMAT_ITEMS) {
             a->save_format.bits=format_bits[index];
             a->save_format.tag=format_tags[index];
@@ -519,11 +527,6 @@ void recorder_event(struct du_ui *u,const struct du_event *e,void *ctx)
             du_file_dialog(u,e->id==REC_INSERT ? REC_D_INSERT : REC_D_MIX,0,
                 e->id==REC_INSERT ? _("Insert WAV at current position") : _("Mix WAV at current position"),
                 profile_home(),"",NULL,NULL);
-            break;
-        case REC_SOURCE:
-            for (unsigned i=1;i<=4;i++) if (a->inputs & (1u<<((a->source+i)%4))) {
-                recorder_inputs(a,a->inputs,(a->source+i)%4); break;
-            }
             break;
         case REC_PASTE_INSERT: case REC_PASTE_MIX: {
             int error=recorder_paste(a,e->id==REC_PASTE_MIX);
@@ -643,7 +646,8 @@ void recorder_attach(struct recorder_app *a,struct du_ui *u,struct du_window *w,
     for (unsigned i=0;i<11;i++) du_add(u,DU_BUTTON,REC_RECORD+(int)i,
         (struct du_rect){12+(int)(i%4)*116,12+(int)(i/4)*32,110,26},labels[i]);
     du_add(u,DU_BUTTON,REC_PROPERTIES,(struct du_rect){360,76,110,26},_("Properties"));
-    du_add(u,DU_BUTTON,REC_SOURCE,(struct du_rect){12,116,210,26},_("Source: Microphone"));
+    du_add(u,DU_LABEL,1696,(struct du_rect){12,120,64,20},_("&Source:"))->buddy=REC_SOURCE;
+    du_add(u,DU_COMBO,REC_SOURCE,(struct du_rect){78,116,150,26},"");
     du_add(u,DU_LABEL,1699,(struct du_rect){244,116,112,20},_("Input level:"));
     struct du_widget *v=du_add(u,DU_TRACKBAR,REC_GAIN,(struct du_rect){350,114,110,24},"");
     du_trackbar_set(v,0,100,100,5,20,0);

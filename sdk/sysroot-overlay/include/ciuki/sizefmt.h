@@ -23,11 +23,16 @@
 /* The decimal separator: the user's Regional Settings, as StrFormatByteSize uses them whatever the program's C
  * library locale (libciuki, fx-winunits2). Programs built on CiukiOS's C library (newlib with libciuki) take it
  * from libciuki; host builds (glibc, where ciuki/abi.h also defines __CIUKIOS__) use the C library's locale. */
+/* CIUKI_USER_METRIC: 1 when the Regional Settings measurement system is metric (iMeasure 0): a new page is A4,
+ * as Windows takes the default paper from the country (LOCALE_IPAPERSIZE); 0 (U.S.): Letter. Host builds: 0. */
 #if defined(__CIUKIOS__) && defined(__NEWLIB_H__)   /* <newlib.h>, included by <stdio.h> above */
 const char *__ciuki_user_decimal_point(void);
+int __ciuki_user_metric(void);
 #define CIUKI_SIZEFMT_DECIMAL() __ciuki_user_decimal_point()
+#define CIUKI_USER_METRIC() __ciuki_user_metric()
 #else
 #define CIUKI_SIZEFMT_DECIMAL() (localeconv()->decimal_point)
+#define CIUKI_USER_METRIC() 0
 #endif
 
 /* StrFormatByteSize: "512 bytes", "1,00 KB", "12,3 MB", "123 GB".

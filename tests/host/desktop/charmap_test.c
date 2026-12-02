@@ -118,7 +118,7 @@ int main(int argc, char **argv)
     go("zz"); assert(app.selected == before && strstr(du_get(&ui, CM_STATUS)->text, "Not in a listed"));
     go("4e2d"); assert(app.selected == before);                    /* no listed subset */
     go("110000"); assert(app.selected == before);
-    assert(du_get(&ui, CM_SUBSETS)->active == 11);                 /* the list follows */
+    assert(du_get(&ui, CM_SUBSETS)->value == 11);                  /* the list follows */
     /* Typing a character selects it from any subset. */
     at_tap(&ui, 0x1e); assert(app.selected == 'a' && app.subset == 0);
 

@@ -8,16 +8,20 @@
 #include "l10n.h"   /* fx-l10n */
 #include "../../sdk/private/machine_folders.h" /* fx-folderids */
 
-/* Built-in themes. Ciuki Blue is the default. Platinum: platinum greys with a blue
- * accent, pinstriped active title bars over a soft vertical gradient,
- * gradient bevels, rounded window tops and a soft shadow. Ciuki Blue:
- * horizontal slate-blue title bars with raised buttons and the portrait's tan
- * as accent. title[0]/title[1] are the caption's top and bottom colours
- * (Blue: left and right). Frame geometry (border 3, title 24, title-button hit
- * boxes) is the same in every theme, so hit areas never move with the theme. */
+/* Built-in themes. Ciuki Blue is the default. Both skins draw the same window
+ * chrome (fx-arcade, owner decisions 2026-12-01: proposal E "Strisce arcade",
+ * then the same chrome at the same sizes in every theme): the title in spaced
+ * capitals and four diagonal stripes (Ciuki tan, amber, coral, teal) before
+ * flat outlined caption buttons, a crisp 1 px frame with 2 px corners and a
+ * hard 4 px step shadow (theme.c paint_frame). Ciuki Blue: a night-blue
+ * caption, cool bevelled controls and the portrait's tan as accent. Platinum:
+ * a light platinum caption, platinum greys and a blue accent. title[0]/title[1] are the caption's top and bottom
+ * colours (an Appearance-page gradient: left and right). Frame geometry (border
+ * 3, title 24, title-button hit boxes) is the same in every theme, so hit areas
+ * never move with the theme. */
 static const struct desk_theme themes[] = {
     {
-        .name = "Platinum", .description = N_("Platinum greys, pinstriped title bars and a blue accent"),   /* l10n-ignore: the name is an identity (msgid in settings.c) */
+        .name = "Platinum", .description = N_("Platinum greys with Ciuki's arcade stripes and a blue accent"),   /* l10n-ignore: the name is an identity (msgid in settings.c) */
         .desktop = 0x375564u, .desktop_label = 0xf6dfb6u,
         .topbar = 0xdcdcdcu, .topbar_edge = 0x8a8a8au, .topbar_text = 0x161616u, .topbar_accent = 0x31639cu,
         .taskbar = 0xbfbfbfu, .taskbar_text = 0x161616u, .start = 0xf2f2f2u, .start_open = 0xb9b9b9u,
@@ -26,18 +30,18 @@ static const struct desk_theme themes[] = {
         .outline = 0x3a3a3au, .face_top = 0xf7f7f7u, .face_bottom = 0xd2d2d2u, .hover = 0xe6eef8u,
         .window = 0xffffffu, .ink = 0x111111u, .gray = 0x8a8a8au, .select = 0x31639cu, .select_ink = 0xffffffu,
         .accent = 0x31639cu, .focus = 0x7c9ccbu,
-        .frame = 0x2a2a2au, .frame_inactive = 0x7a7a7au,
+        .frame = 0x2a2a2au, .frame_inactive = 0x2a2a2au,
         .title = {0xf5f5f5u, 0xd3d3d3u}, .title_inactive = {0xf3f3f3u, 0xe4e4e4u},
         .title_text = 0x111111u, .title_text_inactive = 0x8a8a8au,
         .stripe_light = 0xffffffu, .stripe_dark = 0x9c9c9cu, .drop_shadow = 0x000000u,
-        .title_style = DESK_TITLE_PINSTRIPE, .title_center = 1, .control_style = DESK_CONTROLS_PLATINUM,
-        .focus_style = DESK_FOCUS_RING, .text_aa = 1, .radius = 5, .shadow_size = 6, .button = 15,
+        .title_style = DESK_TITLE_ARCADE, .title_center = 0, .control_style = DESK_CONTROLS_PLATINUM,
+        .focus_style = DESK_FOCUS_RING, .text_aa = 1, .radius = 2, .shadow_size = 5, .button = 15, .shadow_step = 4,
         .icon_small = 16, .icon_toolbar = 22, .icon_large = 32,
         .font_ui = DESK_FONT_UI, .font_bold = DESK_FONT_BOLD, .font_title = DESK_FONT_TITLE,
         .font_mono = DESK_FONT_MONO, .font_mono_bold = DESK_FONT_MONO_BOLD, .font_large = DESK_FONT_LARGE,
     },
     {
-        .name = "Ciuki Blue", .description = N_("Blue gradient captions, cool bevels and Ciuki's tan accent"),   /* l10n-ignore: identity */
+        .name = "Ciuki Blue", .description = N_("Night-blue captions with Ciuki's arcade stripes, cool bevels and a tan accent"),   /* l10n-ignore: identity */
         .desktop = 0x2b4a63u, .desktop_label = 0xf6dfb6u,
         .topbar = 0x203a50u, .topbar_edge = 0x0f1e2au, .topbar_text = 0xf5f8fbu, .topbar_accent = 0xf0c27au,
         .taskbar = 0xb8c9d9u, .taskbar_text = 0x101a24u, .start = 0x3b6a9cu, .start_open = 0x2c5884u,
@@ -46,12 +50,12 @@ static const struct desk_theme themes[] = {
         .outline = 0x2b3e50u, .face_top = 0xf5f8fbu, .face_bottom = 0xcbd7e3u, .hover = 0xe3eef8u,
         .window = 0xffffffu, .ink = 0x101a24u, .gray = 0x526475u, .select = 0x245780u, .select_ink = 0xffffffu,
         .accent = 0xa96f24u, .focus = 0x37658du,
-        .frame = 0x24384du, .frame_inactive = 0x65798cu,
-        .title = {0x173f70u, 0x3f719du}, .title_inactive = {0x8c9eafu, 0xc3ced8u},
-        .title_text = 0xffffffu, .title_text_inactive = 0x233443u,
-        .stripe_light = 0xffffffu, .stripe_dark = 0x8394a6u, .drop_shadow = 0x000000u,
-        .title_style = DESK_TITLE_HGRADIENT, .title_center = 0, .control_style = DESK_CONTROLS_PLATINUM,
-        .focus_style = DESK_FOCUS_RING, .text_aa = 1, .radius = 4, .shadow_size = 5, .button = 15,
+        .frame = 0x0a1520u, .frame_inactive = 0x0a1520u,
+        .title = {0x1c3047u, 0x19283fu}, .title_inactive = {0x56677au, 0x4a5a6cu},
+        .title_text = 0xf5f8fbu, .title_text_inactive = 0xe1e7ecu,
+        .stripe_light = 0xffffffu, .stripe_dark = 0x8394a6u, .drop_shadow = 0x050a10u,
+        .title_style = DESK_TITLE_ARCADE, .title_center = 0, .control_style = DESK_CONTROLS_PLATINUM,
+        .focus_style = DESK_FOCUS_RING, .text_aa = 1, .radius = 2, .shadow_size = 5, .button = 15, .shadow_step = 4,
         .icon_small = 16, .icon_toolbar = 22, .icon_large = 32,
         .font_ui = DESK_FONT_UI, .font_bold = DESK_FONT_BOLD, .font_title = DESK_FONT_TITLE,
         .font_mono = DESK_FONT_MONO, .font_mono_bold = DESK_FONT_MONO_BOLD, .font_large = DESK_FONT_LARGE,
@@ -107,7 +111,7 @@ static void contrast_init(void)
         t->name=hc_palettes[i].name; t->description=hc_palettes[i].description;
         theme_colours(t,&a,NULL);
         t->title_style=DESK_TITLE_FLAT; t->title_center=t->control_style=0;
-        t->radius=t->shadow_size=0; t->focus_style=DESK_FOCUS_DOTTED;
+        t->radius=t->shadow_size=t->shadow_step=0; t->focus_style=DESK_FOCUS_DOTTED;
     }
     ready=1;
 }
@@ -185,6 +189,11 @@ void desk_appearance_apply(const struct appearance *a)
         if(!desk_item_native(AP_ACTIVE_TITLE,DESK_NATIVE_COLOUR) || !desk_item_native(AP_INACTIVE_TITLE,DESK_NATIVE_COLOUR))
             customised.title_style=DESK_TITLE_HGRADIENT;
         theme_colours(&customised,&desk_appearance,&skin_base);
+        /* fx-arcade: a High Contrast scheme (its 3D face black or white, as every Windows High Contrast scheme) has the
+         * High Contrast chrome: a one-colour caption without stripes, square corners and no shadow. */
+        if(customised.face==0 || customised.face==0xffffffu) {
+            customised.title_style=DESK_TITLE_FLAT; customised.radius=customised.shadow_size=customised.shadow_step=0;
+        }
     }
     if(!desk_item_native(AP_MESSAGE,DESK_NATIVE_FONT)) customised.font_ui=(uint8_t)(DESK_FONTS+AP_MESSAGE);
     if(!desk_item_native(AP_ACTIVE_TITLE,DESK_NATIVE_FONT)) customised.font_title=(uint8_t)(DESK_FONTS+AP_ACTIVE_TITLE);
@@ -265,7 +274,7 @@ int desk_win32_appearance(struct appearance *out, const char *theme, const struc
     const struct desk_theme *t=desk_theme_named(theme);
     if(!t) t=desk_theme_named(DESK_THEME_DEFAULT);
     int contrast=t ? hc_index(t->name) : -1;
-    if(set && saved && ap_valid(saved)) *out=*saved;
+    if(set && saved && ap_valid(saved)) { *out=*saved; if(t && contrast<0) (void)desk_skin_appearance_arcade(t,out); }
     else {
         if(contrast>=0 || !t) ap_default(out,0);
         else desk_skin_appearance(t,out,desktop ? *desktop&0xffffffu : t->desktop);
@@ -582,6 +591,14 @@ void desk_paint_shadow(struct desk_paint *p, int x, int y, int w, int h, int siz
     /* Soft drop shadow of the box offset by (size/3, size/2), falling off
      * linearly over `size` pixels; the box itself is left to its owner. */
     if (size <= 0) return;
+    if (desk_theme->shadow_step) {
+        int k = desk_shadow_step(size, desk_theme->shadow_step);
+        if (k > 0) {
+            desk_paint_blend(p, x + w, y + k, k, h, colour, DESK_SHADOW_STEP_ALPHA);
+            desk_paint_blend(p, x + k, y + h, w - k, k, colour, DESK_SHADOW_STEP_ALPHA);
+        }
+        return;
+    }
     int ox = x + size / 3, oy = y + size / 2;
     int bx = ox - size, by = oy - size, bw = w + 2 * size, bh = h + 2 * size;
     int vx = bx, vy = by, vw = bw, vh = bh;
@@ -741,15 +758,6 @@ int desk_paint_text_ellipsis(struct desk_paint *p, int font, int x, int baseline
     return used+desk_paint_text(&clipped,font,x+used,baseline,"\xe2\x80\xa6",colour);
 }
 
-void desk_paint_pinstripes(struct desk_paint *p, int x, int y, int w, int h, uint32_t light, uint32_t dark)
-{
-    /* Platinum: pairs of one dark and one light line on every other row. */
-    for (int r = 0; r + 1 < h; r += 2) {
-        desk_paint_fill(p, x, y + r, w, 1, dark);
-        desk_paint_fill(p, x + 1, y + r + 1, w - 1, 1, light);
-    }
-}
-
 static void rounded_outline(struct desk_paint *p, int x, int y, int w, int h, uint32_t c)
 {
     desk_paint_fill(p, x + 1, y, w - 2, 1, c); desk_paint_fill(p, x + 1, y + h - 1, w - 2, 1, c);
@@ -889,11 +897,13 @@ void desk_paint_icon(struct desk_paint *p, int x, int y, const uint32_t *argb, i
     }
 }
 
-/* ---- title-bar buttons ----
- * Platinum and Ciuki Blue: a square of the theme's size with crisp 7x7
- * glyphs (an anti-aliased cross, a bar, a roll-up/down triangle), hover and
- * pressed faces. Inactive
- * frames keep their buttons in a quiet, flat form. */
+/* ---- title-bar buttons (fx-arcade: one form in every theme) ----
+ * Flat squares on the caption filling the 18 px hit box: a 1 px outline with
+ * soft corners, the caption showing through and two-pixel-stroke glyphs (9 px;
+ * 18 px from a 34 px box; the 7 px forms below 15 px). Hot lightens the square
+ * (darkens it on a light caption) and Close turns coral; pressed darkens it.
+ * High Contrast inverts the square on hot and pressed. Inactive windows keep
+ * operable, dimmer buttons. */
 static unsigned glyph_alpha(int kind, int i, int j)
 {
     /* 7x7 masks; i column, j row. */
@@ -915,12 +925,27 @@ static unsigned glyph_alpha(int kind, int i, int j)
     default: return i == 0 || j == 0 || i == 6 || j == 6 || j == 1 ? 255 : 0;                               /* zoom */
     }
 }
-
-static void glyph(struct desk_paint *p, int x, int y, int kind, uint32_t ink, unsigned alpha)
+/* 9x9 masks with two-pixel strokes (proposal E). */
+static unsigned bold_glyph_alpha(int kind, int i, int j)
 {
-    for (int j = 0; j < 7; j++) for (int i = 0; i < 7; i++) {
-        unsigned a = glyph_alpha(kind, i, j) * alpha / 255;
-        if (a) desk_paint_blend(p, x + i, y + j, 1, 1, ink, a);
+    switch (kind) {
+    case DESK_GLYPH_CLOSE: {
+        int d1 = i > j ? i - j : j - i, d2 = i + j > 8 ? i + j - 8 : 8 - i - j, d = d1 < d2 ? d1 : d2;
+        return d == 0 ? 255 : d == 1 ? 190 : 0;
+    }
+    case DESK_GLYPH_MINIMIZE: return j >= 7 && i >= 1 && i <= 7 ? 255 : 0;
+    case DESK_GLYPH_RESTORE: {
+        int front = i <= 6 && j >= 2 && (i == 0 || i == 6 || j == 2 || j == 3 || j == 8);
+        int back = (j <= 1 && i >= 2) || (i == 8 && j <= 6) || (j == 6 && i >= 7);
+        return front || back ? 255 : 0;
+    }
+    case DESK_GLYPH_HELP: {   /* a bold question mark; bit 8 = column 0 */
+        static const uint16_t rows[9] = {0x07c, 0x0c6, 0x006, 0x00c, 0x018, 0x018, 0x000, 0x018, 0x018};
+        return rows[j] & (0x100 >> i) ? 255 : 0;
+    }
+    case DESK_GLYPH_COLLAPSE: return j >= 2 && j <= 6 && i >= 6 - j && i <= j + 2 ? 255 : 0;          /* roll up */
+    case DESK_GLYPH_EXPAND: return j >= 2 && j <= 6 && i >= j - 2 && i <= 10 - j ? 255 : 0;           /* roll down */
+    default: return i <= 1 || i >= 7 || j <= 1 || j >= 7 ? 255 : 0;                                   /* zoom */
     }
 }
 
@@ -932,59 +957,42 @@ static void square_edge(struct desk_paint *p, int x, int y, int s, uint32_t colo
     for (int k = 0; k < 4; k++) desk_paint_blend(p, x + (k & 1) * (s - 1), y + (k >> 1) * (s - 1), 1, 1, colour, alpha / 2);
 }
 
+/* The caption's colours as the chrome uses them: its middle colour, title ink, button outline. */
+struct chrome { uint32_t cap, ink, edge; int light, contrast; };
+static struct chrome chrome_of(const struct desk_theme *t, int active, uint32_t top, uint32_t bottom)
+{
+    struct chrome k;
+    k.cap = desk_mix(top, bottom, 128); k.ink = active ? t->title_text : t->title_text_inactive;
+    k.contrast = t->title_style == DESK_TITLE_FLAT; k.light = theme_luma(k.cap) > 128;
+    k.edge = k.contrast ? k.ink : desk_mix(k.ink, k.cap, active ? 190 : 140);
+    return k;
+}
+static void chrome_button(struct desk_paint *p, int x, int y, int w, int h, int kind, int hot, int pressed, const struct chrome *k)
+{
+    int s = w < h ? w : h;
+    if (s < 9) return;
+    int bx = x + (w - s) / 2, by = y + (h - s) / 2;
+    uint32_t edge = k->edge, ink = k->ink;
+    if (k->contrast && (hot || pressed)) { desk_paint_fill(p, bx + 1, by + 1, s - 2, s - 2, k->ink); ink = k->cap; }
+    else if (pressed) desk_paint_blend(p, bx + 1, by + 1, s - 2, s - 2, 0x000000u, k->light ? 64 : 90);
+    else if (hot && kind == DESK_GLYPH_CLOSE) { desk_paint_fill(p, bx + 1, by + 1, s - 2, s - 2, 0xe2654bu); edge = 0xffb19fu; ink = 0xffffffu; }
+    else if (hot) desk_paint_blend(p, bx + 1, by + 1, s - 2, s - 2, k->light ? 0x000000u : 0xffffffu, k->light ? 20 : 36);
+    square_edge(p, bx, by, s, edge, 255);
+    int scale = s >= 34 ? 2 : 1, g = s >= 15 ? 9 * scale : 7, shift = pressed && !k->contrast;
+    int gx = bx + (s - g) / 2 + shift, gy = by + (s - g) / 2 + shift;
+    for (int j = 0; j < g; j++) for (int i = 0; i < g; i++) {
+        unsigned a = g == 7 ? glyph_alpha(kind, i, j) : bold_glyph_alpha(kind, i / scale, j / scale);
+        if (a) desk_paint_blend(p, gx + i, gy + j, 1, 1, ink, a);
+    }
+}
+
 void desk_paint_title_button(struct desk_paint *p, int x, int y, int w, int h, int kind, int active, int hot, int pressed)
 {
     const struct desk_theme *t = desk_theme;
     if (w <= 0 || h <= 0) return;
-    int s = t->button;
-    if (s > w) s = w;
-    if (s > h) s = h;
-    if (s < 9) return;
-    int bx = x + (w - s) / 2, by = y + (h - s) / 2, gx = bx + (s - 7) / 2, gy = by + (s - 7) / 2;
-    if (t->title_style == DESK_TITLE_HGRADIENT) {
-        /* Blue uses the same cool face and bevel as every push button.
-         * Inactive windows retain readable, operable caption controls. */
-        desk_paint_raised(p, bx, by, s, s, pressed, hot);
-        glyph(p, gx + pressed, gy + pressed, kind, t->ink, 255);
-        return;
-    }
-    if (t->title_style == DESK_TITLE_PINSTRIPE) {
-        /* Platinum: a bevelled square on the pinstripes. */
-        if (!active) {
-            square_edge(p, bx, by, s, t->shadow, 150);
-            glyph(p, gx, gy, kind, t->gray, 150);
-            return;
-        }
-        uint32_t top = pressed ? t->shadow : t->hilite;
-        uint32_t bottom = pressed ? t->face : hot ? desk_mix(t->focus, t->hover, 120) : t->face_bottom;
-        if (hot && !pressed) top = desk_mix(t->hover, t->hilite, 110);
-        desk_paint_vgradient(p, bx + 1, by + 1, s - 2, s - 2, top, bottom);
-        if (pressed) {
-            desk_paint_fill(p, bx + 1, by + 1, s - 2, 1, desk_mix(t->dark, top, 110));
-            desk_paint_fill(p, bx + 1, by + 2, 1, s - 3, desk_mix(t->dark, top, 70));
-        } else {
-            desk_paint_fill(p, bx + 1, by + 1, s - 3, 1, t->hilite); desk_paint_fill(p, bx + 1, by + 1, 1, s - 3, t->hilite);
-            desk_paint_fill(p, bx + 2, by + s - 2, s - 3, 1, desk_mix(t->shadow, bottom, 120));
-            desk_paint_fill(p, bx + s - 2, by + 2, 1, s - 3, desk_mix(t->shadow, bottom, 120));
-        }
-        square_edge(p, bx, by, s, hot && !pressed ? desk_mix(t->accent, t->outline, 150) : t->outline, 255);
-        glyph(p, gx + pressed, gy + pressed, kind, hot && !pressed ? desk_mix(t->accent, t->ink, 110) : t->ink, 255);
-        return;
-    }
-    /* Gradient captions: a glassy square over the caption colour. */
-    if (!active) {
-        square_edge(p, bx, by, s, 0xffffffu, 90);
-        glyph(p, gx, gy, kind, t->title_text_inactive, 150);
-        return;
-    }
-    for (int r = 1; r < s - 1; r++) {
-        unsigned a = pressed ? 0 : (unsigned)((hot ? 150 : 104) - r * (hot ? 70 : 64) / (s - 2));
-        if (pressed) desk_paint_blend(p, bx + 1, by + r, s - 2, 1, 0x000000u, (unsigned)(90 - r * 50 / (s - 2)));
-        else desk_paint_blend(p, bx + 1, by + r, s - 2, 1, 0xffffffu, a);
-    }
-    if (!pressed) desk_paint_blend(p, bx + 1, by + 1, s - 2, 1, 0xffffffu, 110);
-    square_edge(p, bx, by, s, hot && !pressed ? t->accent : 0x000000u, hot && !pressed ? 255 : 120);
-    glyph(p, gx + pressed, gy + pressed, kind, t->title_text, 255);
+    const uint32_t *cap = active ? t->title : t->title_inactive;
+    struct chrome k = chrome_of(t, active, cap[0], cap[1]);
+    chrome_button(p, x, y, w, h, kind, hot, pressed, &k);
 }
 
 /* ---- window frames ---- */
@@ -1073,12 +1081,79 @@ void desk_title_button_box(int x, int y, int w, unsigned button, int box[4])
     for (int k = 0; k < 4; k++) box[k] = b[k];
 }
 
+/* ---- fx-arcade: the window chrome of every theme ----
+ * Owner decisions 2026-12-01: proposal E "Strisce arcade" for Ciuki Blue (19:40), and the same chrome, at the same
+ * sizes, for every other skin, scheme and High Contrast selection (23:00). One structure: the theme's caption fill
+ * (top to bottom; the Appearance page's two colours left to right as in Windows 98; one colour in High Contrast),
+ * the 16 px icon, the title in spaced capitals, the block of four stripes, the flat outlined buttons, a 1 px outline
+ * with the line under the caption, a flat border in the face colour and the theme's corners and step shadow.
+ * The stripes are the CSS linear-gradient(115deg, transparent 18%, tan 18-34%, amber 34-50%, coral 50-66%, teal
+ * 66-82%, transparent) of the approved mockup over a block T*8/3 wide (64 px at the 24 px caption), drawn with four
+ * sub-samples per pixel; inactive captions show them grey at 35 %; High Contrast has none. */
+static const uint32_t arcade_stripe[4] = {0xf6dfb6u, 0xf0a83cu, 0xe2654bu, 0x3fb8a6u};
+static void arcade_stripes(struct desk_paint *p, int bx, int by, int bw, int bh, int active, int light)
+{
+    /* Position along the 115 degree gradient line in 1/8 px x 256 (sin 232/256, -cos 108/256), from the centre. */
+    long span = (long)(bw * 232 + bh * 108) * 8;
+    for (int r = 0; r < bh; r++) for (int c = 0; c < bw; c++) {
+        unsigned rs = 0, gs = 0, bs = 0, n = 0;
+        for (int k = 0; k < 4; k++) {
+            long px = (long)(c * 8 + 1 + 2 * k) - bw * 4, py = (long)(r * 8 + 4) - bh * 4;
+            long q = (px * 232 + py * 108) * 100 + 50 * span - 18 * span;
+            if (q < 0 || q >= 64 * span) continue;
+            uint32_t colour = arcade_stripe[q / (16 * span)];
+            if (!active) { unsigned l = theme_luma(colour); if (light) l = l * 3 / 5; colour = l << 16 | l << 8 | l; }
+            rs += colour >> 16 & 255; gs += colour >> 8 & 255; bs += colour & 255; n++;
+        }
+        if (!n) continue;
+        uint32_t avg = (rs + n / 2) / n << 16 | (gs + n / 2) / n << 8 | (bs + n / 2) / n;
+        desk_paint_blend(p, bx + c, by + r, 1, 1, avg, (active ? 255u : 89u) * n / 4);
+    }
+}
+/* Latin capitals of a title (ASCII and Latin-1: the Italian accented vowels); other characters are kept. */
+static void arcade_caps(const char *s, char *out, size_t size)
+{
+    size_t n = 0;
+    while (*s && n + 4 < size) {
+        size_t used = 0; unsigned c = desk_utf8_decode(s, &used);
+        if (!used) used = 1;
+        unsigned up = c >= 'a' && c <= 'z' ? c - 32 : c >= 0xe0 && c <= 0xfe && c != 0xf7 ? c - 0x20 : c;
+        if (up == c) { if (n + used >= size) break; memcpy(out + n, s, used); n += used; }
+        else if (up < 0x80) out[n++] = (char)up;
+        else { out[n++] = (char)(0xc0 | up >> 6); out[n++] = (char)(0x80 | (up & 63)); }
+        s += used;
+    }
+    out[n] = 0;
+}
+/* Spaced capitals in `width`, an ellipsis when they do not fit. */
+static void arcade_title(struct desk_paint *p, int font, int x, int baseline, const char *title, int width, int spacing, uint32_t ink)
+{
+    char caps[512]; arcade_caps(title, caps, sizeof caps);
+    int ellipsis = desk_text_advance(font, 0x2026), total = 0, fit = 0, cut = 0;
+    size_t fit_bytes = 0;
+    for (const char *c = caps; *c;) {
+        size_t used; int a = desk_text_cluster_advance(font, c, &used) + spacing;
+        if (!used) break;
+        if (total + a - spacing > width) { cut = 1; break; }
+        total += a; c += used;
+        if (total + ellipsis <= width) { fit = total; fit_bytes = (size_t)(c - caps); }
+    }
+    if (cut) { caps[fit_bytes] = 0; total = fit; }
+    int pen = x;
+    for (const char *c = caps; *c;) {
+        size_t used; desk_text_cluster_advance(font, c, &used);
+        if (!used) break;
+        pen += desk_paint_text_n(p, font, pen, baseline, c, 1, ink) + spacing;
+        c += used;
+    }
+    if (cut && width >= ellipsis) desk_paint_text(p, font, pen, baseline, "\xe2\x80\xa6", ink);
+}
+
 static void paint_frame(struct desk_paint *p, int x, int y, int w, int h, const struct desk_frame_style *s, int covered)
 {
     const struct desk_theme *t = desk_theme;
     if (w <= 2 || h <= 2) return;
     struct frame f = {*p, x, y, w, h, t->radius};
-    int platinum = t->title_style == DESK_TITLE_PINSTRIPE;
     int active = s->active, T = DESK_FRAME_TITLE;
     static const unsigned order[4] = {DESK_TB_CLOSE, DESK_TB_MINIMIZE, DESK_TB_COLLAPSE, DESK_TB_HELP};
     int boxes[4][4], right = x + w - 4;   /* right: the title area ends 4 px before the first button */
@@ -1087,76 +1162,48 @@ static void paint_frame(struct desk_paint *p, int x, int y, int w, int h, const 
         if (!(s->buttons & order[k])) boxes[k][2] = 0;
         if (boxes[k][2] > 0 && boxes[k][0] - 3 < right) right = boxes[k][0] - 3;
     }
-    const char *title = s->title ? s->title : "";
-    int font = t->font_title, tw = desk_text_measure(font, title);
     uint32_t a0 = active ? t->title[0] : t->title_inactive[0], a1 = active ? t->title[1] : t->title_inactive[1];
     if (s->alert) {
-        /* Blue's dark inactive text needs a light warning tint. */
-        int light_alert = !active && t->title_style == DESK_TITLE_HGRADIENT;
-        uint32_t warning = light_alert ? 0xefc8b9u : 0x9a3c2cu;
-        unsigned alpha = light_alert ? 90 : platinum ? 60 : 140;
-        a0 = desk_mix(warning, a0, alpha); a1 = desk_mix(warning, a1, alpha);
+        /* Not responding: a coral tint on a light caption, a dark red one on a dark caption. */
+        int light = theme_luma(desk_mix(a0, a1, 128)) > 128;
+        a0 = desk_mix(light ? 0xe2654bu : 0x9a3c2cu, a0, light ? 70 : 140); a1 = desk_mix(light ? 0xe2654bu : 0x9a3c2cu, a1, light ? 70 : 140);
     }
-    uint32_t ink = active ? t->title_text : t->title_text_inactive;
+    struct chrome k = chrome_of(t, active, a0, a1);
+    /* The outline: the border colour, or the scheme's frame edge where a classic Active Border is a light grey. */
+    uint32_t outline = active ? t->frame : t->frame_inactive;
+    if (!k.contrast && theme_luma(outline) > 140) outline = t->outline;
     if (!covered) ffill(&f, x, y, w, h, t->face);
     else {
-        ffill(&f,x,y,w,T,t->face);
-        ffill(&f,x,y+T,DESK_FRAME_BORDER,h-T,t->face);
-        ffill(&f,x+w-DESK_FRAME_BORDER,y+T,DESK_FRAME_BORDER,h-T,t->face);
-        ffill(&f,x,y+h-DESK_FRAME_BORDER,w,DESK_FRAME_BORDER,t->face);
+        ffill(&f, x, y, w, T, t->face);
+        ffill(&f, x, y + T, DESK_FRAME_BORDER, h - T, t->face);
+        ffill(&f, x + w - DESK_FRAME_BORDER, y + T, DESK_FRAME_BORDER, h - T, t->face);
+        ffill(&f, x, y + h - DESK_FRAME_BORDER, w, DESK_FRAME_BORDER, t->face);
     }
-    /* Rounded frames: Platinum's vertical pinstripes or Blue's
-     * left-to-right caption, with the same title-button hit boxes. */
-    int horizontal = t->title_style == DESK_TITLE_HGRADIENT;
-    if (horizontal) fhgradient(&f, x + 1, y + 1, w - 2, T - 2, a0, a1);
-    else {
-        fvgradient(&f, x + 1, y + 1, w - 2, T - 2, a0, a1);
-        ffill(&f, x + 1, y + 1, w - 2, 1, platinum ? t->hilite : desk_mix(0xffffffu, a0, 80));
+    if (t->title_style == DESK_TITLE_HGRADIENT) fhgradient(&f, x + 1, y + 1, w - 2, T - 2, a0, a1);
+    else if (k.contrast) ffill(&f, x + 1, y + 1, w - 2, T - 2, a0);
+    else fvgradient(&f, x + 1, y + 1, w - 2, T - 2, a0, a1);
+    desk_paint_fill(&f.p, x + 1, y + T - 1, w - 2, 1, outline);   /* the line under the caption */
+    int has_icon = s->icon != NULL, tx = has_icon ? x + 28 : x + 8;
+    if (has_icon) desk_paint_icon(&f.p, x + 6, y + (T - 16) / 2, s->icon, 16);
+    int bw = T * 8 / 3, sx = right - 3 - bw, stripes = !k.contrast && sx - 8 - tx >= 40;
+    if (stripes) {
+        struct desk_paint band = sub(&f.p, sx, y + 1, bw, T - 2);
+        arcade_stripes(&band, sx, y + 1, bw, T - 2, active, k.light);
     }
-    int left = x + 6, has_icon = !platinum && s->icon;
-    if (has_icon) { desk_paint_icon(&f.p, x + 6, y + (T - 16) / 2, s->icon, 16); left = x + 28; }   /* fx-themes: centred in any caption height */
-    int tx = t->title_center ? x + (w - tw) / 2 : left + 4;
-    if (tx + tw > right - 6) tx = right - 6 - tw;
-    if (tx < left + 4) tx = left + 4;
-    if (platinum && active && !s->alert) {
-        /* Pinstripes either side of the title: dark lines on rows 5, 7 .. 17
-         * and light lines offset by a pixel between them, blended into the band. */
-        for (int k = 0; k < 2; k++) {
-            int sx = k ? tx + tw + 8 : x + 6, ex = k ? right : tx - 8;
-            for (int r = 5; r <= 17 && ex > sx; r++) {
-                if (r & 1) desk_paint_blend(&f.p, sx, y + r, ex - sx, 1, t->stripe_dark, 190);
-                else desk_paint_blend(&f.p, sx + 1, y + r, ex - sx - 1, 1, t->stripe_light, 220);
-            }
-        }
+    /* The title: the skin's SemiBold UI face in capitals; a title font set on the Appearance page as chosen. */
+    int font = t->font_title == DESK_FONT_TITLE ? DESK_FONT_BOLD : t->font_title;
+    int baseline = y + (T - 1 + desk_font_cap(font)) / 2, end = stripes ? sx - 8 : right - 6;
+    if (s->title && end > tx) {
+        struct desk_paint tp = sub(&f.p, tx, y + 1, end - tx, T - 2);
+        arcade_title(&tp, font, tx, baseline, s->title, end - tx, (T + 12) / 24, k.ink);
     }
-    struct desk_paint tp = sub(&f.p, left, y, right - left, T);
-    uint32_t emboss = platinum ? desk_mix(t->hilite, a1, 200) : desk_mix(0x000000u, a1, 120);
-    /* fx-themes: capitals centred in the caption, y + 16 in the 24 px one. */
-    int baseline = y + (T - 1 + desk_font_cap(font)) / 2;
-    if (!horizontal) desk_paint_text(&tp, font, tx, baseline + 1, title, emboss);
-    desk_paint_text(&tp, font, tx, baseline, title, ink);
-
-    for (int k = 0; k < 4; k++) {
-        if (boxes[k][2] <= 0) continue;
-        int kind = order[k] == DESK_TB_CLOSE ? DESK_GLYPH_CLOSE : order[k] == DESK_TB_MINIMIZE ? DESK_GLYPH_MINIMIZE :
-                   order[k] == DESK_TB_HELP ? DESK_GLYPH_HELP : s->collapsed ? DESK_GLYPH_EXPAND : s->maximized ? DESK_GLYPH_RESTORE : DESK_GLYPH_ZOOM;
-        desk_paint_title_button(&f.p, boxes[k][0], boxes[k][1], boxes[k][2], boxes[k][3], kind, active,
-                                s->hot == order[k], s->pressed == order[k]);
+    for (int b = 0; b < 4; b++) {
+        if (boxes[b][2] <= 0) continue;
+        int kind = order[b] == DESK_TB_CLOSE ? DESK_GLYPH_CLOSE : order[b] == DESK_TB_MINIMIZE ? DESK_GLYPH_MINIMIZE :
+                   order[b] == DESK_TB_HELP ? DESK_GLYPH_HELP : s->collapsed ? DESK_GLYPH_EXPAND : s->maximized ? DESK_GLYPH_RESTORE : DESK_GLYPH_ZOOM;
+        chrome_button(&f.p, boxes[b][0], boxes[b][1], boxes[b][2], boxes[b][3], kind, s->hot == order[b], s->pressed == order[b], &k);
     }
-    /* Side bevels, the line under the title and the content well. */
-    int blue = t->title_style == DESK_TITLE_HGRADIENT;
-    uint32_t well = blue ? t->shadow : platinum ? (active ? t->dark : t->shadow) : desk_mix(t->dark, a1, 120);
-    desk_paint_fill(&f.p, x + 1, y + 2, 1, h - 3, t->hilite);
-    desk_paint_fill(&f.p, x + w - 2, y + 2, 1, h - 3, active || blue ? t->shadow : t->light);
-    desk_paint_fill(&f.p, x + 1, y + h - 2, w - 2, 1, active || blue ? t->shadow : t->light);
-    desk_paint_fill(&f.p, x + 2, y + T - 1, w - 4, 1, well);
-    if (!s->collapsed && h > T + 2) {
-        uint32_t side = platinum ? well : t->shadow;
-        desk_paint_fill(&f.p, x + 2, y + T, 1, h - T - 2, side);
-        desk_paint_fill(&f.p, x + w - 3, y + T, 1, h - T - 2, side);
-        desk_paint_fill(&f.p, x + 2, y + h - 3, w - 4, 1, side);
-    }
-    frame_outline(&f, active ? t->frame : t->frame_inactive);
+    frame_outline(&f, outline);
 }
 
 void desk_paint_frame(struct desk_paint *p, int x, int y, int w, int h, const struct desk_frame_style *s)

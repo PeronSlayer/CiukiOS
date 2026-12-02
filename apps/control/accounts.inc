@@ -135,7 +135,7 @@ static void accounts_open_task(struct cp_app *, unsigned);
 /* fx-areafix-life2 (CP-14, SS-2): Control Panel > Passwords is Windows 98's
  * Passwords Properties sheet (Resource Kit ch. 7 "To enable user profiles",
  * ch. 9 "Changing Passwords", ch. 23 "To enable remote administration
- * manually"): Change Passwords (Change Windows Password... opens the
+ * manually"): Change Passwords (Change CiukiOS Password... opens the
  * own-password task, Change Other Passwords... the File and Printer Sharing
  * resource passwords), Remote Administration (File and Printer Sharing's
  * ADMIN$/C$, offered to computer administrators where the network service
@@ -186,9 +186,9 @@ static void passwords_build(struct cp_app *a)
     }
     const struct cpa_record *self=v->valid ? cpa_find(v,v->self_uid) : NULL;
     int busy=a->account_busy || !v->valid, group_h=line+8+2*line+8+24+12;
-    add(a,DU_GROUP,UA_PW_WIN_GROUP,x,y,width,group_h,_("Windows password"));
-    add(a,DU_LABEL,UA_PW_WIN_TEXT,x+16,y+line+8,width-32,2*line,_("Click this button to change your Windows password."));
-    const char *change=_("Change &Windows Password...");
+    add(a,DU_GROUP,UA_PW_WIN_GROUP,x,y,width,group_h,_("CiukiOS password"));
+    add(a,DU_LABEL,UA_PW_WIN_TEXT,x+16,y+line+8,width-32,2*line,_("Click this button to change your CiukiOS password."));
+    const char *change=_("Change &CiukiOS Password...");
     w=add(a,DU_BUTTON,UA_PW_WINDOWS,x+16,y+line+8+2*line+8,accounts_button_width(change),24,change);
     w->disabled=busy || !self || !cpa_allowed(v,CPA_PASSWORD,self);
     y+=group_h+12;
@@ -246,7 +246,8 @@ static void accounts_build(struct cp_app *a)
     y+=line+4;
     /* fx-acctpics: the list leaves room on its right for the picture well. */
     int list_width=width-UA_WELL-12;
-    struct du_widget *w=add(a,DU_LISTVIEW,UA_LIST,8,y,list_width,6*DU_ROW+4,"");
+    /* upd13b: five rows (were six) give the two-line password state below its room above the breadcrumb. */
+    struct du_widget *w=add(a,DU_LISTVIEW,UA_LIST,8,y,list_width,5*DU_ROW+4,"");
     w->view=DU_DETAILS; w->items=a->account_items; w->count=a->account_count; w->column_count=3;
     w->inactive_selection=1;
     for(unsigned i=0;i<a->account_count;i++)if(a->account_items[i].selected)w->active=i;
@@ -279,19 +280,20 @@ static void accounts_build(struct cp_app *a)
     y+=24+8;
     static char heading[128];
     snprintf(heading,sizeof(heading),_("Password for %s"),t ? t->name : "");
-    int group_h=line+4+line+8+24+8;
+    /* upd13b: the state is two lines (the blank-password sentence was clipped at the group's edge in one line). */
+    int group_h=line+4+2*line+8+24+8;
     add(a,DU_GROUP,UA_PASSWORD_GROUP,8,y,width,group_h,heading);
     /* fx-accounts2: whether the account has a password, and Remove. */
-    add(a,DU_LABEL,UA_PASSWORD_STATE,16,y+line+4,width-16,line,!t ? "" : (t->flags&CPA_BLANK) ?
+    add(a,DU_LABEL,UA_PASSWORD_STATE,16,y+line+4,width-24,2*line,!t ? "" : (t->flags&CPA_BLANK) ?
         _("This account has no password: it logs on at this computer by pressing Enter, not over the network.") :
         _("Set or change the selected account's password."));
     const char *password_label=C_("dialog:accounts main","Set &Password...");
     int px=16, pw=accounts_button_width(password_label);
-    w=add(a,DU_BUTTON,UA_TASK0+2,px,y+2*line+12,pw,24,password_label);
+    w=add(a,DU_BUTTON,UA_TASK0+2,px,y+3*line+12,pw,24,password_label);
     w->disabled=busy || !cpa_allowed(v,CPA_PASSWORD,t);
     const char *remove_label=C_("dialog:accounts main","Re&move Password...");
     px+=pw+4;
-    w=add(a,DU_BUTTON,UA_TASK0+UA_TASK_REMOVE,px,y+2*line+12,accounts_button_width(remove_label),24,remove_label);
+    w=add(a,DU_BUTTON,UA_TASK0+UA_TASK_REMOVE,px,y+3*line+12,accounts_button_width(remove_label),24,remove_label);
     w->disabled=busy || !t || (t->flags&CPA_BLANK) || !cpa_allowed(v,CPA_PASSWORD,t);
     y+=group_h+8; x=8;
     if(a->host.provider_begin) { int bw=accounts_button_width(_("Other Passwords..."));
@@ -539,7 +541,7 @@ static void accounts_poll(struct cp_app *a)
         if (e) { char line[96]; snprintf(line,sizeof(line),_("The account service is not available (%d). Try again later."),e); accounts_note(a,line); }
         if (!a->account_uid) a->account_uid=a->accounts.self_uid;
         /* fx-areafix-life2: --panel=passwords opens the Passwords Properties
-         * sheet; its Change Windows Password... opens the own-password task. */
+         * sheet; its Change CiukiOS Password... opens the own-password task. */
         if (a->page==CP_PASSWORDS) a->account_uid=a->accounts.self_uid;
     } else {
         accounts_note(a,accounts_result(a,e));

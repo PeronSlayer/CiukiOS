@@ -3279,9 +3279,13 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
         static const char scratch[]="/Documents/SelfTest/AreaTest";
         int scratch_child=!strncmp(c->folder_pending,scratch,sizeof(scratch)-1) &&
             (!c->folder_pending[sizeof(scratch)-1] || c->folder_pending[sizeof(scratch)-1]=='/');
+        /* fx-filesresident: a window the area self-test watches opens its folders in a process of their own (the
+         * self-test adopts and observes that process, ui_adopt); every other folder window goes to the resident Files. */
+        d->launch_files_private=scoped;
         int result=!valid ? -EINVAL : scoped && scratch_child ?
             desk_task_launch_args(d,"files",(const char *const[]){"--areatest-undo",c->folder_pending},2):
             desk_task_launch(d,"files",c->folder_pending);
+        d->launch_files_private=0;
         int deferred=!result && d->launch_deferred;
         memset(&d->launch_request,0,sizeof(d->launch_request)); d->launch_deferred=0;
         if (!deferred) {

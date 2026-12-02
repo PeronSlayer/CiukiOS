@@ -116,8 +116,8 @@ int charmap_set_font(struct charmap_app *a, unsigned index)
 static void list_sync(struct charmap_app *a)
 {
     struct du_widget *f = du_get(a->ui, CM_FONTS), *s = du_get(a->ui, CM_SUBSETS);
-    if (f) { f->active = a->font_selected; du_list_ensure(f, a->font_selected); du_invalidate(a->ui, f->box); }
-    if (s) { s->active = a->subset; du_list_ensure(s, a->subset); du_invalidate(a->ui, s->box); }
+    if (f) { f->value = (int)a->font_selected; du_invalidate(a->ui, f->box); }
+    if (s) { s->value = (int)a->subset; du_invalidate(a->ui, s->box); }
 }
 void charmap_attach(struct charmap_app *a, struct du_ui *u)
 {
@@ -129,16 +129,16 @@ void charmap_attach(struct charmap_app *a, struct du_ui *u)
     enumerate(a);
     for (unsigned i = 0; i < a->font_count; i++) a->font_items[i] = (struct du_item){.text = {a->fonts[i].label}};
     for (unsigned i = 0; i < charmap_subset_count; i++) a->subset_items[i] = (struct du_item){.text = {_(charmap_subsets[i].name)}};
+    /* upd13b: drop-down lists, as Windows Character Map's Font box (the List-mode views wrapped into a second,
+     * clipped column: "Libe", "IPA Ex"). */
     du_add(u, DU_LABEL, CM_LABEL, (struct du_rect){8, 24, LEFT_W, 16}, _("Font:"));
-    struct du_widget *w = du_add(u, DU_LISTVIEW, CM_FONTS, (struct du_rect){8, 42, LEFT_W, 92}, "");
-    w->items = a->font_items; w->count = a->font_count; w->view = DU_LIST; w->column_count = 1; w->columns[0] = (struct du_column){"", LEFT_W - 20, 0};
-    w->inactive_selection = 1;
-    du_add(u, DU_LABEL, CM_LABEL + 2, (struct du_rect){8, 138, LEFT_W, 16}, _("Unicode subset:"));
-    w = du_add(u, DU_LISTVIEW, CM_SUBSETS, (struct du_rect){8, 156, LEFT_W, 92}, "");
-    w->items = a->subset_items; w->count = charmap_subset_count; w->view = DU_LIST; w->column_count = 1; w->columns[0] = (struct du_column){"", LEFT_W - 20, 0};
-    w->inactive_selection = 1;
-    du_add(u, DU_LABEL, CM_LABEL + 3, (struct du_rect){8, 254, 70, 18}, _("Go to U+"));
-    du_add(u, DU_EDIT, CM_GOTO, (struct du_rect){78, 252, 84, 22}, "");
+    struct du_widget *w = du_add(u, DU_COMBO, CM_FONTS, (struct du_rect){8, 42, LEFT_W, 24}, "");
+    du_combo_set(w, a->font_items, a->font_count, 0);
+    du_add(u, DU_LABEL, CM_LABEL + 2, (struct du_rect){8, 76, LEFT_W, 16}, _("Unicode subset:"));
+    w = du_add(u, DU_COMBO, CM_SUBSETS, (struct du_rect){8, 94, LEFT_W, 24}, "");
+    du_combo_set(w, a->subset_items, charmap_subset_count, 0);
+    du_add(u, DU_LABEL, CM_LABEL + 3, (struct du_rect){8, 132, 70, 18}, _("Go to U+"));
+    du_add(u, DU_EDIT, CM_GOTO, (struct du_rect){78, 130, 84, 22}, "");
     du_add(u, DU_TOOLBUTTON, CM_GRID, (struct du_rect){GRID_X, GRID_Y, CHARMAP_COLS * CELL, CHARMAP_ROWS * CELL}, "");
     w = du_add(u, DU_SCROLLBAR, CM_SCROLL, (struct du_rect){GRID_X + CHARMAP_COLS * CELL + 1, GRID_Y, 17, CHARMAP_ROWS * CELL}, "");
     w->vertical = 1;

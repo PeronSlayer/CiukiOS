@@ -33,11 +33,11 @@ RENDERS = {
     "resmeter-ok.xrgb": "afab56d2bffce0aa510e2601fb0e23416abf1e7a02d875efae86533374abb730",
     "resmeter-unknown.xrgb": "42c91e7fff065eec5ef6fc20f887a21aced56a034f309f90eb8c8774a10fa48d",
     "sysinfo-conflicts.xrgb": "abccf2ace8e690d88a66a430082508246b7f28f3ef9d1ce956c3b50b9f70f722",
-    "sysinfo-launch-error.xrgb": "c7ffeb21e482eff718ac794a5b441d96d4f279744170ebd3b561fab3ca5fb53d",
+    "sysinfo-launch-error.xrgb": "c540c94476b9dcb15806ae9c50ac1a00fc1c3f7a1b1ad7b7513f8ca0642409e6",
     "sysinfo-summary.xrgb": "9c7a00288189c3194d3c571c7ce54ec9ee97d314ac05e8ac9728431a032167cc",
-    "sysmon-add.xrgb": "a203e2a1e58dae5da85c6ff0de97d1a605e0f6f2ff50485632d5b078a108551e",
+    "sysmon-add.xrgb": "921a21d0c5df9a424b7e27bcc930186aa7dafc8d496693be94f353e54b272206",
     "sysmon-bar.xrgb": "f7c8528bc2c58978ea3d88aff59b228c9726918f729e9c83c09962ae3ffdc050",
-    "sysmon-edit.xrgb": "dfdc3d798cc27d66602fef4816c91bec3b7eaf5f9abb683662acfe1ced260970",
+    "sysmon-edit.xrgb": "b070253c2f01f9ce831a31ff6e4695a2995b83ae48ae305fed5d8dd40f8ce514",
     "sysmon-line.xrgb": "e0b97dedd56eb2bfaa199c4cc643d9220b513217e5a381eaca8fc03a7baf97d2",
     "sysmon-numeric.xrgb": "12d7d4e0f852f9ef4e9ba0c382d4c3c22956d065b44191ddb8e9e24c3de9e7f9"
 }

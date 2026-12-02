@@ -1399,6 +1399,7 @@ struct desktop {
     int files_spare[DESK_FILES_SPARES];
     uint32_t files_spare_free;
     int launch_files_host;        /* the launch being prepared starts the resident Files (launch_prepare adds --host-fds) */
+    int launch_files_private;     /* the launch comes from a window in the area self-test's scope: its own process */
     uint32_t help_users[DESK_CLIENTS];
     struct desk_launch_request launch_request;
     /* fx-mail round 3: DESK_URL_OPEN assembly (one sender at a time: the client slot, its PID and serial). */

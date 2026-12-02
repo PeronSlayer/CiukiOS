@@ -653,7 +653,7 @@ static void caption_icon(void)
     setup();
     assert(!desk_theme_use("Platinum"));
     int a=window_new(42,"files"); desk_move(&d,a,100,100);
-    assert(!desk_caption_icon_box(&d,&d.clients[a]).w);   /* Platinum draws no caption icon */
+    { struct desk_box p=desk_caption_icon_box(&d,&d.clients[a]); assert(p.w==16 && p.h==16); }   /* fx-arcade: one chrome, Platinum has the caption icon too */
     assert(!desk_theme_use("Ciuki Blue")); desk_theme_changed(&d);
     struct desk_box icon=desk_caption_icon_box(&d,&d.clients[a]); assert(icon.w==16 && icon.h==16);
     desk_focus(&d,-1);

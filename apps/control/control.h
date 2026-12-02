@@ -426,6 +426,7 @@ struct cp_app {
     int regional_saving, regional_accept;
     struct cp_internet_options internet, internet_original;
     int internet_loaded,internet_tab;
+    struct du_item internet_tabs[7];   /* upd13b: the IE 5 pages on the shared tab strip (were push buttons) */
     /* cpaudit: Default Programs (default_programs.inc). The view is read and
      * written by the host's worker; the page shows "Reading..." meanwhile. */
     struct cp_defaults_view defaults;

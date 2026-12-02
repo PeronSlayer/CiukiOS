@@ -55,14 +55,14 @@ RENDERS = {
     "serial-properties.xrgb": "PIN-FROM-FIRST-RUN",
     "serial-transfer.xrgb": "PIN-FROM-FIRST-RUN",
     "serial-modem-dialling.xrgb": "b4c16b8ac4e0104035b93387f1cd880bf4431a263bd6e156ae84e016b7615466",  # fx-bc-net7: TAPI Initializing, reviewed; fx-area-accessories: the Edit menu joined the bar, re-reviewed
-    "serial-modem-phone.xrgb": "3906cf2496d20658b908c46dfc439a9aa4b6ccd88229a789bc933f959c98d49f",  # fx-bc-net7: canonical numbers, reviewed; fx-area-accessories: the Edit menu joined the bar, re-reviewed
+    "serial-modem-phone.xrgb": "99e6e7006a2254145a18e000c23c7adc5ac977a22116f4dac2a3247fb6136eb0",  # fx-bc-net7: canonical numbers, reviewed; fx-area-accessories: the Edit menu joined the bar, re-reviewed
     # fx-gap61 axr2 (AX-8), reviewed: the menus and the capture frames are pinned. The libprint dialog frames (page-setup, print,
     # print-selection, print-queued) belong to libprint's own design and the folder dialog shows a temporary path: not pinned.
-    "serial-file-menu.xrgb": "4a790f6c59fb2eab5ca9f5863215a3d18162ebed86b0bc2a565be715f894bdb1",
-    "serial-transfer-menu.xrgb": "c89bee602a52d1b0989b7ad51a8556f3b0bcaa5bccaed42cd77d2eb5c8f9cdf5",
-    "serial-help-menu.xrgb": "422d608ebafb70e226edc819f0074e922a5e3bb8985d5cd7637442e6fb2d5891",
+    "serial-file-menu.xrgb": "311cc6f25a07c7a1de9898836a608c5a7376ce72f25927aed0d9767d7c83ce5b",
+    "serial-transfer-menu.xrgb": "356beb137cd2b1a86ab6752c5e7467ad8554cd16ee1075c285631c436f2206f6",
+    "serial-help-menu.xrgb": "ca94ddf57ae28d3e5a4e9249115a6a4a04465ceef97e5ca8819c435fed28bf41",
     "serial-capture-printer.xrgb": "f459bac9f1a53d137261fa525a7f576dacac17cd79a4424ca36f1ebfb30f39ce",
-    "serial-capture-no-printer.xrgb": "73c60be29f4f1e0e3527fa0f09eb10c63cb095420ccce9e1f6167fd0b28ef7bd",
+    "serial-capture-no-printer.xrgb": "4b76a57e85fbb50f6f7c75919ead95cb3d715c326f76d50fca5d3c0f6aca5de3",
     "serial-page-setup.xrgb": "PIN-FROM-FIRST-RUN", "serial-print.xrgb": "PIN-FROM-FIRST-RUN", "serial-print-selection.xrgb": "PIN-FROM-FIRST-RUN",
     "serial-print-queued.xrgb": "PIN-FROM-FIRST-RUN", "serial-zc-receive.xrgb": "PIN-FROM-FIRST-RUN",
     "hearts-pass.xrgb": "PIN-FROM-FIRST-RUN",

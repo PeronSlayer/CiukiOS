@@ -5554,12 +5554,14 @@ static void property_page(struct files_app *a)
         d->items[i].hidden=(uint8_t)(link_control ? !link : d->items[i].id==PROPERTY_SHARING ? !sharing : usage ? !screen : script_control ? !script : a->property_drive>=0 && d->items[i].id==PROPERTY_CHECK_NOW ? !tools : tools || version || screen || sharing || script || link || ownership || dos_page);
     }
     if (a->property_drive>=0) {
-        struct du_widget *button=du_property_control(a->ui,9,DU_BUTTON,C_DEFRAG,(struct du_rect){24,252,190,25},C_("dialog:files-prop-drive", "&Defragment Now..."));
+        /* upd13b: the Tools page as Windows 98's: each section's button at the right, under its description (the text
+         * lines are 15 px from y 42, four per section: sheet text in libdeskui draw_text). */
+        struct du_widget *button=du_property_control(a->ui,9,DU_BUTTON,C_DEFRAG,(struct du_rect){338,194,150,25},C_("dialog:files-prop-drive", "&Defragment Now..."));
         button->hidden=!tools; button->disabled=!a->media_defrag;
     }
     if (a->property_drive>=0 && a->backup_call && d->count>6) d->items[6].hidden=(uint8_t)!tools;
     snprintf(d->text,sizeof(d->text),"%s",ownership ? a->property_owner : dos_page || link ? "" : sharing ? _("File and Printer Sharing for Microsoft Networks\n\nChoose Sharing... to share this drive or folder, set its\nshare name, comment, access type and passwords, or stop sharing.\n\nA share name ending in $ is hidden from browse lists.") : tools ?
-        (a->backup_call ? _("Error-checking\nCheck Now checks this drive for errors with ScanDisk.\n\nBackup\n\n\nDefragmentation\nUse Defragment Now below.") : _("Error-checking\nCheck Now checks this drive for errors with ScanDisk.\n\nBackup\nBackup Now: Backup is not installed.\n\nDefragmentation\nUse Defragment Now below.")) : version ? a->property_version :
+        (a->backup_call ? _("Error-checking\nCheck Now checks this drive for errors with ScanDisk.\n\n\nBackup\nBackup Now copies the files of this drive with Backup.\n\n\nDefragmentation\nDefragment Now rearranges the files of this drive so they open faster.") : _("Error-checking\nCheck Now checks this drive for errors with ScanDisk.\n\n\nBackup\nBackup is not installed.\n\n\nDefragmentation\nDefragment Now rearranges the files of this drive so they open faster.")) : version ? a->property_version :
         screen ? _(property_screen_text) :
         a->property_drive>=0 || script || !d->items[3].active ? "" : a->property_text);
 }
@@ -5912,10 +5914,10 @@ static void properties_dialog(struct files_app *a)
         a->property_text[0]=0; /* the drive General page is painted by property_paint */
         struct du_widget *w=du_property_control(a->ui,4,DU_EDIT,400,(struct du_rect){PD_X+48,PD_ICON_Y+5,250,23},a->property_label);
         w->disabled=!a->set_label || (have && (info->flags & CIUKI_FILE_INFO_READ_ONLY_MEDIUM));
-        if (a->backup_call) du_property_control(a->ui,6,DU_BUTTON,C_BACKUP,(struct du_rect){PD_BTN_X,PD_PIE_Y+16,150,25},C_("dialog:files-prop-drive", "&Backup Now..."));
+        if (a->backup_call) du_property_control(a->ui,6,DU_BUTTON,C_BACKUP,(struct du_rect){338,134,150,25},C_("dialog:files-prop-drive", "&Backup Now..."));   /* Tools page only */
         w=du_property_control(a->ui,5,DU_BUTTON,C_CLEANUP,(struct du_rect){PD_BTN_X,PD_PIE_Y-16,150,25},C_("dialog:files-prop-drive", "Disk &Cleanup..."));
         w->disabled=a->property_drive<2 || !a->property_have_space || (have && (info->flags & CIUKI_FILE_INFO_READ_ONLY_MEDIUM));
-        w=du_property_control(a->ui,7,DU_BUTTON,PROPERTY_CHECK_NOW,(struct du_rect){360,30,110,23},C_("dialog:files-prop-drive", "Check &Now..."));
+        w=du_property_control(a->ui,7,DU_BUTTON,PROPERTY_CHECK_NOW,(struct du_rect){338,74,150,25},C_("dialog:files-prop-drive", "Check &Now..."));   /* Tools page only */
         w->disabled=!a->spawn;
     } else {
         static const char *const names[]={NC_("dialog:files-prop-file", "&Read-only"),NC_("dialog:files-prop-file", "&Hidden"),NC_("dialog:files-prop-file", "&Archive"),NC_("dialog:files-prop-file", "&System")};

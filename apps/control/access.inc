@@ -267,7 +267,9 @@ static int ac_wiz_event(struct cp_app *a, const struct du_event *e)
     }
     return 0;
 }
-static void ac_save(struct cp_app *a) { changed(a); }
+/* upd13b: in the wizard every page applies at once and Cancel restores at once, as Windows 98's Accessibility
+ * Wizard (the sheet's Apply is not under it any more). */
+static void ac_save(struct cp_app *a) { changed(a); if (a->preferences && a->ac_view == AC_V_WIZARD) (void)preferences_apply(a, 0); }
 static void ac_refresh_from_file(struct cp_app *a)
 {
     if(preferences_dirty(a)) return;
@@ -475,11 +477,12 @@ static void ac_build_wizard(struct cp_app *a)
         break;
     }
     }
-    if (a->ac_wiz_page) fit(add(a, DU_BUTTON, C_AC_WZ_BACK, CP_WIDTH - 290, CP_HEIGHT - 110, 84, 24, _("< &Back")));
-    struct du_widget *next = add(a, DU_BUTTON, C_AC_WZ_NEXT, CP_WIDTH - 196, CP_HEIGHT - 110, 84, 24,
+    /* upd13b: on the window's command row (app.c leaves it to the wizard), Back and Next together, Cancel apart. */
+    if (a->ac_wiz_page) fit(add(a, DU_BUTTON, C_AC_WZ_BACK, CP_WIDTH - 278, CP_HEIGHT - 34, 84, 24, _("< &Back")))->anchors = DU_ANCHOR_RIGHT | DU_ANCHOR_BOTTOM;
+    struct du_widget *next = add(a, DU_BUTTON, C_AC_WZ_NEXT, CP_WIDTH - 194, CP_HEIGHT - 34, 84, 24,
                                  a->ac_wiz_page == WZ_FINISH ? _("Finish") : _("&Next >"));
-    next->def = 1;
-    add(a, DU_BUTTON, C_AC_WZ_CANCEL, CP_WIDTH - 104, CP_HEIGHT - 110, 84, 24, _("Cancel"));
+    next->def = 1; next->anchors = DU_ANCHOR_RIGHT | DU_ANCHOR_BOTTOM;
+    add(a, DU_BUTTON, C_AC_WZ_CANCEL, CP_WIDTH - 92, CP_HEIGHT - 34, 84, 24, _("Cancel"))->anchors = DU_ANCHOR_RIGHT | DU_ANCHOR_BOTTOM;
 }
 static void ac_build_sub(struct cp_app *a)
 {

@@ -260,8 +260,12 @@ msgstr "È necessario l'accesso di amministratore. Gestione disco è in sola let
 
 #: apps/systools/diskmgmt_view.c
 #, c-format
-msgid "Disk %u  %s  %.26s"
-msgstr "Disco %u  %s  %.26s"
+msgid "Disk %u"
+msgstr "Disco %u"
+
+#: apps/systools/diskmgmt_view.c
+msgid "Local Disk"
+msgstr "Disco locale"
 
 #: apps/systools/diskmgmt_view.c
 msgid "Data"

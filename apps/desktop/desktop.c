@@ -993,7 +993,7 @@ static int files_host_words(struct desktop *d, const struct desk_program *progra
 }
 static int launch_files_host(struct desktop *d, const struct desk_program *program, uint64_t click_ns)
 {
-    if (!d->files_host_on || !d->files_host_pid) return 0;   /* none, or its spawn has not reported yet */
+    if (!d->files_host_on || !d->files_host_pid || d->launch_files_private) return 0;   /* none, not reported yet, or self-test scope */
     char args[DESK_FOLDER_WINDOW_MAX]; unsigned total=0, count=0;
     if (!files_host_words(d,program,args,&total,&count)) return 0;
     /* A process whose windows do not answer: a process of its own, as before. */
@@ -1102,7 +1102,8 @@ static int launch_program(struct desktop *d, const struct desk_program *program)
     /* fx-filesresident: in the ordinary desktop (its launcher worker running; gate scenarios and harnesses launch
      * synchronously and keep one process a Files window), a folder window while the session has no resident Files
      * starts it. */
-    d->launch_files_host=d->launch_async && !d->files_host_on && !d->power.state && files_host_words(d,program,NULL,NULL,NULL);
+    d->launch_files_host=d->launch_async && !d->files_host_on && !d->power.state && !d->launch_files_private &&
+                         files_host_words(d,program,NULL,NULL,NULL);
     int error=launch_prepare(d,program,job);
     int resident=d->launch_files_host && !error;
     d->launch_files_host=0;

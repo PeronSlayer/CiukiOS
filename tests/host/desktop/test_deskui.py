@@ -43,21 +43,21 @@ TOOLKIT = ["apps/libdeskui/draw.c", "apps/libdeskui/widgets.c", "apps/libdeskui/
 # fx-nestdlg (2026-11-22): five stacked levels, the caption flash after a press on a disabled owner
 # (inverted, then active again) and a progress window below its error box, reviewed as PNG (800x600).
 NESTDLG_FRAMES = {
-    "nestdlg-file-overwrite.xrgb": "b18172fc7a30b8f556fb505919a141ea0235d79fb9020b846252dc547359c759",  # fx-uismall: owned prompt in the embedded renderer, reviewed
-    "nestdlg-five-levels.xrgb": "ce705b1708a5a925ab0ff4318412d06fb84455dc5bf06296a32b0a4bf8a864d8",
-    "nestdlg-flash-done.xrgb": "ce705b1708a5a925ab0ff4318412d06fb84455dc5bf06296a32b0a4bf8a864d8",
-    "nestdlg-flash-inverted.xrgb": "1b1519e717dc010d46415e3605d9d4447613bcc606efc0f1b9accc6793c3d300",
-    "nestdlg-progress-prompt.xrgb": "14b6ab59711625b41ab1af09c93e74029b62dd9572801b01f686cd83c6b17869",
+    "nestdlg-file-overwrite.xrgb": "ffaf93a023983ce08efc4dc8ac48c4806dcfc5fe013c76bdc58b7065934b8657",  # fx-uismall: owned prompt in the embedded renderer, reviewed
+    "nestdlg-five-levels.xrgb": "fe5d276c6ce7ade97f9881967d04c240d0e5f0863f5d218f3dade37cae04700f",
+    "nestdlg-flash-done.xrgb": "fe5d276c6ce7ade97f9881967d04c240d0e5f0863f5d218f3dade37cae04700f",
+    "nestdlg-flash-inverted.xrgb": "6dc4087d963b6370cf173fd692aedc23588e63888ed8048aa06794afe960d7b9",
+    "nestdlg-progress-prompt.xrgb": "a3dbf677957bc3fcc4872b125f9b1e21f5bc63ab35c9f13edcc0aaf91ab5f0e4",
     # fx-nestdlg round 2, reviewed 2026-11-22: a sixth dialog refused, Level 5 intact, caption in its flash phase.
-    "nestdlg-refused.xrgb": "0cddc6cee6fa90468a1ee8bc82b0a3cdc1b0650abe02aacb76de9c1229749b13",
+    "nestdlg-refused.xrgb": "863e2a1f72aa83b9cf7b50e036bbfec602b3ab6601a1bb411280d12d47f38185",
 }
 TOOLKIT_FRAMES = {
-    'deskui-input.xrgb': '833d4dbf7f61a84da24006e5bb644f203f63186de8553ac95539be5aa15d1f81',
-    'deskui-menu.xrgb': 'b3cb2e3686ac688a699a0e95bd33936d545c0f0d0b7c29de95727161ccd104f4',
-    'deskui-message.xrgb': 'c9fcf655d31c722e5c0ed3f36782cf58ab914d6373600a7a8f1cc7c7ac9d33a4',
-    'deskui-open.xrgb': 'e3bd4b573e1dbe1473a3c82125e20b4c73d77a55072b4c90b7042a20b3dc03b7',
-    'deskui-popup.xrgb': 'dc2bad25cc14e3a8191eff607178b315ff63f76b5352d4a0f84b2e8682d72e90',
-    'deskui-progress.xrgb': '05051fda30a7244bd4df8c569daccb75a811e2b783caa6046d4edc4f5b23ee10',
+    'deskui-input.xrgb': 'd8b855772a59fbea501043cc70a18d6aea3be5b2656fafc0ede4e8aa82a5d7c4',
+    'deskui-menu.xrgb': '157954729b7b94559b9e033df5add550f7b1b3c2b963826b517320f7e1a3b46d',
+    'deskui-message.xrgb': '1fa3065263585236b2866adf5b1e19c72fde7134ca5e3599290df4cf2418205e',
+    'deskui-open.xrgb': 'd93f45582a42a5abce7f891525c9159a31a5e49a592528eef5cf8b9536e5b50d',
+    'deskui-popup.xrgb': '24f015b66c947e2c134c62ed2f551932d724db4e1903de832610d7bb62143a7d',
+    'deskui-progress.xrgb': 'ea331a2013f494f4df4ce9704682c1c50d9a33183b3a0557e8ed712356281b9d',
     'deskui-view0.xrgb': 'eacd8f580afbe0d87d3d87488408dd4415b12c4a0e3326e6527b75cca0d8a6a6',
     'deskui-view1.xrgb': '0a1d3ad9448c53833d912f209452c054b06d0083d76724de1793106d1731b82e',
     'deskui-view2.xrgb': '6bc256e43381e3175dbd6eb7db7adc7f6249dbcd3e11b527604ac1abec8d0a67',
@@ -65,8 +65,8 @@ TOOLKIT_FRAMES = {
 # G15 help widget frames.
 # fx-suitesred (2026-11-17): help-tooltip re-pinned after review; the focused edit now shows the blinking caret (fx-caretblink), nothing else moved.
 HELP_TOOLKIT_FRAMES = {
-    'help-dialog-button.xrgb': 'a6cd36f668060afff27e9250c7a4e377218f18e36ecf56d63ce149afa6b18aab',
-    'help-dialog-whats-this.xrgb': '8dcf17399af218f5a5a0aca0d848b3326aff9fce0539db6eb8dea032523a56a2',
+    'help-dialog-button.xrgb': '1b2dda14c472a13c321dfc9e1dbd8b5c4a862684aa42b7ba864fd116d1d9cd11',
+    'help-dialog-whats-this.xrgb': 'a112cf8a390cd03b9b553e36333bf883d1a3bf80d09ed43a201b7799e3da05c0',
     'help-tooltip.xrgb': '7c2f5c54742427ce90c2e14ad52beb0fc52bebdd10c9ece1e3635cb8eb760733',
     'help-whats-this.xrgb': 'aec0b87a3abead1bf4a49be6f8b4a5e08138d1386dfd1b151db65d96994c04ea',
 }
@@ -80,16 +80,16 @@ HELP_TOOLKIT_FRAMES = {
 # horizontal tree scrolling, complete expansion and focused-object commands.
 # filesperf3 (2026-11-20): confirm-delete, cp1-cp4, menu-file, multi-select, sort-size-desc and system-details re-pinned
 # after review: Details columns keep their fixed default widths (Windows 98), so 'Configuration Settings' ends in an ellipsis.
-FILES_FRAMES = {'files-about.xrgb': 'ff7ac92c1a44bb3fea224018a7223508daeb28c9e25349dee8ffc7486fb792f4',
+FILES_FRAMES = {'files-about.xrgb': '8850f8898eb21940c2d78dc9721abd829479d80c370cadc8fca79b86b7d55b9f',
  'files-band-details.xrgb': '0115520e1d9ad0f03a35c35f1f1945a6407ddbba5430dcca61eb1f75e555c95a',
  'files-band-icons.xrgb': 'c0cce78d6805d8d00867de099973048abd425c52064af5bb3957e252de88c06c',
  'files-band-list.xrgb': 'd63b2c0d39440132f2f16f2b0dd12dd697e94289ec4d7abf820ac47188f96836',
  'files-c-drive.xrgb': '4e71506e23daf6e3fedf4aa9473f4f733170c0450c5da794cdbbb2cc0f2cfe52',
  'files-computer.xrgb': '5119817d6d2b9c0b319f2d5208cb192e7cad44dc488b64df17421a869ccdeaea',
- 'files-confirm-delete.xrgb': 'b74917f40b760987cce4b16e0fd043cd406688a5bc6d7560728fd97c108c9d58',
- 'files-context-background.xrgb': '7eb92a0daafd74bfe3594c11d2cc9c90a2b6fb46619c64cf46a57b542ed1e1c5',
- 'files-context-item.xrgb': '67c405817ad4e750200525da40cfe5ef2662a3ef516db8af199c663bf7d11aae',
- 'files-copy-progress.xrgb': 'd2a9d786bd52de9992801b2c74a4f17c1f5115b5722348064f82eec5bbbb1018',
+ 'files-confirm-delete.xrgb': '86303335762890fd2f40b168fb9316431b4e8704fe12e8ffcfe57f0d02fa30c6',
+ 'files-context-background.xrgb': '65a90f2ee2cad9d605ab17181d6c8c815a3b178a35a264d02d2cce29a20f50b0',
+ 'files-context-item.xrgb': '4b21937189df5f7507179774f3aa149a06ddf6c39ef64ad4dc56b14482688779',
+ 'files-copy-progress.xrgb': '5a350a2c93bde57c49b8ca86893d58a211649e066ff316670746ca26d6c88412',
  'files-cp1-system.xrgb': '6316a7c33427cd802464ec3c8b676d2d5bc2e2cd32c416469c24b27c3a325b71',
  'files-cp2-new-folder.xrgb': '1e578340c5e9a12af5c6c2865684ce19029cff622194c201d36d4ec9c73618e8',   # fx-renameedit: the New Folder label editor (toolkit), reviewed
  'files-cp3-renamed.xrgb': '4f368b0ed768250c9a721e27a6f7b5b841fa991288ffe1a990429aadfee9b9ca',
@@ -97,15 +97,15 @@ FILES_FRAMES = {'files-about.xrgb': 'ff7ac92c1a44bb3fea224018a7223508daeb28c9e25
  'files-cp5-deleted.xrgb': 'e1f9e19b799a7c46a10fb1f18b00207b0b6464edd4c41102e5d15b5dce9c8d2b',
  'files-drop-target.xrgb': 'a5bb4dc8b77161841876e5e0fa2df814247955f99f8e96075d5211b440f22ba8',
  'files-empty-cd-computer.xrgb': '2447d698a586b45ff0e5dd3752590890d55b24cc1eb6970a75d9a492b3ae7c5e',
- 'files-empty-cd-insert.xrgb': '63f4b48184810be51c828b110723f03d914e269f458cd7d45969f18f6305cc3e',
- 'files-help.xrgb': 'e51e7f0610ef23a0186fd0cfe91bb62bfcf3f710dbec74b4c82ff20614c41590',
- 'files-menu-file.xrgb': 'cae8426040eeb59a5c6a003bab75ae0bdaafdc21a3c97dbbabccc446038765a4',
- 'files-menu-view.xrgb': '571d53807e3773c1c9a050efa1a9fb434dd58cd5694343869f3f9bada561f76f',
+ 'files-empty-cd-insert.xrgb': '364a4ae889fa3b8aca5b610863a3b02224520f59f3fce7bc4ec28d7e5c876c97',
+ 'files-help.xrgb': '32562adb2c2634af5060bd6763f00cdbfde1a2171da6b00502f3d969385021d5',
+ 'files-menu-file.xrgb': 'e6b3509906509dbe9a5662a5a06150afa833dfb1abab21d87f02665f19004af6',
+ 'files-menu-view.xrgb': 'c3480f5486342321e14a1763dc1ea4df093dea6b68ef95e711de1fbe2db3ca17',
  'files-multi-select.xrgb': 'ed28274de21392e78459a8f909e0befe9ae220f62c433ee18b280b60044ce398',
  'files-programs-icons.xrgb': '833d063cd06a081b0dcda1e495107bbee54f2e259542ddbd2c13e335224f0278',
- 'files-properties.xrgb': '2f58c9f6282aa92244f5592de8b485c9149da912701238d3f58b741341527841',
- 'files-rename-error.xrgb': '95ddb195e66ac67c750b20ff5be3f7aafa7acc26e965b6572876fc6342e2a911',
- 'files-replace-prompt.xrgb': '258eafc6a4edc2ab2fbed1624237339e14e5b59135899b24e06eef33e3585ee7',
+ 'files-properties.xrgb': 'f457968b69f86cc6b92a3fc82343afab97fc6568a5bfab13319faf0edb910c7e',
+ 'files-rename-error.xrgb': '942aa6375f70283015030debc8adeda1db4447351902e9c7b971ad4d90349161',
+ 'files-replace-prompt.xrgb': '7fce4c1e453e105be39b1ca9a399628786cde0d4c641d08da8b4d98f31f7691c',
  'files-root-details.xrgb': '2d9ff034b45fd0665ca8141cfa2cdc2a742120424e4182b6a519fe84bbdd9adb',
  'files-small-icons.xrgb': 'dcc18049e7f751688ade2fe33653c215f4e4ff2716373ca0557bfde644d80ef9',
  'files-sort-size-desc.xrgb': '70a8300564af0ea8834c5d8213994bda3888eb7c500d5befa79da7317138f336',
@@ -130,30 +130,30 @@ PIN = "PIN-FROM-FIRST-RUN"
 # fx-w98audit: g6-file without the Contains: row (a file); files-context-background and files-menu-view show Arrange Icons as a cascade (reviewed).
 # fx-rtfm round 3 (item 4): six frames re-pinned when files_properties_test kept Files' session records apart from the
 # fixtures' slots (fake_vfs.h fake_session_prefix): only the Modified times behind the dialogs moved.
-G6_FRAMES = {'fx-areafix-life2-program-page.xrgb': '365a016afcb226164c201b082c0f4ce7d4bb845e04f73ad203da165b56c408a0',   # fx-areafix-life2: console shortcut Program page
-             'fx-ntfswrite-r4-progress.xrgb': '8a7a2628900a0c096d790d7641c2a7c4669e087b0de69adbc25a1cedc29557b0',   # fx-ntfswrite round 4 (reviewed 2026-11-22; re-pinned after the fx-rtfm merge, times only, 2026-11-23): Applying attributes..., half done
+G6_FRAMES = {'fx-areafix-life2-program-page.xrgb': 'a88f66c2d36f7ff188fe727e82833e90a4f547b51d3fab0880144812a5ba6459',   # fx-areafix-life2: console shortcut Program page
+             'fx-ntfswrite-r4-progress.xrgb': 'f896526ac6604f73b0c3412b3eb69e4db065a028e2c4036a96553ed8db49842f',   # fx-ntfswrite round 4 (reviewed 2026-11-22; re-pinned after the fx-rtfm merge, times only, 2026-11-23): Applying attributes..., half done
              'fx-ntfswrite-r4-tints.xrgb': '09597ed3a3619634bb98c2b3d8c3a10550c56e6ea7a7fa22144cf7a3b72d8760',      # fx-ntfswrite round 4 (reviewed 2026-11-22): compressed blue, encrypted green (Details); re-pinned 2026-12-01 after fx-explorerkeys r2 D5 (a folder just opened has no focus rectangle)
-             'fx-props-duke.xrgb': '72149e338736f09c50809761b5e2946fa68755306ee7a37107da474a9ad465c9',
- 'fx-props-permissions.xrgb': '95fb3ba90afa09bd52ccc25f5fd55c8374d6b68526a989751f4b67a4ec7c127b',
- 'fx-props-shortcut.xrgb': '4555b4f4f619aff95e8c78058e0559c89aa24e270d0baa78f184453c22036502',
+             'fx-props-duke.xrgb': 'a8bf053485817a255bbb7521039888c64c33620278bb3101b134a38ab53aba06',
+ 'fx-props-permissions.xrgb': '685675be460dc08d7177dec4c2a60d7bcb8e7cb7c319a4820b6675a8c0fed8c0',
+ 'fx-props-shortcut.xrgb': '2ee96978d1fdb09ee03c425272644532ca70b3ddd458c14f901d54572e3a9444',
  'g6-attributes.xrgb': 'e8ed3a5c789635caa42fc621718be5eb8a5c1b5c2b5582d8543fba7aca31e99a',
- 'g6-counting.xrgb': '2b58fcb6c8a25bb9ffece8413969f8fd01e63337463707a6e9eb581b8875b1b7',
- 'g6-dos-screen.xrgb': 'b1c0ae3c2e7df28bdb2449931b127bf838ddda25451e56003a870399382a190c',
- 'g6-drive.xrgb': 'ce1217b1ac5e39c9a361a85a0dec0f7c4e0056c21b4d67bf80c2dafc3914ac11',
- 'g6-file.xrgb': '71e94d5c5447e852260da7b5074daf46558571e2c3ffdd3cf11ac9f01b616432',
- 'g6-folder.xrgb': '5a843baf8d28575f3487071089842feb0890dff5a038323ca9312cfb90e25431',
- 'g6-script.xrgb': 'f2668da688e4bca0ae457212cde116c04274d76dd2ffb1b99b76e18caec282b7',
- 'g6-sharing.xrgb': '47a0d22faf0190e64e90c1c5570ab15c43701ea41c1b443b5d61259c52277fd2',
- 'g6-tools.xrgb': '23336316af4fcc9cebadb59c91b690ca5c7216ffa20c8ef3e57e9b845ce99329',
- 'g6-version.xrgb': '2c9403c7368c4687d6aaddf081363a723cb4e2ccdad91c71032e77d1eae71095'}
+ 'g6-counting.xrgb': '057f35ef69245f74a648b0a0041779efff79a0e1d420a9a77477bb5e05fd3aea',
+ 'g6-dos-screen.xrgb': 'b3dee751b0db80ccb9bf75a3721caa907b77f0b56f663ae69e9d60f75d1007a4',
+ 'g6-drive.xrgb': '7dfd023b885d19ec185e4567e2b58c2706a86370c9d01d6faa33443144ecfb0f',
+ 'g6-file.xrgb': 'fe47ea623f6b7108ed29e4ff12f06ed82c605f3ee248173d945aba7ccc2b0bec',
+ 'g6-folder.xrgb': 'd676fd14fceebbe05afde85b6eb190becc431e568d8f62c9fb51e5634c39afe4',
+ 'g6-script.xrgb': '3a02b94c49f77b96a8eb9d05e39b94e77147ee2432140f6d09122cf9b81ce61a',
+ 'g6-sharing.xrgb': '48e9041b8a429eb5e251a3b5ae9f25fbdd2bd75bd7ab7108754ebbfb51d2b9b8',
+ 'g6-tools.xrgb': '2ec9ac4e7ebb6e3d2d597c97e0a242fd0c4dd7813402637fe0520dd8c2d62f23',
+ 'g6-version.xrgb': '6837da8321f880d71e718c355d159bf988ccad3caf7a1e4954dbaefb860c2648'}
 
 
 # fx-files-nav: keyboard/mouse popup and warning frames, inspected before pinning.
 # fx-pins46: reviewed against dd6a10f74; fx-accountsui fits Details data columns.
-NAVIGATION_FRAMES = {'navigation-arrange.xrgb': 'd1c8581515462c90f7692ddc234d3b9c0634ebeccce1dc61197bc5b6f4ebba9d',
- 'navigation-back-history.xrgb': '248a5f119a52bf8ca77eeffd9b03216ad6a4b2272bbfe1aba5ee58de86ef14cc',
+NAVIGATION_FRAMES = {'navigation-arrange.xrgb': 'c743fac5a68a03cedfb551fe9cb3372a760f7f5ea969e5c8d93ee0153be4fbba',
+ 'navigation-back-history.xrgb': '94c70a516bd2ff1d1be8efef10b7d21f6a9dced81105f013ebf9ecb055b83675',
  'navigation-completion.xrgb': '4e4e75cfa4c5cfd4f7c317d5d455ab2edd6df8fbce71254e7f94eec007634a5f',
- 'navigation-extension-warning.xrgb': 'e2cd4175787933b270800df56be50ea84a65c4a006542e04cff481856f73f67c',
+ 'navigation-extension-warning.xrgb': 'bc295a11b306ae9c21cebfc0203dba8800863aecaf3c51701c7ac20188a38b0d',
  'navigation-manual-icons.xrgb': 'a7d9ff8e8c57d8e7e9d415cb2bc0451c8284167dd73cc85e6a0809e09d897064',
  'surface-cancel-expansion.xrgb': 'ce0cda2987d13c832861193a7750d2354ef2001a3ec39189397105ee750cd5c7',
  'surface-computer-icons.xrgb': 'a6ce2b6ff7ea7e53849184a77ff6fadb748aa1ab683b2e345289d3705c874756',
@@ -162,8 +162,8 @@ NAVIGATION_FRAMES = {'navigation-arrange.xrgb': 'd1c8581515462c90f7692ddc234d3b9
  'surface-expansion-pending.xrgb': 'ce0cda2987d13c832861193a7750d2354ef2001a3ec39189397105ee750cd5c7',
  'surface-expansion-resize.xrgb': '390da3515298258cc413d6a2da9d18ad4c1c2bfd51180eaa752aed6d097c3b34',
  'surface-explore.xrgb': '6433eec72c019a70437f4c3a3db30a9e770c52460edaf8cfd9b8ef124b9a0b61',
- 'surface-explorer-bar.xrgb': '80ccb17b3ca7e6476a27aa2ee9c526705ab02d87cc2a712a0232b5e5a23ec34e',
- 'surface-favorites.xrgb': 'b4557e1016194551058915d17978a716caed2e6361851d1263baed9cfc02796a',
+ 'surface-explorer-bar.xrgb': '519c157eb305a5b6798b7d28f05d33955d0d4133766a3c16f03d6da204b3aa3c',
+ 'surface-favorites.xrgb': '3daeadc52a660dfd6e09641586974f42c1949a67d56914de39f2a46c0621c64c',
  'surface-hidden-bars.xrgb': '41f71b939060cea23b80fffaf6cfd63756646bea1505c5665f0a5a85038be04e',
  'surface-open.xrgb': '73e2a7dbf65b6ac8c730b18768d339edf73ab6a819301384da431a4563478b1e'}
 
@@ -722,7 +722,7 @@ class DeskuiTests(unittest.TestCase):
         # fx-areafix-life2: dialup-connected re-pinned (the busy note says the connection stays while the
         # window is open: the call runs in this window); dialup-close-question is the close-time question.
         self.assertEqual(digests, {
-            "dialup-close-question.xrgb": "e1f2010f5e0c9127d8cf2f69fea503c22ded7aefd86d816a919187a80aa2a2ec",
+            "dialup-close-question.xrgb": "d53e29b3f059e6ee04d496e51004fb41f6ab7004e47d36537c9931216de63cf7",
             "dialup-connected.xrgb": "79ae311f0ed2faa81046942f8d779044ca36750d0828c8c41f1fc1d1077345b7",
             "dialup-folder.xrgb": "4b4a11426281643dc001611a0086a0bfe75e80411655c221f86fab09c77ef3c1",
             "dialup-properties.xrgb": "cd560076e59c0f4701a0cd74e7d256054a6a806d45c38bc692e3d99961c512da",

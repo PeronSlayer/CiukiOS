@@ -38,8 +38,8 @@ THEMES = ("Platinum", "Ciuki Blue")
 # tango-input-demo; docs/validation/fx-iconaudit.md rows 104/106): old/new differ only in those title-bar and
 # taskbar icons.
 GOLDENS = {
-    "Ciuki Blue": "4505a6914581fe5e6c16c8965c8671744fbf5fe824a01d43ccb6a6ca3dae05eb",
-    "Platinum": "b522f01d908ec2cf29fa4fc1adf29dce4f577f80709932d73ec577cb1d5e3b1e"
+    "Ciuki Blue": "e37bc30cc84b0537ee12b1bafcaae5d25e22a79387d4f2794aaf184d02274677",
+    "Platinum": "459421d06dcc0dfd7f5503a71bf70a15c88934e798e278e6229d99f004333cde"
 }
 SOURCES = ["apps/desktop/" + n + ".c" for n in
            ("client", "protocol", "input", "compositor", "theme", "shell", "autoplay", "autoplay_content", "settings", "power_policy",

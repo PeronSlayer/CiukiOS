@@ -130,6 +130,14 @@ const char *__ciuki_user_decimal_point(void)
     if(!loaded) { struct regional r; system_region(&r); user=r; loaded=1; }
     return user.value[REG_DECIMAL][0] ? user.value[REG_DECIMAL] : ".";
 }
+/* upd13b: the Regional Settings measurement system (iMeasure "0" metric, "1" U.S.), read once like the decimal point:
+ * a metric region's new pages are A4 (sizefmt.h CIUKI_USER_METRIC). */
+int __ciuki_user_metric(void)
+{
+    static volatile int metric=-1;
+    if(metric<0) { struct regional r; system_region(&r); metric=r.value[REG_MEASURE][0]=='0'; }
+    return metric;
+}
 static void update_time(void)
 {
     static const char *const mon[]={"gen","feb","mar","apr","mag","giu","lug","ago","set","ott","nov","dic"};

@@ -78,7 +78,13 @@ static void apply_preferences(void)
     }
 }
 static void setting_event(const struct du_event *e) { u.event(&u,e,u.user); if(a.preferences) apply_preferences(); }
-static void setting_click(int id) { at_click_widget(&u,id); if(a.preferences || id==CP_SAVER_PASSWORD) apply_preferences(); }
+/* upd13b: Internet Options pages 1720..1726 are tabs of the strip (id 1769), selected as the strip reports them. */
+static void setting_click(int id)
+{
+    if(id>=1720 && id<=1726 && !du_get(&u,id) && du_get(&u,1769)) du_post(&u,DU_EV_SELECT,1769,id-1720);
+    else at_click_widget(&u,id);
+    if(a.preferences || id==CP_SAVER_PASSWORD) apply_preferences();
+}
 static const char *const labels[5] = {"Center", "Tile", "Stretch", "Fit", "Fill"};
 static const int modes[5] = {CFG_WALL_CENTER, CFG_WALL_TILE, CFG_WALL_STRETCH, CFG_WALL_FIT, CFG_WALL_FILL};
 
@@ -1081,7 +1087,7 @@ static void internet_nw5_page(const char *renders)
     /* The applet. */
     attach(CP_INTERNET);a.host.internet_load=internet_read;a.host.internet_save=internet_write;cp_open(&a,CP_INTERNET);
     unsigned saves_before=internet_saves;
-    assert(du_get(&u,1727) && du_get(&u,1728) && du_get(&u,1729) && du_get(&u,1732) && du_get(&u,1726));
+    assert(du_get(&u,1727) && du_get(&u,1728) && du_get(&u,1729) && du_get(&u,1732) && du_get(&u,1769));
     setting_click(1728);assert(!strcmp(du_get(&u,1700)->text,"about:blank"));
     setting_click(1727);assert(!strcmp(du_get(&u,1700)->text,"about:welcome"));
     du_render(&u);at_save(renders,"internet-general",&u);

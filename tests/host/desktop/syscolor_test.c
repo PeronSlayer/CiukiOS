@@ -183,13 +183,18 @@ int main(int argc, char **argv)
         }
     }
     /* Every classic scheme over the default skin (Ciuki Blue's slot 5 is the skin itself). */
+    /* fx-arcade (owner 2026-12-01 23:00): a scheme brings its colours; its sizes are the skin's at the scheme's tier
+     * (normal, "(large)" x 3/2, "(extra large)" x 2), settings.c scheme_skin_metrics. */
+    static struct appearance skin_metrics; cfg_defaults(&s); cfg_win32_appearance(&s,&skin_metrics,1);
     for (int i=0;i<AP_BUILTINS;i++) {
         cfg_defaults(&s); assert(!cfg_scheme_use(&s,ap_builtin_name(i)));
         static struct appearance w; cfg_win32_appearance(&s,&w,1);
         if (i!=5) {
+            const char *nm=ap_builtin_name(i);
+            unsigned num=strstr(nm,"(extra large)") ? 2 : strstr(nm,"(large)") ? 3 : 1, den=num==3 ? 2 : 1;
             for (int c=0;c<29;c++) { assert(ap_colour(&w,c)==classic_schemes[i].colour[c]); checks++; }
-            assert(s.appearance_set && w.item[AP_ACTIVE_TITLE].size==classic_schemes[i].size[2]);
-            assert(w.item[AP_MENU].size==classic_schemes[i].size[4]);   /* round 6: a 19 stays 19 */
+            assert(s.appearance_set && w.item[AP_ACTIVE_TITLE].size==(skin_metrics.item[AP_ACTIVE_TITLE].size*num+den/2)/den);
+            assert(w.item[AP_MENU].size==(skin_metrics.item[AP_MENU].size*num+den/2)/den);
         }
         check_scheme(&s,ap_builtin_name(i));
     }

@@ -4068,11 +4068,6 @@ msgstr "  (non salvato)"
 
 #: apps/accessories/recorder.c
 #, c-format
-msgid "Source: %s"
-msgstr "Origine: %s"
-
-#: apps/accessories/recorder.c
-#, c-format
 msgid "Stop failed (error %d)"
 msgstr "Interruzione non riuscita (errore %d)"
 
@@ -4508,8 +4503,8 @@ msgid "Properties"
 msgstr "Proprietà"
 
 #: apps/accessories/recorder.c
-msgid "Source: Microphone"
-msgstr "Origine: Microfono"
+msgid "&Source:"
+msgstr "&Origine:"
 
 #: apps/accessories/recorder.c
 msgid "Input level:"

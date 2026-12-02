@@ -90,6 +90,12 @@ static int switch_mode(struct desktop *desk, uint16_t id) { desk->display_pendin
 static void shadow_equivalence(void)
 {
     uint32_t *a=malloc(96*96*4),*b=malloc(96*96*4); assert(a && b);
+    /* fx-arcade: the skins draw the hard step shadow (theme.h desk_shadow_step); the soft falloff stays for a theme
+     * without a step. Both are checked against an independent per-pixel reference. */
+    const struct desk_theme *skin=desk_theme; static struct desk_theme soft; soft=*skin; soft.shadow_step=0;
+    assert(skin->shadow_step);
+    for (int pass=0;pass<2;pass++) {
+    desk_theme=pass ? skin : &soft;
     for (int n=0;n<32;n++) {
         int x=n-12,y=n/2-4,w=48,h=40,size=n%10;
         struct desk_paint p={a,96,96,n%7,n%9,70,72};
@@ -103,12 +109,20 @@ static void shadow_equivalence(void)
             int ox=x+size/3,oy=y+size/2;
             int dx=xx<ox ? ox-xx : xx>=ox+w ? xx-(ox+w-1) : 0;
             int dy=yy<oy ? oy-yy : yy>=oy+h ? yy-(oy+h-1) : 0;
+            if (pass) {
+                int k=size-1<skin->shadow_step ? size-1 : skin->shadow_step;
+                if ((xx>=x+w && xx<x+w+k && yy>=y+k && yy<y+k+h) || (xx>=x+k && xx<x+w && yy>=y+h && yy<y+h+k))
+                    b[yy*96+xx]=desk_mix(0x182736,b[yy*96+xx],DESK_SHADOW_STEP_ALPHA);
+                continue;
+            }
             if (dx>=size || dy>=size) continue;
             unsigned alpha=72u*(unsigned)(size-dx)*(unsigned)(size-dy)/(unsigned)(size*size);
             alpha=alpha*alpha/72u; b[yy*96+xx]=desk_mix(0x182736,b[yy*96+xx],alpha);
         }
         assert(!memcmp(a,b,96*96*4));
     }
+    }
+    desk_theme=skin;
     free(a); free(b);
 }
 static void assertions(void)

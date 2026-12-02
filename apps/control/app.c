@@ -79,6 +79,7 @@ static int preferences_page(int page);
 static int preferences_dirty(const struct cp_app *a);
 static void preferences_changed(struct cp_app *a);
 static void preferences_sync(struct cp_app *a);
+static int preferences_apply(struct cp_app *a,int accept);
 static void settings_refresh(struct cp_app *a);
 static void preferences_access_loaded(struct cp_app *a);
 static void preferences_midi_baseline(struct cp_app *a);
@@ -779,11 +780,12 @@ static void paint(struct du_ui *u, void *user)
         put(c, 32, 52, 15, 5, t->start); put(c, 47, 53, 1, 3, t->start);
         put(c, 32, 190, 192, 6, t->taskbar);
         put(c, 40, 132, 70, 50, t->face); du_outline(c, (struct du_rect){40, 132, 70, 50}, t->frame);
-        if (t->title_style == DESK_TITLE_PINSTRIPE) {
-            desk_paint_vgradient(&pp, 41, 133, 68, 8, t->title[0], t->title[1]);
-            desk_paint_pinstripes(&pp, 43, 134, 64, 6, t->stripe_light, t->stripe_dark);
-        } else if (t->title_style == DESK_TITLE_HGRADIENT) desk_paint_hgradient(&pp, 41, 133, 68, 8, t->title[0], t->title[1]);
+        if (t->title_style == DESK_TITLE_HGRADIENT) desk_paint_hgradient(&pp, 41, 133, 68, 8, t->title[0], t->title[1]);
         else desk_paint_vgradient(&pp, 41, 133, 68, 8, t->title[0], t->title[1]);
+        if (t->title_style != DESK_TITLE_FLAT) {   /* fx-arcade: the caption's four stripes in miniature (none in High Contrast) */
+            static const uint32_t stripes[4] = {0xf6dfb6u, 0xf0a83cu, 0xe2654bu, 0x3fb8a6u};
+            for (int k = 0; k < 4; k++) for (int r = 0; r < 8; r++) put(c, 92 + 3 * k - r / 3, 133 + r, 3, 1, stripes[k]);
+        }
         put(c, 44, 143, 62, 37, t->window);
         for (int k = 0; k < 6; k++) {
             struct du_widget *w = du_get(u, C_COL0 + k);
@@ -3050,9 +3052,14 @@ static void build(struct cp_app *a)
             w->count=3;w->active=a->sf_active;
         }
         w->anchors = DU_ANCHOR_GROW_X | DU_ANCHOR_GROW_Y;
-        fit(add(a, DU_BUTTON, C_BACK, 12, CP_HEIGHT - 34, 110, 24, _("Control Panel")))->anchors = DU_ANCHOR_BOTTOM;
+        /* upd13b: the Accessibility Wizard has only its own Back, Next and Cancel at the bottom, as a Windows 98
+         * wizard (the sheet's Control Panel, OK, Cancel and Apply were drawn under it, upd13 self-test). */
+        if (!(a->page == CP_ACCESS && a->ac_view == AC_V_WIZARD))
+            fit(add(a, DU_BUTTON, C_BACK, 12, CP_HEIGHT - 34, 110, 24, _("Control Panel")))->anchors = DU_ANCHOR_BOTTOM;
     }
-    if (cp_display_page(a->page) || a->preferences) {
+    if (a->page == CP_ACCESS && a->ac_view == AC_V_WIZARD) {
+        /* the wizard's own buttons (access.inc ac_build_wizard) */
+    } else if (cp_display_page(a->page) || a->preferences) {
         property_commands(a,CP_APPLY);
     } else if (a->page != CP_HOME) add(a, DU_BUTTON, C_CLOSE, CP_WIDTH - 88, CP_HEIGHT - 34, 80, 24, _("Close"))->anchors = DU_ANCHOR_RIGHT | DU_ANCHOR_BOTTOM;
     if (a->page == CP_HOME) add(a, DU_STATUS, C_STATUS, 0, CP_HEIGHT - 20, CP_WIDTH, 20, a->status)->anchors = DU_ANCHOR_GROW_X | DU_ANCHOR_BOTTOM;

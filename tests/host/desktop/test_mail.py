@@ -101,23 +101,23 @@ BASE = ["nice", "-n", "19", "clang", "-std=c17", "-O1", "-g", "-Wall", "-Wextra"
         "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections",
         "-include", str(ROOT / "tests/host/desktop/replay_base.h")]
 RENDERS = {
-    "mail-imap-rename.xrgb": "77b5df89f82d8f3885f119a888d4a4230d3df8752ebb238f73c7b3f541e5a6ee",   # round 4: reviewed (Rename Folder on an IMAP mailbox)
+    "mail-imap-rename.xrgb": "97e4f1fa7941be80c8d60b2290d220827bb08f1ecadf2b13ad17a92805aa26ab",   # round 4: reviewed (Rename Folder on an IMAP mailbox)
     "mail-empty.xrgb": "17c977eaafdd274f4828be48da1c2d7d22a0f1463dddcce2cbd0f3995fff55a3",
-    "mail-password.xrgb": "3a595adec9c4e59f2e78ddad4a9a7eb4d8768871707c635c72bf004f0500ffed",
+    "mail-password.xrgb": "05ae64098b631366f0fd849b0dc67ac4614c05e7c630df9942e468d9162d9b12",
     "mail-inbox.xrgb": "475260e3b19d88dd354710de74e05d4bf2cc815d5f104ac951c38033ce4ddc5c",
     "mail-compose.xrgb": "0c4515a310de850f31359681935750a86488c4254b695d137dc6a6f73a667edc",   # fx-mail: status "Opening the attachment...", reviewed
-    "mail-open-blocked.xrgb": "25ac83aac36ddade580a2eecb73e9efa9b442cad09822fbe7953c93603681802",   # fx-mail: reviewed (blocked program type)
+    "mail-open-blocked.xrgb": "939781e28da0dbb5d18b04db56698df48161c78ca7187de51a676204aedd142f",   # fx-mail: reviewed (blocked program type)
     "mail-compose-new.xrgb": "45c027b39b35a2c711bfff1780ab24a4acd43596da0ee5d8cd7ed759e953f50e",
     "mail-compose-send.xrgb": "2888400e2fe747c830755c73f56fa7cbd1e05d9593ccfb71bad188038af72e7d",   # fx-gap61 G3 round 2: File > Send of Paint/WordPad, reviewed
     "mail-addressbook.xrgb": "9a251756ecb1cfb6919ffaa9aacfd3a051c3a19f9e0fce95fcef65dff0afd6af",
-    "mail-group.xrgb": "6bf9a848c0aa843bcdf5bc69ab83fbfceed250e04e46614c1d5dfc0c9e80f9ea",
-    "mail-contact.xrgb": "571273c8af6e40cd313462acefaeab9035a0edd72fc1c22d73f3a01b1e1a2597",
-    "mail-account.xrgb": "50d03aeeee9d25594b91ed4f2600b2de926e2de814be5d5c38711ceb5e9ae311",
-    "mail-account-imap.xrgb": "d518dd3699e0fc83ff786ab51b4f38f89332f3cf329f9b46aef606ae147bd1c0",   # fx-mail round 3: reviewed (Log on using Secure Password Authentication)
+    "mail-group.xrgb": "43f325bb972c2a82a5b676dca07147c67db10f7a236ed47b7bb8bcf41696ee87",
+    "mail-contact.xrgb": "ba7070855903ea3c5df7e2c39776cac63024fbb99734cfb9d274df5f698e75d7",
+    "mail-account.xrgb": "abe2cf4b6f162bc7dae35eae5a89e5ac7680e5621f8f357182b757ceb8af962b",
+    "mail-account-imap.xrgb": "75f7bc5f1472867d6e80604f86078a7bddb4cbfe04e82264266eeb7443bbd1d1",   # fx-mail round 3: reviewed (Log on using Secure Password Authentication)
     "mail-html-blocked.xrgb": "af1354c99213ca293d206db33853a07e45f2d295da1c568180214c3f35224a02",   # fx-mail round 2: HTML view with the blocked-content bar, reviewed; round 3: the second IMAP account in the tree
-    "mail-options.xrgb": "0e521735f9f21c3a0b813b278e079643290829250dd28f3fc8c8999356cc3298",   # fx-mail round 2: Tools > Options, reviewed
+    "mail-options.xrgb": "da230ad21d90e6891574693690a020dfb784e4a9aeec2d7c0ca78a6cc986dd7d",   # fx-mail round 2: Tools > Options, reviewed
     "mail-newsgroups.xrgb": "c6896e61e4f2e2ad03290f1242d59089ebd8601e1b244e33ec0dcf97f690b550",
-    "mail-print.xrgb": "220ac662a7c05babc931cbebe479b8d1caa2cad9cc9f05098e7949ed9dd2a01b",   # fx-mail round 4 (D13), reviewed: libprint's Print dialog over Mail for a plain-text message
+    "mail-print.xrgb": "cd4ad6ab0f9d5d908aee4d9cd2deecbafaea6ae95388dadebfb0ee0fef698662",   # fx-mail round 4 (D13), reviewed: libprint's Print dialog over Mail for a plain-text message
 }
 
 

@@ -606,7 +606,8 @@ class UiSessions(unittest.TestCase):
         self.assertIn('return program && !strcmp(program, "files") ? "--areatest-undo" : NULL;',
                       (ROOT / "apps/areatest/model.c").read_text())
         files = (ROOT / "apps/files/files.c").read_text()
-        self.assertIn('else if (!strcmp(argv[i],"--areatest-undo")) {fm_undo_private=1;', files)
+        # fx-filesresident: a routed (resident) Files refuses the option; process-wide state stays the private copy's.
+        self.assertIn('else if (!strcmp(argv[i],"--areatest-undo")) { if (routed) return 2; fm_undo_private=1;', files)
         self.assertEqual(files.count("if (fm_undo_private) (void)fm_undo_session_start(fm_native_vfs());"), 2)   # start and exit
         operations = (ROOT / "apps/files/operations.h").read_text()
         self.assertIn("#define FM_UNDO_FILE fm_session_file(fm_undo_private ? FM_SESSION_AREATEST_UNDO : FM_SESSION_UNDO)", operations)

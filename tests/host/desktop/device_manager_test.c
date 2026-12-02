@@ -162,7 +162,7 @@ int main(int argc, char **argv)
              * on the page that hosts them (System's Performance tab, Accessibility's wizard view). */
             assert(app.page==(page==CP_PERFORMANCE?CP_SYSTEM:page==CP_ACCESS_WIZARD?CP_ACCESS:page));
             char name[64]; snprintf(name,sizeof(name),"control-%s",page_files[page]); render(renders,name);
-            assert(ui.count<DU_WIDGETS); if(page==CP_DESKTOP_WEB)click("Internet Options"); click("Control Panel"); assert(app.page==CP_HOME);
+            assert(ui.count<DU_WIDGETS); if(page==CP_DESKTOP_WEB)click("Internet Options"); if(page==CP_ACCESS_WIZARD)click("Cancel");   /* upd13b: the wizard has only Back/Next/Cancel */ click("Control Panel"); assert(app.page==CP_HOME);
         }
     }
     assert(count==CP_APPLETS && !seen[CP_ADAPTER] && seen[CP_FONTS]==1 && seen[CP_DEVICES]==1 && seen[CP_DRIVERS]==1);   /* fx-cpia3: Device Manager and Drivers are Control Panel rows */

@@ -2214,18 +2214,19 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_USERS, "Applying the change... | Applicazione della modifica in corso..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Cancel | Annulla"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Change Account Type | Cambia tipo di account"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_USERS, "Change CiukiOS Password... | Cambia password di CiukiOS..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_USERS, "Change CiukiOS password | Cambia password di CiukiOS"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Change Name | Cambia nome"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Change Other Passwords... | Cambia altre password..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Change Passwords | Cambia password"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Change Picture | Cambia immagine"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_USERS, "Change Windows Password... | Cambia password di Windows..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_USERS, "Change Windows password | Cambia password di Windows"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Change the account type | Cambia tipo di account"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Change the name | Cambia nome"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Change the picture | Cambia immagine"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Check the name and password confirmation. | Controllare il nome e la conferma della password."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "CiukiOS always keeps a separate profile for every user account: its own preferences, desktop icons, Network Neighborhood, Start menu and program groups. These settings cannot be changed. | CiukiOS mantiene sempre un profilo separato per ogni account utente, con preferenze, icone del desktop, Risorse di rete, menu Avvio e gruppi di programmi propri. Queste impostazioni non possono essere modificate."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_USERS, "Click this button to change your Windows password. | Fare clic su questo pulsante per cambiare la password di Windows."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_USERS, "CiukiOS password | Password di CiukiOS"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_USERS, "Click this button to change your CiukiOS password. | Fare clic su questo pulsante per cambiare la password di CiukiOS."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Click this button to change your password for other password-protected services. | Fare clic su questo pulsante per cambiare la password di altri servizi protetti da password."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Close | Chiudi"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Computer administrator | Amministratore del computer"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -2327,11 +2328,10 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_USERS, "User service unavailable (%d). | Servizio utenti non disponibile (%d)."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "User settings loaded. | Impostazioni utente caricate."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Users can customize their preferences and desktop settings. CiukiOS switches to your personal settings whenever you log on. | Gli utenti possono personalizzare le preferenze e le impostazioni del desktop. CiukiOS passa alle impostazioni personali a ogni accesso."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_USERS, "Windows password | Password di Windows"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Without a password the account logs on at this computer by pressing Enter, but it cannot log on over the network (SSH). You can set a password again at any time. | Senza password l'account accede a questo computer premendo Invio, ma non può accedere dalla rete (SSH). È possibile impostare di nuovo una password in qualsiasi momento."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Working... | Operazione in corso..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "You cannot delete, change the type of or turn off the account you are using. | Impossibile eliminare, cambiare tipo o disattivare l'account in uso."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_USERS, "Your Windows password was changed. | La password di Windows è stata modificata."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_USERS, "Your CiukiOS password was changed. | La password di CiukiOS è stata modificata."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Your account: | Account personale:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_VISUAL_EFFECTS, "Animate windows, menus and lists | Anima finestre, menu ed elenchi"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_VISUAL_EFFECTS, "Change Icon... | Cambia icona..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */

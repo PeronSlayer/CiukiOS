@@ -276,8 +276,8 @@ static void editing_tests(struct recorder_app *a,const char *folder,const char *
     at_chord(a->ui,DU_KEY_LALT,CIUKI_KEY_C); assert(a->ui->menu==2);
     at_tap(a->ui,CIUKI_KEY_S); assert(a->frames==(before+1)/2);
     recorder_inputs(a,(1u<<1)|(1u<<3),3);
-    assert(a->source==3 && strstr(du_get(a->ui,REC_SOURCE)->text,"Stereo Mix"));
-    click(a,REC_SOURCE); assert(a->source==1);
+    assert(a->source==3 && !strcmp(du_combo_text(du_get(a->ui,REC_SOURCE)),"Stereo Mix"));
+    event(a,DU_EV_SELECT,REC_SOURCE,0,NULL); assert(a->source==1);
     read_once=0; click(a,REC_RECORD); assert(a->recording && source==1); click(a,REC_STOP);
     recorder_inputs(a,1,3); assert(a->source==0 && du_get(a->ui,REC_SOURCE)->disabled);
     recorder_inputs(a,0,0); assert(du_get(a->ui,REC_RECORD)->disabled && du_get(a->ui,REC_SOURCE)->disabled && du_get(a->ui,REC_GAIN)->disabled);
@@ -493,11 +493,11 @@ int main(int argc,char **argv)
     assert(du_get(&ui,REC_PLAY)->disabled);
     click(&a,REC_TRIM_BEFORE); /* empty editor is safe */
     input_error=-19; click(&a,REC_RECORD); assert(!a.recording && !a.frames && strstr(a.status,"failed"));
-    recorder_inputs(&a,12,3);assert(a.source==3&&!strcmp(du_get(&ui,REC_SOURCE)->text,"Source: Stereo Mix"));
-    click(&a,REC_SOURCE);assert(a.source==2);click(&a,REC_SOURCE);assert(a.source==3);
-    recorder_inputs(&a,4,0);assert(a.source==2);click(&a,REC_SOURCE);assert(a.source==2);
+    recorder_inputs(&a,12,3);assert(a.source==3&&!strcmp(du_combo_text(du_get(&ui,REC_SOURCE)),"Stereo Mix"));
+    event(&a,DU_EV_SELECT,REC_SOURCE,0,NULL);assert(a.source==2);event(&a,DU_EV_SELECT,REC_SOURCE,1,NULL);assert(a.source==3);
+    recorder_inputs(&a,4,0);assert(a.source==2);event(&a,DU_EV_SELECT,REC_SOURCE,0,NULL);assert(a.source==2);
     recorder_inputs(&a,3,0);
-    input_error=0; click(&a,REC_SOURCE); event(&a,DU_EV_CHANGE,REC_GAIN,50,NULL);
+    input_error=0; event(&a,DU_EV_SELECT,REC_SOURCE,1,NULL); assert(a.source==1); event(&a,DU_EV_CHANGE,REC_GAIN,50,NULL);
     click(&a,REC_RECORD); assert(a.recording && source==1 && gain==50 && starts==2);
     recorder_pump(&a); assert(a.frames==128 && a.dirty && a.position==128 && reads==2);
     du_render(&ui);

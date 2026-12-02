@@ -271,8 +271,8 @@ void tv_update(struct tasks_view *v, const struct tm_model *m)
                  (unsigned long long)(p[3]/1024),(unsigned long long)(p[6]/1000),(unsigned long long)(p[7]/1000));
         changed_text(u,A_SYSTEM_IO,text);
     }
-    snprintf(text, sizeof(text), v->speed == TV_PAUSED ? _("Processes: %u\tCPU Usage: %u%%\tMem: %uM / %uM (paused)") :
-             _("Processes: %u\tCPU Usage: %u%%\tMem Usage: %uM / %uM"), s->processes, m->cpu,
+    snprintf(text, sizeof(text), v->speed == TV_PAUSED ? _("Processes: %u\tCPU Usage: %u%%\tMem: %u MB / %u MB (paused)") :
+             _("Processes: %u\tCPU Usage: %u%%\tMem Usage: %u MB / %u MB"), s->processes, m->cpu,
              (s->usable_pages - s->free_pages) / 256, s->usable_pages / 256);
     changed_text(u,A_STATUS,text);
 

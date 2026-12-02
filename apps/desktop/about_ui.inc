@@ -265,7 +265,8 @@ static void about_size_value(char *out, size_t cap, uint64_t bytes)
 {
     unsigned whole, tenth; int unit;
     about_size_parts(bytes, &whole, &tenth, &unit);
-    if (unit == ABOUT_UNIT_GB) snprintf(out, cap, _("%u.%u GB"), whole, tenth);
+    /* The user's decimal separator (Regional Settings), as Files and every size (upd13 self-test: "56.2 GB"). */
+    if (unit == ABOUT_UNIT_GB) snprintf(out, cap, _("%u%s%u GB"), whole, CIUKI_SIZEFMT_DECIMAL(), tenth);
     else if (unit == ABOUT_UNIT_MB) snprintf(out, cap, _("%u MB"), whole);
     else snprintf(out, cap, _("%u KB"), whole);
 }

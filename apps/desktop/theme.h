@@ -84,12 +84,15 @@ void desk_paint_task(struct desk_paint *, int x, int y, int w, int h, unsigned s
 int desk_paint_text_ellipsis(struct desk_paint *, int font, int x, int baseline,
                              const char *utf8, int width, uint32_t colour);
 void desk_paint_shadow(struct desk_paint *, int x, int y, int w, int h, int size, uint32_t colour);
+/* fx-arcade: a theme with shadow_step casts a hard shadow instead: the box offset right and down by
+ * min(shadow_step, size - 1) px (windows 4, menus 3) at 55 % of drop_shadow, inside the soft shadow's area. */
+#define DESK_SHADOW_STEP_ALPHA 140u
+static inline int desk_shadow_step(int size, int step) { return step < size - 1 ? step : size - 1; }
 /* Draws at the pen (x, baseline); returns the advance. */
 int desk_paint_text(struct desk_paint *, int font, int x, int baseline, const char *utf8, uint32_t colour);
 int desk_paint_text_n(struct desk_paint *, int font, int x, int baseline, const char *utf8, size_t chars, uint32_t colour);
 int desk_paint_text_n_aa(struct desk_paint *, int, int, int, const char *, size_t, uint32_t, int aa);
 /* Title-bar and control ornaments drawn in the current theme. */
-void desk_paint_pinstripes(struct desk_paint *, int x, int y, int w, int h, uint32_t light, uint32_t dark);
 void desk_paint_raised(struct desk_paint *, int x, int y, int w, int h, int pressed, int hot);
 /* Rounded rectangle (radius r, anti-aliased corners): vertical gradient face
  * and a 1 px outline; outline 0 alpha draws none (alpha 0..255). */
@@ -139,7 +142,8 @@ void desk_paint_frame(struct desk_paint *, int x, int y, int w, int h, const str
 void desk_paint_frame_border(struct desk_paint *, int x, int y, int w, int h, const struct desk_frame_style *);
 
 /* ---- themes ---- */
-enum { DESK_TITLE_FLAT, DESK_TITLE_GRADIENT, DESK_TITLE_PINSTRIPE, DESK_TITLE_HGRADIENT };
+/* DESK_TITLE_ARCADE (fx-arcade, owner decision 2026-12-01): Ciuki Blue's "Strisce arcade" caption, theme.c paint_arcade. */
+enum { DESK_TITLE_FLAT, DESK_TITLE_GRADIENT, DESK_TITLE_PINSTRIPE, DESK_TITLE_HGRADIENT, DESK_TITLE_ARCADE };
 enum { DESK_CONTROLS_PLATINUM = 1 };
 enum { DESK_FOCUS_DOTTED, DESK_FOCUS_RING };
 
@@ -160,6 +164,7 @@ struct desk_theme {
     /* styles and metrics */
     uint8_t title_style, title_center, control_style, focus_style, text_aa;
     uint8_t radius, shadow_size, button;              /* frame corner radius, shadow size, title button size */
+    uint8_t shadow_step;                              /* fx-arcade: hard shadow offset (0: the soft shadow of shadow_size) */
     uint8_t icon_small, icon_toolbar, icon_large; /* 16, 22, 32: slots for du_icon(name, size) */
     uint8_t font_ui, font_bold, font_title, font_mono, font_mono_bold, font_large;
 };
@@ -238,11 +243,33 @@ static inline int desk_skin_appearance_is(const struct desk_theme *t, const stru
     for(int i=0;i<AP_DIMENSIONS;i++) if(a->dimension[i]!=b.dimension[i]) return 0;
     return 1;
 }
+/* fx-arcade: an appearance saved with Ciuki Blue's captions and borders before the arcade chrome (title
+ * #173f70 -> #3f719d, inactive #8c9eaf -> #c3ced8, borders #24384d / #65798c) holds the skin's own values of
+ * that time: those items take the arcade skin's, so a saved appearance does not keep the old caption as a
+ * user-changed gradient. Items the user changed keep their values. 1 when something changed. */
+static inline int desk_skin_appearance_arcade(const struct desk_theme *t, struct appearance *a)
+{
+    if(t->title_style!=DESK_TITLE_ARCADE) return 0;
+    struct ap_item *v=a->item; int changed=0;
+    if(v[AP_ACTIVE_TITLE].colour==0x173f70 && v[AP_ACTIVE_TITLE].gradient==0x3f719d && v[AP_ACTIVE_TITLE].text==0xffffff) {
+        v[AP_ACTIVE_TITLE].colour=t->title[0]; v[AP_ACTIVE_TITLE].gradient=t->title[1]; v[AP_ACTIVE_TITLE].text=t->title_text; changed=1;
+    }
+    if(v[AP_INACTIVE_TITLE].colour==0x8c9eaf && v[AP_INACTIVE_TITLE].gradient==0xc3ced8 && v[AP_INACTIVE_TITLE].text==0x233443) {
+        v[AP_INACTIVE_TITLE].colour=t->title_inactive[0]; v[AP_INACTIVE_TITLE].gradient=t->title_inactive[1];
+        v[AP_INACTIVE_TITLE].text=t->title_text_inactive; changed=1;
+    }
+    if(v[AP_ACTIVE_BORDER].colour==0x24384d) { v[AP_ACTIVE_BORDER].colour=t->frame; changed=1; }
+    if(v[AP_INACTIVE_BORDER].colour==0x65798c) { v[AP_INACTIVE_BORDER].colour=t->frame_inactive; changed=1; }
+    /* Platinum (same chrome since 2026-12-01 23:00): its inactive border was #7a7a7a. */
+    if(t->title[0]==0xf5f5f5 && v[AP_INACTIVE_BORDER].colour==0x7a7a7a) { v[AP_INACTIVE_BORDER].colour=t->frame_inactive; changed=1; }
+    return changed;
+}
 /* A file saved before fx-themes holds the legacy value for "the skin, nothing
  * changed": bring it to the current one, keeping dpi, effects and desktop. */
 static inline int desk_skin_appearance_migrate(const struct desk_theme *t, struct appearance *a)
 {
-    if(!desk_skin_appearance_is(t,a,1)) return 0;
+    int arcade=desk_skin_appearance_arcade(t,a);
+    if(!desk_skin_appearance_is(t,a,1)) return arcade;
     uint16_t dpi=a->dpi, effects=a->effects;
     desk_skin_appearance(t,a,a->item[AP_DESKTOP].colour);
     a->dpi=dpi; a->effects=effects; return 1;

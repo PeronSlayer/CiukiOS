@@ -106,8 +106,8 @@ msgstr "Impossibile copiare le informazioni negli Appunti."
 
 #: apps/desktop/about_ui.inc
 #, c-format
-msgid "%u.%u GB"
-msgstr "%u,%u GB"
+msgid "%u%s%u GB"
+msgstr "%u%s%u GB"
 
 #: apps/desktop/about_ui.inc
 #, c-format
@@ -4256,12 +4256,12 @@ msgid "Toolbar"
 msgstr "Barra degli strumenti"
 
 #: apps/desktop/theme.c
-msgid "Platinum greys, pinstriped title bars and a blue accent"
-msgstr "Grigi platino, barre del titolo gessate e un tocco di blu"
+msgid "Platinum greys with Ciuki's arcade stripes and a blue accent"
+msgstr "Grigi platino con le strisce arcade di Ciuki e un tocco di blu"
 
 #: apps/desktop/theme.c
-msgid "Blue gradient captions, cool bevels and Ciuki's tan accent"
-msgstr "Barre del titolo sfumate in blu, rilievi freddi e il tocco nocciola di Ciuki"
+msgid "Night-blue captions with Ciuki's arcade stripes, cool bevels and a tan accent"
+msgstr "Barre del titolo blu notte con le strisce arcade di Ciuki, rilievi freddi e il tocco nocciola"
 
 #: apps/desktop/update_notice.h
 #, c-format

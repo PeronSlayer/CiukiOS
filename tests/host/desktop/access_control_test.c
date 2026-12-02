@@ -39,6 +39,7 @@ static void layout(void)
         const struct du_widget *p = &ui.widgets[i];
         if (p->kind == DU_TABS || p->kind == DU_GROUP || p->kind == DU_LABEL || p->hidden) continue;
         if (p->id == 100 || p->id == 2 || p->id == 3 || p->id == CP_OK || p->id == CP_CANCEL || p->id == CP_APPLY) continue;     /* Control Panel button, Close, status line */
+        if (p->kind == DU_BUTTON && p->box.y == CP_HEIGHT - 34) continue;   /* upd13b: the wizard's Back/Next/Cancel on the command row */
         assert(p->box.x >= 8 && p->box.y >= 28 && p->box.x + p->box.w <= CP_WIDTH - 8 && p->box.y + p->box.h <= CP_HEIGHT - 60);
         for (unsigned j = i + 1; j < ui.count; j++) {
             const struct du_widget *q = &ui.widgets[j];

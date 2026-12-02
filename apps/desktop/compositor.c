@@ -238,12 +238,12 @@ static struct desk_box title_box(const struct desk_client *c, unsigned button)
     return (struct desk_box){b[0],b[1],b[2],b[3]};
 }
 struct desk_box desk_close_box(const struct desk_client *c) { return title_box(c,DESK_TB_CLOSE); }
-/* The caption icon (WM-11): drawn in the themes whose caption has one (theme.c
- * paint_frame: not the Platinum pinstripes); a click on it opens the window menu. */
+/* The caption icon (WM-11): every caption has one since fx-arcade (theme.c
+ * paint_frame); a click on it opens the window menu. */
 struct desk_box desk_caption_icon_box(const struct desktop *d, const struct desk_client *c)
 {
     /* fx-owned-dialogs: a native dialog window (DS_MODALFRAME) has no caption icon. */
-    if (!d->shell || !c->window || (c->v3_style&3)==DESK_V3_POPUP || desk_theme->title_style==DESK_TITLE_PINSTRIPE || c->frame.w<56 ||
+    if (!d->shell || !c->window || (c->v3_style&3)==DESK_V3_POPUP || c->frame.w<56 ||
         c->owned_sub || (c->v3_style&DESK_V3_NOICON))
         return (struct desk_box){0};
     return (struct desk_box){c->frame.x+6,c->frame.y+4,16,16};
@@ -1063,6 +1063,18 @@ void desk_shadow_rows(struct desk_paint *p, int x, int y, int w, int h, int size
     } cache[2];
     static unsigned victim;
     if (size<=0) return;
+    if (desk_theme->shadow_step) {
+        /* fx-arcade: the hard step shadow (theme.h desk_shadow_step), two strips at one weight. */
+        int k=desk_shadow_step(size,desk_theme->shadow_step);
+        struct desk_box clip={p->cx,p->cy,p->cw,p->ch}, b;
+        if (k<=0 || !desk_intersect(clip,(struct desk_box){0,0,p->width,p->height},&clip)) return;
+        unsigned a=DESK_SHADOW_STEP_ALPHA;
+        struct shadow_weight weight={(colour&0xff00ffu)*a+0x007f007fu,((colour>>8)&255u)*a+127u,255-a};
+        const struct desk_box strips[2]={{x+w,y+k,k,h},{x+k,y+h,w-k,k}};
+        for (int i=0; i<2; i++) if (desk_intersect(strips[i],clip,&b))
+            for (int yy=b.y; yy<b.y+b.h; yy++) shadow_span(p->pixels+(size_t)yy*p->width+b.x,b.w,&weight);
+        return;
+    }
     if (size>MAX_SIZE) { desk_paint_shadow(p,x,y,w,h,size,colour); return; }
     int ox=x+size/3, oy=y+size/2;
     struct desk_box b, clip={p->cx,p->cy,p->cw,p->ch};

@@ -15,6 +15,7 @@
 #include "default_font.h"
 #include "xform.h"
 #include "../libdeskui/job.h"
+#include "../../sdk/sysroot-overlay/include/ciuki/sizefmt.h"   /* CIUKI_USER_METRIC: the default paper */
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -2027,7 +2028,8 @@ static int preview_page(struct paint_page *pg)
     memset(pg, 0, sizeof(*pg));
     if (page_cb && !page_cb(callback_host, pg) && pg->width >= 72 && pg->height >= 72 &&
         pg->left + pg->right < pg->width && pg->top + pg->bottom < pg->height) return 0;
-    *pg = (struct paint_page){612, 792, 0, 72, 72, 72, 72};   /* Letter, one inch margins */
+    /* Letter, or A4 in a metric region (sizefmt.h CIUKI_USER_METRIC), one inch margins */
+    *pg = CIUKI_USER_METRIC() ? (struct paint_page){595, 842, 0, 72, 72, 72, 72} : (struct paint_page){612, 792, 0, 72, 72, 72, 72};
     return 1;
 }
 static void preview_render(struct du_ui *u)

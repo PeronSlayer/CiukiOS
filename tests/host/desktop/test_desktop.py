@@ -47,20 +47,20 @@ SHELL_SOURCES = [ROOT / "apps/desktop" / n for n in ("shell.c", "autoplay.c", "a
 # F2-99: only the new software arrow/shadow footprint differs (integ-fix1 pixel comparison).
 # Fix C (2026-10-24): reviewed G16b/G28b dialogs in the G23 appearance tree; see build/codex/fixc-report.md.
 # fx-suitefix2: both complete frames visually reviewed after the integrated UI lanes.
-RUN_GOLDEN = "6a038f075c1f815f9d268a2b944eae2ea306616e34b42e7da0caa65b802980d7"   # fx-area-shell: dialog caption without minimise, drawn combo arrow; reviewed
-SHUTDOWN_GOLDEN = "8436095f1d8252820ad6f1abe7298cd5f82b61d2171c28ee616d25af83d6efe8"   # fx-area-shell: dialog caption without minimise, drawn combo arrow; reviewed
+RUN_GOLDEN = "ad59e7c271e7a5292b99c0d32f43c4fc3d59fa6b9bd7e6958fe4aabadef2227e"   # fx-area-shell: dialog caption without minimise, drawn combo arrow; reviewed
+SHUTDOWN_GOLDEN = "0ef9647eecac4ae685569c27ce3ad76a664c933cf9914b4a7c9b2338b6731299"   # fx-area-shell: dialog caption without minimise, drawn combo arrow; reviewed
 # fx-w98audit: the two dialogs frames show the Start menu with "&Log Off..." (access key L), reviewed.
 # fx-redsui (2026-11-24): both *-dialogs frames re-pinned for fx-uismall's Look in text (C:\Documents\ciuki for
 # /Documents/ciuki); the pixel diff is confined to the Look in field (532,267)-(644,279), reviewed.
 LOOK_GOLDENS = {
-    "ciuki-blue-desktop.ppm": "ecef7ae60a8e069d2f3c883f8b539dfccbadde347a98b0c435e0a55ef14f0290",
-    "ciuki-blue-dialogs.ppm": "92c5359c0dcbb03af1c4b7ce1a93961dc4a76ea013033a9ef8a1bd945381a5e6",
-    "ciuki-blue-tray-disabled.ppm": "838ea4e3a5a9b89cc61a757668b320dd9f6f88b7c39b6281e81620d2dbf1d66c",
-    "ciuki-blue-tray-media.ppm": "f1a01ca03a3c1a592971d848a6b161f3c5a1e2ad04d2eec3316789554ae80197",
-    "platinum-desktop.ppm": "3715935376bd370fdef2cf5695d32fe5dbd7f8cb9c15f90550eb302640feeced",
-    "platinum-dialogs.ppm": "36a57624ddcba94ae6c654810ce1056c7a69cda6cc428cbb93fa87bcc07d6abd",
-    "platinum-tray-disabled.ppm": "b8f885338368fb28ae51c439a8b72ed862ab4216092fc7787aa870fd60ce9be7",
-    "platinum-tray-media.ppm": "4ba942672b46ec57501ef97258f7d2991f1fe7baba5c0c5ee45730e0d61ca152"
+    "ciuki-blue-desktop.ppm": "91cd0a1e9f5989e629d054aae8766f67dd8dd6a3b75272f0e8b7702d4f96c61f",
+    "ciuki-blue-dialogs.ppm": "9633766b4788d78263deaf0ba6164c1330b7e80bb8ab00195bf30ad6571fee7e",
+    "ciuki-blue-tray-disabled.ppm": "76e1cd6447490270edfa78d546354f08a3b59e5e01174bdc55df95f96e0b545f",
+    "ciuki-blue-tray-media.ppm": "86867cae93aac1642176c38a89438e95afb26c0655e7100e274e7cd3dba01444",
+    "platinum-desktop.ppm": "531b58274dac3516a66fab09690374bf8373f6e244943b21ea53874025c7f3c0",
+    "platinum-dialogs.ppm": "04b04cc6746cae382aa0d3dd069dd351077342485d2bcd38ffdca29b81941abe",
+    "platinum-tray-disabled.ppm": "84c4cfa570375c8235def9e60890d3ac4159fa00dbb50552ef00daf20ccd3820",
+    "platinum-tray-media.ppm": "2349d04fa1ce271b2501f4183a430d7c73983d0ae7164d397a3eaf6e5191c732"
 }
 
 # Public set-1 codes the kernel reports for the QMP qcodes of the desktop cases (E0 keys | 0x100).
