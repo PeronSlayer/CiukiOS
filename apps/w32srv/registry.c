@@ -294,10 +294,12 @@ uint32_t wr_tick(struct wr_server *s, uint64_t now)
     return d;
 }
 static void collect_deleted(struct wr_server *);
+static void pc_exit(struct wr_server *, uint32_t pid);
 uint32_t wr_exit(struct wr_server *s, uint32_t pid)
 {
     wc_exit(s,pid);
     if (s->profile_owner==pid) s->profile_owner=0;
+    pc_exit(s,pid);
     if (s->shell_exit) s->shell_exit(s->shell, pid);
     /* A requester that dies before the desktop consumes its request still
      * ends the session: Windows proceeds once ExitWindowsEx has returned,
@@ -523,6 +525,7 @@ static uint32_t shutdown_call(struct wr_server *s, uint32_t pid, const struct w3
     if (a->index < W32R_SHUTDOWN_STATUS || a->index > W32R_SHUTDOWN_END) return 87;
     return s->shell_call ? s->shell_call(s->shell, pid, a, path, "", r, bytes, cap) : 120;
 }
+#include "printconn.inc"   /* fx-pointprint c19: the winspool relay */
 #include "hive.inc"   /* fx-xf5: W32R_HIVE (RegLoadKey/RegUnLoadKey/RegSaveKey/RegReplaceKey) */
 uint32_t wr_dispatch(struct wr_server *s, uint32_t pid, const void *input, size_t n, void *output, size_t cap, size_t *used)
 {
@@ -602,6 +605,7 @@ uint32_t wr_dispatch(struct wr_server *s, uint32_t pid, const void *input, size_
         r.error = s->shell_call ? s->shell_call(s->shell, pid, &a, path, name, &r, bytes, cap - sizeof(r)) : 120;
         goto done;
     }
+    if (a.op == W32R_PRINT_CONNECT) { r.error = pc_call(s, pid, &a, path, name, &r, bytes, cap - sizeof(r)); goto done; }
     if (a.op == W32R_SHUTDOWN) { r.error = shutdown_call(s, pid, &a, path, &r, bytes, cap - sizeof(r)); goto done; }
     if (a.op == W32R_HIVE) { r.error = *name ? 87 : wr_hive_call(s, pid, &a, path, data, &r, bytes, cap - sizeof(r)); goto done; }
     if (a.op >= W32R_ATOM_ADD) {

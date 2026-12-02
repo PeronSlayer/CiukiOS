@@ -31,6 +31,16 @@ int w16ui_runtime_emit_abort(uint8_t *p,uint32_t binding,uint32_t procedure,uint
     put32(p+10,instance);p[14]=0x68;put32(p+15,procedure);p[19]=0x68;put32(p+20,binding);
     p[24]=0xb8;put32(p+25,relay);p[29]=0xff;p[30]=0xd0;p[31]=0xc9;p[32]=0xc2;p[33]=8;p[34]=0;return 1;
 }
+/* fx-pointprint c34: a MSGBOXCALLBACK entry, stdcall with one argument (the HELPINFO pointer), as USER32 calls
+ * MSGBOXPARAMS.lpfnMsgBoxCallback; RET 4 pops it. */
+int w16ui_runtime_emit_help(uint8_t *p,uint32_t binding,uint32_t procedure,uint16_t instance,uint32_t relay) {
+    if(!p || !binding || !procedure || !relay)return 0;
+    for(unsigned i=0;i<PROC_STRIDE;i++)p[i]=0xcc;
+    static const uint8_t head[]={0x55,0x89,0xe5,0xff,0x75,0x08,0x68};
+    for(unsigned i=0;i<sizeof(head);i++)p[i]=head[i];
+    put32(p+7,instance);p[11]=0x68;put32(p+12,procedure);p[16]=0x68;put32(p+17,binding);
+    p[21]=0xb8;put32(p+22,relay);p[26]=0xff;p[27]=0xd0;p[28]=0xc9;p[29]=0xc2;p[30]=4;p[31]=0;return 1;
+}
 static int relay_abort_locked(struct w16ui_binding *b,uint32_t proc,uint32_t instance,uint32_t dc,int code) {
     if(!w16ui_runtime_callback_target(b,proc,W16UI_PROC_ABORT,(uint16_t)instance,&proc))return 0;
     uint16_t guest;
@@ -69,6 +79,39 @@ static int W32API relay_abort(struct w16ui_binding *b,uint32_t proc,uint32_t ins
     int result=relay_abort_locked(b,proc,instance,dc,code);
     if(b->native_leave)b->native_leave(b->invoke_cookie,acquired);return result;
 }
+/* fx-pointprint c34 (used by special.c USER.827 through relay_help): a help event of a Win16 program's message box reaches its MSGBOXCALLBACK as Windows 95/98 calls
+ * it: void CALLBACK MsgBoxCallback(LPHELPINFO lpHelpInfo), CALLBACK = FAR PASCAL in the 16-bit SDK, so one far pointer
+ * (segment pushed first) and no result; the procedure pops its 4 bytes. The Win16 HELPINFO (Windows 95 SDK 16-bit
+ * WINUSER.H, WINVER 0x0400: DWORD cbSize; int iContextType; int iCtrlId; HANDLE hItemHandle; DWORD dwContextId;
+ * POINT MousePos; with the 16-bit int, HANDLE and POINT: 18 bytes, every field at its natural 2-byte alignment) is
+ * built in a guest temporary for the call (records.c w16ui_helpinfo16, the same record WM_HELP carries to a Win16
+ * window since c35). Microsoft, HELPINFO and MSGBOXCALLBACK; Wine 10.0 has no 16-bit form
+ * (MessageBoxIndirect16 passes the procedure unconverted). */
+int w16ui_help16(struct w16ui *c, uint32_t proc, uint16_t instance, const HELPINFO *hi) {
+    if (!c->ops.temporary || !c->ops.free_temporary || !c->ops.invoke_words)
+        return w16ui_fail(c,50,"win16-help-callback-unbound");
+    uint8_t g[W16UI_HELPINFO16];
+    if (!w16ui_helpinfo16(c,hi,g)) return 0;                 /* c35: records.c, shared with WM_HELP */
+    struct w16ui_scope scope; const struct w16ui_message empty = {0};
+    if (!w16ui_begin(c,&scope,&empty,0,0)) return 0;
+    uint32_t block = 0, ignored = 0;
+    int ok = c->ops.temporary(c->opaque,sizeof(g),&block) && block;
+    if (ok) {
+        const uint16_t words[2] = {(uint16_t)(block >> 16),(uint16_t)block};
+        ok = w16ui_write(c,block,g,sizeof(g)) && c->ops.invoke_words(c->opaque,proc,instance,words,2,0 /* W16_RET_VOID */,&ignored);
+        c->ops.free_temporary(c->opaque,block);
+    } else w16ui_fail(c,8,"win16-help-callback-memory");
+    w16ui_cancel(c,&scope);
+    return ok;
+}
+/* fx-pointprint c34: USER32's message box calls the Win16 MSGBOXCALLBACK with its HELPINFO (w16ui_help16 above gives the
+ * 16-bit procedure the Win16 HELPINFO in guest memory). */
+static void W32API relay_help(struct w16ui_binding *b,uint32_t proc,uint32_t instance,const HELPINFO *hi) {
+    int acquired=b->native_enter?b->native_enter(b->invoke_cookie):0;if(acquired<0)return;
+    if(hi && w16ui_runtime_callback_target(b,proc,W16UI_PROC_HELP,(uint16_t)instance,&proc))
+        (void)w16ui_help16(b->ui,proc,(uint16_t)instance,hi);
+    if(b->native_leave)b->native_leave(b->invoke_cookie,acquired);
+}
 static LRESULT relay_as(struct w16ui_binding *b,uint32_t proc,uint32_t instance,unsigned kind,
                        HWND hwnd,UINT message,WPARAM wp,LPARAM lp) {
     int acquired=b->native_enter?b->native_enter(b->invoke_cookie):0;if(acquired<0)return 0;
@@ -87,9 +130,10 @@ int w16ui_runtime_make_callback(void *opaque,uint32_t proc,uint16_t instance,uin
 }
 int w16ui_runtime_make_callback_as(void *opaque,uint32_t proc,uint16_t instance,unsigned kind,uintptr_t *out) {
     struct w16ui_binding *b=opaque;
-    if(kind>W16UI_PROC_ABORT)return 0;
+    if(kind>W16UI_PROC_HELP)return 0;
     uintptr_t relay=kind==W16UI_PROC_WINDOW?(uintptr_t)relay_window:kind==W16UI_PROC_DIALOG?(uintptr_t)relay_dialog:
-        kind==W16UI_PROC_TIMER?(uintptr_t)relay_timer:kind==W16UI_PROC_WORDBREAK?(uintptr_t)relay_wordbreak:(uintptr_t)relay_abort;
+        kind==W16UI_PROC_TIMER?(uintptr_t)relay_timer:kind==W16UI_PROC_WORDBREAK?(uintptr_t)relay_wordbreak:
+        kind==W16UI_PROC_ABORT?(uintptr_t)relay_abort:(uintptr_t)relay_help;
     const struct w16_selector *entry=w16_sel_entry(b->selectors,proc>>16);
     if(!entry || !(entry->flags&W16_SELF_CODE) || !(entry->flags&W16_SELF_PRESENT) ||
        (proc&65535)>=entry->bytes || b->procedure_count==W16_PROC_THUNKS_MAX || b->ui->dying)return 0;
@@ -109,6 +153,7 @@ int w16ui_runtime_make_callback_as(void *opaque,uint32_t proc,uint16_t instance,
     }
     unsigned i=b->procedure_count++;uint8_t *p=b->procedure_code+i*PROC_STRIDE;
     int emitted=kind==W16UI_PROC_ABORT?w16ui_runtime_emit_abort(p,(uint32_t)(uintptr_t)b,i+1,instance,(uint32_t)relay):
+        kind==W16UI_PROC_HELP?w16ui_runtime_emit_help(p,(uint32_t)(uintptr_t)b,i+1,instance,(uint32_t)relay):
         w16ui_runtime_emit_callback(p,(uint32_t)(uintptr_t)b,i+1,instance,(uint32_t)relay);
     if(!emitted)return 0;
     b->procedures[i].procedure=proc;b->procedures[i].instance=instance;b->procedures[i].live=1;b->procedures[i].kind=(uint8_t)kind;

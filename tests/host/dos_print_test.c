@@ -20,6 +20,7 @@ static uint32_t backup_config[3]={CP_CONFIG_MAGIC,1,3},temp_config[3]={CP_CONFIG
 static size_t temp_bytes;
 static int config_port=-1;
 static bool capture_present;static struct cp_capture capture_record; /* fx-netprint */
+static bool config_empty, user_present;static struct cp_config_file user_record;       /* continuation 19: <queue>\CONNECTIONS */
 /* The spool worker's doorbell: worker.lock\owner names its PID. */
 static uint32_t owner_pid;
 static struct process worker;
@@ -59,6 +60,12 @@ int vfs_open(struct vfs_table *t,const char *path,unsigned flags,enum vfs_share 
         for (unsigned fd=1;fd<16;fd++) if (!opened_fd[fd]) { opened_fd[fd]=true; file_at[fd]=0; file_slot[fd]=0; file_kind[fd]=7; active++; return (int)fd; }
         return -FS_ENOSPC;
     }
+    if (!strncmp(path,"C:\\WINDOWS\\SPOOL\\CONNECTIONS",sizeof("C:\\WINDOWS\\SPOOL\\CONNECTIONS")-1)) {   /* the record, .bak and .tmp */
+        assert(flags==VFS_READ);
+        if (!user_present || strcmp(path,"C:\\WINDOWS\\SPOOL\\CONNECTIONS")) return -FS_ENOENT;
+        for (unsigned fd=1;fd<16;fd++) if (!opened_fd[fd]) { opened_fd[fd]=true; file_at[fd]=0; file_slot[fd]=0; file_kind[fd]=8; active++; return (int)fd; }
+        return -FS_ENOSPC;
+    }
     unsigned cfg=!strcmp(path,"C:\\WINDOWS\\SPOOL\\printers") ? 2 :
         !strcmp(path,"C:\\WINDOWS\\SPOOL\\printers.bak") ? 3 :
         !strcmp(path,"C:\\WINDOWS\\SPOOL\\printers.tmp") ? 4 : 0;
@@ -80,15 +87,20 @@ int vfs_read(struct vfs_table *t,int fd,void *p,size_t n,size_t *done)
         if (n>sizeof(capture_record)-file_at[fd]) n=sizeof(capture_record)-file_at[fd];
         memcpy(p,(const uint8_t *)&capture_record+file_at[fd],n); file_at[fd]+=(unsigned)n; *done=n; return 0;
     }
+    if (file_kind[fd]==8) {
+        if (n>sizeof(user_record)-file_at[fd]) n=sizeof(user_record)-file_at[fd];
+        memcpy(p,(const uint8_t *)&user_record+file_at[fd],n); file_at[fd]+=(unsigned)n; *done=n; return 0;
+    }
     if (file_kind[fd]==5) {
         assert(!file_at[fd] && n==sizeof(owner_pid));
         memcpy(p,&owner_pid,n); file_at[fd]+=(unsigned)n; *done=n; return 0;
     }
-    size_t length=file_kind[fd]==4 ? temp_bytes : sizeof(struct cp_config);
+    size_t length=file_kind[fd]==4 ? temp_bytes : sizeof(struct cp_config_file);
     if (n>length-file_at[fd]) n=length-file_at[fd];
-    struct cp_config record={0};
+    struct cp_config_file record={0};
     const uint32_t *header=file_kind[fd]==2 ? config : file_kind[fd]==3 ? backup_config : temp_config;
     memcpy(&record,header,sizeof(config));
+    if(header[2]<CP_MACHINE_PRINTERS && !config_empty)record.printers[header[2]].present=1;   /* libprint only writes a list whose default is installed */
     if(file_kind[fd]==2 && config_port>=0){record.printers[5].present=1;snprintf(record.printers[5].port,CP_PATH,"/dev/lpt%d",config_port);}
     memcpy(p,(const uint8_t *)&record+file_at[fd],n);
     file_at[fd]+=(unsigned)n; *done=n; return 0;
@@ -152,7 +164,7 @@ static void reset(void)
     vm.info.key=(struct dosvm_key){1,10}; vm.info.state=DOSVM_RUNNABLE; vm.table_ready=true;
     g_ticks=position=fail_write=short_write=fail_commit=fail_rename=rings=ring_signal=owner_pid=0;
     worker=(struct process){0}; worker.pid=43; worker.state=PROC_LIVE;
-    config_port=-1;spool_dir=config_present=backup_present=temp_present=capture_present=false; temp_bytes=sizeof(struct cp_config);
+    config_empty=false;config_port=-1;spool_dir=config_present=backup_present=temp_present=capture_present=false; temp_bytes=sizeof(struct cp_config_file);user_present=false;memset(&user_record,0,sizeof(user_record));
     assert(!dosvm_lpt_init(&vm));dosvm_dma_init(&vm);dma_irq=0;memset(irq_edges,0,sizeof(irq_edges));
 }
 static unsigned bios(unsigned fn,unsigned byte)
@@ -337,6 +349,35 @@ int main(void)
     assert(!dosvm_print_byte_port(&vm,0,'D') && !dosvm_print_byte_port(&vm,0,12));dosvm_print_service(&vm);
     assert(slots[1].published && slots[1].job.printer==2);
     puts("PASS Capture Printer Port: captured LPT1 routes to its printer; a stale capture uses the default");
+    /* fx-pointprint continuation 19: the owner's connections join the machine list, the earlier capture record keeps its meaning,
+     * and a machine without any printer has nowhere to send DOS output (Windows lets the user delete every printer). */
+    reset();config_present=true;user_present=true;user_record=(struct cp_config_file){.magic=CP_USER_MAGIC,.version=1,.default_printer=CP_MACHINE_PRINTERS+1};
+    user_record.printers[1].present=1;user_record.printers[3].present=1;     /* the user's slots 9 and 11 */
+    assert(!dosvm_print_byte_port(&vm,0,'U') && !dosvm_print_byte_port(&vm,0,12));dosvm_print_service(&vm);
+    assert(slots[1].published && slots[1].job.printer==9 && slots[1].owner.printer==9);                   /* the user's own default */
+    reset();config_present=true;user_present=true;user_record=(struct cp_config_file){.magic=CP_USER_MAGIC,.version=1,.default_printer=CP_NO_SLOT};user_record.printers[3].present=1;
+    assert(!dosvm_print_byte_port(&vm,0,'M') && !dosvm_print_byte_port(&vm,0,12));dosvm_print_service(&vm);
+    assert(slots[1].published && slots[1].job.printer==2);                                                 /* no choice: the machine default */
+    reset();config_present=true;user_present=true;capture_present=true;user_record=(struct cp_config_file){.magic=CP_USER_MAGIC,.version=1,.default_printer=CP_NO_SLOT};user_record.printers[3].present=1;
+    capture_record=(struct cp_capture){CP_CAPTURE_MAGIC,{CP_MACHINE_PRINTERS+3,CP_PRINTERS,CP_PRINTERS}};
+    assert(!dosvm_print_byte_port(&vm,0,'K') && !dosvm_print_byte_port(&vm,0,12));dosvm_print_service(&vm);
+    assert(slots[1].published && slots[1].job.printer==11);                                                /* a captured connection of the user */
+    reset();config_present=true;user_present=true;capture_present=true;   /* a capture of a connection that was removed */user_record=(struct cp_config_file){.magic=CP_USER_MAGIC,.version=1,.default_printer=CP_NO_SLOT};user_record.printers[3].present=1;
+    capture_record=(struct cp_capture){CP_CAPTURE_MAGIC,{CP_MACHINE_PRINTERS+4,CP_PRINTERS,CP_PRINTERS}};
+    assert(!dosvm_print_byte_port(&vm,0,'R') && !dosvm_print_byte_port(&vm,0,12));dosvm_print_service(&vm);
+    assert(slots[1].published && slots[1].job.printer==2);                                                 /* falls back to the default */
+    reset();config_present=true;capture_present=true;capture_record=(struct cp_capture){CP_CAPTURE_MAGIC_V1,{5,8,6}};config_port=1;
+    assert(!dosvm_print_byte_port(&vm,0,'V') && !dosvm_print_byte_port(&vm,0,12));dosvm_print_service(&vm);
+    assert(slots[1].published && slots[1].job.printer==5);                                                 /* an earlier record: slot 5 of the machine list */
+    reset();config_present=true;capture_present=true;capture_record=(struct cp_capture){CP_CAPTURE_MAGIC_V1,{8,8,8}};
+    assert(!dosvm_print_byte_port(&vm,0,'W') && !dosvm_print_byte_port(&vm,0,12));dosvm_print_service(&vm);
+    assert(slots[1].published && slots[1].job.printer==2);                                                 /* its 8 means "no printer", not user slot 0 */
+    /* no printer installed anywhere: the capture is not published and keeps retrying (the port reports busy to the guest) */
+    reset();config_present=true;config_empty=true;
+    assert(!dosvm_print_byte_port(&vm,0,'N') && !dosvm_print_byte_port(&vm,0,12));dosvm_print_service(&vm);
+    assert(!slots[1].published && vm.print_capture.failed);
+    config_empty=false;
+    puts("PASS user connections: the user's default, a captured connection, removed capture, earlier capture record, no printer installed");
     puts("PASS LPT1/2/3 independent BIOS/EPP/ECP PIO streams and isolated FIFO test mode");
     reset();memcpy(memory+0x700,"DMA\f",4);
     vm.audio.dma.ch[3]=(struct dosvm_dma_channel){.address=0x700,.count=3,.mode=0x4b,.masked=true};

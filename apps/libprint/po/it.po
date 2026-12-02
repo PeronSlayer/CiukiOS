@@ -14,6 +14,14 @@ msgid "Printing"
 msgstr "Stampa"
 
 #: apps/libprint/dialog.c
+msgid "This printer uses a Windows 98 printer driver that CiukiOS cannot run yet, so only raw data can be sent to it. Documents cannot be printed on it from programs."
+msgstr "Questa stampante usa un driver di stampa di Windows 98 che CiukiOS non può ancora eseguire: è possibile inviarle solo dati non elaborati. Non è possibile stampare documenti da programmi su questa stampante."
+
+#: apps/libprint/dialog.c
+msgid "Before you can perform printer-related tasks such as page setup or printing a document, you need to install a printer. Please install one and retry."
+msgstr "Prima di eseguire operazioni relative alla stampante, ad esempio l'impostazione della pagina o la stampa di un documento, è necessario installare una stampante. Installare una stampante e riprovare."
+
+#: apps/libprint/dialog.c
 msgid "Cancel"
 msgstr "Annulla"
 
@@ -90,6 +98,10 @@ msgstr "Pronta"
 #, c-format
 msgid "Default printer; %s"
 msgstr "Stampante predefinita; %s"
+
+#: apps/libprint/dialog.c
+msgid "The printer driver's setup is open."
+msgstr "L'impostazione del driver della stampante è aperta."
 
 #: apps/libprint/dialog.c
 msgid "Pictures require a PostScript or PCL printer."
@@ -215,8 +227,22 @@ msgstr "PostScript: stampa a colori"
 
 #: apps/libprint/dialog.c
 msgctxt "dialog:page setup"
+msgid "Set&up..."
+msgstr "&Imposta..."
+
+#: apps/libprint/dialog.c
+msgctxt "dialog:page setup"
 msgid "Pri&nter..."
 msgstr "Stampant&e..."
+
+#: apps/libprint/dialog.c
+msgid "The printer driver's settings were saved."
+msgstr "Le impostazioni del driver della stampante sono state salvate."
+
+#: apps/libprint/dialog.c
+#, c-format
+msgid "The printer driver's setup failed: %s"
+msgstr "Impossibile completare l'impostazione del driver della stampante: %s"
 
 #: apps/libprint/dialog.c
 msgid "The printer is not available."

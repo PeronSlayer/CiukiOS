@@ -130,7 +130,7 @@ class ControlAuditTests(unittest.TestCase):
         ft = module('cpaudit_ft', ROOT / 'sdk/freetype/build.py')
         library = ft.host()
         review = module('cpaudit_review', ROOT / 'tests/host/desktop/frame_review.py')
-        sources = ['tests/host/desktop/cpaudit_test.c', 'apps/control/app.c', 'apps/control/default_programs.c',
+        sources = ['tests/host/desktop/cpaudit_test.c', 'apps/control/app.c', 'apps/libprint/netware_config.c', 'apps/libprint/pointprint_nds_name.c', 'apps/control/default_programs.c',
                    'src/kernel/lib/sha256.c', 'apps/desktop/power_policy.c',
                    'apps/systools/devctl.c', 'apps/systools/profiles.c',
                    'apps/control/driver_pack_ui.c', 'apps/control/display.c', 'apps/control/fonts.c',

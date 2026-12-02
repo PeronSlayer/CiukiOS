@@ -523,6 +523,7 @@ def desktop_license_payloads(nouveau61_link=None):
     sources["/system/licenses/ata-chipset-NOTICES.txt"] = ROOT / "docs/licenses/ata-chipset-NOTICES.txt"
     sources["/system/licenses/acpica-20260930-NOTICE.txt"] = ROOT / "docs/licenses/acpica-20260930-NOTICE.txt"
     sources["/system/licenses/serial-mouse-NOTICE.txt"] = ROOT / "docs/licenses/serial-mouse-NOTICE.txt"
+    sources["/system/licenses/ncpfs-2.2.6-9-NOTICES.txt"] = ROOT / "docs/licenses/ncpfs-2.2.6-9-NOTICES.txt"
     sources["/system/licenses/acpica-GPL-2.0.txt"] = ROOT / "LICENSE"
     sources["/system/licenses/radeon2d-NOTICES.txt"] = ROOT / "docs/licenses/radeon2d-NOTICES.txt"
     sources["/system/licenses/nv2d-NOTICES.txt"] = ROOT / "docs/licenses/nv2d-NOTICES.txt"
@@ -800,6 +801,12 @@ def application_payloads(stage=None):
     registry_sources, registry_directories, registry_metadata = registry_build.image_payloads()
     sources.update(registry_sources)
     # end sec-k06
+    # fx-pointprint continuation 17: the sealed Point and Print installer broker at the kernel's fixed role path.
+    printbroker_spec = importlib.util.spec_from_file_location("image_printbroker", ROOT / "apps/printbroker/build_printbroker.py")
+    printbroker_build = importlib.util.module_from_spec(printbroker_spec)
+    printbroker_spec.loader.exec_module(printbroker_build)
+    printbroker_sources, printbroker_directories, printbroker_metadata = printbroker_build.image_payloads()
+    sources.update(printbroker_sources)
     # sec-user-03: LOGON/LOGON_UI replace the interim desktop when the account
     # service can publish accounts (build_logon.install_gate).
     logon_spec = importlib.util.spec_from_file_location("image_logon", ROOT / "apps/logon/build_logon.py")
@@ -836,6 +843,8 @@ def application_payloads(stage=None):
     directories.update(registry_directories)
     metadata["registry"] = registry_metadata
     # end sec-k06
+    directories.update(printbroker_directories)   # fx-pointprint continuation 17
+    metadata["printbroker"] = printbroker_metadata
     metadata["accounts"] = accounts_metadata
     directories.update(logon_directories)   # sec-user-03
     metadata["logon"] = logon_metadata      # sec-user-03

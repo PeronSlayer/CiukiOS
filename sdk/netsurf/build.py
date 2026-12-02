@@ -22,6 +22,9 @@ ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
 SDK = ROOT / "build/tools/ciuki-sdk"
 EXTERNAL = ROOT / "build/external"
+# The print units the browser links (print dialog, EMF/PostScript rendering, network print). apps/libprint also holds the Point and Print / NetWare client
+# (pointprint_*, netprint_*, nwcred, netware_config: fx-pointprint), which needs the kernel headers, BearSSL and mspack and which the browser never calls.
+NETSURF_LIBPRINT = ("dialog.c", "emf.c", "netprint.c", "print.c", "render.c")
 LIBRARIES = ("libwapcaplet", "libparserutils", "libcss", "libhubbub", "libdom",
              "libnsutils", "libutf8proc", "libnslog", "libnspsl", "libnsgif", "libnsbmp", "libsvgtiny", "libnsfb")
 # fx-24: the content handlers of upstream NetSurf's framebuffer front end
@@ -664,7 +667,7 @@ def _build(src, folder, host, clean):
         stream.write("\nS_FRONTEND += ciuki/effects.c ciuki/duk_qjs.c ciuki/tabs.c ciuki/suggest.c ciuki/chrome_ui.c ciuki/js_memory.c ciuki/js_fetch.c ciuki/js_storage.c ciuki/printing.c ciuki/print_layout.c ciuki/navigation.c ciuki/multipart.c ciuki/framebench.c ciuki/window_names.c ciuki/window_proxy.c ciuki/library.c ciuki/recycle.c ciuki/scrollbar.c ciuki/js_ws.c ciuki/js_worker.c ciuki/context_menu.c ciuki/responsive.c ciuki/pac.c ciuki/offline_cache.c ciuki/autodial.c\n")
     # Build only the desktop toolkit, without its v1/v2 client transport.
     desk_objects=[]
-    for source in [p for p in sorted((ROOT / "apps/libdeskui").glob("*.c")) if p.name!="client.c"] + [ROOT / "src/kernel/lib/sha256.c", ROOT / "apps/control/dialup.c"] + sorted((ROOT / "apps/libprint").glob("*.c")) + [ROOT / "apps/desktop" / n for n in ("protocol.c", "compositor.c", "theme.c")] + [ROOT / "apps/files" / n for n in ("model.c", "vfs.c")] + ([ROOT / "apps/files/smb_client.c"] if host else []) + ([] if host else [ROOT / "apps/files/registry_transport.c"]):
+    for source in [p for p in sorted((ROOT / "apps/libdeskui").glob("*.c")) if p.name!="client.c"] + [ROOT / "src/kernel/lib/sha256.c", ROOT / "apps/control/dialup.c"] + [ROOT / "apps/libprint" / n for n in NETSURF_LIBPRINT] + [ROOT / "apps/desktop" / n for n in ("protocol.c", "compositor.c", "theme.c")] + [ROOT / "apps/files" / n for n in ("model.c", "vfs.c")] + ([ROOT / "apps/files/smb_client.c"] if host else []) + ([] if host else [ROOT / "apps/files/registry_transport.c"]):
         # The folder is part of the name: libdeskui/dialog.c and libprint/dialog.c (G31)
         # must not replace each other in the archive.
         obj=folder / ("desk-" + source.parent.name + "-" + source.stem + ".o")

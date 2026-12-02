@@ -1,7 +1,7 @@
 /* MessageBox(Ex): a dialog built by the dialog manager with the message
  * font, stock icons, button sets, default button and owner disabling.
  * SPDX-License-Identifier: LGPL-2.1-or-later */
-#include "classic.h"
+#include "unicode.h"
 #include <w32/ui_language.h>
 #define ICON_ID 0x14
 #define TEXT_ID 0xffff
@@ -13,6 +13,9 @@ struct box {
   UINT type, buttons[4], count;
   BOOL cancel;
   const char *text;
+  HICON icon;              /* fx-pointprint c33: MB_USERICON's icon (MessageBoxIndirect) */
+  uintptr_t help_id;       /* dwContextHelpId */
+  MSGBOXCALLBACK callback; /* lpfnMsgBoxCallback */
 };
 /* Italian: Windows 98 Italian edition; the access keys of each button set
  * stay unique (In&terrompi / &Riprova / &Ignora). */
@@ -158,11 +161,30 @@ static void layout(HWND dlg, struct box *b) {
     top = area.top;
   MoveWindow(dlg, left, top, ww, wh, 0);
 }
+/* fx-pointprint c33: a help event of the box (Wine 10.0 dlls/user32/msgbox.c MSGBOX_DlgProc WM_HELP; Microsoft,
+ * MSGBOXPARAMS: "dwContextHelpId: Identifies a help context. If a help event occurs, this value is specified in the
+ * HELPINFO structure that the message box sends to the owner window or callback function"; "lpfnMsgBoxCallback: ... If
+ * this member is NULL, then the message box sends WM_HELP messages to the owner window"): the box's context help id in
+ * dwContextId, to the callback when there is one, else WM_HELP to the owner. */
+static void box_help(HWND dlg, struct box *b, const HELPINFO *in) {
+  HELPINFO hi = *in;
+  hi.dwContextId = GetWindowContextHelpId(dlg);
+  if (b->callback) {
+    b->callback(&hi);
+    return;
+  }
+  HWND owner = GetWindow(dlg, 4);
+  if (owner)
+    SendMessageA(owner, WM_HELP, 0, (LPARAM)&hi);
+}
 static intptr_t W32API box_proc(HWND dlg, UINT m, WPARAM wp, LPARAM lp) {
   struct box *b = (struct box *)GetPropA(dlg, "CiukiMessageBox");
   if (m == WM_INITDIALOG) {
     b = (struct box *)lp;
     SetPropA(dlg, "CiukiMessageBox", (HANDLE)b);
+    SetWindowContextHelpId(dlg, (DWORD)b->help_id); /* c33 (Wine: before MSGBOX_OnInit) */
+    if (b->icon)                                     /* c33: MB_USERICON (Wine MSGBOX_OnInit) */
+      SendDlgItemMessageA(dlg, ICON_ID, STM_SETICON, (WPARAM)b->icon, 0);
     HWND label = GetDlgItem(dlg, TEXT_ID);
     if (label && w32_strlen(b->text) > 255)
       SetWindowTextA(label, b->text);
@@ -178,22 +200,28 @@ static intptr_t W32API box_proc(HWND dlg, UINT m, WPARAM wp, LPARAM lp) {
       SetForegroundWindow(dlg);
     return 0;
   }
-  if (m == WM_HELP && b && (b->type & MB_HELP)) {
-    /* F1 in a message box with a Help button behaves like the button. */
-    HWND owner = GetWindow(dlg, 4);
-    if (owner)
-      SendMessageA(owner, WM_HELP, 0, lp);
+  if (m == WM_HELP && b && lp) {
+    /* fx-pointprint c34: F1 in any message box (with or without MB_HELP) is a help event of the box, as Windows does:
+     * Wine 10.0 dlls/user32/msgbox.c MSGBOX_DlgProc handles WM_HELP for every box (the HELPINFO with the box's
+     * context id to lpfnMsgBoxCallback, else WM_HELP to the owner); Microsoft, MessageBox: "MB_HELP: Adds a Help
+     * button to the message box. When the user clicks the Help button or presses F1, the system sends a WM_HELP
+     * message to the owner" (F1 is the help key of every window, DefWindowProc; MB_HELP only adds the button). */
+    box_help(dlg, b, (const HELPINFO *)lp);
     return 1;
   }
   if (m == WM_COMMAND && b) {
     UINT id = (UINT)(wp & 0xffff);
     if (id == IDHELP) {
-      /* G15 (MB_HELP): the Help button sends WM_HELP to the owner window. */
-      HWND owner = GetWindow(dlg, 4);
-      POINT p;
-      GetCursorPos(&p);
-      if (owner)
-        u32_help_send(owner, GetDlgItem(dlg, IDHELP), IDHELP, p);
+      /* G15 (MB_HELP): the Help button sends WM_HELP to the owner window (c33: or calls lpfnMsgBoxCallback), with
+       * the box's dwContextHelpId. */
+      HELPINFO hi;
+      hi.cbSize = sizeof(hi);
+      hi.iContextType = HELPINFO_WINDOW;
+      hi.iCtrlId = IDHELP;
+      hi.hItemHandle = GetDlgItem(dlg, IDHELP);
+      hi.dwContextId = 0;
+      GetCursorPos(&hi.MousePos);
+      box_help(dlg, b, &hi);
       return 1;
     }
     if (id == IDCANCEL && !GetDlgItem(dlg, IDCANCEL)) {
@@ -211,13 +239,16 @@ static intptr_t W32API box_proc(HWND dlg, UINT m, WPARAM wp, LPARAM lp) {
   }
   return 0;
 }
-int W32API MessageBoxExA(HWND owner, const char *text, const char *caption,
-                         UINT type, uint16_t language) {
-  U32_GUARD;
+static int message_box(HWND owner, const char *text, const char *caption,
+                       UINT type, uint16_t language, HICON user_icon,
+                       uintptr_t help_id, MSGBOXCALLBACK callback) {
   int italian = w32_ui_italian(language); /* wLanguageId: the predefined buttons' language */
   struct box b = {0};
   b.type = type;
   b.text = text ? text : "";
+  b.icon = user_icon;
+  b.help_id = help_id;
+  b.callback = callback;
   b.count = buttons_for(type, b.buttons, &b.cancel);
   struct u32_template *t = u32_alloc(sizeof(*t));
   if (!t)
@@ -235,7 +266,9 @@ int W32API MessageBoxExA(HWND owner, const char *text, const char *caption,
   u32_strcpy(t->title, sizeof(t->title), caption ? caption : italian ? "Errore" : "Error");
   UINT n = 0;
   int icon = icon_for(type);
-  if (icon) {
+  if (icon || user_icon) {
+    /* c33: MB_USERICON's icon is set by WM_INITDIALOG (STM_SETICON), as Wine's MSGBOX_OnInit does; a user icon
+     * that did not load leaves no icon, as Windows lays the box out without one. */
     struct u32_template_item *it = &t->items[n++];
     u32_strcpy(it->klass, sizeof(it->klass), "STATIC");
     it->style = WS_CHILD | WS_VISIBLE | SS_ICON;
@@ -296,7 +329,96 @@ int W32API MessageBoxExA(HWND owner, const char *text, const char *caption,
       EnableWindow(disabled[i], 1);
   return result > 0 ? (int)result : 0;
 }
+int W32API MessageBoxExA(HWND owner, const char *text, const char *caption,
+                         UINT type, uint16_t language) {
+  U32_GUARD;
+  return message_box(owner, text, caption, type, language, 0, 0, 0);
+}
 int W32API MessageBoxA(HWND owner, const char *text, const char *caption,
                        UINT type) {
   return MessageBoxExA(owner, text, caption, type, 0);
+}
+/* fx-pointprint c33: MessageBoxIndirect as Windows (Microsoft, MSGBOXPARAMS and MessageBoxIndirect; Wine 10.0
+ * dlls/user32/msgbox.c MessageBoxIndirectA/W and MSGBOX_OnInit, read only):
+ *  - lpszText and lpszCaption are strings or MAKEINTRESOURCE string ids of hInstance's string table (Wine: LoadStringW
+ *    of the id; a caption id that does not load gives the default caption "Error", a text id the empty text);
+ *  - MB_USERICON (80h): the icon lpszIcon (a name or MAKEINTRESOURCE id) of hInstance, LoadIcon(hInstance, lpszIcon), in
+ *    the box's icon place; one that does not load leaves the box without an icon;
+ *  - dwContextHelpId: the box's context help id, given in the HELPINFO of its help events; lpfnMsgBoxCallback: receives
+ *    them instead of the owner's WM_HELP;
+ *  - dwLanguageId: the language of the predefined buttons, as MessageBoxEx's wLanguageId.
+ * Strings up to 1023 characters are taken from a string table, as LoadString into the box's text buffer. */
+#define BOX_RESOURCE_TEXT 1024
+HICON W32API LoadIconW(HINSTANCE, const WCHAR *);   /* wide.c */
+static int indirect(const MSGBOXPARAMSA *p, const char *text, const char *caption, HICON icon) {
+  UINT type = p->dwStyle;
+  if ((type & MB_ICONMASK) == 0x80u)
+    type &= ~0x80u; /* no stock icon; the user icon (if it loaded) takes the place */
+  return message_box(p->hwndOwner, text, caption, type, (uint16_t)p->dwLanguageId,
+                     (p->dwStyle & MB_ICONMASK) == 0x80u ? icon : 0, p->dwContextHelpId,
+                     p->lpfnMsgBoxCallback);
+}
+int W32API MessageBoxIndirectA(const MSGBOXPARAMSA *p) {
+  U32_GUARD;
+  if (!p || p->cbSize != sizeof(*p))
+    return u32_fail(87);
+  char *buffer = 0;
+  const char *text = p->lpszText, *caption = p->lpszCaption;
+  if ((text && !((uintptr_t)text >> 16)) || (caption && !((uintptr_t)caption >> 16))) {
+    if (!(buffer = u32_alloc(2 * BOX_RESOURCE_TEXT)))
+      return u32_fail(8);
+    if (text && !((uintptr_t)text >> 16)) {
+      if (LoadStringA(p->hInstance, (UINT)(uintptr_t)text, buffer, BOX_RESOURCE_TEXT) <= 0)
+        buffer[0] = 0;
+      text = buffer;
+    }
+    if (caption && !((uintptr_t)caption >> 16)) {
+      char *c = buffer + BOX_RESOURCE_TEXT;
+      caption = LoadStringA(p->hInstance, (UINT)(uintptr_t)caption, c, BOX_RESOURCE_TEXT) > 0 ? c : 0;
+    }
+  }
+  HICON icon = (p->dwStyle & MB_ICONMASK) == 0x80u ? LoadIconA(p->hInstance, p->lpszIcon) : 0;
+  int r = indirect(p, text, caption, icon);
+  if (buffer)
+    u32_free(buffer);
+  return r;
+}
+int W32API MessageBoxIndirectW(const MSGBOXPARAMSW *p) {
+  U32_GUARD;
+  if (!p || p->cbSize != sizeof(*p))
+    return u32_fail(87);
+  /* The A form's block with narrowed strings; ids and the icon name pass through LoadStringW and LoadIconW. */
+  MSGBOXPARAMSA a = {sizeof(a), p->hwndOwner, p->hInstance, 0, 0, p->dwStyle, 0,
+                     p->dwContextHelpId, p->lpfnMsgBoxCallback, p->dwLanguageId};
+  WCHAR *wide = 0;
+  char *text = 0, *caption = 0;
+  int r = 0, failed = 0;
+  const WCHAR *t = p->lpszText, *c = p->lpszCaption;
+  if ((t && !((uintptr_t)t >> 16)) || (c && !((uintptr_t)c >> 16))) {
+    if (!(wide = u32_alloc(2 * BOX_RESOURCE_TEXT * sizeof(WCHAR))))
+      return u32_fail(8);
+    if (t && !((uintptr_t)t >> 16)) {
+      if (LoadStringW(p->hInstance, (UINT)(uintptr_t)t, wide, BOX_RESOURCE_TEXT) <= 0)
+        wide[0] = 0;
+      t = wide;
+    }
+    if (c && !((uintptr_t)c >> 16)) {
+      WCHAR *w = wide + BOX_RESOURCE_TEXT;
+      c = LoadStringW(p->hInstance, (UINT)(uintptr_t)c, w, BOX_RESOURCE_TEXT) > 0 ? w : 0;
+    }
+  }
+  if (t && !(text = u32_narrow(t)))
+    failed = 1;
+  if (c && !(caption = u32_narrow(c)))
+    failed = 1;
+  HICON icon = (p->dwStyle & MB_ICONMASK) == 0x80u ? LoadIconW(p->hInstance, p->lpszIcon) : 0;
+  if (failed)
+    u32_fail(8);
+  else
+    r = indirect(&a, text, caption, icon);
+  u32_text_free(text);
+  u32_text_free(caption);
+  if (wide)
+    u32_free(wide);
+  return r;
 }

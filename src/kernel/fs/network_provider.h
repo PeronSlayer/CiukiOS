@@ -28,6 +28,9 @@
 #define NP_CACHE 32u
 #define NP_CACHE_NETWORK 6u
 #define NP_CACHE_ANY 256u
+/* fx-pointprint c22: modifier bit of the type given to np_cache_set (the devctl flag CIUKI_NETWORK_CACHE_SESSION sets it). The entry
+ * lives in this logon session only: it is never written to the stored list and dies at logoff, like a Windows 98 connection whose password was not saved. */
+#define NP_CACHE_SESSION_ONLY 0x200u
 struct np_cached {
     uint32_t uid, session;
     unsigned type;
@@ -36,6 +39,9 @@ struct np_cached {
 #define NP_OPEN_SHARE_VALID 0x10000000u
 #define NP_OPEN_SHARE_SHIFT 24u
 #define NP_OPEN_DELETE_ON_CLOSE 0x20000000u
+/* Private native calldown only, never accepted as a public open(2) flag. */
+#define NP_OPEN_SOURCE 0x40000000u
+struct np_snapshot { uint64_t bytes, last_write; uint32_t attributes; };
 struct np_identity { uint32_t uid, session; };
 struct np_mapping {
     unsigned letter, flags;
@@ -60,10 +66,11 @@ struct np_volume {
     uint32_t sector_bytes, cluster_bytes, serial, max_component, flags;
     char label[64], filesystem[16];
 };
-/* Callbacks run with the router serialized, WITHOUT the VFS namespace lock.
- * connect returns an owned context; failure must release all partial state.
- * disconnect always releases the context, including after a wire failure.
- * No callback may reenter the router. Never replay a mutating request. */
+/* Callbacks run WITHOUT the VFS namespace lock and, since fx-pointprint c23, WITHOUT the router lock: calls on one connection are serialized by that
+ * connection's own io lock (a context is used by one call at a time), calls on different connections and different providers' contexts may overlap, so a
+ * provider keeps no unprotected state shared between its connections. connect returns an owned context; failure must release all partial state.
+ * disconnect always releases the context, including after a wire failure; it is never called while a call on that context is running.
+ * A callback may call only np_target_credentials/np_auth_refused of the router (they take the router lock themselves). Never replay a mutating request. */
 struct np_ops {
     const char *name;
     int (*accepts)(const char *unc);
@@ -99,8 +106,11 @@ struct np_connection;
 struct np_handle;
 struct np_domain_logon;
 struct np_logon;
+struct pp_metadata;
 struct np_router {
     fs_lock lock;
+    /* fx-pointprint c24: serializes np_logon_prepare (taken before, never under, the router lock) so the domain-logon callback runs without the router lock. */
+    fs_lock logon_gate;
     struct np_host host;
     const struct np_ops *providers[NP_PROVIDERS];
     void *provider_context[NP_PROVIDERS];
@@ -129,6 +139,11 @@ struct np_router {
      * provider-relative changed entry, classes FILE_NOTIFY_CHANGE_* bits. */
     void (*changed)(void *,const char *root,unsigned root_bytes,const char *path,uint32_t classes);
     void *changed_ctx;
+    /* Fixed Point and Print discovery, private inert metadata only. */
+    int (*print_callbacks[NP_PROVIDERS])(void *,const char *queue,unsigned kind,struct pp_metadata *);
+    int (*snapshot_callbacks[NP_PROVIDERS])(void *,uint32_t,struct np_snapshot *);
+    /* NEGOTIATE-only server security level probe (Windows 98 password prompt shape). */
+    int (*security_callbacks[NP_PROVIDERS])(void *provider,const char *target,unsigned *user_level);
 };
 #define NP_CHANGE_FILE_NAME 0x001u
 #define NP_CHANGE_DIR_NAME 0x002u
@@ -148,6 +163,9 @@ struct np_credentials;
 int np_target_credentials_locked(struct np_router *,struct np_identity,const char *,struct np_credentials *);
 void np_auth_refused_locked(struct np_router *,struct np_identity,const char *);
 struct np_credentials { char user[128], domain[128], password[512]; };
+/* The same two calls for a provider callback, which runs outside the router lock (c23): they take it. */
+int np_target_credentials(struct np_router *,struct np_identity,const char *,struct np_credentials *);
+void np_auth_refused(struct np_router *,struct np_identity,const char *);
 struct ciuki_network_logon;
 /* Trusted runtime checks roles/session/attempt binding before these calls. */
 int np_logon_prepare(struct np_router *,struct ciuki_network_logon *);
@@ -156,6 +174,13 @@ int np_logon_control(struct np_router *,struct np_identity,struct ciuki_network_
 void np_logon_reap(struct np_router *);
 bool np_logon_allows_restore(struct np_router *,struct np_identity);
 bool np_logon_ready(struct np_router *,uint32_t session);
+/* fx-pointprint c23: the per-session key store (CIUKI_NETWORK_LOGON_KEY). np_logon_key stores the key of a prepared, not yet bound logon; np_session_key
+ * reads it for the bound session (-ENOENT when none). Only the kernel's own password list persistence reads it; no call returns it to a program. */
+int np_logon_key(struct np_router *,struct ciuki_network_logon *);
+int np_session_key(struct np_router *,struct np_identity,uint8_t out[32]);
+int np_session_key_locked(struct np_router *,struct np_identity,uint8_t out[32]);
+/* fx-pointprint c24 (CIUKI_NETWORK_LOGON_REKEY): with the router lock held, move every logon record of the uid from the old key to the new one. */
+unsigned np_logon_rekey_locked(struct np_router *,uint32_t uid,const uint8_t old[32],const uint8_t next[32]);
 int np_password_change(struct np_router *,struct np_identity,const char *,const char *,const char *,const char *);
 /* fx-gap61 round 3 NW-12: the Windows 9x domain logon record (RAP NetWkstaUserLogon). The provider connects to
  * \\server\IPC$ with the caller's credentials, asks, disconnects, and returns script (the NETLOGON UNC of the
@@ -173,6 +198,17 @@ struct np_domain_logon {
 };
 int np_logon_register(struct np_router *,const char *,int (*)(void *,const struct np_domain_logon *));
 int np_domain_logon(struct np_router *,struct np_identity,const struct np_domain_logon *);
+int np_print_register(struct np_router *,const char *,int (*)(void *,const char *,unsigned,struct pp_metadata *));
+/* Windows 98 chooses the \"Enter Network Password\" fields from the server's security mode: user-level servers
+ * (user name and password) or share-level servers (password only). The provider only negotiates with the exact
+ * \\server of an exact \\server\share target; no credential is sent, no connection or mapping is kept. *user_level is
+ * 1 for user level. The caller checks its retained subject and supplies the filesystem request context. */
+int np_security_register(struct np_router *,const char *,int (*)(void *,const char *,unsigned *));
+int np_server_security(struct np_router *,struct np_identity,const char *target,unsigned *user_level);
+/* Private IPC$ connection, target-server credentials, no mapping changes.
+ * Caller checks its retained subject before/after and supplies the ordinary
+ * bounded filesystem request context. Every outcome releases this connection. */
+int np_print_discover(struct np_router *,struct np_identity,const char *target,unsigned kind,struct pp_metadata *);
 /* Serialized native callback; save is durable and runs before publication.
  * Refuse a binding/component change while any connection owns resources. */
 int np_configure(struct np_router *,uint32_t,uint32_t,uint32_t,int (*)(void *,uint32_t,uint32_t,uint32_t),void *);
@@ -223,6 +259,11 @@ int np_with_mapped_drive_mask(struct np_router *,int (*)(void *,uint32_t),void *
 uint32_t np_drive_mask(struct np_router *,struct np_identity);
 int np_lock_ex(struct np_router *,struct np_identity,int,uint64_t,uint64_t,bool,bool);
 int np_close(struct np_router *,struct np_identity,int);
+/* Each source token owns its private read-only connection, never a mapping.
+ * Closing the token retires that connection even after remote close failure. */
+int np_source_open(struct np_router *,struct np_identity,const char *,struct np_info *);
+int np_snapshot_register(struct np_router *,const char *,int (*)(void *,uint32_t,struct np_snapshot *));
+int np_handle_snapshot(struct np_router *,struct np_identity,int,struct np_snapshot *);
 int np_handle_check(struct np_router *,struct np_identity,int);
 int np_io(struct np_router *,struct np_identity,int,uint64_t,void *,unsigned,bool);
 int np_flush(struct np_router *,struct np_identity,int);

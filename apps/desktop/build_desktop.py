@@ -80,7 +80,7 @@ SYSTOOLS = ("diskmgmt", "resmeter", "schedtask", "sysinfo", "sysmon")
 # sec-user-06: the runtime security probe of the acceptance and security suites (console only, no toolkit).
 PROGRAMS = ("desktop", "shell-launch", "demo", "gfxdemo", "dosbox", "files", "diskmaint", "tasks", "ciuknote", "ciukide", "control", "terminal", "cmd", "regedit", "hwreport", "printers", "printspool", "netshare", *SYSTOOLS, "sectest", "ciuki-update", *ACCESSORIES)
 # Desktop shell (shell.c and friends): shell, startup, users, files, scheduler and resource meter.
-SHELL = ["access.c", "access_desktop.c", "serialkeys.c", "serialkeys_desktop.c", "users.c", "users_io.c", "../../src/kernel/lib/sha256.c", "startup.c", "firstboot.c", "firstboot_native.c", "firstboot_games.c", "sounds.c", "sound_storage.c", "master_storage.c", "sound_runtime.c", "shell.c", "autoplay.c", "autoplay_content.c", "autoplay_registry.c", "settings.c", "power_policy.c", "settings_io.c", "wallpaper.c", "wallpaper_io.c", "image.c", "keymap.c", "folder.c", "schedsvc.c", "resources.c", "../systools/sched.c", "../systools/service.c", "../systools/resmeter.c", "../files/model.c", "../files/transfer.c", "../files/clipboard.c", "../files/vfs.c"]
+SHELL = ["access.c", "access_desktop.c", "serialkeys.c", "serialkeys_desktop.c", "users.c", "users_io.c", "../../src/kernel/lib/sha256.c", "startup.c", "firstboot.c", "firstboot_native.c", "firstboot_games.c", "sounds.c", "sound_storage.c", "master_storage.c", "sound_runtime.c", "shell.c", "autoplay.c", "autoplay_content.c", "autoplay_registry.c", "settings.c", "power_policy.c", "settings_io.c", "wallpaper.c", "wallpaper_io.c", "image.c", "keymap.c", "folder.c", "schedsvc.c", "printconn.c", "printconn_exec.c", "resources.c", "../systools/sched.c", "../systools/service.c", "../systools/resmeter.c", "../files/model.c", "../files/transfer.c", "../files/clipboard.c", "../files/vfs.c"]
 
 OUTPUTS = {*PROGRAMS, "libdeskui.a", "ciuki-portrait.xrgb", *ICON_FILES}
 
@@ -360,7 +360,44 @@ def build():
     sources["gfxdemo"] = ["../gfxdemo/main.c", "../gfxdemo/app.c", "../gfxdemo/scene.c", "../accessories/acc.c"]
     sources["printers"] = ["../printers/main.c", "../files/model.c", "../files/registry_transport.c", "../libprint/print.c", "../libprint/render.c", "../libprint/dialog.c",
                            "../accessories/acc.c", "../accessories/viewer_model.c", "../accessories/viewer_stb.c"]
-    sources["printspool"] = ["../printers/spool.c", "../libprint/print.c", "../libprint/render.c", "../libprint/emf.c", "../libprint/netprint.c", "../printers/spool_notify.c", "protocol.c"]   # fx-notify: print notifications
+    # fx-pointprint: native session-router discovery and private-fd staging.
+    # Shared preparation controller; protected installer/DDI remain separate.
+    sources["printers"] += ["../libprint/pointprint.c", "../libprint/pointprint_copy.c",
+                            "../libprint/pointprint_stage.c", "../libprint/pointprint_native.c",
+                            "../libprint/pointprint_inf.c", "../libprint/pointprint_media.c", "../libprint/pointprint_cab.c",
+                            "../../sdk/win32/lz32/mspack/lzxd.c", "../libprint/pointprint_kwaj.c",
+                            "../../sdk/win32/lz32/mspack/kwajd.c", "../../sdk/win32/lz32/mspack/lzssd.c",
+                            "../../sdk/win32/lz32/mspack/mszipd.c",
+                            "../libprint/pointprint_binary.c", "../../sdk/pe/pe.c", "../../sdk/win16/ne/ne.c",
+                            "../libprint/pointprint_package.c", "../libprint/pointprint_package_stage.c",
+                            "../libprint/pointprint_package_native.c", "../libprint/pointprint_connect.c", "../libprint/pointprint_local.c",
+                            "../libprint/pointprint_store.c", "../libprint/pointprint_install.c",
+                            "../libprint/pointprint_client.c", "../logon/logon_proto.c", "../logon/client_ciuki.c",   # continuation 17: installer broker client
+                            "../libprint/nwcred.c", "../libprint/netprint_netware.c", "../libprint/netprint_order.c",   # continuation 21: Enter Network Password for NetWare
+                            "../libprint/pointprint_ncp.c", "../libprint/pointprint_ncp_ipx.c", "../libprint/pointprint_ncp_login.c",
+                            "../libprint/pointprint_ncp_sign.c", "../libprint/pointprint_ipx_sock.c",
+                            "../../src/kernel/lib/sha256.c",
+                            "../libprint/w16render.c"]   # fx-pointprint c30: Set&up... of a printer bound to a Windows driver (cp_setup_start)
+    # fx-pointprint c25: Microsoft Service for NetWare Directory Services (NDS login and authentication, ncpfs-derived, BearSSL's i31 arithmetic) behind the NetWare provider.
+    NDS_SOURCES = ["../libprint/netprint_nds.c", "../libprint/netware_config.c", "../libprint/pointprint_nds.c", "../libprint/pointprint_nds_name.c", "../libprint/pointprint_nds_conn.c", "../libprint/pointprint_nds_login.c", "../libprint/pointprint_nds_auth.c",
+                   *["../../third_party/bearssl/src/"+n for n in (
+                       "int/i31_add.c", "int/i31_bitlen.c", "int/i31_decmod.c", "int/i31_decode.c", "int/i31_decred.c", "int/i31_encode.c", "int/i31_fmont.c", "int/i31_iszero.c",
+                       "int/i31_modpow.c", "int/i31_montmul.c", "int/i31_mulacc.c", "int/i31_muladd.c", "int/i31_ninv31.c", "int/i31_reduce.c", "int/i31_rshift.c", "int/i31_sub.c",
+                       "int/i31_tmont.c", "int/i32_div32.c", "int/i31_moddiv.c", "codec/dec32be.c", "codec/enc32be.c", "codec/ccopy.c")]]
+    sources["printers"] += NDS_SOURCES
+    # fx-pointprint c26: Change Other Passwords for a NetWare server or tree and the Network pages of the NetWare client run the NetWare client in the Control Panel too
+    # (cp_netware_change_password; the registry settings are netware_config.c). BearSSL's integer core is already among its certificate sources, so each file is linked once.
+    sources["control"] += [f for f in ["../libprint/nwcred.c", "../libprint/netprint_netware.c", "../libprint/netprint_order.c",
+                                       "../libprint/pointprint_ncp.c", "../libprint/pointprint_ncp_ipx.c", "../libprint/pointprint_ncp_login.c",
+                                       "../libprint/pointprint_ncp_sign.c", "../libprint/pointprint_ipx_sock.c", *NDS_SOURCES] if f not in sources["control"]]
+    sources["printspool"] = ["../printers/spool.c", "../libprint/print.c", "../libprint/render.c", "../libprint/emf.c", "../libprint/netprint.c", "../libprint/netprint_netware.c", "../libprint/netprint_async.c", "../libprint/netprint_order.c", "../libprint/nwcred.c", "../libprint/pointprint_ncp.c", "../libprint/pointprint_ncp_ipx.c", "../libprint/pointprint_ncp_login.c", "../libprint/pointprint_ncp_sign.c", "../libprint/pointprint_ipx_sock.c", "../printers/spool_notify.c", "../printers/spool_netware.c", "protocol.c"]   # fx-notify: print notifications
+    # fx-pointprint c28: EMF jobs of printers bound to an installed Win16 driver are rendered by that driver in the Win16
+    # host (w16render.c); the generation is revalidated from the sealed store (pp_store_get) first.
+    sources["printspool"] += ["../libprint/w16render.c", "../libprint/pointprint_store.c", "../libprint/pointprint_package.c",
+                              "../libprint/pointprint.c", "../libprint/pointprint_binary.c", "../libprint/pointprint_package_stage.c",
+                              "../libprint/pointprint_stage.c", "../../sdk/pe/pe.c", "../../sdk/win16/ne/ne.c",
+                              "../../src/kernel/lib/sha256.c"]
+    sources["printspool"] += NDS_SOURCES
     sources["netshare"] = ["../netshare/"+name for name in ("main.c", "config.c", "secrets.c", "locks.c", "print.c", "auth.c", "metadata.c", "server.c", "browser.c", "election.c", "registration.c", "browse_client.c", "daemon.c", "ui.c")]
     sources["netshare"] += ["../accessories/acc.c", "../libprint/print.c", *["../../third_party/bearssl/src/symcipher/"+name for name in ("des_ct.c", "des_ct_cbcenc.c", "des_support.c")]]
     for name, files in ACCESSORIES.items():
@@ -385,15 +422,17 @@ def build():
                           "-idirafter" + str(ROOT / "src/kernel/include"),  # joined: ciuki-cc forwards single "-" arguments
                           *(["-I",str(ROOT / "third_party/bearssl/src"),"-I",str(ROOT / "third_party/bearssl/inc")] if name in ("control", "terminal", "cmd") else []),   # fx-sshcmd: NET SHARE's DES (term_users)
                           *(["-I",str(ROOT / "sdk/win32/lz32/mspack"),"-DHAVE_INTTYPES_H=1","-DSIZEOF_OFF_T=8"] if name=="help" else []),
+                          *(["-I",str(ROOT / "sdk/win32/lz32/mspack"),"-DHAVE_INTTYPES_H=1"] if name=="printers" else []),
+                          *(["-I",str(ROOT / "third_party/bearssl/src"),"-I",str(ROOT / "third_party/bearssl/inc")] if name in ("printers", "printspool") else []),   # fx-pointprint c25: NDS arithmetic
                           *(["-I",str(ROOT / "third_party/bearssl/src"),"-I",str(ROOT / "third_party/bearssl/inc")] if name=="netshare" else []),
                           *(mail_flags if name == "mail" else []),
                           *(str(ROOT / "apps/desktop" / p) for p in files), *(mail_libs if name == "mail" else []),
                           *([str(library)] if name in ("desktop", "dosbox", "files", "tasks", "ciuknote", "ciukide", "control", "terminal", "cmd", "regedit", "gfxdemo", "hwreport", "printers", "printspool", "netshare", *SYSTOOLS, *ACCESSORIES) else []),
                           *( ["-I", str(ROOT / "build/apps/lua/lua-5.4.8/src"), str(ROOT / "build/apps/lua/liblua.a")] if name in ("terminal", "cmd") else []),
-                          *(["-lzip"] if name=="files" else []),
+                          *(["-lzip"] if name in ("files", "printers") else []),
                           *( ["-ldisk"] if name in ("terminal", "cmd", "diskmgmt") else []), *( [str(mesa_lib), "-lm"] if name == "desktop" else ["-lm"] if name in ACCESSORIES else []),
                           # fx-picfreeze round 2: fd_guard.c protects the desktop's display, input and output descriptors.
-                          *(["-Wl,--wrap=close,--wrap=_close_r,--wrap=dup2"] if name == "desktop" else []), *( ["-lgl"] if name == "gfxdemo" else []), *( ["-lfont"] if name in ("control", "charmap", "wordpad", "dosbox", "ciuknote", "telnet", "desktop") else []), *( ["-lreg"] if name in ("regedit", "desktop", "control", "terminal", "cmd", "msconfig", "sectest", "ciuknote", "files", "welcome", "serial", "printers", "hwreport") else []), "-o", str(OUT / name)]
+                          *(["-Wl,--wrap=close,--wrap=_close_r,--wrap=dup2"] if name == "desktop" else []), *( ["-lgl"] if name == "gfxdemo" else []), *( ["-lfont"] if name in ("control", "charmap", "wordpad", "dosbox", "ciuknote", "telnet", "desktop") else []), *( ["-lreg"] if name in ("regedit", "desktop", "control", "terminal", "cmd", "msconfig", "sectest", "ciuknote", "files", "welcome", "serial", "printers", "printspool", "hwreport") else []), "-o", str(OUT / name)]
         subprocess.run(commands[name], check=True, cwd=ROOT, env=env)
         evidence[name] = lua.checker().inspect(OUT / name)
     # Toolkit/compositor remain integer-only; TinyGL's scene uses the SDK x87 ABI.

@@ -45,6 +45,9 @@ struct acct_subject {
     uint32_t role, service, endpoint_generation, service_generation;
     uint32_t role_generation; /* retained peer role instance, distinct from server link generation */
 };
+#define ACCT_REKEY_PREPARE 1u
+#define ACCT_REKEY_COMMIT 2u
+#define ACCT_REKEY_ABANDON 3u
 struct acct_kernel {
     void *ctx;
     int real;
@@ -100,6 +103,15 @@ struct acct_kernel {
     /* Interactive authentication worker only; cancel drops an undelivered
      * attempt. No hook on unlock, enrollment or failed local authentication. */
     int (*network_logon)(void *,uint32_t uid,uint64_t attempt,const char *name,const char *password,int cancel);
+    /* fx-pointprint c23: after network_logon staged the attempt, hands the kernel the key of the user's password list (acct_pwl_key, 32 bytes) for the
+     * session this attempt creates. Best effort: without it the session has no persisted password list. NULL in host fixtures that do not record. */
+    int (*network_key)(void *,uint32_t uid,uint64_t attempt,const uint8_t key[32]);
+    /* fx-pointprint c24/c25: a user's own password change (the old password was proved) re-seals that user's stored password list from the key of the old
+     * password to the key of the new one (CIUKI_NETWORK_LOGON_REKEY), journalled in phases so that no crash leaves the list unreadable: ACCT_REKEY_PREPARE
+     * before the new verifier is written, ACCT_REKEY_COMMIT after it is durable, ACCT_REKEY_ABANDON when the change is dropped before it was written. Best
+     * effort: a failure never fails the change (a failed PREPARE only loses the crash protection; COMMIT re-seals the list directly). NULL in host fixtures
+     * that do not record. The phase values are the kernel's (CIUKI_NETWORK_REKEY_*). */
+    int (*network_rekey)(void *,uint32_t uid,unsigned phase,const uint8_t old_key[32],const uint8_t new_key[32]);
 };
 
 enum acct_owner_op { ACCT_OWNER_PREPARE = 1, ACCT_OWNER_COMMIT,

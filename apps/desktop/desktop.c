@@ -24,6 +24,7 @@
 #include "users_worker.h"
 #include "shortcut_io.h"
 #include "schedsvc.h"
+#include "printconn.h"   /* fx-pointprint c20 */
 #include "resources.h"
 #include "wallpaper_io.h"
 #include "diag_record.h"
@@ -1309,7 +1310,7 @@ static unsigned launch_service(struct desktop *d)
         if (!gone) d->children[job->child].pid=pid;
         desk_launch_completed(d,&job->request,job->program.name,(int)pid);
         desk_dos_pipe_started(d,job->child,&job->request,pid);
-        if (gone) desk_schedsvc_exited(d,pid,exit_status);
+        if (gone) { desk_schedsvc_exited(d,pid,exit_status); desk_printconn_exited(d,pid,exit_status); }
         if (gone && live) desk_drop_client(d,job->client);
     }
     if (count) desk_cursor_update(d);
@@ -3558,6 +3559,9 @@ static int launch_pending(struct desktop *d)
 /* G30: the scheduled-tasks service is linked by build_desktop.py (schedsvc.c); host replays run without it. */
 __attribute__((weak)) int desk_schedsvc_start(struct desktop *d) { (void)d; return 0; }
 __attribute__((weak)) void desk_schedsvc_tick(struct desktop *d) { (void)d; }
+/* fx-pointprint c20: the winspool relay's desktop side (printconn.c); host replays run without it. */
+__attribute__((weak)) void desk_printconn_tick(struct desktop *d) { (void)d; }
+__attribute__((weak)) void desk_printconn_exited(struct desktop *d, uint32_t pid, int status) { (void)d; (void)pid; (void)status; }
 /* fx-sshcmd round 2: the same-user console bridge (console_bridge_desktop.c); host replays run without it. */
 __attribute__((weak)) int desk_console_bridge_start(struct desktop *d) { (void)d; return 0; }
 __attribute__((weak)) void desk_console_bridge_tick(struct desktop *d) { (void)d; }
@@ -4324,6 +4328,7 @@ static void shell_service(struct desktop *d)
     media_poll(d);
     desktop_wait("autoplay-service"); desk_autoplay_service(d);
     desk_schedsvc_tick(d);
+    desk_printconn_tick(d);        /* fx-pointprint c20: AddPrinterConnection requests of Win32 programs */
     desk_console_bridge_tick(d);   /* fx-sshcmd: requests of the same user's remote session */
     desk_resources_poll(d);
     desktop_wait("autoplay-done");

@@ -1,5 +1,46 @@
 # Browser networking and Microsoft Networks completion (fx-netgaps)
 
+## Point and Print follow-up
+
+The owner's separate fx-pointprint directive has an accepted
+[design](printing-point-and-print.md), Round 2 session-bound discovery and
+SMB driver-share copy/staging components for the held-out network-printer item.
+Round 3 supplies private native source descriptors and the native staging adapter.
+Round 4 adds a private INF/model/media plan and tested flat-file staging bridge.
+Round 5 adds native source-media copy with subdirectories/renames and bounded
+SZDD expansion, retaining source/plan hashes. The next continuation adds bounded
+INF-named CAB sources (NONE/MSZIP/standard LZX) and the complete native
+INF/media-to-owned-package handoff. Explicit local/mounted media now has a
+same-account adapter and model-only wizard Have Disk/Retry/Cancel flow. Linked
+cabinet sets (split members and CFDATA blocks, located by link name on declared
+or adjacent media) are supported; interactive disk swapping and a plan disk
+table remain open.
+Round 6 adds typed HKR AddReg source plans and an independently checked registry/
+media digest; no protected registry installation is supplied by that planner.
+Round 7 adds immutable PE/NE import/export and relocation-chain inspection, plus
+bounded dependency/forwarder resolution against a host-export oracle; production
+host binding and original printer DDI qualification remain open.
+Round 8 binds complete immutable package snapshots to retained metadata/source
+plans and manifests, with a concrete sealed-staging reader and owned-image graph.
+The shared preparation controller now binds discovery/confirmation, native
+copy/media snapshots, retries and cancellation; the Printers worker uses real
+discovery instead of an unconditional missing-driver message. Installation,
+driver execution, NetWare and end-to-end acceptance remain open; the compatibility
+item is not complete or qualified.
+
+The private local-source/controller interface also accepts explicit disk-ID
+roots for simultaneously mounted media. It binds the canonical root map,
+checks declared removable tags independently of per-file subdirectories, and
+separates same-named cabinets on different disks. This is byte preparation;
+the wizard still collects one INF root. Interactive media swapping, disk-set
+UI collection and native removal/namespace lifetime qualification remain open.
+
+The wizard now also covers Windows 98's "Insert Disk" situation (Retry, Browse,
+Cancel) over the disk-ID map, a plan disk table that locates continuation
+cabinets on other disks, KWAJ source files and the "Enter Network Password"
+answer for a denied share (continuation 15 of printing-point-and-print.md). Native
+removal/namespace lifetime qualification and the rest of P1/P3-P8 remain open.
+
 ## Interactive domain logon: accepted Round 2 plan
 
 The last section of `docs/directives/fx-netgaps.md` accepts this plan and

@@ -7002,6 +7002,74 @@
       "backend": "user32.dll",
       "symbol": "GetSysColorBrush",
       "status": "fx-syscolor typed adapter (Wine 10.0 user.exe16 GetSysColorBrush16: HBRUSH_16(GetSysColorBrush))"
+    },
+    {
+      "module": "USER",
+      "ordinal": 427,
+      "name": "FindWindowEx",
+      "arguments": "WWaa",
+      "stack_bytes": 12,
+      "result": "W",
+      "backend": "user32.dll",
+      "symbol": "FindWindowExA",
+      "status": "typed adapter; runtime binding required"
+    },
+    {
+      "module": "KERNEL",
+      "ordinal": 230,
+      "name": "GlobalSmartPageLock",
+      "arguments": "w",
+      "result": "w",
+      "stack_bytes": 2,
+      "backend": "kernel32.dll",
+      "symbol": "GlobalSmartPageLock",
+      "strategy": "special"
+    },
+    {
+      "module": "KERNEL",
+      "ordinal": 231,
+      "name": "GlobalSmartPageUnlock",
+      "arguments": "w",
+      "result": "w",
+      "stack_bytes": 2,
+      "backend": "kernel32.dll",
+      "symbol": "GlobalSmartPageUnlock",
+      "strategy": "special"
+    },
+    {
+      "module": "USER",
+      "ordinal": 95,
+      "name": "GetDlgItemInt",
+      "arguments": "Wspw",
+      "stack_bytes": 10,
+      "result": "w",
+      "backend": "user32.dll",
+      "symbol": "GetDlgItemInt",
+      "strategy": "special",
+      "status": "typed adapter; runtime binding required"
+    },
+    {
+      "module": "USER",
+      "ordinal": 609,
+      "name": "SetForegroundWindow",
+      "arguments": "W",
+      "stack_bytes": 2,
+      "result": "b",
+      "backend": "user32.dll",
+      "symbol": "SetForegroundWindow",
+      "status": "typed adapter; runtime binding required"
+    },
+    {
+      "module": "USER",
+      "ordinal": 827,
+      "name": "MessageBoxIndirect",
+      "arguments": "p",
+      "stack_bytes": 4,
+      "result": "s",
+      "backend": "user32.dll",
+      "symbol": "MessageBoxA",
+      "strategy": "special",
+      "status": "typed adapter; runtime binding required"
     }
   ]
 }

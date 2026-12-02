@@ -82,10 +82,12 @@ static void native_abort(void *ctx, int h, const char *target, int lost)
 static const struct cp_net_backend native = { NULL, native_open, native_write, native_close, native_abort };
 static const struct cp_net_backend *backend = &native;
 void cp_network_backend(const struct cp_net_backend *b) { backend = b ? b : &native; }
+const struct cp_net_backend *cp_network_backend_current(void) { return backend; }
 #else
 /* Host builds have no redirector; fixtures install the kernel router. */
 static const struct cp_net_backend *backend;
 void cp_network_backend(const struct cp_net_backend *b) { backend = b; }
+const struct cp_net_backend *cp_network_backend_current(void) { return backend; }
 #endif
 
 /* The provider router retires a connection on these (network_provider.c
@@ -185,6 +187,7 @@ int cp_network_write(const struct cp_network_job *j, uint32_t offset, const void
     if (skip >= n) return (int)n;              /* acknowledged before */
     errno = 0;
     int w = backend->write(backend->ctx, s->handle, (const unsigned char *)data + skip, n - skip);
+    if (w == CP_NET_PENDING) return CP_NETWORK_PENDING;      /* the backend's thread is still on it: nothing was accepted, nothing is lost */
     if (w < 0 || (size_t)w > n - skip) {
         int e = w < 0 && errno ? errno : EIO;
         drop(s, e); errno = e; return -1;
@@ -202,9 +205,9 @@ int cp_network_finish(const struct cp_network_job *j)
         return CP_NETWORK_RESTART;
     }
     if (s->sent != j->bytes) { drop(s, 0); return CP_NETWORK_RESTART; }
-    int h = s->handle; s->handle = -1;
     errno = 0;
-    int e = backend->close(backend->ctx, h);
+    int e = backend->close(backend->ctx, s->handle);
+    if (e == CP_NET_PENDING) return CP_NETWORK_PENDING;      /* the close runs on the backend's thread: the same call asks again */
     int saved = errno ? errno : EIO;
     memset(s, 0, sizeof(*s)); s->handle = -1;
     /* A failed close may or may not have queued the file; the copy is

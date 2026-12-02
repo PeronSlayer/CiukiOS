@@ -21,6 +21,7 @@ static int print_default_printer(struct dosvm *,unsigned,uint32_t *);
 
 _Static_assert(sizeof(struct cp_job)==424,"native spool record");
 _Static_assert(sizeof(struct cp_capture)==16,"native capture record");
+_Static_assert(sizeof(struct cp_config_file)==12+CP_MACHINE_PRINTERS*sizeof(struct cp_printer),"native printer list record");
 /* sec-user-05: a VM with a committed profile (dos_identity.h) captures into
  * its creator's own queue, <profile>\SETTINGS\SPOOL, which that session's
  * print worker services (apps/libprint/print.c); the machine queue
@@ -83,17 +84,22 @@ static int print_open(struct dosvm *v,struct dosvm_print_capture *p,unsigned por
     if (e) { vfs_close(&v->disk_table,fd); return px_error(e); }
     p->fd=fd; p->opened=true; return 0;
 }
+/* fx-pointprint continuation 19: the printer list a DOS VM routes to is the merge of the machine list (C:\WINDOWS\SPOOL\printers)
+ * and the owner's connections (<queue>\CONNECTIONS, written by the user: libprint print.h struct cp_config_file). One
+ * complete fixed record is scanned in 64-byte pieces (nothing of it is placed on the kernel stack): its header, which of its
+ * slots are installed, and the first installed slot on the DOS port's native device. */
+struct print_scan { uint32_t header[3]; uint8_t present; int route; };
 /* Require a complete fixed record before using its header; an in-progress
  * temporary file may already have a valid header while its body is short. */
-static int print_config_header(struct dosvm *v,const char *path,uint32_t header[3],unsigned port,uint32_t *route,uint32_t captured)
+static int print_config_scan(struct dosvm *v,const char *path,unsigned port,struct print_scan *scan)
 {
     int fd=vfs_open(&v->disk_table,path,VFS_READ,VFS_DENY_NONE,0);
     if (fd<0) return px_error(fd);
     uint8_t buffer[64]; size_t at=0; int e=0;
-    struct cp_printer printer;char target[]="/dev/lpt0";target[8]=(char)('0'+port);*route=CP_PRINTERS;
-    bool capture=false;
-    while (at<sizeof(struct cp_config)) {
-        size_t want=sizeof(struct cp_config)-at,n=0;
+    struct cp_printer printer;char target[]="/dev/lpt0";target[8]=(char)('0'+port);
+    scan->present=0;scan->route=-1;scan->header[0]=scan->header[1]=scan->header[2]=0;
+    while (at<sizeof(struct cp_config_file)) {
+        size_t want=sizeof(struct cp_config_file)-at,n=0;
         if (want>sizeof(buffer)) want=sizeof(buffer);
         e=vfs_read(&v->disk_table,fd,buffer,want,&n);
         if (e) break;
@@ -101,30 +107,46 @@ static int print_config_header(struct dosvm *v,const char *path,uint32_t header[
         if (at<3*sizeof(uint32_t)) {
             size_t take=3*sizeof(uint32_t)-at;
             if (take>n) take=n;
-            memcpy((uint8_t *)header+at,buffer,take);
+            memcpy((uint8_t *)scan->header+at,buffer,take);
         }
-        /* Stream port routing without placing the complete configuration
-         * on the kernel stack. The first installed printer on that native
-         * port owns it; an unmapped DOS port uses the configured default. */
-        for(unsigned i=0;i<CP_PRINTERS;i++){
-            size_t start=__builtin_offsetof(struct cp_config,printers)+i*sizeof(printer),end=start+sizeof(printer);
+        /* Stream port routing: the first installed printer on that native port owns it. */
+        for(unsigned i=0;i<CP_MACHINE_PRINTERS;i++){
+            size_t start=__builtin_offsetof(struct cp_config_file,printers)+i*sizeof(printer),end=start+sizeof(printer);
             size_t lo=at>start?at:start,hi=at+n<end?at+n:end;
             if(hi<=lo)continue;
             memcpy((uint8_t *)&printer+(lo-start),buffer+(lo-at),hi-lo);
-            if(hi==end && *route==CP_PRINTERS && printer.present &&
-               !strncmp(printer.port,target,sizeof(target)))*route=i;
-            if(hi==end && i==captured && printer.present)capture=true;
+            if(hi==end && printer.present){
+                scan->present|=(uint8_t)(1u<<i);
+                if(scan->route<0 && !strncmp(printer.port,target,sizeof(target)))scan->route=(int)i;
+            }
         }
         at+=n;
     }
     int closed=vfs_close(&v->disk_table,fd);
-    /* A captured port (Capture Printer Port) wins while its printer exists. */
-    if(capture)*route=captured;
     return px_error(e ? e : closed);
+}
+/* A record with libprint's replacement protocol: the file, else its complete backup, which a complete temporary file supersedes.
+ * -FS_ENOENT when neither exists. */
+static int print_config_saved(struct dosvm *v,const char *file,unsigned port,struct print_scan *scan)
+{
+    char path[PRINT_PATH];
+    ksnprintf(path,sizeof(path),"%s",file);
+    int e=print_config_scan(v,path,port,scan);
+    if (e!=-FS_ENOENT) return e;
+    ksnprintf(path,sizeof(path),"%s.bak",file);
+    e=print_config_scan(v,path,port,scan);
+    if (e) return e;
+    /* A complete backup proves replacement of an existing config.
+     * Only then may a complete temporary config supersede it. */
+    struct print_scan replacement;
+    ksnprintf(path,sizeof(path),"%s.tmp",file);
+    if (!print_config_scan(v,path,port,&replacement)) *scan=replacement;
+    return 0;
 }
 /* fx-netprint: Windows 98 Capture Printer Port sends a DOS LPT port to a
  * (network) printer. <queue>\CAPTURE is libprint's struct cp_capture,
- * written with its .BAK replacement protocol; CP_PRINTERS when absent. */
+ * written with its .BAK replacement protocol; CP_PRINTERS when absent.
+ * The record of earlier versions (CP_CAPTURE_MAGIC_V1) counted eight slots: its 8 and above mean no printer. */
 static uint32_t print_captured(struct dosvm *v,unsigned port)
 {
     static const char *const leaf[]={"\\CAPTURE","\\CAPTURE.BAK"};
@@ -136,29 +158,46 @@ static uint32_t print_captured(struct dosvm *v,unsigned port)
         struct cp_capture c; size_t n=0;
         int e=vfs_read(&v->disk_table,fd,&c,sizeof(c),&n);
         (void)vfs_close(&v->disk_table,fd);
-        if (e || n!=sizeof(c) || c.magic!=CP_CAPTURE_MAGIC || port>=3) return CP_PRINTERS;
-        return c.printer[port]<CP_PRINTERS ? c.printer[port] : CP_PRINTERS;
+        if (e || n!=sizeof(c) || (c.magic!=CP_CAPTURE_MAGIC && c.magic!=CP_CAPTURE_MAGIC_V1) || port>=3) return CP_PRINTERS;
+        uint32_t slot=c.printer[port];
+        if (c.magic==CP_CAPTURE_MAGIC_V1 && slot>=8) return CP_PRINTERS;
+        return slot<CP_PRINTERS ? slot : CP_PRINTERS;
     }
     return CP_PRINTERS;
 }
+/* The printer a DOS port's output goes to: a captured port's printer while it exists; else the first installed machine printer on
+ * that port's native device; else the default of the merged list (the user's own choice while installed, the machine's, the
+ * first printer). -ENODEV when no printer is installed (Windows lets the user delete every printer). */
 static int print_default_printer(struct dosvm *v,unsigned port,uint32_t *printer)
 {
-    uint32_t header[3],route,captured=print_captured(v,port);
-    int e=print_config_header(v,"C:\\WINDOWS\\SPOOL\\printers",header,port,&route,captured);
+    uint32_t captured=print_captured(v,port);
+    struct print_scan machine,user;
+    int e=print_config_saved(v,"C:\\WINDOWS\\SPOOL\\printers",port,&machine);
     if (e==-FS_ENOENT) {
-        e=print_config_header(v,"C:\\WINDOWS\\SPOOL\\printers.bak",header,port,&route,captured);
-        if (e==-FS_ENOENT) { *printer=0; return 0; }
-        if (e) return e;
-        /* A complete backup proves replacement of an existing config.
-         * Only then may a complete temporary config supersede it. */
-        uint32_t replacement[3],replacement_route;
-        if (!print_config_header(v,"C:\\WINDOWS\\SPOOL\\printers.tmp",replacement,port,&replacement_route,captured)){
-            memcpy(header,replacement,sizeof(header));route=replacement_route;
-        }
-    } else if (e) return e;
-    if (header[0]!=CP_CONFIG_MAGIC || header[1]!=1 || header[2]>=CP_PRINTERS)
+        /* No machine list yet: libprint's default configuration is one text printer in slot 0. */
+        memset(&machine,0,sizeof(machine));machine.header[0]=CP_CONFIG_MAGIC;machine.header[1]=1;machine.present=1;machine.route=-1;e=0;
+    }
+    if (e) return e;
+    if (machine.header[0]!=CP_CONFIG_MAGIC || machine.header[1]!=1 || machine.header[2]>=CP_MACHINE_PRINTERS ||
+        (!(machine.present&(1u<<machine.header[2])) && machine.present))
         return -EINVAL;
-    *printer=route<CP_PRINTERS?route:header[2]; return 0;
+    char file[PRINT_PATH];print_queue(v,file,sizeof(file));
+    size_t used=strlen(file);ksnprintf(file+used,sizeof(file)-used,"\\CONNECTIONS");
+    int have_user=0;
+    e=print_config_saved(v,file,port,&user);
+    if (!e) {
+        if (user.header[0]!=CP_USER_MAGIC || user.header[1]!=1 || (user.header[2]!=CP_NO_SLOT && user.header[2]>=CP_PRINTERS)) return -EINVAL;
+        have_user=1;
+    } else if (e!=-FS_ENOENT) return e;
+    #define SLOT_PRESENT(slot) ((slot)<CP_MACHINE_PRINTERS ? (machine.present>>(slot))&1u : \
+        (have_user && (slot)<CP_PRINTERS && ((user.present>>((slot)-CP_MACHINE_PRINTERS))&1u)))
+    if (captured<CP_PRINTERS && SLOT_PRESENT(captured)) { *printer=captured;return 0; }   /* a captured port wins while its printer exists */
+    if (machine.route>=0) { *printer=(uint32_t)machine.route;return 0; }
+    if (have_user && user.header[2]<CP_PRINTERS && SLOT_PRESENT(user.header[2])) { *printer=user.header[2];return 0; }
+    if (SLOT_PRESENT(machine.header[2])) { *printer=machine.header[2];return 0; }
+    for (uint32_t slot=0;slot<CP_PRINTERS;slot++) if (SLOT_PRESENT(slot)) { *printer=slot;return 0; }
+    #undef SLOT_PRESENT
+    return -ENODEV;
 }
 static int print_publish(struct dosvm *v,struct dosvm_print_capture *p,unsigned port)
 {

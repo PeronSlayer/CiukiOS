@@ -456,7 +456,8 @@ static void unlisted_messages(void) {
         assert(w16ui_pack16(&bridge,&native,&g) && g.message==unlisted[i] && g.wparam==0x1234 && g.lparam==0x87654321u && g.hwnd==hwnd);
         assert(w16ui_deliverable16(unlisted[i]));
     }
-    const uint16_t win32_only[]={0x4e,0x53,0x7c,0x214,0x20a,0x50,0x219};
+    /* fx-pointprint c35: WM_HELP (53h) is no longer Win32-only: it carries the 16-bit HELPINFO (ui_help_test.c) */
+    const uint16_t win32_only[]={0x4e,0x7c,0x214,0x20a,0x50,0x219};
     for(unsigned i=0;i<sizeof(win32_only)/sizeof(*win32_only);i++) {
         struct w16ui_message m={hwnd,win32_only[i],1,0x870010};
         for(int post=0;post<2;post++) {

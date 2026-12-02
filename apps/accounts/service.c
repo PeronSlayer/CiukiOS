@@ -341,6 +341,13 @@ static int skip_occupied_roots(struct acct_service *s, const struct acct_request
     }
     return -ENOSPC;
 }
+static void rekey_clear(struct acct_service *s) { acct_wipe(&s->rekey,sizeof(s->rekey)); }
+/* fx-pointprint c25: the journalled re-key (see adapter.h). The hook is best effort in every phase. */
+static void rekey_phase(struct acct_service *s,unsigned phase)
+{
+    if(s->rekey.pending && s->store.kernel.network_rekey)
+        (void)s->store.kernel.network_rekey(s->store.kernel.ctx,s->rekey.uid,phase,s->rekey.old_key,s->rekey.new_key);
+}
 static int commit_mutation(struct acct_service *s, struct acct_job *job)
 {
     struct acct_db *next=s->mutation;
@@ -352,6 +359,10 @@ static int commit_mutation(struct acct_service *s, struct acct_job *job)
     if(e==-EAGAIN) return e;
     if(!e) e=acct_publish_db(s,next);
     else if(e!=-ESRCH && e!=-ECANCELED) { s->available=0; s->faulted=1; }
+    /* fx-pointprint c24/c25: the new password is committed: the stored password list follows it (COMMIT). A failed commit sends nothing: the journal PREPARE
+     * wrote stays, and the next logon decides by its key whether the verifier was written (the journal is then the list) or not (the journal is stale). */
+    if(!e) rekey_phase(s,ACCT_REKEY_COMMIT);
+    rekey_clear(s);
     acct_wipe(next,sizeof(*next)); s->store.kernel.deallocate(s->store.kernel.ctx,next,sizeof(*next));
     s->mutation=NULL;
     return e;
@@ -359,6 +370,7 @@ static int commit_mutation(struct acct_service *s, struct acct_job *job)
 static int mutate(struct acct_service *s, struct acct_job *job)
 {
     if(s->mutation) return commit_mutation(s,job);
+    rekey_clear(s);                                  /* c24: no key of an earlier, abandoned change */
     int resumed=acct_store_write_resume(&s->store);
     if(resumed) {
         if(resumed!=-EAGAIN) { s->available=0; s->faulted=1; }
@@ -442,7 +454,18 @@ static int mutate(struct acct_service *s, struct acct_job *job)
     case ACCT_PASSWORD:
         if(!acct_password_valid(q->password) || strcmp(q->password,q->confirm)) { e=-EINVAL; break; }
         if(self && !acct_verify(r,q->old_password)) { e=-EACCES; break; }
-        e=acct_set_password(s,r,q->password); if(!e && r->uid==1000 && next->origin==ACCT_READY) retire_blank(next,r);
+        {   /* fx-pointprint c24: the user's own change proved the old password, so the stored network password list can follow it (Windows 98 "Change Windows
+             * Password"): the key of the old password from the old salt, the key of the new one from the new salt, handed over after the commit. An
+             * administrator's reset has no old password and keeps no list. */
+            struct acct_record before=*r; uint8_t old_key[32]; int ke=self && k->network_rekey ? acct_pwl_key(q->old_password,&before,old_key) : -1;
+            e=acct_set_password(s,r,q->password);
+            if(!e && !ke && !acct_pwl_key(q->password,r,s->rekey.new_key)) {
+                memcpy(s->rekey.old_key,old_key,32); s->rekey.uid=r->uid; s->rekey.pending=1;
+                rekey_phase(s,ACCT_REKEY_PREPARE);   /* c25: before the verifier is written: the list sealed under the new key is journalled first */
+            }
+            acct_wipe(old_key,sizeof(old_key)); acct_wipe(&before,sizeof(before));
+        }
+        if(!e && r->uid==1000 && next->origin==ACCT_READY) retire_blank(next,r);
         break;
     case ACCT_PICTURE:
         if(!acct_picture_syntax(q->picture) || !k->picture_valid(k->ctx,r->uid,q->picture)) { e=-EINVAL; break; }
@@ -496,6 +519,8 @@ static int mutate(struct acct_service *s, struct acct_job *job)
         s->mutation=next;
         return commit_mutation(s,job);
     }
+    rekey_phase(s,ACCT_REKEY_ABANDON);               /* c25: dropped before the verifier was written: the journal goes */
+    rekey_clear(s);
     acct_wipe(next,sizeof(*next)); k->deallocate(k->ctx,next,sizeof(*next)); return e;
 }
 static int profile(struct acct_service *s, struct acct_job *job, struct acct_response *out)
