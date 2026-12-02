@@ -1111,7 +1111,7 @@ msgid "Resize panes"
 msgstr "Ridimensiona riquadri"
 
 #: apps/libdeskui/widgets.c
-msgid "Drag this divider to change the size of the neighbouring panes."
+msgid "Drag this divider to change the size of the neighboring panes."
 msgstr "Trascinare il divisore per cambiare la dimensione dei riquadri adiacenti."
 
 #: apps/libdeskui/widgets.c

@@ -49,6 +49,8 @@ class PaintTests(unittest.TestCase):
             for p in renders.glob("paint-*.png"):
                 capture(p.stem, p.read_bytes())
             self.assertEqual(len(first), 7 + 15 + 8 + 3 + 4 + 8)   # round 2: file and view menus, custom zoom, thumbnail, view bitmap, two previews, send failure
+            if os.environ.get("CIUKI_RECORD_PAINT_GOLDENS") == "1":
+                (ROOT / "tests/host/desktop/paint-goldens.json").write_text(json.dumps(first, indent=2, sort_keys=True) + "\n")
             self.assertEqual(first, json.loads((ROOT / "tests/host/desktop/paint-goldens.json").read_text()))
             result = subprocess.run([str(binary), str(two), str(renders)], capture_output=True, text=True, env=env)
             self.assertEqual(result.returncode, 0, result.stderr)

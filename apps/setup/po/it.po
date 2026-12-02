@@ -10,7 +10,7 @@ msgstr ""
 "Plural-Forms: nplurals=2; plural=(n != 1);\n"
 
 #: apps/setup/app.c
-msgid "Licence files and origin mapping (INDEX.TXT)"
+msgid "License files and origin mapping (INDEX.TXT)"
 msgstr "File di licenza e corrispondenza delle origini (INDEX.TXT)"
 
 #: apps/setup/app.c
@@ -247,7 +247,7 @@ msgid "Collect"
 msgstr "Raccogli"
 
 #: apps/setup/app.c apps/setup/rescue.c
-msgid "Collection cancelled: nothing was saved on the USB drive."
+msgid "Collection canceled: nothing was saved on the USB drive."
 msgstr "Raccolta annullata: sull'unità USB non è stato salvato nulla."
 
 #: apps/setup/app.c
@@ -351,7 +351,7 @@ msgid "The disk has changed"
 msgstr "Il disco è cambiato"
 
 #: apps/setup/catalog.c
-msgid "Setup was cancelled"
+msgid "Setup was canceled"
 msgstr "Installazione annullata"
 
 #: apps/setup/catalog.c
@@ -399,7 +399,7 @@ msgid "The check of the new system volume found errors."
 msgstr "La verifica del nuovo volume di sistema ha rilevato errori."
 
 #: apps/setup/catalog.c
-msgid "Setup was cancelled before the installation was complete."
+msgid "Setup was canceled before the installation was complete."
 msgstr "L'installazione è stata annullata prima del completamento."
 
 #: apps/setup/catalog.c
@@ -722,7 +722,7 @@ msgstr "Schermo"
 
 #: apps/setup/hw.c
 #, c-format
-msgid "%.60s, %ux%ux%u: Setup needs a VBE 2.0 linear frame buffer of at least 640x480 with 15-bit colour"
+msgid "%.60s, %ux%ux%u: Setup needs a VBE 2.0 linear frame buffer of at least 640x480 with 15-bit color"
 msgstr "%.60s, %ux%ux%u: l'installazione richiede un frame buffer lineare VBE 2.0 di almeno 640x480 a 15 bit di colore"
 
 #: apps/setup/hw.c
@@ -802,7 +802,7 @@ msgid "Welcome"
 msgstr "Benvenuto"
 
 #: apps/setup/pages.c
-msgid "Licence"
+msgid "License"
 msgstr "Licenza"
 
 #: apps/setup/pages.c
@@ -834,7 +834,7 @@ msgid "Setup log kept in memory until installation"
 msgstr "Registro dell'installazione in memoria fino alla copia"
 
 #: apps/setup/pages.c
-msgid "Cancelling now leaves the disk unbootable; Setup can be restarted from the CD."
+msgid "Canceling now leaves the disk unbootable; Setup can be restarted from the CD."
 msgstr "Annullando ora il disco non sarà avviabile; l'installazione può essere riavviata dal CD."
 
 #: apps/setup/pages.c
@@ -871,11 +871,11 @@ msgid "Before you begin\n· Back up any data on the destination disk.\n· Conn
 msgstr "Prima di iniziare\n· Eseguire il backup dei dati del disco di destinazione.\n· Collegare il cavo di rete per il gioco in LAN e Internet.\n· Lasciare il CD nell'unità finché non viene chiesto di rimuoverlo."
 
 #: apps/setup/pages.c
-msgid "Licence agreements"
+msgid "License agreements"
 msgstr "Contratti di licenza"
 
 #: apps/setup/pages.c
-msgid "CiukiOS is free software. Read the licences of the system and of the bundled components; Setup installs the full texts in \\System\\Licenses."
+msgid "CiukiOS is free software. Read the licenses of the system and of the bundled components; Setup installs the full texts in \\System\\Licenses."
 msgstr "CiukiOS è software libero. Leggere le licenze del sistema e dei componenti inclusi; i testi completi vengono installati in \\System\\Licenses."
 
 #: apps/setup/pages.c
@@ -899,7 +899,7 @@ msgid "Reused Wine DLLs — LGPL v2.1 or later · jitterentropy — BSD-3-Clause
 msgstr "DLL di Wine riutilizzate — LGPL v2.1 o successiva · jitterentropy — BSD-3-Clause"
 
 #: apps/setup/pages.c
-msgid "Shareware games: DOOM, Quake, Wolfenstein 3D — unchanged shareware packages; see each VENDOR.DOC / licence file."
+msgid "Shareware games: DOOM, Quake, Wolfenstein 3D — unchanged shareware packages; see each VENDOR.DOC / license file."
 msgstr "Giochi shareware: DOOM, Quake, Wolfenstein 3D — pacchetti shareware invariati; vedere il file VENDOR.DOC o di licenza di ciascuno."
 
 #: apps/setup/pages.c
@@ -915,7 +915,7 @@ msgid "Full texts (select a document and press Enter):"
 msgstr "Testi completi (selezionare un documento e premere Invio):"
 
 #: apps/setup/pages.c
-msgid "I have read the licences and accept them."
+msgid "I have read the licenses and accept them."
 msgstr "Ho letto le licenze e le accetto."
 
 #: apps/setup/pages.c
@@ -1139,7 +1139,7 @@ msgid "Setup installs CiukiOS on ATA disk 0 (the primary master hard disk). Use 
 msgstr "CiukiOS viene installato sul disco ATA 0 (il disco rigido master primario). Usare TAB e MAIUSC+TAB per spostarsi, INVIO per il pulsante evidenziato, ESC per tornare indietro, F3 per uscire e F10 per l'azione principale."
 
 #: apps/setup/pages.c
-msgid "Use the arrow keys to scroll the licences and Enter to read a full text. Select the check box with Space to accept the licences; Setup continues only after you accept them."
+msgid "Use the arrow keys to scroll the licenses and Enter to read a full text. Select the check box with Space to accept the licenses; Setup continues only after you accept them."
 msgstr "Usare i tasti di direzione per scorrere le licenze e INVIO per leggere un testo completo. Selezionare la casella di controllo con la BARRA SPAZIATRICE per accettare le licenze; l'installazione prosegue solo dopo l'accettazione."
 
 #: apps/setup/pages.c
@@ -1751,7 +1751,7 @@ msgid "System Recovery is complete. Restart the computer: CiukiOS finishes resto
 msgstr "Ripristino del sistema completato. Riavviare il computer: CiukiOS completa il ripristino degli account e dei profili prima che compaia la schermata di accesso."
 
 #: apps/setup/recovery.c
-msgid "The unfinished System Recovery import was cancelled. The installation keeps its current accounts and the logon screen appears at the next start."
+msgid "The unfinished System Recovery import was canceled. The installation keeps its current accounts and the logon screen appears at the next start."
 msgstr "L'importazione incompleta del Ripristino del sistema è stata annullata. L'installazione mantiene gli account attuali e la schermata di accesso compare all'avvio successivo."
 
 #: apps/setup/recovery.c

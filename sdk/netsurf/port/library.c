@@ -183,7 +183,7 @@ const char *ciuki_download_state_name(int state)
 	case CIUKI_DL_RUNNING: return _("Downloading");
 	case CIUKI_DL_READY: return _("Ready to save");
 	case CIUKI_DL_FLUSHING: return _("Saving");
-	default: return _("Cancelled");
+	default: return _("Canceled");
 	}
 }
 

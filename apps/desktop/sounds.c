@@ -11,7 +11,7 @@ const char *const sound_keys[SOUND_EVENTS] = {
 };
 const char *const sound_labels[SOUND_EVENTS] = {
     N_("Startup"), N_("Shutdown"), N_("Menu open"), N_("Menu select"), N_("Window open"), N_("Window close"),
-    N_("Minimise"), N_("Restore"), N_("Error"), N_("Information"), N_("Question"), N_("End Task"), N_("Volume"), N_("Empty recycle"),
+    N_("Minimize"), N_("Restore"), N_("Error"), N_("Information"), N_("Question"), N_("End Task"), N_("Volume"), N_("Empty recycle"),
     N_("Desktop ready"), N_("Device connect"), N_("Device disconnect"), N_("AutoPlay")
 };
 void sound_defaults(struct sound_scheme *s)

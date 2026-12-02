@@ -102,7 +102,7 @@ static void selection_changed(struct cp_app *a)
 }
 static void depths_build(struct cp_app *a, unsigned preferred)
 {
-    static const char *const labels[] = {N_("8-bit Indexed Colour"), N_("16-bit High Colour"), N_("24-bit True Colour"), N_("32-bit True Colour")};
+    static const char *const labels[] = {N_("8-bit Indexed Color"), N_("16-bit High Color"), N_("24-bit True Color"), N_("32-bit True Color")};
     static const uint16_t bits[] = {8, 16, 24, 32};
     a->depth_count = 0; a->depth = 0;
     if (a->area >= a->area_count) return;
@@ -124,7 +124,7 @@ static void info_lines(struct cp_app *a)
         label(a, CP_SUMMARY, _("Display information unavailable"));
     } else {
         const struct ciuki_display_info *d = &a->display;
-        snprintf(a->adapter_lines[0], 160, _("Screen: %u x %u, %u-bit colour"), d->width, d->height, d->bpp);
+        snprintf(a->adapter_lines[0], 160, _("Screen: %u x %u, %u-bit color"), d->width, d->height, d->bpp);
         snprintf(a->adapter_lines[1], 160, _("Pitch: %u bytes per scanline"), d->pitch);
         char vram[32]; ciuki_format_size(vram, sizeof(vram), d->vram_bytes);
         snprintf(a->adapter_lines[2], 160, _("VBE: %x.%02x   Video memory: %s"), (unsigned)(d->vbe_version >> 8),
@@ -134,7 +134,7 @@ static void info_lines(struct cp_app *a)
         snprintf(a->adapter_lines[6], 160, _("VBE OEM: %s"), d->oem[0] ? d->oem : _("Unavailable"));
         snprintf(a->adapter_lines[7], 160, _("VBE vendor: %s"), d->vendor[0] ? d->vendor : _("Unavailable"));
         snprintf(a->adapter_lines[8], 160, _("VBE product: %s"), d->product[0] ? d->product : _("Unavailable"));
-        snprintf(fallback, sizeof(fallback), _("Display %u x %u, %u-bit colour"), d->width, d->height, d->bpp);
+        snprintf(fallback, sizeof(fallback), _("Display %u x %u, %u-bit color"), d->width, d->height, d->bpp);
         label(a, CP_SUMMARY, fallback);
     }
     snprintf(a->adapter_lines[9],sizeof(a->adapter_lines[9]),"%s",a->monitor_line);

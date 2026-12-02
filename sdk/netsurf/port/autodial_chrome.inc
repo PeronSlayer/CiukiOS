@@ -29,7 +29,7 @@ int ciuki_chrome_network_gate(void)
         ciuki_autodial_release(automatic_call);automatic_call=NULL;
         if(ui.dialog.id==DIAL_PROGRESS)du_dialog_close(&ui);
         automatic_prompt=0;
-        if(result<0) {automatic_choice=-1;ciuki_chrome_status(_("The Dial-Up Networking connection failed or was cancelled."));return -1;}
+        if(result<0) {automatic_choice=-1;ciuki_chrome_status(_("The Dial-Up Networking connection failed or was canceled."));return -1;}
         automatic_choice=1;return 1;
     }
     if(automatic_choice==1) {

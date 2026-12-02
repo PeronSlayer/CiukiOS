@@ -67,7 +67,7 @@ static size_t repeat(struct xmodem *x, uint8_t *out, size_t cap)
 }
 static size_t sender_byte(struct xmodem *x, uint8_t c, uint8_t *out, size_t cap)
 {
-    if (c == XMODEM_CAN) { if (++x->cans >= 2) { x->cans = 0; x->state = XM_CANCELLED; snprintf(x->message, sizeof(x->message), _("Cancelled by the receiver")); } return 0; }
+    if (c == XMODEM_CAN) { if (++x->cans >= 2) { x->cans = 0; x->state = XM_CANCELLED; snprintf(x->message, sizeof(x->message), _("Canceled by the receiver")); } return 0; }
     x->cans = 0;
     x->quiet_ms = 0;
     if (x->state == XM_START) {
@@ -121,7 +121,7 @@ static size_t receiver_byte(struct xmodem *x, uint8_t c, uint8_t *out, size_t ca
 {
     x->quiet_ms = 0;
     if (x->frame_length == 0) {
-        if (c == XMODEM_CAN) { if (++x->cans >= 2) { x->cans = 0; x->state = XM_CANCELLED; snprintf(x->message, sizeof(x->message), _("Cancelled by the sender")); } return 0; }
+        if (c == XMODEM_CAN) { if (++x->cans >= 2) { x->cans = 0; x->state = XM_CANCELLED; snprintf(x->message, sizeof(x->message), _("Canceled by the sender")); } return 0; }
         x->cans = 0;
         if (c == XMODEM_EOT) {
             flush_held(x, 1);
@@ -182,7 +182,7 @@ void xmodem_cancel(struct xmodem *x)
 {
     static const uint8_t cancel[2] = {XMODEM_CAN, XMODEM_CAN};
     if (xmodem_finished(x)) return;
-    x->state = XM_CANCELLED; snprintf(x->message, sizeof(x->message), _("Cancelled"));
+    x->state = XM_CANCELLED; snprintf(x->message, sizeof(x->message), _("Canceled"));
     x->pending_length = 0; queue(x, cancel, 2);
 }
 size_t xmodem_take(struct xmodem *x, uint8_t *out, size_t cap)

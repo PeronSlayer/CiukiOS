@@ -172,7 +172,7 @@ msgid "Documents\\%s"
 msgstr "Documenti\\%s"
 
 #: apps/hwreport/collect_ui.c
-msgid "Cancelled. Nothing was saved."
+msgid "Canceled. Nothing was saved."
 msgstr "Annullato. Non è stato salvato nulla."
 
 #: apps/hwreport/collect_ui.c
@@ -221,7 +221,7 @@ msgid "Review the list, choose where to save, then click Save."
 msgstr "Controllare l'elenco, scegliere dove salvare, poi fare clic su Salva."
 
 #: apps/hwreport/collect_ui.c
-msgid "Cancelling..."
+msgid "Canceling..."
 msgstr "Annullamento in corso..."
 
 #: apps/hwreport/collect_ui.c

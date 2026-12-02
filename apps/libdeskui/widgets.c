@@ -275,7 +275,7 @@ void du_control_help(struct du_widget *w)
     case DU_RADIO: tip=w->text[0] ? w->text : _("Choice"); help=_("Select this choice. Only one choice in this group can be selected."); break;
     case DU_TABS: tip=_("Pages"); help=_("Select a tab to show its page. Use Left and Right to move between tabs."); break;
     case DU_SCROLLBAR: tip=_("Scroll"); help=_("Drag the thumb or click an arrow to move through the contents. Click beside the thumb to move a page."); break;
-    case DU_SPLITTER: tip=_("Resize panes"); help=_("Drag this divider to change the size of the neighbouring panes."); break;
+    case DU_SPLITTER: tip=_("Resize panes"); help=_("Drag this divider to change the size of the neighboring panes."); break;
     case DU_PROGRESS: tip=_("Progress"); help=_("Shows how much of the current operation has finished."); break;
     case DU_GRAPH: tip=_("History"); help=_("Shows how the measured value changes over time."); break;
     case DU_CANVAS: tip=_("Work area"); help=_("This is the program's work area. Press F1 for the program's tools and keyboard commands."); break;

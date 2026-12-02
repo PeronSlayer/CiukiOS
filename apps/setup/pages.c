@@ -50,11 +50,11 @@
 #define MID "\xc2\xb7"
 
 /* ---- copy ---- */
-static const char *const steps[8] = {N_("Welcome"), N_("Licence"), N_("Hardware check"), N_("Destination disk"), N_("Components"),
+static const char *const steps[8] = {N_("Welcome"), N_("License"), N_("Hardware check"), N_("Destination disk"), N_("Components"),
                                      N_("User and computer"), N_("Network"), N_("Copy files")};          /* mockup */
 static const char F_KEYS[] = N_("F1 Help " "\xc2\xb7" " F3 Exit Setup " "\xc2\xb7" " F10 Continue");       /* mockup */
 static const char F_LOG[] = N_("Setup log kept in memory until installation");                        /* mockup */
-static const char F_COPY[] = N_("Cancelling now leaves the disk unbootable; Setup can be restarted from the CD."); /* mockup */
+static const char F_COPY[] = N_("Canceling now leaves the disk unbootable; Setup can be restarted from the CD."); /* mockup */
 static const char F_DONE[] = N_("Thank you for trying CiukiOS.");                                /* mockup */
 static const char F_STOP[] = N_("F1 Help · F10 Restart"); /* mockup */
 static const char F_MEMORY[] = N_("Setup log kept in memory only");                              /* mockup */
@@ -70,20 +70,20 @@ static const char W_P1[] = N_("Setup installs " "%s" " on this computer: the Ciu
 static const char W_P2[] = N_("The whole installation takes about 15 minutes on a 1998" "\xe2\x80\x93" "2004 PC. Setup will restart the computer once; remove the CD when asked.");
 static const char W_BOX[] = N_("\001" "Before you begin" "\001" "\n" "\xc2\xb7" " Back up any data on the destination disk.\n" "\xc2\xb7"
                             " Connect the network cable if you want LAN play and Internet.\n" "\xc2\xb7" " Keep the CD in the drive until Setup asks to remove it.");
-static const char L_H[] = N_("Licence agreements");
-static const char L_P[] = N_("CiukiOS is free software. Read the licences of the system and of the bundled components; Setup installs the full texts in \\System\\Licenses.");
+static const char L_H[] = N_("License agreements");
+static const char L_P[] = N_("CiukiOS is free software. Read the licenses of the system and of the bundled components; Setup installs the full texts in \\System\\Licenses.");
 static const char *const L_LINES[] = {
     N_("\001" "CiukiOS kernel, desktop and tools " "\xe2\x80\x94" " GNU GPL v2.0 only" "\001"),
     N_("Unified DOS kernel (FreeDOS 1.3 fork) " "\xe2\x80\x94" " GNU GPL v2.0 or later; source archive on the CD in \\SOURCES."),
     N_("lwIP 2.2.1 " "\xe2\x80\x94" " BSD-3-Clause " "\xc2\xb7" " NetSurf 3.11 " "\xe2\x80\x94" " GPL v2 with OpenSSL exception " "\xc2\xb7" " BearSSL " "\xe2\x80\x94" " MIT"),
     N_("FreeType " "\xe2\x80\x94" " FTL " "\xc2\xb7" " TinyGL " "\xe2\x80\x94" " BSD " "\xc2\xb7" " zlib, libpng " "\xe2\x80\x94" " zlib/libpng " "\xc2\xb7" " Tango icons " "\xe2\x80\x94" " Public Domain"),
     N_("Reused Wine DLLs " "\xe2\x80\x94" " LGPL v2.1 or later " "\xc2\xb7" " jitterentropy " "\xe2\x80\x94" " BSD-3-Clause"),
-    N_("Shareware games: DOOM, Quake, Wolfenstein 3D " "\xe2\x80\x94" " unchanged shareware packages; see each VENDOR.DOC / licence file.")
+    N_("Shareware games: DOOM, Quake, Wolfenstein 3D " "\xe2\x80\x94" " unchanged shareware packages; see each VENDOR.DOC / license file.")
 };
 static const char L_SOURCES[] = N_("Corresponding source on this CD: \\SOURCES\\CIUKIOS.ZIP (CiukiOS), \\SOURCES\\UNIDOS.ZIP (unified DOS kernel) and \\SOURCES\\WINE100.TXZ (Wine 10.0); \\LICENSES\\SOURCES.TXT says which archive belongs to which program.");
 static const char L_NOTICE[] = N_("CiukiOS comes with ABSOLUTELY NO WARRANTY. It is free software, and you are welcome to redistribute it under the terms of the GNU General Public License version 2.");
 static const char L_LIST[] = N_("Full texts (select a document and press Enter):");
-static const char L_ACCEPT[] = N_("I have read the licences and accept them.");
+static const char L_ACCEPT[] = N_("I have read the licenses and accept them.");
 static const char H_H[] = N_("Hardware check");
 static const char H_P[] = N_("Setup detected this hardware. Items marked with a warning still work with a fallback; a stop sign would prevent installation.");
 static const char H_LINK[] = N_("Save hardware report to USB\xe2\x80\xa6");
@@ -211,7 +211,7 @@ const char *st_help(enum st_page p)
 {
     switch (p) {
     case ST_PAGE_WELCOME: return _("Setup installs CiukiOS on ATA disk 0 (the primary master hard disk). Use Tab and Shift+Tab to move, Enter for the highlighted button, Esc to go back, F3 to exit and F10 for the primary action.");
-    case ST_PAGE_LICENCE: return _("Use the arrow keys to scroll the licences and Enter to read a full text. Select the check box with Space to accept the licences; Setup continues only after you accept them.");
+    case ST_PAGE_LICENCE: return _("Use the arrow keys to scroll the licenses and Enter to read a full text. Select the check box with Space to accept the licenses; Setup continues only after you accept them.");
     case ST_PAGE_HARDWARE: return _("A warning means the device works with a fallback. Setup stops only when the display, ATA disk 0, the CD drive or the disk itself cannot be used. The report can be saved to a USB drive.");
     case ST_PAGE_DISK: return _("This Beta installs only on the whole of ATA disk 0: every partition on it is erased. Nothing is written until you choose Install on the summary page.");
     case ST_PAGE_COMPONENTS: return _("Select components with Space. The games need the DOS personality. Sizes include the space the FAT32 file system needs.");

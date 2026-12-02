@@ -8534,7 +8534,7 @@ int desk_shell_key(struct desktop *d, int code, int value)
     }
     if (value && code!=DU_KEY_LALT) d->sh.alt_digits=0;
     if(value && code==DU_KEY_ESC && d->sh.confirm!=SH_CONFIRM_LINK_REPAIR && d->cancel_link && d->cancel_link(d)) {
-        snprintf(d->notice,sizeof(d->notice),_("Shortcut target search cancelled."));return 1;
+        snprintf(d->notice,sizeof(d->notice),_("Shortcut target search canceled."));return 1;
     }
     if ((code==CIUKI_KEY_PRINTSCREEN || code==0x54) &&
         dos_key_passes(d,(d->sh.modifiers&DU_ALT) ? CIUKI_DOSVM_KEY_ALT_PRTSC : CIUKI_DOSVM_KEY_PRTSC)) return dos_key_route(d,value);

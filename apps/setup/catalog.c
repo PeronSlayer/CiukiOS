@@ -93,7 +93,7 @@ const char *st_error_title(enum setup_error_class c)
     case SETUP_ERR_SOURCE_MISMATCH: return _("Wrong or damaged Setup CD");
     case SETUP_ERR_DEST_FULL: return _("The hard disk is full");
     case SETUP_ERR_DEST_CHANGED: return _("The disk has changed");
-    case SETUP_ERR_CANCELLED: return _("Setup was cancelled");
+    case SETUP_ERR_CANCELLED: return _("Setup was canceled");
     case SETUP_ERR_MEMORY: return _("Not enough memory");
     default: return _("Setup cannot write to the hard disk");
     }
@@ -111,7 +111,7 @@ const char *st_error_text(enum setup_error_class c)
     case SETUP_ERR_DEST_CHANGED: return _("The disk has changed since the preview.");
     case SETUP_ERR_LEASE: return _("Setup could not take exclusive control of the hard disk.");
     case SETUP_ERR_CONSISTENCY: return _("The check of the new system volume found errors.");
-    case SETUP_ERR_CANCELLED: return _("Setup was cancelled before the installation was complete.");
+    case SETUP_ERR_CANCELLED: return _("Setup was canceled before the installation was complete.");
     case SETUP_ERR_MEMORY: return _("Setup ran out of memory and stopped instead of continuing with less.");
     default: return _("Setup stopped because of an internal error.");
     }

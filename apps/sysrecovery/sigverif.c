@@ -173,7 +173,7 @@ int sv_log(const char *root, const char *log, const struct sv_options *o, const 
     if (localtime_r(&t, &tm)) strftime(when, sizeof(when), "%Y-%m-%d at %H:%M", &tm);
     fprintf(f, "CiukiOS Signature Verification\r\n\r\nLog file generated on %s\r\n", when);   /* l10n-ignore: log file */
     fprintf(f, "Scan results: Total files: %u, Signed: %u, Unsigned: %u, Not scanned: 0\r\n", r->scanned, r->signed_files, r->unsigned_files);   /* l10n-ignore */
-    fprintf(f, "Catalogue: %s\r\n", r->catalog > 0 ? "SFC.LST, verified against the signed update package" :   /* l10n-ignore */
+    fprintf(f, "Catalog: %s\r\n", r->catalog > 0 ? "SFC.LST, verified against the signed update package" :   /* l10n-ignore */
             r->catalog == 0 ? "SFC.LST, the installed image baseline" : "not trusted (SFC.LST does not match the signed update package)");   /* l10n-ignore */
     if (o->system) fprintf(f, "Search: system files\r\n\r\n");   /* l10n-ignore */
     else fprintf(f, "Search path: %s%s, pattern: %s\r\n\r\n", o->folder, o->subfolders ? " (with subfolders)" : "", o->pattern);   /* l10n-ignore */

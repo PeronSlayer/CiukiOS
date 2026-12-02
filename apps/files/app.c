@@ -6082,7 +6082,7 @@ __attribute__((noinline)) static void job_finished(struct files_app *a)
     scan_submit(a, SCAN_REFRESH, NULL, 0);
     if (kind == FM_MOVE && !j->bin && j->state == FM_DONE && !j->skipped && !j->kept && !j->kept_folders && a->model.cut) fm_clipboard_consume(&a->model);
     if (j->bin && j->state == FM_DONE && j->bin->mode == RB_PURGE && a->bin_op == BIN_EMPTY && a->ui->sound) a->ui->sound(a->ui->sound_ctx, SOUND_EMPTY_RECYCLE);
-    if (j->state == FM_CANCELLED) snprintf(a->note, sizeof(a->note), P_("Cancelled; %u item(s) completed", "Cancelled; %u item(s) completed", j->completed), j->completed);
+    if (j->state == FM_CANCELLED) snprintf(a->note, sizeof(a->note), P_("Canceled; %u item(s) completed", "Canceled; %u item(s) completed", j->completed), j->completed);
     else if (j->state == FM_DONE) {
         unsigned done = j->completed - j->skipped;
         const char *format;
@@ -6850,10 +6850,10 @@ static void help(struct files_app *a)
 
 static void about(struct files_app *a)
 {
-    if (!du_about(a->ui, _("Files"), _("Browses disks and folders.\nlibdeskui and Files: MIT licence."))) return;
+    if (!du_about(a->ui, _("Files"), _("Browses disks and folders.\nlibdeskui and Files: MIT license."))) return;
     du_message(a->ui, D_INFO, _("About Files"),
                _("CiukiOS Files\nClassic computing, one woof at a time.\n---\nDedicated to Ciuki.\nTango 0.8.90 icons: Public Domain.\n"
-               "Ciuki portrait: separate project asset.\nlibdeskui and Files: MIT licence."), DU_DLG_ICON_INFO, NULL, 0, 0, 0);
+               "Ciuki portrait: separate project asset.\nlibdeskui and Files: MIT license."), DU_DLG_ICON_INFO, NULL, 0, 0, 0);
     if (a->ciuki) du_dialog_icon(a->ui, a->ciuki32);
 }
 

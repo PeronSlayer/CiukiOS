@@ -72,11 +72,11 @@ void desk_sescreen_compose(const struct desk_se_facts *f, struct lui_session *s)
         s->focus = 1; s->cancel = DESK_SE_NO;
         break;
     case DESK_SE_VETO:
-        snprintf(s->title, sizeof(s->title), "%s", f->action == 3 ? _("Log off cancelled") :
-                 f->action == 2 ? _("Shut down cancelled") : _("Restart cancelled"));
-        if (f->action == 3) snprintf(s->body, sizeof(s->body), _("%s cancelled the log off. Your programs are still running."), name ? name : _("A program"));
-        else if (f->action == 2) snprintf(s->body, sizeof(s->body), _("%s cancelled the shutdown. Your programs are still running."), name ? name : _("A program"));
-        else snprintf(s->body, sizeof(s->body), _("%s cancelled the restart. Your programs are still running."), name ? name : _("A program"));
+        snprintf(s->title, sizeof(s->title), "%s", f->action == 3 ? _("Log off canceled") :
+                 f->action == 2 ? _("Shut down canceled") : _("Restart canceled"));
+        if (f->action == 3) snprintf(s->body, sizeof(s->body), _("%s canceled the log off. Your programs are still running."), name ? name : _("A program"));
+        else if (f->action == 2) snprintf(s->body, sizeof(s->body), _("%s canceled the shutdown. Your programs are still running."), name ? name : _("A program"));
+        else snprintf(s->body, sizeof(s->body), _("%s canceled the restart. Your programs are still running."), name ? name : _("A program"));
         button(s, DESK_SE_OK, "OK", 1);
         s->cancel = DESK_SE_OK;
         break;

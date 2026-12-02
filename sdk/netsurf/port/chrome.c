@@ -1706,7 +1706,7 @@ static void event_body(struct du_ui *u,const struct du_event *e,void *unused)
                 (void)framebuffer_schedule(10,download_tick,NULL);
             }
         } else if(d) {
-            ciuki_chrome_status(_("Download cancelled."));
+            ciuki_chrome_status(_("Download canceled."));
             download_record(d->store.name,"",d->store.bytes,CIUKI_DL_CANCELLED);download_release(d);
             ciuki_log_line("[netsurf] download event=cancel phase=save");
         }
@@ -2573,7 +2573,7 @@ static void download_cancel(struct gui_download_window *d)
         ciuki_download_task_cancel(d->task);d->cancelling=true;
     } else { if(d->context)download_context_abort(d->context);download_record(d->store.name,"",d->store.bytes,CIUKI_DL_CANCELLED);download_release(d); }
     ciuki_log_line("[netsurf] download event=cancel phase=progress");
-    ciuki_chrome_status(pending ? _("Cancelling download...") : _("Download cancelled."));
+    ciuki_chrome_status(pending ? _("Canceling download...") : _("Download canceled."));
     if(active)fbtk_request_redraw(fbtk);
 }
 static const char *download_directory(void)
@@ -2663,7 +2663,7 @@ static void downloads_poll(void)
             fbtk_request_redraw(fbtk);
         }
         if(error==ECANCELED) {
-            ciuki_chrome_status(_("Download cancelled."));download_record(d->store.name,"",d->store.bytes,CIUKI_DL_CANCELLED);download_release(d);
+            ciuki_chrome_status(_("Download canceled."));download_record(d->store.name,"",d->store.bytes,CIUKI_DL_CANCELLED);download_release(d);
         } else if(error) {
             ciuki_chrome_status(error==EEXIST ? _("That file already exists. Choose another name.") : _("Unable to save the download. Choose another location."));
             if(!d->save_task) { download_record(d->store.name,"",d->store.bytes,CIUKI_DL_FAILED);download_release(d); }
@@ -2697,7 +2697,7 @@ static void downloads_poll(void)
             char done[32],whole[32];   /* fx-winunits2: Internet Explorer's "(1.25 MB of 4.50 MB copied)", StrFormatByteSize */
             ciuki_format_size_as(done,sizeof(done),d->progress,_("%llu bytes"));ciuki_format_size_as(whole,sizeof(whole),d->store.bytes,_("%llu bytes"));
             snprintf(message,sizeof(message),_("%s\n%s (%s of %s copied)"),d->store.name,
-                     d->cancelling ? _("Cancelling...") : d->save_task ? _("Saving and flushing...") : _("Flushing..."),done,whole);
+                     d->cancelling ? _("Canceling...") : d->save_task ? _("Saving and flushing...") : _("Flushing..."),done,whole);
             unsigned value=d->store.bytes?(unsigned)((uint64_t)d->progress*1000/d->store.bytes):0;
             du_progress(&ui,DOWNLOAD_PROGRESS,_("File Download"),message,value,d->store.bytes?1000:0);
         } else {

@@ -289,7 +289,7 @@ static int disk_backup_accept(struct du_ui *u,int button,void *ctx)
         }
         memcpy(outputs[i],path,strlen(path)+1);
     }
-    if (w->backup_mode==1 && !w->base[0]) return du_dialog_problem(u,DU_DLG_ICON_WARNING,"%s",_("Differential needs the full backup's catalogue."));
+    if (w->backup_mode==1 && !w->base[0]) return du_dialog_problem(u,DU_DLG_ICON_WARNING,"%s",_("Differential needs the full backup's catalog."));
     return 0;
 }
 int files_backup_open(struct files_app *a,const char *source,const char *archive,int mode)
@@ -491,7 +491,7 @@ static int disk_dialog_result(struct files_app *a,const struct du_event *e)
         break;
     case D_BACKUP:
         if (!e->index) {
-            const char *text=w->backup_mode==4 ? _("Compare the backup with the files on the disk?\nA blank restore folder compares the original locations.") : w->backup_mode==3 ? _("Restore files using the selected overwrite policy?\nExisting files may be replaced. A blank restore folder means original locations.") : w->backup_mode==2 ? _("Verify the complete backup catalogue and every file checksum?") : _("Create this backup job?\nIf the archive already exists, it will be replaced after the new archive is complete.");
+            const char *text=w->backup_mode==4 ? _("Compare the backup with the files on the disk?\nA blank restore folder compares the original locations.") : w->backup_mode==3 ? _("Restore files using the selected overwrite policy?\nExisting files may be replaced. A blank restore folder means original locations.") : w->backup_mode==2 ? _("Verify the complete backup catalog and every file checksum?") : _("Create this backup job?\nIf the archive already exists, it will be replaced after the new archive is complete.");
             du_message(a->ui,D_BACKUP_CONFIRM,_("Confirm Backup"),text,DU_DLG_ICON_WARNING,yes_no,2,1,1);
         }
         break;
@@ -564,7 +564,7 @@ static void disk_service(struct files_app *a)
                     char text[240];
                     const char *phase=status.phase<5 ? _(phases[status.phase]) : _("Formatting disk");
                     snprintf(text,sizeof(text),_("%s\n%llu of %llu sectors%s"),phase,(unsigned long long)status.completed,(unsigned long long)status.total,
-                        status.state==CIUKI_FORMAT_CANCEL_REQUESTED ? _("\nCancelling...") : status.state==CIUKI_FORMAT_COMMITTING ? _("\nFinishing the filesystem publication...") : "");
+                        status.state==CIUKI_FORMAT_CANCEL_REQUESTED ? _("\nCanceling...") : status.state==CIUKI_FORMAT_COMMITTING ? _("\nFinishing the filesystem publication...") : "");
                     unsigned value=status.total ? (unsigned)((status.completed<status.total ? status.completed : status.total)*1000/status.total) : 0;
                     du_progress(a->ui,D_DISK_PROGRESS,_("Format"),text,value,status.total ? 1000 : 0);
                     a->ui->dialog.items[0].disabled=status.state!=CIUKI_FORMAT_RUNNING;
@@ -590,7 +590,7 @@ static void disk_service(struct files_app *a)
         else if (error && error!=-ECANCELED) error_box(a,w->mode==DISK_BACKUP_RUN ? _("Backup") : w->mode==DISK_COPY_READ || w->mode==DISK_COPY_WRITE ? _("Copy Disk") : w->mode==DISK_CLEAN_SCAN || w->mode==DISK_CLEAN_RUN ? _("Disk Cleanup") : _("Format"),_("The operation could not be completed:"),error);
         else if (w->mode==DISK_BACKUP_RUN) {
             char text[320], processed[32]; group(processed,sizeof(processed),backup.bytes);
-            snprintf(text,sizeof(text),_("%s\nFiles: %u    Folders: %u    Skipped: %u\nProcessed: %s bytes"),error==-ECANCELED ? _("Backup job cancelled.") : _("Backup job completed."),backup.files,backup.folders,backup.skipped,processed);
+            snprintf(text,sizeof(text),_("%s\nFiles: %u    Folders: %u    Skipped: %u\nProcessed: %s bytes"),error==-ECANCELED ? _("Backup job canceled.") : _("Backup job completed."),backup.files,backup.folders,backup.skipped,processed);
             /* fx-bc-st2: Compare and compare-after report their differences. */
             if (!error && (w->backup_mode==4 || (w->backup_compare && w->backup_mode<2))) {
                 size_t used=strlen(text);
@@ -620,10 +620,10 @@ static void disk_service(struct files_app *a)
                 char first[96]; first[0]=0;
                 if (view.first_error) snprintf(first,sizeof(first),_("\nFirst error: %s"),ciuki_strerror(-view.first_error));
                 files_size_text(amount,sizeof(amount),view.bytes);
-                snprintf(text,sizeof(text),_("%s\nDeleted: %u file(s), %s\nSkipped: %u    Errors: %u%s"),view.state==FM_CLEAN_CANCELLED ? _("Disk Cleanup cancelled.") : _("Disk Cleanup finished."),
+                snprintf(text,sizeof(text),_("%s\nDeleted: %u file(s), %s\nSkipped: %u    Errors: %u%s"),view.state==FM_CLEAN_CANCELLED ? _("Disk Cleanup canceled.") : _("Disk Cleanup finished."),
                     view.items,amount,view.skipped,view.errors,first);
             }
-            else if (error==-ECANCELED) snprintf(text,sizeof(text),_("Format cancelled.\nCheck drive %c: before using it."),'A'+w->drive);
+            else if (error==-ECANCELED) snprintf(text,sizeof(text),_("Format canceled.\nCheck drive %c: before using it."),'A'+w->drive);
             else if (w->format.filesystem==CIUKI_FORMAT_FS_EXFAT)
                 snprintf(text,sizeof(text),_("%s\nDrive %c:    exFAT\nCapacity: %s bytes\nAllocation unit: %s bytes\nLabel: %s"),_("Format complete."),
                          'A'+w->drive,amount,unit,w->format.long_label);

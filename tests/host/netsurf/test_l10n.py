@@ -92,7 +92,7 @@ class SupplementTests(unittest.TestCase):
                 catalog = gettext.GNUTranslations(stream)
         for english, italian in (("Back", "Indietro"), ("Reload", "Aggiorna"), ("Ready", "Pronto"),
                                  ("Set as &Wallpaper", "Imposta come &sfondo"), ("File Download", "Download del file"),
-                                 ("Download cancelled.", "Download annullato."),
+                                 ("Download canceled.", "Download annullato."),
                                  ("The server refused the connection.", "Il server ha rifiutato la connessione.")):
             self.assertEqual(catalog.gettext(english), italian)
         # The front end selects the resource language from the UI language.

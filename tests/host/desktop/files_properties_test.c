@@ -609,7 +609,7 @@ static void tint_readability_cases(void)
 static void compress_progress_cases(const char *frames)
 {
     /* The "Applying attributes..." window after OK: the object, the bar,
-     * Cancel at a step boundary ("Cancelling..." until the step in progress
+     * Cancel at a step boundary ("Canceling..." until the step in progress
      * ends), no error after Cancel, the file's mark telling its state. */
     int big=fake_file("/Documents/Big.bin",200,1); assert(big>=0);
     compression_steps=0; compressions=0; step_set(0);
@@ -625,7 +625,7 @@ static void compress_progress_cases(const char *frames)
     assert(du_dialog_id(&ui)==433 && ui.dialog.progress==500 && ui.dialog.progress_total==1000);
     dump(frames,"fx-ntfswrite-r4-progress");
     ui.dialog.focus=0; press(DU_KEY_ENTER);                       /* Cancel */
-    assert(du_dialog_id(&ui)==433 && strstr(ui.dialog.text,"Cancelling...") && ui.dialog.items[0].disabled);
+    assert(du_dialog_id(&ui)==433 && strstr(ui.dialog.text,"Canceling...") && ui.dialog.items[0].disabled);
     step_set(-1); compress_wait();
     assert(!du_dialog_id(&ui) && compression_steps==3 && !compressions);     /* stopped after the step in progress */
     assert(fake_nodes[big].meta.attributes & CIUKI_ATTR_COMPRESSED);         /* marked at the first step */

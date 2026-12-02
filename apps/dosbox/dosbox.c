@@ -218,7 +218,7 @@ static int autorun_step(uint32_t id, uint32_t generation, int focused, int promp
             if(now-startup_mismatch_at<DOSBOX_DIRECTORY_SETTLE_MS){autorun_wait_prompt=1;return 0;}
             fprintf(stderr,"dosbox: working directory not entered vm=%u generation=%u want=%s got=%s error=%d\n",
                     (unsigned)id,(unsigned)generation,startup.directory,error ? "-" : startup_guest_directory,error);
-            db_notice(&window,_("The DOS working directory could not be entered. Launch cancelled."));
+            db_notice(&window,_("The DOS working directory could not be entered. Launch canceled."));
             autorun_next=autorun_count;autorun_cancelled=1;return 0;
         }
     }
@@ -420,7 +420,7 @@ static int window_action(int action, uint32_t id, uint32_t generation, int fulls
     } else if (action==DB_ASK_ABORT) {
         /* The close box or Escape: the program is not started (Windows' prompt for optional parameters). */
         autorun_next=autorun_count; ask_aborted=1;
-        db_notice(&window,_("Launch cancelled."));
+        db_notice(&window,_("Launch canceled."));
     } else if (action==DB_OFFER_RUN) {
         if (!window.profile.suggest && db_save_profile(&window)) db_notice(&window,_("Cannot save properties."));
     } else if (action==DB_EXPORT_PIF) {
@@ -1453,7 +1453,7 @@ int main(int argc, char **argv)
                 if (pipe_mode || window.profile.close_on_exit) break;
             }
             failure = _("Program did not start");
-            snprintf(detail, sizeof(detail), "%s", _("The DOS working directory could not be entered. Launch cancelled."));
+            snprintf(detail, sizeof(detail), "%s", _("The DOS working directory could not be entered. Launch canceled."));
             result = 1;
             goto panel;
         }

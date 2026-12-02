@@ -18,7 +18,7 @@ msgid "Credits"
 msgstr "Riconoscimenti"
 
 #: apps/desktop/about_ui.inc
-msgid "Licences"
+msgid "Licenses"
 msgstr "Licenze"
 
 #: apps/desktop/about_ui.inc
@@ -70,7 +70,7 @@ msgid "&Copy"
 msgstr "&Copia"
 
 #: apps/desktop/about_ui.inc
-msgid "&Licence files..."
+msgid "&License files..."
 msgstr "File di &licenza..."
 
 #: apps/desktop/about_ui.inc
@@ -146,7 +146,7 @@ msgstr "%s di RAM, %s liberi"
 
 #: apps/desktop/about_ui.inc
 #, c-format
-msgid "%u x %u pixels, %u-bit colour"
+msgid "%u x %u pixels, %u-bit color"
 msgstr "%u x %u pixel, colore a %u bit"
 
 #: apps/desktop/about_ui.inc
@@ -168,7 +168,7 @@ msgid "Version"
 msgstr "Versione"
 
 #: apps/desktop/about_ui.inc
-msgid "Licence"
+msgid "License"
 msgstr "Licenza"
 
 #: apps/desktop/about_ui.inc
@@ -176,7 +176,7 @@ msgid "CiukiOS stands on the work of many projects. Thank you to everyone who bu
 msgstr "CiukiOS si basa sul lavoro di molti progetti. Grazie a tutti coloro che hanno creato il software elencato qui sotto."
 
 #: apps/desktop/about_ui.inc
-msgid "CiukiOS and its programs are free software. Each component below keeps its own licence; the full notices are in the licence files."
+msgid "CiukiOS and its programs are free software. Each component below keeps its own license; the full notices are in the license files."
 msgstr "CiukiOS e i suoi programmi sono software libero. Ogni componente qui sotto mantiene la propria licenza; le note complete si trovano nei file di licenza."
 
 #: apps/desktop/about_ui.inc
@@ -285,7 +285,7 @@ msgid "High Contrast"
 msgstr "Contrasto elevato"
 
 #: apps/desktop/access_desktop.c
-msgid "You pressed the left ALT, left SHIFT and PRINT SCREEN keys together. This is the keyboard shortcut for the High Contrast feature.\n\nHigh Contrast shows the screen in colours that are easier to read.\n\nDo you want to use High Contrast?"
+msgid "You pressed the left ALT, left SHIFT and PRINT SCREEN keys together. This is the keyboard shortcut for the High Contrast feature.\n\nHigh Contrast shows the screen in colors that are easier to read.\n\nDo you want to use High Contrast?"
 msgstr "Sono stati premuti insieme i tasti ALT sinistro, MAIUSC sinistro e STAMP. Questa è la scelta rapida da tastiera della funzione Contrasto elevato.\n\nContrasto elevato mostra lo schermo con colori più facili da leggere.\n\nAttivare Contrasto elevato?"
 
 #: apps/desktop/access_desktop.c
@@ -424,7 +424,7 @@ msgstr "Arresto in corso...\nChiusura dei programmi e delle macchine virtuali."
 
 #: apps/desktop/client.c
 #, c-format
-msgid "CiukiDOS restart could not be cancelled (error %d).\nRetry Cancel to clear the boot selection."
+msgid "CiukiDOS restart could not be canceled (error %d).\nRetry Cancel to clear the boot selection."
 msgstr "Impossibile annullare il riavvio in CiukiDOS (errore %d).\nFare di nuovo clic su Annulla per cancellare la scelta di avvio."
 
 #: apps/desktop/client.c
@@ -569,7 +569,7 @@ msgid "Restrictions"
 msgstr "Restrizioni"
 
 #: apps/desktop/client.c
-msgid "This operation has been cancelled due to restrictions in effect on this computer. Please contact your system administrator."
+msgid "This operation has been canceled due to restrictions in effect on this computer. Please contact your system administrator."
 msgstr "L'operazione è stata annullata a causa delle restrizioni in vigore su questo computer. Rivolgersi all'amministratore di sistema."
 
 #: apps/desktop/client.c
@@ -2426,20 +2426,20 @@ msgid "&No"
 msgstr "&No"
 
 #: apps/desktop/session_compose.c
-msgid "Log off cancelled"
+msgid "Log off canceled"
 msgstr "Disconnessione annullata"
 
 #: apps/desktop/session_compose.c
-msgid "Shut down cancelled"
+msgid "Shut down canceled"
 msgstr "Arresto annullato"
 
 #: apps/desktop/session_compose.c
-msgid "Restart cancelled"
+msgid "Restart canceled"
 msgstr "Riavvio annullato"
 
 #: apps/desktop/session_compose.c
 #, c-format
-msgid "%s cancelled the log off. Your programs are still running."
+msgid "%s canceled the log off. Your programs are still running."
 msgstr "%s ha annullato la disconnessione. I programmi sono ancora in esecuzione."
 
 #: apps/desktop/session_compose.c
@@ -2448,12 +2448,12 @@ msgstr "Un programma"
 
 #: apps/desktop/session_compose.c
 #, c-format
-msgid "%s cancelled the shutdown. Your programs are still running."
+msgid "%s canceled the shutdown. Your programs are still running."
 msgstr "%s ha annullato l'arresto. I programmi sono ancora in esecuzione."
 
 #: apps/desktop/session_compose.c
 #, c-format
-msgid "%s cancelled the restart. Your programs are still running."
+msgid "%s canceled the restart. Your programs are still running."
 msgstr "%s ha annullato il riavvio. I programmi sono ancora in esecuzione."
 
 #: apps/desktop/session_compose.c
@@ -3895,7 +3895,7 @@ msgid "The Control Panel is not installed."
 msgstr "Il Pannello di controllo non è installato."
 
 #: apps/desktop/shell.c
-msgid "Shortcut target search cancelled."
+msgid "Shortcut target search canceled."
 msgstr "Ricerca della destinazione del collegamento annullata."
 
 #: apps/desktop/shell.c
@@ -4200,7 +4200,7 @@ msgid "Window close"
 msgstr "Chiusura finestra"
 
 #: apps/desktop/sounds.c
-msgid "Minimise"
+msgid "Minimize"
 msgstr "Riduzione a icona"
 
 #: apps/desktop/sounds.c
@@ -4256,7 +4256,7 @@ msgid "Toolbar"
 msgstr "Barra degli strumenti"
 
 #: apps/desktop/theme.c
-msgid "Platinum greys with Ciuki's arcade stripes and a blue accent"
+msgid "Platinum grays with Ciuki's arcade stripes and a blue accent"
 msgstr "Grigi platino con le strisce arcade di Ciuki e un tocco di blu"
 
 #: apps/desktop/theme.c

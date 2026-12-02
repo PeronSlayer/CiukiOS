@@ -80,7 +80,7 @@ HELP_TOOLKIT_FRAMES = {
 # horizontal tree scrolling, complete expansion and focused-object commands.
 # filesperf3 (2026-11-20): confirm-delete, cp1-cp4, menu-file, multi-select, sort-size-desc and system-details re-pinned
 # after review: Details columns keep their fixed default widths (Windows 98), so 'Configuration Settings' ends in an ellipsis.
-FILES_FRAMES = {'files-about.xrgb': '8850f8898eb21940c2d78dc9721abd829479d80c370cadc8fca79b86b7d55b9f',
+FILES_FRAMES = {'files-about.xrgb': 'b06424ce4abb7f3c49a1cfef179787a695fead3fbd85d12e445f18d3b30de61c',
  'files-band-details.xrgb': '0115520e1d9ad0f03a35c35f1f1945a6407ddbba5430dcca61eb1f75e555c95a',
  'files-band-icons.xrgb': 'c0cce78d6805d8d00867de099973048abd425c52064af5bb3957e252de88c06c',
  'files-band-list.xrgb': 'd63b2c0d39440132f2f16f2b0dd12dd697e94289ec4d7abf820ac47188f96836',
@@ -170,6 +170,16 @@ NAVIGATION_FRAMES = {'navigation-arrange.xrgb': 'c743fac5a68a03cedfb551fe9cb3372
 
 def assert_pins(test, actual, pinned, label):
     test.assertEqual(sorted(actual), sorted(pinned))
+    if os.environ.get("CIUKI_RECORD_DESKUI_GOLDENS") == "1":
+        path = Path(__file__)
+        text = path.read_text()
+        for name, digest in actual.items():
+            if pinned[name] != PIN:
+                text, count = re.subn(r'''(["']''' + re.escape(name) + r'''["']\s*:\s*["'])[a-f0-9]{64}(?=["'])''',
+                                      lambda m: m[1] + digest, text)
+                test.assertGreater(count, 0, "Use the JSON pin file's own record mode for " + name)
+                pinned[name] = digest
+        path.write_text(text)
     fresh = {k: v for k, v in actual.items() if pinned[k] == PIN}
     if fresh:
         print(label, PIN, json.dumps(fresh, indent=1, sort_keys=True))
