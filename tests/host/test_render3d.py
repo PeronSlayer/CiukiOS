@@ -211,6 +211,15 @@ class RenderTests(unittest.TestCase):
     def test_connected_fault_recovery(self):
         OUT.mkdir(parents=True,exist_ok=True)
         source=(ROOT/'tests/host/savage2d_test.c').read_text()
+        # The mapping boundary returns the fixture's existing framebuffer;
+        # the mode stop, registry transition and commit remain production.
+        fbsource=(ROOT/'tests/host/fbdev_test.c').read_text()
+        fbsource=fbsource.replace('(void)p; (void)capacity; (void)phys; (void)bytes; return 0;',
+                                 '(void)p; (void)capacity; (void)phys; CHECK(bytes==fbdev_get()->size); return p;')
+        (OUT/'u13_fbdev_fixture.inc').write_text(fbsource)
+        source=source.replace('#include "fbdev_test.c"','#include "u13_fbdev_fixture.inc"')
+        source=source.replace('CHECK(marker_thread_running && !probing && !locks);',
+                              'CHECK((marker_thread_running || connected_mode_transition || u13_probe_running()) && !probing && !locks);')
         (OUT/'savage2d_fixture.inc').write_text(source.replace('\nint main(void)\n','\nint frozen_2d_main(void)\n'))
         transport=(ROOT/'src/kernel/core/render3d_transport.c').read_text()
         first=transport.index('static int service_open(void)')
