@@ -1,6 +1,9 @@
 /* File-backed Mode 1 optical devices. Research/contract:
  * docs/design/iso-image-mounting.md. SPDX-License-Identifier: GPL-2.0-only */
-#include <ciuki/security.h>
+#include <ciuki/security_storage.h>
+#include "../fs/network_provider.h"
+#pragma weak np_mapped_drive_mask
+#pragma weak np_with_mapped_drive_mask
 #include "isomount.h"
 #include <ciuki/media_events.h>
 #include <ciuki/vfs_hooks.h>
@@ -36,9 +39,10 @@ static int image_ready(struct blkdev *dev)
 
 bool optical_image_visible(struct vfs *v, unsigned d, const struct security_subject *subject)
 {
-    if (d>=26 || !v->image_session[d]) return true;
-    const struct ciuki_credential *c=security_subject_credential(subject);
-    return c && (c->uid==v->image_uid[d] || c->uid==CIUKI_UID_SYSTEM);
+    /* Drive presence is machine-wide; only the source open and eject carry
+     * the owner's authority. Keep this hook for existing namespace clients. */
+    (void)v; (void)d; (void)subject;
+    return true;
 }
 static int image_read(struct blkdev *dev, uint64_t lba, uint32_t n, void *out)
 {
@@ -75,13 +79,38 @@ static bool image_path_terminated(const char *path)
     for (unsigned i=0;i<CIUKI_MEDIA_IMAGE_PATH;i++) if (!path[i]) return true;
     return false;
 }
+struct image_publication {
+    struct storage *s;
+    struct optical_image *image;
+    const struct security_subject *subject;
+    unsigned drive;
+    uint32_t mapped;
+};
+/* Caller retains the candidate drive guard with namespace released. The
+ * router serializes mapping validation and this namespace publication. */
+static int image_publish_slot(void *arg,uint32_t mapped)
+{
+    struct image_publication *p=arg;
+    struct storage *s=p->s;
+    p->mapped=mapped;
+    if (mapped&(1u<<p->drive)) return -FS_EAGAIN;
+    vfs_lock(&s->vfs,0);
+    int e=s->images_stopping || s->stopped || !security_subject_live(p->subject) ? -FS_EACCES :
+        vfs_letter_taken(&s->vfs,p->drive) ? -FS_EAGAIN : 0;
+    if (!e) {
+        storage_reserve_slot_locked(s,p->drive,VFS_SLOT_OPTICAL);
+        p->image->drive=p->drive;
+        s->vfs.image_uid[p->drive]=p->image->uid;
+        s->vfs.image_session[p->drive]=p->image->session;
+    }
+    vfs_unlock(&s->vfs);
+    return e;
+}
 int optical_image_mount(struct storage *s, struct security_subject *subject, struct ciuki_media_image *r)
 {
     if (!s || !s->ready || s->stopped) return -FS_EINVAL;
-#ifndef FS_HOST
     /* A mount must have a session-rundown worker before it is accepted. */
     if (!s->optical_service_running) return -FS_EAGAIN;
-#endif
     const struct ciuki_credential *c=security_subject_credential(subject);
     if (!c || !c->session_id || !security_subject_live(subject)) return -FS_EACCES;
     if (!r || r->version!=CIUKI_MEDIA_IMAGE_VERSION || r->size!=sizeof(*r) ||
@@ -108,8 +137,17 @@ int optical_image_mount(struct storage *s, struct security_subject *subject, str
     m->read_error=0;
     m->next_check=0;
     memcpy(m->path,r->path,sizeof(m->path));
+    if (!strncmp(m->path,"/mnt/",5) && m->path[5] && m->path[6]=='/') {
+        char letter=m->path[5];
+        if (letter>='a' && letter<='z') letter-=32;
+        if (letter<'A' || letter>'Z') e=-FS_EINVAL;
+        else {
+            memmove(m->path+2,m->path+6,strlen(m->path+6)+1);
+            m->path[0]=letter; m->path[1]=':';
+        }
+    }
     struct security_subject *owner=0;
-    e=security_subject_session_copy(subject,&owner);
+    if (!e) e=security_subject_session_copy(subject,&owner);
     if (!e) e=vfs_table_init_subject(&s->vfs,&m->table,2,owner);
     if (owner) security_subject_put(owner);
     if (!e) {
@@ -144,33 +182,45 @@ int optical_image_mount(struct storage *s, struct security_subject *subject, str
         if (!e) m->dev=(struct blkdev){.read=image_read,.media_check=image_ready,.sector_size=2048,.capacity=size/2048u,
             .media_generation=generation,.logical=true,.ctx=m};
     }
-    if (!e) {
+    uint32_t mapped=0;
+    if (!e && s->vfs.network) {
+        if (!np_mapped_drive_mask || !np_with_mapped_drive_mask) e=-FS_EOPNOTSUPP;
+        else mapped=np_mapped_drive_mask(s->vfs.network);
+    }
+    while (!e) {
         vfs_lock(&s->vfs,0);
         unsigned drive=3;
-        while (drive<26 && vfs_letter_taken(&s->vfs,drive)) drive++;
+        while (drive<26 && (vfs_letter_taken(&s->vfs,drive) || (mapped&(1u<<drive)))) drive++;
         if (drive==26) e=-FS_ENOSPC;
         else if (s->images_stopping || s->stopped || !security_subject_live(subject)) e=-FS_EACCES;
-        else {
-            vfs_reserve_locked(&s->vfs,vfs_drive_mask(drive));
-            /* Reserve before unlocked descriptor I/O; other allocators
-             * cannot steal the chosen letter during the probe. */
-            storage_reserve_slot_locked(s,drive,VFS_SLOT_OPTICAL);
-            m->drive=drive;
-            s->vfs.image_uid[drive]=m->uid; s->vfs.image_session[drive]=m->session;
-            e=VFS_IO(&s->vfs,fs_ro_mount(&m->ro,&iso9660_ops,&s->cache,&m->dev,0,m->dev.capacity));
-            if (e && !m->read_error && e!=-FS_ENOMEM) e=-FS_EINVAL;
-            if (!e && (s->images_stopping || s->stopped || !security_subject_live(subject))) e=-FS_EACCES;
-            if (!e) {
-                e=vfs_attach_ro_locked(&s->vfs,drive,&m->ro);
-            }
-            if (e) {
-                if (m->ro.mounted) VFS_IO_VOID(&s->vfs,fs_ro_unmount(&m->ro));
-                s->vfs.slot_type[drive]=0;
-                s->vfs.image_uid[drive]=s->vfs.image_session[drive]=0;
-                media_notify_changed();
-            } else { m->live=true; image_answer(m,r); }
+        if (e) { vfs_unlock(&s->vfs); break; }
+        vfs_reserve_locked(&s->vfs,vfs_drive_mask(drive));
+        if (vfs_letter_taken(&s->vfs,drive)) { vfs_unlock(&s->vfs); continue; }
+        /* Retain the drive guard, but take router before namespace for the
+         * final mapping check and publication. Never expose a conflicting
+         * slot, even transiently, to mapped-path or Win32 drive queries. */
+        struct image_publication publication={s,m,subject,drive,mapped};
+        e=VFS_IO(&s->vfs,s->vfs.network ?
+            np_with_mapped_drive_mask(s->vfs.network,image_publish_slot,&publication) :
+            image_publish_slot(&publication,0));
+        mapped=publication.mapped;
+        if (e) {
+            vfs_unlock(&s->vfs);
+            if (e==-FS_EAGAIN) { e=0; continue; }
+            break;
         }
-        vfs_unlock(&s->vfs);
+        if (s->images_stopping || s->stopped || !security_subject_live(subject)) e=-FS_EACCES;
+        if (!e) e=VFS_IO(&s->vfs,fs_ro_mount(&m->ro,&iso9660_ops,&s->cache,&m->dev,0,m->dev.capacity));
+        if (e && !m->read_error && e!=-FS_ENOMEM && e!=-FS_EACCES) e=-FS_EINVAL;
+        if (!e && (s->images_stopping || s->stopped || !security_subject_live(subject))) e=-FS_EACCES;
+        if (!e) e=vfs_attach_ro_locked(&s->vfs,drive,&m->ro);
+        if (e) {
+            if (m->ro.mounted) VFS_IO_VOID(&s->vfs,fs_ro_unmount(&m->ro));
+            s->vfs.slot_type[drive]=0;
+            s->vfs.image_uid[drive]=s->vfs.image_session[drive]=0;
+            media_notify_changed();
+        } else { m->live=true; image_answer(m,r); }
+        vfs_unlock(&s->vfs); break;
     }
     if (e) source_close(m);
     vfs_lock(&s->vfs,0); m->busy=false; vfs_unlock(&s->vfs);
@@ -198,7 +248,8 @@ static int image_eject(struct storage *s, unsigned drive, uint32_t generation, b
         m=s->images[i]; break;
     }
     if (m) {
-        e=subject && (!security_subject_live(subject) || !optical_image_visible(&s->vfs,drive,subject)) ? -FS_EACCES :
+        const struct ciuki_credential *c=security_subject_credential(subject);
+        e=subject && (!c || !security_subject_live(subject) || (c->uid!=m->uid && !security_storage_admin(subject))) ? -FS_EACCES :
             m->busy ? -FS_EBUSY : generation && generation!=m->dev.media_generation ? -FS_EIO : 0;
         if (!e) {
             m->busy=true;

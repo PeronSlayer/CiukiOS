@@ -38,7 +38,7 @@ fi
 if [[ ${1:-} == --isomount ]]; then
     python3 -B "$root/tests/host/test_isomount.py"
     python3 -B "$root/tests/host/desktop/test_terminal.py" TerminalTests.test_disk_commands
-    python3 -B "$root/tests/host/desktop/test_autoplay.py"
+    # test_isomount also runs AutoPlay with the production media snapshots.
     exit 0
 fi
 if [[ ${1:-} == --stfiles ]]; then
@@ -1618,6 +1618,8 @@ bash "$root/tests/host/dos/run_batchpause.sh"
 bash "$root/tests/host/dos/run_dosproof_serial.sh"
 python3 -B "$root/tests/host/dos/dosproof.py"
 python3 -B -m unittest discover -s "$root/tests/host" -p test_dosproof.py
+# File-backed optical media: the same runtime suite as --isomount.
+python3 -B "$root/tests/host/test_isomount.py"
 # fx-kmod K1 (also alone with --kmod).
 bash "$root/scripts/test/host_kmod_tests.sh"
 

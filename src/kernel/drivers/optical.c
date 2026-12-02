@@ -2,6 +2,7 @@
  * SFF-8020i 10.6 / 10.8.26.1: docs/design/optical-drive-binding.md.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
+#include <ciuki/task.h>
 #include <ciuki/ata.h>
 #include <ciuki/storage.h>
 #include <ciuki/vfs_hooks.h>
@@ -188,7 +189,7 @@ int optical_eject_as(struct storage *s, unsigned drive, uint32_t generation, con
 }
 int optical_eject(struct storage *s,unsigned drive,uint32_t generation)
 { return optical_eject_as(s,drive,generation,0); }
-#ifndef FS_HOST
+#if !defined(FS_HOST) || defined(CIUKI_OPTICAL_HOST_LIFECYCLE)
 static void optical_task(void *arg)
 {
     struct storage *s = arg;
@@ -204,4 +205,5 @@ void optical_start_service(struct storage *s)
     if (t) { s->optical_service_running=true; task_start(t); }
     klog("[optical] bind stage=poller interval_ms=%u result=%d", OPTICAL_POLL_MS, t ? 0 : -FS_ENOMEM);
 }
+
 #endif

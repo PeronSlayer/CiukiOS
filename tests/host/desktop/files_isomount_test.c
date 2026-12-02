@@ -18,7 +18,7 @@ static int mounted;
 static int mount_image(const char *path,unsigned *drive)
 {
     assert(!pthread_equal(pthread_self(),window_thread));
-    assert(!strcmp(path,"/Documents/disc.ISO")); mounts++;
+    assert(!strcmp(path,"/mnt/e/disc.ISO")); mounts++;
     if (mount_error) return mount_error;
     if (fake_lookup("/mnt/d")<0) assert(fake_create("/mnt/d",FM_DIR)>=0);
     else fake_nodes[fake_lookup("/mnt/d")].live=1;
@@ -44,10 +44,12 @@ static unsigned row(const char *name)
 }
 int main(void)
 {
-    fake_image_tree(); assert(fake_file("/Documents/disc.ISO",42,0)>=0);
+    fake_image_tree();
+    if (fake_lookup("/mnt/e")<0) assert(fake_create("/mnt/e",FM_DIR)>=0);
+    assert(fake_file("/mnt/e/disc.ISO",42,0)>=0);
     window_thread=pthread_self();
     app.media_mount=mount_image; app.media_remove=remove_image; app.media_read=media; app.media_label=label;
-    du_init(&ui,pixels,760,520); assert(!files_setup(&app,&ui,&fake_vfs,"/Documents"));
+    du_init(&ui,pixels,760,520); assert(!files_setup(&app,&ui,&fake_vfs,"/mnt/e"));
     unsigned image_row=row("disc.ISO");
     struct du_event e={.type=DU_EV_CONTEXT,.id=107,.index=(int)image_row,.x=300,.y=200};
     files_event(&ui,&e,&app);
@@ -74,7 +76,7 @@ int main(void)
     assert(eject); du_popups_close(&ui);
     e=(struct du_event){.type=DU_EV_ACTIVATE,.id=eject}; files_event(&ui,&e,&app);
     assert(ejects==1 && !mounted);
-    assert(!files_navigate(&app,"/Documents")); image_row=row("disc.ISO");
+    assert(!files_navigate(&app,"/mnt/e")); image_row=row("disc.ISO");
     mount_error=-EINVAL;
     fm_select(&app.model,image_row,0);
     e=(struct du_event){.type=DU_EV_ACTIVATE,.id=action}; files_event(&ui,&e,&app);

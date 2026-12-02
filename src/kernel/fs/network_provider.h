@@ -214,6 +214,12 @@ int np_open(struct np_router *,struct np_identity,const char *,unsigned flags,st
 bool np_print_request(const char *path,unsigned flags);
 int np_open_directory(struct np_router *,struct np_identity,const char *,struct np_info *);
 int np_handle_list(struct np_router *,struct np_identity,int,np_emit,void *);
+/* All sessions, including disconnected remembered letters. Snapshot only;
+ * call without the VFS namespace lock (router -> namespace is map order). */
+uint32_t np_mapped_drive_mask(struct np_router *);
+/* No namespace held on entry. Callback runs with router locked and may take
+ * namespace to publish a local slot, but must not reserve drives or do I/O. */
+int np_with_mapped_drive_mask(struct np_router *,int (*)(void *,uint32_t),void *);
 uint32_t np_drive_mask(struct np_router *,struct np_identity);
 int np_lock_ex(struct np_router *,struct np_identity,int,uint64_t,uint64_t,bool,bool);
 int np_close(struct np_router *,struct np_identity,int);
