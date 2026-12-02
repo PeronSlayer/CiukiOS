@@ -8010,6 +8010,10 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
                     c->channel=anchor->channel; c->surface=adopt_surface(d,c,m->fds[0]); c->pixels=pixels; c->info=info;
                     c->hello=1; c->version=DESK_V3_VERSION; c->minor=anchor->minor; c->window=1; c->pid=anchor->pid;
                     c->launch_origin=anchor->launch_origin;
+                    /* Every V3 window has its own first-paint observation,
+                     * even after another window consumed launch feedback. */
+                    c->launched_ns=anchor->launched_ns ? anchor->launched_ns : client_clock(d);
+                    c->window_ns=client_clock(d);
                     memcpy(c->application_path,anchor->application_path,sizeof(c->application_path));
                     c->v3_peer=(unsigned)peer+1; c->v3_id=id; c->v3_generation=generation; c->v3_scale=p.scale;
                     c->web_slot=web_slot;
@@ -8148,6 +8152,7 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
             c->window_ns=anchor->window_ns; c->launch_feedback_remote=anchor->launch_feedback_remote;
             anchor->awaiting_frame=0; client_frame_ready(d,c);
         } else if (c->window) {
+            if(!c->damage_ns)c->damage_ns=client_clock(d);
             /* fx-areafix1: a v3 window's later frames count for AREATEST WINDOW too (before, only its
              * first did, so a Win32 program that kept repainting looked idle 700 ms after it opened). */
             client_damage_record(d,c,p.opcode==DESK_DAMAGE && client_caret_damage(d,c,p.x,p.y,p.width,p.height));

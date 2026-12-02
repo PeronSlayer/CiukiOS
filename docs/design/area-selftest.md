@@ -615,7 +615,7 @@ German layouts (as section 3's `files` kind assumes for type-ahead).
 
 | Check | Rows | What it does and proves |
 | --- | --- | --- |
-| `fm.rename_undo` | FM-12, FM-17 | F2 on `alpha.abc`, types `bravo.xyz`: the extension warning (`Rename`) appears, Yes renames; Ctrl+Z (Undo Rename, a move job) brings `alpha.abc` back |
+| `fm.rename_undo` | FM-12, FM-17 | F2 on `alpha.abc`, Ctrl+A selects the whole name, then types `bravo.xyz`: the extension warning (`Rename`) appears, Yes renames; Ctrl+Z (Undo Rename, a move job) brings `alpha.abc` back |
 | `fm.delete_undo` | FM-13, FM-17, CD-1 | Delete asks `Confirm File Delete` (a message box: an owned window of Files, record `[desktop] window ... owner=<id>`), Yes removes the file; Ctrl+Z restores it, which only a Recycle Bin delete allows; Shift+Delete asks again and removes it for good |
 | `fm.recycle_restore` | FM-23 | the file deleted to the bin is found in Go > Recycle Bin by its original name and the item's context menu (Application key) Restore puts it back in its original folder. Not File > Restore: in English the bin's File menu gave R&estore and &Empty Recycle Bin the same access key (E), so the key only highlighted (round 2: Empty Recycle &Bin, as Windows 98, and the access-key lint of `docs/design/localization.md`); the context-menu route is kept |
 | `fm.clipboard` | FM-14, FM-18, FM-21 | Ctrl+C / Ctrl+V into a folder holding a smaller `echo.txt`: `Confirm File Replace`, Yes replaces it (size 1000); Ctrl+X / Ctrl+V moves `foxtrot.txt`; Ctrl+A, Ctrl+C, paste into `tango` copies both |
@@ -970,8 +970,8 @@ The existing `ui` kind gains these private steps:
 | Step | Operation / positive observation |
 | --- | --- |
 | `state:sized-n/ne/e/se/s/sw/w/nw` | Requires `remember`; only the named edges move and the opposite edges stay fixed. A moved, minimized or maximized window cannot pass. |
-| `watch:help/files`, `adopt:help/files` | Snapshots existing window IDs before the real input; adopts only a new window with the exact catalogue executable path, waits for its rendered/settled frame and retains the original window for cleanup. Existing Help makes the F1 recipe skip before sending input. Watching Files requires a fixture scope. |
-| `use:<0..3>` | Switches between this check's retained windows; PID/window identity is checked, dialog/geometry/observation context resets. |
+| `watch:help/files/control`, `adopt:help/files/control` | Snapshots existing window IDs before the real input; adopts only a new window with the exact catalogue executable path, waits for its rendered/settled frame and retains the original window for cleanup. Existing Help makes the F1 recipe skip before sending input. Watching Files requires a fixture scope. Network tray activation adopts its new Control Panel window. |
+| `use:<0..3>` | Switches to one of this check's retained live windows, including after closing the current session; PID/window identity is checked, dialog/geometry/observation context resets. |
 | `allended` | Observes that all retained processes/windows ended, without requesting their termination. Used after Shift-close to prove the parent closed. |
 | `selected:<count>`, `marquee:all` | Reads Files' actual selection count; marquee drags from blank space to the list's opposite corner. It refuses lists above 32 items or without visible blank space. The recipes exercise Icons, List and Details. |
 | `modifiers:ctrl/shift/ctrl+shift/none` | Holds/releases ordinary desktop keys across a pointer gesture. Cleanup releases them, including after failure/cancellation. |

@@ -688,8 +688,14 @@ static void areatest_point_tests(void)
     app.loading=1; assert(files_areatest_selection(&app,name,sizeof(name),&x,&y)==-ENOENT); app.loading=0;
     widget(LIST)->active=app.model.count;
     assert(files_areatest_selection(&app,name,sizeof(name),&x,&y)==-ENOENT);
-    for(unsigned mode=0;mode<3;mode++) {
-        widget(LIST)->view=mode==0 ? DU_ICONS:mode==1 ? DU_LIST:DU_DETAILS;files_update(&app);
+    for(unsigned mode=0;mode<4;mode++) {
+        widget(LIST)->view=mode==0 ? DU_ICONS:mode==1 ? DU_LIST:mode==2 ? DU_SMALL:DU_DETAILS;files_update(&app);
+        for(unsigned item=0;item<app.model.count;item++) {
+            fm_select(&app.model,item,0);files_update(&app);
+            assert(!files_areatest_selection(&app,name,sizeof(name),&x,&y));
+            assert(!strcmp(name,app.model.entries[item].name));
+            assert(du_list_hit(widget(LIST),x,y)==(int)item);
+        }
         struct at_point_record p={0};assert(!files_areatest_view(&app,&p) && p.total==3);
         assert(p.list_w>12 && p.list_h>12 && p.last_bottom<p.list_y+p.list_h-4);
         click(p.list_x+p.list_w-3,p.list_y+p.list_h-3);

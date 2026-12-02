@@ -417,9 +417,26 @@ static int ui_points(struct app *a,struct at_point_record *p)
        strncmp(p->folder,ui.scratch,root) || (p->folder[root] && p->folder[root]!='/'))return -EPROTO;
     return 0;
 }
+static int ui_pointer_focus(struct app *a)
+{
+    /* A user brings the checked window forward before pointing at it.
+     * TARGET still refuses any point covered by another window. Never
+     * change focus mid-drag (that would cancel the operation under test). */
+    if(!ui.dragging) {
+        int focus=ui_focus(a);if(focus)return focus;
+        struct winstate state={0};
+        uint32_t target=ui.dialog ? ui.dialog:ui.o.window;
+        if(!window_state(a,target,&state) && state.over) {
+            int raised=switch_to(a,target);if(raised)return raised;
+            sleep_ms(a,150);
+        }
+    }
+    return 0;
+}
 static int ui_client_point(struct app *a,int x,int y,int *sx,int *sy)
 {
     if(x<0 || y<0 || x>8192 || y>8192)return -ERANGE;
+    int focus=ui_pointer_focus(a);if(focus)return focus;
     int e=at_call(a,DESK_AT_TARGET,ATP_CLIENT,ui.o.window,(unsigned)x|((unsigned)y<<16),2000);
     if(e || a->payload_n!=16)return e ? e:-EPROTO;
     *sx=(int32_t)desk_get32((const uint8_t *)a->payload);*sy=(int32_t)desk_get32((const uint8_t *)a->payload+4);
@@ -502,6 +519,9 @@ static int ui_pointer(struct app *a,const char *text)
 {
     struct at_pointer p;
     if(at_pointer_parse(text,&p)) return -EINVAL;
+    if(p.target<=ATP_NW || p.target==ATP_CLOSE || p.target==ATP_CLIENT || p.target==ATP_WIDGET) {
+        int focus=ui_pointer_focus(a);if(focus)return focus;
+    }
     if(p.target==ATP_LISTBOTTOM) {
         struct at_point_record record;int e=ui_points(a,&record);if(e)return e;
         if(record.list_w<8 || record.list_h<8)return -ERANGE;

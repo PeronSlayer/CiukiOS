@@ -30,6 +30,10 @@ RECORDS = {
 
 
 class CxW32Zip(unittest.TestCase):
+    def test_headless_desktop_command(self):
+        binary=build('stfiles_zip_command',[ROOT/'tests/host/areatest/zip_command_test.c'])
+        subprocess.run([str(binary)],check=True)
+
     def test_manifest_slice_verdicts(self):
         manifest = TOOL.parse_manifest(TOOL.MANIFEST.read_text())
         oracle = build('cxw32zip_model', [ROOT / 'tests/host/areatest/cxw32zip_model.c', ROOT / 'apps/areatest/model.c'])
@@ -107,7 +111,8 @@ class CxW32Zip(unittest.TestCase):
         out = ROOT / 'build/host/cxw32zip-target'
         out.mkdir(parents=True, exist_ok=True)
         for source in ('apps/areatest/areatest_main.c','apps/desktop/areatest_desk.c',
-                       'apps/desktop/win32_native.c','apps/files/files.c'):
+                       'apps/desktop/win32_native.c','apps/files/files.c','apps/files/app.c',
+                       'apps/libdeskui/commdlg.c'):
             result = subprocess.run([clang,*manifest['flags'],'-Werror','--sysroot='+str(sdk/'sysroot'),
                                      '-nostdinc','-isystem',str(sdk/'sysroot/include'),'-isystem',resource,
                                      '-I'+str(ROOT/'sdk/sysroot-overlay/include'),'-I'+str(ROOT/'src/kernel/include'),

@@ -1710,12 +1710,19 @@ static int labels_refresh(struct files_app *a, const struct files_scan *s)
             free(targets);
         }
     }
-    if (a->media_space && !(s->kind==SCAN_NAVIGATE && !a->model.history_count)) {   /* fx-explorerperf: after the first rows */
+    int first_listing=s->kind==SCAN_NAVIGATE && !a->model.history_count;
+    if (a->media_space) {
         uint32_t needed=0;
         if (fm_volumes_slots(&a->model.fs,a->model.drive_slots,mounted_letter,&needed)) needed=0;
         int drive=fm_volume(a->model.path); if (drive>='A' && drive<='Z') needed|=1u<<(drive-'A');
         for (unsigned d=0;d<26;d++) if (needed&(1u<<d)) {
             if (scan_cancelled(s)) break;
+            /* Mounted fixed and ISO-volume counters are cached in the
+             * kernel. Do not mount/probe an empty drive or a USB/floppy. */
+            int mounted_optical=a->media.type[d]==CIUKI_MEDIA_OPTICAL && (a->media.removable_mask&(1u<<d));
+            if (first_listing && (d<2 || ((a->media.removable_mask&(1u<<d)) && !mounted_optical) ||
+                a->media.type[d]==CIUKI_MEDIA_FLOPPY || a->media.type[d]==CIUKI_MEDIA_USB ||
+                (a->media.type[d]==CIUKI_MEDIA_OPTICAL && !mounted_optical) || a->remote_drives[d][0])) continue;
             if (a->volume_spaces[d].known==3 && media_unchanged_disc(a,(int)d,a->volume_spaces[d].generation)) continue;
             struct ciuki_media_space sp; struct files_space value={0};
             if (!a->media_space(d,&sp)) {
@@ -1726,6 +1733,14 @@ static int labels_refresh(struct files_app *a, const struct files_scan *s)
             }
             if (value.total!=a->volume_spaces[d].total || value.free!=a->volume_spaces[d].free || value.known!=a->volume_spaces[d].known) space=1;
             a->volume_spaces[d]=value;
+            if(first_listing && !s->target[0] && value.known) {
+                char root[8]="/";
+                if(d!=2)snprintf(root,sizeof(root),"/mnt/%c",'a'+d);
+                /* Mounted-drive AutoRun icons share the ordinary icon cache.
+                 * Resolve on this worker before Computer publishes rows;
+                 * no unmounted or writable removable drive is probed. */
+                (void)du_file_icon_warm(root,(int64_t)a->media.generation[d]+1,(1u<<0)|(1u<<2));
+            }
         }
     }
     int first=s->kind==SCAN_NAVIGATE && !a->model.history_count && a->volume_label;
@@ -3782,9 +3797,8 @@ static void *scan_run(void *arg)
                         s->kind = SCAN_NAVIGATE; strcpy(s->target, FM_COMPUTER);
                     }
                 }
-                /* fx-explorerperf: the first listing of a window publishes its rows before the slow drive
-                 * details (free space: SHCOLSTATE_SLOW, "will be slow to compute. Perform on a background
-                 * thread", Microsoft Learn); the media scan that follows the rows at once fills them. */
+                /* Fixed-volume details are included now. The follow-up scan
+                 * fills removable details without delaying the first rows. */
                 s->details_deferred = s->kind == SCAN_NAVIGATE && !a->model.history_count && a->media_space;
                 uint64_t labels_t0 = mono_ns();
                 if (!scan_cancelled(s)) { int details = labels_refresh(a, s); s->labels_changed = details & 1; s->space_changed = (details & 2) != 0; }
@@ -8615,8 +8629,16 @@ int files_areatest_selection(struct files_app *a,char *name,size_t cap,int *x,in
 {
     const struct du_widget *w=W(a,W_LIST);
     if(a->loading || !w || w->active>=a->model.count || !a->model.entries[w->active].selected) return -ENOENT;
-    struct du_rect r=du_list_row(w,w->active);
+    /* A cell includes unused whitespace in List/Small Icons and below a
+     * large icon. Use the actual label and verify the same hit test used
+     * by user input, including clipping at the viewport edges. */
+    struct du_rect r=du_list_label(w,w->active), body=du_list_body(w);
+    if(r.x<body.x){r.w-=body.x-r.x;r.x=body.x;}
+    if(r.y<body.y){r.h-=body.y-r.y;r.y=body.y;}
+    if(r.x+r.w>body.x+body.w)r.w=body.x+body.w-r.x;
+    if(r.y+r.h>body.y+body.h)r.h=body.y+body.h-r.y;
     if(r.w<=0 || r.h<=0) return -ENOENT;
+    if(du_list_hit(w,r.x+r.w/2,r.y+r.h/2)!=(int)w->active)return -ENOENT;
     const char *n=a->model.entries[w->active].name;
     if(strlen(n)>=cap) return -ENAMETOOLONG;
     strcpy(name,n);*x=r.x+r.w/2;*y=r.y+r.h/2;

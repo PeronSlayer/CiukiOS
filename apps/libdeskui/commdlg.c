@@ -1644,7 +1644,7 @@ int du_folder_dialog(struct du_ui *u, int id, const struct du_folder_options *o)
         for (unsigned i = 0; i < s->count; i++) {
             char base[DU_TEXT_MAX]; if (node_path(s, (int)i, base, sizeof(base))) continue;
             size_t n = strlen(base);
-            if (n >= best && !strncmp(o->initial, base, n) && (n == 1 || !o->initial[n] || o->initial[n] == '/')) { at = (int)i; best = n; }
+            if (n >= best && ci_prefix(o->initial, base) && (n == 1 || !o->initial[n] || o->initial[n] == '/')) { at = (int)i; best = n; }
         }
         if (best) {
             const char *rest = o->initial + best;
@@ -1654,7 +1654,7 @@ int du_folder_dialog(struct du_ui *u, int id, const struct du_folder_options *o)
                 const char *end = rest; while (*end && *end != '/') end++;
                 size_t n = (size_t)(end - rest); if (n >= DU_FILE_NAME) break;
                 folder_load(u, at); int hit = -1;
-                for (unsigned i = 1; i < s->count; i++) if (s->nodes[i].parent == at && strlen(s->nodes[i].name) == n && !strncmp(s->nodes[i].name, rest, n)) { hit = (int)i; break; }
+                for (unsigned i = 1; i < s->count; i++) if (s->nodes[i].parent == at && strlen(s->nodes[i].name) == n && ci_prefix(rest,s->nodes[i].name)) { hit = (int)i; break; }
                 if (hit < 0) break;
                 s->nodes[at].expanded = 1; at = hit; rest = end;
             }
