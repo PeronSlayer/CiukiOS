@@ -7489,5 +7489,14 @@ struct ciuki_socket_timeval {
     int32_t microseconds;
     uint32_t zero;
 };
+/* Authenticated accepted native desktop client identity. W32_SVC_NATIVE_IDENTITY
+ * takes the accepted client PID in pid, this output address in endpoint.
+ * Only the owning session desktop may query its retained accepted link. */
+struct ciuki_w32_native_identity {
+    uint32_t pid;
+    uint32_t endpoint;
+    char path[260];
+};
+
 #pragma pack(pop)
 #endif /* CIUKI_ABI_H */

@@ -25,6 +25,7 @@ struct re_windows {
     _Alignas(4) uint8_t output[W32R_MAX];
     struct w32r_reply *reply;
     unsigned touched;
+    int input_format,output_format;
     char path[W32R_PATH];
     struct du_item *rows;
     unsigned count;
@@ -94,8 +95,30 @@ static int delete_branch(struct re_windows *w,const char *key,unsigned depth)
     w->touched|=1u<<(root-0x80000000u);
     return e?e:rpc(w,W32R_DELETE_KEY,root,path,NULL,0,0,0,NULL,0);
 }
-/* The interchange parser emits REG_SZ as UTF-8. Broker value bytes are
- * UTF-16LE; other types (including hex(2)/hex(7)) already contain wire bytes. */
+/* The interchange parser emits SZ as UTF-8, but preserves raw hex bytes.
+ * REGEDIT4 hex(2)/hex(7) are counted Windows-1252; version 5 uses UTF-16LE.
+ * Counted conversion preserves every embedded and trailing multi-string NUL. */
+static uint8_t *hex_string(const uint8_t *in,size_t *bytes,int to_unicode)
+{
+    size_t n=*bytes;
+    if(!to_unicode && (n&1)){errno=EINVAL;return NULL;}
+    uint8_t *out=malloc((to_unicode?n*2:n/2)+1);if(!out)return NULL;
+    size_t at=0;
+    for(size_t i=0;i<n;i+=to_unicode?1:2) {
+        unsigned c=to_unicode?in[i]:le16(in+i);
+        if(to_unicode) {
+            if(c>=0x80&&c<0xa0)c=cp1252[c-0x80];
+            out[at++]=(uint8_t)c;out[at++]=(uint8_t)(c>>8);
+        } else {
+            uint8_t a='?';
+            if(c<0x80||(c>=0xa0&&c<=0xff))a=(uint8_t)c;
+            else for(unsigned k=0;k<32;k++)if(c==cp1252[k]){a=(uint8_t)(k+0x80);break;}
+            if(c>=0xd800&&c<=0xdbff&&i+3<n&&le16(in+i+2)>=0xdc00&&le16(in+i+2)<=0xdfff)i+=2;
+            out[at++]=a;
+        }
+    }
+    *bytes=at;return out;
+}
 static uint8_t *utf16(const char *s,size_t *bytes)
 {
     size_t cap=strlen(s)*2+2,at=0;uint8_t *out=malloc(cap);
@@ -112,7 +135,11 @@ static uint8_t *utf16(const char *s,size_t *bytes)
 }
 static int validate_event(void *ctx,const struct winreg_event *e)
 {
-    (void)ctx;uint32_t root;const char *path;
+    struct re_windows *w=ctx;uint32_t root;const char *path;
+    if(e->op==WINREG_VALUE&&(e->type==WR_TYPE_EXPAND_SZ||e->type==WR_TYPE_MULTI_SZ) &&
+       ((w->input_format==4 && e->size>W32R_DATA/2) || (w->input_format==5 && (e->size&1)))) {
+        errno=EINVAL;return -1;
+    }
     if(split_key(e->key,&root,&path)||strlen(e->key)>=W32R_PATH||
        (e->name&&strlen(e->name)>=W32R_NAME)||e->size>W32R_DATA||
        (e->op==WINREG_DELETE_KEY&&!*path)){errno=EINVAL;return -1;}
@@ -126,8 +153,10 @@ static int import_event(void *ctx,const struct winreg_event *e)
     if(open_key(w,e->key,e->op==WINREG_DELETE_VALUE?2:1,&h))return e->op==WINREG_DELETE_VALUE&&errno==ENOENT?0:-1;
     int r=0;
     if(e->op==WINREG_VALUE) {
-        size_t bytes=e->size;uint8_t *converted=e->type==WR_TYPE_SZ?utf16(e->data,&bytes):NULL;
-        r=e->type==WR_TYPE_SZ&&!converted?-1:rpc(w,W32R_SET,h,NULL,e->name,0,0,e->type,converted?converted:e->data,bytes);
+        size_t bytes=e->size;
+        int ansi_hex=w->input_format==4&&(e->type==WR_TYPE_EXPAND_SZ||e->type==WR_TYPE_MULTI_SZ);
+        uint8_t *converted=e->type==WR_TYPE_SZ?utf16(e->data,&bytes):ansi_hex?hex_string(e->data,&bytes,1):NULL;
+        r=(e->type==WR_TYPE_SZ||ansi_hex)&&!converted?-1:rpc(w,W32R_SET,h,NULL,e->name,0,0,e->type,converted?converted:e->data,bytes);
         free(converted);
     } else if(e->op==WINREG_DELETE_VALUE) {
         r=rpc(w,W32R_DELETE_VALUE,h,NULL,e->name,0,0,0,NULL,0);if(r&&errno==ENOENT)r=0;
@@ -141,7 +170,10 @@ static int import_file(struct re_windows *w,const char *path)
     size_t n=fread(b,1,WINREG_FILE_MAX+1,f);int bad=ferror(f);fclose(f);
     int e;
     if(bad||n>WINREG_FILE_MAX){errno=bad?EIO:E2BIG;e=-1;}
-    else e=winreg_text_parse(b,n,validate_event,NULL)||winreg_text_parse(b,n,import_event,w)?-1:0;
+    else {
+        w->input_format=winreg_text_kind(b,n);
+        e=winreg_text_parse(b,n,validate_event,w)||winreg_text_parse(b,n,import_event,w)?-1:0;
+    }
     free(b);return e;
 }
 struct walk {struct re_windows *w;const char *key;unsigned depth;};
@@ -161,7 +193,13 @@ static int export_walk(void *ctx,winreg_emit emit,void *out)
             .data=w->output+sizeof(*w->reply)+w->reply->name_bytes+1,.size=w->reply->data_bytes};
         char *str=event.type==WR_TYPE_SZ?winreg_utf16_to_utf8(event.data,event.size):NULL;
         if(event.type==WR_TYPE_SZ){if(!str){r=-1;break;}event.data=str;event.size=strlen(str)+1;}
-        r=emit(out,&event);free(str);
+        uint8_t *ansi=NULL;
+        if(w->output_format==4&&(event.type==WR_TYPE_EXPAND_SZ||event.type==WR_TYPE_MULTI_SZ)) {
+            ansi=hex_string(event.data,&event.size,0);
+            if(!ansi){free(str);r=-1;break;}
+            event.data=ansi;
+        }
+        r=emit(out,&event);free(ansi);free(str);
     }
     for(unsigned i=0;!r;i++) {
         if(rpc(w,W32R_ENUM_KEY,h,NULL,NULL,0,i,0,NULL,0)){if(errno!=ENOENT)r=-1;break;}
@@ -181,6 +219,7 @@ static int export_all(void *ctx,winreg_emit emit,void *out)
 }
 static int export_file(struct re_windows *w,const char *path,const char *key)
 {
+    w->output_format=4;
     struct walk walk={w,key,0};size_t n=0;
     uint8_t *b=winreg_text_write(4,key?export_walk:export_all,key?(void *)&walk:w,&n);if(!b)return -1;
     FILE *f=fopen(path,"wb");int r=-1;

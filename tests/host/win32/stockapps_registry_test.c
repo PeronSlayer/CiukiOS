@@ -23,6 +23,26 @@ void w32_registry_forget(uint32_t key){(void)key;}
 extern int32_t RegOpenKeyA(uint32_t,const char *,uint32_t *);
 extern int32_t RegQueryValueExA(uint32_t,const char *,void *,uint32_t *,void *,uint32_t *);
 extern int32_t RegCloseKey(uint32_t);
+extern int32_t RegQueryValueExW(uint32_t,const uint16_t *,void *,uint32_t *,void *,uint32_t *);
+static void string_value(const char *name,uint32_t expected_type,const uint8_t *ansi,size_t bytes,const uint8_t *wide,size_t wide_bytes)
+{
+    uint32_t h,type=0,n=128;uint8_t data[128];uint16_t wname[20];
+    for(size_t k=0;k<=strlen(name);k++)wname[k]=(uint8_t)name[k];
+    assert(!RegOpenKeyA(0x80000001,"Software\\StockApps",&h));
+    assert(!RegQueryValueExA(h,name,NULL,&type,data,&n)&&type==expected_type&&n==bytes&&!memcmp(data,ansi,bytes));
+    n=sizeof(data);type=0;
+    assert(!RegQueryValueExW(h,wname,NULL,&type,data,&n)&&type==expected_type&&n==wide_bytes&&!memcmp(data,wide,wide_bytes));
+    assert(!RegCloseKey(h));
+}
+static void typed_strings(void)
+{
+    const uint8_t expand[]={'%',0,'P',0,'A',0,'T',0,'H',0,'%',0,0,0};
+    const uint8_t multi[]={'A',0,0,0,0xac,0x20,0,0,0,0};
+    string_value("E4",2,(const uint8_t *)"%PATH%",7,expand,sizeof(expand));
+    string_value("M4",7,(const uint8_t *)"A\0\x80\0",5,multi,sizeof(multi));
+    string_value("E5",2,(const uint8_t *)"%PATH%",7,expand,sizeof(expand));
+    string_value("M5",7,(const uint8_t *)"A\0\x80\0",5,multi,sizeof(multi));
+}
 static int command(int argc,char **argv)
 { struct re_cmd c;assert(!re_cmd_parse(argc,argv,&c)&&c.windows_mode);return re_cmd_run(&c,NULL); }
 static int query(uint32_t root_key,const char *name,char *value)
@@ -58,6 +78,16 @@ int main(int argc,char **argv)
         uint8_t bytes[4];n=sizeof(bytes);assert(!RegQueryValueExA(h,"Bytes",NULL,&type,bytes,&n)&&type==3&&n==3&&bytes[0]==1&&bytes[1]==0&&bytes[2]==0xfe);
         assert(!RegCloseKey(h));
     }
+    put("/install.reg","REGEDIT4\n[HKEY_CURRENT_USER\\Software\\StockApps]\n"
+        "\"E4\"=hex(2):25,50,41,54,48,25,00\n\"M4\"=hex(7):41,00,80,00,00\n");
+    assert(!command(4,import));
+    /* Actual version-5 UTF-16LE file, independently authored hex bytes. */
+    const char *v5="Windows Registry Editor Version 5.00\r\n[HKEY_CURRENT_USER\\Software\\StockApps]\r\n"
+        "\"E5\"=hex(2):25,00,50,00,41,00,54,00,48,00,25,00,00,00\r\n"
+        "\"M5\"=hex(7):41,00,00,00,ac,20,00,00,00,00\r\n";
+    FILE *f=fopen(input,"wb");assert(f);fputc(0xff,f);fputc(0xfe,f);
+    for(const char *c=v5;*c;c++){fputc(*c,f);fputc(0,f);}assert(!fclose(f));
+    assert(!command(4,import));typed_strings();
     /* A second authenticated user sees machine values and its own HKCU. */
     reg_remote_close(&api);client=STANDARD;
     assert(query(0x80000001,"User",value)==2);
@@ -72,9 +102,16 @@ int main(int argc,char **argv)
     char *export[]={"regedit","--windows","/s","/e",output,"HKEY_CURRENT_USER\\Software\\StockApps"};
     assert(!command(6,export));
     char *text=get("/export.reg");assert(text&&strstr(text,"HKEY_CURRENT_USER\\Software\\StockApps")&&strstr(text,"first")&&strstr(text,"12345678")&&strstr(text,"01,00,fe")&&strstr(text,"nested"));
+    /* Check export against independently authored REGEDIT4 bytes, rather
+     * than trusting a round trip through the same importer. */
+    assert(!strncmp(text,"REGEDIT4\r\n",10));
+    assert(strstr(text,"\"E4\"=hex(2):25,50,41,54,48,25,00\r\n"));
+    assert(strstr(text,"\"E5\"=hex(2):25,50,41,54,48,25,00\r\n"));
+    assert(strstr(text,"\"M4\"=hex(7):41,00,80,00,00\r\n"));
+    assert(strstr(text,"\"M5\"=hex(7):41,00,80,00,00\r\n"));
     char *remove[]={"regedit","--windows","/s","/d","HKEY_CURRENT_USER\\Software\\StockApps"};
     assert(!command(5,remove));assert(query(0x80000001,"User",value)==2);
-    import[3]=output;assert(!command(4,import));assert(!query(0x80000001,"User",value)&&!strcmp(value,"first"));
+    import[3]=output;assert(!command(4,import));assert(!query(0x80000001,"User",value)&&!strcmp(value,"first"));typed_strings();
     put("/install.reg","REGEDIT4\n[HKEY_CURRENT_USER\\Software\\StockApps]\n\"User\"=-\n");import[3]=input;
     assert(!command(4,import));assert(query(0x80000001,"User",value)==2);
     reg_remote_close(&api);client=STANDARD;assert(!query(0x80000001,"User",value)&&!strcmp(value,"second"));

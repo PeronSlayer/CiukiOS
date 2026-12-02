@@ -1391,10 +1391,13 @@ void desk_w32_poll(struct desktop *d)
     for(unsigned k=0;accept_now && !__atomic_load_n(&autoplay_inflight,__ATOMIC_ACQUIRE) && k<DESK_CLIENTS;k++){
         if(service(3,1,&a) || !a.result)break;
         accepted++;
-        int i=desk_add_client(d,(int)a.endpoint);
+        struct ciuki_w32_native_identity identity={0};
+        struct w32r_service query={.version=1,.size=sizeof(query),.operation=0x200,
+            .action=W32_SVC_NATIVE_IDENTITY,.service=1,.pid=a.pid,.endpoint=(uint32_t)(uintptr_t)&identity};
+        int native=!desk_w32_record(&query,sizeof(query)) && !query.error && query.result;
+        int i=desk_w32_accept_client(d,a.pid,(int)a.endpoint,native?&identity:NULL);
         if(i<0)close((int)a.endpoint);else {
             struct desk_client *c=&d->clients[i];
-            c->pid=a.pid; c->awaiting_frame=1; c->launch_feedback_remote=1; c->w32_client=1;
             c->launch_origin=launch_pid_origin(d,a.pid);
             c->launch_origin_pending=!!launch_pid_origin(d,0);
             c->launched_ns=now;

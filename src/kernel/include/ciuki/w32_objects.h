@@ -28,6 +28,7 @@ struct w32_handle_entry {
 };
 struct w32_process {
     bool desktop_ready;
+    char native_image[260]; /* resolved executable, assigned before publication */
     struct w32_process *next;
     struct process *owner;
     struct w32_handle_entry *chunks[64];

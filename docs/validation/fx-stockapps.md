@@ -37,7 +37,8 @@ to native paths. Document launchers replace the image token and preserve
 the tail, using explicit CreateProcessA of the corresponding `/Programs`
 executable. The integrated review below adds the missing authenticated
 desktop connection and translates application-specific argument grammars.
-No shell is interposed and no public ABI changes are required.
+No shell is interposed. The second-review identity query below adds a bounded
+record and service action without changing the existing ACCEPT layout.
 
 `config/stockapps.json` records every supported Windows path, native target,
 existing system icon and optional native tool selector. Dr. Watson is omitted:
@@ -150,3 +151,69 @@ The unchanged mandatory LeakSanitizer ScanDisk run reached both functional
 PASS markers and then failed because LeakSanitizer cannot use ptrace in the
 sandbox. Its leak-enabled runner was preserved; exact outside-sandbox leak
 and H1 commands are in the report. No guest or hardware acceptance is claimed.
+
+
+## Second-review corrections
+
+Primary-source research: [Wine regedit, prepare_hex_string_data and export_hex_data](https://raw.githubusercontent.com/wine-mirror/wine/master/programs/regedit/regproc.c)
+uses counted ANSI/Unicode conversion for expandable and multi-string hex data;
+embedded NULs are part of the value. Preserve version-5 UTF-16 wire bytes and
+convert REGEDIT4 bytes at the Windows editor boundary, including export.
+[Wine 10.0 CONTROL](https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/programs/control/control.c)
+compares DATE/TIME as a whole alias before CPL dispatch. Match all aliases
+before basename extraction. Explorer conversion must follow the existing
+`du_native_path` drive-root normalization, implemented without CRT imports in
+the PE launcher, before Files sees the mount prefix.
+[Microsoft CreateProcessA](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-createprocessa)
+places the child in its caller's security context; a display title does not
+identify the executable. CiukiOS binds native desktop permissions from the
+kernel's resolved executable path on an authenticated accepted session link,
+using the same catalog binding as desktop launches. An additive identity
+query leaves the existing ACCEPT wire layout intact and fails closed for
+unidentified clients. The kernel captures the path before publication.
+
+
+The second-review identity record is `ciuki_w32_native_identity` (268 bytes:
+PID, accepted server endpoint, 260-byte executable path). Service action 12,
+`W32_SVC_NATIVE_IDENTITY`, is restricted to the owning session desktop and a
+live accepted link; it does not change ACCEPT's 40-byte record. Literal
+size/offset and constant assertions are in the ABI oracle. Path capture does
+not allocate Win32 state for unrelated native launches. Both desktop launches
+and accepted catalog clients share `desk_bind_application`; self-test claims
+remain on the desktop's own launch path.
+
+The handshake regression queries the kernel's identity for WordPad, Control,
+Files, Tasks, Mixer and System Monitor. It runs production display, mixer,
+window-list, shell-open and Folder Options handlers over the real channels.
+It checks cross-application refusals, rejects unaccepted/foreign/ended peer
+queries, and denies catalog permissions to `/tmp/control` despite a
+misleading title. Presentation remains a host stub and is not Savage or
+hardware evidence.
+
+The REGEDIT regression now independently authors REGEDIT4 and UTF-16LE BOM
+version-5 type 2/7 records, queries their type, bytes and lengths through
+production A and W APIs, and checks exported REGEDIT4 hex bytes against
+independent literals, including a non-ASCII multi-string and embedded NULs.
+All CONTROL table aliases run through native panel lookup in both letter
+cases. Explorer's dot, parent, repeated-separator and selection cases run
+through conversion, `files_parse` and `fm_canonical`, with D: rooted at
+`/mnt/d` throughout. Exact final host results and outside-sandbox commands
+are in `build/codex/u13stockapps-report.md`.
+
+
+Second-review final host evidence: stockapps 14 tests (12 passed, 2 H1 skips);
+ABI 5,243 layout checks plus 128 devctl commands and 131 opcodes; all 12
+kernel-core/service tests; Files 81 tests (1 i386 skip); all 11 animation
+checks; all 5 compositor/window-open/startup checks; and all four changed
+native units compiled as i686 objects with the installed SDK flags and
+`-Werror`. API reference generation and freshness checks passed. Files still
+emits nonfatal timing GAP markers for My Computer and 4,000-row cases.
+The affected UI batch passes 10 tests but its native desktop model fails an
+AutoPlay selection assertion at `tests/host/desktop/desktop_test.c:1020`.
+Substituting HEAD's `client.c` reproduces the same assertion; AutoPlay code
+and tests were not changed by this correction. This separate integration
+failure remains with the lead. The unchanged ScanDisk-worker and RPC
+transport harnesses reach functional PASS markers, then their explicitly
+enabled LeakSanitizer fails under sandbox ptrace/seccomp restrictions.
+Leak-enabled, H1/i386, canonical-image and runtime checks remain lead work;
+no full-green UI, leak or hardware result is claimed here.

@@ -83,7 +83,7 @@ class StockAppsTests(unittest.TestCase):
         cases = {
             1: [('', ''), ('desk.cpl', ' --panel=display'), ('DESKTOP', ' --panel=display'),
                 ('"C:\\WINDOWS\\SYSTEM\\desk.cpl"', ' --panel=display'),
-                ('timedate.cpl', ' --panel=datetime'), ('main.cpl', ' --panel=mouse')],
+                ('timedate.cpl', ' --panel=datetime'), ('date/time', ' --panel=datetime'), ('DATE/TIME', ' --panel=datetime'), ('main.cpl', ' --panel=mouse')],
             2: [('', ''), ('/e,C:\\WINDOWS', ' --explore "/WINDOWS"'),
                 ('/n,C:\\WINDOWS', ' --open "/WINDOWS"'),
                 ('/select,C:\\WINDOWS\\CALC.EXE', ' "--select=/WINDOWS/CALC.EXE"'),

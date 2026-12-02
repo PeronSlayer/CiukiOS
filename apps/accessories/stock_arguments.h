@@ -73,7 +73,25 @@ static const char *stock_native(const char *s)
         stock_path[at++]='/';s+=2;
         while(*s=='/'||*s=='\\')s++;
     } else if(s[0]!='/' || s[1]=='/') return 0;
-    while(*s){if(at+1>=sizeof(stock_path))return 0;stock_path[at++]=*s=='\\'?'/':*s;s++;}
+    /* Clamp parent components at this drive's root, as du_native_path does.
+     * This launcher has no CRT, so keep the bounded byte operations local. */
+    unsigned root=at;
+    if(!root){stock_path[at++]='/';root=at;}
+    while(*s) {
+        while(*s=='/'||*s=='\\')s++;
+        const char *part=s;
+        while(*s&&*s!='/'&&*s!='\\')s++;
+        unsigned n=(unsigned)(s-part);
+        if(!n||(n==1&&part[0]=='.'))continue;
+        if(n==2&&part[0]=='.'&&part[1]=='.') {
+            while(at>root&&stock_path[at-1]!='/')at--;
+            if(at>root)at--;
+            continue;
+        }
+        if(at>root){if(at+1>=sizeof(stock_path))return 0;stock_path[at++]='/';}
+        if(n>=sizeof(stock_path)-at)return 0;
+        while(n--)stock_path[at++]=*part++;
+    }
     stock_path[at]=0;
     return stock_path;
 }
@@ -100,6 +118,9 @@ static unsigned stock_arguments(unsigned *at,const char *tail)
             {"access.cpl","access"},{"netcpl.cpl","network"},{"telephon.cpl","telephony"}
         };
         const char *name=stock_argv[0];
+        /* Alias names can contain '/', notably DATE/TIME. */
+        for(unsigned i=0;i<sizeof(panels)/sizeof(*panels);i++)if(stock_equal(name,panels[i].name))
+            return append(at," --panel=")&&append(at,panels[i].panel)?0:206;
         /* An absolute CPL path still selects its basename. */
         for(const char *p=name;*p;p++)if(*p=='/'||*p=='\\')name=p+1;
         for(unsigned i=0;i<sizeof(panels)/sizeof(*panels);i++)if(stock_equal(name,panels[i].name))

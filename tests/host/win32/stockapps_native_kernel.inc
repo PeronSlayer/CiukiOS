@@ -29,7 +29,7 @@ int stock_kernel_surface(void)
 { return surface_create(stock_child,100,80,CIUKI_SURFACE_XRGB8888); }
 void stock_kernel_close(int server,int fd)
 { CHECK(!desktop_close(server?wk_desktop:stock_child,fd)); }
-extern void stockapps_desktop_handshake(uint32_t pid,int fd) __attribute__((weak));
+extern void stockapps_desktop_handshake(uint32_t pid,int fd,const struct ciuki_w32_native_identity *) __attribute__((weak));
 static void test_stock_native_desktop(void)
 {
     wk_setup();
@@ -54,7 +54,13 @@ static void test_stock_native_desktop(void)
     stock_client_buffer=(uint32_t)ua_mmap(stock_child->memory,&map);
     stock_server_buffer=(uint32_t)ua_mmap(wk_desktop->memory,&map);
     CHECK((int32_t)stock_client_buffer>0&&(int32_t)stock_server_buffer>0);
-    if(stockapps_desktop_handshake)stockapps_desktop_handshake(a.pid,stock_server_fd);
+    struct ciuki_w32_service_args query=wk_service(wk_dt,W32_SVC_NATIVE_IDENTITY,W32_SERVICE_DESKTOP,a.pid,stock_server_buffer);
+    CHECK(!query.error&&query.result);
+    struct ciuki_w32_native_identity identity;
+    CHECK(!ua_read(wk_desktop->memory,&identity,stock_server_buffer,sizeof(identity)));
+    CHECK(identity.pid==a.pid&&identity.endpoint==(uint32_t)stock_server_fd&&!strcmp(identity.path,image));
+    CHECK(wk_service(wk_at,W32_SVC_NATIVE_IDENTITY,W32_SERVICE_DESKTOP,a.pid,address).error==5);
+    if(stockapps_desktop_handshake)stockapps_desktop_handshake(a.pid,stock_server_fd,&identity);
     else {
         struct ciuki_message m={.length=4,.data={1,1,0,0}};
         CHECK(!stock_kernel_message(1,&m)&&m.sender_pid==a.pid);
@@ -79,6 +85,29 @@ static void test_stock_native_desktop(void)
     CHECK(stock_child->w32->endpoint[0]==4 && w32_accounts.endpoints==endpoints+1);
     CHECK(!w32_handle_close(wk_a,a.process_handle)&&!w32_handle_close(wk_a,a.thread_handle));
     proc_discard(stock_child);stock_child=NULL;CHECK(w32_accounts.endpoints==endpoints);
+    const char *images[]={"/Programs/control","/Programs/files","/Programs/tasks","/Programs/mixer","/Programs/sysmon","/tmp/control"};
+    for(unsigned k=0;k<sizeof(images)/sizeof(*images);k++) {
+        char command[100];snprintf(command,sizeof(command),"\"%s\"",images[k]);
+        CHECK(!ua_write(wk_a->memory,address,images[k],strlen(images[k])+1));
+        CHECK(!ua_write(wk_a->memory,address+256,command,strlen(command)+1));
+        a=(struct ciuki_w32_spawn_args){.image=address,.command=address+256,.environment=address+512,
+            .environment_bytes=sizeof(env),.handle_flags=W32_SPAWN_EXPLICIT_IMAGE};
+        saved=wk_enter(wk_at,&state);CHECK(!w32_process_call(wk_at,&a)&&!a.error);wk_leave(wk_at,saved,state);
+        stock_child=proc_find(a.pid);CHECK(stock_child);
+        CHECK(wk_service(wk_dt,W32_SVC_NATIVE_IDENTITY,W32_SERVICE_DESKTOP,a.pid,stock_server_buffer).error==5);
+        accepted=wk_service(wk_dt,W32_SVC_ACCEPT,W32_SERVICE_DESKTOP,0,0);
+        CHECK(!accepted.error&&accepted.result&&accepted.pid==a.pid);stock_server_fd=(int)accepted.endpoint;
+        query=wk_service(wk_dt,W32_SVC_NATIVE_IDENTITY,W32_SERVICE_DESKTOP,a.pid,stock_server_buffer);
+        CHECK(!query.error&&query.result);
+        CHECK(!ua_read(wk_desktop->memory,&identity,stock_server_buffer,sizeof(identity)));
+        CHECK(identity.pid==a.pid&&identity.endpoint==(uint32_t)stock_server_fd&&!strcmp(identity.path,images[k]));
+        stock_client_buffer=(uint32_t)ua_mmap(stock_child->memory,&map);CHECK((int32_t)stock_client_buffer>0);
+        if(stockapps_desktop_handshake)stockapps_desktop_handshake(a.pid,stock_server_fd,&identity);
+        CHECK(!w32_handle_close(wk_a,a.process_handle)&&!w32_handle_close(wk_a,a.thread_handle));
+        proc_discard(stock_child);stock_child=NULL;
+        CHECK(wk_service(wk_dt,W32_SVC_NATIVE_IDENTITY,W32_SERVICE_DESKTOP,a.pid,stock_server_buffer).error==5);
+        CHECK(!desktop_close(wk_desktop,stock_server_fd));
+    }
     wk_teardown();
     puts("PASS fx-u13stockapps native desktop: CreateProcess fd 3, authenticated ACCEPT, channel round trip and exit cleanup");
 }

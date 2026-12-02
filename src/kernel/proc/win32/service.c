@@ -144,6 +144,10 @@ void w32_service_delegate(struct process *parent, struct process *child, const c
         role = NATIVE_FILES_REGISTRY;
     if (role && !w32_process_init(child))
         child->w32->service = role;
+    /* CreateProcess initializes native children before delegation. Do not
+     * allocate Win32 state for unrelated native desktop launches. */
+    if (child->w32 && strlen(path)<sizeof(child->w32->native_image))
+        memcpy(child->w32->native_image,path,strlen(path)+1);
     /* f1-98: the Win32 window server serves the desktop's windows; it keeps
      * the desktop's minimum CPU share beside a game. */
     if (role == W32_SERVICE_W32SRV && child->w32 && child->w32->service == role)
@@ -546,6 +550,19 @@ uint32_t w32_service_call(struct proc_thread *t, struct ciuki_w32_service_args *
                 a->result = 1;
                 break;
             }
+    } else if (a->action == W32_SVC_NATIVE_IDENTITY) {
+        a->error=5;
+        if (a->service!=W32_SERVICE_DESKTOP || !w32_service_desktop_client(p,a->pid)) return 0;
+        for (struct service_link *l=links;l;l=l->next) {
+            if (l->server!=p || l->client->pid!=a->pid || !l->accepted) continue;
+            struct process *client=l->client;
+            if (client->personality!=PROC_NATIVE || !client->w32 || !client->w32->native_image[0]) break;
+            struct ciuki_w32_native_identity identity={.pid=client->pid,.endpoint=(uint32_t)l->server_fd};
+            memcpy(identity.path,client->w32->native_image,sizeof(identity.path));
+            a->error=ua_write(p->memory,a->endpoint,&identity,sizeof(identity)) ? 998 : 0;
+            a->result=!a->error;
+            break;
+        }
     } else if (a->action == W32_SVC_PRIORITY) {
         /* class in pid, signed relative in endpoint; only own normal/idle
          * mappings are unprivileged, HIGH is desktop-authorized. */

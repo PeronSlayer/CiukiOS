@@ -8579,3 +8579,36 @@ void desk_v3_lease_restore(struct desktop *d, uint32_t pid)
         desk_window_record(d,k,desk_window_state(d,k));
     }
 }
+
+/* Shared catalog identity for desktop launches and authenticated native peers. */
+void desk_bind_application(struct desk_client *c,const struct desk_program *program)
+{
+    snprintf(c->application,sizeof(c->application),"%s",program->name);
+    snprintf(c->application_path,sizeof(c->application_path),"%s",program->path);
+    c->program=desk_program_kind(program->name);
+    c->taskman=!strcmp(program->name,"tasks");
+    c->sysapp=!strcmp(program->name,"sysinfo") || !strcmp(program->name,"sysmon") || !strcmp(program->name,"schedtask") || !strcmp(program->name,"resmeter");
+    c->gfxdemo=!strcmp(program->name,"gfxdemo");
+    c->dosbox=!strcmp(program->name,"dosbox");
+    c->mixer=!strcmp(program->name,"mixer") || !strcmp(program->name,"music") || !strcmp(program->name,"terminal");
+    c->awaiting_frame=desk_program_graphical(program->name);
+}
+
+/* identity comes only from the kernel query for this accepted link, never
+ * from HELLO, argv or a client-supplied window title. */
+int desk_w32_accept_client(struct desktop *d,uint32_t pid,int fd,const struct ciuki_w32_native_identity *identity)
+{
+    int i=desk_add_client(d,fd);
+    if(i<0)return i;
+    struct desk_client *c=&d->clients[i];
+    c->pid=pid;c->awaiting_frame=1;c->launch_feedback_remote=1;c->w32_client=1;
+    if(identity && identity->pid==pid && identity->endpoint==(uint32_t)fd &&
+       memchr(identity->path,0,sizeof(identity->path))) {
+        for(unsigned k=0;k<d->program_count;k++)
+            if(!strcmp(d->programs[k].path,identity->path)) {
+                desk_bind_application(c,&d->programs[k]);
+                break;
+            }
+    }
+    return i;
+}

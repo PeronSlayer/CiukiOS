@@ -879,6 +879,7 @@ static int loader_open(void *cwd,const char *path,struct ciuki_file *out){
     /* fx-inst-engines: a native program (ELF, no extension); no ".exe" twin. */
     if(!strcmp(path,"/Programs/ciuknote")){*out=fixture_file();return 0;}
     if(!strcmp(path,"/Programs/files")){*out=fixture_file();return 0;}   /* native service delegation */
+    if(!strcmp(path,"/Programs/control")||!strcmp(path,"/Programs/tasks")||!strcmp(path,"/Programs/mixer")||!strcmp(path,"/Programs/sysmon")||!strcmp(path,"/tmp/control")){*out=fixture_file();return 0;}
     if(!strcmp(path,"/Programs/wordpad")){*out=fixture_file();return 0;}   /* fx-stockapps WRITE.EXE child */
     if(!strcmp(path,"/Programs/ciuknote.exe"))return -ENOENT;
     /* fx-dosfromwin: the DOS agent (a PE), a batch file found by
