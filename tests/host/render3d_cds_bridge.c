@@ -72,6 +72,7 @@ BOOL W32API DestroyWindow(HWND h) {
     struct u32_window *w=u32_window(h); assert(w && !w->lease.active);
     memset(w,0,sizeof(*w)); if (foreground==h) foreground=0; return 1;
 }
+BOOL u32_destroy(struct u32_window *w,UINT mode) { assert(mode==U32_TEARDOWN); return DestroyWindow(w->handle); }
 DWORD W32API GetLastError(void) { return last_error; }
 void W32API SetLastError(DWORD error) { last_error=error; }
 int wsprintfA(char *out,const char *format,...)

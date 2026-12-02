@@ -65,3 +65,12 @@ batches take 90,616 us with sleeping versus 89,896 us with polling (under 2 %),
 with CPU polling below half. A fence completing during its one-tick sleep is
 now expected: the conservative `starved_sleeps` diagnostic can count that final
 sleep. FIFO feeding/credit policy and fault containment remain checked.
+
+## Integrated review correction
+
+[fx-u13savage](fx-u13savage.md) closes the direct-shadow and bulk-store holes
+in the earlier audit. Its scheduler replay executes the actual DDX shadow
+waits and production bulk loop, and introduces a competing presenter user.
+Its active-delay caller test checks the actual captured return PC as well as
+restoration. The earlier post-transaction mutex assertion and restoration-only
+caller test were insufficient evidence for those properties.

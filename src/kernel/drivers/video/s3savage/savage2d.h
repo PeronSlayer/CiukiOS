@@ -376,6 +376,7 @@ void savage2d_quarantine(const char *reason);
 void savage2d_render3d_fault(struct savage2d *, bool locked);
 /* Display-driver recovery hooks (display_driver.h), presenter held. */
 bool savage2d_recoverable(const char *trigger, const char **why);
+uint32_t savage2d_recovery_epoch(const struct savage2d *);
 int savage2d_recover(const char **why);
 int savage2d_display_reset(const struct fb_device *);
 /* fx-selftest2: display_driver.evidence (cursor read-back, stop resets). */

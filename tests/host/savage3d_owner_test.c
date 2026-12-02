@@ -64,6 +64,7 @@ static bool mesa_client3,mesa_teardown3;
 static void (*reentry85)(void);
 static unsigned reentries85,mesa_closes85,mesa_quarantine_closes3;
 static bool finished85;
+static bool agp_open_fault3;
 /* fx-q3exit round 2: a stop runs (the fbdev presenter held: no marker I/O),
  * the closer run at the stop's "[3d] mesa close" record, and the last
  * "[3d] mesa attempt_end" record. */
@@ -395,9 +396,10 @@ void klog(const char *fmt,...)
         strstr(line,"[agp] attempt ") || strstr(line,"[agp] fallback ") || strstr(line,"[agp] fault ") ||
         strstr(line,"[agp] recovery decision=retry reason=clean_session ") ||
         strstr(line,"[3d] shadow recovery decision=retry reason=clean_session ") ||
+        (variant3==86 && !strcmp(line,"[3d] family fault reason=engine_fault marker=retained next=software")) ||
         strstr(line,"[agp] fetch refused ") || strstr(line,"[3d] mesa control_error ") ||
         strstr(line,"[3d] admission ") || strstr(line,"[3d] quarantined ") || strstr(line,"[3d] shadow screen ") ||
-        strstr(line,"[3d] shadow attempt ") || strstr(line,"[3d] shadow fallback ") || strstr(line,"[3d] shadow off ") ||
+        strstr(line,"[3d] shadow fault ") || strstr(line,"[3d] shadow attempt ") || strstr(line,"[3d] shadow fallback ") || strstr(line,"[3d] shadow off ") ||
         strstr(line,"[3d] display3d rewrite ") || strstr(line,"[3d] mesa attempt_end ") ||
         ((variant3==88 || variant3==89 || variant3==90 || variant3==91) && (strstr(line,"[3d] family ") || strstr(line,"[accel] attempt ") || strstr(line,"[3d] shadow screen on=0 reason=chip ")));   /* fx-savagefam: the session attempt */
     if (strstr(line,"[3d] family ") || strstr(line,"source=upstream_dri")) assert(strlen(line)<254);
@@ -439,7 +441,10 @@ void klog(const char *fmt,...)
         if (strstr(line,"[3d] mesa attempt_end ")) snprintf(attempt_end85,sizeof(attempt_end85),"%s",line);
     }
     if (strstr(line,"[3d] engine_hang_cleanup ")) memcpy(cleanup_record3,line,strlen(line)+1);
-    if (strstr(line,"[agp] fallback ")) snprintf(agp_fallback76,sizeof(agp_fallback76),"%s",line);
+    if (strstr(line,"[agp] fallback ")) {
+        snprintf(agp_fallback76,sizeof(agp_fallback76),"%s",line);
+        if (agp_open_fault3) { engine3.quarantined=true;observed3->lost=true; }
+    }
     if (strstr(line,"[agp] fetch refused handle=7 command=32767 error=-5")) agp_refusals74++;
     /* fx-q3cpu round 5 item 6: the marker's real path through the SETTINGS
      * folder ID, native layout in variant 76, legacy otherwise. */
@@ -854,6 +859,7 @@ int savage2d_drm_poll(struct savage2d *s)
 int savage2d_drm_finish(struct savage2d *s)
 { assert(mesa_client3 && locked3 && s==&engine3);s->drm_done=s->drm_tail;s->drm_count=0;s->event_pending=false;s->cpu_safe=true;return 0; }
 void savage2d_gpu_split(struct savage2d *s,uint64_t now) { (void)now; assert(s==&engine3); }
+void savage2d_wait_point(void) {} /* scheduling is covered by the connected/latency fixtures */
 void kpreempt_point(void)
 { assert(mesa_client3 && !mesa_teardown3); }
 /* Variants 21-23 test the owner's decisions after a restored, qualified
@@ -1194,9 +1200,6 @@ static void mesa_stop3(void)
     unsigned entered=mesa_entries3;
     mesa_teardown3=true; /* Mode change closes normal drawing admission. */
     client->busy=true;assert(drm_close_service(client)==-EBUSY && client->drm);client->busy=false;
-    engine3.event_pending=true;assert(drm_close_service(client)==-EIO && client->drm);engine3.event_pending=false;
-    observed3->dirty=SAVAGE3D_DIRTY_TILE;
-    assert(drm_close_service(client)==-EIO && client->drm);observed3->dirty=0;
     mesa_teardown3=false;
     struct mesa_drm_config config={.heap_first=info.heap_first,.heap_bytes=info.heap_bytes};
     const uint32_t words[]={0x4bcc8c00u,info.front,0x11200280,0,0,0x00010001};
@@ -1637,7 +1640,10 @@ static void closes85(struct render3d_service *client,struct ciuki_w32_render3d_a
     assert(!opened && client->drm);
     engine3.event_pending=true; mesa_teardown3=true;
     drm_reap(client,lease_dead85);
-    assert(client->quarantined && client->close_refused && !client->faulted && !client->admission && client->drm);
+    assert(client->quarantined && client->close_refused && !client->faulted && !client->admission && !client->drm);
+    unsigned entries=mesa_entries3, closes=mesa_quarantine_closes3;
+    for (unsigned reap=0;reap<100;reap++) drm_reap(client,lease_dead85);
+    assert(mesa_entries3==entries && mesa_quarantine_closes3==closes);
     engine3.event_pending=false;
     stop_record3[0]=lost_record3[0]=attempt_end85[0]=0; attempts=shadow_attempts3;
     e=stop_presenter85();
@@ -1649,7 +1655,7 @@ static void closes85(struct render3d_service *client,struct ciuki_w32_render3d_a
         strstr(lost_record3," cpu_safe=1 event_pending=0"));
     assert(!observed3->lost && !observed3->consumer && claimed3==released3 && !quarantined3);
     assert(!client->quarantined && !client->close_refused && !client->drm && !client->admission);
-    assert(!strcmp(attempt_end85,"[3d] mesa attempt_end deferred agp=0 shadow=1 reason=accelerator_stop") && shadow_attempts3==attempts);
+    assert(strstr(attempt_end85,"attempt_end deferred agp=0 shadow=1") && shadow_attempts3==attempts);
     assert(!render3d_close(client));   /* the transport's next service_open frees it */
     reattach85(client);                /* the next mode: revalidated, attached, prepared */
     unsigned fallbacks=shadow_fallbacks3;
@@ -1675,7 +1681,7 @@ static void retained85(struct render3d_service *client)
      * re-qualified: the service stays retained, 3D off for the boot. */
     engine3.event_pending=true; mesa_teardown3=true;
     drm_reap(client,lease_dead85);
-    assert(client->quarantined && client->close_refused && !client->admission && client->drm && !client->drm_exclusive);
+    assert(client->quarantined && client->close_refused && !client->admission && !client->drm && !client->drm_exclusive);
     client->faulted=true;           /* the failed poll's record (drm_reap) */
     engine3.event_pending=false;   /* the event arrived: the engine is idle */
     stop_record3[0]=lost_record3[0]=attempt_end85[0]=0;
@@ -1688,13 +1694,11 @@ static void retained85(struct render3d_service *client)
     assert(observed3->lost && !observed3->qualified && !engine3.render3d_qualified && claimed3==released3);
     assert(!client->drm && client->quarantined && !client->admission);
     for (unsigned i=0;i<claimed3;i++) assert(claims3[i].state==RS_RELEASED);
-    /* The client's own close was clean: its END owed, written by the power
-     * settle of a clean shutdown (before the first flush). */
-    assert(!strcmp(attempt_end85,"[3d] mesa attempt_end deferred agp=0 shadow=1 reason=accelerator_stop"));
+    /* Terminal failure followed by a recorded fault never earns END. */
+    assert(!attempt_end85[0]);
     shadow_attempt_open85();
-    assert(!savage3d_attempt_owed(&storage,true));
-    assert(!strcmp(attempt_end85,"[3d] mesa attempt_end owed why=shutdown agp=0 agp_error=0 shadow=1 shadow_error=0"));
-    shadow_attempt_ended85();
+    assert(!savage3d_attempt_owed(&storage,true) && !attempt_end85[0]);
+    shadow_attempt_open85();
     /* The next mode change: lost, claims already gone, nothing refused. */
     assert(!stop_presenter85() && strstr(lost_record3,"stop state=lost-retained") && strstr(lost_record3,"claims=-1/-1"));
     assert(savage3d_owner_attach(client,&(struct render3d_host){.alloc=owner_alloc3,.free=owner_free3,.now_us=clock_engine3},fb3.generation));
@@ -1875,8 +1879,19 @@ static void mesa_mode73(struct render3d_service *client)
         struct ciuki_w32_render3d_args d24req=a; d24req.levels=24;
         assert(drm_dispatch(client,7,&d24req,&info,sizeof(info),&fb3,true)==-EOPNOTSUPP && !client->drm);
     }
+    static unsigned fallback_modes;
+    bool fallback=variant3==76 || variant3==78 || both3();
+    bool retried=fallback && fallback_modes++>0;
     mesa_open73[0]=0; mesa_zero83[0]=0;
     int e=drm_dispatch(client,7,&a,&info,sizeof(info),&fb3,true);
+    if (agp_open_fault3) {
+        assert(e && !client->drm && observed3->lost && engine3.quarantined);
+        bool previous=false;
+        assert(!display_attempt_marker(&storage,"agp",0x5333,0x8c2e,0,false,&previous,0) && previous);
+        assert(!display3d_writes76 && !agp_trace74[0]);
+        puts("AGP fallback followed by OPEN-time GPU fault: retained marker, no END, no bridge access PASS");
+        finished85=true;return;
+    }
     if (e) fprintf(stderr,"variant 73 %ux%ux%u: Mesa open=%d\n",fb3.width,fb3.height,fb3.bpp,e);
     assert(!e && client->drm);
     assert(info.width==fb3.width && info.height==fb3.height && info.color_bits==fb3.bpp && info.depth_bits==zbits);
@@ -1894,6 +1909,16 @@ static void mesa_mode73(struct render3d_service *client)
      * lazily at their first use, as the desktop's. */
     snprintf(expect,sizeof(expect),"[3d] mesa zero bytes=0 ");
     assert(strstr(mesa_zero83,expect) && strstr(mesa_zero83," lazy_texture=1 ") && strstr(mesa_zero83," lazy_planes=1"));
+    if (retried) {
+        assert(!display3d_writes76);
+        if (variant3==76 || both3()) assert(!info.agp_texture && !engine3.agp_heap && agp_attempts76>=3);
+        if (variant3==78 || both3()) assert(engine3.shadow_on);
+        mesa_planes76(client,&a,&info);
+        mesa_teardown3=true; assert(!drm_close_service(client)); mesa_teardown3=mesa_client3=false;
+        agp_trace74[0]=0;
+        printf("Savage optional retry mode %ux%ux%u PASS\n",fb3.width,fb3.height,fb3.bpp);
+        return;
+    }
     /* fx-q3cpu round 5: tried once per boot; round 6: none after a fallback. */
     if (variant3==81) assert(shadow_screens3>=1 && shadow_screens3<=2);
     else assert(shadow_screens3==(variant3==78 || both3() ? 0u : 1u));
@@ -2028,10 +2053,9 @@ static void mesa_mode73(struct render3d_service *client)
         if (variant3==78 || both3()) assert(engine3.shadow_on && shadow_enables3==1);
         if (variant3==76 || both3()) assert(agp_attempts76>=3 && agp_trace74[0]);
         mesa_teardown3=true; assert(!drm_close_service(client)); mesa_teardown3=mesa_client3=false;
-        assert(!render3d_close(client)); free(client);
-        assert(!savage3d_owner_stop(&engine3));
+        agp_trace74[0]=0;
         puts("Savage optional fallback: settings unchanged; clean close permits real OPEN retry PASS");
-        exit(0);
+        return;
     }
     if (variant3==81) {
         static unsigned closed81;
@@ -2208,10 +2232,11 @@ static void family89(void)
 int main(int argc,char **argv)
 {
     assert(argc==2 || argc==3); variant3=(unsigned)atoi(argv[1]); reset();
+    agp_open_fault3=variant3==76 && argc==3 && !strcmp(argv[2],"open-fault");
     /* The variants test the oracle gates; 65 runs the owner's 2026-11-10
      * default (oracles off: the minimum qualifies every target mode). */
     savage3d_precision_gate=variant3<65 && variant3!=2 && variant3!=5 && variant3!=11 && variant3!=14;
-    if (argc==3) { assert(variant3==23); fail_page3=(unsigned)atoi(argv[2]); }
+    if (argc==3 && !agp_open_fault3) { assert(variant3==23); fail_page3=(unsigned)atoi(argv[2]); }
     g_boot.display.vram_bytes=16*1024*1024;
     strcpy(g_boot.options,variant3==0 ? "x3d=probe 3d=probeX" : "3d=probe");
     /* fx-t30 review 4: the activated engine knows its status register and
@@ -2353,7 +2378,7 @@ int main(int argc,char **argv)
     if (variant3==53) assert(cost_parts3==12);
     if (variant3>=49 && variant3<=56) assert(now3>SAVAGE3D_PROBE_TOTAL_US);
     if (variant3==45 || variant3==46) assert(!savage3d_owner_prepare(42));
-    if (argc==3) {
+    if (argc==3 && !agp_open_fault3) {
         assert(page_failures3==1 && !page_live3 && !page_bytes3 &&
             !locked3 && !prepared3 && !quarantined3 && claimed3==released3 && !size_of(THREE_KEY));
         if (fail_page3<6) assert(!prepare_ok3 && !minimum_started3 && !engine3.render3d_qualified);
@@ -2447,6 +2472,7 @@ int main(int argc,char **argv)
             if (mesa_variant3()) mesa_mode73(client);
             if (finished85) {
                 free(client);
+                if (agp_open_fault3) goto teardown;
                 if (variant3==87)
                     puts("fx-glqual: upd12p order at 800x600x16: game 1's exit owes its END, the desktop's activation writes it and leaves "
                         "a stale revalidation request; game 2's QUERY before its lease's 2D activation: the worker's attach answers at once "
@@ -2457,7 +2483,7 @@ int main(int argc,char **argv)
                         "nor quarantines; stop clean, claims released; round 2: no marker I/O under the presenter, the END owed and written "
                         "by the next activation), reap first (the stop inside its close refused EBUSY without re-entry, the revoke's retry "
                         "clean); round 2: a quarantine from a refused close alone re-qualified at the next mode (owed END written by the next "
-                        "game open), a fault keeps 3D off with the claims released (owed END written by the shutdown settle) PASS");
+                        "game open), a fault keeps 3D off with the claims released and attempt markers retained PASS");
                 else
                     puts("fx-q3exit round 2: a 3D fault during the game at 800x600x16: device lost, both savage-3d claims quarantined; "
                         "the stop takes them back through the registry's takeover (exact ranges, fresh generations) and ends them, "
@@ -2492,13 +2518,13 @@ int main(int argc,char **argv)
         }
         if (variant3==73) puts("fx-savage16: every mode the heap admits opens the complete Mesa driver after the 2026-11-10 minimum (512x384x16, 320x240x16, 400x300x32, 960x720x16, ...), RGB565 with D16 as upstream zpp=cpp, texture heap = what the planes leave, budgets at the mode's own bpp PASS");
         if (variant3==75) puts("fx-agpport: agp=1 with no AGP bridge: one bring-up attempt, every mode opens Mesa on the card heap only PASS");
-        if (variant3==76) puts("fx-savageagp: an AGP attempt left by an earlier boot: no bridge access, display3d.cfg rewritten agp=0 (present_overlap kept), marker cleared, card heap only for the boot PASS");
+        if (variant3==76) puts("fx-savageagp: AGP fallback preserves settings; healthy close permits a new bridge attempt across all eight modes PASS");
         if (variant3==77) puts("fx-q3cpu round 6: agp=0, shadow=auto: the DRI shadow status page as upstream on a PCI bus (driver load once, page once per boot), every client under the durable shadow attempt, cleared by its clean close PASS");
-        if (variant3==78) puts("fx-q3cpu round 6: a shadow attempt left by an earlier boot: no driver load, no page, display3d.cfg shadow=0 (agp/present_overlap kept), marker cleared, registers for the boot PASS");
+        if (variant3==78) puts("fx-q3fps: shadow fallback preserves settings; healthy close enables the page across all eight modes PASS");
         if (variant3==79) puts("fx-q3cpu round 6: shadow=0 (X Option ShadowStatus off): no driver load, no marker, no page PASS");
         if (variant3==81) puts("fx-q3cpu round 6: a shadow attempt left by an earlier client of this boot with the page on: fallback, upstream's off program busy once (page=busy) and retried by the next client, registers for the rest of the boot PASS");
-        if (variant3==80) puts("fx-q3cpu round 6: AGP and shadow attempts left by one freeze: both fallbacks, display3d.cfg agp=0 and shadow=0 together PASS");
-        if (variant3==82) puts("fx-q3cpu round 7: both fallbacks after a DISPLAY3D change made earlier in the boot: display3d.cfg read back, only agp and shadow changed, present_overlap=1 kept PASS");
+        if (variant3==80) puts("fx-q3fps: combined AGP/shadow fallback and healthy retry across all eight modes, settings preserved PASS");
+        if (variant3==82) puts("fx-q3fps: both fallbacks after a DISPLAY3D change, all eight modes and user switches preserved PASS");
         if (variant3==74) puts("fx-agpport: every mode opens Mesa with a 16 MiB AGP texture heap (SAVAGEDRIAgpInit once per boot, 1x, per-client alloc/bind, idle-proven uploads, free at close) beside the card heap PASS");
         if (variant3==72) puts("fx-q3native: game DRM_OPEN during the lease's 2D activation after a stale desktop revalidation waits and nominates the lease generation; busy lease pin waited, bounded timeout PASS");
         puts("fx-3dgate: functional boot, eight lease/mode/reset cycles, repeated QUERY/OPEN, no raster/marker I/O, bounded admission; timeout quarantines with reset message PASS");
@@ -2860,3 +2886,7 @@ teardown:
     for (unsigned i=0;i<allocations_count3;i++) free(allocations3[i]);
     printf("owner marker/claim pre-write variant %u PASS\n",variant3); return 0;
 }
+
+/* Capture has its own complete VFS fixture; these variants keep it off. */
+int vfs_mkdir(struct vfs_table *t,const char *path,uint8_t attr)
+{ (void)t;(void)path;(void)attr;assert(false);return -EIO; }

@@ -48,6 +48,9 @@
 struct mesa_drm {
     struct mesa_drm_host host;
     struct mesa_drm_config config;
+    mesa_drm_capture_fn capture;
+    void *capture_ctx;
+    bool capture_frame;
     struct mesa_drm_stats stats;
     drm_savage_private_t upstream;
     drm_savage_dma_page_t pages[4];
@@ -504,6 +507,7 @@ static int ciuki_savage_clear(drm_savage_private_t *dev_priv,unsigned flags,uint
 }
 static int ciuki_savage_swap(drm_savage_private_t *dev_priv,unsigned nbox,const struct drm_clip_rect *boxes) {
     struct mesa_drm *m=dev_priv->port;
+    m->capture_frame=true;
     if(!m->host.plane) return 0;
     for(unsigned i=0;i<nbox;i++) {
         const struct drm_clip_rect *b=boxes+i;
@@ -629,6 +633,8 @@ int mesa_drm_ioctl(struct mesa_drm *m,unsigned command,void *data,size_t bytes) 
     /* A transport failure ended the client's command stream (file header). */
     if(m->failed) return -EIO;
     int e=0;
+    drm_savage_cmdbuf_t captured={0};
+    m->capture_frame=false;
     m->bci_count=m->temp_used=m->submitted=m->open=m->transport=m->draws=0; m->error=0;
     struct drm_device device={.dev_private=&m->upstream}; struct drm_file file={0};
     switch(command) {
@@ -652,6 +658,7 @@ int mesa_drm_ioctl(struct mesa_drm *m,unsigned command,void *data,size_t bytes) 
         drm_savage_cmdbuf_t b=*(const drm_savage_cmdbuf_t *)data;
         e=stage_copy(m,&b);
         if(!e) e=buffer_checks(m,&b);
+        if(!e) captured=b;
         m->temp_used=0; /* upstream's copies take the staged slots */
         /* CPU barriers or periodic retirement may return the engine to 2D
          * between controls. Without a retained-state epoch in this verifier,
@@ -714,8 +721,14 @@ int mesa_drm_ioctl(struct mesa_drm *m,unsigned command,void *data,size_t bytes) 
         if (!m->host.wait) m->completed_event=(m->upstream.event_wrap<<16)|m->upstream.event_counter;
         m->stats.submissions++; m->stats.words+=m->submitted; m->stats.draws+=m->draws;
     }
+    if (!e && command==DRM_SAVAGE_BCI_CMDBUF && m->capture) {
+        const uint32_t h[]={captured.size*8,captured.vb_size,captured.vb_stride,captured.nbox};
+        m->capture(m->capture_ctx,h,captured.cmd_addr,captured.vb_addr,captured.box_addr,m->capture_frame);
+    }
     return e;
 }
+void mesa_drm_set_capture(struct mesa_drm *m,mesa_drm_capture_fn fn,void *ctx)
+{ m->capture=fn; m->capture_ctx=ctx; }
 void mesa_drm_get_stats(const struct mesa_drm *m,struct mesa_drm_stats *s) { *s=m->stats; }
 
 int mesa_drm_start(struct mesa_drm *m)

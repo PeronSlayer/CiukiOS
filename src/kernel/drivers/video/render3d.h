@@ -348,6 +348,9 @@ struct render3d_service {
      * (render3d_device_lost) or a failed driver poll. Only a refused close
      * without a fault may be re-qualified (render3d_close_refused_only). */
     bool close_refused, faulted;
+    /* Owner proved reset/idle and retired every GPU obligation. The failed
+     * service remains quarantined; transport replaces it with a fresh one. */
+    bool hardware_retired;
     unsigned head, queued;
     /* fx-glperf2 trial evidence: COPY jobs completed without device access,
      * deferred copies executed on demand, and scanout read-backs. */

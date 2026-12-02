@@ -24,6 +24,8 @@ bool system_ssh_enabled(void) { return ssh_enabled; }
 /* display3d.cfg switches: AGP follows each family's automatic policy,
  * present_overlap defaults off, shadow auto. */
 static struct system_display3d display3d = {SYSTEM_AGP_AUTO, false, SYSTEM_SHADOW_AUTO};
+static unsigned capture_frames;
+unsigned system_capture_frames(void) { return capture_frames; }
 bool system_agp_enabled(void) { return display3d.agp == SYSTEM_AGP_ON; }
 unsigned system_agp_setting(void) { return display3d.agp; }
 bool system_present_overlap_enabled(void) { return display3d.present_overlap; }
@@ -150,6 +152,7 @@ void system_settings_load(struct vfs *v)
     n = read_machine_setting(SYSTEM_DISPLAY3D_FILE);
     const char *source = n > 0 ? (system_display3d_parse(text, (size_t)n, &display3d) ? "display3d.cfg" : "invalid") : "default";
     if (n > 0 && source[0] == 'i') display3d = system_display3d_default();
+    capture_frames = n>0 && source[0]!='i' ? system_capture_request(text,(size_t)n) : 0;
     klog("[settings] display3d agp=%s present_overlap=%u shadow=%s source=%s", system_agp_name(display3d.agp), display3d.present_overlap,
          system_shadow_name(display3d.shadow), source);
     watchdog = (struct system_watchdog){SYSTEM_WD_DEFAULT, SYSTEM_WD_DEFAULT, SYSTEM_WD_DEFAULT};

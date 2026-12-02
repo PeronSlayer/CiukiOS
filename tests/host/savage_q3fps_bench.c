@@ -83,7 +83,10 @@ static int feed_last(void *ctx,const uint32_t *p,unsigned n) { return feed(ctx,p
 static int feed_more(void *ctx,const uint32_t *p,unsigned n) { return feed(ctx,p,n,false); }
 struct record { uint32_t command,flags,bytes,end_frame; unsigned char *data; };
 static void read_exact(FILE *f,void *p,size_t n) { assert(fread(p,1,n,f)==n); }
-int main(int argc,char **argv)
+#ifndef Q3FPS_MAIN
+#define Q3FPS_MAIN main
+#endif
+int Q3FPS_MAIN(int argc,char **argv)
 {
     assert(argc==4);
     unsigned loops=(unsigned)strtoul(argv[3],NULL,10); assert(loops && loops<=10000);

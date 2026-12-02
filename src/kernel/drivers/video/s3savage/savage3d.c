@@ -2934,7 +2934,8 @@ static int release_state(struct savage3d_device *d,int e)
     }
     if (e || d->dirty) quarantine(d);
     if ((!d->dirty && d->engine->cpu_safe && !d->engine->event_pending) ||
-        savage2d_render3d_contained(d->engine)) {
+        savage2d_render3d_contained(d->engine) ||
+        (d->lost && d->engine->render3d_reset && d->engine->cpu_safe && !d->engine->event_pending)) {
         d->engine->stream_yield=0; d->engine->stream_yield_arg=0;
         d->engine->stream_sleep=0; d->engine->stream_sleep_arg=0;
         d->engine->stream_notice=0; d->engine->stream_notice_arg=0;   /* fx-gq3 */

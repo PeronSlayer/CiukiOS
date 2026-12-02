@@ -86,3 +86,11 @@ a mode switch: within seconds require a successful 2D activation/self-test
 and subsequent accelerated desktop drawing, one terminal client-close record,
 no close flood, and no new 3D admission for the lost service. A reset failure
 must instead retain unsafe claims and report register status and the error.
+
+## Integrated review correction
+
+[fx-u13savage](fx-u13savage.md) makes service-only, nontransient close failure
+terminal as well as device loss, retaining only GPU cleanup metadata. It adds
+a connected Mesa/fbdev/two-owner recovery replay; the earlier direct-hang
+recovery test with a substituted 3D stop did not establish parked-claim release.
+A diagnosed fault keeps attempt markers even after the CPU file is destroyed.

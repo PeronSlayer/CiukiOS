@@ -160,6 +160,33 @@ static inline const char *system_agp_name(unsigned agp)
 { return agp == SYSTEM_AGP_OFF ? "0" : agp == SYSTEM_AGP_ON ? "1" : "auto"; }
 static inline const char *system_shadow_name(unsigned shadow)
 { return shadow == SYSTEM_SHADOW_OFF ? "0" : shadow == SYSTEM_SHADOW_ON ? "1" : "auto"; }
+/* One-shot diagnostic capture, bounded independently of acceleration policy. */
+#define SYSTEM_CAPTURE_FRAMES_MAX 120u
+static inline bool system_capture_value(const char *v,size_t n,unsigned *out)
+{
+    unsigned value=0;
+    if (!n || n>3) return false;
+    for (size_t i=0;i<n;i++) {
+        if (v[i]<'0' || v[i]>'9') return false;
+        value=value*10u+(unsigned)(v[i]-'0');
+    }
+    if (value>SYSTEM_CAPTURE_FRAMES_MAX) return false;
+    *out=value; return true;
+}
+static inline unsigned system_capture_request(const char *text,size_t size)
+{
+    unsigned frames=0;
+    for (size_t at=0;at<size;) {
+        size_t first=at;while (at<size && text[at]!='\n') at++;
+        size_t n=at-first;if (at<size) at++;
+        const char *p=text+first;
+        while (n && (*p==' ' || *p=='\t')) {p++;n--;}
+        while (n && (p[n-1]=='\r' || p[n-1]==' ' || p[n-1]=='\t')) n--;
+        if (n>=8 && system_key(p,8,"capture=") && !system_capture_value(p+8,n-8,&frames)) return 0;
+    }
+    return frames;
+}
+CKM_EXPORT unsigned system_capture_frames(void) __attribute__((weak));
 static inline bool system_display3d_parse(const char *input, size_t size, struct system_display3d *out)
 {
     struct system_display3d d = system_display3d_default();
@@ -173,6 +200,11 @@ static inline bool system_display3d_parse(const char *input, size_t size, struct
         size_t eq = 0; while (eq < n && p[eq] != '=') eq++;
         if (eq == n) return false;
         const char *v = p + eq + 1; size_t vn = n - eq - 1;
+        if (system_key(p, eq, "capture")) {
+            unsigned frames;
+            if (!system_capture_value(v,vn,&frames)) return false;
+            continue;
+        }
         if (system_key(p, eq, "shadow")) {
             if (system_key(v, vn, "auto")) d.shadow = SYSTEM_SHADOW_AUTO;
             else if (system_key(v, vn, "0")) d.shadow = SYSTEM_SHADOW_OFF;

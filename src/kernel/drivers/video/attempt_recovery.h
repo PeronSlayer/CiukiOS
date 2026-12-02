@@ -13,8 +13,8 @@ static bool display_reset_retry(bool session)
         prev.phase < HD_PHASE_DESKTOP) return false;
     bool display = prev.phase == HD_PHASE_DESKTOP || prev.phase == HD_PHASE_3D;
     if (display && (prev.end == HD_END_WATCHDOG ||
-        (prev.crumb && (prev.event == HD_EVENT_GPU || prev.event == HD_EVENT_LOCKUP ||
-                       prev.event == HD_EVENT_STALL)))) return false;
+        prev.event == HD_EVENT_GPU || prev.event == HD_EVENT_LOCKUP ||
+        prev.event == HD_EVENT_STALL)) return false;
     size_t n = 0;
     const char *replay = blackbox_replay ? blackbox_replay(&n) : NULL;
     struct kattempt_panic panic;
@@ -38,6 +38,8 @@ static bool display_reset_retry(bool session)
                    kattempt_panic_has(line,len,"[3d] ") ||
                    kattempt_panic_has(line,len,"[agp] ");
         if (gpu && (kattempt_panic_has(line,len,"marker=retained") ||
+                    kattempt_panic_has(line,len,"markers=retained") ||
+                    kattempt_panic_has(line,len,"close_quarantined") ||
                     kattempt_panic_has(line,len,"close_refused") ||
                     kattempt_panic_has(line,len," quarantined reason=") ||
                     kattempt_panic_has(line,len," quarantined=1 ") ||

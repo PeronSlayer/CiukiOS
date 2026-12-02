@@ -764,6 +764,7 @@ static void reset_recovery(void)
         "[agp] fault reason=engine_fault marker=retained\n",
         "[accel] savage shadow area fault reason=fifo_timeout marker=retained\n",
         "[3d] mesa close_refused error=-5\n",
+        "[3d] mesa close_quarantined frames=2957 error=-5 markers=retained gpu_memory=retained\n",
         "[3d] engine_hang phase=submit reason=fifo_timeout\n",
     };
     for (unsigned i=0;i<ARRAY_SIZE(faults)+3;i++) {
@@ -777,6 +778,23 @@ static void reset_recovery(void)
         unsigned before=commits;
         assert(!display_attempt_marker(&storage,"s3savage",0x5333,0x8c2e,0,false,&previous,0) && previous);
         assert(commits==before && size_of(KEY)==14);
+    }
+    /* Real disk parser/classifier, both absent TCO and reset WDSTATUS. */
+    for (unsigned soft=0;soft<2;soft++) for (unsigned tco=0;tco<2;tco++) {
+        fresh(109);
+        set_replay(soft ? "[hangdiag] phase=3d detail=quake3 event=none\n[hangdiag] soft-lockup ms=10000\n" :
+                         "[hangdiag] phase=desktop detail=- event=none\n[hangdiag] hard-lockup episode=1\n");
+        struct hd_prev_log log;
+        hd_prev_parse(replay_text,replay_length,&log);
+        hd_prev_classify(0,0,tco,&log,&prev_boot); prev_valid=true;
+        assert(!prev_boot.crumb && prev_boot.event==(soft ? HD_EVENT_STALL : HD_EVENT_LOCKUP));
+        for (unsigned key=0;key<2;key++) {
+            bool previous=false;
+            const char *name=key ? "agp" : "shadow";
+            put(key ? "C:/System/Settings/accel-agp-5333-8c2e.cfg" :
+                      "C:/System/Settings/accel-shadow-5333-8c2e.cfg","accel=attempt\n");
+            assert(!display_attempt_marker(&storage,name,0x5333,0x8c2e,0,false,&previous,0) && previous);
+        }
     }
     fresh(109); put(KEY,"accel=attempt\n"); prev_valid=true;
     prev_boot=(struct hd_prev){.end=HD_END_UNCLEAN,.phase=HD_PHASE_3D,.crumb=true};

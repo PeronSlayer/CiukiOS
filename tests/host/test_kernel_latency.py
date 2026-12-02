@@ -364,6 +364,21 @@ static void test_irq_restore(uint32_t f) {
     def test_scheduler_and_sampler(self):
         self._scheduler_and_sampler()
 
+    def test_udelay_active_caller(self):
+        folder=ROOT/'build/host'; folder.mkdir(parents=True,exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='udelay-caller-',dir=folder) as directory:
+            tmp=Path(directory)
+            source=(ROOT/'src/kernel/core/sync.c').read_text()
+            start=source.index('static uint64_t us_cycles(')
+            end=source.index('\ngen_t gen_alloc(',start)
+            (tmp/'udelay_production.inc').write_text(source[start:end])
+            binary=tmp/'caller'
+            subprocess.run(['clang','-std=c17','-O1','-g','-mno-red-zone','-Wall','-Wextra','-Werror',
+                '-fsanitize=address,undefined','-fno-sanitize-recover=all',
+                '-I',str(ROOT/'src/kernel/include'),'-I',str(tmp),
+                str(ROOT/'tests/host/udelay_caller_test.c'),'-o',str(binary)],check=True)
+            subprocess.run([str(binary)],check=True)
+
     def test_graphics_waits(self):
         self._scheduler_and_sampler(only_graphics=True)
 
@@ -420,12 +435,25 @@ static void test_irq_restore(uint32_t f) {
             fbdev = (ROOT / 'src/kernel/drivers/fbdev.c').read_text()
             owner = (ROOT / 'src/kernel/drivers/video/s3savage/owner.c').read_text()
             platform = (ROOT / 'src/kernel/drivers/video/s3savage/platform.c').read_text()
+            savage3d=(ROOT/'src/kernel/drivers/video/s3savage/savage3d.c').read_text()
+            mesa_owner=(ROOT/'src/kernel/drivers/video/s3savage/savage3d_owner.c').read_text()
+            first=mesa_owner.index('struct savage_mesa_client {')
+            last=mesa_owner.index('\n};',first)+4
+            (temp/'kstall_client.inc').write_text(mesa_owner[first:last])
+            (temp/'kstall_close.inc').write_text(function(mesa_owner,'lost_idle') +
+                function(mesa_owner,'mesa_close') +
+                function(mesa_owner[mesa_owner.index('static int mesa_terminal_retire(struct savage2d *engine)\n{'):], 'mesa_terminal_retire'))
             (temp / 'kstall_waits.inc').write_text(
                 '\n'.join(function(fbdev, n) for n in ('fbdev_hw_wait_point', 'fbdev_render3d_yield', 'fbdev_render3d_sleep')) +
-                function(owner, 'owner_wait_point') + function(owner, 'hw_delay') +
+                function(owner, 'owner_wait_point') + function(owner, 'savage2d_wait_point') +
+                function(owner, 'hw_write_bci').replace('bci[i] = words[i];', 'cpu(20); bci[i] = words[i];') + function(owner, 'hw_delay') +
+                function((ROOT/'src/kernel/drivers/video/s3savage/engine_ddx.c').read_text(), 'status_read') +
                 function(platform, 'platform_checkpoint') + function(platform, 'platform_delay') +
                 function(owner, 'wait_may_sleep') + function(owner, 'stream_yield_slice') +
-                function(owner, 'wait_sleep') + function(owner, 'savage2d_drm_wait'))
+                function(owner, 'wait_sleep') + function(owner, 'savage2d_drm_wait') +
+                function(mesa_owner, 'memory_read').replace('memory_read(', 'owner_memory_read(').replace('savage2d_wait_point();', 'if (fixed) savage2d_wait_point(); cpu(20);') +
+                function(savage3d, 'memory_read') + function(savage3d, 'memory_write') +
+                function(savage3d, 'mesa_guards') + function(savage3d, 'savage3d_mesa_retire'))
             timing = (ROOT / 'src/kernel/core/timing.c').read_text()
             begin = timing.index('static inline uint64_t rdtsc(void)')
             end = timing.index('\nvoid crit_begin(void)', begin)
@@ -441,7 +469,11 @@ static void test_irq_restore(uint32_t f) {
             port = (ROOT / 'src/kernel/net/lwip/sys_arch.c').read_text()
             instruction = '__asm__ volatile("pushfl; popl %0" : "=r"(flags));'
             self.assertEqual(port.count(instruction), 1)
-            (temp / 'native_poll_port.inc').write_text(port.replace(instruction, 'flags = read_eflags();'))
+            (temp / 'native_poll_port.inc').write_text(
+                'struct proc_object;\n'
+                'uint32_t *net_socket_flags(struct proc_object *) __attribute__((weak));\n'
+                'int net_socket_close_wait_udp(struct proc_object *) __attribute__((weak));\n' +
+                port.replace(instruction, 'flags = read_eflags();'))
             def functions(path, names):
                 text = (ROOT / path).read_text()
                 result = ''
@@ -460,7 +492,7 @@ static void test_irq_restore(uint32_t f) {
                 # with proc_stop_reinterrupt (a session end's kill step).
                 functions('src/kernel/proc/process.c', ('proc_interrupt', 'stop_threads', 'proc_stop')))
             (temp / 'native_poll_fd.inc').write_text(functions(
-                'src/kernel/proc/fdtable.c', ('file_fd_slot', 'file_fd_object', 'file_close')))
+                'src/kernel/proc/fdtable.c', ('file_fd_slot', 'file_fd_object', 'file_close_mode', 'file_close')))
             lwip = runpy.run_path(str(ROOT / 'src/kernel/net/lwip/build.py'))
             poll_includes = lwip['includes'](lwip['source']())
             # f6-21: the jitter collector's turn policy, verbatim from entropy.c.
@@ -524,6 +556,9 @@ static void test_irq_restore(uint32_t f) {
                                   if unit in ('control_display_wait_test.c', 'channel_donation_test.c') else []),
                                 *(['-idirafter', str(ROOT / 'sdk/sysroot-overlay/include')] if unit in ('control_display_wait_test.c', 'channel_donation_test.c') else []),
                                 str(ROOT / 'tests/host' / unit),
+                                *([str(ROOT/'src/kernel/drivers/video/s3savage/ddx.c'),
+                                   str(ROOT/'src/kernel/drivers/video/xddx/services.c'),
+                                   str(ROOT/'src/kernel/drivers/video/xddx/vga_mode.c')] if unit=='kstall_test.c' else []),
                                 *(str(ROOT / path) for path in extra),
                                 str(ROOT / 'src/kernel/lib/fmt.c'), '-o', str(binary)]
                 subprocess.run(compile_unit, check=True)
