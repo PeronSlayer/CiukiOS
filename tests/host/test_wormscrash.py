@@ -31,13 +31,15 @@ class WormsCrashTests(unittest.TestCase):
                         str(source),
                         str(ROOT/'tests/host/entropy/unavailable_stub.c'), '-o', str(binary)], check=True)
         wire = out / 'keyboard-events.txt'
+        # A stale wire file from an earlier run must not feed the consumers.
+        wire.unlink(missing_ok=True)
         with patch.dict(os.environ, CIUKI_WORMSCRASH_WIRE=str(wire)):
             for mode in ('gamekeys', 'dukekeys'):
                 result = subprocess.run([binary, mode], capture_output=True, text=True)
                 (out/(mode+'.log')).write_text(result.stdout+result.stderr)
                 self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
                 print(result.stdout, end='')
-            self.assertTrue(wire.is_file())
+            self.assertTrue(wire.is_file() and wire.stat().st_size > 0)
             # Run serially. Both existing production fixtures see the same
             # records, including any erroneous global reset from the driver.
             desktop.DesktopV3Tests('test_protocol_lifecycle_input_shell_and_frames').test_protocol_lifecycle_input_shell_and_frames()
