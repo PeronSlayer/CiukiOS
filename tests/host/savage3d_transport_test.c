@@ -402,6 +402,10 @@ static void img30_fence(uint64_t done_us,bool never)
         /* kstall: service peers from the first slice, including short waits.
          * An implementation that waits 20 ms before yielding must fail. */
         unsigned expected_yields=(unsigned)(done_us/SLICE_US);
+        if (!(fence_yields+1>=expected_yields && fence_yields<=expected_yields+2 && fence_yield_gap_max<=SLICE_US+2*POLL_US))
+            fprintf(stderr,"fence pacing: done_us=%llu yields=%u expected=%u max_gap_us=%llu bound_us=%u\n",
+                (unsigned long long)done_us,fence_yields,expected_yields,
+                (unsigned long long)fence_yield_gap_max,SLICE_US+2*POLL_US);
         CHECK(fence_yields+1>=expected_yields && fence_yields<=expected_yields+2 && fence_yield_gap_max<=SLICE_US+2*POLL_US);
         CHECK(T30R(s->stream.yields==fence_yields));
         printf("img30 1024x768 fence drawn in %llu us: completed, no engine_hang, %u presenter yields %s\n",

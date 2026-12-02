@@ -59,6 +59,9 @@ RETAINED = {
     'src/kernel/proc/syscalls_sysvc.c': 'a comment naming an SFC list path',
     'src/kernel/proc/win32/': 'Win32 compatibility: guest-visible spellings, builtin image keys and lexical guards',
     'src/kernel/probes/': 'kernel self-test probes: their expected paths are the QEMU runner contract',
+    'src/kernel/drivers/video/s3savage/capture.h': 'fx-u13savage explicitly pins the opt-in CQ3F diagnostic '
+                                                 'capture to C:/CiukiOS/Logs for the host replay contract; '
+                                                 'this is not a general machine-folder consumer',
     'src/kernel/vm/dos': 'DOS VM: /System/DOS is the pinned physical anchor (UNIFIED.IMG, SAVES, BASES) and the '
                          'base path is a persisted identity string',
 }

@@ -567,10 +567,16 @@ static void idle_policy_test(void)
     d->damage.count=1; d->next_frame_ns=now+2000000ull;
     assert(desktop_pause_ns(d,now,0,UINT64_MAX)==2000000ull);
     d->next_frame_ns=now; assert(desktop_pause_ns(d,now,0,UINT64_MAX)==1000000ull); d->damage.count=0;
-    /* fx-deskmotion: the next outline position is one refresh after the last
-     * on the animation's clock (started 22 ms ago: the second at 33.3 ms). */
+    /* fx-u13anim: sample on the compositor's frame phase, independently of
+     * animation start time. fx-u13glerror keeps that phase for composed CDS. */
+    d->next_frame_ns=now+7000000ull;
     d->animation.active=1; d->animation.started=now-22000000ull;
-    assert(desktop_pause_ns(d,now,0,UINT64_MAX)==2*DESK_FRAME_NS-22000000ull); d->animation.active=0;
+    assert(desktop_pause_ns(d,now,0,UINT64_MAX)==7000000ull);
+    d->v3_lease_state=1; d->v3_lease_composed=1;
+    assert(desktop_pause_ns(d,now,0,UINT64_MAX)==7000000ull);
+    d->v3_lease_composed=0;
+    assert(desktop_pause_ns(d,now,0,UINT64_MAX)==UINT64_MAX);
+    d->v3_lease_state=0; d->animation.active=0;
     struct desk_client *c=&d->clients[0]; c->channel=3; c->hello=1; c->next_ping_ns=now+4000000ull;
     /* fx-idlework: a PING is only owed after traffic since the last one (client.c sets ping_owed); an idle,
      * answering client gives the loop no deadline at all. */

@@ -672,10 +672,6 @@ class Duke3DSharewareTests(unittest.TestCase):
 # builder copied the pinned members and DOOM's CIUKI.CFG only, so C:\WAR2 had
 # no WAR2.BAT, DIG.INI or MDI.INI ("File not found" in QEMU) while the games
 # disk tests, run against a prebuilt image, passed.
-@unittest.skipUnless((ROOT / "build/unified-dos/fork-qualified.json").is_file(),
-                     "run tests/host/dos/run_unified_file.sh first (fork qualification)")
-@unittest.skipUnless(shutil.which("mcopy") and shutil.which("nasm") and (dos.WATCOM / "binl64/wcl386").is_file(),
-                     "requires mtools, nasm and Open Watcom")
 def build_flip_model(screen_mode, fps, refresh_hz, seconds=2.0):
     """fx-duke-t23: frames drawn into the page the CRTC is scanning out.
 
@@ -715,6 +711,12 @@ def build_flip_model(screen_mode, fps, refresh_hz, seconds=2.0):
     return bad
 
 
+# The image assembly needs qualified binaries and build tools. The pure
+# page-flip model above must run even when those prerequisites are absent.
+@unittest.skipUnless((ROOT / "build/unified-dos/fork-qualified.json").is_file(),
+                     "run tests/host/dos/run_unified_file.sh first (fork qualification)")
+@unittest.skipUnless(shutil.which("mcopy") and shutil.which("nasm") and (dos.WATCOM / "binl64/wcl386").is_file(),
+                     "requires mtools, nasm and Open Watcom")
 class DosImageAssemblyTests(unittest.TestCase):
     """Runs the real scripts/build_dos_image.py build() (system payloads,
     unified install, FAT writer) into a temporary directory, never the

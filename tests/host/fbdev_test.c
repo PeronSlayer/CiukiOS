@@ -22,6 +22,10 @@ static unsigned failures, cases;
 #define CHECK(c) do { if (!(c)) { printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #c); failures++; } } while (0)
 struct ciuki_boot_info g_boot;
 struct task *g_current;
+/* Cooperative scheduler boundary shared by isolated framebuffer fixtures. */
+#ifndef FBDEV_FIXTURE_EXTERNAL_PREEMPT
+void kpreempt_point(void) {}
+#endif
 static struct resource reservation;
 static uint8_t *fake_lfb;
 static unsigned map_calls, locks, ends, passes, data_records;

@@ -23,6 +23,7 @@
  *    and its reply collected later; the blocking poll is replayed first).
  */
 #define _DEFAULT_SOURCE 1
+#include "../desktop/present_stub.h"
 #include "../desktop/replay_base.h"
 #define main unused_logon_native_main
 #define LUI_ACCOUNT_PICTURE_SOURCE NULL

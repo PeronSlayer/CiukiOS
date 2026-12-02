@@ -4526,6 +4526,10 @@ msgstr "Impossibile aprire: la registrazione supera il limite di 60 secondi o il
 msgid "Cannot open this file. Use PCM (8/16-bit) or Microsoft/IMA ADPCM WAV, 8000-48000 Hz, mono/stereo."
 msgstr "Impossibile aprire questo file. Usare WAV PCM (8/16 bit) o ADPCM Microsoft/IMA, 8000-48000 Hz, mono/stereo."
 
+#: apps/accessories/scandisk_main.c
+msgid "ScanDisk (Preview)"
+msgstr "ScanDisk (Anteprima)"
+
 #: apps/accessories/scandisk_view.c
 msgid "Local Disk"
 msgstr "Disco locale"

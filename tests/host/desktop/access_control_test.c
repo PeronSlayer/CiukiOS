@@ -3,6 +3,7 @@
  * refresh and the high-contrast theme the written file names.
  * usage: access_control_test portrait.xrgb [renders-dir]
  * SPDX-License-Identifier: MIT */
+#include "present_stub.h"
 #include "control.h"
 #include "acc_test.h"
 #include "../../../apps/desktop/theme.h"
@@ -234,7 +235,8 @@ int main(int argc, char **argv)
     struct access_settings keep = file().access;   /* the wizard starts from the Windows defaults */
     { struct ciuki_settings s = file(); assert(s.appearance.dpi == 96 && !s.mouse_swap); access_defaults(&s.access); put(&s); cp_tick(&app); }
     click(WIZ_START);
-    assert(widget(TABS)->count == 1 && !strcmp(page_title(), "Accessibility Wizard: Text Size") && widget(WZ_TEXT0)->value && !has(WZ_BACK));
+    /* upd13c: Back is present but disabled on the first wizard page. */
+    assert(widget(TABS)->count == 1 && !strcmp(page_title(), "Accessibility Wizard: Text Size") && widget(WZ_TEXT0)->value && widget(WZ_BACK)->disabled);
     render("access-wizard-text");
     click(WZ_TEXT1); click(WZ_NEXT);
     assert(!strcmp(page_title(), "Accessibility Wizard: Display Settings") && !widget(WZ_FONT)->value);

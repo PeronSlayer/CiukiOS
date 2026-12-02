@@ -17,6 +17,7 @@
  * measures (the "before" column of docs/validation/fx-logonui.md); built
  * normally it fails on those sources (painted area, clock).
  */
+#include "../desktop/present_stub.h"
 #include "../../../apps/logon/frame.h"
 #include "../../../apps/libdeskui/keymap.h"
 #include <assert.h>

@@ -1,4 +1,5 @@
 /* Production network applet interaction and raster evidence. SPDX-License-Identifier: MIT */
+#include "present_stub.h"
 #include "control.h"
 #include <assert.h>
 #include <stdio.h>

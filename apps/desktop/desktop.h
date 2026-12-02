@@ -27,6 +27,7 @@ struct ciuki_pointer_track;   /* fx-t31-ui: kernel ABI record (ciuki/abi.h) */
 #include <stddef.h>
 struct ciuki_present_drawable;
 struct ciuki_w32_display_args;
+struct ciuki_w32_native_identity;
 #define DESK_CLIENTS ((int)DESK_CLIENT_SLOTS)
 /* fx-bc-w32q round 4: launches in flight have their own table (one bit per
  * job in the launcher's 64-bit masks), independent of the window slots. */

@@ -1,3 +1,4 @@
+#include "../desktop/present_stub.h"
 #include "../desktop/tabnav_walk.h"
 /* fx-l10n (lane desktop): the libdeskui common dialogs and message boxes
  * rendered by the production toolkit in the session language (LC_MESSAGES,

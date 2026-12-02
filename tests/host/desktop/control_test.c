@@ -6,6 +6,7 @@
  * WALLPAPER_DIR holds Ciuk1..3.png (assets/wallpapers/ciuki), listed as
  * /system/wallpapers like the image installs them.
  * SPDX-License-Identifier: MIT */
+#include "present_stub.h"
 #include "control.h"
 #include "acc_test.h"
 #include "display_fixture.h"

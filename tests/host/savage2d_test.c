@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: GPL-2.0-only */
 #define DISPLAY_DRIVER_FIXTURE_PCI
 #define FBDEV_FIXTURE_SLEEP
+#define FBDEV_FIXTURE_EXTERNAL_PREEMPT
 #define main framebuffer_regression_main
 #define savage2d_init boot_init
 #include "fbdev_test.c"

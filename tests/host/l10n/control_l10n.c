@@ -1,3 +1,4 @@
+#include "../desktop/present_stub.h"
 #include "../desktop/tabnav_walk.h"
 /* fx-l10n control lane: every Control Panel page and tab rendered in the
  * session language, with the layout_audit.h text-fit audit.

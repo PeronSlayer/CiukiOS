@@ -30,7 +30,8 @@ static void printer_step(HWND dlg,UINT reason,UINT step) {
 }
 static void test_printer_properties(void) {
   struct cp_config config={.magic=CP_CONFIG_MAGIC,.version=1};
-  config.printers[0]=(struct cp_printer){.present=1,.driver=CP_POSTSCRIPT,.page={.width=612,.height=792,.copies=1}};
+  /* fx-u13uismall: this authored Letter choice has known paper provenance. */
+  config.printers[0]=(struct cp_printer){.present=CP_PRESENT|CP_PAPER_KNOWN,.driver=CP_POSTSCRIPT,.page={.width=612,.height=792,.copies=1}};
   strcpy(config.printers[0].name,"PostScript");strcpy(config.printers[0].port,"/WINDOWS/TEMP/test.prn");
   char file[1024];CHECK(host_path(CP_ROOT "/printers",file,sizeof(file),1));
   FILE *f=fopen(file,"wb");CHECK(f && fwrite(&config,sizeof(config),1,f)==1 && !fclose(f));
@@ -39,6 +40,7 @@ static void test_printer_properties(void) {
     u32_screen_w=display ? 800 : 640;u32_screen_h=display ? 600 : 480;
     HWND owner=owner_window("Print document",WS_CAPTION|0x80000u,400,260);
     uint8_t mode[156];CHECK(properties(owner,0,"PostScript",mode,0,2)==1);
+    CHECK(w32_u16(mode+44)==1 && w32_u16(mode+46)==1 && w32_u16(mode+54)==1);
     script(printer_step);printer_cancel=0;
     CHECK(properties(owner,0,"PostScript",mode,mode,14)==1);
     CHECK(w32_u16(mode+44)==2 && w32_u16(mode+46)==9 && w32_u16(mode+54)==4 &&

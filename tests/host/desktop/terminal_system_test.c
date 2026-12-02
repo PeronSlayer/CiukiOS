@@ -321,7 +321,8 @@ static void test_printers(void)
     SINGLE("PRINTERS -G", 0); HAS(o, "The default printer is Office"); free(o);
     SINGLE("PRINTERS -Q", 0); HAS(o, "letter.txt"); HAS(o, "plan.ps"); HAS(o, "Paused"); HAS(o, "enumerated 2"); free(o);
     SINGLE("PRINTERS -Q -P LaserJet", 0); HAS(o, "letter.txt"); LACKS(o, "plan.ps"); free(o);
-    SINGLE("PRINTERS -X -J 3", 0); HAS(o, "Job 3 has been cancelled."); assert(last_control == CP_CANCEL && last_job == 3); free(o);
+    /* fx-usspell: the user message uses US spelling. */
+    SINGLE("PRINTERS -X -J 3", 0); HAS(o, "Job 3 has been canceled."); assert(last_control == CP_CANCEL && last_job == 3); free(o);
     SINGLE("PRINTERS -Z -P LaserJet", 0); assert(printers.printers[0].paused == 1); free(o);
     SINGLE("PRINTERS -X -P LaserJet", 0); assert(purged == 0); free(o);
     SINGLE("PRINTERS -OFFLINE -P Office", 0); HAS(o, "Office is used offline."); assert(offline_state == 1); free(o);
@@ -335,7 +336,7 @@ static void test_startup_display3d_bootcfg(void)
     strcpy(startups[0].name, "Tray Helper"); strcpy(startups[0].command, "/Programs/trayhelp"); startups[0].source = 4; startups[0].enabled = 1;
     strcpy(startups[1].name, "notes.lnk"); strcpy(startups[1].command, "/WINDOWS/Start Menu/Programs/StartUp/notes.lnk"); startups[1].source = 6; startups[1].enabled = 1;
     SINGLE("STARTUP", 0); HAS(o, "[x] Tray Helper"); HAS(o, "HKLM Run"); HAS(o, "StartUp folder"); free(o);
-    SINGLE("STARTUP DISABLE Tray Helper", 0); HAS(o, "Tray Helper will not start with Windows."); assert(!startups[0].enabled); free(o);
+    SINGLE("STARTUP DISABLE Tray Helper", 0); HAS(o, "Tray Helper will not start with CiukiOS."); assert(!startups[0].enabled); free(o);
     SINGLE("STARTUP ENABLE nothing", 1); HAS(o, "No startup program is named nothing."); free(o);
     HAS(audit_log, "startup disable name=Tray Helper source=4");
 

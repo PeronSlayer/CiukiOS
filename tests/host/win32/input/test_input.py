@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import unittest
 from scripts.win32 import user32
+from tests.host.win32.user32.test_user32 import bitmap_header
 ROOT=Path(__file__).resolve().parents[4]
 HERE=Path(__file__).resolve().parent
 
@@ -27,6 +28,7 @@ class InputTests(unittest.TestCase):
         for name in ('scans','us','it'):
             vectors.append('static const unsigned vk_'+name+'[]={'+','.join(map(str,original['virtual_keys'][name]))+'};')
         (out/'session.h').write_text('\n'.join(vectors)+'\n');user32.icon_header(out)
+        bitmap_header(out)
         flags=['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror','-fno-pie',
                '-ffunction-sections','-fdata-sections','-fsanitize=address,undefined','-fno-sanitize-recover=all',
                '-I'+str(ROOT/'src/kernel/include')]

@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: MIT -- Files' ISO action runs on its scan worker. */
+#include "present_stub.h"
 #include "replay_base.h"
 #include "fake_vfs.h"
 #include "../../../apps/files/app.h"

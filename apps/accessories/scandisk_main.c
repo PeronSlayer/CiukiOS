@@ -2,6 +2,7 @@
  * /Programs/scandisk: ScanDisk (desktop client).
  * Usage: scandisk [--channel-fd=N] [--test=scandisk] [drive-root-path] */
 #include "scandisk.h"
+#include "l10n.h"
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -18,7 +19,7 @@ int main(int argc, char **argv)
     if (path && drive < 0) return 2;
     struct scandisk_main *m = calloc(1, sizeof(*m));
     if (!m) return 1;
-    if (du_window_open(&m->window, &m->ui, channel, SD_W, SD_H, preview ? "ScanDisk (Preview)" : "ScanDisk")) {
+    if (du_window_open(&m->window, &m->ui, channel, SD_W, SD_H, preview ? _("ScanDisk (Preview)") : "ScanDisk")) {
         fprintf(stderr, "scandisk: desktop connection failed: %s\n", strerror(errno)); free(m); return 1;
     }
     m->app.preview = preview; m->app.test = test; m->app.quit = quit; m->app.host = m;

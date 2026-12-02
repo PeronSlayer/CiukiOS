@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT -- production native loop/presenter regressions. */
 #define _DEFAULT_SOURCE 1
+#include "../desktop/present_stub.h"
 #include "../desktop/replay_base.h"
 #define main unused_logon_native_main
 #define LUI_ACCOUNT_PICTURE_SOURCE NULL   /* the harness does not link the picture catalogue */

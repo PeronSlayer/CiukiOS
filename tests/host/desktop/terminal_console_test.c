@@ -286,7 +286,8 @@ static void test_admin_commands(void)
     assert(single("REBOOT", &o) == 0 && powers == 2 && powered == CIUKI_POWER_REBOOT); free(o);
     char *argv[] = {"cmd", NULL};
     assert(session(1, "SHUTDOWN /s /t 30\r\x03", 19, 1, argv, &o) == 0 && powers == 2);
-    HAS(o, "will shut down in 30 seconds"); HAS(o, "cancelled"); free(o);
+    /* fx-usspell: UI uses US spelling; the audit protocol stays unchanged. */
+    HAS(o, "will shut down in 30 seconds"); HAS(o, "canceled"); free(o);
     HAS(audit_log, "shutdown restart delay=0"); HAS(audit_log, "shutdown cancelled");
     /* SYSTEMINFO, HOSTNAME, WHOAMI */
     assert(single("SYSTEMINFO", &o) == 0);
@@ -360,7 +361,7 @@ static void test_remote_session_registry(void)
         snprintf(line, sizeof(line), "%s\nECHO %%ERRORLEVEL%%\n", lines[k]);
         assert(interactive(0, line, &o) == 0); HAS(o, "> 0\n"); LACKS(o, "Broken pipe"); free(o);
     }
-    assert(single("STARTUP DISABLE Tray", &o) == 0); HAS(o, "Tray will not start with Windows."); free(o);
+    assert(single("STARTUP DISABLE Tray", &o) == 0); HAS(o, "Tray will not start with CiukiOS."); free(o);
     /* A Windows program's own uninstaller needs the console desktop. */
     remote_removes = 0;
     assert(single("PROGRAMS UNINSTALL Half-Life /Y", &o) == 1); HAS(o, "runs on the CiukiOS desktop"); free(o);
@@ -369,7 +370,7 @@ static void test_remote_session_registry(void)
     /* The registry unreachable: STARTUP fails with the error, PROGRAMS keeps
      * its native rows and says the Windows ones are missing (exit 1). */
     remote_registry = -EPIPE;
-    assert(single("STARTUP", &o) == 1); HAS(o, "The programs that start with Windows could not be read: Broken pipe"); free(o);
+    assert(single("STARTUP", &o) == 1); HAS(o, "The programs that start with CiukiOS could not be read: Broken pipe"); free(o);
     assert(single("PROGRAMS", &o) == 1); HAS(o, "DOOM (shareware)"); HAS(o, "The installed Windows programs could not be read"); LACKS(o, "No programs are installed"); free(o);
     remote_registry = 0; session_users = NULL; session_system = NULL;
 }

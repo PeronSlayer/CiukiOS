@@ -270,7 +270,6 @@
          ["1786596de1ab7ca968f890cd562192002d50d4b189b514b36feea46d78f590f4", [49]],
          ["1859c782a944fd4110dd006e29405b4f0d0da6e7e8b5f70e0902180032108cb6", [193]],
          ["195a13c15c99612d255751b42b1424004a7873d7420ab3539dea34a1ed7cf04b", [81]],
-         ["1cc60e0b9094162e8a538291119f7ace75f1eeb42c3360b7c031e036ebf8c8a9", [324]],
          ["1cfae97063c65f6909cd69586257b3a80b0e32a40c67b0241087b7cbe744af66", [287]],
          ["1ea7dd4b8990ea99ef5376f7172f527de5dbe92dc10f16245cc66a2c74aca902", [569]],
          ["2270eb4f0d4cb0b6dd898745c72998d5de5416b14ff7eac70339b81a9b51a385", [570]],
@@ -328,6 +327,10 @@
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
          ["47b32222e4e0b4e270a873ec01fe8e39d8d852dc733838b6aed8e36434c8a17a", [914]],
          ["738642f2d3b4d828c789d5e4f5296ad63037aaac61c4251ac003f1d9d9797169", [928]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13integ: reviewed integrated API, UI copy, source/build path or lexical vocabulary; no installed filesystem access on this line.", "hits": [
+         ["de487149132dc9732f9aa1e2e54ee466dab63dfdaff500fe4e98b70852827ba0", [328]]
        ]}
     ],
     "apps/accessories/help_view.c": [
@@ -497,7 +500,6 @@
          ["0daafd9acf9db69d6eeda0d5c3858643ef332c895b2233f4f58800d17ccb7084", [2036]],
          ["0dfe9b5667f37d3a51d16b84e7af289fa7b4da860918a2640cd2a5c71927ec69", [2121]],
          ["0e525469415625910585d5ea23169ee8ec41dd2a8615735c516d459adcfc01eb", [3285]],
-         ["0f601c34593f6cf9cb4fdaf7a074d10388a3635b119b8c1dac1fabd215f520f2", [1748]],
          ["f08cc1252ef8c606dba071dcf72d1df6e01056be546fdeebc6b8564ee3a47728", [1648]],
          ["133be2df2976b64a1635c9e7410c3bcc6597c9bb799bf12ea74c54b8f7211829", [1988]],
          ["13eb1c8af54e8e623624fc2ba1727636265d574a86092f84f0ec4703a51f0038", [2619]],
@@ -512,7 +514,6 @@
          ["242531d38bb6f13e07e2f4e0d658ce809a37ec1e19daca5b7632b41e18285cd3", [3290]],
          ["2832f1d6971b703bbd0e22308b030df6472fcb5f8b92b542ee219a76756fbe16", [4931]],
          ["2c28ec13d51210bfc5793b62833b957980c0935c67ff58a9889d6dd39adb403b", [1619]],
-         ["2c54a94364e9f652b556a021922912f18037a3d54c08c66d21f4f237de6c9709", [1808]],
          ["2d0ba0cf8bb2a1e145c1226de006920fb10e08aa08fbb172e0bc8ff896eaaad2", [1640]],
          ["304b0286615e9c36f3e067bbf21fe00360ebf9e7d53a098cf140a8bb2eea61a0", [1900]],
          ["3add9f30bf6b8db18800350e98844c38816c0a4920e7561e4e9d324a609fefa7", [2988]],
@@ -523,11 +524,9 @@
          ["4d894deb88a603121219147270befc150334d1485819ac951044c74759218a8b", [2993]],
          ["4d9dcc607c3c2ec058cef40f83cda1f0b974466f24f4a24515ba0e415cd02c3c", [1908]],
          ["4f7466a0b1dea335e57a3bbe73ccb269fa08686e9db70f08da136bd2a50f9a0b", [3151]],
-         ["55e4b29b95567dac10ac98e38791f157f9a2cf61c621738396ad7ce87e8a774c", [1647]],
          ["568e4304daf8f0916baf8584cbfae4ec5121f47e8572a266d7389a2fd6795aa7", [3754]],
          ["50e71aac223024d56a9bbc6d1d746d1c856410c067b2fa651f3ff62721c975aa", [1989]],
          ["621983ab40a7b20f465d26c75e6e132df1fae6ec80b9d2bd055391567cada5b6", [3790]],
-         ["631811155c06ed20ca6327104d1fb3940bdead089d13fd681b05405c9f5d2709", [1724]],
          ["6766672da1e645f67b264322b9801556bc9f076b68bcb2f8e9f5ab7aeaf96603", [2989]],
          ["2494ab756f7d08cc3a41d2c9bdc478af76924428cd75473a8af051664466001e", [1725]],
          ["6acac40e2059e3c9cfb15833748f2a0287b8513fb0c566e40bc6a4992e8fe6bd", [1944]],
@@ -545,7 +544,6 @@
          ["a08d9706bd80621b4293f50fe6c8502b02e63929cb8c2b2fd63333f66e2f43a0", [1776]],
          ["a592b8e467aa6dbae5b160f2898fc3adb5f34018bc08b470f6754da5640c4ac5", [3275]],
          ["ab1a90429ec7287f7b7a3056e8363b73e98c9583c6023451173de781ebeafec7", [1540]],
-         ["b223c40dfcd13c808b111c5656a0857439c878e38c138909bae7126ba9b66181", [1796]],
          ["b4d8fa4a5842fb2150f8538187d42c56e78e992e2b3dae7651d3579caf8279b8", [2096]],
          ["b9a5aca1fb6c410abcc17b2a905d17aeafafb4c5f6694a022dda7afc12ebf6f2", [2185]],
          ["c07207a956a7ca1425417f5628dfe95e7ee6ad60e1cc88e72641c62e611c65a9", [4938]],
@@ -556,7 +554,6 @@
          ["ce7bbfbdcb2ce4b40af6be5e5f549589c3f2f57782a639fc6257de495393f068", [2491]],
          ["cf0e585d9df08834ff21d7131a15b635a8ac655e6f7575f3cd06c8981bc590c8", [1659]],
          ["cfbf9a86d6b4701934e2a3f4f6b5a8ccb6d5261b787ac24b01ce892b0979306f", [3067]],
-         ["d2c3e762c5139d6ef1cd8022e7ff38d3929c3a9627c75b17b74fe0b2d493b9e4", [1832]],
          ["d9b748838b56b46a94a84b3bd7ea99d01e2399e31fbe662ee452a91d0f493bfa", [1976]],
          ["68e7d03e9306557fbbb2318b15518ebda2d65f9867b403b9f7c226af801a3c48", [1913]],
          ["dd483e5684f85f202a2c5aefbcb1b21cdd8bb919329d416dcb1d588435a99499", [1884]],
@@ -588,8 +585,17 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "fx-uismall: documented folder descriptions or lexical UI vocabulary; no installed filesystem path is opened by this text.", "hits": [
          ["3516e7d5392c250e05cce40d179d50653783b5b8476322c72f434434cb51b438", [1663]],
-         ["e74dc702d1faa89c396c31cca020c7240e0a75499676000b1f94192971bd26f1", [1711]],
          ["8b762903321900c657cccaaab0088103bb10e8b9d41d5e337851f688382c9fd5", [3354]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13integ: reviewed integrated API, UI copy, source/build path or lexical vocabulary; no installed filesystem access on this line.", "hits": [
+         ["181606853d4e19283c08f23aa8c4494f9aae7d925c424636aa62af425da6a04b", [1679]],
+         ["231fa651521cabf696eb9722eb50808c34c1000ecebe42d20899312f4ffa6fb1", [1780]],
+         ["54adb6257c0e735106647bfe26c4721663e5ca3332853315bacfac0455932e2c", [1756]],
+         ["646047d2ce9f91ea7c6925de794d3b243c6969f0981e52323ddf82762c6afd1c", [1828]],
+         ["a8f350a35a7ffed45b62e4a4d139cd72921598cb441be017220bc849832ab389", [1864]],
+         ["c6a873bb784189e36917ddcc5a582b82324bc97f89ce179c623d35a64cf7a9d9", [1715]],
+         ["dbc99d36e1f05d2c10b69b31fe72703e2910157db7937ea345c1a5ffe0198b0a", [1840]]
        ]}
     ],
     "apps/accessories/quickview.h": [
@@ -1291,7 +1297,6 @@
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["026858d41e5f0bffa2143ca315a17d5d3d5768994648e97d33b12fdc88bc292a", [381]],
          ["0bb8b2fc316650e2dea35097d83a2f1ed4ed6df5d68bee8d83fb5d4b93e35c66", [9]],
-         ["296dc3adb48727d4806e313ec23125719be20ab710df97c9186a760db3706158", [681]],
          ["56f75827009d87ef9dc9aaf91135e6768bfd03b7387c2c65cc6ffdba9b12f920", [12]],
          ["6c9d0c3eb6b3b1160a6313fc9f1108a2190c570ae595f1265b262e997ef924c9", [10]],
          ["805382a564ba7b75caf9cd11cd677d1f3dcacc128c4995546c388d533a21c88a", [4]],
@@ -1343,6 +1348,10 @@
       {"action": "move", "folders": ["WIN32"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
          ["c6e70ef79c4106d7cd7bc4ac4ddd273263428eb77b886c5df8752ee8c50cfef9", [50]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13integ: reviewed integrated API, UI copy, source/build path or lexical vocabulary; no installed filesystem access on this line.", "hits": [
+         ["6401523c0b96df1b14d6b51d64c3387cc9cc6934c21fa7ecddc7f1d24d35bf4d", [1486]]
        ]}
     ],
     "apps/areatest/game_quit.inc": [
@@ -1679,6 +1688,10 @@
       {"action": "view", "folders": ["COMMON_DOCUMENTS"],
        "reason": "Compatibility spelling/API resolves through committed folder/OWNER bindings; retain callable semantics, suffixes and actual short names.", "hits": [
          ["683eca4abca0fd1fc327a679243d9e48a7eac40ef8091e18de999d609447d471", [224]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13integ: reviewed integrated API, UI copy, source/build path or lexical vocabulary; no installed filesystem access on this line.", "hits": [
+         ["74666c527a73a18c6c129f43bf830a4a34f775b5b76303414a68ad0b65186e3d", [480]]
        ]}
     ],
     "apps/control/accounts.inc": [
@@ -1764,7 +1777,6 @@
          ["4473ec9e32f3107d1404230aacac472230e6cf0bca0accdb0a7dc54113b67cd1", [774]],
          ["4db006dbb84706cdce1e73f7090bf89483c45308ad3d91aac60fd7c1773721ba", [1008]],
          ["5336e44417966d4e47b61db516eb2b90a4fdafbdecef92030414f941a1989084", [1021]],
-         ["53c4d5e976f5e3bd6c3a1305e71f8c99890d0464f5e9cde604a50be9c905e88d", [2855]],
          ["5615724ae4efc9bbffb998757dfeb230552a69482529e4de5090b937540bb9f8", [538]],
          ["566971a3f60fea48cba42edbdbd7abcc17a7c4087257373eca79381687baa6c1", [1905]],
          ["5ba637071c69794a4f66cc0d6e0291beb33b0f1c12e2b9d6a75b930577bd7aa0", [7]],
@@ -1845,6 +1857,10 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Desktop UI, include, test name or settings-model vocabulary; no physical location is introduced (fx-cxdeskicons).", "hits": [
          ["30bea4841afcd0ed1ee85b6005a787a2021059ec9750c001fd48a6bdd21f5af9", [3090]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13integ: reviewed integrated API, UI copy, source/build path or lexical vocabulary; no installed filesystem access on this line.", "hits": [
+         ["44b794e3ce21b041bbefbbd5c1ac12adde6379fce43c133dd45c02300c147033", [3098]]
        ]}
     ],
     "apps/control/certificates.inc": [
@@ -2388,7 +2404,6 @@
          ["3d1869192446f87c86815439b0d0f6488613e8d0f7dce4493474823cf66c4194", [3474]],
          ["45e7aaa088234b66316ce91f1c00c3685959fc65eaf37feb4ac3db2d6fcdafe3", [6323]],
          ["496dc2f04ad23dc37131b84e8bcdb52b41178bcdd7fe2b89f95a6b0e033852a3", [4306]],
-         ["49f4df093bb4318ddfeb9021b73644b9e56ee2654cb5036e6f7ca685edbc4a8f", [2920]],
          ["4bbaa7d08d82d2cfab5d7c3d205a8ff542bc1e9c758434f48b84963c88086798", [4326]],
          ["4daa4cb67ce8e9010f7f9e72459e976901e199e85490cee4ccf0fbae157d26f9", [2538]],
          ["4e6bde7590e44da8ed83dfee763e13d6ebbd456ac2a60c8f4463db91f745e6c2", [3240]],
@@ -2499,6 +2514,10 @@
        "reason": "Internet cache UI labels, translation keys and explanatory comments; these lines do not select a filesystem location.", "hits": [
          ["a3b90b0344e64b95e23cccdf3eef9615c648e1eb50ef4431eea4292bceeb9d56", [6405]],
          ["c578c64b841793925a6379c91b4ded671105681fcf401d88364a15a554b47ee2", [6577]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13integ: reviewed integrated API, UI copy, source/build path or lexical vocabulary; no installed filesystem access on this line.", "hits": [
+         ["3984fda4d4f5cdc274f1fdb982f1ebcac0d48dc1ebd8c0a82af364adf2eada24", [3025]]
        ]}
     ],
     "apps/control/power.inc": [
@@ -2796,7 +2815,6 @@
          ["9dd3a67a73609aff4c192292024a23012b25f73b425a4b5dfcbf6b3a3129ee1d", [1711]],
          ["9f30d8a6ebf2289d24412dc2fe3cbef73a137b80b612e6fb6f959cfa5dd0cc6c", [2075]],
          ["9fa7caabfa4390d5b16b48e922989aab652ac8817a775013fcb957a23c5dccd4", [629]],
-         ["a601ccf4471c06a3e5c98c871518b44adcabb44beb74e02703fe7ef9f674eeef", [628]],
          ["ac36fac1ee7ba6b554f647db16163dc883bd009c8af903facbd3b8ad1f169908", [824]],
          ["b08fe8938f4760cbfb5abbec257eb9a117e9a2a1a097f316028010961c55a742", [1281]],
          ["b8d9d39fb404aeb7903debd4fa14f97b131726f85199b38602fdd017eeb20517", [54]],
@@ -2838,6 +2856,10 @@
        "reason": "Internet cache labels in the generated bilingual search index (setting_search.py from fx-netgaps' marked Internet Options text); never displayed, they do not select a filesystem location.", "hits": [
          ["1b8ba3c09926b0efb0753f44a704a9a66936ed2481c366ca3dd51cd94dea9ea7", [1090]],
          ["e096eccb1bd4cad8e323ff2a62070180160141500755374c2cb62fbc32c25eab", [1089]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13integ: reviewed integrated API, UI copy, source/build path or lexical vocabulary; no installed filesystem access on this line.", "hits": [
+         ["a354d67643a52c93d71d7db775c7c38cd007c9c47512785b10043ba3c701e812", [776]]
        ]}
     ],
     "apps/control/setting_search.py": [
@@ -2983,16 +3005,20 @@
          ["37861910723c36a5ea4f6ad38306aaac4fa432faaba4e07bca224d6a9ed7434d", [165]],
          ["5b624983b1b745741eb0ab8b0be2b18c238d08a6b9c1efaa2788c38e72411553", [57]],
          ["5e6149255c82da39ae27778887906a65129117c810105bd6a03a71c6afc6e43b", [156]],
-         ["8508900730d398b25904287bb9d4c93706e786815078b1858a1d2fffeab59b17", [225]],
          ["97c0255c47a28325ef7f1c6cc5762b6bf07c8be85e61aefb9e28e6cf0b7cf094", [24]],
          ["b751206b688e3c7fb78a8f2a757e8c10286db4a041487d13a10135d981ea264e", [148]],
-         ["c31e53b5dc79fc461cdb0e96a904bda380e591805b78567a37225ccf7fd5f2c8", [192]],
          ["d602a208e7da1463532409c8e20a5f90dddb5edde9e722e372508b84bdf3a276", [70]],
          ["db614f007189fb68778744ced335874ac1ae0b3737ad40d9d129cc73abd0bfd8", [137]],
          ["dfa965f0c6997d941779dfd6eb082362e77c438db8bfc351211c7d4cd8f546b4", [24]],
          ["e123c2ba4c667a7a3cebcab778dd35bce81dc197401d0b95d9df1425feaaa255", [23]],
          ["ea68ead7881ad6e1ac14cc0619b510ca13d3d0d31dd4490dad8fea2157cb93de", [5]],
          ["eca2ccb19586dadc0b80e8d4d3dc20dd7316aa6728b0e8749942a73b2a70ba01", [224]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13integ: reviewed integrated API, UI copy, source/build path or lexical vocabulary; no installed filesystem access on this line.", "hits": [
+         ["1b831f64eb6fb01c2f752ecc32ac92ebf7f60430fe08914b8b453b92e657d28f", [241]],
+         ["b4c2991f28b784ca82890ccb6dd697ae8da07e0068c52da042e8e790c1606055", [260]],
+         ["b6b264903d851db211bf158fb7fa82deedb27fdadaf02b5d928e0a71a3dc0122", [261]]
        ]}
     ],
     "apps/control/users.inc": [
@@ -3503,7 +3529,6 @@
          ["2cacfff90d4ff6508c245f2eece097f9b346382c335b3c9de4292e79adeff3ed", [25]],
          ["2f4b2b18acc8dc7ad92fb1e5b474d4f2a812c044faa5619561abe332d87a725b", [325]],
          ["38eb4f5d28fa8f4d568a932fa273742b6657d10044f3fbe403808b355d68e9c1", [182]],
-         ["3b392e630bc2cff2e1881001eeba2379d58be8e539471aa376fc6a75a0c9df71", [100]],
          ["3e771c48d8b73484766b67837d160c4a709247f571c230073b38ea95cca531f3", [20]],
          ["41498c7c702fc1a99f65e0d0e8f13a6faf10e58a96d17e2b36e3617891344dc4", [343]],
          ["44a7d898eedb52550f68c72e08dddf47fa111ac6c3e08ec6641e61d1e9cb8926", [226]],
@@ -3561,6 +3586,11 @@
          ["88ff0e710f4e8ed3a154f9418361ffd0716f0bfe8b192722fcffe07b23125d56", [259]],
          ["ecaf3fade9fd367dc1ee9e363a25fed47fb2c5a576b785b87c3d54367ea73b2c", [370]],
          ["419a6f5ba6c17e6c8c0d4240a135b6193ee9432878f2c32066692331eb8f8893", [395]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13integ: reviewed integrated API, UI copy, source/build path or lexical vocabulary; no installed filesystem access on this line.", "hits": [
+         ["07f04888b447c41da0bb475c4e017a751a14b7906dc5517d976217efe2ec618f", [344]],
+         ["b2df6b84cf7df7e70a80a76b1e9002127b88d3e35e68d4c35cdf78e8b04b1d9c", [103]]
        ]}
     ],
     "apps/desktop/builtin_link.h": [
@@ -4251,6 +4281,16 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Reviewed desktop/input APIs, diagnostics, comments, pacing picture history and process command variables; no fixed installed-path access.", "hits": [
          ["5ac646d92c643fd5e137719647a7e15aec6a7eebfca0bfa9daf27386dc303f2e", [35]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13integ: reviewed integrated API, UI copy, source/build path or lexical vocabulary; no installed filesystem access on this line.", "hits": [
+         ["56c7abfa56d39e45438e94a8a782eed5535359e6d320ec9896348d2f66a17786", [8700]],
+         ["5a1b5fb8b7ea03d8c4787c34150430d01fbfb37a3c9df277580d91db13d5610d", [6598]],
+         ["6a136fe84dca88e4743a62f94ba867e5a4908355ba2df0588db631989bf39cf1", [8706]],
+         ["7fe817e7191583ea30f08ee08ee35dbdbac5a8ddaa708cfd03401d927b73d56f", [6566]],
+         ["ba020be37e9ab8a1c869d898dda89e06288d414b94ad581abd16eebca7773cf3", [2035]],
+         ["c7ea300991db7eb966717843065e202c959bedee7b6cfe21dd6eed458d406133", [8690]],
+         ["d0b1babeeeb1a7b20024b3732d4f3b21aabb8fc8261d0c1ce7e0b08e9879721d", [6565]]
        ]}
     ],
     "apps/desktop/clipboard.c": [
@@ -4812,6 +4852,10 @@
          ["6272e5f4905db0de4c4739cdffccadab9927ee411b402368a0c47ad7dcad347e", [7756]],
          ["3142a92f7f47c514ac350d4bf1b7a902a2e11cc2dc3872f3f9814c0dfdd60081", [7768]],
          ["1f64e5a039398796470f1e29cff5868616c25a8e0c03c5710701bf5d9487ef8b", [7781]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13integ: reviewed integrated API, UI copy, source/build path or lexical vocabulary; no installed filesystem access on this line.", "hits": [
+         ["538e2e5bbcef6229220a1f7112ecceefdeddce83bcab42c4da0f484a9b8fc83a", [6395]]
        ]}
     ],
     "apps/desktop/console_bridge.c": [
@@ -5333,7 +5377,6 @@
          ["54448c32f53a84998a16b45cadb2747f491f9f99fdd1320b510d229f566f8e65", [3517]],
          ["555371a4dc5119506ceb930504c0e1568581e01fbb41b53d35221d3be2f6fa3f", [1256]],
          ["55b5bb88a165a2d8e9eaee23cc34abd6d5da970eb7971d94e40ee5b3016475f2", [489]],
-         ["56c7abfa56d39e45438e94a8a782eed5535359e6d320ec9896348d2f66a17786", [792]],
          ["5748ee240f2ee24309bb311027a3a5a752ab3755c6853cc3692b60c522718936", [3663]],
          ["57b2c829ce804a5cf4404987da19d8944fb82380167bfba07b5bbf855d7a5a45", [1606]],
          ["57bf154aef144b62544a5c7e12cf9eb8bc2e2e0f7c8c505c9ce3aaecba04a09b", [3520]],
@@ -5740,6 +5783,10 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Comment or documentation text that names a location; not a path the code opens.", "hits": [
          ["a1ff5e98c840e5a3a45727fca28ca2dd8a1e1dbd081c9839fd56e761856708b0", [4978]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13integ: reviewed integrated API, UI copy, source/build path or lexical vocabulary; no installed filesystem access on this line.", "hits": [
+         ["fa0acef783f4601ec092ee3b34f6d0dcf83c5838452c41bc990ed0174385e000", [5791]]
        ]}
     ],
     "apps/desktop/desktop.h": [
@@ -6276,6 +6323,14 @@
        "reason": "Reviewed desktop/input APIs, diagnostics, comments, pacing picture history and process command variables; no fixed installed-path access.", "hits": [
          ["14db91a8c9c7522b2e5ba80f00c2fce6e03e8dfeddca0be821f1bb5592464945", [1840]],
          ["5da7d90a09b2b47212f569ef88eea8336374ca0360094f8b479c8b6165cb69ca", [1841]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13integ: reviewed integrated API, UI copy, source/build path or lexical vocabulary; no installed filesystem access on this line.", "hits": [
+         ["08cca8b944507718338d7c6fe0a4de8d8aa6cb2d98017ff1fb64f7ab41c1d029", [1954]],
+         ["1e2479a2365481a44b14fbef77c218ec8922e93fcf77c4af3828096b9fe8d723", [1763]],
+         ["2664177d677a38c6a9622ae0472c3b77f19e7012846a2c3dc39854a0e77bbba9", [900]],
+         ["b26acc52e9f83da02c2528aeb18b67866b2819457e92ea7f1be6b68e9cd32b56", [902]],
+         ["c97243f8d20537992311924ff516206d2fa76d48acc8bedc95eaad6b24fd5744", [1953]]
        ]}
     ],
     "apps/desktop/desktop_icons_registry.h": [
@@ -8452,6 +8507,10 @@
          ["8f9913c669d045fdaa65ad70fe1515d7de83f839d07ae090ab7798000b26bcc8", [904]],
          ["d3aae530f111ae7f6b88f9b80cb28e770c9e6bf269d89c881b430eed1dda034e", [89]],
          ["7ec993e5a09e1e7c842ee69ecf918ab16eee839c33ea7c87f8f72d1566bafa00", [98]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13integ: reviewed integrated API, UI copy, source/build path or lexical vocabulary; no installed filesystem access on this line.", "hits": [
+         ["eec27d3d48b559dfce218a52fb0f87a26c77badfe5d04a82842254aa44cf2207", [1122]]
        ]}
     ],
     "apps/desktop/settings.h": [
@@ -8839,7 +8898,6 @@
          ["4d6fcf4172c1562bc0d03ed4b395fa467fc98c3ada127831f120c0c297ddc81d", [419]],
          ["4df222d10230a55a2a7fc751785bfeb68c851ba72925fcc20a3b8579e754e8de", [484]],
          ["4e12f90c68210be8e74c68463f106e7a80e0e8d343a848b3d8c0a5860b2c1295", [1954]],
-         ["4e3486563a7497f393f33033100c215d294137fd6e212d507f29a41551c7deb3", [5612]],
          ["4e6b37231e915a23a884116c235070879115b1d93f2558fa0e93b056e8a545ce", [6373]],
          ["4ee6b64bff131d900d1542dfb260104c81b69a95f7f732d6eda832df076fc7a1", [53]],
          ["4f1bf15a22a5571eab7bbf5c29a48602ee8c9d64ed5476d9b63ce2587594f12b", [663]],
@@ -9101,7 +9159,6 @@
          ["c2d29460000cca536fec8ba36980df2e1837e2316b1b7476fbd3d157f65212d2", [7090]],
          ["c3e203d400ee0450e2b997f5eb46c7a3d75f70964263b4b3d9d7bfa5cf99d214", [3430]],
          ["c5082540939185883317f30d5a1c493101ade62aab23d256196b7f8a1c761314", [5260]],
-         ["c55769bdba81447a269a076f30aa9653a2e034195efee1f086564c8657551d28", [925]],
          ["c5c22ba809b86015bc8b953c788ca942df452b7fe27e795d73efe8e8a678845c", [3709]],
          ["c69fe48fba73191baaafe9d0edc0a59f08022499ae40a5c575796761e6756553", [467]],
          ["c6c25fc5138473f1e663ddefc6f59ab921cd0bf0870f59703288c52e9324e9ee", [2537]],
@@ -9329,6 +9386,13 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "fx-uismall: documented folder descriptions or lexical UI vocabulary; no installed filesystem path is opened by this text.", "hits": [
          ["b068a3b589fa6ba599362b32681a8874bf43c10c09c92b877ce5e5ca35445077", [4399]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13integ: reviewed integrated API, UI copy, source/build path or lexical vocabulary; no installed filesystem access on this line.", "hits": [
+         ["642793047c39bfb6d1a223e9e1c36c7826f48bd223a350772c3744171ee19f73", [6825]],
+         ["82955faabe5944e028181985d4d2fa1299247b8d59a8b994d728a1b1128e21ec", [1191]],
+         ["b8177bf7d55a5c2a09a0e10a9084f900de023f71abebb8221c9da0c754065061", [1192]],
+         ["e7469bf84d0afbe9d98a98ceb2590a6ee6918f17c0c66360a51ff4842c960a77", [6897]]
        ]}
     ],
     "apps/desktop/shell.h": [
@@ -9658,7 +9722,6 @@
          ["7897b6246c5e9075e25dd62f205293c4bab0874e98df094f0bed96c2beb1c73a", [239]],
          ["80e04c5aaedb0feef1985077820bcc3d2216d3f94332fe5732df4df82c319e38", [643]],
          ["849174fcdaf019a0dc94285d204da2b3ab8ecf013229e40d088c1a3c66297556", [249]],
-         ["96e76c82d5a4791b8d1067d1ca0f80789cb8a533d0c6f64acb83eadb1294ea24", [365]],
          ["991aa64d2f24b1e83020425bcab4029652a29b1a51a6f7c3394f14b600d0e868", [485]],
          ["9b85829a7ffb2cd5fac66bcf43e84fffd0fc855a3e2a68a92404c52c47bc54d0", [1124]],
          ["a25bc8c263e038b0c3ba69e4b625547f7fb00a4631b5d3974a8aeb526c3f9761", [15]],
@@ -9687,6 +9750,12 @@
          ["ea9ec14989f0e63085ab7ba27ff3d57646d93a5d8adc9de233c2d5b046c58092", [1077]],
          ["efef6b61dfec6b5c8128669c666c440addb5125bf27302d5732d9f34b7718a7c", [967]],
          ["f874d702490225ecbbbd0c298170661c17fa67704236395dda7b2043e55be89f", [151]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13integ: reviewed integrated API, UI copy, source/build path or lexical vocabulary; no installed filesystem access on this line.", "hits": [
+         ["171e2e375180b3983fea90ba1bf25645b9b9098760f50914ce566868fae54e8b", [370]],
+         ["87e5eb2ad6113601402a014135be1eb3cc4916a9a58c049c883a06246816f86d", [369]],
+         ["96875b5e4b8fa92363b8e0c3256094f18d0854bd4751a81566d977c02ff700dc", [366]]
        ]}
     ],
     "apps/desktop/shell_power.inc": [
@@ -10328,12 +10397,21 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["2d44be013d3966378436cf51153fb8bd3ac26f4bf614521554e5b8927f23ca7e", [172]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13integ: reviewed integrated API, UI copy, source/build path or lexical vocabulary; no installed filesystem access on this line.", "hits": [
+         ["b7deda34f4e4a883441d752243da27e80834d493e937330d1954a4cc0de21272", [149]],
+         ["c6f5565703b4e4c978ddf98f6c80f42ab73cb149904bd849fe8cfbf188c63dd0", [143]]
        ]}
     ],
     "apps/desktop/wallpaper_io.h": [
       {"action": "move", "folders": ["SYSTEM_CACHE"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
          ["e0dcc611c3629f19acaaf20df871a13f42ec55460a9eed55e344a9729220270e", [7]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13integ: reviewed integrated API, UI copy, source/build path or lexical vocabulary; no installed filesystem access on this line.", "hits": [
+         ["1ce3f967200be93a3113e933ee63c681f4ac0e13b4c5741d541e78eec7e4bafc", [46]]
        ]}
     ],
     "apps/desktop/welcome_policy.h": [
@@ -10610,6 +10688,10 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Presentation-state comment uses desktop vocabulary, not a physical directory.", "hits": [
          ["ad5f541728a187bca17dbd1729c0fe58a00c4ee9e35beb51f7834d34fa58baf4", [54]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13integ: reviewed integrated API, UI copy, source/build path or lexical vocabulary; no installed filesystem access on this line.", "hits": [
+         ["7753955336902881bcf4c70e0cbe6cd9630d1794aa59f65423fc625bb188bffc", [76]]
        ]}
     ],
     "apps/desktop/win32_registry.c": [
@@ -10948,7 +11030,6 @@
          ["39b79e813bfd2a89cf42d48940b5f52b998864accb8a6a86e3adccbbb1bb39b3", [471]],
          ["084f8fa29e88f6251f2816c11d16213bfb0bd9b37c76e3ffa619b20dab127a81", [647]],
          ["1edd6ebc79deb47fc149ab25cf79cd7ffc65860029c5566896e4c80923599cc8", [649]],
-         ["ac871cf2aebfc06936e2253229f5277fdf0aeb4f3891a185ab540566b6d1b50b", [761]],
          ["3498bcadc9d4e772fd787785267e310b6dd0c038e1c57f9c08da94c7677c88f8", [762]],
          ["8cce030761dfb508319c11c441ec7e189d1983f7cf324ca0317962ce3fa00bbe", [826]],
          ["069ebc5cf88ecd099dcf1587eb3d9f0ce18696eb797b11a80e3dda61c3bfdee4", [827]],
@@ -10976,6 +11057,10 @@
          ["3ffefe646c5f16e1cff17585a31e194ca3b60c8fa02f2f90c06b90f6ff100a30", [180]],
          ["8bd4f6172b6d916920981d9ff0ec8d95099d9702229b53d9437071342c2c1117", [184]],
          ["b58732b091371b6d708f984dd7c8e13249f462a56ac399c142fe83fa686f9751", [1249]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13integ: reviewed integrated API, UI copy, source/build path or lexical vocabulary; no installed filesystem access on this line.", "hits": [
+         ["25cc9fa7f453d30a13dc1a8a7f6fe4bf94a31ac8c8082a4d4d2cac2b8200b5c3", [764]]
        ]}
     ],
     "apps/dosbox/dosmode.h": [
@@ -11731,6 +11816,10 @@
       {"action": "view", "folders": ["DOCUMENTS"],
        "reason": "Compatibility spelling/API resolves through committed folder/OWNER bindings; retain callable semantics, suffixes and actual short names.", "hits": [
          ["70cb45ef3d37f15816e454db157fdd009a324bb9cb902cd1cf3c864aac599e9e", [946]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13integ: reviewed integrated API, UI copy, source/build path or lexical vocabulary; no installed filesystem access on this line.", "hits": [
+         ["c7aae7cbc51ca34c8b612b24e6fb2a28aaa3975f13b7dd6b7dc250c8e760a040", [963]]
        ]}
     ],
     "apps/files/folder_custom.inc": [
@@ -12165,6 +12254,10 @@
       {"action": "view", "folders": ["COMPAT_WINDOWS"],
        "reason": "fx-uismall: valid Windows compatibility command example; the native built-in is named without a layout path.", "hits": [
          ["5fdfc9e0752d6f96a9948d0dc4bcf7eb72e583553b38f51d3321ed6e31d49b24", [264]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13integ: reviewed integrated API, UI copy, source/build path or lexical vocabulary; no installed filesystem access on this line.", "hits": [
+         ["04745ca91a78327d645e40fd759b2d8ba10604b51bae0af9b0e9f601158b18f0", [62]]
        ]}
     ],
     "apps/files/po/it.po": [
@@ -13182,8 +13275,8 @@
          ["efe644659fcc0e34197e2adbd54b81914993f2f66bfb0a8ee8ab7830c2ee026e", [338]]
        ]},
       {"action": "view", "folders": ["COMMON_DOCUMENTS"],
-       "reason": "Compatibility spelling/API resolves through committed folder/OWNER bindings; retain callable semantics, suffixes and actual short names.", "hits": [
-         ["85c0f45cdb86667b543cac82325c4f298433171946105bc4fd64d73542905422", [170]]
+       "reason": "fx-u13integ: default printer output keeps the existing /Documents view; the changed line adds printer capability bits only.", "hits": [
+         ["9a805677dce4f7acfa68f45a8f1d9cf0c763927ea9526b0dbb9d27fbbe66eb45", [180]]
        ]}
     ],
     "apps/libprint/print.h": [
@@ -13499,6 +13592,12 @@
          ["bef29480c2ec16b471aca4bf00fe1cb3efb94d2df32d207568505024f290e5c9", [81]],
          ["ceca760ed70140e9ed7930de7259cd79ad30292f95287806af844f75bf6c18ba", [315]],
          ["009af5b567324a8fb61133674b7b791067b8889dccdd4234b3389816e8b4824d", [252]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13integ: reviewed integrated API, UI copy, source/build path or lexical vocabulary; no installed filesystem access on this line.", "hits": [
+         ["12b39af3935117f9cedd96a3a7fed831b4e0dce7d2e92553cadbdf1d5e5064b2", [14]],
+         ["21d36575b74e972bac8c73b0428b565bb61d218ac1cfefde2bcca0b0d97cefb2", [102]],
+         ["da97fe6cc9da545ae9954a32326a0f38e7573d9722b0fe0b9e2c23152c43c46f", [265]]
        ]}
     ],
     "apps/lua/README.md": [
@@ -14372,7 +14471,6 @@
        ]},
       {"action": "move", "folders": ["SYSTEM"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["7c3bf9afd7d83283341b4a38db7d186891fbb80d05354e38d6d5b9071dca0a0b", [73]],
          ["e707a366a509aa78bf7f375c2883bc003794ae3f9ee2d6d83be01649790e30f8", [1216]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
@@ -14381,13 +14479,16 @@
          ["648a27731b8d3c162720ce9bff0a428e4946b97da6eb140ffa7f432fa44976e7", [11]],
          ["70463966ea19397f4aa841e1c11d9677f813c252444f8c63e38f0a4c9b01c849", [82]],
          ["c794f669520c6ad89470508f0f22e5ecc1a7a196835e2bbfa7367a82cc5f3b81", [75]]
+       ]},
+      {"action": "move", "folders": ["SYSTEM"],
+       "reason": "fx-usspell: license wording changed; preserve the existing classification of the Setup license-path explanation.", "hits": [
+         ["6cdf55a27880361d396373c0ac737f9a9aadb4f141828c710314d878f8d8b181", [74]]
        ]}
     ],
     "apps/setup/po/it.po": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Documentation, upstream vocabulary/import exports, translations or test infrastructure; preserve semantics and audit consumers in its lane.", "hits": [
          ["15809280e084eb025ad81701334428be34820fff6a0bc08e71fd341028684f24", [1075]],
-         ["19db08bdaab0658df9a89e37af30cdcb225600501b1da80860add7ae664662c8", [842]],
          ["221b6f5a9e523a78220c0f5048b39bceda5469b7f856af9be9cafda84e608731", [826]],
          ["3d042f51c5b86a7462e3faf258559f179ee2e3590782223bb2a468923592f798", [238]],
          ["4289683d36ea1d6890a266c9673b393292be41fc6ce2a4752b6554c8d6002bfb", [846]],
@@ -14407,6 +14508,10 @@
          ["c0fe12d09d93a89b416cd445f02243e946d56dc4f7ba59c5d10962ed7044f6a5", [1750]],
          ["dc3bf6c6d8810907585ee899a48c3c6dd877b777e60d23df6c7d319e12095aff", [1063]],
          ["eb660c1766bef33942ae34d837d1f6b7068efd1220e61b440a004ed1a52f4b0c", [847]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13integ: reviewed integrated API, UI copy, source/build path or lexical vocabulary; no installed filesystem access on this line.", "hits": [
+         ["2e5d8257a3b9c0837e9fb4fa6d0bb6d808834780b377adea6e9056748c8f43f1", [878]]
        ]}
     ],
     "apps/setup/recovery.c": [
@@ -15706,7 +15811,6 @@
          ["83629b4a2e1c001b6eaf052e67ce88f64636383bf486b0963910596e87408a26", [16]],
          ["59cb195536092fba0ad19375cdbbe927c45d41fb595303b1e813524b78665edc", [27]],
          ["a3ea32a9986a4756a59c62df6797475f6ae4a3713422549d8fa9f0c0c50eaf7f", [68]],
-         ["f4cba14b4b2335271d467ebf25109381103851d9689b380876893bdf0aa246cd", [77]],
          ["d68cecce10795c3fa6e4fd289afdc74d73b6f23ea78696a5dcf656798a76c023", [78]],
          ["ec6cbe6fe215f222c7d7af3f0ed61d8c01981cc5a1246a240e2f03e4d23f976f", [81]],
          ["ecf34e44b92a63cd467e3059b94fa0a8cad95e3376acd2e3b062ae0f403f6717", [82]],
@@ -15761,6 +15865,10 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
          ["739e6f9d8b7704d118ff8993624212502e55e3cc54e9a1e06fd145c3660bf9ca", [188]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13integ: reviewed integrated API, UI copy, source/build path or lexical vocabulary; no installed filesystem access on this line.", "hits": [
+         ["b6df0ac747b5214b238adae8f957865261d7b399d04d705aa9e2445c3f2d6d09", [80]]
        ]}
     ],
     "apps/terminal/admin_system.h": [
@@ -15836,7 +15944,6 @@
          ["38915f29bcf14d850e82446939c36666efb9a9a679e8a759c4e5c6e60cbd7360", [85]],
          ["3da7e235933ac400bfaeee2d498814cda7d481d7fd2e509829153eb0f87b9bc4", [1304]],
          ["47e5247fa9cdc678ce3ce51ceb8e8c62d997a359ec2d69ea7e724b9c77d7f9ca", [3]],
-         ["48630fea6b0f7dd9cb09630416588f809298a4b10392f9aafcf3fe77b65ebb69", [45]],
          ["491cd20584baf0f532c62b572787f65fda7e4f7edc7327a8d94b006d78b3f261", [1008]],
          ["4e97a254b281a25ab9c842e9afa31ff58d7daa79258cf097d1532c42e0b39a63", [1405]],
          ["5accbcda52e0aa659a074b92262f636671e5924861ca0ed38eb8f785f18e5393", [1288]],
@@ -15873,6 +15980,10 @@
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
          ["14ebeb5c7c8774c14f48882e836c9221082e399567995f0b7f7a116b315ff56a", [181]],
          ["e63f27f8014a6572f0b8d8d35198f9cbb97ad362754362511259845866f95190", [201]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13integ: reviewed integrated API, UI copy, source/build path or lexical vocabulary; no installed filesystem access on this line.", "hits": [
+         ["f4edba7b30dfae8d174ee47b277343cff91aea627ceacfd02afb048d2aa534fb", [45]]
        ]}
     ],
     "apps/terminal/admin_users.h": [
@@ -16215,13 +16326,11 @@
          ["04a1c75f55fcaf9db7435159595e169030eb27b48c85992912d4fa05bf021521", [3429]],
          ["2bcc86d6c8301d06b8498213899f16549e05b659fdcd5bc81f4ec9a9fbfd4ca9", [3430]],
          ["96643312c554625cffbd62d824060a6dee5c589b9b84c073eb60e991eb885182", [3433]],
-         ["4ce3248d752544a22145764a88cf6420fe4b7aeb13619e2a84eef1756a6bc6fa", [3434]],
-         ["3bcd0f5b1df35603018b67b2e1ab92d817a1df9e1b6c556118dff920c2e9e61c", [3793]]
+         ["4ce3248d752544a22145764a88cf6420fe4b7aeb13619e2a84eef1756a6bc6fa", [3434]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["c154d8cbce91c513c2fdc3c88bcc4192b41604af4c4216ac3f5f72a73b375db1", [1343]],
-         ["484123e71d5e65a1e7932abec0f0db03d83e6b0a6af1011dcbccc8642122d4ad", [1351]],
          ["445215ae3b69c97eb96b1b06d86bbbd0b746377f7a78a374c051a8121e870f75", [1359]],
          ["fa7321911601408de913ad577ff50cf86d3f291a43a12fe5a43fa2bfddedf911", [1360]],
          ["a3b90b0344e64b95e23cccdf3eef9615c648e1eb50ef4431eea4292bceeb9d56", [1460]],
@@ -16232,7 +16341,6 @@
          ["5f929dc8e95c236d21828f751496e97804750b3667e16fabe081c7ee6d362170", [1667]],
          ["3b88831548c96937a0e4297c763b5c01a565b259ea195d7925163a188df8dd95", [1671]],
          ["ed35eb1e67a32bb72d3240ba9710ebd852d6d17d5a76c5463070eb82a869899f", [1676]],
-         ["a4659dd1eeb10dd60ac5c480e6be00bf60669940602d2ab587e043f0e07a20d0", [1950]],
          ["b8a2bc8fae2590505d46a74b75f01202b34c8c104add8d63b2f9b10d1d8c8aba", [2167]],
          ["b67d590b34e5471f2344dc5496f0919eae54c52ccbe110757d2d7132be71f2b8", [2168]],
          ["ebc49e830aabae0ead88989140131251dd3f8f1b2860787c49d46afbb309b979", [2408]],
@@ -16250,6 +16358,12 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
          ["25e0e5d2ca7a0d34322d1f65151c26c192a4517b3b28adacc35ba65762773700", [3414]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13integ: reviewed integrated API, UI copy, source/build path or lexical vocabulary; no installed filesystem access on this line.", "hits": [
+         ["2a6b493ca70ee2d6b83060fcc58e3d5e2df55c897db11e7f17060d7d84e5cae4", [1039]],
+         ["4bea8ac3d9b0b38249e44d160c35ad61d6a3d93b7e32b8b49713a830d2dd1543", [411]],
+         ["ee199f7d8be31da0b1e0139fd6276a751368bf7e73761fab018e50537a8473d9", [2397]]
        ]}
     ],
     "apps/terminal/providers.c": [
@@ -16462,6 +16576,11 @@
          ["9c8be68987afb5ee01a9d2a7111f95bb141a9829e4984759d53783c63de09f08", [9]],
          ["ec02f5a1071f0e5a723bd487ca0244f594c8941c20d77ac67ff25d4a76584d25", [467]],
          ["fd2ebe9a75b130a795018f16f15ed74b5cb3c2ac5f1eb5cc078222211fe53e46", [558]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13integ: reviewed integrated API, UI copy, source/build path or lexical vocabulary; no installed filesystem access on this line.", "hits": [
+         ["8f7fd7d98d34d8d46ecb10cbc01f003930aef5039a0a27065ea0646953407f4e", [482]],
+         ["e41d170137210ccdf665b72f41bc54619303cc9d9e756b5aceb76216aad05732", [481]]
        ]}
     ],
     "apps/w32srv/console_protocol.h": [
@@ -16476,6 +16595,10 @@
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
          ["6cb94918b55d2d965cac1b3c9a189b2810a23956aa5a047f0e0573c82a3ca31e", [11]],
          ["6d1f2ec3d13d6faf78a82bb617b88d9be0281a362349adec808e87fe85082526", [14]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13integ: reviewed integrated API, UI copy, source/build path or lexical vocabulary; no installed filesystem access on this line.", "hits": [
+         ["058dcd8f3031acc7da884e4c076051c59d1221d129d18c262b7e445fc0c17bb9", [75]]
        ]}
     ],
     "apps/w32srv/defaults.c": [
@@ -16588,6 +16711,16 @@
        "reason": "Registry key path in a comment or default marker, not a filesystem location; the registry hive layout is outside the folder table.", "hits": [
          ["0e240cbb56c075a75daceac9b6c588edfd89c3ebe1349559a7de179488c78c95", [167]],
          ["b803607e9dbb500e4b3b74f66ba34b455e84901725cbe489d2eab99ea496ba79", [90]]
+       ]},
+      {"action": "view", "folders": ["APPLICATIONS"],
+       "reason": "fx-isomount: registry shell verb invokes Files through the native application view; no new filesystem root.", "hits": [
+         ["583c026b865b5d6fb5cbf1a0dc329982bd901d2646f48b0b7545c347a95cf504", [89]],
+         ["b6fa38566c51114017c6512ea46d469faadc3f553310107e5c472577fa428152", [88]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-isomount/fx-u13stockapps: component registry-key names, not filesystem paths.", "hits": [
+         ["04822449b46b2c18688b90903a54bdf31b24096547b311d12a795f91f96d8bd4", [207]],
+         ["f470a637b0d333eedac6d7c273e1b66b54784e3b504f82aa00859b8b1d3c0d1c", [90]]
        ]}
     ],
     "apps/w32srv/directory.c": [
@@ -17805,7 +17938,7 @@
          ["654d15e86f8544b327f4b15615ffa56023b911912625d1841e7bd5dd76ff5ae2", [1240]],
          ["69d3396f294ba01b6a8283dbf3195af684c5683ba110f68432310a83c41b597f", [2771]],
          ["6b3c44166ef17588b810ac5380c2204f2ee769b6167f11400291f8083e142f72", [5114]],
-         ["6c8aff950ede676dd95cb0f5c5e67973ceab8261f93f3c5f139f80f1a99ff7cf", [1796, 1807, 1818, 1829, 1840, 1851, 1862, 1873, 1884, 1895, 1906, 1917, 1928, 1939, 1950, 1961, 1970, 1979, 1990, 2001, 2012, 2023, 2034, 2045, 2056, 2067, 2078, 2089, 2100, 2111, 2122, 2133, 2144, 2155, 2166, 2177, 2188, 2199, 2210, 2221, 2232, 2241, 2250, 2259, 2268, 2277, 2286, 2295, 2304, 2315, 2326, 2337, 2348, 2359, 2370, 2381, 2392, 2403, 2414, 2425, 2436, 2447, 2458, 2469, 2480, 2491, 2502, 2513, 2524, 2535, 2546, 2557, 2568, 2579, 2590, 2601, 2612, 2623, 2634, 2645, 2656, 2667, 2678, 2689, 2700, 2711, 2722, 2733, 2744, 2755, 2766, 2777, 2788, 2799, 2810, 3012, 3021, 3030, 3039, 3040, 3048, 3057, 3068, 3079, 3090, 3101, 3112, 3123, 3134, 3145, 3156, 3167, 3171, 3178, 3182, 3193, 3204, 3215, 3226, 3237, 3248]],
+         ["6c8aff950ede676dd95cb0f5c5e67973ceab8261f93f3c5f139f80f1a99ff7cf", [1796, 1807, 1818, 1829, 1840, 1851, 1862, 1873, 1884, 1895, 1906, 1917, 1928, 1939, 1950, 1961, 1970, 1979, 1990, 2001, 2012, 2023, 2034, 2045, 2056, 2067, 2078, 2089, 2100, 2111, 2122, 2133, 2144, 2155, 2166, 2177, 2188, 2199, 2210, 2221, 2232, 2241, 2250, 2259, 2268, 2277, 2286, 2295, 2304, 2315, 2326, 2337, 2348, 2359, 2370, 2381, 2392, 2403, 2414, 2425, 2436, 2447, 2458, 2469, 2480, 2491, 2502, 2513, 2524, 2535, 2546, 2557, 2568, 2579, 2590, 2601, 2612, 2623, 2634, 2645, 2656, 2667, 2678, 2689, 2700, 2711, 2722, 2733, 2744, 2755, 2766, 2777, 2788, 2799, 2810, 3012, 3021, 3030, 3039, 3040, 3048, 3057, 3068, 3079, 3090, 3101, 3112, 3123, 3134, 3145, 3156, 3167, 3171, 3178, 3182, 3193, 3204, 3215, 3226, 3237, 3248, 3259]],
          ["6cc79283d0b94f2404015ef2eeaa7b7355e30f6bbac9760aab20557ad0740c84", [2204]],
          ["6d56dffed0f35c9d2cf8e5418745219d04eb166cb9e4bd09a6d4bf3640c8c085", [2981]],
          ["6e0d4e9f6c80809f0b14f61dd051c7c1c595ed8076615cbd4c2a85397b5edba1", [2936]],
@@ -17965,6 +18098,10 @@
        "reason": "Reviewed lexical command/rendering/desktop IPC vocabulary; no installed filesystem location or relocation authority.", "hits": [
          ["29b4d9f705b68f48d21e638fe4479f8a7842a54924153a0b9d9bcbcb8c2a77d1", [2152]],
          ["ea278ff78150cb24a68984010e61744ba60435fe2f6d05d3e03718011d8e85e0", [2141]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13integ: reviewed integrated API, UI copy, source/build path or lexical vocabulary; no installed filesystem access on this line.", "hits": [
+         ["c7b4d68b313431a1dfeaee99b3f934e8fceb91b60c46a32973195bb2f7466330", [2315]]
        ]}
     ],
     "assets/icons/native/manifest.json": [
@@ -18320,7 +18457,6 @@
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Release-audit text (fx-relbeta): names installed paths, notices or third_party imports as audit evidence and source descriptions; not an installed namespace operation.", "hits": [
-         ["59c36bdfe0e295e55632d73b849b9eb7066a62dd64f24c8cebf749024f1e626f", [99]],
          ["5cfdb56968a8e8a9c44fbe9b8983823006f4e2f9a29d1807948b112d346cfa45", [167]],
          ["5b82f67321447b87c31bb194dfd008d08a07508508c94a91d2a8ed41fc0b6139", [159]],
          ["b3383cc1fd29786c4cdbc3c9114c5e523ea2e3d590f02dda9b4fc9c5b5a3d30c", [148]],
@@ -18334,6 +18470,39 @@
       {"action": "move", "folders": ["APPLICATIONS", "ASSETS", "COMMANDS", "COMMON_DOCUMENTS", "COMPAT_COMMAND", "HARDWARE", "LOCALE", "MODULES", "PROGRAM_FILES", "REGISTRY", "SECURITY", "SERVICES"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
          ["7f239a1f1fdcb543d98c85380387cb149743b87b57bfde06b796e606dfdece09", [85]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13stockapps: component ownership inventory lists Win32 launchers, runtime and license payloads; allocation remains with the existing staging planners.", "hits": [
+         ["4ade53e53f5d0d021d14c73286d681deae6a7fce137aeae0b288e6012bfb9cbe", [100]]
+       ]},
+      {"action": "view", "folders": ["COMPAT_WINDOWS", "COMPAT_SYSTEM", "PROGRAM_FILES"],
+       "reason": "fx-u13stockapps: component-owned compatibility launchers at their published executable paths.", "hits": [
+         ["0bd391a06f59e407eb5f6e2de96100e571cb7bff6382bfe9ed0b43595a14f904", [252]],
+         ["10c026e6d9671e8bb29b23e30786ef40a5e17585d984c638b8c2d52b4fc55a59", [241]],
+         ["385eb3f6d70074a1f05a87b73066104a0af833b7aca53827526f9d43066ed4c0", [258]],
+         ["39a0240ea2adaf136a83117c956a2095296107b654177498fcb94bad000068fb", [240]],
+         ["476f66f6254ad0a397d9ffa905751ce2da3d27010106ef837c58f5fe77e4f03c", [244]],
+         ["48177b52aa01fbe68a4b728eddd0f2b9dde86807db8cdfaeaeaec0857836c5ea", [256]],
+         ["484e3294771d25012d78c25b27af51b1faf75f04da83a69547683bc7098123ed", [238]],
+         ["493f20bda82ca1fb2bda2ac7117c77cb2d79197c78fd695dc14e48515fdb3e9b", [237]],
+         ["4ddedd05c3c8e5f544c49c6bcdc71a63d599f787e93634d1e4e73fb6cd3f6a04", [246]],
+         ["551dee23fb92c3b5ac3f3cc033181c5da2660a6966d4160bd6a6b96863e577ce", [234]],
+         ["5a0279af8cbf90189a4b66fd13d7481189beb3029846075689cea2f75d56f55d", [248]],
+         ["6b9cd22725c5767b2eac31ac53971b21d7a06a83d90c5379d3455529fc7b4c00", [250]],
+         ["6ea33a57b0cf5598af222f65225356a2664cc15fbac857b55b1a573bb78a212b", [242]],
+         ["74676a617f067447b866045ccd09eec0ee36628269df458aa326e062e0dd27fd", [239]],
+         ["78f6bc25391fc28676c5e52835d42f20678106cc0eeda6a3b0b8801fbdf86810", [259]],
+         ["8555f76ee63294a7e0dec0b0b2dbc072e5c7edb0991a701fd5090d71c5f1dc4e", [243]],
+         ["8ceae92d6b7e34b7f2edeb6431c2570b559b99516dd0bf665900eea937befd3a", [236]],
+         ["915ca04c2fb11a8095de823bde9f0159765610c0889ecdbfcca5a88776173c5f", [249]],
+         ["9659026f5af425378affe1e2001ca465b291fabba7c2111a3736d7f44181a26b", [253]],
+         ["980ef82eca60178a8063082cbf8e3d7ddb9d91c5a1d1102890b9bc81c23e2d41", [247]],
+         ["af26f22fa20bfd6038e495ded0c0a88992dcb92857b02309896a291870488195", [235]],
+         ["c1cac4d762af00791c8e62efc0a273e682ed13343f11b6f34daf6fa62a8c62b4", [257]],
+         ["c29e023cda286ba081b65e35a00d21f229d186a8fc5f8e2303d5af8f6cbd545b", [255]],
+         ["e071f7818e9a8ce4e66efa2b403a821ecd8ba44cbc27fd7f44f9954b99b8f6f1", [251]],
+         ["e9b67277c08453435849ea4f7eb7c34efdb90848bc4875e380407c625f59dbf9", [254]],
+         ["fe9db077a288cd7fe3f9ee300971e4f8273aa081686013bcb89692f46daae3c3", [245]]
        ]}
     ],
     "config/dos-titles.json": [
@@ -18451,6 +18620,11 @@
          ["7d53dbf359e688c3b242de81549a50f72e0f777e7468625649993df9e0f8ce08", [61]],
          ["a110c6f1b54ad30f08029d022b910085ff126c8ea823412435d8ad2aafd94f94", [43]],
          ["622c0efd1b4277df23238584dd7c3e09e99a65e69c266548286287036556da93", [19]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13integ: reviewed integrated API, UI copy, source/build path or lexical vocabulary; no installed filesystem access on this line.", "hits": [
+         ["9b4e2492786a9a825e0af83d08220cc401269c16100833ff6ffc5ce194648f31", [137]],
+         ["a06690983bb75a593fd1a3187e1b37c6e011e2d114cbbc77e3a2e5935e75ccb7", [135]]
        ]}
     ],
     "config/vm-window/README.TXT": [
@@ -18932,8 +19106,7 @@
        ]},
       {"action": "move", "folders": ["APPLICATIONS", "COMMANDS", "COMMON_DESKTOP", "COMMON_DOCUMENTS", "COMMON_START_MENU", "COMPAT_COMMAND", "PROGRAM_FILES", "WIN16", "WIN32"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["27909788395d256f046423e60adf72a68dc1a3286052ed3731168bb3b5a4b82e", [1354]],
-         ["6d2cb7476ccdc9996365a40114ef6fd90f0eda97e16af514a6fb0a9a615c112f", [1159]]
+         ["27909788395d256f046423e60adf72a68dc1a3286052ed3731168bb3b5a4b82e", [1354]]
        ]},
       {"action": "move", "folders": ["APPLICATIONS", "PROGRAM_FILES"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
@@ -19165,7 +19338,6 @@
          ["23a36cb7765af6413c111f840821483bfb3f3fbff2e1c3bcb8cbd1c2aed8a4a1", [317]],
          ["2844826041d0e3f647b6f84e4cbc1e2abcf7a385b718516bb1945b2dc37a3420", [284]],
          ["2b9b6bd6b6baf3044a994836b53a0fa4875ad24489a39237c7f4adcfcddd1532", [1080]],
-         ["2be32b175f6e796f8768766d8acdad7c7e41fb69f63948c0f644afefd18a25dd", [37]],
          ["2cb2c9b6f33869f878b0f408263958b77806062ca88be839346a60a2ccdd773b", [280]],
          ["2eec19f26e84f88f16ee01e4cec3e70c18e84cd49e0645e342b14d07f55d171b", [1556]],
          ["2f92c3e4704f9c4811287e42460bb56e2dc6417b22a8e62fdb4cc5ca96ce319c", [342]],
@@ -19465,6 +19637,26 @@
          ["a2e71060fdc94d83bbabe395bbbeac07f5f12fbcb4ab19b08bbdbfa1b1a565c6", [35]],
          ["dd3491d91d6f32031b06a7776f802a0b4904079a1150edf1bbf776b55c15b25f", [36]],
          ["9d7834ad8f0efd5b6b34756232cdc137a01d857e41f9def5f83e70bd0fffa2e2", [37]]
+       ]},
+      {"action": "move", "folders": ["SYSTEM"],
+       "reason": "fx-u13integ: existing mandatory soundfont staging tuple extended with stock programs; soundfont location classification unchanged.", "hits": [
+         ["ec22904cd9de920482819cfdcbf77c9341b6d8036a39527774646a6bfe73338b", [48]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13integ: reviewed integrated API, UI copy, source/build path or lexical vocabulary; no installed filesystem access on this line.", "hits": [
+         ["34861cae2ca36ed158c8684de9d05395ad25132dbfd52a541385205cfafc364c", [80, 127]],
+         ["af0556e37d7ca6e47fca51dfda9b9d14b728d7b33037edc6158cdddb13fee094", [79, 126]]
+       ]},
+      {"action": "move", "folders": ["LICENSES"],
+       "reason": "fx-u13wallpaper: stage decoder license notices in the machine licenses folder through the existing image layout planner.", "hits": [
+         ["359b005e8106f86e53bb0f446cc00024433266ddcf253952f4d656ea892ff123", [325]],
+         ["6afce5d554924551c0bf33abadfa8a53c16b7d5196ffa8828d01c2ad25354011", [323]],
+         ["752cc297a9545a68243a3a56339a7ea829c687d93a57e51ad4b30ad676993257", [322]],
+         ["89b8191e7cd59cee5bcee3f532d0412f6dcdad385212a0bc85291158a7b71782", [324]]
+       ]},
+      {"action": "move", "folders": ["APPLICATIONS", "COMMANDS", "COMMON_DESKTOP", "COMMON_DOCUMENTS", "COMMON_START_MENU", "COMPAT_COMMAND", "PROGRAM_FILES", "WIN16", "WIN32"],
+       "reason": "fx-u13stockapps: staging directory inventory includes the compatibility Accessories launchers; preserve native/compatibility planner ownership.", "hits": [
+         ["23de02b1e3a5e6c9f9249ff68b9ee72265bc5680254868f6185b8ca724cfafb5", [1572]]
        ]}
     ],
     "scripts/build_jemm_monitor.sh": [
@@ -19913,7 +20105,6 @@
        ]},
       {"action": "view", "folders": ["COMMANDS", "COMPAT_COMMAND", "DOS", "LOCALE", "SERVICES", "WEB"],
        "reason": "Compatibility spelling/API resolves through committed folder/OWNER bindings; retain callable semantics, suffixes and actual short names.", "hits": [
-         ["0a42aab1a895da7a66fcbb5d0e51d24e22e5e99fce503ceca133752baf6d098f", [84]],
          ["1bc2cd6a8ed99c702e79786c270a4480ac717fe6dccea18d2ef2a8d707d46f35", [230]],
          ["51e9a4d02724262f425b6a679c51357303020704fc3d0f36eed5658832fa9260", [213]],
          ["7e4e2b94f9e5514c090a2d977aa0721992c8cf38d8b6f3c642ac7262a14e57ad", [208]],
@@ -19988,6 +20179,10 @@
          ["c78834d22958ff3e171cc63b2c6008a66368c09463537ca141017398ab84cddc", [147]],
          ["8c226baf732dc7a9ec5c9b87411bcabb3af492ccd248eddddc2bd8f2787c64b9", [148]],
          ["407efc90fd0d95567fdfd56cf6f9a93666af00099c1b25482946c86088d33c5b", [150]]
+       ]},
+      {"action": "view", "folders": ["COMMANDS", "COMPAT_COMMAND", "DOS", "LOCALE", "SERVICES", "WEB"],
+       "reason": "fx-u13stockapps: update ownership tuple extends the existing compatibility payload inventory; soundfont spelling unchanged.", "hits": [
+         ["8a39936de521bcc46e701fba08f28f71367ac6f14fe090a0d4348cbcf1b3f608", [88]]
        ]}
     ],
     "scripts/native_layout_image.py": [
@@ -21046,6 +21241,14 @@
        "reason": "Reviewed desktop/input APIs, diagnostics, comments, pacing picture history and process command variables; no fixed installed-path access.", "hits": [
          ["6d5fa0786e5933b22b45868dd569029735d508c6210febaf7494396c5060dca7", [719]],
          ["8b18e6a979c12b06df007c1a03a4ac0416509014e499a0e618532269d8352d2f", [720]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13integ: reviewed integrated API, UI copy, source/build path or lexical vocabulary; no installed filesystem access on this line.", "hits": [
+         ["09dc8ded017582d7d8b5926b4876002146b603c25f855c2afec525389d805564", [49]],
+         ["13b54c14dc2f649c6e44714de7006d701b94724c5fcef86b76e0babb308b0821", [47]],
+         ["3008f29dfba335f08ec3a209eb81074e5d27267098e234e0e05718a0e53eac4d", [40]],
+         ["81e115afb7725cacb9674deb9864e2593487aecfb6a440e8fe5720cdb587005f", [48]],
+         ["ba4d2d3d927394c69fb716be5191d486fffcfbcaa546dc124316fd98ec709e4b", [50]]
        ]}
     ],
     "scripts/test/host_libsetup_tests.sh": [
@@ -23080,6 +23283,12 @@
          ["82e085270b97ba7603b1c62b2ffd0bb8f410660219845e52842918c70eede320", [5]],
          ["36f16564979b1e9cf640fa59765767fbb4714a82ec506f27d1025b69ce56fd9c", [6]],
          ["1af4762cc7f04e1481780af1ba21d0a24f246d17df7b9a42136ffcdfd58b2d74", [23]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13integ: reviewed integrated API, UI copy, source/build path or lexical vocabulary; no installed filesystem access on this line.", "hits": [
+         ["4ad44590b7ab50bd43b3c9e0659600080e702ec5192309fd9a32b201def13f5b", [53]],
+         ["941b081377508517bf8db187d00aa2176403259e21fe2f94aa4a3b915e4526be", [55]],
+         ["e3f0d5a927c2ceac447ffb6bf4d7e549660d63a292499ff9bd573111354f8f4d", [52]]
        ]}
     ],
     "sdk/mesa/drivers/sis/sis.c": [
@@ -23200,6 +23409,12 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Build-host source file list for the desktop, print and browser libraries; no installed native location.", "hits": [
          ["19e8f3de432a2142ca2c374057e0630445834f86067843d16d2ecb6c12baaf6f", [665]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13integ: reviewed integrated API, UI copy, source/build path or lexical vocabulary; no installed filesystem access on this line.", "hits": [
+         ["3b0090151f583152a7ced8e8ae4cfaff8d07be1a7c11e1cef7de2ca5309bbdce", [676]],
+         ["8534a6bba4cacd5482a7fc3edcf61715da51429164c2a5a91e2c044a681d6d8b", [135]],
+         ["bd3a191e98db16e6a950cae1cf727251ea4e7d07c867012eda8757b4d73ce35c", [679]]
        ]}
     ],
     "sdk/netsurf/patches/0001-offline-sdk.patch": [
@@ -23501,7 +23716,6 @@
          ["68efc175b10a11d1b8441312f344f42e9819329f9c3c8ffb36594b39c8eb0427", [1176]],
          ["6e52fe6a4f8b1653c02dc5a64d36cc6d235a9e25b1b717bdab1e6f184f224942", [1447]],
          ["72e8a2567b0b7d093b2a2b7c7919ba134023ee4a7e31e8012d6c086ac2fad6c2", [1412]],
-         ["795e044c40d1c7b4333f6ae719022b816c0a7d247afc484002c5b5f7578d1f66", [206]],
          ["7e371c94839560fe7a27253ac47f3ebde93e0bb03ce24aef62b5bdb5b4ceebf4", [180]],
          ["802f7136ffb01ba6124bf12e48731f2678ef64dc9774fa30e51712102629c77e", [1204]],
          ["819e98cdcafe12b9952ba340c180d5e2bd33572fbba41b1bd2ac692640503f0f", [410]],
@@ -23516,7 +23730,6 @@
          ["9beaafd4a6cab8916fb2efd61e338713c195c77a427c6e3ca57b72542d1fa59d", [1437]],
          ["a1db783ce62c6300aa5021b237ddc1db1cf30d3250b9eb5363abb4f1d117e89c", [1455]],
          ["a5ae78a1e694c71fd58d712bdf5734cddda76f246c18d56458f0822291cb3b5e", [617]],
-         ["ab2d59881253f4e79b292dd5e996f338552f10a99a828310a426b5047f70305c", [1379]],
          ["b48ed82b94410e2b62dd30e790e04b7191891111867abd1270f57e137e1337d0", [814]],
          ["b49ed63bf2220c4f034c3f1e6ce1ec909b815183f8698c6a523ace706732e39a", [1202]],
          ["b88e560b464440bd21472cb75d76bc284b4173ca3efcca3afd90deb2a87ecd9d", [1542]],
@@ -23620,6 +23833,12 @@
       {"action": "reference", "folders": ["CACHE"],
        "reason": "Internet cache UI labels, translation keys and explanatory comments; these lines do not select a filesystem location.", "hits": [
          ["c7988ab799d6970fd28eae29542ff1d42f6c365c97d2b89d1979647286f2300d", [2802]]
+       ]},
+      {"action": "move", "folders": ["PROFILE", "NETSURF", "USER_LOGS"],
+       "reason": "fx-u13wallpaper: browser profile argument and USERPROFILE-derived log roots remain explicit per-user consumers; preserve caller-selected cache root and subject isolation.", "hits": [
+         ["5ad26ee6192e61e827c29f6f4fd433f0327e5c44d7186b4d45aa91d35533e01b", [2921]],
+         ["aa6a44cea5977c7602820b411942c3b3cd7a5ee924f8e020e8a7142bc1475773", [296]],
+         ["ef8d3288d44b16c757309d90c9ceba618e6605024045769d97d8ff2905098b75", [2896]]
        ]}
     ],
     "sdk/netsurf/port/chrome.h": [
@@ -24188,6 +24407,11 @@
          ["e428ac20640b052d08f21e206e1526befbaafbffa6d914e1eb20d832eb7b8db4", [13]],
          ["0e8b8b7de443fa9d754466ea46cbc051801c71261d0d2ff6927fc7c2b2eeaac4", [14]],
          ["5e9fcc522965c617a488fc728aaf2488fba3d7b77372f6b4f9a4a1b411a9494d", [52]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13integ: reviewed integrated API, UI copy, source/build path or lexical vocabulary; no installed filesystem access on this line.", "hits": [
+         ["35ac0dc92f4dba163ec01b450832e07943ae3979a8faaaf6859a073bcfc74ebf", [24]],
+         ["a16537f1bef8d645db8238c36fdd231c3b04050e733e7b3910043157045df6c3", [25]]
        ]}
     ],
     "sdk/sysroot-overlay/include/ciuki/proc.h": [
@@ -24852,15 +25076,12 @@
          ["352375f56e757764d78a4ca204d87ea28d2d7be431d1f4d35bfb6730946a3662", [310]],
          ["584984e78191bd6fde3e14fdf29ea69d027ce77b13572a5ac2d9d0d26330aca6", [4]],
          ["6587f48bcf95a38f429c0a59a6b55ca47ae7dc95cb9a82e9834cae326ae79f2b", [657]],
-         ["7bce36c8fec286647ddc50aa99c45cf4f8e1ce9c4b8987a5b3c489f309e4c7ce", [230]],
          ["8e3756b823d5726773c60a6d3c0865cbbfe87d4e1c7fe35a08145fdcedd94c9b", [733]],
          ["9bcb5d45fa182a5ca5137fb4b4055190afb3e0a138514c70ad4795b7a065e96d", [686]],
          ["add03d9071b37899cd7e68cf7802b46f4aa6be3faad4aa6a66cf48c276a2373d", [663]],
-         ["b8f02d201aad60ef7288181b509cab86cf984f2294eb6832ef7fb611f7c56830", [308]],
          ["bbcf16224aae9a325ffcffac3968fb863e74b67a0ed19eda44e05a8cea468908", [730]],
          ["cb3f30d6431c166a768280ad244bfd79fc5131b49ce0dbe9a746c783e67af803", [171]],
          ["d6f95c8c3111182f977af4829dcd5e656614552c92f0da788c455866ae5bdbc4", [549]],
-         ["ddc5c4fdf22fb307605190e933494d063e440d992d367ffc1ef9baec7db0aded", [719]],
          ["dfcb9bf0a053b68f198bcaec197aadeb19c93f6b86f50ef404d1139fddfba9cb", [731]],
          ["eb98890e9ec1baeafd78e2fff83c03a88d2ed0858d94ac8f0ea76d1fc410e4b4", [732]],
          ["f1123f51bc56ca18ef790c65e88dce79a64a6c23ff9874129b9dae70190c576b", [300]]
@@ -24868,6 +25089,15 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
          ["86b2eb7469cc5a59d355d6bd67759fe5278b51cdde715ef53e6ec602c184e3b0", [83]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13integ: reviewed integrated API, UI copy, source/build path or lexical vocabulary; no installed filesystem access on this line.", "hits": [
+         ["0dab3813881b6547e5a5737bcc70728a20a4c2e99f7ea4afce4f8fb8ecc68386", [958]],
+         ["1307765ef015be0c86dcaa6a7f93770b2304a8a2631275c2cb0ab2a3afa9c2b2", [935]],
+         ["4fc7397a501476579b4aed2b42474290cca4e4bc6838a762c0e89acc0695b97f", [934]],
+         ["6300c2123559ca57349c07f289886685df058e563224242f2b406f85f1a904de", [497]],
+         ["6738e5a048475fdb4e5c0980dbcc0a4816dc7ac3aa1700fff65153d6033faae3", [959]],
+         ["9219fc61dfe146eca8b1e79ec2bac8daa4a165674a80510fd2a0aafd7907cca7", [499]]
        ]}
     ],
     "sdk/win32/gdi32/palette.c": [
@@ -26310,6 +26540,11 @@
          ["94a815f4521253777af1e906ca5925595ef32a991f4bf20e4bfa932ced395980", [321]],
          ["d1682b95e6c171ecbd61a5b2f61e8eac9c4ba31523ab1bd1e6a053c31e37d2ae", [322]],
          ["ee5be0c5ec064a35a9545170ecdfd45466d11fa827f87e4e34207438f080755f", [140]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13integ: reviewed integrated API, UI copy, source/build path or lexical vocabulary; no installed filesystem access on this line.", "hits": [
+         ["2036a65086b5baa1745ac8f7a757e8b464ebaa5777d7755898eb8aed134c620b", [186]],
+         ["6ecae46d65d01b2d7ea16c48c0937dcfddb7550322a387969642746bfb0bc93d", [379]]
        ]}
     ],
     "sdk/win32/user32/editmenu.rc": [
@@ -26497,6 +26732,10 @@
          ["f8fb7e7667ede2d2755dfa92833a1bb776d9414ca18b15d3071dd6f0adfeaf77", [754]],
          ["ec73b7e52bc8a73667eb3825ba45d6cfe71f3d2cd8f929b19aa9ecb96f531f59", [755]],
          ["0acf36e327c6ba9de49b60fa5adbb0eba8985d90b93314ff40c09cea5764b887", [809]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13integ: reviewed integrated API, UI copy, source/build path or lexical vocabulary; no installed filesystem access on this line.", "hits": [
+         ["0bf79ff09bb9f1cf933f9e2d03dd1f8487869c016bb7f9632d828e355d67c083", [354]]
        ]}
     ],
     "sdk/win32/user32/internal.h": [
@@ -26592,7 +26831,6 @@
          ["14efba53ca6c4e02d1d02b94599879a7f7eda31028f5e0b8162e1ff39c38d2b0", [349]],
          ["33063e5a8890c9501b699161da6551aa3fe75832f1ceec9f047969c2412141fd", [837]],
          ["4e42f102afbd0e81bc89606ac501389f1848a49a756a0df4a9b5b5509ab64486", [737]],
-         ["53c7680360a55f632a000b78d96afa9293b6f2c52f810a12014a553c4520b472", [283]],
          ["6cd1070c997b04eab02f2aa2e71fb98fd0d37fb290a32048a2e6d7e241d595c6", [684]],
          ["7a243ea4cd9584ad0b2fc5bb28020696b799829503972b0dcdaf9bcf471ac30f", [671]],
          ["7bbd8735969f210aa109be60274c850c7b712cb3f630b02e3dacd83c6f50f9be", [946]],
@@ -26608,6 +26846,11 @@
          ["43501d97b64d1c4ce86cbc9017e030edefe0180f61541678f8a2778d83749e10", [1603]],
          ["6212d0cad4b8c8b2188f95cd246ed8b04b0871a96053293b3c36aa88e8a26142", [1607]],
          ["1b9b8d640322bb7953957807dadd309380d50db3c18ef33ec156c01ad4fb82df", [1627]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13integ: reviewed integrated API, UI copy, source/build path or lexical vocabulary; no installed filesystem access on this line.", "hits": [
+         ["291bab8a3f1139560c10afeb5813f73674fbeedae1c213d1860be019c20f667f", [612]],
+         ["66ff2b4331a835ffc697dc5acdf4662d8f74b1ac89640a6cf230409b26ba5f19", [481]]
        ]}
     ],
     "sdk/win32/user32/progman.c": [
@@ -27991,7 +28234,6 @@
          ["fda0a6679822f019142b98bc865c6d33b6467b0de15633c03d4975811d8e45e2", [22]],
          ["ffd37e1b76e5a753be5be8994a2b00a72d0354ff2f856ac707dfd9fde400fb3c", [905]],
          ["20d520647def46c954a0aa4c144696557a4bd09b82a3c727bbb9fe2002dd5370", [381]],
-         ["e85254845d7b05a6a010743095fa8a30436c08db7080406bd33931b35f727110", [384]],
          ["e83b6f7d61dcd63a4c8dc0838727403d55cafaadc383cdeacccd8d9c75311007", [116]],
          ["f71be315b116c84a70a4899ff8bfc994f8b910ccaf5a55b642dee780fc77ad83", [1140]],
          ["cc16163fc22d3f6c20d62815d844d3e06541737093cbf69a85b465e93dd1a0f0", [1211]]
@@ -28023,6 +28265,16 @@
          ["89db8f7584df556adabc0eee346c0b94f8d8506be15fdfbf1185337b96f63bed", [437]],
          ["4bf47737fb2338668839557d91f26b95665c24e9a79838fa54131f8cdea8aec5", [438]],
          ["877b866bf32196b176df0a19b5ed33e038fec79c3311fb7df948c168f5c801b6", [1205]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13integ: reviewed integrated API, UI copy, source/build path or lexical vocabulary; no installed filesystem access on this line.", "hits": [
+         ["042d661de89c06f5f76d34bba8f6d2b94d3e047ee9c820bd444e560a92dc6798", [2021]],
+         ["2de79610f2eedfff97f5c007cf3a5a056cb5dc9ba584910d524abb418594c91b", [1956]],
+         ["33645e484ca252493b08a63d436407a9c57e3e3a2c07e2236c6edf7ca42bec9b", [1985]],
+         ["5510737bf155109491bf308795e720aae4fde6bc75c0631375fb1ee91461eb36", [1986]],
+         ["9f48302ce4d72df28f1b847dfd87387855e4a9d0d5fbac3c719d546ff9771465", [866]],
+         ["fa26cf18309544a1b67397669362de1e03c482ef7e4db708acf9e484ef16fbc7", [39]],
+         ["fff0ac9680e9eeebff37e6a0daed28cd8ad0a3e1956a9650f902b5f298a8e1e4", [802]]
        ]}
     ],
     "src/kernel/core/entropy.c": [
@@ -28751,6 +29003,10 @@
          ["66ad4e5f93034cbb95eb60aba7d4df7d2d534ed9631058440f9ab2a3cf04c5ee", [501]],
          ["739b5fc0f3e756302fd0f299b846025671a67dd5333231bf143ee7d9b1caf6de", [502]],
          ["7403f48e993fafe11a238bb0fad12cfcc9ba93661159ef722a3d57368e86617d", [500]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13integ: reviewed integrated API, UI copy, source/build path or lexical vocabulary; no installed filesystem access on this line.", "hits": [
+         ["66abebf54c39632ed4ba33ce49170cc03b9f735ff21a458e44c7f76822a82b1d", [505]]
        ]}
     ],
     "src/kernel/drivers/i8042_touchpad.inc": [
@@ -29834,6 +30090,10 @@
          ["c38ceee21d90aa85db6dbd9ff89fa387493d81028f6240ce94111b1b09b2644b", [681]],
          ["b7e38df94ef3a36840be1c8be27d7d7c4f159a7b87ea7031c97345a51986a2a3", [690]],
          ["7b89111fa4b93edc7055459a548fc741eaa96caf90f3d257e300bffab798d71a", [196]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13integ: reviewed integrated API, UI copy, source/build path or lexical vocabulary; no installed filesystem access on this line.", "hits": [
+         ["865e7162aad2024a851fead020052ff58ce7c3fe9ecb8f7a37e191d59ff1350d", [724]]
        ]}
     ],
     "src/kernel/drivers/video/s3savage/mesa_drm.h": [
@@ -30009,7 +30269,6 @@
          ["68ce865a2993212864d150608ae6dc97d69d9ebb0b08f22013c0666c8820c65c", [1319]],
          ["7ef85e9552de427598a842322a2dd6630cd49a90d5ace1d4fc6a989afeeefbb2", [1774]],
          ["8ebef4f77df985fc882718a972283206db04d112ff637507c6e9461af26d6c90", [1182]],
-         ["8f4789c2d9cd3fc814380eb5c54dd5213cc57ff8097d5a1ad3c5fe2325f15603", [573]],
          ["aa91d70714f87da1275692b359e3fcd7b78489a73cb412b835e5627b7f4ea140", [1742]],
          ["b86135cff76f0be1a4df08c21b54dcdca3f895b55b4ff48c54edef0e151cc3e3", [1744]],
          ["d1466941467e3d0ac51f9c11f81320875a8edf73e692fd97b5a4128d2bab95a8", [2155]],
@@ -30057,6 +30316,10 @@
          ["be37df17dc09603e42a4243aae839eede25afdec99ae0a41558fd44b63d8f30c", [2647]],
          ["77553c387ce008a3da67159f62ed7c84c4a3f59ac509017be8502d6996787cc7", [1201]],
          ["913dde95be0e31da1f0790e1b219d797827ec2a2847d16858de09ba26f4fda76", [1200]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13integ: reviewed integrated API, UI copy, source/build path or lexical vocabulary; no installed filesystem access on this line.", "hits": [
+         ["a7070fb0deaf6ab180821ccf717df6fb598f9a90678355cef057e914fe0292ef", [3308]]
        ]}
     ],
     "src/kernel/drivers/video/s3savage/savage_family.h": [
@@ -32299,6 +32562,11 @@
        "reason": "Reviewed desktop/input APIs, diagnostics, comments, pacing picture history and process command variables; no fixed installed-path access.", "hits": [
          ["06d55066a7d307c0ccaa6dced254ff27cd682af0a99c2f207dbe671195e1175c", [3135]],
          ["fe0605261d369da9955fccd62f95dd981b5e82d9cc9050e1c5a3bdf6ce9b48e4", [5528]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13integ: reviewed integrated API, UI copy, source/build path or lexical vocabulary; no installed filesystem access on this line.", "hits": [
+         ["344633b91efeb2cc36593e86e6c116a8fc4727f8ea2351c821497b0accfc6a6d", [7494]],
+         ["d5c81962af638e15eb4c76bf145ecc9e66c5463da3ad45fb9581a9d778663d87", [7496]]
        ]}
     ],
     "src/kernel/include/ciuki/ac97.h": [
@@ -32707,6 +32975,11 @@
          ["e428ac20640b052d08f21e206e1526befbaafbffa6d914e1eb20d832eb7b8db4", [13]],
          ["0e8b8b7de443fa9d754466ea46cbc051801c71261d0d2ff6927fc7c2b2eeaac4", [14]],
          ["5e9fcc522965c617a488fc728aaf2488fba3d7b77372f6b4f9a4a1b411a9494d", [52]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13integ: reviewed integrated API, UI copy, source/build path or lexical vocabulary; no installed filesystem access on this line.", "hits": [
+         ["35ac0dc92f4dba163ec01b450832e07943ae3979a8faaaf6859a073bcfc74ebf", [24]],
+         ["a16537f1bef8d645db8238c36fdd231c3b04050e733e7b3910043157045df6c3", [25]]
        ]}
     ],
     "src/kernel/include/ciuki/process.h": [
@@ -34392,6 +34665,10 @@
          ["f8d12b72556d3c53efb5967932d4cd6c1b3c871ad9a5da26cd9eaf16128baa1f", [235]],
          ["f25982399c6dd0dfb8d9ef5cd0d992ba022e0c7f5884a44595149161d60774bb", [237]],
          ["9f3393effba074550d860552478159a6b49d9d85021cb59ea84b0ee12ed55ba7", [238]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13integ: reviewed integrated API, UI copy, source/build path or lexical vocabulary; no installed filesystem access on this line.", "hits": [
+         ["5243973a8261e650444545bdfabb34e7702b0e11166f07a5830247013f515fbb", [6]]
        ]}
     ],
     "src/kernel/proc/win32/records.c": [
@@ -34460,6 +34737,12 @@
          ["9c55a181980be4420241225e38d95b3d59bec13de59932d72dc80f313f9c5655", [57]],
          ["929ba214640b690b4ea5b47eed0a8cd1a59d760f427be9633ea1bfac06610f8f", [55]],
          ["6de3757abfe25c621e2c653fbee84068ba791f52186d240ee2ef65ac5c36f177", [275]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13integ: reviewed integrated API, UI copy, source/build path or lexical vocabulary; no installed filesystem access on this line.", "hits": [
+         ["50586cbfb2494eeeb237b8a01da631b42e331c6b827f1c976f2a4e15eeb33dec", [226]],
+         ["55fed80fc6616b0646175bb753f9a0616d6f917ae006fda2619b17ae761a28ea", [227]],
+         ["b4d1814ae20e2337de407150f0aa023cee0f8f38411681bad5d7a59e8df2497a", [148]]
        ]}
     ],
     "src/kernel/proc/win32/syscall.c": [
@@ -34802,6 +35085,10 @@
          ["c9f60015e309a78c28c23c2a96cfadb18b8412050fc838a6ad031b937915b17c", [1758]],
          ["605944c985abc837a675388630d4cc5be72cb751675acbcc2d4a6bd339a87122", [1760]],
          ["4daee22cd184513bd0cd73dfaa626db34937afd35b5d7467a8c980645e51c57f", [1762]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13integ: reviewed integrated API, UI copy, source/build path or lexical vocabulary; no installed filesystem access on this line.", "hits": [
+         ["c37f4cdf606953b006591f3942b179ccf7df0df32f7c0f191e52df57313f9a26", [1769]]
        ]}
     ],
     "src/kernel/vm/dosvm_audio_state.h": [
@@ -36627,6 +36914,11 @@
          ["ae54e4834e6382f2919dbd338ff4a62e235d3345a79d9837e6e9c5331942a64d", [32]],
          ["a1c044bac859176cd9fb93257dc44512cdc569ac84a9e063246941906c2d9f31", [33]],
          ["8b5bc86729ee2c1a31b3fe8314b8586c47c27a7b167721de7c418af1b0e16b5c", [34]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13integ: reviewed integrated API, UI copy, source/build path or lexical vocabulary; no installed filesystem access on this line.", "hits": [
+         ["4850ae50ad50b4db513150f73f0f488a059ed027ae5609c21cf4f70722df83f8", [37]],
+         ["565bcacef3378402660eeec4ae90c68c96aac55ca258c950d18d1a889f990c9d", [39]]
        ]}
     ],
     "apps/regedit/po/it.po": [
@@ -36636,6 +36928,11 @@
          ["4cc1873b53260cd66575a7875464ae407a0849337a06c021b8724b88bd9ebd30", [428]],
          ["1163cc943dc6f8f8404f57104c1b31db1cf63c4ebad077f10d9f2752c22f73ce", [432]],
          ["9a28ed9b8ff1546a5498ec60908fb1bf0f6dabc9c9be18d15e8fd873789f65d7", [433]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13integ: reviewed integrated API, UI copy, source/build path or lexical vocabulary; no installed filesystem access on this line.", "hits": [
+         ["43836c00639476acea14f71dfe67e0df23cbf3b8b1968e01e405504def8209c4", [383]],
+         ["f9e53f9b14cc2b8ace9f2521ebb57ed2f2391468a1f69942b19cf6bce160af41", [473, 478, 482, 487, 491, 495, 499, 503, 507, 511, 515, 519, 523]]
        ]}
     ],
     "sdk/mesa/compositor.c": [
@@ -38276,6 +38573,176 @@
       {"action": "move", "folders": ["PROFILE"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
          ["edee11b50dc8daacbcaf0110e6932906d87ba3127a91147d89e4699b82805b6e", [170]]
+       ]}
+    ],
+    "apps/accessories/stock_arguments.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13integ: reviewed integrated API, UI copy, source/build path or lexical vocabulary; no installed filesystem access on this line.", "hits": [
+         ["bded4dc4c58c9f2b36cf9d48bc3965ea3779b89986ced1eca7416b721aa03056", [112]]
+       ]}
+    ],
+    "apps/accessories/stock_launcher.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13integ: reviewed integrated API, UI copy, source/build path or lexical vocabulary; no installed filesystem access on this line.", "hits": [
+         ["06cc19fc1d4cad77d32ec04932fed821af891d6595bdafa2c23682010a8d89d8", [15]],
+         ["11a31414c01d8d2119f955087efc03c3e0d75e551903cbe814eda84153d9cc4b", [57]],
+         ["21641f79d7b94c2ec2674f4fcc07a00051c8f728f783f0921f0544e326c9e118", [59]],
+         ["40536b7c67dd6ed4f53314452542d313b0b5b0aba59ea23cd974f7cd981092df", [58]],
+         ["48f8ae68ace4b5e71b2516305adbfe5e92a3db94690106c70eaef68a7ce86a5a", [22]],
+         ["8f0ce20434456e965be97b243b6eb22b4f6d9d2f90e81be45a50b5279af558df", [61]],
+         ["93f2f790a932d4b0ee10641f3de972546638560294e9298de370daf5747b621f", [20]],
+         ["ba3ae8e78cf32a47aac31407943c8ec2e95850033de4f4ba5766b140fa4fd2a2", [19]],
+         ["c10b67c9ea80bd7d5d6bad4e29c68e30f7be89ac00975b2e4d70e7d75d9b1d2c", [60]],
+         ["e59b8ca0d5554d602db5e0ecb48e4271fdc6530784c7ea8dda9a56dbea24ff8d", [54]]
+       ]}
+    ],
+    "apps/areatest/ui_pointer_prepare.inc": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13integ: reviewed integrated API, UI copy, source/build path or lexical vocabulary; no installed filesystem access on this line.", "hits": [
+         ["abd91942c1beace286f04f41901c70aafe968b1387a5f1c30a9dc134d7926cb4", [2]]
+       ]}
+    ],
+    "apps/desktop/image.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13integ: reviewed integrated API, UI copy, source/build path or lexical vocabulary; no installed filesystem access on this line.", "hits": [
+         ["aaa32bb19fea1440fd12eec32207e4de6fb24fe2515c233deef33a98eba398fb", [91]]
+       ]}
+    ],
+    "apps/files/zip_command.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13integ: reviewed integrated API, UI copy, source/build path or lexical vocabulary; no installed filesystem access on this line.", "hits": [
+         ["345a12c0d1c525ff5fed439fdecb80fd3a3f79bf5f9da26a19dd68427d1169ee", [1]]
+       ]}
+    ],
+    "apps/w32srv/stockapps_defaults.inc": [
+      {"action": "view", "folders": ["COMPAT_WINDOWS", "COMPAT_SYSTEM", "PROGRAM_FILES"],
+       "reason": "fx-u13stockapps: App Paths points to published compatibility executable names; preserve Win32 registry semantics.", "hits": [
+         ["0839ab991ae63eafc1455d96688d7830d3ee63f5b9afccce49f1c270fa121731", [6]],
+         ["112752bd817db73125ddee7f9c220c8cf38c45856b002330246a1c618e8c67a8", [18]],
+         ["160aad3c1da18a56eb1390893683a01bf15f42b358a9474b63ba8017bfabb3fe", [22]],
+         ["162a1e015b426a685c28071c5c15727e5d6791229bbfd7f400b11e46e19b017a", [16]],
+         ["1652b81c4f4148c00b05609ece936fe804c747851a92ebf37219f99cf3a9f295", [14]],
+         ["17055b12aedb26be67e483f9a32dc974cd77271cc03c8b631e01a0233fa08ea0", [21]],
+         ["30529864a3375abbd4287c24747fe113dd7f599dcb2ca960e1cc8ccbe617ea93", [7]],
+         ["33b49775e3494eaee35030cd3fb21967a6ff077c9cea589bf992cb3071032ffc", [10]],
+         ["39ab971d05e5f4d8ca09e2fc2d674c193108d1f6cff804f234633523655c1332", [5]],
+         ["3e83ae86852fe5154696432343164eb80370629ed2bf622e3782ad8e647a80ac", [24]],
+         ["444f00c12fc60ef90e5d4e6f7995150254fdf5633614712b55abb7b185d89b2e", [17]],
+         ["5259603910fc3a05bc0e2c797a8075038d448eea8db1638380a23046a2c796fa", [19]],
+         ["55e701f95898a4aa6d129eb1f1329d8a13542cd371dba09c2be223e8e6676f9d", [25]],
+         ["5ccf791420138b11df7b8fa7b2846043e5d66d5509d5026b7d9e66d3d774fe37", [23]],
+         ["5dc020d32b3080b8938cdcc6b0ead32358f8e84ae812f0c7427448d721a796af", [8]],
+         ["606aee56ae05abec7f46f1f39a51fb187e392d090f099b211afdba6f5ca6af28", [3]],
+         ["736da191e9c697f7bb6d175c53063870e601e139363696de4ee283f4f2bcbc5e", [27]],
+         ["8016d6c8ca0fcf918d83a9710462da820885c4ff1511b70ae0d40e9c19cd8db5", [4]],
+         ["8584722c77dd98607485c615a489317244abdc4f703506e0533514045b714d63", [26]],
+         ["8d289a60443af9bc39e51810103fd92225012c2f4d0b73dc2ad1ede0f45bb38a", [15]],
+         ["ad0345833d5a24a71a40d4041d042c8a23150b303b97791731b968c1ab6d8c74", [11]],
+         ["c708014e9b93071718177e7f6c89171976153c1dd57c3a3015b11cfb0f475ffb", [28]],
+         ["ea137c9cba9704b7e47b3c35a85ecaafa0e3eed76179a1f2048ad1328d70e57e", [20]],
+         ["eb32ba4e0e2853fa487d52f32c54232a5ad624f0966a97af4334a9fd56a63367", [12]],
+         ["f4814a22337e15bb8bae3835e9ce9e44c272619fe06ac256aa63e42f4aebc7e8", [13]],
+         ["f9fec9fc9e7a39962a612e15e60187f60851e4f65ba6e4e917dbe646a6ee2a98", [9]]
+       ]}
+    ],
+    "config/stockapps.json": [
+      {"action": "view", "folders": ["COMPAT_WINDOWS", "COMPAT_SYSTEM", "PROGRAM_FILES"],
+       "reason": "fx-u13stockapps: published Windows executable spelling is a compatibility entry, not a new native root.", "hits": [
+         ["0c6151ec2e8a33dfab0adeadbc5c87f27e89d22eea2fddc2655f0ca09afbc441", [148]],
+         ["2ca54542621caefdaa3ee36f03a6eac3c56bf7f9f01507b62f59a9a0132afed3", [40]],
+         ["2fb14d9ccaa28d023089f88a3b4d0baaf9363dbbb7b43ec1ecb15ac860006118", [106]],
+         ["4575113df4eb89d6684b321768e748e63e57a18668e29f940be47816ed9517ca", [154]],
+         ["5c6b7b773f1888ff458e9355cbf20c888ff1b7c42a8b9d53d59182374a4dd38b", [46]],
+         ["5f5cbf1e2cd00f1ee609399755e9528f4f0e98084bd2477c41bd50dcf9b089c1", [136]],
+         ["63993ea3f1ddadd2b971dba9d35ca60ab89aee573d3a7b182ee766bb0e344eb8", [4]],
+         ["65ad8d4839d2911effeb775a11ba054a741c3e97fc7fcae9e9c1481a21cca06d", [142]],
+         ["6ffaefd8900982397dd540e7e13782457be70c60662d9b2b4917405868c8dc46", [10]],
+         ["a16320873fc0a0ec5f54cffa6e1f0259796cf754fb79985c784060c330ad3aad", [28]],
+         ["a73de15e03da30cebead464908ddbcd14714709084773ce7226ac398bc9e0a88", [52]],
+         ["ab5b78b05fb6566ec501b2c42c39614ff80f9c38802868794147f7b4ab8e3de2", [112]],
+         ["ae321c87fe50e90810801204c1c2e492f608391460b1a8ae6a2a182b0aafdcbf", [76]],
+         ["ae4f357c95af26114442bd0fb129bf8ac25ac4eeeef05bea1599ac68a4447624", [70]],
+         ["ba5410fbdff5220402c41eb88976ce54ccc799ba185c9fc9ecb2025e22314830", [34]],
+         ["beaae1dd1fcbd75a6cc0ae30ce4d33f526c336c23d19b2a07e51af48d6bc41fd", [88]],
+         ["c2ddf8c20c0b117c36cba310c03a076f2767ce7e46aa9ef8d130bab0082c1d3f", [130]],
+         ["ca5fe9b6fea51f38aedc6b647a878b9ee14827082c9ddea8930e8d0e1ef705ab", [124]],
+         ["ccbfc314e52ec62a0023070c1b3d84aeaec91629844e76d9f443431a3f2a5e2c", [100]],
+         ["cd0e6065aaf25f97aa0c01299950f6928b5f2d94e4989aa69ec78bd95dbcd911", [118]],
+         ["ce0e44e3a70250d2986276d8997224133ed1c3969864d3d6df195375f789ebf1", [82]],
+         ["d0d28c2e18fa0536d060818c995e12b73b7c8d1bbbd575ac67ab475055abc3d8", [22]],
+         ["d111951d02429f440f1b5161023888ae646498a6e81873a92b9e2d53b38a1423", [16]],
+         ["e2a0e36cae670f351c51e6b0f7de5a2c232533caf566d45b79f3a8ac6a20257e", [64]],
+         ["e63cdec06b146574a6f3812a945a2b10dea7c95deb33bd2f4718a4102995e5b2", [94]],
+         ["eae46bac43e78fc588d86371747f5834515d9c1d1f1af02b9ad95d5a7a56f856", [58]]
+       ]},
+      {"action": "view", "folders": ["APPLICATIONS"],
+       "reason": "fx-u13stockapps: native launch target uses the published /Programs application view; retain folder bindings and authorization.", "hits": [
+         ["1314f16821e949d90bf32bebe325b2c96b815e15a36f6778a2b0d20fd34bc9e4", [23]],
+         ["1b287955291abb0c22830a43e5ec5ea4ef6d82e9cea09cb1f0630be98d953155", [47]],
+         ["1b8a43c4d41f38e32aa597438c5980880bd79049bb0e5c4c75129abaa27f610b", [131]],
+         ["1c388e7d36d5cc2b9587cd1f009fadf8da32066c45a83b91bee769cd14ddc2b0", [59]],
+         ["2210840ce9f6992a78f928ea501d04aa2f68016fecf13d775db3c96bdf82b75d", [11, 149]],
+         ["2f749e0aa4e2ccb87b5332d3a5e4ae106ce1f1d02436b64ca6f3f4bf5baee42b", [89]],
+         ["325be8070d81081236a257d5e35d094d1f7969772c74a0c0b4a5ec8b7c13bc95", [125]],
+         ["45f469a0982a42c409868e499fa3ccebdec364201cc91a883e3520b66e8cdf14", [53]],
+         ["497acaa610fa0f3341c7e8ded685f483fb904c759cf1a4b4e2651f1ce654dfc0", [101, 137]],
+         ["503a0bd74d2d568ea0236977ab0b543b9c3ee1194cb557c1b021795f7e4421f2", [71]],
+         ["59654e12aa8bc9aa5a143787c1394b1aa230a73e84d668fdf857639e34aa1b34", [29]],
+         ["609f73bb1b8ad3fe804648af0eebf2d460a40483fd71f23ea02c22709bc4f34e", [5]],
+         ["60db09c42180856387d9a9d48e1a6064c84a9aada681f575ea8a02f970934a98", [77]],
+         ["62f94c4ebd8c3b13a60233e7e5459b98b4028e2b4237f87f562cf083c9a5a31c", [119]],
+         ["8a1e5a64b83abe18a42405f3a0d74797dbae56ba35a00881475bf2472e1994ef", [113]],
+         ["8b46c3fe6c3597e0e859aa4b37bc9479919d211a456df5834d8937f1b2fa9c6f", [41]],
+         ["8dda15008e8bb574815f760a75821e64ed86b9833ee155b3c3b73ce54c52b33e", [17, 155]],
+         ["af2f2c34d927343a291cf8009b3ee414c43afeccc95be4ac5a466f2acfe562b2", [107]],
+         ["d678cc5d3419e8d355c529f7f1a43296d26a1281d9c77e68f470e08b5020ebda", [83]],
+         ["d7b62f591729365d998d34d9ad21542487921257e26fcdd96bece83471265c63", [35]],
+         ["e1b69a41d667370ead06d431b45192c32a6a3e96acc507c73ef8eded9ff19a25", [65]],
+         ["e9c3484a4c6f307518ee49608883809be80c6889a6a6217357c6459ad5c26353", [143]],
+         ["fc0b4193f1bdbe0fe3816faac864e368f82ab1642e858ee684938988810cdb1b", [95]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13integ: reviewed integrated API, UI copy, source/build path or lexical vocabulary; no installed filesystem access on this line.", "hits": [
+         ["abcba0c39cdd3147b1e088b258e55ec9a4460f868616bde558570921aa943748", [84]]
+       ]}
+    ],
+    "scripts/win32/stockapps.py": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13integ: reviewed integrated API, UI copy, source/build path or lexical vocabulary; no installed filesystem access on this line.", "hits": [
+         ["579c594a86c1a0113960f33c79590f2933a35c7deeba2fda8b66a4cad6af8135", [45]],
+         ["e8c0429c4a3b51aec0ac1d4688f6f9fbdb1c0f8a4f9774fedca21c5a32b6f043", [14]]
+       ]}
+    ],
+    "sdk/netsurf/port/profile_argument.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13wallpaper: argument-parser function declaration; profile-root resolution is classified at the chrome.c consumers.", "hits": [
+         ["06562376c0295e51efb5fb71d05615f72f333d4b9c5b123b25acab60dad5439f", [5]]
+       ]}
+    ],
+    "sdk/win32/tapi32/ui.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13integ: reviewed integrated API, UI copy, source/build path or lexical vocabulary; no installed filesystem access on this line.", "hits": [
+         ["dbf40d9f9337103ae612d1bf8d39178d9926dff52b628fcc05ec57299c83437a", [33]]
+       ]}
+    ],
+    "src/kernel/drivers/video/attempt_recovery.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13integ: reviewed integrated API, UI copy, source/build path or lexical vocabulary; no installed filesystem access on this line.", "hits": [
+         ["549fee72428cb4d81bf393f46dee825e86474846c8b2b9ea513cdbfae8721a8b", [7]],
+         ["e0b43da07cdef5f5ee95417b1cbc7bd5658154f4a80d95129edbe9299355eca0", [22]]
+       ]}
+    ],
+    "src/kernel/drivers/video/s3savage/capture.h": [
+      {"action": "retain", "folders": ["NATIVE", "LOGS"],
+       "reason": "fx-u13savage explicitly pins the opt-in CQ3F diagnostic capture path for host replay; retain this exact native diagnostic identity, not a general machine-folder exception.", "hits": [
+         ["40c09c0a6293106cb0e6e0bedbcc0a909db99462f82655e5dc3889c7d79c8403", [10]],
+         ["72238996c609ef94156dc73240024f1c8a5dedea10e293a60cd4836c4c73c328", [111]],
+         ["fc5e85f463165f9bbebb2c9516d16f0a37bfeecc7502939573acd01994b86a49", [114]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13integ: reviewed integrated API, UI copy, source/build path or lexical vocabulary; no installed filesystem access on this line.", "hits": [
+         ["1f996c54e5d8c5f90b7a0fd8371bdd2d694c6f45497e5c53298d6645b25b0065", [79]],
+         ["c7b2ae6778e47ddae8b947939f77a3e47882f53f6be4ac6008decadcd3df9732", [138]]
        ]}
     ]
   }

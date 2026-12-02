@@ -11,6 +11,7 @@
  * lib-downloads, lib-empty (the Library panel on each page and empty), lib-move (bookmarks with a
  * row cut and a drag over a folder).
  * The language comes from the environment (LC_MESSAGES, CIUKI_LOCALE_DIR). */
+#include "../desktop/present_stub.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
