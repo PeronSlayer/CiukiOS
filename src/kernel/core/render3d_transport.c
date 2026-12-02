@@ -831,6 +831,8 @@ static uint32_t direct_wait_vblank(struct proc_thread *t,struct ciuki_w32_render
 /* fx-legacydrm round 5: CIUKI_DRM_AGES (drm.h drm_ages), pointer-free: the
  * kernel's record is copied out after every answer (_IOR); nothing of the
  * caller's is read. Short: the whole call holds the service reservation. */
+static int ages_dispatch(void *s,uint32_t pid,struct ciuki_w32_render3d_args *a,void *data,uint32_t bytes,const struct fb_device *fb)
+{ (void)bytes; (void)fb; return drm_ages(s,pid,a,data); }
 static uint32_t direct_ages(struct proc_thread *t,struct ciuki_w32_render3d_args *a)
 {
     struct ciuki_drm_ages g={0};
@@ -838,6 +840,8 @@ static uint32_t direct_ages(struct proc_thread *t,struct ciuki_w32_render3d_args
     if (!e) {
         service_enter();
         e=!service || service->generation!=fbdev_get()->generation ? -EACCES :
+          display_present_drm_live(t->process->pid,a->token,a->generation) ?
+          display_present_drm_control(service,t->process->pid,a,&g,sizeof(g),ages_dispatch) :
           drm_ages(service,t->process->pid,a,&g);
         service_leave();
         if (ua_write(t->process->memory,a->address,&g,sizeof(g))) e=-EFAULT;

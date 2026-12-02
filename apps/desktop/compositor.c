@@ -661,7 +661,7 @@ int desk_start_contains(const struct desktop *d, int32_t x, int32_t y)
 {
     struct desk_box b=desk_start_button(d);
     if (!inside(b,x,y)) return 0;
-    if (d->saver_active || d->v3_lease_state) return 0;
+    if (d->saver_active || (d->v3_lease_state && !d->v3_lease_composed)) return 0;
     for (int i=0;i<DESK_CLIENTS;i++)
         if (desk_scene_visible(d,&d->clients[i]) && !desk_taskbar_above(d,i) &&
             inside(d->clients[i].frame,x,y)) return 0;
@@ -1653,7 +1653,7 @@ void desk_pointer_tick(struct desktop *d)
     if (d->pointer_reload_pending) desk_pointer_reload(d);
     pointer_poll(d);
     const struct desk_pointer_image *p=pointer_image(d);
-    if (d->v3_cursor_hidden || d->saver_active || d->v3_lease_state || d->power.state) p=NULL;
+    if (d->v3_cursor_hidden || d->saver_active || (d->v3_lease_state && !d->v3_lease_composed) || d->power.state) p=NULL;
     if (p!=d->pointer_animation) {
         d->pointer_animation=p; d->pointer_started=d->now_ns; d->pointer_frame=0;
         d->cursor_dirty=1; d->cursor_loaded=DESK_CURSOR_COUNT;
@@ -2111,7 +2111,7 @@ void desk_scene_reconcile(struct desktop *d)
      * window, stack and taskbar damage of the lease waits for its end (the
      * revoke damages the whole screen and invalidates the scanout), instead
      * of 3K+5 client-table scans on every turn (T23 Quake III). */
-    if (d->v3_lease_state!=1) {
+    if ((d->v3_lease_state!=1 || d->v3_lease_composed)) {
     for (int i=0;i<DESK_CLIENTS;i++) {
         struct desk_client *c=&d->clients[i];
         struct desk_shown *s=&d->shown[i];
@@ -3553,7 +3553,7 @@ static void gpu_visible(struct desktop *d, int i, struct ciuki_present_drawable 
         .x=content.x+c->gpu_box.x,.y=content.y+c->gpu_box.y,
         .width=(uint32_t)c->gpu_box.w,.height=(uint32_t)c->gpu_box.h};
     if (c->gpu_state!=2 || !desk_scene_visible(d,c) || c->collapsed || c->minimized || c->closing ||
-        d->saver_active || d->monitor_off || d->v3_lease_state || d->flip_front ||
+        d->saver_active || d->monitor_off || (d->v3_lease_state && !d->v3_lease_composed) || d->flip_front ||
         d->display_recovery_state==CIUKI_DISPLAY_RECOVERY_TEXT || (uint32_t)content.w!=c->info.width) return;
     struct desk_box view;
     if (!desk_intersect((struct desk_box){r->x,r->y,c->gpu_box.w,c->gpu_box.h},content,&view) ||
@@ -5566,7 +5566,7 @@ static void pointer_track_state(struct desktop *d)
      * leased screen where the desktop confines its pointer (input.c
      * desk_lease_pointer_confine) and to the holder's ClipCursor. */
     const struct desk_lease_pointer *lp=&d->lease_pointer;
-    if (d->v3_lease_state==1 && lp->generation && lp->shown && lp->tracked && d->input_sequence && !d->power.state) {
+    if ((d->v3_lease_state==1 && !d->v3_lease_composed) && lp->generation && lp->shown && lp->tracked && d->input_sequence && !d->power.state) {
         struct desk_box lc=lp->clip;
         if (!(v && v->pid==d->v3_lease_pid && (v->v3_pointer&DESK_V3_CLIP) && !desk_intersect(v->v3_clip,lp->clip,&lc))) {
             armed=1;
@@ -5799,7 +5799,7 @@ static void lease_pointer_publish(struct desktop *d, const struct desk_cursor_ra
  * input.c. */
 static int lease_pointer_screen(const struct desktop *d, struct desk_box *out)
 {
-    if (d->v3_lease_state!=1 || !d->v3_lease_w || !d->v3_lease_h || !d->width || !d->height) return 0;
+    if ((d->v3_lease_state!=1 || d->v3_lease_composed) || !d->v3_lease_w || !d->v3_lease_h || !d->width || !d->height) return 0;
     uint32_t scale=1;
     for (int k=0;k<DESK_CLIENTS;k++) {
         const struct desk_client *c=&d->clients[k];
@@ -5848,7 +5848,7 @@ static void lease_pointer_record(struct desktop *d)
 void desk_lease_pointer_tick(struct desktop *d)
 {
     struct desk_lease_pointer *lp=&d->lease_pointer;
-    uint32_t generation=d->v3_lease_state==1 && d->v3_lease_pid ? d->v3_lease_tuple.generation : 0;
+    uint32_t generation=(d->v3_lease_state==1 && !d->v3_lease_composed) && d->v3_lease_pid ? d->v3_lease_tuple.generation : 0;
     if (lp->generation && lp->generation!=generation) {
         /* The kernel hides it when the lease ends; a revoke the desktop must
          * retry leaves the lease active, so hide it now (EBUSY once ended). */
@@ -6515,7 +6515,7 @@ int desk_hold_begin(struct desktop *d, struct desk_box box, int at_end)
     /* RAM is the screen inside box only with a valid presented frame, no
      * engine move left RAM older there, and no magnifier (it paints from RAM). */
     if (!d->pixels || !d->frame_valid || !d->scanout_valid || d->acc.mag_shown || d->saver_active ||
-        d->copy_pending || d->v3_lease_state || d->system_paint) return 0;
+        d->copy_pending || (d->v3_lease_state && !d->v3_lease_composed) || d->system_paint) return 0;
     if (desk_accel_stale_hit && desk_accel_stale_hit(d,box)) return 0;
     uint32_t *under=malloc((size_t)box.w*(size_t)box.h*4u);
     uint32_t *next=anim_buffer_get(d);   /* fx-animsmooth: a screen's rows, kept for the next motion */
@@ -6817,7 +6817,7 @@ static int prestage_candidate(const struct desktop *d)
 {
     int c=desk_anim3d_candidate(d);
     if (c>=0) return c;
-    if (!d->time_ns || !d->pixels || d->saver_active || d->v3_lease_state || !desk_animations_enabled(d)) return -1;
+    if (!d->time_ns || !d->pixels || d->saver_active || (d->v3_lease_state && !d->v3_lease_composed) || !desk_animations_enabled(d)) return -1;
     int i=d->focus;
     if (i<0 && d->menu_open) i=d->menu_focus;
     if (i<0 || i>=DESK_CLIENTS) return -1;
@@ -7738,7 +7738,7 @@ int desk_reveal_concealed(struct desktop *d)
     if (r->armed==2) { r->armed=1; r->start_ns=0; }                 /* the lock or secure screen concealed it now */
     if (r->armed==1) r->refused++;
     if (r->withheld.count || r->withheld_present.count) reveal_restore(d);
-    if (!d->pixels || d->system_paint || d->v3_lease_state || d->display_recovery_state || d->saver_active ||
+    if (!d->pixels || d->system_paint || (d->v3_lease_state && !d->v3_lease_composed) || d->display_recovery_state || d->saver_active ||
         d->animation.active || d->animation.hold.active) return 0;
     uint64_t begin=d->time_ns ? time_now(d) : d->now_ns;
     if (d->copy_pending || d->move_damage.count) {   /* a planned screen copy: compose it from RAM instead */
@@ -7775,7 +7775,7 @@ static void reveal_begin(struct desktop *d)
     if (r->armed<0) r->armed=desk_animations_enabled(d) ? 1 : 0;   /* a LOGON session's first frames */
     if (r->armed==2 && d->now_ns>r->start_ns+DESK_REVEAL_ARM_NS) r->armed=0;
     if (r->armed!=1) return;
-    if (d->saver_active || d->v3_lease_state || d->display_recovery_state) { r->armed=0; return; }
+    if (d->saver_active || (d->v3_lease_state && !d->v3_lease_composed) || d->display_recovery_state) { r->armed=0; return; }
     uint64_t now=d->time_ns ? time_now(d) : d->now_ns;
     uint64_t age=r->start_ns && now>r->start_ns ? now-r->start_ns : 0;
     /* This frame shows the strip of the next refresh (the first one a step in). */
@@ -8007,7 +8007,7 @@ static int recover_line(char *line, size_t size, const char *what, int error, in
 int desk_present_recover(struct desktop *d, int error, uint64_t now, char *line, size_t size)
 {
     if (line && size) line[0]=0;
-    if (!error || present_soft(error) || d->v3_lease_state) return 0;
+    if (!error || present_soft(error) || (d->v3_lease_state && !d->v3_lease_composed)) return 0;
     if (d->probe_ns && now<d->probe_ns) return 0;
     d->probe_ns=now+DESK_PRESENT_PROBE_NS;
     int display, output, result=0;
@@ -8032,7 +8032,7 @@ int desk_present_recover(struct desktop *d, int error, uint64_t now, char *line,
 int desk_display_watchdog(struct desktop *d, uint64_t now, char *line, size_t size)
 {
     if (line && size) line[0]=0;
-    if (!d->failing_since_ns || !desk_display_refused(d) || d->v3_lease_state || present_soft(d->frame_error)) return 0;
+    if (!d->failing_since_ns || !desk_display_refused(d) || (d->v3_lease_state && !d->v3_lease_composed) || present_soft(d->frame_error)) return 0;
     if (now<d->failing_since_ns+DESK_DISPLAY_WATCHDOG_NS || (d->watchdog_ns && now<d->watchdog_ns)) return 0;
     d->watchdog_ns=now+DESK_DISPLAY_WATCHDOG_NS;
     int display, output, result=0;
@@ -8186,13 +8186,19 @@ void desk_lease_frame_skipped(struct desktop *d)
 static int redraw_frame(struct desktop *d)
 {
     frame_engine_allowed=0;
+    desk_v3_present_update(d);
     desk_lease_pointer_tick(d);   /* fx-gamecursor: also records a lease that ended */
     if (d->display_recovery_state==CIUKI_DISPLAY_RECOVERY_TEXT) {
         d->next_frame_ns=time_now(d)+DESK_FRAME_NS; return 0;
     }
     /* Retain damage for lease return without cursor synchronization, fence
      * polls or composition against a display owned by another process. */
-    if (d->v3_lease_state) return 0;
+    if ((d->v3_lease_state && !d->v3_lease_composed)) return 0;
+    if (d->v3_lease_composed && d->display_info) {
+        struct ciuki_framebuffer_info fb;
+        if (d->display_info(d->display,&fb) || fb.width!=d->width || fb.height!=d->height)
+            return 0; /* display_poll must resize the composition surface first */
+    }
     /* fx-lockspin: every refused or unfinished frame moves the deadline
      * forward. A session whose console is hidden (secure screen, lock,
      * another session) has its input grant suspended: the pointer GET

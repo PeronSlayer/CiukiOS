@@ -12564,6 +12564,12 @@ Internal CDS preflight: one carrier-to-drawable focus handoff.
 #define DESK_V3_LEASE_CARRIER 2u
 ```
 
+USER associates an actual CDS borrower without a mode switch or focus.
+
+```c
+#define DESK_V3_LEASE_BORROW 3u
+```
+
 fx-alttab: LEASE request bit, with action 1 or 2 (v3 only): the program
 set DirectDraw's exclusive mode with DDSCL_NOWINDOWCHANGES ("DirectDraw is
 not allowed to minimize or restore the application window on
@@ -12576,6 +12582,13 @@ wined3d_swapchain_activate: ShowWindow(SW_MINIMIZE)).
 
 ```c
 #define DESK_V3_LEASE_KEEP_WINDOW 4u
+```
+
+An independent request (action 1) made under ChangeDisplaySettings keeps
+CDS composition policy even when its render layout differs from preflight.
+
+```c
+#define DESK_V3_LEASE_CDS 8u
 #define DESK_V3_LEASE_ACTION 3u
 ```
 
@@ -12609,7 +12622,7 @@ TITLE: byte-count,UTF-8; CURSOR: shape,id,visibility-count;
 CURSOR_BITMAP: id,hot-x,hot-y + one 32x32 ARGB8888 surface fd;
 POINTER: flags,clip-x,clip-y,clip-w,clip-h; WARP: logical client x,y (a request
   is answered DESK_V3_WINDOW_AT before its RESULT 0, fx-wormsmouse round 6);
-LEASE: action (0 release,1 request,2 CDS carrier request; a request may add DESK_V3_LEASE_KEEP_WINDOW),w,h,bpp;
+LEASE: action (0 release,1 request,2 CDS carrier request,3 associate CDS borrower; requests may add KEEP_WINDOW, action 1 may add CDS),w,h,bpp;
 RESULT: request-opcode,signed errno; CONFIGURE: w,h,scale,configure-serial,physical-client-x,physical-client-y,show,style;
 ACTIVATE: focus,active[,opposite-win32-tid] (server extension only); LEASE_EVENT: state,generation,w,h,bpp;
 additive 72-byte LEASE_EVENT: above + token,fb-generation,mode,scale,
@@ -15377,6 +15390,15 @@ way; the kernel then blits each GPU swap only to the published boxes.
 
 ```c
 #define W32_DISPLAY_DRAWABLE 7u
+```
+
+fx-u13glerror: desktop only, authenticated by pid/token/generation.
+first=1 pauses direct presentation and admits desktop composition in the
+held mode; first=0 resumes. No mode or tuple change. Busy work is retried.
+All other payload fields must be zero. Reset/exit still REVOKE normally.
+
+```c
+#define W32_DISPLAY_COMPOSE 8u
 #define CIUKI_DRAWABLE_VERSION 1u
 #define CIUKI_DRAWABLE_BOXES 32u
 #define CIUKI_DRAWABLE_DESTROY 1u
@@ -15530,13 +15552,15 @@ Returns 1 for a well-formed record, 0 otherwise.
 ```c
 static inline int ciuki_w32_display_record_valid(const struct ciuki_w32_display_args *a)
 {
-    if (a->result || a->error || a->action<W32_DISPLAY_GRANT || a->action>W32_DISPLAY_DRAWABLE) return 0;
+    if (a->result || a->error || a->action<W32_DISPLAY_GRANT || a->action>W32_DISPLAY_COMPOSE) return 0;
     if (a->action==W32_DISPLAY_GRANT)
         return !(a->token || a->generation || a->address || a->count ||
                  (a->first && a->first!=W32_DISPLAY_GRANT_NATIVE16));
     if (a->mode || a->scale) return 0;
     const unsigned char *surface=(const unsigned char *)&a->surface;
     for (unsigned i=0;i<sizeof(a->surface);i++) if (surface[i]) return 0;
+    if (a->action==W32_DISPLAY_COMPOSE)
+        return a->pid && a->token && a->generation && a->first<=1 && !a->address && !a->count;
     if (a->action==W32_DISPLAY_DRAWABLE)
         return a->pid && !a->count && (a->first==CIUKI_DRAWABLE_DESTROY ? a->token && !a->address :
             !a->first && a->address && a->generation);

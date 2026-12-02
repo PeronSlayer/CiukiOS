@@ -828,6 +828,7 @@ _Static_assert(GLU_EDGE_FLAG == 100104, "fx-beta-glu GLU_EDGE_FLAG");
 #include <ciuki/present_abi.h>
 _Static_assert(W32_DISPLAY_CAPTURE == 6u, "fx-keys2 one-shot capture action");
 /* fx-glwindow: the desktop's GPU window regions (W32_DISPLAY_DRAWABLE). */
+_Static_assert(W32_DISPLAY_COMPOSE == 8u, "fx-u13glerror composition action");
 _Static_assert(W32_DISPLAY_DRAWABLE == 7u, "fx-glwindow drawable action");
 _Static_assert(CIUKI_DRAWABLE_VERSION == 1u && CIUKI_DRAWABLE_BOXES == 32u && CIUKI_DRAWABLE_DESTROY == 1u, "fx-glwindow drawable constants");
 _Static_assert(sizeof(struct ciuki_drawable_box) == 16u && _Alignof(struct ciuki_drawable_box) == 4u, "drawable box size");
@@ -1282,8 +1283,12 @@ _Static_assert(DESK_V3_ICON_ABOUT == 256u, "fx-aboutui ShellAbout one-shot icon 
 #include "../../sdk/win32/include/w32/window_handles.h"
 _Static_assert((uintptr_t)HWND_MESSAGE == (uintptr_t)(intptr_t)-3, "fx-hiddencreate HWND_MESSAGE");
 _Static_assert(DESK_V3_LEASE_CARRIER == 2u, "fx-q3hang CDS carrier lease action");
+_Static_assert(DESK_V3_LEASE_BORROW == 3u, "CDS borrower association action");
 /* fx-alttab: a LEASE request (action 1 or 2) may add KEEP_WINDOW (DDSCL_NOWINDOWCHANGES); the action is the low two bits. */
 _Static_assert(DESK_V3_LEASE_KEEP_WINDOW == 4u, "fx-alttab LEASE request keep-window bit");
+_Static_assert(DESK_V3_LEASE_CDS == 8u, "independent CDS request origin bit");
+_Static_assert((DESK_V3_LEASE_CDS & (DESK_V3_LEASE_ACTION|DESK_V3_LEASE_KEEP_WINDOW)) == 0,
+               "independent CDS origin outside action and keep-window fields");
 _Static_assert(DESK_V3_LEASE_ACTION == 3u, "fx-alttab LEASE request action mask");
 _Static_assert((DESK_V3_LEASE_KEEP_WINDOW & DESK_V3_LEASE_ACTION) == 0 && (DESK_V3_LEASE_CARRIER & ~DESK_V3_LEASE_ACTION) == 0,
                "fx-alttab keep-window bit outside the action field");

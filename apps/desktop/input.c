@@ -373,6 +373,7 @@ int desk_same_app_thread(const struct desktop *d, int a, int b)
  * WM_ACTIVATEAPP FALSE. A holder that is gone falls back to the process. */
 static int lease_keeps_activation(const struct desktop *d, int i)
 {
+    if (d->v3_lease_cds) return desk_lease_same_app(d,i,d->v3_lease_pid);
     int holder=d->v3_lease_window ? desk_window_slot(d,d->v3_lease_window) : -1;
     if (holder<0) return desk_lease_same_app(d,i,d->v3_lease_pid);
     return desk_same_app_thread(d,i,holder);
@@ -434,8 +435,10 @@ void desk_focus(struct desktop *d, int i)
          * and every such move revoked the 800x600x16 mode (trial upd6). */
         int handoff=0;
         if (d->v3_lease_state==1 && d->v3_lease_carrier==d->v3_lease_window &&
-            d->v3_lease_carrier && d->focus>=0 &&
-            d->clients[d->focus].window_id==d->v3_lease_carrier && i>=0) {
+            d->v3_lease_carrier && i>=0) {
+            /* CDS can run while the console/launcher, rather than its
+             * private helper, is active. The first matching drawable still
+             * consumes the handoff and names what can be covered later. */
             const struct desk_client *c=&d->clients[i];
             struct desk_box b=desk_content(c);
             handoff=c->pid==d->v3_lease_pid && c->version==DESK_V3_VERSION &&
@@ -443,7 +446,7 @@ void desk_focus(struct desktop *d, int i)
                 c->v3_scale && (uint32_t)b.w/c->v3_scale==d->v3_lease_w &&
                 (uint32_t)b.h/c->v3_scale==d->v3_lease_h;
         }
-        if (handoff) d->v3_lease_carrier=0;
+        if (handoff) { d->v3_lease_carrier=0; d->v3_lease_drawable=d->clients[i].window_id; }
         else if (d->v3_lease_state!=1 || !lease_keeps_activation(d,i)) revoke=1;
     }
     /* fx-alttab: activation leaves the old focus's application (WM_ACTIVATEAPP
@@ -487,7 +490,11 @@ void desk_focus(struct desktop *d, int i)
         focus_damage(d,d->focus);
     }
     if (revoke) desk_v3_revoke(d);
-    if (left_pid) desk_v3_lease_minimize(d,left_pid);
+    /* A cross-thread CDS peer changes input activation, but its retained
+     * drawable must remain visible behind the console. DirectDraw still
+     * applies its ordinary focus-thread minimization policy. */
+    if (left_pid && !(d->v3_lease_cds && desk_lease_same_app(d,i,left_pid)))
+        desk_v3_lease_minimize(d,left_pid);
     if (d->focus>=0) {
         d->clients[d->focus].text_caret=(struct desk_box){0};
         d->clients[d->focus].text_caret_stamp=0;
@@ -787,7 +794,7 @@ static int32_t axis(int32_t old, int32_t delta, uint32_t limit)
  * desktop and revoked the lease while the renderer was opening. */
 int desk_lease_screen(const struct desktop *d, struct desk_box *out)
 {
-    if (d->v3_lease_state!=1 || !d->v3_lease_w || !d->v3_lease_h || !d->width || !d->height) return 0;
+    if (d->v3_lease_state!=1 || d->v3_lease_composed || !d->v3_lease_w || !d->v3_lease_h || !d->width || !d->height) return 0;
     uint32_t scale=1;
     for (int k=0;k<DESK_CLIENTS;k++) {
         const struct desk_client *c=&d->clients[k];
@@ -1428,7 +1435,7 @@ static const char *lease_cover_why(const struct desktop *d, int i)
 static const char *lease_route_why(const struct desktop *d, int *target, int *cover)
 {
     *target=-1; *cover=0;
-    if (d->v3_lease_state!=1 || !d->v3_lease_pid) return "no-lease";
+    if (d->v3_lease_state!=1 || d->v3_lease_composed || !d->v3_lease_pid) return "no-lease";
     if (d->focus<0 || d->focus>=DESK_CLIENTS) return "no-focus";
     const struct desk_client *f=&d->clients[d->focus];
     if (f->pid!=d->v3_lease_pid) return "focus-other";

@@ -299,6 +299,8 @@ struct desk_client {
      * cursor_serial), 0 none; a native client's only while it holds a lease. */
     uint32_t cursor_serial;
     uint32_t v3_lease_w, v3_lease_h, v3_lease_bpp, v3_lease_wanted, v3_lease_mode;
+    uint32_t v3_cds_borrower;
+    uint32_t v3_lease_cds; /* request origin: 0 ordinary, 1 independent CDS, 2 carrier */
     /* fx-alttab: the granted request carried DESK_V3_LEASE_KEEP_WINDOW
      * (DDSCL_NOWINDOWCHANGES): deactivation never minimises this program.
      * v3_lease_minimized: the deactivation minimised this window; the next
@@ -895,6 +897,10 @@ struct desktop {
     int v3_pointer_window; /* slot + 1, zero means no capture/clip */
     unsigned v3_cursor_id, v3_cursor_slot, v3_cursor_hidden;
     uint32_t v3_lease_window, v3_lease_generation, v3_lease_state, v3_lease_pid;
+    unsigned v3_lease_composed; /* desktop presents in the held CDS mode */
+    unsigned v3_lease_cds; /* CDS policy survives the one-time focus handoff */
+    int (*v3_present_pause)(struct desktop *, int pause);
+    uint32_t v3_lease_drawable; /* actual window after the private CDS handoff */
     uint32_t v3_lease_carrier; /* window id, cleared after the single drawable handoff */
     uint32_t v3_lease_w, v3_lease_h, v3_lease_bpp;
     struct desk_lease_tuple v3_lease_tuple;
@@ -1944,6 +1950,8 @@ int desk_pointer_same_input(const struct desktop *, int, int);
 void desk_pointer_wake(struct desktop *);
 int desk_same_app_thread(const struct desktop *, int, int);
 void desk_v3_restack(struct desktop *);
+void desk_v3_present_update(struct desktop *);
+int ciuki_win32_presenter_pause(struct desktop *, int);
 void desk_native_flags(struct desktop *, int, unsigned);
 void desk_taskbar_raise(struct desktop *);
 static inline int desk_scene_visible(const struct desktop *d,const struct desk_client *c)

@@ -13,6 +13,8 @@
 #include <string.h>
 #include <ciuki/w32_diagnostics.h>
 static struct desktop d;
+static int test_present_pause(struct desktop *p, int pause)
+{ assert(p==&d && p->v3_lease_state==1 && pause<=1); return 0; }
 static uint32_t token;
 static uint32_t portrait[256*256];
 static void msg(struct ciuki_message *m, unsigned op, unsigned n, unsigned id, unsigned gen)
@@ -157,24 +159,28 @@ static int create_size(int root, int fd, unsigned id, unsigned generation, unsig
     assert(0); return -1;
 }
 /* fx-hiddencreate CREATE with the versioned initial-state tail (2 = hidden). */
-static int create_state(int root, int fd, unsigned id, unsigned generation, unsigned style, unsigned owner, unsigned state)
+static int create_state_size(int root, int fd, unsigned id, unsigned generation, unsigned style, unsigned owner, unsigned state,
+                             unsigned width, unsigned height)
 {
-    fake_surface(fd,200,100,0x7498b0);
+    fake_surface(fd,width,height,0x7498b0);
     struct ciuki_message m; msg(&m,DESK_CREATE_WINDOW,48,id,generation); m.sender_pid=d.clients[root].pid;
     m.fd_count=1; m.fds[0]=fd;
     desk_put32(m.data+16,style); desk_put32(m.data+20,owner); desk_put32(m.data+24,owner ? 1 : 0);
     desk_put32(m.data+28,80+id*20); desk_put32(m.data+32,100+id*24);
-    desk_put32(m.data+36,200); desk_put32(m.data+40,100); desk_put32(m.data+44,1); desk_put32(m.data+48,4); memcpy(m.data+52,"Test",4);
+    desk_put32(m.data+36,width); desk_put32(m.data+40,height); desk_put32(m.data+44,1); desk_put32(m.data+48,4); memcpy(m.data+52,"Test",4);
     desk_put32(m.data+56,DESK_V3_CREATE_STATE_VERSION); desk_put32(m.data+60,state);
     assert(!desk_v3_receive(&d,root,&m));
     for (int i=0;i<DESK_CLIENTS;i++) if (d.clients[i].v3_peer==(unsigned)root+1 && d.clients[i].v3_id==id) return i;
     assert(0); return -1;
 }
+static int create_state(int root, int fd, unsigned id, unsigned generation, unsigned style, unsigned owner, unsigned state)
+{ return create_state_size(root,fd,id,generation,style,owner,state,200,100); }
 static int create(int root, int fd, unsigned id, unsigned generation, unsigned style, unsigned owner)
 { return create_size(root,fd,id,generation,style,owner,200,100); }
 static void setup(void)
 {
     fake_reset(); desk_init(&d,&fake_ops,800,600); d.portrait=portrait;
+    d.v3_present_pause=test_present_pause;
     fake_surface(1,800,600,0); d.output=1; d.pixels=fake_ops.map(1,PROT_READ); assert(d.pixels);
     desk_shell_enable(&d); token=0;
     /* Geometry fixtures supply pixel distances. Exercise their linear input
@@ -1104,7 +1110,7 @@ static void production_lease_replay(void)
     /* fx-hlvideo: the launcher's own dialog keeps the lease (same
      * application); another program's window takes it. */
     int own=create(hl_root,22,3,1,DESK_V3_OVERLAPPED,0);desk_focus(&d,own);
-    assert(d.v3_lease_state==1 && presenter_adapter_suspended());
+    assert(d.v3_lease_state==1 && d.v3_lease_composed && !presenter_adapter_suspended());
     int prompt=create(peer(11,84),21,2,1,DESK_V3_OVERLAPPED,0);desk_focus(&d,prompt);
     assert(d.v3_lease_state==2 && presenter_adapter_suspended());
     unsigned calls=presenter_adapter_mode_calls();
@@ -1207,9 +1213,10 @@ static void production_lease_replay(void)
         if (path==5) {
             assert(!d.v3_lease_state && !presenter_adapter_suspended());
         } else {
-            /* fx-hlvideo: Windows 98 keeps exclusive mode while activation
-             * stays inside the application; USER presents its GDI windows. */
-            assert(d.v3_lease_state==1 && d.v3_lease_tuple.token==held && presenter_adapter_suspended());
+            /* The mode remains held. Once a drawable exists, its higher
+             * GDI peer is composed with desktop presentation authority. */
+            assert(d.v3_lease_state==1 && d.v3_lease_tuple.token==held);
+            assert(d.v3_lease_composed==(unsigned)(path>=2) && presenter_adapter_suspended()==(path<2));
             desk_v3_revoke(&d);
             assert(!d.v3_lease_state && !presenter_adapter_suspended());
         }
@@ -2486,18 +2493,17 @@ static void deskfocus_pointer_state(void)
     assert(d.focus==dialog && d.v3_pointer_window==a+1 && d.clients[a].v3_pointer==DF_ALL);
     assert(window_message(before,DESK_V3_POINTER_STATE,1,16,0)<0);
     desk_drop_client(&d,dialog); desk_focus(&d,a);
-    /* 7. Lease grant and revoke while focused: the grant keeps the state; an
-     * activation inside the program keeps lease and state; another program
-     * revokes the lease and releases the state. */
+    /* 7. A GDI window above a leased drawable keeps its mode and gets an
+     * ordinary pointer, so capture/relative/hidden cannot trap console input.
+     * Non-leased same-thread capture is still tested above. */
     d.lease_route=fake_lease_route; route_count=0; route_error=0;
     d.v3_lease=lease; df_pointer(root,1,DESK_V3_CAPTURE|DESK_V3_RELATIVE|DESK_V3_HIDDEN);
     request_lease(root,1); assert(d.v3_lease_state==1 && d.v3_pointer_window==a+1);
     flush(); before=fake_sent; desk_focus(&d,b); flush();
-    assert(d.v3_lease_state==1 && d.v3_pointer_window==a+1 &&
-           d.clients[a].v3_pointer==(DESK_V3_CAPTURE|DESK_V3_RELATIVE|DESK_V3_HIDDEN));
-    assert(window_message(before,DESK_V3_POINTER_STATE,1,16,0)<0);
+    assert(d.v3_lease_state==1 && d.v3_lease_composed && !d.v3_pointer_window && !d.clients[a].v3_pointer);
+    assert(window_message(before,DESK_V3_POINTER_STATE,1,16,0)>=0);
     flush(); before=fake_sent; desk_focus(&d,other); flush();
-    assert(d.v3_lease_state!=1 && !d.v3_pointer_window && window_message(before,DESK_V3_POINTER_STATE,1,16,0)>=0);
+    assert(d.v3_lease_state!=1 && !d.v3_pointer_window);
     d.clients[a].v3_lease_wanted=0; desk_v3_revoke(&d); route_error=0;
     (void)m;
     cleanup();
@@ -2869,14 +2875,14 @@ static void scperf_cover_route_test(void)
     assert(!d.v3_pointer_window);
     desk_lease_route_tick(&d);
     assert(route_count==3 && (route_calls[2].flags&CIUKI_INPUT_LEASE_COVER) && !(route_calls[2].flags&CIUKI_INPUT_LEASE_RELATIVE));
-    /* A smaller window of the program takes the focus (a dialog): the route
-     * ends, and the record names the focused box and the leased screen. */
+    /* A smaller window above the drawable is now composed in the held mode:
+     * the exclusive route ends and ordinary desktop input serves it. */
     int dialog=create(root,21,2,1,DESK_V3_POPUP,0); desk_focus(&d,dialog);
     assert(d.v3_lease_state==1 && d.focus==dialog);
     desk_lease_route_tick(&d);
     assert(route_count==4 && !(route_calls[3].flags&CIUKI_INPUT_LEASE_ARM));
     const char *why=desk_lease_route_state(&d);
-    if (strncmp(why,"not-covering:",13) || !strstr(why,"/320x200")) { printf("route state %s\n",why); abort(); }
+    assert(d.v3_lease_composed && !strcmp(why,"no-lease"));
     /* Focus back on the covering window, but the dialog stays above it (a
      * topmost tool window of the program): covered. */
     desk_focus(&d,g);
@@ -2886,22 +2892,22 @@ static void scperf_cover_route_test(void)
     assert(!desk_v3_receive(&d,root,&m));
     assert(desk_layer_above(&d.clients[dialog],&d.clients[g]));
     desk_lease_route_tick(&d);
-    assert(route_count==4 && !strcmp(desk_lease_route_state(&d),"covered"));
+    assert(route_count==4 && d.v3_lease_composed && !strcmp(desk_lease_route_state(&d),"no-lease"));
     /* Gone: the covering window is the target again, a new arm. */
     desk_drop_client(&d,dialog); desk_focus(&d,g);
     route_count=0; desk_lease_route_tick(&d);
     assert(route_count==1 && (route_calls[0].flags&CIUKI_INPUT_LEASE_COVER) && route_calls[0].window==1 && d.lease_route_arms==2);
     d.clients[g].v3_lease_wanted=0; desk_v3_revoke(&d); cleanup();
-    /* Another program's topmost window stacked above it is not shown on the
-     * leased screen either: the route is armed. */
+    /* The lead's policy applies to another process's topmost window too. */
     setup(); root=peer(10,42); g=create_at(root,20,1,DESK_V3_POPUP,0,0,320,200);
     int other_root=peer(11,84), other=create_at(other_root,22,1,DESK_V3_POPUP|DESK_V3_TOPMOST,10,10,100,80);
     desk_focus(&d,g); flush();
     d.lease_route=fake_lease_route; route_count=0; route_error=0;
     d.v3_lease=lease; request_lease(root,1);
     assert(d.v3_lease_state==1 && d.focus==g && desk_layer_above(&d.clients[other],&d.clients[g]));
+    desk_v3_present_update(&d);
     desk_lease_route_tick(&d);
-    assert(route_count==1 && (route_calls[0].flags&CIUKI_INPUT_LEASE_COVER) && !strcmp(desk_lease_route_state(&d),"armed-cover"));
+    assert(!route_count && d.v3_lease_composed && !strcmp(desk_lease_route_state(&d),"no-lease"));
     d.clients[g].v3_lease_wanted=0; desk_v3_revoke(&d); cleanup();
     /* A capture held by another window of the program keeps the captured
      * route (no COVER), with that window's id and origin. */
@@ -3377,8 +3383,9 @@ static void alttab_minimises_full_screen(void)
     /* The bit rides on a request only (a lone or release bit is malformed). */
     {
         struct ciuki_message m; struct desk_packet p;
-        unsigned bad[]={DESK_V3_LEASE_KEEP_WINDOW,3u,DESK_V3_LEASE_KEEP_WINDOW|3u,8u|1u};
-        for (unsigned k=0;k<4;k++) {
+        unsigned bad[]={DESK_V3_LEASE_KEEP_WINDOW,DESK_V3_LEASE_CDS,DESK_V3_LEASE_KEEP_WINDOW|3u,
+            16u|1u,DESK_V3_LEASE_CDS|DESK_V3_LEASE_CARRIER,DESK_V3_LEASE_CDS|DESK_V3_LEASE_BORROW};
+        for (unsigned k=0;k<sizeof(bad)/sizeof(*bad);k++) {
             msg(&m,DESK_V3_LEASE,16,1,1); desk_put32(m.data+16,bad[k]);
             desk_put32(m.data+20,320); desk_put32(m.data+24,200); desk_put32(m.data+28,8);
             assert(!desk_parse(&m,1,NULL,&p));
@@ -3386,6 +3393,10 @@ static void alttab_minimises_full_screen(void)
         msg(&m,DESK_V3_LEASE,16,1,1); desk_put32(m.data+16,DESK_V3_LEASE_CARRIER|DESK_V3_LEASE_KEEP_WINDOW);
         desk_put32(m.data+20,320); desk_put32(m.data+24,200); desk_put32(m.data+28,8);
         assert(desk_parse(&m,1,NULL,&p) && (p.flags&DESK_V3_LEASE_ACTION)==DESK_V3_LEASE_CARRIER);
+        desk_put32(m.data+16,DESK_V3_LEASE_BORROW);
+        assert(desk_parse(&m,1,NULL,&p) && p.flags==DESK_V3_LEASE_BORROW);
+        desk_put32(m.data+16,1u|DESK_V3_LEASE_CDS|DESK_V3_LEASE_KEEP_WINDOW);
+        assert(desk_parse(&m,1,NULL,&p) && p.flags==(1u|DESK_V3_LEASE_CDS|DESK_V3_LEASE_KEEP_WINDOW));
     }
     puts("PASS fx-alttab DirectDraw: the exclusive window is minimised on deactivation and restored by its button with the regrant; DDSCL_NOWINDOWCHANGES keeps it; KEEP_WINDOW only on a request");
     puts("PASS fx-alttab round 2 Worms: the desktop-sized window placed at 0,0 320x200 by its mode keeps that rectangle while minimised (no grey square) and is restored there with the regrant");
@@ -3867,6 +3878,184 @@ static void crash_notice_in_front(void)
     int notice=-1;
     for (int i=0;i<DESK_CLIENTS;i++) if (d.clients[i].internal==DESK_INTERNAL_MESSAGE) notice=i;
     assert(notice>=0 && d.focus==notice && !d.clients[notice].notice_flash_ns && !d.clients[notice].owner_id);
+}
+static void glerror_retained_renderer(void)
+{
+    /* Com_Error -> CL_Shutdown -> GLimp_Shutdown early return -> Sys_Error:
+     * neither drawable nor CDS helper is destroyed before Sys_ShowConsole. */
+    setup(); int root=peer(10,42);
+    int console=create(root,22,3,1,0,0);
+    place_state(root,console,2);
+    int carrier=create_size(root,21,2,1,DESK_V3_POPUP|DESK_V3_NOTASK|DESK_V3_FRAME_EXACT,0,32,32);
+    int game=create_at(root,20,1,DESK_V3_POPUP|DESK_V3_TOPMOST,0,0,320,200);
+    df_tid(root,game,101,101); df_tid(root,carrier,102,101); df_tid(root,console,103,202);
+    d.v3_lease=lease;
+#ifdef DESKTOP_ADAPTER_FIXTURE
+    presenter_adapter_init(); d.v3_lease=real_lease;
+    d.display_info=presenter_desktop_info; d.ops.present=ordered_present;
+#endif
+    /* No activation from the private helper: CDS can run with the game
+     * already active, as well as with its console/launcher active. */
+    desk_focus(&d,game); lease_flags(root,2,DESK_V3_LEASE_CARRIER);
+    lease_flags(root,1,DESK_V3_LEASE_BORROW);
+    desk_focus(&d,carrier); desk_focus(&d,game); /* consume the one-time handoff */
+    assert(!d.v3_lease_carrier && d.v3_lease_cds);
+    desk_v3_present_update(&d); flush();
+    assert(d.v3_lease_state==1 && d.v3_lease_drawable==d.clients[game].window_id && !d.v3_lease_composed);
+    uint32_t token=d.v3_lease_tuple.token;
+    unsigned mode_returns=revokes;
+#ifdef DESKTOP_ADAPTER_FIXTURE
+    unsigned mode_sets=presenter_adapter_mode_calls();
+#endif
+    place_state(root,console,0); desk_focus(&d,console); flush();
+    assert(d.clients[game].window && d.clients[carrier].window && d.v3_lease_tuple.token==token);
+    unsigned presents=fake_presents;
+    assert(d.v3_lease_composed && d.clients[console].order>d.clients[game].order);
+    assert(!d.clients[game].minimized && d.v3_lease_cds);
+    assert(!desk_redraw(&d) && fake_presents>presents);
+    struct desk_box content=desk_content(&d.clients[console]);
+    assert(d.pixels[(content.y+40)*d.width+content.x+40]==0x7498b0);
+    assert(revokes==mode_returns); /* composition uses the CDS mode */
+#ifdef DESKTOP_ADAPTER_FIXTURE
+    assert(!presenter_adapter_suspended() && presenter_adapter_mode_calls()==mode_sets);
+#endif
+    unsigned before=fake_sent; key(0x1c,1); key(0x1c,0); flush();
+    assert(window_message(before,DESK_KEY,3,40,0x1c)>=0);
+    /* The console can go away and return without a mode switch. */
+    place_state(root,console,2); desk_focus(&d,game); desk_v3_present_update(&d);
+    if (d.v3_lease_composed || d.v3_lease_tuple.token!=token || revokes!=mode_returns)
+        fprintf(stderr,"CDS console return: state=%u cds=%u focus=%d game_min=%d composed=%u token=%u/%u returns=%u/%u\n",
+            d.v3_lease_state,d.v3_lease_cds,d.focus,d.clients[game].minimized,d.v3_lease_composed,
+            d.v3_lease_tuple.token,token,revokes,mode_returns);
+    assert(!d.v3_lease_composed && d.v3_lease_tuple.token==token && revokes==mode_returns);
+    for (unsigned state=1;state<=2;state++) {
+        place_state(root,game,state); desk_v3_present_update(&d);
+        assert(d.v3_lease_composed && d.v3_lease_tuple.token==token);
+        place_state(root,game,0); desk_focus(&d,game); desk_v3_present_update(&d);
+        assert(!d.v3_lease_composed);
+    }
+    place_state(root,console,0); desk_focus(&d,console); flush();
+    content=desk_content(&d.clients[console]);
+    struct ciuki_input_event click={.type=CIUKI_INPUT_BUTTON,.code=CIUKI_BUTTON_LEFT,.value=1};
+    d.mouse_x=content.x+40; d.mouse_y=content.y+40; before=fake_sent;
+    assert(d.v3_lease_composed && d.focus==console && desk_hit(&d,d.mouse_x,d.mouse_y)==console);
+    desk_input(&d,&click); click.value=0; desk_input(&d,&click); flush();
+    assert(df_button_to(before,3) && !df_button_to(before,1));
+    /* Quit disconnects the process: the carrier/tuple restore path runs. */
+    desk_drop_client(&d,root); flush();
+    assert(!d.v3_lease_state);
+#ifdef DESKTOP_ADAPTER_FIXTURE
+    assert(!presenter_adapter_suspended() && presenter_adapter_mode_calls()>mode_sets);
+#else
+    assert(revokes>mode_returns);
+#endif
+    cleanup();
+    puts("PASS fx-u13glerror retained renderer: shown console composed and receives keyboard while CDS mode and windows survive");
+}
+static void glerror_hidden_and_replaced(void)
+{
+    setup(); int root=peer(10,42);
+    int console=create(root,22,3,1,0,0);
+    int carrier=create_size(root,21,2,1,DESK_V3_POPUP|DESK_V3_NOTASK|DESK_V3_FRAME_EXACT,0,32,32);
+    df_tid(root,console,103,202); df_tid(root,carrier,102,101);
+    d.v3_lease=lease;
+#ifdef DESKTOP_ADAPTER_FIXTURE
+    presenter_adapter_init(); d.v3_lease=real_lease;
+    d.display_info=presenter_desktop_info; d.ops.present=ordered_present;
+#endif
+    desk_focus(&d,console); lease_flags(root,2,DESK_V3_LEASE_CARRIER);
+    int a=create_state_size(root,20,1,1,DESK_V3_POPUP|DESK_V3_TOPMOST,0,2,320,200);
+    df_tid(root,a,101,101);
+    unsigned returns=revokes;
+    lease_flags(root,1,DESK_V3_LEASE_BORROW); flush();
+    assert(d.focus==console && d.clients[a].minimized && d.v3_lease_composed);
+    assert(d.v3_lease_drawable==d.clients[a].window_id && d.v3_lease_state==1 && revokes==returns);
+    uint32_t token=d.v3_lease_tuple.token, generation=d.v3_lease_tuple.generation;
+    unsigned presents=fake_presents; assert(!desk_redraw(&d) && fake_presents>presents);
+    struct desk_box b=desk_content(&d.clients[console]);
+    assert(d.pixels[(b.y+40)*d.width+b.x+40]==0x7498b0);
+    /* A second actual borrower survives destruction of the tracked,
+     * background drawable. Selection must follow its recorded membership. */
+    int other=create_at(root,23,4,DESK_V3_POPUP|DESK_V3_TOPMOST,0,0,320,200);
+    df_tid(root,other,104,303);
+    lease_flags(root,4,DESK_V3_LEASE_BORROW);
+    place_state(root,a,0); desk_focus(&d,a);
+    desk_focus(&d,console); flush();
+    assert(d.v3_lease_composed && d.v3_lease_drawable==d.clients[a].window_id);
+    struct ciuki_message m; msg(&m,DESK_CLOSE,0,1,1); m.sender_pid=42;
+    assert(!desk_v3_receive(&d,root,&m)); flush();
+    if (d.clients[a].window || !d.v3_lease_composed || d.v3_lease_drawable!=d.clients[other].window_id)
+        fprintf(stderr,"CDS replacement: a=%u b=%u borrower=%u tracked=%u state=%u cds=%u composed=%u focus=%d orders=%llu/%llu\n",
+            d.clients[a].window_id,d.clients[other].window_id,d.clients[other].v3_cds_borrower,
+            d.v3_lease_drawable,d.v3_lease_state,d.v3_lease_cds,d.v3_lease_composed,d.focus,
+            (unsigned long long)d.clients[console].order,(unsigned long long)d.clients[other].order);
+    assert(!d.clients[a].window && d.v3_lease_composed && d.v3_lease_drawable==d.clients[other].window_id);
+    assert(d.v3_lease_tuple.token==token && d.v3_lease_tuple.generation==generation && revokes==returns);
+    assert(!desk_redraw(&d)); b=desk_content(&d.clients[console]);
+    assert(d.pixels[(b.y+40)*d.width+b.x+40]==0x7498b0);
+    place_state(root,console,2); desk_focus(&d,other); desk_v3_present_update(&d);
+    assert(!d.v3_lease_composed && d.v3_lease_tuple.token==token && d.v3_lease_tuple.generation==generation);
+    desk_drop_client(&d,root); flush(); assert(!d.v3_lease_state); cleanup();
+    puts("PASS fx-u13glerror membership: initially hidden borrower, cross-thread console, destroyed background borrower replaced, same-tuple resume");
+}
+static int glerror_layout_lease(struct desktop *p,uint32_t pid,int acquire,uint32_t w,uint32_t h,uint32_t bpp,uint32_t gen)
+{
+    assert(p==&d && pid==42);
+    if(acquire) {
+        leases++;
+        p->v3_lease_tuple=(struct desk_lease_tuple){.token=leases,.generation=gen,.scale=1,
+            .surface={w,h,w*(bpp/8),w*h*(bpp/8),bpp==16 ? CIUKI_PRESENT_RGB565 : CIUKI_PRESENT_XRGB8888},
+            .native_width=w,.native_height=h,.native_bpp=bpp};
+    } else revokes++;
+    return 0;
+}
+static void glerror_layout_request(int root,unsigned id,unsigned flags,unsigned w,unsigned h,unsigned bpp)
+{
+    struct ciuki_message m; msg(&m,DESK_V3_LEASE,16,id,1); m.sender_pid=42;
+    desk_put32(m.data+16,flags); desk_put32(m.data+20,w); desk_put32(m.data+24,h); desk_put32(m.data+28,bpp);
+    assert(!desk_v3_receive(&d,root,&m)); flush();
+}
+static void glerror_independent_origin(void)
+{
+    for(unsigned cds=0;cds<2;cds++) {
+        setup(); int root=peer(10,42);
+        int console=create(root,22,3,1,0,0); place_state(root,console,2);
+        int carrier=create_size(root,21,2,1,DESK_V3_POPUP|DESK_V3_NOTASK|DESK_V3_FRAME_EXACT,0,32,32);
+        int game=create_at(root,20,1,DESK_V3_POPUP|DESK_V3_TOPMOST,0,0,640,480);
+        df_tid(root,game,101,101); df_tid(root,carrier,102,101); df_tid(root,console,103,202);
+        d.v3_lease=glerror_layout_lease;
+        desk_focus(&d,game);
+        if(cds) {
+            glerror_layout_request(root,2,DESK_V3_LEASE_CARRIER,800,600,16);
+            assert(d.v3_lease_state==1 && d.v3_lease_cds);
+            int old=create_state_size(root,23,4,1,DESK_V3_POPUP|DESK_V3_TOPMOST,0,2,800,600);
+            glerror_layout_request(root,4,DESK_V3_LEASE_BORROW,800,600,16);
+            assert(d.clients[old].v3_cds_borrower);
+            glerror_layout_request(root,2,0,0,0,0); /* USER releases the preflight layout */
+        }
+        glerror_layout_request(root,1,1u|(cds ? DESK_V3_LEASE_CDS : 0),640,480,32);
+        assert(d.v3_lease_state==1 && d.v3_lease_cds==cds && d.clients[game].v3_lease_cds==cds);
+        desk_v3_present_update(&d);
+        assert(d.v3_lease_drawable==d.clients[game].window_id && !d.v3_lease_composed);
+        uint32_t token=d.v3_lease_tuple.token,generation=d.v3_lease_tuple.generation;
+        unsigned returned=revokes;
+        place_state(root,console,0); desk_focus(&d,console); flush();
+        if(cds) {
+            assert(d.v3_lease_state==1 && d.v3_lease_cds && d.v3_lease_composed && !d.clients[game].minimized);
+            assert(d.v3_lease_tuple.token==token && d.v3_lease_tuple.generation==generation && revokes==returned);
+            assert(!desk_redraw(&d)); struct desk_box b=desk_content(&d.clients[console]);
+            assert(d.pixels[(b.y+40)*d.width+b.x+40]==0x7498b0);
+            place_state(root,console,2); desk_focus(&d,game); desk_v3_present_update(&d);
+            assert(!d.v3_lease_composed && d.v3_lease_tuple.token==token);
+            desk_v3_revoke(&d); flush(); assert(!d.v3_lease_state);
+            desk_v3_reactivate(&d,game); flush();
+            assert(d.v3_lease_state==1 && d.v3_lease_cds && !d.v3_lease_carrier);
+            place_state(root,console,0); desk_focus(&d,console); flush();
+            assert(d.v3_lease_state==1 && d.v3_lease_composed && !d.clients[game].minimized);
+        } else assert(!d.v3_lease_state && revokes>returned && d.clients[game].minimized);
+        desk_drop_client(&d,root); flush(); cleanup();
+    }
+    puts("PASS fx-u13glerror independent origin: CDS 800x600x16 -> 640x480x32, different-thread console composes and resumes same tuple; ordinary DirectDraw still revokes");
 }
 static void glerror_recovery(void)
 {
@@ -5692,6 +5881,6 @@ int main(int argc,char **argv)
     xprocwin_round6();
     wormsmouse_round6();
     wormsmouse_round7();
-    win32_tooltip_fade(); shell_window_band(); native_session(); userr7_protocol(); many_windows(); web_admission(); creation_typeahead(); protocol(); appearance_snapshots(); regional_request(); setting_changed(); syscolors_session(); hotkey_request(); high_contrast_snapshot(); ownership(); captionless_popups(); modal_page_shown(); owned_dialog_sheets(); stale_updates(); window_order(); about_closed(); help_broker(); context_help(); input_and_lease(); lease_cost_trace(); lease_route_tick_test(); wormsupd12u_mode_change_capture(); deskfocus_pointer_state(); deskfocus_thread_input(); deskfocus_round3(); mouse_route_settings(); lease_route_race_test(); q3vid_lease_screen_test(); hl_application_lease(); alt_tab_leaves_lease_holder(); alttab_minimises_full_screen(); q3tab_hidden_console(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); progress_notifications(); phantom_slow_client(); gamekeys_slow_client(); bksp_text_routing(); ghl_busy_program(); exclusive_liveness_test(); ping_receive_budget(); glerror_recovery(); frames(argv[2]); q3keys_stale_alt(); scperf_cover_route_test(); scperf_receive_skip_test();
+    win32_tooltip_fade(); shell_window_band(); native_session(); userr7_protocol(); many_windows(); web_admission(); creation_typeahead(); protocol(); appearance_snapshots(); regional_request(); setting_changed(); syscolors_session(); hotkey_request(); high_contrast_snapshot(); ownership(); captionless_popups(); modal_page_shown(); owned_dialog_sheets(); stale_updates(); window_order(); about_closed(); help_broker(); context_help(); input_and_lease(); lease_cost_trace(); lease_route_tick_test(); wormsupd12u_mode_change_capture(); deskfocus_pointer_state(); deskfocus_thread_input(); deskfocus_round3(); mouse_route_settings(); lease_route_race_test(); q3vid_lease_screen_test(); hl_application_lease(); alt_tab_leaves_lease_holder(); alttab_minimises_full_screen(); q3tab_hidden_console(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); progress_notifications(); phantom_slow_client(); gamekeys_slow_client(); bksp_text_routing(); ghl_busy_program(); exclusive_liveness_test(); ping_receive_budget(); glerror_retained_renderer(); glerror_hidden_and_replaced(); glerror_independent_origin(); glerror_recovery(); frames(argv[2]); q3keys_stale_alt(); scperf_cover_route_test(); scperf_receive_skip_test();
     puts("PASS desktop v3 integration (host only)"); return 0;
 }

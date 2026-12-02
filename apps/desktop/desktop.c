@@ -320,30 +320,29 @@ static uint64_t desktop_pause_ns(const struct desktop *d,uint64_t now,int input_
     if (d->mailbox_retry) loop_deadline_for(now,now+DESK_MAILBOX_RETRY_NS,&wait,PAUSE_MAILBOX);
     /* fx-animhw: a zoom waiting at its end for its last off-screen slices
      * runs a frame without damage (compositor.c desk_frame_due). */
-    if (!d->v3_lease_state && (d->damage.count || d->move_damage.count || d->present_damage.count || d->cursor_dirty ||
+    if ((!d->v3_lease_state || d->v3_lease_composed) && (d->damage.count || d->move_damage.count || d->present_damage.count || d->cursor_dirty ||
                                (d->animation.active && desk_hold_pending(d))))
         loop_deadline(now,desk_frame_time(d,now),&wait);
     reason=PAUSE_ANIMATION;
     /* fx-lockspin: an animated pointer is not drawn while the display
      * refuses frames (hidden console, full-screen session); its frames
      * would only wake the loop for another refused retry. */
-    if (!d->v3_lease_state && !desk_display_refused(d) && d->pointer_next) loop_deadline(now,d->pointer_next,&wait);
+    if ((!d->v3_lease_state || d->v3_lease_composed) && !desk_display_refused(d) && d->pointer_next) loop_deadline(now,d->pointer_next,&wait);
     /* fx-gamecursor2: the next frame of an animated pointer over a lease. */
-    if (d->v3_lease_state==1 && d->lease_pointer.next_ns) loop_deadline(now,d->lease_pointer.next_ns,&wait);
-    /* Sample the motion at the compositor's next frame, on the same phase.
-     * A separate timer anchored at the click woke a second full service turn
-     * per refresh when preparation put those two phases apart. */
-    if (!d->v3_lease_state && d->animation.active) {
+    if ((d->v3_lease_state==1 && !d->v3_lease_composed) && d->lease_pointer.next_ns) loop_deadline(now,d->lease_pointer.next_ns,&wait);
+    /* u13anim: sample motion on the compositor's frame phase. Composition
+     * in a held CDS mode needs the same wake even after damage drains. */
+    if ((!d->v3_lease_state || d->v3_lease_composed) && d->animation.active) {
         loop_deadline(now,desk_frame_time(d,now),&wait);
     }
     /* fx-deskmotion2: a fading tooltip, one step a refresh (shell.c). */
-    if (!d->v3_lease_state && d->shell && d->sh.tooltip && d->sh.tooltip_shown_ns) {
+    if ((!d->v3_lease_state || d->v3_lease_composed) && d->shell && d->sh.tooltip && d->sh.tooltip_shown_ns) {
         uint64_t step=SH_TIP_FADE_NS/SH_TIP_FADE_STEPS, age=now>d->sh.tooltip_shown_ns ? now-d->sh.tooltip_shown_ns : 0;
         loop_deadline(now,d->sh.tooltip_shown_ns+(age/step+1)*step,&wait);
     }
     /* fx-followups1: tooltip windows fading in, tooltips fading out (client.c desk_tip_deadline). */
-    if (!d->v3_lease_state) { uint64_t tip=desk_tip_deadline(d); if (tip) loop_deadline(now,tip,&wait); }
-    if (!d->v3_lease_state) for(unsigned k=0;k<d->pointer_trail_count;k++)loop_deadline(now,d->pointer_trail[k].until,&wait);
+    if (!d->v3_lease_state || d->v3_lease_composed) { uint64_t tip=desk_tip_deadline(d); if (tip) loop_deadline(now,tip,&wait); }
+    if (!d->v3_lease_state || d->v3_lease_composed) for(unsigned k=0;k<d->pointer_trail_count;k++)loop_deadline(now,d->pointer_trail[k].until,&wait);
     reason=PAUSE_TIMER;
     if (d->shell && !d->sh.gate && !d->power.state && input_settings_retry_ns)
         loop_deadline(now,input_settings_retry_ns,&wait);
@@ -353,7 +352,7 @@ static uint64_t desktop_pause_ns(const struct desktop *d,uint64_t now,int input_
     loop_deadline(now,endtask_registry_deadline(d),&wait);
     loop_deadline(now,icon_retry_deadline(),&wait);   /* fx-b2acc */
     if (desk_clip_wake) loop_deadline(now,desk_clip_wake(d,now),&wait);
-    if(!d->v3_lease_state && d->shell && d->shell_caret_next)loop_deadline(now,d->shell_caret_next,&wait);
+    if((!d->v3_lease_state || d->v3_lease_composed) && d->shell && d->shell_caret_next)loop_deadline(now,d->shell_caret_next,&wait);
     loop_deadline(now,timer,&wait);
     extern uint64_t desk_w32_storage_deadline(void) __attribute__((weak));
     if (desk_w32_storage_deadline) loop_deadline(now,desk_w32_storage_deadline(),&wait);
@@ -364,7 +363,7 @@ static uint64_t desktop_pause_ns(const struct desktop *d,uint64_t now,int input_
         uint64_t idle=desk_idle_wake(d,now,desk_display_refused(d));
         /* fx-q3msg: the saver is suppressed during a lease; the fallback
          * (polled) cadence waits for the lease turn. */
-        if (d->v3_lease_state==1 && idle<now+DESK_LEASE_TURN_NS) idle=now+DESK_LEASE_TURN_NS;
+        if ((d->v3_lease_state==1 && !d->v3_lease_composed) && idle<now+DESK_LEASE_TURN_NS) idle=now+DESK_LEASE_TURN_NS;
         loop_deadline(now,idle,&wait);
     }
     /* fx-idlework2: a watched shortcut folder changed. fx-q3msg: its scan
@@ -390,9 +389,9 @@ static uint64_t desktop_pause_ns(const struct desktop *d,uint64_t now,int input_
     }
     if (d->shell && !d->power.state) {
         reason=PAUSE_TIMER;
-        for (int i=0;!d->v3_lease_state && i<DESK_CLIENTS;i++) if (d->clients[i].window && d->clients[i].notice_flash_ns)
+        for (int i=0;(!d->v3_lease_state || d->v3_lease_composed) && i<DESK_CLIENTS;i++) if (d->clients[i].window && d->clients[i].notice_flash_ns)
             loop_deadline(now,d->clients[i].notice_flash_ns,&wait);
-        if (!d->v3_lease_state && d->sh.band) {
+        if ((!d->v3_lease_state || d->v3_lease_composed) && d->sh.band) {
             int scrolling=d->mouse_x<=0 && d->sh.icon_scroll>0;
             if (d->mouse_x>=(int)d->width-1) for (int k=0;k<d->sh.icon_count;k++)
                 if (d->sh.icons[k].box.x+d->sh.icons[k].box.w>(int)d->width) { scrolling=1; break; }
@@ -411,8 +410,8 @@ static uint64_t desktop_pause_ns(const struct desktop *d,uint64_t now,int input_
         if (desk_access_wake) { uint64_t access=desk_access_wake(d,now); if (access) loop_deadline(now,access,&wait); }
         if (desk_serialkeys_wake) { uint64_t serial=desk_serialkeys_wake(d,now); if (serial) loop_deadline(now,serial,&wait); }
         reason=PAUSE_HOVER;
-        if (!d->v3_lease_state && d->sh.rename_click_ns) loop_deadline(now,d->sh.rename_click_ns,&wait);   /* fx-deskbasics: slow-click rename */
-        if (!d->v3_lease_state && !d->sh.tooltip && d->sh.hover_since && d->sh.hover_target && !d->sh.notify_history_open &&
+        if ((!d->v3_lease_state || d->v3_lease_composed) && d->sh.rename_click_ns) loop_deadline(now,d->sh.rename_click_ns,&wait);   /* fx-deskbasics: slow-click rename */
+        if ((!d->v3_lease_state || d->v3_lease_composed) && !d->sh.tooltip && d->sh.hover_since && d->sh.hover_target && !d->sh.notify_history_open &&
             !d->sh.levels && !d->sh.volume_open && !d->sh.network_open && !d->sh.media_open && !d->sh.power_open)
             loop_deadline(now,d->sh.hover_since+600000000ull,&wait);
         /* fx-powerdisp: the brightness OSD's end (its 200 ms read is in desk_idle_wake; fx-lockspin: not while the display refuses frames). */
@@ -1713,7 +1712,7 @@ static void desktop_watchdog_work(const struct desktop *d)
      * exclusive DirectDraw owner. That retained damage is no frame debt: the
      * T23 trial d44cde08 (boot 47) logged 41 of its 43 "stall stage=idle
      * work_pending=1" records during Worms Armageddon's lease. */
-    if (d->v3_lease_state==1) work=0;
+    if ((d->v3_lease_state==1 && !d->v3_lease_composed)) work=0;
     if (work && !__atomic_load_n(&desktop_watchdog.work,__ATOMIC_ACQUIRE) &&
         !__atomic_load_n(&desktop_watchdog.pending,__ATOMIC_ACQUIRE))
         __atomic_store_n(&desktop_watchdog.frame_ms,desktop_watchdog_now(),__ATOMIC_RELEASE);
@@ -2441,17 +2440,17 @@ static void display_poll(struct desktop *d)
      * without updating it. The holder's return bumps the counter again
      * (display_present_returned); a kernel revoke is found by
      * desk_w32_presenter_poll, which then ends the lease state. */
-    if (d->v3_lease_state==1) return;
+    if ((d->v3_lease_state==1 && !d->v3_lease_composed)) return;
     uint32_t counter;
     if (read(d->display, &counter, sizeof(counter)) != sizeof(counter)) return;
-    if (counter==d->display_counter) return;
+    if (counter==d->display_counter && !d->v3_lease_composed) return;
     /* fx-fsload: the display changed hands; a refused-frame wait ends now. */
     if (d->refused_frames) { d->refused_frames=0; d->next_frame_ns=0; }
     struct ciuki_display_info info = {.version = CIUKI_DISPLAY_VERSION, .size = sizeof(info)};
     if (ciuki_display_query(&info)) return;
     uint16_t mode = 0;
     for (unsigned i = 0; i < info.mode_count && i < CIUKI_DISPLAY_MAX_MODES; i++) if (info.modes[i].current) mode = info.modes[i].id;
-    if (counter == d->display_counter && mode == d->display_mode) return;
+    if (counter == d->display_counter && mode == d->display_mode && info.width==d->width && info.height==d->height) return;
     if (!info.width || !info.height || info.width > 2048 || info.height > 2048) return;
     struct ciuki_framebuffer_info fb;
     if (ciuki_display_info(d->display,&fb) || fb.width!=info.width || fb.height!=info.height) return;
@@ -5758,7 +5757,7 @@ static int firstboot_turn(struct desktop *d, int *pending, int ready)
  * record, 320 slots a turn. */
 static void desktop_receive_clients(struct desktop *d,int gate)
 {
-    int quiet=!gate && d->v3_lease_state==1 && rx_polled_valid;
+    int quiet=!gate && (d->v3_lease_state==1 && !d->v3_lease_composed) && rx_polled_valid;
     for (int i=0; i<DESK_CLIENTS; i++) {
         int open=d->clients[i].channel>=0;
         if (quiet && open && rx_polled[i] && rx_polled_fd[i]==d->clients[i].channel &&
@@ -5786,6 +5785,19 @@ static void desktop_turn_w32(struct desktop *d,int gate)
 {
     if (!gate && !desk_turn_due(&turn_due,DESK_DUE_W32,desk_w32_poll_owed(d))) return;
     desktop_wait("w32-poll"); desk_w32_poll(d);
+}
+/* Shared with the host turn replay: the production frame admission,
+ * compositor and watchdog dispatch. The caller supplies scene reconciliation. */
+static int desktop_turn_frame(struct desktop *d,int gate,int *ready)
+{
+    int lease_frame=!gate && (d->v3_lease_state==1 && !d->v3_lease_composed);
+    *ready=!lease_frame && (gate || desk_frame_due(d,monotonic()));
+    if (lease_frame && desk_frame_due(d,monotonic())) { desk_lease_turns.renders_skipped++; desk_lease_frame_skipped(d); }
+    uint64_t presents_before=d->presents; desktop_watchdog_work(d); desktop_watchdog_render(*ready);
+    if (!*ready) errno=0;
+    int redraw=*ready ? desk_redraw(d) : -1;
+    if (!gate) desktop_watchdog_frame(d,presents_before,lease_frame ? 0 : redraw);
+    return redraw;
 }
 /* fx-turncost: finished launches and exited children. A child's exit has
  * no wake of its own unless it held a channel (whose hang-up is a full
@@ -6016,7 +6028,7 @@ int main(int argc, char **argv)
         d->mailbox_retry=0;
         desktop_turn_begin(now);
         desk_turn_due_begin(&turn_due,now);   /* fx-turncost */
-        lease_turn_start=!gate && d->v3_lease_state==1 ? now : 0;   /* fx-scperf */
+        lease_turn_start=!gate && (d->v3_lease_state==1 && !d->v3_lease_composed) ? now : 0;   /* fx-scperf */
         if (lease_turn_start) desk_lease_turns.turns++;
         desktop_wait("mixer-poll");
         mixer_poll(d,now,&mixer_poll_next);
@@ -6248,13 +6260,8 @@ int main(int argc, char **argv)
          * no-op frame's outcome (desk_lease_frame_skipped) and the watchdog
          * sees the completed frame desk_redraw reported. The lease pointer is
          * served by desk_lease_pointer_turn below. */
-        int lease_frame=!gate && d->v3_lease_state==1;
-        int render_ready=!lease_frame && (gate || desk_frame_due(d,monotonic()));
-        if (lease_frame && desk_frame_due(d,monotonic())) { desk_lease_turns.renders_skipped++; desk_lease_frame_skipped(d); }
-        uint64_t presents_before=d->presents; desktop_watchdog_work(d); desktop_watchdog_render(render_ready);
-        if (!render_ready) errno=0; /* the watchdog reads errno only from a frame */
-        int redraw = render_ready ? desk_redraw(d) : -1;
-        if (!gate) desktop_watchdog_frame(d,presents_before,lease_frame ? 0 : redraw);
+        int render_ready;
+        int redraw=desktop_turn_frame(d,gate,&render_ready);
         /* fx-picfreeze: once per run of refused frames (was once per boot:
          * upd12o's second failure would have left no line), and the display
          * watchdog for a display that keeps refusing while it is ours. */
@@ -6407,7 +6414,7 @@ int main(int argc, char **argv)
         desk_lease_route_tick(d);   /* fx-dinputdirect: arm/disarm the kernel's mouse route */
         /* fx-gamecursor2: the lease pointer's animation, shape and tracker
          * without waiting for a frame (a lease composes none). */
-        if (d->v3_lease_state==1) desk_lease_pointer_turn(d);
+        if ((d->v3_lease_state==1 && !d->v3_lease_composed)) desk_lease_pointer_turn(d);
         uint64_t sleep_now=monotonic();
         if (lease_turn_start && sleep_now>lease_turn_start) desk_lease_turns.busy_ns+=sleep_now-lease_turn_start;
         desktop_watchdog_loop(sleep_now,d->power.state!=0);
@@ -6443,7 +6450,7 @@ int main(int argc, char **argv)
              * fx-q3msg: the clock is lease-gated (nothing is composed), so a
              * lease never turns the loop faster than its 2 s turn. */
             uint64_t edge=desktop_clock_edge_ns(d->sh.cfg.clock_seconds || storage_scan_watched());
-            if (d->v3_lease_state==1 && edge<DESK_LEASE_TURN_NS) edge=DESK_LEASE_TURN_NS;
+            if ((d->v3_lease_state==1 && !d->v3_lease_composed) && edge<DESK_LEASE_TURN_NS) edge=DESK_LEASE_TURN_NS;
             if (edge<wait) wait=edge;
         }
         /* +1: the SerialKeys port (fx-bc-acc1); fx-idlework2: +2 /dev/session and /dev/net, +LINKS_WATCH_MAX folder watches */
@@ -6506,7 +6513,7 @@ int main(int argc, char **argv)
         /* fx-scperf round 3: which clients this poll found quiet, and what
          * woke a lease turn. */
         if (ready>=0) {
-            int lease_wake=!gate && d->v3_lease_state==1, ipc=0;
+            int lease_wake=!gate && (d->v3_lease_state==1 && !d->v3_lease_composed), ipc=0;
             memset(rx_polled,0,sizeof(rx_polled));
             for (unsigned k=0;k<watched;k++) if (fd_slot[k]>=0) {
                 int quiet=!(fds[k].revents&(POLLIN|POLLHUP|POLLERR|POLLNVAL));

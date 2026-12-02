@@ -20,6 +20,7 @@ int desk_drawable_kernel(struct desktop *d,struct ciuki_w32_display_args *a,stru
 int ciuki_win32_presenter_lease(struct desktop *d,uint32_t pid,int acquire,int mode,
     uint32_t w,uint32_t h,uint32_t bpp,uint32_t generation)
 {
+    d->v3_present_pause=ciuki_win32_presenter_pause;
     struct ciuki_w32_display_args a={.header={1,sizeof(a),W32_DISPLAY,0},
         .action=acquire ? W32_DISPLAY_GRANT : W32_DISPLAY_REVOKE,.pid=pid};
     if (acquire) {
@@ -72,6 +73,15 @@ int ciuki_win32_presenter_lease(struct desktop *d,uint32_t pid,int acquire,int m
             acquire ? "grant" : "revoke",pid,generation,a.token,a.generation,a.mode,error);
     return error;
 }
+int ciuki_win32_presenter_pause(struct desktop *d, int pause)
+{
+    struct ciuki_w32_display_args a={.header={1,sizeof(a),W32_DISPLAY,0},
+        .action=W32_DISPLAY_COMPOSE,.pid=d->v3_lease_pid,.first=!!pause,
+        .token=d->v3_lease_tuple.token,.generation=d->v3_lease_tuple.generation};
+    uint32_t status=desk_w32_record(&a,sizeof(a));
+    return status ? ((int32_t)status<0 && status>=(uint32_t)-4095 ? (int32_t)status : -EIO) :
+        a.error ? -(int)a.error : a.result ? 0 : -EIO;
+}
 void desk_w32_presenter_poll(struct desktop *d)
 {
     if (!d->display_info) return;
@@ -88,6 +98,13 @@ void desk_w32_presenter_poll(struct desktop *d)
         return;
     }
     if (d->v3_lease_state!=1) return;
+    if (d->v3_lease_composed) {
+        /* A framebuffer query succeeds while we compose, also after a
+         * kernel-side revoke. Revalidate the retained tuple explicitly. */
+        int error=ciuki_win32_presenter_pause(d,1);
+        if (error && error!=-EBUSY && error!=-EAGAIN) desk_v3_lease_failed(d,error);
+        return;
+    }
     struct ciuki_framebuffer_info fb;
     if (!d->display_info(d->display,&fb)) {
         /* Successful grant query means the kernel has resumed desktop

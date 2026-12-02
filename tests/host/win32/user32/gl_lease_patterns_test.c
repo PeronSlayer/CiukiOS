@@ -1,3 +1,4 @@
+#define _GNU_SOURCE
 /* fx-hlplay-gl round 2: the full-screen GL window and its display lease, for
  * the three window-creation patterns of OpenGL games, on the production USER
  * display code (ChangeDisplaySettingsA, the CDS carrier, w32_user_display_lease
@@ -24,6 +25,7 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
+#include <pthread.h>
 static void *query_pointer;
 static DWORD query_address(void *p) { query_pointer = p; return 1; }
 #undef U32_PTR
@@ -35,14 +37,20 @@ struct u32_window u32_windows[U32_WINDOWS];
 UINT u32_window_end = U32_WINDOWS; /* fx-scperf round 2: slots filled directly, scanned whole */
 BOOL u32_exiting;
 UINT u32_screen_w = 1024, u32_screen_h = 768;
-static unsigned locks, grants, releases, desktop_bpp_now = 32;
+static _Thread_local unsigned locks;
+static _Thread_local DWORD thread_id=1;
+static unsigned grants, releases, desktop_bpp_now = 32;
+static pthread_mutex_t user_lock=PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP;
+static pthread_mutex_t response_lock=PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t response_cond=PTHREAD_COND_INITIALIZER;
+static BOOL hold_release, release_waiting, release_continue;
 static HWND foreground;
 static DWORD last_error;
 static uint32_t generation = 100, held_token;
 static HWND holder; /* the desktop's v3_lease_window */
-void u32_lock(void) { locks++; }
-void u32_unlock(int *p) { (void)p; assert(locks); locks--; }
-DWORD u32_tid(void) { return 1; }
+void u32_lock(void) { assert(!pthread_mutex_lock(&user_lock)); locks++; }
+void u32_unlock(int *p) { (void)p; assert(locks); locks--; assert(!pthread_mutex_unlock(&user_lock)); }
+DWORD u32_tid(void) { return thread_id; }
 struct u32_window *u32_window(HWND h) {
     for (unsigned i = 0; h && i < SLOTS; i++)
         if (h == u32_windows[i].handle) return &u32_windows[i];
@@ -123,9 +131,10 @@ int wsprintfA(char *out, const char *format, ...) {
 static DWORD gate(DWORD call, DWORD op, DWORD address, DWORD unused) {
     assert(call == CIUKI_SYS_DISPLAY && op == CIUKI_DISPLAY_QUERY && address == 1 && !unused);
     struct ciuki_display_info *d = query_pointer;
-    d->width = 1024; d->height = 768; d->bpp = desktop_bpp_now; d->mode_count = 3;
+    d->width = 1024; d->height = 768; d->bpp = desktop_bpp_now; d->mode_count = 4;
     d->modes[0] = (struct ciuki_display_mode){.width = 640, .height = 480, .bpp = 16};
     d->modes[1] = (struct ciuki_display_mode){.width = 640, .height = 480, .bpp = 32};
+    d->modes[3] = (struct ciuki_display_mode){.width = 800, .height = 600, .bpp = 16};
     d->modes[2] = (struct ciuki_display_mode){.width = 1024, .height = 768, .bpp = 32};
     return 0;
 }
@@ -136,8 +145,25 @@ BOOL u32_wire(struct u32_window *w, UINT operation, const void *payload, UINT by
     assert(operation == DESK_V3_LEASE && bytes == 16 && reply == -1);
     const uint8_t *p = payload;
     unsigned acquire = desk_get32(p);
+    if ((acquire&DESK_V3_LEASE_ACTION)==1u) {
+        assert(!!(acquire&DESK_V3_LEASE_CDS)==!!cds_mode.active);
+    }
+    if (acquire==DESK_V3_LEASE_BORROW) {
+        assert(held_token && w->handle!=holder);
+        return 1;
+    }
     if (!acquire) {
         releases++;
+        if (hold_release) {
+            hold_release=0;
+            unsigned depth=locks;
+            for (unsigned n=0;n<depth;n++) { int guard=0; u32_unlock(&guard); }
+            assert(!pthread_mutex_lock(&response_lock));
+            release_waiting=1; pthread_cond_broadcast(&response_cond);
+            while (!release_continue) pthread_cond_wait(&response_cond,&response_lock);
+            assert(!pthread_mutex_unlock(&response_lock));
+            for (unsigned n=0;n<depth;n++) u32_lock();
+        }
         /* USER clears its tuple before it sends the release. */
         if (holder == w->handle) { held_token = 0; holder = 0; }
         w32_fill(&w->lease, 0, sizeof(w->lease));
@@ -186,7 +212,58 @@ static void restore(HWND game) {
     assert(!held_token && !holder);
 }
 
+static void *automatic_destroy(void *handle)
+{
+    u32_lock();
+    struct u32_window *w=u32_window(handle);
+    assert(w); w->destroying=1;
+    w32_user_display_release((uintptr_t)handle);
+    assert(DestroyWindow(handle));
+    int guard=0; u32_unlock(&guard);
+    return NULL;
+}
+static void regression_membership_and_serialization(void)
+{
+    for (unsigned moved=0;moved<2;moved++) {
+        cds(800,600,16);
+        HWND a=window(1,WS_POPUP|WS_VISIBLE,800,600);
+        HWND b=window(2,WS_POPUP|WS_VISIBLE,640,480);
+        show(a); assert(gl_lease(a,800,600,16));
+        show(b); uint32_t live=gl_lease(b,640,480,32); assert(live);
+        if (moved) u32_window(b)->rect=(RECT){20,30,420,330};
+        u32_window(a)->destroying=1;
+        w32_user_display_release((uintptr_t)a); assert(DestroyWindow(a));
+        assert(w32_user_display_mode(0) && IsWindow(u32_windows[0].handle));
+        assert(u32_window(b)->lease.active && u32_window(b)->lease.token==live);
+        u32_window(b)->destroying=1;
+        w32_user_display_release((uintptr_t)b); assert(DestroyWindow(b));
+        assert(!w32_user_display_mode(0) && !held_token && !u32_windows[0].handle);
+    }
+    cds(640,480,16);
+    HWND a=window(1,WS_POPUP|WS_VISIBLE,640,480);
+    show(a); assert(gl_lease(a,640,480,16));
+    hold_release=1; release_waiting=release_continue=0;
+    pthread_t destroyer; assert(!pthread_create(&destroyer,NULL,automatic_destroy,a));
+    assert(!pthread_mutex_lock(&response_lock));
+    while (!release_waiting) pthread_cond_wait(&response_cond,&response_lock);
+    assert(!pthread_mutex_unlock(&response_lock));
+    thread_id=2;
+    uint8_t dm[156]={0}; w32_put16(dm+36,sizeof(dm)); w32_put32(dm+40,0x1c0000);
+    w32_put32(dm+104,32); w32_put32(dm+108,640); w32_put32(dm+112,480);
+    assert(ChangeDisplaySettingsA(dm,4)==-1); /* blocked across the release wait */
+    thread_id=1;
+    assert(!pthread_mutex_lock(&response_lock)); release_continue=1;
+    pthread_cond_broadcast(&response_cond); assert(!pthread_mutex_unlock(&response_lock));
+    assert(!pthread_join(destroyer,NULL));
+    assert(!cds_mode.changing && !w32_user_display_mode(0) && !held_token);
+    cds(640,480,16); /* transition state was restored, not left latched */
+    a=window(1,WS_POPUP|WS_VISIBLE,640,480); show(a); restore(a);
+    puts("PASS fx-u13glerror mixed/moved independent holders and two-thread automatic reset serialization");
+}
+
 int main(void) {
+    regression_membership_and_serialization();
+    grants=releases=0;
     /* A: CDS 640x480x16, then CreateWindow(WS_POPUP|WS_VISIBLE): the game's
      * 16 bpp context aliases the carrier's grant (no second mode switch). */
     cds(640, 480, 16);

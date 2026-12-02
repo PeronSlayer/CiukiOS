@@ -997,7 +997,8 @@ static DWORD desk_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
       if(!grant && lease_release_retries) {lease_release_retries--;lease_error=-110;}
       if(lease_hold_ms) {lease_hold_until=GetTickCount()+lease_hold_ms;lease_hold_ms=0;}
     }
-    if (sent->data[1] == DESK_V3_LEASE && sent->data[1] != reject_opcode && !lease_error && !carrier_invalid) {
+    if (sent->data[1] == DESK_V3_LEASE && desk_get32(sent->data+16)!=DESK_V3_LEASE_BORROW &&
+        sent->data[1] != reject_opcode && !lease_error && !carrier_invalid) {
       DWORD flags = desk_get32(sent->data + 16);
       lease_event(desk_get32(sent->data + 8), desk_get32(sent->data + 12),
                   flags ? 1 : 3, flags ? desk_get32(sent->data + 20) : 320,
@@ -4942,7 +4943,7 @@ static void test_quake3(void) {
     CHECK(SetForegroundWindow(game));
     CHECK(!w32_user_display_lease((uintptr_t)game,640,480,16,&drawn));
     CHECK(drawn.active && drawn.token==granted.token && drawn.generation==granted.generation &&
-        sent_count(DESK_V3_LEASE)==requests+1);
+        sent_count(DESK_V3_LEASE)==requests+2); /* carrier grant plus borrower association */
     CHECK(ChangeDisplaySettingsA(0,0)==0 && !IsWindow(carrier));
     w32_user_display_poll((uintptr_t)game,&drawn);
     CHECK(!drawn.active && !w32_user_display_mode(0));
@@ -4981,7 +4982,7 @@ static void test_gl_failure(void) {
   UINT q3requests=sent_count(DESK_V3_LEASE);
   CHECK(ChangeDisplaySettingsA(dm,4)==0);
   CHECK(SetForegroundWindow(q3) && ui_gl_frame(U32_PTR(q3dc)));
-  CHECK(sent_count(DESK_V3_LEASE)==q3requests+1);
+  CHECK(sent_count(DESK_V3_LEASE)==q3requests+2); /* one grant, one association */
   struct dd_lease q3lease={0};w32_user_display_poll((uintptr_t)q3,&q3lease);
   CHECK(q3lease.active && q3lease.bpp==16 && q3lease.pitch==1280);
   ui_gl_close();
@@ -5026,7 +5027,7 @@ static void test_gl_failure(void) {
   CHECK(good);
   HDC good_dc=GetDC(good);
   CHECK(good_dc && ui_gl_frame(U32_PTR(good_dc)) && ui_gl_frame(U32_PTR(good_dc)));
-  CHECK(sent_count(DESK_V3_LEASE)==before+1);
+  CHECK(sent_count(DESK_V3_LEASE)==before+2); /* repeated swaps do not repeat association */
   HWND carrier=0;
   for (UINT i=0;i<U32_WINDOWS;i++)
     if (u32_windows[i].handle && u32_windows[i].lease_wanted && u32_windows[i].lease.active)

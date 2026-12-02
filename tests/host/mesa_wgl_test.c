@@ -27,6 +27,15 @@ static void q3vid_after_open(void);
 static char provider_last[256];
 /* fx-glqual: the selection record that follows a context onto Mesa. */
 static unsigned mesa_select_records;
+static int presenter_live;
+static unsigned resume_after_emit,close_blocked,close_refusals;
+void mesa_presenter_begin(uint32_t *,uint32_t *);
+void mesa_presenter_compose(int);
+void mesa_presenter_block_begin(int);
+void mesa_presenter_close_refused(int);
+void mesa_presenter_end(void);
+int mesa_presenter_control(void *,struct ciuki_w32_render3d_args *,void *,
+    int (*)(void *,uint32_t,struct ciuki_w32_render3d_args *,void *,uint32_t,const struct fb_device *));
 void test_gl_diagnostic(const char *line)
 {
     q3vid_record(line);
@@ -180,6 +189,10 @@ static int present_window(void *p,const struct fb_device *fb,uint32_t plane,cons
     assert(!async_wait(p,async_tail(p))); window_presents++; window_plane=plane; return 0;
 }
 void gl_test_pause_ms(unsigned ms) { model.pauses++; mesa_clock_ms+=ms; }
+static int presenter_dispatch(void *s,uint32_t pid,struct ciuki_w32_render3d_args *a,void *data,uint32_t bytes,const struct fb_device *fb) {
+    if(a->kind==CIUKI_DRM_AGES) return drm_ages(s,pid,a,data);
+    return drm_dispatch_lease(s,pid,a,data,bytes,fb);
+}
 int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
     struct fb_device fb={.width=640,.height=480,.generation=model.generation};
     /* fx-q3native: img55 trial log, the game's DRM_OPEN during the lease's
@@ -208,7 +221,19 @@ int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
         if(a->bytes) { assert(a->bytes==sizeof(ref.ref)); memcpy(&ref.ref,data,sizeof(ref.ref)); }
         data=&ref;
     }
-    int e=drm_dispatch(model.service,10,a,data,a->bytes,&fb,lease);
+    int e=presenter_live && a->kind!=CIUKI_DRM_QUERY ?
+        mesa_presenter_control(model.service,a,data,presenter_dispatch) :
+        drm_dispatch(model.service,10,a,data,a->bytes,&fb,lease);
+    if(resume_after_emit && e==-11 &&
+       (a->kind==CIUKI_DRM_CONTROL || a->kind==CIUKI_DRM_CONTROL_REF) && a->resource==DRM_SAVAGE_BCI_EVENT_EMIT) {
+        resume_after_emit=0;
+        mesa_presenter_compose(0); /* deterministic: EMIT refused, its WAIT has not run */
+    }
+    if(close_blocked && a->kind==CIUKI_DRM_CLOSE && (e==-11 || e==-16)) {
+        assert(model.service->drm); /* the authenticated owner is still live */
+        close_blocked=0; close_refusals++;
+        mesa_presenter_close_refused(e);
+    }
     if(!e && a->kind==CIUKI_DRM_OPEN) q3vid_after_open();
     return e;
 }
@@ -711,6 +736,77 @@ int main(int argc,char **argv) {
     hl_gl(32);
     hl_gl(16); /* fx-hlplay-gl round 2: hl.exe's default 640x480x16 mode */
     q3_gl16(); /* q3gl16: the trial crash at the first wglMakeCurrent of a 16 bpp Quake III */
+    {   /* A live Savage application keeps issuing actual Mesa commands
+         * behind its console. The production kernel refuses those commands,
+         * not the ICD; no error reaches upstream's fatal ioctl path. */
+        assert(!model.service->drm);
+        mesa_presenter_begin(&model.token,&model.generation);
+        model.service->generation=model.generation; presenter_live=1;
+        rc=wglCreateContext(model.dc); assert(rc && wglMakeCurrent(model.dc,rc) && gl_current()->mesa_private);
+        w32_glViewport(0,0,640,480); triangle(); assert(w32_gl_swap(model.dc));
+        unsigned opens=model.opens, closes=model.closes, submits=model.gpu.submits, presents=model.presents;
+        uint32_t token=model.token, generation=model.generation;
+        mesa_presenter_compose(1);
+        GLuint tex; w32_glGenTextures(1,&tex); w32_glBindTexture(GL_TEXTURE_2D,tex);
+        w32_glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
+        w32_glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+        uint32_t image[64*64]; for(unsigned i=0;i<64*64;i++) image[i]=0xff123456;
+        w32_glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,64,64,0,GL_RGBA,GL_UNSIGNED_BYTE,image);
+        w32_glEnable(GL_TEXTURE_2D);
+        for(unsigned f=0;f<3;f++) {
+            w32_glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT); triangle();
+            w32_glFlush(); w32_glFinish(); assert(w32_gl_swap(model.dc));
+            assert(w32_glGetError()==GL_NO_ERROR && gl_current()->mesa_private);
+        }
+        assert(model.gpu.submits==submits && model.presents==presents && model.opens==opens && model.closes==closes);
+        unsigned uploads=model.uploads;
+        mesa_presenter_compose(0);
+        w32_glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT); triangle(); assert(w32_gl_swap(model.dc));
+        printf("CDS resume: submits=%u/%u presents=%u/%u uploads=%u/%u\n",
+            submits,model.gpu.submits,presents,model.presents,uploads,model.uploads);
+        assert(w32_glGetError()==GL_NO_ERROR && model.gpu.submits>submits && model.presents>presents && model.uploads>uploads);
+        assert(model.token==token && model.generation==generation && model.opens==opens && model.closes==closes);
+        mesa_presenter_compose(1); resume_after_emit=1;
+        w32_glFinish(); /* real Savage EMIT -> resume -> WAIT(virtual) */
+        assert(!resume_after_emit && w32_glGetError()==GL_NO_ERROR && gl_current()->mesa_private);
+        triangle(); assert(w32_gl_swap(model.dc));
+        assert(model.opens==opens && model.token==token && model.generation==generation);
+        puts("PASS fx-u13glerror virtual fence: production Mesa EMIT suppressed, resume before matching WAIT, same-tuple rendering survives");
+        mesa_presenter_compose(1);
+        w32_glDeleteTextures(1,&tex);
+        assert(wglMakeCurrent(0,0) && wglDeleteContext(rc));
+        assert(model.closes==closes+1 && !model.service->drm);
+        /* Initially hidden drawable: association already composed the
+         * lease when its first real WGL bind constructs the ICD context. */
+        rc=wglCreateContext(model.dc); assert(rc && wglMakeCurrent(model.dc,rc) && gl_current()->mesa_private);
+        triangle(); w32_glFinish(); assert(w32_glGetError()==GL_NO_ERROR && w32_gl_swap(model.dc));
+        assert(wglMakeCurrent(0,0) && wglDeleteContext(rc) && !model.service->drm);
+        mesa_presenter_compose(0);
+        for(int frame=0;frame<2;frame++) {
+            rc=wglCreateContext(model.dc); assert(rc && wglMakeCurrent(model.dc,rc) && gl_current()->mesa_private);
+            triangle(); w32_glFinish(); assert(wglMakeCurrent(0,0));
+            mesa_presenter_block_begin(frame); close_blocked=1;
+            unsigned before=close_refusals, ended=model.closes;
+            assert(wglDeleteContext(rc));
+            assert(!close_blocked && close_refusals==before+1 && model.closes==ended+1 && !model.service->drm);
+            if(!frame) mesa_presenter_compose(0);
+            /* The same tuple accepts another context; no orphan owns OPEN. */
+            rc=wglCreateContext(model.dc); assert(rc && wglMakeCurrent(model.dc,rc) && gl_current()->mesa_private);
+            assert(model.token==token && model.generation==generation);
+            assert(wglMakeCurrent(0,0) && wglDeleteContext(rc) && !model.service->drm);
+        }
+        puts("PASS fx-u13glerror teardown: production transition EAGAIN and frame EBUSY retain CLOSE ownership, retry, retire kernel client and reopen same tuple");
+        mesa_presenter_compose(1);
+        rc=wglCreateContext(model.dc); assert(rc && wglMakeCurrent(model.dc,rc) && gl_current()->mesa_private);
+        triangle(); w32_glFinish(); assert(w32_glGetError()==GL_NO_ERROR);
+        mesa_presenter_end(); /* a true revoke during composition stays a lost lease */
+        q3vid_revoke();
+        triangle(); w32_glFinish(); assert(w32_glGetError()==GL_NO_ERROR);
+        assert(wglMakeCurrent(0,0) && wglDeleteContext(rc));
+        presenter_live=0; q3vid_grant();
+        q3vid_lost_records=q3vid_rebound_records=q3vid_refused_records=0;
+        puts("PASS fx-u13glerror production WGL/Mesa -> kernel: paused commands discarded, textures replayed, same-tuple resume, hidden bind, close and revoke while composed");
+    }
     q3vid(); /* q3vid: vid_restart with the lease revoked and granted again */
     assert(DeleteDC(model.dc));test_reset();free(model.texture);free(model.service);
     /* fx-q3cpu round 3: a 32-bit Mesa sends every Savage command as

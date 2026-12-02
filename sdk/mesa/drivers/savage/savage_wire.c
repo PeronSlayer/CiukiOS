@@ -19,6 +19,11 @@
 #else
 #define CM_SAVAGE_KIND CIUKI_DRM_CONTROL
 #endif
+/* Hardware tags always have a nonzero low word (mesa_drm.c EVENT_WAIT).
+ * Discarded work is already complete: its reserved virtual tag survives a
+ * resume between EMIT and WAIT and is never submitted to the kernel. All
+ * such fences may share a tag because none has outstanding hardware work. */
+#define CM_SAVAGE_COMPLETED_EVENT 0x10000u
 int cm_savage_wire_control(void *opaque,cm_exchange exchange,unsigned command,void *data,size_t bytes) {
     struct ciuki_w32_render3d_args a={.kind=CM_SAVAGE_KIND,.resource=command};
     if(command==DRM_SAVAGE_BCI_CMDBUF) {
@@ -44,8 +49,12 @@ int cm_savage_wire_control(void *opaque,cm_exchange exchange,unsigned command,vo
     if(command==DRM_SAVAGE_BCI_EVENT_EMIT || command==DRM_SAVAGE_BCI_EVENT_WAIT) {
         if(bytes!=sizeof(drm_savage_event_emit_t)) return -22;
         drm_savage_event_emit_t *event=data;
-        a.sequence_lo=event->count; a.format=event->flags;
-        int e=exchange(opaque,&a,NULL); if(!e) event->count=a.sequence_lo; return e;
+        if(command==DRM_SAVAGE_BCI_EVENT_WAIT && event->count==CM_SAVAGE_COMPLETED_EVENT) return 0;
+        a.sequence_lo=command==DRM_SAVAGE_BCI_EVENT_EMIT ? 0 : event->count; a.format=event->flags;
+        int e=exchange(opaque,&a,NULL);
+        if(!e) event->count=command==DRM_SAVAGE_BCI_EVENT_EMIT && !a.sequence_lo ?
+            CM_SAVAGE_COMPLETED_EVENT : a.sequence_lo;
+        return e;
     }
     if(command==DRM_SAVAGE_BCI_INIT) {
         if(bytes!=sizeof(drm_savage_init_t)) return -22;
