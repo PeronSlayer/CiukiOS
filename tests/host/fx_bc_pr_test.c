@@ -248,7 +248,7 @@ int main(int argc,char **argv){
     assert(!cp_job_control(root,id,CP_CANCEL));drain();assert(network_cancelled==3 && access(output,F_OK)<0);
     expected_network=NULL;
     puts("PASS active-write network-to-file/UNC port changes preserve provider target, Restart and Cancel");
-    path(a,0,"");snprintf(a,sizeof(a),"%s/printers",root);assert(!unlink(a));assert(!rmdir(root));
+    path(a,0,"");snprintf(a,sizeof(a),"%s/connections",root);(void)unlink(a);snprintf(a,sizeof(a),"%s/printers",root);assert(!unlink(a));assert(!rmdir(root));
     puts("PASS dead-producer recovery publishes complete jobs and reclaims partial jobs; live owners are retained");
     return 0;
 }

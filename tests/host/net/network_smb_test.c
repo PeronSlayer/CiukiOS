@@ -64,6 +64,19 @@ int main(void)
     assert(np_io(r,who,h,0,"world",5,true)==-ENOTCONN&&server.applied_writes==1&&server.commands[0x2f]==1);
     assert(np_handle_check(r,who,h)==-ENOTCONN);
     assert(!np_close(r,who,h)&&!np_disconnect(r,who,'Z',NP_REMEMBER));
+    /* Windows 98 Enter Network Password: the NEGOTIATE SecurityMode bit picks user name + password (user level) or
+     * password only (share level). Nothing but NEGOTIATE is sent; the private session is always closed. */
+    memset(&server,0,sizeof(server));server.caps=4|8|16|64|512;
+    unsigned level=9,before_opened=opened,before_closed=closed;
+    server.security=3;
+    assert(!np_server_security(r,who,"\\\\SERVER\\Share",&level) && level==1 && opened==before_opened+1 && closed==before_closed+1);
+    server.security=2;
+    assert(!np_server_security(r,who,"\\\\SERVER\\Share",&level) && !level && opened==before_opened+2 && closed==before_closed+2);
+    assert(server.commands[0x72]==2 && !server.commands[0x73] && !server.commands[0x75]);
+    level=9;assert(np_server_security(r,who,"\\\\SERVER",&level)==-EINVAL && !level);
+    level=9;assert(np_server_security(r,who,"\\\\SERVER\\Sh/are",&level)==-EINVAL && !level);
+    level=9;assert(np_server_security(r,(struct np_identity){1000,0},"\\\\SERVER\\Share",&level)==-EACCES && !level);
+    assert(opened==before_opened+2);
     vfs_network_destroy(v);free(v);assert(!allocations && opened==closed && begun>20 && saved==4);
     puts("PASS registered SMB provider: shared maps, UNC, file I/O/metadata/locks/listing, busy disconnect, session isolation and interrupted writes without replay");
 }

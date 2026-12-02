@@ -1264,3 +1264,15 @@ case 613: {
     typedef void * (W32API *function)(int);
     value = (uintptr_t)((function)address)((int)args[0]);
     break; }
+case 614: {
+    typedef void * (W32API *function)(void *,void *,const char *,const char *);
+    value = (uintptr_t)((function)address)((void *)args[0],(void *)args[1],(const char *)args[2],(const char *)args[3]);
+    break; }
+case 615: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 616: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 617: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 618: {
+    typedef int (W32API *function)(void *);
+    value = (uintptr_t)((function)address)((void *)args[0]);
+    break; }
+case 619: ok = w16ui_special(c,entry,original,&scope,&value); break;

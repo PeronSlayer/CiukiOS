@@ -250,6 +250,8 @@ static void destroy(struct w16_loader *l, uint32_t slot)
             if (m->seg_handle[i]) w16_global_free(l->heap, m->seg_handle[i]);
     }
     meta_free(l, m->bindings);
+    meta_free(l, m->res_handle);
+    meta_free(l, m->res_usage);
     meta_free(l, m->image);
     w16_zero(m, sizeof *m);
 }
@@ -633,6 +635,12 @@ uint32_t w16_ldr_load(struct w16_loader *l, const uint8_t *bytes, uint32_t size,
     if (path) for (uint32_t i = 0; i < W16_MODULE_PATH - 1u && path[i]; i++) m->path[i] = path[i];
     m->bindings = mem(l)->meta_alloc(l->heap->mem_cookie, (image->module_count ? image->module_count : 1u) * sizeof(uint16_t));
     if (!m->bindings) { e = W16_ERROR_NOT_ENOUGH_MEMORY; goto fail; }
+    {
+        uint32_t resources = image->resource_count ? image->resource_count : 1u;
+        m->res_handle = mem(l)->meta_alloc(l->heap->mem_cookie, resources * sizeof(uint16_t));
+        m->res_usage = mem(l)->meta_alloc(l->heap->mem_cookie, resources * sizeof(uint16_t));
+        if (!m->res_handle || !m->res_usage) { e = W16_ERROR_NOT_ENOUGH_MEMORY; goto fail; }      /* meta_alloc zeroes */
+    }
     if ((e = module_db(l, m)) || (e = segments(l, m))) { set_error(error, e, NE_OK); goto fail; }
     l->depth++;
     e = bind_modules(l, slot, error, &bound);

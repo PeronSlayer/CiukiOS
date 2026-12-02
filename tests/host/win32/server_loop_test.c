@@ -66,7 +66,7 @@ int ciuki_security_peer(int fd,struct ciuki_credential *c)
 }
 static uint64_t clock_ms, request_time;
 static unsigned waits, packets, notifications, mode, connection;
-static unsigned console_notifications, rejected_descriptors;
+static unsigned console_notifications, rejected_descriptors, printconn_notifications;
 static unsigned slow_records;
 /* fx-upd12xfails: modes 7 and 8, a send to a peer that has gone. */
 static unsigned reply_closed, watch_closed, sigpipe_sent, reply_failed_records;
@@ -172,9 +172,9 @@ int ciuki_channel_send(int fd,const struct ciuki_message *m,uint32_t flags)
 {
     if(mode==3 || mode==8){
         assert(fd==126 && flags==DONTWAIT && m->length==4 && !m->fd_count);
-        uint32_t magic;memcpy(&magic,m->data,4);assert(magic==W32C_WATCH_MAGIC);
-        console_notifications++;
-        return mode==8 ? vanished_peer() : 1;   /* mode 8: the desktop's watch end closed */
+        uint32_t magic;memcpy(&magic,m->data,4);assert(magic==W32C_WATCH_MAGIC || magic==W32C_WATCH_PRINTCONN);
+        if(magic==W32C_WATCH_PRINTCONN){printconn_notifications++;return 1;}   /* fx-pointprint c20: once at enrollment */
+        console_notifications++;return mode==8 ? vanished_peer() : 1;
     }
     assert(fd==123 && flags==(DONTWAIT|CIUKI_CHANNEL_REPLY) && m->length==256);
     struct w32r_packet p;memcpy(&p,m->data,256);assert(!p.error);
@@ -219,7 +219,7 @@ static uint32_t loop_syscall(uint32_t call,uintptr_t address,uint32_t bytes,
     if(mode==3){
         waits++;assert(a->pid==W32_INFINITE);
         if(packets<3)return 0;
-        assert(console_watch==126 && rejected_descriptors==2 && console_notifications==1);
+        assert(console_watch==126 && rejected_descriptors==2 && console_notifications==1 && printconn_notifications==1);
         struct {struct w32r_request r;char empty[2];} request={.r={.version=1,
             .op=W32C_OP,.index=W32C_ALLOC,.path_bytes=1,.name_bytes=1}};
         struct w32r_reply reply;size_t used;

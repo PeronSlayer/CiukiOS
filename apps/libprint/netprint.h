@@ -7,6 +7,8 @@
 #ifndef CIUKI_PRINT_NETPRINT_H
 #define CIUKI_PRINT_NETPRINT_H
 #include <stddef.h>
+/* Returned by write and close of a backend that works on its own thread (netprint_async.h): nothing happened yet, repeat the same call later. */
+#define CP_NET_PENDING (-3)
 struct cp_net_backend {
     void *ctx;
     /* A handle >= 0, or -1/errno (the printer is unreachable: Offline). */
@@ -25,4 +27,6 @@ struct cp_net_backend {
 void cp_network_abandon(void);
 /* NULL restores the canonical backend. */
 void cp_network_backend(const struct cp_net_backend *);
+/* The backend in use (NULL on a host build without one): what a provider that sits in front of the canonical one (netprint_netware.h) wraps. */
+const struct cp_net_backend *cp_network_backend_current(void);
 #endif

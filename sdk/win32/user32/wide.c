@@ -308,27 +308,7 @@ int W32API MessageBoxW(HWND owner, const WCHAR *text, const WCHAR *caption,
                        UINT type) {
   return MessageBoxExW(owner, text, caption, type, 0);
 }
-/* MessageBoxIndirect: the Windows 98 parameter block. MB_USERICON (0x80)
- * names an icon resource of hInstance; the box shows the standard layout
- * without it (no custom-icon slot, recorded as limited). The help callback
- * is not invoked: CiukiOS has no WinHelp (MB_HELP sends WM_HELP to the
- * owner as before). */
-int W32API MessageBoxIndirectA(const MSGBOXPARAMSA *p) {
-  U32_GUARD;
-  if (!p || p->cbSize != sizeof(*p))
-    return u32_fail(87);
-  UINT type = p->dwStyle & ~0x80u;
-  return MessageBoxExA(p->hwndOwner, p->lpszText, p->lpszCaption, type,
-                       (uint16_t)p->dwLanguageId);
-}
-int W32API MessageBoxIndirectW(const MSGBOXPARAMSW *p) {
-  U32_GUARD;
-  if (!p || p->cbSize != sizeof(*p))
-    return u32_fail(87);
-  UINT type = p->dwStyle & ~0x80u;
-  return MessageBoxExW(p->hwndOwner, p->lpszText, p->lpszCaption, type,
-                       (uint16_t)p->dwLanguageId);
-}
+/* MessageBoxIndirectA/W: msgbox.c (fx-pointprint c33). */
 
 /* ---- text drawing ------------------------------------------------------- */
 BOOL W32API DrawStateW(HDC dc, HBRUSH brush, DRAWSTATEPROC proc, LPARAM data,

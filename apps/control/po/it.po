@@ -8192,6 +8192,34 @@ msgid "Blank scope uses DHCP option 47. The node type orders the lookup."
 msgstr "Un ambito vuoto usa l'opzione DHCP 47. Il tipo di nodo stabilisce l'ordine di ricerca."
 
 #: apps/control/network_admin.inc
+msgid "The NetWare password was changed."
+msgstr "La password NetWare è stata modificata."
+
+#: apps/control/network_admin.inc
+msgid "The server refused the old password, or does not accept the new one."
+msgstr "Il server ha rifiutato la vecchia password oppure non accetta quella nuova."
+
+#: apps/control/network_admin.inc
+msgid "No such NetWare server or user."
+msgstr "Server NetWare o utente inesistente."
+
+#: apps/control/network_admin.inc
+msgid "Service for NetWare Directory Services is not set up for this server or tree."
+msgstr "Servizi per NetWare Directory Services non è configurato per questo server o albero."
+
+#: apps/control/network_admin.inc
+msgid "The server does not accept encrypted passwords."
+msgstr "Il server non accetta password cifrate."
+
+#: apps/control/network_admin.inc
+msgid "The NetWare server did not answer."
+msgstr "Il server NetWare non ha risposto."
+
+#: apps/control/network_admin.inc
+msgid "The NetWare password could not be changed."
+msgstr "Impossibile modificare la password NetWare."
+
+#: apps/control/network_admin.inc
 msgid "Disconnect mapped and open network resources before changing bindings."
 msgstr "Disconnettere le risorse di rete connesse e aperte prima di modificare i binding."
 
@@ -8238,6 +8266,14 @@ msgid "File and printer sharing for Microsoft Networks"
 msgstr "Condivisione file e stampanti per reti Microsoft"
 
 #: apps/control/network_admin.inc
+msgid "Client for NetWare Networks"
+msgstr "Client per reti NetWare"
+
+#: apps/control/network_admin.inc
+msgid "Service for NetWare Directory Services"
+msgstr "Servizi per NetWare Directory Services"
+
+#: apps/control/network_admin.inc
 msgid "No network components are installed."
 msgstr "Nessun componente di rete installato."
 
@@ -8256,6 +8292,14 @@ msgstr "Il protocollo compatibile IPX/SPX è utilizzato dalle reti NetWare e da 
 #: apps/control/network_admin.inc
 msgid "TCP/IP is the protocol you use to connect to the Internet and wide-area networks."
 msgstr "TCP/IP è il protocollo utilizzato per connettersi a Internet e alle reti geografiche."
+
+#: apps/control/network_admin.inc
+msgid "Client for NetWare Networks lets you connect to NetWare servers and use their files and print queues."
+msgstr "Il client per reti NetWare consente di collegarsi ai server NetWare e di usarne i file e le code di stampa."
+
+#: apps/control/network_admin.inc
+msgid "Service for NetWare Directory Services lets you log on to a NetWare Directory Services tree and use its objects by name."
+msgstr "Servizi per NetWare Directory Services consente di accedere a un albero NetWare Directory Services e di usarne gli oggetti per nome."
 
 #: apps/control/network_admin.inc
 msgid "File and printer sharing for Microsoft Networks gives you the ability to share your files or printers with other computers."
@@ -8332,6 +8376,58 @@ msgid "Quick logon connects network drives when you first use them."
 msgstr "Con l'accesso rapido le unità di rete si connettono al primo utilizzo."
 
 #: apps/control/network_admin.inc
+msgid "Type a NetWare server name of 1 to 47 characters without spaces."
+msgstr "Digitare un nome di server NetWare da 1 a 47 caratteri senza spazi."
+
+#: apps/control/network_admin.inc
+msgid "Type a tree name of 1 to 32 characters without spaces."
+msgstr "Digitare un nome di albero da 1 a 32 caratteri senza spazi."
+
+#: apps/control/network_admin.inc
+msgid "Type a complete NDS name of at most 250 characters, for example OU=Sales.O=Acme."
+msgstr "Digitare un nome NDS completo di al massimo 250 caratteri, ad esempio OU=Vendite.O=Acme."
+
+#: apps/control/network_admin.inc
+msgid "The NetWare settings are not valid."
+msgstr "Le impostazioni NetWare non sono valide."
+
+#: apps/control/network_admin.inc
+msgid "Client for NetWare Networks Properties"
+msgstr "Proprietà - Client per reti NetWare"
+
+#: apps/control/network_admin.inc
+msgid "&Preferred server:"
+msgstr "&Server preferenziale:"
+
+#: apps/control/network_admin.inc
+msgid "First network &drive:"
+msgstr "&Prima unità di rete:"
+
+#: apps/control/network_admin.inc
+msgid "&Enable logon script processing"
+msgstr "&Abilita l'esecuzione degli script di accesso"
+
+#: apps/control/network_admin.inc
+msgid "The preferred server is the NetWare server you are logged on to. The first network drive is the first letter a logon script maps."
+msgstr "Il server preferenziale è il server NetWare al quale si effettua l'accesso. La prima unità di rete è la prima lettera che uno script di accesso assegna."
+
+#: apps/control/network_admin.inc
+msgid "Service for NetWare Directory Services Properties"
+msgstr "Proprietà - Servizi per NetWare Directory Services"
+
+#: apps/control/network_admin.inc
+msgid "Preferred &tree:"
+msgstr "&Struttura directory preferita:"
+
+#: apps/control/network_admin.inc
+msgid "&Workstation default context:"
+msgstr "Contesto predefinito della &workstation:"
+
+#: apps/control/network_admin.inc
+msgid "Names you type are completed with the default context, for example OU=Sales.O=Acme. Leave the tree empty to reach NetWare servers through their bindery only."
+msgstr "I nomi digitati vengono completati con il contesto predefinito, ad esempio OU=Vendite.O=Acme. Lasciare vuoto l'albero per raggiungere i server NetWare solo tramite il loro bindery."
+
+#: apps/control/network_admin.inc
 msgid "Bindings"
 msgstr "Binding"
 
@@ -8382,8 +8478,28 @@ msgid "Client for Microsoft Networks removed. Click Apply to save."
 msgstr "Client per reti Microsoft rimosso. Fare clic su Applica per salvare."
 
 #: apps/control/network_admin.inc
+msgid "Microsoft Networking"
+msgstr "Rete Microsoft"
+
+#: apps/control/network_admin.inc
+msgid "NetWare or compatible network"
+msgstr "Rete NetWare o compatibile"
+
+#: apps/control/network_admin.inc
+msgid "Network provider:"
+msgstr "Provider di rete:"
+
+#: apps/control/network_admin.inc
 msgid "Microsoft Network password (remote account)"
 msgstr "Password di Rete Microsoft (account remoto)"
+
+#: apps/control/network_admin.inc
+msgid "Tree or server:"
+msgstr "Albero o server:"
+
+#: apps/control/network_admin.inc
+msgid "NetWare server:"
+msgstr "Server NetWare:"
 
 #: apps/control/network_admin.inc apps/control/provider.inc
 msgid "Current password:"
@@ -8401,6 +8517,10 @@ msgstr "Conferma password:"
 msgid "Use 1 to 14 ASCII characters for this network password."
 msgstr "Usare da 1 a 14 caratteri ASCII per questa password di rete."
 
+#: apps/control/network_admin.inc
+msgid "Use 1 to 127 characters for this NetWare password."
+msgstr "Usare da 1 a 127 caratteri per questa password NetWare."
+
 #: apps/control/network_admin.inc apps/control/provider.inc
 msgid "Change Password"
 msgstr "Cambia password"
@@ -8412,6 +8532,18 @@ msgstr "Per modificare queste impostazioni è necessario essere amministratori."
 #: apps/control/network_admin.inc
 msgid "Enter server, user and matching new passwords."
 msgstr "Immettere server, utente e nuove password corrispondenti."
+
+#: apps/control/network_admin.inc
+msgid "A password change is already in progress."
+msgstr "Una modifica della password è già in corso."
+
+#: apps/control/network_admin.inc
+msgid "Changing the NetWare password..."
+msgstr "Modifica della password NetWare in corso..."
+
+#: apps/control/network_admin.inc
+msgid "The NetWare client settings could not be saved."
+msgstr "Impossibile salvare le impostazioni del client NetWare."
 
 #: apps/control/network_io.inc
 msgid "DNS failed"

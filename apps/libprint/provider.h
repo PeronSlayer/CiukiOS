@@ -23,6 +23,9 @@ struct cp_network_job {
  * this copy at that offset (the session or worker was lost and the server
  * discarded the unfinished file). The spooler restarts this copy at 0. */
 #define CP_NETWORK_RESTART (-2)
+/* write or finish (continuation 21): the provider works on its own thread and has not finished yet; nothing changed. The spooler leaves the job as it is, serves
+ * its other jobs and repeats the same call when the provider has rung the doorbell (cp_service_notify) or after a short wait. */
+#define CP_NETWORK_PENDING (-3)
 /* A provider defines cp_network_provider=1 with the calls below. */
 extern const int cp_network_provider;
 int cp_network_write(const struct cp_network_job *, uint32_t offset, const void *, size_t);

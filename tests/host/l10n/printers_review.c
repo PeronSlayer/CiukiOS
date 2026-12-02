@@ -7,10 +7,15 @@
 #include "../../../apps/libdeskui/internal.h"
 #include "layout_audit.h"
 #include <assert.h>
+#include <errno.h>
+#include <ciuki/spawn.h>
 static struct printers fixture;
 static uint32_t pixels[660*430];
 void du_window_close(struct du_window *w) { (void)w; }
 int du_window_queue(struct du_window *w,struct ciuki_message *m) { (void)w;(void)m;return 0; }
+/* fx-pointprint c29/c30: the print path's process starts (the PostScript render, the driver's Setup) are not made here. */
+ciuki_pid_t ciuki_spawn_cwd(const char *path,char *const argv[],char *const env[],const struct ciuki_spawn_fd *mapping,uint32_t count,uint32_t flags,const char *cwd)
+{ (void)path;(void)argv;(void)env;(void)mapping;(void)count;(void)flags;(void)cwd;errno=ENOSYS;return -1; }
 static void capture(const char *folder,const char *name)
 {
     la_prepare();fixture.ui.dirty=1;du_render(&fixture.ui);

@@ -1025,7 +1025,7 @@ static void test_service_listen(struct proc_thread *logon,struct proc_thread *at
     /* The registered server role only; the same record rules as ACCEPT. */
     CHECK(extended_call(logon,15,0,&in,&listener,64)==-EPERM);
     CHECK(extended_call(uit,15,0,&in,&listener,64)==-EPERM);
-    in.service=8; CHECK(extended_call(at,15,0,&in,&listener,64)==-EINVAL); in.service=2; /* 7: fx-sshcmd console bridge */
+    in.service=9; CHECK(extended_call(at,15,0,&in,&listener,64)==-EINVAL); in.service=2; /* 7: fx-sshcmd console bridge, 8: fx-pointprint PRINT */
     in.endpoint_fd=3; CHECK(extended_call(at,15,0,&in,&listener,64)==-EINVAL); in.endpoint_fd=0;
     struct ciuki_security_args beyond=security_args(22); CHECK(invoke(at,&beyond)==-EINVAL); /* 16: fx-ota SPAWN_REMOTE; 17/18: fx-hlmode registry cache; 19..21: fx-sshcmd REMOTE session */
     CHECK(desktop_objects.descriptions==descriptions);
@@ -2207,6 +2207,117 @@ static void test_critical_role_exit(struct proc_thread *logon)
     }
     puts("PASS q3logoff security: desktop/w32srv exit and signal status recorded once before paired session drain");
 }
+
+/* fx-pointprint continuation 17: CIUKI_SECURITY_SERVICE_PRINT (8), the PRINT role and operation 25, the consent record. */
+
+static int consent_call(struct proc_thread *t, const struct ciuki_security_print_consent *in, struct ciuki_security_print_consent *out)
+{ return extended_call(t,CIUKI_SECURITY_PRINT_CONSENT,0,in,out,sizeof(*in)); }
+static struct ciuki_security_print_consent consent_record(uint32_t action,const char *target,uint8_t digest,uint64_t ticket,int32_t fd)
+{
+    struct ciuki_security_print_consent r;memset(&r,0,sizeof(r));
+    r.version=CIUKI_SECURITY_PRINT_CONSENT_VERSION;r.size=sizeof(r);r.action=action;
+    r.ticket_lo=(uint32_t)ticket;r.ticket_hi=(uint32_t)(ticket>>32);r.endpoint_fd=fd;
+    memset(r.manifest,digest,32);snprintf(r.target,sizeof(r.target),"%s",target);return r;
+}
+static void test_print_consent(struct proc_thread *logon)
+{
+    security_set_grant_ops(&fake_grants);
+    struct process *broker;struct proc_thread *bt=role_fixture(CIUKI_SECURITY_ROLE_PRINT,&broker);
+    CHECK(!strcmp(security_role_image(CIUKI_SECURITY_ROLE_PRINT),"/System/Services/printbroker"));
+    struct ciuki_credential c1=standard(1601),c2=standard(1602),cg=standard(CIUKI_UID_GUEST);
+    cg.primary_gid=546;cg.groups[0]=546;
+    struct ciuki_security_profile p1=profile_for(1601),p2=profile_for(1602),pg=profile_for(CIUKI_UID_GUEST);
+    struct ciuki_security_print_consent r,got,bad;
+    struct ciuki_security_link in={.version=1,.size=64,.service=CIUKI_SECURITY_SERVICE_PRINT},listener,out;
+    /* The service: only the PRINT role listens; sessionless SYSTEM does not connect. */
+    CHECK(extended_call(logon,15,0,&in,&listener,64)==-EPERM);
+    CHECK(!extended_call(bt,15,0,&in,&listener,64) && listener.server_role==CIUKI_SECURITY_ROLE_PRINT);
+    CHECK(extended_call(logon,12,0,&in,&out,64)==-EACCES);
+    /* A Guest session cannot grant. */
+    uint32_t sg;CHECK(!security_session_create(&cg,&pg,&sg));
+    struct process *ug;struct proc_thread *tg=session_process(logon->process,sg,&ug);
+    r=consent_record(CIUKI_PRINT_CONSENT_GRANT,"\\\\SERVER\\Laser",7,0,0);
+    CHECK(consent_call(tg,&r,&got)==-EACCES);
+    stop_collect(ug);retire(sg);
+    /* A Standard user. */
+    uint32_t s1;CHECK(!security_session_create(&c1,&p1,&s1));
+    struct process *u1;struct proc_thread *t1=session_process(logon->process,s1,&u1);
+    struct ciuki_security_link cl1=connect_security(t1,8),sv1=accept_security(bt,8);
+    CHECK(sv1.peer_pid==u1->pid && sv1.server_role==CIUKI_SECURITY_ROLE_PRINT);
+    CHECK(!consent_call(t1,&r,&got));
+    uint64_t ticket=(uint64_t)got.ticket_lo|(uint64_t)got.ticket_hi<<32;CHECK(ticket);
+    CHECK(consent_call(bt,&r,&got)==-EACCES && consent_call(logon,&r,&got)==-EACCES);
+    /* Record validation. */
+    bad=r;bad.version=2;CHECK(consent_call(t1,&bad,&got)==-EOPNOTSUPP);
+    bad=r;bad.size=64;CHECK(consent_call(t1,&bad,&got)==-EINVAL);
+    bad=r;bad.profile_bytes=1;CHECK(consent_call(t1,&bad,&got)==-EINVAL);bad=r;bad.profile[5]=1;CHECK(consent_call(t1,&bad,&got)==-EINVAL);
+    bad=r;bad.flags=1;CHECK(consent_call(t1,&bad,&got)==-EINVAL);
+    bad=r;bad.endpoint_fd=3;CHECK(consent_call(t1,&bad,&got)==-EINVAL);
+    bad=r;bad.ticket_lo=5;CHECK(consent_call(t1,&bad,&got)==-EINVAL);
+    bad=r;bad.action=9;CHECK(consent_call(t1,&bad,&got)==-EINVAL);
+    bad=r;memset(bad.target,'x',sizeof(bad.target));CHECK(consent_call(t1,&bad,&got)==-EINVAL);
+    bad=r;snprintf(bad.target,sizeof(bad.target),"\\\\SERVER\\");CHECK(consent_call(t1,&bad,&got)==-EINVAL);
+    bad=r;snprintf(bad.target,sizeof(bad.target),"SERVER\\Laser");CHECK(consent_call(t1,&bad,&got)==-EINVAL);
+    bad=r;snprintf(bad.target,sizeof(bad.target),"\\\\SERVER\\Laser\\x");CHECK(consent_call(t1,&bad,&got)==-EINVAL);
+    bad=r;bad.target[20]=1;CHECK(consent_call(t1,&bad,&got)==-EINVAL);
+    /* CHECK: the PRINT role only, for the peer of the named link, this target and this digest. */
+    r=consent_record(CIUKI_PRINT_CONSENT_CHECK,"\\\\SERVER\\Laser",7,ticket,sv1.endpoint_fd);
+    CHECK(consent_call(logon,&r,&got)==-EPERM && consent_call(t1,&r,&got)==-EPERM);
+    CHECK(!consent_call(bt,&r,&got));
+    CHECK(got.profile_bytes==strlen(p1.path)+1 && !strcmp(got.profile,p1.path));   /* the kernel names the peer's profile */
+    r.manifest[3]^=1;CHECK(consent_call(bt,&r,&got)==-EACCES);r.manifest[3]^=1;
+    snprintf(r.target,sizeof(r.target),"\\\\SERVER\\Other");CHECK(consent_call(bt,&r,&got)==-EACCES);
+    snprintf(r.target,sizeof(r.target),"\\\\SERVER\\Laser");
+    r.endpoint_fd=77;CHECK(consent_call(bt,&r,&got)<0);r.endpoint_fd=listener.endpoint_fd;CHECK(consent_call(bt,&r,&got)<0);
+    r.endpoint_fd=sv1.endpoint_fd;
+    r.ticket_lo+=1;CHECK(consent_call(bt,&r,&got)==-ENOENT);r.ticket_lo-=1;
+    r.flags=2;CHECK(consent_call(bt,&r,&got)==-EINVAL);r.flags=0;
+    /* REVOKE: only the grantor. */
+    struct ciuki_security_print_consent rv=consent_record(CIUKI_PRINT_CONSENT_REVOKE,"\\\\SERVER\\Laser",7,ticket,0);
+    CHECK(consent_call(bt,&rv,&got)==-EACCES);
+    CHECK(!consent_call(t1,&rv,&got) && consent_call(t1,&rv,&got)==-ENOENT && consent_call(bt,&r,&got)==-ENOENT);
+    /* A single use, and a new GRANT of the same target replaces the record. */
+    r=consent_record(CIUKI_PRINT_CONSENT_GRANT,"\\\\SERVER\\Laser",7,0,0);
+    CHECK(!consent_call(t1,&r,&got));uint64_t first=(uint64_t)got.ticket_lo|(uint64_t)got.ticket_hi<<32;
+    CHECK(!consent_call(t1,&r,&got));uint64_t second=(uint64_t)got.ticket_lo|(uint64_t)got.ticket_hi<<32;
+    CHECK(second>first);
+    struct ciuki_security_print_consent ck=consent_record(CIUKI_PRINT_CONSENT_CHECK,"\\\\SERVER\\Laser",7,first,sv1.endpoint_fd);
+    CHECK(consent_call(bt,&ck,&got)==-ENOENT);
+    ck.ticket_lo=(uint32_t)second;ck.ticket_hi=(uint32_t)(second>>32);ck.flags=CIUKI_PRINT_CONSENT_CONSUME;
+    CHECK(!consent_call(bt,&ck,&got) && consent_call(bt,&ck,&got)==-ENOENT);
+    /* Expiry. */
+    r=consent_record(CIUKI_PRINT_CONSENT_GRANT,"\\\\SERVER\\Laser",9,0,0);CHECK(!consent_call(t1,&r,&got));
+    ticket=(uint64_t)got.ticket_lo|(uint64_t)got.ticket_hi<<32;
+    ck=consent_record(CIUKI_PRINT_CONSENT_CHECK,"\\\\SERVER\\Laser",9,ticket,sv1.endpoint_fd);
+    uint64_t saved=g_ticks;g_ticks+=CIUKI_PRINT_CONSENT_TTL_MS-1;CHECK(!consent_call(bt,&ck,&got));
+    g_ticks+=1;CHECK(consent_call(bt,&ck,&got)==-ESTALE && consent_call(bt,&ck,&got)==-ENOENT);g_ticks=saved;
+    /* The table is bounded; expired records are reclaimed before a live one blocks a new grant. */
+    for (unsigned i=0;i<CIUKI_PRINT_CONSENT_MAX;i++) {
+        char name[32];snprintf(name,sizeof(name),"\\\\SERVER\\Q%u",i);
+        r=consent_record(CIUKI_PRINT_CONSENT_GRANT,name,1,0,0);CHECK(!consent_call(t1,&r,&got));
+    }
+    r=consent_record(CIUKI_PRINT_CONSENT_GRANT,"\\\\SERVER\\Full",1,0,0);CHECK(consent_call(t1,&r,&got)==-EAGAIN);
+    g_ticks+=CIUKI_PRINT_CONSENT_TTL_MS;CHECK(!consent_call(t1,&r,&got));g_ticks=saved;
+    ticket=(uint64_t)got.ticket_lo|(uint64_t)got.ticket_hi<<32;
+    /* The session ends: its records are dead, another session cannot use them (another user or the same one again). */
+    CHECK(!desktop_close(u1,cl1.endpoint_fd) && !desktop_close(broker,sv1.endpoint_fd));
+    stop_collect(u1);retire(s1);
+    for (unsigned who=0;who<2;who++) {
+        uint32_t s3;struct process *u3;
+        CHECK(!security_session_create(who ? &c2 : &c1,who ? &p2 : &p1,&s3) && s3!=s1);
+        struct proc_thread *t3=session_process(logon->process,s3,&u3);
+        struct ciuki_security_link cl3=connect_security(t3,8),sv3=accept_security(bt,8);
+        ck=consent_record(CIUKI_PRINT_CONSENT_CHECK,"\\\\SERVER\\Full",1,ticket,sv3.endpoint_fd);
+        CHECK(consent_call(bt,&ck,&got)==-EACCES);
+        r=consent_record(CIUKI_PRINT_CONSENT_REVOKE,"\\\\SERVER\\Full",1,ticket,0);CHECK(consent_call(t3,&r,&got)==-EACCES);
+        CHECK(!desktop_close(u3,cl3.endpoint_fd) && !desktop_close(broker,sv3.endpoint_fd));
+        stop_collect(u3);retire(s3);
+    }
+    CHECK(!desktop_close(broker,listener.endpoint_fd));
+    stop_collect(broker);
+    security_set_grant_ops(0);
+    puts("fx-pointprint c17 H01: PRINT role and service 8 (listen only the role, connect any live session), consent GRANT (Standard/Admin only, never SYSTEM or Guest), CHECK (PRINT role, peer subject, target, digest, single use, ticket, expiry, bounded table), REVOKE (grantor only), session end, record validation PASS");
+}
 int main(void)
 {
     setvbuf(stdout,0,_IONBF,0);
@@ -2231,6 +2342,7 @@ int main(void)
     test_amendment_environment(system); test_amendment_launch(system); test_amendment_service(system);
     test_amendment_restart_matrix(&system); system_process=system->process;
     test_critical_role_exit(system);
+    test_print_consent(system);
     stop_collect(system_process);
     CHECK(!pages_used && !g_user_mappings && heap_blocks==1 && owner_calls);
     CHECK(!desktop_objects.channels && !desktop_objects.descriptions && !desktop_objects.messages);

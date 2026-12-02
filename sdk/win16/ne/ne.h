@@ -9,7 +9,7 @@
 #define NE_MAX_ENTRIES 4096u /* Visual Basic 4.0 VB40016.DLL has 2010 entry slots */
 #define NE_MAX_NAMES 512u
 #define NE_MAX_MODULES 256u
-#define NE_MAX_RESOURCES 256u
+#define NE_MAX_RESOURCES 1024u /* fx-pointprint c31: Windows 98 SE HPPCL.DRV (a Unidrv minidriver) has 393 */
 #define NE_MAX_RELOCS 8192u
 #define NE_SEGMENT_BYTES 65536u
 

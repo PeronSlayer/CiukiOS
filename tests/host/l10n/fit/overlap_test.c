@@ -71,7 +71,8 @@ void ciuki_layout_audit(const struct du_widget *widgets, unsigned count, struct 
                  * its headings must fit. Other lists keep fitting their data. */
                 int need=w->item_shown ? (w->columns[c].title ? du_text_width(w->columns[c].title) : 0) : du_list_text_width(w,c);
                 int shown=edge-x-(c ? 10 : 26);
-                if (have>shown)have=shown;
+                /* A report list with horizontal scrolling deliberately has columns outside the viewport. */
+                if (!(w->list_options&DU_LIST_SCROLL_COLUMNS) && have>shown)have=shown;
                 if(need>have)issue("layout:column",w,(int)c,need,have);
                 x+=w->columns[c].width;
             }

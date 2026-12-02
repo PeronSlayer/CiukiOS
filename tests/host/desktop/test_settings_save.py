@@ -54,7 +54,7 @@ class SettingsSaveTests(unittest.TestCase):
 
     def test_theme_apply_end_to_end(self):
         desktop = module("settings_save_toolkit", ROOT / "tests/host/desktop/test_deskui.py")
-        sources = ["tests/host/desktop/theme_apply_test.c", "apps/control/app.c", "src/kernel/lib/sha256.c",
+        sources = ["tests/host/desktop/theme_apply_test.c", "apps/control/app.c", "apps/libprint/netware_config.c", "apps/libprint/pointprint_nds_name.c", "src/kernel/lib/sha256.c",
                    "apps/desktop/power_policy.c", "apps/systools/devctl.c", "apps/systools/profiles.c",
                    "apps/control/driver_pack_ui.c", "apps/control/display.c", "apps/desktop/protocol.c",
                    "apps/desktop/sounds.c", "apps/desktop/sound_storage.c", "apps/desktop/settings.c",

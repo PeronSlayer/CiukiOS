@@ -1,6 +1,7 @@
 /* Windows 98 MPR component bindings and Change Other Passwords callback. */
 static void np_clear(struct cp_app *a)
-{volatile char *p=a->np_record.head.old_password;for(unsigned i=0;i<16;i++)p[i]=0;p=a->np_record.head.password;for(unsigned i=0;i<16;i++)p[i]=0;p=a->np_confirm;for(unsigned i=0;i<16;i++)p[i]=0;}
+{volatile char *p=a->np_record.head.old_password;for(unsigned i=0;i<16;i++)p[i]=0;p=a->np_record.head.password;for(unsigned i=0;i<16;i++)p[i]=0;p=a->np_confirm;for(unsigned i=0;i<16;i++)p[i]=0;
+ p=a->nw_old;for(unsigned i=0;i<sizeof(a->nw_old);i++)p[i]=0;p=a->nw_new;for(unsigned i=0;i<sizeof(a->nw_new);i++)p[i]=0;p=a->nw_confirm;for(unsigned i=0;i<sizeof(a->nw_confirm);i++)p[i]=0;}
 static void np_begin(struct cp_app *a,unsigned op)
 {
     if(a->np_busy || !a->host.np_begin)return;
@@ -32,8 +33,37 @@ static void np_wins_open(struct cp_app *a)
     du_property_control(a->ui,13,DU_LABEL,9198,(struct du_rect){24,212,180,20},_("NetBIOS scope:"));du_property_control(a->ui,9,DU_EDIT,9199,(struct du_rect){210,208,260,24},a->np_record.head.scope);
     du_property_control(a->ui,10,DU_LABEL,9200,(struct du_rect){24,246,446,36},_("Blank scope uses DHCP option 47. The node type orders the lookup."));
 }
+/* fx-pointprint round c26: "Change Other Passwords": the providers the page offers (Microsoft Networking always; NetWare and Service for NDS when the host can change them). */
+static unsigned np_provider_count(const struct cp_app *a)
+{
+    if(!a->host.nw_begin || !a->host.nw_poll)return 1;
+    return a->host.w32_registry && a->nw_config.tree[0] ? 3u : 2u;
+}
+static char *np_pw_field(struct cp_app *a,int id)
+{
+    if(a->np_provider==CP_NW_PROVIDER_MS)return id==CP_NP_OLD ? a->np_record.head.old_password : id==CP_NP_NEW ? a->np_record.head.password : a->np_confirm;
+    return id==CP_NP_OLD ? a->nw_old : id==CP_NP_NEW ? a->nw_new : a->nw_confirm;
+}
+static void nw_poll(struct cp_app *a)
+{
+    if(!a->nw_busy || !a->host.nw_poll)return;struct cp_nw_password_result out;
+    if(a->host.nw_poll(a->host.ctx,&out)<=0)return;
+    a->nw_busy=0;
+    const char *message;
+    switch(out.error) {
+    case 0:message=_("The NetWare password was changed.");np_clear(a);break;
+    case -EACCES:message=_("The server refused the old password, or does not accept the new one.");break;
+    case -ENOENT:message=_("No such NetWare server or user.");break;
+    case -ENOTSUP:message=a->np_provider==CP_NW_PROVIDER_NDS ? _("Service for NetWare Directory Services is not set up for this server or tree.") : _("The server does not accept encrypted passwords.");break;   /* (EOPNOTSUPP is ENOTSUP here) */
+    case -ETIMEDOUT:message=_("The NetWare server did not answer.");break;
+    default:message=_("The NetWare password could not be changed.");break;
+    }
+    if(a->np_active)build(a);
+    text(a,C_STATUS,message);
+}
 static void np_poll(struct cp_app *a)
 {
+    nw_poll(a);
     if(!a->np_busy || !a->host.np_poll)return;struct cp_np_result out;
     if(a->host.np_poll(a->host.ctx,&out)<=0)return;
     a->np_busy=0;if(!out.error)a->np_record=out.record;np_clear(a);
@@ -46,7 +76,7 @@ static void np_poll(struct cp_app *a)
  * services, the Primary Network Logon and per-component Properties. Every
  * enabled adapter carries TCP/IP and IPX/SPX in CiukiOS; the configurable
  * bindings are the Microsoft networking ones of each TCP/IP -> adapter. */
-enum { NPK_CLIENT=1,NPK_ADAPTER,NPK_IPX,NPK_TCPIP,NPK_SHARING };
+enum { NPK_CLIENT=1,NPK_ADAPTER,NPK_IPX,NPK_TCPIP,NPK_SHARING,NPK_NWCLIENT,NPK_NDS };   /* round c26: the NetWare client and Service for NDS */
 static unsigned np_adapters(const struct cp_app *a) { return a->network.count>2 ? 2 : a->network.count; }
 static const char *np_adapter_name(const struct cp_app *a,unsigned i)
 { return i<a->network.count && a->network.adapters[i].driver[0] ? a->network.adapters[i].driver : i ? "en1" : "en0"; }
@@ -59,6 +89,10 @@ static void np_components(struct cp_app *a)
     for(unsigned i=0;i<adapters;i++)NP_ITEM(NPK_IPX,i,_("IPX/SPX-compatible Protocol -> %s"),np_adapter_name(a,i));
     for(unsigned i=0;i<adapters;i++)NP_ITEM(NPK_TCPIP,i,_("TCP/IP -> %s"),np_adapter_name(a,i));
     if(a->host.sharing_open)NP_ITEM(NPK_SHARING,0u,"%s",_("File and printer sharing for Microsoft Networks"));
+    if(a->host.w32_registry) {   /* fx-pointprint round c26: Windows 98 lists Microsoft Client for NetWare Networks and Service for NetWare Directory Services among the clients and services */
+        NP_ITEM(NPK_NWCLIENT,0u,"%s",_("Client for NetWare Networks"));
+        NP_ITEM(NPK_NDS,0u,"%s",_("Service for NetWare Directory Services"));
+    }
 #undef NP_ITEM
     a->np_count=n;if(a->np_selected>=n)a->np_selected=0;
 }
@@ -70,11 +104,22 @@ static const char *np_description(const struct cp_app *a)
     case NPK_ADAPTER:return _("A network adapter is a hardware device that physically connects your computer to a network.");
     case NPK_IPX:return _("IPX/SPX-compatible Protocol is used by NetWare networks and by many network games.");
     case NPK_TCPIP:return _("TCP/IP is the protocol you use to connect to the Internet and wide-area networks.");
+    case NPK_NWCLIENT:return _("Client for NetWare Networks lets you connect to NetWare servers and use their files and print queues.");
+    case NPK_NDS:return _("Service for NetWare Directory Services lets you log on to a NetWare Directory Services tree and use its objects by name.");
     default:return _("File and printer sharing for Microsoft Networks gives you the ability to share your files or printers with other computers.");
     }
 }
+/* fx-pointprint round c26: the NetWare client settings as the registry holds them, read once per visit (Refresh reads them again). */
+static void nw_load(struct cp_app *a)
+{
+    if(a->nw_loaded)return;
+    (void)cpn_load(a->host.w32_registry,&a->nw_config);   /* a registry that cannot be read is Windows 98's defaults */
+    a->nw_saved=a->nw_config;a->nw_loaded=1;
+}
+static int nw_dirty(const struct cp_app *a) {return a->nw_loaded && memcmp(&a->nw_config,&a->nw_saved,sizeof(a->nw_config))!=0;}
 static void np_configuration(struct cp_app *a)
 {
+    if(a->host.w32_registry)nw_load(a);
     np_components(a);
     add(a,DU_LABEL,9180,24,76,508,18,_("The following network components are installed:"));
     struct du_widget *w=add(a,DU_LISTVIEW,CP_NP_LIST,24,96,508,118,"");
@@ -119,6 +164,72 @@ static void np_client_open(struct cp_app *a)
     struct du_widget *w=du_property_control(a->ui,8,DU_RADIO,9207,(struct du_rect){24,168,450,24},_("Quick logon"));w->total=97;w->value=!(a->np_record.logon_flags&CIUKI_NETWORK_LOGON_RESTORE);
     w=du_property_control(a->ui,9,DU_RADIO,9208,(struct du_rect){24,198,450,24},_("Logon and restore network connections"));w->total=97;w->value=!!(a->np_record.logon_flags&CIUKI_NETWORK_LOGON_RESTORE);
     du_property_control(a->ui,10,DU_LABEL,9209,(struct du_rect){24,232,450,40},_("Quick logon connects network drives when you first use them."));
+}
+/* fx-pointprint round c26: Client for NetWare Networks Properties (Windows 98, Network > Configuration; Resource Kit chapter 17: "set a Preferred Server ... and First Network Drive",
+ * "Enable logon script processing") and Service for NetWare Directory Services Properties ("Preferred Tree", "Default Name Context" policies, Msbatch.inf [NWRedir4]). The values
+ * are validated here and kept in a->nw_config; Apply writes them to the registry keys of netware_config.h. */
+static const char *nw_field_message(enum cp_nw_field f)
+{
+    switch(f) {
+    case CP_NW_FIELD_SERVER:return _("Type a NetWare server name of 1 to 47 characters without spaces.");
+    case CP_NW_FIELD_TREE:return _("Type a tree name of 1 to 32 characters without spaces.");
+    case CP_NW_FIELD_CONTEXT:return _("Type a complete NDS name of at most 250 characters, for example OU=Sales.O=Acme.");
+    default:return _("The NetWare settings are not valid.");
+    }
+}
+static void nw_trim(char *s)
+{
+    size_t n=strlen(s);while(n && (s[n-1]==' ' || s[n-1]=='\t'))s[--n]=0;
+    size_t lead=0;while(s[lead]==' ' || s[lead]=='\t')lead++;
+    if(lead)memmove(s,s+lead,strlen(s+lead)+1);
+}
+static int np_nwclient_accept(struct du_ui *ui,int button,void *ctx)
+{
+    if(button==1)return 0;struct cp_app *a=ctx;struct cp_nw_config next=a->nw_config;
+    char server[CP_NW_SERVER_MAX+2];snprintf(server,sizeof(server),"%s",ui->dialog.items[5].text);nw_trim(server);
+    if(strlen(server)>CP_NW_SERVER_MAX)return du_dialog_problem(ui,DU_DLG_ICON_WARNING,"%s",nw_field_message(CP_NW_FIELD_SERVER));
+    snprintf(next.preferred_server,sizeof(next.preferred_server),"%s",server);
+    int drive=ui->dialog.items[7].value;if(drive<0 || drive>25)drive=5;
+    next.first_drive=(char)('A'+drive);next.login_script=ui->dialog.items[8].value ? 1u : 0u;
+    enum cp_nw_field f;
+    if(cp_nw_config_validate(&next,&f))return du_dialog_problem(ui,DU_DLG_ICON_WARNING,"%s",nw_field_message(f));
+    a->nw_config=next;text(a,C_STATUS,_("Click Apply to save the network configuration."));return 0;
+}
+static void np_nwclient_open(struct cp_app *a)
+{
+    static struct du_item pages[1];static struct du_item drives[26];static char names[26][4];
+    pages[0].text[0]=_("General");
+    du_property_sheet(a->ui,9301,_("Client for NetWare Networks Properties"),500,330,pages,1);a->ui->dialog.accept=np_nwclient_accept;a->ui->dialog.accept_ctx=a;
+    du_property_control(a->ui,4,DU_LABEL,9302,(struct du_rect){24,48,450,20},_("&Preferred server:"));
+    du_property_control(a->ui,5,DU_EDIT,9303,(struct du_rect){24,70,450,24},a->nw_config.preferred_server);
+    du_property_control(a->ui,6,DU_LABEL,9304,(struct du_rect){24,112,200,20},_("First network &drive:"));
+    for(unsigned i=0;i<26;i++){snprintf(names[i],sizeof(names[i]),"%c:",(int)('A'+i));drives[i]=(struct du_item){.text={names[i]}};}
+    struct du_widget *w=du_property_control(a->ui,7,DU_COMBO,9305,(struct du_rect){230,108,100,26},"");du_combo_set(w,drives,26,(unsigned)(a->nw_config.first_drive-'A'));
+    w=du_property_control(a->ui,8,DU_CHECKBOX,9306,(struct du_rect){24,152,450,24},_("&Enable logon script processing"));w->value=(int)a->nw_config.login_script;
+    du_property_control(a->ui,9,DU_LABEL,9307,(struct du_rect){24,196,450,60},_("The preferred server is the NetWare server you are logged on to. The first network drive is the first letter a logon script maps."));
+}
+static int np_nds_accept(struct du_ui *ui,int button,void *ctx)
+{
+    if(button==1)return 0;struct cp_app *a=ctx;struct cp_nw_config next=a->nw_config;
+    char tree[PP_NDS_TREE_MAX+2],context[CP_NW_CONTEXT_MAX+2];
+    snprintf(tree,sizeof(tree),"%s",ui->dialog.items[5].text);nw_trim(tree);snprintf(context,sizeof(context),"%s",ui->dialog.items[7].text);nw_trim(context);
+    if(strlen(tree)>PP_NDS_TREE_MAX)return du_dialog_problem(ui,DU_DLG_ICON_WARNING,"%s",nw_field_message(CP_NW_FIELD_TREE));
+    if(strlen(context)>CP_NW_CONTEXT_MAX)return du_dialog_problem(ui,DU_DLG_ICON_WARNING,"%s",nw_field_message(CP_NW_FIELD_CONTEXT));
+    snprintf(next.tree,sizeof(next.tree),"%s",tree);snprintf(next.context,sizeof(next.context),"%s",context);
+    enum cp_nw_field f;
+    if(cp_nw_config_validate(&next,&f))return du_dialog_problem(ui,DU_DLG_ICON_WARNING,"%s",nw_field_message(f));
+    a->nw_config=next;text(a,C_STATUS,_("Click Apply to save the network configuration."));return 0;
+}
+static void np_nds_open(struct cp_app *a)
+{
+    static struct du_item pages[1];
+    pages[0].text[0]=_("General");
+    du_property_sheet(a->ui,9311,_("Service for NetWare Directory Services Properties"),500,330,pages,1);a->ui->dialog.accept=np_nds_accept;a->ui->dialog.accept_ctx=a;
+    du_property_control(a->ui,4,DU_LABEL,9312,(struct du_rect){24,48,450,20},_("Preferred &tree:"));
+    du_property_control(a->ui,5,DU_EDIT,9313,(struct du_rect){24,70,450,24},a->nw_config.tree);
+    du_property_control(a->ui,6,DU_LABEL,9314,(struct du_rect){24,112,450,20},_("&Workstation default context:"));
+    du_property_control(a->ui,7,DU_EDIT,9315,(struct du_rect){24,134,450,24},a->nw_config.context);
+    du_property_control(a->ui,8,DU_LABEL,9316,(struct du_rect){24,178,450,70},_("Names you type are completed with the default context, for example OU=Sales.O=Acme. Leave the tree empty to reach NetWare servers through their bindery only."));
 }
 /* TCP/IP -> adapter Properties, Bindings tab: the components that use it. */
 static unsigned np_binding_index;
@@ -184,6 +295,8 @@ static int np_configuration_event(struct cp_app *a,const struct du_event *e)
         unsigned kind=a->np_kinds[a->np_selected]&255,index=a->np_kinds[a->np_selected]>>8;
         if(kind==NPK_CLIENT) {if(!a->machine_locked)np_client_open(a);}
         else if(kind==NPK_SHARING) {if(a->host.sharing_open && a->host.sharing_open(a->host.ctx))text(a,C_STATUS,_("File and Printer Sharing could not be opened."));}
+        else if(kind==NPK_NWCLIENT) {if(!a->machine_locked)np_nwclient_open(a);}
+        else if(kind==NPK_NDS) {if(!a->machine_locked)np_nds_open(a);}
         else np_bindings_open(a,kind,index);
         return 1;
     }
@@ -193,19 +306,32 @@ static void np_build(struct cp_app *a)
 {
     add(a,DU_BUTTON,CP_NP_BACK,24,44,120,24,_("Back"));add(a,DU_BUTTON,CP_NP_REFRESH,390,44,142,24,_("Refresh"));
     if(a->np_password) {
-        add(a,DU_LABEL,9180,24,84,508,18,_("Microsoft Network password (remote account)"));
-        add(a,DU_LABEL,9181,24,116,160,18,_("Server:"));add(a,DU_EDIT,CP_NP_SERVER,190,112,342,24,a->np_record.head.server);
-        add(a,DU_LABEL,9182,24,152,160,18,_("User name:"));add(a,DU_EDIT,CP_NP_USER,190,148,342,24,a->np_record.head.user);
+        /* Windows 98's "Change Other Passwords": the provider first, then its own account. Microsoft Networking is the remote account of the SMB provider; NetWare and Service for
+         * NDS change the password on the server or in the tree through the NetWare client (cp_netware_change_password). */
+        if(a->host.w32_registry)nw_load(a);
+        unsigned providers=np_provider_count(a);
+        if(a->np_provider>=providers)a->np_provider=CP_NW_PROVIDER_MS;
+        static struct du_item choices[3];
+        choices[0]=(struct du_item){.text={_("Microsoft Networking")}};choices[1]=(struct du_item){.text={_("NetWare or compatible network")}};choices[2]=(struct du_item){.text={_("Service for NetWare Directory Services")}};
+        if(providers>1) {
+            add(a,DU_LABEL,9179,24,84,160,18,_("Network provider:"));
+            struct du_widget *w=add(a,DU_COMBO,CP_NW_PROVIDER_COMBO,190,80,342,26,"");du_combo_set(w,choices,providers,a->np_provider);
+        } else add(a,DU_LABEL,9180,24,84,508,18,_("Microsoft Network password (remote account)"));
+        const char *server_label=a->np_provider==CP_NW_PROVIDER_NDS ? _("Tree or server:") : a->np_provider==CP_NW_PROVIDER_NETWARE ? _("NetWare server:") : _("Server:");
+        const char *server_text=a->np_record.head.server;
+        if(a->np_provider!=CP_NW_PROVIDER_MS)server_text=a->np_provider==CP_NW_PROVIDER_NDS ? a->nw_config.tree : a->nw_config.preferred_server;
+        add(a,DU_LABEL,9181,24,116,160,18,server_label);add(a,DU_EDIT,CP_NP_SERVER,190,112,342,24,server_text);
+        add(a,DU_LABEL,9182,24,152,160,18,_("User name:"));add(a,DU_EDIT,CP_NP_USER,190,148,342,24,a->np_provider==CP_NW_PROVIDER_MS ? a->np_record.head.user : "");
         const char *names[]={_("Current password:"),_("New password:"),_("Confirm password:")};
         for(unsigned i=0;i<3;i++) {add(a,DU_LABEL,9183+(int)i,24,196+(int)i*34,160,20,names[i]);add(a,DU_CANVAS,CP_NP_OLD+(int)i,190,192+(int)i*34,342,24,"");}
-        add(a,DU_LABEL,9186,24,306,508,18,_("Use 1 to 14 ASCII characters for this network password."));
+        add(a,DU_LABEL,9186,24,306,508,18,a->np_provider==CP_NW_PROVIDER_MS ? _("Use 1 to 14 ASCII characters for this network password.") : _("Use 1 to 127 characters for this NetWare password."));
     } else np_configuration(a);
-    add(a,DU_BUTTON,CP_NP_APPLY,344,338,188,24,a->np_password ? _("Change Password") : _("Apply"))->disabled=a->np_busy;
+    add(a,DU_BUTTON,CP_NP_APPLY,344,338,188,24,a->np_password ? _("Change Password") : _("Apply"))->disabled=a->np_busy || a->nw_busy;
     if(a->machine_locked && !a->np_password)for(unsigned i=0;i<a->ui->count;i++) {
         struct du_widget *w=&a->ui->widgets[i];
         if(w->id==CP_NP_WINS || w->id==CP_NP_APPLY || w->id==CP_NP_ADD || w->id==CP_NP_REMOVE || w->id==CP_NP_PRIMARY)w->disabled=1;
     }
-    if(a->np_busy)for(unsigned i=0;i<a->ui->count;i++)if(a->ui->widgets[i].id>=CP_NP_BACK && a->ui->widgets[i].id<=CP_NP_LAST)a->ui->widgets[i].disabled=1;
+    if(a->np_busy || a->nw_busy)for(unsigned i=0;i<a->ui->count;i++)if((a->ui->widgets[i].id>=CP_NP_BACK && a->ui->widgets[i].id<=CP_NP_LAST) || a->ui->widgets[i].id==CP_NW_PROVIDER_COMBO)a->ui->widgets[i].disabled=1;
 }
 static void np_paint(struct cp_app *a)
 {
@@ -215,30 +341,55 @@ static void np_paint(struct cp_app *a)
         if(w) {du_fill(&a->ui->canvas,w->box,DU_FACE);du_text_wrap(&a->ui->canvas,w->box,np_description(a),DU_INK);}
         return;
     }
-    const char *values[]={a->np_record.head.old_password,a->np_record.head.password,a->np_confirm};
-    for(unsigned i=0;i<3;i++) {struct du_widget *w=du_get(a->ui,CP_NP_OLD+(int)i);if(!w)continue;char stars[16];size_t n=strlen(values[i]);memset(stars,'*',n);stars[n]=0;du_masked_field(w,stars,6);du_fill(&a->ui->canvas,w->box,DU_WINDOW);du_edge(&a->ui->canvas,w->box,DU_SUNKEN);du_text_fit(&a->ui->canvas,w->box.x+6,w->box.y+5,w->box.w-12,stars,DU_INK);}
+    const char *values[]={np_pw_field(a,CP_NP_OLD),np_pw_field(a,CP_NP_NEW),np_pw_field(a,CP_NP_CONFIRM)};
+    for(unsigned i=0;i<3;i++) {struct du_widget *w=du_get(a->ui,CP_NP_OLD+(int)i);if(!w)continue;char stars[132];size_t n=strlen(values[i]);if(n>127)n=127;memset(stars,'*',n);stars[n]=0;du_masked_field(w,stars,6);du_fill(&a->ui->canvas,w->box,DU_WINDOW);du_edge(&a->ui->canvas,w->box,DU_SUNKEN);du_text_fit(&a->ui->canvas,w->box.x+6,w->box.y+5,w->box.w-12,stars,DU_INK);}
 }
 static int np_event(struct cp_app *a,const struct du_event *e)
 {
-    if((e->id==CP_NP_OPEN || e->id==CP_NP_PASSWORDS) && e->type==DU_EV_ACTIVATE && a->host.np_begin) {a->np_active=1;a->np_password=e->id==CP_NP_PASSWORDS;np_clear(a);build(a);np_begin(a,CIUKI_NETWORK_ADMIN_GET);return 1;}
-    if(!a->np_active)return 0;if(a->np_busy)return e->id>=CP_NP_BACK && e->id<=CP_NP_LAST;
+    if((e->id==CP_NP_OPEN || e->id==CP_NP_PASSWORDS) && e->type==DU_EV_ACTIVATE && a->host.np_begin) {a->np_active=1;a->np_password=e->id==CP_NP_PASSWORDS;a->np_provider=CP_NW_PROVIDER_MS;a->nw_loaded=0;np_clear(a);build(a);np_begin(a,CIUKI_NETWORK_ADMIN_GET);return 1;}
+    if(!a->np_active)return 0;if(a->np_busy || a->nw_busy)return (e->id>=CP_NP_BACK && e->id<=CP_NP_LAST) || e->id==CP_NW_PROVIDER_COMBO;
     if(np_configuration_event(a,e))return 1;
+    if(e->id==CP_NW_PROVIDER_COMBO && e->type==DU_EV_SELECT && a->np_password && e->index>=0 && (unsigned)e->index<np_provider_count(a)) {
+        if((unsigned)e->index!=a->np_provider) {np_clear(a);a->np_provider=(unsigned)e->index;build(a);}
+        return 1;
+    }
     if(e->type==DU_EV_KEY && e->id>=CP_NP_OLD && e->id<=CP_NP_CONFIRM) {
-        char *s=e->id==CP_NP_OLD ? a->np_record.head.old_password : e->id==CP_NP_NEW ? a->np_record.head.password : a->np_confirm;size_t n=strlen(s);
-        if(e->key==DU_KEY_BACKSPACE && n)s[n-1]=0;else if(e->ch>=32 && e->ch<=126 && n<14) {s[n]=(char)e->ch;s[n+1]=0;}
+        char *s=np_pw_field(a,e->id);size_t n=strlen(s),cap=a->np_provider==CP_NW_PROVIDER_MS ? 14u : 127u;
+        if(e->key==DU_KEY_BACKSPACE && n)s[n-1]=0;else if(e->ch>=32 && e->ch<=126 && n<cap) {s[n]=(char)e->ch;s[n+1]=0;}
         du_invalidate_widget(a->ui,e->id);return 1;
     }
     if(e->type!=DU_EV_ACTIVATE)return 0;
-    if(e->id==CP_NP_BACK) {np_clear(a);a->np_active=0;build(a);return 1;}
+    if(e->id==CP_NP_BACK) {np_clear(a);a->np_active=0;a->np_provider=CP_NW_PROVIDER_MS;build(a);return 1;}
     if(e->id==CP_NP_WINS) {if(!a->machine_locked)np_wins_open(a);return 1;}
-    if(e->id==CP_NP_REFRESH) {np_begin(a,CIUKI_NETWORK_ADMIN_GET);return 1;}
+    if(e->id==CP_NP_REFRESH) {a->nw_loaded=0;np_begin(a,CIUKI_NETWORK_ADMIN_GET);return 1;}
     if(e->id==CP_NP_APPLY) {
         if(!a->np_password && a->machine_locked) {text(a,C_STATUS,_("You must be an administrator to change these settings."));return 1;}
+        if(a->np_password && a->np_provider!=CP_NW_PROVIDER_MS) {
+            /* NetWare or Service for NDS: the whole change is one request to the NetWare client (names up to 47 / 127 characters, passwords 1 to 127) */
+            struct cp_nw_password_request q;memset(&q,0,sizeof(q));q.nds=a->np_provider==CP_NW_PROVIDER_NDS;
+            const char *server=du_get(a->ui,CP_NP_SERVER)->text,*user=du_get(a->ui,CP_NP_USER)->text;
+            if(!*server || !*user || strlen(server)>CP_NW_SERVER_MAX || strlen(user)>(q.nds ? 127u : 47u) || !a->nw_new[0] || strcmp(a->nw_new,a->nw_confirm)) {text(a,C_STATUS,_("Enter server, user and matching new passwords."));return 1;}
+            snprintf(q.server,sizeof(q.server),"%s",server);snprintf(q.user,sizeof(q.user),"%s",user);
+            snprintf(q.old_password,sizeof(q.old_password),"%s",a->nw_old);snprintf(q.new_password,sizeof(q.new_password),"%s",a->nw_new);
+            int r=a->host.nw_begin(a->host.ctx,&q);
+            {volatile char *p=q.old_password;for(unsigned i=0;i<sizeof(q.old_password);i++)p[i]=0;p=q.new_password;for(unsigned i=0;i<sizeof(q.new_password);i++)p[i]=0;}
+            if(r)text(a,C_STATUS,r==-EBUSY ? _("A password change is already in progress.") : _("The NetWare password could not be changed."));
+            else {a->nw_busy=1;build(a);if(a->nw_busy)text(a,C_STATUS,_("Changing the NetWare password..."));}
+            return 1;
+        }
         if(a->np_password) {
             const char *server=du_get(a->ui,CP_NP_SERVER)->text,*user=du_get(a->ui,CP_NP_USER)->text;
             if(!*server || !*user || strlen(server)>=256 || strlen(user)>=128 || !a->np_record.head.password[0] || strcmp(a->np_record.head.password,a->np_confirm)) {text(a,C_STATUS,_("Enter server, user and matching new passwords."));return 1;}
             strcpy(a->np_record.head.server,server);strcpy(a->np_record.head.user,user);np_begin(a,CIUKI_NETWORK_ADMIN_PASSWORD);
-        } else np_begin(a,CIUKI_NETWORK_ADMIN_SET); /* the Configuration page edits np_record in place */
+        } else {
+            /* fx-pointprint round c26: the NetWare client settings go to their registry keys first; a refusal (not an administrator) or a failed write leaves everything as it was */
+            if(a->host.w32_registry && nw_dirty(a)) {
+                int r=cpn_save(a->host.w32_registry,&a->nw_config,&a->nw_saved);
+                if(r) {text(a,C_STATUS,r==-EACCES ? _("You must be an administrator to change these settings.") : _("The NetWare client settings could not be saved."));return 1;}
+                a->nw_saved=a->nw_config;
+            }
+            np_begin(a,CIUKI_NETWORK_ADMIN_SET); /* the Configuration page edits np_record in place */
+        }
         return 1;
     }
     return 0;

@@ -2628,3 +2628,99 @@ Window-handle arguments of USER calls follow Wine's WIN_Handle32: a handle
 that names no live window reaches USER32 and fails there (IsWindow FALSE),
 and a resource a module lacks is the API's 0 result, not a task fault.
 Evidence: `docs/validation/fx-is5win16.md`.
+
+## fx-pointprint round c28 — the printer-driver host (2026-11-29)
+
+Additive host surface for Win16 printer drivers (design and sources: `docs/design/printing-point-and-print.md`, "Round c28"):
+- GDI builtin exports 240-247 (OpenJob, WriteSpool, WriteDialog, CloseJob, DeleteJob, GetSpoolJob, StartSpoolPage, EndSpoolPage;
+  Wine 10.0 `gdi.exe16.spec` ordinals and argument words) in `w16_host_kernel_exports` (`run.c spool`), forwarded to the host's
+  `struct w16_spool_ops`; without them OpenJob answers SP_ERROR (-1).
+- `w16_host_service_task`/`w16_host_service_end` (`tasks.c`): a task without a program module, on the calling thread, holding the
+  token until it ends; `w16_host_load_library`/`w16_host_free_library` and `w16_host_far_call` (`run.c`): LoadLibrary/FreeLibrary for a
+  task and a host-to-16-bit far call with the 32->16 thunk frame rules (boundary, pinned frame, restored frame, escape = 1460).
+- `prndrv.c`: GDI's side of the DDI. `main.c`: the `/PRINTDRIVER` mode the spooler starts for an installed driver image.
+No kernel ABI, syscall or LDT rule changes; the containment rules of section 11 apply unchanged (a driver fault ends its host).
+
+## fx-pointprint round c29 — GDI's services to printer drivers (2026-11-29)
+
+Additive host surface (design and sources: `docs/design/printing-point-and-print.md`, "Round c29"):
+- GDI builtin exports QueryAbort 155 and the brute functions DMBITBLT 201, DMCOLORINFO 202, dmEnumDFonts 206, DMENUMOBJ 207,
+  DMOUTPUT 208, DMPIXEL 209, dmRealizeObject 210, DMSTRBLT 211, DMSCANLR 212, DMEXTTEXTOUT 214, DMGETCHARWIDTH 215 (Wine 10.0
+  `gdi.exe16.spec` ordinals and names; the arguments are the driver functions' of the Windows 3.1 DDK) in `w16_host_kernel_exports`
+  (`run.c brute` → `brute.c w16_brute`): a monochrome raster engine on the driver's memory BITMAP (bmType 0, one plane, one bit per
+  pixel; huge bitmaps through bmSegmentIndex/bmScanSegment), GDI's own physical pens and brushes, and text from the FONTINFO of GDI's
+  raster fonts (`w16_gdi_font_build`, from the CiukiOS .CFN faces). dmEnumObj calls the driver's callback with `w16_host_far_call`
+  from inside the builtin (the frame is restored before the builtin returns).
+- `struct w16_host` gains `print_dcs` (the hDC GDI gave a driver at SETABORTPROC and the job's cancellation flag that QueryAbort
+  reads) and `print_fonts` (the selectors of GDI-realized fonts and their FONTINFO layout: Windows 2.x, or 3.x with RC_BIGFONT).
+- `w16_host_pointer` (`run.c`): the host view of guest bytes through the LDT, the window and the probe.
+- `prndrv.c`: DEVMODE merge through ExtDeviceMode before Enable, SETABORTPROC, banding (NEXTBAND/BANDINFO), GDI raster fonts for a
+  driver that realizes none, SETTEXTALIGN, StretchDIBits simulated with BitBlt (RC_BITBLT), GETTECHNOLOGY, DeviceCapabilities.
+  `main.c /PRINTDRIVER` takes `/DEVMODE "<file>"` and `/POSTSCRIPT` (exit 3: not a PostScript driver).
+No kernel ABI, syscall or LDT rule changes; a fault in a driver still ends its host.
+## fx-pointprint round c30 — Printer Setup, italic simulation, the TrueType engine (2026-11-29)
+
+Additive host surface (design and sources: `docs/design/printing-point-and-print.md`, "Round c30"):
+- GDI builtin exports EngineEnumerateFont 300, EngineDeleteFont 301, EngineRealizeFont 302 (DX:AX), EngineGetCharWidth 303,
+  EngineSetFontContext 304, EngineGetGlyphBMP 305 (Windows 3.1 DDK prototypes; Wine 10.0 `gdi.exe16.spec` names and ordinals) through
+  `run.c brute` → `brute.c w16_brute` → `ttengine.c w16_tt_engine`; the rasterizer is gdi32 resolved at run time by `ops.resolve`
+  (no new import of win16host.exe). `struct w16_host` gains `tt_fonts` (engine fonts: selector, LOGFONT16, rotation).
+- `prndrv.c`: `w16prn_load`/`w16prn_setup`/`w16prn_unload` (ExtDeviceMode DM_COPY|DM_PROMPT[|DM_MODIFY] or DeviceMode without a DC),
+  GDI's TEXTXFORM for its raster fonts (italic simulation, TC_IA_ABLE, overhang), TrueType realization of GDI's fonts before the .CFN
+  faces. `brute.c` text: the italic shear (one pixel per two rows from the bottom). `main.c /PRINTERSETUP` (exit 0 OK, 2 Cancel,
+  1 failure).
+No kernel ABI, syscall or LDT rule changes; a fault in a driver still ends its host.
+
+### fx-pointprint c31 (2026-11-29): original Windows 98 printer drivers (additive)
+
+Recorded in `docs/design/printing-point-and-print.md` "Round c31". Additive changes to this contract's host and runtime:
+`NE_MAX_RESOURCES` is 1024 (Windows 98 SE's HPPCL.DRV has 393 resources) and the loader's per-module resource handle and usage
+arrays are allocated by the module's resource count (`struct w16_module` `res_handle`/`res_usage` are pointers; the frozen
+`abi16.h` records are unchanged); new builtin exports KERNEL.167 GetExpWinVer, KERNEL.230/231 GlobalSmartPageLock/Unlock,
+KERNEL.354 GetAppCompatFlags, USER.427 FindWindowEx, GDI.281/282 DrvSetPrinterData/DrvGetPrinterData, GDI.311 GetFontData,
+GDI.315-317 EngineRealizeFontExt/EngineGetCharWidthStr/EngineGetGlyphBmpExt; GDI.305 EngineGetGlyphBMP pops 22 bytes (the Windows
+9x form). The executable host's load policy is unchanged: USE32 (needed by Windows 98's DIBENG.DLL) is opted into only by the
+ignored-input qualification test.
+
+### fx-pointprint c32 (2026-11-29): DIBENG, engine fonts, three USER exports (additive)
+
+Recorded in `docs/design/printing-point-and-print.md` "Round c32". Additive changes to this contract's host and runtime: a new
+builtin module **DIBENG** (`sdk/win16/host/dibeng.c`; the DIB_* DDI of the Windows 95 DDK at Windows 98 SE's ordinals and
+argument widths), resident on the first `GetModuleHandle("DIBENG")` as Windows 9x keeps it from boot; when the user installed
+their own `DIBENG.DLL` in the Windows system directory, `GetModuleHandle`/`LoadLibrary("DIBENG")` load that file instead, with
+`W16_LDR_ALLOW_USE32` for that one load (the host's load policy is otherwise unchanged). `w16_host_pointer32` gives the host a
+16:32 view for the engine's 32-bit offsets. GDI.302/315 realize Windows 98's 211-byte engine FONTINFO (dfType 3; widths and glyphs
+kept by the host's engine; a zero lfHeight becomes 12 points and is written back) and GDI.305/317 answer wQueryType 2
+(FD_QUERY_OUTLINE) in GGO_NATIVE records. New USER typed adapters: USER.95 GetDlgItemInt, USER.609 SetForegroundWindow, USER.827
+MessageBoxIndirect (`exports.json`, generated tables regenerated). No kernel ABI, syscall, frozen `abi16.h` record or LDT rule
+changes.
+
+### fx-pointprint c33 (2026-11-29): engine-font private fields, stock LOGFONTs, USER.827 completed (additive)
+
+Recorded in `docs/design/printing-point-and-print.md` "Round c33". The engine FONTINFO GDI.302/315 realize now carries Windows 98
+SE GDI.EXE's private fields (34h-3Ah underline/strikeout offsets and sizes, 3Eh the em square, 48h/4Ah escapement/orientation,
+4Ch the horizontal scale 100h, 4Eh the em height; dfFace the relative offset 83h followed by the realized face name). The host's
+EMF playback gives stock fonts Windows 98's LOGFONTs (`w16prn_stock_font`). USER.827 MessageBoxIndirect takes string-table ids
+from the Win16 module, shows its MB_USERICON icon in USER32's box (a WH_CBT hook of the calling thread for the call puts the icon
+in the box's icon place) and passes dwContextHelpId and dwLanguageId; `w16ui_module_image32` (images.c) gives a module's icon as
+a native handle. No kernel ABI, syscall, frozen `abi16.h` record, LDT rule or `exports.json` change.
+
+### fx-pointprint c34 (2026-11-29): glyph-index engine fonts, the MSGBOXCALLBACK thunk kind (additive)
+
+Recorded in `docs/design/printing-point-and-print.md` "Round c34". GDI.302/315 realize Windows 98's glyph-index engine fonts
+(dfType 20h, the glyph count at 1Dh, the break glyph at 1Fh, the character range at 52h; byte 33h bit 2 when the printer's
+GDIINFO dpCaps1 has C1_GLYPH_INDEX and GDI.315's flags lack bit 0; otherwise the character form, range 1Fh-FFh); GDI.299
+EngineGetCharWidthEx is exported as GDI.303's entry point; GDI.303/299/305/316/317 take glyph indices in the glyph form; the host's
+text output gives such a driver glyph WORDs with ETO_GLYPH_INDEX; the builtin DIB engine's DIB_Enable answers dpCaps1 0110h.
+The UI bridge has a sixth procedure-thunk kind, `W16UI_PROC_HELP` (a one-argument stdcall entry, RET 4) for a Win16
+MSGBOXCALLBACK, entered by `w16ui_help16` with an 18-byte HELPINFO16 in a guest temporary. No kernel ABI, syscall, frozen
+`abi16.h` record, LDT rule or `exports.json` change.
+
+### fx-pointprint c35 (2026-11-29): WM_HELP with the 16-bit HELPINFO, DIBENG GDIINFO (additive)
+
+Recorded in `docs/design/printing-point-and-print.md` "Round c35". WM_HELP (53h) moves from DROP to POINTER in
+`sdk/win16/ui/messages.inc`: USER32 -> Win16 window/dialog procedures (callback.c) and the WH_CALLWNDPROC hook (inst16.c) pass a
+far pointer to the 18-byte Win16 HELPINFO in a guest temporary; Win16 SendMessage/DefWindowProc/CallWindowProc of it (messages.c)
+give USER32 a native HELPINFO for the call; posting it is refused (synchronous only). `records.c w16ui_helpinfo16/32` convert the
+record (shared with c34's MSGBOXCALLBACK). The builtin DIB engine's DIB_Enable answers DIBENG.DLL's GDIINFO word for word. No
+kernel ABI, syscall, frozen `abi16.h` record, LDT rule or `exports.json` change.

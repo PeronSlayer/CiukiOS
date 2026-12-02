@@ -524,6 +524,21 @@ static int network_logon(void *ctx,uint32_t uid,uint64_t attempt,const char *nam
     if(!cancel && live_session(CIUKI_UID_INVALID)==1)return 0;
     return acct_sys_network_logon ? acct_sys_network_logon(uid,attempt,name,password,cancel) : 0;
 }
+extern int acct_sys_network_key(uint32_t,uint64_t,const uint8_t[32]) __attribute__((weak));
+static int network_key(void *ctx,uint32_t uid,uint64_t attempt,const uint8_t key[32])
+{
+    (void)ctx;
+    if(live_session(CIUKI_UID_INVALID)==1)return 0;     /* the forced-logoff proof, as network_logon */
+    return acct_sys_network_key ? acct_sys_network_key(uid,attempt,key) : 0;
+}
+extern int acct_sys_network_rekey(uint32_t,unsigned,const uint8_t[32],const uint8_t[32]) __attribute__((weak));
+_Static_assert(ACCT_REKEY_PREPARE==CIUKI_NETWORK_REKEY_PREPARE && ACCT_REKEY_COMMIT==CIUKI_NETWORK_REKEY_COMMIT && ACCT_REKEY_ABANDON==CIUKI_NETWORK_REKEY_ABANDON,
+    "the account hook's phases are the kernel's");
+static int network_rekey(void *ctx,uint32_t uid,unsigned phase,const uint8_t old_key[32],const uint8_t new_key[32])
+{
+    (void)ctx;
+    return acct_sys_network_rekey ? acct_sys_network_rekey(uid,phase,old_key,new_key) : 0;
+}
 int acct_kernel_adapter_init(struct acct_kernel_adapter *k, struct acct_kernel *out)
 {
     if (!k || !out) return -EINVAL;
@@ -542,7 +557,7 @@ int acct_kernel_adapter_init(struct acct_kernel_adapter *k, struct acct_kernel *
         .gate_state=gate_state, .role_generations=role_generations, .auth_outcome=auth_outcome,
         .enrollment_authorized=enrollment_authorized, .session_lock=session_lock, .service_link=service_link,
         .exchange_begin=exchange_begin, .deliver_reply=deliver_reply, .exchange_end=exchange_end,
-        .audit=audit, .network_logon=network_logon };   /* sec-user-06 */
+        .audit=audit, .network_logon=network_logon, .network_key=network_key, .network_rekey=network_rekey };   /* sec-user-06 */
     return 0;
 }
 int acct_kernel_adapter_accept(struct acct_kernel_adapter *k, uint32_t service, int *fd)

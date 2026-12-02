@@ -23,6 +23,19 @@ int network_logon_user(struct process *p,struct vfs *v,uint32_t address,uint32_t
             struct vfs_request request={.now=logon_now,.pause=logon_pause,.deadline=g_ticks+20000,.operation="network-logon",.site="native"};
             fs_request_enter(&scope,&request);e=np_logon_prepare(v->network,q);fs_request_leave(&scope);
         } else e=np_logon_control(v->network,(struct np_identity){q->uid,0},q);
+    } else if(!e && q->operation==CIUKI_NETWORK_LOGON_KEY) {
+        /* fx-pointprint c23: the key ACCOUNT derived from the logon password, for the user's password list. ACCOUNT only, before the session exists. */
+        if(!security_system(p) || security_role(p)!=CIUKI_SECURITY_ROLE_ACCOUNT || q->session)e=-EPERM;
+        else e=np_logon_key(v->network,q);
+        erase(q->data,sizeof(q->data));
+    } else if(!e && q->operation==CIUKI_NETWORK_LOGON_REKEY) {
+        /* fx-pointprint c24/c25: the user's own password change, journalled (flags = phase): ACCOUNT only; both keys are in data[]. */
+        if(!security_system(p) || security_role(p)!=CIUKI_SECURITY_ROLE_ACCOUNT || q->session)e=-EPERM;
+        else if(!q->uid || q->length!=2*CIUKI_NETWORK_LOGON_KEY_BYTES || q->flags<CIUKI_NETWORK_REKEY_PREPARE || q->flags>CIUKI_NETWORK_REKEY_ABANDON)e=-EINVAL;
+        else if(q->flags==CIUKI_NETWORK_REKEY_PREPARE)e=network_pwl_rekey_prepare(v,q->uid,q->data,q->data+CIUKI_NETWORK_LOGON_KEY_BYTES);
+        else if(q->flags==CIUKI_NETWORK_REKEY_COMMIT)e=network_pwl_rekey(v,q->uid,q->data,q->data+CIUKI_NETWORK_LOGON_KEY_BYTES);
+        else e=network_pwl_rekey_abandon(v,q->uid);
+        erase(q->data,sizeof(q->data));
     } else if(!e && q->operation==CIUKI_NETWORK_LOGON_BIND) {
         struct ciuki_credential c;uint32_t state=0;
         if(!security_system(p) || security_role(p)!=CIUKI_SECURITY_ROLE_LOGON)e=-EPERM;

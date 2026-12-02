@@ -1583,6 +1583,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_NETWORK, "100 Mb/s, full duplex | 100 Mb/s, full duplex"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "100 Mb/s, half duplex | 100 Mb/s, half duplex"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "A network adapter is a hardware device that physically connects your computer to a network. | Una scheda di rete è una periferica hardware che collega fisicamente il computer a una rete."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_NETWORK, "A password change is already in progress. | Una modifica della password è già in corso."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Access denied: check the password and signed-in user. | Accesso negato: controllare la password e l'utente connesso."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Adapter Properties | Proprietà scheda"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Add... | Aggiungi..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -1598,6 +1599,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_NETWORK, "Blank scope uses DHCP option 47. The node type orders the lookup. | Un ambito vuoto usa l'opzione DHCP 47. Il tipo di nodo stabilisce l'ordine di ricerca."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Change Other Passwords - File and Printer Sharing | Cambia altre password - Condivisione file e stampanti"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Change Password | Cambia password"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_NETWORK, "Changing the NetWare password... | Modifica della password NetWare in corso..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Choose Apply before refreshing network settings, or Cancel to discard changes. | Scegliere Applica prima di aggiornare i dati o Annulla per ignorare le modifiche."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Choose Apply before selecting another adapter, or Cancel to discard changes. | Scegliere Applica prima di cambiare scheda o Annulla per ignorare le modifiche."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "CiukiOS Logon | Accesso a CiukiOS"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -1609,6 +1611,9 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_NETWORK, "Client for Microsoft Networks lets you connect to other Windows and CiukiOS computers and servers and use their files and printers. | Client per reti Microsoft consente di connettersi ad altri computer e server Windows e CiukiOS e di utilizzarne file e stampanti."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Client for Microsoft Networks removed. Click Apply to save. | Client per reti Microsoft rimosso. Fare clic su Applica per salvare."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Client for Microsoft Networks | Client per reti Microsoft"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_NETWORK, "Client for NetWare Networks Properties | Proprietà - Client per reti NetWare"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_NETWORK, "Client for NetWare Networks lets you connect to NetWare servers and use their files and print queues. | Il client per reti NetWare consente di collegarsi ai server NetWare e di usarne i file e le code di stampa."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_NETWORK, "Client for NetWare Networks | Client per reti NetWare"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Clients and bindings... | Client e binding..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Computer name: | Nome computer:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Confirm password: | Conferma password:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -1625,6 +1630,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_NETWORK, "Driver: %s   PCI: %04x:%04x | Driver: %s   PCI: %04x:%04x"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Enable Remote Administration of this server | Attiva amministrazione remota del server"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Enable WINS resolution | Attiva risoluzione WINS"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_NETWORK, "Enable logon script processing | Abilita l'esecuzione degli script di accesso"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Enable this network interface | Attiva questa interfaccia di rete"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Enter IPv4 addresses as four numbers from 0 to 255. | Immettere gli indirizzi IPv4 come quattro numeri da 0 a 255."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Enter server, user and matching new passwords. | Immettere server, utente e nuove password corrispondenti."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -1640,6 +1646,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_NETWORK, "File and printer sharing for Microsoft Networks gives you the ability to share your files or printers with other computers. | Condivisione file e stampanti per reti Microsoft consente di condividere file o stampanti con altri computer."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "File and printer sharing for Microsoft Networks | Condivisione file e stampanti per reti Microsoft"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "File sharing over TCP/IP | Condivisione file su TCP/IP"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_NETWORK, "First network drive: | Prima unità di rete:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Frame type (machine setting): | Tipo di frame (impostazione del computer):"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Gateway: %s | Gateway: %s"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "General | Generale"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -1661,14 +1668,19 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_NETWORK, "MAC: %02x:%02x:%02x:%02x:%02x:%02x | MAC: %02x:%02x:%02x:%02x:%02x:%02x"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Media type: | Tipo di supporto:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Microsoft Network password (remote account) | Password di Rete Microsoft (account remoto)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_NETWORK, "Microsoft Networking | Reti Microsoft"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Name: | Nome:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_NETWORK, "Names you type are completed with the default context, for example OU=Sales.O=Acme. Leave the tree empty to reach NetWare servers through their bindery only. | I nomi digitati vengono completati con il contesto predefinito, ad esempio OU=Vendite.O=Acme. Lasciare vuoto l'albero per raggiungere i server NetWare solo tramite il loro bindery."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "NetBIOS over IPX is not available in CiukiOS. | NetBIOS su IPX non è disponibile in CiukiOS."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "NetBIOS scope: | Ambito NetBIOS:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_NETWORK, "NetWare or compatible network | Rete NetWare o compatibile"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_NETWORK, "NetWare server: | Server NetWare:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Network Neighborhood browser service | Servizio di esplorazione di Risorse di rete"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Network adapters | Schede di rete"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Network components | Componenti di rete"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Network logon options | Opzioni di accesso alla rete"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Network provider settings are current. | Le impostazioni del provider di rete sono aggiornate."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_NETWORK, "Network provider: | Provider di rete:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Network resource | Risorsa di rete"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Network services saved. | Servizi di rete salvati."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Network settings are current. | Le impostazioni di rete sono aggiornate."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -1680,10 +1692,13 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_NETWORK, "No configurable network adapter is available. | Nessuna scheda di rete configurabile disponibile."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "No network adapter detected. | Nessuna scheda di rete rilevata."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "No network components are installed. | Nessun componente di rete installato."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_NETWORK, "No such NetWare server or user. | Server NetWare o utente inesistente."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Node type: %s | Tipo di nodo: %s"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Obtain an IP address automatically | Ottieni automaticamente un indirizzo IP"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Packets sent: %llu   Received: %llu | Pacchetti inviati: %llu   Ricevuti: %llu"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Password: | Password:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_NETWORK, "Preferred server: | Server preferenziale:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_NETWORK, "Preferred tree: | Struttura directory preferita:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Primary Network Logon: | Accesso primario alla rete:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Primary WINS: | WINS primario:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Printer sharing over TCP/IP | Condivisione stampanti su TCP/IP"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -1706,6 +1721,10 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_NETWORK, "Resource assignments are managed by the system. | Le assegnazioni delle risorse sono gestite dal sistema."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Secondary WINS: | WINS secondario:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Server: | Server:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_NETWORK, "Service for NetWare Directory Services Properties | Proprietà - Servizi per NetWare Directory Services"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_NETWORK, "Service for NetWare Directory Services is not set up for this server or tree. | Servizi per NetWare Directory Services non è configurato per questo server o albero."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_NETWORK, "Service for NetWare Directory Services lets you log on to a NetWare Directory Services tree and use its objects by name. | Servizi per NetWare Directory Services consente di accedere a un albero NetWare Directory Services e di usarne gli oggetti per nome."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_NETWORK, "Service for NetWare Directory Services | Servizi per NetWare Directory Services"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Services... | Servizi..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Settings changed elsewhere. Refresh and try again. | Le impostazioni sono state modificate altrove. Aggiornare e riprovare."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Specify an IP address | Specifica l'indirizzo IP"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -1718,6 +1737,11 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_NETWORK, "TCP/IP | TCP/IP"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Test | Verifica"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Testing DNS and gateway... | Verifica di DNS e gateway in corso..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_NETWORK, "The NetWare client settings could not be saved. | Impossibile salvare le impostazioni del client NetWare."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_NETWORK, "The NetWare password could not be changed. | Impossibile modificare la password NetWare."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_NETWORK, "The NetWare password was changed. | La password NetWare è stata modificata."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_NETWORK, "The NetWare server did not answer. | Il server NetWare non ha risposto."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_NETWORK, "The NetWare settings are not valid. | Le impostazioni NetWare non sono valide."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "The domain is too long. | Il dominio è troppo lungo."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "The following network components are installed: | Sono installati i seguenti componenti di rete:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "The host name is too long. | Il nome host è troppo lungo."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -1726,12 +1750,20 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_NETWORK, "The network provider refused this operation. Check the server and retry. | Il provider di rete ha rifiutato l'operazione. Controllare il server e riprovare."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "The network resource password was changed. | La password della risorsa di rete è stata modificata."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "The network service could not start. Refresh and try again. | Impossibile avviare il servizio di rete. Aggiornare e riprovare."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_NETWORK, "The preferred server is the NetWare server you are logged on to. The first network drive is the first letter a logon script maps. | Il server preferenziale è il server NetWare al quale si effettua l'accesso. La prima unità di rete è la prima lettera che uno script di accesso assegna."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "The provider operation failed. Refresh before retrying. | Operazione del provider non riuscita. Aggiornare prima di riprovare."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "The provider refused the current password or account. | Il provider ha rifiutato la password attuale o l'account."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_NETWORK, "The server does not accept encrypted passwords. | Il server non accetta password cifrate."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_NETWORK, "The server refused the old password, or does not accept the new one. | Il server ha rifiutato la vecchia password oppure non accetta quella nuova."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_NETWORK, "Tree or server: | Albero o server:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Turn on file sharing first (Network, File and Print Sharing). | Attivare prima la condivisione dei file (Rete, Condivisione di file e stampanti)."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_NETWORK, "Type a NetWare server name of 1 to 47 characters without spaces. | Digitare un nome di server NetWare da 1 a 47 caratteri senza spazi."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Type a Windows NT domain of 1 to 15 characters without spaces. | Digitare un dominio Windows NT di 1-15 caratteri senza spazi."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_NETWORK, "Type a complete NDS name of at most 250 characters, for example OU=Sales.O=Acme. | Digitare un nome NDS completo di al massimo 250 caratteri, ad esempio OU=Vendite.O=Acme."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_NETWORK, "Type a tree name of 1 to 32 characters without spaces. | Digitare un nome di albero da 1 a 32 caratteri senza spazi."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Type the same new password in both boxes (1 to 14 characters). | Digitare la stessa nuova password in entrambe le caselle (da 1 a 14 caratteri)."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Type the same password in both boxes (1 to 14 characters). | Digitare la stessa password in entrambe le caselle (da 1 a 14 caratteri)."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_NETWORK, "Use 1 to 127 characters for this NetWare password. | Usare da 1 a 127 caratteri per questa password NetWare."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Use 1 to 14 ASCII characters for this network password. | Usare da 1 a 14 caratteri ASCII per questa password di rete."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Use 1 to 14 characters. Network passwords ignore letter case. File sharing must be on. | Usare da 1 a 14 caratteri. Le password di rete non distinguono maiuscole e minuscole. La condivisione dei file deve essere attiva."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Use 1 to 14 characters. Network passwords ignore letter case. | Usare da 1 a 14 caratteri. Le password di rete non distinguono tra maiuscole e minuscole."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -1742,6 +1774,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_NETWORK, "WINS Configuration... | Configurazione WINS..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Windows NT domain: | Dominio Windows NT:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Workgroup: | Gruppo di lavoro:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_NETWORK, "Workstation default context: | Contesto predefinito della workstation:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "You must be an administrator to change clients, bindings or WINS. | Per modificare client, binding o WINS è necessario essere amministratori."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "You must be an administrator to change these settings. | Per modificare queste impostazioni è necessario essere amministratori."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "connected | connesso"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
