@@ -478,6 +478,10 @@ static uint32_t wc_dispatch(struct wr_server *s, uint32_t pid,
         return 259;
       r->key = c->state.id;
       r->type = c->state.revision;
+      /* Private desktop enumeration: identify the process represented by
+       * this desktop-owned console window, including after an owner exits. */
+      for (unsigned m = 0; m < WR_LIVE; m++)
+        if (c->members[m].pid) { r->disposition = c->members[m].pid; break; }
       return 0;
     }
     while (c && c->state.id != a->key)

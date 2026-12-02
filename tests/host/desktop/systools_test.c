@@ -39,7 +39,7 @@ static void test_sysinfo(void)
     struct si_input in = { .devices = &info, .memory_total_kib = 131072, .memory_free_kib = 90000, .processes = 7, .user_free_pct = 80, .gdi_free_pct = 64 };
     si_build(&tree, &in);
     assert(!tree.overflow && tree.conflicts == 1);               /* I/O d0f0-d100 overlaps; IRQ 11 is sharing */
-    int c = si_find(&tree, "Conflicts/Sharing"); assert(c >= 0 && si_children(&tree, c) == 2);
+    int c = si_find(&tree, "Conflicts/Sharing"); assert(c >= 0 && si_children(&tree, c) == 3);
     assert(strstr(tree.n[c].value, "1 conflict(s), 1 shared IRQ(s)"));
     assert(si_find(&tree, "Hardware Resources") >= 0 && si_find(&tree, "Components") >= 0 && si_find(&tree, "Software Environment") >= 0);
     int p = si_find(&tree, "Problem Devices"); assert(p >= 0 && si_children(&tree, p) == 1 && strstr(tree.n[p].value, "1 device"));
@@ -60,6 +60,38 @@ static void test_sysinfo(void)
         t->vendor = 0x8086; t->device = 0x2415; t->bus = 0; t->slot = 4; t->function = 0; }
     in.devices = &twin; si_build(&tree, &in); assert(tree.conflicts == 0);
     twin.devices[1].function = 1; si_build(&tree, &in); assert(tree.conflicts == 1);
+    /* A retained BAR base alone is not proof of overlapping ranges. */
+    twin.devices[1].resources[1].flags=CIUKI_RESOURCE_UNKNOWN_SIZE;
+    si_build(&tree,&in); assert(!tree.conflicts);
+    /* Snapshot identities: three PS/2 views and a channel plus its two
+     * drives all carry one controller's leases. Distinct channels still
+     * conflict when their known ranges overlap. */
+    memset(&info,0,sizeof(info)); in.devices=&info;
+    for(unsigned k=0;k<6;k++) {
+        unsigned id=k<3 ? 0x30001+k : k==3 ? 0x40000 : 0x40100+k-4;
+        struct ciuki_device_record *v=dev(k,id,CIUKI_DEVICE_SYSTEM,CIUKI_DEVICE_READY,"Logical view",k<3 ? "i8042":"ata-pio");
+        res(v,CIUKI_RESOURCE_IO,k<3 ? 0x60:0x1f0,k<3 ? 0x61:0x1f8);
+    }
+    si_build(&tree,&in); assert(!tree.conflicts && !tree.overflow);
+    info.devices[5].id=0x40102; si_build(&tree,&in); assert(tree.conflicts==2);
+    /* Dense IRQ sharing must remain readable and leave the tail categories
+     * present. One row per participant, not N*(N-1)/2 pair rows. */
+    memset(&info,0,sizeof(info));
+    for(unsigned k=0;k<CIUKI_DEVICES_MAX;k++) {
+        struct ciuki_device_record *v=dev(k,k+1,CIUKI_DEVICE_NETWORK,CIUKI_DEVICE_READY,"PCI network","nic");
+        v->bus_type=CIUKI_BUS_PCI;v->slot=k;v->vendor=0x1234;v->device=0x5678;
+        res(v,CIUKI_RESOURCE_IRQ,11,12);
+        for(unsigned n=1;n<CIUKI_DEVICE_RESOURCES;n++)res(v,CIUKI_RESOURCE_IO,0x10000+k*0x100+n*16,0x10008+k*0x100+n*16);
+    }
+    si_build(&tree,&in);
+    assert(!tree.conflicts && !tree.overflow && si_find(&tree,"Software Environment")>=0);
+    c=si_find(&tree,"Conflicts/Sharing"); assert(si_children(&tree,c)==CIUKI_DEVICES_MAX);
+    assert(strstr(tree.n[c].value,"0 conflict(s), 1 shared IRQ(s)"));
+    /* Pathological true conflicts still report overflow without indexing
+     * a failed category (-1), even at the full public inventory bound. */
+    for(unsigned k=0;k<CIUKI_DEVICES_MAX;k++)
+        for(unsigned n=1;n<CIUKI_DEVICE_RESOURCES;n++)info.devices[k].resources[n].start=0x100+n*16,info.devices[k].resources[n].end=0x108+n*16;
+    si_build(&tree,&in);assert(tree.conflicts && tree.overflow);
     puts("PASS G30 System Information");
 }
 static void test_meter(void)

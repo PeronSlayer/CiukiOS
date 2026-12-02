@@ -6905,7 +6905,9 @@ static void test_legacy_clipboard(void) {
   }
   puts("TRACE fx-os-dib Win32 CORE/RLE4/RLE8 -> shared store -> native decoder/encoder -> GDI independent pixels");
 }
+#include "stwin32_test.inc"
 static void test_cf_bitmap(void) {
+  test_stwin32_bitmaps();
   uint8_t b[256];
   /* 32 bpp top-down BI_RGB. */
   dib_header(b, -2, 32, 0, 0);

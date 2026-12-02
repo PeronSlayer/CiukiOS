@@ -11,6 +11,7 @@
 #include "../libdeskui/recent.h"
 #include "../libdeskui/mediaobj.h"
 #include "../libprint/dialog.h"
+#include "arguments.h"
 #include "../accessories/send.h"
 #include "../desktop/profile.h"
 #include <errno.h>
@@ -246,14 +247,7 @@ static void idle(void *arg)
 int main(int argc, char **argv)
 {
     int channel = 3; const char *path = NULL;
-    for (int i = 1; i < argc; i++) {
-        if (!strncmp(argv[i], "--channel-fd=", 13)) {
-            char *end; long n = strtol(argv[i] + 13, &end, 10);
-            if (!argv[i][13] || *end || n < 3 || n >= 128) return 2;
-            channel = (int)n;
-        } else if (argv[i][0] == '-' || path) return 2;
-        else path = argv[i];
-    }
+    if (wp_arguments(argc,argv,&channel,&path)) return 2;
     struct pad_main *m = calloc(1, sizeof(*m));
     if (!m) return 1;
     char title[64] = "WordPad";

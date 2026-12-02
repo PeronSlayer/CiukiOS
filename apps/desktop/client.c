@@ -5010,7 +5010,7 @@ void desk_task_windows(struct desktop *d, int index, uint32_t serial)
         row->flags=(c->unresponsive ? DESK_WINDOW_UNRESPONSIVE : 0) | (c->minimized ? DESK_WINDOW_MINIMIZED : 0) |
             (d->focus==i ? DESK_WINDOW_FOCUSED : 0) | (c->internal ? DESK_WINDOW_INTERNAL : 0) |
             (c->closing ? DESK_WINDOW_CLOSING : 0) | (c->minimized==2 ? DESK_WINDOW_HIDDEN : 0);   /* fx-q3tab */
-        row->id=c->window_id; row->pid=c->internal ? d->self_pid : c->pid;
+        row->id=c->window_id; row->pid=c->internal && !c->console_view ? d->self_pid : c->pid;
         if (!c->internal) snprintf(row->path,sizeof(row->path),"%s",c->application_path);
     }
     task_windows_refill(d,index);

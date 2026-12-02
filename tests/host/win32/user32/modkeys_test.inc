@@ -18,7 +18,8 @@ static void test_modkeys(void) {
   bk_text(edit,"original","Ctrl+A after activation");
   CHECK(bk_char_count==1 && bk_chars[0]==1); /* SOH, never printable 'a' */
   DWORD lo=99,hi=99;SendMessageA(edit,EM_GETSEL,(WPARAM)&lo,(LPARAM)&hi);
-  CHECK(lo==0 && hi==8);
+  CHECK(lo==0 && hi==0); /* classic EDIT ignores SOH; activation preserves Ctrl */
+  SendMessageA(edit,EM_SETSEL,0,-1); /* explicitly select for Copy/Cut */
   bk_key(dialog,0x2e,'c',BK_KERNEL);bk_pump();bk_text(edit,"original","Ctrl+C");
   bk_key(dialog,0x2d,'x',BK_KERNEL);bk_pump();bk_text(edit,"","Ctrl+X");
   bk_key(dialog,0x2f,'v',BK_KERNEL);bk_pump();bk_text(edit,"original","Ctrl+V");

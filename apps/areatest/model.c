@@ -1682,7 +1682,9 @@ static int key_code(const char *name, size_t n)
         {"apps", 349}, {"win", 347}, {"f11", 87}, {"f12", 88}, {"dot", 52},
         /* fx-t23verify: the keypad digits (set 1, NumLock decides digit or navigation) and NumLock */
         {"kp7", 71}, {"kp8", 72}, {"kp9", 73}, {"kp4", 75}, {"kp5", 76}, {"kp6", 77}, {"kp1", 79}, {"kp2", 80},
-        {"kp3", 81}, {"kp0", 82}, {"numlock", 69}, {"minus", 12}, {"printscreen", 311}, {"rshift", 54}};
+        /* Keypad minus is '-' on both supported layouts; scan 12 is an
+         * apostrophe on Italian keyboards, not Alt+Hyphen. */
+        {"kp3", 81}, {"kp0", 82}, {"numlock", 69}, {"minus", 74}, {"printscreen", 311}, {"rshift", 54}};
     if (n == 1) return at_char_code((unsigned char)name[0]);
     for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++)
         if (strlen(keys[i].name) == n && !strncmp(keys[i].name, name, n)) return (int)keys[i].code;

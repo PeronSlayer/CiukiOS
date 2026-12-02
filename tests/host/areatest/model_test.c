@@ -1196,6 +1196,7 @@ static void test_ui(void)
 {
     static struct at_ui_step st[AT_UI_STEPS];
     char error[96], d[160];
+    CHECK(at_key_chords("alt+minus",d,sizeof(d))>0 && !strcmp(d,"56+74"));
     /* the shipped grammar: setup, session, input, windows, results */
     int n = at_ui_parse("mkfile:alpha.abc;mkfile:big.bin=33554432;mktext:n.txt=base;mkdir:sub; binpolicy ;open:files %S;"
                         "type:alpha;keys:f2;type:Bravo.xyz;keys:enter;dialog:@files||Rename;keys:enter;gone;"

@@ -713,7 +713,7 @@ static void input_tests(void) {
 static void sharing_security_tests(void) {
   struct w32r_reply r;
   assert(!rpc(1, W32C_ENUM, 0, 0, 0, NULL, 0, NULL, 0, &r) &&
-         r.key == console_id);
+         r.key == console_id && r.disposition==10);
   assert(rpc(99, W32C_ENUM, 0, 0, 0, NULL, 0, NULL, 0, &r) == 5);
   assert(rpc(99, W32C_INJECT, console_id, 0, 0, NULL, 0, NULL, 0, &r) == 5);
   assert(rpc(99, W32C_SNAPSHOT, console_id, 0, 0, NULL, 0, NULL, 0, &r) == 5);
@@ -746,6 +746,7 @@ static void sharing_security_tests(void) {
   select_process(0);
   assert(FreeConsole());
   assert(!rpc(1, W32C_ENUM, 0, 0, 0, NULL, 0, NULL, 0, &r));
+  assert(r.disposition==11); /* the first member left; the child owns the view */
   select_process(1);
   assert(WriteConsoleA(GetStdHandle(STD_OUTPUT_HANDLE), "child", 5, &n, 0));
   assert(!wr_exit(&server, 11));

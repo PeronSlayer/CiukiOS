@@ -128,6 +128,7 @@ int main(int argc, char **argv) {
   desk_console_poll(d);
   int i = d->focus;
   assert(i >= 0 && d->clients[i].console_view);
+  assert(d->clients[i].pid == 10); /* represented CUI process, not the desktop */
   struct desk_console_view *v = d->clients[i].console_view;
   assert(v->state.id == id && v->state.processes == 1 &&
          v->cells[0].Char.UnicodeChar == 'C');

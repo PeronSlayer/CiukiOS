@@ -10,7 +10,9 @@
 #include <stdint.h>
 
 /* ---- SY-1 System Information ---- */
-#define SI_NODES 192
+/* All inventory resources and shared-IRQ participants, components, drivers
+ * and software categories, rather than a limit below a normal 49-device PC. */
+#define SI_NODES (CIUKI_DEVICES_MAX * (2 * CIUKI_DEVICE_RESOURCES + 3) + CIUKI_DRIVERS_MAX + 128)
 #define SI_LABEL 64
 #define SI_VALUE 96
 enum si_kind { SI_CATEGORY, SI_ITEM };

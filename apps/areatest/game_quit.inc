@@ -23,7 +23,9 @@ static int game_close_keys(struct app *a, struct opened *o)
     unsigned n = 0;
     return send_chords(a, KEY_ALT_F4, &n);
 }
-/* Half-Life first uses Esc (from play), Q and the new confirmation's Enter.
+/* Half-Life first uses Esc (from play), the launcher's IDOK (Quit) and the
+ * new confirmation's Enter. IDOK is language independent: the trial's
+ * Italian button is Sm&etti, not &Quit. See fx-stwin32.md and fx-hlacc3.md.
  * Cleanup after a refused/timed-out menu quit always records and returns failure.
  * Other games retain the existing close sequence below.
  * The game is quit the way a user quits it (fx-endtask, trial d44cde08: the
@@ -56,7 +58,12 @@ static int game_quit(struct app *a, struct at_check *c, struct opened *o)
             if (!e) sleep_ms(a, 1000);   /* Esc returns to the launcher menu */
         }
         take_snapshot(a);   /* only the Quit confirmation is new after this point */
-        if (!e) e = game_window(a, o) ? -ENOENT : game_keys_to(a, o->window, "16", &sent); /* &Quit */
+        if (!e) {
+            /* Address the shown launcher, not whichever game window happens
+             * to hold focus (the engine has another Half-Life window). */
+            e = game_titled(a,"Half-Life",o);
+            if (!e) e = game_keys_to(a,o->window,"28",&sent); /* IDOK = Quit (dialog 144) */
+        }
     } else e = game_window(a, o) ? -ESRCH : game_close_keys(a, o);
     if (!player && e && e != -ESRCH) {
         at_figure_u(c->figures, sizeof(c->figures), "keys_error", (unsigned long long)-e);
