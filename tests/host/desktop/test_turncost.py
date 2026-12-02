@@ -17,6 +17,7 @@ class TurnCostTests(unittest.TestCase):
         for text in ('{ desktop_turn_w32(d,gate); desktop_wait("storage-poll"); storage_poll(d,now); }',
                      'desktop_watchdog_work(d); desktop_stage(STALL_IPC);\n        desktop_receive_clients(d,gate);',
                      'now=monotonic(); desktop_turn_heartbeat(d,now,gate);',
+                     'int redraw=desktop_turn_frame(d,gate,&render_ready);',
                      'if (!gate && victim_pid<0) desktop_turn_reap(d);',
                      'desk_turn_due_begin(&turn_due,now);',
                      'uint64_t due=desk_turn_due_next(&turn_due);',
@@ -46,6 +47,7 @@ class TurnCostTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr[-4000:])
                 text += result.stdout
             self.assertIn('PASS fx-turncost policy:', text)
+            self.assertIn('PASS fx-u13glerror production turns:', text)
             self.assertIn('PASS fx-turncost replay:', text)
             # The production turn-cost record prints above 150 ms busy per 2 s,
             # which this host's turns do not reach; TURNCOST carries its marks.

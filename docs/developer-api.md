@@ -12567,6 +12567,13 @@ wined3d_swapchain_activate: ShowWindow(SW_MINIMIZE)).
 
 ```c
 #define DESK_V3_LEASE_KEEP_WINDOW 4u
+```
+
+An independent request (action 1) made under ChangeDisplaySettings keeps
+CDS composition policy even when its render layout differs from preflight.
+
+```c
+#define DESK_V3_LEASE_CDS 8u
 #define DESK_V3_LEASE_ACTION 3u
 ```
 
@@ -12600,7 +12607,7 @@ TITLE: byte-count,UTF-8; CURSOR: shape,id,visibility-count;
 CURSOR_BITMAP: id,hot-x,hot-y + one 32x32 ARGB8888 surface fd;
 POINTER: flags,clip-x,clip-y,clip-w,clip-h; WARP: logical client x,y (a request
   is answered DESK_V3_WINDOW_AT before its RESULT 0, fx-wormsmouse round 6);
-LEASE: action (0 release,1 request,2 CDS carrier request,3 associate CDS borrower; a request may add DESK_V3_LEASE_KEEP_WINDOW),w,h,bpp;
+LEASE: action (0 release,1 request,2 CDS carrier request,3 associate CDS borrower; requests may add KEEP_WINDOW, action 1 may add CDS),w,h,bpp;
 RESULT: request-opcode,signed errno; CONFIGURE: w,h,scale,configure-serial,physical-client-x,physical-client-y,show,style;
 ACTIVATE: focus,active[,opposite-win32-tid] (server extension only); LEASE_EVENT: state,generation,w,h,bpp;
 additive 72-byte LEASE_EVENT: above + token,fb-generation,mode,scale,

@@ -5795,6 +5795,19 @@ static void desktop_turn_w32(struct desktop *d,int gate)
     if (!gate && !desk_turn_due(&turn_due,DESK_DUE_W32,desk_w32_poll_owed(d))) return;
     desktop_wait("w32-poll"); desk_w32_poll(d);
 }
+/* Shared with the host turn replay: the production frame admission,
+ * compositor and watchdog dispatch. The caller supplies scene reconciliation. */
+static int desktop_turn_frame(struct desktop *d,int gate,int *ready)
+{
+    int lease_frame=!gate && (d->v3_lease_state==1 && !d->v3_lease_composed);
+    *ready=!lease_frame && (gate || desk_frame_due(d,monotonic()));
+    if (lease_frame && desk_frame_due(d,monotonic())) { desk_lease_turns.renders_skipped++; desk_lease_frame_skipped(d); }
+    uint64_t presents_before=d->presents; desktop_watchdog_work(d); desktop_watchdog_render(*ready);
+    if (!*ready) errno=0;
+    int redraw=*ready ? desk_redraw(d) : -1;
+    if (!gate) desktop_watchdog_frame(d,presents_before,lease_frame ? 0 : redraw);
+    return redraw;
+}
 /* fx-turncost: finished launches and exited children. A child's exit has
  * no wake of its own unless it held a channel (whose hang-up is a full
  * turn, desktop_wake_ipc_only); a shutdown or session waits for its
@@ -6256,13 +6269,8 @@ int main(int argc, char **argv)
          * no-op frame's outcome (desk_lease_frame_skipped) and the watchdog
          * sees the completed frame desk_redraw reported. The lease pointer is
          * served by desk_lease_pointer_turn below. */
-        int lease_frame=!gate && (d->v3_lease_state==1 && !d->v3_lease_composed);
-        int render_ready=!lease_frame && (gate || desk_frame_due(d,monotonic()));
-        if (lease_frame && desk_frame_due(d,monotonic())) { desk_lease_turns.renders_skipped++; desk_lease_frame_skipped(d); }
-        uint64_t presents_before=d->presents; desktop_watchdog_work(d); desktop_watchdog_render(render_ready);
-        if (!render_ready) errno=0; /* the watchdog reads errno only from a frame */
-        int redraw = render_ready ? desk_redraw(d) : -1;
-        if (!gate) desktop_watchdog_frame(d,presents_before,lease_frame ? 0 : redraw);
+        int render_ready;
+        int redraw=desktop_turn_frame(d,gate,&render_ready);
         /* fx-picfreeze: once per run of refused frames (was once per boot:
          * upd12o's second failure would have left no line), and the display
          * watchdog for a display that keeps refusing while it is ours. */

@@ -143,20 +143,59 @@ and revoke while composed. The USER/WGL fixture creates its retained drawable
 hidden and verifies the borrower notification before any activation. Both the
 desktop and presenter adapter cover two borrowers, destruction of the tracked
 background borrower, console pixels and surviving-member resume. Explicit GUI
-thread IDs exercise the consumed-handoff case. The production loop policy test
-drains damage between animation frames and supplies no external wake, verifying
-frame-phase wakeups through completion and composed tooltip wakeups.
+thread IDs exercise the consumed-handoff case. The original second-review
+scheduler test checked deadline selection with manual animation ticks. The
+third-review regression replaces it with production turn and frame dispatch: only clock/poll timeouts are modeled. Shell ticks and
+heartbeat dispatch create animation/tooltip damage; the compositor draws,
+presents, drains damage and advances frame phases. Assertions observe animation
+image pixels and completion, plus hover-created tooltip fade steps and changing
+composed pixels, without input or unrelated timer wakes.
+
+## Third-review corrections and source comparison
+
+The [Mesa 7.11.2 upstream release](https://archive.mesa3d.org/older-versions/7.x/7.11.2/)
+matches the vendored `savageioctl.c`: EVENT_EMIT returns a count later used by
+EVENT_WAIT, whose error is fatal. The kernel's Savage verifier reserves every
+count with a zero low word. The Savage wire adapter uses nonzero virtual tag
+`0x10000` for completed, discarded work, and consumes its waits locally even
+after presentation resumes. This tag never reaches the kernel. A deterministic
+real WGL/Mesa regression resumes after a suppressed EMIT, before its WAIT.
+
+DRM CLOSE keeps the copied-device owner until transient EAGAIN/EBUSY ends,
+yielding between attempts so the independent presenter transition/frame can
+finish. Deterministic production presenter regressions block each operation
+on another thread, observe the refused CLOSE while the client is live, finish
+the operation, then verify client retirement and a new OPEN on the same tuple.
+Frame admission's EBUSY is also absorbed before upstream rendering/fence error
+handling, including fences emitted during context destruction.
+This follows the kernel's existing retryable admission and DRM client exclusion,
+without weakening tuple authentication. Windows 98 Resource Kit `wrkc25_5.htm`
+(Win32-based Applications, read in place) describes per-thread resource cleanup
+at exit; freeing only the userspace owner is insufficient.
+
+An independent render layout requested during CDS carries an explicit CDS-origin
+request bit, distinct from DirectDraw's KEEP_WINDOW. Origin survives
+reactivation, including the carrier's handoff identity. An independent holder
+stays its own drawable even when a prior carrier has old borrower records. The
+[ChangeDisplaySettings documentation](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-changedisplaysettingsa)
+and the lead's retained-mode decision apply equally to these layouts.
+[Quake III Sys_Error](https://github.com/id-Software/Quake-III-Arena/blob/master/code/win32/win_main.c#L106)
+still owns the console message loop after a retained-renderer error; no new
+teardown assumption is introduced. The scheduler regression runs the heartbeat
+and frame dispatch used by main, with only a modeled clock/poll timeout, and
+observes actual presents, drained damage, frame phases and tooltip pixels.
 
 ## Trial check
 
-Second-review host checks include the complete Savage owner battery, real
-Mesa/WGL pause/resume/close, kernel presentation, USER input, the desktop's
-production presenter adapter, and animation/reveal, wallpaper and footprint
+Third-review host checks include the complete Savage owner battery, real
+Mesa/WGL fence/resume and transient-close races, kernel presentation, USER
+input, the desktop's production presenter adapter, and animation/reveal,
+wallpaper and footprint
 checks. LeakSanitizer and the i386 H1 adapters require the lead's outside-sandbox
 reruns listed in the report. An additional `RenderTests.test_shared_transport`
 audit fails five fence-yield/reset assertions in `savage3d_transport_test.c`;
-its fixture/driver/header inputs are unchanged by this continuation. It does
-not exercise the modified core transport route. This separate integration
+its fixture/driver/header inputs are unchanged by this continuation. Its
+fixture does not include `core/render3d_transport.c`. This separate integration
 failure remains recorded; no Savage timing behavior or assertion was changed
 to conceal it. The lead also owns the package diary/index and image/trial gates.
 

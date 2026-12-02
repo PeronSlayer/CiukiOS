@@ -145,6 +145,9 @@ BOOL u32_wire(struct u32_window *w, UINT operation, const void *payload, UINT by
     assert(operation == DESK_V3_LEASE && bytes == 16 && reply == -1);
     const uint8_t *p = payload;
     unsigned acquire = desk_get32(p);
+    if ((acquire&DESK_V3_LEASE_ACTION)==1u) {
+        assert(!!(acquire&DESK_V3_LEASE_CDS)==!!cds_mode.active);
+    }
     if (acquire==DESK_V3_LEASE_BORROW) {
         assert(held_token && w->handle!=holder);
         return 1;

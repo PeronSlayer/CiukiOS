@@ -28,8 +28,11 @@ static char provider_last[256];
 /* fx-glqual: the selection record that follows a context onto Mesa. */
 static unsigned mesa_select_records;
 static int presenter_live;
+static unsigned resume_after_emit,close_blocked,close_refusals;
 void mesa_presenter_begin(uint32_t *,uint32_t *);
 void mesa_presenter_compose(int);
+void mesa_presenter_block_begin(int);
+void mesa_presenter_close_refused(int);
 void mesa_presenter_end(void);
 int mesa_presenter_control(void *,struct ciuki_w32_render3d_args *,void *,
     int (*)(void *,uint32_t,struct ciuki_w32_render3d_args *,void *,uint32_t,const struct fb_device *));
@@ -221,6 +224,16 @@ int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
     int e=presenter_live && a->kind!=CIUKI_DRM_QUERY ?
         mesa_presenter_control(model.service,a,data,presenter_dispatch) :
         drm_dispatch(model.service,10,a,data,a->bytes,&fb,lease);
+    if(resume_after_emit && e==-11 &&
+       (a->kind==CIUKI_DRM_CONTROL || a->kind==CIUKI_DRM_CONTROL_REF) && a->resource==DRM_SAVAGE_BCI_EVENT_EMIT) {
+        resume_after_emit=0;
+        mesa_presenter_compose(0); /* deterministic: EMIT refused, its WAIT has not run */
+    }
+    if(close_blocked && a->kind==CIUKI_DRM_CLOSE && (e==-11 || e==-16)) {
+        assert(model.service->drm); /* the authenticated owner is still live */
+        close_blocked=0; close_refusals++;
+        mesa_presenter_close_refused(e);
+    }
     if(!e && a->kind==CIUKI_DRM_OPEN) q3vid_after_open();
     return e;
 }
@@ -753,6 +766,12 @@ int main(int argc,char **argv) {
             submits,model.gpu.submits,presents,model.presents,uploads,model.uploads);
         assert(w32_glGetError()==GL_NO_ERROR && model.gpu.submits>submits && model.presents>presents && model.uploads>uploads);
         assert(model.token==token && model.generation==generation && model.opens==opens && model.closes==closes);
+        mesa_presenter_compose(1); resume_after_emit=1;
+        w32_glFinish(); /* real Savage EMIT -> resume -> WAIT(virtual) */
+        assert(!resume_after_emit && w32_glGetError()==GL_NO_ERROR && gl_current()->mesa_private);
+        triangle(); assert(w32_gl_swap(model.dc));
+        assert(model.opens==opens && model.token==token && model.generation==generation);
+        puts("PASS fx-u13glerror virtual fence: production Mesa EMIT suppressed, resume before matching WAIT, same-tuple rendering survives");
         mesa_presenter_compose(1);
         w32_glDeleteTextures(1,&tex);
         assert(wglMakeCurrent(0,0) && wglDeleteContext(rc));
@@ -762,6 +781,22 @@ int main(int argc,char **argv) {
         rc=wglCreateContext(model.dc); assert(rc && wglMakeCurrent(model.dc,rc) && gl_current()->mesa_private);
         triangle(); w32_glFinish(); assert(w32_glGetError()==GL_NO_ERROR && w32_gl_swap(model.dc));
         assert(wglMakeCurrent(0,0) && wglDeleteContext(rc) && !model.service->drm);
+        mesa_presenter_compose(0);
+        for(int frame=0;frame<2;frame++) {
+            rc=wglCreateContext(model.dc); assert(rc && wglMakeCurrent(model.dc,rc) && gl_current()->mesa_private);
+            triangle(); w32_glFinish(); assert(wglMakeCurrent(0,0));
+            mesa_presenter_block_begin(frame); close_blocked=1;
+            unsigned before=close_refusals, ended=model.closes;
+            assert(wglDeleteContext(rc));
+            assert(!close_blocked && close_refusals==before+1 && model.closes==ended+1 && !model.service->drm);
+            if(!frame) mesa_presenter_compose(0);
+            /* The same tuple accepts another context; no orphan owns OPEN. */
+            rc=wglCreateContext(model.dc); assert(rc && wglMakeCurrent(model.dc,rc) && gl_current()->mesa_private);
+            assert(model.token==token && model.generation==generation);
+            assert(wglMakeCurrent(0,0) && wglDeleteContext(rc) && !model.service->drm);
+        }
+        puts("PASS fx-u13glerror teardown: production transition EAGAIN and frame EBUSY retain CLOSE ownership, retry, retire kernel client and reopen same tuple");
+        mesa_presenter_compose(1);
         rc=wglCreateContext(model.dc); assert(rc && wglMakeCurrent(model.dc,rc) && gl_current()->mesa_private);
         triangle(); w32_glFinish(); assert(w32_glGetError()==GL_NO_ERROR);
         mesa_presenter_end(); /* a true revoke during composition stays a lost lease */

@@ -402,6 +402,7 @@ int32_t W32API w32_user_display_lease(uintptr_t hwnd, DWORD width, DWORD height,
   }
   if (w->lease_wanted) w32_user_display_release(hwnd);
   uint8_t b[16]; desk_put32(b, (w->handle == cds_mode.carrier ? DESK_V3_LEASE_CARRIER : 1u) |
+                                (cds_mode.active && w->handle != cds_mode.carrier ? DESK_V3_LEASE_CDS : 0u) |
                                 (w->lease_keep ? DESK_V3_LEASE_KEEP_WINDOW : 0u));
   desk_put32(b+4, width); desk_put32(b+8, height); desk_put32(b+12, bpp);
   w->lease_w = width; w->lease_h = height; w->lease_bpp = bpp; w->lease_wanted = 1;

@@ -6552,7 +6552,7 @@ static void lease_drawable_select(struct desktop *d)
     if (d->v3_lease_state!=1) return;
     int current=desk_window_slot(d,d->v3_lease_drawable);
     if (current<0) d->v3_lease_drawable=0;
-    if (d->v3_lease_cds) {
+    if (d->v3_lease_cds && d->v3_lease_drawable!=d->v3_lease_window) {
         /* CDS may run with the game already active, or while a console is
          * active, so no activation from the private helper is guaranteed. */
         unsigned order=0; uint32_t member=0, fallback=0; unsigned fallback_order=0; int member_visible=0;
@@ -6772,7 +6772,7 @@ static int lease_request(struct desktop *d, int i, const struct desk_packet *p)
         desk_v3_restack(d);
     }
     else if (!action) {
-        c->v3_lease_wanted=0; c->v3_lease_keep=0;
+        c->v3_lease_wanted=0; c->v3_lease_keep=0; c->v3_lease_cds=0;
         if(d->v3_reactivate_pending==i+1)d->v3_reactivate_pending=0;
         /* fx-hlvideo: a window that does not hold the lease has nothing to
          * release (CDS(NULL) after the program's DirectDraw window took the
@@ -6814,11 +6814,12 @@ static int lease_request(struct desktop *d, int i, const struct desk_packet *p)
         error=d->v3_lease(d,c->pid,1,p->width,p->height,p->bpp,d->v3_lease_generation);
         if (!error) { c->v3_lease_wanted=1; c->v3_lease_w=p->width; c->v3_lease_h=p->height; c->v3_lease_bpp=p->bpp;
             c->v3_lease_keep=(p->flags&DESK_V3_LEASE_KEEP_WINDOW)!=0;
+            c->v3_lease_cds=action==DESK_V3_LEASE_CARRIER ? 2u : (p->flags&DESK_V3_LEASE_CDS)!=0;
             if (d->v3_lease_state!=1) desk_gamekeys_lease(d,1,c->pid);   /* fx-gamekeys */
             d->v3_lease_started=d->now_ns; d->v3_lease_state=1; d->v3_lease_window=c->window_id; d->v3_lease_pid=c->pid;
             exclusive_liveness(d);
             d->v3_lease_carrier=action==DESK_V3_LEASE_CARRIER ? c->window_id : 0;
-            d->v3_lease_cds=action==DESK_V3_LEASE_CARRIER;
+            d->v3_lease_cds=c->v3_lease_cds!=0;
             d->v3_lease_drawable=action==DESK_V3_LEASE_CARRIER ? 0 : c->window_id;
             d->v3_lease_composed=0;
             d->v3_lease_w=p->width; d->v3_lease_h=p->height; d->v3_lease_bpp=p->bpp; c->v3_lease_mode=d->v3_lease_tuple.mode; v3_lease_event(d,i,1);
@@ -8571,9 +8572,9 @@ void desk_v3_reactivate(struct desktop *d, int i)
     if (d->v3_lease_state!=1) desk_gamekeys_lease(d,1,c->pid);   /* fx-gamekeys */
     d->v3_lease_state=1; d->v3_lease_window=c->window_id; d->v3_lease_pid=c->pid;
     exclusive_liveness(d);
-    d->v3_lease_carrier=0;
-    d->v3_lease_cds=0;
-    d->v3_lease_drawable=c->window_id; d->v3_lease_composed=0;
+    d->v3_lease_carrier=c->v3_lease_cds==2u ? c->window_id : 0;
+    d->v3_lease_cds=c->v3_lease_cds!=0;
+    d->v3_lease_drawable=d->v3_lease_carrier ? 0 : c->window_id; d->v3_lease_composed=0;
     d->v3_lease_w=c->v3_lease_w; d->v3_lease_h=c->v3_lease_h; d->v3_lease_bpp=c->v3_lease_bpp;
     v3_lease_event(d,j,1);
     desk_lease_pointer_confine(d);   /* q3vid */

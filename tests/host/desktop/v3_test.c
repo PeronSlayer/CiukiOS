@@ -3383,8 +3383,9 @@ static void alttab_minimises_full_screen(void)
     /* The bit rides on a request only (a lone or release bit is malformed). */
     {
         struct ciuki_message m; struct desk_packet p;
-        unsigned bad[]={DESK_V3_LEASE_KEEP_WINDOW,8u,DESK_V3_LEASE_KEEP_WINDOW|3u,8u|1u};
-        for (unsigned k=0;k<4;k++) {
+        unsigned bad[]={DESK_V3_LEASE_KEEP_WINDOW,DESK_V3_LEASE_CDS,DESK_V3_LEASE_KEEP_WINDOW|3u,
+            16u|1u,DESK_V3_LEASE_CDS|DESK_V3_LEASE_CARRIER,DESK_V3_LEASE_CDS|DESK_V3_LEASE_BORROW};
+        for (unsigned k=0;k<sizeof(bad)/sizeof(*bad);k++) {
             msg(&m,DESK_V3_LEASE,16,1,1); desk_put32(m.data+16,bad[k]);
             desk_put32(m.data+20,320); desk_put32(m.data+24,200); desk_put32(m.data+28,8);
             assert(!desk_parse(&m,1,NULL,&p));
@@ -3394,6 +3395,8 @@ static void alttab_minimises_full_screen(void)
         assert(desk_parse(&m,1,NULL,&p) && (p.flags&DESK_V3_LEASE_ACTION)==DESK_V3_LEASE_CARRIER);
         desk_put32(m.data+16,DESK_V3_LEASE_BORROW);
         assert(desk_parse(&m,1,NULL,&p) && p.flags==DESK_V3_LEASE_BORROW);
+        desk_put32(m.data+16,1u|DESK_V3_LEASE_CDS|DESK_V3_LEASE_KEEP_WINDOW);
+        assert(desk_parse(&m,1,NULL,&p) && p.flags==(1u|DESK_V3_LEASE_CDS|DESK_V3_LEASE_KEEP_WINDOW));
     }
     puts("PASS fx-alttab DirectDraw: the exclusive window is minimised on deactivation and restored by its button with the regrant; DDSCL_NOWINDOWCHANGES keeps it; KEEP_WINDOW only on a request");
     puts("PASS fx-alttab round 2 Worms: the desktop-sized window placed at 0,0 320x200 by its mode keeps that rectangle while minimised (no grey square) and is restored there with the regrant");
@@ -3994,6 +3997,65 @@ static void glerror_hidden_and_replaced(void)
     assert(!d.v3_lease_composed && d.v3_lease_tuple.token==token && d.v3_lease_tuple.generation==generation);
     desk_drop_client(&d,root); flush(); assert(!d.v3_lease_state); cleanup();
     puts("PASS fx-u13glerror membership: initially hidden borrower, cross-thread console, destroyed background borrower replaced, same-tuple resume");
+}
+static int glerror_layout_lease(struct desktop *p,uint32_t pid,int acquire,uint32_t w,uint32_t h,uint32_t bpp,uint32_t gen)
+{
+    assert(p==&d && pid==42);
+    if(acquire) {
+        leases++;
+        p->v3_lease_tuple=(struct desk_lease_tuple){.token=leases,.generation=gen,.scale=1,
+            .surface={w,h,w*(bpp/8),w*h*(bpp/8),bpp==16 ? CIUKI_PRESENT_RGB565 : CIUKI_PRESENT_XRGB8888},
+            .native_width=w,.native_height=h,.native_bpp=bpp};
+    } else revokes++;
+    return 0;
+}
+static void glerror_layout_request(int root,unsigned id,unsigned flags,unsigned w,unsigned h,unsigned bpp)
+{
+    struct ciuki_message m; msg(&m,DESK_V3_LEASE,16,id,1); m.sender_pid=42;
+    desk_put32(m.data+16,flags); desk_put32(m.data+20,w); desk_put32(m.data+24,h); desk_put32(m.data+28,bpp);
+    assert(!desk_v3_receive(&d,root,&m)); flush();
+}
+static void glerror_independent_origin(void)
+{
+    for(unsigned cds=0;cds<2;cds++) {
+        setup(); int root=peer(10,42);
+        int console=create(root,22,3,1,0,0); place_state(root,console,2);
+        int carrier=create_size(root,21,2,1,DESK_V3_POPUP|DESK_V3_NOTASK|DESK_V3_FRAME_EXACT,0,32,32);
+        int game=create_at(root,20,1,DESK_V3_POPUP|DESK_V3_TOPMOST,0,0,640,480);
+        df_tid(root,game,101,101); df_tid(root,carrier,102,101); df_tid(root,console,103,202);
+        d.v3_lease=glerror_layout_lease;
+        desk_focus(&d,game);
+        if(cds) {
+            glerror_layout_request(root,2,DESK_V3_LEASE_CARRIER,800,600,16);
+            assert(d.v3_lease_state==1 && d.v3_lease_cds);
+            int old=create_state_size(root,23,4,1,DESK_V3_POPUP|DESK_V3_TOPMOST,0,2,800,600);
+            glerror_layout_request(root,4,DESK_V3_LEASE_BORROW,800,600,16);
+            assert(d.clients[old].v3_cds_borrower);
+            glerror_layout_request(root,2,0,0,0,0); /* USER releases the preflight layout */
+        }
+        glerror_layout_request(root,1,1u|(cds ? DESK_V3_LEASE_CDS : 0),640,480,32);
+        assert(d.v3_lease_state==1 && d.v3_lease_cds==cds && d.clients[game].v3_lease_cds==cds);
+        desk_v3_present_update(&d);
+        assert(d.v3_lease_drawable==d.clients[game].window_id && !d.v3_lease_composed);
+        uint32_t token=d.v3_lease_tuple.token,generation=d.v3_lease_tuple.generation;
+        unsigned returned=revokes;
+        place_state(root,console,0); desk_focus(&d,console); flush();
+        if(cds) {
+            assert(d.v3_lease_state==1 && d.v3_lease_cds && d.v3_lease_composed && !d.clients[game].minimized);
+            assert(d.v3_lease_tuple.token==token && d.v3_lease_tuple.generation==generation && revokes==returned);
+            assert(!desk_redraw(&d)); struct desk_box b=desk_content(&d.clients[console]);
+            assert(d.pixels[(b.y+40)*d.width+b.x+40]==0x7498b0);
+            place_state(root,console,2); desk_focus(&d,game); desk_v3_present_update(&d);
+            assert(!d.v3_lease_composed && d.v3_lease_tuple.token==token);
+            desk_v3_revoke(&d); flush(); assert(!d.v3_lease_state);
+            desk_v3_reactivate(&d,game); flush();
+            assert(d.v3_lease_state==1 && d.v3_lease_cds && !d.v3_lease_carrier);
+            place_state(root,console,0); desk_focus(&d,console); flush();
+            assert(d.v3_lease_state==1 && d.v3_lease_composed && !d.clients[game].minimized);
+        } else assert(!d.v3_lease_state && revokes>returned && d.clients[game].minimized);
+        desk_drop_client(&d,root); flush(); cleanup();
+    }
+    puts("PASS fx-u13glerror independent origin: CDS 800x600x16 -> 640x480x32, different-thread console composes and resumes same tuple; ordinary DirectDraw still revokes");
 }
 static void glerror_recovery(void)
 {
@@ -5819,6 +5881,6 @@ int main(int argc,char **argv)
     xprocwin_round6();
     wormsmouse_round6();
     wormsmouse_round7();
-    win32_tooltip_fade(); shell_window_band(); native_session(); userr7_protocol(); many_windows(); web_admission(); creation_typeahead(); protocol(); appearance_snapshots(); regional_request(); setting_changed(); syscolors_session(); hotkey_request(); high_contrast_snapshot(); ownership(); captionless_popups(); modal_page_shown(); owned_dialog_sheets(); stale_updates(); window_order(); about_closed(); help_broker(); context_help(); input_and_lease(); lease_cost_trace(); lease_route_tick_test(); wormsupd12u_mode_change_capture(); deskfocus_pointer_state(); deskfocus_thread_input(); deskfocus_round3(); mouse_route_settings(); lease_route_race_test(); q3vid_lease_screen_test(); hl_application_lease(); alt_tab_leaves_lease_holder(); alttab_minimises_full_screen(); q3tab_hidden_console(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); progress_notifications(); phantom_slow_client(); gamekeys_slow_client(); bksp_text_routing(); ghl_busy_program(); exclusive_liveness_test(); ping_receive_budget(); glerror_retained_renderer(); glerror_hidden_and_replaced(); glerror_recovery(); frames(argv[2]); q3keys_stale_alt(); scperf_cover_route_test(); scperf_receive_skip_test();
+    win32_tooltip_fade(); shell_window_band(); native_session(); userr7_protocol(); many_windows(); web_admission(); creation_typeahead(); protocol(); appearance_snapshots(); regional_request(); setting_changed(); syscolors_session(); hotkey_request(); high_contrast_snapshot(); ownership(); captionless_popups(); modal_page_shown(); owned_dialog_sheets(); stale_updates(); window_order(); about_closed(); help_broker(); context_help(); input_and_lease(); lease_cost_trace(); lease_route_tick_test(); wormsupd12u_mode_change_capture(); deskfocus_pointer_state(); deskfocus_thread_input(); deskfocus_round3(); mouse_route_settings(); lease_route_race_test(); q3vid_lease_screen_test(); hl_application_lease(); alt_tab_leaves_lease_holder(); alttab_minimises_full_screen(); q3tab_hidden_console(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); progress_notifications(); phantom_slow_client(); gamekeys_slow_client(); bksp_text_routing(); ghl_busy_program(); exclusive_liveness_test(); ping_receive_budget(); glerror_retained_renderer(); glerror_hidden_and_replaced(); glerror_independent_origin(); glerror_recovery(); frames(argv[2]); q3keys_stale_alt(); scperf_cover_route_test(); scperf_receive_skip_test();
     puts("PASS desktop v3 integration (host only)"); return 0;
 }

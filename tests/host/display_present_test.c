@@ -71,7 +71,15 @@ int display_recover_for_present(struct process *p,uint16_t mode)
 int display_recovery_query(struct ciuki_display_recovery *q)
 { q->state=CIUKI_DISPLAY_RECOVERY_NORMAL; return 0; }
 static unsigned suspend_busy;
-int grants_display_suspend(bool on){if(on && suspend_busy){suspend_busy--;return -EBUSY;}assert(!on||!suspended);suspended=on;return 0;}
+#ifdef MESA_PRESENT_FIXTURE
+static void mesa_block_transition(void);
+#endif
+int grants_display_suspend(bool on){
+#ifdef MESA_PRESENT_FIXTURE
+    mesa_block_transition();
+#endif
+    if(on && suspend_busy){suspend_busy--;return -EBUSY;}assert(!on||!suspended);suspended=on;return 0;
+}
 gen_t gen_alloc(void){return ++fresh;}
 static pthread_mutex_t host_mutex=PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t rendezvous=PTHREAD_MUTEX_INITIALIZER;
@@ -780,4 +788,49 @@ int mesa_presenter_control(void *opaque,struct ciuki_w32_render3d_args *a,void *
 { return display_present_drm_control(opaque,10,a,data,a->bytes,dispatch); }
 void mesa_presenter_end(void)
 { assert(display_present_revoke_kernel()==1); complete(); }
+/* A real transition (transfer) or DRM frame (frame_running) stops outside
+ * lease_lock. CLOSE must observe the transient refusal before it can finish. */
+static pthread_mutex_t mesa_block_lock=PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t mesa_block_changed=PTHREAD_COND_INITIALIZER;
+static pthread_t mesa_block_thread;
+static int mesa_block_enabled,mesa_block_frame,mesa_block_entered,mesa_block_release;
+static void mesa_block_wait(void)
+{
+    assert(!pthread_mutex_lock(&mesa_block_lock));
+    mesa_block_entered=1; assert(!pthread_cond_broadcast(&mesa_block_changed));
+    while(!mesa_block_release) assert(!pthread_cond_wait(&mesa_block_changed,&mesa_block_lock));
+    assert(!pthread_mutex_unlock(&mesa_block_lock));
+}
+static void mesa_block_transition(void)
+{ if(mesa_block_enabled && !mesa_block_frame) mesa_block_wait(); }
+static int mesa_block_dispatch(void *p,uint32_t pid,struct ciuki_w32_render3d_args *a,void *data,uint32_t bytes,const struct fb_device *fb)
+{ (void)p;(void)pid;(void)a;(void)data;(void)bytes;(void)fb; mesa_block_wait(); return 0; }
+static void *mesa_block_run(void *p)
+{
+    (void)p;
+    if(!mesa_block_frame) mesa_presenter_compose(1);
+    else {
+        struct ciuki_w32_render3d_args a={.kind=CIUKI_DRM_AGES,.token=token,
+            .generation=fb_generation,.width=640,.height=480};
+        assert(!mesa_presenter_control(NULL,&a,NULL,mesa_block_dispatch));
+    }
+    return NULL;
+}
+void mesa_presenter_block_begin(int frame)
+{
+    mesa_block_enabled=1; mesa_block_frame=frame; mesa_block_entered=mesa_block_release=0;
+    assert(!pthread_create(&mesa_block_thread,NULL,mesa_block_run,NULL));
+    assert(!pthread_mutex_lock(&mesa_block_lock));
+    while(!mesa_block_entered) assert(!pthread_cond_wait(&mesa_block_changed,&mesa_block_lock));
+    assert(!pthread_mutex_unlock(&mesa_block_lock));
+}
+void mesa_presenter_close_refused(int error)
+{
+    assert(error==(mesa_block_frame ? -EBUSY : -EAGAIN));
+    assert(!pthread_mutex_lock(&mesa_block_lock));
+    assert(mesa_block_entered && !mesa_block_release);
+    mesa_block_release=1; assert(!pthread_cond_broadcast(&mesa_block_changed));
+    assert(!pthread_mutex_unlock(&mesa_block_lock));
+    assert(!pthread_join(mesa_block_thread,NULL)); mesa_block_enabled=0;
+}
 #endif

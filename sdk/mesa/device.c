@@ -6,6 +6,7 @@
 #include <ciuki/present_abi.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sched.h>
 #ifndef CIUKI_MESA_PE
 #include <sys/mman.h>
 #endif
@@ -125,7 +126,7 @@ static int exchange(struct cm_device *d,struct ciuki_w32_render3d_args *a,void *
     a->token=d->request.token; a->generation=d->request.generation;
     a->width=d->request.width; a->height=d->request.height;
     int e=d->exchange(d->opaque,a,data);
-    if(e==-11 && d->request.context && lease_bound(a->kind) && d->driver && d->driver->rebound) {
+    if((e==-11 || e==-16) && d->request.context && lease_bound(a->kind) && d->driver && d->driver->rebound) {
         d->paused=1;
         if(a->kind==CIUKI_DRM_READ && data) memset(data,0,a->bytes);
         return 0;
@@ -306,7 +307,18 @@ const struct ciuki_drm_info *cm_device_info(const struct cm_device *d) { return 
 void cm_device_close(struct cm_device *d) {
     if(!d) return;
     struct ciuki_w32_render3d_args a={.kind=CIUKI_DRM_CLOSE};
-    if(!d->probe) (void)exchange(d,&a,NULL);
+    if(!d->probe) {
+        /* CLOSE retains the client while a presenter transition/frame or
+         * another DRM user owns admission. Do not lose the only owner of
+         * that authenticated handle on a transient refusal. The transition
+         * runs independently of the caller's GL lock; yield until it ends.
+         * A definitive revoke (EACCES) leaves teardown to the kernel reap. */
+        int e;
+        do {
+            e=exchange(d,&a,NULL);
+            if(e==-11 || e==-16) (void)sched_yield();
+        } while(e==-11 || e==-16);
+    }
     free(d->touched[0]); free(d->touched[1]);
     free(d->staging); free(d->scratch); free(d->display.agp);
     if(d->lazy) { image_unmap(d->display.aperture,d->aperture_map); image_unmap(d->display.framebuffer,d->framebuffer_map); }

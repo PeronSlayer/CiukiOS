@@ -59,6 +59,94 @@ static int tc_window(struct desktop *d, int root, int fd, unsigned id, unsigned 
     assert(0); return -1;
 }
 
+/* Only clock and poll timeout are modeled. Heartbeat dispatch, frame
+ * admission, drawing, damage retirement and phase advance are production. */
+static uint64_t tc_frame_clock(void) { return monotonic(); }
+static int tc_composed_timeout(struct desktop *d)
+{
+    uint64_t now=monotonic();
+    uint64_t wait=desktop_pause_ns(d,now,0,UINT64_MAX);
+    assert(wait && wait!=UINT64_MAX);
+    desk_turn_due_sleep(&turn_due,now,wait);
+    model_us+=(wait+999)/1000; /* the poll timed out; no input/IPC wake */
+    now=monotonic(); desktop_turn_begin(now);
+    desk_turn_due_begin(&turn_due,now); turn_due.ipc_only=0;
+    d->now_ns=now;
+    if(d->shell && !d->power.state) { desktop_wait("shell-tick"); desk_shell_tick(d); }
+    desktop_turn_heartbeat(d,now,0);
+    desk_scene_reconcile(d);
+    int ready; fake_presents=0;
+    int result=desktop_turn_frame(d,0,&ready);
+    assert(!ready || (!result && fake_presents));
+    return ready;
+}
+static void tc_composed_frames(void)
+{
+    static struct desktop d;
+    fake_reset(); desk_init(&d,&fake_ops,320,240); desk_shell_enable(&d); d.sh.gate=0;
+    d.pixels=calloc((size_t)d.width*d.height,4); assert(d.pixels);
+    timing_model=1; model_us=50000000; d.time_ns=tc_frame_clock; d.now_ns=monotonic();
+    d.v3_lease_state=1; d.v3_lease_composed=1;
+    memset(&turn_due,0,sizeof(turn_due));
+    fake_presents=0; assert(!desk_redraw(&d) && fake_presents && d.next_frame_ns>d.now_ns);
+    /* Seed a moving image only; the loop must create all subsequent damage
+     * and deadlines. Its starting scene has already drained completely. */
+    assert(!d.damage.count && !d.move_damage.count && !d.present_damage.count);
+    d.animation.active=1; d.animation.started=d.now_ns; d.animation.duration=100000000ull;
+    d.animation.client=-1; d.animation.e_hi=4096;
+    d.animation.from=(struct desk_box){40,60,20,20}; d.animation.to=(struct desk_box){200,120,40,40};
+    d.animation.box=d.animation.from;
+    d.animation.sprite.img=malloc(20*20*4); assert(d.animation.sprite.img);
+    for(unsigned i=0;i<20*20;i++) d.animation.sprite.img[i]=0x1234ab;
+    d.animation.sprite.img_w=d.animation.sprite.img_h=20;
+    d.animation.sprite.alpha=256;
+    unsigned frames=0,moved=0,images=0; uint64_t phase=d.next_frame_ns;
+    for(unsigned turn=0;turn<32 && (d.animation.active || d.damage.count ||
+            d.move_damage.count || d.present_damage.count || d.cursor_dirty);turn++) {
+        if(!tc_composed_timeout(&d)) continue; /* e.g. final small-damage rate cap */
+        frames++;
+        assert(d.next_frame_ns>phase); phase=d.next_frame_ns;
+        moved+=d.animation.box.x>d.animation.from.x;
+        for(unsigned i=0;i<d.width*d.height;i++) if(d.pixels[i]==0x1234ab) { images++; break; }
+        assert(!d.damage.count && !d.move_damage.count && !d.present_damage.count);
+    }
+    assert(!d.animation.active && frames>=4 && moved>=3 && images>=3);
+    /* A real hover deadline opens the clock tooltip. Later internal
+     * deadlines must drive its fade and actually change composed pixels. */
+    int saved_active=desk_appearance_active;
+    struct appearance saved_appearance=desk_appearance,tip_appearance;
+    ap_default(&tip_appearance,0); tip_appearance.effects|=AP_MENU_ANIMATION;
+    desk_appearance_apply(&tip_appearance);
+    struct desk_box clock=desk_shell_clock_box(&d);
+    d.mouse_x=clock.x+clock.w/2; d.mouse_y=clock.y+clock.h/2;
+    d.sh.hover_target=1; d.sh.hover_since=d.now_ns;
+    unsigned steps=0,painted=0,last_step=0,changed=0; uint64_t last_hash=0;
+    for(unsigned turn=0;turn<80;turn++) {
+        int ready=tc_composed_timeout(&d);
+        if(d.sh.tooltip && ready) {
+            unsigned step=d.sh.tooltip_fade_step;
+            if(step>last_step) steps++;
+            last_step=step; painted++;
+            uint64_t hash=0;
+            for(unsigned i=0;i<d.width*d.height;i++) hash=hash*33+d.pixels[i];
+            if(last_hash && hash!=last_hash) changed++;
+            last_hash=hash;
+            if(!d.sh.tooltip_shown_ns) break;
+        }
+    }
+    if(d.sh.tooltip!=1 || d.sh.tooltip_shown_ns || last_step!=SH_TIP_FADE_STEPS)
+        fprintf(stderr,"composed tooltip: now=%llu hover=%d since=%llu tooltip=%d shown=%llu step=%u frames=%u steps=%u changed=%u pause=%u mouse=%d,%d clock=%d,%d,%d,%d\n",
+            (unsigned long long)d.now_ns,d.sh.hover_target,(unsigned long long)d.sh.hover_since,d.sh.tooltip,
+            (unsigned long long)d.sh.tooltip_shown_ns,last_step,painted,steps,changed,pause_reason,
+            d.mouse_x,d.mouse_y,clock.x,clock.y,clock.w,clock.h);
+    assert(d.sh.tooltip==1 && !d.sh.tooltip_shown_ns && last_step==SH_TIP_FADE_STEPS);
+    assert(steps>=4 && painted>=4 && changed>=3);
+    desk_appearance_apply(saved_active ? &saved_appearance : NULL);
+    desk_render_release(&d); free(d.pixels); free(d.sh.wall);
+    sh_icons_free(&d); free(d.sh.autoplay.workspace); fake_reset(); timing_model=0;
+    puts("PASS fx-u13glerror production turns: composed animation completes with real presents/drained damage/compositor phases; hover deadline opens tooltip and fade changes pixels without external wakes");
+}
+
 /* ---- policy ---------------------------------------------------------- */
 static void tc_policy(void)
 {
@@ -130,32 +218,8 @@ static void tc_policy(void)
     d.sh.gate = 0; assert(!desk_heartbeat_owed(&d));
     /* The Win32 poll's owed work without the Win32 adapter: none (weak). */
     assert(!desk_w32_poll_owed(&d));
-    /* No damage, traffic or external timer: a composed CDS lease must
-     * still wake on the frame phase until its animation finishes. */
-    d.v3_lease_state=1; d.v3_lease_composed=1;
-    d.damage.count=d.move_damage.count=d.present_damage.count=0; d.cursor_dirty=0;
-    d.animation.active=1; d.animation.started=base+2*ms; d.animation.duration=60*ms;
-    d.animation.client=-1;
-    d.animation.from=(struct desk_box){10,10,20,20}; d.animation.to=(struct desk_box){20,20,40,40};
-    d.next_frame_ns=base+8*ms; d.last_frame_ns=0;
-    uint64_t now=base;
-    for (unsigned frame=0;frame<8 && d.animation.active;frame++) {
-        uint64_t wait=desktop_pause_ns(&d,now,0,UINT64_MAX);
-        assert(wait>0 && wait<=DESK_FRAME_NS && now+wait==d.next_frame_ns);
-        now+=wait; d.now_ns=now; desk_animation_tick(&d);
-        /* Model the compositor having drained the frame's damage. */
-        d.damage.count=d.move_damage.count=d.present_damage.count=0; d.cursor_dirty=0;
-        d.next_frame_ns=now+DESK_FRAME_NS;
-    }
-    assert(!d.animation.active);
-    d.sh.tooltip=1; d.sh.tooltip_shown_ns=now;
-    uint64_t tip_wait=desktop_pause_ns(&d,now,0,UINT64_MAX);
-    assert(tip_wait>0 && tip_wait<=SH_TIP_FADE_NS/SH_TIP_FADE_STEPS);
-    d.v3_lease_composed=0;
-    assert(desktop_pause_ns(&d,now,0,UINT64_MAX)>tip_wait);
-    d.sh.tooltip=0; d.sh.tooltip_shown_ns=0;
-    puts("PASS fx-u13glerror loop: composed animation wakes on frame phase with no damage/external wake until completion; tooltip wakes only while composed");
     free(d.sh.autoplay.workspace); d.sh.autoplay.workspace = NULL;
+    tc_composed_frames();
     puts("PASS fx-turncost policy: full wakes, first runs, owed work and planned deadlines run a service at once; "
          "client-only turns defer it to their first turn after 100 ms, a timer at 200 ms at the latest; "
          "hang-up, error, input, completion and watch wakes are full turns; "

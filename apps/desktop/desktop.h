@@ -300,6 +300,7 @@ struct desk_client {
     uint32_t cursor_serial;
     uint32_t v3_lease_w, v3_lease_h, v3_lease_bpp, v3_lease_wanted, v3_lease_mode;
     uint32_t v3_cds_borrower;
+    uint32_t v3_lease_cds; /* request origin: 0 ordinary, 1 independent CDS, 2 carrier */
     /* fx-alttab: the granted request carried DESK_V3_LEASE_KEEP_WINDOW
      * (DDSCL_NOWINDOWCHANGES): deactivation never minimises this program.
      * v3_lease_minimized: the deactivation minimised this window; the next
