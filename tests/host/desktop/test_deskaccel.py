@@ -54,9 +54,12 @@ class DeskAccelTests(unittest.TestCase):
         if key in self._binaries:
             return self._binaries[key]
         binary = Path(self._compiled.name) / f"{len(self._binaries)}-{Path(test).stem}"
+        accounting = (["-include", str(ROOT / "tests/host/desktop/deskaccel_alloc.h")]
+                      if test == "deskaccel_test.c" else [])
         subprocess.run(["clang", "-std=c17", "-D_POSIX_C_SOURCE=200809L", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
                         "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined", *extra,
                         "-include", str(ROOT / "tests/host/desktop/replay_base.h"),
+                        *accounting,
                         "-I", str(ROOT / "src/kernel/include"), "-I", str(ROOT / "apps/desktop"),
                         *map(str, sources(test)), "-o", str(binary)], check=True)
         self._binaries[key] = binary
@@ -251,6 +254,7 @@ class DeskAccelTests(unittest.TestCase):
                 print(result.stderr, end="")
             self.assertEqual(result.returncode, 0, result.stdout[-8000:] + result.stderr[-4000:])
             self.assertIn("PASS fx-u13anim RGB565 animation replay", result.stdout)
+            self.assertRegex(result.stdout, r"PASS fx-u13leak allocations: half=[1-9][0-9]*/[1-9][0-9]* state=[1-9][0-9]*/[1-9][0-9]* live_bytes=0")
 
     def test_u13anim_reveal(self):
         """The reveal budget is checked even when window cadence fails."""
@@ -278,6 +282,7 @@ class DeskAccelTests(unittest.TestCase):
         print(result.stdout, end="")
         self.assertEqual(result.returncode, 0, result.stdout[-8000:] + result.stderr[-4000:])
         self.assertIn("RECOVERY timing_misses=0", result.stdout)
+        self.assertIn("PASS fx-u13leak allocations:", result.stdout)
 
     def test_u13anim_fences(self):
         """The scanout oracle distinguishes submission from completion."""
@@ -287,6 +292,7 @@ class DeskAccelTests(unittest.TestCase):
         print(result.stdout, end="")
         self.assertEqual(result.returncode, 0, result.stdout[-8000:] + result.stderr[-4000:])
         self.assertIn("PASS fx-u13anim completion ordering:", result.stdout)
+        self.assertIn("PASS fx-u13leak allocations:", result.stdout)
         # A deliberately premature fake copy must fail the pixel assertion,
         # even though its queue/fence state has not changed.
         bad = subprocess.run([str(binary)], capture_output=True, text=True, timeout=600,

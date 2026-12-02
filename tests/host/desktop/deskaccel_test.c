@@ -38,6 +38,65 @@
 #include <string.h>
 #include <time.h>
 
+/* Account for actual allocation/free calls, independent of LeakSanitizer's
+ * ptrace-dependent process-exit check. Keep only the two implicated sites;
+ * fixture surfaces and unrelated caches are outside this ledger. */
+#undef malloc
+#undef calloc
+#undef free
+enum { ALLOC_HALF, ALLOC_STATE, ALLOC_KINDS };
+static struct { void *p; size_t bytes; unsigned kind; } live_allocs[64];
+static struct { unsigned allocated, freed; size_t live_bytes; } alloc_counts[ALLOC_KINDS];
+static void allocation_balanced(void)
+{
+    for (unsigned i=0;i<ALLOC_KINDS;i++) {
+        assert(alloc_counts[i].allocated==alloc_counts[i].freed);
+        assert(!alloc_counts[i].live_bytes);
+    }
+}
+static void allocation_report(void)
+{
+    allocation_balanced();
+    printf("PASS fx-u13leak allocations: half=%u/%u state=%u/%u live_bytes=0\n",
+           alloc_counts[ALLOC_HALF].allocated,alloc_counts[ALLOC_HALF].freed,
+           alloc_counts[ALLOC_STATE].allocated,alloc_counts[ALLOC_STATE].freed);
+}
+static void *allocation_record(void *p, size_t bytes, const char *file, const char *function)
+{
+    unsigned kind;
+    if (!p) return p;
+    if (strstr(file,"apps/desktop/compositor.c") && !strcmp(function,"sprite_half")) kind=ALLOC_HALF;
+    else if (strstr(file,"apps/desktop/accel_backend.c") && !strcmp(function,"state")) kind=ALLOC_STATE;
+    else return p;
+    for (unsigned i=0;i<sizeof(live_allocs)/sizeof(*live_allocs);i++) if (!live_allocs[i].p) {
+        live_allocs[i].p=p; live_allocs[i].bytes=bytes; live_allocs[i].kind=kind;
+        alloc_counts[kind].allocated++; alloc_counts[kind].live_bytes+=bytes;
+        return p;
+    }
+    assert(!"fx-u13leak allocation ledger full");
+    return p;
+}
+void *deskaccel_malloc(size_t bytes, const char *file, const char *function)
+{ return allocation_record(malloc(bytes),bytes,file,function); }
+void *deskaccel_calloc(size_t count, size_t bytes, const char *file, const char *function)
+{
+    void *p=calloc(count,bytes);
+    return allocation_record(p,p ? count*bytes : 0,file,function);
+}
+void deskaccel_free(void *p)
+{
+    if (p) for (unsigned i=0;i<sizeof(live_allocs)/sizeof(*live_allocs);i++) if (live_allocs[i].p==p) {
+        unsigned kind=live_allocs[i].kind;
+        alloc_counts[kind].freed++; alloc_counts[kind].live_bytes-=live_allocs[i].bytes;
+        live_allocs[i].p=NULL;
+        break;
+    }
+    free(p);
+}
+#define malloc(n) deskaccel_malloc((n),__FILE__,__func__)
+#define calloc(n,s) deskaccel_calloc((n),(s),__FILE__,__func__)
+#define free(p) deskaccel_free(p)
+
 #define ENTRY_US 3.0
 #define COMPOSE_NS 12.0
 #define LFB_NS_B 7.46
@@ -1026,6 +1085,7 @@ static void *model_output_map(int fd, int prot)
 }
 static void setup(int engine)
 {
+    allocation_balanced();   /* a new desk_init must not abandon the last session */
     if (&desk_accel_spin_hook) desk_accel_spin_hook=model_spin;
     fake_reset(); struct desk_ops ops=fake_ops; ops.present=present;
     desk_init(&d,&ops,1024,768); d.display=7; d.time_ns=vclock; d.display_info=display_info;
@@ -1049,8 +1109,12 @@ static void setup(int engine)
 }
 static void teardown(void)
 {
+    /* Closing a retained 3D device learns the returned 2D rows and can create
+     * accel_state. Do it while the desktop/output is live, before release. */
+    desk_anim3d_reset();
     for (int i=0;i<DESK_CLIENTS;i++) desk_drop_client(&d,i);
     desk_render_release(&d); assert(!d.accel_state);
+    allocation_balanced();
     if (d.output_create) {
         struct ciuki_surface_info info; assert(!d.ops.info(d.output,&info));
         assert(!d.ops.unmap(d.pixels,info.allocation_bytes)); assert(!d.ops.close(d.output));
@@ -1099,6 +1163,9 @@ static void check(const char *where)
         }
         abort();
     }
+    /* The shallow oracle borrows the live sprite. Rendering can lazily build
+     * its own half image: release that image only, never the borrowed one. */
+    if (o->animation.sprite.half!=d.animation.sprite.half) free(o->animation.sprite.half);
     free(o); free(expected); oracle_checks++;
 }
 static void idle(uint64_t ns)
@@ -3855,6 +3922,7 @@ static void cached_rows_refused(void)
 }
 int main(void)
 {
+    assert(!atexit(allocation_report));   /* also catches resets after the final teardown */
     setvbuf(stdout,NULL,_IONBF,0);
     if (getenv("DESKACCEL_ONLY") && !strcmp(getenv("DESKACCEL_ONLY"),"fullsurf")) {
         video=calloc((size_t)1024*4096,4); assert(video);
