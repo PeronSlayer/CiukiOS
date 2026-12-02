@@ -1721,8 +1721,8 @@ msgstr "Risorse hardware"
 
 #: apps/systools/sysinfo.c
 #, c-format
-msgid "IRQ shared: %s / %s"
-msgstr "IRQ condiviso: %s / %s"
+msgid "IRQ shared: %s"
+msgstr "IRQ condiviso: %s"
 
 #: apps/systools/sysinfo.c
 #, c-format
