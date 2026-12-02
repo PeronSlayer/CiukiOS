@@ -693,6 +693,16 @@ class DesktopTests(unittest.TestCase):
             subprocess.run([str(binary), "--native-cwd"], check=True, env=env)
             subprocess.run([str(binary), "--files-computer"], check=True, env=env)
             subprocess.run([str(binary), "--deskprops"], check=True, env=env)
+            # Replay the production property button's actual sender chunks into
+            # the real desktop/resident route, not a synthetic receiver payload.
+            deskprops_ui = load("deskprops_ui", ROOT / "tests/host/desktop/test_deskui.py")
+            properties = deskprops_ui.DeskuiTests(methodName="test_files_properties")
+            properties.setUpClass()
+            wire = folder / "deskprops-wire.bin"
+            with patch.dict(os.environ, {"CIUKI_DESKPROPS_WIRE": str(wire)}):
+                properties.test_files_properties()
+            self.assertTrue(wire.is_file())
+            subprocess.run([str(binary), "--deskprops-wire", str(wire)], check=True, env=env)
             subprocess.run([str(binary), "--music-midi"], check=True, env=env)
             subprocess.run([str(binary), "--mail-send"], check=True, env=env)   # fx-gap61 axr3
             subprocess.run([str(binary), "--g26c-path"], check=True, env=env)

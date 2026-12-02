@@ -1272,7 +1272,7 @@ int desk_parse(const struct ciuki_message *m, int client,
         }
         n=m->length; break;
     }
-    case DESK_FOLDER_PATH: case DESK_FOLDER_OPEN: {
+    case DESK_FOLDER_PATH: case DESK_FOLDER_OPEN: case DESK_FOLDER_SELECT: {
         if (!client || m->data[0]!=DESK_SHELL_VERSION || m->length<16 || m->length>16+DESK_ARG_MAX) return 0;
         p->index=desk_get32(m->data+4); p->count=desk_get32(m->data+8); p->flags=desk_get32(m->data+12);
         unsigned bytes=m->length-16;

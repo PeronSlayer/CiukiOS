@@ -40,6 +40,8 @@ ciuki_pid_t ciuki_spawn(const char *path,char *const argv[],char *const env[],
 { (void)path;(void)argv;(void)env;(void)fds;(void)count;(void)flags; assert(!"Computer launcher bypassed desktop channel"); return -1; }
 /* filesperf3: the Files entry's TASK_RESULT handling (app.c is not linked: its failure path is recorded here). */
 static int launch_failure;
+int files_target_launch_result(struct files_app *a,unsigned serial,int result)
+{ (void)a;(void)serial;(void)result;return 0; }
 void files_launch_failed(struct files_app *a,int error) { (void)a; launch_failure=error; }
 void files_drop(struct files_app *a,int x,int y,int copy) { (void)a;(void)x;(void)y;(void)copy; assert(!"no drop"); }
 void files_drag_over(struct files_app *a,uint32_t serial,int phase,int x,int y,unsigned keys) { (void)a;(void)serial;(void)phase;(void)x;(void)y;(void)keys; assert(!"no drag"); }

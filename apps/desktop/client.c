@@ -3241,9 +3241,9 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
         }
         break;
     }
-    case DESK_FOLDER_PATH: case DESK_FOLDER_OPEN: {
-        if (c->program!=DESK_APP_FILES || !c->window) break;
-        int opening=p.opcode==DESK_FOLDER_OPEN;
+    case DESK_FOLDER_PATH: case DESK_FOLDER_OPEN: case DESK_FOLDER_SELECT: {
+        if (c->program!=DESK_APP_FILES || c->taskman || !c->window) break;
+        int opening=p.opcode!=DESK_FOLDER_PATH, selecting=p.opcode==DESK_FOLDER_SELECT;
         unsigned bytes=(unsigned)strlen(p.argument);
         if (!p.index) {
             if (!opening) c->folder_valid=0;
@@ -3282,7 +3282,10 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
         /* fx-filesresident: a window the area self-test watches opens its folders in a process of their own (the
          * self-test adopts and observes that process, ui_adopt); every other folder window goes to the resident Files. */
         d->launch_files_private=scoped;
-        int result=!valid ? -EINVAL : scoped && scratch_child ?
+        char selection[FM_PATH+9];
+        if (selecting) snprintf(selection,sizeof(selection),"--select=%s",c->folder_pending);
+        int result=!valid ? -EINVAL : d->power.state ? -EBUSY : selecting ?
+            desk_task_launch_args(d,"files",(const char *const[]){selection},1) : scoped && scratch_child ?
             desk_task_launch_args(d,"files",(const char *const[]){"--areatest-undo",c->folder_pending},2):
             desk_task_launch(d,"files",c->folder_pending);
         d->launch_files_private=0;

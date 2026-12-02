@@ -13600,7 +13600,14 @@ arguments are complete, or closes the spare. A spare serves one
 window. 134-137 are DESK_APPEARANCE_SPI and the fx-xprocwin v3 opcodes.
 
 ```c
-DESK_FOLDER_WINDOW = 140
+DESK_FOLDER_WINDOW = 140,
+```
+
+Files-only canonical target, same chunks as FOLDER_OPEN. Opens the
+parent with target selected. TASK_RESULT uses request LAUNCH.
+
+```c
+DESK_FOLDER_SELECT = 141
 };
 #define DESK_FOLDER_WINDOW_MAX 2200u
 ```
@@ -18640,6 +18647,12 @@ filter sees the modifiers and composed text in the ui (du_key_char); du_key_repl
 ```c
 int (*key_filter)(struct du_ui *, unsigned code, void *);
     void *key_filter_ctx;
+    int dialog_only;
+```
+
+standalone sheet: no browser/owner widgets in fallback
+
+```c
 };
 static inline void du_wake(struct du_ui *u)
 { if (u && u->wake) u->wake(u->wake_ctx); }
@@ -19606,6 +19619,12 @@ UI thread (du_windows_wait), as Files' folder windows do.
 
 ```c
 struct du_window *process_next;
+    int dialog_fallback_pending;
+```
+
+retry showing a standalone embedded sheet
+
+```c
 };
 enum { DU_SESSION_VETO = 0, DU_SESSION_AGREE = 1, DU_SESSION_ASKING = 2 };
 ```

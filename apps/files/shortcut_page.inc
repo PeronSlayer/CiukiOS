@@ -140,6 +140,7 @@ static void property_link_action(struct files_app *a,int id)
         return;
     }
     if (id==PROP_LINK_FIND) {
+        if (a->property_target_state || a->property_launch_serial) return;
         char target[FM_PATH];
         int error=0;
         if (a->property_dos && (a->property_dos_command[0] || property_suffix(a->job.sources[0],".pif")))
@@ -152,8 +153,12 @@ static void property_link_action(struct files_app *a,int id)
             a->property_find_pending=0;
             du_dialog_alert(u,DU_DLG_ICON_ERROR,_("Find Target"),_("Enter an absolute file or folder target.")); return;
         }
+        a->property_target_serial=u->dialog.serial;
+        a->property_target_temporary=a->property_find_pending==2;
+        a->property_target_state=4; /* worker checking the target */
         error=scan_submit(a,SCAN_FIND_TARGET,target,(int)u->dialog.serial);
         if (error) {
+            a->property_target_state=0;
             a->property_find_pending=0;
             du_dialog_problem(u,DU_DLG_ICON_ERROR,_("Cannot find the target: %s"),ciuki_strerror(-error));
         }
@@ -177,26 +182,61 @@ static void property_link_action(struct files_app *a,int id)
     }
 }
 
-/* UI completion of the worker's existence check. A closed/replaced sheet cannot open a late target window. */
-static void property_target_result(struct files_app *a,const char *target,int error,unsigned serial)
+/* A child dialog temporarily covers its sheet; only a removed sheet is stale. */
+static int property_target_owner(struct files_app *a)
 {
     struct du_ui *u=a->ui;
-    if (!u->dialog.sheet || u->dialog.serial!=serial) { a->property_find_pending=0; return; }
-    int temporary=a->property_find_pending==2;
-    a->property_find_pending=0;
+    if (u->dialog.sheet && u->dialog.serial==a->property_target_serial) return 1;
+    for (unsigned k=0;k<u->dialog_depth;k++)
+        if (u->dialog_stack[k]->dialog.sheet && u->dialog_stack[k]->dialog.serial==a->property_target_serial) return 2;
+    return 0;
+}
+static void property_target_service(struct files_app *a)
+{
+    if (!a->property_target_state) return;
+    int owner=property_target_owner(a);
+    if (owner==2) return;
+    if (!owner) { a->property_target_state=0; a->property_find_pending=0; return; }
+    if (a->property_target_state==2 || a->property_target_state==4) return;
+    struct du_ui *u=a->ui;
+    int stage=a->property_target_state, error=a->property_target_error;
+    a->property_target_state=0; a->property_find_pending=0;
     if (error) {
-        if (error==-ENOENT || error==-ENOTDIR) {
-            char shown[FM_PATH]; fm_display_path(shown,target);
+        if (stage==1 && (error==-ENOENT || error==-ENOTDIR)) {
+            char shown[FM_PATH]; fm_display_path(shown,a->property_target_path);
             du_dialog_problem(u,DU_DLG_ICON_ERROR,_("The item '%s' that this shortcut refers to has been changed or moved."),shown);
-        } else du_dialog_problem(u,DU_DLG_ICON_ERROR,_("Cannot find the target: %s"),ciuki_strerror(-error));
+        } else if (stage==1) du_dialog_problem(u,DU_DLG_ICON_ERROR,_("Cannot find the target: %s"),ciuki_strerror(-error));
+        else du_dialog_problem(u,DU_DLG_ICON_ERROR,_("Cannot open the target folder: %s"),ciuki_strerror(-error));
         return;
     }
-    if (a->target_open) {
-        error=a->target_open(a,target);
+    if (stage==3) {
+        if (a->property_target_temporary) du_dialog_close(u);
+    } else if (a->target_open) {
+        error=a->target_open(a,a->property_target_path);
+        if (error==-EINPROGRESS) { a->property_target_state=2; return; }
         if (error<0) du_dialog_problem(u,DU_DLG_ICON_ERROR,_("Cannot open the target folder: %s"),ciuki_strerror(-error));
-        else if (temporary) du_dialog_close(u);
+        else if (a->property_target_temporary) du_dialog_close(u);
     } else {
         du_dialog_close(u);
-        (void)files_select_target(a,target);
+        (void)files_select_target(a,a->property_target_path);
     }
+}
+/* UI completion of the worker's existence check. */
+static void property_target_result(struct files_app *a,const char *target,int error,unsigned serial)
+{
+    if (serial!=a->property_target_serial || !a->property_target_state) return;
+    snprintf(a->property_target_path,sizeof(a->property_target_path),"%s",target);
+    a->property_target_error=error; a->property_target_state=1;
+    property_target_service(a);
+}
+/* Consume even a cancelled sheet's reply, so a generic error cannot replace a new sheet. */
+int files_target_launch_result(struct files_app *a,unsigned serial,int result)
+{
+    if (!serial || serial!=a->property_launch_serial) return 0;
+    a->property_launch_serial=0;
+    if (a->property_target_state==2) {
+        a->property_target_error=result<0 ? result : 0; a->property_target_state=3;
+        property_target_service(a);
+    }
+    return 1;
 }

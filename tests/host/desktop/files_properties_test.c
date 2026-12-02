@@ -37,6 +37,8 @@ static int info(const char *path,struct ciuki_file_info *out)
         .flags=(refuse ? CIUKI_FILE_INFO_READ_ONLY_MEDIUM : 0) | (compressible ? CIUKI_FILE_INFO_COMPRESSIBLE : 0)};
     strcpy(out->short_name,"LONGNA~1.TXT"); return 0;
 }
+int ciuki_file_info_get(const char *path,struct ciuki_file_info *out)
+{ int result=info(path,out);if(result<0){errno=-result;return -1;}return result; }
 /* fx-ntfswrite round 3: the Compress attribute, applied on Files' worker
  * (never the window's thread); "Locked" refuses. Round 4: in steps (system
  * call 98, CIUKI_FILE_INFO_COMPRESSION_STEP), as the engine: a compression
@@ -327,6 +329,84 @@ static void fx_props_cases(const char *frames)
     dump(frames,"fx-props-permissions"); cancel();
     puts("PASS fx-props file/folder, native link, Start-menu Duke fixture, staged shortcut edits, stale source refusal, owned icon dialog, permissions and Find Target folder/selection on C and D");
 }
+int deskprops_target_open(struct files_app *,const char *);
+void deskprops_reply(struct files_app *,unsigned,int);
+void deskprops_other_launch(void);
+static struct ciuki_message target_wire[16];
+static unsigned target_chunks;
+static int target_queue_error;
+int du_window_queue(struct du_window *window,struct ciuki_message *message)
+{
+    (void)window;
+    if (target_queue_error) { errno=target_queue_error;return -1; }
+    assert(target_chunks<16);message->data[0]=DESK_SHELL_VERSION;
+    target_wire[target_chunks++]=*message;return 0;
+}
+static void find_button(void)
+{ ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=480},&app); }
+static void deskprops_async_cases(const char *source)
+{
+    app.target_open=deskprops_target_open;
+    sheet(source);unsigned serial=ui.dialog.serial;
+    du_set_text(&ui.dialog.items[15],"--draft-survives");
+    find_button();files_test_wait(&app);
+    unsigned request=app.property_launch_serial;assert(request && ui.dialog.serial==serial);
+    deskprops_reply(&app,request+7,-ENOENT);assert(ui.dialog.sheet && ui.dialog.serial==serial);
+    /* Later generic launches must not steal ownership of the Find Target reply. */
+    deskprops_other_launch();
+    deskprops_reply(&app,request,-EACCES);
+    assert(ui.dialog_depth==1 && strstr(ui.dialog.text,"Cannot open the target folder"));
+    press(DU_KEY_ESC);assert(ui.dialog.serial==serial && !strcmp(ui.dialog.items[15].text,"--draft-survives"));
+    find_button();files_test_wait(&app);request=app.property_launch_serial;assert(request);
+    deskprops_reply(&app,request,42);assert(ui.dialog.sheet && ui.dialog.serial==serial && !app.property_launch_serial);
+    /* Worker completion waits below Change Icon; it must not launch until the child closes. */
+    unsigned before=target_chunks;
+    find_button();
+    ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=481},&app);
+    assert(ui.dialog_depth==1 && ui.dialog.id==484);
+    files_test_wait(&app);assert(target_chunks==before && app.property_target_state==1);
+    press(DU_KEY_ESC);assert(target_chunks>before && app.property_launch_serial);
+    request=app.property_launch_serial;
+    /* A delayed launch failure also waits below an open child. */
+    ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=481},&app);
+    deskprops_reply(&app,request,-ENOMEM);assert(ui.dialog.id==484);
+    press(DU_KEY_ESC);assert(ui.dialog_depth==1 && strstr(ui.dialog.text,"Cannot open the target folder"));
+    press(DU_KEY_ESC);assert(!strcmp(ui.dialog.items[15].text,"--draft-survives"));
+    /* Owned alerts consume their close callback rather than posting DU_EV_DIALOG. */
+    find_button();files_test_wait(&app);request=app.property_launch_serial;
+    du_dialog_alert(&ui,DU_DLG_ICON_ERROR,"Other operation","An owned child");
+    deskprops_reply(&app,request,-EIO);assert(ui.dialog_depth==1 && !strcmp(ui.dialog.title,"Other operation"));
+    press(DU_KEY_ESC);assert(ui.dialog.sheet && !ui.dialog_depth);
+    files_event(&ui,&(struct du_event){.type=DU_EV_TICK,.id=2},&app);
+    assert(ui.dialog_depth==1 && strstr(ui.dialog.text,"Cannot open the target folder"));
+    press(DU_KEY_ESC);assert(!strcmp(ui.dialog.items[15].text,"--draft-survives"));
+    /* Cancelling and replacing the sheet invalidates the late reply. */
+    find_button();files_test_wait(&app);request=app.property_launch_serial;cancel();
+    sheet(source);serial=ui.dialog.serial;deskprops_reply(&app,request,-ENOENT);
+    assert(ui.dialog.sheet && ui.dialog.serial==serial && !ui.dialog_depth);cancel();
+    /* Context Find Target stays alive through rejection and through acceptance. */
+    for (unsigned fail=0;fail<2;fail++) {
+        app.property_find_pending=1;files_properties_path(&app,source);
+        while(app.job_active) { files_event(&ui,&(struct du_event){.type=DU_EV_TICK,.id=1},&app); struct timespec pause={0,1000000};nanosleep(&pause,NULL); }
+        files_test_wait(&app);request=app.property_launch_serial;assert(request && ui.dialog.sheet);
+        deskprops_reply(&app,request,fail ? -EIO : 42);
+        if(fail) { assert(ui.dialog_depth==1);press(DU_KEY_ESC);assert(ui.dialog.sheet);cancel(); }
+        else assert(!du_dialog_id(&ui));
+    }
+    /* Real existing long target: button -> worker stat -> native sender chunks.
+     * The launcher suite replays these exact messages through desk_receive. */
+    char folder[FM_PATH]="/Documents/",target[FM_PATH];
+    memset(folder+11,'a',180);folder[191]=0;fake_create(folder,FM_DIR);
+    snprintf(target,sizeof(target),"%s/Existing target.txt",folder);fake_file(target,10,1);
+    assert(strlen(target)>151);assert(!fake_vfs.unlink(fake_vfs.ctx,source));link_fixture(source,target,"");sheet(source);
+    target_chunks=0;find_button();files_test_wait(&app);assert(target_chunks>=2 && app.property_launch_serial);
+    const char *path=getenv("CIUKI_DESKPROPS_WIRE");
+    if(path) { FILE *f=fopen(path,"wb");assert(f && fwrite(target_wire,sizeof(*target_wire),target_chunks,f)==target_chunks && !fclose(f)); }
+    deskprops_reply(&app,app.property_launch_serial,42);assert(ui.dialog.sheet);cancel();
+    target_chunks=0;
+    app.target_open=target_open;app.user=NULL;
+    puts("PASS fx-u13deskprops delayed TASK_RESULT, stacked worker/launch completion, cancellation, temporary owners and real long-target sender");
+}
 static void deskprops_cases(void)
 {
     fake_reset();fake_image_tree();memset(&app,0,sizeof(app));
@@ -361,6 +441,7 @@ static void deskprops_cases(void)
         files_test_wait(&app);
         assert(!du_dialog_id(&ui) && !strcmp(opened_target,"/Documents/Long name.txt"));
     }
+    deskprops_async_cases(sources[0]);
     app.property_standalone=0;app.target_open=NULL;
     puts("PASS fx-deskprops Shortcut tab on desktop/Start, missing target and launch refusal retain drafts, directory target, cancelled check discarded, context Find Target closes temporary sheet");
     files_destroy(&app);du_dialog_close(&ui);fake_assert_clean();

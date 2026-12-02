@@ -883,6 +883,7 @@ struct du_ui {
      * filter sees the modifiers and composed text in the ui (du_key_char); du_key_replay feeds a held key back. */
     int (*key_filter)(struct du_ui *, unsigned code, void *);
     void *key_filter_ctx;
+    int dialog_only; /* standalone sheet: no browser/owner widgets in fallback */
 };
 static inline void du_wake(struct du_ui *u)
 { if (u && u->wake) u->wake(u->wake_ctx); }
@@ -1479,6 +1480,7 @@ struct du_window {
      * (client.c; internal). One process may serve several windows from one
      * UI thread (du_windows_wait), as Files' folder windows do. */
     struct du_window *process_next;
+    int dialog_fallback_pending; /* retry showing a standalone embedded sheet */
 };
 enum { DU_SESSION_VETO = 0, DU_SESSION_AGREE = 1, DU_SESSION_ASKING = 2 };
 /* fx-notify: desktop notifications (docs/design/notifications.md), the

@@ -220,7 +220,7 @@ class DeskuiTests(unittest.TestCase):
             binary = folder / name
             include = folder / "include/ciuki"
             include.mkdir(parents=True)
-            headers=("channel.h", "surface.h", "media.h", "fileinfo.h", "spawn.h", "dosvm.h") if name=="files-launch-transport" else ("channel.h", "surface.h", "recovery.h") if name=="update-restart-transport" else ("channel.h", "surface.h")
+            headers=("channel.h", "surface.h", "media.h", "fileinfo.h", "spawn.h", "dosvm.h") if name in ("files-launch-transport", "g6-properties") else ("channel.h", "surface.h", "recovery.h") if name=="update-restart-transport" else ("channel.h", "surface.h")
             for header in headers:
                 shutil.copy2(ROOT / "sdk/sysroot-overlay/include/ciuki" / header, include / header)
             subprocess.run(["clang", "-std=c17", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-D_POSIX_C_SOURCE=200809L",
@@ -404,9 +404,10 @@ class DeskuiTests(unittest.TestCase):
         self.assertIn("PASS G6 PE Version", stdout)
 
     def test_files_properties(self):
-        stdout, digests = self.run_harness("g6-properties", ["tests/host/desktop/files_properties_test.c",
+        stdout, digests = self.run_harness("g6-properties", ["tests/host/desktop/files_properties_test.c", "tests/host/desktop/files_properties_transport.c", "apps/desktop/protocol.c",
             "tests/host/desktop/fake_vfs.c", "apps/files/app.c", "apps/files/model.c",
-            "apps/files/transfer.c", *TOOLKIT], frames=True)
+            "apps/files/transfer.c", *TOOLKIT], frames=True,
+            cflags=("-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections"))
         self.assertIn("PASS G6 Properties", stdout)
         self.assertIn("PASS fx-areafix-life2 Program page", stdout)
         self.check_frames(digests, G6_FRAMES, "G6")

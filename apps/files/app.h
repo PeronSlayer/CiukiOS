@@ -376,6 +376,7 @@ struct files_app {
     char **zip_drop_paths; unsigned zip_drop_count; int zip_drop_move; char zip_drop_location[FM_PATH + 8], zip_drop_name[FM_NAME];
     int (*shell_open)(struct files_app *, const char *);
     int (*folder_open)(struct files_app *, const char *);
+    /* Queued send returns -EINPROGRESS and retains property_launch_serial for TASK_RESULT. */
     int (*target_open)(struct files_app *, const char *);
     int (*shell_record)(struct files_app *, const struct desk_launch_record *);
     int (*spawn)(struct files_app *, const char *program, char *const argv[]);
@@ -482,6 +483,10 @@ struct files_app {
     int property_source_media;
     int (*dos_command_settings)(struct files_app *,const char *);
     int property_have_link, property_have_owner, property_owner_page, property_find_pending;
+    unsigned property_target_serial, property_launch_serial;
+    /* State: 0 idle, 1 lookup complete, 2 launch pending, 3 launch complete, 4 lookup pending. */
+    int property_target_state, property_target_temporary, property_target_error;
+    char property_target_path[FM_PATH];
     char property_owner[256], property_opens[260];
     char property_target_kind[48], property_target_folder[FM_PATH];
     char property_general[11][260];
@@ -601,6 +606,8 @@ void files_event(struct du_ui *, const struct du_event *, void *);
 int files_close_request(struct files_app *);
 /* The desktop refused or failed to start the program requested through LAUNCH (error is positive). */
 void files_find(struct files_app *);
+/* Returns one when this reply belongs to Find Target, including a cancelled sheet. */
+int files_target_launch_result(struct files_app *, unsigned serial, int result);
 void files_launch_failed(struct files_app *, int error);
 void files_layout(struct files_app *);
 void files_update(struct files_app *);

@@ -1968,21 +1968,21 @@ void du_render(struct du_ui *u)
         struct du_rect repaint=rects[n];
         du_region_add(u->frames,&u->frame_count,repaint);
         struct du_rect holes[4]; unsigned hole_count=0;
-        for (unsigned i=0;i<u->count && hole_count<4;i++) {
+        for (unsigned i=0;i<u->count && !u->dialog_only && hole_count<4;i++) {
             const struct du_widget *w=&u->widgets[i];
             if (!w->hidden && (w->kind==DU_LISTVIEW || w->kind==DU_TREE) && w->box.w>0 && w->box.h>0) holes[hole_count++]=w->box;
         }
         c->clip=repaint; fill_face(c,repaint,holes,hole_count);
-        for (unsigned i=0;i<u->count;i++) {
+        for (unsigned i=0;i<u->count && !u->dialog_only;i++) {
             struct du_widget *w=&u->widgets[i];
             if (w->hidden) continue;
             c->clip=du_intersection(repaint,w->box);
             if (c->clip.w>0 && c->clip.h>0) du_draw_widget(u,w,u->focus==(int)i && (!u->dialog.kind || owned));
         }
         c->clip=repaint;
-        if (u->paint) u->paint(u,u->user);
-        c->clip=repaint;du_draw_masked_caret(u);
-        c->clip=repaint; du_draw_menus(u);
+        if (!u->dialog_only && u->paint) u->paint(u,u->user);
+        c->clip=repaint; if (!u->dialog_only) du_draw_masked_caret(u);
+        c->clip=repaint; if (!u->dialog_only) du_draw_menus(u);
         if (!u->dialog_owned) {
             /* fx-owned-dialogs-2: the dialogs below the current one first,
              * inactive, then the current one above them. */
