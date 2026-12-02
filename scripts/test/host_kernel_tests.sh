@@ -43,8 +43,9 @@ if [[ ${1:-} == --isomount ]]; then
 fi
 if [[ ${1:-} == --stfiles ]]; then
     (cd "$root" && nice -n 19 python3 -B -m unittest \
-        tests.host.test_area_selftest tests.host.test_cxw32zip tests.host.test_stfiles \
+        tests.host.test_area_selftest tests.host.test_cxw32zip tests.host.test_stfiles tests.host.test_u13stfiles \
         tests.host.desktop.test_files_keys tests.host.desktop.test_files_explorerperf \
+        tests.host.desktop.test_desktop.DesktopTests.test_stfiles_pointer_preparation \
         tests.host.desktop.test_deskui.DeskuiTests.test_area_pointer_geometry \
         tests.host.desktop.test_deskui.DeskuiTests.test_common_controls_and_dialogs)
     exit 0

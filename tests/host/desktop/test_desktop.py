@@ -608,7 +608,10 @@ class DesktopTests(unittest.TestCase):
             self.assertIn("PASS control decoder", result.stdout)
         print(result.stdout.strip())
 
-    def test_shell_launcher(self):
+    def test_stfiles_pointer_preparation(self):
+        self.test_shell_launcher(pointer_only=True)
+
+    def test_shell_launcher(self, pointer_only=False):
         parent = ROOT / "build/host"
         parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="desktop-launch-", dir=parent) as temp:
@@ -650,12 +653,24 @@ class DesktopTests(unittest.TestCase):
             launcher_object = folder / "launcher.o"
             broker_object = folder / "broker-launcher.o"
             object_flags = [arg for arg in compile_command if not arg.startswith("-Wl,")]
-            for target, flags in ((launcher_object, []), (broker_object, ["-DDESK_BROWSER_BROKER_TEST"])):
+            variants = [(launcher_object, [])]
+            if not pointer_only:
+                variants.append((broker_object, ["-DDESK_BROWSER_BROKER_TEST"]))
+            for target, flags in variants:
                 subprocess.run([*object_flags, "-D_GNU_SOURCE", *flags,
                                 *CONTROL_INCLUDES,
                                 "-idirafter", str(ROOT / "sdk/sysroot-overlay/include"),
                                 "-c", str(launcher_source), "-o", str(target)], check=True, env=env)
             sources = [launcher_object if p == launcher_source else p for p in sources]
+            if pointer_only:
+                subprocess.run([*compile_command, *(str(p) for p in sources), "-o", str(binary)],
+                               check=True, env=env)
+                result = subprocess.run([str(binary), "--areatest-shots"], env=env,
+                                        capture_output=True, text=True, timeout=60)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("PASS fx-u13stfiles production pointer preparation:", result.stdout)
+                print(result.stdout, end="")
+                return
             broker_inputs = [broker_object if p == launcher_object else p for p in sources]
             subprocess.run([*compile_command, "-DDESK_BROWSER_BROKER_TEST",
                             *CONTROL_INCLUDES,

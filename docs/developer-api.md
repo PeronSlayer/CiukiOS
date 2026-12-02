@@ -17574,6 +17574,12 @@ flags DU_FILE_ICON_DEFAULT
 
 ```c
 const uint32_t *du_file_icon_flags(const char *key, int64_t mtime, unsigned size, unsigned flags);
+```
+
+Cache-only own pixels: no queue, extraction, stat or file reads.
+
+```c
+const uint32_t *du_file_icon_cached(const char *key, int64_t mtime, unsigned size);
 int du_file_icon_fallback(const char *key, char *out, size_t cap);
 ```
 
@@ -17635,7 +17641,12 @@ int du_file_icon_warm(const char *key, int64_t mtime, unsigned slot_mask);
 
 extract on the calling non-UI thread; 1 when the entry has the sizes
 
+Off-UI completion barrier, including work another window queued. Returns
+1 complete (including a resolved default), 0 refused, -ECANCELED stopped.
+
 ```c
+int du_file_icon_warm_wait(const char *key, int64_t mtime, unsigned slot_mask,
+                          int (*cancelled)(void *), void *ctx);
 unsigned du_file_icons_late(unsigned *max_ms);
 ```
 
