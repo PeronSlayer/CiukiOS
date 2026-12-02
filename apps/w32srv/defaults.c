@@ -8,6 +8,7 @@
 #include "shell_defaults.inc"
 #include "help_defaults.inc"
 #include "msi_defaults.inc"
+#include "stockapps_defaults.inc"
 static struct wr_key *ensure(struct wr_server *s,unsigned root,const char *path)
 {
     /* Persisted deletion of a default key/value is an application change.
@@ -193,6 +194,9 @@ static const struct { const char *key, *name, *value; } facts_defaults[] = {
     {"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall", NULL, NULL},
     {"Software\\Microsoft\\DirectX", "Version", W32_DX_VERSION_STRING}};
 COMPONENT_INSTALL_AT(facts_install,"Software\\CiukiOS\\Components\\Win98Facts",facts_defaults,"",1)
+/* fx-stockapps: installed updates acquire the stock executable App Paths
+ * once; an existing value or a later user deletion is preserved. */
+COMPONENT_INSTALL_AT(stockapps_install,"Software\\CiukiOS\\Components\\StockApps",stockapps_defaults,"",1)
 /* fx-gap61 (W32-2): the CryptoAPI 1.0 provider registration of Windows 98
  * (docs/validation/fx-gap61-w32r3-crypt.md). ADVAPI32's CryptAcquireContext (the
  * reused Wine advapi32 client, ADVCRYPT.DLL) reads, under
@@ -344,7 +348,7 @@ int wr_defaults(struct wr_server *s,unsigned width,unsigned height,unsigned bpp)
     for(unsigned i=0;i<sizeof(classes)/sizeof(*classes);i++){
         char path[512];snprintf(path,sizeof(path),"Software\\Classes\\%s",classes[i][0]);if(!string(s,ensure(s,0,path),"",classes[i][1],0))return 0;
     }
-    if(!zip_install(s)||!zip_shellnew_install(s)||!wsh_install(s)||!ole_install(s)||!shell_install(s)||!wab_install(s)||!help_install(s)||!regfile_install(s)||!ie_install(s)||!facts_install(s)||!msi_install(s)||!crypto_install(s))return 0;
+    if(!zip_install(s)||!zip_shellnew_install(s)||!wsh_install(s)||!ole_install(s)||!shell_install(s)||!wab_install(s)||!help_install(s)||!regfile_install(s)||!ie_install(s)||!facts_install(s)||!stockapps_install(s)||!msi_install(s)||!crypto_install(s))return 0;
     static const char *const both_classes[]={
         "Software\\Classes\\CLSID\\{D7B70EE0-4340-11CF-B063-0020AFC2CD35}\\InprocServer32",
         "Software\\Classes\\CLSID\\{3C305196-50DB-11D3-9CFE-00C04FD930C5}\\InprocServer32",

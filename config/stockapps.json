@@ -1,0 +1,163 @@
+{
+  "programs": [
+    {
+      "path": "/WINDOWS/NOTEPAD.EXE",
+      "program": "/Programs/ciuknote",
+      "icon": "accessories-text-editor",
+      "arguments": ""
+    },
+    {
+      "path": "/WINDOWS/WRITE.EXE",
+      "program": "/Programs/wordpad",
+      "icon": "tango-wordpad",
+      "arguments": ""
+    },
+    {
+      "path": "/WINDOWS/PBRUSH.EXE",
+      "program": "/Programs/paint",
+      "icon": "applications-graphics",
+      "arguments": ""
+    },
+    {
+      "path": "/WINDOWS/CALC.EXE",
+      "program": "/Programs/calc",
+      "icon": "accessories-calculator",
+      "arguments": ""
+    },
+    {
+      "path": "/WINDOWS/WINMINE.EXE",
+      "program": "/Programs/mines",
+      "icon": "haiku-mines",
+      "arguments": ""
+    },
+    {
+      "path": "/WINDOWS/SOL.EXE",
+      "program": "/Programs/solitaire",
+      "icon": "applications-games",
+      "arguments": ""
+    },
+    {
+      "path": "/WINDOWS/FREECELL.EXE",
+      "program": "/Programs/freecell",
+      "icon": "tango-freecell",
+      "arguments": ""
+    },
+    {
+      "path": "/WINDOWS/MSHEARTS.EXE",
+      "program": "/Programs/hearts",
+      "icon": "tango-hearts",
+      "arguments": ""
+    },
+    {
+      "path": "/WINDOWS/CHARMAP.EXE",
+      "program": "/Programs/charmap",
+      "icon": "accessories-character-map",
+      "arguments": ""
+    },
+    {
+      "path": "/WINDOWS/SNDREC32.EXE",
+      "program": "/Programs/recorder",
+      "icon": "tango-sound-recorder",
+      "arguments": ""
+    },
+    {
+      "path": "/WINDOWS/SNDVOL32.EXE",
+      "program": "/Programs/mixer",
+      "icon": "audio-volume-high",
+      "arguments": ""
+    },
+    {
+      "path": "/WINDOWS/MPLAYER.EXE",
+      "program": "/Programs/mplayer",
+      "icon": "tango-media-player",
+      "arguments": ""
+    },
+    {
+      "path": "/WINDOWS/REGEDIT.EXE",
+      "program": "/Programs/regedit",
+      "icon": "tango-registry-editor",
+      "arguments": ""
+    },
+    {
+      "path": "/WINDOWS/CONTROL.EXE",
+      "program": "/Programs/control",
+      "icon": "preferences-desktop",
+      "arguments": ""
+    },
+    {
+      "path": "/WINDOWS/TASKMAN.EXE",
+      "program": "/Programs/tasks",
+      "icon": "tango-task-manager",
+      "arguments": ""
+    },
+    {
+      "path": "/WINDOWS/SCANDSKW.EXE",
+      "program": "/Programs/scandisk",
+      "icon": "tango-scandisk",
+      "arguments": ""
+    },
+    {
+      "path": "/WINDOWS/DEFRAG.EXE",
+      "program": "/Programs/files",
+      "icon": "tango-defragmenter",
+      "arguments": "--disk-tool=defrag"
+    },
+    {
+      "path": "/WINDOWS/TELNET.EXE",
+      "program": "/Programs/telnet",
+      "icon": "tango-telnet",
+      "arguments": ""
+    },
+    {
+      "path": "/WINDOWS/CLIPBRD.EXE",
+      "program": "/Programs/clipbrd",
+      "icon": "tango-clipboard-viewer",
+      "arguments": ""
+    },
+    {
+      "path": "/WINDOWS/SYSMON.EXE",
+      "program": "/Programs/sysmon",
+      "icon": "tango-system-monitor",
+      "arguments": ""
+    },
+    {
+      "path": "/WINDOWS/RSRCMTR.EXE",
+      "program": "/Programs/resmeter",
+      "icon": "tango-resource-meter",
+      "arguments": ""
+    },
+    {
+      "path": "/WINDOWS/WELCOME.EXE",
+      "program": "/Programs/welcome",
+      "icon": "start-here",
+      "arguments": ""
+    },
+    {
+      "path": "/WINDOWS/EXPLORER.EXE",
+      "program": "/Programs/files",
+      "icon": "system-file-manager",
+      "arguments": ""
+    },
+    {
+      "path": "/WINDOWS/SYSTEM/MSCONFIG.EXE",
+      "program": "/Programs/msconfig",
+      "icon": "tango-system-configuration",
+      "arguments": ""
+    },
+    {
+      "path": "/Program Files/Accessories/WORDPAD.EXE",
+      "program": "/Programs/wordpad",
+      "icon": "tango-wordpad",
+      "arguments": ""
+    },
+    {
+      "path": "/Program Files/Accessories/MSPAINT.EXE",
+      "program": "/Programs/paint",
+      "icon": "applications-graphics",
+      "arguments": ""
+    }
+  ],
+  "unavailable": {
+    "DRWATSON.EXE": "No native application fault debugger; hardware/log viewers are not equivalents."
+  }
+}

@@ -93,6 +93,7 @@ class KernelCoreTests(unittest.TestCase):
         self.assertIn('PASS fx-instacc round 6 CreateProcess lpApplicationName',result.stdout)
         # fx-instacc round 9: lpApplicationName through the syscall validator (acc-installer-restart 76379d87).
         self.assertIn('PASS fx-instacc round 9 RunOnce hand-off',result.stdout)
+        self.assertIn('PASS fx-stockapps WRITE child',result.stdout)
         self.assertIn('PASS fx-scperf queue status LEASE_COVER follows the lease route',result.stdout)   # round 3
         # fx-peimage: demand-paged image sections for PE views past the 32 MiB snapshot bound.
         for line in ('PASS fx-peimage paged EXE', 'PASS fx-peimage memory ceiling', 'PASS fx-peimage pressure',

@@ -1678,6 +1678,15 @@ static void test_roundtrip_options(void)
 int main(int argc, char **argv)
 {
     setvbuf(stdout,NULL,_IONBF,0);
+    if (argc==2 && !strcmp(argv[1],"--stockapps-readme")) {
+        /* Authored RTF at the argv path produced by the WRITE.EXE launcher
+         * and the kernel native_arguments test; no original game bytes. */
+        const char *path="/Team17/Worms Armageddon/readme.rtf";
+        reset();add_file(path,SAMPLE_RTF,strlen(SAMPLE_RTF));
+        assert(!wp_open_path(&app,path) && app.named && app.format==WP_FMT_RTF && !strcmp(app.path,path));
+        assert(!ui.dialog.kind && has_text("Title\nBody with red text and caf\xc3\xa9."));
+        wp_detach(&app);puts("PASS stockapps WordPad opens the Worms-style RTF argv path");return 0;
+    }
     if (argc==3) { assert(!strcmp(argv[2],"emf-small") || !strcmp(argv[2],"emf-large"));
         test_emf_paste_size(!strcmp(argv[2],"emf-large"));return 0; }
     if (argc > 1) dump_prefix = argv[1];

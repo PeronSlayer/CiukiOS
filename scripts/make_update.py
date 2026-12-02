@@ -71,6 +71,8 @@ from pathlib import Path
 from functools import lru_cache
 
 ROOT = Path(__file__).resolve().parent.parent
+STOCK_PROGRAM_PATHS = tuple(row["path"].casefold() for row in
+                            json.loads((ROOT / "config/stockapps.json").read_text())["programs"])
 DEFAULT_KEY = ROOT / "legacy/local/update-key/update-private.pem"
 PUBLIC_PEM = ROOT / "config/update-public-key.pem"
 PUBLIC_HEADER = ROOT / "src/kernel/include/ciuki/update_key.h"
@@ -83,7 +85,7 @@ INCLUDE = ("/programs/", "/system/vmm.elf", "/system/modules/", "/system/fonts/"
            "/windows/dialer.exe", "/system/services/", "/windows/command/", "/system/locale/", "/system/dos/bases/",
            "/system/areatest/", "/system/win16/", "/windows/hh.exe", "/windows/winhlp32.exe", "/windows/wscript.exe",
            "/windows/twain_32.dll", "/system/dos4gw.exe", "/system/licenses/",   # 2026-11-19: system payloads updates never refreshed (area self-test manifest missing on the trial machine)
-           "/system/soundfonts/fluidr3_ciuki.sf2")
+           "/system/soundfonts/fluidr3_ciuki.sf2") + STOCK_PROGRAM_PATHS
 UPDATE_ONLY = ("/system/dos/", "/system/web/", "/system/build.txt", "/system/sfc.lst")
 UPDATE_INCLUDE = INCLUDE + UPDATE_ONLY
 IDENTITY_LAST = ("/system/build.txt", "/system/sfc.lst")   # the identity switches last

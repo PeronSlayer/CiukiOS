@@ -238,6 +238,9 @@ def build(out=None):
     from scripts.win32 import cd_media
     for image in cd_media.build(fixture_source,out):
         hashes[image.name]=hashlib.sha256(image.read_bytes()).hexdigest()
+    from scripts.win32 import stockapps
+    for image in stockapps.build(fixture_source,out):
+        hashes[image.name]=hashlib.sha256(image.read_bytes()).hexdigest()
     # fx-tapi: Phone Dialer, the Telephony/Modems helper and the TAPI client.
     for image in telephony.build_programs(fixture_source,out):
         hashes[image.name]=hashlib.sha256(image.read_bytes()).hexdigest()
