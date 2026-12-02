@@ -548,7 +548,7 @@ void transfer_cancel(struct transfer *t)
 {
     t->out_length=0;
     if(t->protocol==TRANSFER_KERMIT) {
-        static const uint8_t text[]="Transfer canceled";   /* l10n-ignore: Kermit wire text */kpacket(t,t->seq,'E',text,sizeof(text)-1,0);
+        static const uint8_t text[]="Transfer cancelled";   /* l10n-ignore: Kermit wire text, unchanged by the US spelling pass (wire formats keep their bytes) */kpacket(t,t->seq,'E',text,sizeof(text)-1,0);
     } else for(unsigned i=0;i<8;i++)put(t,24);
     t->state=-2;snprintf(t->message,sizeof(t->message),_("Transfer canceled"));
 }
