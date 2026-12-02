@@ -140,8 +140,8 @@ G6_FRAMES = {'fx-areafix-life2-program-page.xrgb': 'a88f66c2d36f7ff188fe727e8283
  'g6-counting.xrgb': '057f35ef69245f74a648b0a0041779efff79a0e1d420a9a77477bb5e05fd3aea',
  'g6-dos-screen.xrgb': 'b3dee751b0db80ccb9bf75a3721caa907b77f0b56f663ae69e9d60f75d1007a4',
  'g6-drive.xrgb': '7dfd023b885d19ec185e4567e2b58c2706a86370c9d01d6faa33443144ecfb0f',
- 'g6-file.xrgb': 'fe47ea623f6b7108ed29e4ff12f06ed82c605f3ee248173d945aba7ccc2b0bec',
- 'g6-folder.xrgb': 'd676fd14fceebbe05afde85b6eb190becc431e568d8f62c9fb51e5634c39afe4',
+ 'g6-file.xrgb': '3f42aac5f794f5cb6737eb6b18861c3c059068cd3a3e3edb59e995dd5a13f0b2',  # fx-u13uismall: reviewed FAT Accessed date only
+ 'g6-folder.xrgb': 'e5a9bc8bc0391df0907b5731e83f5902ad6eaf9de469ff0a213d651f937db7a2',  # fx-u13uismall: reviewed FAT Accessed date only
  'g6-script.xrgb': '3a02b94c49f77b96a8eb9d05e39b94e77147ee2432140f6d09122cf9b81ce61a',
  'g6-sharing.xrgb': '48e9041b8a429eb5e251a3b5ae9f25fbdd2bd75bd7ab7108754ebbfb51d2b9b8',
  'g6-tools.xrgb': '2ec9ac4e7ebb6e3d2d597c97e0a242fd0c4dd7813402637fe0520dd8c2d62f23',

@@ -242,7 +242,7 @@ static void census(void)
 {
     static const char *const verdict[]=AT_MENU_ROW_NAMES;
     static struct at_menu_census k; static int kinds[64];
-    unsigned nk=1; kinds[0]=0;
+    unsigned nk=1,clear_recent=0; kinds[0]=0;
     at_menu_census_init(&k);
     for (unsigned q=0;q<nk;q++) {
         char row[DESK_AT_PAYLOAD_MAX+1];
@@ -250,6 +250,12 @@ static void census(void)
         assert(count>=0);
         for (int i=0;i<count;i++) {
             assert(desk_shell_areatest_menu(&d,kinds[q],(unsigned)i,row,sizeof(row))==count);
+            const char *icon=strchr(row,'\t'),*action=icon ? strchr(icon+1,'\t') : NULL;
+            if(kinds[q]==SH_MENU_DOCUMENTS && action && strtoul(action+1,NULL,10)==SH_ACT_CLEAR_RECENT) {
+                assert(strstr(row,"\tedit-clear\t"));
+                assert(!strstr(row,"\t00000000\t"));
+                clear_recent++;
+            }
             char shown[sizeof(row)]; snprintf(shown,sizeof(shown),"%s",row);
             int submenu=0,other=-1,v=at_menu_census_row(&k,kinds[q],row,&submenu,&other);
             assert(v!=AT_MENU_ROW_BAD);
@@ -261,6 +267,7 @@ static void census(void)
             printf("CENSUS\t%d\t%s\t%s\t%s\n",kinds[q],verdict[v],shown,other>=0 ? k.items[other].label : "");
         }
     }
+    assert(clear_recent==1);
     printf("CENSUS_SUMMARY menus=%u entries=%u distinct=%u duplicates=%u missing=%u generic=%u\n",nk,k.entries,k.count,k.duplicates,k.missing,k.generic);
 }
 

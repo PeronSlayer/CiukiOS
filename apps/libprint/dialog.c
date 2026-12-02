@@ -281,6 +281,9 @@ static void page_changed(struct du_ui *u,const struct du_event *event,void *arg)
     struct cp_ui *p=arg;
     if(properties_open(p) && event->id==-32002){property_visible(u);return;}
     unsigned paper=properties_open(p)?PG_PAPER:PG_SIZE;
+    if(properties_open(p) && (event->type==DU_EV_CHANGE || event->type==DU_EV_SELECT) &&
+       (event->id==-32000-(int)paper || event->id==-32000-(int)PG_WIDTH || event->id==-32000-(int)PG_HEIGHT))
+        p->prop_paper_explicit=1;
     if(event->id==-32000-(int)paper && (event->type==DU_EV_CHANGE || event->type==DU_EV_SELECT)){
         int selected=u->dialog.items[paper].value;static const unsigned sizes[][2]={{612,792},{612,1008},{595,842}};
         if(selected>=0 && selected<3){
@@ -340,6 +343,7 @@ static int print_accept(struct du_ui *u,int button,void *arg)
             if(d->items[PG_DRIVER].value==CP_PCL && !pcl_paper_ok(page.width,page.height))goto invalid;
             snprintf(printer->name,sizeof(printer->name),"%s",name);snprintf(printer->port,sizeof(printer->port),"%s",port);
             printer->driver=(unsigned)d->items[PG_DRIVER].value;printer->page=page;
+            if(p->prop_paper_explicit)printer->present&=~CP_PAPER_AUTO;
             snprintf(p->prop_comment,sizeof(p->prop_comment),"%s",comment);p->prop_source=(unsigned)source;
         }else{p->source_explicit=1;p->paper_source=(unsigned)source;}
     }else{
@@ -369,6 +373,7 @@ invalid:
 }
 static void page_dialog(struct cp_ui *p,struct du_ui *u,int properties,int id)
 {
+    if(properties)p->prop_paper_explicit=0;
     box(u,id,properties?_("Printer Properties"):_("Page Setup"),properties?376:340);
     /* The tab strip of Printer Properties takes the top of the dialog: the paper controls start 40 below. */
     int oy=properties?40:0;

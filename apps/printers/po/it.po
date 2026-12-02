@@ -293,10 +293,6 @@ msgid "Shortcut"
 msgstr "Collegamento"
 
 #: apps/printers/main.c
-msgid "Job"
-msgstr "N."
-
-#: apps/printers/main.c
 msgid "Document Name"
 msgstr "Nome documento"
 
@@ -317,8 +313,12 @@ msgid "Size"
 msgstr "Dimensione"
 
 #: apps/printers/main.c
-msgid "Submitted (UTC)"
-msgstr "Inviato (UTC)"
+msgid "Submitted"
+msgstr "Inviato"
+
+#: apps/printers/main.c
+msgid "Port"
+msgstr "Porta"
 
 #: apps/printers/main.c
 msgid "Pause Job"

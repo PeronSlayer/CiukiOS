@@ -48,7 +48,7 @@ const char *w32_host_environment(const char *name) {
   return isolated_environment && !strcmp(name,"CIUKI_AREATEST_PRINT_ROOT") ? "/Documents/SelfTest/AreaTest/Print":NULL;
 }
 static DWORD last_error;
-static unsigned short_write,spool_rings;
+static unsigned short_write,spool_rings,deny_config;
 static unsigned print_prompt_calls,print_prompt_accept;
 static HDC print_prompt_dc;
 static void *prompt_gdi_thread(void *unused) {
@@ -120,6 +120,11 @@ static intptr_t property_dialog(void *instance,const void *bytes,uintptr_t paren
  * flat key table per section ([Devices], [PrinterPorts], [windows]). */
 static struct { char section[16], key[64], value[300]; } profile[16];
 static unsigned profile_writes;
+static unsigned regional_paper_size=1;
+static int W32API paper_locale(DWORD locale,DWORD type,char *out,int size) {
+  assert(locale==0x400 && type==0x100a);
+  int n=snprintf(out,(size_t)size,"%u",regional_paper_size);return n+1;
+}
 static DWORD W32API profile_get(const char *section, const char *key, const char *def, char *out, DWORD n) {
   DWORD at = 0;
   for (unsigned i = 0; i < 16; i++) {
@@ -156,7 +161,8 @@ void *W32API LoadLibraryA(const char *name){
 }
 void *W32API GetProcAddress(void *module,const char *name){
   if (module==(void *)3) return !strcmp(name,"GetProfileStringA") ? (void *)profile_get
-                               : !strcmp(name,"WriteProfileStringA") ? (void *)profile_put : 0;
+                               : !strcmp(name,"WriteProfileStringA") ? (void *)profile_put
+                               : !strcmp(name,"GetLocaleInfoA") ? (void *)paper_locale : 0;
   if (module==(void *)1 && !strcmp(name,"GetSaveFileNameA")) return (void *)print_save;
   if (module==(void *)1 && !strcmp(name,"CommDlgExtendedError")) return (void *)print_dialog_error;
   if (module!=(void *)2) return 0;
@@ -249,6 +255,7 @@ BOOL W32API RemoveDirectoryA(const char *p) {
   return host_path(path, p) && rmdir(path) == 0;
 }
 BOOL W32API CreateDirectoryA(const char *p, void *sa) {
+  if(deny_config && strstr(p,"/config.lock")){SetLastError(5);return 0;}
   char path[1024];
   (void)sa;
   if (host_path(path, p) && !mkdir(path, 0700))
@@ -451,9 +458,18 @@ static void win32_network_printing(struct cp_config *config){
   info.pDriverName="CiukiOS native";info.pPrintProcessor="LPR";assert(!AddPrinterA(0,2,&info) && last_error==1798);
   info.pPrintProcessor="WinPrint";info.pPortName="relative/port";assert(!AddPrinterA(0,2,&info) && last_error==87);
   info.pPortName="\\\\server\\laser";
+  regional_paper_size=9;
   void *h=AddPrinterA(0,2,&info);assert(h);
   PRINTER_INFO_2A *got=0;assert(!GetPrinterA(h,2,0,0,&needed) && last_error==122);
   got=malloc(needed);assert(GetPrinterA(h,2,got,needed,&needed) && !strcmp(got->pPrinterName,"Office Laser") && !strcmp(got->pPortName,"\\\\server\\laser"));
+  assert(w32_u16((uint8_t *)got->pDevMode+46)==9);
+  regional_paper_size=1;
+  assert(GetPrinterA(h,2,got,needed,&needed) && w32_u16((uint8_t *)got->pDevMode+46)==1);
+  /* Selecting the displayed Letter explicitly pins it across locale changes. */
+  assert(SetPrinterA(h,2,got,0));regional_paper_size=9;
+  assert(GetPrinterA(h,2,got,needed,&needed) && w32_u16((uint8_t *)got->pDevMode+46)==1);
+  regional_paper_size=1;
+  puts("PASS Win32 paper: automatic Italian A4 and US Letter, explicit Letter retained after locale change");
   free(got);assert(ClosePrinter(h));
   assert(!AddPrinterA(0,2,&info) && last_error==1802);
   struct cp_config saved;assert(!cp_config_load(root,&saved));
@@ -507,6 +523,36 @@ int main(int argc, char **argv) {
     char p[1024];snprintf(p,sizeof(p),"%s/printers",root);assert(!unlink(p) && !rmdir(root));
     test_reset();return 0;
   }
+  /* Legacy printers predate paper provenance. Exercise Win32 as the first
+   * reader so native loading cannot hide a missing Win32 migration. */
+  regional_paper_size=9;
+  c.printers[1].page.height=1008;c.printers[2].page.width=595;c.printers[2].page.height=842;
+  store_config(&c);
+  void *legacy_handle=0;deny_config=1;
+  assert(OpenPrinterA("PostScript",&legacy_handle,0) && ClosePrinter(legacy_handle));
+  deny_config=0;legacy_handle=0;
+  assert(OpenPrinterA("PostScript",&legacy_handle,0));
+  DWORD legacy_bytes=0;assert(!GetPrinterA(legacy_handle,2,0,0,&legacy_bytes) && last_error==122);
+  PRINTER_INFO_2A *legacy_info=malloc(legacy_bytes);assert(legacy_info);
+  assert(GetPrinterA(legacy_handle,2,legacy_info,legacy_bytes,&legacy_bytes));
+  assert(w32_u16((uint8_t *)legacy_info->pDevMode+46)==9);
+  char legacy_path[1024];snprintf(legacy_path,sizeof(legacy_path),"%s/printers",root);
+  struct cp_config migrated;FILE *legacy_file=fopen(legacy_path,"rb");assert(legacy_file);
+  assert(fread(&migrated,sizeof(migrated),1,legacy_file)==1 && !fclose(legacy_file));
+  assert(migrated.printers[0].page.width==595 && migrated.printers[0].present==(CP_PRESENT|CP_PAPER_AUTO|CP_PAPER_KNOWN));
+  assert(migrated.printers[1].page.height==1008 && migrated.printers[1].present==(CP_PRESENT|CP_PAPER_KNOWN));
+  assert(migrated.printers[2].page.width==595 && migrated.printers[2].present==(CP_PRESENT|CP_PAPER_KNOWN));
+  /* Choose Letter explicitly after migration, then reload in Italian. */
+  w32_put32((uint8_t *)legacy_info->pDevMode+40,w32_u32((uint8_t *)legacy_info->pDevMode+40)&~12u);
+  w32_put16((uint8_t *)legacy_info->pDevMode+46,1);
+  assert(SetPrinterA(legacy_handle,2,legacy_info,0));
+  assert(GetPrinterA(legacy_handle,2,legacy_info,legacy_bytes,&legacy_bytes));
+  assert(w32_u16((uint8_t *)legacy_info->pDevMode+46)==1);
+  assert(ClosePrinter(legacy_handle));free(legacy_info);
+  puts("PASS Win32 legacy paper: first-reader migration persisted, Italian A4, explicit Legal/A4 retained, later explicit Letter never remigrated");
+  regional_paper_size=1;
+  for(unsigned i=0;i<3;i++){c.printers[i].present=CP_PRESENT|CP_PAPER_KNOWN;c.printers[i].page.width=612;c.printers[i].page.height=792;}
+  store_config(&c);
   DWORD needed = 0, returned = 9;
   assert(!EnumPrintersA(PRINTER_ENUM_LOCAL, 0, 2, 0, 0, &needed, &returned));
   assert(last_error == 122 && returned == 0 &&
@@ -958,6 +1004,11 @@ int main(int argc, char **argv) {
   cp_page_default(&isolated_config.printers[0].page);strcpy(isolated_config.printers[0].name,"Area PS");
   assert(strlen(private_output)<sizeof(isolated_config.printers[0].port));strcpy(isolated_config.printers[0].port,private_output);
   assert(!cp_config_save(isolated_root,&isolated_config));
+  /* An old private fixture may resolve paper, but never migrate the machine
+   * spool or synchronize WIN.INI. */
+  char private_config_path[700];snprintf(private_config_path,sizeof(private_config_path),"%s/printers",isolated_root);
+  FILE *private_config_file=fopen(private_config_path,"wb");assert(private_config_file);
+  assert(fwrite(&isolated_config,sizeof(isolated_config),1,private_config_file)==1 && !fclose(private_config_file));
   unsigned writes_before=profile_writes,rings_before=spool_rings;isolated_environment=1;
   DWORD bytes_needed=0,private_count=0;
   EnumPrintersA(2,0,4,NULL,0,&bytes_needed,&private_count);assert(bytes_needed);

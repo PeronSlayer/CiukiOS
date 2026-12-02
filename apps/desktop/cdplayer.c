@@ -168,9 +168,8 @@ static void device_poll(HWND h,int query)
             if (io.operation==IO_PLAY || io.operation==IO_COMMAND) error(h,io.error);
             else SetWindowTextA(display,W32_TEXT("CD drive unavailable","Unit\xe0 CD non disponibile"));
         } else if (io.operation==IO_POSITION && !io.media_changed) {
-            char text[160]; char *s=cdp_track(cdp_text(text,W32_TEXT("Track ","Traccia ")),cd.track);
-            s=cdp_text(s,"    "); s=cdp_text(s,io.position); s=cdp_text(s," / ");
-            cdp_text(s,cd.length[cd.track]); SetWindowTextA(display,text);
+            char text[160]; cdp_display(text,cd.track,io.position);
+            SetWindowTextA(display,text);
         } else SetWindowTextA(display,cd.track ? W32_TEXT("Audio CD","CD audio") : W32_TEXT("No audio tracks","Nessuna traccia audio"));
         if (!io.error && io.operation==IO_OPEN && cd.track) { play(h); return; }
     }

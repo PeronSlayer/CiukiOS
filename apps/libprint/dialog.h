@@ -41,6 +41,7 @@ struct cp_ui {
     struct cp_ext *ext;                 /* the printers' comments and default sources, read with the config */
     struct cp_page setup_page; unsigned setup_printer;   /* Page Setup's own page and printer while its Printer button shows Properties */
     char prop_comment[CP_COMMENT]; unsigned prop_source;   /* Printer Properties result, stored in the extension record */
+    int prop_paper_explicit;
 };
 void cp_ui_setup(struct cp_ui *, struct du_ui *);
 /* Printer defaults, General/Details/Paper fields; result is 1 on OK.

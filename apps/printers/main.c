@@ -18,6 +18,7 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <time.h>
 #include "l10n.h"
 
 enum { LIST=1,JOBS,ADD,DEFAULT,PRINTER_PAUSE,PURGE,PAUSE,RESUME,CANCEL,STATUS,NAME,PORT,DRIVER,FINISH,BACK,INTRO,OFFLINE,NAME_LABEL,PORT_LABEL,PROPERTIES,SAVE_PROPERTIES,RESTART,REFRESH,ABOUT,PRINT_DROP,SHORTCUT,
@@ -287,6 +288,24 @@ static void schedule(struct printers *a,int command)
     if(e || command)du_invalidate_widget(&a->ui,STATUS);
     controls_sync(a);
 }
+/* Submitted stays UTC on disk and in Win32 JOB_INFO. Convert at display
+ * time so both historical DST and a later time-zone change are respected. */
+static void submitted_text(char out[32],const uint16_t t[8])
+{
+    static const unsigned before[]={0,31,59,90,120,151,181,212,243,273,304,334};
+    out[0]=0;
+    unsigned y=t[0],m=t[1],d=t[3];
+    if(y<1970 || y>9999 || m<1 || m>12 || d<1 || d>31 || t[4]>23 || t[5]>59 || t[6]>59)return;
+    int leap=y%4==0 && (y%100!=0 || y%400==0);
+    unsigned days_in=m==2 ? 28u+(unsigned)leap : m==4 || m==6 || m==9 || m==11 ? 30u : 31u;
+    if(d>days_in)return;
+    int64_t prev=y-1;
+    int64_t days=(int64_t)(y-1970)*365+(prev/4-prev/100+prev/400)-(1969/4-1969/100+1969/400);
+    days+=before[m-1]+(m>2 ? leap : 0)+d-1;
+    int64_t seconds=days*86400+t[4]*3600+t[5]*60+t[6];
+    time_t stamp=(time_t)seconds;struct tm local;
+    if((int64_t)stamp==seconds && localtime_r(&stamp,&local) && !strftime(out,32,"%x %X",&local))out[0]=0;
+}
 static void refresh(struct printers *a)
 {
     a->printers=0;
@@ -307,7 +326,7 @@ static void refresh(struct printers *a)
     for(unsigned i=0;i<a->count;i++)if(a->jobs[i].printer==a->selected){
         snprintf(a->job_labels[n],sizeof(a->job_labels[n]),"%u",a->jobs[i].id);
         snprintf(a->states[n],sizeof(a->states[n]),"%s",cp_state_name(a->jobs[i].state));
-        a->job_items[n].text[0]=a->job_labels[n];a->job_items[n].text[1]=a->jobs[i].title;a->job_items[n].text[2]=a->states[n];n++;
+        a->job_items[n].text[0]=a->jobs[i].title;a->job_items[n].text[1]=a->states[n];n++;
         struct cp_details *details=&a->details[i];
         if(details->pages)snprintf(a->pages[n-1],sizeof(a->pages[n-1]),"%u",details->pages);
         else snprintf(a->pages[n-1],sizeof(a->pages[n-1]),"%s","?");
@@ -318,11 +337,10 @@ static void refresh(struct printers *a)
             char sent[20]; ciuki_format_size_as(sent,sizeof(sent),a->jobs[i].offset,_("%llu bytes"));
             snprintf(a->sizes[n-1],sizeof(a->sizes[n-1]),"%s/%s",sent,total);
         } else snprintf(a->sizes[n-1],sizeof(a->sizes[n-1]),"%s",total);
-        const uint16_t *t=details->submitted;
-        if(t[0])snprintf(a->submitted[n-1],sizeof(a->submitted[n-1]),"%04u-%02u-%02u %02u:%02u",t[0],t[1],t[3],t[4],t[5]);
-        else a->submitted[n-1][0]=0;
-        a->job_items[n-1].text[3]=details->user;a->job_items[n-1].text[4]=a->pages[n-1];
-        a->job_items[n-1].text[5]=a->sizes[n-1];a->job_items[n-1].text[6]=a->submitted[n-1];
+        submitted_text(a->submitted[n-1],details->submitted);
+        a->job_items[n-1].text[2]=details->user;a->job_items[n-1].text[3]=a->pages[n-1];
+        a->job_items[n-1].text[4]=a->sizes[n-1];a->job_items[n-1].text[5]=a->submitted[n-1];
+        a->job_items[n-1].text[6]=a->config.printers[a->selected].port;
     }
     w=du_get(&a->ui,JOBS);w->items=a->job_items;w->count=n;if(w->active>=n)w->active=0;
     du_set_text(du_get(&a->ui,STATUS),a->error?ciuki_strerror(a->error):_("Print jobs continue in the background. Offline jobs retry automatically."));
@@ -570,8 +588,8 @@ static void setup(struct printers *a)
     du_add(u,DU_BUTTON,PURGE,(struct du_rect){436,120,100,26},_("Purge Queue"));
     du_add(u,DU_BUTTON,SHORTCUT,(struct du_rect){544,120,104,26},_("Shortcut"));
     w=du_add(u,DU_LISTVIEW,JOBS,(struct du_rect){12,158,636,174},"");w->view=DU_DETAILS;w->column_count=7;
-    const char *headings[]={_("Job"),_("Document Name"),_("Status"),_("Owner"),_("Pages"),_("Size"),_("Submitted (UTC)")};
-    unsigned widths[]={32,146,112,72,44,62,144};
+    const char *headings[]={_("Document Name"),_("Status"),_("Owner"),_("Pages"),_("Size"),_("Submitted"),_("Port")};
+    unsigned widths[]={146,112,72,44,62,144,100};
     for(unsigned i=0;i<7;i++) {
         unsigned need=(unsigned)du_text_width(headings[i])+18;
         w->columns[i]=(struct du_column){headings[i],widths[i]>need ? widths[i] : need,0};
@@ -608,6 +626,7 @@ static void setup(struct printers *a)
 }
 int main(int argc,char **argv)
 {
+    (void)setlocale(LC_TIME, "");
     struct printers *a=calloc(1,sizeof(*a));if(!a)return 1;
     int channel=3;
     for(int i=1;i<argc;i++){
