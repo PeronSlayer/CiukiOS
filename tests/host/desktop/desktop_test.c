@@ -1014,9 +1014,11 @@ static void test_media_shell(void)
     int prompt=desk_internal_open(&d,DESK_INTERNAL_AUTOPLAY); assert(prompt>=0);
     d.sh.autoplay.open=1;
     struct desk_box content=desk_content(&d.clients[prompt]);
-    for (int action=AP_MUSIC;action<=AP_RUN;action++) {
-        assert(!desk_autoplay_enabled(&d,action));
-        desk_internal_click(&d,prompt,content.x+30,content.y+58+action*24+5);
+    for (int action=AP_MUSIC;action<=AP_RUN;action++) assert(!desk_autoplay_enabled(&d,action));
+    /* upd13c: unavailable actions are not listed (rows are compacted, Folder
+     * then Take no action); a click on the empty rows below changes nothing. */
+    for (int row=2;row<=AP_RUN;row++) {
+        desk_internal_click(&d,prompt,content.x+30,content.y+58+row*24+5);
         assert(d.sh.autoplay.selected==AP_FOLDER);
     }
     assert(desk_autoplay_enabled(&d,AP_NOTHING));
