@@ -64,8 +64,17 @@ static int serial(unsigned drive, uint32_t *out)
     if (!e) *out = r.serial;
     return e;
 }
+static int image(uint32_t op,struct ciuki_media_image *r)
+{
+    if (op==MEDIA_SAFE_REMOVE) {
+        struct ciuki_media_remove remove={CIUKI_MEDIA_VERSION,sizeof(remove),r->drive,r->generation};
+        return media(op,&remove,sizeof(remove));
+    }
+    return media(op,r,sizeof(*r));
+}
 const struct term_disk_ops term_disk_native_ops = {
     .collect = collect, .execute = execute, .resize = resize, .resize_status = pt_resize_status,
     .administrator = -1, .is_administrator = administrator, .scandisk = scandisk, .defrag = defrag,
     .generation = generation, .space = space, .serial = serial,
+    .image = image,
 };

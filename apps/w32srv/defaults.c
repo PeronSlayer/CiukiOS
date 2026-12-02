@@ -79,6 +79,14 @@ static const struct { const char *key, *name, *value; } zip_defaults[] = {
     {"CompressedFolder\\shell", "", "open"},
     {"CompressedFolder\\shell\\open\\command", "", "\"/Programs/files\" \"zip:%1|\""}};
 COMPONENT_INSTALL(zip_install,"Software\\CiukiOS\\Components\\CompressedFolder",zip_defaults,1)
+static const struct { const char *key, *name, *value; } iso_defaults[] = {
+    {".iso", "", "CiukiOS.IsoFile"},
+    {"CiukiOS.IsoFile", "", "Disc Image File"},
+    {"CiukiOS.IsoFile\\shell", "", "mount"},
+    {"CiukiOS.IsoFile\\shell\\mount", "", "&Mount"},
+    {"CiukiOS.IsoFile\\shell\\mount\\command", "", "\"/Programs/files\" \"--mount=%1\""},
+    {"CiukiOS.IsoFile\\shell\\open\\command", "", "\"/Programs/files\" \"--mount=%1\""}};
+COMPONENT_INSTALL(iso_install,"Software\\CiukiOS\\Components\\IsoMount",iso_defaults,1)
 /* fx-explorerperf round 5: File > New > Compressed (zipped) Folder, as Windows XP's New menu offers it. Microsoft's
  * "Extending the New Submenu" (Platform SDK): a ShellNew subkey under the file extension key; its REG_BINARY Data
  * value is the new file's content ("Creates a file containing specified data"). The content is an empty archive: one
@@ -344,7 +352,7 @@ int wr_defaults(struct wr_server *s,unsigned width,unsigned height,unsigned bpp)
     for(unsigned i=0;i<sizeof(classes)/sizeof(*classes);i++){
         char path[512];snprintf(path,sizeof(path),"Software\\Classes\\%s",classes[i][0]);if(!string(s,ensure(s,0,path),"",classes[i][1],0))return 0;
     }
-    if(!zip_install(s)||!zip_shellnew_install(s)||!wsh_install(s)||!ole_install(s)||!shell_install(s)||!wab_install(s)||!help_install(s)||!regfile_install(s)||!ie_install(s)||!facts_install(s)||!msi_install(s)||!crypto_install(s))return 0;
+    if(!iso_install(s)||!zip_install(s)||!zip_shellnew_install(s)||!wsh_install(s)||!ole_install(s)||!shell_install(s)||!wab_install(s)||!help_install(s)||!regfile_install(s)||!ie_install(s)||!facts_install(s)||!msi_install(s)||!crypto_install(s))return 0;
     static const char *const both_classes[]={
         "Software\\Classes\\CLSID\\{D7B70EE0-4340-11CF-B063-0020AFC2CD35}\\InprocServer32",
         "Software\\Classes\\CLSID\\{3C305196-50DB-11D3-9CFE-00C04FD930C5}\\InprocServer32",

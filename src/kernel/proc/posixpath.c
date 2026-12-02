@@ -1028,6 +1028,7 @@ const char px_kernel_actor;
  * remain kernel work, as before. The kernel always links security.c, so a
  * process without a retained subject is denied (K4), never SYSTEM. */
 #pragma weak security_subject_live
+extern bool optical_image_visible(struct vfs *, unsigned, const struct security_subject *) __attribute__((weak));
 #pragma weak security_subject_credential
 #pragma weak security_subject_get
 #pragma weak security_process_live
@@ -1070,6 +1071,7 @@ int px_policy_check_locked(struct px_node *n,const struct security_subject *subj
     if(!security_subject_live(subject)) return -EACCES;
     const struct ciuki_credential *c=security_subject_credential(subject);
     if(!c || c->group_count>CIUKI_SECURITY_GROUP_MAX) return -EACCES;
+    if(optical_image_visible && !optical_image_visible(n->space->vfs,n->drive,subject)) return -EACCES;
     if(px_device_node(n)) return 0;
     struct px_node *volume=(!n->volume && !n->ro)?n->space->root:n;
     if(!volume || volume->drive>=26) return -EACCES;
@@ -2139,7 +2141,7 @@ int px_share_locked(struct px_node *n, uint32_t access, uint32_t deny)
         struct vfs_description *d = &n->space->vfs->descriptions[i];
         if (d->refs && (n->ro ? d->node->ro==n->ro && d->node->ro_id==n->ro_id && d->node->generation==n->generation :
             d->node->volume == n->volume && (n->linked ? entry_same(&d->node->entry, &n->entry) : d->node == n->legacy)) &&
-            ((d->deny & access) || (deny & d->access))) return -EACCES;
+            ((d->deny & access) || (deny & d->access) || (d->image_mount && (access&4u)))) return -EACCES;
     }
     return 0;
 }
@@ -3281,7 +3283,8 @@ int px_getdents_locked(struct file_description *d, struct ciuki_dirent *out)
     } else if (dir == dir->space->mnt) {
         /* cursor: next drive index + 1 (fx-17b: A:/B: first, never C:). */
         unsigned drive = cursor ? cursor - 1 : 0;
-        while (drive < 26 && (drive == 2 || !vfs_drive_present(dir->space->vfs,drive))) drive++;
+        while (drive < 26 && (drive == 2 || !vfs_drive_present(dir->space->vfs,drive) ||
+            (optical_image_visible && !optical_image_visible(dir->space->vfs,drive,px_process_subject(proc_current()))))) drive++;
         if (drive >= 26) return 0;
         n = mount_root(dir->space, drive); if (!n) return -ENOMEM;
         cursor = drive + 2;

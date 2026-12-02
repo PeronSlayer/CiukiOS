@@ -892,6 +892,26 @@ msgid "Cannot read the file:"
 msgstr "Impossibile leggere il file:"
 
 #: apps/files/app.c
+msgid "Mount disc image"
+msgstr "Monta immagine disco"
+
+#: apps/files/app.c
+msgid "The file is not a supported ISO 9660 disc image."
+msgstr "Il file non è un’immagine disco ISO 9660 supportata."
+
+#: apps/files/app.c
+msgid "The image or drive is in use. Close its files and try again."
+msgstr "L’immagine o l’unità è in uso. Chiudere i file aperti e riprovare."
+
+#: apps/files/app.c
+msgid "No drive letter or image slot is available."
+msgstr "Non è disponibile una lettera di unità o uno slot per immagini."
+
+#: apps/files/app.c
+msgid "Cannot mount the disc image:"
+msgstr "Impossibile montare l’immagine disco:"
+
+#: apps/files/app.c
 msgid "Cannot search this location:"
 msgstr "Impossibile eseguire la ricerca in questo percorso:"
 
@@ -1545,6 +1565,11 @@ msgstr "&Unisci"
 msgctxt "files popup item"
 msgid "&Open"
 msgstr "&Apri"
+
+#: apps/files/app.c
+msgctxt "files popup item"
+msgid "Mount"
+msgstr "Monta"
 
 #: apps/files/app.c
 msgid "Install SoundFont"

@@ -425,6 +425,7 @@ struct files_app {
     char ntfs_notice[DU_DIALOG_TEXT];
     int ntfs_notified;
     int (*media_remove)(unsigned drive, uint32_t generation);
+    int (*media_mount)(const char *path, unsigned *drive);
     int (*media_blockers)(unsigned drive, uint32_t generation, struct ciuki_media_blockers *);
     /* fx-ejectui: the Eject/Safely Remove request in flight on its own
      * thread (app.c removal_start); NULL when none. The window keeps
@@ -605,6 +606,7 @@ void files_desktop_icons_changed(struct files_app *);
 void files_window_title(const struct files_app *, char *, size_t);
 int files_display_path(const struct files_app *, char *, const char *);
 int files_navigate(struct files_app *, const char *);
+int files_mount_image(struct files_app *, const char *);
 void files_size_text(char *out, size_t n, uint64_t bytes);
 int files_maintenance_open(struct files_app *, unsigned drive, int convert);
 #endif
