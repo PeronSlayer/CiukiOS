@@ -701,9 +701,6 @@ typedef uint64_t ciuki_sigset_t;
 #define CIUKI_PATH_MAX 1040
 #define CIUKI_NAME_MAX 765
 #define CIUKI_ARG_MAX 65536
-/* CLOSE ECX mode: wait for final IPv4 UDP endpoint deletion. Zero keeps
- * native deferred close; other descriptor references retain the endpoint. */
-#define CIUKI_CLOSE_WAIT_UDP 1u
 #define CIUKI_OPEN_MAX 128
 #define CIUKI_PROCESS_MAX 64
 #define CIUKI_THREAD_MAX 256
@@ -7449,6 +7446,11 @@ struct ciuki_socket_io {
      * (MSG_TRUNC for a discarded datagram tail), [1] zero. v2 send: zero. */
     uint32_t reserved[2];
 };
+/* SOCKOPT operation 0 gets, 1 sets. Operation 2 consumes the socket fd and
+ * waits for final IPv4 UDP endpoint deletion; other references retain it.
+ * For operation 2, level/name/value/length/reserved must all be zero.
+ * Syscall CLOSE (35) still reads only EBX and defers transport deletion. */
+#define CIUKI_SOCKOPT_CLOSE_WAIT_UDP 2u
 struct ciuki_socket_option {
     uint32_t size;
     uint32_t version;

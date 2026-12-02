@@ -4,9 +4,11 @@
 struct ws_lease {
     uintptr_t owner,tid,socket;
     uint32_t generation;
+    uint64_t serial;
     uint8_t used,cancelled,blocked,nonblocking;
 };
 static struct ws_lease leases[CIUKI_OPEN_MAX];
+static uint64_t lease_serial;
 static void *async_proc(const char *,const char *);
 /* Share these repeated wait/ownership boundaries to retain wsock32's 64 KiB
  * image slot at the production -O1 setting. */
@@ -14,7 +16,7 @@ static __attribute__((noinline)) void lease_add(int fd,int nonblocking,uintptr_t
 {
     leases[fd]=(struct ws_lease){.owner=(uintptr_t)NtCurrentTeb(),
         .tid=(uintptr_t)NtCurrentTeb()->ClientId.UniqueThread,.generation=generation,
-        .used=1,.nonblocking=(uint8_t)nonblocking,.socket=socket_};
+        .serial=++lease_serial,.used=1,.nonblocking=(uint8_t)nonblocking,.socket=socket_};
 }
 static int blocking_current(void)
 {
@@ -101,6 +103,10 @@ int W32API WSAUnhookBlockingHook(void)
 static void thread_cleanup(uintptr_t owner,uintptr_t tid)
 {
     lock();
+    /* A committed close may have detached/reused its native fd. Its slot
+     * still accounts for cleanup, independently of the current fd lease. */
+    for(unsigned i=0;i<WS_SLOTS;i++)if(sockets[i].close_serial &&
+        (!owner || sockets[i].close_owner==owner) && sockets[i].close_tid==tid)sockets[i].close_serial=0;
     for(unsigned i=0;i<CIUKI_OPEN_MAX;i++)if(leases[i].used && (!owner || leases[i].owner==owner) && leases[i].tid==tid) {
         for(unsigned j=0;j<WS_SLOTS;j++)if(sockets[j].handle==leases[i].socket && sockets[j].fd<0)sockets[j].handle=0;
         (void)native(CIUKI_SYS_CLOSE,i,0,0,0);leases[i].used=0;

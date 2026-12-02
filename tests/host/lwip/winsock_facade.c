@@ -102,6 +102,14 @@ unsigned ws_test_leases(void)
 { unsigned n=0;lock();for(unsigned i=0;i<CIUKI_OPEN_MAX;i++)n+=leases[i].used;unlock();return n; }
 int ws_test_startup(void) { struct ws_data d;return WSAStartup(0x101,&d); }
 void ws_test_exit(void) { CiukiWinsockThreadExit();clear_pointer_table(); }
+int ws_test_socket_fd(uintptr_t h)
+{
+    lock();int fd=-1;for(unsigned i=0;i<WS_SLOTS;i++)if(sockets[i].handle==h)fd=sockets[i].fd;
+    unlock();return fd;
+}
+int ws_test_hold_lease(uintptr_t h) { return acquire(h,0); }
+int ws_test_release_lease(int fd) { return release(fd); }
+int ws_test_draining(void) { lock();int yes=draining;unlock();return yes; }
 unsigned ws_test_tid(void) { return (unsigned)(uintptr_t)NtCurrentTeb()->ClientId.UniqueThread; }
 void ws_test_terminated(unsigned tid) { CiukiWinsockThreadCleanup(tid); }
 unsigned ws_test_dns_token(unsigned tid) {
