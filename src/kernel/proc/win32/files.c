@@ -11,6 +11,7 @@
 #pragma weak np_print_request
 #pragma weak np_drive_mask
 #pragma weak np_volume
+extern bool optical_image_visible(struct vfs *, unsigned, const struct security_subject *) __attribute__((weak));
 #include <ciuki/kernel.h>
 #include <ciuki/w32_core.h>
 #include <ciuki/w32_objects.h>
@@ -835,7 +836,8 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
      * CD-ROM or floppy drive without a medium (Windows 98 reserves one
      * letter per removable-media drive at startup). */
     for (unsigned i = 0; i < 26; i++)
-      if (v->volumes[i] || v->ro_volumes[i] || vfs_drive_slot(v, i))
+      if ((v->volumes[i] || v->ro_volumes[i] || vfs_drive_slot(v, i)) &&
+          (!optical_image_visible || optical_image_visible(v,i,p->subject)))
         info.drives |= 1u << i;
     struct np_identity identity={0};
     const struct ciuki_credential *credential=security_subject_credential(p->subject);

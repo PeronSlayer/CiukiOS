@@ -2394,8 +2394,8 @@ msgid "Close programs and shut down CiukiOS?"
 msgstr "Chiudere i programmi e arrestare CiukiOS?"
 
 #: apps/terminal/commands.c
-msgid "DIR/ls [path]          CD/cd [path|Computer]\nCOPY/cp src dst        MOVE/mv src dst     REN src dst\nDEL/rm files           MD/mkdir dir       RD/rmdir dir\nTYPE/cat files         CLS/clear          ECHO text\nVER  HELP  EXIT        START program [file]\nPING host             TRACERT host\nIPCONFIG [/all|/release|/renew]  NETSTAT [-s]  NBTSTAT -R\nFTP host [port]       TELNET host [port]\nPOP3 host [port]      SMTP host [port]      NEWS host [port]\nNET                   AUDIO [volume 0..100|mute|unmute]\nTASKS [KILL pid]       DISPLAY            MEM\nDATE  TIME            SHUTDOWN            REBOOT\nLUA [script.lua args]  script.lua [args]   RUN native-program [args]\nSCANREG [/BACKUP] [/COMMENT=text] [/RESTORE [n]] [/FIX]   SFC [/UPDATE f | /RESTORE f src]\nSCANDISK [d:] [/A] [/CHECKONLY] [/AUTOFIX] [/SURFACE] [/NOSAVE]   WIN (after Command prompt only)\nSET [name=value]       ATTRIB [+R -R +H -H +S -S +A -A] [files]\nCOMPACT [/C | /U] [/S[:dir]] [/A] [/I] [/F] [/Q] [files]\nLABEL [d:] [text]      VOL [d:]            CHKDSK [d:] [/F] [/R]\nDISKPART [/S script]   DEFRAG d: [-a] [-f] [-v]   FSUTIL VOLUME DISKFREE d:\nFIND [/I /V /C /N] \"text\" [files]   SORT [/R]   MORE\nIPCONFIG [/ALL]        FORMAT drive: [/Q] [/FS:fs] [/V:label] YES\ncmd | cmd   cmd > file   cmd >> file   cmd < file   name.bat [args]\nBatch: ECHO ON/OFF REM :label GOTO IF [NOT] EXIST/ERRORLEVEL/a==b FOR CALL SHIFT PAUSE EXIT [/B]\nREG QUERY|ADD|DELETE|IMPORT|EXPORT root\\key [name [literal]]. Quote paths with spaces; * and ? match names.\nTab: complete path; Up/Down: history; PgUp/PgDn: scroll.\nCtrl+C: copy selection or interrupt; Ctrl+V: paste.\nDisk tools: BACKUP, RESTORE, FDISK (type the command for help); CHKDSK /?, DEFRAG /?, DISKPART /?.\nInteractive Lua: .exit returns to the command prompt.\n"
-msgstr "DIR/ls [percorso]      CD/cd [percorso|Computer]\nCOPY/cp orig dest      MOVE/mv orig dest   REN orig dest\nDEL/rm file            MD/mkdir cartella  RD/rmdir cartella\nTYPE/cat file          CLS/clear          ECHO testo\nVER  HELP  EXIT        START programma [file]\nPING host             TRACERT host\nIPCONFIG [/all|/release|/renew]  NETSTAT [-s]  NBTSTAT -R\nFTP host [porta]      TELNET host [porta]\nPOP3 host [porta]     SMTP host [porta]     NEWS host [porta]\nNET                   AUDIO [volume 0..100|mute|unmute]\nTASKS [KILL pid]       DISPLAY            MEM\nDATE  TIME            SHUTDOWN            REBOOT\nLUA [script.lua arg]  script.lua [arg]   RUN programma-nativo [arg]\nSCANREG [/BACKUP] [/COMMENT=testo] [/RESTORE [n]] [/FIX]   SFC [/UPDATE f | /RESTORE f orig]\nSCANDISK [d:] [/A] [/CHECKONLY] [/AUTOFIX] [/SURFACE] [/NOSAVE]   WIN (solo dal prompt dei comandi)\nSET [nome=valore]      ATTRIB [+R -R +H -H +S -S +A -A] [file]\nCOMPACT [/C | /U] [/S[:cartella]] [/A] [/I] [/F] [/Q] [file]\nLABEL [d:] [testo]     VOL [d:]            CHKDSK [d:] [/F] [/R]\nDISKPART [/S script]   DEFRAG d: [-a] [-f] [-v]   FSUTIL VOLUME DISKFREE d:\nFIND [/I /V /C /N] \"testo\" [file]   SORT [/R]   MORE\nIPCONFIG [/ALL]  FORMAT unità: [/Q] [/FS:fs] [/V:etichetta] YES\ncmd | cmd   cmd > file   cmd >> file   cmd < file   nome.bat [arg]\nBatch: ECHO ON/OFF REM :etichetta GOTO IF [NOT] EXIST/ERRORLEVEL/a==b FOR CALL SHIFT PAUSE EXIT [/B]\nREG QUERY|ADD|DELETE|IMPORT|EXPORT radice\\chiave [nome [valore]]. Racchiudere tra virgolette i percorsi con spazi; * e ? corrispondono ai nomi.\nTab: completa il percorso; Su/Giù: cronologia; PgSu/PgGiù: scorrimento.\nCtrl+C: copia la selezione o interrompe; Ctrl+V: incolla.\nStrumenti disco: BACKUP, RESTORE, FDISK (digitare il comando per la Guida); CHKDSK /?, DEFRAG /?, DISKPART /?.\nLua interattivo: .exit torna al prompt dei comandi.\n"
+msgid "DIR/ls [path]          CD/cd [path|Computer]\nCOPY/cp src dst        MOVE/mv src dst     REN src dst\nDEL/rm files           MD/mkdir dir       RD/rmdir dir\nTYPE/cat files         CLS/clear          ECHO text\nVER  HELP  EXIT        START program [file]\nPING host             TRACERT host\nIPCONFIG [/all|/release|/renew]  NETSTAT [-s]  NBTSTAT -R\nFTP host [port]       TELNET host [port]\nPOP3 host [port]      SMTP host [port]      NEWS host [port]\nNET                   AUDIO [volume 0..100|mute|unmute]\nTASKS [KILL pid]       DISPLAY            MEM\nDATE  TIME            SHUTDOWN            REBOOT\nLUA [script.lua args]  script.lua [args]   RUN native-program [args]\nSCANREG [/BACKUP] [/COMMENT=text] [/RESTORE [n]] [/FIX]   SFC [/UPDATE f | /RESTORE f src]\nSCANDISK [d:] [/A] [/CHECKONLY] [/AUTOFIX] [/SURFACE] [/NOSAVE]   WIN (after Command prompt only)\nSET [name=value]       ATTRIB [+R -R +H -H +S -S +A -A] [files]\nCOMPACT [/C | /U] [/S[:dir]] [/A] [/I] [/F] [/Q] [files]\nLABEL [d:] [text]      VOL [d:]            CHKDSK [d:] [/F] [/R]\nDISKPART [/S script]   DEFRAG d: [-a] [-f] [-v]   FSUTIL VOLUME DISKFREE d:\nIMGMOUNT path.iso | /LIST | /EJECT drive:\nFIND [/I /V /C /N] \"text\" [files]   SORT [/R]   MORE\nIPCONFIG [/ALL]        FORMAT drive: [/Q] [/FS:fs] [/V:label] YES\ncmd | cmd   cmd > file   cmd >> file   cmd < file   name.bat [args]\nBatch: ECHO ON/OFF REM :label GOTO IF [NOT] EXIST/ERRORLEVEL/a==b FOR CALL SHIFT PAUSE EXIT [/B]\nREG QUERY|ADD|DELETE|IMPORT|EXPORT root\\key [name [literal]]. Quote paths with spaces; * and ? match names.\nTab: complete path; Up/Down: history; PgUp/PgDn: scroll.\nCtrl+C: copy selection or interrupt; Ctrl+V: paste.\nDisk tools: BACKUP, RESTORE, FDISK (type the command for help); CHKDSK /?, DEFRAG /?, DISKPART /?.\nInteractive Lua: .exit returns to the command prompt.\n"
+msgstr "DIR/ls [percorso]      CD/cd [percorso|Computer]\nCOPY/cp orig dest      MOVE/mv orig dest   REN orig dest\nDEL/rm file            MD/mkdir cartella  RD/rmdir cartella\nTYPE/cat file          CLS/clear          ECHO testo\nVER  HELP  EXIT        START programma [file]\nPING host             TRACERT host\nIPCONFIG [/all|/release|/renew]  NETSTAT [-s]  NBTSTAT -R\nFTP host [porta]      TELNET host [porta]\nPOP3 host [porta]     SMTP host [porta]     NEWS host [porta]\nNET                   AUDIO [volume 0..100|mute|unmute]\nTASKS [KILL pid]       DISPLAY            MEM\nDATE  TIME            SHUTDOWN            REBOOT\nLUA [script.lua arg]  script.lua [arg]   RUN programma-nativo [arg]\nSCANREG [/BACKUP] [/COMMENT=testo] [/RESTORE [n]] [/FIX]   SFC [/UPDATE f | /RESTORE f orig]\nSCANDISK [d:] [/A] [/CHECKONLY] [/AUTOFIX] [/SURFACE] [/NOSAVE]   WIN (solo dal prompt dei comandi)\nSET [nome=valore]      ATTRIB [+R -R +H -H +S -S +A -A] [file]\nCOMPACT [/C | /U] [/S[:cartella]] [/A] [/I] [/F] [/Q] [file]\nLABEL [d:] [testo]     VOL [d:]            CHKDSK [d:] [/F] [/R]\nDISKPART [/S script]   DEFRAG d: [-a] [-f] [-v]   FSUTIL VOLUME DISKFREE d:\nIMGMOUNT percorso.iso | /LIST | /EJECT unità:\nFIND [/I /V /C /N] \"testo\" [file]   SORT [/R]   MORE\nIPCONFIG [/ALL]  FORMAT unità: [/Q] [/FS:fs] [/V:etichetta] YES\ncmd | cmd   cmd > file   cmd >> file   cmd < file   nome.bat [arg]\nBatch: ECHO ON/OFF REM :etichetta GOTO IF [NOT] EXIST/ERRORLEVEL/a==b FOR CALL SHIFT PAUSE EXIT [/B]\nREG QUERY|ADD|DELETE|IMPORT|EXPORT radice\\chiave [nome [valore]]. Racchiudere tra virgolette i percorsi con spazi; * e ? corrispondono ai nomi.\nTab: completa il percorso; Su/Giù: cronologia; PgSu/PgGiù: scorrimento.\nCtrl+C: copia la selezione o interrompe; Ctrl+V: incolla.\nStrumenti disco: BACKUP, RESTORE, FDISK (digitare il comando per la Guida); CHKDSK /?, DEFRAG /?, DISKPART /?.\nLua interattivo: .exit torna al prompt dei comandi.\n"
 
 #: apps/terminal/commands.c
 msgid "Command too long.\n"
@@ -2813,6 +2813,36 @@ msgstr "Numero totale di byte disponibili  : %llu\n"
 #: apps/terminal/diskcmds.c
 msgid "(The free space is still being counted; the figure is an upper bound.)\n"
 msgstr "(Lo spazio libero è ancora in fase di conteggio; il valore è un limite superiore.)\n"
+
+#: apps/terminal/diskcmds.c
+msgid "IMGMOUNT path.iso | /LIST | /EJECT drive:\n"
+msgstr "IMGMOUNT percorso.iso | /LIST | /EJECT unità:\n"
+
+#: apps/terminal/diskcmds.c
+msgid "No disc images are mounted.\n"
+msgstr "Nessuna immagine disco montata.\n"
+
+#: apps/terminal/diskcmds.c
+#, c-format
+msgid "Drive %c: ejected.\n"
+msgstr "Unità %c: espulsa.\n"
+
+#: apps/terminal/diskcmds.c
+#, c-format
+msgid "Mounted as CD-ROM %c: (%s).\n"
+msgstr "Montata come CD-ROM %c: (%s).\n"
+
+#: apps/terminal/diskcmds.c
+msgid "The file is not a supported ISO 9660 disc image.\n"
+msgstr "Il file non è un’immagine disco ISO 9660 supportata.\n"
+
+#: apps/terminal/diskcmds.c
+msgid "The image or drive is in use. Close its files and try again.\n"
+msgstr "L’immagine o l’unità è in uso. Chiudere i file aperti e riprovare.\n"
+
+#: apps/terminal/diskcmds.c
+msgid "No drive letter or image slot is available.\n"
+msgstr "Non è disponibile una lettera di unità o uno slot per immagini.\n"
 
 #: apps/terminal/diskpart.c
 msgid "Extended"

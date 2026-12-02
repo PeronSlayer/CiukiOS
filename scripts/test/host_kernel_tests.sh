@@ -35,6 +35,12 @@ if [[ ${1:-} == --abi ]]; then
     bash "$root/scripts/test/host_abi_tests.sh"
     exit 0
 fi
+if [[ ${1:-} == --isomount ]]; then
+    python3 -B "$root/tests/host/test_isomount.py"
+    python3 -B "$root/tests/host/desktop/test_terminal.py" TerminalTests.test_disk_commands
+    python3 -B "$root/tests/host/desktop/test_autoplay.py"
+    exit 0
+fi
 # fx-kmod K1: loadable kernel modules (loader, shared services, CKA1, build,
 # Device Manager, display class and CIRRUS.CKM); docs/design/kernel-modules.md section 6.
 if [[ ${1:-} == --kmod ]]; then

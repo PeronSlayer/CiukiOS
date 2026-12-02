@@ -49,6 +49,7 @@ struct security_subject {
     struct security_session *session;
     uint32_t refs;
     bool live;
+    bool session_resource;
     uint32_t pid, process_generation, role, role_generation;
     struct security_peer peer; /* only endpoint-acquired worker leases */
     struct security_subject *origin;
@@ -171,10 +172,12 @@ static bool remote_member_subject(const struct security_subject *s)
     return s && !s->session && !s->origin && s->credential.session_id && !(s->credential.flags & CIUKI_CRED_INTERACTIVE);
 }
 static bool remote_closing(uint32_t id);
+static bool remote_resource_live(uint32_t id);
 bool security_subject_live(const struct security_subject *s)
 { return s && s->live && (!s->session || s->session->state == CIUKI_SECURITY_SESSION_ACTIVE) &&
     (!remote_member_subject(s) || !remote_closing(s->credential.session_id)) &&
-    (!s->origin || (security_subject_live(s->origin) && channel_peer_live && channel_peer_live(&s->peer))); }
+    (!s->origin || (security_subject_live(s->origin) && channel_peer_live && channel_peer_live(&s->peer))) &&
+    (!s->session_resource || s->session || remote_resource_live(s->credential.session_id)); }
 bool security_process_live(const struct process *p)
 { return p && security_subject_live(p->subject); }
 bool security_subject_matches(const struct security_subject *s, const struct process *p)
@@ -372,6 +375,26 @@ static bool remote_closing(uint32_t id)
     return r && r->state != CIUKI_SECURITY_SESSION_ACTIVE;
 }
 bool security_remote_session(uint32_t id) { return remote_find(id) != 0; }
+static bool remote_resource_live(uint32_t id)
+{
+    struct remote_session *r=remote_find(id);
+    return r && r->state==CIUKI_SECURITY_SESSION_ACTIVE;
+}
+int security_subject_session_copy(const struct security_subject *from, struct security_subject **out)
+{
+    if (!out) return -EINVAL;
+    *out=0;
+    if (!security_subject_live(from) || !from->credential.session_id ||
+        (!from->session && !remote_resource_live(from->credential.session_id))) return -EACCES;
+    struct security_subject *s=kzalloc(sizeof(*s)); if (!s) return -ENOMEM;
+    if (!security_subject_live(from) || (from->session && from->session->refs==UINT32_MAX)) {
+        kfree(s); return -EAGAIN;
+    }
+    s->credential=from->credential; s->session=from->session;
+    s->refs=1; s->live=true; s->session_resource=true;
+    if (s->session) s->session->refs++;
+    *out=s; return 0;
+}
 /* fx-sshfix L4: audit lines any process can cause (operation 19 and 20
  * refusals, service 7 refusals) are rate limited as Linux's printk_ratelimit
  * (lib/ratelimit.c ___ratelimit: a burst per interval, then one line with

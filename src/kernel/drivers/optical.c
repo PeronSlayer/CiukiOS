@@ -6,6 +6,10 @@
 #include <ciuki/storage.h>
 #include <ciuki/vfs_hooks.h>
 #include <ciuki/media_events.h>
+#include "isomount.h"
+#pragma weak optical_image_eject
+#pragma weak optical_image_eject_as
+#pragma weak optical_images_service
 
 #define OPTICAL_POLL_MS 1000u
 /* fx-emptydrive: the drive owns one letter from its first service pass, with
@@ -49,6 +53,7 @@ int optical_bind(struct storage *s, unsigned slot, struct ata_device *d)
 void optical_service(struct storage *s, uint64_t now)
 {
     if (!s || !s->ready || s->stopped) return;
+    if (optical_images_service) optical_images_service(s);
     for (unsigned slot = 0; slot < STORAGE_DISKS; slot++) {
         struct optical_binding *b = &s->optical_bindings[slot];
         struct ata_device *d = b->device;
@@ -126,9 +131,14 @@ void optical_service(struct storage *s, uint64_t now)
         vfs_unlock(&s->vfs);
     }
 }
-int optical_eject(struct storage *s, unsigned drive, uint32_t generation)
+int optical_eject_as(struct storage *s, unsigned drive, uint32_t generation, const struct security_subject *subject)
 {
     if (!s || !s->ready || s->stopped || drive < 3 || drive >= 26 || !generation) return -FS_EINVAL;
+    if (optical_image_eject) {
+        int image=subject && optical_image_eject_as ? optical_image_eject_as(s,drive,generation,subject) :
+            optical_image_eject(s,drive,generation,false);
+        if (image!=-FS_ENOENT) return image;
+    }
     vfs_lock(&s->vfs,vfs_drive_mask(drive));
     int e = -FS_ENOENT;
     struct ata_device *tray = 0; unsigned tray_slot = 0;
@@ -176,6 +186,8 @@ int optical_eject(struct storage *s, unsigned drive, uint32_t generation)
          tray_slot, 'A' + drive, generation, e);
     return e;
 }
+int optical_eject(struct storage *s,unsigned drive,uint32_t generation)
+{ return optical_eject_as(s,drive,generation,0); }
 #ifndef FS_HOST
 static void optical_task(void *arg)
 {
@@ -185,11 +197,11 @@ static void optical_task(void *arg)
 }
 void optical_start_service(struct storage *s)
 {
-    bool bound = false;
-    for (unsigned i = 0; i < STORAGE_DISKS; i++) if (s->optical_bindings[i].device) bound = true;
-    if (!bound) return;
+    if (s->optical_service_running) return;
+    /* Also retires file-backed media after their owning session ends,
+     * including machines with no physical optical drive. */
     struct task *t = task_create_kernel("optical-media", optical_task, s, P_DEVICE);
-    if (t) task_start(t);
+    if (t) { s->optical_service_running=true; task_start(t); }
     klog("[optical] bind stage=poller interval_ms=%u result=%d", OPTICAL_POLL_MS, t ? 0 : -FS_ENOMEM);
 }
 #endif

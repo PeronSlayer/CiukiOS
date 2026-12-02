@@ -14,6 +14,9 @@ bool security_admin(const struct process *p);
 bool security_process_live(const struct process *p);
 bool security_same(const struct process *a, const struct process *b);
 int security_subject_get(struct security_subject *subject);
+/* A session-owned resource retains credentials beyond the mounting process,
+ * with no process role/endpoint authority; revoked when that session ends. */
+int security_subject_session_copy(const struct security_subject *, struct security_subject **);
 void security_subject_put(struct security_subject *subject);
 bool security_subject_live(const struct security_subject *subject);
 bool security_subject_matches(const struct security_subject *subject, const struct process *p);

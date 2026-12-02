@@ -206,6 +206,7 @@ struct vfs_description { struct vfs_node *node; uint64_t position; unsigned refs
     uint32_t startup_order[VFS_STARTUP_READS],startup_begin;
     unsigned startup_count;
     bool startup_started,startup_written;
+    bool image_mount; /* retained ISO backing: deny delete as well as writes */
     unsigned granted; /* sec-k03: POLICY_* rights frozen at a subject table's open; 0 = kernel table */
     /* fx-dosclose: the device's accepted publication count after this
      * description's own last change of a shared physical FAT file, while that
@@ -364,6 +365,7 @@ struct vfs {
     uint32_t drive_flags[26];
     uint8_t slot_type[26]; /* VFS_SLOT_*, namespace lock; floppy/optical set once, VFS_SLOT_REMOVABLE cleared with its reader */
     struct fs_ro_volume *ro_volumes[26];
+    uint32_t image_uid[26], image_session[26]; /* virtual optical visibility; 0 session = ordinary drive */
     uint32_t generation[26];
     struct vfs_node nodes[VFS_NODES];
     struct vfs_description descriptions[VFS_DESCRIPTIONS];

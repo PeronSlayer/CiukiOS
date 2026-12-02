@@ -92,6 +92,7 @@ class RegistryTests(unittest.TestCase):
         # fx-scinst: the reused shell's former C:\\users values repaired at logon.
         self.assertIn('PASS fx-scinst registry: Shell Folders values',self.execute('users'))
     def test_registry_public_api_errors_and_aliases(self):self.execute('basics')
+    def test_iso_mount_component(self):self.execute('iso')
     def test_desktop_icon_clsids(self):
         self.assertIn('PASS fx-cxdeskicons production broker',self.execute('desktop-icons'))
     def test_compatibility_reader_and_authorized_writer(self):self.execute('compat')

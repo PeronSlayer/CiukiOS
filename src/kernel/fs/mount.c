@@ -4,6 +4,9 @@
  * See tests/host/fs/STORAGE-VALIDATION.md for integration decisions.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/storage.h>
+#include "../drivers/isomount.h"
+#pragma weak optical_images_stop
+#pragma weak optical_images_destroy
 #include <ciuki/boot_buffers.h>
 #include <ciuki/kpages.h>
 #include "native_layout.h"
@@ -3480,6 +3483,10 @@ static uint32_t shutdown_wait(void)
 int storage_shutdown(struct storage *s)
 {
     if (!s || !s->ready) return -FS_EINVAL;
+    if (optical_images_stop) {
+        int image=optical_images_stop(s);
+        if (image) { vfs_lock(&s->vfs,0); s->images_stopping=false; vfs_unlock(&s->vfs); return image; }
+    }
     bool readers=s==system_storage && dosvm_image_shutdown;
     if (readers) {
         uint32_t wait_ms=shutdown_wait();
@@ -3488,6 +3495,7 @@ int storage_shutdown(struct storage *s)
             holder_begin(s,"dos-image-check",2);
             klog("[storage] shutdown busy holder=dos-image-check wait_ms=%u result=%d",wait_ms,-FS_EBUSY);
             if (dosvm_image_shutdown_resume) dosvm_image_shutdown_resume();
+            vfs_lock(&s->vfs,0); s->images_stopping=false; vfs_unlock(&s->vfs);
             return -FS_EBUSY;
         }
     }
@@ -3497,13 +3505,14 @@ int storage_shutdown(struct storage *s)
     bool paged=pagefile_on(s,0) && !system_pagefile.detached;
     if (paged) {
         int e=pager_shutdown ? pager_shutdown() : pagefile_detach ? pagefile_detach(&system_pagefile) : 0;
-        if (e) { holder_begin(s,"pagefile",2); if (readers && dosvm_image_shutdown_resume) dosvm_image_shutdown_resume(); return e; }
+        if (e) { holder_begin(s,"pagefile",2); if (readers && dosvm_image_shutdown_resume) dosvm_image_shutdown_resume(); vfs_lock(&s->vfs,0); s->images_stopping=false; vfs_unlock(&s->vfs); return e; }
     }
     int e=shutdown_volumes(s);
     /* fx-quiesce: every volume committed and detached, storage stopped. */
     if (!e && s->stopped) storage_drained(s,true,(uint32_t)fs_now_ms());
     if (e && !s->stopped && paged) { if (pager_resume) pager_resume(); else if (pagefile_reattach) pagefile_reattach(&system_pagefile); }
     if (e && !s->stopped && readers && dosvm_image_shutdown_resume) dosvm_image_shutdown_resume();
+    if (!s->stopped) { vfs_lock(&s->vfs,0); s->images_stopping=false; vfs_unlock(&s->vfs); }
     return e;
 }
 /* T23 trial c42f556e: the shutdown preflight waits for the namespace, for
@@ -3630,6 +3639,7 @@ void storage_destroy(struct storage *s)
     if (s && s==system_storage && blackbox_reset) blackbox_reset();
     if (s && s==system_storage && bootstat_reset) bootstat_reset();
     if (!s || !s->ready) return;
+    if (optical_images_destroy && optical_images_destroy(s)) return;
     if (pagefile_on(s,0) && !pager_attach && pagefile_close) { pagefile_close(&system_pagefile); memset(&system_pagefile,0,sizeof(system_pagefile)); }
     for (unsigned i=0; i<STORAGE_DISKS; i++) if (s->optical[i].mounted) fs_ro_unmount(&s->optical[i]);
     for (unsigned i=0; i<STORAGE_NTFS; i++) if (s->ntfs[i].ro.mounted) fs_ro_unmount(&s->ntfs[i].ro);

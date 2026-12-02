@@ -484,6 +484,22 @@ static void hkcr_value(struct wr_server *s,const char *key,const char *text)
     for(size_t b=0;b<strlen(text);b++)CHECK(result[40+b*2]==(uint8_t)text[b]&&!result[41+b*2]);
     CHECK(!rpc(s,10,W32R_CLOSE,handle,"","",0,NULL,0,0));
 }
+static void iso_component(void)
+{
+    struct disk d={0}; struct wr_server s; start(&s,&d);
+    hkcr_value(&s,".iso","CiukiOS.IsoFile");
+    hkcr_value(&s,"CiukiOS.IsoFile\\shell","mount");
+    hkcr_value(&s,"CiukiOS.IsoFile\\shell\\mount\\command","\"/Programs/files\" \"--mount=%1\"");
+    CHECK(!wr_flush(&s)); wr_destroy(&s); start(&s,&d);
+    hkcr_value(&s,".iso","CiukiOS.IsoFile");
+    struct wr_key *marker=wr_walk(&s,0,"Software\\CiukiOS\\Components\\IsoMount");
+    struct wr_key *extension=wr_walk(&s,0,"Software\\Classes\\.iso");
+    CHECK(marker && extension && !wr_remove_value(&s,marker,"Installed") && !wr_remove_value(&s,extension,""));
+    CHECK(!wr_flush(&s)); wr_destroy(&s); start(&s,&d);
+    hkcr_value(&s,".iso","CiukiOS.IsoFile");
+    wr_destroy(&s); clear(&d);
+    puts("PASS ISO association: .iso, Mount default verb, quoted Files command, persisted hive");
+}
 static void regfile_component(void)
 {
     struct disk d={0};struct wr_server s;start(&s,&d);
@@ -1860,6 +1876,7 @@ int main(int argc,char **argv)
 {
     CHECK(argc>=2);
     if(!strcmp(argv[1],"desktop-icons")) { desktop_icons_case(); return 0; }
+    if(!strcmp(argv[1],"iso")) { iso_component(); return 0; }
     if(!strcmp(argv[1],"users")){user_profiles();layout_projection();}else if(!strcmp(argv[1],"compat"))compatibility();else if(!strcmp(argv[1],"basics"))basics();else if(!strcmp(argv[1],"limits"))limits();else if(!strcmp(argv[1],"faults"))faults();
     else if(!strcmp(argv[1],"lifecycle")){lifecycle();reconciliation();batch_reconciliation();component_upgrade();ole_component();shell_component();ie_component();regfile_component();facts_component();crypto_component();default_deletions();}else if(!strcmp(argv[1],"concurrent"))concurrent();else if(!strcmp(argv[1],"malformed"))malformed();
     else if(!strcmp(argv[1],"version")){CHECK(argc==3);version_tests(argv[2]);}else if(!strcmp(argv[1],"lz")){CHECK(argc==3);lz_tests(argv[2]);version16_tests(argv[2]);}else if(!strcmp(argv[1],"upper")){upper_registry();upper_security();}else if(!strcmp(argv[1],"handle-delete"))handle_deletion();else if(!strcmp(argv[1],"create-under-read-handle"))create_under_read_handle();else if(!strcmp(argv[1],"xp-access"))xp_access();else if(!strcmp(argv[1],"lazy-directory"))lazy_directory();else if(!strcmp(argv[1],"window-tree"))window_tree();else if(!strcmp(argv[1],"atom-journal"))atom_journal();else if(!strcmp(argv[1],"atom-crash")){CHECK(argc==3);atom_process_crash(argv[2]);}else CHECK(0);

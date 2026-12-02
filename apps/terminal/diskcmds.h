@@ -27,6 +27,7 @@ struct term_disk_ops {
     /* Drive space with the "still counting" flag (MEDIA_GET_SPACE). */
     int (*space)(unsigned drive, uint64_t *total, uint64_t *free_bytes, uint32_t *cluster_bytes, int *counting);
     int (*serial)(unsigned drive, uint32_t *serial);                   /* MEDIA_GET_LABEL serial */
+    int (*image)(uint32_t operation, struct ciuki_media_image *);
 };
 /* The native table (diskcmds_native.c); host tests install their own. */
 extern const struct term_disk_ops term_disk_native_ops;

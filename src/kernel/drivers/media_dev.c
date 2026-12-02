@@ -13,6 +13,11 @@
 #include <ciuki/usb.h>
 #include <ciuki/media_events.h>
 #include "media_network.h"
+#include "isomount.h"
+#pragma weak optical_image_mount
+#pragma weak optical_image_list
+#pragma weak optical_image_visible
+#pragma weak optical_eject_as
 #pragma weak np_volume
 
 static int media_fs_name(const char *a,const char *b) { while (*a && *a==*b) { a++; b++; } return *a==*b; }
@@ -180,6 +185,29 @@ int media_devctl_subject(struct process *p, const struct security_subject *subje
     if (subject!=p->subject && !security_device_system(p)) return -EPERM;
     struct storage *s=storage_get();
     bool admin=security_storage_admin(subject);
+    if (op==MEDIA_IMAGE_MOUNT || op==MEDIA_IMAGE_LIST) {
+        struct ciuki_media_image r;
+        if (bytes!=sizeof(r)) return -EINVAL;
+        int e=copy_from_user(&r,address,sizeof(r)); if (e) return e;
+        if (r.version!=CIUKI_MEDIA_IMAGE_VERSION) return -EOPNOTSUPP;
+        if (r.size!=sizeof(r) || (op==MEDIA_IMAGE_LIST && r.drive>=26)) return -EINVAL;
+        if (!optical_image_mount || !optical_image_list) return -ENOSYS;
+        e=op==MEDIA_IMAGE_MOUNT ? optical_image_mount(s,(struct security_subject *)subject,&r) : optical_image_list(s,subject,&r);
+        if (e==-VFS_ESHARE || e==-VFS_ECRITICAL_SHARE) return -EBUSY;
+        return e ? px_error(e) : copy_to_user(address,&r,sizeof(r));
+    }
+    bool image_request=false;
+    if (optical_image_visible && s && s->ready && (op==MEDIA_SAFE_REMOVE || op==MEDIA_GET_VOLUME ||
+        op==MEDIA_GET_SPACE || op==MEDIA_GET_LABEL || op==MEDIA_GET_FILESYSTEM || op==MEDIA_GET_BLOCKERS)) {
+        uint32_t header[3];
+        if (bytes<sizeof(header)) return -EINVAL;
+        int e=copy_from_user(header,address,sizeof(header)); if (e) return e;
+        vfs_lock(&s->vfs,0);
+        bool visible=optical_image_visible(&s->vfs,header[2],subject);
+        image_request=header[2]<26 && s->vfs.image_session[header[2]];
+        vfs_unlock(&s->vfs);
+        if (!visible) return -ENOENT;
+    }
     switch (op) {
     case MEDIA_FLOPPY_READ: case MEDIA_FLOPPY_WRITE:
     case MEDIA_FORMAT: case MEDIA_CANCEL_FORMAT: case MEDIA_CONVERT: case MEDIA_DEFRAG_ANALYZE: case MEDIA_DEFRAG_STEP:
@@ -187,7 +215,7 @@ int media_devctl_subject(struct process *p, const struct security_subject *subje
         break;
     case MEDIA_SAFE_REMOVE: case MEDIA_FLOPPY_LOAD:
     case MEDIA_CD_READ_AUDIO: case MEDIA_CD_TRAY: case MEDIA_CD_PLAY: case MEDIA_CD_PAUSE:
-        if (!security_device_session(p) && !security_device_system(p)) return -EPERM;
+        if (!security_device_session(p) && !security_device_system(p) && !(op==MEDIA_SAFE_REMOVE && image_request)) return -EPERM;
         break;
     case MEDIA_GET_STATE: case MEDIA_GET_VOLUME: case MEDIA_GET_SPACE: case MEDIA_GET_BLOCKERS:
     case MEDIA_GET_LABEL: case MEDIA_SET_LABEL: case MEDIA_GET_FORMAT: case MEDIA_GET_FORMAT_STATUS: case MEDIA_GET_CONVERT:
@@ -473,7 +501,7 @@ int media_devctl_subject(struct process *p, const struct security_subject *subje
             if (ro && ro->ops==&iso9660_ops && !ro->dev->quarantined && ro->dev->media_generation==ro->mount_generation) {
                 v.flags=CIUKI_MEDIA_OPTICAL; v.generation=s->vfs.generation[d];
                 ksnprintf(v.id,sizeof(v.id),"iso-%016llx",(unsigned long long)ro->volume_identity);
-                memcpy(v.label,ro->volume_label,sizeof(v.label));
+                fs_ro_label_copy(v.label,sizeof(v.label),ro->volume_label);
             }
             vfs_unlock(&s->vfs);
         }
@@ -535,13 +563,14 @@ int media_devctl_subject(struct process *p, const struct security_subject *subje
                 }
             }
             for (unsigned d=3;d<26;d++) {
+                if (optical_image_visible && !optical_image_visible(&s->vfs,d,subject)) continue;
                 /* fx-emptydrive: a CD-ROM drive is listed at its letter with
                  * or without a disc (Windows 98 My Computer); the bit and
                  * the generation only while a disc is mounted. */
                 if (vfs_drive_slot(&s->vfs,d)==VFS_SLOT_OPTICAL && !state.type[d]) state.type[d]=CIUKI_MEDIA_OPTICAL;
                 struct fs_ro_volume *ro=s->vfs.ro_volumes[d];
                 if (!ro || ro->dev->quarantined || ro->mount_generation!=ro->dev->media_generation) continue;
-                for (unsigned slot=0;slot<STORAGE_DISKS;slot++) if (ro==&s->optical[slot]) {
+                if (ro->ops==&iso9660_ops) {
                     state.removable_mask|=1u<<d; state.generation[d]=ro->dev->media_generation;
                     state.type[d]=CIUKI_MEDIA_OPTICAL;
                 }
@@ -565,7 +594,7 @@ int media_devctl_subject(struct process *p, const struct security_subject *subje
         vfs_unlock(&s->vfs);
         if (!live) return -EACCES;
         if (protected) return -EBUSY;
-        e=optical_eject(s,r.drive,r.generation);
+        e=optical_eject_as ? optical_eject_as(s,r.drive,r.generation,subject) : optical_eject(s,r.drive,r.generation);
         if (e!=-FS_ENOENT) return px_error(e);
         return px_error(usb_storage_eject(s,r.drive,r.generation));
     }

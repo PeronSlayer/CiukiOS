@@ -166,6 +166,10 @@ struct storage {
     struct storage_volume volumes[26];
     struct fs_ro_volume optical[STORAGE_DISKS];
     struct optical_binding optical_bindings[STORAGE_DISKS];
+    struct optical_image *images[8]; /* on-demand, stable until storage_destroy */
+    bool images_stopping;
+    bool optical_service_running;
+    uint32_t image_generation; /* monotonic across virtual slots and letter reuse */
     struct storage_ntfs ntfs[STORAGE_NTFS];
     int disk_errors[STORAGE_DISKS];
     bool disks[STORAGE_DISKS], ready, stopped;
@@ -320,6 +324,7 @@ void storage_reserve_floppy(unsigned drive);
 void optical_service(struct storage *, uint64_t now_ms);
 void optical_start_service(struct storage *);
 int optical_eject(struct storage *, unsigned drive, uint32_t generation);
+int optical_eject_as(struct storage *, unsigned drive, uint32_t generation, const struct security_subject *);
 /* NTFS slot lifecycle. Mount returns the drive letter index (>= 3) or a
  * negative FS_E*; the refusal reason is ntfs[slot].ro.diagnostic. Unmount
  * refuses (EBUSY) while files are open and issues no media write. */

@@ -1610,9 +1610,14 @@ int vfs_attach_ro(struct vfs *v, unsigned d, struct fs_ro_volume *vol)
     int e = vfs_attach_ro_locked(v, d, vol);
     vfs_unlock(v); return e;
 }
+static bool io_guard_owned(struct vfs *v,unsigned d)
+{
+    return d<26 && (v->mutating&vfs_drive_mask(d)) &&
+        __atomic_load_n(&v->io_owner[d],__ATOMIC_RELAXED)==fs_task_token();
+}
 int vfs_ro_check_locked(struct vfs *v, unsigned d)
 {
-    vfs_reserve_locked(v,vfs_drive_mask(d));
+    if (!io_guard_owned(v,d)) vfs_reserve_locked(v,vfs_drive_mask(d));
     if (d >= 26 || !v->ro_volumes[d]) return -FS_EIO;
     struct fs_ro_volume *ro = v->ro_volumes[d];
     if (!VFS_IO(v,fs_ro_check(ro))) return 0;
@@ -1621,7 +1626,7 @@ int vfs_ro_check_locked(struct vfs *v, unsigned d)
 }
 void vfs_ro_expire_locked(struct vfs *v, unsigned d)
 {
-    vfs_reserve_locked(v,vfs_drive_mask(d));
+    if (!io_guard_owned(v,d)) vfs_reserve_locked(v,vfs_drive_mask(d));
     if (d >= 26 || !v->ro_volumes[d]) return;
     if(v->policy[d]) { v->policy[d]->ready=false; v->policy[d]=0; }
     struct fs_ro_volume *ro = v->ro_volumes[d];
@@ -3089,6 +3094,16 @@ static int file_wait_locked(struct vfs *v,uint32_t mask,const struct vfs_request
 }
 /* wait=false (writer holding the turn): a busy description is reported as
  * EBUSY instead of waited for; its owner may need the turn (f1-89 A1 #4). */
+/* A cross-volume operation can reserve the ISO's source and its virtual
+ * letter together. Its logical provider re-enters this VFS in VFS_IO while
+ * the same task still owns the source guard. Only the retained deny-write
+ * ISO description may borrow that guard: waiting for it would wait on self.
+ * It stays owned by the outer operation; this inner call takes namespace
+ * only, and the ordinary read below still uses its private FAT view. */
+static bool image_guard_owned(struct vfs *v,struct vfs_description *d) {
+    return d && d->image_mount && (d->deny&VFS_DENY_WRITE) && d->node->drive<26 &&
+        io_guard_owned(v,d->node->drive);
+}
 static int handle_lock_mode(struct vfs_table *t,int h,bool wait) {
     uint32_t start=fs_now_ms(); uint64_t begin=t->request ? t->request->now(t->request->arg) : 0;
     for (;;) {
@@ -3099,6 +3114,7 @@ static int handle_lock_mode(struct vfs_table *t,int h,bool wait) {
             error=file_wait_locked(t->vfs,handle_mask(t,h),t->request,start,begin,0,&desc->io_active);
             vfs_unlock(t->vfs); if (error) return error; continue;
         }
+        if (image_guard_owned(t->vfs,desc)) return 0;
         uint32_t mask=handle_mask(t,h); error=reserve_file_request(t->vfs,mask,t->request,desc ? desc->node->identity : 0);
         if (error) { vfs_unlock(t->vfs); return error; }
         desc=h>=0 && h<(int)VFS_HANDLES ? t->handles[h] : 0;
@@ -3733,7 +3749,7 @@ static int read_impl(struct vfs_table *t, int h, void *buf, size_t n, size_t *do
             vfs_unlock(v); return -FS_EIO;
         }
         uint32_t mask=vfs_drive_mask(drive);
-        bool admitted=d->io_active ? false : reader_admitted(v,drive,node->identity,&evidence);
+        bool admitted=!d->io_active && (image_guard_owned(v,d) || reader_admitted(v,drive,node->identity,&evidence));
         if (d->io_active || !admitted) {
             if (d->io_active) file_wait_owner(v,mask,&d->io_active,&evidence);
             int error=file_wait_locked(v,mask,t->request,start,begin,&evidence,&d->io_active);
@@ -3758,7 +3774,7 @@ static int read_impl(struct vfs_table *t, int h, void *buf, size_t n, size_t *do
         chain_merge(v,d,view.points,!e);
         if (view.readonly_reason) {
             fs_event_wake(&v->volume_changed);
-            vfs_reserve_locked(v,mask);
+            if (!image_guard_owned(v,d)) vfs_reserve_locked(v,mask);
             if (v->generation[drive]==node->generation && v->volumes[drive]==vol &&
                 vol->dev->media_generation==media_generation) {
                 vol->ro_reasons|=view.ro_reasons;

@@ -161,13 +161,16 @@ static int file_finish(struct dosvm *v,struct v86_frame *f,const struct dos_file
  * Architecture; docs/validation/fx-calstage.md). The native ISO 9660 volume
  * is an fs_ro volume (no VFS_DRIVE_REMOVABLE); it remains read-only, and
  * the IFS already serves fs_ro geometry (fx-bc-ntfsw). */
-static int dos_e_drive(struct storage *storage)
+extern bool optical_image_visible(struct vfs *, unsigned, const struct security_subject *) __attribute__((weak));
+static int dos_e_drive(struct storage *storage, struct vfs_table *table)
 {
     for (unsigned i=3;i<26;i++)
         if (vfs_drive_present(&storage->vfs,i) && (storage->vfs.drive_flags[i]&VFS_DRIVE_REMOVABLE)) return (int)i;
-    for (unsigned i=3;i<26;i++)
-        for (unsigned k=0;k<STORAGE_DISKS && storage->vfs.ro_volumes[i];k++)
-            if (storage->vfs.ro_volumes[i]==&storage->optical[k] && storage->optical[k].mounted) return (int)i;
+    for (unsigned i=3;i<26;i++) {
+        struct fs_ro_volume *ro=storage->vfs.ro_volumes[i];
+        if (ro && ro->ops==&iso9660_ops && ro->mounted &&
+            (!optical_image_visible || optical_image_visible(&storage->vfs,i,table->subject))) return (int)i;
+    }
     return -1;
 }
 struct unified_runtime {
@@ -266,7 +269,7 @@ static int unified_mount_view(void *arg,struct dfv2_ifs *s) {
         e=dos_file_volume_open(&r->removable,&storage->cache,&r->removable_provider,false);
         if (!e) { r->removable_open=true; e=dfv2_ifs_map(s,4,&r->removable.table,2,true); }
     } else if (!e && r->native_ready) {
-        int drive=dos_e_drive(storage);
+        int drive=dos_e_drive(storage,&r->native);
         if (drive>=0) e=gate ? dfv2_ifs_map_host(s,4,&r->native,(unsigned)drive,gate) : dfv2_ifs_map(s,4,&r->native,(unsigned)drive,true);
     }
     if (e) { v->save_discarding=true; unified_unmount(v,s); return e; }

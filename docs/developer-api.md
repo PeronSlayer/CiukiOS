@@ -3394,6 +3394,27 @@ USB transport quarantined; absent from removable_mask, retained drive letter.
 ```c
 #define CIUKI_MEDIA_USB_QUARANTINED 4u
 #define MEDIA_GET_STATE 0x4d01u
+#define MEDIA_IMAGE_MOUNT 0x4d27u
+#define MEDIA_IMAGE_LIST 0x4d28u
+#define CIUKI_MEDIA_IMAGE_VERSION 1u
+#define CIUKI_MEDIA_IMAGE_PATH 1024u
+```
+
+MOUNT: absolute source path; returns drive/generation/label. LIST: drive
+is the first letter to search, returns the next visible image or ENOENT.
+Eject uses MEDIA_SAFE_REMOVE and its generation, as a physical CD does.
+
+```c
+struct ciuki_media_image {
+    uint32_t version;
+    uint32_t size;
+    uint32_t drive;
+    uint32_t generation;
+    uint32_t sectors;
+    char label[36];
+    char path[CIUKI_MEDIA_IMAGE_PATH];
+};
+
 #define MEDIA_SAFE_REMOVE 0x4d02u
 #define MEDIA_GET_BLOCKERS 0x4d04u
 struct ciuki_media_program {

@@ -347,6 +347,15 @@ static int media_remove(unsigned d,uint32_t generation)
     struct ciuki_media_remove r={CIUKI_MEDIA_VERSION,sizeof(r),d,generation};
     int e=ciuki_devctl(fd,MEDIA_SAFE_REMOVE,&r,sizeof(r)) ? -errno : 0; close(fd); return e;
 }
+static int media_mount(const char *path,unsigned *drive)
+{
+    struct ciuki_media_image r={.version=CIUKI_MEDIA_IMAGE_VERSION,.size=sizeof(r)};
+    if (strlen(path)>=sizeof(r.path)) return -ENAMETOOLONG;
+    strcpy(r.path,path);
+    int fd=open("/dev/media",O_RDONLY|O_CLOEXEC); if (fd<0) return -errno;
+    int e=ciuki_devctl(fd,MEDIA_IMAGE_MOUNT,&r,sizeof(r)) ? -errno : 0;
+    close(fd); if (!e) *drive=r.drive; return e;
+}
 static int media_load(unsigned d)
 {
     int fd=open("/dev/media",O_RDONLY|O_CLOEXEC); if (fd<0) return -errno;
@@ -532,6 +541,7 @@ static int find_people(int channel)
 /* fx-filesresident (docs/design/files-explorer-performance.md, round 7): one folder window's request, from main's
  * arguments or from a FOLDER_WINDOW the desktop routed to the resident process. Heap: it holds four path buffers. */
 struct files_request {
+    const char *mount_path;
     int channel, find_target, test, bin_properties, find, people, computer, dialup, shell_action, folder_options;
     int documents_properties, cleanup_drive, presentation, network_drive, disk_tool, disk_tool_drive, builtin, zip_drop_move;
     int host_fd, spare_base, spare_count;   /* fx-filesresident: --host-fds, the inherited connection and spares */
@@ -591,6 +601,7 @@ static int files_parse(struct files_request *r, int argc, char **argv, int route
             if (r->select_target[0]!='/' || fm_parent(r->shell_parent,r->select_target)) return 2;
             r->path=r->shell_parent;
         }
+        else if (!strncmp(argv[i],"--mount=",8)) { r->mount_path=argv[i]+8; if (!r->mount_path[0]) return 2; }
         else if (!strncmp(argv[i],"--open=",7)) {
             r->shell_path=argv[i]+7;if(r->shell_path[0]!='/' || fm_parent(r->shell_parent,r->shell_path))return 2;
             r->open_document=r->shell_path;r->path=r->shell_parent;
@@ -643,7 +654,7 @@ static int files_parse(struct files_request *r, int argc, char **argv, int route
  * (Properties, Find, disk tools, file actions, the self-tests) keeps its own process. */
 static int files_request_plain(const struct files_request *r)
 {
-    return !r->test && !fm_undo_private && !r->find_target && !r->bin_properties && !r->find && !r->people && !r->computer &&
+    return !r->mount_path && !r->test && !fm_undo_private && !r->find_target && !r->bin_properties && !r->find && !r->people && !r->computer &&
            !r->dialup && !r->shell_action && !r->folder_options && !r->documents_properties && r->cleanup_drive<0 &&
            !r->network_drive && r->disk_tool==FM_TOOL_NONE && !r->builtin && !r->property && !r->open_document &&
            !r->zip_drop_paths && !r->shell_paths && !r->network_password && !r->builtin_program;
@@ -688,6 +699,7 @@ static int files_window_start(struct files_request *r, struct files_main **out)
     a->user = m; a->test = test; a->spawn = launch; a->drop=drop; a->drag_begin=drag_begin; a->drag_status=drag_status; a->close = close_window; a->close_declined=close_declined; a->detach=detach_window; a->click_style=click_style; a->shell_state=shell_state;
     a->poll_clipboard=1; a->media_label_key=media_label_key; a->media_label=media_label; a->media_autoplay=media_autoplay; a->media_read=media_read; a->media_remove=media_remove; a->media_blockers=media_blockers;
     a->media_load=media_load; a->media_space=media_space; a->media_filesystem=media_filesystem; a->ntfs_status=ntfs_status;
+    a->media_mount=media_mount;
     a->media_defrag=media_defrag; a->media_convert=media_convert; a->media_format=media_format; a->media_format_status=media_format_status; a->cleanup_fs=fm_native_cleanup_vfs();
     a->backup_call=native_backup; a->media_image=media_image; a->media_format=media_format; a->cleanup_fs=fm_native_cleanup_vfs();
     a->zip_list=files_zip_list; a->zip_extract=files_zip_extract_progress;
@@ -729,6 +741,7 @@ static int files_window_start(struct files_request *r, struct files_main **out)
         r->zip_drop_paths=NULL; r->zip_drop_count=0;
     }
     if (r->open_document) files_open_document(a,r->open_document);
+    if (r->mount_path) (void)files_mount_image(a,r->mount_path);
     if (r->select_target) (void)files_select_target(a,r->select_target);
     /* Fixed placement keeps the scripted desktop case deterministic. */
     if (test) du_window_move(&m->window, 4, 36);

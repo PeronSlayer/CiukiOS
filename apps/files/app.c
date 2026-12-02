@@ -42,6 +42,7 @@
 enum {
     C_INSTALL_SF=7460,
     C_FIND_CASE=7461,   /* fx-w98audit: the Find window's Options > Case Sensitive */
+    C_MOUNT_IMAGE=7499,
     C_BACK = 1, C_FORWARD, C_UP, C_CUT, C_COPY, C_PASTE, C_DELETE, C_PROPERTIES, C_VIEWS,
     C_OPEN, C_OPEN_NOTE, C_NEW_FOLDER, C_NEW_TEXT, C_RENAME, C_CLOSE, C_SELECT_ALL, C_INVERT,
     C_ICONS, C_LIST, C_DETAILS, C_SORT_NAME, C_SORT_SIZE, C_SORT_TYPE, C_SORT_MODIFIED, C_REFRESH,
@@ -89,7 +90,7 @@ enum { FAV_ITEM_BASE=0x10000, FAV_ITEM_SPAN=0x1000, FAV_MORE_INDEX=0xfff };
 
 #include "object_summary.h"
 #include "../libdeskui/internal.h"
-enum scan_kind { SCAN_NAVIGATE, SCAN_REFRESH, SCAN_HISTORY, SCAN_TREE, SCAN_MEDIA, SCAN_OPEN, SCAN_SEARCH, SCAN_COMPLETE, SCAN_PREFS, SCAN_ADDRESS, SCAN_FAVORITES, SCAN_FAVORITE_OPEN, SCAN_NETWORK, SCAN_TYPES, SCAN_DOS_UPDATE, SCAN_DOS_VERSIONS, SCAN_DOS_RESTORE, SCAN_ZIP_OPEN };
+enum scan_kind { SCAN_NAVIGATE, SCAN_REFRESH, SCAN_HISTORY, SCAN_TREE, SCAN_MEDIA, SCAN_OPEN, SCAN_SEARCH, SCAN_COMPLETE, SCAN_PREFS, SCAN_ADDRESS, SCAN_FAVORITES, SCAN_FAVORITE_OPEN, SCAN_NETWORK, SCAN_TYPES, SCAN_DOS_UPDATE, SCAN_DOS_VERSIONS, SCAN_DOS_RESTORE, SCAN_ZIP_OPEN, SCAN_IMAGE_MOUNT };
 static void network_dialog(struct files_app *,int);
 static void folder_options_changed(struct files_app *,const struct du_event *);
 static int folder_options_accept(struct files_app *,int);
@@ -105,6 +106,7 @@ struct files_scan {
     struct desk_launch_record favorite_record;
     int favorite_folder;
     int delta, error, changed, labels_changed, metadata_only, clipboard_valid, navigation_error, network_prompt;
+    unsigned image_drive;
     int favorites_read, undo_read, navigation_saved, labels_read, sorted_for_view, revalidate;   /* filesperf: what this worker pass really did */
     int64_t visited;   /* fx-bc-fm1 round 2: the History time of a successful navigation */
     uint64_t clipboard_key;
@@ -168,6 +170,7 @@ static void missing_item(struct files_app *, const char *);
 static int listed_here(const struct files_app *, const char *);
 static void scan_stop(struct files_app *);
 static void open_item(struct files_app *, unsigned, int);
+static int property_suffix(const char *,const char *);
 static void open_control(struct files_app *);
 static void favorites_menu(struct files_app *);
 static void favorite_open(struct files_app *, const char *);
@@ -3737,6 +3740,14 @@ static void *scan_run(void *arg)
         else if (s->kind==SCAN_COMPLETE) s->error=fm_complete(&a->model,s->target,&a->completions);
         else if (s->kind==SCAN_ADDRESS) { /* Launch on publication, through the existing shell resolver. */ }
         else if (s->kind==SCAN_PREFS) { /* storage-only request */ }
+        else if (s->kind==SCAN_IMAGE_MOUNT) {
+            s->error=a->media_mount ? a->media_mount(s->target,&s->image_drive) : -ENOSYS;
+            if (!s->error && a->media_read) {
+                struct ciuki_media_state state=a->media;
+                if (!a->media_read(&state)) a->media=state;
+            }
+            if (!s->error) (void)labels_refresh(a,s);
+        }
         else if (s->kind==SCAN_ZIP_OPEN) s->error=a->zip_open_member ? a->zip_open_member(&s->source,s->target,profile_temp(),a->open_path) : -ENOSYS;
         else if (s->kind==SCAN_TYPES) s->error=types_read(s);
         else if (s->kind==SCAN_DOS_UPDATE) s->error=a->dos_update ? a->dos_update(a->property_game) : -ENOSYS;
@@ -4318,6 +4329,7 @@ static int scan_submit(struct files_app *a, enum scan_kind kind, const char *pat
     b->network_targets=a->network_targets; memcpy(b->remote_drives,a->remote_drives,sizeof(b->remote_drives));
     b->media_space=a->media_space; memcpy(b->volume_spaces,a->volume_spaces,sizeof(b->volume_spaces));
     b->media_read = a->media_read; b->media_label_key = a->media_label_key; b->media_label = a->media_label;
+    b->media_mount = a->media_mount;
     b->media_autoplay = a->media_autoplay; b->volume_label = a->volume_label;
     b->ntfs_status=a->ntfs_status; b->ntfs_notified=a->ntfs_notified;
     memcpy(b->ntfs_notice,a->ntfs_notice,sizeof(b->ntfs_notice));
@@ -4811,6 +4823,23 @@ static void scan_poll(struct files_app *a)
         }
         scan_free(s); return;
     }
+    if (s->kind==SCAN_IMAGE_MOUNT) {
+        int error=s->error; unsigned drive=s->image_drive;
+        if (!error) {
+            a->media=b->media;
+            memcpy(a->drive_labels,b->drive_labels,sizeof(a->drive_labels));
+            memcpy(a->volume_spaces,b->volume_spaces,sizeof(a->volume_spaces));
+        }
+        scan_free(s);
+        if (error) error_box(a,_("Mount disc image"),error==-EINVAL ? _("The file is not a supported ISO 9660 disc image.") :
+            error==-EBUSY ? _("The image or drive is in use. Close its files and try again.") :
+            error==-ENOSPC ? _("No drive letter or image slot is available.") : _("Cannot mount the disc image:"),error);
+        else if (drive>=3 && drive<26) {
+            char root[16]; snprintf(root,sizeof(root),"/mnt/%c",'a'+drive);
+            a->media_polled=0; folder_cache_clear(a); (void)files_navigate(a,root);
+        }
+        return;
+    }
     if (s->kind == SCAN_ZIP_OPEN) {   /* fx-explorerperf: the member's copy opens as any file does */
         if (s->error == -EACCES && zip_open_denied(a, s->target)) { }   /* round 6: Password Needed, then it opens again */
         else if (s->error) zip_error_box(a, s->error);
@@ -5282,6 +5311,9 @@ static void open_item(struct files_app *a, unsigned index, int with_note)
     if (e->meta.type == FM_DIR && !with_note) { files_navigate(a, path); return; }
     snprintf(a->open_path, sizeof(a->open_path), "%s", path);   /* filesperf2: a launch that finds it gone says so (missing_item) */
     if(!with_note && soundfont_file(e->name)){install_soundfont(a,index);return;}
+    if (!with_note && e->meta.type==FM_FILE && property_suffix(e->name,".iso") && a->media_mount) {
+        (void)files_mount_image(a,path); return;
+    }
     if (e->meta.type == FM_FILE) history_document(a, path);   /* fx-bc-fm1 round 2: the History bar */
     if (!with_note && a->shell_open) { int r=a->shell_open(a,path); if (r<0) files_launch_failed(a,r); return; }
     if (!with_note && !classified && e->meta.type==FM_FILE && !e->meta.exec && !strchr(e->name,'.')) {
@@ -5294,6 +5326,14 @@ static void open_item(struct files_app *a, unsigned index, int with_note)
     int r=operation_open(a,path);
     if (r==-ENOEXEC) open_with(a,path);
     else if (r<0) files_launch_failed(a,r);
+}
+
+int files_mount_image(struct files_app *a,const char *path)
+{
+    if (!a->media_mount) return -ENOSYS;
+    int e=scan_submit(a,SCAN_IMAGE_MOUNT,path,0);
+    if (e) error_box(a,_("Mount disc image"),_("Cannot mount the disc image:"),e);
+    return e;
 }
 
 /* ---- jobs ---- */
@@ -6651,7 +6691,10 @@ static void context(struct files_app *a, const struct du_event *e)
              * open = "Mer&ge", w32srv defaults.c); it still runs the open command. */
             for (unsigned k=0;k<a->verb_menu_count;k++) merge|=!strcasecmp(a->verb_menu[k].name,"open") && !strcmp(a->verb_menu[k].label,"Mer&ge");
         }
-        popup_add(a, merge ? C_("files popup item", "Mer&ge") : C_("files popup item", "&Open"), C_OPEN, autoplay >= 0 ? 0 : DU_ITEM_DEFAULT);
+        int image_action=n==1 && it->meta.type==FM_FILE && property_suffix(it->name,".iso");
+        popup_add(a, merge ? C_("files popup item", "Mer&ge") : C_("files popup item", "&Open"), C_OPEN, autoplay >= 0 || image_action ? 0 : DU_ITEM_DEFAULT);
+        if (image_action)
+            popup_add(a,C_("files popup item","Mount"),C_MOUNT_IMAGE,a->media_mount ? DU_ITEM_DEFAULT : DU_ITEM_DISABLED);
         if(n==1 && it->meta.type==FM_FILE && zip_file(it->name)) {
             if (a->zip_list) popup_add(a,_("Compressed (zipped) Folders"),C_ZIP_OPEN,0);
             if (a->zip_extract) popup_add(a,_("Extract All..."),C_ZIP_EXTRACT,0);
@@ -6662,6 +6705,7 @@ static void context(struct files_app *a, const struct du_event *e)
             for (unsigned k=0;k<a->verb_menu_count;k++) {
                 struct fm_verb_name *v=&a->verb_menu[k];
                 if (!strcasecmp(v->name,"open") || !strcasecmp(v->name,"printto") || !strcasecmp(v->name,"find")) continue;
+                if (image_action && !strcasecmp(v->name,"mount")) continue;
                 if (!v->label[0]) snprintf(v->label,sizeof(v->label),"%s",!strcasecmp(v->name,"print") ? C_("files popup item", "&Print") :
                     !strcasecmp(v->name,"edit") ? C_("files popup item", "&Edit") : v->name);
                 popup_add(a,v->label,C_VERB_BASE+(int)k,0);
@@ -6832,15 +6876,19 @@ struct files_removal {
     pthread_t thread;
     struct du_ui *ui;
     int (*remove)(unsigned, uint32_t);
+    int (*read_state)(struct ciuki_media_state *);
     int (*blockers)(unsigned, uint32_t, struct ciuki_media_blockers *);
     unsigned drive; uint32_t generation;
     int optical, threaded, result, have_blockers, done;
     struct ciuki_media_blockers list;
+    struct ciuki_media_state state;
+    int have_state;
 };
 static void *removal_run(void *arg)
 {
     struct files_removal *r=arg;
     r->result=r->remove(r->drive,r->generation);
+    if (!r->result && r->read_state) r->have_state=!r->read_state(&r->state);
     if (r->result==-EBUSY && r->blockers) r->have_blockers=!r->blockers(r->drive,r->generation,&r->list);
     __atomic_store_n(&r->done,1,__ATOMIC_RELEASE);
     if (r->threaded) du_wake(r->ui);
@@ -6859,7 +6907,8 @@ static void removal_finish(struct files_app *a,struct files_removal *r)
         /* Raw/blank-media slots outlive a missing /mnt directory. The
          * acknowledged removal must expire this cached slot immediately,
          * when the media state still names the generation removed. */
-        if (a->media.generation[d]==r->generation) {
+        if (r->have_state) a->media=r->state;
+        else if (a->media.generation[d]==r->generation) {
             a->media.removable_mask&=~(1u<<d);
             /* fx-emptydrive: an ejected CD-ROM drive keeps its letter. */
             a->media.type[d]=r->optical ? CIUKI_MEDIA_OPTICAL : CIUKI_MEDIA_SAFE_REMOVED;
@@ -6880,6 +6929,7 @@ static void removal_start(struct files_app *a,unsigned d)
     struct files_removal *r=calloc(1,sizeof(*r));
     if (!r) { error_box(a,_("Safely remove"),_("The drive could not be safely removed:"),-ENOMEM); return; }
     r->ui=a->ui; r->remove=a->media_remove; r->blockers=a->media_blockers;
+    r->read_state=a->media_read;
     r->drive=d; r->generation=a->media.generation[d]; r->optical=a->media.type[d]==CIUKI_MEDIA_OPTICAL;
     r->list=(struct ciuki_media_blockers){.version=CIUKI_MEDIA_VERSION,.size=sizeof(r->list),.drive=d,.generation=r->generation};
     a->removal=r; r->threaded=1;
@@ -7026,6 +7076,11 @@ static void command(struct files_app *a, int id)
                    id == C_NEW_FOLDER || id == C_NEW_TEXT || id == C_MUSIC || id == C_QUICKVIEW || id == C_SAFE_REMOVE)) return;
     if (!in_bin && (id == C_RESTORE || (id == C_EMPTY_BIN && !bin_icon_selected(a)) || id == C_BIN_PROPS)) return;
     switch (id) {
+    case C_MOUNT_IMAGE: {
+        char path[FM_PATH];
+        if (m->active<m->count && !fm_entry_path(m,m->active,path)) (void)files_mount_image(a,path);
+        break;
+    }
     case C_NETWORK_MAP:a->network.reconnect=0;a->network.query=0;a->network.retry[0]=0;a->network.device_less=0;a->network.save_password=1;network_dialog(a,0);break;
     case C_NETWORK_DISCONNECT:a->network.reconnect=0;a->network.query=0;a->network.retry[0]=0;a->network.device_less=0;a->network.save_password=1;network_dialog(a,1);break;
     case C_ARRANGE: arrange_popup(a); break;

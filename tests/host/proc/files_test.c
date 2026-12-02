@@ -67,6 +67,8 @@ int com_devctl(struct process *p,int32_t fd,uint32_t op,uint32_t address,uint32_
     mock_com_controls++; return 0;
 }
 #include <ciuki/storage.h>
+#include "../../../src/kernel/drivers/isomount.h"
+#pragma weak optical_image_eject_as
 #include <ciuki/clock.h>
 #include <ciuki/files_probe.h>
 #include <ciuki/desktop.h>
@@ -1444,6 +1446,14 @@ int optical_eject(struct storage *s,unsigned drive,uint32_t gen)
     if (drive!=3) return -FS_ENOENT;
     if (gen!=321) return -FS_EIO;
     optical_removals++; return media_result;
+}
+int optical_eject_as(struct storage *s,unsigned drive,uint32_t gen,const struct security_subject *subject)
+{
+    if (optical_image_eject_as) {
+        int e=optical_image_eject_as(s,drive,gen,subject);
+        if (e!=-FS_ENOENT) return e;
+    }
+    return optical_eject(s,drive,gen);
 }
 /* fx-usbstick round 2: this observation backend has no USB card reader
  * (the empty-reader letter is tested by test_storage_namespace). Weak:
