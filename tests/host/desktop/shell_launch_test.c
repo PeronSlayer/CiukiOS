@@ -2725,6 +2725,95 @@ static void test_program_sidecar_icons(void)
     du_file_icons_stop(); assert(!du_file_icons_root(NULL));
     puts("PASS native sidecars: menu, launch path, caption/taskbar/Alt+Tab shared icons, window override, subfolder and cache");
 }
+/* fx-deskprops: the real launcher, resident sender and Files-client authorization, with an existing resident. */
+static int deskprops_send(int fd,const struct ciuki_message *m,uint32_t flags)
+{
+    /* The host connection is not a window channel; its raw FOLDER_WINDOW is validated by Files, not desk_parse. */
+    if (fd==900 && m->data[1]==DESK_FOLDER_WINDOW) {
+        assert(m->data[0]==DESK_SHELL_VERSION && m->length>=20 && !m->fd_count && fake_sent<2048);
+        fake_messages[fake_sent]=*m;fake_destinations[fake_sent]=fd;fake_send_flags[fake_sent++]=flags;return 0;
+    }
+    return fake_ops.send(fd,m,flags);
+}
+static unsigned deskprops_routed(void)
+{
+    unsigned n=0;for(unsigned k=0;k<fake_sent;k++)n+=fake_messages[k].data[1]==DESK_FOLDER_WINDOW;return n;
+}
+static void test_deskprops(void)
+{
+    static struct desktop d;static struct desk_ops ops;ops=fake_ops;ops.send=deskprops_send;
+    fake_reset();desk_init(&d,&ops,1024,768);desk_shell_enable(&d);
+    d.launch=launch_program;d.authority_fd=-1;d.self_pid=50;next_pair=110;pid_source=2700;
+    uint8_t elf[52]={0x7f,'E','L','F',1,1,1};elf[16]=2;elf[18]=3;elf[20]=1;elf[40]=52;
+    desk_program_add(&d,"files",elf,sizeof(elf));desk_program_add(&d,"control",elf,sizeof(elf));
+    const struct desk_program *files=NULL;for(unsigned k=0;k<d.program_count;k++)if(!strcmp(d.programs[k].name,"files"))files=&d.programs[k];assert(files);
+    int pid=launch_program(&d,files);assert(pid>0);window(&d,0,(uint32_t)pid,100,"Files");
+    static struct launch_job seed;assert(!launch_prepare(&d,files,&seed));
+    fake_channel(900);d.files_host_on=1;d.files_host_fd=900;d.files_host_pid=(uint32_t)pid;d.files_host_env=seed.env_sig;
+    for(unsigned k=0;k<DESK_FILES_SPARES;k++){fake_channel(910+(int)k);d.files_spare[k]=910+(int)k;d.files_spare_free|=1u<<k;}
+    unsigned before=deskprops_routed();
+    assert(launch_request(&d,0,(uint32_t)pid,"files","--select=/Documents/Long name.txt")==pid);
+    assert(deskprops_routed()==before+1);
+    const struct ciuki_message *sent=NULL;for(unsigned k=0;k<fake_sent;k++)if(fake_messages[k].data[1]==DESK_FOLDER_WINDOW)sent=&fake_messages[k];
+    assert(sent && !strcmp((char *)sent->data+20,"--select=/Documents/Long name.txt"));
+    assert(launch_request(&d,0,(uint32_t)pid,"files","--select=relative")==-EPERM);
+    assert(launch_request(&d,0,(uint32_t)pid,"files","--properties=/Documents/file.txt")==-EPERM);
+    d.clients[0].program=DESK_APP_NOTE;
+    assert(launch_request(&d,0,(uint32_t)pid,"files","--select=/Documents/Long name.txt")==-EPERM);
+    d.clients[0].program=DESK_APP_FILES;
+    /* Plain folders, including two-word Explorer requests, keep their exact NUL-delimited arguments. */
+    const char *args[]={"--explore","/Documents/My Folder"};
+    assert(desk_task_launch_args(&d,"files",args,2)==pid && deskprops_routed()==before+2);
+    const char *open[]={"--open","/mnt/d"};assert(desk_task_launch_args(&d,"files",open,2)==pid);
+    assert(desk_task_launch(&d,"files","Computer")==pid);
+    assert(desk_task_launch(&d,"files","Recycle Bin")==pid);
+    before=deskprops_routed();
+    const char *special[]={"--properties=/Documents/Desktop/Plain.txt","--find-target=/Documents/Desktop/Link.lnk",
+        "--properties=/", "recycle:properties", "find:/Documents", "--documents-properties"};
+    for(unsigned k=0;k<sizeof(special)/sizeof(*special);k++) {
+        expect_files_arg=special[k]; assert(desk_task_launch(&d,"files",special[k])>pid);expect_files_arg=NULL;
+        assert(deskprops_routed()==before && d.files_host_on);
+    }
+    /* The real icon context menus, with the resident still alive: My Computer, Documents and Recycle Bin. */
+    for(int icon=0;icon<3;icon++) {
+        d.sh.menu_owner=icon;desk_menu_open(&d,SH_MENU_ICON,40,40);
+        int row=item_at(&d.sh.menus[0],"Properties");assert(row>=0);d.sh.menus[0].hot=row;
+        if(icon==0)expect_control_arg="--panel=system";
+        else expect_files_arg=icon==1 ? "--documents-properties" : "recycle:properties";
+        key(&d,DU_KEY_ENTER);expect_files_arg=expect_control_arg=NULL;
+        assert(deskprops_routed()==before);
+    }
+    int icon=d.sh.icon_count++;
+    d.sh.icons=realloc(d.sh.icons,(size_t)d.sh.icon_count*sizeof(*d.sh.icons));assert(d.sh.icons);d.sh.icon_capacity=d.sh.icon_count;
+    d.sh.icons[icon]=(struct sh_icon){.action=SH_ACT_LAUNCH,.box={900,600,90,80}};
+    strcpy(d.sh.icons[icon].program,"files");sh_icon_text(&d.sh.icons[icon].label,"Fixture");
+    const char *source[]={"/Documents/Desktop/Plain.txt","/Documents/Desktop/Link.lnk"};
+    for(unsigned k=0;k<2;k++) {
+        char argument[FM_PATH+16];snprintf(argument,sizeof(argument),"--properties=%s",source[k]);
+        sh_icon_text(&d.sh.icons[icon].argument,source[k]);expect_files_arg=argument;
+        d.sh.menu_owner=icon;desk_menu_open(&d,SH_MENU_ICON,300,200);
+        int row=item_at(&d.sh.menus[0],"Properties");assert(row>=0);d.sh.menus[0].hot=row;
+        int spawned=pid_source;key(&d,DU_KEY_ENTER);assert(pid_source==spawned+1);
+        d.focus=-1;d.sh.icon_selected=icon;d.sh.icons[icon].selected=1;spawned=pid_source;
+        desk_shell_key(&d,DU_KEY_LALT,1);key(&d,DU_KEY_ENTER);desk_shell_key(&d,DU_KEY_LALT,0);
+        assert(pid_source==spawned+1);
+        d.sh.cfg.folder_single_click=0;d.sh.click_icon=-1;d.now_ns+=1000000000ull;d.mouse_x=945;d.mouse_y=620;spawned=pid_source;
+        desk_shell_key(&d,DU_KEY_LALT,1);
+        for(unsigned click=0;click<2;click++){desk_shell_button(&d,CIUKI_BUTTON_LEFT,1);desk_shell_button(&d,CIUKI_BUTTON_LEFT,0);d.now_ns+=20000000ull;}
+        desk_shell_key(&d,DU_KEY_LALT,0);assert(pid_source==spawned+1);
+        expect_files_arg=NULL;assert(deskprops_routed()==before);
+    }
+    assert(!d.sh.custom);d.sh.custom=calloc(1,sizeof(*d.sh.custom));assert(d.sh.custom);
+    d.sh.custom->count=1;d.sh.custom->entries[0].folder=-1;
+    strcpy(d.sh.custom->entries[0].path,"/Documents/Start Menu/Link.lnk");strcpy(d.sh.custom->entries[0].label,"Fixture");d.sh.custom_item=0;
+    desk_menu_open(&d,SH_MENU_PROGRAMS,10,10);struct sh_menu *menu=&d.sh.menus[d.sh.levels-1];
+    menu->count=1;menu->hot=0;menu->items[0]=(struct sh_item){.action=SH_ACT_SHELL_ITEM,.arg=0};
+    expect_files_arg="--properties=/Documents/Start Menu/Link.lnk";
+    desk_shell_key(&d,DU_KEY_LALT,1);key(&d,DU_KEY_ENTER);desk_shell_key(&d,DU_KEY_LALT,0);
+    expect_files_arg=NULL;assert(deskprops_routed()==before);
+    drop_all(&d);fake_reset();
+    puts("PASS fx-deskprops desktop/resident: Files select authorized and routed, relative/special/foreign requests refused; open/explore/computer/bin preserved; standalone Properties/Find and system icon menus never emit FOLDER_WINDOW");
+}
 int main(int argc,char **argv)
 {
     setvbuf(stdout,NULL,_IONBF,0);
@@ -2743,6 +2832,7 @@ int main(int argc,char **argv)
     if(argc==2 && !strcmp(argv[1],"--native-cwd")){test_native_cwd_children();return 0;}
     if(argc==2 && !strcmp(argv[1],"--browser-reopen")){test_browser_saved_file_services();return 0;}
 
+    if (argc==2 && !strcmp(argv[1],"--deskprops")) { test_deskprops(); return 0; }
     if (argc==2 && !strcmp(argv[1],"--files-computer")) { test_files_computer_launchers(); return 0; }
     if (argc==2 && !strcmp(argv[1],"--music-midi")) { test_music_midi_launcher(); return 0; }
 #ifndef DESK_FOOTPRINT_TEST

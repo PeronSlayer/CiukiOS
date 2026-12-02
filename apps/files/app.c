@@ -89,7 +89,7 @@ enum { FAV_ITEM_BASE=0x10000, FAV_ITEM_SPAN=0x1000, FAV_MORE_INDEX=0xfff };
 
 #include "object_summary.h"
 #include "../libdeskui/internal.h"
-enum scan_kind { SCAN_NAVIGATE, SCAN_REFRESH, SCAN_HISTORY, SCAN_TREE, SCAN_MEDIA, SCAN_OPEN, SCAN_SEARCH, SCAN_COMPLETE, SCAN_PREFS, SCAN_ADDRESS, SCAN_FAVORITES, SCAN_FAVORITE_OPEN, SCAN_NETWORK, SCAN_TYPES, SCAN_DOS_UPDATE, SCAN_DOS_VERSIONS, SCAN_DOS_RESTORE, SCAN_ZIP_OPEN };
+enum scan_kind { SCAN_NAVIGATE, SCAN_REFRESH, SCAN_HISTORY, SCAN_TREE, SCAN_MEDIA, SCAN_OPEN, SCAN_SEARCH, SCAN_COMPLETE, SCAN_PREFS, SCAN_ADDRESS, SCAN_FAVORITES, SCAN_FAVORITE_OPEN, SCAN_NETWORK, SCAN_TYPES, SCAN_DOS_UPDATE, SCAN_DOS_VERSIONS, SCAN_DOS_RESTORE, SCAN_ZIP_OPEN, SCAN_FIND_TARGET };
 static void network_dialog(struct files_app *,int);
 static void folder_options_changed(struct files_app *,const struct du_event *);
 static int folder_options_accept(struct files_app *,int);
@@ -145,6 +145,7 @@ struct files_worker {
     int stopping, busy;
 };
 static int scan_submit(struct files_app *, enum scan_kind, const char *, int);
+static void property_target_result(struct files_app *,const char *,int,unsigned);
 static void removal_service(struct files_app *);   /* fx-ejectui */
 static void merge_free(struct files_app *);   /* fx-bigfolders round 3 */
 static void dos_versions_dialog(struct files_app *);
@@ -3687,6 +3688,11 @@ static void *scan_run(void *arg)
         pthread_mutex_unlock(&w->lock);
         struct files_app *a = &s->state;
         s->t_start = mono_ns();
+        if (s->kind==SCAN_FIND_TARGET) {
+            struct fm_meta meta;
+            s->error=a->target_stat ? a->target_stat(s->target,&meta) : a->model.fs.stat_path(a->model.fs.ctx,s->target,&meta);
+            goto scan_done;
+        }
         if (!a->navigation_loaded) {
             (void)fm_navigation_load(&s->source,&a->navigation); a->navigation_loaded=1;
             a->model.plain_ntfs=!!(a->navigation.hidden & FM_PLAIN_NTFS);
@@ -3908,6 +3914,7 @@ static void *scan_run(void *arg)
             a->undo_verb=error ? 0 : log.flags&FM_UNDO_RENAME ? 3 : (int)log.kind;
             if (!error) fm_undo_free(&log);
         }
+scan_done:
         s->t_done = mono_ns();
         struct fm_position *positions = s->positions; unsigned position_count = s->position_count; char *positions_folder = NULL;
         struct fm_vfs behind = s->source; if (behind.sync) behind.sync = scan_sync_behind;
@@ -4277,6 +4284,7 @@ static int scan_submit(struct files_app *a, enum scan_kind kind, const char *pat
     s->state.tree = calloc(a->tree_capacity, sizeof(*s->state.tree));
     if (!s->state.tree) { free(s); return -ENOMEM; }
     struct files_app *b = &s->state;
+    b->target_stat=a->target_stat;
     b->network_action=a->network_action;
     b->dos_update=a->dos_update; b->property_game=a->property_game;
     b->dos_version=a->dos_version; b->dos_version_cursor=a->dos_version_cursor;
@@ -4606,6 +4614,11 @@ static void scan_poll(struct files_app *a)
     if (!s) return;
     if (scan_cancelled(s)) { scan_free(s); return; }
     b = &s->state;
+    if (s->kind==SCAN_FIND_TARGET) {
+        a->reading=0;
+        property_target_result(a,s->target,s->error,(unsigned)s->delta);
+        scan_free(s); return;
+    }
     if (!a->navigation_loaded) {
         unsigned hidden=a->navigation.hidden;
         a->navigation=b->navigation; a->navigation_loaded=1;
@@ -5960,13 +5973,15 @@ static void properties_dialog(struct files_app *a)
         if (script) script_controls(a);
         if (a->property_have_link) property_link_controls(a);
     }
+    if (a->property_standalone && a->property_have_link) {
+        d->items[3].active=1;
+        if (a->property_dos) property_dos_switch(a);
+    }
     property_page(a);
     if (a->property_find_pending) {
-        a->property_find_pending=0;
-        if (a->property_have_link || a->property_dos) {
-            property_link_action(a,PROP_LINK_FIND);
-            if (a->target_open && du_dialog_id(a->ui)==D_PROPERTIES) du_dialog_close(a->ui);
-        }
+        a->property_find_pending=2; /* close this temporary sheet only after a successful target request */
+        if (a->property_have_link || a->property_dos) property_link_action(a,PROP_LINK_FIND);
+        else a->property_find_pending=0;
     }
 }
 

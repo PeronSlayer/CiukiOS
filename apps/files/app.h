@@ -534,6 +534,8 @@ struct files_app {
     struct ciuki_media_space property_space;
     int property_drive, property_have_space, property_options, attribute_column;
     char property_text[DU_DIALOG_TEXT], property_label[12], property_request[FM_PATH];
+    int property_standalone; /* fx-deskprops: the caller requested a sheet, without a folder window */
+    int (*target_stat)(const char *,struct fm_meta *); /* worker: native or private DOS target, independent of source folder */
     char select_request[FM_PATH];
     unsigned select_revision;
     char property_rows[3][64]; /* drive General page: used, free, capacity as "N bytes\t<size>" */

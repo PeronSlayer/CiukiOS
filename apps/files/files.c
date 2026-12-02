@@ -238,11 +238,21 @@ static void areatest_point_publish(struct files_main *m)
     p.serial=++serial;p.checksum=at_point_checksum(&p);
     if(pwrite(areatest_point_fd,&p,sizeof(p),0)==sizeof(p))previous=p;
 }
+/* A standalone sheet's hidden transport closes when its last dialog and worker request end. */
+static int property_window_idle(struct files_main *m)
+{
+    if (!m->app.property_standalone) return 0;
+    if (!du_dialog_id(&m->ui) && !m->app.property_request[0] &&
+        !m->app.loading && !m->app.job_active && !m->app.reading) close_window(&m->app);
+    return 1;
+}
 static void idle(void *arg)
 {
     struct files_main *m = ((struct files_app *)arg)->user;
     int status;
     while (waitpid(-1, &status, WNOHANG) > 0) { }
+    /* The detached owner is only its sheet's transport; it never advertises a folder for window reuse. */
+    if (property_window_idle(m)) return;
     int folder=!m->app.model.searching && !fm_is_recycle(m->app.model.path);
     const char *path=folder ? m->app.model.path : "";
     if ((!m->folder_published || m->folder_kind!=folder || strcmp(m->folder_path,path)) &&
@@ -485,6 +495,16 @@ static int native_private_entry(struct ciuki_dosvm_private_entry *entry)
     c.text.buffer=(uint32_t)(uintptr_t)entry; c.text.capacity=sizeof(*entry);
     return ciuki_dosvm(CIUKI_DOSVM_PRIVATE_ENTRY,&c)<0 ? -errno : 0;
 }
+static int native_target_stat(const char *path,struct fm_meta *meta)
+{
+    if (fm_dos_path(path)) {
+        struct fm_dos_vfs dos; fm_dos_init(&dos,native_private_entry);
+        return dos.fs.stat_path(dos.fs.ctx,path,meta);
+    }
+    const struct fm_vfs *fs=fm_native_vfs();
+    return fs->stat_path(fs->ctx,path,meta);
+}
+
 static int native_dos_profile(const char *path,const char *command,struct dosbox_profile *p)
 { return dosbox_properties_prepare(p,path,command)<0 ? -errno : 0; }
 static int native_dos_profile_save(const struct dosbox_profile *p)
@@ -547,6 +567,12 @@ static void files_request_init(struct files_request *r)
     memset(r,0,sizeof(*r));
     r->channel=3; r->cleanup_drive=-1; r->disk_tool=FM_TOOL_NONE; r->disk_tool_drive=-1;
     r->builtin_argument=""; r->path=FM_COMPUTER;
+}
+static int files_window_properties(struct files_main *m,const struct files_request *r)
+{
+    m->app.user=m;
+    m->app.property_standalone=r->property || r->bin_properties || r->documents_properties;
+    return m->app.property_standalone ? detach_window(&m->app) : 0;
 }
 /* main's argument rules. routed: a request the desktop sent to the resident process, which never changes
  * process-wide state (--areatest-undo, --channel-fd and --test are refused there). 0, or 2 for a usage error. */
@@ -677,12 +703,15 @@ static int files_window_start(struct files_request *r, struct files_main **out)
     }
     du_help_topic(&m->ui, "files");   /* G15: F1 opens this program's Help topic */
     struct files_app *a = &m->app;
+    if (files_window_properties(m,r)) {
+        du_window_destroy(&m->window); free(m); return 1;
+    }
     a->presentation=r->presentation;
     a->network_action=fm_network_action; a->network_targets=fm_network_drive_targets;
     fm_registry_exchange=files_registry_exchange;
     du_registry_exchange=files_registry_exchange;   /* fx-sshchk round 5: the dialogs read Folder Options there */
     du_file_icon_registry=fm_registry_get;
-    a->shell_open=shell_open; a->shell_record=shell_record; a->folder_open=open_folder;a->target_open=target_open; a->dos_settings=dos_settings;a->dos_command_settings=dos_command_settings;a->sharing=sharing;
+    a->shell_open=shell_open; a->shell_record=shell_record; a->folder_open=open_folder;a->target_open=target_open; a->target_stat=native_target_stat; a->dos_settings=dos_settings;a->dos_command_settings=dos_command_settings;a->sharing=sharing;
     a->shell_paths=r->shell_paths; a->shell_count=r->shell_count; r->shell_paths=NULL; r->shell_count=0;
     a->global_resource_warnings=!test;
     a->user = m; a->test = test; a->spawn = launch; a->drop=drop; a->drag_begin=drag_begin; a->drag_status=drag_status; a->close = close_window; a->close_declined=close_declined; a->detach=detach_window; a->click_style=click_style; a->shell_state=shell_state;
@@ -753,6 +782,7 @@ static void files_window_end(struct files_main *m)
  * UI thread serves every window here (du_windows_wait), with the folder, icon and transfer work on their workers. */
 struct files_host {
     int fd;                                   /* host connection; -1: not (or no longer) resident */
+    int (*start)(struct files_request *,struct files_main **); /* window creation boundary */
     uint32_t server_pid;
     struct files_main *windows[DU_WAIT_WINDOWS]; struct du_window *wait[DU_WAIT_WINDOWS]; int failed[DU_WAIT_WINDOWS]; unsigned count;
     struct du_completion icons;               /* the icon worker's wake: every window's icons come from it */
@@ -791,7 +821,7 @@ static void host_open(struct files_host *h)
     if (r) { files_request_init(r); status=files_parse(r,argc,argv,1); }
     if (!status && (!files_request_plain(r) || h->count==DU_WAIT_WINDOWS)) status=2;
     struct files_main *m=NULL;
-    if (!status) { r->channel=fd; fd=-1; status=files_window_start(r,&m); }
+    if (!status) { r->channel=fd; fd=-1; status=h->start(r,&m); }
     if (r) { if (r->shell_paths) fm_drag_free(r->shell_paths,NULL,r->shell_count); free(r); }
     if (fd>=0) close(fd);
     if (status || !m) { fprintf(stderr,"[files] host window refused status=%d\n",status); return; }
@@ -866,6 +896,7 @@ static int files_host_run(struct files_main *first, int host_fd, int spare_base,
 {
     struct files_host *h=calloc(1,sizeof(*h));
     if (!h) { close(host_fd); int r=du_run(&first->window,idle,&first->app); files_window_end(first); return r; }
+    h->start=files_window_start;
     h->fd=host_fd; h->pending_fd=-1; h->spare_base=spare_base; h->spare_count=spare_count;
     h->windows[0]=first; h->count=1;
     fprintf(stderr,"[files] host start pid=%u fd=%d spares=%d+%d\n",(unsigned)getpid(),host_fd,spare_base,spare_count);

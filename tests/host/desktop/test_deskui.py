@@ -448,7 +448,7 @@ class DeskuiTests(unittest.TestCase):
 
     def test_files_launch_transport(self):
         stdout, _ = self.run_harness("files-launch-transport", [
-            "tests/host/desktop/files_launch_transport_test.c", "apps/desktop/protocol.c"],
+            "tests/host/desktop/files_launch_transport_test.c", "apps/desktop/protocol.c", "apps/files/model.c"],
             cflags=("-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections"))
         self.assertIn("PASS Files native launch transport", stdout)
 

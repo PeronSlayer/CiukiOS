@@ -146,8 +146,10 @@ static uint32_t source_generation=33;
 static int source_media(struct ciuki_media_state *out)
 { memset(out,0,sizeof(*out));out->generation[2]=source_generation;return 0; }
 static char opened_target[FM_PATH];
+static unsigned target_calls;
+static int target_error;
 static int target_open(struct files_app *a,const char *path)
-{ (void)a;snprintf(opened_target,sizeof(opened_target),"%s",path);return 0; }
+{ (void)a;target_calls++;snprintf(opened_target,sizeof(opened_target),"%s",path);return target_error; }
 static unsigned sharing_calls;
 static int sharing(struct files_app *a,const char *path)
 { (void)a;assert(!strcmp(path,"/Documents/Sub"));sharing_calls++;return 0; }
@@ -285,7 +287,7 @@ static void fx_props_cases(const char *frames)
     ui.dialog.focus=2; press(DU_KEY_ENTER);
     assert(strstr(ui.dialog.text,"Cannot save the shortcut")); press(DU_KEY_ESC); cancel();
     sheet("/Documents/Editor.lnk"); select_page(1);
-    ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=480},&app);
+    ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=480},&app); files_test_wait(&app);
     files_test_wait(&app); assert(!strcmp(app.model.path,"/Documents"));
     assert(app.model.active<app.model.count && !strcmp(app.model.entries[app.model.active].name,"Long name.txt") && app.model.entries[app.model.active].selected);
     /* Identical bytes on replaced media must never bind to the old sheet. */
@@ -296,7 +298,7 @@ static void fx_props_cases(const char *frames)
     /* Runtime opens a second Files window and preserves this sheet's draft. */
     sheet("/Documents/Editor.lnk");select_page(1);du_set_text(&ui.dialog.items[15],"--pending");
     app.target_open=target_open;
-    ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=480},&app);
+    ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=480},&app); files_test_wait(&app);
     assert(ui.dialog.sheet && !strcmp(ui.dialog.items[15].text,"--pending") && !strcmp(opened_target,"/Documents/Long name.txt"));
     cancel();app.target_open=NULL;
     /* The same command from the Files context menu, including another drive. */
@@ -325,6 +327,44 @@ static void fx_props_cases(const char *frames)
     dump(frames,"fx-props-permissions"); cancel();
     puts("PASS fx-props file/folder, native link, Start-menu Duke fixture, staged shortcut edits, stale source refusal, owned icon dialog, permissions and Find Target folder/selection on C and D");
 }
+static void deskprops_cases(void)
+{
+    fake_reset();fake_image_tree();memset(&app,0,sizeof(app));
+    fake_file("/Documents/Long name.txt",10,1);fake_create("/Documents/Sub",FM_DIR);fake_create("/Documents/Start Menu",FM_DIR);
+    du_init(&ui,pixels,760,520);assert(!files_setup(&app,&ui,&fake_vfs,"/Documents"));
+    /* fx-deskprops: desktop and Start use a sheet-only owner; shortcuts initially show Shortcut. */
+    fake_create("/Documents/Desktop",FM_DIR);
+    const char *sources[]={"/Documents/Desktop/Visible.lnk","/Documents/Start Menu/Visible.lnk"};
+    app.target_open=target_open; app.property_standalone=1;
+    for (unsigned source=0;source<2;source++) {
+        link_fixture(sources[source],"/Documents/Long name.txt","");
+        sheet(sources[source]); assert(ui.dialog.items[3].active==1);
+        unsigned before=target_calls, serial=ui.dialog.serial;
+        du_set_text(&ui.dialog.items[13],"/Documents/Missing target.exe");
+        du_set_text(&ui.dialog.items[15],"--unsaved");
+        ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=480},&app); files_test_wait(&app);
+        assert(target_calls==before && ui.dialog_depth==1 && strstr(ui.dialog.text,"has been changed or moved"));
+        press(DU_KEY_ESC); assert(ui.dialog.sheet && ui.dialog.serial==serial && !strcmp(ui.dialog.items[15].text,"--unsaved"));
+        du_set_text(&ui.dialog.items[13],"/Documents/Sub");
+        target_error=-EACCES;
+        ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=480},&app); files_test_wait(&app);
+        assert(target_calls==before+1 && ui.dialog_depth==1 && strstr(ui.dialog.text,"Cannot open the target folder"));
+        press(DU_KEY_ESC);target_error=0;
+        ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=480},&app); files_test_wait(&app);
+        assert(target_calls==before+2 && !strcmp(opened_target,"/Documents/Sub") && ui.dialog.sheet);
+        /* A pending check must not open anything after its sheet was cancelled. */
+        ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=480},&app);
+        cancel(); files_test_wait(&app); assert(target_calls==before+2);
+        /* Context Find Target has no persistent sheet; the success closes its temporary owner. */
+        app.property_find_pending=1;files_properties_path(&app,sources[source]);
+        while(app.job_active) { files_event(&ui,&(struct du_event){.type=DU_EV_TICK,.id=1},&app); struct timespec pause={0,1000000};nanosleep(&pause,NULL); }
+        files_test_wait(&app);
+        assert(!du_dialog_id(&ui) && !strcmp(opened_target,"/Documents/Long name.txt"));
+    }
+    app.property_standalone=0;app.target_open=NULL;
+    puts("PASS fx-deskprops Shortcut tab on desktop/Start, missing target and launch refusal retain drafts, directory target, cancelled check discarded, context Find Target closes temporary sheet");
+    files_destroy(&app);du_dialog_close(&ui);fake_assert_clean();
+}
 static struct dosbox_profile dos_saved;
 static unsigned composed_saves;
 static int profile_read(const char *path,const char *command,struct dosbox_profile *p)
@@ -351,11 +391,22 @@ static int query_private(struct ciuki_dosvm_private_entry *r)
     else if (!r->cursor) { strcpy(r->name,"DUKE3D.BAT"); r->cursor=1; r->attributes=32; }
     return 0;
 }
+static int private_target_stat(const char *path,struct fm_meta *meta)
+{
+    assert(!pthread_equal(main_thread,pthread_self()));
+    if (!fm_dos_path(path)) return fake_vfs.stat_path(fake_vfs.ctx,path,meta);
+    /* The fixture includes the custom commands edited below, too. */
+    if (!strcmp(path,FM_DOS_ROOT "/WORK/RUN.BAT") || !strcmp(path,FM_DOS_ROOT "/OTHER/NEXT.BAT")) {
+        *meta=(struct fm_meta){.type=FM_FILE}; return 0;
+    }
+    struct fm_dos_vfs dos; fm_dos_init(&dos,query_private);
+    return dos.fs.stat_path(dos.fs.ctx,path,meta);
+}
 static unsigned closes;
 static void count_close(struct files_app *a) { (void)a; closes++; }
 static void composed_cases(void)
 {
-    app.dos_profile_read=profile_read; app.dos_profile_write=profile_write; app.target_open=target_open;
+    app.dos_profile_read=profile_read; app.dos_profile_write=profile_write; app.target_open=target_open; app.target_stat=private_target_stat;
     const char *link="/Documents/Start Menu/Duke Nukem 3D.lnk";
     sheet(link);assert(ui.dialog.items[3].count==8 && app.property_dos_page==2);
     select_page(2); assert(!strcmp(dos_control(800)->text,"C:\\DUKE3D\\DUKE3D.BAT"));
@@ -369,19 +420,19 @@ static void composed_cases(void)
     assert(!strcmp(hot->text,"Ctrl+Alt+D"));
     select_page(4); /* Memory, then back to Program: drafts survive tab changes. */
     select_page(2); assert(!strcmp(dos_control(802)->text,"C:\\PREP.BAT"));
-    ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=480},&app);
+    ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=480},&app); files_test_wait(&app);
     assert(!strcmp(opened_target,FM_DOS_ROOT "/DUKE3D/DUKE3D.BAT") && ui.dialog.sheet);
     apply(); assert(composed_saves==1 && dos_saved.hotkey==('D'|0x600) && !strcmp(dos_saved.directory,"C:\\DUKE3D"));
     du_set_text(dos_control(802),"C:\\CANCEL.BAT");cancel();assert(!strcmp(dos_saved.batch,"C:\\PREP.BAT"));
     link_fixture("/Documents/Custom DOS.lnk","C:\\Programs\\DOSBOX","--name=Fixture \"C:\\WORK\\RUN.BAT -x\"");
     sheet("/Documents/Custom DOS.lnk");assert(!app.property_game && app.property_dos && ui.dialog.items[3].count==8);
-    select_page(1);ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=480},&app);
+    select_page(1);ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=480},&app); files_test_wait(&app);
     assert(!strcmp(opened_target,FM_DOS_ROOT "/WORK/RUN.BAT"));
     du_set_text(&ui.dialog.items[13],"/Documents/Long name.txt");
-    ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=480},&app);
+    ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=480},&app); files_test_wait(&app);
     assert(!strcmp(opened_target,"/Documents/Long name.txt"));
     du_set_text(&ui.dialog.items[13],"/Programs/dosbox");du_set_text(&ui.dialog.items[15],"C:\\OTHER\\NEXT.BAT");
-    ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=480},&app);
+    ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=480},&app); files_test_wait(&app);
     assert(!strcmp(opened_target,FM_DOS_ROOT "/OTHER/NEXT.BAT"));cancel();
     strcpy(opened_target,FM_DOS_ROOT "/DUKE3D/DUKE3D.BAT");
     strcpy(dos_saved.key,"C:\\DUKE3D\\DUKE3D.BAT");
@@ -894,6 +945,7 @@ int main(int argc,char **argv)
     assert(!fake_vfs.unlink(fake_vfs.ctx,"/Documents/Locked.bin") && !fake_vfs.unlink(fake_vfs.ctx,"/Documents/CSub/Child.txt") &&
            !fake_vfs.rmdir(fake_vfs.ctx,"/Documents/CSub") && !fake_vfs.unlink(fake_vfs.ctx,"/Documents/Compress me.txt"));
     files_destroy(&app); du_dialog_close(&ui); fake_assert_clean();
+    deskprops_cases();
     puts("PASS G6 Properties: file/folder/drive, allocation, alias/dates, Cancel/Apply/OK, error retry, read-only, labels, Tools, Ctrl+Tab, hidden/system and raw totals; script Script page and .wsh");
     return 0;
 }
