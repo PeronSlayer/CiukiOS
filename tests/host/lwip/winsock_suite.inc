@@ -328,6 +328,47 @@ static void facade_self_termination(void)
     }
     puts("PASS Winsock real duplicated self-handle termination from blocked recv/DNS: pre-cleanup, bounded restart and fd/allocation baselines");
 }
+struct udp_close_job { uintptr_t socket; _Atomic bool done; int result; };
+static void *udp_close_run(void *arg)
+{
+    struct udp_close_job *job=arg;ws_test_enter();
+    job->result=closesocket(job->socket);job->done=true;ws_test_exit();return NULL;
+}
+static void winsock_udp_close_wait_tests(void)
+{
+    drain();unsigned before=net_socket_count();
+    ws_test_enter();CHECK(!ws_test_startup());
+    uintptr_t s=ws_socket(AF_INET,SOCK_DGRAM,IPPROTO_UDP);CHECK(s!=UINTPTR_MAX);
+    struct ciuki_sockaddr_in a={.family=AF_INET,.port=PP_HTONS(27960)};
+    CHECK(!ws_bind(s,&a,sizeof(a)));
+    control_paused=control_unpause=false;pause_control=true;
+    struct udp_close_job job={.socket=s};pthread_t worker;
+    CHECK(!pthread_create(&worker,NULL,udp_close_run,&job));
+    uint64_t end=cu_now()+2000;while(!control_paused) { CHECK(cu_now()<end);cu_sleep(1); }
+    cu_sleep(20);CHECK(!job.done);
+    /* The worker owns the old endpoint but has not deleted its PCB yet.
+     * Native calls avoid the facade lock held by the pending close. */
+    int fresh=net_socket_create(&client,AF_INET,SOCK_DGRAM,0);CHECK(fresh>=0);
+    CHECK(net_socket_bind(&client,fresh,&a,NULL)==-EADDRINUSE);
+    pause_control=false;control_unpause=true;
+    struct timespec deadline;clock_gettime(CLOCK_REALTIME,&deadline);deadline.tv_sec+=3;
+    CHECK(!pthread_timedjoin_np(worker,NULL,&deadline) && job.done && !job.result);
+    CHECK(!net_socket_bind(&client,fresh,&a,NULL));
+    /* Unknown modes do not consume the fd; a retained duplicate keeps the
+     * endpoint live until its own final close. */
+    CHECK(file_close_mode(&client,fresh,2)==-EINVAL && file_fd_object(&client,fresh));
+    sys_prot_t f=sys_arch_protect();int duplicate=file_fd_slot(&client,0);CHECK(duplicate>=0);
+    struct proc_object *o=file_fd_object(&client,fresh);o->retain(o);
+    client.fds[duplicate]=(struct proc_fd){o,0};net_fd_changed(&client,(unsigned)duplicate);sys_arch_unprotect(f);
+    CHECK(!file_close_mode(&client,fresh,CIUKI_CLOSE_WAIT_UDP));
+    int conflict=net_socket_create(&client,AF_INET,SOCK_DGRAM,0);CHECK(conflict>=0);
+    CHECK(net_socket_bind(&client,conflict,&a,NULL)==-EADDRINUSE);
+    CHECK(!file_close_mode(&client,duplicate,CIUKI_CLOSE_WAIT_UDP));
+    CHECK(!net_socket_bind(&client,conflict,&a,NULL));
+    CHECK(!file_close_mode(&client,conflict,CIUKI_CLOSE_WAIT_UDP));
+    CHECK(!WSACleanup());ws_test_exit();CHECK(net_socket_count()==before);
+    puts("PASS Winsock UDP close waits for paused PCB deletion, immediate rebind, duplicate lifetime and invalid close mode");
+}
 static void native_linger_bound(void)
 {
     wire_blackhole=true;wire_syns=1;

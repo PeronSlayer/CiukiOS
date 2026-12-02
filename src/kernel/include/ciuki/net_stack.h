@@ -42,6 +42,9 @@ int net_resolve_query(struct process *, struct ciuki_resolve_query *, const char
 void net_resolve_process_exit(struct process *);
 uint32_t *net_socket_flags(struct proc_object *);
 bool net_socket_object(struct proc_object *);
+/* Consumes a detached descriptor's reference; final IPv4 UDP close waits
+ * for transport deletion. Call without the short publication lock held. */
+int net_socket_close_wait_udp(struct proc_object *);
 int32_t net_socket_call(struct trap_frame *);
 int32_t net_socket_rw(struct process *, int, uint32_t, uint32_t, bool);
 int net_socket_create(struct process *, int, int, int);

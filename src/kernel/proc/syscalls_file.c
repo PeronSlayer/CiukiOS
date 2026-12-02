@@ -33,6 +33,7 @@ int display_capture_system(struct process *, uint32_t) __attribute__((weak));
 #pragma weak audio_devctl
 #pragma weak audio_refill_reader
 #pragma weak net_devctl
+#pragma weak file_close_mode /* standalone host fixtures may expose only legacy close */
 bool net_socket_object(struct proc_object *) __attribute__((weak));
 int32_t net_socket_rw(struct process *, int, uint32_t, uint32_t, bool) __attribute__((weak));
 int drm_devctl(struct process *,uint32_t,uint32_t) __attribute__((weak));
@@ -541,7 +542,11 @@ static int file_dispatch(struct process *p, struct trap_frame *tf)
     if ((nr == CIUKI_SYS_READ || nr == CIUKI_SYS_WRITE || nr == CIUKI_SYS_PREAD || nr == CIUKI_SYS_PWRITE) && tf->edx > CIUKI_IO_MAX) return -EINVAL;
     if (nr == CIUKI_SYS_GETDENTS && (tf->edx < CIUKI_GETDENTS_MIN || tf->edx > CIUKI_GETDENTS_MAX)) return -EINVAL;
     if (nr == CIUKI_SYS_LSEEK64 && tf->esi > SEEK_END) return -EINVAL;
-    if (nr == CIUKI_SYS_CLOSE) return file_close(p, (int32_t)tf->ebx);
+    if (nr == CIUKI_SYS_CLOSE) {
+        if (!tf->ecx) return file_close(p, (int32_t)tf->ebx);
+        if (tf->ecx & ~CIUKI_CLOSE_WAIT_UDP) return -EINVAL;
+        return file_close_mode ? file_close_mode(p, (int32_t)tf->ebx, tf->ecx) : -ENOSYS;
+    }
     if (nr == CIUKI_SYS_DUP) return file_dup(p, (int32_t)tf->ebx, 0, false, 0);
     if (nr == CIUKI_SYS_DUP2) return file_dup(p, (int32_t)tf->ebx, (int32_t)tf->ecx, true, 0);
     if (nr == CIUKI_SYS_FCNTL) return file_fcntl(p, (int32_t)tf->ebx, tf->ecx, tf->edx);

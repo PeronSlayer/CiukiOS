@@ -46,6 +46,7 @@ void netbios_device_close(struct file_description *);
 uint32_t net_socket_count(void) __attribute__((weak));
 uint32_t *net_socket_flags(struct proc_object *) __attribute__((weak));
 void net_fd_changed(struct process *, unsigned) __attribute__((weak));
+int net_socket_close_wait_udp(struct proc_object *) __attribute__((weak));
 #define NET_OBJECTS (net_socket_count ? net_socket_count() : 0)
 
 static uint32_t file_descriptions;
@@ -207,8 +208,9 @@ int file_mapping_identity(struct file_description *d, uint64_t index, struct vfs
     if (!d || !d->node || d->node->kind!=PX_FILE || !d->identity) return -EINVAL;
     return px_error(vfs_page_get(d->node->space->vfs,d->identity,index,out));
 }
-int file_close(struct process *p, int32_t fd)
+int file_close_mode(struct process *p, int32_t fd, unsigned mode)
 {
+    if (mode & ~CIUKI_CLOSE_WAIT_UDP) return -EINVAL;
     /* fx-picfreeze round 2: the close of a surface/display/input slot of
      * the session desktop names its caller (grants.c fd_release_note). Its
      * user stack copy can sleep: called before the slot is read. */
@@ -220,8 +222,11 @@ int file_close(struct process *p, int32_t fd)
     if (net_fd_changed) net_fd_changed(p, (unsigned)fd);
     if (channel_fd_closed) channel_fd_closed(p, o);
     if (d) return file_description_close(d) ? -EIO : 0;
+    if (mode && net_socket_close_wait_udp && net_socket_flags && net_socket_flags(o))
+        return net_socket_close_wait_udp(o);
     o->release(o); return 0;
 }
+int file_close(struct process *p, int32_t fd) { return file_close_mode(p, fd, 0); }
 int file_dup(struct process *p, int32_t fd, int32_t target, bool exact, uint32_t flags)
 {
     struct proc_object *o = file_fd_object(p, fd);

@@ -49,7 +49,7 @@ def backing_geometry(path):
 parser = argparse.ArgumentParser()
 parser.add_argument('--netctl', action='store_true', help='focused syscall 90 configuration checks')
 parser.add_argument('--kernel', action='store_true')
-parser.add_argument('--case', choices=('f6-24', 'f6-25', 'fx-beta-winsock', 'q3logoff', 'fx-dialup-ppp', 'fx-ota-netlog', 'fx-sntp', 'fx-bootmap', 'fx-pollherd'), help='run only the selected focused regression')
+parser.add_argument('--case', choices=('f6-24', 'f6-25', 'fx-beta-winsock', 'fx-q3net', 'q3logoff', 'fx-dialup-ppp', 'fx-ota-netlog', 'fx-sntp', 'fx-bootmap', 'fx-pollherd'), help='run only the selected focused regression')
 args = parser.parse_args()
 if args.kernel and args.case: parser.error('--case is a host runtime selection')
 flags = runpy.run_path(str(ROOT / 'scripts/build_kernel.py'))['CFLAGS'] if args.kernel else [

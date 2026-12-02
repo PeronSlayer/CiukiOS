@@ -27,7 +27,7 @@ struct socket_object {
     unsigned references, active, holds, watchers, generation, flags, type, rx_offset;
     unsigned receive_ms, send_ms, shut, control_shut;
     unsigned family, protocol, ipx;
-    int receive_events, send_events, error, connect_result;
+    int receive_events, send_events, error, connect_result, close_result;
     uint32_t route_address;
     struct ciuki_sockaddr_in local, peer;
     struct process *origin;
@@ -300,6 +300,7 @@ static void requests_trigger(const struct process *p, const struct task *task, u
  * runs a half shutdown; each of those changes kicks it (before, the shared
  * cu_changed). Its 10 ms bound stays the safety net it was. */
 static struct cu_waiter control_waiter;
+static struct cu_waiter udp_close_waiter;
 static bool control_kicked, control_waiter_ready;
 static void control_kick(void)
 {
@@ -362,6 +363,28 @@ static void release(struct proc_object *o)
     if (last) control_kick();
 }
 bool net_socket_object(struct proc_object *o) { return o && o->release == release; }
+struct udp_close_target { struct socket_object *socket; unsigned generation; };
+static bool udp_close_done(void *arg)
+{
+    struct udp_close_target *t = arg;
+    return t->socket->generation != t->generation || !t->socket->used || t->socket->close_result;
+}
+int net_socket_close_wait_udp(struct proc_object *o)
+{
+    sys_prot_t f = sys_arch_protect(); struct socket_object *s = (void *)o;
+    bool wait = s->family == AF_INET && s->type == SOCK_DGRAM && s->references == 1;
+    struct udp_close_target target = { s, s->generation };
+    release(o);
+    sys_arch_unprotect(f);
+    if (!wait) return 0;
+    /* No reference/hold is kept: the control worker needs exclusive ownership
+     * to delete the netconn. The pool slot is permanent; generation detects
+     * reuse before this caller wakes. No descriptor is looked up after close. */
+    (void)cu_waiter_wait(&udp_close_waiter, udp_close_done, &target, UINT64_MAX);
+    f = sys_arch_protect();
+    int result = s->generation == target.generation && s->used ? s->close_result : 0;
+    sys_arch_unprotect(f); return result ? -EIO : 0;
+}
 uint32_t *net_socket_flags(struct proc_object *o) { return net_socket_object(o) ? &((struct socket_object *)o)->flags : NULL; }
 /* A descriptor of `p` changed (installed, closed, replaced, dup'ed over):
  * its generation moves, so a poll that captured it reports POLLNVAL. Only
@@ -1306,6 +1329,8 @@ static void control_worker(void *unused)
                     if (s->listening && s->family!=AF_IPX) listeners--;
                     s->used = false; s->conn = NULL;
                 } else { s->failed = true; s->error = -error_number(e); }
+                s->close_result = error_number(e);
+                if (s->family == AF_INET && s->type == SOCK_DGRAM) cu_waiter_wake(&udp_close_waiter);
             } else {
                 int ipx_error=s->ipx ? net_ipx_call(s->ipx,IPX_CALL_SHUTDOWN,NULL,
                     directions==3?SHUT_RDWR:directions&2?SHUT_WR:SHUT_RD,0,NULL,NULL) : 0;
@@ -1341,6 +1366,7 @@ int cu_sockets_init(void)
     if (!control_waiter_ready) {
         for (unsigned i = 0; i < REQUESTS; i++) cu_waiter_init(&requests[i].waiter);
         cu_waiter_init(&control_waiter);
+        cu_waiter_init(&udp_close_waiter);
         sys_prot_t f = sys_arch_protect(); control_waiter_ready = true; sys_arch_unprotect(f);
     }
     if (sys_mbox_new(&commands, REQUESTS) != ERR_OK) return -ENOMEM;
