@@ -5739,6 +5739,7 @@ static void hl_menu_run(BOOL x555) {
 #include "ownerdraw_menu_test.inc"
 #include "redraw_order_test.inc"
 #include "gamemenus_test.inc"
+#include "glerror_test.inc"
 static void test_hl_primary_surface(void) {
   if (!host_gdi_proc)
     return; /* tests/host/win32/input reuses this harness without gdi32 */
@@ -8914,6 +8915,7 @@ static void run(void) {
   test_hl_presenter(800, 600, 16);
   test_hl_presenter(800, 600, 32);
   test_hl_primary_surface();
+  test_glerror();
   test_quake3();
   test_production_gdi();
   /* Optional adapter replay shares the production USER/GDI transports. */
