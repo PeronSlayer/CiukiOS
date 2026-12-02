@@ -320,16 +320,16 @@ static uint64_t desktop_pause_ns(const struct desktop *d,uint64_t now,int input_
     if (d->mailbox_retry) loop_deadline_for(now,now+DESK_MAILBOX_RETRY_NS,&wait,PAUSE_MAILBOX);
     /* fx-animhw: a zoom waiting at its end for its last off-screen slices
      * runs a frame without damage (compositor.c desk_frame_due). */
-    if (!d->v3_lease_state && (d->damage.count || d->move_damage.count || d->present_damage.count || d->cursor_dirty ||
+    if ((!d->v3_lease_state || d->v3_lease_composed) && (d->damage.count || d->move_damage.count || d->present_damage.count || d->cursor_dirty ||
                                (d->animation.active && desk_hold_pending(d))))
         loop_deadline(now,desk_frame_time(d,now),&wait);
     reason=PAUSE_ANIMATION;
     /* fx-lockspin: an animated pointer is not drawn while the display
      * refuses frames (hidden console, full-screen session); its frames
      * would only wake the loop for another refused retry. */
-    if (!d->v3_lease_state && !desk_display_refused(d) && d->pointer_next) loop_deadline(now,d->pointer_next,&wait);
+    if ((!d->v3_lease_state || d->v3_lease_composed) && !desk_display_refused(d) && d->pointer_next) loop_deadline(now,d->pointer_next,&wait);
     /* fx-gamecursor2: the next frame of an animated pointer over a lease. */
-    if (d->v3_lease_state==1 && d->lease_pointer.next_ns) loop_deadline(now,d->lease_pointer.next_ns,&wait);
+    if ((d->v3_lease_state==1 && !d->v3_lease_composed) && d->lease_pointer.next_ns) loop_deadline(now,d->lease_pointer.next_ns,&wait);
     /* fx-deskmotion: one outline position per refresh while it runs, on the
      * animation's own clock (desk_animation_tick). */
     if (!d->v3_lease_state && d->animation.active) {
@@ -364,7 +364,7 @@ static uint64_t desktop_pause_ns(const struct desktop *d,uint64_t now,int input_
         uint64_t idle=desk_idle_wake(d,now,desk_display_refused(d));
         /* fx-q3msg: the saver is suppressed during a lease; the fallback
          * (polled) cadence waits for the lease turn. */
-        if (d->v3_lease_state==1 && idle<now+DESK_LEASE_TURN_NS) idle=now+DESK_LEASE_TURN_NS;
+        if ((d->v3_lease_state==1 && !d->v3_lease_composed) && idle<now+DESK_LEASE_TURN_NS) idle=now+DESK_LEASE_TURN_NS;
         loop_deadline(now,idle,&wait);
     }
     /* fx-idlework2: a watched shortcut folder changed. fx-q3msg: its scan
@@ -1722,7 +1722,7 @@ static void desktop_watchdog_work(const struct desktop *d)
      * exclusive DirectDraw owner. That retained damage is no frame debt: the
      * T23 trial d44cde08 (boot 47) logged 41 of its 43 "stall stage=idle
      * work_pending=1" records during Worms Armageddon's lease. */
-    if (d->v3_lease_state==1) work=0;
+    if ((d->v3_lease_state==1 && !d->v3_lease_composed)) work=0;
     if (work && !__atomic_load_n(&desktop_watchdog.work,__ATOMIC_ACQUIRE) &&
         !__atomic_load_n(&desktop_watchdog.pending,__ATOMIC_ACQUIRE))
         __atomic_store_n(&desktop_watchdog.frame_ms,desktop_watchdog_now(),__ATOMIC_RELEASE);
@@ -2450,17 +2450,17 @@ static void display_poll(struct desktop *d)
      * without updating it. The holder's return bumps the counter again
      * (display_present_returned); a kernel revoke is found by
      * desk_w32_presenter_poll, which then ends the lease state. */
-    if (d->v3_lease_state==1) return;
+    if ((d->v3_lease_state==1 && !d->v3_lease_composed)) return;
     uint32_t counter;
     if (read(d->display, &counter, sizeof(counter)) != sizeof(counter)) return;
-    if (counter==d->display_counter) return;
+    if (counter==d->display_counter && !d->v3_lease_composed) return;
     /* fx-fsload: the display changed hands; a refused-frame wait ends now. */
     if (d->refused_frames) { d->refused_frames=0; d->next_frame_ns=0; }
     struct ciuki_display_info info = {.version = CIUKI_DISPLAY_VERSION, .size = sizeof(info)};
     if (ciuki_display_query(&info)) return;
     uint16_t mode = 0;
     for (unsigned i = 0; i < info.mode_count && i < CIUKI_DISPLAY_MAX_MODES; i++) if (info.modes[i].current) mode = info.modes[i].id;
-    if (counter == d->display_counter && mode == d->display_mode) return;
+    if (counter == d->display_counter && mode == d->display_mode && info.width==d->width && info.height==d->height) return;
     if (!info.width || !info.height || info.width > 2048 || info.height > 2048) return;
     struct ciuki_framebuffer_info fb;
     if (ciuki_display_info(d->display,&fb) || fb.width!=info.width || fb.height!=info.height) return;
@@ -5767,7 +5767,7 @@ static int firstboot_turn(struct desktop *d, int *pending, int ready)
  * record, 320 slots a turn. */
 static void desktop_receive_clients(struct desktop *d,int gate)
 {
-    int quiet=!gate && d->v3_lease_state==1 && rx_polled_valid;
+    int quiet=!gate && (d->v3_lease_state==1 && !d->v3_lease_composed) && rx_polled_valid;
     for (int i=0; i<DESK_CLIENTS; i++) {
         int open=d->clients[i].channel>=0;
         if (quiet && open && rx_polled[i] && rx_polled_fd[i]==d->clients[i].channel &&
@@ -6025,7 +6025,7 @@ int main(int argc, char **argv)
         d->mailbox_retry=0;
         desktop_turn_begin(now);
         desk_turn_due_begin(&turn_due,now);   /* fx-turncost */
-        lease_turn_start=!gate && d->v3_lease_state==1 ? now : 0;   /* fx-scperf */
+        lease_turn_start=!gate && (d->v3_lease_state==1 && !d->v3_lease_composed) ? now : 0;   /* fx-scperf */
         if (lease_turn_start) desk_lease_turns.turns++;
         desktop_wait("mixer-poll");
         mixer_poll(d,now,&mixer_poll_next);
@@ -6257,7 +6257,7 @@ int main(int argc, char **argv)
          * no-op frame's outcome (desk_lease_frame_skipped) and the watchdog
          * sees the completed frame desk_redraw reported. The lease pointer is
          * served by desk_lease_pointer_turn below. */
-        int lease_frame=!gate && d->v3_lease_state==1;
+        int lease_frame=!gate && (d->v3_lease_state==1 && !d->v3_lease_composed);
         int render_ready=!lease_frame && (gate || desk_frame_due(d,monotonic()));
         if (lease_frame && desk_frame_due(d,monotonic())) { desk_lease_turns.renders_skipped++; desk_lease_frame_skipped(d); }
         uint64_t presents_before=d->presents; desktop_watchdog_work(d); desktop_watchdog_render(render_ready);
@@ -6416,7 +6416,7 @@ int main(int argc, char **argv)
         desk_lease_route_tick(d);   /* fx-dinputdirect: arm/disarm the kernel's mouse route */
         /* fx-gamecursor2: the lease pointer's animation, shape and tracker
          * without waiting for a frame (a lease composes none). */
-        if (d->v3_lease_state==1) desk_lease_pointer_turn(d);
+        if ((d->v3_lease_state==1 && !d->v3_lease_composed)) desk_lease_pointer_turn(d);
         uint64_t sleep_now=monotonic();
         if (lease_turn_start && sleep_now>lease_turn_start) desk_lease_turns.busy_ns+=sleep_now-lease_turn_start;
         desktop_watchdog_loop(sleep_now,d->power.state!=0);
@@ -6452,7 +6452,7 @@ int main(int argc, char **argv)
              * fx-q3msg: the clock is lease-gated (nothing is composed), so a
              * lease never turns the loop faster than its 2 s turn. */
             uint64_t edge=desktop_clock_edge_ns(d->sh.cfg.clock_seconds || storage_scan_watched());
-            if (d->v3_lease_state==1 && edge<DESK_LEASE_TURN_NS) edge=DESK_LEASE_TURN_NS;
+            if ((d->v3_lease_state==1 && !d->v3_lease_composed) && edge<DESK_LEASE_TURN_NS) edge=DESK_LEASE_TURN_NS;
             if (edge<wait) wait=edge;
         }
         /* +1: the SerialKeys port (fx-bc-acc1); fx-idlework2: +2 /dev/session and /dev/net, +LINKS_WATCH_MAX folder watches */
@@ -6515,7 +6515,7 @@ int main(int argc, char **argv)
         /* fx-scperf round 3: which clients this poll found quiet, and what
          * woke a lease turn. */
         if (ready>=0) {
-            int lease_wake=!gate && d->v3_lease_state==1, ipc=0;
+            int lease_wake=!gate && (d->v3_lease_state==1 && !d->v3_lease_composed), ipc=0;
             memset(rx_polled,0,sizeof(rx_polled));
             for (unsigned k=0;k<watched;k++) if (fd_slot[k]>=0) {
                 int quiet=!(fds[k].revents&(POLLIN|POLLHUP|POLLERR|POLLNVAL));

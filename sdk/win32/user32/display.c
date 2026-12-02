@@ -169,6 +169,8 @@ static BOOL root_obscured(struct u32_window *root) {
     return 1;
   struct u32_region left = {.r = {r}, .n = 1};
   BOOL ours = !!(root->exstyle & WS_EX_TOPMOST);
+  BOOL lease_peer=u32_display_leased() && !root->lease_wanted && !root->lease_cds &&
+                  !root->lease.active && root->handle==GetForegroundWindow();
   for (UINT j = 0; j < u32_window_end; j++) {
     struct u32_window *q = &u32_windows[j];
     /* Top-level windows: visible and minimized are their own style bits. */
@@ -181,6 +183,10 @@ static BOOL root_obscured(struct u32_window *root) {
      * whatever its own bit says; the frame never covers it. */
     if (owns(q, root))
       continue;
+    /* DESKTOP raises the foreground GDI peer into the retained drawable's
+     * effective band. Keep screen/other-window clipping, but do not let the
+     * local requested TOPMOST bit suppress all of this peer's WM_PAINT. */
+    if (lease_peer && (q->lease_wanted || q->lease_cds || q->lease.active)) continue;
     BOOL top = !!(q->exstyle & WS_EX_TOPMOST);
     if (!owns(root, q) && (top < ours || (top == ours && q->z <= root->z)))
       continue;
@@ -358,11 +364,13 @@ int32_t W32API w32_user_display_lease(uintptr_t hwnd, DWORD width, DWORD height,
     display_record("lease-input",(HWND)hwnd,width,height,bpp,DD_INVALID,0);
     return DD_INVALID;
   }
+  if (cds_mode.changing && w->handle != cds_mode.carrier) return DD_EXCLUSIVE;
   struct u32_window *carrier = u32_window(cds_mode.carrier);
   if (cds_mode.active && carrier && carrier != w && carrier->lease.active) {
     if (width == cds_mode.width && height == cds_mode.height && bpp == cds_mode.bpp) {
       w->lease = carrier->lease;
       w->lease_carrier = carrier->handle;
+      w->lease_cds = 1;
       w->lease_failed = 0;
       *out = w->lease;
       u32_display_cache();
@@ -395,12 +403,14 @@ int32_t W32API w32_user_display_lease(uintptr_t hwnd, DWORD width, DWORD height,
     return error == 170 ? DD_EXCLUSIVE : DD_UNSUPPORTED;
   }
   w->lease_failed = 0;
+  w->lease_cds = cds_mode.active && w->handle != cds_mode.carrier;
   display_record("lease",w->handle,width,height,bpp,(LONG)w->lease.active,0);
   *out = w->lease; u32_display_cache(); return 0;
 }
 static void release_window(struct u32_window *w) {
   HWND borrowed = w->lease_carrier;
   w->lease_carrier = 0;
+  w->lease_cds = 0;
   struct u32_window *carrier = u32_window(borrowed);
   if (carrier && carrier != w) release_window(carrier);
   BOOL wanted = w->lease_wanted;
@@ -441,7 +451,9 @@ void W32API w32_user_display_window_changes(uintptr_t hwnd, BOOL allowed) {
  * Visibility is deliberately irrelevant: GLimp_Shutdown hides then destroys.
  * Children, owned dialogs and small extension probes do not own this mode. */
 static BOOL cds_drawable(struct u32_window *w) {
-  if (!w->handle || w->handle == cds_mode.carrier || w->parent || w->owner ||
+  if (!w->handle || w->handle == cds_mode.carrier || w->parent) return 0;
+  if (w->lease_cds) return 1;
+  if (w->owner ||
       !(w->style & WS_POPUP) || (w->style & WS_CAPTION))
     return 0;
   if (w->lease_carrier == cds_mode.carrier)
@@ -470,6 +482,7 @@ void W32API w32_user_display_release(uintptr_t hwnd) {
       /* Other drawables still use this private helper. Destruction removes
        * only this alias; an explicit release continues to retire the tuple. */
       w->lease_carrier = 0;
+      w->lease_cds = 0;
       w32_fill(&w->lease, 0, sizeof(w->lease));
       u32_display_cache();
       return;
@@ -1208,6 +1221,8 @@ static DWORD desktop_bpp(const struct ciuki_display_info *d) {
   return d->bpp == 8 || d->bpp == 16 ? d->bpp : 32;
 }
 static void cds_release(void) {
+  BOOL changing = cds_mode.changing;
+  cds_mode.changing = 1; /* u32_wire drops USER: exclude CDS until all leases are cleared */
   HWND carrier = cds_mode.carrier;
   cds_mode.active = 0;
   cds_mode.carrier = 0;
@@ -1233,10 +1248,12 @@ static void cds_release(void) {
       if (w->lease_wanted) release_window(w);
       w32_fill(&w->lease, 0, sizeof(w->lease));
       w->lease_carrier = 0;
+      w->lease_cds = 0;
       w->lease_failed = 0;
     }
   }
   u32_display_cache();
+  cds_mode.changing = changing;
 }
 static LONG change_settings(const uint8_t *dm, const struct devmode_layout *l, DWORD flags) {
   U32_GUARD;

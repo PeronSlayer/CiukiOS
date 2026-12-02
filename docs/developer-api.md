@@ -15355,6 +15355,15 @@ way; the kernel then blits each GPU swap only to the published boxes.
 
 ```c
 #define W32_DISPLAY_DRAWABLE 7u
+```
+
+fx-u13glerror: desktop only, authenticated by pid/token/generation.
+first=1 pauses direct presentation and admits desktop composition in the
+held mode; first=0 resumes. No mode or tuple change. Busy work is retried.
+All other payload fields must be zero. Reset/exit still REVOKE normally.
+
+```c
+#define W32_DISPLAY_COMPOSE 8u
 #define CIUKI_DRAWABLE_VERSION 1u
 #define CIUKI_DRAWABLE_BOXES 32u
 #define CIUKI_DRAWABLE_DESTROY 1u
@@ -15508,13 +15517,15 @@ Returns 1 for a well-formed record, 0 otherwise.
 ```c
 static inline int ciuki_w32_display_record_valid(const struct ciuki_w32_display_args *a)
 {
-    if (a->result || a->error || a->action<W32_DISPLAY_GRANT || a->action>W32_DISPLAY_DRAWABLE) return 0;
+    if (a->result || a->error || a->action<W32_DISPLAY_GRANT || a->action>W32_DISPLAY_COMPOSE) return 0;
     if (a->action==W32_DISPLAY_GRANT)
         return !(a->token || a->generation || a->address || a->count ||
                  (a->first && a->first!=W32_DISPLAY_GRANT_NATIVE16));
     if (a->mode || a->scale) return 0;
     const unsigned char *surface=(const unsigned char *)&a->surface;
     for (unsigned i=0;i<sizeof(a->surface);i++) if (surface[i]) return 0;
+    if (a->action==W32_DISPLAY_COMPOSE)
+        return a->pid && a->token && a->generation && a->first<=1 && !a->address && !a->count;
     if (a->action==W32_DISPLAY_DRAWABLE)
         return a->pid && !a->count && (a->first==CIUKI_DRAWABLE_DESTROY ? a->token && !a->address :
             !a->first && a->address && a->generation);

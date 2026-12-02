@@ -4025,6 +4025,7 @@ void desk_heartbeat(struct desktop *d, uint64_t now)
     desk_saver_tick(d);
     desk_modal_alert_tick(d);   /* fx-owned-dialogs */
     desk_display_recovery_poll(d);
+    desk_v3_present_update(d);
     if (d->v3_lease_poll) d->v3_lease_poll(d);
     if (d->v3_lease_state) exclusive_liveness(d);
     if (d->v3_lease_state==2) desk_v3_revoke(d);
@@ -6529,9 +6530,55 @@ static unsigned stack_band(const struct desktop *d, int i, int full)
     if (i==DESK_CLIENTS) return full>=0 && !d->sh.bar_raised ? 0u :
         d->sh.cfg.taskbar_top && !d->sh.cfg.taskbar_autohide;
     const struct desk_client *c=&d->clients[i];
+    /* A retained full-screen popup must not bury its own foreground GDI
+     * window (Sys_ShowConsole, dialogs). Share its effective topmost band
+     * while that window is active; retain both windows' requested styles. */
+    if (i==d->focus && d->v3_lease_state==1 && d->v3_lease_drawable && c->pid==d->v3_lease_pid) {
+        int drawable=desk_window_slot(d,d->v3_lease_drawable);
+        if (drawable>=0 && (d->clients[drawable].v3_style&DESK_V3_TOPMOST)) return 1u;
+    }
     if (i==full && !d->sh.bar_raised) return 1u;
     if (c->notice_flash_ns) return 0; /* unactivated service notices stay below applications */
     return ((c->taskman && d->sh.close_program) || system_dialog(c)) ? 2u : !!(c->v3_style&DESK_V3_TOPMOST);
+}
+/* Direct presentation is only valid for the topmost visible drawable. The
+ * private CDS helper is never a drawable. Keep the mode while GDI windows
+ * above the drawable are composed by the session desktop. */
+void desk_v3_present_update(struct desktop *d)
+{
+    if (d->v3_lease_state!=1) return;
+    if (!d->v3_lease_drawable && d->v3_lease_carrier) {
+        /* CDS may run with the game already active, or while a console is
+         * active, so no activation from the private helper is guaranteed. */
+        unsigned order=0;
+        for (int k=0;k<DESK_CLIENTS;k++) {
+            const struct desk_client *q=&d->clients[k];
+            struct desk_box b=desk_content(q);
+            if (q->window_id!=d->v3_lease_window && q->pid==d->v3_lease_pid &&
+                q->version==DESK_V3_VERSION && (q->v3_style&(3u|DESK_V3_MODAL))==DESK_V3_POPUP &&
+                !q->owner_id && q->v3_scale && desk_scene_visible(d,q) &&
+                (uint32_t)b.w/q->v3_scale==d->v3_lease_w && (uint32_t)b.h/q->v3_scale==d->v3_lease_h && q->order>order) {
+                order=q->order; d->v3_lease_drawable=q->window_id;
+            }
+        }
+    }
+    if (!d->v3_lease_drawable) return;
+    int i=desk_window_slot(d,d->v3_lease_drawable);
+    if (i<0) return; /* destruction follows the ordinary release path */
+    const struct desk_client *c=&d->clients[i];
+    int pause=!desk_scene_visible(d,c);
+    for (int k=0;!pause && k<DESK_CLIENTS;k++) {
+        const struct desk_client *q=&d->clients[k];
+        if (k!=i && q->window_id!=d->v3_lease_window && q->order>c->order && desk_scene_visible(d,q))
+            pause=1;
+    }
+    if (pause==!!d->v3_lease_composed) return;
+    if (!d->v3_present_pause || d->v3_present_pause(d,pause)) return; /* busy: retry before repaint/heartbeat */
+    d->v3_lease_composed=pause;
+    if (pause) desk_v3_pointer_release(d);
+    d->frame_valid=d->scanout_valid=d->cursor_valid=0;
+    d->hw_cursor=d->hw_cursor_shown=0; d->cursor_dirty=1;
+    desk_damage_add(&d->damage,(struct desk_box){0,0,(int)d->width,(int)d->height},d->width,d->height);
 }
 void desk_v3_restack(struct desktop *d)
 {
@@ -6543,7 +6590,7 @@ void desk_v3_restack(struct desktop *d)
         if (d->clients[k].version==DESK_V3_VERSION || d->clients[k].v3_style&DESK_V3_TOPMOST || d->clients[k].internal ||
             d->clients[k].owner_id) any=1;
     }
-    if (!any) return;
+    if (!any) { desk_v3_present_update(d); return; }
     if (d->shell) list[n++]=DESK_CLIENTS;
     for (int a=1;a<n;a++) {
         int key=list[a], b=a;
@@ -6566,6 +6613,7 @@ void desk_v3_restack(struct desktop *d)
         if (list[a]==DESK_CLIENTS) d->sh.bar_order=++d->order;
         else d->clients[list[a]].order=++d->order;
     }
+    desk_v3_present_update(d);
 }
 void desk_native_flags(struct desktop *d, int i, unsigned flags)
 {
@@ -6738,6 +6786,8 @@ static int lease_request(struct desktop *d, int i, const struct desk_packet *p)
             d->v3_lease_started=d->now_ns; d->v3_lease_state=1; d->v3_lease_window=c->window_id; d->v3_lease_pid=c->pid;
             exclusive_liveness(d);
             d->v3_lease_carrier=action==DESK_V3_LEASE_CARRIER ? c->window_id : 0;
+            d->v3_lease_drawable=action==DESK_V3_LEASE_CARRIER ? 0 : c->window_id;
+            d->v3_lease_composed=0;
             d->v3_lease_w=p->width; d->v3_lease_h=p->height; d->v3_lease_bpp=p->bpp; c->v3_lease_mode=d->v3_lease_tuple.mode; v3_lease_event(d,i,1);
             desk_lease_pointer_confine(d);   /* q3vid: the pointer is on the leased screen */
             desk_v3_lease_restore(d,c->pid); }   /* fx-alttab: the program took its mode back itself */
@@ -6828,6 +6878,7 @@ static void v3_revoke(struct desktop *d)
         __atomic_store_n(&d->v3_restore_watchdog_pending,1,__ATOMIC_RELEASE);
     }
     exclusive_liveness(d);
+    d->v3_lease_composed=0;
     d->v3_lease_state=2;
     int error=d->v3_lease ? d->v3_lease(d,d->v3_lease_pid,0,
         d->v3_lease_w,d->v3_lease_h,d->v3_lease_bpp,d->v3_lease_generation) : 0;
@@ -6875,6 +6926,7 @@ static void v3_revoke(struct desktop *d)
     /* Publish the final event before retiring its tuple. Failed restores
      * retain the complete owner above so the retry cannot repaint early. */
     if (d->v3_lease_pid) desk_gamekeys_lease(d,0,d->v3_lease_pid);   /* fx-gamekeys */
+    d->v3_lease_composed=0; d->v3_lease_drawable=0;
     d->v3_lease_state=0; d->v3_lease_window=0; d->v3_lease_carrier=0; d->v3_lease_pid=0;
     d->v3_lease_w=d->v3_lease_h=d->v3_lease_bpp=0; d->v3_lease_started=0;
     d->v3_revoke_attempts=0; d->v3_revoke_after=0;
@@ -8484,6 +8536,7 @@ void desk_v3_reactivate(struct desktop *d, int i)
     d->v3_lease_state=1; d->v3_lease_window=c->window_id; d->v3_lease_pid=c->pid;
     exclusive_liveness(d);
     d->v3_lease_carrier=0;
+    d->v3_lease_drawable=c->window_id; d->v3_lease_composed=0;
     d->v3_lease_w=c->v3_lease_w; d->v3_lease_h=c->v3_lease_h; d->v3_lease_bpp=c->v3_lease_bpp;
     v3_lease_event(d,j,1);
     desk_lease_pointer_confine(d);   /* q3vid */

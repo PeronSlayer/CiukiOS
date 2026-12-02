@@ -145,6 +145,7 @@ struct u32_window {
   HWND lease_carrier; /* borrowed grant: release the actual carrier synchronously */
   DWORD lease_w, lease_h, lease_bpp;
   BOOL lease_wanted;
+  BOOL lease_cds; /* explicit CDS drawable membership survives moves and regrants */
   /* fx-alttab: DirectDraw's cooperative level had DDSCL_NOWINDOWCHANGES:
    * the window's lease requests carry DESK_V3_LEASE_KEEP_WINDOW, so the
    * desktop never minimises it on deactivation. */

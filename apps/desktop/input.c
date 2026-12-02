@@ -434,8 +434,10 @@ void desk_focus(struct desktop *d, int i)
          * and every such move revoked the 800x600x16 mode (trial upd6). */
         int handoff=0;
         if (d->v3_lease_state==1 && d->v3_lease_carrier==d->v3_lease_window &&
-            d->v3_lease_carrier && d->focus>=0 &&
-            d->clients[d->focus].window_id==d->v3_lease_carrier && i>=0) {
+            d->v3_lease_carrier && i>=0) {
+            /* CDS can run while the console/launcher, rather than its
+             * private helper, is active. The first matching drawable still
+             * consumes the handoff and names what can be covered later. */
             const struct desk_client *c=&d->clients[i];
             struct desk_box b=desk_content(c);
             handoff=c->pid==d->v3_lease_pid && c->version==DESK_V3_VERSION &&
@@ -443,7 +445,7 @@ void desk_focus(struct desktop *d, int i)
                 c->v3_scale && (uint32_t)b.w/c->v3_scale==d->v3_lease_w &&
                 (uint32_t)b.h/c->v3_scale==d->v3_lease_h;
         }
-        if (handoff) d->v3_lease_carrier=0;
+        if (handoff) { d->v3_lease_carrier=0; d->v3_lease_drawable=d->clients[i].window_id; }
         else if (d->v3_lease_state!=1 || !lease_keeps_activation(d,i)) revoke=1;
     }
     /* fx-alttab: activation leaves the old focus's application (WM_ACTIVATEAPP
@@ -787,7 +789,7 @@ static int32_t axis(int32_t old, int32_t delta, uint32_t limit)
  * desktop and revoked the lease while the renderer was opening. */
 int desk_lease_screen(const struct desktop *d, struct desk_box *out)
 {
-    if (d->v3_lease_state!=1 || !d->v3_lease_w || !d->v3_lease_h || !d->width || !d->height) return 0;
+    if (d->v3_lease_state!=1 || d->v3_lease_composed || !d->v3_lease_w || !d->v3_lease_h || !d->width || !d->height) return 0;
     uint32_t scale=1;
     for (int k=0;k<DESK_CLIENTS;k++) {
         const struct desk_client *c=&d->clients[k];
@@ -1428,7 +1430,7 @@ static const char *lease_cover_why(const struct desktop *d, int i)
 static const char *lease_route_why(const struct desktop *d, int *target, int *cover)
 {
     *target=-1; *cover=0;
-    if (d->v3_lease_state!=1 || !d->v3_lease_pid) return "no-lease";
+    if (d->v3_lease_state!=1 || d->v3_lease_composed || !d->v3_lease_pid) return "no-lease";
     if (d->focus<0 || d->focus>=DESK_CLIENTS) return "no-focus";
     const struct desk_client *f=&d->clients[d->focus];
     if (f->pid!=d->v3_lease_pid) return "focus-other";
