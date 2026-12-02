@@ -61,7 +61,7 @@ static int game_quit(struct app *a, struct at_check *c, struct opened *o)
         if (!e) {
             /* Address the shown launcher, not whichever game window happens
              * to hold focus (the engine has another Half-Life window). */
-            e = game_titled(a,"Half-Life",o);
+            e = game_launcher(a,o);
             if (!e) e = game_keys_to(a,o->window,"28",&sent); /* IDOK = Quit (dialog 144) */
         }
     } else e = game_window(a, o) ? -ESRCH : game_close_keys(a, o);

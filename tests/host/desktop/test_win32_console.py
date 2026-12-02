@@ -11,6 +11,12 @@ class ConsoleWindowTests(unittest.TestCase):
         sources=['tests/host/desktop/win32_console_test.c','apps/desktop/compositor.c','apps/desktop/theme.c',
                  'apps/desktop/keymap.c','apps/libdeskui/draw.c']
         sources += ['apps/w32srv/'+n+'.c' for n in ('registry','storage','directory','defaults')]
+        # Compile the actual process-exit callback alongside the real presenter
+        # and service; unrelated desktop facilities are guarded boundary stubs.
+        client = (ROOT/'apps/desktop/client.c').read_text()
+        begin = client.index('void desk_child_exited(')
+        end = client.index('\nvoid desk_about(', begin)
+        (out/'child_exit_impl.h').write_text(client[begin:end])
         program=out/('console-'+sanitizers.replace(',','-'))
         io=out/('posix-'+sanitizers.replace(',','-')+'.o')
         subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror',
@@ -20,7 +26,7 @@ class ConsoleWindowTests(unittest.TestCase):
                         '-include',str(ROOT/'tests/host/desktop/replay_base.h'),
                         '-ffunction-sections','-fdata-sections','-Wl,--gc-sections','-Wl,--wrap=malloc','-Wl,--wrap=calloc',
                         '-fsanitize='+sanitizers,'-fno-sanitize-recover=all',
-                        '-I'+str(ROOT/'src/kernel/include'),'-I'+str(ROOT/'sdk/win32/include'),
+                        '-I'+str(out),'-I'+str(ROOT/'src/kernel/include'),'-I'+str(ROOT/'sdk/win32/include'),
                         *[str(ROOT/s) for s in sources],str(io),'-o',str(program)],check=True)
         with tempfile.TemporaryDirectory(dir=out) as directory:
             result=subprocess.run([program,directory],capture_output=True,text=True,timeout=30)

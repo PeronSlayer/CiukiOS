@@ -212,19 +212,7 @@ static int game_window(struct app *a, struct opened *o)
     if (a->rows[k].id != o->window) { o->window = a->rows[k].id; o->pid = a->rows[k].pid; }
     return 0;
 }
-/* A window of the game whose title starts with `prefix` (case ignored). */
-static int game_titled(struct app *a, const char *prefix, struct opened *o)
-{
-    if (windows(a) <= 0) return -ENOENT;
-    (void)family_refresh(a);
-    size_t k = strlen(prefix);
-    for (unsigned i = 0; i < a->list_count; i++) {
-        const struct win *r = &a->rows[i];
-        if (family_has(a, r->pid) && !(r->flags & (DESK_WINDOW_HIDDEN|DESK_WINDOW_MINIMIZED)) &&
-            !strncasecmp(r->title, prefix, k)) { o->window = r->id; o->pid = r->pid; return 0; }
-    }
-    return -ENOENT;
-}
+#include "game_selection.inc"
 /* Watches the running game for `ms` (or until done() says so): every
  * process of the launch gone (-ESRCH), the desktop's PING unanswered for
  * GAME_UNRESPONSIVE_POLLS polls in a row (-EDEADLK), an error message box of
@@ -538,7 +526,10 @@ static int hl_menu(struct app *a, struct at_check *c, struct opened *o, struct o
             unsigned bound = c->bound_ms; c->bound_ms = 30000;   /* wait_settled counts from now */
             int settled = wait_settled_as(a, c, menu->window, du_now(), &s, 1);   /* drawn and answering: an owner-drawn menu may animate */
             c->bound_ms = bound;
-            if (!settled) { e = 0; break; }
+            if (!settled) {
+                menu->launcher_window=menu->window; menu->launcher_pid=menu->pid;
+                e = 0; break;
+            }
             if (settled == -EDEADLK) { e = -EDEADLK; break; }
         }
     }

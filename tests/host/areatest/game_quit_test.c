@@ -5,25 +5,26 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 #define GAME_QUIT_MS 30000u
 #define GAME_QUIT_KEYS_MS 15000u
 #define KEY_ALT_F4 "56+62"
 #define DESK_AT_WINDOW_FOCUSED 1u
 #define DESK_AT_HANG_DOS 2u
-struct win { uint32_t id, pid; };
-struct app { int closed; unsigned family_count, list_count; uint32_t family[1]; struct win rows[3]; };
-struct opened { uint32_t window, pid; };
+#define DESK_WINDOW_HIDDEN 2u
+#define DESK_WINDOW_MINIMIZED 4u
+struct win { uint32_t id, pid, flags; const char *title; };
+struct app { int closed; unsigned family_count, list_count; uint32_t family[1]; struct win rows[5]; };
+struct opened { uint32_t window, pid, launcher_window, launcher_pid; };
 struct winstate { unsigned flags; };
 static unsigned now, ended, confirmation, mode, refuse, focus, snapshots, marked, alt_at, task_at, enters, dialog_calls;
 static char keys[128];
+static unsigned reverse_order, hide_launcher, selecting;
 enum { CONFIRM, DIRECT, ALT_EXIT, TASK_EXIT, DIALOG_EXIT, HANG };
 static uint64_t du_now(void) { return now; }
 static unsigned elapsed_ms(uint64_t t) { return now - (unsigned)t; }
 static void sleep_ms(struct app *a, unsigned ms) { (void)a; now += ms; }
 static int game_window(struct app *a, struct opened *o) { (void)a; o->window=10; o->pid=41; return ended ? -ENOENT : 0; }
-static int game_titled(struct app *a,const char *prefix,struct opened *o) {
-    (void)a;assert(!strcmp(prefix,"Half-Life"));o->window=12;o->pid=41;return ended ? -ENOENT:0;
-}
 static int window_state(struct app *a, uint32_t id, struct winstate *s) { (void)a;(void)id; s->flags=focus ? DESK_AT_WINDOW_FOCUSED : 0;return 0; }
 static int family_has(struct app *a, uint32_t pid) { (void)a;return pid==41; }
 static int switch_to(struct app *a, uint32_t id) { (void)a;(void)id;return 0; }
@@ -57,12 +58,18 @@ static int dialog_end_task(struct app *a,const uint32_t *pids,unsigned count,uin
 static const char *dialog_via(uint32_t kind) { return kind==DESK_AT_HANG_DOS ? "dialog_yes" : "dialog_end_task"; }
 static int windows(struct app *a)
 {
-    /* Another application's new window must never receive confirmation Enter. */
-    a->list_count=confirmation ? 3 : 2;
-    a->rows[0]=(struct win){99,77};a->rows[1]=(struct win){10,41};a->rows[2]=(struct win){11,41};
-    return (int)a->list_count;
+    a->list_count=confirmation ? 5 : 4;
+    a->rows[0]=(struct win){99,77,0,"Half-Life"}; /* unrelated process */
+    struct win engine={10,41,selecting ? DESK_WINDOW_HIDDEN : 0,"Half-Life"};
+    struct win launcher={12,41,hide_launcher,"Half-Life"};
+    a->rows[1]=reverse_order ? launcher : engine;
+    a->rows[2]=reverse_order ? engine : launcher;
+    a->rows[3]=(struct win){13,41,DESK_WINDOW_HIDDEN,"Half-Life"};
+    a->rows[4]=(struct win){11,41,0,"Quit?"};
+    return ended ? 0 : (int)a->list_count;
 }
-static int in_snapshot(struct app *a,uint32_t id) { (void)a;return id==10; }
+#include "../../../apps/areatest/game_selection.inc"
+static int in_snapshot(struct app *a,uint32_t id) { (void)a;return id!=11; }
 static int press_enter(struct app *a,uint32_t id)
 { (void)a;assert(id==11);enters++;if(mode==CONFIRM)ended=1;return 0; }
 static void mark(const char *verb,const char *id,const char *extra)
@@ -74,7 +81,14 @@ static int run(const char *recipe,unsigned scenario,unsigned refused,unsigned fo
     now=ended=confirmation=snapshots=marked=alt_at=task_at=enters=dialog_calls=0;keys[0]=0;
     mode=scenario;refuse=refused;focus=focused;
     memset(&check,0,sizeof(check));strcpy(check.arg,recipe);strcpy(check.id,"games.hl.newgame");
-    struct app a={.family_count=1,.family={41}};struct opened o={10,41};
+    struct app a={.family_count=1,.family={41}};struct opened o={.window=10,.pid=41};
+    /* The real menu title selection runs before the engine is shown.
+     * Quit must preserve this identity even after enumeration reverses. */
+    selecting=1; unsigned hidden=hide_launcher;hide_launcher=0;
+    assert(!game_titled(&a,"Half-Life",&o) && o.window==12);
+    o.launcher_window=o.window;o.launcher_pid=o.pid;
+    selecting=0;hide_launcher=hidden;
+    o.window=10; /* game_watch may choose the active engine while playing */
     return game_quit(&a,&check,&o);
 }
 int main(void)
@@ -97,5 +111,13 @@ int main(void)
     assert(!run("q3menu",ALT_EXIT,0,1) && !strcmp(keys,"56+62") && !marked);
     assert(!run("worms",TASK_EXIT,0,1) && !marked && task_at==15000);
     assert(run("q3demo",HANG,0,1)==-ETIMEDOUT && !marked && now==30000);
-    puts("PASS game quit sequences");
+    for(reverse_order=0;reverse_order<2;reverse_order++) {
+        assert(!run("hlnew",CONFIRM,0,1) && !strcmp(keys,"1 28") && !marked);
+        hide_launcher=DESK_WINDOW_HIDDEN;
+        assert(run("hl",TASK_EXIT,0,1)==-EAGAIN && !strstr(keys,"28") && marked && ended);
+        hide_launcher=DESK_WINDOW_MINIMIZED;
+        assert(run("hl",TASK_EXIT,0,1)==-EAGAIN && !strstr(keys,"28") && marked && ended);
+        hide_launcher=0;
+    }
+    puts("PASS game quit sequences: retained launcher, duplicate titles, reversed enumeration, hidden windows");
 }

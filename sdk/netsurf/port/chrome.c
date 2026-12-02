@@ -291,9 +291,11 @@ static void select_user_paths(void)
     snprintf(user_profile_path,sizeof(user_profile_path),"%s%s/NetSurf",root,nl_name_profile_suffix(16,native));
     snprintf(user_log_dir,sizeof(user_log_dir),"%s%s",root,nl_name_profile_suffix(19,native));
     snprintf(user_log_path,sizeof(user_log_path),"%s/NETSURF.LOG",user_log_dir);
-    profile_path=user_profile_path;
     ciuki_netsurf_log_path=user_log_path;
-    (void)ensure_tree(user_profile_path);
+    if(!profile_requested) {
+        profile_path=user_profile_path;
+        (void)ensure_tree(user_profile_path);
+    }
 }
 #endif
 const char *ciuki_chrome_choices(void)
@@ -2916,7 +2918,7 @@ int ciuki_chrome_arguments(int *argc,char **argv)
         if(consumed) { memmove(argv+i,argv+i+1,(size_t)(*argc-i)*sizeof(*argv));(*argc)--; } else i++;
     }
 #ifndef CIUKI_HOST
-    if(!profile_requested)select_user_paths(); /* sec-user-05; explicit private profile wins */
+    select_user_paths(); /* logs follow USERPROFILE even with an explicit browser profile */
 #endif
     /* Before netsurf_init registers the fetchers, which create the network
      * with the trust anchors the profile selects. */

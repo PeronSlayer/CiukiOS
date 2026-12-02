@@ -46,6 +46,12 @@ static unsigned controller(const struct ciuki_device_record *d)
     }
     return 0;
 }
+static int same_owner(const struct ciuki_device_record *x, const struct ciuki_device_record *y)
+{
+    return (controller(x) && controller(x)==controller(y) && !strcmp(x->driver,y->driver)) ||
+        (x->vendor && x->vendor==y->vendor && x->device==y->device && x->bus==y->bus &&
+         x->slot==y->slot && x->function==y->function);
+}
 static const char *res_label(unsigned type)
 { return type == CIUKI_RESOURCE_IO ? "I/O" : type == CIUKI_RESOURCE_IRQ ? "IRQs" : type == CIUKI_RESOURCE_DMA ? "DMA" : _("Memory"); }
 
@@ -79,10 +85,7 @@ void si_build(struct si_tree *t, const struct si_input *in)
     for (unsigned i = 0; i < count; i++)
         for (unsigned j = i + 1; j < count; j++) {
             const struct ciuki_device_record *x = &d->devices[i], *y = &d->devices[j];
-            if (controller(x) && controller(x)==controller(y) && !strcmp(x->driver,y->driver)) continue;
-            /* Two records of one PCI function (the bus entry and its driver's view) share its resources by design. */
-            if (x->vendor && x->vendor == y->vendor && x->device == y->device && x->bus == y->bus &&
-                x->slot == y->slot && x->function == y->function) continue;
+            if (same_owner(x,y)) continue;
             for (unsigned a = 0; a < d->devices[i].resource_count && a < CIUKI_DEVICE_RESOURCES; a++)
                 for (unsigned b = 0; b < d->devices[j].resource_count && b < CIUKI_DEVICE_RESOURCES; b++)
                     if (overlap(&d->devices[i].resources[a], &d->devices[j].resources[b])) {
@@ -102,11 +105,16 @@ void si_build(struct si_tree *t, const struct si_input *in)
         for (unsigned a=0;a<d->devices[i].resource_count && a<CIUKI_DEVICE_RESOURCES;a++) {
             const struct ciuki_device_resource *r=&d->devices[i].resources[a];
             if (r->type!=CIUKI_RESOURCE_IRQ) continue;
-            int shared=0,first=1;
-            for (unsigned j=0;j<count;j++) if (i!=j)
-                for (unsigned b=0;b<d->devices[j].resource_count && b<CIUKI_DEVICE_RESOURCES;b++)
-                    if (overlap(r,&d->devices[j].resources[b])) { shared=1; if(j<i)first=0; }
-            if (!shared) continue;
+            int shared=0,first=1,alias=0;
+            for (unsigned j=0;j<count;j++)
+                for (unsigned b=0;b<d->devices[j].resource_count && b<CIUKI_DEVICE_RESOURCES;b++) {
+                    if (!overlap(r,&d->devices[j].resources[b])) continue;
+                    if (j==i || same_owner(&d->devices[i],&d->devices[j])) {
+                        if (j<i || (j==i && b<a)) alias=1;
+                    } else shared=1;
+                    if (j<i) first=0;
+                }
+            if (!shared || alias) continue;
             char what[SI_LABEL]; snprintf(what,sizeof(what),"IRQs %llu",(unsigned long long)r->start);
             add(t,conflicts,SI_ITEM,what,_("IRQ shared: %s"),d->devices[i].name);
             if(first)n_share++;

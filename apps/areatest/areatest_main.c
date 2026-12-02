@@ -430,7 +430,7 @@ static void write_report(struct app *a, const char *running)
 /* ---- checks --------------------------------------------------------------- */
 /* internal (fx-deskopen): a window of the desktop itself (About, Run, ...): its row names the desktop's pid,
  * which never exits when the window closes. */
-struct opened { uint32_t window, pid, launched; int reused, internal; unsigned open_ms; uint64_t since_ns; };
+struct opened { uint32_t window, pid, launched, launcher_window, launcher_pid; int reused, internal; unsigned open_ms; uint64_t since_ns; };
 /* Waits for the window of a launch: new since the snapshot (and of `pid`
  * when known), else an existing window of `pid` that the launch reused. */
 static int path_is(const char *path, const char *program)

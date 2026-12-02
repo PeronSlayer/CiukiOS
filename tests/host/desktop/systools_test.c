@@ -59,6 +59,12 @@ static void test_sysinfo(void)
     for (unsigned k = 0; k < 2; k++) { struct ciuki_device_record *t = &twin.devices[k];
         t->vendor = 0x8086; t->device = 0x2415; t->bus = 0; t->slot = 4; t->function = 0; }
     in.devices = &twin; si_build(&tree, &in); assert(tree.conflicts == 0);
+    c=si_find(&tree,"Conflicts/Sharing");assert(!si_children(&tree,c) && !strcmp(tree.n[c].value,"No conflicts"));
+    res(dev(3,4,CIUKI_DEVICE_NETWORK,CIUKI_DEVICE_READY,"Independent","nic"),CIUKI_RESOURCE_IRQ,11,12);
+    twin.devices[3]=info.devices[3];twin.count=4;
+    si_build(&tree,&in);c=si_find(&tree,"Conflicts/Sharing");
+    assert(si_children(&tree,c)==2 && strstr(tree.n[c].value,"1 shared IRQ(s)"));
+    twin.count=3;
     twin.devices[1].function = 1; si_build(&tree, &in); assert(tree.conflicts == 1);
     /* A retained BAR base alone is not proof of overlapping ranges. */
     twin.devices[1].resources[1].flags=CIUKI_RESOURCE_UNKNOWN_SIZE;
@@ -71,8 +77,16 @@ static void test_sysinfo(void)
         unsigned id=k<3 ? 0x30001+k : k==3 ? 0x40000 : 0x40100+k-4;
         struct ciuki_device_record *v=dev(k,id,CIUKI_DEVICE_SYSTEM,CIUKI_DEVICE_READY,"Logical view",k<3 ? "i8042":"ata-pio");
         res(v,CIUKI_RESOURCE_IO,k<3 ? 0x60:0x1f0,k<3 ? 0x61:0x1f8);
+        res(v,CIUKI_RESOURCE_IRQ,k<3 ? 1:14,k<3 ? 2:15);
+        res(v,CIUKI_RESOURCE_IRQ,k<3 ? 1:14,k<3 ? 2:15); /* repeated lease */
     }
     si_build(&tree,&in); assert(!tree.conflicts && !tree.overflow);
+    c=si_find(&tree,"Conflicts/Sharing");assert(!si_children(&tree,c) && !strcmp(tree.n[c].value,"No conflicts"));
+    struct ciuki_device_record *independent=dev(6,7,CIUKI_DEVICE_NETWORK,CIUKI_DEVICE_READY,"Independent","nic");
+    res(independent,CIUKI_RESOURCE_IRQ,1,2);
+    si_build(&tree,&in);c=si_find(&tree,"Conflicts/Sharing");
+    assert(si_children(&tree,c)==2 && strstr(tree.n[c].value,"1 shared IRQ(s)"));
+    info.count=6;
     info.devices[5].id=0x40102; si_build(&tree,&in); assert(tree.conflicts==2);
     /* Dense IRQ sharing must remain readable and leave the tail categories
      * present. One row per participant, not N*(N-1)/2 pair rows. */
