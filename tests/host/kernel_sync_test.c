@@ -485,7 +485,13 @@ static void test_deadlines(void)
     CHECK(udelay(1) == -ENOSYS);
     g_tsc_per_ms = 1;
     flags = 0;
+    struct task *previous_task = g_current;
+    struct task delay_task = {.delay_caller = 0x12345678};
+    g_current = &delay_task;
+    CHECK(udelay(51) == -EINVAL && delay_task.delay_caller == 0x12345678);
     CHECK(udelay(50) == 0 && !flags);
+    CHECK(delay_task.delay_caller == 0x12345678); /* every delay exit restores its enclosing site */
+    g_current = previous_task;
     flags = 0x200;
     g_tsc_per_ms = 1ull << 40;     /* prevent host scheduling noise in IRQ budget tests */
     printf("kernel services deadlines: PASS (64-bit wrap, pacing bounds)\n");

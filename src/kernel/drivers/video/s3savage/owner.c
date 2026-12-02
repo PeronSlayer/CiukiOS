@@ -15,6 +15,7 @@
 #include "engine_ddx.h"
 #include <ciuki/display_driver.h>
 #include <ciuki/task.h>
+#include <ciuki/hw_delay.h>
 #include <ciuki/timing.h>
 #include <ciuki/registry_value.h>
 #include <ciuki/bootlog.h>
@@ -151,10 +152,11 @@ static bool idle_status(struct savage2d *s, uint32_t value) { return savage2d_st
 #define RENDER3D_WAIT_US 500000u
 #define RENDER3D_POLLS (RENDER3D_WAIT_US / POLL_US + 1u)
 struct bci_budget { uint64_t start, last, max_gap, deadline, yield_after; unsigned reads; bool untimed; };
-/* Untimed waits: past WAIT_US of the window, yield every SLICE_US. */
+/* fx-kstall: runtime waits yield from the first SLICE_US, including when
+ * sleeping is unavailable/refused. No 20 ms grace in a kernel CPU hold. */
 static void stream_yield_slice(struct savage2d *s, const struct bci_budget *budget, uint64_t now, uint64_t *last)
 {
-    if (!budget || !budget->untimed || !s->stream_yield || now < budget->yield_after || now - *last < SLICE_US) return;
+    if (!budget || !budget->untimed || !s->stream_yield || now - *last < SLICE_US) return;
     s->stream.yields++;
     s->stream_yield(s->stream_yield_arg);
     *last = s->io.now_us(s->io.ctx);
@@ -208,6 +210,11 @@ static void stream_yield_slice(struct savage2d *s, const struct bci_budget *budg
  *     after a sleep is a starved sleep, charged with the sleep's length
  *     (an upper bound). Records: [3d] feed (savage3d_owner.c). */
 #define FEED_TICK_US 1000u        /* one scheduler tick until a sleep is measured */
+/* fx-kstall supersedes the completion part of the feed rule above: after
+ * 500 us a fence/final idle sleeps even without queued words or a measured
+ * drain rate. FIFO-credit waits retain the feed rule and immediate credit.
+ * The following status read still audits sleeps; completing during a sleep
+ * is expected and can now increment starved_sleeps (at most one tick). */
 #define FEED_RATE_WINDOW_US 1000000u
 #define FEED_SAMPLE_US 500u       /* drain-rate samples span at least half a tick */
 #define FEED_ENGINE_BITS(s) ((s)->idle_mask & ~0x0001ffffu)
@@ -443,9 +450,9 @@ static int wait_idle_budget(struct savage2d *s,struct bci_budget *budget)
             uint32_t delay = interval;
             uint64_t left = untimed ? deadline_left(budget, now) : bound - elapsed;
             if (!final && delay > left) delay = (uint32_t)left;
-            /* fx-savageagp: a runtime idle wait sleeps only while the words
-             * the last read still found queued cover two ticks. */
-            if (!final && may_sleep && feed_covers_sleep(s, s->last_raw & s->fifo_mask) &&
+            /* fx-kstall: completion waits give up the CPU after a short
+             * spin even when the FIFO is empty (raster work can remain). */
+            if (!final && may_sleep && elapsed >= SLICE_US / 2u &&
                 wait_sleep(s, &s->idle_sleeps))
                 yielded = s->io.now_us(s->io.ctx);
             else if (s->io.delay_us(s->io.ctx, delay)) { s->reason = "delay_failed"; break; }
@@ -1283,16 +1290,13 @@ int savage2d_drm_wait(struct savage2d *s,uint64_t ticket)
                 s->late_notices++;
             now=s->io.now_us(s->io.ctx);
         }
-        /* fx-savageagp: the event wait sleeps a tick only while the words
-         * still queued (one status-word read; every entry ahead of and
-         * behind the awaited tag) cover two ticks of engine work, so the
-         * engine never idles because this CPU sleeps; otherwise it polls
-         * every POLL_US as Linux savage_bci_wait_event_reg does. */
+        /* Keep the status/feed audit, but completion is independent of
+         * queue occupancy: an empty FIFO can still have a busy rasterizer.
+         * After 500 us sleep a tick, regardless of drain-rate estimates. */
         if (may_sleep && s->shadow_on) {
-            /* fx-q3cpu round 5: the page's word 0 at or above threshold_hi
-             * proves threshold_lo entries queued (fifo_space_shadow). */
-            uint32_t used=s->shadow[0]&s->fifo_mask; s->shadow_reads++;
-            if (used>=s->shadow_hi && feed_covers_sleep(s,s->shadow_lo) && wait_sleep(s,&s->fence_sleeps)) {
+            /* drm_poll already read the exact event tag from the page.
+             * No queue-count read/estimate is needed to let the CPU go. */
+            if (now-start>=SLICE_US/2u && wait_sleep(s,&s->fence_sleeps)) {
                 feed_slept=false; feed_slept_us=0;
                 yielded=s->io.now_us(s->io.ctx); continue;
             }
@@ -1302,7 +1306,7 @@ int savage2d_drm_wait(struct savage2d *s,uint64_t ticket)
             if (raw!=UINT32_MAX) {
                 s->last_raw=raw; now=s->io.now_us(s->io.ctx);
                 feed_observe(s,raw,now);
-                if (feed_covers_sleep(s,raw&s->fifo_mask) && wait_sleep(s,&s->fence_sleeps)) {
+                if (now-start>=SLICE_US/2u && wait_sleep(s,&s->fence_sleeps)) {
                     yielded=s->io.now_us(s->io.ctx); continue;
                 }
             }
@@ -2240,48 +2244,61 @@ static void init_report(struct savage2d *s)
     }
     trace_us += activation_now(activation_ctx) - start;
 }
+static struct hw_poll_budget owner_poll_budget;
+static void owner_wait_point(void)
+{
+    hw_poll_point(&owner_poll_budget);
+}
 static uint32_t hw_read(void *ctx, uint32_t offset)
 {
     (void)ctx;
+    owner_wait_point();
     uint32_t value = registers ? *(volatile uint32_t *)(registers + offset) : UINT32_MAX;
     return value;
 }
 static uint8_t hw_read8(void *ctx, uint32_t offset)
 {
     (void)ctx;
+    owner_wait_point();
     uint8_t value = registers ? registers[offset] : 0xff;
     return value;
 }
 static void hw_write8(void *ctx, uint32_t offset, uint8_t value)
 {
     (void)ctx;
+    owner_wait_point();
     if (registers) registers[offset] = value;
 }
 static void hw_write(void *ctx, uint32_t offset, uint32_t value)
 {
     (void)ctx;
+    owner_wait_point();
     if (registers) *(volatile uint32_t *)(registers + offset) = value;
 }
 static uint16_t hw_read16(void *ctx, uint32_t offset)
 {
     (void)ctx;
+    owner_wait_point();
     uint16_t value = registers ? *(volatile uint16_t *)(registers + offset) : UINT16_MAX;
     return value;
 }
 static void hw_write16(void *ctx, uint32_t offset, uint16_t value)
 {
     (void)ctx;
+    owner_wait_point();
     if (registers) *(volatile uint16_t *)(registers + offset) = value;
 }
 static uint8_t hw_port_read(void *ctx, uint16_t port)
 {
     (void)ctx;
+    owner_wait_point();
     uint8_t value = ciuki_vga_color_port(port) ? inb(port) : 0xff;
     return value;
 }
 static void hw_port_write(void *ctx, uint16_t port, uint8_t value)
 {
     (void)ctx;
+    owner_wait_point();
     if (ciuki_vga_color_port(port)) outb(port, value);
 }
 static int hw_delay(void *ctx, uint32_t us)
@@ -2294,9 +2311,9 @@ static int hw_delay(void *ctx, uint32_t us)
         us -= part;
         /* fx-q3audio: a kernel safe point between 500 us steps (f0-42 R1):
          * the engine waits of a 3D job or a GE reset no longer hold the CPU
-         * from the audio refill. Probes keep their uninterrupted timing. */
+         * from the audio refill. The mutex stays held during probe waits. */
         if (initializing && !probing) task_yield();
-        else if (!probing) kpreempt_point();
+        else owner_wait_point();
     }
     return 0;
 }

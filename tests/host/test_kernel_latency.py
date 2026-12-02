@@ -362,6 +362,12 @@ static void test_irq_restore(uint32_t f) {
                     self.assertEqual(case.get('selector_source', 'fw_cfg'), 'fw_cfg', case['id'])
 
     def test_scheduler_and_sampler(self):
+        self._scheduler_and_sampler()
+
+    def test_graphics_waits(self):
+        self._scheduler_and_sampler(only_graphics=True)
+
+    def _scheduler_and_sampler(self, only_graphics=False):
         out = ROOT / 'build/host'
         out.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix='latency-', dir=out) as directory:
@@ -400,6 +406,26 @@ static void test_irq_restore(uint32_t f) {
             (temp / 'fs_service_policy.inc').write_text(
                 'static struct task *fs_worker;\nstatic uint32_t service_tick;\n' +
                 source[yield_begin:yield_end] + port_source[service_begin:service_end])
+            # fx-kstall: real presenter wait boundary, owner pacing and DRM
+            # fence loop beside the production scheduler/timers. Only MMIO,
+            # elapsed CPU time and hardware completion are modeled.
+            def function(text, name):
+                match = re.search(r'^(?:static )?[^\n]+\b' + name + r'\([^\n]*\)\s*\{', text, re.M)
+                self.assertIsNotNone(match, name)
+                depth, end = 1, match.end()
+                while depth:
+                    depth += (text[end] == '{') - (text[end] == '}')
+                    end += 1
+                return text[match.start():end] + '\n'
+            fbdev = (ROOT / 'src/kernel/drivers/fbdev.c').read_text()
+            owner = (ROOT / 'src/kernel/drivers/video/s3savage/owner.c').read_text()
+            platform = (ROOT / 'src/kernel/drivers/video/s3savage/platform.c').read_text()
+            (temp / 'kstall_waits.inc').write_text(
+                '\n'.join(function(fbdev, n) for n in ('fbdev_hw_wait_point', 'fbdev_render3d_yield', 'fbdev_render3d_sleep')) +
+                function(owner, 'owner_wait_point') + function(owner, 'hw_delay') +
+                function(platform, 'platform_checkpoint') + function(platform, 'platform_delay') +
+                function(owner, 'wait_may_sleep') + function(owner, 'stream_yield_slice') +
+                function(owner, 'wait_sleep') + function(owner, 'savage2d_drm_wait'))
             timing = (ROOT / 'src/kernel/core/timing.c').read_text()
             begin = timing.index('static inline uint64_t rdtsc(void)')
             end = timing.index('\nvoid crit_begin(void)', begin)
@@ -480,7 +506,10 @@ static void test_irq_restore(uint32_t f) {
                 # reset waits) beside the audio refill on the T23 2026-11-18
                 # replay (the fx-q3front delay loop as the negative control).
                 ('t23_q3audio_return_test.c', []),
+                ('kstall_test.c', []),
             ):
+                if (unit == 'kstall_test.c') != only_graphics:
+                    continue
                 binary = temp / Path(unit).stem
                 compile_unit = ['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
                                 '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
@@ -488,6 +517,11 @@ static void test_irq_restore(uint32_t f) {
                                 *(['-fsanitize-coverage=trace-pc-guard'] if unit == 'dos_foreground_share_test.c' else []),
                                 '-I', str(temp),
                                 *(poll_includes if unit in ('control_display_wait_test.c', 'channel_donation_test.c') else []),
+                                # The kernel lwIP include path also has a
+                                # poll.h. Force the public client type for
+                                # the separately compiled Control Panel TU.
+                                *(['-include', str(ROOT / 'sdk/sysroot-overlay/include/poll.h')]
+                                  if unit in ('control_display_wait_test.c', 'channel_donation_test.c') else []),
                                 *(['-idirafter', str(ROOT / 'sdk/sysroot-overlay/include')] if unit in ('control_display_wait_test.c', 'channel_donation_test.c') else []),
                                 str(ROOT / 'tests/host' / unit),
                                 *(str(ROOT / path) for path in extra),
@@ -511,6 +545,8 @@ static void test_irq_restore(uint32_t f) {
                     finally:
                         policy.write_text(fixed)
 
+            if only_graphics:
+                return
             binary = temp / 't23_audio_replay_test'
             subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
                             '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',

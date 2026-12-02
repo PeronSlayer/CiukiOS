@@ -238,7 +238,10 @@ static struct result run(const struct scenario *s)
     int status=0; CHECK(waitpid(pid,&status,0)==pid && WIFEXITED(status) && !WEXITSTATUS(status));
     return r;
 }
-int main(void)
+#ifndef Q3AUDIO_MAIN
+#define Q3AUDIO_MAIN main
+#endif
+int Q3AUDIO_MAIN(void)
 {
     g_tsc_per_ms=1000;
     static const struct scenario cases[]={
