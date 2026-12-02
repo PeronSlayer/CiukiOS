@@ -845,7 +845,10 @@ enum desk_opcode {
      * zero, as FOLDER_OPEN. Files opens the window on that spare once the
      * arguments are complete, or closes the spare. A spare serves one
      * window. 134-137 are DESK_APPEARANCE_SPI and the fx-xprocwin v3 opcodes. */
-    DESK_FOLDER_WINDOW = 140
+    DESK_FOLDER_WINDOW = 140,
+    /* Files-only canonical target, same chunks as FOLDER_OPEN. Opens the
+     * parent with target selected. TASK_RESULT uses request LAUNCH. */
+    DESK_FOLDER_SELECT = 141
 };
 #define DESK_FOLDER_WINDOW_MAX 2200u         /* two words of at most 1,039 path bytes, prefixes and NULs */
 /* fx-filesresident: the resident Files inherits its host connection as DESK_FILES_HOST_FD and DESK_FILES_SPARES window

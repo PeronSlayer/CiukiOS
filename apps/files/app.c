@@ -8234,6 +8234,7 @@ void files_event(struct du_ui *u, const struct du_event *e, void *arg)
     case DU_EV_DRAG: if (a->tree_edit_armed) { a->tree_edit_armed = 0; du_timer_stop(a->ui, T_TREE_EDIT); } drag_start(a, e); break;
     case DU_EV_MARQUEE: if (e->id == W_LIST) marquee(a, e); break;
     case DU_EV_TICK:
+        property_target_service(a); /* alert children consume their close event; the normal timer resumes their sheet */
         zip_tick(a);
         if (e->id == T_JOB) job_tick(a);
         else if (e->id == T_DRAG_REFRESH) drag_refresh(a);
@@ -8256,7 +8257,7 @@ void files_event(struct du_ui *u, const struct du_event *e, void *arg)
             }
         }
         break;
-    case DU_EV_DIALOG: dialog_result(a, e); break;
+    case DU_EV_DIALOG: dialog_result(a, e); property_target_service(a); break;
     case DU_EV_COMMIT:
         if (e->id == W_RENAME) rename_commit(a);
         else if (e->id == W_ADDRESS) {

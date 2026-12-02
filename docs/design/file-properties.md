@@ -241,3 +241,33 @@ Files' absolute `--select=/...` request. Check target existence on the
 existing Files worker before requesting the new window; errors retain the
 sheet and its draft. No shortcut repair, deletion or program execution is
 implied by Find Target.
+
+## fx-u13deskprops: asynchronous ownership and fallback
+
+The primary sources above were rechecked against the integrated implementation:
+Microsoft's Resolve documentation explicitly gives the shell an owner for any
+resolution prompt, Property Sheets describes editable dialog pages, and ReactOS
+`CShellLink::OnCommand(IDC_SHORTCUT_FIND)` opens the folder with selection.
+The local Windows 98 Resource Kit `wrkappg_1.htm` (ALT+ENTER),
+`wrkc27_3.htm` (Program properties) and `wrkc25_1.htm` (Start In) retain
+the same sheet/target distinction. Exact Windows 98 missing-target wording
+remains unmeasured; the modern SHOpenFolderAndSelectItems API is outcome
+documentation, not a claimed Windows 98 dependency.
+
+The queued launch is not acceptance. Keep the sheet serial and launch serial
+until TASK_RESULT, retain drafts on failure, and close a temporary context
+sheet only after acceptance. A sheet below Change Icon is still alive: defer
+worker and launch completion until it becomes current. A cancelled/replaced
+sheet cannot consume a completion or open a late target.
+
+Use a Files-only FOLDER_SELECT request with FOLDER_OPEN's ordered canonical-path
+chunks and TASK_RESULT ownership. The desktop constructs the selection argument
+after assembly and passes it through the ordinary authorized resident launcher;
+it never permits arbitrary programs or arguments through this request. Keep the
+existing short --select allowlist and every other lane's authorization intact.
+
+Standalone Properties opts into dialog-only rendering. If a separate owned
+window cannot be created or the desktop refuses it, show the transport owner
+with only its embedded sheet and child dialogs, no Files browser controls.
+Retry visibility publication under queue pressure. Ordinary Files and detached
+progress windows retain their existing fallback behavior.

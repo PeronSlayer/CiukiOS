@@ -2739,7 +2739,7 @@ static unsigned deskprops_routed(void)
 {
     unsigned n=0;for(unsigned k=0;k<fake_sent;k++)n+=fake_messages[k].data[1]==DESK_FOLDER_WINDOW;return n;
 }
-static void test_deskprops(void)
+static void test_deskprops(const char *wire_path)
 {
     static struct desktop d;static struct desk_ops ops;ops=fake_ops;ops.send=deskprops_send;
     fake_reset();desk_init(&d,&ops,1024,768);desk_shell_enable(&d);
@@ -2761,6 +2761,42 @@ static void test_deskprops(void)
     d.clients[0].program=DESK_APP_NOTE;
     assert(launch_request(&d,0,(uint32_t)pid,"files","--select=/Documents/Long name.txt")==-EPERM);
     d.clients[0].program=DESK_APP_FILES;
+    if (wire_path) {
+        struct ciuki_message chunks[16];unsigned count=0;
+        FILE *f=fopen(wire_path,"rb");assert(f);
+        while(count<16 && fread(&chunks[count],sizeof(*chunks),1,f)==1) count++;
+        assert(feof(f) && !fclose(f) && count>=2);
+        char target[FM_PATH]={0};unsigned total=0,serial=0;
+        for(unsigned k=0;k<count;k++) {
+            struct desk_packet packet;assert(desk_parse(&chunks[k],1,NULL,&packet) && packet.opcode==DESK_FOLDER_SELECT);
+            assert(packet.index==total && total+strlen(packet.argument)<sizeof(target));
+            strcpy(target+total,packet.argument);total+=(unsigned)strlen(packet.argument);serial=packet.flags;
+        }
+        assert(total>151 && total<260 && target[0]=='/');
+        /* Foreign and task-manager clients cannot use the long path either. */
+        for(unsigned denial=0;denial<2;denial++) {
+            d.clients[0].program=denial ? DESK_APP_FILES : DESK_APP_NOTE;d.clients[0].taskman=denial;
+            for(unsigned k=0;k<count;k++)v2(&d,0,(uint32_t)pid,&chunks[k]);
+            assert(deskprops_routed()==before+1);
+        }
+        d.clients[0].program=DESK_APP_FILES;d.clients[0].taskman=0;
+        drain(&d,0);unsigned sent_before=fake_sent;
+        for(unsigned k=0;k<count;k++) {
+            v2(&d,0,(uint32_t)pid,&chunks[k]);
+            if(k+1<count)assert(deskprops_routed()==before+1);
+        }
+        char argument[FM_PATH+9]={0};unsigned bytes=0;
+        for(unsigned k=sent_before;k<fake_sent;k++)if(fake_messages[k].data[1]==DESK_FOLDER_WINDOW) {
+            const struct ciuki_message *m=&fake_messages[k];unsigned n=m->length-20;
+            assert(desk_get32(m->data+4)==bytes && bytes+n<=sizeof(argument));
+            memcpy(argument+bytes,m->data+20,n);bytes+=n;
+        }
+        assert(bytes==total+10 && !strncmp(argument,"--select=",9) && !strcmp(argument+9,target));
+        struct desk_packet result[DESK_TX_MAX];assert(queued(&d,0,DESK_TASK_RESULT,result)==1);
+        assert(result[0].serial==serial && result[0].request==DESK_LAUNCH && result[0].result==pid);
+        puts("PASS fx-u13deskprops real button wire -> desktop dispatch -> resident selection above 151 bytes; foreign/taskman refused");
+        before=deskprops_routed()-1;
+    }
     /* Plain folders, including two-word Explorer requests, keep their exact NUL-delimited arguments. */
     const char *args[]={"--explore","/Documents/My Folder"};
     assert(desk_task_launch_args(&d,"files",args,2)==pid && deskprops_routed()==before+2);
@@ -2832,7 +2868,8 @@ int main(int argc,char **argv)
     if(argc==2 && !strcmp(argv[1],"--native-cwd")){test_native_cwd_children();return 0;}
     if(argc==2 && !strcmp(argv[1],"--browser-reopen")){test_browser_saved_file_services();return 0;}
 
-    if (argc==2 && !strcmp(argv[1],"--deskprops")) { test_deskprops(); return 0; }
+    if (argc==3 && !strcmp(argv[1],"--deskprops-wire")) { test_deskprops(argv[2]); return 0; }
+    if (argc==2 && !strcmp(argv[1],"--deskprops")) { test_deskprops(NULL); return 0; }
     if (argc==2 && !strcmp(argv[1],"--files-computer")) { test_files_computer_launchers(); return 0; }
     if (argc==2 && !strcmp(argv[1],"--music-midi")) { test_music_midi_launcher(); return 0; }
 #ifndef DESK_FOOTPRINT_TEST

@@ -763,6 +763,14 @@ static void dialog_size(const struct du_dialog *d, int *width, int *height)
     int popup = owned_popup(d), b = DESK_FRAME_BORDER, t = DESK_FRAME_TITLE;
     *width = popup ? d->box.w : d->box.w - 2 * b; *height = popup ? d->box.h : d->box.h - t - b;
 }
+/* Publish fallback visibility in the same turn; retry only on queue pressure. */
+static void owned_fallback_show(struct du_window *w)
+{
+    if (!w->dialog_fallback_pending) return;
+    char title[DESK_TITLE_MAX+1]; owned_title(title,w->ui->dialog.title);
+    if (du_window_set_title(w,title) || du_window_set_flags(w,0)) return;
+    w->dialog_fallback_pending=0;
+}
 /* Every dialog goes back inside the main window (the desktop refused or
  * lost one of their windows): centred, or where a pop-up asked to be. */
 static void owned_fallback(struct du_window *w)
@@ -784,11 +792,13 @@ static void owned_fallback(struct du_window *w)
     du_dialog_window(u, NULL, 0, 0);
     owned_free(o);
     u->dialog_owned = 0; o->state = -1;
+    if (u->dialog_only) w->dialog_fallback_pending=1;
     if (d->kind) {
         if (popup) du_dialog_shift(u, o->origin_x - d->box.x, o->origin_y - d->box.y);
         else if (!owned_popup(d)) du_dialog_shift(u, (u->canvas.width - d->box.w) / 2 - d->box.x, (u->canvas.height - d->box.h) / 2 - d->box.y);
     }
     u->dirty = 1;
+    owned_fallback_show(w);
 }
 static int owned_open(struct du_window *w)
 {
@@ -816,6 +826,7 @@ static int owned_open(struct du_window *w)
 static void owned_sync(struct du_window *w)
 {
     struct du_ui *u = w->ui; struct du_dialog *d = &u->dialog;
+    owned_fallback_show(w);
     if (!u->dialog_owned || w->owned.state < 0) return;
     struct du_owned old[DU_DIALOG_DEPTH + 1], fresh[DU_DIALOG_DEPTH + 1];
     int used[DU_DIALOG_DEPTH + 1] = {0};
@@ -849,7 +860,9 @@ static void owned_sync(struct du_window *w)
     if (d->kind && !o->state && owned_open(w)) {
         if (errno == EAGAIN) return;   /* the queue is full: next turn */
         fprintf(stderr, "[deskui] owned dialog window failed: %s\n", strerror(errno));
-        o->state = 1; owned_fallback(w);
+        /* Creation failed before an owned number existed. Do not synthesize
+         * a live dialog: closing owned number zero would close the owner. */
+        owned_fallback(w);
     }
 }
 /* fx-owned-dialogs-2: menus, lists and tips go back inside their windows

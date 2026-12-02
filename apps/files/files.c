@@ -87,12 +87,15 @@ static int dos_settings(struct files_app *a,const char *path)
     if (n<0 || (size_t)n>=sizeof(argument)) return -ENAMETOOLONG;
     return launch_window(a->user,"dosbox",argument);
 }
+static int folder_queue(void *,const struct ciuki_message *);
 static int target_open(struct files_app *a,const char *target)
 {
-    char argument[DESK_ARG_MAX+1];
-    int n=snprintf(argument,sizeof(argument),"--select=%s",target);
-    if (n<0 || (size_t)n>=sizeof(argument)) return -ENAMETOOLONG;
-    return launch_window(a->user,"files",argument);
+    struct files_main *m=a->user;
+    if (!++m->launch_serial) ++m->launch_serial;
+    int error=files_folder_send(target,DESK_FOLDER_SELECT,m->launch_serial,folder_queue,&m->window);
+    if (error) return error;
+    a->property_launch_serial=m->launch_serial;
+    return -EINPROGRESS;
 }
 static int dos_command_settings(struct files_app *a,const char *command)
 {
@@ -127,7 +130,8 @@ static void on_message(struct du_window *w, const struct desk_packet *p, void *u
     if (p->opcode == DESK_DRAG_OVER) files_drag_over(a,p->serial,(int)p->flags,p->x,p->y,p->index);
     if (p->opcode == DESK_DRAG_DROP) files_drag_drop(a,p->serial,p->x,p->y,p->flags);
     if (p->opcode == DESK_DRAG_END) files_drag_end(a,p->flags);
-    if (p->opcode == DESK_TASK_RESULT && p->request == DESK_LAUNCH && p->serial == m->launch_serial && p->result < 0)
+    if (p->opcode == DESK_TASK_RESULT && p->request == DESK_LAUNCH &&
+        !files_target_launch_result(a,p->serial,p->result) && p->serial == m->launch_serial && p->result < 0)
         files_launch_failed(a, -p->result);
     /* fx-sshchk round 7: Regional Settings or a Win32 program's WM_SETTINGCHANGE "intl": read the user's
      * formats again (the date memo clears itself when the format changes; libdeskui repaints). */
@@ -583,6 +587,7 @@ static int files_window_properties(struct files_main *m,const struct files_reque
 {
     m->app.user=m;
     m->app.property_standalone=r->property || r->bin_properties || r->documents_properties;
+    m->ui.dialog_only=m->app.property_standalone;
     return m->app.property_standalone ? detach_window(&m->app) : 0;
 }
 /* main's argument rules. routed: a request the desktop sent to the resident process, which never changes
