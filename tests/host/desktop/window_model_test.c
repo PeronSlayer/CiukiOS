@@ -1772,6 +1772,10 @@ static void warm_window_caches(void)
             struct ciuki_message pong; v3msg(&pong,DESK_PONG,4,c->v3_id,c->v3_generation);
             desk_put32(pong.data+16,c->serial); assert(!desk_v3_receive(&d,v3_root,&pong));
         }
+        /* Match the desktop turn: drain an owed animation/hold frame before
+         * idle caching. Advancing heartbeats alone can end the motion while
+         * leaving its final hold uncommitted, which is not an idle desktop. */
+        if (desk_frame_due(&d,wm_clock)) wm_frame("settle frame before idle cache warm");
         uint64_t before=d.stats.cache_check_px;
         desk_accel_cache_step(&d,wm_clock);
         assert(d.stats.cache_check_px-before<=65536);

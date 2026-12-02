@@ -222,9 +222,33 @@ static void tc_policy(void)
     d.next_frame_ns=base+DESK_FRAME_NS;
     assert(desktop_pause_ns(&d,base,0,UINT64_MAX)==DESK_FRAME_NS);
     assert(!desktop_pause_ns(&d,base,1,UINT64_MAX));
+    /* No redraw: both an overdue phase and positions rounded to the same
+     * pixels must still sample only once per frame. Keep the original
+     * phase, including when several refreshes elapsed in another service. */
+    d.next_frame_ns=base-3*DESK_FRAME_NS;
+    d.animation.started=base; d.animation.duration=500*ms;
+    d.animation.kind=DESK_ANIM_CLOSE; d.animation.client=-1;
+    d.animation.from=d.animation.to=d.animation.box=(struct desk_box){10,10,20,20};
+    d.animation.sprite.alpha=256;
+    uint64_t empty_now=base;
+    unsigned empty_turns=0;
+    while (empty_now<base+200*ms) {
+        d.now_ns=empty_now; desk_animation_tick(&d);
+        assert(!desk_frame_due(&d,empty_now));
+        uint64_t wait=desktop_pause_ns(&d,empty_now,0,UINT64_MAX);
+        assert(wait>ms && wait<=DESK_FRAME_NS);
+        assert(d.next_frame_ns>empty_now && (d.next_frame_ns-base)%DESK_FRAME_NS==0);
+        empty_now+=wait; empty_turns++;
+    }
+    assert(empty_turns==12);
+    assert(desktop_pause_ns(&d,empty_now,1,UINT64_MAX)==0);
     d.animation.started=d.next_frame_ns=0;
     puts("PASS fx-u13anim animation tick shares the compositor phase");
     d.animation.active = 0; d.sh.gate = 1; assert(desk_heartbeat_owed(&d));
+    d.animation.hold.active=1; d.next_frame_ns=base+ms;
+    assert(!desk_frame_due(&d,base) && desk_frame_due(&d,base+ms));
+    assert(desktop_pause_ns(&d,base,0,UINT64_MAX)==ms);
+    d.animation.hold.active=0; d.next_frame_ns=0;
     d.sh.gate = 0; assert(!desk_heartbeat_owed(&d));
     /* The Win32 poll's owed work without the Win32 adapter: none (weak). */
     assert(!desk_w32_poll_owed(&d));

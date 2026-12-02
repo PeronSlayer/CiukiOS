@@ -2046,6 +2046,12 @@ static int animation_start_held(struct desktop *d, struct desk_box from, struct 
     animation_boost_click(d,click);   /* fx-animprep: the click's turn runs boosted too */
     if (d->animation.active) desk_sprite_damage_clear(d);
     if (desk_anim3d_end) desk_anim3d_end(d);   /* fx-anim3d: a replaced motion's device goes back */
+    if (kind==DESK_ANIM_CLOSE && desk_hold_close_prepared && desk_hold_close_prepared(d,index)) {
+        desk_sprite_drop(d);
+        d->animation.active=0; d->animation.count=0; d->animation.launch=0;
+        d->animation.stats.closing=1;
+        return 0;
+    }
     /* fx-deskopen round 2 (interaction golden minimize-outline): a hold
      * interrupted before its commit leaves the screen showing its frozen
      * image, not the scene; a new hold over it would freeze that (a minimise
@@ -2134,6 +2140,7 @@ static int animation_start_held(struct desktop *d, struct desk_box from, struct 
         }
     }
     d->animation.from=from; d->animation.to=to; d->animation.duration=DESK_ANIM_NS; d->animation.kind=kind;
+    if (held) d->animation.hold.window_frame=d->clients[index].frame;
     d->animation.started=d->now_ns; d->animation.step=0; d->animation.frames=0; d->animation.active=1;
     memset(&d->animation.stats,0,sizeof(d->animation.stats)); d->animation.stats.kind=kind;
     d->animation.stats.click_ns=click;
@@ -2172,8 +2179,10 @@ static int animation_start_held(struct desktop *d, struct desk_box from, struct 
         if (d->animation.e_lo==0 && d->animation.e_hi==4096) (void)desk_hold_cpu_cover(d,index);
         else (void)desk_hold_prefill(d,index);   /* a capped path: the commit shows the whole window */
     }
+    if (held && at_end && kind==DESK_ANIM_OPEN) desk_hold_seed_prestage(d,index);
     desk_animation_boost(d);   /* fx-animsmooth: from the first frame */
     animation_prepared(d,click);
+    if (held) d->animation.hold.preparing=1;
     /* The screen shows the window (a close or minimise: its outer box, shadow
      * included, is what the image's first move uncovers; the image is where the
      * window is, whatever part of the path the cap leaves) or nothing of it yet. */
@@ -2307,6 +2316,33 @@ void desk_animate_launch(struct desktop *d, int i, struct desk_box source)
     d->clients[i].launch_source=source;
     d->clients[i].launch_source_ns=d->now_ns ? d->now_ns : 1;
 }
+/* A PLACE/resize during preparation invalidates both scene and texture
+ * geometry. Rebuild under the extended hold before any visible playback. */
+void desk_animation_reframe(struct desktop *d)
+{
+    int i=d->animation.client;
+    struct desk_hold *h=&d->animation.hold;
+    if (desk_anim3d_end) desk_anim3d_end(d);
+    desk_hold_gpu_uncover(d); h->cpu_cover=h->prefill=0;
+    d->animation.to=d->clients[i].frame;
+    if (!desk_sprite_take(d,i,0)) { desk_animation_imageless(d); return; }
+    int gpu=desk_anim3d_prepare && desk_anim3d_prepare(d,h->box,d->animation.to,d->animation.kind,i);
+    if (gpu && !desk_hold_gpu_cover(d,i,d->animation.to)) {
+        if (desk_anim3d_end) desk_anim3d_end(d);
+        gpu=0;
+    }
+    if (desk_anim3d_start) desk_anim3d_start(d);
+    d->animation.e_lo=0; d->animation.e_hi=4096;
+    if (!animation_cap(d)) { desk_animation_imageless(d); return; }
+    animation_place(d,0);
+    if (!gpu && !d->clients[i].internal && (d->animation.kind==DESK_ANIM_OPEN || d->animation.kind==DESK_ANIM_SHEET)) {
+        if (d->animation.e_lo==0 && d->animation.e_hi==4096) (void)desk_hold_cpu_cover(d,i);
+        else (void)desk_hold_prefill(d,i);
+    }
+    if (d->animation.kind==DESK_ANIM_OPEN) desk_hold_seed_prestage(d,i);
+    d->animation.sprite.shown=(struct desk_box){0};
+    d->animation.final_cpu=0;
+}
 /* The running motion turns towards `to` from where it is, over the rest of
  * its time (at least half an animation). */
 void desk_animation_retarget(struct desktop *d, struct desk_box to)
@@ -2342,11 +2378,20 @@ static void open_placeholders(struct desktop *d)
  * frame); a screen captured for review shows the settled screen. */
 void desk_animation_finish(struct desktop *d)
 {
-    if (!d->animation.active) { desk_hold_commit(d); return; }
-    if (d->animation.hold.cpu_cover && d->animation.final_cpu!=2) d->animation.final_cpu=3;   /* fx-animsmooth: no exact last frame: ends now */
-    d->animation.started=d->now_ns>=d->animation.duration ? d->now_ns-d->animation.duration : 0;
-    desk_animation_tick(d);
+    /* Explicit finish is cancellation, including preparation. Backdating a
+     * tick cannot cross its preparation/final-fence gates synchronously. */
+    if (desk_anim3d_end) desk_anim3d_end(d);
+    desk_sprite_damage_clear(d);
+    desk_sprite_drop(d);
+    d->animation.active=0; d->animation.count=0;
+    d->animation.hold.preparing=0;
+    if (d->animation.launch && d->animation.client>=0)
+        d->clients[d->animation.client].zoom_end_ns=d->now_ns;
+    d->animation.launch=0;
+    d->animation.stats.closing=1;
+    desk_hold_gpu_uncover(d);
     desk_hold_commit(d);
+    desk_animation_boost(d);
 }
 /* fx-animsmooth: the compositor thread runs at the high level while a motion
  * or its hold runs (abi.h CIUKI_PRIORITY_FRAME, desktop.c frame_boost):
@@ -2370,7 +2415,7 @@ void desk_animation_finish(struct desktop *d)
  * turn's desk_animation_boost, which ends it. */
 static void animation_boost_click(struct desktop *d, uint64_t click)
 {
-    if (!d->frame_boost || d->frame_boost_state<0 || d->v3_lease_state) return;
+    if (!d->frame_boost || d->frame_boost_state<0 || (d->v3_lease_state && !d->v3_lease_composed)) return;
     if (d->frame_boost_ns && click>=d->frame_boost_ns && click-d->frame_boost_ns<DESK_FRAME_BOOST_EVERY_NS) return;
     int e=d->frame_boost(DESK_FRAME_BOOST_MS);
     if (e==-EPERM || e==-EINVAL || e==-ENOSYS) { d->frame_boost_state=-1; d->frame_boost_ns=0; return; }
@@ -2382,7 +2427,7 @@ void desk_animation_boost(struct desktop *d)
     if (!d->frame_boost || d->frame_boost_state<0) return;
     uint64_t now=d->time_ns ? d->time_ns() : d->now_ns, click=d->animation.stats.click_ns;
     int bounded=click && now>click && now-click>DESK_FRAME_BOOST_LIMIT_NS;
-    if ((d->animation.active || d->animation.hold.active) && !d->v3_lease_state && !bounded) {
+    if ((d->animation.active || d->animation.hold.active) && (!d->v3_lease_state || d->v3_lease_composed) && !bounded) {
         if (d->frame_boost_ns && now>=d->frame_boost_ns && now-d->frame_boost_ns<DESK_FRAME_BOOST_EVERY_NS) { d->animation.stats.boosted=1; return; }
         int e=d->frame_boost(DESK_FRAME_BOOST_MS);
         if (e==-EPERM || e==-EINVAL || e==-ENOSYS) { d->frame_boost_state=-1; d->frame_boost_ns=0; return; }
@@ -2398,6 +2443,25 @@ void desk_animation_tick(struct desktop *d)
     desk_animation_boost(d);   /* fx-animsmooth */
     open_placeholders(d);
     if (!d->animation.active) return;
+    /* A continuous repaint can invalidate preparation faster than slices
+     * finish. Keep the existing motion+extension liveness bound: abandon
+     * the decoration and use the exact-scene commit, never wait forever. */
+    uint64_t click=d->animation.stats.click_ns;
+    if ((d->animation.hold.preparing==1 || d->animation.hold.preparing==2) && click &&
+        d->now_ns>click && d->now_ns-click>DESK_ANIM_NS+DESK_ANIM_EXTEND_NS) {
+        if (desk_anim3d_end) desk_anim3d_end(d);
+        desk_hold_gpu_uncover(d);
+        desk_animation_imageless(d);
+        d->animation.hold.preparing=0;
+        d->animation.stats.prep_ns=d->now_ns-click;
+        d->animation.started=d->now_ns-d->animation.duration;
+    }
+    if (d->animation.hold.preparing==3) {
+        d->animation.hold.preparing=0;
+        /* An opaque restore/maximise can start at the same rounded box.
+         * Its first image still needs a redraw after the frozen scene. */
+        if (d->animation.hold.at_end && desk_sprite_active(d)) desk_sprite_damage(d);
+    } else if (d->animation.hold.preparing) return;
     /* fx-anim3d: the image waits at its start while the 3D engine's device
      * and textures load; a lost 3D path ends the motion now (the change goes
      * as a motion without an image: the hold commits once staged). */

@@ -464,6 +464,8 @@ int desk_anim3d_prepare(struct desktop *d, struct desk_box hold, struct desk_box
 }
 int desk_anim3d_opening(const struct desktop *d)
 { return g.d==d && g.opening && g.state!=G_IDLE && !g.lost; }
+int desk_anim3d_preparing(const struct desktop *d)
+{ return g.d==d && !g.lost && g.state!=G_IDLE && (g.state!=G_RUNNING || g.queued); }
 void desk_anim3d_start(struct desktop *d)
 {
     d->animation.stats.gpu_reason=g.d==d ? g.reason : DESK_GPU_OFF;
@@ -594,7 +596,7 @@ int desk_anim3d_final(struct desktop *d)
 }
 int desk_anim3d_owned(const struct desktop *d, struct desk_box *out)
 {
-    if (g.d!=d || g.state!=G_RUNNING || g.lost || !d->animation.active) return 0;
+    if (g.d!=d || g.state!=G_RUNNING || g.lost || !d->animation.active || d->animation.hold.preparing) return 0;
     const struct desk_sprite *s=&d->animation.sprite;
     if (!s->img || s->slide || s->alpha<256) return 0;   /* a fade: the CPU blends it over the scene */
     if (d->flip_front || d->flip_frame || d->flip_page || d->saver_active || !d->hw_cursor) return 0;
@@ -690,6 +692,12 @@ static void load_step(struct desktop *d, uint64_t frame_begin)
     const struct desk_gpu_backend *b=g.b;
     uint64_t t0=clock_ns(d);
     int e=0;
+    uint64_t until=frame_begin && frame_begin<=t0 ? frame_begin+DESK_GPU_FRAME_WORK_NS : t0+DESK_GPU_LOAD_SLICE_NS;
+    /* The compositor reserved outside repaint work and elapsed overhead.
+     * Texture loading shares that same residual preparation budget. */
+    const struct desk_hold *hold=&d->animation.hold;
+    if (hold->preparing && d->time_ns && hold->stage_deadline_ns<until) until=hold->stage_deadline_ns;
+    if (d->time_ns && t0>=until) return;
     if (g.state==G_PENDING) {
         /* The device is open (prepare: the kernel reserved the 3D heap from
          * the desktop's 2D off-screen rows, wrote its guard pages and started
@@ -710,7 +718,6 @@ static void load_step(struct desktop *d, uint64_t frame_begin)
          * a strip more only when the last one's time still fits. Round 3:
          * the strips still needed (the resident ones are in), then the image
          * box's front-plane pages, as many rows as the budget allows. */
-        uint64_t until=frame_begin && frame_begin<=t0 ? frame_begin+DESK_GPU_FRAME_WORK_NS : t0+DESK_GPU_LOAD_SLICE_NS;
         uint64_t last=0;
         const struct desk_sprite *img=&d->animation.sprite;
         while (!e && g.need) {
@@ -749,7 +756,9 @@ static void load_step(struct desktop *d, uint64_t frame_begin)
         }
         if (!e && !g.need && (g.touch.w<=0 || g.touched>=g.touch.h)) g.state=G_RUNNING;
     }
-    d->animation.stats.tex_upload_ns+=clock_ns(d)-t0;
+    uint64_t spent=clock_ns(d)-t0;
+    d->animation.stats.tex_upload_ns+=spent;
+    if (hold->preparing) d->animation.hold.frame_stage_ns+=spent;
     if (e) lose(d,e);
 }
 void desk_anim3d_frame(struct desktop *d, uint64_t frame_begin)
@@ -757,6 +766,7 @@ void desk_anim3d_frame(struct desktop *d, uint64_t frame_begin)
     if (g.d!=d || g.state==G_IDLE || g.lost) return;
     if (!d->animation.active || !d->animation.sprite.img) { desk_anim3d_end(d); return; }
     if (g.state!=G_RUNNING) { load_step(d,frame_begin); return; }
+    if (d->animation.hold.preparing) return;
     struct desk_box q;
     if (!desk_anim3d_owned(d,&q)) {
         /* An opening motion's fade-in: the CPU draws it. A close's fade:
@@ -826,7 +836,8 @@ uint64_t desk_anim3d_fence(struct desktop *d)
     uint64_t t0=clock_ns(d);
     int e=b->finish(b->ctx);
     uint64_t spent=clock_ns(d)-t0;
-    if (!e && g.final==3) g.final=2;
+    int exact_complete=!e && g.final==3;
+    if (exact_complete) g.final=2;
     if (g.state==G_RUNNING && d->animation.active) {
         __typeof__(d->animation.stats) *a=&d->animation.stats;
         if (spent>a->gpu_wait_ns_max) a->gpu_wait_ns_max=spent;
@@ -836,6 +847,13 @@ uint64_t desk_anim3d_fence(struct desktop *d)
         if (g.state!=G_IDLE) lose(d,e);
         else (void)resident_fail(e);
     }
+    /* Finish the exact frame's hold in this redraw, after completion and
+     * before its commit. Waiting for another loop sample would publish an
+     * extra unchanged playback frame. */
+    /* A failed fence likewise resolves the lost-image state before this
+     * redraw uses RAM or the hold. Otherwise it can publish one frame of
+     * the old frozen underlay over the failed exact copy. */
+    if (exact_complete || e) desk_animation_tick(d);
     return spent;
 }
 /* ---- round 3: the resident strips (anim3d.h) ---- */

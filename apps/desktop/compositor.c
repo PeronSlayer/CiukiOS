@@ -147,6 +147,10 @@ __attribute__((weak)) uint64_t desk_anim3d_budget_px(const struct desktop *d) { 
 __attribute__((weak)) void desk_anim3d_frame(struct desktop *d, uint64_t t) { (void)d; (void)t; }
 __attribute__((weak)) int desk_anim3d_idle(struct desktop *d, uint64_t t) { (void)d; (void)t; return 0; }
 __attribute__((weak)) uint64_t desk_anim3d_reserve_ns(const struct desktop *d) { (void)d; return 0; }
+__attribute__((weak)) int desk_anim3d_preparing(const struct desktop *d) { (void)d; return 0; }
+/* LOGON/libdeskui share this renderer without the desktop's client/lease
+ * state machine. The full desktop supplies the composed-lease update. */
+__attribute__((weak)) void desk_v3_present_update(struct desktop *d) { (void)d; }
 __attribute__((weak)) int desk_anim3d_carried(const struct desktop *d) { (void)d; return 0; }
 __attribute__((weak)) const char *desk_anim3d_reason_name(unsigned r) { (void)r; return "off"; }
 /* fx-anim3d round 3 (anim3d.h, section 16.9): the same for the new hooks.
@@ -761,15 +765,59 @@ static int prestage_skip=-1;    /* scene_body leaves this window out (staging be
 #define DESK_ANIM_POOL 2u
 static uint32_t *anim_pool[DESK_ANIM_POOL];
 static size_t anim_pool_bytes;
+/* The same two screen buffers may be presentable surfaces. Keep ownership
+ * with the buffer so a completed hold can exchange it with the output,
+ * rather than copy a whole prepared window in the publication frame. */
+static struct anim_surface {
+    struct desktop *owner;
+    uint32_t *pixels;
+    int fd;
+    size_t bytes;
+} anim_surfaces[DESK_ANIM_POOL+2u];
+static struct anim_surface *anim_surface_find(const uint32_t *p)
+{
+    for (unsigned i=0;i<DESK_ANIM_POOL+2u;i++) if (p && anim_surfaces[i].pixels==p) return &anim_surfaces[i];
+    return NULL;
+}
+static void anim_buffer_free(uint32_t *p)
+{
+    struct anim_surface *s=anim_surface_find(p);
+    if (!s) { free(p); return; }
+    (void)s->owner->ops.unmap(p,s->bytes);
+    desk_fd_unguard(s->fd); (void)s->owner->ops.close(s->fd);
+    memset(s,0,sizeof(*s));
+}
 static size_t anim_screen_bytes(const struct desktop *d) { return (size_t)d->width*(size_t)d->height*4u; }
-static uint32_t *anim_buffer_get(const struct desktop *d)
+static uint32_t *anim_buffer_get(struct desktop *d)
 {
     size_t bytes=anim_screen_bytes(d);
     if (bytes!=anim_pool_bytes) {
-        for (unsigned k=0;k<DESK_ANIM_POOL;k++) { free(anim_pool[k]); anim_pool[k]=NULL; }
+        for (unsigned k=0;k<DESK_ANIM_POOL;k++) { anim_buffer_free(anim_pool[k]); anim_pool[k]=NULL; }
         anim_pool_bytes=bytes;
     }
-    for (unsigned k=0;k<DESK_ANIM_POOL;k++) if (anim_pool[k]) { uint32_t *p=anim_pool[k]; anim_pool[k]=NULL; return p; }
+    for (unsigned k=0;k<DESK_ANIM_POOL;k++) if (anim_pool[k]) {
+        uint32_t *p=anim_pool[k]; anim_pool[k]=NULL;
+        struct anim_surface *s=anim_surface_find(p);
+        if ((s && s->owner!=d) || (!s && d->output_create)) { anim_buffer_free(p); continue; }
+        return p;
+    }
+    if (d->output_create && d->ops.info && d->ops.map && d->ops.unmap && d->ops.close) {
+        struct anim_surface *s=NULL;
+        for (unsigned i=0;i<DESK_ANIM_POOL+2u;i++) if (!anim_surfaces[i].pixels) { s=&anim_surfaces[i]; break; }
+        int fd=s ? d->output_create(d->width,d->height,CIUKI_SURFACE_XRGB8888) : -1;
+        if (fd>=0) {
+            struct ciuki_surface_info info={.size=sizeof(info)};
+            uint32_t *p=d->ops.info(fd,&info) || info.width!=d->width || info.height!=d->height ||
+                info.stride!=d->width*4u || info.format!=CIUKI_SURFACE_XRGB8888 || info.allocation_bytes<bytes ?
+                MAP_FAILED : d->ops.map(fd,PROT_READ|PROT_WRITE);
+            if (p && p!=MAP_FAILED) {
+                *s=(struct anim_surface){d,p,fd,info.allocation_bytes};
+                desk_fd_guard(fd,DESK_FD_OUTPUT);
+                return p;
+            }
+            (void)d->ops.close(fd);
+        }
+    }
     return malloc(bytes);
 }
 /* bytes: the size p was taken with (a screen's at that time) */
@@ -777,7 +825,7 @@ static void anim_buffer_put(uint32_t *p, size_t bytes)
 {
     if (!p) return;
     if (bytes && bytes==anim_pool_bytes) for (unsigned k=0;k<DESK_ANIM_POOL;k++) if (!anim_pool[k]) { anim_pool[k]=p; return; }
-    free(p);
+    anim_buffer_free(p);
 }
 /* fx-anim3d round 3: damage the window's own change makes (its removal at a
  * close, its deactivation and the minimise's restyle: client.c around
@@ -979,7 +1027,7 @@ void desk_damage_add(struct desk_damage *d, struct desk_box b, uint32_t w, uint3
             for (unsigned k=0;k<n;k++) hold_note(ho,part[k]);
         } else hold_note(ho,b);
     }
-    if (pre.d && d==&pre.d->damage) prestage_note(b);   /* fx-anim3d round 3 */
+    if (pre.d && d==&pre.d->damage && !pre.d->animation.hold.mute) prestage_note(b);   /* image damage leaves the scene behind unchanged */
     pixman_box32_t boxes[DESK_DAMAGE_MAX+1];
     unsigned count=d->count<=DESK_DAMAGE_MAX ? d->count : DESK_DAMAGE_MAX;
     for (unsigned i=0;i<count;i++) boxes[i]=region_box(d->boxes[i]);
@@ -2301,7 +2349,7 @@ static void damage_cut(struct desktop *d, struct desk_damage *damage, struct des
 int desk_sprite_active(const struct desktop *d)
 {
     const struct desk_sprite *s=&d->animation.sprite;
-    return d->animation.active && s->img && d->animation.box.w>0 && d->animation.box.h>0 && s->alpha>0;
+    return d->animation.active && !d->animation.hold.preparing && s->img && d->animation.box.w>0 && d->animation.box.h>0 && s->alpha>0;
 }
 /* The pixels the sprite draws in clip (its box, or for a sheet the part below
  * its edge); 0 when it draws none there. */
@@ -2351,6 +2399,7 @@ static void sprite_half(struct desk_sprite *s)
  * rows map one to one, its bottom row at the box's bottom. */
 /* compositor.c is linked without client.c by some host tests (logon frames,
  * v3): the motion's own entry points fall back to "no motion" there. */
+__attribute__((weak)) void desk_animation_reframe(struct desktop *d) { (void)d; }
 __attribute__((weak)) void desk_animation_hold_back(struct desktop *d) { (void)d; }
 __attribute__((weak)) int desk_animation_place_next(const struct desktop *d, struct desk_box *b, int *a) { (void)d; (void)b; (void)a; return 0; }
 __attribute__((weak)) int desk_animations_enabled(const struct desktop *d) { (void)d; return 0; }
@@ -2915,6 +2964,11 @@ void desk_render_release(struct desktop *d)
 {
     desk_hold_drop(d);   /* fx-deskopen: nothing on the screen is kept any more */
     d->animation.active=0; desk_sprite_drop(d);   /* fx-animfluid: nor the window image of a motion */
+    if (pre.d==d) prestage_drop();
+    for (unsigned i=0;i<DESK_ANIM_POOL;i++) {
+        struct anim_surface *s=anim_surface_find(anim_pool[i]);
+        if (s && s->owner==d) { anim_buffer_free(anim_pool[i]); anim_pool[i]=NULL; }
+    }
     free(d->command_old_pixels); d->command_old_pixels=NULL;
     free(d->render_cache); d->render_cache=NULL; d->render_cache_prepared=0;
     d->scanout_valid=d->frame_valid=0;
@@ -2965,6 +3019,7 @@ int desk_frame_due(const struct desktop *d, uint64_t now)
     /* fx-animhw: a zoom waiting at its end for its last slices runs a
      * frame a refresh without damage (hold_frame composes the slice). */
     return (d->damage.count || d->move_damage.count || d->present_damage.count || d->cursor_dirty ||
+            (!d->animation.active && d->animation.hold.active) ||
             (d->animation.active && desk_hold_pending(d))) &&
         now>=desk_frame_time(d,now);
 }
@@ -3895,6 +3950,10 @@ uint32_t desk_accel_keep_rows(const struct desktop *d, int candidate)
 }
 int desk_accel_cache_step(struct desktop *d, uint64_t now)
 {
+    /* A motion/hold owns its preparation and completion phases. An idle
+     * service turn must neither fence its queued frame early nor spend its
+     * spare time recreating a cache borrowed by the hold. */
+    if (d->animation.active || d->animation.hold.active) return 0;
     /* fx-anim3d round 3: a 3D frame or load left work queued (the claim
      * parked): it completes before any request below touches the engine. */
     (void)desk_anim3d_fence(d);
@@ -6033,7 +6092,7 @@ uint64_t desk_sprite_budget_filtered_px(const struct desktop *d)
 static void animation_frame(struct desktop *d, uint64_t begin, uint64_t end)
 {
     __typeof__(d->animation.stats) *a=&d->animation.stats;
-    if (!a->kind || a->ready || (!d->animation.active && !a->closing)) return;
+    if (!a->kind || a->ready || d->animation.hold.preparing || (!d->animation.active && !a->closing)) return;
     const struct desk_frame_stats *s=&d->frame_stats;
     if (!a->frames) { a->start_ns=begin; a->cpu_start_ns=process_cpu_ns(d); }
     else if (begin>a->end_ns && begin-a->end_ns>a->gap_max_ns) a->gap_max_ns=begin-a->end_ns;   /* fx-animhw */
@@ -6325,7 +6384,7 @@ static uint64_t hold_fit(const struct desktop *d)
 int desk_hold_pending(const struct desktop *d)
 {
     const struct desk_hold *h=&d->animation.hold;
-    return h->active && (h->todo.count || h->upload.count) && d->time_ns;
+    return h->active && (h->preparing || ((h->todo.count || h->upload.count) && d->time_ns));
 }
 static void damage_cut(struct desktop *d, struct desk_damage *damage, struct desk_box cut)
 {
@@ -6356,7 +6415,7 @@ void desk_hold_drop(struct desktop *d)
     h->under=h->next=NULL; h->next_bytes=0; h->clean=NULL; h->vram_slot=0; h->active=h->committed=0; h->todo.count=h->bands.count=0; h->mute=0;
     h->live=(struct desk_box){0,0,0,0}; h->sprite=0; h->ring=0; h->rows_commit=0; h->partial=0; h->changed.count=0;
     h->gpu_cover=(struct desk_box){0,0,0,0}; h->gpu_shown.count=h->gpu_changed.count=0; h->gpu_armed=0;   /* fx-anim3d round 2 */
-    h->cpu_cover=0; h->prefill=0;   /* fx-animsmooth */
+    h->cpu_cover=0; h->prefill=0; h->preparing=0;   /* fx-animsmooth */
     h->upload.count=0; h->stage_deadline_ns=0;
     adopted_client=-1;   /* fx-anim3d round 3 */
     if (ring_early_valid) { pixman_region32_fini(&ring_early); ring_early_valid=0; }
@@ -6723,13 +6782,22 @@ int desk_hold_begin_sprite(struct desktop *d, struct desk_box box)
      * what the image uncovers is shown from there by engine copies. */
     uint64_t box_px=(uint64_t)h->box.w*(uint64_t)h->box.h;
     int ring=d->time_ns && d->accel && (d->accel_caps&1u) && (d->accel_caps&CIUKI_ACCEL_CAP_OFFSCREEN_WC) &&
-        box_px>desk_sprite_budget_px(d) && h->clean && h->vram_slot>0 && h->vram_slot<DESK_VRAM_ENTRIES &&
+        box_px>desk_sprite_cap_px(d,0) && h->clean && h->vram_slot>0 && h->vram_slot<DESK_VRAM_ENTRIES &&
         d->vram[h->vram_slot].kind==DESK_VRAM_HOLD;
     /* fx-anim3d: a motion the 3D engine carries keeps no off-screen rows:
      * they become the 3D heap while its device is open (anim3d.h). */
     if (desk_anim3d_budget_px(d)) ring=0;
     if (ring) {
-        h->ring=1; h->rows_commit=1;
+        h->ring=1; h->sprite=1; h->rows_commit=1;
+        /* A partial ring can leave more CPU-only rows than a refresh can
+         * present even with no image. Borrow the wallpaper's cache, as the
+         * flip path already does. It is recreated after the motion; never
+         * increase the adapter's allocation or silently drop the image. */
+        if (!desk_ring_first_px(d) && d->vram[0].kind==DESK_VRAM_BACKGROUND) {
+            vram_free(&d->vram[0]);
+            free(h->clean); h->clean=NULL;
+            hold_vram(d);
+        }
         pixman_region32_t *r=malloc(sizeof(*r));
         if (!r) { desk_hold_drop(d); return 0; }
         pixman_region32_init(r); h->revealed=r;
@@ -6749,6 +6817,25 @@ int desk_hold_begin_sprite(struct desktop *d, struct desk_box box)
  * behind that window, when it was staged for this box: its `next` and the
  * parts still to compose. The pixels staged ahead (0: none taken). */
 static void hold_upload(struct desktop *d, struct desk_box part);
+/* A newly opened window was absent from its frozen underlay. Keep that
+ * already composed background in the existing second animation buffer:
+ * an immediate close need not compose the same scene again. Subsequent
+ * real damage still invalidates it through prestage_note. */
+void desk_hold_seed_prestage(struct desktop *d, int client)
+{
+    struct desk_hold *h=&d->animation.hold;
+    if (!h->active || !h->at_end || !h->under || client<0 || client>=DESK_CLIENTS ||
+        d->clients[client].placeholder || !d->time_ns) return;
+    prestage_drop();
+    pre.next=anim_buffer_get(d);
+    if (!pre.next) return;
+    pre.bytes=anim_screen_bytes(d); pre.d=d; pre.client=client;
+    pre.window_id=d->clients[client].window_id; pre.box=h->box; pre.complete=1;
+    for (int y=0;y<h->box.h;y++)
+        memcpy(pre.next+(size_t)(h->box.y+y)*d->width+(size_t)h->box.x,
+               h->under+(size_t)y*(size_t)h->box.w,(size_t)h->box.w*4u);
+    d->frame_stats.copy_bytes+=(uint64_t)h->box.w*(uint64_t)h->box.h*DESK_COPY_BYTES_PX;
+}
 uint64_t desk_hold_adopt_prestage(struct desktop *d, int client)
 {
     struct desk_hold *h=&d->animation.hold;
@@ -6789,6 +6876,24 @@ uint64_t desk_hold_adopt_prestage(struct desktop *d, int client)
     adopted_client=client; adopt_check=1;
     return staged;
 }
+/* A close can replace the final queued open. Its drained device is no
+ * longer an owner, but the saved underlay is already the close's exact
+ * scene. Keep that prepared scene for the next commit instead of dropping
+ * it and reconstructing the whole window in the next service turn. */
+int desk_hold_close_prepared(struct desktop *d, int client)
+{
+    struct desk_hold *h=&d->animation.hold;
+    if (client<0 || client>=DESK_CLIENTS || d->animation.client!=client || d->animation.kind!=DESK_ANIM_OPEN ||
+        !h->active || !h->at_end || !d->animation.stats.gpu_frames ||
+        h->todo.count || h->upload.count || pre.d!=d || pre.client!=client || !pre.next || pre.todo.count ||
+        pre.window_id!=d->clients[client].window_id || memcmp(&h->box,&pre.box,sizeof(h->box))) return 0;
+    h->at_end=0; h->sprite=1; h->ring=0;
+    uint64_t staged=desk_hold_adopt_prestage(d,client);
+    if (!staged) return 0;
+    desk_hold_gpu_uncover(d); h->cpu_cover=h->prefill=h->preparing=0;
+    h->rows_commit=1;
+    return 1;
+}
 /* fx-anim3d round 3 (anim3d.c predicted_start): the pixels of `box` staged
  * ahead behind `client` that its close's or minimise's hold would take. */
 uint64_t desk_prestage_px(const struct desktop *d, int client, struct desk_box box)
@@ -6827,7 +6932,8 @@ static int prestage_candidate(const struct desktop *d)
 }
 static int prestage_step(struct desktop *d)
 {
-    int c=prestage_candidate(d);
+    int opening=d->animation.hold.preparing && d->animation.hold.at_end && d->animation.kind==DESK_ANIM_OPEN;
+    int c=opening && pre.d==d ? pre.client : prestage_candidate(d);
     struct desk_box box;
     if (c<0 || !d->pixels || !desk_intersect(desk_outer(&d->clients[c]),(struct desk_box){0,0,(int32_t)d->width,(int32_t)d->height},&box)) {
         if (pre.next || pre.d) prestage_drop();
@@ -6835,42 +6941,60 @@ static int prestage_step(struct desktop *d)
     }
     if (pre.d!=d || pre.client!=c || pre.window_id!=d->clients[c].window_id || !pre.next || pre.box.x!=box.x ||
         pre.box.y!=box.y || pre.box.w!=box.w || pre.box.h!=box.h) {
-        if (d->animation.active || d->animation.hold.active) return 0;   /* not beside a motion's own buffers */
+        if (!opening && (d->animation.active || d->animation.hold.active)) return 0;
         prestage_drop();
         pre.next=anim_buffer_get(d); pre.bytes=anim_screen_bytes(d);
         if (!pre.next) { pre.bytes=0; return 0; }
         pre.d=d; pre.client=c; pre.window_id=d->clients[c].window_id; pre.box=box; pre.todo.count=1; pre.todo.boxes[0]=box;
     }
-    if (!pre.todo.count || d->animation.active || d->animation.hold.active || d->saver_active) {
+    if (!pre.todo.count || (!opening && (d->animation.active || d->animation.hold.active)) || d->saver_active) {
         if (!pre.todo.count) pre.complete=1;
         return 0;
     }
-    if (pre.complete && d->time_ns) {
+    if (!opening && pre.complete && d->time_ns) {
         uint64_t now=d->time_ns();
         if (pre.noted_ns && now>=pre.noted_ns && now-pre.noted_ns<DESK_PRESTAGE_QUIET_NS) return 0;
     }
-    uint64_t budget=d->time_ns ? DESK_PRESTAGE_SLICE_NS*1000ull/desk_sprite_stage_ps() : UINT64_MAX;
+    uint64_t slice=DESK_PRESTAGE_SLICE_NS;
+    if (opening) {
+        uint64_t now=time_now(d), end=d->animation.hold.stage_deadline_ns;
+        slice=end>now ? end-now : 0;
+    }
+    uint64_t budget=d->time_ns ? slice*1000ull/desk_sprite_stage_ps() : UINT64_MAX;
     uint32_t *ram=d->pixels; uint64_t done=0, t0=time_now(d);
     render_cache_prepare(d);
     d->pixels=pre.next; hold_staging=1; prestage_skip=c;
     while (budget && pre.todo.count) {
+        if (d->time_ns && time_now(d)>=t0+slice) break;
         unsigned top=0;   /* top first */
         for (unsigned i=1;i<pre.todo.count;i++) if (pre.todo.boxes[i].y<pre.todo.boxes[top].y) top=i;
         struct desk_box b=pre.todo.boxes[top];
         uint64_t area=(uint64_t)b.w*(uint64_t)b.h;
         if (b.w<=0 || b.h<=0) { pre.todo.boxes[top]=pre.todo.boxes[--pre.todo.count]; continue; }
-        if (area<=budget) {
+        if (area<=budget && (!d->time_ns || b.h<=DESK_HOLD_BAND_ROWS)) {
             scene_body(d,b); done+=area; budget-=area;
+            d->frame_stats.scene_px+=area;
             pre.todo.boxes[top]=pre.todo.boxes[--pre.todo.count];
             continue;
         }
         int rows=(int)(budget/(uint64_t)b.w); if (rows<1) rows=1;
+        if (d->time_ns && rows>DESK_HOLD_BAND_ROWS) rows=DESK_HOLD_BAND_ROWS;
         scene_body(d,(struct desk_box){b.x,b.y,b.w,rows});
-        done+=(uint64_t)b.w*(uint64_t)rows;
-        pre.todo.boxes[top].y+=rows; pre.todo.boxes[top].h-=rows; budget=0;
+        uint64_t pixels=(uint64_t)b.w*(uint64_t)rows;
+        done+=pixels; d->frame_stats.scene_px+=pixels;
+        pre.todo.boxes[top].y+=rows; pre.todo.boxes[top].h-=rows;
+        if (!pre.todo.boxes[top].h) pre.todo.boxes[top]=pre.todo.boxes[--pre.todo.count];
+        budget=budget>pixels ? budget-pixels : 0;
     }
     prestage_skip=-1; hold_staging=0; d->pixels=ram;
-    if (done) { pre.stage_ns+=time_now(d)-t0; pre.rate_px+=done; }
+    if (done) {
+        uint64_t spent=time_now(d)-t0;
+        pre.stage_ns+=spent; pre.rate_px+=done;
+        if (opening) {
+            d->animation.hold.frame_stage_ns+=spent;
+            d->animation.stats.hold_ns+=spent;
+        }
+    }
     return done>0;
 }
 static uint64_t stage_region(struct desktop *d, pixman_region32_t *want, uint64_t budget);
@@ -6937,6 +7061,39 @@ static void hold_commit_early(struct desktop *d, const struct desk_box *frozen, 
     /* Rows whose every frozen piece was copied: on the screen already. */
     for (int y=0;y<h->box.h && y<(int)e->height;y++) if (h->clean[y]==1) h->clean[y]=2;
 }
+/* A full-screen prepared surface becomes the output without copying its
+ * prepared pixels. Only the complement of the frozen region is brought
+ * forward from the old output; it includes live releases and outside damage.
+ * Both descriptors remain guarded and both mappings keep their ownership. */
+static int hold_exchange_output(struct desktop *d, const struct desk_box *frozen, unsigned nf)
+{
+    struct desk_hold *h=&d->animation.hold;
+    struct anim_surface *s=anim_surface_find(h->next);
+    uint64_t frozen_px=0;
+    for (unsigned k=0;k<nf;k++) frozen_px+=(uint64_t)frozen[k].w*(uint64_t)frozen[k].h;
+    if (!s || s->owner!=d || !d->ops.info || h->todo.count || h->upload.count ||
+        d->copy_pending || d->acc.mag_shown || d->gpu_windows ||
+        (desk_accel_stale_hit && desk_accel_stale_hit(d,(struct desk_box){0,0,(int)d->width,(int)d->height})) ||
+        frozen_px*2u<(uint64_t)d->width*d->height) return 0;
+    struct ciuki_surface_info info={.size=sizeof(info)};
+    if (d->ops.info(d->output,&info) || info.width!=d->width || info.height!=d->height ||
+        info.stride!=d->width*4u || info.format!=CIUKI_SURFACE_XRGB8888) return 0;
+    pixman_region32_t outside;
+    pixman_region32_init_rect(&outside,0,0,d->width,d->height);
+    for (unsigned k=0;k<nf;k++) if (!region_cut(&outside,frozen[k])) { pixman_region32_fini(&outside); return 0; }
+    int n; const pixman_box32_t *r=pixman_region32_rectangles(&outside,&n);
+    for (int k=0;k<n;k++) {
+        struct desk_box b=box_region(r[k]);
+        for (int y=b.y;y<b.y+b.h;y++)
+            memcpy(h->next+(size_t)y*d->width+b.x,d->pixels+(size_t)y*d->width+b.x,(size_t)b.w*4u);
+        d->frame_stats.copy_bytes+=(uint64_t)b.w*(uint64_t)b.h*DESK_COPY_BYTES_PX;
+    }
+    pixman_region32_fini(&outside);
+    uint32_t *old=d->pixels; int fd=d->output;
+    d->pixels=h->next; d->output=s->fd;
+    h->next=old; s->pixels=old; s->fd=fd; s->bytes=info.allocation_bytes;
+    return 1;
+}
 static void hold_commit(struct desktop *d)
 {
     struct desk_hold *h=&d->animation.hold;
@@ -6975,9 +7132,12 @@ static void hold_commit(struct desktop *d)
     struct desk_box frozen[4];
     unsigned nf=hold_frozen(h,h->box,frozen);
     hold_commit_early(d,frozen,nf);
+    int exchanged=hold_exchange_output(d,frozen,nf);
     if (d->pixels && h->next) for (unsigned k=0;k<nf;k++) {
         struct desk_box b=frozen[k];
-        if (h->gpu_cover.w>0 && h->cpu_cover) {
+        if (exchanged) {
+            /* The prepared pixels already belong to the output mapping. */
+        } else if (h->gpu_cover.w>0 && h->cpu_cover) {
             /* fx-animsmooth: the CPU's last frame drew the window's image exact
              * into RAM over what it shows (gpu_shown): RAM is `next` there; only
              * the rest of the piece and the window's paints since are copied. */
@@ -7033,8 +7193,9 @@ static void hold_commit(struct desktop *d)
          * now, and it is drawn again over it with the next frame. */
         struct desk_box p;
         if (!d->hw_cursor && d->cursor_valid && d->cursor_box.w<=64 && d->cursor_box.h<=64 && desk_intersect(d->cursor_box,b,&p)) {
+            const uint32_t *clean=exchanged ? d->pixels : h->next;
             for (int y=p.y;y<p.y+p.h;y++)
-                memcpy(d->cursor_under+(size_t)(y-d->cursor_box.y)*64u+(size_t)(p.x-d->cursor_box.x),h->next+(size_t)y*d->width+(size_t)p.x,(size_t)p.w*4u);
+                memcpy(d->cursor_under+(size_t)(y-d->cursor_box.y)*64u+(size_t)(p.x-d->cursor_box.x),clean+(size_t)y*d->width+(size_t)p.x,(size_t)p.w*4u);
             d->cursor_dirty=1;
         }
     }
@@ -7103,16 +7264,20 @@ static void hold_commit_sprite(struct desktop *d)
     hold_upload_pending(d,0);
     struct desk_box frozen[4], last=d->animation.sprite.shown;
     unsigned nf=hold_frozen(h,h->box,frozen);
+    int exchanged=hold_exchange_output(d,frozen,nf);
     for (unsigned k=0;k<nf;k++) {
         struct desk_box b=frozen[k];
-        for (int y=b.y;y<b.y+b.h;y++)
-            memcpy(d->pixels+(size_t)y*d->width+(size_t)b.x,h->next+(size_t)y*d->width+(size_t)b.x,(size_t)b.w*4u);
-        d->frame_stats.copy_bytes+=(uint64_t)b.w*(uint64_t)b.h*DESK_COPY_BYTES_PX;
+        if (!exchanged) {
+            for (int y=b.y;y<b.y+b.h;y++)
+                memcpy(d->pixels+(size_t)y*d->width+(size_t)b.x,h->next+(size_t)y*d->width+(size_t)b.x,(size_t)b.w*4u);
+            d->frame_stats.copy_bytes+=(uint64_t)b.w*(uint64_t)b.h*DESK_COPY_BYTES_PX;
+        }
         if (desk_accel_fresh) desk_accel_fresh(d,b);
         struct desk_box p;
         if (!d->hw_cursor && d->cursor_valid && d->cursor_box.w<=64 && d->cursor_box.h<=64 && desk_intersect(d->cursor_box,b,&p)) {
+            const uint32_t *clean=exchanged ? d->pixels : h->next;
             for (int y=p.y;y<p.y+p.h;y++)
-                memcpy(d->cursor_under+(size_t)(y-d->cursor_box.y)*64u+(size_t)(p.x-d->cursor_box.x),h->next+(size_t)y*d->width+(size_t)p.x,(size_t)p.w*4u);
+                memcpy(d->cursor_under+(size_t)(y-d->cursor_box.y)*64u+(size_t)(p.x-d->cursor_box.x),clean+(size_t)y*d->width+(size_t)p.x,(size_t)p.w*4u);
             d->cursor_dirty=1;
         }
         /* The damage there (the last image's rows: desk_sprite_damage_clear)
@@ -7151,7 +7316,13 @@ static int hold_extend(struct desktop *d)
     if (!h->at_end || i<0 || i>=DESK_CLIENTS || !d->clients[i].window) return 0;
     struct desk_box want=desk_outer(&d->clients[i]), in, box;
     if (!desk_intersect(want,(struct desk_box){0,0,(int32_t)d->width,(int32_t)d->height},&want)) return 0;
-    if (desk_intersect(want,h->box,&in) && in.x==want.x && in.y==want.y && in.w==want.w && in.h==want.h) return 0;
+    int contained=desk_intersect(want,h->box,&in) && in.x==want.x && in.y==want.y && in.w==want.w && in.h==want.h;
+    int preparing=h->preparing || !d->animation.stats.frames;
+    int changed=memcmp(&h->window_frame,&d->clients[i].frame,sizeof(h->window_frame))!=0;
+    if (contained) {
+        if (!preparing || !changed) return 0;
+        goto invalidate;
+    }
     box.x=want.x<h->box.x ? want.x : h->box.x; box.y=want.y<h->box.y ? want.y : h->box.y;
     box.w=(want.x+want.w>h->box.x+h->box.w ? want.x+want.w : h->box.x+h->box.w)-box.x;
     box.h=(want.y+want.h>h->box.y+h->box.h ? want.y+want.h : h->box.y+h->box.h)-box.y;
@@ -7175,6 +7346,16 @@ static int hold_extend(struct desktop *d)
     h->upload.count=0;   /* the old snapshot buffer and cache were replaced */
     h->todo.count=1; h->todo.boxes[0]=box;   /* the band rows already noted stay due */
     hold_vram(d);
+invalidate:
+    h->window_frame=d->clients[i].frame;
+    if (preparing) {
+        h->preparing=1;
+        h->todo.count=1; h->todo.boxes[0]=h->box;
+        h->upload.count=0;
+        if (h->clean) memset(h->clean,0,(size_t)h->box.h);
+        desk_animation_reframe(d);
+        return 1;
+    }
     d->animation.to=d->clients[i].frame;
     /* fx-animfluid round 2: the image of the window at its new place. */
     if (d->animation.sprite.img && !d->animation.sprite.slide) {
@@ -7477,7 +7658,7 @@ static void motion_end_now(struct desktop *d)
     desk_sprite_damage_clear(d);
     d->animation.active=0; d->animation.count=0; d->animation.stats.closing=1;
 }
-static void hold_frame(struct desktop *d)
+static void hold_frame(struct desktop *d, uint64_t frame_begin)
 {
     struct desk_hold *h=&d->animation.hold;
     /* fx-anim3d round 2: this frame's reconcile is done (redraw_frame runs it
@@ -7611,9 +7792,58 @@ static void hold_frame(struct desktop *d)
         return;
     }
     if (!d->animation.active) { if (h->sprite) hold_commit_sprite(d); else hold_commit(d); return; }
-    if (h->sprite) { sprite_hold_frame(d,released); return; }
+    /* Geometry must be protected before any preparation return: otherwise
+     * a PLACE/resize publishes the part outside the old frozen rectangle. */
     int grew=hold_extend(d);
     if (!h->active) return;
+    if (grew && h->preparing) h->preparing=1;
+    if (h->preparing) {
+        /* The frozen window stays on screen while the scene behind it is
+         * prepared, in bounded service slices. No playback frames or held
+         * frames are counted here. Once playback begins, this cold work can
+         * no longer consume its refreshes. */
+        struct desk_box frozen[4]; unsigned n=hold_frozen(h,h->box,frozen);
+        for (unsigned k=0;k<n;k++) damage_cut(d,&d->damage,frozen[k]);
+        h->bands.count=0;
+        /* Device/texture preparation owns separate slices. Never add a
+         * scene slice to a frame already reserved for its loader. */
+        uint64_t t0=time_now(d), rate=sprite_stage_rate(h);
+        uint64_t elapsed=t0>=frame_begin ? t0-frame_begin : 0;
+        /* Frozen damage was cut above. Reserve composition AND publication
+         * of outside damage, measured overhead and work already spent. No
+         * compulsory minimum slice may overdraw a busy frame's budget. */
+        uint64_t outside_px=frame_damage_px(d);
+        /* Pair measured outside cost with its area. Reusing the cold upload
+         * rate forever can reserve the whole period for a cheaper CPU repaint
+         * and starve preparation until the liveness escape. */
+        uint64_t outside=h->outside_px && h->other_ns ? outside_px*h->other_ns/h->outside_px : outside_px*2u*rate/1000ull;
+        h->outside_px=outside_px;
+        uint64_t other=h->other_ns>DESK_HOLD_OTHER_NS ? h->other_ns : DESK_HOLD_OTHER_NS;
+        if (outside>other) other=outside;
+        uint64_t reserve=elapsed+other;
+        uint64_t slice=DESK_HOLD_FRAME_NS>reserve ? DESK_HOLD_FRAME_NS-reserve : 0;
+        uint64_t fit=slice*1000ull/rate;
+        if (!hold_measured(h) && fit>DESK_HOLD_SLICE_PX) fit=DESK_HOLD_SLICE_PX;
+        if (!d->time_ns) fit=UINT64_MAX;
+        h->stage_deadline_ns=t0+slice;
+        if (desk_anim3d_preparing(d)) return;
+        uint64_t done=hold_stage(d,fit);
+        hold_upload_pending(d,1);
+        uint64_t spent=time_now(d)-t0;
+        h->frame_stage_ns=spent; d->animation.stats.hold_ns+=spent;
+        if (done) { h->stage_ns+=spent; h->rate_px+=done; }
+        if (!h->todo.count && !h->upload.count) {
+            /* Finish invalidated parts of the saved opening underlay before
+             * playback too. An immediate close then keeps its two-refresh
+             * response, without staging during visible motion. */
+            int behind=h->at_end && d->animation.kind==DESK_ANIM_OPEN && pre.d==d && pre.next && pre.todo.count;
+            if (behind && !done && slice>spent) (void)prestage_step(d);
+            if (!behind || !pre.todo.count) h->preparing=2;
+        }
+        d->direct_settling=1;
+        return;
+    }
+    if (h->sprite) { sprite_hold_frame(d,released); return; }
     /* The screen keeps the frozen image there, so its rows need no present;
      * unless the display lost its contents (a lease or mode returned), or
      * the box grew this frame (band rows damaged outside the old box): then
@@ -7625,7 +7855,9 @@ static void hold_frame(struct desktop *d)
     }
     struct desk_damage bands=h->bands; h->bands.count=0;
     hold_owner=NULL;   /* the band rows are no change of the scene after the hold */
+    h->mute=1;
     for (unsigned i=0;i<bands.count;i++) desk_damage_add(&d->damage,bands.boxes[i],d->width,d->height);
+    h->mute=0;
     hold_owner=d;
     /* A close or minimise whose scene behind is composed: this frame only
      * presents it (the commit never shares a frame with a slice). */
@@ -8263,7 +8495,8 @@ static int redraw_frame(struct desktop *d)
     if (!d->hw_cursor && d->hw_cursor_shown) pointer_hide(d);
     desk_scene_reconcile(d);
     if (!d->damage.count && !d->move_damage.count && !d->present_damage.count && !d->cursor_dirty &&
-        !(d->animation.active && desk_hold_pending(d))) return 0;   /* fx-animhw: a slice-only frame */
+        !(!d->animation.active && d->animation.hold.active) &&
+        !(d->animation.active && desk_hold_pending(d))) return 0;   /* a slice or final hold commit */
     /* A RESYNC/damage can precede the mode-counter service turn. Refresh
      * the existing grant query before any generation-tagged engine request;
      * an unchanged layout can still have a new framebuffer lease. */
@@ -8301,7 +8534,7 @@ static int redraw_frame(struct desktop *d)
      * engine goes back to the 2D owner) before this frame's first access to
      * the screen: one frame in flight, as a GL compositor's swap fence. */
     (void)desk_anim3d_fence(d);
-    hold_frame(d);   /* fx-deskopen: its slice and its commit are this frame's work */
+    hold_frame(d,frame_begin);   /* fx-deskopen: its slice and its commit are this frame's work */
     uint64_t begin=time_now(d);
     int offscreen=0;
     if (d->accel) {
@@ -8642,7 +8875,45 @@ static int redraw_frame(struct desktop *d)
     /* fx-deskaccel: a frame that waited for vertical blank schedules the
      * next one just before the following blank (phase lock to the refresh). */
     if (desk_accel_frame_deadline) deadline=desk_accel_frame_deadline(d,frame_begin,end,deadline);
+    if (complete && d->animation.active && !d->animation.hold.preparing && d->time_ns) {
+        /* Reserve the next image's work BEFORE its publication deadline.
+         * Start-phase pacing adds an increase in rendering cost to the
+         * displayed interval. Use completed CPU work plus one refresh,
+         * and price growth with the measured current frame. For a queued
+         * GPU copy this is an earlier bound than its publication; the next
+         * frame's fence retains completion backpressure. The service
+         * turn and a small scheduling reserve belong before that deadline
+         * too; never sleep into the following display period. */
+        struct desk_box next;
+        int alpha;
+        uint64_t work=end>frame_begin ? end-frame_begin : 0;
+        uint64_t pixels=(uint64_t)d->animation.box.w*(uint64_t)d->animation.box.h;
+        uint64_t estimate=work;
+        if (desk_animation_place_next(d,&next,&alpha)) {
+            uint64_t np=(uint64_t)next.w*(uint64_t)next.h;
+            if (pixels && np>pixels) estimate=work*np/pixels;
+            /* The first translucent frame changes engines. Its CPU image
+             * cannot be priced from the preceding queued GPU submission. */
+            if (alpha<256 && desk_anim3d_owned(d,NULL) && estimate<DESK_SPRITE_CPU_FRAME_NS)
+                estimate=DESK_SPRITE_CPU_FRAME_NS;
+        } else if (d->animation.hold.at_end && d->animation.hold.prefill) {
+            estimate=DESK_HOLD_FRAME_NS;
+        }
+        uint64_t service=frame_begin>d->now_ns ? frame_begin-d->now_ns : 0;
+        uint64_t lead=estimate+service+DESK_HOLD_OTHER_NS;
+        deadline=end+(lead<DESK_FRAME_NS ? DESK_FRAME_NS-lead : 0);
+    }
     d->next_frame_ns=deadline;
+    if (complete && d->animation.hold.preparing==2) {
+        d->animation.hold.preparing=3;
+        /* Begin on the next display sample, not the end of this service
+         * slice. Otherwise its remaining fraction of a refresh consumes
+         * playback and pushes the final copy/commit one phase late. */
+        uint64_t ready=d->time_ns ? (d->animation.hold.at_end ? deadline : end) : d->now_ns;
+        d->animation.started=ready;
+        uint64_t click=d->animation.stats.click_ns;
+        d->animation.stats.prep_ns=ready>click ? ready-click : 0;
+    }
     if (complete && desk_gfx_complete) for (int i=0;i<DESK_CLIENTS;i++) {
         struct desk_client *c=&d->clients[i];
         if (c->gfx_pending) desk_gfx_complete(d,i,c->minimized || c->collapsed ? -EAGAIN : 0,end,deadline);

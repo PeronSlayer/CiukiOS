@@ -29,6 +29,7 @@
 #include <stdint.h>
 struct desktop;
 struct desk_box;
+int desk_anim3d_preparing(const struct desktop *);
 
 /* The 3D backend. ctx is the backend's own; every call returns 0 or a
  * negative errno (EACCES: the display is not the desktop's or the client
