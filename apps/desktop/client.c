@@ -2172,8 +2172,10 @@ static int animation_start_held(struct desktop *d, struct desk_box from, struct 
         if (d->animation.e_lo==0 && d->animation.e_hi==4096) (void)desk_hold_cpu_cover(d,index);
         else (void)desk_hold_prefill(d,index);   /* a capped path: the commit shows the whole window */
     }
+    if (held && at_end && kind==DESK_ANIM_OPEN) desk_hold_seed_prestage(d,index);
     desk_animation_boost(d);   /* fx-animsmooth: from the first frame */
     animation_prepared(d,click);
+    if (held) d->animation.hold.preparing=1;
     /* The screen shows the window (a close or minimise: its outer box, shadow
      * included, is what the image's first move uncovers; the image is where the
      * window is, whatever part of the path the cap leaves) or nothing of it yet. */
@@ -2370,7 +2372,7 @@ void desk_animation_finish(struct desktop *d)
  * turn's desk_animation_boost, which ends it. */
 static void animation_boost_click(struct desktop *d, uint64_t click)
 {
-    if (!d->frame_boost || d->frame_boost_state<0 || d->v3_lease_state) return;
+    if (!d->frame_boost || d->frame_boost_state<0 || (d->v3_lease_state && !d->v3_lease_composed)) return;
     if (d->frame_boost_ns && click>=d->frame_boost_ns && click-d->frame_boost_ns<DESK_FRAME_BOOST_EVERY_NS) return;
     int e=d->frame_boost(DESK_FRAME_BOOST_MS);
     if (e==-EPERM || e==-EINVAL || e==-ENOSYS) { d->frame_boost_state=-1; d->frame_boost_ns=0; return; }
@@ -2382,7 +2384,7 @@ void desk_animation_boost(struct desktop *d)
     if (!d->frame_boost || d->frame_boost_state<0) return;
     uint64_t now=d->time_ns ? d->time_ns() : d->now_ns, click=d->animation.stats.click_ns;
     int bounded=click && now>click && now-click>DESK_FRAME_BOOST_LIMIT_NS;
-    if ((d->animation.active || d->animation.hold.active) && !d->v3_lease_state && !bounded) {
+    if ((d->animation.active || d->animation.hold.active) && (!d->v3_lease_state || d->v3_lease_composed) && !bounded) {
         if (d->frame_boost_ns && now>=d->frame_boost_ns && now-d->frame_boost_ns<DESK_FRAME_BOOST_EVERY_NS) { d->animation.stats.boosted=1; return; }
         int e=d->frame_boost(DESK_FRAME_BOOST_MS);
         if (e==-EPERM || e==-EINVAL || e==-ENOSYS) { d->frame_boost_state=-1; d->frame_boost_ns=0; return; }
@@ -2398,6 +2400,25 @@ void desk_animation_tick(struct desktop *d)
     desk_animation_boost(d);   /* fx-animsmooth */
     open_placeholders(d);
     if (!d->animation.active) return;
+    /* A continuous repaint can invalidate preparation faster than slices
+     * finish. Keep the existing motion+extension liveness bound: abandon
+     * the decoration and use the exact-scene commit, never wait forever. */
+    uint64_t click=d->animation.stats.click_ns;
+    if ((d->animation.hold.preparing==1 || d->animation.hold.preparing==2) && click &&
+        d->now_ns>click && d->now_ns-click>DESK_ANIM_NS+DESK_ANIM_EXTEND_NS) {
+        if (desk_anim3d_end) desk_anim3d_end(d);
+        desk_hold_gpu_uncover(d);
+        desk_animation_imageless(d);
+        d->animation.hold.preparing=0;
+        d->animation.stats.prep_ns=d->now_ns-click;
+        d->animation.started=d->now_ns-d->animation.duration;
+    }
+    if (d->animation.hold.preparing==3) {
+        d->animation.hold.preparing=0;
+        /* An opaque restore/maximise can start at the same rounded box.
+         * Its first image still needs a redraw after the frozen scene. */
+        if (d->animation.hold.at_end && desk_sprite_active(d)) desk_sprite_damage(d);
+    } else if (d->animation.hold.preparing) return;
     /* fx-anim3d: the image waits at its start while the 3D engine's device
      * and textures load; a lost 3D path ends the motion now (the change goes
      * as a motion without an image: the hold commits once staged). */

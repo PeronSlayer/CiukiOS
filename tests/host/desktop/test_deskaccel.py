@@ -174,7 +174,7 @@ class DeskAccelTests(unittest.TestCase):
             result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=1800,
                                     env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0", "DESKACCEL_ONLY": "anim3d"})
             print(result.stdout, end="")
-            self.assertEqual(result.returncode, 0, result.stdout[-4000:] + result.stderr[-4000:])
+            self.assertEqual(result.returncode, 0, result.stdout[-4000:] + result.stderr)
             self.assertIn("PASS fx-anim3d maximised and 800x600", result.stdout)
 
     def test_gldemo(self):
@@ -255,6 +255,21 @@ class DeskAccelTests(unittest.TestCase):
                     self.assertIn("PASS fx-u13anim RGB565 animation replay", result.stdout)
                 else:
                     self.assertIn("over_refresh=0", result.stdout)
+
+    def test_u13anim_fences(self):
+        """The scanout oracle distinguishes submission from completion."""
+        binary = self.build(None, "deskaccel_test.c", ("-fno-builtin-memcmp", "-Wl,--wrap=memcmp"))
+        env = {**os.environ, "DESKACCEL_ONLY": "u13anim-fences", "DESKACCEL_BPP": "16"}
+        result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=600, env=env)
+        print(result.stdout, end="")
+        self.assertEqual(result.returncode, 0, result.stdout[-8000:] + result.stderr[-4000:])
+        self.assertIn("PASS fx-u13anim completion ordering:", result.stdout)
+        # A deliberately premature fake copy must fail the pixel assertion,
+        # even though its queue/fence state has not changed.
+        bad = subprocess.run([str(binary)], capture_output=True, text=True, timeout=600,
+                             env={**env, "U13_PREMATURE_COPY": "1"})
+        self.assertNotEqual(bad.returncode, 0)
+        self.assertIn("gpu_before_exact", bad.stderr)
 
     def test_visible_frames_with_backend(self):
         parent = ROOT / "build/host"

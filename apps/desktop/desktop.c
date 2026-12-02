@@ -308,7 +308,7 @@ static void loop_deadline_for(uint64_t now,uint64_t deadline,uint64_t *wait,unsi
     if (left<*wait) { *wait=left; pause_reason=reason; }
 }
 #define loop_deadline(now,deadline,wait) loop_deadline_for(now,deadline,wait,reason)
-static uint64_t desktop_pause_ns(const struct desktop *d,uint64_t now,int input_pending,uint64_t timer)
+static uint64_t desktop_pause_ns(struct desktop *d,uint64_t now,int input_pending,uint64_t timer)
 {
     uint64_t wait=input_pending ? 0 : UINT64_MAX;
     unsigned reason=PAUSE_FRAME;
@@ -321,6 +321,7 @@ static uint64_t desktop_pause_ns(const struct desktop *d,uint64_t now,int input_
     /* fx-animhw: a zoom waiting at its end for its last off-screen slices
      * runs a frame without damage (compositor.c desk_frame_due). */
     if ((!d->v3_lease_state || d->v3_lease_composed) && (d->damage.count || d->move_damage.count || d->present_damage.count || d->cursor_dirty ||
+                               (!d->animation.active && d->animation.hold.active) ||
                                (d->animation.active && desk_hold_pending(d))))
         loop_deadline(now,desk_frame_time(d,now),&wait);
     reason=PAUSE_ANIMATION;
@@ -333,6 +334,11 @@ static uint64_t desktop_pause_ns(const struct desktop *d,uint64_t now,int input_
     /* u13anim: sample motion on the compositor's frame phase. Composition
      * in a held CDS mode needs the same wake even after damage drains. */
     if ((!d->v3_lease_state || d->v3_lease_composed) && d->animation.active) {
+        /* A sampled position can round to the same pixels, or an imageless
+         * close can commit before its clock ends. No redraw advances the
+         * phase then. Skip elapsed slots once, retaining the frame phase. */
+        if (!desk_frame_due(d,now) && d->next_frame_ns<=now)
+            d->next_frame_ns+=(1+(now-d->next_frame_ns)/DESK_FRAME_NS)*DESK_FRAME_NS;
         loop_deadline(now,desk_frame_time(d,now),&wait);
     }
     /* fx-deskmotion2: a fading tooltip, one step a refresh (shell.c). */

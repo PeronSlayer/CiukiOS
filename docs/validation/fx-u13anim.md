@@ -80,3 +80,74 @@ Repository findings and implementation decisions:
 
 No public ABI or SDK changes, new panic paths, acceptance threshold changes,
 or driver-owned changes are required by these decisions.
+
+Second-review decisions (same research date):
+
+- A rendered preparation slice is not a playback frame. Held-scene staging
+  runs against the frozen scene before the playback origin is set;
+  the replay separately checks progress, holds, completion and preparation
+  cost. A cold scene must not spend its playback repeating the old image.
+  GPU texture loading and completion also precede playback: a first CPU
+  fade followed by a pause for missing textures is not continuous motion.
+  Set the playback origin to the next compositor phase once preparation
+  succeeds. The exact image's successful fence ends its hold in that redraw;
+  a failed fence resolves the lost-image state before composition as well.
+  An opaque restore stays frozen until its first motion redraw. Preparation
+  invalidated continuously falls back to the existing exact-scene commit at
+  the motion-plus-extension bound, rather than holding the desktop forever.
+- Preserve a newly opened window's frozen background in the existing second
+  animation buffer. Image-only damage does not invalidate that background;
+  real scene changes do. Finish invalidated background bands during opening
+  preparation, so even an immediate close retains its two-refresh response.
+  These bands now account scene pixels as they execute and check elapsed
+  time between four-row pieces, including on the idle path. The buffer pool
+  and memory limits are unchanged.
+- The two browser shots have an 816x717 outer rectangle (806x707 frame,
+  800x680 client with the current theme); they are ordinary windows. Replay
+  that state with the recorded slow 3D rate, rather than a maximised window
+  with resident textures. A partial ring whose CPU-only tail consumes the
+  frame may borrow the wallpaper cache, just as the existing flip allocator
+  does. The same allocation pool is used; no memory limit is increased.
+- An unchanged rounded motion sample still consumes a frame phase. When no
+  redraw is due, advance an overdue sampling deadline to a strictly future
+  slot on that phase, preserving input wakeups and composed-lease wakeups.
+  A hold left after its motion ends explicitly owes its final commit, even
+  without damage. Idle-cache service cannot fence a motion early or recreate
+  a cache borrowed by a hold. The window-model cache warmer now drains owed
+  frames before warming caches, as the real desktop turn does.
+- A composed lease means the desktop owns the composition work. The bounded
+  animation boost applies there too, and ends for an exclusive lease or at
+  its existing time limit. Microsoft [Priority Boosts](https://learn.microsoft.com/en-us/windows/win32/procthread/priority-boosts)
+  documents temporary responsiveness boosts and their decay; it is supporting
+  modern guidance, not a claim about Windows 98 scheduler internals. The
+  supplied Resource Kit chapter 28 remains the Windows 98 reference.
+  The shared LOGON/libdeskui renderer has a weak no-op lease-update default;
+  the full desktop keeps the merged client's strong implementation.
+- The fake GPU must retain queued pixels off screen until simulated engine
+  completion. Fence success alone may authorise the exact-frame hold commit;
+  interruption, device loss and errors must keep the recovery ordering.
+  Microsoft's glFlush/glFinish distinction above applies to the test oracle
+  as well as the production path. Host cost evidence must include the
+  completion time, not just queue-admission time.
+  CPU capped-image and fade budgets reserve 3/16 of a refresh for other work;
+  the 32-bit completion replay exposed a handoff above one period with the
+  previous 2/16 reserve. This changes rendering work, not acceptance limits.
+  The older replay now counts only playback in its frame totals and span;
+  its maximum cost still includes every preparation slice.
+
+Second-review host verification: 30 RGB565/WC animation replays have zero held
+or repeated playback frames, with at most 15.764 ms of completed frame work.
+The normal browser fallback keeps a moving image with 717 ring rows at the
+recorded 35482 ps GPU rejection rate. The five-presenter window model compares
+8,130 frames with a full redraw (all deterministic rows and one random sequence
+per presenter). Desktop-loop, logon, self-test, acceleration, current Savage
+backend/owner and graphics-wait host suites pass with ASan/UBSan and the
+sandbox-required LeakSanitizer exclusion. The report lists exact commands and
+outside-sandbox LeakSanitizer/H1 reruns.
+
+This is bounded host work evidence, not a hardware fluidity qualification:
+preparation reaches 349.045 ms, completed advancing images can be 28.814 ms
+apart, and the fault/replacement escape paths take 24.614/169.280 ms. Savage
+commit `832e75e73` is not integrated here; its connected waits/recovery replay
+remains with the lead. The report retains these gaps and the finite 300 ms
+self-test attribution grace instead of classifying them as passes.

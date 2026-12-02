@@ -190,13 +190,14 @@ struct desk_vram_entry {
 #define DESK_SPRITE_FRAME_NS (DESK_FRAME_NS*15u/16u)
 /* fx-animsmooth: what the CPU path's image may take of a refresh when its
  * motion's whole path does not fit (the cap, compositor.c desk_sprite_cap_px,
- * desk_ring_first_px): 14/16, so 2.1 ms stay for what no frame plan sees on
+ * desk_ring_first_px): 13/16, so 3.1 ms stay for what no frame plan sees on
  * the trial machine (device-level work such as a starting program's PIO
  * reads, SMIs of about 2 ms, interrupts): a capped Files open planned to
  * 15/16 was 17.1 ms in the trial-condition model (deskaccel_test.c
- * animsmooth), 14.7 ms at 14/16. Paths that fit whole at DESK_SPRITE_FRAME_NS
+ * animsmooth). The completion-aware replay also needs the margin at the
+ * 32-bit CPU fade handoff. Paths that fit whole at DESK_SPRITE_FRAME_NS
  * and the 3D path's engine-bound frames (anim3d.c) keep 15/16. */
-#define DESK_SPRITE_CPU_FRAME_NS (DESK_FRAME_NS*14u/16u)
+#define DESK_SPRITE_CPU_FRAME_NS (DESK_FRAME_NS*13u/16u)
 /* fx-animfluid round 3: an image drawn larger than its snapshot is bilinear
  * (compositor.c sprite_paint_bilinear): about 40 ns more a pixel than nearest
  * sampling on the T23 (two blends a pixel, three loads, plus the vertical
@@ -1114,6 +1115,10 @@ struct desktop {
              * animation waits for the staging, compositor.c sprite_gate);
              * committed when the animation ends, not as soon as staged. */
             int sprite;
+            /* Stage the held scene before starting visible playback. 2:
+             * this frame finished preparation; 3: ready for the first
+             * motion sample, still showing the frozen scene. */
+            int preparing;
             /* fx-animfluid round 4 (lead decision of 2026-11-21 21:41): a close or
              * minimise whose box is above the image's frame budget. Its staged scene
              * also goes to off-screen video memory as it is staged (hold_upload, a
@@ -2202,6 +2207,7 @@ uint64_t desk_animation_held_restore(const struct desktop *, uint32_t *frame, co
 int desk_hold_begin(struct desktop *, struct desk_box box, int at_end);
 void desk_hold_commit(struct desktop *);
 int desk_hold_pending(const struct desktop *d);   /* fx-animhw */
+void desk_hold_seed_prestage(struct desktop *, int client);
 void desk_present_now(struct desktop *, struct desk_box);   /* fx-anim3d: composed and presented at once */
 void desk_hold_drop(struct desktop *);
 void desk_hold_release(struct desktop *, struct desk_box);   /* fx-deskopen round 2: a moved window's places */

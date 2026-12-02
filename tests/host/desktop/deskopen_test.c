@@ -151,6 +151,22 @@ static void playback_after_preparation(void)
     cleanup();
     puts("PASS fx-u13anim preparation does not consume playback frames");
 }
+static void preparation_liveness(void)
+{
+    setup(); settle();
+    int i=launched_slot(10); create(i,11,400,300); damage(i);
+    assert(d.animation.hold.preparing==1);
+    /* A producer keeps invalidating the prepared scene. At the existing
+     * motion+extension bound the decoration ends and exact content wins. */
+    d.now_ns=d.animation.stats.click_ns+DESK_ANIM_NS+DESK_ANIM_EXTEND_NS+1;
+    desk_animation_tick(&d);
+    assert(!d.animation.active && !d.animation.hold.preparing);
+    unsigned frames=0;
+    while (d.animation.hold.active) { (void)turn(); assert(++frames<4); }
+    assert(box_complete((struct desk_box){0,0,(int)W,(int)H}));
+    cleanup();
+    puts("PASS fx-u13anim preparation liveness: exact scene after invalidation bound");
+}
 /* Runs until the window shows; checks every frame of the way. Returns the frames it took. */
 static unsigned until_shown(int i, const uint32_t *was, int zoom)
 {
@@ -540,6 +556,7 @@ int main(void)
     reveal_after_logon();
     reveal_concealed();
     playback_after_preparation();
+    preparation_liveness();
     launched_window_opens_after_its_zoom();
     launch_zoom_hands_over();
     about_and_close();
