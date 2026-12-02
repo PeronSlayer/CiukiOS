@@ -159,6 +159,7 @@ static struct wire_job *idle_job; /* one charged arena, a live DRM lease or rend
 /* Static queue outlives a killed caller's stack waiter and cleanup hook. */
 static struct kwait job_completions;
 static struct render3d_service *service;
+static bool service_replacing;
 static bool polling;
 static struct ciuki_r3d_caps caps_snapshot;
 /* A pending admission is not published merely because the owner finishes.
@@ -393,12 +394,24 @@ static bool admission_unpublished(void)
 {
     return admission_tagged(admission_pending());
 }
-/* The service for the current mode generation. After a mode change the
- * owner's hook already cancelled/lost its device; quarantined service memory
- * is retained, because an unproven writer cannot be freed. */
+/* The service for the current mode generation. Quarantined storage stays
+ * retained until the owner explicitly proves physical retirement. That
+ * publication also permits replacement within the same mode generation. */
 static int service_open(void)
 {
-    if (service && service->generation!=fbdev_get()->generation) {
+    /* Keep identity seeds across allocation/attach failures as well as
+     * across the successful replacement. No old handle may alias new work. */
+    static uint32_t identity_generation,identity_next_handle;
+    static uint64_t identity_sequence;
+    if (service && (service->generation!=fbdev_get()->generation ||
+                    __atomic_load_n(&service->hardware_retired,__ATOMIC_ACQUIRE))) {
+        if (__atomic_load_n(&service->hardware_retired,__ATOMIC_ACQUIRE)) service_replacing=true;
+        /* A fresh service in the same generation must never reuse the
+         * failed context's handles or fence sequence. */
+        if (service->generation==fbdev_get()->generation) {
+            identity_generation=service->generation;
+            identity_next_handle=service->next_handle; identity_sequence=service->sequence;
+        }
         int e=render3d_close(service);
         if (e) return e;
         /* fx-kmod K2: unpublished before it is freed, so the interrupt-off
@@ -414,7 +427,21 @@ static int service_open(void)
     struct render3d_host h={.alloc=ralloc,.free=rfree,.now_us=now,.yield=pause_ms};
     int e=render3d_native_init(service,&h);
     if (e) { rfree(0,service); service=0; }
+    else {
+        if (identity_generation==service->generation) {
+            service->next_handle=identity_next_handle; service->sequence=identity_sequence;
+        }
+        identity_generation=0; service_replacing=false;
+    }
     return e;
+}
+/* Publish fresh capabilities on the periodic worker too: a cached zero-cap
+ * QUERY must not prevent the very OPEN that would otherwise replace the
+ * service. Failed allocation/attachment is retried by a later poll. */
+static int service_replace_retired(void)
+{
+    if (!service_replacing && (!service || !__atomic_load_n(&service->hardware_retired,__ATOMIC_ACQUIRE))) return 0;
+    return service_open();
 }
 /* ---- fx-kmod K2: the display module's unbind (docs/design/kernel-modules.md
  * KM10.4 steps 1, 4 and 5; KM10.7.1 rows "render3d service" and "DRM
@@ -477,7 +504,7 @@ int w32_render3d_unbind(void)
 {
     service_enter();
     int e=0;
-    if (service && (service->backend || service->drm)) {
+    if (service && (service->backend || service->drm || service->hardware_retired)) {
         e=render3d_close(service);
         if (!e) {
             struct render3d_service *closed=service;
@@ -487,6 +514,7 @@ int w32_render3d_unbind(void)
             rfree(0,closed);
         }
     }
+    if (!e) service_replacing=false; /* an explicit unbind cancels background replacement */
     service_leave();
     if (e) klog("[3d] unbind service result=%d retained=1",e);
     return e;
@@ -612,15 +640,19 @@ void w32_render3d_poll(void)
     uint32_t marks_ready=admission_marks;
     int refresh_error=0;
     if (selftest_requested && !selftest_done) selftest_draw();
+    if (service && service->drm) drm_reap(service,drm_live);
+    refresh_error=service_replace_retired();
     if (service) {
-        if(service->drm) drm_reap(service,drm_live);
         idle_trim();
         for (unsigned i=0;i<R3D_CONTEXTS;i++) {
             struct render3d_context *c=&service->contexts[i];
             struct process *p=c->live ? proc_find(c->process) : 0;
             if (c->live && (!p || p->state!=PROC_LIVE)) render3d_process_exit(service,c->process);
         }
-        if (render3d_native_refresh) refresh_error=render3d_native_refresh(service);
+        if (render3d_native_refresh) {
+            int e=render3d_native_refresh(service);
+            if (!refresh_error) refresh_error=e;
+        }
         (void)render3d_step(service);
         if (display_drawable_repaint) display_drawable_repaint(service);
     }

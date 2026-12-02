@@ -435,6 +435,14 @@ static void test_irq_restore(uint32_t f) {
             fbdev = (ROOT / 'src/kernel/drivers/fbdev.c').read_text()
             owner = (ROOT / 'src/kernel/drivers/video/s3savage/owner.c').read_text()
             platform = (ROOT / 'src/kernel/drivers/video/s3savage/platform.c').read_text()
+            savage3d=(ROOT/'src/kernel/drivers/video/s3savage/savage3d.c').read_text()
+            mesa_owner=(ROOT/'src/kernel/drivers/video/s3savage/savage3d_owner.c').read_text()
+            first=mesa_owner.index('struct savage_mesa_client {')
+            last=mesa_owner.index('\n};',first)+4
+            (temp/'kstall_client.inc').write_text(mesa_owner[first:last])
+            (temp/'kstall_close.inc').write_text(function(mesa_owner,'lost_idle') +
+                function(mesa_owner,'mesa_close') +
+                function(mesa_owner[mesa_owner.index('static int mesa_terminal_retire(struct savage2d *engine)\n{'):], 'mesa_terminal_retire'))
             (temp / 'kstall_waits.inc').write_text(
                 '\n'.join(function(fbdev, n) for n in ('fbdev_hw_wait_point', 'fbdev_render3d_yield', 'fbdev_render3d_sleep')) +
                 function(owner, 'owner_wait_point') + function(owner, 'savage2d_wait_point') +
@@ -442,7 +450,10 @@ static void test_irq_restore(uint32_t f) {
                 function((ROOT/'src/kernel/drivers/video/s3savage/engine_ddx.c').read_text(), 'status_read') +
                 function(platform, 'platform_checkpoint') + function(platform, 'platform_delay') +
                 function(owner, 'wait_may_sleep') + function(owner, 'stream_yield_slice') +
-                function(owner, 'wait_sleep') + function(owner, 'savage2d_drm_wait'))
+                function(owner, 'wait_sleep') + function(owner, 'savage2d_drm_wait') +
+                function(mesa_owner, 'memory_read').replace('memory_read(', 'owner_memory_read(').replace('savage2d_wait_point();', 'if (fixed) savage2d_wait_point(); cpu(20);') +
+                function(savage3d, 'memory_read') + function(savage3d, 'memory_write') +
+                function(savage3d, 'mesa_guards') + function(savage3d, 'savage3d_mesa_retire'))
             timing = (ROOT / 'src/kernel/core/timing.c').read_text()
             begin = timing.index('static inline uint64_t rdtsc(void)')
             end = timing.index('\nvoid crit_begin(void)', begin)

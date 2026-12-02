@@ -357,6 +357,27 @@ static void reservation_try_tests(void)
     assert(w32_render3d_try_locked(reservation_try_step,&calls)==23 && calls==2 && service_holder==g_current);
     service_leave();
 }
+/* A recovered device needs a fresh service even when every QUERY uses the
+ * cached zero-cap path and no new OPEN has reached the worker yet. */
+static void retired_background_service(void)
+{
+    assert(service && !service->ram_bytes && !service->queued && !service->drm);
+    uint32_t generation=device.generation;
+    service->next_handle=50;service->sequence=75;
+    service->quarantined=service->faulted=true;service->admission=false;
+    service->backend=NULL;service->device=NULL;service->hardware_retired=true;
+    fail_alloc=true;w32_render3d_poll();assert(!service && !caps_snapshot.version);
+    fail_alloc=false;preparation=0;refresh_refusal=0;qualified=true;
+    w32_render3d_poll();
+    assert(service && !service->quarantined && service->generation==generation &&
+        service->next_handle==50 && service->sequence==75);
+    unsigned before=dispatches;
+    struct ciuki_w32_render3d_args a=query();w32_render3d_call(&thread,&a);
+    struct ciuki_r3d_caps c;memcpy(&c,user_memory,sizeof(c));
+    assert(!a.error && c.features==R3D_FEATURES && c.generation==generation && dispatches==before);
+    puts("PASS recovered service: idle worker publishes fresh cached caps without an OPEN; allocation retry preserves generation, handles and fences");
+    preparation=-ENODEV;service->backend=NULL;service->heap_first=service->heap_end=0;
+}
 int main(int argc,char **argv) {
     reservation_try_tests();
     struct ciuki_w32_render3d_args a=query();
@@ -564,6 +585,7 @@ done:
         assert(!w32_render3d_call(&thread,&a) && a.error==EINVAL);
         puts("PASS fx-anim3d desktop token: no authority without the desktop module, PRESENT_BOXES wire size checked");
     }
+    retired_background_service();
     assert(!render3d_close(service));rfree(0,service);service=0;
     assert(allocation_calls && !allocations && !physical_bytes && !resident_bytes && !thread.cleanup && !thread.operation);
     assert(job_completions.owner==&worker_task && job_completions.owner_preemptible && owner_sets==1);

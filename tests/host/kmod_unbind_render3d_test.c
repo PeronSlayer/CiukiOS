@@ -134,6 +134,15 @@ int main(void)
     CHECK(allocations == base_allocations);   /* every service and client allocation returned */
     puts("PASS kmod render3d unbind: a quarantined service is retained (-EIO) and stays counted; every allocation "
          "is returned once it closes");
+    /* Owner-proven physical retirement may have cleared backend/device but
+     * still carry a module checkpoint and a queued replacement retry. */
+    attach_module();
+    service->quarantined=service->faulted=service->hardware_retired=true;
+    service->admission=false;service->backend=NULL;service->device=NULL;
+    service_replacing=true;
+    CHECK(!w32_render3d_unbind() && !service && !refs() && !service_replacing);
+    w32_render3d_poll();CHECK(!service && allocations==base_allocations);
+    puts("PASS kmod retired service: checkpoint freed, explicit unbind cancels background replacement");
     printf("kmod render3d unbind: %u failures\n", failures);
     return failures ? 1 : 0;
 }

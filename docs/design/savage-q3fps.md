@@ -17,6 +17,19 @@ CiukiOS's explicit checkpoint implementation. Classified disk lockup/stall
 events count even without a TCO breadcrumb; explicit terminal containment
 records also veto an unrelated-reset retry.
 
+Second-review lifecycle correction (2026-12-02): a successful post-fault 2D
+recovery epoch and fresh idle/cleanup proof retire the failed service without
+lifting its quarantine. The transport replaces that service in the same mode
+generation, and the ordinary background probe qualifies the new device.
+The periodic worker replaces it and publishes caps without depending on a new
+OPEN; same-generation handle/fence seeds survive allocation and initialization
+failures. Explicit module unbind cancels that background retry.
+Terminal AGP cleanup is retried by the owner's record hook even when close
+comes after recovery. Its failure cannot prevent independently idle-proven
+VRAM ranges from retiring; unresolved VRAM errors refuse stop. Fault markers
+remain retained. UC guard reads, including close and requalification scans,
+use the shared scheduling budget without releasing presenter ownership.
+
 Lead scope decision: capture the private retail stream on the trial machine
 after this package, using the opt-in `ciuki-update display3d capture=<frames>`
 switch. The same-chip Linux/Mesa comparison is deferred to that measurement.

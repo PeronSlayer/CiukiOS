@@ -396,6 +396,7 @@ void klog(const char *fmt,...)
         strstr(line,"[agp] attempt ") || strstr(line,"[agp] fallback ") || strstr(line,"[agp] fault ") ||
         strstr(line,"[agp] recovery decision=retry reason=clean_session ") ||
         strstr(line,"[3d] shadow recovery decision=retry reason=clean_session ") ||
+        (variant3==86 && !strcmp(line,"[3d] family fault reason=engine_fault marker=retained next=software")) ||
         strstr(line,"[agp] fetch refused ") || strstr(line,"[3d] mesa control_error ") ||
         strstr(line,"[3d] admission ") || strstr(line,"[3d] quarantined ") || strstr(line,"[3d] shadow screen ") ||
         strstr(line,"[3d] shadow fault ") || strstr(line,"[3d] shadow attempt ") || strstr(line,"[3d] shadow fallback ") || strstr(line,"[3d] shadow off ") ||
@@ -858,6 +859,7 @@ int savage2d_drm_poll(struct savage2d *s)
 int savage2d_drm_finish(struct savage2d *s)
 { assert(mesa_client3 && locked3 && s==&engine3);s->drm_done=s->drm_tail;s->drm_count=0;s->event_pending=false;s->cpu_safe=true;return 0; }
 void savage2d_gpu_split(struct savage2d *s,uint64_t now) { (void)now; assert(s==&engine3); }
+void savage2d_wait_point(void) {} /* scheduling is covered by the connected/latency fixtures */
 void kpreempt_point(void)
 { assert(mesa_client3 && !mesa_teardown3); }
 /* Variants 21-23 test the owner's decisions after a restored, qualified
@@ -2884,3 +2886,7 @@ teardown:
     for (unsigned i=0;i<allocations_count3;i++) free(allocations3[i]);
     printf("owner marker/claim pre-write variant %u PASS\n",variant3); return 0;
 }
+
+/* Capture has its own complete VFS fixture; these variants keep it off. */
+int vfs_mkdir(struct vfs_table *t,const char *path,uint8_t attr)
+{ (void)t;(void)path;(void)attr;assert(false);return -EIO; }

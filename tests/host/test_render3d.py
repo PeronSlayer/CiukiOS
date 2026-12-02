@@ -212,6 +212,10 @@ class RenderTests(unittest.TestCase):
         OUT.mkdir(parents=True,exist_ok=True)
         source=(ROOT/'tests/host/savage2d_test.c').read_text()
         (OUT/'savage2d_fixture.inc').write_text(source.replace('\nint main(void)\n','\nint frozen_2d_main(void)\n'))
+        transport=(ROOT/'src/kernel/core/render3d_transport.c').read_text()
+        first=transport.index('static int service_open(void)')
+        last=transport.index('/* ---- fx-kmod K2:',first)
+        (OUT/'u13_service_open.inc').write_text(transport[first:last])
         self.build_run('connected',['tests/host/savage_connected_test.c','tests/host/savage_connected_owner.c',
             'src/kernel/drivers/video/s3savage/savage3d.c','src/kernel/drivers/video/s3savage/mesa_drm.c',
             'src/kernel/drivers/video/render3d.c','src/kernel/drivers/video/render3d_scalar.c',

@@ -69,6 +69,13 @@ def main():
     cli_binary=OUT/'update-capture-test'
     subprocess.run(['clang',*flags,str(ROOT/'tests/host/update_capture_test.c'),'-o',str(cli_binary)],check=True)
     subprocess.run([str(cli_binary)],check=True)
+    # Run the target NORMAL-page allocation/free implementation too; only
+    # its PMM/address-translation boundary is modeled by this hosted fixture.
+    capture_source=(ROOT/'src/kernel/drivers/video/s3savage/capture.h').read_text()
+    capture_source=capture_source.replace('#if __STDC_HOSTED__', '#if 0')
+    for leaf in ('vfs_table_pages.h','sysvc.h'):
+        capture_source=capture_source.replace('../../../fs/'+leaf,str(ROOT/'src/kernel/fs'/leaf))
+    (OUT/'capture_kernel.inc').write_text(capture_source)
     capture_binary=OUT/'capture-test'
     subprocess.run(['clang', *flags, str(ROOT/'tests/host/savage_capture_test.c'),
                     str(ROOT/'src/kernel/drivers/video/s3savage/mesa_drm.c'),

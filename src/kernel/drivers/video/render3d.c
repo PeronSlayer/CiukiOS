@@ -143,11 +143,11 @@ static void collect(struct render3d_service *s, struct render3d_context *c)
 {
     if (c->resources) for (unsigned i=0;i<R3D_RESOURCES;i++) {
         struct render3d_resource *r=&c->resources[i];
-        if (!r->live || !r->pending_free || r->references || (s->quarantined && r->hardware)) continue;
+        if (!r->live || !r->pending_free || r->references || (s->quarantined && !s->hardware_retired && r->hardware)) continue;
         release(s,r->shadow,r->bytes); memset(r,0,sizeof(*r));
     }
     if (c->dying && !c->queued) {
-        if (s->quarantined && c->hardware) return;
+        if (s->quarantined && !s->hardware_retired && c->hardware) return;
         bool hardware=c->hardware;
         release(s,c->resources,R3D_RESOURCES*sizeof(*c->resources)); memset(c,0,sizeof(*c));
         bool last=true;
@@ -621,7 +621,8 @@ static int sync_owned(struct render3d_service *s,struct render3d_context *c,stru
 }
 void render3d_device_lost(struct render3d_service *s)
 {
-    /* Permanent for the boot; do not reset, retry or release referenced VRAM. */
+    /* Permanent for this service. Only an owner-proven physical retirement
+     * may collect its storage; a new service must qualify independently. */
     if (!s->quarantined && s->backend && s->backend->quarantine) s->backend->quarantine(s->device);
     s->quarantined=true; s->faulted=true;   /* fx-q3exit round 2: a fault, never re-qualified */
     for (unsigned i=0;i<R3D_CONTEXTS;i++) if (s->contexts[i].live && s->contexts[i].hardware) s->contexts[i].failure=-EIO;
@@ -892,7 +893,10 @@ void render3d_process_exit(struct render3d_service *s, uint32_t p)
     for (unsigned i=0;i<R3D_CONTEXTS;i++) {
         struct render3d_context *c=&s->contexts[i]; if (!c->live || c->process!=p) continue;
         c->dying=true;
-        if (c->resources) for (unsigned j=0;j<R3D_RESOURCES;j++) c->resources[j].pending_free=true;
+        if (c->resources) for (unsigned j=0;j<R3D_RESOURCES;j++) {
+            c->resources[j].pending_free=true;
+            if (s->hardware_retired) c->resources[j].references=0;
+        }
         if (!s->busy) collect(s,c);
     }
 }
@@ -967,7 +971,10 @@ static int close_excluded(struct render3d_service *s)
         c->dying=true;
         /* A cancelled last job can collect the whole context. Mark shadows
          * before draining so that collection cannot discard their pointers. */
-        if (c->resources) for (unsigned j=0;j<R3D_RESOURCES;j++) c->resources[j].pending_free=true;
+        if (c->resources) for (unsigned j=0;j<R3D_RESOURCES;j++) {
+            c->resources[j].pending_free=true;
+            if (s->hardware_retired) c->resources[j].references=0;
+        }
     }
     for (unsigned i=0;s->queued && i<R3D_JOBS*R3D_JOBS;i++) (void)render3d_step(s);
     if (s->queued) return -EIO;
@@ -976,5 +983,5 @@ static int close_excluded(struct render3d_service *s)
         collect(s,c);
     }
     if (!s->quarantined && s->backend && s->backend->detach) s->backend->detach(s,s->device);
-    return s->quarantined ? -EIO : 0;
+    return s->quarantined && !s->hardware_retired ? -EIO : 0;
 }

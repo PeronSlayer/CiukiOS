@@ -3612,6 +3612,10 @@ bool savage2d_recoverable(const char *trigger, const char **why)
         recoveries >= SAVAGE_RECOVERIES ? "budget" : 0;
     return !*why;
 }
+/* A new successful activation (active, strict idle checked by the caller)
+ * must follow the fault; an old active bit alone is no reset proof. */
+uint32_t savage2d_recovery_epoch(const struct savage2d *s)
+{ return s==&engine ? recoveries : 0; }
 int savage2d_recover(const char **why)
 {
     /* The stop resolved any owed hide and proved idle; never re-arm without. */

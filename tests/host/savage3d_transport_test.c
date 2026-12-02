@@ -399,8 +399,9 @@ static void img30_fence(uint64_t done_us,bool never)
         CHECK(!strcmp(s->stream.stage,"done") && s->stream.us>=done_us && s->stream.last_status==0x07e00000u);
         CHECK(s->event_status==0x12b && !fence_pending && !fence_resets);
         CHECK(m.us-started<done_us+2*POLL_US+WAIT_US);
-        /* F2: no yield before WAIT_US, then one per SLICE_US until done. */
-        unsigned expected_yields=done_us>WAIT_US ? (unsigned)((done_us-WAIT_US)/SLICE_US) : 0;
+        /* kstall: service peers from the first slice, including short waits.
+         * An implementation that waits 20 ms before yielding must fail. */
+        unsigned expected_yields=(unsigned)(done_us/SLICE_US);
         CHECK(fence_yields+1>=expected_yields && fence_yields<=expected_yields+2 && fence_yield_gap_max<=SLICE_US+2*POLL_US);
         CHECK(T30R(s->stream.yields==fence_yields));
         printf("img30 1024x768 fence drawn in %llu us: completed, no engine_hang, %u presenter yields %s\n",
@@ -411,13 +412,13 @@ static void img30_fence(uint64_t done_us,bool never)
         CHECK(s->hang_status==0x07800000u && !s->event_pending && s->cpu_safe==!fence_only3d);
         /* Recovery executes only SavageGEReset. A 3D-only lockup that
          * this upstream path cannot retire remains quarantined. */
-        CHECK(!fence_resets3d && !fence_cr6f_gated && !s->reset3d_done);
+        CHECK(!fence_resets3d && !fence_cr6f_gated && s->reset3d_done && !strcmp(s->reset3d_step,"upstream_ge_cr66"));
         CHECK(s->stream.us>=500000 && s->stream.us<500000+20*POLL_US);
         CHECK(m.us-started<=500000+410000+20*POLL_US); /* bound, 2D and 3D pulses, idle */
         CHECK(m.delays-delays<=100001+64+WAIT_POLLS+8);
-        /* F2: the hung wait yielded every SLICE_US past WAIT_US, and the
-         * detection stayed bounded. */
-        CHECK(fence_yields>=(500000-WAIT_US)/SLICE_US-1 && fence_yield_gap_max<=SLICE_US+2*POLL_US);
+        /* The hung wait services peers every slice from its start; detection
+         * and the one upstream GE reset remain bounded. */
+        CHECK(fence_yields>=500000/SLICE_US-1 && fence_yield_gap_max<=SLICE_US+2*POLL_US);
         printf("img30 fence never completes: engine_hang after the 3D bound (%llu us), reset proves idle, %u yields %s\n",
             (unsigned long long)s->stream.us,fence_yields,failures ? "FAIL" : "PASS");
     }

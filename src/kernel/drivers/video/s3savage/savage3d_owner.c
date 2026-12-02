@@ -11,6 +11,7 @@
 #include "../../../fs/fs_port.h"
 #include <ciuki/selftest.h>
 #include "savage3d.h"
+#include "engine_ddx.h"
 #include "savage_family.h"
 #include <ciuki/kpages.h>
 #include <ciuki/system_settings.h>
@@ -41,6 +42,9 @@ static gen_t generations[2];
 static bool reported, marker_fresh, marker_retained, marker_unknown;
 static bool functional_seen;
 static bool fault_reported;
+static bool fault_epoch_valid;
+static uint32_t fault_epoch;
+#pragma weak savage2d_recovery_epoch
 static bool cache_borrowed, stopping, probe_active, revalidation_pending, cache_return_pending;
 /* fx-glqual: the mode generation whose cached admission was refused for a
  * reason that will not pass by waiting (savage3d_owner_admission_pending). */
@@ -478,6 +482,7 @@ void savage3d_bind_vfs(struct vfs *vfs) { marker_vfs=vfs; }
 static uint32_t memory_read(void *ctx,bool alias,uint32_t offset,unsigned bytes)
 {
     (void)ctx;
+    savage2d_wait_point(); /* Includes UC guard scans during serialized retirement. */
     volatile uint8_t *p=alias ? aperture+offset : linear+offset-heap_base;
     if (bytes==2) return *(volatile uint16_t *)p;
     return *(volatile uint32_t *)p;
@@ -646,6 +651,9 @@ static int release_claims(void)
 static void lost_notify(void *ctx)
 {
     (void)ctx;
+    if (!fault_epoch_valid && savage2d_recovery_epoch) {
+        fault_epoch=savage2d_recovery_epoch(device->engine); fault_epoch_valid=true;
+    }
     for (unsigned i=0;i<2;i++) if (claims[i]>=0) registry_quarantine(claims[i],generations[i]);
 }
 /* fx-q3exit round 2 (lead decision 2026-11-23 11:16 item 1): the takeover
@@ -814,6 +822,7 @@ static int reserve_heap(void *ctx)
 static void probe_exit_request(void);
 static int savage3d_owner_stop_run(struct savage2d *engine);
 static int mesa_terminal_retire(struct savage2d *engine);
+static void fault_cleanup(struct savage2d *,const struct fb_device *);
 /* fx-kmod K2 (docs/design/kernel-modules.md KM10.4 step 4.3, KM10.7.1): a 3D
  * stop that settled (0, every path) asks the probe worker to leave its
  * deferred retry wait (probe_exit_request: a store and a wake, no wait; this
@@ -840,10 +849,10 @@ static int savage3d_owner_stop_run(struct savage2d *engine)
         if (savage2d_render3d_contained(engine)) { stopping=false; return 0; }
         device->ge_pending=false; device->lost=true; layout_key.valid=false; lost_notify(0);
     }
-    /* fx-accellost: a lost device keeps its claims quarantined and its
-     * service retained for the boot (render3d_device_lost). Once 2D idle is
-     * proven nothing of it can still write, so it never blocks the 2D stop;
-     * refusing here left the T23 desktop unaccelerated for the session. */
+    /* A lost device keeps its claims quarantined until full idle. VRAM
+     * retirement and retained AGP cleanup are independent. The failed
+     * service remains closed; fault_cleanup requires a new activation and
+     * complete cleanup before nominating a fresh qualification. */
     if (device->lost) {
         stopping=false; layout_key.valid=false;
         /* fx-t29: after a 3D hang whose vendor reset left the graphics engine
@@ -862,26 +871,32 @@ static int savage3d_owner_stop_run(struct savage2d *engine)
          * generation) and ends them as a CLAIMED rollback
          * (render3d_lease_retire): a device lost by a 3D fault never keeps
          * the next mode's framebuffer (the heap starts at the current mode's
-         * first off-screen byte). The service stays retained and 3D off for
-         * the boot. Round 3 (lead decision 2026-11-23 12:14 item 1): only the
+         * first off-screen byte). The failed service stays quarantined;
+         * only a separately qualified fresh service can run again. Round 3 (lead decision 2026-11-23 12:14 item 1): only the
          * full idle proof (CPU-safe, no event pending: lost_idle) releases;
          * under the 3D-only containment alone no takeover is offered and the
          * claims stay quarantined, as before, until a later stop proves the
          * engine idle. */
         if (device->consumer) device->consumer->admission=false;   /* as every family's lost stop */
         bool held=claims[0]>=0 || claims[1]>=0, idle=lost_idle(engine);
-        int retired=idle ? mesa_terminal_retire(engine) : 0;
-        if (idle && !retired) for (int i=1;i>=0;i--) if (claims[i]>=0) {
+        int agp=idle ? mesa_terminal_retire(engine) : 0;
+        int retired=0;
+        /* An AGP allocation does not own either VRAM lease. Each idle-proven
+         * range must retire even when the independent GART free fails. */
+        if (idle) for (int i=1;i>=0;i--) if (claims[i]>=0) {
             int e=render3d_lease_retire(&claims[i],&generations[i],"savage-3d",lost_proof);
             if (e) retired=e;
         }
         bool released=held && claims[0]<0 && claims[1]<0;
         if (released) cache_borrowed=cache_return_pending=false; /* 2D stop retires this cache. */
-        klog("[3d] stop state=%s generation=%u consumer=%u claims=%d/%d quarantined=%u retire_error=%d cpu_safe=%u event_pending=%u",
+        klog("[3d] stop state=%s generation=%u consumer=%u claims=%d/%d quarantined=%u retire_error=%d agp_error=%d cpu_safe=%u event_pending=%u",
             released ? "lost-released" : "lost-retained",
-            device->generation,device->consumer!=0,claims[0],claims[1],engine->quarantined,retired,
+            device->generation,device->consumer!=0,claims[0],claims[1],engine->quarantined,retired,agp,
             engine->cpu_safe,engine->event_pending);
-        return 0;
+        if (retired) return retired;
+        /* A contained, not fully idle engine may keep its offscreen leases.
+         * Full-idle success must never leave a conflicting range behind. */
+        return idle && (claims[0]>=0 || claims[1]>=0) ? -EIO : 0;
     }
     if (device->consumer) {
         int retired=mesa_terminal_retire(engine);
@@ -2098,6 +2113,7 @@ void savage3d_boot_diagnostic(struct savage2d *engine,const struct fb_device *fb
     }
     reap_probe();
     ge_cleanup(engine,fb);
+    fault_cleanup(engine,fb);
     if (device->ge_pending) return;
     if (cache_return_pending) return_heap(0);
     const struct pci_func *pci=display_driver_owner();
@@ -2204,7 +2220,7 @@ struct savage_mesa_client {
 /* Only one hardware client can own this device. File/verifier storage is
  * destroyed on a terminal close; these GPU obligations outlive the file. */
 static struct {
-    bool pending, agp, shadow, family;
+    bool pending, agp, shadow, family, fault;
     uint32_t agp_handle;
     struct mesa_drm_config config;
 } terminal_cleanup;
@@ -2956,7 +2972,7 @@ static int mesa_terminal_retire(struct savage2d *engine)
 {
     if (!terminal_cleanup.pending) return 0;
     if (!lost_idle(engine)) return -EIO;
-    bool fault=device->lost || engine->quarantined || engine->render3d_hang ||
+    bool fault=terminal_cleanup.fault || device->lost || engine->quarantined || engine->render3d_hang ||
                (device->consumer && device->consumer->faulted);
     if (!fault) {
         int e=savage3d_mesa_retire(device,&terminal_cleanup.config);
@@ -2973,6 +2989,43 @@ static int mesa_terminal_retire(struct savage2d *engine)
     }
     memset(&terminal_cleanup,0,sizeof(terminal_cleanup));
     return 0;
+}
+/* Record runs outside the presenter, after activation or a later terminal
+ * close. Take a fresh pin/idle proof; never resurrect the failed service.
+ * Its CPU storage is collected by the transport after the retired publication.
+ * Qualification below then builds a new device on the ordinary probe path. */
+static void fault_cleanup(struct savage2d *engine,const struct fb_device *fb)
+{
+    if (!device->lost || engine!=device->engine || !fb || fb->generation!=device->generation ||
+        !fault_epoch_valid || !savage2d_recovery_epoch || savage2d_recovery_epoch(engine)==fault_epoch ||
+        !engine->active || engine->quarantined || !lost_idle(engine) || probe_task) return;
+    struct render3d_service *s=device->consumer;
+    if (s && !render3d_drm_exclude(s)) return;
+    bool idle=!s || (!s->drm && !s->busy && !s->queued && !__atomic_load_n(&s->drm_users,__ATOMIC_SEQ_CST));
+    int e=idle ? fbdev_render3d_prepare(fb->generation) : -EBUSY;
+    if (!e) {
+        e=mesa_terminal_retire(engine);
+        int retired=0;
+        for (int i=1;i>=0;i--) if (claims[i]>=0) {
+            int r=render3d_lease_retire(&claims[i],&generations[i],"savage-3d",lost_proof);
+            if (r) retired=r;
+        }
+        if (!e) e=retired;
+        if (!e && cache_borrowed) e=cache_transfer(false);
+        if (!e) {
+            if (s) {
+                s->admission=false; s->backend=NULL; s->device=NULL;
+                __atomic_store_n(&s->hardware_retired,true,__ATOMIC_RELEASE);
+            }
+            device->consumer=NULL;
+            device->lost=false; device->qualified=false;
+            layout_key.valid=false; reported=false; scheduled_generation=0;
+            fault_reported=false; fault_epoch_valid=false; admission_refused_generation=0;
+            klog("[3d] recovery state=retired generation=%u next=fresh_qualification markers=retained",fb->generation);
+        }
+        fbdev_render3d_prepared();
+    }
+    if (s) render3d_drm_unexclude(s);
 }
 #include "capture.h"
 static int mesa_open(struct render3d_service *s,const struct ciuki_w32_render3d_args *a,
@@ -3245,6 +3298,7 @@ static int mesa_close(void *ctx)
         m->service->quarantined=true; m->service->admission=false;
         m->service->close_refused=true;
         terminal_cleanup.pending=true;
+        terminal_cleanup.fault=lost || m->service->faulted;
         terminal_cleanup.config=m->config;
         terminal_cleanup.agp_handle=m->agp_handle;
         terminal_cleanup.agp=m->agp_marker;

@@ -19,10 +19,11 @@ int u13_offer(int,gen_t,const char *,registry_idle_proof_fn);
 #define registry_quarantine u13_quarantine
 #define registry_offer_takeover u13_offer
 #include "../../src/kernel/drivers/video/s3savage/savage3d_owner.c"
-static void *connected_alloc(void *arg,size_t n) { (void)arg;return calloc(1,n); }
+static struct savage_mesa_client *connected_client;
+static void *connected_alloc(void *arg,size_t n) { (void)arg;void *p=calloc(1,n);if (n==sizeof(struct savage_mesa_client)) connected_client=p;return p; }
 static uint64_t connected_now(void *arg) { (void)arg;return device->engine->io.now_us(device->engine->io.ctx); }
 static void connected_free(void *arg,void *p) { (void)arg;free(p); }
-struct render3d_service *u13_setup(struct savage2d *engine,const struct fb_device *fb,void *ram)
+static void connected_qualify(struct savage2d *engine,const struct fb_device *fb,void *ram)
 {
     assert(resident_bind());
     *device=(struct savage3d_device){.engine=engine,.generation=fb->generation,
@@ -38,12 +39,57 @@ struct render3d_service *u13_setup(struct savage2d *engine,const struct fb_devic
         assert(!registry_activate(claims[i],generations[i]));
     }
     engine->render3d_qualified=true;
-    struct render3d_service *service=calloc(1,sizeof(*service));assert(service);
-    struct render3d_host host={.alloc=connected_alloc,.free=connected_free,.now_us=connected_now};
-    render3d_init(service,&host,fb->generation,savage3d_backend(),device,device->heap);
-    device->consumer=service;
+    reported=false; scheduled_generation=0;
+}
+static struct render3d_service *service;
+static bool service_replacing;
+static bool fail_service_alloc,fail_service_init;
+static void *ralloc(void *ctx,size_t n) { return fail_service_alloc ? NULL : connected_alloc(ctx,n); }
+static void rfree(void *ctx,void *p) { connected_free(ctx,p); }
+static int connected_native_init(struct render3d_service *s,const struct render3d_host *h)
+{ return fail_service_init ? -EAGAIN : savage3d_owner_attach(s,h,fbdev_get()->generation); }
+static uint64_t now(void *ctx) { return connected_now(ctx); }
+static void pause_ms(void *ctx) { (void)ctx; }
+#undef irq_save
+#define irq_save() 0u
+#define irq_restore(flags) ((void)(flags))
+#define render3d_native_init connected_native_init
+#include "u13_service_open.inc"
+#undef render3d_native_init
+#undef irq_save
+#undef irq_restore
+struct render3d_service *u13_setup(struct savage2d *engine,const struct fb_device *fb,void *ram)
+{
+    connected_qualify(engine,fb,ram);
+    service=NULL;assert(!service_open());return service;
+}
+struct render3d_service *u13_replace(struct render3d_service *old,struct savage2d *engine,const struct fb_device *fb,void *ram)
+{
+    assert(old->hardware_retired && old->quarantined && old->faulted && !old->backend);
+    assert(!device->consumer && !device->lost && !terminal_cleanup.pending && claims[0]<0 && claims[1]<0);
+    uint32_t next=old->next_handle;uint64_t sequence=old->sequence;
+    connected_qualify(engine,fb,ram); /* raster admission is the host boundary */
+    service=old;fail_service_alloc=true;
+    assert(service_replace_retired()==-ENOMEM && !service);
+    fail_service_alloc=false;fail_service_init=true;
+    assert(service_replace_retired()==-EAGAIN && !service);
+    fail_service_init=false;assert(!service_replace_retired());
+    assert(service->next_handle==next && service->sequence==sequence);
+    uint32_t context=0;
+    assert(!render3d_create_context(service,9,R3D_HARDWARE_REQUIRED,&context) && context>next);
+    assert(!render3d_destroy_context(service,9,context));
     return service;
 }
+void u13_bind_agp(struct render3d_service *s,uint32_t handle)
+{
+    assert(s->drm && connected_client);
+    struct savage_mesa_client *m=connected_client;
+    m->agp_handle=handle; m->agp_marker=true;
+    m->config.agp_texture=0x80000000; m->config.agp_texture_bytes=SAVAGE_AGP_BYTES;
+    m->device->engine->agp_heap=true;
+}
+bool u13_cleanup_pending(void) { return terminal_cleanup.pending; }
+bool u13_fault_markers(void) { return terminal_cleanup.fault && terminal_cleanup.agp; }
 bool u13_retained(void) { return claims[0]>=0 && claims[1]>=0; }
 void u13_dispose(struct render3d_service *s)
 {
@@ -53,5 +99,5 @@ void u13_dispose(struct render3d_service *s)
      * CPU fixture storage after it has checked that no takeover occurred. */
     claims[0]=claims[1]=-1;linear=0;aperture=0;
     kpages_free(device,sizeof(struct savage3d_resident));device=0;probe_costs=0;
-    memset(&terminal_cleanup,0,sizeof(terminal_cleanup));
+    memset(&terminal_cleanup,0,sizeof(terminal_cleanup));fault_epoch_valid=false;
 }
