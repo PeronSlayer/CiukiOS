@@ -13,6 +13,10 @@
 #define CP_PATH 256u
 #define CP_JOB_MAGIC 0x314a5043u
 #define CP_CONFIG_MAGIC 0x31435043u
+/* Paper provenance in the existing present word; version-1 layout is unchanged. */
+#define CP_PRESENT 1u
+#define CP_PAPER_AUTO 2u
+#define CP_PAPER_KNOWN 4u
 #define CP_MAX_BYTES (16u * 1024u * 1024u)
 enum cp_driver { CP_TEXT, CP_POSTSCRIPT, CP_PCL };
 enum cp_state { CP_QUEUED, CP_PAUSED, CP_PRINTING, CP_OFFLINE, CP_ERROR };
@@ -29,6 +33,15 @@ struct cp_printer {
     char port[CP_PATH];
     struct cp_page page;
 };
+/* Lead decision: legacy Letter was the unasked default. Other sizes were
+ * chosen explicitly. AUTO records from before KNOWN already have provenance. */
+static inline int cp_paper_migrate(struct cp_printer *p)
+{
+    if (!p->present || (p->present & CP_PAPER_KNOWN)) return 0;
+    if (p->page.width==612 && p->page.height==792) p->present|=CP_PAPER_AUTO;
+    p->present|=CP_PAPER_KNOWN;
+    return 1;
+}
 struct cp_config {
     uint32_t magic, version, default_printer;
     struct cp_printer printers[CP_PRINTERS];

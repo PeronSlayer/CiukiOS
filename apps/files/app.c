@@ -5527,8 +5527,9 @@ static int property_prepare(void *ctx)
     struct ciuki_file_info *info=&a->property_info; memset(info,0,sizeof(*info));
     int have=a->file_info && !a->file_info(path,info);
     snprintf(a->property_filesystem,sizeof(a->property_filesystem),"%s",_("Unknown"));
-    if (fm_drive_root(path) && a->media_filesystem) {
-        unsigned drive=!strcmp(path,"/") ? 2u : (unsigned)fold_drive(path[5]);
+    int volume=fm_volume(path);
+    if (volume>='A' && volume<='Z' && a->media_filesystem) {
+        unsigned drive=(unsigned)(volume-'A');
         char name[16]; if (!a->media_filesystem(drive,name)) snprintf(a->property_filesystem,sizeof(a->property_filesystem),"%s",name);
     }
     uint32_t common=info->attributes,either=info->attributes,every=info->flags;
@@ -5928,7 +5929,17 @@ static void properties_dialog(struct files_app *a)
     if (j->allocated_unknown) snprintf(allocated,sizeof(allocated),_("Unavailable"));
     else files_size_text(allocated,sizeof(allocated),j->allocated);
     if (have && j->count==1 && (info->mask & CIUKI_FILE_INFO_CREATED)) time_text(created,sizeof(created),info->created);
-    if (have && j->count==1 && (info->mask & CIUKI_FILE_INFO_ACCESSED)) time_text(accessed,sizeof(accessed),info->accessed);
+    if (have && j->count==1 && (info->mask & CIUKI_FILE_INFO_ACCESSED)) {
+        const char *fs=a->property_filesystem;
+        /* The private DOS view also exposes a FAT access_date, never a time. */
+        int dos_view=!strncmp(path,FM_DOS_ROOT,sizeof(FM_DOS_ROOT)-1) &&
+            (!path[sizeof(FM_DOS_ROOT)-1] || path[sizeof(FM_DOS_ROOT)-1]=='/');
+        int date_only=dos_view || !strcmp(fs,"FAT") || !strcmp(fs,"FAT12") || !strcmp(fs,"FAT16") || !strcmp(fs,"FAT32");
+        if (date_only) {
+            time_t stamp=(time_t)info->accessed; struct tm local;
+            if (info->accessed<=0 || !desk_localtime(&stamp,&local) || !strftime(accessed,sizeof(accessed),"%x",&local)) accessed[0]=0;
+        } else time_text(accessed,sizeof(accessed),info->accessed);
+    }
     if (have && j->count==1 && (info->mask & CIUKI_FILE_INFO_MODIFIED)) time_text(modified,sizeof(modified),info->modified);
     else if (j->count==1 && e.meta.modified>0) time_text(modified,sizeof(modified),e.meta.modified);
     const char *kind=j->count==1 ? fm_type_name(&e,type,sizeof(type)) : _("Multiple types");

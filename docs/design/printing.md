@@ -118,6 +118,23 @@ is the writable Windows compatibility tree so the Win32 file service preserves
 its existing protection of `/System`. `cp_page` uses 1/72 inch points,
 Letter/A4/custom paper, orientation, margins, copies and inclusive page range.
 
+fx-u13uismall retains the 2988-byte version-1 configuration layout.
+`cp_printer.present` uses bit 0 for presence and bit 1 (`CP_PAPER_AUTO`) for
+a paper size inherited from Regional Settings. New native and Win32 printers
+carry presence and both paper bits. Readers resolve automatic dimensions for the current region;
+Properties and Win32 paper selections clear bit 1, including an explicit
+selection of the already displayed size. Orientation, margins and copies are
+preserved. Bit 2 (`CP_PAPER_KNOWN`) records migration/provenance. Per the
+continuation lead decision, unmarked legacy Letter inherits the regional
+paper; other legacy dimensions become explicit. The old Add Printer flow
+never asked for paper size, so its Letter was not the user's choice. Native
+and Win32 readers re-read under the configuration lease and persist the
+marker with the existing atomic replacement. Explicit later Letter retains
+bit 2 when bit 1 is cleared and is never remigrated. Read-only sessions resolve
+the default in memory and leave durable migration to a writable reader; they
+can still enumerate and use printers. See
+[the validation record](../validation/fx-u13uismall.md).
+
 There are 128 slots `/WINDOWS/SPOOL/j001` through `j128`. The producer reserves a
 slot using exclusive directory creation, writes `data`, closes it, then writes
 `job.tmp` and renames it to `job`. The worker ignores unpublished slots. `job`

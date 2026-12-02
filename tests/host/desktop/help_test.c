@@ -247,6 +247,17 @@ int main(int argc, char **argv)
         assert(!ciuki_intl_set_language(language ? "it" : "en"));
         memset(&app,0,sizeof(app));du_init(&ui,pixels,HELP_W,HELP_H);
         assert(!du_theme_use(&ui,"Ciuki Blue") && !help_attach(&app,&ui));
+        help_show_topic(&app,help_topic_find("ciuknote"));
+        const char *selected=strstr(app.ta.text,language ? "Seleziona" : "Select");assert(selected);
+        const char *all=strstr(selected,language ? "tutto" : "All");assert(all);
+        for(const char *p=selected;p<all;p++)assert(*p!='\n');
+        assert(strstr(app.ta.text,language ? "\nFormato " : "\nFormat ")); /* separate table rows */
+        for(unsigned cols=40;cols<=80;cols+=20){
+            du_ta_set_view(&app.ta,cols,20);du_ta_set_wrap(&app.ta,1);
+            size_t lo=(size_t)(selected-app.ta.text),hi=lo+strlen(language ? "Seleziona" : "Select");
+            for(unsigned line=0;line<app.ta.vl_count;line++)assert(app.ta.vl[line]<=lo || app.ta.vl[line]>=hi);
+        }
+        printf("PASS Help %s: Select All continuation joined, word intact at 40/60/80 columns, table rows preserved\n",language ? "Italian" : "English");
         help_show_topic(&app,help_topic_find("recorder"));
         du_render(&ui);at_save(folder,language ? "help-recorder-it" : "help-recorder-en",&ui);help_detach(&app);
     }

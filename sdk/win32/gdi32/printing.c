@@ -260,7 +260,23 @@ static int printer_config_read(const char *leaf,void *data,DWORD size) {
   unsigned n=w32_strlen(path);local_copy(path+n,sizeof(path)-n,leaf);
   return read_record(path,data,size);
 }
-static struct cp_config *config_load(void) {
+/* Regional paper, independent of the UI language and of the printer's age. */
+static void regional_paper(struct cp_page *page) {
+  char value[16]={0};
+  static int initialized;
+  static int(W32API *locale_info)(DWORD,DWORD,char *,int);
+  if(!initialized){
+    void *kernel=LoadLibraryA("kernel32.dll");
+    if(kernel)*(void **)&locale_info=GetProcAddress(kernel,"GetLocaleInfoA");
+    initialized=1;
+  }
+  int a4=locale_info && locale_info(0x400,0x100a,value,sizeof(value))>1 && value[0]=='9' && !value[1];
+  page->width=a4?595:612;page->height=a4?842:792;
+}
+static int config_lock(void);
+static void config_unlock(void);
+static BOOL save_config(struct cp_config *c);
+static struct cp_config *config_read(int locked) {
   struct cp_config *c = gdi_alloc(sizeof(*c));
   if (!c) {
     fail(8);
@@ -280,10 +296,13 @@ static struct cp_config *config_load(void) {
     fail(1801);
     return 0;
   }
+  int migrate=0;
   for (unsigned i = 0; i < CP_PRINTERS; i++) {
     struct cp_printer *p = &c->printers[i];
     if (!p->present)
       continue;
+    migrate|=cp_paper_migrate(p);
+    if(p->present&CP_PAPER_AUTO)regional_paper(&p->page);
     unsigned width = p->page.landscape ? p->page.height : p->page.width;
     unsigned height = p->page.landscape ? p->page.width : p->page.height;
     if (p->driver > CP_PCL || p->name[63] || p->port[CP_PATH - 1] ||
@@ -298,10 +317,20 @@ static struct cp_config *config_load(void) {
       return 0;
     }
   }
-  char test_root[200];
-  if(!areatest_print_root(test_root))profile_sync(c);
+  char test_root[200];int isolated=areatest_print_root(test_root);
+  if(migrate && !isolated){
+    if(!locked){
+      if(config_lock()){
+        gdi_free(c,sizeof(*c));c=config_read(1);config_unlock();return c;
+      }
+      /* Read-only/Standard sessions still see the regional default. */
+      if(GetLastError()!=5 && GetLastError()!=19){gdi_free(c,sizeof(*c));return 0;}
+    } else if(!save_config(c) && GetLastError()!=5 && GetLastError()!=19){gdi_free(c,sizeof(*c));return 0;}
+  }
+  if(!isolated)profile_sync(c);
   return c;
 }
+static struct cp_config *config_load(void) { return config_read(0); }
 static int select_printer(const struct cp_config *c, const char *name) {
   if (!name || !*name)
     return c->printers[c->default_printer].present ? (int)c->default_printer
@@ -866,8 +895,9 @@ BOOL W32API GetDefaultPrinterW(WCHAR *out, DWORD *n) {
 }
 static int config_lock(void) {
   char test_root[200];if(areatest_print_root(test_root))return fail(50);
-  if (!CreateDirectoryA(CP_ROOT "/config.lock", 0))
-    return fail(170);
+  if (!CreateDirectoryA(CP_ROOT "/config.lock", 0)) {
+    DWORD error=GetLastError();return fail(error==5 || error==19 ? error : 170);
+  }
   struct cp_owner pid;producer_owner(&pid);
   void *f =
       CreateFileA(CP_ROOT "/config.lock/owner", 0x40000000u, 0, 0, 1, 0, 0);
@@ -885,6 +915,7 @@ static void config_unlock(void) {
   RemoveDirectoryA(CP_ROOT "/config.lock");
 }
 static BOOL save_config(struct cp_config *c) {
+  for(unsigned i=0;i<CP_PRINTERS;i++)if(c->printers[i].present)c->printers[i].present|=CP_PAPER_KNOWN;
   void *f = CreateFileA(CP_ROOT "/printers.tmp", 0x40000000u, 0, 0, 2, 0, 0);
   if (f == BAD_FILE)
     return 0;
@@ -909,7 +940,7 @@ BOOL W32API SetDefaultPrinterA(const char *name) {
   GDI_GUARD;
   if (!config_lock())
     return 0;
-  struct cp_config *c = config_load();
+  struct cp_config *c = config_read(1);
   if (!c) {
     config_unlock();
     return 0;
@@ -969,6 +1000,9 @@ BOOL W32API GetPrinterW(void *h, DWORD l, void *b, DWORD s, DWORD *n) {
   return get_printer(h, l, b, s, n, 1);
 }
 static int device_mode(struct cp_page *,const void *,int);
+static int paper_specified(const void *mode,int wide) {
+  return mode && (w32_u32((const uint8_t *)mode+(wide?68:36)+4)&14u);
+}
 static int printer_page_valid(const struct cp_printer *,const struct cp_page *);
 static BOOL set_printer(void *handle,DWORD level,void *data,DWORD command,int wide) {
   GDI_GUARD;
@@ -982,14 +1016,14 @@ static BOOL set_printer(void *handle,DWORD level,void *data,DWORD command,int wi
     if(level==5){const PRINTER_INFO_5A *p=data;if((p->DeviceNotSelectedTimeout && p->DeviceNotSelectedTimeout!=15000) || (p->TransmissionRetryTimeout && p->TransmissionRetryTimeout!=45000))return fail(50);}
     char new_name[64],new_port[CP_PATH];
     if(!config_lock())return 0;
-    struct cp_config *c=config_load();if(!c){config_unlock();return 0;}
+    struct cp_config *c=config_read(1);if(!c){config_unlock();return 0;}
     struct cp_printer *p=&c->printers[h->index];int ok=1;
     if(name){ok=wide?narrow(new_name,sizeof(new_name),(const WCHAR *)name):copy_name(new_name,sizeof(new_name),name);if(ok && !new_name[0])ok=fail(87);if(ok)local_copy(p->name,sizeof(p->name),new_name);}
     if(ok && port){ok=wide?narrow(new_port,sizeof(new_port),(const WCHAR *)port):copy_name(new_port,sizeof(new_port),port);if(ok && !cp_port_syntax(new_port,w32_strlen(new_port)))ok=fail(87);if(ok)local_copy(p->port,sizeof(p->port),new_port);}
     if(ok && level==2){
       const PRINTER_INFO_2A *info=data;
       if((info->Priority && info->Priority!=1) || (info->DefaultPriority && info->DefaultPriority!=1) || info->StartTime || info->UntilTime || info->pSecurityDescriptor)ok=fail(50);
-      if(ok && info->pDevMode)ok=device_mode(&p->page,info->pDevMode,wide) && printer_page_valid(p,&p->page);
+      if(ok && info->pDevMode){ok=device_mode(&p->page,info->pDevMode,wide) && printer_page_valid(p,&p->page);if(ok && paper_specified(info->pDevMode,wide))p->present&=~CP_PAPER_AUTO;}
     }
     if(ok)for(unsigned i=0;i<CP_PRINTERS;i++)if(i!=h->index && c->printers[i].present && !w32_stricmp(c->printers[i].name,p->name)){ok=fail(1802);break;}
     if(ok)ok=save_config(c);if(ok)h->printer=*p;gdi_free(c,sizeof(*c));config_unlock();
@@ -1034,7 +1068,7 @@ static BOOL set_printer(void *handle,DWORD level,void *data,DWORD command,int wi
   }
   if (!config_lock())
     return 0;
-  struct cp_config *c = config_load();
+  struct cp_config *c = config_read(1);
   if (!c) {
     config_unlock();
     return 0;
@@ -1107,7 +1141,7 @@ static void *add_printer(int remote,DWORD level,const void *data,int wide){
   if(!cp_port_syntax(port,w32_strlen(port))){fail(87);return 0;}
   if(info->pSecurityDescriptor || (info->Priority && info->Priority!=1) || (info->DefaultPriority && info->DefaultPriority!=1) || info->StartTime || info->UntilTime){fail(50);return 0;}
   if(!config_lock())return 0;
-  struct cp_config *c=config_load();
+  struct cp_config *c=config_read(1);
   if(!c){config_unlock();return 0;}
   unsigned slot=CP_PRINTERS;
   for(unsigned i=0;i<CP_PRINTERS && ok;i++){
@@ -1117,9 +1151,10 @@ static void *add_printer(int remote,DWORD level,const void *data,int wide){
   if(ok && slot==CP_PRINTERS)ok=fail(8);
   if(ok){
     struct cp_printer *p=&c->printers[slot];w32_fill(p,0,sizeof(*p));
-    p->present=1;p->driver=CP_TEXT;local_copy(p->name,sizeof(p->name),name);local_copy(p->port,sizeof(p->port),port);
+    p->present=CP_PRESENT|CP_PAPER_AUTO|CP_PAPER_KNOWN;p->driver=CP_TEXT;local_copy(p->name,sizeof(p->name),name);local_copy(p->port,sizeof(p->port),port);
     p->page=(struct cp_page){612,792,0,36,36,36,36,1,0,0};   /* cp_page_default (apps/libprint/print.c) */
-    if(info->pDevMode)ok=device_mode(&p->page,info->pDevMode,wide) && printer_page_valid(p,&p->page);
+    regional_paper(&p->page);
+    if(info->pDevMode){ok=device_mode(&p->page,info->pDevMode,wide) && printer_page_valid(p,&p->page);if(ok && paper_specified(info->pDevMode,wide))p->present&=~CP_PAPER_AUTO;}
     if(ok && !c->printers[c->default_printer].present)c->default_printer=slot;   /* the first printer becomes the default */
     if(ok)ok=save_config(c);
   }
@@ -1363,11 +1398,11 @@ static LONG document_properties(void *owner,void *handle,const char *name,void *
   }
   if(flags&1u){
     if(!config_lock())return -1;
-    struct cp_config *c=config_load();
+    struct cp_config *c=config_read(1);
     int found=0,ok=0;
     if(c){
       for(unsigned i=0;i<CP_PRINTERS;i++)if(c->printers[i].present && !w32_stricmp(c->printers[i].name,printer.name)){
-        c->printers[i].page=page;found=1;break;
+        c->printers[i].page=page;c->printers[i].present&=~CP_PAPER_AUTO;found=1;break;
       }
       if(found)ok=save_config(c);else fail(1801);
       gdi_free(c,sizeof(*c));
@@ -2116,7 +2151,7 @@ BOOL W32API DeletePrinter(void *handle) {
     return 0;
   if (!config_lock())
     return 0;
-  struct cp_config *c = config_load();
+  struct cp_config *c = config_read(1);
   if (!c) {
     config_unlock();
     return 0;

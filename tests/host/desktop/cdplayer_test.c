@@ -39,7 +39,13 @@ int main(void)
 {
     static struct cdp_player p={.command=command,.seed=1};
     assert(!cdp_load(&p) && p.tracks==4 && p.track==1 && !p.audio[2]);
-    char label[64]; cdp_label(&p,1,label); assert(!strcmp(label,"Track 01  03:14:00"));
+    char display[160];
+    cdp_display(display,1,"01:03:14:74");assert(!strcmp(display,"[01] 03:14"));
+    cdp_display(display,12,"59:59:01");assert(!strcmp(display,"[12] 59:59"));
+    cdp_display(display,99,"99:00:00:00");assert(!strcmp(display,"[99] 00:00"));
+    cdp_display(display,3,"3:4:00");assert(!strcmp(display,"[03] 03:04"));
+    cdp_display(display,3,"1234567890123456789012345678901");assert(!strcmp(display,"[03] 00:00"));
+    char label[64]; cdp_label(&p,1,label); assert(!strcmp(label,"Track 01  03:14"));
     cdp_label(&p,2,label); assert(!strcmp(label,"Track 02  Data"));
     assert(!cdp_play(&p) && !strcmp(last,"play cd from 01 to 01:03:14:00 notify"));
     assert(cdp_advance(&p,1,1) && p.track==3);

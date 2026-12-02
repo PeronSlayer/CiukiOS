@@ -177,24 +177,52 @@ int cp_page_valid(const struct cp_page *p)
 static void default_config(struct cp_config *c)
 {
     memset(c,0,sizeof(*c));c->magic=CP_CONFIG_MAGIC;c->version=1;
-    c->printers[0].present=1;strcpy(c->printers[0].name,"Generic / Text Only");strcpy(c->printers[0].port,"/Documents/print.prn");cp_page_default(&c->printers[0].page); /* l10n-ignore: stored spool/config data */
+    c->printers[0].present=CP_PRESENT|CP_PAPER_AUTO|CP_PAPER_KNOWN;strcpy(c->printers[0].name,"Generic / Text Only");strcpy(c->printers[0].port,"/Documents/print.prn");cp_page_default(&c->printers[0].page); /* l10n-ignore: stored spool/config data */
 }
-int cp_config_load(const char *r,struct cp_config *c)
+static int config_load(const char *r,struct cp_config *c,int locked)
 {
     char p[CP_PATH+64]; if(config_path(p,sizeof(p),r,"printers")) return -1;
     if(read_saved(p,c,sizeof(*c))) {if(errno==ENOENT){default_config(c);return 0;}return -1;}
     if(c->magic!=CP_CONFIG_MAGIC || c->version!=1 || c->default_printer>=CP_PRINTERS || !c->printers[c->default_printer].present) { errno=EINVAL;return -1; }
     for(unsigned i=0;i<CP_PRINTERS;i++) if(c->printers[i].present &&
        (c->printers[i].driver>CP_PCL || !valid_string(c->printers[i].name,sizeof(c->printers[i].name)) || !valid_string(c->printers[i].port,CP_PATH) || !cp_page_valid(&c->printers[i].page))) { errno=EINVAL;return -1; }
+    int migrate=0;
+    for(unsigned i=0;i<CP_PRINTERS;i++)migrate|=cp_paper_migrate(&c->printers[i]);
+    if(migrate && !locked){
+        if(!config_lock(r)){
+            /* Re-read after acquiring the lock: never overwrite a concurrent edit. */
+            int e=config_load(r,c,1);config_unlock(r);return e;
+        }
+        /* Standard sessions can read machine printers without changing them.
+         * Resolve the old default now; a writable reader will persist it. */
+        if(errno!=EACCES && errno!=EPERM && errno!=EROFS)return -1;
+        migrate=0;
+    }
+    for(unsigned i=0;i<CP_PRINTERS;i++)if(c->printers[i].present&CP_PAPER_AUTO){
+        struct cp_page page;cp_page_default(&page);
+        c->printers[i].page.width=page.width;c->printers[i].page.height=page.height;
+        if(!cp_page_valid(&c->printers[i].page)){errno=EINVAL;return -1;}
+    }
+    if(migrate && save_record(p,c,sizeof(*c)) && errno!=EACCES && errno!=EPERM && errno!=EROFS)return -1;
     return 0;
 }
+int cp_config_load(const char *r,struct cp_config *c)
+{return config_load(r,c,0);}
 static int config_save(const char *r,const struct cp_config *c)
 {
     char p[CP_PATH+64]; if(config_path(p,sizeof(p),r,"printers")) return -1;
     if(c->magic!=CP_CONFIG_MAGIC || c->version!=1 || c->default_printer>=CP_PRINTERS || !c->printers[c->default_printer].present) { errno=EINVAL;return -1; }
     for(unsigned i=0;i<CP_PRINTERS;i++)if(c->printers[i].present &&
         (c->printers[i].driver>CP_PCL || !valid_string(c->printers[i].name,64) || !valid_string(c->printers[i].port,CP_PATH) || !cp_page_valid(&c->printers[i].page))){errno=EINVAL;return -1;}
-    return save_record(p,c,sizeof(*c));
+    /* Older producers can still assign dimensions and save the complete
+     * configuration: that is an explicit choice too. */
+    struct cp_config saved=*c;struct cp_page automatic;cp_page_default(&automatic);
+    for(unsigned i=0;i<CP_PRINTERS;i++)if(saved.printers[i].present){
+        saved.printers[i].present|=CP_PAPER_KNOWN;
+        if(saved.printers[i].page.width!=automatic.width || saved.printers[i].page.height!=automatic.height)
+            saved.printers[i].present&=~CP_PAPER_AUTO;
+    }
+    return save_record(p,&saved,sizeof(saved));
 }
 int cp_config_save(const char *r,const struct cp_config *c)
 {if(config_lock(r))return -1;int e=config_save(r,c);config_unlock(r);if(!e)cp_service_notify(r);return e;}
@@ -257,22 +285,22 @@ int cp_add_printer(const char *r,const char *name,const char *port,unsigned driv
     if(!name || !*name || strlen(name)>=64 || !cp_port_valid(port) || driver>CP_PCL) { errno=EINVAL;return -1; }
     if(config_lock(r))return -1;
     struct cp_config *c=malloc(sizeof(*c));if(!c){config_unlock(r);return -1;}
-    int e=cp_config_load(r,c);unsigned i=0;
+    int e=config_load(r,c,1);unsigned i=0;
     if(!e){for(unsigned k=0;k<CP_PRINTERS;k++)if(c->printers[k].present && !strcmp(c->printers[k].name,name)){errno=EEXIST;e=-1;break;}}
     if(!e) { for(;i<CP_PRINTERS && c->printers[i].present;i++) {}if(i==CP_PRINTERS){errno=ENOSPC;e=-1;} }
-    if(!e){struct cp_printer *p=&c->printers[i];memset(p,0,sizeof(*p));p->present=1;p->driver=driver;strcpy(p->name,name);strcpy(p->port,port);cp_page_default(&p->page);e=config_save(r,c);if(!e && index)*index=i;}
+    if(!e){struct cp_printer *p=&c->printers[i];memset(p,0,sizeof(*p));p->present=CP_PRESENT|CP_PAPER_AUTO|CP_PAPER_KNOWN;p->driver=driver;strcpy(p->name,name);strcpy(p->port,port);cp_page_default(&p->page);e=config_save(r,c);if(!e && index)*index=i;}
     free(c);config_unlock(r);return e;
 }
 int cp_set_default(const char *r,unsigned i)
 {
     if(config_lock(r))return -1;
-    struct cp_config *c=malloc(sizeof(*c));if(!c){config_unlock(r);return -1;}int e=cp_config_load(r,c);
+    struct cp_config *c=malloc(sizeof(*c));if(!c){config_unlock(r);return -1;}int e=config_load(r,c,1);
     if(!e && (i>=CP_PRINTERS || !c->printers[i].present)){errno=EINVAL;e=-1;}if(!e){c->default_printer=i;e=config_save(r,c);}free(c);config_unlock(r);return e;
 }
 int cp_printer_pause(const char *r,unsigned i,int pause)
 {
     if(config_lock(r))return -1;
-    struct cp_config *c=malloc(sizeof(*c));if(!c){config_unlock(r);return -1;}int e=cp_config_load(r,c);
+    struct cp_config *c=malloc(sizeof(*c));if(!c){config_unlock(r);return -1;}int e=config_load(r,c,1);
     if(!e && (i>=CP_PRINTERS || !c->printers[i].present)){errno=EINVAL;e=-1;}if(!e){c->printers[i].paused=!!pause;e=config_save(r,c);}free(c);config_unlock(r);
     if(!e)cp_service_notify(r);return e;
 }
@@ -283,10 +311,15 @@ int cp_printer_update(const char *r,unsigned i,const struct cp_printer *printer)
        printer->driver>CP_PCL || !cp_page_valid(&printer->page)){errno=EINVAL;return -1;}
     if(config_lock(r))return -1;
     struct cp_config *c=malloc(sizeof(*c));if(!c){config_unlock(r);return -1;}
-    int e=cp_config_load(r,c);
+    int e=config_load(r,c,1);
     if(!e && (i>=CP_PRINTERS || !c->printers[i].present)){errno=EINVAL;e=-1;}
     if(!e)for(unsigned k=0;k<CP_PRINTERS;k++)if(k!=i && c->printers[k].present && !strcmp(c->printers[k].name,printer->name)){errno=EEXIST;e=-1;break;}
-    if(!e){uint32_t paused=c->printers[i].paused;c->printers[i]=*printer;c->printers[i].present=1;c->printers[i].paused=paused;e=config_save(r,c);}
+    if(!e){
+        uint32_t paused=c->printers[i].paused;
+        int changed=printer->page.width!=c->printers[i].page.width || printer->page.height!=c->printers[i].page.height;
+        c->printers[i]=*printer;c->printers[i].present=CP_PRESENT|CP_PAPER_KNOWN|(changed ? 0 : printer->present&CP_PAPER_AUTO);
+        c->printers[i].paused=paused;e=config_save(r,c);
+    }
     free(c);config_unlock(r);if(!e)cp_service_notify(r);return e;
 }
 int cp_printer_is_offline(const char *r,unsigned i)

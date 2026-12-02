@@ -454,6 +454,17 @@ static void dt_build(struct cp_app *a)
     else if (!can) text(a, C_STATUS, _("Only the desktop and Control Panel may change the clock."));
 }
 
+/* Regional Settings uses Windows' Monday=0; the calendar uses Sunday=0. */
+static int dt_week_start(const struct cp_app *a)
+{
+    int day=a->cfg.regional.value[REG_FIRSTDAY][0]-'0';
+    return day>=0 && day<=6 ? (day+1)%7 : 0;
+}
+static int dt_grid_lead(const struct cp_app *a)
+{
+    int lead=(int)((dt_days(a->dt_year,a->dt_month,1)+4-dt_week_start(a))%7);
+    return lead<0 ? lead+7 : lead;
+}
 static void dt_paint(struct cp_app *a, struct du_canvas *c)
 {
     if (a->dt_tab == 2) return;
@@ -489,9 +500,11 @@ static void dt_paint(struct cp_app *a, struct du_canvas *c)
     du_fill(c, frame, DU_WINDOW); du_edge(c, frame, DU_SUNKEN);
     const char *const heads[7] = {C_("weekday initials", "Su"), C_("weekday initials", "Mo"), C_("weekday initials", "Tu"), C_("weekday initials", "We"), C_("weekday initials", "Th"), C_("weekday initials", "Fr"), C_("weekday initials", "Sa")};
     du_fill(c, (struct du_rect){DT_GRID_X, DT_GRID_Y - 16, 7 * DT_CELL_W, 14}, DU_SELECT);
-    for (int i = 0; i < 7; i++) du_text(c, DT_GRID_X + i * DT_CELL_W + (DT_CELL_W - du_text_width(heads[i])) / 2, DT_GRID_Y - 12, heads[i], DU_SELECT_INK);
-    int64_t first = dt_days(a->dt_year, a->dt_month, 1);
-    int64_t lead = (first + 4) % 7; if (lead < 0) lead += 7;
+    for (int i = 0; i < 7; i++) {
+        const char *head=heads[(i+dt_week_start(a))%7];
+        du_text(c, DT_GRID_X + i * DT_CELL_W + (DT_CELL_W - du_text_width(head)) / 2, DT_GRID_Y - 12, head, DU_SELECT_INK);
+    }
+    int lead=dt_grid_lead(a);
     int days = dt_month_days(a->dt_year, a->dt_month);
     for (int k = 0; k < days; k++) {
         int cell = (int)lead + k;
@@ -630,7 +643,7 @@ static int dt_event(struct cp_app *a, const struct du_event *e)
     case C_DT_GRID:
         if (e->type == DU_EV_ACTIVATE) {
             int col = (u->mouse_x - DT_GRID_X) / DT_CELL_W, row = (u->mouse_y - DT_GRID_Y) / DT_CELL_H;
-            int64_t lead = (dt_days(a->dt_year, a->dt_month, 1) + 4) % 7; if (lead < 0) lead += 7;
+            int lead=dt_grid_lead(a);
             int day = row * 7 + col - (int)lead + 1;
             if (u->mouse_x >= DT_GRID_X && u->mouse_y >= DT_GRID_Y && col < 7 && row < 6 && day >= 1 && day <= dt_month_days(a->dt_year, a->dt_month)) {
                 a->dt_day = day; a->dt_date_dirty = 1;

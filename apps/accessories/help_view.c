@@ -202,9 +202,26 @@ static void topic_load(struct help_app *a, int topic)
     char *flow = malloc(tn + 1);
     if (flow) {
         memcpy(flow, body, tn + 1);
+        size_t table_column=0;
         for (size_t i = 0, start = 0; i < tn; i++) {
             if (flow[i] != '\n') continue;
             size_t len = i - start, next = i + 1;
+            /* A menu description continues at the same indented column.
+             * Keep offsets intact, including those used by Find/Back. */
+            size_t indent=next;
+            while (indent<tn && flow[indent]==' ') indent++;
+            if(len && flow[start]!=' ' && flow[start]!='\t') {
+                table_column=0;
+                for(size_t k=start;k+1<i;k++)if(flow[k]==' ' && flow[k+1]==' ') {
+                    while(k<i && flow[k]==' ')k++;
+                    if(k<i)table_column=k-start;
+                    break;
+                }
+            }
+            if (len && table_column && indent-next==table_column && indent<tn && flow[indent]!='\n') {
+                flow[i]=' '; start=next; continue;
+            }
+            table_column=0;
             int wrapped = len >= 50 && next < tn && flow[i - 1] != ':' && flow[next] != '\n' &&
                           flow[next] != ' ' && flow[next] != '-' && flow[next] != '*' && flow[next] != '\t' && flow[next] != '|' &&
                           !numbered_item(flow + next) && flow[start] != ' ' && flow[start] != '\t';

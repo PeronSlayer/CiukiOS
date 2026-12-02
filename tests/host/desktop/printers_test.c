@@ -60,10 +60,27 @@ static void finish_drop(struct printers *a)
 int main(void)
 {
     setvbuf(stdout,NULL,_IONBF,0);
+    const uint16_t summer[8]={2026,7,3,1,23,30,0,0},winter[8]={2026,1,4,1,23,30,0,0};
+    char stamp[32];setenv("TZ","CET-1CEST,M3.5.0,M10.5.0/3",1);tzset();
+    submitted_text(stamp,summer);assert(!strcmp(stamp,"07/02/26 01:30:00"));
+    submitted_text(stamp,winter);assert(!strcmp(stamp,"01/02/26 00:30:00"));
+    setenv("TZ","UTC0",1);tzset();submitted_text(stamp,summer);assert(!strcmp(stamp,"07/01/26 23:30:00"));
+    submitted_text(stamp,(const uint16_t[8]){2026,2,0,30});assert(!stamp[0]);
+    puts("PASS queue time: UTC retained, CET/CEST historical offsets, date rollover, missing/invalid date");
     struct printers *a=calloc(1,sizeof(*a));assert(a);uint32_t *pixels=calloc(660*430,4);assert(pixels);
     char tmp[]="/tmp/ciuki-printers-ui-XXXXXX";assert(mkdtemp(tmp));a->root=tmp;
     struct wr_io io;wr_posix_io(&io,tmp);assert(wr_init(&registry,&io,0));fm_registry_exchange=registry_exchange;
     a->dispatch=launch_handler;
+    if(getenv("CIUKI_LOCALE_DIR"))for(int it=0;it<2;it++){
+        assert(!ciuki_intl_set_language(it ? "it" : "en"));
+        du_init(&a->ui,pixels,660,430);setup(a);
+        struct du_widget *queue=du_get(&a->ui,JOBS);
+        assert(!strcmp(queue->columns[0].title,it ? "Nome documento" : "Document Name"));
+        assert(!strcmp(queue->columns[5].title,it ? "Inviato" : "Submitted"));
+        assert(!strcmp(queue->columns[6].title,it ? "Porta" : "Port"));
+        printf("PASS queue columns: %s Document/Status/Owner/Pages/Size/Submitted/Port\n",it ? "Italian" : "English");
+    }
+    assert(!ciuki_intl_set_language("en"));
     du_init(&a->ui,pixels,660,430);setup(a);assert(du_get(&a->ui,LIST)->hidden==0 && du_get(&a->ui,NAME)->hidden);
     assert(printer_add_argument(a,"--add")==1);
     assert(printer_add_argument(a,"--network=//SERVER/LASER")==1);
@@ -84,7 +101,15 @@ int main(void)
     a->requested=1;a->requested_properties=1;strcpy(a->requested_name,a->config.printers[0].name);
     schedule(a,0);while(!du_job_ready(&a->work)){struct timespec pause={0,1000000};nanosleep(&pause,NULL);}idle(a);
     assert(a->property.active==4 && !a->requested_properties);
+    assert(a->property.config->printers[0].present&CP_PAPER_AUTO);
+    struct du_event choose_paper={.type=DU_EV_SELECT,.id=-32028};
+    assert(a->ui.dialog.on_event);a->ui.dialog.on_event(&a->ui,&choose_paper);
+    assert(a->property.prop_paper_explicit);
+    assert(!a->ui.dialog.accept(&a->ui,a->ui.dialog.cancel==1 ? 2 : 1,a->ui.dialog.accept_ctx));
+    assert(!(a->property.config->printers[0].present&CP_PAPER_AUTO));
     du_dialog_key(&a->ui,DU_KEY_ESC);assert(!a->property.active);
+    assert(!cp_config_load(tmp,&config) && (config.printers[0].present&CP_PAPER_AUTO));
+    puts("PASS Printer Properties: explicitly choosing the displayed paper pins it; Cancel leaves stored automatic paper intact");
     a->requested_properties=1;strcpy(a->requested_name,"Replaced printer");
     schedule(a,0);while(!du_job_ready(&a->work)){struct timespec pause={0,1000000};nanosleep(&pause,NULL);}idle(a);
     assert(!a->property.active && strstr(du_get(&a->ui,STATUS)->text,"no longer available"));a->requested=0;
@@ -99,7 +124,10 @@ int main(void)
     click(a,OFFLINE);frame(a,"printers-offline");assert(a->offline && !strcmp(du_get(&a->ui,OFFLINE)->text,"Use Printer Online"));
     click(a,OFFLINE);assert(!a->offline && !strcmp(du_get(&a->ui,OFFLINE)->text,"Use Printer Offline"));
     click(a,PRINTER_PAUSE);assert(a->config.printers[1].paused);
-    int id=cp_submit_raw(tmp,1,"UI Queue","x",1,NULL,NULL);assert(id>0);a->command=0;background(a);publish(a);assert(du_get(&a->ui,JOBS)->count==1 && !strcmp(a->job_items[0].text[1],"UI Queue"));
+    int id=cp_submit_raw(tmp,1,"UI Queue","x",1,NULL,NULL);assert(id>0);a->command=0;background(a);publish(a);assert(du_get(&a->ui,JOBS)->count==1 && !strcmp(a->job_items[0].text[0],"UI Queue"));
+    assert(!strcmp(du_get(&a->ui,JOBS)->columns[5].title,"Submitted"));
+    assert(!strcmp(du_get(&a->ui,JOBS)->columns[6].title,"Port"));
+    assert(!strcmp(a->job_items[0].text[6],a->config.printers[a->selected].port));
     click(a,PAUSE);frame(a,"printers-queue");assert(cp_service_step(tmp)==0);struct cp_job j;assert(!cp_job_read(tmp,id,&j) && j.state==CP_PAUSED);
     click(a,RESUME);assert(cp_service_step(tmp)==0);assert(!cp_job_read(tmp,id,&j) && j.state==CP_QUEUED);
     click(a,CANCEL);assert(!a->error && cp_service_step(tmp)==1);
