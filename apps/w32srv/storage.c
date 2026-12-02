@@ -198,18 +198,21 @@ int wr_load_hive(struct wr_server *s,unsigned h)
 {
     {
         uint8_t *b[2]={NULL,NULL};size_t n[2]={0,0};uint64_t seq[2]={0,0};int status[2],ok[2]={0,0};
-        struct wr_server candidate[2];memset(candidate,0,sizeof(candidate));
+        /* upd13c: two whole servers (with fx-pointprint's connection table)
+         * exceed the SDK's 4096-byte frame limit on the stack: heap them. */
+        struct wr_server *candidate=calloc(2,sizeof(*candidate));
+        if(!candidate)return 0;
         for(unsigned i=0;i<2;i++) {
             char name[160];filename(s,name,sizeof(name),h,i);status[i]=s->io.read(s->io.opaque,name,&b[i],&n[i]);
-            if(status[i]<0){free(b[0]);free(b[1]);wr_destroy(&candidate[0]);wr_destroy(&candidate[1]);return 0;}
+            if(status[i]<0){free(b[0]);free(b[1]);wr_destroy(&candidate[0]);wr_destroy(&candidate[1]);free(candidate);return 0;}
             size_t record=status[i]>0 ? valid(b[i],n[i],h,&seq[i]) : 0;
             if(record)ok[i]=parse(&candidate[i],h,b[i]+HEADER,record-HEADER);
         }
         int chosen=ok[1]&&(!ok[0]||seq[1]>seq[0])?1:ok[0]?0:-1;
         if((status[0]>0&&!ok[0])||(status[1]>0&&!ok[1]))s->io.log(s->io.opaque,"[win32] registry invalid-slot fallback");
         if(chosen<0) {
-            if(status[0]||status[1]){free(b[0]);free(b[1]);wr_destroy(&candidate[0]);wr_destroy(&candidate[1]);return 0;}
-            s->roots[h]=wr_add_key(s,NULL,h?"HKU":"HKLM",h);if(!s->roots[h])return 0;
+            if(status[0]||status[1]){free(b[0]);free(b[1]);wr_destroy(&candidate[0]);wr_destroy(&candidate[1]);free(candidate);return 0;}
+            s->roots[h]=wr_add_key(s,NULL,h?"HKU":"HKLM",h);if(!s->roots[h]){free(candidate);return 0;}
         } else {
             struct wr_server *c=&candidate[chosen];s->roots[h]=c->roots[h];
             struct wr_key **tail=&s->keys;while(*tail)tail=&(*tail)->next;*tail=c->keys;c->keys=NULL;
@@ -217,7 +220,7 @@ int wr_load_hive(struct wr_server *s,unsigned h)
         }
         /* fx-w32fix round 2: the slot files that exist are rewritten in place */
         for(unsigned i=0;i<2;i++)s->hive[h].file_bytes[i]=status[i]>0 ? (n[i] ? n[i] : 1) : 0;
-        free(b[0]);free(b[1]);wr_destroy(&candidate[0]);wr_destroy(&candidate[1]);
+        free(b[0]);free(b[1]);wr_destroy(&candidate[0]);wr_destroy(&candidate[1]);free(candidate);
     }
     return 1;
 }
