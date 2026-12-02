@@ -1285,6 +1285,9 @@ static void mesa_submit3d(void)
                 writes3d,m.event_reads-before);
         } else {
             CHECK(e && test_engine.quarantined && !locks);
+            if (variant==2) CHECK(test_engine.reset3d_done && !test_engine.reset3d_error &&
+                !strcmp(test_engine.reset3d_step,"upstream_ge_cr66") &&
+                !(test_engine.reset_cr66_after&2u) && test_engine.cpu_safe);
             CHECK(variant==2 || gpu3d.lost); /* a proven reset may contain the 3D fault */
             unsigned emitted=writes3d;
             CHECK(savage3d_mesa_submit(&gpu3d,&c,words,ARRAY_SIZE(words))==-ENODEV && writes3d==emitted);

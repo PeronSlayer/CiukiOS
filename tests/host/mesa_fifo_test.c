@@ -27,6 +27,50 @@ static int async_delay(void *ctx,uint32_t us)
     if (release_fifo) m.fifo_used=0;
     return model_delay(ctx,us);
 }
+static void stale_events(void)
+{
+    const uint32_t command[]={0x9601001eu,0};
+    for (unsigned shadow=0;shadow<2;shadow++) for (unsigned wrap=0;wrap<2;wrap++) {
+        prepare(32); m.exact_clock=true; test_engine.render3d_qualified=true;
+        struct savage2d *s=&test_engine;
+        s->io.write32=mesa_write; s->io.delay_us=async_delay;
+        hold_events=true; tag_count=tag_next=0; advance_events=release_fifo=false;
+        uint16_t base=wrap ? 65534u : 0x573fu;
+        uint16_t stale=wrap ? 65500u : 0x570eu;
+        volatile uint32_t page[1024]={0};
+        m.reg[SAVAGE_EVENT_STATUS/4]=base;
+        unsigned done=0;
+        CHECK(!savage2d_drm_queue(s,command,2,&done,true));
+        CHECK(!savage2d_drm_queue(s,command,2,&done,false));
+        uint64_t deadline=s->drm_ring[s->drm_head].deadline;
+        s->shadow=page; s->shadow_on=shadow!=0;
+        m.reg[SAVAGE_EVENT_STATUS/4]=stale; page[1]=stale;
+        unsigned writes=emitted;
+        for (unsigned i=0;i<8;i++) CHECK(!savage2d_drm_poll(s));
+        CHECK(!s->quarantined && s->drm_count==2 && !s->drm_done &&
+            s->drm_observed==base && s->drm_stale_events==8 && emitted==writes &&
+            s->drm_ring[s->drm_head].deadline==deadline && !s->cpu_safe);
+        m.reg[SAVAGE_EVENT_STATUS/4]=tags[0]; page[1]=tags[0];
+        CHECK(!savage2d_drm_poll(s) && s->drm_done==1 && s->drm_count==1);
+        m.reg[SAVAGE_EVENT_STATUS/4]=stale; page[1]=stale;
+        CHECK(!savage2d_drm_poll(s) && s->drm_done==1 && s->drm_count==1);
+        m.reg[SAVAGE_EVENT_STATUS/4]=tags[1]; page[1]=tags[1];
+        CHECK(!savage2d_drm_finish(s) && s->drm_done==2 && s->cpu_safe);
+        s->shadow_on=false; s->shadow=NULL;
+        hold_events=false; finish();
+    }
+    /* A permanently old observation still expires the original bound. */
+    prepare(32); m.exact_clock=true; test_engine.render3d_qualified=true;
+    struct savage2d *s=&test_engine; s->io.write32=mesa_write; s->io.delay_us=async_delay;
+    hold_events=true; tag_count=tag_next=0;
+    m.reg[SAVAGE_EVENT_STATUS/4]=0x573fu; unsigned done=0;
+    CHECK(!savage2d_drm_queue(s,command,2,&done,true));
+    m.reg[SAVAGE_EVENT_STATUS/4]=0x570eu;
+    CHECK(savage2d_drm_wait(s,1)==-EIO && s->quarantined && !s->drm_done &&
+        !strcmp(s->reason,"event_timeout"));
+    hold_events=false; finish();
+    puts("fx-savagehang: older MMIO/shadow tags across ffff/1 never retire work or renew deadlines; later issued tags complete, persistent stale reads time out PASS");
+}
 static void async_fifo(void)
 {
     prepare(32);m.exact_clock=true;test_engine.render3d_qualified=true;
@@ -215,6 +259,7 @@ int main(void)
     before=emitted;
     CHECK(savage2d_drm_stream(s,words,n-3,&consumed)==-EINVAL && !consumed && emitted==before);
     finish();
+    stale_events();
     async_fifo();
     hang_notice();
     puts("Mesa owner FIFO: qualification gate, state/triangle/clear/private swap, event completion and invalid-tail no-write PASS");

@@ -226,6 +226,10 @@ class RenderTests(unittest.TestCase):
             obj=OUT/f'owner_mode_{i}.o'; bridge_objects.append(str(obj))
             subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror',
                 '-fsanitize='+sanitizer,'-fno-sanitize-recover=undefined','-ffunction-sections','-fdata-sections',
+                # ASan puts these globals in COMDAT groups. Localizing only
+                # their symbols after ld -r leaves colliding group signatures
+                # and the final link discards the bridge's private storage.
+                '-Dg_boot=owner_mode_g_boot','-Dg_current=owner_mode_g_current',
                 *(['-Du32_wire=owner_mode_unused_wire'] if source=='sdk/win32/user32/desktop.c' else []),
                 '-DW32_HOST_MODEL','-I',str(ROOT/'sdk/win32/include'),
                 '-I',str(ROOT/'src/kernel/include'),'-c',str(ROOT/source),'-o',str(obj)],check=True)

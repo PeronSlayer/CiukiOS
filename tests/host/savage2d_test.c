@@ -173,6 +173,7 @@ static struct vfs settings_vfs;
 static struct fat_volume settings_volume;
 static char disk_marker[64], cache_marker[64];
 static unsigned disk_size, cache_size, marker_commits;
+static unsigned activation_marker_commits=1;
 static bool marker_exists, table_open, marker_open, marker_error, clear_error;
 static unsigned marker_fault;
 static char last_marker_path[80];
@@ -333,7 +334,7 @@ static __attribute__((unused)) void marker_delay(void) { CHECK(!locks && !initia
 static __attribute__((unused)) void marker_before_register(void)
 {
     if (initializing)
-        CHECK(disk_size==14 && marker_commits==1 && !marker_open && !table_open && locks==(probing ? 1u : 0u));
+        CHECK(disk_size==14 && marker_commits==activation_marker_commits && !marker_open && !table_open && locks==(probing ? 1u : 0u));
 }
 static void execute_packet(struct model *p)
 {
@@ -783,6 +784,7 @@ static __attribute__((unused)) void boot_fixture_mode(bool retain_marker, unsign
     settings_volume=(struct fat_volume){.mounted=true};
     memset(&settings_vfs,0,sizeof(settings_vfs)); settings_vfs.volumes[2]=&settings_volume;
     marker_commits=marker_fault=0; marker_error=clear_error=false;
+    activation_marker_commits=1;
     if (!retain_marker) { disk_size=0; marker_exists=false; memset(disk_marker,0,sizeof(disk_marker)); }
     CHECK(!table_open && !marker_open);
     g_boot.display.tag=CBI_DISPLAY_TAG;

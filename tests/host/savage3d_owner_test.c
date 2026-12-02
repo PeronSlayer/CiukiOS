@@ -62,7 +62,7 @@ static bool mesa_client3,mesa_teardown3;
  * shadow attempt marker write (the trial's blocking point), the [3d] mesa
  * close records, and the end of the variant after the class case. */
 static void (*reentry85)(void);
-static unsigned reentries85,mesa_closes85;
+static unsigned reentries85,mesa_closes85,mesa_quarantine_closes3;
 static bool finished85;
 /* fx-q3exit round 2: a stop runs (the fbdev presenter held: no marker I/O),
  * the closer run at the stop's "[3d] mesa close" record, and the last
@@ -346,6 +346,7 @@ void klog(const char *fmt,...)
 {
     assert(!locked3); logs3++;
     char line[512]; va_list ap; va_start(ap,fmt); vsnprintf(line,sizeof(line),fmt,ap); va_end(ap);
+    if (strstr(line,"[3d] mesa close_quarantined ")) mesa_quarantine_closes3++;
     if (strstr(line,"[3d] display3d rewrite ")) snprintf(rewrite83,sizeof(rewrite83),"%s",line);
     if (strstr(line,"[3d] diagnostic ")) marker_diagnostics3++;
     if (strstr(line,"[3d] quarantined reason=engine_timeout") && strstr(line,"recovery=driver_reset hardware=0")) fault_messages3++;
@@ -387,6 +388,7 @@ void klog(const char *fmt,...)
         strstr(line,"[3d] stop_failed") || strstr(line,"[3d] release_failed") || strstr(line,"[3d] stop state=") ||
         strstr(line,"[3d] engine_hang ") || strstr(line,"[3d] stream ") || strstr(line,"[3d] engine_hang_cleanup ") ||
         strstr(line,"[3d] mesa open ") || strstr(line,"[3d] mesa close ") || strstr(line,"[3d] mesa close_refused ") ||
+        strstr(line,"[3d] mesa close_quarantined ") || strstr(line,"[3d] engine_hang_reset3d ") ||
         strstr(line,"[3d] mesa zero ") || strstr(line,"[3d] texture-wc ") || strstr(line,"[3d] mesa texture ") ||
         strstr(line,"[3d] mesa cost ") || strstr(line,"[3d] diagnostic ") || strstr(line,"[3d] mesa frame=") ||
         strstr(line,"[3d] mesa heaps ") || strstr(line,"[3d] mesa agp ") || strstr(line,"[agp] switch ") ||
@@ -1732,6 +1734,15 @@ static void lost86(struct render3d_service *client)
     held=0;
     for (unsigned i=0;i<claimed3;i++) if (claims3[i].state!=RS_RELEASED) { assert(claims3[i].state==RS_QUARANTINED); held++; }
     assert(held==2);
+    /* fx-savagehang: dead game/desktop files close once even when reset
+     * cannot prove full idle. CPU verifier/file freed; unsafe VRAM stays. */
+    unsigned closes=mesa_quarantine_closes3, entries=mesa_entries3;
+    drm_reap(client,lease_dead85);
+    assert(!client->drm && client->quarantined && !client->admission &&
+        mesa_quarantine_closes3==closes+1 && mesa_entries3==entries);
+    for (unsigned i=0;i<100;i++) drm_reap(client,lease_dead85);
+    assert(!drm_close_service(client) && mesa_quarantine_closes3==closes+1 &&
+        released3==released && offers3==offers && takeovers3==takeovers);
     /* CPU-safe with an event still pending is no idle proof either: the
      * lost stop refuses (as before) and releases nothing. */
     engine3.cpu_safe=true; engine3.event_pending=true; stop_record3[0]=0;
@@ -1752,11 +1763,10 @@ static void lost86(struct render3d_service *client)
      * of the lost device overlaps it any more. */
     for (unsigned i=0;i<claimed3;i++)
         assert(claims3[i].state==RS_RELEASED || claims3[i].end<=0xe0000000u || claims3[i].start>=0xe0000000u+1024u*768u*4u);
-    /* The service and its client stay retained (an unproven writer is never
-     * freed); the next stop has nothing left; 3D stays off for the boot. */
-    if (!client->quarantined || !client->drm || client->admission)
+    /* The lost service remains, its CPU-only client has closed. */
+    if (!client->quarantined || client->drm || client->admission)
         fprintf(stderr,"fx-q3exit lost: quarantined=%u drm=%p admission=%u\n",client->quarantined,(void *)client->drm,client->admission);
-    assert(client->quarantined && client->drm && !client->admission);
+    assert(client->quarantined && !client->drm && !client->admission);
     assert(!stop_presenter85() && strstr(lost_record3,"stop state=lost-retained ") && strstr(lost_record3,"claims=-1/-1"));
     assert(savage3d_owner_attach(client,&(struct render3d_host){.alloc=owner_alloc3,.free=owner_free3,.now_us=clock_engine3},fb3.generation));
     finished85=true;

@@ -1857,11 +1857,10 @@ static void qualification(void)
             marker_fresh || marker_retained ? "retained" : marker_unknown ? "unknown" : "clear",
             !engine->reset3d_done ? "none" : engine->reset3d_error ? "failed" : "ok");
     /* Review: the 3D reset's own record (under the klog line length). */
-    if (device->hang_gate && engine->reset3d_done)
-        klog("[3d] engine_hang_reset3d step=%s error=%d cr39=%02x cr3f=%02x cr6f=%02x bytes=%02x/%02x/%02x/%02x raw=%08x/%08x/%08x/%08x",
-            engine->reset3d_step ? engine->reset3d_step : "none",engine->reset3d_error,engine->reset3d_cr39,
-            engine->reset3d_cr3f,engine->reset3d_cr6f,engine->reset3d_bytes[0],engine->reset3d_bytes[1],
-            engine->reset3d_bytes[2],engine->reset3d_bytes[3],
+    if (device->hang_gate)
+        klog("[3d] engine_hang_reset3d step=%s error=%d cr66=%02x/%02x cpu_safe=%u event_pending=%u raw=%08x/%08x/%08x/%08x",
+            engine->reset3d_step ? engine->reset3d_step : "none",engine->reset3d_error,
+            engine->reset_cr66_before,engine->reset_cr66_after,engine->cpu_safe,engine->event_pending,
             engine->reset_raw[0],engine->reset_raw[1],engine->reset_raw[2],engine->reset_raw[3]);
     /* fx-t29 trial evidence: how the first multi-window, refused or hung
      * triangle stream of this attempt ended. words/total: submitted whole
@@ -2147,6 +2146,7 @@ struct savage_mesa_client {
     struct mesa_drm *drm;
     struct xddx_dri1 dri1;
     bool async_ready;
+    bool close_refused_logged;
     /* fx-q3mesa2 diagnostics (rate-limited records, no per-frame output). */
     uint64_t frames,control_errors,scanouts_at_open,idle_at_open,poll_at_open;
     /* fx-anim3d round 2: the device's texture upload counters at OPEN. */
@@ -3277,31 +3277,33 @@ static int mesa_close(void *ctx)
     if(!ctx) return 0;
     struct savage_mesa_client *m=ctx;
     if(m->service->busy || m->service->queued) return -EBUSY;
-    int e=savage3d_mesa_sync(m->device);
+    /* A lost file closes once, independently of GPU health. Its verifier
+     * and DRI1 screen are CPU objects, never command/DMA targets. The owner
+     * keeps the lost device's VRAM claims, and any bound AGP heap stays
+     * pinned; only its existing idle-proof teardown may return GPU memory.
+     * Do not retry sync/retire on a permanently lost device at every reap. */
+    int e=m->device->lost || m->device->engine->quarantined ? -EIO : savage3d_mesa_sync(m->device);
     if(!e) e=m->service->backend->idle(m->device);
     if(!e) e=savage3d_mesa_retire(m->device,&m->config);
     if(e) {
-        mesa_totals(m,"close_refused",e);
-        /* fx-agpport: the engine faulted with this client's AGP heap bound:
-         * no later client starts on AGP this boot. The heap stays bound
-         * until a later close proves the engine idle. */
-        if(m->agp_handle && (m->device->lost || m->device->engine->quarantined) && ciuki_agp_disable) {
-            ciuki_agp_disable("savage_fault");
-            /* fx-savageagp: the attempt marker stays: the next client or
-             * boot falls back to agp=0 (savage_agp_fallback). */
-            klog("[agp] fault reason=%s status=%08x frozen_stops=%llu marker=retained next=agp_off",
-                m->device->engine->reason ? m->device->engine->reason : "engine_fault",
-                m->device->engine->hang_status,(unsigned long long)m->device->engine->frozen_stops);
+        bool lost=m->device->lost || m->device->engine->quarantined;
+        if (e==-EBUSY || e==-EAGAIN || e==-EINTR) return e;
+        if (lost) {
+            /* Also closes admission when a 2D fault reached us before the
+             * service's next poll. unreserve then keeps the lost heap. */
+            if (!m->device->lost) m->service->backend->quarantine(m->device);
+            render3d_device_lost(m->service);
+            if (m->agp_handle && ciuki_agp_disable) ciuki_agp_disable("savage_fault");
+            klog("[3d] mesa close_quarantined frames=%llu error=%d cpu_safe=%u event_pending=%u agp_handle=%u markers=retained gpu_memory=retained",
+                m->frames,e,m->device->engine->cpu_safe,m->device->engine->event_pending,m->agp_handle);
+            /* dri_close is an infallible CPU-only verifier destructor. No
+             * AGP free or attempt END without the owner's idle proof. */
+            (void)xddx_dri1_close_screen(&m->dri1);
+            m->service->host.free(m->service->host.ctx,m);
+            return 0;
         }
-        /* fx-q3cpu round 6: the same for the shadow page: the attempt stays,
-         * so the next client or boot turns the page off (shadow=0). */
-        if(m->shadow_marker && (m->device->lost || m->device->engine->quarantined))
-            klog("[3d] shadow fault reason=%s shadow=%u marker=retained next=shadow_off",
-                m->device->engine->reason ? m->device->engine->reason : "engine_fault",m->device->engine->shadow_on ? 1u : 0u);
-        /* fx-savagefam: the family session's attempt stays as well. */
-        if(m->family_marker && (m->device->lost || m->device->engine->quarantined))
-            klog("[3d] family fault reason=%s marker=retained next=software",
-                m->device->engine->reason ? m->device->engine->reason : "engine_fault");
+        if (!m->close_refused_logged) mesa_totals(m,"close_refused",e);
+        m->close_refused_logged=true;
         return e;
     }
     mesa_totals(m,"close",0);
