@@ -71,7 +71,8 @@ enum {
 /* Request: index=action, key=handle (client) or console ID (desktop),
  * type/flags/access action arguments, data fixed records or UTF16 text.
  * Reply count=items, key=console ID; type=mode (GETMODE) or revision (ENUM),
- * disposition=inherited Ctrl+C ignore flag (ALLOC/ATTACH).
+ * disposition=inherited Ctrl+C ignore flag (ALLOC/ATTACH), first live
+ * represented PID (desktop-only ENUM; the window is hosted by the desktop).
  * Empty READ/EVENTS gives error 232; clients wait outside the RPC lock.
  * CONTROL type=private worker TID enrolls/rearms its W32SRV latch. Input
  * changes notify that worker, which signals the process's waiting readers.

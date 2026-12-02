@@ -21,6 +21,9 @@ static uint64_t du_now(void) { return now; }
 static unsigned elapsed_ms(uint64_t t) { return now - (unsigned)t; }
 static void sleep_ms(struct app *a, unsigned ms) { (void)a; now += ms; }
 static int game_window(struct app *a, struct opened *o) { (void)a; o->window=10; o->pid=41; return ended ? -ENOENT : 0; }
+static int game_titled(struct app *a,const char *prefix,struct opened *o) {
+    (void)a;assert(!strcmp(prefix,"Half-Life"));o->window=12;o->pid=41;return ended ? -ENOENT:0;
+}
 static int window_state(struct app *a, uint32_t id, struct winstate *s) { (void)a;(void)id; s->flags=focus ? DESK_AT_WINDOW_FOCUSED : 0;return 0; }
 static int family_has(struct app *a, uint32_t pid) { (void)a;return pid==41; }
 static int switch_to(struct app *a, uint32_t id) { (void)a;(void)id;return 0; }
@@ -33,10 +36,12 @@ static int send_chords(struct app *a, const char *chord, unsigned *sent)
 }
 static int game_keys_to(struct app *a, uint32_t id, const char *chord, unsigned *sent)
 {
-    assert(id==10);
-    if (!focus || (refuse==1 && !strcmp(chord,"1")) || (refuse==16 && !strcmp(chord,"16"))) return -EACCES;
+    /* The focused engine and the named launcher are different windows.
+     * Enter must address the launcher; Esc starts from the game. */
+    assert(id==(!strcmp(chord,"28") ? 12u:10u));
+    if (!focus || (refuse==1 && !strcmp(chord,"1")) || (refuse==16 && !strcmp(chord,"28"))) return -EACCES;
     int e=send_chords(a,chord,sent);
-    if (!strcmp(chord,"16")) { confirmation=1;if(mode==DIRECT)ended=1; }
+    if (!strcmp(chord,"28")) { confirmation=1;if(mode==DIRECT)ended=1; }
     return e;
 }
 static void take_snapshot(struct app *a) { (void)a; snapshots++; }
@@ -75,17 +80,17 @@ static int run(const char *recipe,unsigned scenario,unsigned refused,unsigned fo
 int main(void)
 {
     assert(!run("hlnew",CONFIRM,0,1));
-    assert(!strcmp(keys,"1 16") && snapshots==2 && enters==1 && !marked && !alt_at && !task_at && !dialog_calls);
+    assert(!strcmp(keys,"1 28") && snapshots==2 && enters==1 && !marked && !alt_at && !task_at && !dialog_calls);
     assert(strstr(check.figures,"quit_via=menu_quit"));
-    assert(!run("hl",CONFIRM,0,1) && !strcmp(keys,"16") && enters==1 && !marked);
+    assert(!run("hl",CONFIRM,0,1) && !strcmp(keys,"28") && enters==1 && !marked);
     assert(!run("hlnew",DIRECT,0,1) && !enters && !marked);
     assert(run("hlnew",ALT_EXIT,0,1)==-EAGAIN && marked==1 && ended && alt_at>=15000 && !task_at);
-    assert(!strcmp(keys,"1 16 56+62"));
+    assert(!strcmp(keys,"1 28 56+62"));
     assert(run("hl",TASK_EXIT,0,1)==-EAGAIN && marked==1 && task_at>=30000 && ended);
     assert(run("hlnew",DIALOG_EXIT,0,1)==-EAGAIN && marked==1 && ended);
     assert(strstr(check.figures,"menu_quit,alt_f4,end_task,dialog_end_task"));
     assert(run("hlnew",TASK_EXIT,16,1)==-EAGAIN && marked==1 && alt_at==1000 && ended);
-    assert(run("hlnew",TASK_EXIT,1,1)==-EAGAIN && marked==1 && !strstr(keys,"16") && ended);
+    assert(run("hlnew",TASK_EXIT,1,1)==-EAGAIN && marked==1 && !strstr(keys,"28") && ended);
     assert(run("hlnew",TASK_EXIT,0,0)==-EAGAIN && marked==1 && !keys[0] && ended);
     assert(run("hlnew",HANG,0,1)==-ETIMEDOUT && marked==1 && now==45000);
     /* Existing games still start with Alt+F4 and keep their 30-second budget. */

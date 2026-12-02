@@ -73,7 +73,9 @@ static unsigned mdi_ready,mdi_sameapp;
 static unsigned mdi_cycles,mdi_closed,mdi_child_menu,mdi_frame_menu;
 static intptr_t W32API mdi_child(HANDLE h,UINT m,WPARAM w,LPARAM l)
 {
-    if(m==0x112u && (w&0xfff0u)==0xf100u && l=='-') { mdi_child_menu++; runtime_log("child_menu",mdi_child_menu); }
+    /* Observe the menu that actually opened, independent of SC_KEYMENU's
+     * character parameter (Wine's DefMDIChildProc uses VK_SPACE). */
+    if(m==0x117u && ((uintptr_t)l>>16)) { mdi_child_menu++; runtime_log("child_menu",mdi_child_menu); }
     if(m==0x10u) { mdi_closed++; runtime_log("child_close",mdi_closed); }
     return DefMDIChildProcA(h,m,w,l);
 }
@@ -81,7 +83,7 @@ static intptr_t W32API runtime_window(HANDLE h,UINT m,WPARAM w,LPARAM l)
 {
     if(m==6 && (w&65535u) && mdi_ready && h==mdi_peer) {mdi_sameapp++;runtime_log("sameapp",mdi_sameapp);}
     if(h==mdi_peer) return DefWindowProcA(h,m,w,l);
-    if(m==0x112u && (w&0xfff0u)==0xf100u && (l==' ' || !l)) { mdi_frame_menu++; runtime_log("frame_menu",mdi_frame_menu); }
+    if(m==0x117u && ((uintptr_t)l>>16)) { mdi_frame_menu++; runtime_log("frame_menu",mdi_frame_menu); }
     if(m==0x113u) { runtime_timeout=1; PostQuitMessage(0); return 0; }
     if(m==0x10u) { PostQuitMessage(0); return 0; }
     return DefFrameProcA(h,mdi_client,m,w,l);

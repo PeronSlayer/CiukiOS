@@ -341,7 +341,7 @@ void desk_areatest_request(struct desktop *d, int i, const struct desk_packet *p
             if (ping == UINT32_MAX) ping = 0;
             /* fx-areafix2: then the unrelated windows covering it (count, topmost id and process). */
             uint32_t over_id, over_pid, over = covering(d, k, &over_id, &over_pid);
-            uint32_t v[15] = {w->internal ? d->self_pid : w->pid, first, idle, w->damages, flags,
+            uint32_t v[15] = {w->internal && !w->console_view ? d->self_pid : w->pid, first, idle, w->damages, flags,
                               (uint32_t)shot.x, (uint32_t)shot.y, (uint32_t)shot.w, (uint32_t)shot.h,
                               content, w->caret_damages, ping, over, over_id, over_pid};
             for (unsigned n = 0; n < 15; n++) desk_put32(payload + n * 4, v[n]);

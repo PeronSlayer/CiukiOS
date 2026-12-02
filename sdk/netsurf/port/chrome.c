@@ -80,6 +80,7 @@ static int download_confirm_on_worker(const char *path)
 #include "surface.h"
 void ciuki_font_prefetch(void); /* font.c (fx-15) */
 #include "profile.h"
+#include "profile_argument.h"
 #include "js_memory.h"
 #include "docmem_query.h"
 #include "content/handlers/html/html.h"
@@ -2887,9 +2888,14 @@ int ciuki_chrome_arguments(int *argc,char **argv)
             ciuki_browser_channel=n;consumed=true;
         }
         else if(!strcmp(a,"--test=browser")) { test_requested=true;consumed=true; }
+        /* The native printing witness needs a private writable browser
+         * profile too. Consume it before upstream getopt sees it. */
+        else if(!strncmp(a,"--ciuki-profile=",16)) {
+            if(ciuki_profile_argument(a,&profile_path)<0) {exit_reason="bad-arguments";return -1;}
+            profile_requested=true;consumed=true;
+        }
 #ifdef CIUKI_HOST
         else if(!strncmp(a,"--ciuki-resources=",18)) { ciuki_resource_path=a+18;consumed=true; }
-        else if(!strncmp(a,"--ciuki-profile=",16)) { profile_path=a+16;profile_requested=true;consumed=true; }
         else if(!strncmp(a,"--ciuki-capture=",16)) { ciuki_capture_path=a+16;consumed=true; }
         else if(!strncmp(a,"--ciuki-capture-wait=",21)) { ciuki_capture_wait_ms=atoi(a+21);consumed=true; }
         else if(!strncmp(a,"--ciuki-capture-scroll=",23)) { ciuki_capture_scroll=atoi(a+23);consumed=true; }
@@ -2910,7 +2916,7 @@ int ciuki_chrome_arguments(int *argc,char **argv)
         if(consumed) { memmove(argv+i,argv+i+1,(size_t)(*argc-i)*sizeof(*argv));(*argc)--; } else i++;
     }
 #ifndef CIUKI_HOST
-    select_user_paths(); /* sec-user-05 */
+    if(!profile_requested)select_user_paths(); /* sec-user-05; explicit private profile wins */
 #endif
     /* Before netsurf_init registers the fetchers, which create the network
      * with the trust anchors the profile selects. */

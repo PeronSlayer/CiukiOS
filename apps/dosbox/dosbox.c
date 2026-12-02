@@ -689,6 +689,7 @@ static int drive_check(void)
             de ? "failed" : "ok",r.disk_sectors,r.runs,r.header_lba,(unsigned long long)(t1-t0),de);
     return de ? 1 : 0;
 }
+#include "pif_launch.h"
 int main(int argc, char **argv)
 {
     uint64_t entry_ms = now_ms();
@@ -758,7 +759,9 @@ int main(int argc, char **argv)
      * and PIF options belong to it. */
     if(waited_mode && (!startup.executable || properties_requested || settings_path || settings_command || dos_mode_session ||
                        physical_executable || physical_directory))return 2;
-    if((startup.shell || launch_pif || ask_pif) && !waited_mode)return 2;
+    /* The properties-only witness imports its authored PIF without starting
+     * a DOS program. Other PIF launches still require the waited-exec path. */
+    if(dosbox_pif_requires_waited(startup.shell,launch_pif!=NULL,ask_pif,areatest_mode,properties_requested) && !waited_mode)return 2;
     if(ask_pif && (pipe_mode || startup.shell))return 2;
     if(launch_pif && launch_pif[0]!='/')return 2;
     startup.pipe=pipe_mode;

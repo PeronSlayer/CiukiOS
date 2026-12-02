@@ -32,6 +32,17 @@ class ProfileLayoutTests(unittest.TestCase):
         self.assertIn("nl_name_profile_suffix(16,native)", body)
         self.assertIn("nl_name_profile_suffix(19,native)", body)
 
+    def test_native_private_profile_option(self):
+        # Preprocess the actual argument loop without CIUKI_HOST: the old
+        # host-only option reached upstream getopt in the installed browser.
+        text = (ROOT / "sdk/netsurf/port/chrome.c").read_text()
+        body = text[text.index("    for(int i=1;i<*argc;)"):]
+        body = body[:body.index("    /* Before netsurf_init")]
+        native = subprocess.run(["clang", "-E", "-P", "-x", "c", "-"], input=body,
+                                text=True, capture_output=True, check=True).stdout
+        self.assertIn("ciuki_profile_argument(a,&profile_path)", native)
+        self.assertIn("if(!profile_requested)select_user_paths()", native)
+
 
 if __name__ == "__main__":
     unittest.main()

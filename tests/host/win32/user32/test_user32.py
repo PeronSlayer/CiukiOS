@@ -22,6 +22,18 @@ def build_fixture(out, gl=False, extra_sources=(), extra_includes=(), extra_libr
         vectors.append('static const unsigned vk_'+key+'[]={'+','.join(map(str,session['virtual_keys'][key]))+'};')
     (out/'session.h').write_text('\n'.join(vectors)+'\n')
     user32.icon_header(out)
+    # Exact XF-1 file bytes and sampled pixels; their independent Pillow
+    # oracle is in test_rtfm_fixtures. Exercise LoadImage through real GDI too.
+    from scripts.win32.rtfm_fixture import bitmaps
+    samples=[]
+    for i,(_,data,w,h,pixels) in enumerate(bitmaps()):
+        samples.append('static const unsigned char st_bmp_%d[]={%s};' % (i,','.join(map(str,data))))
+        samples.append('static const struct st_pixel st_pix_%d[]={%s};' % (i,','.join(
+            '{%d,%d,0x%06xu}' % (x,y,(rgb[0]<<16)|(rgb[1]<<8)|rgb[2]) for x,y,rgb in pixels)))
+    samples.append('static const struct st_bitmap st_bitmaps[]={'+','.join(
+        '{st_bmp_%d,sizeof(st_bmp_%d),%d,%d,st_pix_%d,sizeof(st_pix_%d)/sizeof(*st_pix_%d)}' % (i,i,w,h,i,i,i)
+        for i,(_,data,w,h,pixels) in enumerate(bitmaps()))+'};')
+    (out/'stwin32-bitmaps.h').write_text('\n'.join(samples)+'\n')
     flags=['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror','-fno-pie',
         '-ffunction-sections','-fdata-sections','-fsanitize=address,undefined','-fno-sanitize-recover=all',
         # GetProcAddress binding calls exports through the importer's own

@@ -30,7 +30,7 @@ struct sysinfo_app {
     struct du_ui *ui;
     struct sysinfo_host host;
     struct ciuki_devices_info *devices;       /* caller-owned, heap (45 KiB) */
-    struct si_tree *tree;                     /* caller-owned, heap (30 KiB) */
+    struct si_tree *tree;                     /* caller-owned, heap; bounded by the inventory */
     struct si_input input;
     int selected;                             /* node shown in the list */
     uint32_t open_hash[SI_NODES]; unsigned open_count;   /* expanded categories, by label path */

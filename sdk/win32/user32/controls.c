@@ -1421,10 +1421,8 @@ static LRESULT edit_message(HWND h, UINT m, WPARAM wp, LPARAM lp,
   }
   case WM_CHAR: {
     BOOL ctrl = GetKeyState(VK_CONTROL) < 0;
-    if (ctrl && wp == 1) { /* Ctrl+A: selection is also allowed in read-only edits. */
-      set_selection(h, 0, len);
-      return 0;
-    }
+    /* Classic EDIT ignores SOH (Ctrl+A), as Wine EDIT_WM_Char does.
+     * Select All is EM_SETSEL, not a built-in Ctrl+A accelerator. */
     if (ctrl && (wp == 3 || wp == 24 || wp == 22 || wp == 26)) {
       SendMessageA(h, wp == 3 ? 0x301 : wp == 24 ? 0x300 : wp == 22 ? 0x302
                                                                     : EM_UNDO,

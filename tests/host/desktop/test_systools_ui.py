@@ -32,7 +32,8 @@ RENDERS = {
     "resmeter-critical.xrgb": "bad77672988ad77463282ff9aaad5cd3c987dab69b5606eb1a4ce21e30db1132",
     "resmeter-ok.xrgb": "afab56d2bffce0aa510e2601fb0e23416abf1e7a02d875efae86533374abb730",
     "resmeter-unknown.xrgb": "42c91e7fff065eec5ef6fc20f887a21aced56a034f309f90eb8c8774a10fa48d",
-    "sysinfo-conflicts.xrgb": "abccf2ace8e690d88a66a430082508246b7f28f3ef9d1ce956c3b50b9f70f722",
+    # fx-stwin32: visually reviewed, one row per shared-IRQ participant.
+    "sysinfo-conflicts.xrgb": "c18551d0dd82c3c5da5262d3aeb16600cb4109808d5823cb6c4a4401f3e17530",
     "sysinfo-launch-error.xrgb": "c540c94476b9dcb15806ae9c50ac1a00fc1c3f7a1b1ad7b7513f8ca0642409e6",
     "sysinfo-summary.xrgb": "9c7a00288189c3194d3c571c7ce54ec9ee97d314ac05e8ac9728431a032167cc",
     "sysmon-add.xrgb": "921a21d0c5df9a424b7e27bcc930186aa7dafc8d496693be94f353e54b272206",

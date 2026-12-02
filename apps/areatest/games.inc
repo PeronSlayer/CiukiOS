@@ -220,7 +220,8 @@ static int game_titled(struct app *a, const char *prefix, struct opened *o)
     size_t k = strlen(prefix);
     for (unsigned i = 0; i < a->list_count; i++) {
         const struct win *r = &a->rows[i];
-        if (family_has(a, r->pid) && !strncasecmp(r->title, prefix, k)) { o->window = r->id; o->pid = r->pid; return 0; }
+        if (family_has(a, r->pid) && !(r->flags & (DESK_WINDOW_HIDDEN|DESK_WINDOW_MINIMIZED)) &&
+            !strncasecmp(r->title, prefix, k)) { o->window = r->id; o->pid = r->pid; return 0; }
     }
     return -ENOENT;
 }
