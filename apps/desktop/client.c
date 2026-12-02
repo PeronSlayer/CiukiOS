@@ -3336,7 +3336,10 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
         }
         memcpy(c->folder_pending+p.index,p.argument,bytes+1); c->folder_bytes+=bytes;
         if (c->folder_bytes!=p.count) break;
-        char canonical[FM_PATH];
+        /* upd13c: static, as desk_receive runs only on the desktop thread and the
+         * launcher copies its arguments: two FM_PATH buffers on the stack took the
+         * frame over the SDK's 4096-byte limit (fx-u13integ). */
+        static char canonical[FM_PATH];
         int valid=!p.count || (c->folder_pending[0]=='/' &&
             desk_utf8_valid((const uint8_t *)c->folder_pending,p.count) &&
             !fm_posix_path(canonical,c->folder_pending) && !strcmp(canonical,c->folder_pending) &&
@@ -3360,7 +3363,7 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
         /* fx-filesresident: a window the area self-test watches opens its folders in a process of their own (the
          * self-test adopts and observes that process, ui_adopt); every other folder window goes to the resident Files. */
         d->launch_files_private=scoped;
-        char selection[FM_PATH+9];
+        static char selection[FM_PATH+9];
         if (selecting) snprintf(selection,sizeof(selection),"--select=%s",c->folder_pending);
         int result=!valid ? -EINVAL : d->power.state ? -EBUSY : selecting ?
             desk_task_launch_args(d,"files",(const char *const[]){selection},1) : scoped && scratch_child ?
