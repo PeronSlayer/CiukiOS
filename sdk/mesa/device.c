@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sched.h>
+#include <time.h>
 #ifndef CIUKI_MESA_PE
 #include <sys/mman.h>
 #endif
@@ -304,6 +305,17 @@ struct cm_device *cm_device_open(cm_exchange call,void *opaque,const struct ciuk
 struct cm_device *cm_device_probe(cm_exchange call,void *opaque,const struct ciuki_w32_render3d_args *r) { return device_open(call,opaque,r,1,0); }
 struct cm_device *cm_device_open_lazy(cm_exchange call,void *opaque,const struct ciuki_w32_render3d_args *r) { return device_open(call,opaque,r,0,1); }
 const struct ciuki_drm_info *cm_device_info(const struct cm_device *d) { return d ? &d->info : NULL; }
+/* upd13c: the native POSIX subset has no sched_yield (the PE runtime maps it
+ * to Sleep(0), pe_runtime.c); natively a 1 ms nanosleep lets the presenter
+ * transition finish before CLOSE is retried. */
+static void device_close_yield(void) {
+#ifdef _MSVCR_VER
+    (void)sched_yield();
+#else
+    struct timespec pause={0,1000000};
+    (void)nanosleep(&pause,NULL);
+#endif
+}
 void cm_device_close(struct cm_device *d) {
     if(!d) return;
     struct ciuki_w32_render3d_args a={.kind=CIUKI_DRM_CLOSE};
@@ -316,7 +328,7 @@ void cm_device_close(struct cm_device *d) {
         int e;
         do {
             e=exchange(d,&a,NULL);
-            if(e==-11 || e==-16) (void)sched_yield();
+            if(e==-11 || e==-16) device_close_yield();
         } while(e==-11 || e==-16);
     }
     free(d->touched[0]); free(d->touched[1]);
