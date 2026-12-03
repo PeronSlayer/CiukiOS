@@ -662,9 +662,9 @@ class UiSessions(unittest.TestCase):
         # fx-inuse: the done record ends with the job's errno (error=0 when clean);
         # "errors=0" stays a prefix the area predicates match.
         self.assertIn('"[files] job=%s done ms=%u bytes=%llu rate_kbs=%u errors=%u error=%d"', transfer)
-        # The foreground-lock lane adds the monotonic event time while
-        # retaining every field used by the AreaTest window predicates.
-        self.assertIn('"[desktop] window pid=%u window=%u owner=%u modal=%u state=%s title=%s now_ms=%llu"',
+        # upd13d: the record keeps its upd13c form (anchored predicates in the
+        # acceptance suites and the trial self-test end at title=).
+        self.assertIn('"[desktop] window pid=%u window=%u owner=%u modal=%u state=%s title=%s"',
                       (ROOT / "apps/desktop/input.c").read_text())
 
 

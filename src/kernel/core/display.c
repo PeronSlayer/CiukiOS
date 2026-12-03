@@ -457,8 +457,7 @@ static const struct ciuki_boot_display_mode *listed(uint16_t id)
 static void log_mode(uint16_t mode, int result)
 {
     const struct fb_device *f = fbdev_get();
-    klog("[display] mode=%u %ux%ux%u pitch=%u result=%d now_ms=%llu", mode, f->width, f->height, f->bpp, f->pitch, result,
-         (unsigned long long)g_ticks);
+    klog("[display] mode=%u %ux%ux%u pitch=%u result=%d", mode, f->width, f->height, f->bpp, f->pitch, result);
 }
 
 static int refuse(uint16_t mode, int e) { log_mode(mode, e); return e; }

@@ -10,8 +10,8 @@ static void display_record(const char *phase, HWND hwnd, DWORD width, DWORD heig
   extern int wsprintfA(char *, const char *, ...);
   DWORD saved=GetLastError();
   char line[240];
-  wsprintfA(line,"[user32] display phase=%s hwnd=%u size=%ux%ux%u result=%d error=%u foreground=%u now_ms=%u",
-      phase,U32_PTR(hwnd),width,height,bpp,result,error,U32_PTR(GetForegroundWindow()),u32_ticks());
+  wsprintfA(line,"[user32] display phase=%s hwnd=%u size=%ux%ux%u result=%d error=%u foreground=%u",
+      phase,U32_PTR(hwnd),width,height,bpp,result,error,U32_PTR(GetForegroundWindow()));
 #ifdef W32_HOST_MODEL
   const struct w32_services *s=w32_get_services ? w32_get_services() : 0;
   if (s && s->diagnostic) s->diagnostic(s->opaque,"info","user32.dll",line);

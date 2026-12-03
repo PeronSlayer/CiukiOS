@@ -202,9 +202,9 @@ static void focus_record(const struct desktop *d, int i)
     char line[160], app[25];
     const struct desk_client *c = i >= 0 && i < DESK_CLIENTS ? &d->clients[i] : NULL;
     desk_diag_token(app, sizeof(app), c ? (c->application[0] ? c->application : c->title) : "desktop");
-    int n = snprintf(line, sizeof(line), "[desktop] focus pid=%u window=%u titled=%u internal=%d app=%s now_ms=%llu",
+    int n = snprintf(line, sizeof(line), "[desktop] focus pid=%u window=%u titled=%u internal=%d app=%s",
                      c ? (unsigned)c->pid : 0u, c ? (unsigned)c->window_id : 0u, c && c->title[0] ? 1u : 0u,
-                     c ? c->internal : -1, app,(unsigned long long)(d->now_ns/1000000));
+                     c ? c->internal : -1, app);
     if (n > 0 && (size_t)n < sizeof(line)) desk_diag_record(line, n);
 }
 /* fx-acc1: a program window's title and visibility, once per change, also
@@ -231,9 +231,9 @@ void desk_window_record(const struct desktop *d, int i, const char *state)
     if (desk_noactivate(c)) return;   /* fx-owned-dialogs-2: native menus, lists and tips, likewise */
     char line[200], title[48];
     desk_diag_token(title, sizeof(title), c->title);
-    int n = snprintf(line, sizeof(line), "[desktop] window pid=%u window=%u owner=%u modal=%u state=%s title=%s now_ms=%llu",
+    int n = snprintf(line, sizeof(line), "[desktop] window pid=%u window=%u owner=%u modal=%u state=%s title=%s",
                      (unsigned)c->pid, (unsigned)c->window_id, (unsigned)c->owner_id,
-                     (c->v3_style & DESK_V3_MODAL) ? 1u : 0u, state, title,(unsigned long long)(d->now_ns/1000000));
+                     (c->v3_style & DESK_V3_MODAL) ? 1u : 0u, state, title);
     if (n > 0 && (size_t)n < sizeof(line)) desk_diag_record(line, n);
 }
 extern void desk_shell_edit_blur(struct desktop *) __attribute__((weak));

@@ -1824,8 +1824,8 @@ BOOL u32_show_window(HWND h, int cmd, BOOL startup) {
      * to the window manager. No per-frame or child-control traffic. */
     extern int wsprintfA(char *,const char *,...);
     char line[160];
-    wsprintfA(line,"[user32] show hwnd=%u requested=%d effective=%d old=%u now_ms=%u",
-              U32_PTR(h),requested_cmd,cmd,old,u32_ticks());
+    wsprintfA(line,"[user32] show hwnd=%u requested=%d effective=%d old=%u",
+              U32_PTR(h),requested_cmd,cmd,old);
     u32_debug_line(line);
   }
   DWORD style = w->style;
