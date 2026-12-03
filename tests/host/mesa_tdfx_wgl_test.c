@@ -86,6 +86,26 @@ static int owner_memory(void *ctx, uint32_t at, void *data, uint32_t bytes, int 
     return 0;
 }
 static void owner_lost(void *ctx) { (void)ctx; assert(!"owner lost"); }
+#ifdef TDFX_MESA_SLI
+/* Independent per-die fixture beneath the actual WGL/DRM front end. */
+static struct chip *chip;
+static uint64_t moved_back, moved_front, moved_depth;
+static uint32_t plane_back, plane_depth, plane_front, plane_front_end;
+#define owner model.owner
+#define submits model.submits
+#define heap_end (model.service->heap_end)
+#include "tdfx_sli_fixture.h"
+#undef heap_end
+#undef submits
+#undef owner
+static int sli_wgl_submit(void *ctx, const struct tdfx_mesa_config *k,
+                          const uint32_t *const words[4], const uint32_t count[4])
+{
+    int e = sli_group_fixture(ctx, k, words, count);
+    model.gpu.triangles = (unsigned)model.chip->triangles;
+    return e;
+}
+#endif
 struct tdfx_mesa_owner *tdfx3d_mesa_owner(void *device) { return device == &model.owner ? &model.owner : NULL; }
 static bool qualified(void *ctx, uint32_t generation) { (void)ctx; return model.qualified && generation == model.generation; }
 int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a, void *data)
@@ -93,6 +113,8 @@ int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a, void *data)
     open_sequence_note(a); /* fx-i740 round 6 */
     struct fb_device fb = {.width = 640, .height = 480, .bpp = display_bpp, .pitch = 640 * (display_bpp / 8),
                            .generation = model.generation};
+    fb.size = fb.pitch * fb.height;
+    fb.mapped = model.chip->vram;
     int window_result; /* fx-d3dsav round 5; fx-gpuhist round 24: the window drawable's side */
     if (window_model_request(a, &fb, &window_result)) return window_result;
     int lease = (a->token == model.token && a->generation == model.generation) || window_model_lease(a);
@@ -144,6 +166,11 @@ static void chip_session(uint16_t device, unsigned bits, const char *name)
     *model.service = (struct render3d_service){.host = {.alloc = allocate, .free = deallocate},
         .backend = &model.backend, .device = &model.owner, .generation = 12, .heap_first = heap_first,
         .heap_end = tdfx_mesa_napalm(device) ? 0x2000000u : 0x1000000u, .admission = true};
+#ifdef TDFX_MESA_SLI
+    chip = model.chip;
+    sli_start_fixture();
+    model.owner.sli_submit = sli_wgl_submit;
+#endif
     static uint32_t pixels[640 * 480];
     struct w32_dib dib = test_dib(pixels, 640, 480, 32, 0, 1);
     model.dc = w32_gdi_surface_dc(&dib, (POINT){0}, 0, 0);
@@ -164,7 +191,12 @@ static void chip_session(uint16_t device, unsigned bits, const char *name)
     for (uint32_t y = 0; y < 480; y++)
         for (uint32_t x = 0; x < 640; x++) {
             uint32_t v = (x * 7u + y * 13u + 1u) | 0x01000100u;
+#ifdef TDFX_MESA_SLI
+            memcpy(sli_dies[y % model.owner.chips]->vram +
+                tdfx_tile_address(layout.back, layout.tile_stride, x * cpp, y / model.owner.chips), &v, cpp);
+#else
             memcpy(model.chip->vram + tdfx_tile_address(layout.back, layout.tile_stride, x * cpp, y), &v, cpp);
+#endif
         }
     model.owner.scanout_pitch = 1024u * cpp;
     uint64_t blits = model.chip->blits;
@@ -173,23 +205,36 @@ static void chip_session(uint16_t device, unsigned bits, const char *name)
         for (uint32_t x = 0; x < 1024; x++) {
             int boxed = (x >= 100 && x < 420 && y >= 50 && y < 530) || (x >= 420 && x < 740 && y >= 50 && y < 290);
             uint32_t v = 0, want = boxed ? ((x - 100u) * 7u + (y - 50u) * 13u + 1u) | 0x01000100u : 0;
+#ifdef TDFX_MESA_SLI
+            /* This fixture executes fastfill: the real glClear replaces
+             * the preloaded pattern with blue on every contributing die. */
+            want = boxed ? (cpp == 2 ? 31u : 0xff0000ffu) : 0;
+#endif
             memcpy(&v, model.chip->vram + y * 1024u * cpp + x * cpp, cpp);
             if (cpp == 2) want &= 0xffffu;
+            if (v != want) fprintf(stderr, "window mismatch x=%u y=%u got=%#x want=%#x\n", x, y, v, want);
             assert(v == want);
         }
     /* Two client swaps (one blit each) and two PRESENT_WINDOW of two boxes each. */
-    assert(model.chip->blits == blits + 6 && model.opens == 1 && model.closes == 1 && !model.presents &&
+    /* SLI's cross-die swap and resolved present are CPU copies. */
+    assert(model.chip->blits == blits + (model.owner.chips > 1 ? 0 : 6) && model.opens == 1 && model.closes == 1 && !model.presents &&
            !model.gpu.rejected && model.gpu.triangles == 2);
-    printf("%s: window frames on the desktop: the client's swap and the kernel's per-box blits put the back buffer's "
-           "pattern in the 2 visible boxes, every other pixel of the 1024x768 desktop untouched PASS\n", name);
+    printf("%s: window frames on the desktop: swap and family present put the back buffer in the 2 visible boxes, "
+           "every other pixel of the 1024x768 desktop untouched PASS\n", name);
     model.owner.scanout_pitch = 640u * cpp;
     model.opens = model.closes = 0; model.chip->triangles = 0; model.gpu.triangles = 0;
+#ifdef TDFX_MESA_SLI
+    for (unsigned die = 1; die < model.owner.chips; die++) sli_dies[die]->triangles = 0;
+#endif
     memset(model.chip->vram, 0, 1024u * 768u * cpp);
     HGLRC rc = wglCreateContext(model.dc);
     assert(rc && wglMakeCurrent(model.dc, rc));
     open_sequence_first(name, bits == 16 ? "QQQOCO" : "QQOCO"); /* fx-gpumerge round 4: window16 QUERY on 16 bpp, window context OPEN/CLOSE */ /* fx-i740 round 6 */
     assert(gl_current()->mesa_private && model.opens == 1);
     printf("%s WGL: vendor=%s renderer=%s\n", name, w32_glGetString(GL_VENDOR), w32_glGetString(GL_RENDERER));
+#ifdef TDFX_MESA_SLI
+    assert(strstr((const char *)w32_glGetString(GL_RENDERER), "Voodoo5"));
+#endif
     GLint stencil = -1;
     w32_glGetIntegerv(GL_STENCIL_BITS, &stencil);
     assert(stencil == (bits == 32 ? 8 : 0));
@@ -258,6 +303,9 @@ static void chip_session(uint16_t device, unsigned bits, const char *name)
     assert(wglMakeCurrent(0, 0) && wglDeleteContext(rc));
     assert(DeleteDC(model.dc));
     test_reset();
+#ifdef TDFX_MESA_SLI
+    sli_check_fixture(&layout);
+#endif
     free(model.service);
     chip_free(model.chip);
     printf("PASS %s: WGL -> Mesa tdfx + Glide3x h5 -> tdfx DRM verifier/transport: 10 GPU frames, resident "
@@ -267,14 +315,24 @@ int main(void)
 {
     setbuf(stdout, NULL);
     static const struct { uint16_t device; unsigned bits; const char *name; } chips[] = {
+#ifdef TDFX_MESA_SLI
+        {9, 16, "Voodoo5 SLI 16"}, {9, 32, "Voodoo5 SLI 32"}};
+#else
         {5, 16, "Voodoo3"}, {9, 32, "VSA-100"}, {3, 16, "Banshee"}, {7, 32, "VSA-100 0007"},
         {4, 16, "Velocity 0004"}};  /* fx-tdfxold: Glide SST_DEVICE_ID_H4, two TMUs */
+#endif
     for (unsigned i = 0; i < sizeof(chips) / sizeof(*chips); i++) {
+#ifdef TDFX_MESA_SLI
+      for (sli_test_chips = 2; sli_test_chips <= 4; sli_test_chips += 2) {
+#endif
         int child = fork();
         assert(child >= 0);
         if (!child) { chip_session(chips[i].device, chips[i].bits, chips[i].name); exit(0); }
         int status = 0;
         assert(waitpid(child, &status, 0) == child && status == 0); /* exited with 0 */
+#ifdef TDFX_MESA_SLI
+      }
+#endif
     }
     return 0;
 }

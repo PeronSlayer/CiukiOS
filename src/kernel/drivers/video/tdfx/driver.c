@@ -15,7 +15,8 @@
  * FIFO through engine.fifo_release/fifo_reclaim.
  * fx-tdfxops: the board binding reserves and relocates slave decodes through
  * Glide's original mapSlavePhysical, with assignment rollback on stop.
- * Multi-chip rendering/presentation is still an incomplete integration. */
+ * Mesa's virtual DRI screen submits to independently owned dies and resolves
+ * their split scanlines without changing the desktop's mode. */
 #include "../pixel_diagnostic.h"
 #include "../accel_recovery.h"
 #include <ciuki/kernel.h>
@@ -43,7 +44,8 @@ static const struct render3d_family render_family = {
     .backend=tdfx3d_backend
 };
 
-enum { C_REGS, C_IO, C_COLOUR, C_MONO, C_TOP, C_VGA, C_SLAVE1, C_SLAVE2, C_SLAVE3, C_SLAVE_FB, NCLAIMS };
+enum { C_REGS, C_IO, C_COLOUR, C_MONO, C_TOP, C_VGA, C_SLAVE1, C_SLAVE2, C_SLAVE3,
+       C_SLAVE_FB, C_SLAVE_FB2, C_SLAVE_FB3, NCLAIMS };
 #define IO_BYTES 256u
 #define VGA_BYTES 0x10000u
 #define TDFXIOMAPSIZE 0x2000000u /* tdfxdefs.h: the register mapping TDFXMapMem asks for */
@@ -54,14 +56,17 @@ static struct xddx_pci xpci;
 static struct tdfx_layout layout;
 static const struct pci_func *adopted;
 static uint32_t vram;
-static int claims[NCLAIMS] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
+static int claims[NCLAIMS] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
 static gen_t generations[NCLAIMS];
 static void *windows[NCLAIMS];          /* reserved once: stable addresses */
 static volatile uint8_t *mapped[NCLAIMS];
-static const uint32_t window_bytes[NCLAIMS] = {TDFX_MMIO_BYTES, 0, 0, 0, TDFX_PORT_TOP_BYTES, VGA_BYTES,
-    TDFX_MMIO_BYTES + 4096u, TDFX_MMIO_BYTES + 4096u, TDFX_MMIO_BYTES + 4096u, 0};
+static uint32_t window_bytes[NCLAIMS] = {TDFX_MMIO_BYTES, 0, 0, 0, TDFX_PORT_TOP_BYTES, VGA_BYTES,
+    TDFX_MMIO_BYTES + 4096u, TDFX_MMIO_BYTES + 4096u, TDFX_MMIO_BYTES + 4096u,
+    32u << 20, 32u << 20, 32u << 20};
 static int board_release(void);
 static int board_idle(struct tdfx_engine *);
+static int board_sli_begin(struct tdfx_engine *);
+static int board_sli_end(struct tdfx_engine *);
 static bool acquired, vga_window, authorized, blocked;
 static struct vfs *render_vfs;
 static struct vfs_table *marker_table; /* lowmem2: NORMAL pages while open (vfs_table_pages.h) */
@@ -455,9 +460,11 @@ static bool topology(const struct pci_func *p, struct topology *t)
 /* Upstream mapSlavePhysical's resource transaction. Slaves share one BAR1
  * decode and the master's I/O block, but each has its own BAR0. No second
  * display owner or client is allowed to perform these configuration writes. */
-static const unsigned board_config[] = {4, 0x10, 0x14, 0x18, 0x40, 0x48};
+static const unsigned board_config[] = {4, 0x10, 0x14, 0x18, 0x40, 0x48,
+    0x80, 0x84, 0x88, 0x8c, 0x90, 0x94, 0xac};
 static struct {
-    uint32_t saved[4][6];
+    uint32_t saved[4][ARRAY_SIZE(board_config)];
+    struct tdfx_napalm_state state;
     unsigned chips;
     bool active, reserved, dirty;
 } board_binding;
@@ -497,7 +504,12 @@ static int board_read(void *ctx, unsigned chip, unsigned offset, uint32_t *out)
         if (!p) return -EIO;
         *out = *(volatile uint32_t *)(p + offset);
     }
-    return *out == UINT32_MAX ? -EIO : 0;
+    if (*out != UINT32_MAX) return 0;
+    if (offset == 0x200214u) {
+        uint32_t status = chip ? *(volatile uint32_t *)mapped[C_SLAVE1+chip-1] : mmio_read(0, 32);
+        if (status != UINT32_MAX) return 0; /* SST_CHIP_MASK_ALL_CHIPS */
+    }
+    return -EIO;
 }
 static int board_write(void *ctx, unsigned chip, unsigned offset, uint32_t value)
 {
@@ -536,7 +548,15 @@ static int board_reserve(void *ctx, unsigned chips, uint32_t regs, uint32_t fb, 
     uint32_t bytes = slave_fb - fb;
     if (!acquired || chips != board_binding.chips || regs != xpci.bar0 || fb != xpci.bar[1] ||
         io_base != xpci.bar[2] || !bytes || slave_fb <= fb || !extent(slave_fb, bytes)) return -EACCES;
-    int e = claim(C_SLAVE_FB, RES_MMIO, slave_fb, bytes);
+    if (bytes < vram || vram > (32u << 20)) return -EACCES;
+    int e = 0;
+    for (unsigned i = 1; !e && i < chips; i++) {
+        uint64_t base = (uint64_t)slave_fb + (uint64_t)(i-1)*bytes;
+        if (base > UINT32_MAX || !extent((uint32_t)base, bytes)) return -EACCES;
+        e = claim(C_SLAVE_FB + i-1, RES_MMIO, (uint32_t)base, bytes);
+        window_bytes[C_SLAVE_FB + i-1] = vram;
+        if (!e) e = window(C_SLAVE_FB + i-1, (uint32_t)base);
+    }
     for (unsigned i = 1; !e && i < chips; i++) {
         uint64_t base = (uint64_t)regs + (uint64_t)i * TDFXIOMAPSIZE;
         unsigned slot = C_SLAVE1 + i-1;
@@ -570,7 +590,42 @@ static int board_acquire(void)
         }
     }
     board_binding.active = true;
-    return tdfx_port_napalm_map(&board_io, board.dies);
+    int e = tdfx_port_napalm_map(&board_io, board.dies);
+    /* Glide's bare-Linux map gives all slaves one CPU aperture. The
+     * kernel owns independent rings, so give each slave a disjoint decode
+     * reserved above, before any command or CPU access. */
+    uint32_t slave = 0, stride = 0;
+    if (!e) {
+        const struct resource *r = registry_get((unsigned)claims[C_SLAVE_FB]);
+        slave = (uint32_t)r->start; stride = (uint32_t)(r->end-r->start);
+    }
+    for (unsigned chip = 1; !e && chip < board.dies; chip++)
+        e = board_config_write(0, chip, 0x14, slave + (chip-1)*stride);
+    if (!e) {
+        engine.board_io = &board_io;
+        engine.sli_begin = board_sli_begin;
+        engine.sli_end = board_sli_end;
+        engine.sli_idle = board_idle;
+        engine.sli_masks = tdfx_port_napalm_masks;
+        engine.sli_gather = tdfx_port_napalm_gather;
+        engine.sli_pack = tdfx_port_napalm_pack;
+        for (unsigned chip = 1; chip < board.dies; chip++) engine.die_vram[chip] = mapped[C_SLAVE_FB + chip-1];
+    }
+    return e;
+}
+static int board_sli_begin(struct tdfx_engine *e)
+{
+    if (e != &engine || !board_binding.reserved || board_binding.state.valid) return -EACCES;
+    bool restored;
+    int error = tdfx_port_napalm_offscreen_begin(&board_io, e->dies, &board_binding.state, &restored);
+    if (error && !restored) e->cpu_safe = false;
+    return error;
+}
+static int board_sli_end(struct tdfx_engine *e)
+{
+    if (e != &engine || !board_binding.state.valid) return -EACCES;
+    bool restored;
+    return tdfx_port_napalm_end(&board_io, &board_binding.state, &restored);
 }
 static int board_release(void)
 {
@@ -580,6 +635,7 @@ static int board_release(void)
          * A completed master does not retire a slave's outstanding writer. */
         int idle = tdfx_port_napalm_idle(&board_io, board_binding.chips);
         if (idle) { engine.cpu_safe = false; return idle; }
+        if (board_binding.state.valid && board_sli_end(&engine)) { engine.cpu_safe = false; return -EIO; }
         /* Move slaves with I/O and memory decode disabled. The master never
          * moves its BARs, so its scanout and the live frame alias stay put. */
         for (unsigned chip = board_binding.chips; chip-- > 0;) {
@@ -589,10 +645,15 @@ static int board_release(void)
             if (pci_store(&f, 0x40, s[4] | 0x700u)) goto failed;
             if (chip) for (unsigned i = 1; i < 4; i++)
                 if (pci_store(&f, board_config[i], s[i])) goto failed;
+            for (unsigned i = 6; i < ARRAY_SIZE(board_config); i++)
+                if (pci_store(&f, board_config[i], s[i])) goto failed;
             if (pci_store(&f, 0x48, s[5]) || pci_store(&f, 0x40, s[4]) || pci_store(&f, 4, s[0])) goto failed;
         }
     }
     board_binding.active = board_binding.dirty = board_binding.reserved = false;
+    engine.board_io = 0; engine.sli_begin = engine.sli_end = 0; engine.sli_masks = 0;
+    engine.sli_idle = 0;
+    for (unsigned chip = 0; chip < 4; chip++) engine.die_vram[chip] = 0;
     return 0;
 failed:
     /* A failed store may already have changed decode/snooping. Retained
@@ -687,7 +748,13 @@ static int reset_engine(void)
     engine.reset_epoch++;
     engine.cpu_safe = false;
     tdfx3d_owner_reset(&engine);
-    int e = tdfx_ddx_reset(&ddx);
+    int e = board_binding.state.valid ? tdfx_port_napalm_reset_slaves(&board_io, engine.dies) : 0;
+    if (!e) e = tdfx_ddx_reset(&ddx);
+    if (!e && board_binding.state.valid) {
+        e = tdfx_ddx_fifo_release(&ddx);
+        if (!e) e = board_sli_end(&engine);
+        if (!e) e = tdfx_ddx_fifo_reclaim(&ddx);
+    }
     if (e) { reset_failures++; (void)fault("engine_reset_failed"); }
     else {
         reset_successes++;

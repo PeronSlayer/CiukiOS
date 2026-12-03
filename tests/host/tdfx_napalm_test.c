@@ -10,6 +10,7 @@ struct fixture {
     uint8_t crtc[4][256], seq[4][256], index[4], seq_index[4];
     unsigned operations, fail_at, writes, reserves, chips;
     bool refuse, frozen, reverse, persistent, failed;
+    bool reset_stuck;
     uint64_t time;
 };
 static int access(struct fixture *f) {
@@ -56,7 +57,14 @@ static int write_reg(void *ctx, unsigned chip, unsigned off, uint32_t v)
     if (off == 0x20020c) f->sli[chip] = v;
     else if (off == 0x200210) f->aa[chip] = v;
     else if (off == 0x200214) f->mask[chip] = v;
-    else { assert(off < 256); f->mmio[chip][off / 4] = v; }
+    else if (off == 0x80024) f->fifo[chip] = v;
+    else {
+        assert(off < 256); f->mmio[chip][off / 4] = v;
+        if (off == 0x14 && (v & (1u << 19)) && !f->reset_stuck) {
+            f->depth[chip] = 0;
+            f->mmio[chip][0] = 31;
+        }
+    }
     return 0;
 }
 static int port_read(void *ctx, unsigned chip, unsigned off, unsigned width, uint32_t *v)
@@ -332,9 +340,60 @@ static void board_idle(void)
     assert(tdfx_port_napalm_idle(&h, 3) == -22 && !f.operations);
     puts("tdfx Napalm raw board idle: all dies/both FIFOs, per-read faults, advancing/frozen/reversed clocks PASS");
 }
+static void offscreen(void)
+{
+    struct fixture f, original;
+    struct tdfx_napalm_io h = io(&f);
+    unsigned operations = 0;
+    for (unsigned chips = 2; chips <= 4; chips += 2) {
+        init(&f, chips);
+        for (unsigned chip = 0; chip < chips; chip++) f.mask[chip] = UINT32_MAX;
+        original = f;
+        struct tdfx_napalm_state state = {0}; bool restored;
+        assert(!tdfx_port_napalm_offscreen_begin(&h, chips, &state, &restored) && state.valid && !restored);
+        operations = f.operations;
+        /* Offscreen init never enables a video mux or address snooping. */
+        for (unsigned c = 0; c < chips; c++) for (unsigned r = 0x80/4; r <= 0x94/4; r++)
+            assert(f.cfg[c][r] == original.cfg[c][r]);
+        assert(!tdfx_port_napalm_end(&h, &state, &restored) && restored);
+        equal_state(&f, &original);
+    }
+    for (unsigned fail = 1; fail <= operations; fail++) {
+        init(&f, 4);
+        for (unsigned chip = 0; chip < 4; chip++) f.mask[chip] = UINT32_MAX;
+        original = f; f.fail_at = fail;
+        struct tdfx_napalm_state state = {0}; bool restored;
+        assert(tdfx_port_napalm_offscreen_begin(&h, 4, &state, &restored) == -5 && restored && !state.valid);
+        equal_state(&f, &original);
+    }
+    for (unsigned chips = 2; chips <= 4; chips += 2) {
+        uint32_t masks[4]; assert(!tdfx_port_napalm_masks(chips, 0, 0, masks));
+        for (unsigned y = 0; y < 1024; y++) {
+            unsigned owners = 0;
+            for (unsigned chip = 0; chip < chips; chip++) owners += ((y&(masks[chip]&255)) == ((masks[chip] >> 8)&255));
+            assert(owners == 1);
+        }
+    }
+    printf("tdfx offscreen original slave init: reversible state, unchanged mux/snooping, %u access faults, one-line masks PASS\n", operations);
+    for (unsigned chips = 2; chips <= 4; chips += 2) {
+        init(&f, chips); f.mmio[chips-1][0] = 1u << 9; f.depth[chips-1] = 100;
+        f.fifo[chips-1] = 0x100;
+        assert(!tdfx_port_napalm_reset_slaves(&h, chips) && !f.depth[chips-1] && !f.fifo[chips-1]);
+        unsigned count = f.operations;
+        for (unsigned fail = 1; fail <= count; fail++) {
+            init(&f, chips); f.fail_at = fail;
+            assert(tdfx_port_napalm_reset_slaves(&h, chips) == -5);
+        }
+        init(&f, chips); f.mmio[chips-1][0] = 1u << 9; f.reset_stuck = true;
+        assert(tdfx_port_napalm_reset_slaves(&h, chips) == -5);
+        init(&f, chips); f.fifo1[chips-1] = 0x100;
+        assert(tdfx_port_napalm_reset_slaves(&h, chips) == -5 && f.fifo1[chips-1] == 0x100);
+    }
+    puts("tdfx original offscreen slave reset: recovered queue, all access faults, persistent busy and inherited FIFO1 PASS");
+}
 int main(void)
 {
-    pair(); variants(); failures(); transaction(); board_idle();
+    pair(); variants(); failures(); transaction(); board_idle(); offscreen();
     puts("tdfx Napalm original slave init, SLI/AA, render masks, faults: PASS");
     return 0;
 }

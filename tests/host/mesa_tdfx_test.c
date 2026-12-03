@@ -49,6 +49,9 @@ static int owner_memory(void *ctx, uint32_t at, void *data, uint32_t bytes, int 
 }
 static void owner_lost(void *ctx) { (void)ctx; assert(!"owner lost"); }
 struct tdfx_mesa_owner *tdfx3d_mesa_owner(void *device) { return device == &owner ? &owner : NULL; }
+#ifdef TDFX_MESA_SLI
+#include "tdfx_sli_fixture.h"
+#endif
 
 static void linux_module(void)
 {
@@ -301,6 +304,9 @@ static int exchange(void *opaque, struct ciuki_w32_render3d_args *a, void *data)
     (void)opaque;
     struct fb_device fb = {.width = 640, .height = 480, .bpp = bits_now, .pitch = 640 * (bits_now / 8),
                            .generation = generation};
+#ifdef TDFX_MESA_SLI
+    fb.mapped = chip->vram; fb.size = fb.pitch*fb.height; fb.green_size = 6;
+#endif
     int lease = a->token == token && a->generation == generation;
     int e = drm_dispatch(service, 10, a, data, a->bytes, &fb, lease);
     if (e) fprintf(stderr, "DRM kind=%u command=%#x bytes=%u error=%d\n", a->kind, a->resource, a->bytes, e);
@@ -327,6 +333,9 @@ static void session(uint16_t device, unsigned bits, const char *name)
     heap_end = tdfx_mesa_napalm(device) ? 0x2000000u : 0x1000000u;
     owner = (struct tdfx_mesa_owner){.ready = 1, .generation = generation, .device = device, .scanout = 0,
         .scanout_pitch = 640 * cpp, .submit = owner_submit, .memory = owner_memory, .lost = owner_lost};
+#ifdef TDFX_MESA_SLI
+    sli_start_fixture();
+#endif
     const struct render3d_backend backend = {.drm = &tdfx_mesa_drm_driver, .qualified = qualified};
     service = calloc(1, sizeof(*service));
     assert(service);
@@ -346,10 +355,13 @@ static void session(uint16_t device, unsigned bits, const char *name)
     printf("%s: vendor=%s renderer=%s\n", name, glGetString(GL_VENDOR), renderer);
     /* diget.c GR_HARDWARE: one VSA-100 is "Voodoo4"; tdfx_dd.c keeps 7 characters. */
     /* fx-tdfxold: 0004 is SST_DEVICE_ID_H4, "Voodoo3 (tm)" (diget.c GR_HARDWARE). */
-    assert(strstr(renderer, device == 3 ? "Banshee" : device == 4 || device == 5 ? "Voodoo3" : "Voodoo4"));
+    assert(strstr(renderer, device == 3 ? "Banshee" : device == 4 || device == 5 ? "Voodoo3" : owner.chips > 1 ? "Voodoo5" : "Voodoo4"));
     glViewport(0, 0, 640, 480);
     glEnable(GL_DEPTH_TEST); glDepthFunc(GL_LEQUAL); glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+#ifdef TDFX_MESA_SLI
+    glClearColor(.25f, .5f, .75f, 1);
+#endif
     GLuint textures[2];
     glGenTextures(2, textures);
     for (unsigned unit = 0; unit < units; unit++) {
@@ -380,7 +392,10 @@ static void session(uint16_t device, unsigned bits, const char *name)
         cm_get_cost(ctx, &cost);
         assert(!cost.error && !cost.fallback_mask && !cost.software_spans);
         assert(chip->triangles == triangles + frame + 1);
-        assert(chip->blits >= blits + 2 * (frame + 1));     /* Glide's swap blit and the present blit */
+#ifdef TDFX_MESA_SLI
+        for (unsigned die = 0; die < owner.chips; die++) assert(sli_dies[die]->filled_pixels > 0);
+#endif
+        if (!owner.chips) assert(chip->blits >= blits + 2 * (frame + 1)); /* single-die GPU copies */
         assert(chip->fbi[0x7b] == c.back && chip->fbi[0x7c] == ((1u << 15) | c.tile_stride));
         assert(chip->fbi[0x7d] == c.depth && (chip->fbi[0x78] & 3u) == (bits == 32 ? 2u : 0u));
         for (unsigned t = 0; t < units; t++) {
@@ -487,6 +502,9 @@ static void session(uint16_t device, unsigned bits, const char *name)
     (void)st;
     printf("%s: complete Mesa tdfx + Glide3x h5: Q3 blend/depth/%u-unit MODULATE textures, 10 GPU frames, swap and "
            "PRESENT blits, DrawPixels/ReadPixels through the LFB view and tiled buffers PASS\n", name, units);
+#ifdef TDFX_MESA_SLI
+    sli_check_fixture(&c);
+#endif
     chip_free(chip);
 }
 static uint32_t texture_base(uint32_t address)
@@ -557,6 +575,9 @@ static void upstream_texture_verifier(void)
     tdfx_mesa_destroy(m);
     puts("Verifier: original Glide FXT1/DXT1/3/5, split, multibase and TBIG layouts with atomic hostile refusal PASS");
 }
+#ifdef TDFX_MESA_SLI
+#include "tdfx_sli_owner.inc"
+#endif
 int main(void)
 {
     setbuf(stdout, NULL);
@@ -566,6 +587,15 @@ int main(void)
     verifier();
     banshee_verifier();
     upstream_texture_verifier();
+#ifdef TDFX_MESA_SLI
+    sli_raw_tests();
+    for (unsigned chips = 2; chips <= 4; chips += 2) for (unsigned bits = 16; bits <= 32; bits += 16) {
+        int child = fork(); assert(child >= 0);
+        if (!child) { sli_test_chips = chips; session(9, bits, "VSA-100 SLI"); exit(0); }
+        int status = 0; assert(waitpid(child, &status, 0) == child && status == 0);
+    }
+    return 0;
+#endif
     /* Glide keeps one board per process (_GlideRoot, hwcInit's hInfo), as
      * a DRI1 client had one screen: each chip runs in its own process. */
     static const struct { uint16_t device; unsigned bits; const char *name; } chips[] = {

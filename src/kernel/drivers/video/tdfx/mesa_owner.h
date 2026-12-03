@@ -18,6 +18,14 @@ struct tdfx_mesa_owner {
     /* Linear VRAM copy inside the owner's heap, after an idle proof. */
     int (*memory)(void *, uint32_t, void *, uint32_t, int);
     void (*lost)(void *);
+    unsigned chips; /* zero/one: single die; two/four: virtual DRI screen */
+    int (*sli_masks)(unsigned, unsigned, uint32_t, uint32_t [4]);
+    int (*sli_enter)(void *);
+    int (*sli_leave)(void *, int);
+    int (*sli_submit)(void *, const struct tdfx_mesa_config *, const uint32_t *const [4], const uint32_t [4]);
+    int (*chip_memory)(void *, unsigned, uint32_t, void *, uint32_t, int);
+    int (*resolve)(void *, const struct tdfx_mesa_config *, uint32_t plane,
+        uint32_t x, uint32_t y, uint32_t width, uint32_t height, uint16_t *, size_t, void *, uint32_t);
 };
 struct render3d_service;
 struct tdfx_mesa_owner *tdfx3d_mesa_owner(void *device);

@@ -46,6 +46,8 @@ static char last_klog[512], board_klog[512], start_klog[512];
 static unsigned board_klogs;
 static uint32_t other_config[64]; /* a separate VSA-100 adapter at another device */
 static uint8_t slave_windows[3][TDFX_MMIO_BYTES + 4096u];
+static uint8_t slave_fb_windows[3][16];
+static unsigned slave_fb_reserves;
 static unsigned slave_reserves, config_writes, fail_config_write;
 static bool fail_slave_claim, fail_slave_map, fail_config_persistent;
 static struct tdfx_engine *mesa_engine;
@@ -103,6 +105,7 @@ static unsigned mapped_windows;
  * replacement (the kernel keeps reserved windows stable). */
 void *vmm_reserve_mmio(uint32_t n)
 {
+    if (n == (32u << 20)) { CHECK(slave_fb_reserves < 3); return slave_fb_windows[slave_fb_reserves++]; }
     if (n == TDFX_MMIO_BYTES) return regwin;
     if (n == TDFX_MMIO_BYTES + 4096u) {
         CHECK(slave_reserves < 3);
@@ -123,6 +126,11 @@ void *vmm_replace_mmio(void *w, uint32_t cap, uint32_t phys, uint32_t bytes)
         CHECK(w == slave_windows[(phys - CHIP_BAR0)/(32u << 20)-1]);
         if (fail_slave_map) return 0;
     }
+    else if (bytes == (32u << 20)) {
+        CHECK(phys >= CHIP_BAR1 + (64u << 20));
+        unsigned die = (phys-CHIP_BAR1)/(64u << 20)-1;
+        CHECK(die < 3 && w == slave_fb_windows[die]);
+    }
     else if (w == chip.vram + layout.fifo) CHECK(phys == CHIP_BAR1 + layout.fifo && bytes == TDFX_PORT_TOP_BYTES);
     else if (w == chip.vga) CHECK(phys == 0xA0000 && bytes == 0x10000u);
     else CHECK(!"unexpected window");
@@ -134,7 +142,7 @@ void *vmm_replace_framebuffer(void *w, uint32_t cap, uint32_t phys, uint32_t byt
 static unsigned window_releases; static uint32_t window_released_bytes;
 void vmm_release_mmio(void *p, uint32_t bytes)
 {
-    CHECK(p && (bytes == TDFX_MMIO_BYTES || bytes == TDFX_MMIO_BYTES + 4096u || bytes == TDFX_PORT_TOP_BYTES || bytes == 0x10000u || bytes == DOS_VBE_LEGACY_BYTES));
+    CHECK(p && (bytes == (32u << 20) || bytes == TDFX_MMIO_BYTES || bytes == TDFX_MMIO_BYTES + 4096u || bytes == TDFX_PORT_TOP_BYTES || bytes == 0x10000u || bytes == DOS_VBE_LEGACY_BYTES));
     window_releases++; window_released_bytes += bytes;
 }
 void vmm_revoke_mmio(void *p, uint32_t bytes) { (void)bytes; CHECK(p); CHECK(mapped_windows); mapped_windows--; }
@@ -196,7 +204,8 @@ uint32_t tdfx_host_config(const struct pci_func *p, unsigned off)
 int tdfx_host_config_write(const struct pci_func *p, unsigned off, uint32_t value)
 {
     CHECK(p && p->bus == pci[0].bus && p->dev == pci[0].dev && p->fn < 4);
-    CHECK(off == 4 || off == 0x10 || off == 0x14 || off == 0x18 || off == 0x40 || off == 0x48);
+    CHECK(off == 4 || off == 0x10 || off == 0x14 || off == 0x18 || off == 0x40 || off == 0x48 ||
+        off == 0x80 || off == 0x84 || off == 0x88 || off == 0x8c || off == 0x90 || off == 0x94 || off == 0xac);
     /* All slave decodes must already be reserved before any PCI write,
      * including a failure and the rollback that follows it. */
     unsigned mmio_claims = 0;
@@ -611,7 +620,7 @@ static void board_claims(unsigned dies)
         bool top = r->start >= CHIP_BAR1 && r->end <= CHIP_BAR1 + chip.vram_bytes;
         bool slave = dies > 1 && r->start >= CHIP_BAR0 + (32u << 20) &&
             r->end <= CHIP_BAR0 + dies * (32u << 20);
-        bool alias = dies > 1 && r->start == CHIP_BAR1 + (64u << 20) && r->end == CHIP_BAR1 + (128u << 20);
+        bool alias = dies > 1 && r->start >= CHIP_BAR1 + (64u << 20) && r->end <= CHIP_BAR1 + dies*(64u << 20);
         CHECK(regs || top || slave || alias || r->start == 0xA0000);
     }
 }
@@ -647,13 +656,13 @@ static void test_board(uint16_t device, unsigned dies, bool header)
     CHECK(!board_klogs);
     struct tdfx_engine *e = (struct tdfx_engine *)ops->ctx;
     CHECK(e->dies == dies);
-    CHECK(live_claims() == 6 + (dies > 1 ? dies : 0));
+    CHECK(live_claims() == 6 + (dies > 1 ? 2*(dies-1) : 0));
     board_claims(dies);
     CHECK(dies == 1 || chip.die_reads > 0);
     CHECK(dies == 1 ? !config_writes : config_writes > 0);
     for (unsigned fn = 1; fn < dies; fn++) {
         CHECK((chip.die_config[fn][4] & ~15u) == CHIP_BAR0 + fn * (32u << 20));
-        CHECK((chip.die_config[fn][5] & ~15u) == CHIP_BAR1 + (64u << 20));
+        CHECK((chip.die_config[fn][5] & ~15u) == CHIP_BAR1 + fn*(64u << 20));
         CHECK((chip.die_config[fn][6] & ~3u) == CHIP_IO);
         CHECK((chip.die_config[fn][0x40/4] & 255u) == 0x5au);
         CHECK((chip.die_config[fn][1] & 3u) == 2);
@@ -682,9 +691,9 @@ static void test_board(uint16_t device, unsigned dies, bool header)
     CHECK(!memcmp(slaves, chip.die_config, sizeof(slaves)) && !memcmp(master, chip.config, sizeof(master)));
     CHECK(!chip.bad_access && !chip.out_of_bounds);
     tdfx_module_exit();
-    CHECK(window_releases == 3 + (dies > 1 ? dies - 1 : 0));
+    CHECK(window_releases == 3 + (dies > 1 ? 2*(dies - 1) : 0));
     tdfx_module_exit();
-    CHECK(window_releases == 3 + (dies > 1 ? dies - 1 : 0));
+    CHECK(window_releases == 3 + (dies > 1 ? 2*(dies - 1) : 0));
 }
 static void test_board_failure(const char *name)
 {

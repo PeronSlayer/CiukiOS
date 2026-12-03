@@ -189,10 +189,18 @@ static struct board *board_open(const struct cm_display *d)
     }
     struct board *b = calloc(1, sizeof(*b));
     if (!b) return NULL;
+    b->screen.fd = -1;
     b->display = *d;
     b->regs = calloc(1, CM_TDFX_REGS_BYTES);
     b->buffer = malloc(sizeof(*b->buffer) + CM_TDFX_FIFO_BYTES);
     if (!b->regs || !b->buffer) goto fail;
+    /* A read-only capability context has no kernel client and performs no
+     * hardware operation. Its logical DRI screen needs no physical-topology
+     * request. Live rendering must obtain the actual owner's topology. */
+    struct cm_tdfx_topology topology = {1, 1, 1, 1};
+    if (!d->read_only && (d->ioctl(d->opaque, CM_TDFX_TOPOLOGY, &topology, sizeof(topology)) || topology.version != 1 ||
+        (topology.chips != 1 && topology.chips != 2 && topology.chips != 4) || topology.samples != 1 ||
+        topology.band_height != 1)) goto fail;
     uint32_t fifo = d->front - CM_TDFX_FIFO_BYTES - 4096u;
     b->device = (TDFXDRIRec){.regs = 0x3dfu, .regsSize = CM_TDFX_REGS_BYTES, .deviceID = (int)d->chipset,
         .width = (int)d->width, .height = (int)d->height, .mem = (int)d->framebuffer_bytes,
@@ -204,9 +212,9 @@ static struct board *board_open(const struct cm_display *d)
      * the owner of the FIFO it starts at the ring's first word. */
     b->area.driver = (TDFXSAREAPriv){.fifoPtr = (int)fifo, .fifoRead = (int)fifo};
     struct cm_glide_io io = {.ctx = b, .regs = b->regs, .fifo = (uint32_t *)(void *)(d->framebuffer + fifo),
-        .fifo_offset = fifo, .fifo_words = CM_TDFX_FIFO_BYTES / 4u, .submit = submit, .lfb = lfb};
+        .fifo_offset = fifo, .fifo_words = CM_TDFX_FIFO_BYTES / 4u, .submit = submit, .lfb = lfb,
+        .physical_chips = topology.chips};
     cm_glide_bind(&io);
-    b->screen.fd = -1;
     b->screen.DriverAPI = cm_tdfx_driDriverAPI;
     b->screen.ddx_version = (__DRIversion){1, 1, 0};
     b->screen.dri_version = (__DRIversion){4, 0, 0};
@@ -406,6 +414,11 @@ static void cost(void *p, struct cm_cost *out)
 static int wire(void *p, cm_exchange call, unsigned cmd, void *data, size_t bytes)
 {
     struct ciuki_w32_render3d_args a = {.kind = CIUKI_DRM_CONTROL, .resource = cmd};
+    if (cmd == CM_TDFX_TOPOLOGY) {
+        if (bytes != sizeof(struct cm_tdfx_topology)) return -EINVAL;
+        a.bytes = (uint32_t)bytes;
+        return call(p, &a, data);
+    }
     if (cmd != CM_TDFX_SUBMIT || bytes < 12u || bytes > 8u + CM_TDFX_FIFO_BYTES) return -EINVAL;
     a.bytes = (uint32_t)bytes;
     return call(p, &a, data);

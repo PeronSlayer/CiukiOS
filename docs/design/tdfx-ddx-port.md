@@ -380,3 +380,77 @@ No upstream source was newly imported or included as a `.c` file; the private
 API and original-unit inventory are recorded in Glide's PATCHES/UPSTREAM.
 Exact commands, results and mandatory continuation work are in
 `build/codex/tdfxops-report.md` round 6.
+
+## fx-tdfxops continuation 7: operational split-scanline Mesa provider
+
+This section supersedes the earlier missing-production-caller statements
+for split-scanline SLI. The complete Mesa 7.11.2 tdfx/Glide3x client now
+reaches two/four independently owned VSA-100 dies through the actual
+`mesa_owner.c` and `mesa_platform.c`. The desktop DDX keeps its mode and
+scanout. Multisample visuals/production FSAA and the Voodoo1/2 gaps listed
+below remain incomplete; this is not a claim that the lane is complete.
+
+The primary sources were reread online through the GitHub connector at
+Glide commit `2f226f0f9225ce8ee83e6a4a7042981e719d19ee`:
+
+| Source | Operational use |
+| --- | --- |
+| [lin_mode.c:364-427](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h5/minihwc/lin_mode.c) `initSlave` | The complete original slave PLL/DRAM/VGA initialization, inside the existing reversible control snapshot. Offscreen slaves do not need the scanout mux or snooped CPU aperture that the source's full video mode configures. |
+| [gsst.c:3928-4020](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h5/glide3/src/gsst.c) `_grEnableSliCtrl`, `_grDisableSliCtrl`; `:2155-2198` band/height calculations | Original per-die render/compare/scan masks, chip-count log2 and Y-origin reversal. The platform captures the original routine's output instead of implementing another mask encoder. One-line bands support arbitrary window heights. A partial last band permutes those masks and gives each die its physical Y origin, preserving the logical H-1-Y attachment. |
+| [minihwc.c:6215-6887,7656-8217](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h5/minihwc/minihwc.c) | Complete original per-chip readers and final format packers gather packed scanlines from independent owned apertures. Both fullscreen and clipped-window presentation use them. The 16-bit X-offset correction remains listed in Glide's PATCHES record. |
+| [h3cinit.c `h3InitResetAll`](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h5/cinit/h3cinit.c) and [DDX 1.5.0 `TDFXResetFifo`](https://www.x.org/releases/individual/driver/xf86-video-tdfx-1.5.0.tar.bz2) | Original reset on abandoned offscreen slaves and original DDX reset on the master; raw queue/status and saved-control restoration must complete before fresh service admission. No interrupted command or old context is resumed. |
+| [linhwc.c](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h5/minihwc/linhwc.c), [Mesa 7.11.2](https://archive.mesa3d.org/older-versions/7.x/7.11.2/), [Linux v6.2 tdfx](https://github.com/torvalds/linux/blob/v6.2/drivers/gpu/drm/tdfx/tdfx_drv.c) | DRI's original one-chip logical interface and Mesa's required `grDRI*` API stay intact. Linux's complete module supplies no SLI command implementation. The platform bridges the verified virtual screen to physical die authority. |
+
+`driver.c` reserves every slave's complete register and framebuffer decode
+before relocating any BAR. After original `mapSlavePhysical`, slave BAR1s
+receive disjoint addresses inside those claims. Only the detected VRAM
+extent is mapped. The master heap remains its existing 3D owner's claim;
+the same card offsets are privately owned on each slave. FIFO, textures,
+linear front and tiled back/depth therefore never share physical storage
+between dies. Temporary stream/staging allocations happen before presenter
+entry and use the service allocator; none is a process MMIO mapping.
+
+`mesa_sli.h` translates the **already completely verified** logical stream.
+It preserves vertices and GL state, replicates texture packets, substitutes
+the original per-die SLI masks, maps attachment Y to packed per-die rows,
+and completes every participating FIFO before any state or authority is
+returned. A dry pass validates all translation/extent/capacity decisions
+before entry. Packet-5 front writes keep their byte-disable masks and row
+ownership. Cross-die swap/copy uses a row stage with overlap ordering;
+these copies and resolved presentation are CPU work, not GPU blit evidence.
+SWRast is not used to supply a claimed GPU result.
+
+A private copied topology query reports physical chips, band height and
+sample count. Glide's original `realNumChips` identity field then reports
+Voodoo5 for a paired board; its logical DRI interface remains one screen.
+No public ABI or installed SDK header changes. A multi-chip owner missing
+any authority callback refuses OPEN instead of silently using the master.
+
+Offscreen initialization and restoration run inside one presenter/FIFO
+loan. The unchanged master PLL is never rewritten; only changed readable
+controls are restored and read back. `SST_CHIP_MASK_ALL_CHIPS` is a legal
+all-ones register value, checked against a separate live STATUS read.
+Stop, DOS/firmware handback and mode transitions retain every claim on any
+unproved die. Same-mode recovery invalidates old consumers first, resets
+offscreen slaves and the master through their original source paths, proves
+all queues and restores the snapshot, then uses the existing fresh Q1-Q4
+service-retirement path. Failed reset or rollback keeps admission closed.
+
+Host evidence includes the complete client on two/four dies at 16/32 bpp,
+independent physical texture memories, actual per-die colour/depth fastfill,
+both Y origins at heights 1/2/3/5/33/65/479/481, swaps, fullscreen/clipped
+window output, byte-masked row-crossing front uploads, overlapping linear
+front copies, refused entry/tail, all-die retained faults and original
+offscreen initialization/rollback access injection. Complete WGL paired
+sessions cover capability queries, window boxes, fullscreen swaps, resident
+textures and shared contexts at both pixel depths. The model counts
+triangle delivery; it does not establish physical triangle rasterization,
+timing or CRT behavior. Exact commands/results are in the report.
+
+Remaining implementation: production multisample visual/AA wiring;
+Voodoo Graphics/Voodoo2 whole-source initialization replacement/account,
+custom INI DAC parser/execution integration, exact tracking of arbitrary
+stores through returned LFB lock pointers, and the iterated-alpha/W LFB fog
+model discrepancy. The read-only Windows 98 Resource Kit
+`wrkc24_3.htm:202-214` describes fallback; it supplies none of these device
+algorithms. No private book text is redistributed.

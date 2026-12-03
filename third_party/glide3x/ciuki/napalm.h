@@ -31,6 +31,8 @@ int tdfx_port_napalm_map(const struct tdfx_napalm_io *, unsigned chips);
 int tdfx_port_napalm_mode(const struct tdfx_napalm_io *, const struct tdfx_napalm_mode *);
 int tdfx_port_napalm_render(const struct tdfx_napalm_io *, unsigned chips, unsigned band_log2,
                             unsigned samples, uint32_t fbz_mode, bool enabled);
+/* Pure capture of the complete original _grEnableSliCtrl, no device access. */
+int tdfx_port_napalm_masks(unsigned chips, unsigned band_log2, uint32_t fbz_mode, uint32_t masks[4]);
 /* A caller-owned snapshot for the original mode routine, taken after BAR
  * reservation/relocation and with all producers excluded. Initialize it
  * to zero; valid state remains owned until end succeeds. No command or
@@ -55,6 +57,12 @@ struct tdfx_napalm_state {
 int tdfx_port_napalm_begin(const struct tdfx_napalm_io *, const struct tdfx_napalm_mode *,
                           struct tdfx_napalm_state *, bool *restored);
 int tdfx_port_napalm_end(const struct tdfx_napalm_io *, struct tdfx_napalm_state *, bool *restored);
+int tdfx_port_napalm_offscreen_begin(const struct tdfx_napalm_io *, unsigned chips,
+                                    struct tdfx_napalm_state *, bool *restored);
+/* Recovery of an offscreen slave has no active display to reset. Calls
+ * the original h3InitResetAll, disables its abandoned FIFO, then proves
+ * raw STATUS/depth on every slave. Never replays an interrupted stream. */
+int tdfx_port_napalm_reset_slaves(const struct tdfx_napalm_io *, unsigned chips);
 /* Raw, bounded proof for the complete board, with FIFO 0 and FIFO 1
  * disabled. May be used without a mode transaction, before CPU access or
  * assignment handback. Performs no write, reset or mode change. */
@@ -66,6 +74,16 @@ int tdfx_port_napalm_idle(const struct tdfx_napalm_io *, unsigned chips);
  * The output has four uint16_t components (B,G,R,A) per pixel; shift is
  * log2(samples), exactly as the original resolve returns it. */
 enum tdfx_napalm_format { TDFX_NAPALM_565, TDFX_NAPALM_1555, TDFX_NAPALM_8888 };
+/* Individually owned apertures need no BAR remapping. The original whole
+ * hwcReadRegion* bodies still gather their packed scanlines/components. */
+struct tdfx_napalm_gather {
+    void *ctx;
+    int (*read)(void *, unsigned chip, uint32_t offset, unsigned bytes, uint32_t *);
+    unsigned chips;
+    enum tdfx_napalm_format format;
+    uint32_t width, height, x, y, read_width, read_height;
+};
+int tdfx_port_napalm_gather(const struct tdfx_napalm_gather *, uint16_t *, size_t);
 struct tdfx_napalm_readback {
     unsigned chips, sli_count, samples;
     enum tdfx_napalm_format format;

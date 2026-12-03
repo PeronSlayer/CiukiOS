@@ -46,5 +46,6 @@
     "upstream/src/tdfx_sli.c",
     "upstream/src/tdfx_video.c",
     "upstream/src/tdfxdefs.h"
-  ]
+  ],
+  "platform_sli": "Kernel Mesa platform and owner bind complete original Glide slave initialization/render masks and read/pack routines to independent claimed die interfaces using the DDX FIFO group protocol; desktop remains on the original DDX. Original source bytes/generated DDX views unchanged; PATCHES.md section 13."
 }

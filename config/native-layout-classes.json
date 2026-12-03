@@ -18212,7 +18212,6 @@
        ]}
     ],
     "config/hardware-support.json": [
-      {"action": "reference", "folders": ["SYSTEM"], "reason": "Hardware-support basis describes GPU command and recovery behavior; no installed folder lookup or namespace operation.", "hits": [["81f6785638ed73594243bf91d0f310f89cacf145d058893c997b75ed5fc24571", [3223]]]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["59828c3f8fbeb2d4c05c03cafc5a074fc6b3f7a59043c3cccd8e08ad7202030e", [3141]],
@@ -19659,7 +19658,6 @@
        ]}
     ],
     "scripts/hwledger.py": [
-      {"action": "reference", "folders": ["SYSTEM"], "reason": "Hardware-support basis describes GPU command and recovery behavior; no installed folder lookup or namespace operation.", "hits": [["bc2f799d46e3e9595907264ca40e1f72cb0f91fb1fabf5fda704954eb18a954c", [460]]]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["ac46af73d274ccff75b77d6277b0ec880c2c47394c2683753412900674936544", [337]],
@@ -30200,7 +30198,8 @@
          ["89442cd8178590b9d786fd3e5bfbce80cc6a10fb228f17b4c3a99586942d0b43", [218]],
          ["aa506e64ffdbbc761dd8e1eb43f2ca13d52037cb3b2b4b9e1bca8af6df0df148", [183]],
          ["bad356a6f2d973d1b634e8559df9c737b8488a13e1c8d9929b82b7e2d65aeda9", [14]]
-       ]}
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"], "reason": "GPU command/desktop ownership code and explanatory comments; no installed-folder or filesystem namespace operation.", "hits": [["2fcfa8c2dae22fd0f0a5dca4c74eec44722fbf90014ac469eb460634da3e0ea3", [19]], ["1baec3c552366dd90ab62ede7340b7d26c7f7a73af1430256b5b9b5c06363e78", [596]], ["4a7ade4c6c77b510934754b0491d8287d1b959b5be0c23401b2503c77dde8eee", [634]]]}
     ],
     "src/kernel/drivers/video/tdfx/engine.h": [
       {"action": "reference", "folders": ["SYSTEM"],
@@ -30208,7 +30207,8 @@
          ["33f1c0738d901233f34c615a5bb19af5f498d27edcf4b863b648169d3a6edb6a", [10]],
          ["4da9b47968015d71d169dc9a4c558f6ff1d0e01c9c113b6a47c83b47fded839a", [35]],
          ["710075b0060393ae188466b285f763f0fa1c90d82373ad72d6f3d73006fa05fa", [27]]
-       ]}
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"], "reason": "GPU command/desktop ownership code and explanatory comments; no installed-folder or filesystem namespace operation.", "hits": [["b210cbab506d747e83c96a9e9d208aec6beaab3c4a9fa36b177bbe669f9ef88a", [45]]]}
     ],
     "src/kernel/drivers/video/tdfx/mesa_drm.c": [
       {"action": "reference", "folders": ["SYSTEM"],
@@ -30270,9 +30270,9 @@
     "src/kernel/drivers/video/tdfx/mesa_transport.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
-         ["e4b0f8fc79b1269b6e172677f1f09d05b4691d5d442adba5ef942c31bd701bf3", [140]],
          ["c1c3b75f1ba3e9ee81e36661d908a5fcffd6662e4ce11dd5fb63381e4c57e9ef", [2]]
-       ]}
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"], "reason": "GPU command/desktop ownership code and explanatory comments; no installed-folder or filesystem namespace operation.", "hits": [["a705fab294ddc3f82ca22ddc79d9fa90da6520aa86d137378512f511f84cffb9", [206]], ["dc32ab7f24e6b7235bfed0017a24ef495f72adeeee023725107c37fd63e306b6", [215]]]}
     ],
     "src/kernel/drivers/video/tdfx/mesa_transport.h": [
       {"action": "reference", "folders": ["SYSTEM"],

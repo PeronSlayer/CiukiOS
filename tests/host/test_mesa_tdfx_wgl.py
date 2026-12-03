@@ -46,6 +46,12 @@ units += [ROOT / 'sdk/win32/gdi32' / n for n in gdi32.SOURCES if n not in ('comp
 units += [ROOT / 'sdk/win32/services/bytes.c', ROOT / 'tests/host/win32/gdi32/support.c',
           ROOT / 'tests/host/win32/no_environment.c', ROOT / 'sdk/libgl/software/renderer.c']
 binary = out / 'mesa_tdfx_wgl_test'
+if '--sli' in sys.argv:
+    binary = out / 'mesa_tdfx_wgl_sli_test'
+    flags += ['-DTDFX_MESA_SLI', '-DTDFX_MODEL_SLI_RASTER', '-Wno-unused-parameter',
+              '-Wno-unused-variable', '-Wno-unused-but-set-variable', '-Wno-uninitialized']
+    np = ROOT / 'third_party/glide3x/ciuki'
+    units += [np / s for s in ('napalm.c', 'gen/napalm_upstream.c', 'napalm_pack.c', 'gen/napalm_pack_upstream.c')]
 subprocess.run(['clang', *flags, *map(str, units), *map(str, linux_objs), str(lib), str(small), '-lm', '-pthread',
                 '-o', str(binary)], check=True)
 subprocess.run([str(binary)], check=True)

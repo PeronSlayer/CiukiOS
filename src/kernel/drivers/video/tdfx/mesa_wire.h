@@ -11,6 +11,13 @@
 #include <stdint.h>
 #define CM_TDFX_DRIVER 9u
 #define CM_TDFX_SUBMIT 0x40u
+#define CM_TDFX_TOPOLOGY 0x41u
+struct cm_tdfx_topology {
+    uint32_t version;
+    uint32_t chips;
+    uint32_t band_height;
+    uint32_t samples;
+};
 /* The client's RAM command ring sits at heap_first (card offset) and is
  * CM_TDFX_FIFO_BYTES long; Glide's grDRIOpen fifoOffset/fifoSize. One
  * submission carries at most the whole ring. */

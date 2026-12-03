@@ -190,7 +190,9 @@ static int check_render(const struct tdfx_mesa *m, const struct shadow *s)
     /* SST_RM_YORIGIN_SELECT: the renderMode Y origin replaces miscInit0's,
      * which the transport sets to height - 1 (linhwc.c hwcInitVideo). */
     if ((render & 4u) && ((render >> 3) & 0xfffu) != c->height - 1u) return -1;
-    if (f[I_SLICTRL] || f[I_AACTRL]) return -1;      /* single chip, no AA (owner policy) */
+    /* One virtual DRI screen. Physical SLI controls and row translation
+     * belong to mesa_sli.h, after complete logical-stream verification. */
+    if (f[I_SLICTRL] || f[I_AACTRL]) return -1;
     for (unsigned t = 0; t < tmus(m); t++) {
         uint64_t first, end;
         if (texture_range(m, s->chip[1 + t], &first, &end) || first < c->texture ||

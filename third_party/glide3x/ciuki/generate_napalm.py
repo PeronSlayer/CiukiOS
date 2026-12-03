@@ -60,6 +60,13 @@ def render():
         body = body.replace('(*(FxU32*) s)', 'tdfx_napalm_lfb_read(s, 4)')
         if name != 'hwcReadRegion8888':
             body = body.replace('src + src_x*4', 'src + src_x*2')
+        # Called by the checked independent-aperture gather as well as by
+        # the complete original remapping/AA transaction below.
+        private = {'hwcReadRegion565': 'tdfx_napalm_up_read565',
+                   'hwcReadRegion1555': 'tdfx_napalm_up_read1555',
+                   'hwcReadRegion8888': 'tdfx_napalm_up_read8888'}[name]
+        body = body.replace('static void ' + name, 'void ' + private)
+        parts.append('#define ' + name + ' ' + private + '\n')
         parts.append('\n'.join(line.rstrip() for line in body.splitlines()) + '\n')
     body = function(hwc, 'hwcAAReadRegion16')
     body = body.replace('memset(buffer,', 'tdfx_napalm_zero(buffer,')

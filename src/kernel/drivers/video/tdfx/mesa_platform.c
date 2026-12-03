@@ -10,6 +10,7 @@
 #include "registers.h"
 #include "mesa_owner.h"
 #include "mesa_transport.h"
+#include "../../../../../third_party/glide3x/ciuki/napalm.h"
 static struct {
     struct tdfx_mesa_owner owner;
     struct tdfx_engine *engine;
@@ -18,6 +19,7 @@ static struct {
     uint32_t reset_epoch;
     bool lost;
     struct tdfx_fifo_stats stats;
+    bool paired;
 } platform;
 
 static bool valid(void)
@@ -61,7 +63,7 @@ static const struct tdfx_fifo_io fifo_io = {0, reg_read, reg_write, vram_write, 
 static void lost(void *ctx)
 {
     (void)ctx;
-    if (platform.lost) return;
+    if (platform.lost && !platform.owner.ready) return;
     klog("[3d] tdfx-mesa lost read_pointer=%08x status=%08x chunks=%llu",
         platform.stats.last_read_pointer, platform.stats.last_status, platform.stats.chunks);
     platform.lost = true;
@@ -139,6 +141,129 @@ static int memory(void *ctx, uint32_t at, void *data, uint32_t bytes, int write)
     platform.engine->io.drain(platform.engine->io.ctx);
     return give_back();
 }
+static uint32_t die_read(void *ctx, uint32_t r)
+{
+    unsigned chip = (unsigned)(uintptr_t)ctx;
+    uint32_t value = UINT32_MAX;
+    if (valid()) {
+        const struct tdfx_napalm_io *io = platform.engine->board_io;
+        if (io) (void)io->read(io->ctx, chip, r, &value);
+    }
+    return value;
+}
+static void die_write(void *ctx, uint32_t r, uint32_t v)
+{
+    const struct tdfx_napalm_io *io = platform.engine->board_io;
+    if (!valid() || !io || io->write(io->ctx, (unsigned)(uintptr_t)ctx, r, v)) platform.lost = true;
+}
+static volatile uint8_t *die_pointer(unsigned chip, uint32_t at)
+{
+    if (!valid() || chip >= platform.owner.chips || !inside(at, 4)) return 0;
+    return chip ? platform.engine->die_vram[chip] + at : platform.linear + at-platform.first;
+}
+static void die_store(void *ctx, uint32_t at, uint32_t v)
+{
+    volatile uint8_t *p = die_pointer((unsigned)(uintptr_t)ctx, at);
+    if (!p || (at & 3u)) { platform.lost = true; return; }
+    *(volatile uint32_t *)p = v;
+}
+static uint32_t die_load(void *ctx, uint32_t at)
+{
+    volatile uint8_t *p = die_pointer((unsigned)(uintptr_t)ctx, at);
+    return p && !(at & 3u) ? *(volatile uint32_t *)p : UINT32_MAX;
+}
+static int sli_enter(void *ctx)
+{
+    (void)ctx;
+    int e = lend();
+    if (e) return e;
+    e = platform.engine->sli_begin(platform.engine);
+    if (e) { lost(0); fbdev_render3d_leave(); return e; }
+    platform.paired = true;
+    platform.engine->cpu_safe = false;
+    return 0;
+}
+static int sli_leave(void *ctx, int error)
+{
+    (void)ctx;
+    if (!platform.paired) return -EACCES;
+    platform.paired = false;
+    if (!error && !platform.lost) error = platform.engine->sli_end(platform.engine);
+    if (error || platform.lost) {
+        lost(0); fbdev_render3d_leave(); return error ? error : -EIO;
+    }
+    platform.engine->cpu_safe = true;
+    return give_back();
+}
+static int sli_submit(void *ctx, const struct tdfx_mesa_config *c,
+                       const uint32_t *const words[4], const uint32_t count[4])
+{
+    (void)ctx;
+    if (!platform.paired || !valid()) return -EACCES;
+    struct tdfx_fifo_io io[4];
+    struct tdfx_fifo_submission group[4];
+    struct tdfx_mesa_config physical = *c;
+    physical.height = (c->height + platform.owner.chips-1)/platform.owner.chips;
+    for (unsigned chip = 0; chip < platform.owner.chips; chip++) {
+        io[chip] = (struct tdfx_fifo_io){(void *)(uintptr_t)chip, die_read, die_write, die_store, die_load, now, barrier};
+        group[chip] = (struct tdfx_fifo_submission){&io[chip], &physical, words[chip], count[chip], &platform.stats};
+    }
+    int e = tdfx_fifo_submit_group(group, platform.owner.chips);
+    return platform.lost && !e ? -EIO : e;
+}
+static int chip_memory(void *ctx, unsigned chip, uint32_t at, void *data, uint32_t bytes, int write)
+{
+    (void)ctx;
+    if (!valid() || chip >= platform.owner.chips || !inside(at, bytes) || !bytes) return -EINVAL;
+    bool section = !platform.paired;
+    int e = section ? lend() : 0;
+    if (e) return e;
+    const struct tdfx_napalm_io *io = platform.engine->board_io;
+    if (!io || !platform.engine->sli_idle || (e = platform.engine->sli_idle(platform.engine))) {
+        lost(0); if (section) fbdev_render3d_leave(); return e ? e : -EIO;
+    }
+    volatile uint8_t *p = chip ? platform.engine->die_vram[chip] + at : platform.linear + at-platform.first;
+    uint8_t *d = data;
+    if (write) for (uint32_t i = 0; i < bytes; i++) p[i] = d[i];
+    else for (uint32_t i = 0; i < bytes; i++) d[i] = p[i];
+    barrier(0);
+    return section ? give_back() : 0;
+}
+struct resolve_access { const struct tdfx_mesa_config *config; uint32_t plane; };
+static int resolve_read(void *ctx, unsigned chip, uint32_t offset, unsigned bytes, uint32_t *value)
+{
+    const struct resolve_access *a = ctx;
+    const struct tdfx_mesa_config *k = a->config;
+    uint32_t row = k->width*(k->color_bits/8u), y = offset/row, x = offset%row;
+    uint32_t base = a->plane == CIUKI_DRM_FRONT ? k->front : k->back;
+    uint32_t at = a->plane == CIUKI_DRM_FRONT ? base+y*k->color_pitch+x :
+        tdfx_tile_address(base, k->tile_stride, x, y);
+    if (chip >= platform.owner.chips || !inside(at, bytes)) return -EACCES;
+    volatile uint8_t *p = chip ? platform.engine->die_vram[chip]+at : platform.linear+at-platform.first;
+    *value = bytes == 2 ? *(volatile uint16_t *)p : *(volatile uint32_t *)p;
+    return 0;
+}
+static int resolve(void *ctx, const struct tdfx_mesa_config *k, uint32_t plane, uint32_t x, uint32_t y,
+    uint32_t width, uint32_t height, uint16_t *components, size_t component_bytes, void *pixels, uint32_t pitch)
+{
+    (void)ctx;
+    if (!valid() || (plane != CIUKI_DRM_FRONT && plane != CIUKI_DRM_BACK) ||
+        !platform.engine->sli_gather || !platform.engine->sli_pack) return -EINVAL;
+    int e = lend();
+    if (e) return e;
+    e = platform.engine->sli_idle(platform.engine);
+    struct resolve_access access = {k, plane};
+    enum tdfx_napalm_format format = k->color_bits == 32 ? TDFX_NAPALM_8888 : TDFX_NAPALM_565;
+    struct tdfx_napalm_gather g = {&access, resolve_read, platform.owner.chips, format,
+        k->width, k->height, x, y, width, height};
+    if (!e) e = platform.engine->sli_gather(&g, components, component_bytes);
+    if (!e) {
+        struct tdfx_napalm_pixels p = {components, component_bytes, width, height, 0, format};
+        e = platform.engine->sli_pack(&p, format, false, pixels, pitch, (size_t)pitch*height);
+    }
+    if (e) { lost(0); fbdev_render3d_leave(); return e; }
+    return give_back();
+}
 struct tdfx_mesa_owner *tdfx3d_mesa_owner(void *device)
 {
     const struct tdfx3d_experiment *d = device;
@@ -153,6 +278,12 @@ struct tdfx_mesa_owner *tdfx3d_mesa_owner(void *device)
     if (!linear || !e || pci->vendor != 0x121a) { fbdev_render3d_leave(); return 0; }
     uint32_t start = e->io.read(e->io.ctx, VIDEO_DESKTOP_START_ADDR);
     if (start == UINT32_MAX) { fbdev_render3d_leave(); return 0; }
+    if (e->dies > 1) {
+        bool complete = (e->dies == 2 || e->dies == 4) && e->board_io && e->sli_begin && e->sli_end &&
+            e->sli_idle && e->sli_masks && e->sli_gather && e->sli_pack;
+        for (unsigned chip = 1; complete && chip < e->dies; chip++) complete = e->die_vram[chip] != 0;
+        if (!complete) { fbdev_render3d_leave(); return 0; }
+    }
     if (platform.owner.generation != d->generation || platform.engine != e || platform.reset_epoch != e->reset_epoch) {
         platform.lost = false;
         platform.stats = (struct tdfx_fifo_stats){0};
@@ -168,6 +299,13 @@ struct tdfx_mesa_owner *tdfx3d_mesa_owner(void *device)
         .device = pci->device, .scanout = start & 0xffffffu,
         .scanout_pitch = e->fb.pitch, .ctx = &platform, .submit = submit,
         .memory = memory, .lost = lost};
+    if (e->dies > 1 && e->board_io && e->sli_begin && e->sli_end && e->sli_masks) {
+        platform.owner.chips = e->dies;
+        platform.owner.sli_enter = sli_enter; platform.owner.sli_leave = sli_leave;
+        platform.owner.sli_submit = sli_submit; platform.owner.chip_memory = chip_memory;
+        platform.owner.sli_masks = e->sli_masks;
+        platform.owner.resolve = resolve;
+    }
     fbdev_render3d_leave();
     return &platform.owner;
 }

@@ -1,8 +1,10 @@
 # fx-tdfxops: FIFO containment and Mesa OPEN ownership
 
-The lane is incomplete. The continuation below adds production slave decode
-ownership and automatic 2D reset recovery; full Voodoo5 SLI rendering and
-presentation, and fresh 3D admission after reset, remain unimplemented.
+The lane is incomplete. The latest continuation implements production
+split-scanline SLI rendering/presentation on independently owned VSA-100
+dies and extends same-mode recovery to initialized slaves. Production FSAA
+and the original-init/INI/LFB Voodoo1/2 gaps remain open. Earlier sections
+are historical; continuation round 7 supplies the current disposition.
 Design and primary-source links: [tdfx-ddx-port.md](../design/tdfx-ddx-port.md),
 section fx-tdfxops. Complete historical obligation audit, exact commands,
 sandbox exclusions and lead reruns: `build/codex/tdfxops-report.md`.
@@ -365,3 +367,57 @@ retains its existing partial tier. Exact fresh commands, failure/skip
 results and outside-sandbox reruns are in `build/codex/tdfxops-report.md`,
 round 6. No image, QEMU, systemd scope, Git index/commit/merge or diary edit
 is part of this continuation.
+
+
+## Continuation round 7: production split-scanline SLI
+
+The complete Mesa 7.11.2 tdfx/Glide3x client now reaches every VSA-100 die
+through the real owner, platform and group transport. Each slave has an
+independently reserved/mapped framebuffer decode and FIFO; textures are
+replicated, while colour/depth rows are packed according to the original
+Glide masks. Original `initSlave`, `_grEnableSliCtrl`, individual-chip
+`hwcReadRegion*` and final packer bodies run whole. Both fullscreen and
+clipped-window present resolve those actual per-die attachments. Cross-die
+swaps and presentation are CPU copies, not GPU blit evidence.
+
+The full source comparison, pinned links and ownership decisions are in
+[the design continuation](../design/tdfx-ddx-port.md#fx-tdfxops-continuation-7-operational-split-scanline-mesa-provider).
+In particular, upstream DRI and DDX force one logical chip; non-DRI Glide
+supplies the actual multi-chip programming. CiukiOS keeps that logical DRI
+screen and uses its checked kernel platform to translate attachment storage
+and invoke the original masks. A private topology query supplies Glide's
+original physical identity field. Read-only capability contexts have no
+live kernel client and do not send this query. No public ABI/SDK changed.
+
+Host register fixtures cover two/four dies, 16/32-bit colour, original slave
+init/rollback and reset faults, independent memory/texture deliveries,
+colour/depth fastfill, both Y origins at odd heights, LFB round trips, swaps,
+fullscreen/clipped-window output, malformed-tail atomic refusal, failed
+entry and retained slave writers. The actual `mesa_platform.c` fixture also
+proves presenter/FIFO authority around original gather/pack calls. Complete
+WGL sessions cover capability contexts, both pixel depths, window boxes,
+fullscreen swaps, resident textures, shared contexts, Voodoo5 identity and
+software-provider selection when the owner is unavailable. The triangle
+model counts delivery; it does not rasterize triangles or prove timing.
+
+Same-mode reset invalidates consumers first, runs original slave reset and
+master DDX reset, proves idle and restores readable board state before fresh
+service admission. It never resumes old contexts. Failed completion,
+rollback or reset retains all resources and closes admission. Unchanged
+master PLL values are not rewritten during restoration.
+
+The report's round-7 table records exact sequential nice-19 commands and
+results, including corrected development failures. Target namespace and
+`nm` duplicate-symbol checks, no-FPU audit, ABI, log schema, API reference,
+ledger and layout checks accompany the family/shared/module suites. Default
+LeakSanitizer in the Voodoo Glide/model and Mesa selection scripts still
+fails at sandbox teardown; the scripts were not weakened. H1/i386/default
+sanitizer commands are listed for the lead's outside-sandbox rerun.
+
+Remaining implementation: multisample visuals/production FSAA; Voodoo1/2
+whole-source initialization, the non-Linux INI DAC parser/executor, exact
+arbitrary LFB lock-pointer write tracking and the iterated-alpha/W LFB fog
+model discrepancy. Inherited active SLI/AA firmware states retain their
+existing refusal; no new evidence promotes that path. The ledger remains
+partial. There is no new owner decision or evidence waiver. No image,
+QEMU, systemd scope, Git index/commit/merge or diary edit was performed.

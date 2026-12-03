@@ -13,6 +13,7 @@ struct cm_glide_io {
     int (*submit)(void *ctx, const uint32_t *words, uint32_t count);
     /* write=0: make the LFB image of buffer current; write=1: send it. */
     void (*lfb)(void *ctx, int write, int buffer);
+    unsigned physical_chips;      /* identity of the virtual screen's board */
 };
 struct cm_glide_stats { uint64_t submissions, words, register_reads, register_writes, malformed; };
 extern struct cm_glide_stats cm_glide_stats;

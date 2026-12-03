@@ -2224,3 +2224,29 @@ forward to the original library. Sources: Microsoft's
 [NTSTATUS values](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-erref/596a1078-e883-4972-9bbc-49e60bebca55)
 and [RaiseException](https://learn.microsoft.com/en-us/windows/win32/api/errhandlingapi/nf-errhandlingapi-raiseexception).
 This changes process error reporting, not kernel panic or device policy.
+
+## fx-tdfxops continuation 7: paired rendering and presentation
+
+The production Mesa/Glide provider now uses two/four VSA-100 dies for
+split-scanline rendering, rather than stopping at the transport/readback
+dependencies. The original complete `initSlave`, `_grEnableSliCtrl`,
+`hwcReadRegion*` and format packers are connected through private owned
+apertures, verified streams, per-die packed attachments and both fullscreen
+and clipped-window presentation. Glide receives the board's physical
+identity through a private topology query while retaining its logical DRI
+screen. The complete client fixture reports Voodoo5 and exercises both chips.
+
+The source/version/decision and restoration contract is
+[tdfx-ddx-port.md, continuation 7](tdfx-ddx-port.md#fx-tdfxops-continuation-7-operational-split-scanline-mesa-provider).
+It supersedes earlier master-only and missing-production-SLI statements for
+this path. Host evidence covers actual per-die fastfill, geometry delivery,
+replicated textures, colour/depth LFB round trips, Y-origin reversal at odd
+heights, swap and resolved output, retained slave writers and fresh-service
+recovery primitives. It makes no physical timing/raster or image claim.
+
+The lane is still incomplete: multisample visuals/production FSAA are
+unwired, and Voodoo1/2's whole-source init, custom INI DAC configuration,
+exact lock-pointer write tracking and LFB fog model gaps remain. Host H1,
+i386 runtime and default LeakSanitizer gates require the lead's external
+rerun; they are not owner decisions or evidence waivers. No diary edit,
+image, QEMU, systemd scope or git commit is part of this continuation.

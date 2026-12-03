@@ -25,6 +25,8 @@ struct np_context {
     const struct tdfx_napalm_io *io;
     int error;
     unsigned chips, selected;
+    uint32_t *render_masks;
+    const struct tdfx_napalm_gather *gather;
     const struct tdfx_napalm_readback_io *readback_io;
     uint32_t readback_format, readback_stride_bits, temporary_bar;
     struct {
@@ -74,9 +76,14 @@ void *tdfx_napalm_zero(void *, int, size_t);
 #define REG_GROUP_SET(hw, reg, value) tdfx_napalm_render_write(value)
 #define REG_GROUP_END() ((void)0)
 void mapSlavePhysical(hwcBoardInfo *, FxU32);
+void initSlave(hwcBoardInfo *, FxU32);
+void h3InitResetAll(FxU32);
 void hwcSetSLIAAMode(hwcBoardInfo *, FxU32, FxU32, FxU32, FxU32, FxU32, FxU32,
                      FxU32, FxU32, FxU32, FxU32, FxU32);
 void _grEnableSliCtrl(void);
 void _grDisableSliCtrl(void);
 FxU32 hwcAAReadRegion16(hwcBoardInfo *, FxU32, FxU32, FxU32, FxU32, FxU32, FxU16 *);
+void tdfx_napalm_up_read565(hwcBoardInfo *, FxU32, FxU32, FxU32, FxU32, FxU32, FxU32, FxU16 *, FxU32, FxU32);
+void tdfx_napalm_up_read1555(hwcBoardInfo *, FxU32, FxU32, FxU32, FxU32, FxU32, FxU32, FxU16 *, FxU32, FxU32);
+void tdfx_napalm_up_read8888(hwcBoardInfo *, FxU32, FxU32, FxU32, FxU32, FxU32, FxU32, FxU16 *, FxU32, FxU32);
 #endif

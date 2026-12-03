@@ -31,6 +31,7 @@ struct chip {
     uint64_t tmu1_index[256]; /* ... per register index, with the masks seen */
     uint32_t tmu1_masks;
     uint64_t now;
+    uint64_t filled_pixels;
 };
 static struct chip *chip_model;
 static void chip_write_vram(uint32_t at, uint32_t v)
@@ -62,6 +63,38 @@ static void chip_blit(void)
     }
     c->blits++;
 }
+#ifdef TDFX_MODEL_SLI_RASTER
+/* Independent scanline/fastfill fixture from the documented register
+ * fields. It deliberately does not call the production row translator,
+ * Glide mask routines, tile helper or scalar renderer. */
+static void chip_sli_fill(struct chip *c)
+{
+    uint32_t fbz = c->fbi[0x44], sli = c->fbi[0x83], render = c->fbi[0x78];
+    assert(sli & (1u << 26));
+    unsigned mask = sli&255u, compare = (sli >> 8)&255u, shift = (sli >> 24)&3u;
+    unsigned cpp = (render&3u) == 2 ? 4 : 2;
+    uint32_t colour = c->fbi[0x52];
+    if (cpp == 2) colour = ((colour >> 8)&0xf800u) | ((colour >> 5)&0x7e0u) | ((colour >> 3)&31u);
+    for (unsigned y = c->fbi[0x47] >> 16; y < (c->fbi[0x47]&4095u); y++) {
+        if ((y&mask) != compare) continue;
+        unsigned py = y >> shift;
+        if (fbz&(1u << 17)) py = ((render >> 3)&4095u)-py;
+        for (unsigned x = c->fbi[0x46] >> 16; x < (c->fbi[0x46]&4095u); x++) {
+            if (fbz&(1u << 9)) {
+                uint32_t stride = c->fbi[0x7c], base = c->fbi[0x7b];
+                uint32_t at = stride&0x8000u ? base+((py/32)*(stride&127u)+x*cpp/128)*4096+
+                    (py%32)*128+x*cpp%128 : base+py*stride+x*cpp;
+                assert(at+cpp <= VRAM_BYTES); memcpy(c->vram+at, &colour, cpp); c->filled_pixels++;
+            }
+            if (fbz&(1u << 10)) {
+                uint32_t stride = c->fbi[0x7e], base = c->fbi[0x7d], depth = c->fbi[0x4c];
+                uint32_t at = base+((py/32)*(stride&127u)+x*cpp/128)*4096+(py%32)*128+x*cpp%128;
+                assert(at+cpp <= VRAM_BYTES); memcpy(c->vram+at, &depth, cpp);
+            }
+        }
+    }
+}
+#endif
 static void chip_register(int wax, uint32_t chipmask, uint32_t index, uint32_t value)
 {
     struct chip *c = chip_model;
@@ -83,6 +116,9 @@ static void chip_register(int wax, uint32_t chipmask, uint32_t index, uint32_t v
     if (chipmask & 4u) { c->tmu1_addressed++; c->tmu1_index[index]++; c->tmu1_masks |= 1u << chipmask; }
     if (index == 0x20 || index == 0x40 || index == 0xa8) c->draw_commands++;
     if (index == 0x49) c->fills++;
+#ifdef TDFX_MODEL_SLI_RASTER
+    if (index == 0x49) chip_sli_fill(c);
+#endif
     if (index == 0x48) c->nops++;
 }
 static unsigned bits(uint32_t v) { unsigned n = 0; for (; v; v >>= 1) n += v & 1u; return n; }

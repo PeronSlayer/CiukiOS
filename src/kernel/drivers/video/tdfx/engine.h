@@ -6,6 +6,7 @@
 #ifndef CIUKI_TDFX_ENGINE_H
 #define CIUKI_TDFX_ENGINE_H
 #include <ciuki/display_driver.h>
+#include "../../../../../third_party/glide3x/ciuki/napalm_pack.h"
 
 /* The register window the platform maps: I/O registers, command FIFO/AGP
  * registers (80000h), 2D (100000h) and the first 3D page (200000h). */
@@ -38,11 +39,22 @@ struct tdfx_engine {
      * request runs until reclaim. */
     int (*fifo_release)(struct tdfx_engine *);
     int (*fifo_reclaim)(struct tdfx_engine *);
-    /* VSA-100 dies on the board (1, 2 or 4). driver.c owns the slave
-     * register/shared-framebuffer decodes and assignment rollback. The
-     * DDX/DRI render path still uses the master pending SLI integration;
-     * 0 in owners that do not report topology. */
+    /* VSA-100 dies on the board (1, 2 or 4). driver.c owns independent
+     * slave register/framebuffer decodes and assignment rollback. Mesa's
+     * virtual DRI screen uses them for split-scanline SLI; the DDX keeps
+     * the desktop on the master. Zero in owners without topology. */
     unsigned dies;
+    /* Owned, independent die interfaces. Offscreen begin/end runs only
+     * while the presenter has lent the DDX FIFO. Slave aliases cover the
+     * same card offsets as the master's claimed 3D heap. */
+    const struct tdfx_napalm_io *board_io;
+    volatile uint8_t *die_vram[4];
+    int (*sli_begin)(struct tdfx_engine *);
+    int (*sli_end)(struct tdfx_engine *);
+    int (*sli_idle)(struct tdfx_engine *);
+    int (*sli_masks)(unsigned, unsigned, uint32_t, uint32_t [4]);
+    int (*sli_gather)(const struct tdfx_napalm_gather *, uint16_t *, size_t);
+    int (*sli_pack)(const struct tdfx_napalm_pixels *, enum tdfx_napalm_format, bool, void *, uint32_t, size_t);
     /* Changes before reset invalidates every borrower's old state, even
      * when reset itself fails. Display generation and mode remain unchanged. */
     uint32_t reset_epoch;

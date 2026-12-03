@@ -330,6 +330,8 @@ python3 -B "$root/tests/host/test_mesa_radeon_wgl.py"
 python3 -B "$root/tests/host/test_radeon_kms.py"
 python3 -B "$root/tests/host/test_gallium_r300.py"
 python3 -B "$root/tests/host/test_mesa_tdfx.py"
+python3 -B "$root/tests/host/test_mesa_tdfx.py" --sli
+python3 -B "$root/tests/host/test_mesa_tdfx_wgl.py" --sli
 python3 -B "$root/tests/host/test_mesa_tdfx_wgl.py"
 python3 -B "$root/tests/host/test_mesa_mach64.py"
 python3 -B "$root/tests/host/test_mesa_mach64_wgl.py"

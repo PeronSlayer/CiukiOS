@@ -77,3 +77,16 @@ or generated view are introduced by this binding.
 The recipe also links the original Glide VSA-100 board routines from
 `third_party/glide3x/ciuki/`; their separate licence, provenance and changes
 are recorded there. They are not reclassified as X.Org MIT source.
+
+## 13. Offscreen multi-chip platform binding
+
+The operational 2D DDX remains the single desktop owner. The kernel lends
+its FIFO under the presenter, initializes offscreen slaves through the
+complete original Glide `initSlave`, delivers independent verified per-die
+streams through the existing all-die DDX FIFO protocol, and resolves both
+present paths back into the leased desktop. No upstream DDX source or
+generated DDX view changes for this continuation. Glide's source identity,
+private exports, adaptations and licence remain in its own PATCHES/UPSTREAM
+records. The original DDX reset still recovers the master; abandoned slaves
+use original Glide reset and require raw idle/state readback before fresh
+service admission. Neither interrupted draws nor old contexts are replayed.

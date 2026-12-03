@@ -1,5 +1,47 @@
 # Kernel compilation views of pinned Glide h5
 
+## Operational split-scanline continuation
+
+The continuation below supersedes older paragraphs in this record saying
+the production multi-chip caller is missing. `tdfx/mesa_platform.c` and
+`mesa_owner.c` now bind the original routines to two/four independently
+owned register/FIFO/framebuffer interfaces. Mesa/Glide sees one virtual DRI
+screen; the client sources and their GL state/geometry remain unchanged.
+
+- `napalm.c` offscreen begin captures the same complete readable snapshot
+  and calls the **complete original `initSlave`**. It preserves the master
+  scanout and does not enable video muxing or address snooping. Independent
+  CPU apertures and verified streams replace the bare-Linux shared/snooped
+  aperture. Each slave BAR1 has a reserved independent decode before use.
+- The complete original `_grEnableSliCtrl` can be captured without hardware
+  access into a per-die mask array. Band log2 zero is now accepted: the
+  original function supports it and `gsst.c` clamps to it for heights with
+  no larger common power of two. This is not a new mask encoder. Odd-sized
+  virtual drawables permute those original masks and adjust the owned
+  physical Y origin; vertices, viewport and logical clipping are unchanged.
+- The three **complete original** `hwcReadRegion565/1555/8888` bodies now
+  have private external `tdfx_napalm_up_read*` names, rather than static
+  linkage, so the checked independent-aperture gather can call them. Their
+  original remapping/AA caller still uses those same functions. The new
+  gather validates input/output extents and supplies only checked raw
+  attachment reads. Production colour resolve and both present paths use
+  that gather followed by the original pack dispatcher (one sample).
+- Restore writes only changed readable controls, verified afterwards.
+  In particular the unchanged master PLL is never rewritten. The legal
+  `SST_CHIP_MASK_ALL_CHIPS` all-ones value is distinguished from bus loss
+  by a separate STATUS read. `h3InitResetAll` is also called whole for an
+  abandoned offscreen slave; raw queue/status proof follows. The master
+  retains the original DDX reset, and old contexts remain retired.
+
+Every original input, version, licence and generated-view notice below is
+unchanged. No additional `.c` inclusion is introduced. Host coverage is in
+`test_tdfx_napalm.py` and `test_mesa_tdfx.py --sli` (full Mesa/Glide/DRM
+sessions, actual production platform, independent per-die memories and
+register fixtures), plus `test_mesa_tdfx_wgl.py --sli` for the production
+WGL front end, fullscreen/window swaps and shared contexts. FSAA visual
+creation is still a separate unwired path;
+this section claims operational split-scanline SLI, not complete AA admission.
+
 Source: sezero/glide `2f226f0f9225ce8ee83e6a4a7042981e719d19ee`.
 Original source files and their `SHA256SUMS` entries are unchanged. The
 generated views retain the 3dfx notice and the modification notice dated
