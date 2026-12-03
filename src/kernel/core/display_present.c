@@ -755,6 +755,7 @@ static void dac_revoke_wait(uint32_t lease_token)
 #pragma weak fbdev_flip_home
 #pragma weak fbdev_flip_timing
 #pragma weak fbdev_resident_info
+#pragma weak fbdev_resident_admit
 #pragma weak fbdev_resident_command
 #pragma weak fbdev_resident_can_flip
 #pragma weak fbdev_scanout_home
@@ -1396,6 +1397,11 @@ static int resident_call(struct proc_thread *t, struct ciuki_w32_display_args *a
     }
     struct resident_surface dst=s ? *s : (struct resident_surface){0}, source=src ? *src : (struct resident_surface){0};
     epoch=resident_epoch;
+    /* Removing a drawn software pointer synchronously drains the engine.
+     * Refuse a busy DONOTWAIT before that or any other SHOW preparation;
+     * the command boundary still rechecks before submitting the flip. */
+    if (!e && q.operation==CIUKI_PRESENT2D_SHOW && (q.flags&CIUKI_PRESENT2D_DONOTWAIT))
+        e=fbdev_resident_admit ? fbdev_resident_admit(a->generation,epoch) : -EOPNOTSUPP;
     kmutex_unlock(&lease_lock);
     bool io=q.operation==CIUKI_PRESENT2D_WRITE || q.operation==CIUKI_PRESENT2D_READ;
     bool software_gamma=!e && q.operation==CIUKI_PRESENT2D_SHOW && f.bpp!=8 && !gamma_hw && !resident_gamma_identity(&gamma);

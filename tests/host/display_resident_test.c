@@ -7,6 +7,14 @@ static int r_error,r_upload_error;
 static unsigned r_flip_after_error;
 static uint64_t r_wait_us;
 static bool r_engine_busy;
+static unsigned r_syncs;
+static int r_sync(void *ctx)
+{
+    (void)ctx;r_syncs++;
+    /* A real drain finishes queued work; it is not a free readiness poll. */
+    if (r_engine_busy) { r_wait_us+=80000;r_engine_busy=false; }
+    return 0;
+}
 static bool r_ready(void *ctx) { (void)ctx;return !r_engine_busy; }
 static bool r_frame_probe,r_visible_write_unsupported,r_gamma_home_probe;
 static uint32_t r_end;
@@ -142,10 +150,11 @@ static void resident_flip_flags(void)
 {
     lease_extra=0;
     lease_mode(0x111,(struct ciuki_present_surface){640,480,1280,640*480*2,CIUKI_PRESENT_RGB565},1);
-    struct accel_ops engine={.sync=fake_sync,.cpu_ready=r_ready,.capabilities=fake_caps,.stop=fake_stop,
+    struct accel_ops engine={.sync=r_sync,.cpu_ready=r_ready,.capabilities=fake_caps,.stop=fake_stop,
         .copy_rect=r_copy,.fill_rect=r_fill,.offscreen=r_offscreen,.flip=r_flip};
     acceleration=&engine;r_end=device.height*5;r_error=0;
     flip_vram_bytes=(size_t)device.pitch*(r_end-device.height);flip_vram=calloc(1,flip_vram_bytes);assert(flip_vram);
+    capture_window=0;reserve_hook=capture_reserve;cache_alias_hook=r_cache_alias;
     uint32_t ids[]={r_create(0,640,480),r_create(1,640,480)};
     struct ciuki_present2d q={.size=sizeof(q),.operation=CIUKI_PRESENT2D_SHOW,.id=ids[0],.width=640,.height=480};
     uint64_t before=r_wait_us;assert(!r_call(&q) && r_wait_us==before+16667);
@@ -156,10 +165,41 @@ static void resident_flip_flags(void)
     uint32_t front=resident[0].id;unsigned flips=r_flips;
     r_engine_busy=true;q.flags=2;q.id=front==ids[0] ? ids[1]:ids[0];
     assert(r_call(&q)==EBUSY && r_wait_us==before && r_flips==flips && resident[0].id==front);
-    r_engine_busy=false;q.flags=4;assert(r_call(&q)==EINVAL);
+    r_engine_busy=false;
+    uint32_t cursor[4]={0xffffffff,0xff123456,0xff654321,0xff000000};
+    assert(!fbdev_cursor_argb(device.generation,12,10,2,2,true,cursor));
+    unsigned slot=lsc_shown();
+    assert(lsc.sw && lsc.page[slot].drawn && !lsc.excluded);
+    for (unsigned flags=2;flags<=3;flags++) {
+        struct resident_surface saved[32];memcpy(saved,resident,sizeof(saved));
+        struct fbdev_lease_cursor_stats stats=lsc.stats;
+        uint8_t pixels[4];memcpy(pixels,r_at(12,scanout_row+10),sizeof(pixels));
+        uint32_t row=scanout_row,shown=flip_row_shown;
+        unsigned syncs=r_syncs,queries=r_offscreen_calls,copies=r_copies;
+        unsigned fills=r_fills,writes=r_writes;
+        before=r_wait_us;flips=r_flips;
+        r_engine_busy=true;q.flags=flags;
+        int error=r_call(&q);
+        if (error!=EBUSY || r_wait_us!=before)
+            fprintf(stderr,"drawn cursor DONOTWAIT: error=%d wait_us=%llu flips=%u\n",
+                error,(unsigned long long)(r_wait_us-before),r_flips-flips);
+        assert(error==EBUSY && r_wait_us==before && r_syncs==syncs && r_engine_busy);
+        assert(r_flips==flips && r_copies==copies && r_fills==fills && r_writes==writes && r_offscreen_calls==queries);
+        assert(scanout_row==row && flip_row_shown==shown && !memcmp(saved,resident,sizeof(saved)));
+        assert(lsc.page[slot].drawn && !lsc.excluded && !memcmp(&stats,&lsc.stats,sizeof(stats)));
+        assert(!memcmp(pixels,r_at(12,row+10),sizeof(pixels)));
+    }
+    /* The same request succeeds once idle; a blocking flip really drains
+     * the 80-ms workload, proving the refusal above cannot hide a wait. */
+    r_engine_busy=false;assert(!r_call(&q) && r_wait_us==before && resident[0].id==q.id);
+    q.flags=0;q.id=front;r_engine_busy=true;before=r_wait_us;
+    assert(!r_call(&q) && !r_engine_busy && r_wait_us==before+80000+16667);
+    q.flags=4;assert(r_call(&q)==EINVAL);
     q.flags=1;q.operation=CIUKI_PRESENT2D_FILL;assert(r_call(&q)==EINVAL);
     unlease();acceleration=0;free(flip_vram);flip_vram=0;flip_vram_bytes=0;
+    reserve_hook=NULL;capture_window=NULL;cache_alias_hook=NULL;
     puts("PASS resident wire flags: blocking waits 16667 us, NOVSYNC/DONOTWAIT 0 us, busy has no submission or association change");
+    puts("PASS drawn software cursor DONOTWAIT: busy 0 us, no sync/preparation/front change; idle retry 0 us; blocking busy flip 96667 us");
 }
 static void r_raw_is(uint32_t id,const uint8_t *raw)
 {

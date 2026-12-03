@@ -1,5 +1,35 @@
 # fx-hlaccel: launcher, message polling and game cleanup
 
+## Round 4: nonblocking admission before cursor exclusion
+
+Microsoft [DD_FLIPDATA](https://learn.microsoft.com/en-us/windows/win32/api/ddrawint/ns-ddrawint-dd_flipdata)
+requires DONOTWAIT to return the busy result when the accelerator is busy;
+the [Flip contract](https://learn.microsoft.com/en-us/windows/win32/api/ddraw/nf-ddraw-idirectdrawsurface7-flip)
+also distinguishes this from the default waiting behavior. Repository
+inspection found that resident SHOW excludes the software pointer before
+the driver's busy check. Exclusion calls `lsc_cpu()`, whose synchronous
+engine drain can turn a busy request into a successful, delayed flip.
+The Resource Kit's read-only `wrkc12_1.htm:18` confirms accelerated
+offscreen blits/flipping, but does not specify DONOTWAIT admission order;
+that decision follows the HAL contract above and the measured defect.
+
+Decision: use the same read-only fbdev admission checks both before SHOW
+preparation and at submission. For DONOTWAIT, the first check must precede
+cursor exclusion, row-zero preservation, palette loading and gamma work.
+It validates generation/epoch, engine ownership/capabilities, uncertain
+scanout and immediate readiness, without synchronizing or querying the
+offscreen heap. A refusal must leave cursor pixels/state and every front
+association intact. The submission check remains necessary after preparation.
+The helper is kernel-internal; the public 60-byte SHOW ABI is unchanged.
+
+The production presenter/fbdev regression uses a drawn software pointer
+and a sync model that advances 80,000 us and clears engine busy state.
+Before the fix, DONOTWAIT returned success, waited 80,000 us and flipped
+once (behavioral assertion failure recorded in the Round 4 report). The
+regression requires EBUSY, zero model wait, no sync, no heap query or engine
+submission, unchanged surface records/scanout/cursor, an idle retry, and a
+blocking control that really drains the modeled workload.
+
 ## Round 3: review regressions and decisions
 
 The Microsoft [GetDC contract](https://learn.microsoft.com/en-us/windows/win32/api/ddraw/nf-ddraw-idirectdrawsurface7-getdc)

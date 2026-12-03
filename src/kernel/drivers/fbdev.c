@@ -3471,6 +3471,23 @@ bool fbdev_resident_can_flip(uint32_t generation, uint32_t epoch)
 }
 static uint32_t resident_log_generation;
 static const char *resident_log_method;
+/* Presenter held. Admission must not drain work or lazily claim VRAM. */
+static int resident_admission(uint32_t generation, uint32_t epoch, uint32_t flags)
+{
+    const struct accel_ops *a=acceleration;
+    if (!live() || generation!=device.generation || epoch!=video_cache_epoch) return -EAGAIN;
+    if (changing || accel_inflight || accel_initializing || render3d_preparing || render3d_pin_acceleration) return -EBUSY;
+    if (!a || !(a->capabilities(a->ctx)&1u)) return -EOPNOTSUPP;
+    if ((flags && scanout_uncertain) || ((flags&CIUKI_PRESENT2D_DONOTWAIT) && !a->cpu_ready(a->ctx))) return -EBUSY;
+    return 0;
+}
+int fbdev_resident_admit(uint32_t generation, uint32_t epoch)
+{
+    kmutex_lock(&presenter);
+    int e=resident_admission(generation,epoch,CIUKI_PRESENT2D_DONOTWAIT);
+    presenter_unlock();
+    return e;
+}
 int fbdev_resident_command(uint32_t generation, uint32_t epoch, unsigned operation,
                            const struct fb_rect *r, int32_t x, int32_t y,
                            uint32_t colour, void *rows, uint32_t pitch)
@@ -3485,10 +3502,7 @@ int fbdev_resident_command(uint32_t generation, uint32_t epoch, unsigned operati
     const struct accel_ops *a=acceleration;
     uint32_t first=0, end=0, bytes=device.bpp/8;
     struct fb_rect busy={0,0,(int32_t)device.width,(int32_t)device.height};
-    if (!live() || generation!=device.generation || epoch!=video_cache_epoch) e=-EAGAIN;
-    else if (changing || accel_inflight || accel_initializing || render3d_preparing || render3d_pin_acceleration) e=-EBUSY;
-    else if (!a || !(a->capabilities(a->ctx)&1u)) e=-EOPNOTSUPP;
-    else if ((no_retrace && scanout_uncertain) || (nonblocking && !a->cpu_ready(a->ctx))) e=-EBUSY;
+    e=resident_admission(generation,epoch,operation==CIUKI_PRESENT2D_SHOW ? colour : 0);
     if (e) { presenter_unlock(); return e; }
     end=offscreen_end(&first);
     if ((uint64_t)(uint32_t)r->x+(uint32_t)r->width>device.width ||
