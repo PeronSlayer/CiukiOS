@@ -154,6 +154,36 @@ static void test_launch_async(void)
     sent=fake_sent; desk_launch_completed(&d,&stale,"control",123); desk_flush(&d,files); assert(fake_sent==sent);
     puts("PASS fx-8 client LAUNCH: TASK_RESULT deferred to completion, same requester only");
 
+    /* fx-fglock review: SELFTEST is provenance, but still owes the native
+     * driver's asynchronous TASK_RESULT (including console -> Terminal). */
+    desk_program_add(&d,"terminal",elf,sizeof(elf));
+    desk_program_add(&d,"lua",elf,sizeof(elf));
+    d.clients[files].selftest=1;
+    for (unsigned k=0;k<3;k++) {
+        const char *name=k==1 ? "lua" : "control";
+        fail_spawn=k==2; async_arm(3891);
+        struct ciuki_message request;
+        unsigned len=(unsigned)strlen(name);
+        desk_message(&request,DESK_LAUNCH,12+len);
+        desk_put32(request.data+4,100+k); desk_put32(request.data+8,len);
+        memcpy(request.data+12,name,len);
+        drain(&d,files); v2(&d,files,77,&request);
+        assert(!queued(&d,files,DESK_TASK_RESULT,NULL));
+        async_wait_entered(); slot=async_pending_slot(&d); assert(slot>=0);
+        assert(d.clients[slot].launch_origin==DESK_LAUNCH_SELFTEST);
+        async_release(); async_complete(&d,1);
+        struct desk_packet replies[DESK_TX_MAX];
+        assert(queued(&d,files,DESK_TASK_RESULT,replies)==1);
+        assert(replies[0].serial==100+k && replies[0].request==DESK_LAUNCH &&
+               replies[0].result==(k==2 ? -ENOEXEC : pid_source-1));
+        if (k!=2) assert(d.clients[slot].launch_origin==DESK_LAUNCH_SELFTEST);
+    }
+    fail_spawn=0; d.clients[files].selftest=0;
+    stale.origin=DESK_LAUNCH_SELFTEST;
+    drain(&d,files); desk_launch_completed(&d,&stale,"control",123);
+    assert(!queued(&d,files,DESK_TASK_RESULT,NULL));
+    puts("PASS fx-fglock async self-test: native and Terminal completion, failed spawn and stale requester");
+
     /* 5. A DOS Box stuck in "Closing..." (QEMU, image 56e58374: its process
      * stayed inside the kernel's VM destroy and never answered) holds nothing
      * a launch needs: the close request waits on that window's own channel,

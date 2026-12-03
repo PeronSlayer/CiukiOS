@@ -1,5 +1,43 @@
 # Desktop service notices (fx-lowdisk)
 
+## Foreground-lock second review
+
+SELFTEST launch provenance must retain the CLIENT reply contract: native
+and Terminal launches reply on worker completion to the same PID/channel,
+and shell-open carries both the provenance and the deferred reply through
+the links worker. Fixture provenance must survive even without a foreground
+grant, so the self-test does not mistake its own child for a user session.
+During destruction, remove a system-modal dialog's modal eligibility before
+restoring its retained drawable; otherwise owner redirection selects the
+closing dialog again and the fallback deactivation revokes the lease.
+
+[Microsoft FLASHWINFO](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-flashwinfo)
+defines separate caption/taskbar flags, a finite count, a millisecond period,
+STOP restoration, TIMER until STOP, and TIMERNOFG until foreground activation.
+Use the desktop's clock and wake deadlines, independent of the application's
+message pump. Keep explicit flashing separate from foreground-refusal
+attention, so another refused activation cannot cancel TIMER or mask its
+off phase with a second highlight. The explicit request owns that cadence.
+Zero timeout uses the current caret blink interval (including its disabled value). Preserve
+the original four-byte FlashWindow inversion request; extend DESK_V3_FLASH
+with a twelve-byte flags/count/timeout request and a previous-caption-state
+result. USER's FlashWindow uses an eight-byte invert/zero request with the
+same state reply, so a preceding Ex timer cannot leave its return value
+dependent on a stale client cache. Four-byte clients retain their original
+zero-status reply. A finite count is a count of complete on/off cycles;
+TIMER ignores that count, and TIMERNOFG cancels on activation (including a request for an
+already foreground window). STOP clears pending attention and restores the
+actual active/inactive presentation. Caption-only flashing must not flash
+the taskbar, and tray-only flashing must not change the caption or focus.
+
+The researched upstream [Wine NtUserFlashWindowEx](https://github.com/wine-mirror/wine/blob/master/dlls/win32u/window.c)
+is explicitly a semi-stub: it forwards the full FLASHWINFO to its driver,
+but its USER portion does not implement the complete timer/count contract.
+Its [USER tests](https://github.com/wine-mirror/wine/blob/master/dlls/user32/tests/win.c)
+cover validation and caption state. Microsoft supplies the timer semantics;
+do not describe Wine's partial implementation as full conformance evidence.
+No Wine code is copied or vendored.
+
 ## Fullscreen foreground protection (fx-fglock)
 
 Research and implementation decision, 2026-12-03. The existing desktop

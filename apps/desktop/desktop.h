@@ -412,6 +412,11 @@ struct desk_client {
     uint64_t notice_flash_ns;
     int tray_flash;
     unsigned notice_flashes;
+    /* Extended FlashWindowEx: desktop-owned transitions, independent of
+     * the application's pump and foreground-refusal attention. */
+    unsigned flash_flags;
+    int flash_caption, flash_tray;
+    uint64_t flash_next_ns, flash_period_ns, flash_toggles;
     int initial_show;             /* shortcut Run state, consumed on CREATE */
     unsigned launch_origin;      /* retained through asynchronous presentation */
     int launch_origin_pending;   /* Win32 PID result has not been published yet */
@@ -2042,6 +2047,7 @@ void desk_owned_caption(struct desktop *, int index); /* fx-bc-ax8: tool window 
  * flashes the dialog's caption (WM_SETCURSOR HTERROR, FlashWindow). */
 void desk_modal_alert(struct desktop *, int modal);
 void desk_modal_alert_tick(struct desktop *);
+void desk_flash_stop(struct desktop *, int index);
 uint64_t desk_modal_alert_deadline(const struct desktop *);
 #define DESK_ALERT_FLASH_NS 70000000ull
 /* fx-instfocus: the taskbar attention of a window shown without the

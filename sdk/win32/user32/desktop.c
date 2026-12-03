@@ -244,6 +244,9 @@ retry:
     goto retry;
   }
   u32_free(request);
+  /* Extended FLASH has a successful 0/1 caption-state result. Keep both
+   * values distinct from transport failure for FlashWindowEx's caller. */
+  if (op==DESK_V3_FLASH && (n==8 || n==12) && (error==0 || error==1)) return error+1;
   if (error)
     return u32_fail(error == -1 || error == -13 ? 5
                     : error == -12                      ? 8

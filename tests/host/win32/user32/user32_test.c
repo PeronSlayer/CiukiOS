@@ -762,6 +762,7 @@ static void desk_stall_release(void) {
   }
   desk_stalled = 0;
 }
+static DWORD flash_fixture_previous;
 static DWORD desk_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
   if (call == CIUKI_SYS_INPUT_READ && (int32_t)a == CIUKI_INPUT_LEASE_CURSOR_FD)
     return route_cursor_call((struct ciuki_input_lease_cursor *)(uintptr_t)b, c);
@@ -1021,8 +1022,15 @@ static DWORD desk_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
       desk_v3_message(reply, DESK_V3_RESULT, 8, desk_get32(sent->data + 4),
                       desk_get32(sent->data + 8), desk_get32(sent->data + 12));
       desk_put32(reply->data + 16, sent->data[1]);
+      DWORD flash_previous=flash_fixture_previous;
+      if (sent->data[1]==DESK_V3_FLASH && sent->length==DESK_V3_HEADER+8)
+        for (UINT k=0;k<U32_WINDOWS;k++)
+          if (u32_windows[k].handle && u32_windows[k].wire==desk_get32(sent->data+8) &&
+              u32_windows[k].generation==desk_get32(sent->data+12))
+            flash_previous=(u32_foreground==u32_windows[k].handle)!=!!u32_windows[k].flash;
       desk_put32(reply->data + 20,
                  carrier_invalid ? (DWORD)-22 :
+                 sent->data[1] == DESK_V3_FLASH ? flash_previous :
                  sent->data[1] == DESK_V3_THREAD_INPUT && wg_input_server ? (DWORD)wg_input_error :
                  sent->data[1] == DESK_V3_LEASE && lease_error ? (DWORD)lease_error :
                  sent->data[1] == DESK_V3_FOREGROUND && fg_fixture_error ? (DWORD)fg_fixture_error :

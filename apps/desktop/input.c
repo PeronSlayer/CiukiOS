@@ -388,6 +388,8 @@ void desk_focus(struct desktop *d, int i)
     i=desk_modal_target(d,i);
     if (d->power.state && i>=0 && i<DESK_CLIENTS && d->clients[i].internal!=DESK_INTERNAL_POWER) return;
     if (i >= 0 && (i >= DESK_CLIENTS || !d->clients[i].window || d->clients[i].minimized)) return;
+    if (i>=0 && (d->clients[i].flash_flags&DESK_FLASH_TIMERNOFG)==DESK_FLASH_TIMERNOFG)
+        desk_flash_stop(d,i);
     /* fx-t31-ui: an activation change ends menu mode (WM_CANCELMODE); the
      * Start menu never stays over a program that has just been activated,
      * and closing it later never takes the focus back from that program. */

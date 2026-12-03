@@ -390,6 +390,9 @@ static uint64_t desktop_pause_ns(struct desktop *d,uint64_t now,int input_pendin
         else if (c->ping_pending && !c->ping_queued && !c->unresponsive) loop_deadline(now,c->ping_sent_ns+5000000000ull,&wait);
     }
     if (desk_modal_alert_deadline(d)!=UINT64_MAX) { reason=PAUSE_TIMER; loop_deadline(now,desk_modal_alert_deadline(d),&wait); }
+    if (!d->v3_lease_state || d->v3_lease_composed)
+        for (int i=0;i<DESK_CLIENTS;i++) if (d->clients[i].window && d->clients[i].flash_next_ns)
+            loop_deadline(now,d->clients[i].flash_next_ns,&wait);
     if (d->v3_lease_state==2 || (d->v3_lease_state==3 && d->v3_lease_poll)) {
         reason=PAUSE_TIMER; loop_deadline(now,d->v3_revoke_after,&wait);
     }
@@ -5408,7 +5411,9 @@ static int shell_open_path(struct desktop *d,const char *path)
     else {
         d->launch_link_until=d->now_ns+5000000000ull; desk_cursor_update(d); strcpy(w->source,path); w->launch_requested=4;__atomic_store_n(&w->cancel_launch,0,__ATOMIC_RELEASE);
         w->requested_fg=desk_fg_request_grants(d);   /* fx-xprocwin round 3: the requester's right, kept by the queue */
-        w->open_requested=(d->launch_request.origin==DESK_LAUNCH_CLIENT && d->launch_request.opcode==DESK_LAUNCH) ||
+        w->requested_origin=d->launch_request.origin;
+        w->open_requested=((d->launch_request.origin==DESK_LAUNCH_CLIENT ||
+                            d->launch_request.origin==DESK_LAUNCH_SELFTEST) && d->launch_request.opcode==DESK_LAUNCH) ||
                           d->launch_request.origin==DESK_LAUNCH_BRIDGE;   /* fx-sshfix L6: the bridge's reply waits */
         if (w->open_requested) { w->open_request=d->launch_request; d->launch_deferred=1; }   /* filesperf3: TASK_RESULT at completion */
         w->open_missing=0;

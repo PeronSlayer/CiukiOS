@@ -4664,6 +4664,90 @@ static void xprocwin_foreground_lock(void)
  * desktop in between had ended the launch grant: "[desktop] foreground
  * refused pid=35 window=13 why=activate foreground=0 input=0 lock=0", three
  * times; the launcher never got its 640x480 full-screen mode. */
+static int flash_ex(int root, unsigned id, unsigned flags, unsigned count, unsigned timeout)
+{
+    flush();
+    struct ciuki_message m; msg(&m,DESK_V3_FLASH,12,id,1); m.sender_pid=d.clients[root].pid;
+    desk_put32(m.data+16,flags); desk_put32(m.data+20,count); desk_put32(m.data+24,timeout);
+    struct desk_packet parsed; assert(desk_parse(&m,1,NULL,&parsed));
+    assert(!desk_v3_receive(&d,root,&m)); flush();
+    return fg_result(token);
+}
+static void fglock_flashing(void)
+{
+    unsigned saved_leases=leases, saved_revokes=revokes, saved_calls=revoke_calls;
+    setup(); d.now_ns=1000000000ull;
+    struct ciuki_message result; struct desk_packet parsed;
+    desk_v3_message(&result,DESK_V3_RESULT,8,1,1,1);
+    desk_put32(result.data+16,DESK_V3_FLASH); desk_put32(result.data+20,1);
+    assert(desk_parse(&result,0,NULL,&parsed));
+    desk_put32(result.data+20,2); assert(!desk_parse(&result,0,NULL,&parsed));
+    desk_put32(result.data+16,DESK_V3_ACTIVATE); desk_put32(result.data+20,1);
+    assert(!desk_parse(&result,0,NULL,&parsed));
+    int ra=peer(10,42), a=create(ra,20,1,1,0,0);
+    int rb=peer(11,43), b=create(rb,21,1,1,0,0);
+    desk_focus(&d,a);
+    struct desk_client *c=&d.clients[b];
+    /* Two complete tray-only cycles, 200 ms per transition. */
+    assert(!flash_ex(rb,1,2,2,200) && !c->flash_caption && c->flash_tray && d.focus==a);
+    desk_scene_reconcile(&d); assert(d.task_shown[b].flags&1u);
+    d.now_ns+=199000000ull; desk_heartbeat(&d,d.now_ns); assert(c->flash_tray);
+    d.now_ns+=1000000ull; desk_heartbeat(&d,d.now_ns); assert(!c->flash_tray && !c->flash_caption);
+    d.now_ns+=200000000ull; desk_heartbeat(&d,d.now_ns); assert(c->flash_tray);
+    d.now_ns+=200000000ull; desk_heartbeat(&d,d.now_ns); assert(!c->flash_tray);
+    d.now_ns+=200000000ull; desk_heartbeat(&d,d.now_ns); assert(!c->flash_tray && d.focus==a);
+    /* Caption-only, default caret period; return the prior caption state. */
+    d.sh.cfg.cursor_blink_ms=650;
+    assert(!flash_ex(rb,1,1,1,0) && c->flash_caption && !c->flash_tray);
+    desk_scene_reconcile(&d); assert(!(d.task_shown[b].flags&1u));
+    d.now_ns+=649000000ull; desk_heartbeat(&d,d.now_ns); assert(c->flash_caption);
+    assert(flash_ex(rb,1,0,0,0)==1 && !c->flash_caption && !c->flash_tray);
+    assert(!flash_ex(rb,1,1,1,0));
+    d.now_ns+=650000000ull; desk_heartbeat(&d,d.now_ns); assert(!c->flash_caption && !c->flash_tray);
+    /* TIMER ignores count and continues even after activation. */
+    assert(!flash_ex(rb,1,3|4,1,25));
+    desk_notice_attention(&d,b); /* a refused activation must not cancel TIMER */
+    assert(!c->notice_flash_ns && !c->tray_flash);
+    d.now_ns+=10000000000ull; desk_heartbeat(&d,d.now_ns); assert(c->flash_caption && c->flash_tray);
+    desk_focus(&d,b);
+    d.now_ns+=25000000ull; desk_heartbeat(&d,d.now_ns); assert(!c->flash_caption && !c->flash_tray);
+    d.now_ns+=25000000ull; desk_heartbeat(&d,d.now_ns); assert(c->flash_caption && c->flash_tray);
+    assert(!flash_ex(rb,1,0,0,0) && !c->flash_caption && !c->flash_tray); /* active caption was inverted */
+    desk_focus(&d,a);
+    assert(!flash_ex(rb,1,2|12,0,10));
+    for (unsigned k=0;k<8;k++) { d.now_ns+=10000000ull; desk_heartbeat(&d,d.now_ns); assert(c->flash_tray==(int)(k&1u)); }
+    desk_focus(&d,b); assert(!c->flash_caption && !c->flash_tray);
+    d.now_ns+=100000000ull; desk_heartbeat(&d,d.now_ns); assert(!c->flash_tray);
+    assert(flash_ex(rb,1,3|12,0,10)==1 && !c->flash_caption && !c->flash_tray); /* already foreground */
+    /* Large counts do not wrap; zero finite count does not start a timer. */
+    desk_focus(&d,a); assert(!flash_ex(rb,1,2,UINT32_MAX,1));
+    d.now_ns+=4000000000000000ull; desk_heartbeat(&d,d.now_ns);
+    assert(c->flash_tray && !flash_ex(rb,1,0,0,0));
+    assert(!flash_ex(rb,1,3,0,1) && !c->flash_caption && !c->flash_tray);
+    /* Legacy FlashWindow still inverts once and cancels an Ex timer. */
+    assert(!flash_ex(rb,1,3|4,0,10));
+    struct ciuki_message m; msg(&m,DESK_V3_FLASH,4,1,1); m.sender_pid=43; desk_put32(m.data+16,0);
+    assert(!desk_v3_receive(&d,rb,&m) && !c->flash_caption && !c->flash_tray);
+    d.now_ns+=100000000ull; desk_heartbeat(&d,d.now_ns); assert(!c->flash_caption && !c->flash_tray);
+    /* FlashWindow after Ex reads the desktop's actual phase, rather than a
+     * stale USER cache, while old four-byte clients keep their zero result. */
+    assert(!flash_ex(rb,1,1|4,0,10));
+    msg(&m,DESK_V3_FLASH,8,1,1); m.sender_pid=43;
+    desk_put32(m.data+16,1); desk_put32(m.data+20,0);
+    struct desk_packet inversion; assert(desk_parse(&m,1,NULL,&inversion));
+    assert(!desk_v3_receive(&d,rb,&m)); flush();
+    assert(fg_result(token)==1 && !c->flash && !c->flash_caption && !c->flash_next_ns);
+    desk_put32(m.data+20,1); assert(!desk_parse(&m,1,NULL,&inversion));
+    /* A background flash changes neither exclusive ownership nor mode. */
+    d.v3_lease=lease; request_lease(ra,1);
+    uint32_t held=d.v3_lease_tuple.token; unsigned before=revokes;
+    assert(d.v3_lease_state==1 && !flash_ex(rb,1,2|12,0,20));
+    d.now_ns+=20000000ull; desk_heartbeat(&d,d.now_ns);
+    assert(d.focus==a && d.v3_lease_state==1 && d.v3_lease_tuple.token==held && revokes==before);
+    desk_drop_client(&d,b); assert(!d.clients[b].flash_next_ns && d.v3_lease_state==1);
+    cleanup(); leases=saved_leases; revokes=saved_revokes; revoke_calls=saved_calls;
+    puts("PASS fx-fglock FlashWindowEx: finite count, period/default, caption/tray, TIMER/NOFG, STOP, overflow and legacy cancellation");
+}
 static void fglock_fullscreen(void)
 {
     unsigned saved_leases=leases, saved_revokes=revokes, saved_calls=revoke_calls;
@@ -4730,6 +4814,13 @@ static void fglock_fullscreen(void)
     desk_focus(&d,error); assert(d.v3_lease_state==1 && !d.clients[a].minimized);
     desk_drop_client(&d,error);
     assert(d.focus==a && !d.v3_lease_composed && d.v3_lease_tuple.token==held && revokes==before);
+    /* UI-thread teardown sends CLOSE without hiding an owned modal first. */
+    error=create(ra,72,2,1,DESK_V3_SYSTEM_MODAL|DESK_V3_MODAL,1);
+    assert(d.clients[error].owner_id==d.clients[a].window_id && desk_modal_target(&d,a)==error);
+    desk_focus(&d,error); assert(d.focus==error && d.v3_lease_state==1);
+    msg(&message,DESK_CLOSE,0,2,1); desk_receive(&d,ra,&message);
+    assert(!d.clients[error].window && d.focus==a && d.v3_lease_state==1 &&
+           !d.v3_lease_composed && d.v3_lease_tuple.token==held && revokes==before);
     /* User Alt+Tab is the system's activation path and still leaves it. */
     key(0x38,1); key(0x0f,1); key(0x0f,0); key(0x38,0);
     assert(d.focus!=a && !d.v3_lease_state && revokes==before+1);
@@ -5977,7 +6068,7 @@ int main(int argc,char **argv)
     if(argc==2 && !strcmp(argv[1],"--hlmode-only")){input_and_lease();return 0;}
     if(argc==2 && !strcmp(argv[1],"--gl-present-only")){gl_completion();return 0;}
     if(argc==2 && !strcmp(argv[1],"--hlupd12u-only")){hlupd12u_shell_foreground();return 0;}
-    if(argc==2 && !strcmp(argv[1],"--fglock-only")){xprocwin_foreground_lock();fglock_fullscreen();return 0;}
+    if(argc==2 && !strcmp(argv[1],"--fglock-only")){xprocwin_foreground_lock();fglock_fullscreen();fglock_flashing();return 0;}
     if(argc==2 && !strcmp(argv[1],"--deskfocus-only")){deskfocus_pointer_state();deskfocus_thread_input();deskfocus_round3();return 0;}   /* fx-deskfocus */
 #ifdef DESKTOP_GUEST_FIXTURE
     assert(argc==2);guest_fixture_run(argv[1]);return 0;
@@ -5997,6 +6088,7 @@ int main(int argc,char **argv)
 #endif
     xprocwin_foreground_lock();
     fglock_fullscreen();
+    fglock_flashing();
     hlupd12u_shell_foreground();
     xprocwin_round3();
     xprocwin_round4();

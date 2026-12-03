@@ -755,6 +755,10 @@ class DesktopTests(unittest.TestCase):
             self.assertIn("PASS fx-areafix1 console programs", areatest.stdout)
             self.assertIn("PASS fx-areafix-life2 Close on exit", areatest.stdout)
             print(areatest.stdout, end="")
+            opened = subprocess.run([str(binary), "--fglock-selftest-open"], env=env, capture_output=True, text=True, timeout=30)
+            self.assertEqual(opened.returncode, 0, opened.stdout + opened.stderr)
+            self.assertIn("PASS fx-fglock shell-open self-test:", opened.stdout)
+            print(opened.stdout, end="")
             # fx-areashots: the screenshot rectangle and the Start menu levels the driver asks the desktop to show
             shots = subprocess.run([str(binary), "--areatest-shots"], env=env, capture_output=True, text=True, timeout=60)
             self.assertEqual(shots.returncode, 0, shots.stdout + shots.stderr)

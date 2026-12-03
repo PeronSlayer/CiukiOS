@@ -313,11 +313,13 @@ BOOL W32API FlashWindow(HWND h,BOOL invert) {
   U32_GUARD;
   struct u32_window *w=u32_window(h);
   if (!w || w->parent) return u32_fail(1400);
-  BOOL previous=(u32_foreground==h)!=!!w->flash;
-  uint8_t b[4]; desk_put32(b,!!invert);
-  if (!u32_wire(w,DESK_V3_FLASH,b,4,-1)) return 0;
+  /* Ex timers change the caption without a USER call. Read its previous
+   * state from the desktop instead of relying on the one-shot cache. */
+  uint8_t b[8]; desk_put32(b,!!invert); desk_put32(b+4,0);
+  BOOL reply=u32_wire(w,DESK_V3_FLASH,b,sizeof(b),-1);
+  if (!reply) return 0;
   w->flash=invert?!w->flash:0;
-  return previous;
+  return reply-1;
 }
 
 /* Own the read-only surface snapshot attached to this DROP_FILES event.

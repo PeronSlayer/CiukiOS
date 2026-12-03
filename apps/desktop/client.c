@@ -372,6 +372,9 @@ void desk_notice_attention(struct desktop *d, int i)
 {
     if (i<0 || i>=DESK_CLIENTS) return;
     struct desk_client *c=&d->clients[i];
+    /* Explicit tray flashing already owns its visual cadence. A refused
+     * activation must not mask its off phases with a second highlight. */
+    if (c->flash_flags&DESK_FLASH_TRAY) return;
     /* fx-xprocwin round 2: SPI_SETFOREGROUNDFLASHCOUNT (0: highlighted, no flashing). */
     unsigned count=d->fg.flash_count;
     c->tray_flash=1; c->notice_flashes=count ? 2*count-2 : 0;
@@ -387,6 +390,62 @@ void desk_notice_attention_tick(struct desktop *d, int i)
     if (!c->notice_flashes) { c->tray_flash=1; c->notice_flash_ns=UINT64_MAX; }
     else c->notice_flash_ns=d->now_ns+DESK_NOTICE_FLASH_NS;
     desk_damage_add(&d->damage,desk_task_button(d,i),d->width,d->height);
+}
+static void flash_damage(struct desktop *d, int i)
+{
+    desk_damage_add(&d->damage,desk_outer(&d->clients[i]),d->width,d->height);
+    if (d->shell) desk_damage_add(&d->damage,desk_task_button(d,i),d->width,d->height);
+}
+static void flash_clear(struct desktop *d, int i)
+{
+    struct desk_client *c=&d->clients[i];
+    int changed=c->flash_caption || c->flash_tray;
+    c->flash_flags=0; c->flash_next_ns=c->flash_period_ns=c->flash_toggles=0;
+    c->flash_caption=c->flash_tray=0;
+    if (changed) flash_damage(d,i);
+}
+void desk_flash_stop(struct desktop *d, int i)
+{
+    struct desk_client *c=&d->clients[i];
+    flash_clear(d,i);
+    int changed=c->flash || c->tray_flash;
+    c->flash=c->tray_flash=0; c->notice_flash_ns=0; c->notice_flashes=0;
+    if (changed) flash_damage(d,i);
+}
+static int flash_start(struct desktop *d, int i, const struct desk_packet *p)
+{
+    struct desk_client *c=&d->clients[i];
+    int previous=(d->focus==i)!=!!(c->flash || c->flash_caption);
+    desk_flash_stop(d,i);
+    unsigned flags=p->flags;
+    if (!(flags&DESK_FLASH_ALL) || (!(flags&DESK_FLASH_TIMER) && !p->count) ||
+        ((flags&DESK_FLASH_TIMERNOFG)==DESK_FLASH_TIMERNOFG && d->focus==i)) return previous;
+    uint32_t ms=p->values[0];
+    if (!ms) ms=!d->shell ? 500u : d->sh.cfg.cursor_blink_ms>0 ? (uint32_t)d->sh.cfg.cursor_blink_ms : UINT32_MAX;
+    c->flash_flags=flags; c->flash_period_ns=(uint64_t)ms*1000000ull;
+    c->flash_next_ns=d->now_ns+c->flash_period_ns;
+    c->flash_toggles=flags&DESK_FLASH_TIMER ? 0 : (uint64_t)p->count*2u-1u;
+    c->flash_caption=!!(flags&DESK_FLASH_CAPTION); c->flash_tray=!!(flags&DESK_FLASH_TRAY);
+    flash_damage(d,i);
+    return previous;
+}
+static void flash_tick(struct desktop *d, int i)
+{
+    struct desk_client *c=&d->clients[i];
+    if (!c->window || !c->flash_next_ns || d->now_ns<c->flash_next_ns) return;
+    /* Catch up arithmetically after a covered/idle turn; never loop over an
+     * untrusted count or allocate one application timer per transition. */
+    uint64_t steps=1+(d->now_ns-c->flash_next_ns)/c->flash_period_ns;
+    if (!(c->flash_flags&DESK_FLASH_TIMER)) {
+        if (steps>=c->flash_toggles) { flash_clear(d,i); return; }
+        c->flash_toggles-=steps;
+    }
+    if (steps&1u) {
+        if (c->flash_flags&DESK_FLASH_CAPTION) c->flash_caption^=1;
+        if (c->flash_flags&DESK_FLASH_TRAY) c->flash_tray^=1;
+        flash_damage(d,i);
+    }
+    c->flash_next_ns+=steps*c->flash_period_ns;
 }
 /* Review P2-6: a program being closed, asked to end the session or caught by
  * the power sequence may show one modal prompt ("Save changes?") from the
@@ -910,6 +969,9 @@ void desk_drop_client(struct desktop *d, int i)
      * drawable without an intermediate focus(-1), which would revoke it. */
     int system_modal=!!(c->v3_style&DESK_V3_SYSTEM_MODAL);
     if (d->focus==i && system_modal && d->v3_lease_state==1) {
+        /* Remove this closing dialog from modal selection before restoring
+         * its owner. UI-thread teardown need not have sent HIDE first. */
+        c->minimized=2;
         int back=desk_window_slot(d,d->v3_lease_drawable);
         if (back>=0 && back!=i) desk_focus(d,back);
     }
@@ -4163,6 +4225,7 @@ void desk_heartbeat(struct desktop *d, uint64_t now)
     desk_sizemove_sweep(d);   /* fx-w32resize */
     desk_saver_tick(d);
     desk_modal_alert_tick(d);   /* fx-owned-dialogs */
+    for (int i=0;i<DESK_CLIENTS;i++) flash_tick(d,i);
     desk_display_recovery_poll(d);
     desk_v3_present_update(d);
     if (d->v3_lease_poll) d->v3_lease_poll(d);
@@ -5436,7 +5499,8 @@ void desk_launch_completed(struct desktop *d, const struct desk_launch_request *
     }
     char text[200];
     switch (r->origin) {
-    case DESK_LAUNCH_CLIENT: {
+    case DESK_LAUNCH_CLIENT:
+    case DESK_LAUNCH_SELFTEST: {
         if (r->client<0 || r->client>=DESK_CLIENTS) return;
         struct desk_client *c=&d->clients[r->client];
         if (c->channel!=r->channel || c->channel<0 || c->pid!=r->pid || c->spawn_pending) return;
@@ -8342,7 +8406,11 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
     case DESK_ACCEPT_FILES:
         c->accept_files=(int)p.flags; break;
     case DESK_V3_FLASH:
-        c->flash=p.flags ? !c->flash : 0;
+        if (p.index==1) { v3_reply(d,peer,&p,flash_start(d,i,&p)); return 0; }
+        { int previous=(d->focus==i)!=!!(c->flash || c->flash_caption);
+          int inverted=p.flags ? !(c->flash || c->flash_caption) : 0;
+          desk_flash_stop(d,i); c->flash=inverted;
+          if (p.index==2) { flash_damage(d,i); v3_reply(d,peer,&p,previous); return 0; } }
         desk_damage_add(&d->damage,desk_outer(c),d->width,d->height);
         desk_damage_add(&d->damage,desk_task_button(d,i),d->width,d->height); break;
     case DESK_POWER_REPLY:

@@ -112,6 +112,14 @@ static inline int desk_popup_border(uint32_t style)
  * the activation of ShowWindow/SetWindowPos (ReactOS co_WinPosSetWindowPos
  * activates through co_IntSetForegroundWindow) do not. */
 #define DESK_V3_ACTIVATE_QUIET 2u
+/* Extended DESK_V3_FLASH uses the Win32 FLASHWINFO flag values. */
+#define DESK_FLASH_STOP 0u
+#define DESK_FLASH_CAPTION 1u
+#define DESK_FLASH_TRAY 2u
+#define DESK_FLASH_ALL 3u
+#define DESK_FLASH_TIMER 4u
+#define DESK_FLASH_TIMERNOFG 12u
+#define DESK_FLASH_MASK 15u
 #define DESK_V3_CREATE_STATE_VERSION 1u
 #define DESK_V3_CAPTURE 1u
 #define DESK_V3_CLIP 2u
@@ -201,7 +209,10 @@ enum desk_v3_opcode {
      * optional 16x16 ARGB surface iff NIF_ICON. BALLOON: id,title-length,
      * text-length,timeout-ms(low16)|NIIF-kind(high16),title,text.
      * EVENT: id,callback,mouse-message,screen-x,screen-y.
-     * FLASH: invert (0/1). All use the authenticated window tuple. */
+     * FLASH: 4 bytes invert (0/1), 8 bytes invert/zero with a caption-state
+     * reply, or 12 bytes FLASHW flags/count/timeout-ms. Extended RESULTs
+     * carry the previous caption active state (0/1).
+     * All use the authenticated window tuple. */
     DESK_V3_TRAY_ICON = 85, DESK_V3_TRAY_BALLOON = 86, DESK_V3_TRAY_EVENT = 90, DESK_V3_FLASH = 91,
     DESK_V3_HELP = 89, /* G15: server to client, empty payload */
     /* G16 SOUND (MessageBeep): client to desktop, 4 bytes: the toolkit sound

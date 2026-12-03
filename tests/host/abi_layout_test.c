@@ -1790,6 +1790,8 @@ _Static_assert(DESK_CURSOR_HELP==21 && DESK_CURSOR_DRAG_MOVE==22 && DESK_CURSOR_
                DESK_CURSOR_COUNT==25,"drag-and-drop cursor IDs");
 _Static_assert(DESK_DRAG_ITEMS==4096u,"drag data object item bound");
 _Static_assert(DESK_V3_TRAY_ICON==85 && DESK_V3_TRAY_BALLOON==86 && DESK_V3_TRAY_EVENT==90 && DESK_V3_FLASH==91,"G18 desktop opcodes");
+_Static_assert(DESK_FLASH_STOP==0 && DESK_FLASH_CAPTION==1 && DESK_FLASH_TRAY==2 && DESK_FLASH_ALL==3 &&
+               DESK_FLASH_TIMER==4 && DESK_FLASH_TIMERNOFG==12 && DESK_FLASH_MASK==15,"fx-fglock FLASHWINFO flags");
 _Static_assert(sizeof(((struct desk_packet *)0)->tooltip)==128,"G18 UTF-8 tray tooltip bound");
 _Static_assert(__builtin_offsetof(struct ciuki_dosvm_command,launch.reserved[1])==88,"launch joystick device");
 _Static_assert(__builtin_offsetof(struct ciuki_dosvm_command,launch.reserved[2])==92,"launch joystick generation");

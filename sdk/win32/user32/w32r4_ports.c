@@ -162,10 +162,10 @@ BOOL W32API GetScrollBarInfo(HWND h, LONG id, U32SCROLLBARINFO *info) {
   return u32_scroll_bar_info(h, id == U32_OBJID_HSCROLL ? SB_HORZ : SB_VERT, info);
 }
 
-/* Wine 10.0 win32u/window.c NtUserFlashWindowEx ("semi-stub"): validation,
- * then one flash or its end. CiukiOS flashes through the desktop's caption
- * and taskbar button (FlashWindow, DESK_V3_FLASH); FLASHW_STOP (0) stops it.
- * Returns the state before the call, as FlashWindow. */
+/* Microsoft FLASHWINFO: the desktop owns the count/period and continuous
+ * timers, so a busy application need not pump messages to keep flashing.
+ * Its reply carries the caption state before this request. Wine's
+ * NtUserFlashWindowEx forwards the record to its driver but is partial. */
 BOOL W32API FlashWindowEx(U32FLASHWINFO *info) {
   U32_GUARD;
   if (!info)
@@ -177,7 +177,13 @@ BOOL W32API FlashWindowEx(U32FLASHWINFO *info) {
     return u32_fail(87);
   if (w->parent) /* a child window has no caption on the desktop */
     return 0;
-  return FlashWindow(info->hwnd, info->dwFlags != 0);
+  if ((info->dwFlags & ~DESK_FLASH_MASK) ||
+      ((info->dwFlags & 8u) && !(info->dwFlags & DESK_FLASH_TIMER)))
+    return u32_fail(87);
+  uint8_t b[12];
+  desk_put32(b,info->dwFlags); desk_put32(b+4,info->uCount); desk_put32(b+8,info->dwTimeout);
+  BOOL reply=u32_wire(w,DESK_V3_FLASH,b,sizeof(b),-1);
+  return reply ? reply-1 : 0;
 }
 
 /* ---- messages ------------------------------------------------------------- */

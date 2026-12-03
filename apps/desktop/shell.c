@@ -2815,7 +2815,7 @@ static void draw_taskbar(struct desktop *d, struct desk_box clip)
         struct du_canvas bc = canvas(d, part);
         struct du_rect r = {button.x + 1, button.y, button.w - 2, button.h};
         /* fx-owned-dialogs: a task whose dialog is active shows its button pressed. */
-        int active = (desk_task_active(d, i) && !d->clients[i].minimized) != !!(d->clients[i].flash || d->clients[i].tray_flash);
+        int active = (desk_task_active(d, i) && !d->clients[i].minimized) != !!(d->clients[i].flash || d->clients[i].tray_flash || d->clients[i].flash_tray);
         int hot=d->sh.hover_target==16+i;
         struct desk_paint p=painter(&bc);
         desk_paint_task(&p,r.x,r.y,r.w,r.h,
@@ -6099,7 +6099,7 @@ void desk_shell_reconcile(struct desktop *d)
         const struct desk_client *c=&d->clients[i];
         if (now.box.w>0) {
             now.icon=client_icon(d,i);
-            now.flags=((desk_task_active(d,i) && !c->minimized) != !!(c->flash || c->tray_flash) ? 1u : 0u)|(d->sh.hover_target==16+i ? 2u : 0u)|(c->minimized ? 4u : 0u)|
+            now.flags=((desk_task_active(d,i) && !c->minimized) != !!(c->flash || c->tray_flash || c->flash_tray) ? 1u : 0u)|(d->sh.hover_target==16+i ? 2u : 0u)|(c->minimized ? 4u : 0u)|
                 (d->sh.taskbar_key && d->sh.task_pick==i ? 8u : 0u);
             snprintf(now.title,sizeof(now.title),"%s",c->closing ? _("Closing...") : c->unresponsive ? _("Not responding") : c->title);
         }
