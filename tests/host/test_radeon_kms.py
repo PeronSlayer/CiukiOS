@@ -164,10 +164,12 @@ def r4xx_ids():
     extra = sorted(hex(d) for d, f in mesa.items() if f in r400 and d not in lx)
     driver = (ROOT / "src/kernel/drivers/video/radeon2d/driver.c").read_text()
     native = {int(d, 16) for d in re.findall(r"X\(0x([0-9a-f]{4}), R4XX\)", driver)}
-    assert native and native <= set(lx), sorted(hex(d) for d in native - set(lx))
+    assert native == set(lx), (sorted(hex(d) for d in native - set(lx)), sorted(hex(d) for d in set(lx) - native))
+    native3 = {int(d, 16) for d in re.findall(r"X\(0x([0-9a-f]{4}), R300\)", driver)}
+    assert native3 == set(r3), (sorted(hex(d) for d in native3 - set(r3)), sorted(hex(d) for d in set(r3) - native3))
     print(f"r4xx ids: Linux CHIP_R420 15 / CHIP_R423 22 / CHIP_RV410 12 = {len(lx)} IDs, every one an R400 chip for "
           f"Mesa ({', '.join(sorted({mesa[d] for d in lx}))}); {len(r3)} R3xx IDs R300-class; Mesa-only R400 IDs "
-          f"{extra or 'none'}; radeon2d's native R4XX group {len(native)} IDs inside the Linux list PASS", flush=True)
+          f"{extra or 'none'}; native nomination equals all {len(native3)} R3xx and {len(native)} R4xx frozen IDs PASS", flush=True)
 
 
 def nm(path, *flags):

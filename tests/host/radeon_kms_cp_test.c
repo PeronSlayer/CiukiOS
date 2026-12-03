@@ -1035,6 +1035,20 @@ static void make_rom(int atom)
         rom_image[0x281] = (uint8_t)(VRAM_BYTES >> 20);
         rom_image[0x282] = 0;
         rom_image[0x285] = 0xff;
+        /* This matrix models an external CRT, including on Mobility RV380.
+         * Declare that board wiring in COMBIOS instead of triggering the
+         * no-table heuristic's unmodelled LVDS panel. Original parser:
+         * radeon_combios.c COMBIOS_CONNECTOR_INFO_TABLE at header +0x50;
+         * entry type CRT=2, DDC_VGA=3, primary DAC=0, zero terminator. */
+        unsigned family = 0, flags = 0;
+        unsigned device = m.config[2] | (unsigned)m.config[3] << 8;
+        /* Malformed/unknown identities are also intentional refusal inputs
+         * elsewhere in this fixture; keep their generic ROM unchanged. */
+        if (!rk_identify(device, &family, &flags) && family == CHIP_RV380 &&
+            (flags & 0x00010000u)) { /* RADEON_IS_MOBILITY */
+            put16(0x100 + 0x50, 0x2a0);
+            put16(0x2a2, (2u << 12) | (3u << 8));
+        }
     } else {
         memcpy(rom_image + 0x104, "ATOM", 4);
         put16(0x100 + 0x10, 0x180);                  /* ATOM_ROM_MSG_PTR */
@@ -1300,6 +1314,46 @@ static const struct board boards[] = {
     {0x514c, RK_BUS_AGP, 0, "R200 Radeon QL (AGP, COMBIOS)", "r200_asic", "R200_cp.bin", false},
     {0x4966, RK_BUS_AGP, 0, "RV250 Radeon If (AGP, COMBIOS)", "r200_asic", "R200_cp.bin", false},
     {0x5960, RK_BUS_AGP, 0, "RV280 Radeon 9200 (AGP, COMBIOS)", "r200_asic", "R200_cp.bin", false},
+    {0x5965, RK_BUS_AGP, 0, "RV280 5965 (AGP, COMBIOS)", "r200_asic", "R200_cp.bin", false},
+    /* Remaining frozen primary IDs; AGP/PCIe capabilities are explicit fixture inputs. */
+    {0x3151, RK_BUS_PCIE, 0, "RV380 3151 (PCIe, COMBIOS)", "r300_asic_pcie", "R300_cp.bin", true},
+    {0x3152, RK_BUS_PCIE, 0, "RV380 3152 (PCIe, COMBIOS)", "r300_asic_pcie", "R300_cp.bin", true},
+    {0x3155, RK_BUS_PCIE, 0, "RV380 3155 (PCIe, COMBIOS)", "r300_asic_pcie", "R300_cp.bin", true},
+    {0x4155, RK_BUS_AGP, 0, "RV350 4155 (AGP, COMBIOS)", "r300_asic", "R300_cp.bin", false},
+    {0x4a4f, RK_BUS_AGP, 1, "R420 4a4f (AGP, ATOM)", "r420_asic", "R420_cp.bin", false},
+    {0x4a54, RK_BUS_AGP, 1, "R420 4a54 (AGP, ATOM)", "r420_asic", "R420_cp.bin", false},
+    {0x4b48, RK_BUS_AGP, 1, "R420 4b48 (AGP, ATOM)", "r420_asic", "R420_cp.bin", false},
+    {0x4b49, RK_BUS_AGP, 1, "R420 4b49 (AGP, ATOM)", "r420_asic", "R420_cp.bin", false},
+    {0x4b4a, RK_BUS_AGP, 1, "R420 4b4a (AGP, ATOM)", "r420_asic", "R420_cp.bin", false},
+    {0x4b4b, RK_BUS_AGP, 1, "R420 4b4b (AGP, ATOM)", "r420_asic", "R420_cp.bin", false},
+    {0x4b4c, RK_BUS_AGP, 1, "R420 4b4c (AGP, ATOM)", "r420_asic", "R420_cp.bin", false},
+    {0x5462, RK_BUS_PCIE, 0, "RV380 5462 (PCIe, COMBIOS)", "r300_asic_pcie", "R300_cp.bin", true},
+    {0x554c, RK_BUS_PCIE, 1, "R423 554c (PCIe, ATOM)", "r420_asic", "R420_cp.bin", true},
+    {0x554d, RK_BUS_PCIE, 1, "R423 554d (PCIe, ATOM)", "r420_asic", "R420_cp.bin", true},
+    {0x554e, RK_BUS_PCIE, 1, "R423 554e (PCIe, ATOM)", "r420_asic", "R420_cp.bin", true},
+    {0x554f, RK_BUS_PCIE, 1, "R423 554f (PCIe, ATOM)", "r420_asic", "R420_cp.bin", true},
+    {0x5550, RK_BUS_PCIE, 1, "R423 5550 (PCIe, ATOM)", "r420_asic", "R420_cp.bin", true},
+    {0x564a, RK_BUS_PCIE, 1, "RV410 564a (PCIe, ATOM)", "r420_asic", "R420_cp.bin", true},
+    {0x564b, RK_BUS_PCIE, 1, "RV410 564b (PCIe, ATOM)", "r420_asic", "R420_cp.bin", true},
+    {0x564f, RK_BUS_PCIE, 1, "RV410 564f (PCIe, ATOM)", "r420_asic", "R420_cp.bin", true},
+    {0x5652, RK_BUS_PCIE, 1, "RV410 5652 (PCIe, ATOM)", "r420_asic", "R420_cp.bin", true},
+    {0x5653, RK_BUS_PCIE, 1, "RV410 5653 (PCIe, ATOM)", "r420_asic", "R420_cp.bin", true},
+    {0x5657, RK_BUS_PCIE, 1, "RV410 5657 (PCIe, ATOM)", "r420_asic", "R420_cp.bin", true},
+    {0x5d48, RK_BUS_PCIE, 1, "R423 5d48 (PCIe, ATOM)", "r420_asic", "R420_cp.bin", true},
+    {0x5d49, RK_BUS_PCIE, 1, "R423 5d49 (PCIe, ATOM)", "r420_asic", "R420_cp.bin", true},
+    {0x5d4a, RK_BUS_PCIE, 1, "R423 5d4a (PCIe, ATOM)", "r420_asic", "R420_cp.bin", true},
+    {0x5d4c, RK_BUS_PCIE, 1, "R423 5d4c (PCIe, ATOM)", "r420_asic", "R420_cp.bin", true},
+    {0x5d4d, RK_BUS_PCIE, 1, "R423 5d4d (PCIe, ATOM)", "r420_asic", "R420_cp.bin", true},
+    {0x5d4e, RK_BUS_PCIE, 1, "R423 5d4e (PCIe, ATOM)", "r420_asic", "R420_cp.bin", true},
+    {0x5d4f, RK_BUS_PCIE, 1, "R423 5d4f (PCIe, ATOM)", "r420_asic", "R420_cp.bin", true},
+    {0x5d50, RK_BUS_PCIE, 1, "R423 5d50 (PCIe, ATOM)", "r420_asic", "R420_cp.bin", true},
+    {0x5d52, RK_BUS_PCIE, 1, "R423 5d52 (PCIe, ATOM)", "r420_asic", "R420_cp.bin", true},
+    {0x5e48, RK_BUS_PCIE, 1, "RV410 5e48 (PCIe, ATOM)", "r420_asic", "R420_cp.bin", true},
+    {0x5e4a, RK_BUS_PCIE, 1, "RV410 5e4a (PCIe, ATOM)", "r420_asic", "R420_cp.bin", true},
+    {0x5e4b, RK_BUS_PCIE, 1, "RV410 5e4b (PCIe, ATOM)", "r420_asic", "R420_cp.bin", true},
+    {0x5e4c, RK_BUS_PCIE, 1, "RV410 5e4c (PCIe, ATOM)", "r420_asic", "R420_cp.bin", true},
+    {0x5e4d, RK_BUS_PCIE, 1, "RV410 5e4d (PCIe, ATOM)", "r420_asic", "R420_cp.bin", true},
+    {0x5e4f, RK_BUS_PCIE, 1, "RV410 5e4f (PCIe, ATOM)", "r420_asic", "R420_cp.bin", true},
 };
 
 static void test_bringup(const struct board *b)
@@ -1309,6 +1363,10 @@ static void test_bringup(const struct board *b)
     struct radeon_kms_counters k;
     int r = load(b->device, b->bus, b->atom);
     CHECK(r == 0);
+    if (r) {
+        fprintf(stderr, "bring-up %s failed: %d (%s)\n", b->name, r, radeon_kms_provider_reason());
+        return;
+    }
     CHECK(rk_status(&s) == 0);
     radeon_kms_status(&st);
     CHECK(st.loaded && st.accel_working && !st.quarantined);
@@ -1366,9 +1424,11 @@ static void test_classic_agp(void)
     memset(&agpb, 0, sizeof(agpb));
     agpb.present = 1;
     agpb.cant_use_aperture = 1; /* The CiukiOS bridge maps backing pages, not the aperture. */
-    for (unsigned i = 7; i < sizeof(boards) / sizeof(boards[0]); i++) {
+    for (unsigned i = 0; i < sizeof(boards) / sizeof(boards[0]); i++) {
         const struct board *b = &boards[i];
-        if (b->bus != RK_BUS_AGP) continue;
+        unsigned family = 0, flags = 0;
+        CHECK(!rk_identify(b->device, &family, &flags));
+        if (family >= CHIP_R300 || b->bus != RK_BUS_AGP) continue;
         struct rk_status s;
         struct radeon_kms_file *file = NULL;
         unsigned handle = 0;
@@ -4679,8 +4739,9 @@ static void test_provider_owner(void)
     }
     CHECK(live_allocs == before);
     CHECK(radeon_kms_bind(&platform) == 0);
-    puts("provider owner: whole-VRAM KMS provider on 13 boards, ATI KMS activation on it, live-file refusal, "
-         "BIOS scratch back, bus mastering off, guest exclusion and identity refusals, KMS scanout worker cycles PASS");
+    printf("provider owner: whole-VRAM KMS provider on %zu boards, ATI KMS activation on it, live-file refusal, "
+           "BIOS scratch back, bus mastering off, guest exclusion and identity refusals, KMS scanout worker cycles PASS\n",
+           sizeof(boards) / sizeof(boards[0]));
 }
 
 static void test_display_provider(void)
@@ -4741,6 +4802,8 @@ static void test_display_provider(void)
         unsigned family = 0, flags = 0;
         CHECK(!rk_identify(board->device, &family, &flags));
         CHECK(crtcs == ((flags & 0x00040000u) ? 1u : 2u)); /* RADEON_SINGLE_CRTC */
+        if (!board->atom && family == CHIP_RV380 && (flags & 0x00010000u))
+            CHECK(encoders == 1 && connectors == 1); /* explicitly declared external CRT */
         if (!i) {
             capture_alloc_bytes = true;
             CHECK(!rk_pid_probe_alloc());

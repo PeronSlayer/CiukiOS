@@ -1809,3 +1809,42 @@ NB_TOM, unlike the discrete BAR-only fixture. The existing identity filter
 still refuses IGPs. No stolen-memory/cache, host-bridge or IGP lifecycle
 qualification follows from the new discrete tests. The remaining ordered
 rows, exact commands and limitations are in the continuation report.
+
+## fx-radeonops continuation: 16-bit span address audit
+
+Recorded 2026-12-03. Before extending the classic raster fixture, the pinned
+Mesa 7.11.2 `radeon_span.c:490-529` was checked for 16-bit address uniqueness.
+Its macro+micro branch drops X bit 2 and its macro-only branch overlaps X
+bits 3 and 4: both end with a four-byte low-X step copied from the 32-bit
+function. For example, macro+micro maps x=0 and x=4 to the same byte; the
+macro-only branch maps x=8 and x=16 to byte 32. Neither is an admissible
+two-byte pixel layout. The micro-only and linear branches already use a
+two-byte step. The 8x2 microtile contains 16 pixels in 32 bytes, so its low
+three X bits occupy byte bits 1-3; the macro-only branch's low four X bits
+occupy byte bits 1-4, below its existing X-bit-4 term at byte bit 5.
+
+The full byte-uniqueness audit also found that `r200_depth_2byte` counts
+128-byte-wide tiles using a 256-byte pitch divisor: x=64,y=0 aliases
+x=0,y=16 at pitch 256. Its low address bits describe 64x16 two-byte pixels,
+or 2048 bytes per tile. The tile-row count and bank parity must therefore
+both use pitch/128, as the 32-bit depth function already does for its
+32x16 four-byte tiles. The audit covers multiple pitches and full tile rows.
+
+Listed generated-view patch `0004-16bit-span-address.patch` corrects those
+two low-X terms and the two depth pitch divisors in both complete classic
+span units, without replacing their remaining address, span, format or
+depth algorithms. Vendored bytes
+and hashes remain unchanged. The recipe preserves the R100/R200 source
+directory in generated paths so the R200 unit retains its namespace and
+depth implementation. Independent golden offsets, whole-surface byte
+uniqueness and actual Mesa RGB565/depth readback are the required host
+checks; these do not establish silicon raster precision or full state
+coverage, which remains a separate admission obligation.
+
+Primary inputs researched online: [Mesa 7.11.2 release](https://archive.mesa3d.org/older-versions/7.x/7.11.2/MesaLib-7.11.2.tar.bz2),
+[AMD R5xx acceleration specification](https://xorg.freedesktop.org/docs/AMD/old/R5xx_Acceleration_v1.5.pdf),
+and [Linux KMS framebuffer metadata](https://docs.kernel.org/6.1/gpu/drm-kms.html).
+The archive/source-browser and AMD PDF endpoints were inaccessible. The exact
+retained Mesa source, its stated 8x2 tile geometry and pixel byte counts
+support this source correction; no new ASIC register rule is inferred from
+unreadable manuals. The report records verification and remaining gaps.

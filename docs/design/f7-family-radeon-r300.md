@@ -5500,3 +5500,60 @@ records; all other source code and versions are unchanged. Both heads have
 success, advancing-time timeout and stopped-time timeout fixtures in the
 real module/DRM frame; raw nm and target compilation remain required.
 Exact results and all still-open admission rows are in the report.
+
+### fx-radeonops continuation: 16-bit spans and the omitted RV280 primary
+
+Recorded 2026-12-03. The classic source audit found aliased addresses in
+Mesa 7.11.2's 16-bit macro colour and R200 depth span functions. The listed
+generated-view correction, independent byte-uniqueness checks and actual
+RGB565/Z16/Z24/stencil readback are described in `mesa-drm-port.md` and the
+Mesa PATCHES/UPSTREAM record. Full fixed-function raster state and precision
+coverage remains separate from CPU span correctness.
+
+The next device-coverage row includes RV280 primary ID 1002:5965. Pinned
+Linux 6.1.100 `include/drm/drm_pciids.h:135` selects CHIP_RV280 and pinned
+Mesa 7.11.2 `include/pci_ids/r200_pci_ids.h:16` selects RV280. Add it to the
+native R200 nomination group and the connected AGP/COMBIOS fixture, using
+the existing complete r200 ASIC, firmware, ATI drmmode/EXA/DRI2 and Mesa
+GEM/CS paths. Native readback/refusal/quarantine and connected rendering,
+reset, resize and firmware handback must pass before updating the generated
+ledger's ID list; the family's partial tier stays unchanged.
+
+Sources researched: [pinned Linux table](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/include/drm/drm_pciids.h?h=v6.1.100),
+[Mesa 7.11.2](https://archive.mesa3d.org/older-versions/7.x/7.11.2/MesaLib-7.11.2.tar.bz2),
+[ATI 6.14.6](https://www.x.org/releases/individual/driver/xf86-video-ati-6.14.6.tar.bz2)
+and [X.Org KMS driver matrix](https://www.x.org/RadeonFeature/). Exact
+identity behavior comes from the retained hash-pinned tables; the online
+archive/source endpoints were inaccessible. The feature matrix is only a
+family cross-check. IGP stolen-memory ownership and the later admission
+rows are still open; 5965 is a discrete board, not IGP qualification.
+
+For the following nomination row, ATI 6.14.6 `radeon_probe.c` chooses KMS
+from the provider's modesetting capability, independently of radeonfb
+acceleration. CiukiOS must likewise allow a read-only native scanout
+qualification refusal to nominate the complete KMS owner after releasing
+its register claims. The nomination carries only PCI identity, display
+generation, platform services and the existing firmware aperture extent;
+it creates no native engine, mapping, client or successful 2D operation.
+Only the activated provider may select rendering for this candidate.
+Lost/quarantined or retained claims must still block takeover. Successful
+native activation and its existing fallback path remain available.
+
+The 38 frozen R300/R4xx IDs listed in the admission report already have
+upstream ASIC, CS, firmware and display source coverage. Their nomination
+and module metadata must match the pinned Linux table, and connected
+fixtures must exercise each added identity with explicit AGP or PCIe
+capabilities and a COMBIOS/ATOM source fixture. The PCI table selects the
+family; the detected PCI capability selects the bus path, not a marketing
+name or a missing PCI-table bus flag. Output-class qualification
+remains row 7; these synthetic firmware tables are not OEM board evidence.
+
+The expanded external-CRT fixture must declare its connector on Mobility
+RV380. Pinned `radeon_combios.c:1534-1585` otherwise guesses an LVDS panel
+first when the COMBIOS connector/LCD tables are absent, and the fixture
+then lacks the requested larger mode. Supply an explicit COMBIOS VGA
+connector entry with VGA DDC, following the original table parser at
+2306 onward (header pointer +0x50, connector type 2, DDC type 3). This
+changes only synthetic ROM input; it neither disables a production output
+nor qualifies LVDS/panel/OEM behavior. The original generic fallback
+connector fixtures on the existing boards remain available.

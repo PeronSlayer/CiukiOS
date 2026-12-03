@@ -449,6 +449,12 @@ int rkb_provider_attach(unsigned generation, unsigned width, unsigned height, un
     provider_env = (struct rkb_env){.generation = generation, .width = width, .height = height, .pitch = width * bpp / 8,
                                     .bpp = bpp, .device = device};
     rkb_configure(&provider_env);   /* the glue's display: fbdev's generation after the attach */
+    /* The KMS worker may take over after read-only native qualification
+     * refused. No native engine, register mapping or VRAM grant is required
+     * once this actual provider owns the graph. */
+    const struct radeon_kms_backend_host nominee = {.generation = generation, .vendor = 0x1002, .device = device};
+    radeon_kms_backend_configure(&nominee);
+    if (!radeon_kms_backend_selected()) return -ENODEV;
     return rkb_attach();
 }
 int rkb_back_layout(int query, unsigned width, unsigned height, unsigned *back, unsigned *pitch)
@@ -592,4 +598,3 @@ void rkb_provider_stats(struct rkb_provider_stats *out)
     *out = (struct rkb_provider_stats){st.provider, st.back_offers, st.provider_presents, st.authentications,
                                        counts.closes, counts.sections, counts.section_open};
 }
-

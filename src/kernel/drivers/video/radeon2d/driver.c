@@ -88,6 +88,7 @@ extern bool radeon_kms_host_attempt_retained(void) __attribute__((weak));
  * registered with the display's transaction from each R300/R4xx start. */
 extern void radeon_kms_host_worker_start(const struct fb_device *, const struct pci_func *) __attribute__((weak));
 extern int radeon_kms_host_worker_stop(void) __attribute__((weak));
+extern int radeon_kms_host_nominate(const struct fb_device *, const struct pci_func *, uint32_t) __attribute__((weak));
 static const struct render3d_backend *family_backend(void)
 {
     const struct render3d_backend *b=radeon_kms_host_backend ? radeon_kms_host_backend() : 0;
@@ -98,7 +99,8 @@ static const struct render3d_family render_family = {
     .backend=family_backend
 };
 
-/* Discrete primary functions from Linux v6.12 radeonfb_pci_table.
+/* Discrete primary functions from Linux v6.12 radeonfb_pci_table, extended
+ * with the frozen R300/R4xx primaries in Linux 6.1.100 drm_pciids.h.
  * Shared list prevents the registry match and generation selection diverging. */
 #define RADEON_CHIPS(X) \
     X(0x4c59, R100) \
@@ -126,6 +128,7 @@ static const struct render3d_family render_family = {
     X(0x5961, R200) \
     X(0x5962, R200) \
     X(0x5964, R200) \
+    X(0x5965, R200) \
     X(0x4144, R300) \
     X(0x4145, R300) \
     X(0x4146, R300) \
@@ -184,7 +187,45 @@ static const struct render3d_family render_family = {
     X(0x5144, R100) \
     X(0x5145, R100) \
     X(0x5146, R100) \
-    X(0x5147, R100)
+    X(0x5147, R100) \
+    X(0x3151, R300) \
+    X(0x3152, R300) \
+    X(0x3155, R300) \
+    X(0x4155, R300) \
+    X(0x4a4f, R4XX) \
+    X(0x4a54, R4XX) \
+    X(0x4b48, R4XX) \
+    X(0x4b49, R4XX) \
+    X(0x4b4a, R4XX) \
+    X(0x4b4b, R4XX) \
+    X(0x4b4c, R4XX) \
+    X(0x5462, R300) \
+    X(0x554c, R4XX) \
+    X(0x554d, R4XX) \
+    X(0x554e, R4XX) \
+    X(0x554f, R4XX) \
+    X(0x5550, R4XX) \
+    X(0x564a, R4XX) \
+    X(0x564b, R4XX) \
+    X(0x564f, R4XX) \
+    X(0x5652, R4XX) \
+    X(0x5653, R4XX) \
+    X(0x5657, R4XX) \
+    X(0x5d48, R4XX) \
+    X(0x5d49, R4XX) \
+    X(0x5d4a, R4XX) \
+    X(0x5d4c, R4XX) \
+    X(0x5d4d, R4XX) \
+    X(0x5d4e, R4XX) \
+    X(0x5d4f, R4XX) \
+    X(0x5d50, R4XX) \
+    X(0x5d52, R4XX) \
+    X(0x5e48, R4XX) \
+    X(0x5e4a, R4XX) \
+    X(0x5e4b, R4XX) \
+    X(0x5e4c, R4XX) \
+    X(0x5e4d, R4XX) \
+    X(0x5e4f, R4XX)
 #define CHIP_MATCH(id, group) {0x1002,id,3,255},
 static const struct display_match matches[] = { RADEON_CHIPS(CHIP_MATCH) };
 #undef CHIP_MATCH
@@ -335,7 +376,14 @@ static const struct accel_ops *start_with_io(const struct fb_device *d, struct v
     register_bytes=regs;
     if (!registers) { decision="register_mapping_failed"; (void)release_resources(); return 0; }
     if (radeon_engine_prepare(&engine,d,io,chip_group(p->device))) {
-        decision="scanout_unqualified"; (void)release_resources(); return 0;
+        /* Read-only refusal is not an engine failure. KMS owns its own
+         * register window and can replace a firmware layout the native
+         * fallback cannot accelerate. Nomination must follow release; it
+         * grants no 2D ops or rendering before actual DDX activation. */
+        decision="scanout_unqualified";
+        if (!release_resources() && radeon_kms_host_nominate &&
+            !radeon_kms_host_nominate(d,p,bootinfo_get()->display.vram_bytes)) decision="kms_nominated";
+        return 0;
     }
     prepared=true;
     /* Firmware and device memory size must agree on every reserved byte.

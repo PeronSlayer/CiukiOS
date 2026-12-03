@@ -534,3 +534,23 @@ failure, and real DRM quarantine/refusal of subsequent operations. Timed
 out children retain the quarantined device until process termination, as
 the kernel retains it until power-off. See the continuation report for
 exact commands, results and remaining display-driver admission work.
+
+## fx-radeonops continuation: independent native nomination
+
+Linux stable 6.1.100 source units and all existing generated-view patches
+are unchanged. Platform `radeon2d/driver.c`, `module.c`, `kms_host.c` and
+`kms_owner.c` add the omitted RV280 5965 and 38 frozen R300/R4xx primaries
+to nomination/metadata. A read-only native layout refusal can nominate KMS
+after its register claims are released; no native engine or successful 2D
+operation is fabricated. A sparse candidate carries identity/generation
+only, and rendering remains unavailable until the actual KMS provider is
+published. Quarantine revokes candidate eligibility too. The KMS worker
+retains its existing independent module/MMIO/BO ownership and lifecycle.
+
+The host matrix adds each new identity, using explicit PCI capabilities
+and synthetic BIOS inputs. The pinned table selects the ASIC family;
+NEW_MEMMAP is not a BIOS type or a PCIe capability flag. In particular
+the complete r300_init rejects ATOM on RV380, so that group's fixtures
+use COMBIOS. Native nomination, source/target/nm, actual module/DDX/Mesa
+and retained-context display tests are in the continuation report. IGP
+stolen-memory admission and output-class/OEM evidence remain separate.

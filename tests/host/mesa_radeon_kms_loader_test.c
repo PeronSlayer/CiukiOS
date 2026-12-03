@@ -250,6 +250,85 @@ static void run(unsigned device, unsigned bits, int double_buffer, unsigned dept
     printf("classic KMS %04x %u-bit depth %u %s: real contexts/share, GEM attachments, CS/blit, DDX back PRESENT, ESTALE requery PASS\n",
            device, bits, depth, double_buffer ? "double" : "single");
 }
+static void span_readback(unsigned device, unsigned depth, int double_buffer)
+{
+    /* Physical byte offsets calculated independently from tile dimensions
+     * and address-bit routing. Do not call the span helper/model to seed
+     * these buffers: this tests the actual production span callbacks. */
+    static const unsigned samples[][7] = {
+        /* x, y, colour16 macro, R100 Z16, R200 Z16, R100 Z24, R200 Z24 */
+        {0, 0, 0, 0, 0, 0, 0}, {1, 0, 2, 2, 2, 4, 4},
+        {4, 0, 8, 8, 32, 32, 256}, {8, 0, 16, 32, 256, 128, 64},
+        {15, 0, 30, 46, 298, 172, 340}, {16, 0, 32, 128, 64, 768, 128},
+        {31, 0, 62, 174, 362, 940, 468}, {32, 0, 128, 768, 128, 3072, 2048},
+        {64, 0, 768, 3072, 2048, 4096, 4096}, {0, 1, 64, 16, 4, 16, 8},
+        {0, 2, 256, 64, 16, 64, 32}, {0, 4, 1152, 256, 512, 256, 512},
+        {0, 8, 2560, 1152, 1024, 1152, 1024}, {0, 16, 4096, 4608, 6144, 8704, 10240}
+    };
+    memset(&k, 0, sizeof(k)); k.device = device; k.name = 100;
+    k.server_name = 99; k.width = 128; k.height = 32; k.pitch = 256;
+    (void)new_bo(k.pitch * k.height, k.server_name);
+    struct cm_display d = {.driver = CM_RADEON_KMS_DRIVER_ID, .chipset = device,
+        .width = 128, .height = 32, .color_bits = 16, .depth_bits = depth,
+        .stencil_bits = depth == 24 ? 8u : 0u, .double_buffer = double_buffer,
+        .back = k.server_name, .color_pitch = k.pitch, .opaque = &k, .ioctl = transport};
+    struct cm_context *c = cm_create(&d, NULL); assert(c && cm_make_current(c));
+    void (*read_buffer)(unsigned) = cm_get_proc("glReadBuffer");
+    void (*read_pixels)(int, int, int, int, unsigned, unsigned, void *) = cm_get_proc("glReadPixels");
+    void (*pixel_store)(unsigned, int) = cm_get_proc("glPixelStorei");
+    unsigned (*get_error)(void) = cm_get_proc("glGetError");
+    assert(read_buffer && read_pixels && pixel_store && get_error);
+    read_buffer(double_buffer ? 0x0405 : 0x0404); /* BACK / FRONT */
+    pixel_store(0x0d05, 1); /* PACK_ALIGNMENT */
+    unsigned colors[2] = {0}, ncolors = 0, z = 0;
+    for (unsigned i = 1; i <= k.next; i++) {
+        if (k.bo[i].tiling == RADEON_TILING_MACRO) {
+            assert(ncolors < 2); colors[ncolors++] = i;
+            assert(k.bo[i].pitch == 256);
+        } else if (k.bo[i].tiling == (RADEON_TILING_MACRO | RADEON_TILING_MICRO)) {
+            assert(!z); z = i;
+            assert(k.bo[i].pitch == (depth == 16 ? 256u : 512u));
+        }
+    }
+    assert(ncolors == (double_buffer ? 2u : 1u) && z);
+    unsigned colour = colors[double_buffer ? 1 : 0];
+    memset(k.bo[colour].data, 0x6b, k.bo[colour].bytes);
+    memset(k.bo[z].data, 0x7a, k.bo[z].bytes);
+    for (unsigned i = 0; i < sizeof(samples) / sizeof(samples[0]); i++) {
+        const unsigned *s = samples[i];
+        uint16_t rgb = (uint16_t)(0x0841u + 0x1081u * i);
+        memcpy((unsigned char *)k.bo[colour].data + s[2], &rgb, 2);
+        uint32_t value = depth == 16 ? 0x1234u + i * 0x101u :
+            (0x123456u + i * 0x10101u) | ((0x81u + i) << 24);
+        unsigned off = s[(depth == 16 ? 3 : 5) + (device == 0x514c)];
+        memcpy((unsigned char *)k.bo[z].data + off, &value, depth == 16 ? 2 : 4);
+    }
+    for (unsigned i = 0; i < sizeof(samples) / sizeof(samples[0]); i++) {
+        const unsigned *s = samples[i];
+        uint16_t rgb = (uint16_t)(0x0841u + 0x1081u * i), pixel = 0;
+        read_pixels((int)s[0], 31 - (int)s[1], 1, 1, 0x1907, 0x8363, &pixel); /* RGB / 565 */
+        assert(!get_error() && pixel == rgb);
+        if (depth == 16) {
+            uint16_t value = 0;
+            read_pixels((int)s[0], 31 - (int)s[1], 1, 1, 0x1902, 0x1403, &value); /* DEPTH / USHORT */
+            assert(!get_error() && value == 0x1234u + i * 0x101u);
+        } else {
+            float value = 0;
+            unsigned char stencil = 0;
+            read_pixels((int)s[0], 31 - (int)s[1], 1, 1, 0x1902, 0x1406, &value); /* DEPTH / FLOAT */
+            double expected = 0x123456u + i * 0x10101u;
+            double scaled = (double)value * 16777215.0;
+            assert(!get_error() && scaled >= expected - 0.5 && scaled <= expected + 0.5);
+            read_pixels((int)s[0], 31 - (int)s[1], 1, 1, 0x1901, 0x1401, &stencil); /* STENCIL / UBYTE */
+            assert(!get_error() && stencil == 0x81u + i);
+        }
+    }
+    assert(cm_make_current(NULL)); cm_destroy(c);
+    assert(!cm_radeon_gem_retire(&k) && k.maps && k.maps == k.unmaps);
+    for (unsigned i = 1; i <= k.next; i++) free(k.bo[i].data);
+    printf("classic KMS %04x RGB565/Z%u %s: original Mesa span readback from independent raw tile offsets PASS\n",
+        device, depth, double_buffer ? "back" : "front");
+}
 int main(void)
 {
     capability(0x5144, 32, 1, 24); capability(0x514c, 32, 1, 24);
@@ -258,6 +337,10 @@ int main(void)
     run(0x5159, 16, 1, 16); run(0x5960, 16, 1, 16);
     run(0x5144, 32, 0, 24); run(0x514c, 32, 0, 24);
     run(0x5144, 32, 1, 0); run(0x514c, 32, 0, 0);
+    for (int back = 0; back < 2; back++) {
+        span_readback(0x5144, 16, back); span_readback(0x514c, 16, back);
+        span_readback(0x5144, 24, back); span_readback(0x514c, 24, back);
+    }
     return 0;
 }
 #endif

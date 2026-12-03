@@ -894,7 +894,7 @@
     },
     "opengl": {
      "tier": "partial",
-     "basis": "complete Mesa 7.11.2 radeon GEM/CS with Linux 6.1.100 KMS; classic capability queries, 32-bit raw-tiled WGL/reset and retained drawable resize host-tested; full precision, IGP and later admission rows incomplete; Linux v4.4 DRI1 fallback retained (docs/design/mesa-drm-port.md)"
+     "basis": "complete Mesa 7.11.2 radeon GEM/CS with Linux 6.1.100 KMS; classic capability queries, 32-bit raw-tiled WGL/reset/resize and original RGB565/Z16/Z24/S8 span readback host-tested; full raster precision/state, IGP and later admission rows incomplete; Linux v4.4 DRI1 fallback retained (docs/design/mesa-drm-port.md)"
     },
     "direct3d": {
      "tier": "partial",
@@ -999,7 +999,7 @@
     },
     "opengl": {
      "tier": "partial",
-     "basis": "complete Mesa 7.11.2 r200 GEM/CS with Linux 6.1.100 KMS; classic capability queries, 32-bit raw-tiled WGL/reset and retained drawable resize host-tested; full precision, IGP and later admission rows incomplete; Linux v4.4 DRI1 fallback retained (docs/design/mesa-drm-port.md)"
+     "basis": "complete Mesa 7.11.2 r200 GEM/CS with Linux 6.1.100 KMS; classic capability queries, 32-bit raw-tiled WGL/reset/resize and original RGB565/Z16/Z24/S8 span readback host-tested; full raster precision/state, IGP and later admission rows incomplete; Linux v4.4 DRI1 fallback retained (docs/design/mesa-drm-port.md)"
     },
     "direct3d": {
      "tier": "partial",
@@ -1108,6 +1108,12 @@
      "vendor": "1002",
      "device": "5964",
      "label": "R200/RV250/RV280"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5965",
+     "label": "R200/RV250/RV280"
     }
    ],
    "upstream": "M7 r200/, Linux 6.1.100 radeon KMS; v4.4 DRI1 fallback",
@@ -1130,7 +1136,7 @@
    "functions": {
     "2d": {
      "tier": "partial",
-     "basis": "complete xf86-video-ati 6.14.6 KMS/EXA composition on unified xddx; whole-VRAM Linux 6.1.100 KMS provider and native scanout worker, seven synthetic-board activation/Render/rotation fixtures; full-family admission obligations remain (docs/design/f7-family-radeon-r300.md, fx-radeonops)"
+     "basis": "complete xf86-video-ati 6.14.6 KMS/EXA composition on unified xddx; whole-VRAM Linux 6.1.100 KMS provider and native scanout worker, all 44 frozen R3xx primaries nominated; independent KMS nomination after read-only native layout refusal; 45 R300/R4xx synthetic-board lifecycle fixtures; full output/OEM and family admission obligations remain (docs/design/f7-family-radeon-r300.md, fx-radeonops)"
     },
     "opengl": {
      "tier": "partial",
@@ -1375,6 +1381,36 @@
      "vendor": "1002",
      "device": "5464",
      "label": "R300 class"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "3151",
+     "label": "R300 class"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "3152",
+     "label": "R300 class"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "3155",
+     "label": "R300 class"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4155",
+     "label": "R300 class"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5462",
+     "label": "R300 class"
     }
    ],
    "upstream": "Mesa 21.3.9 r300, Linux v6.1.100 radeon KMS",
@@ -1397,7 +1433,7 @@
    "functions": {
     "2d": {
      "tier": "partial",
-     "basis": "same complete ATI 6.14.6 KMS/EXA and Linux 6.1.100 provider/worker as R300; synthetic R420/R423/RV410 activation/Render/rotation fixtures; native nomination still covers selected IDs (docs/design/f7-family-radeon-r300.md, fx-radeonops)"
+     "basis": "same complete ATI 6.14.6 KMS/EXA and Linux 6.1.100 provider/worker as R300; all 49 frozen R4xx primaries nominated; independent KMS nomination after read-only native layout refusal; connected synthetic R420/R423/RV410 lifecycle fixtures, full output/OEM admission still open (docs/design/f7-family-radeon-r300.md, fx-radeonops)"
     },
     "opengl": {
      "tier": "partial",
@@ -1503,6 +1539,204 @@
      "bus": "pci",
      "vendor": "1002",
      "device": "5d57",
+     "label": "R4xx"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4a4f",
+     "label": "R4xx"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4a54",
+     "label": "R4xx"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4b48",
+     "label": "R4xx"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4b49",
+     "label": "R4xx"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4b4a",
+     "label": "R4xx"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4b4b",
+     "label": "R4xx"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4b4c",
+     "label": "R4xx"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "554c",
+     "label": "R4xx"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "554d",
+     "label": "R4xx"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "554e",
+     "label": "R4xx"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "554f",
+     "label": "R4xx"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5550",
+     "label": "R4xx"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "564a",
+     "label": "R4xx"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "564b",
+     "label": "R4xx"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "564f",
+     "label": "R4xx"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5652",
+     "label": "R4xx"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5653",
+     "label": "R4xx"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5657",
+     "label": "R4xx"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5d48",
+     "label": "R4xx"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5d49",
+     "label": "R4xx"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5d4a",
+     "label": "R4xx"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5d4c",
+     "label": "R4xx"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5d4d",
+     "label": "R4xx"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5d4e",
+     "label": "R4xx"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5d4f",
+     "label": "R4xx"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5d50",
+     "label": "R4xx"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5d52",
+     "label": "R4xx"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5e48",
+     "label": "R4xx"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5e4a",
+     "label": "R4xx"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5e4b",
+     "label": "R4xx"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5e4c",
+     "label": "R4xx"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5e4d",
+     "label": "R4xx"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5e4f",
      "label": "R4xx"
     }
    ],

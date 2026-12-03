@@ -216,5 +216,17 @@
     "adaptation": "0004-pll-update-deadline.patch applies with fuzz=0 to the generated source view only. Both formerly unbounded atomic-update write polls retain their exact RREG32_PLL and WREG32_PLL_P sequence. A 500 ms deadline, 10 us polling delay and 100000-iteration stopped-clock ceiling unwind through the existing shared ldrm_hang quarantine frame before issuing an update. No pinned source byte or hash changes.",
     "tests": "test_radeon_kms.py compiles the complete production view once with host-only static-function entry wrappers; raw nm checks the composition. Both polls cover delayed completion, permanent busy and stopped platform clock, real shared quarantine/retention, and zero atomic-update writes after failure.",
     "limits": "The finite 10000-read completion workaround is unchanged. Multi-CRTC rollback and the other original admission rows are separate obligations."
+  },
+  "radeonops_independent_nomination": {
+    "date": "2026-12-03",
+    "source_version": "Linux stable 6.1.100",
+    "upstream_changes": "None; no new upstream units, pinned bytes or generated-view patch",
+    "platform": "radeon2d driver/module nomination and kms_host/kms_owner sparse provider candidate after read-only native layout refusal and successful claim release; actual provider required before rendering",
+    "identities": "RV280 5965 and 38 previously omitted frozen R300/R4xx primaries; native R3xx/R4xx groups equal the pinned Linux table (44/49)",
+    "evidence": [
+      "tests/host/test_radeon2d.py",
+      "tests/host/test_radeon_kms.py --skip-h1 --gallium-ddx"
+    ],
+    "limits": "Synthetic PCI-capability/BIOS register-model evidence only; IGP stolen memory and complete physical output/OEM admission remain open. No support tier raised."
   }
 }

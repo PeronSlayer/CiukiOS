@@ -15,14 +15,15 @@ import re
 DRI = 'third_party/mesa-7.11.2/src/mesa/drivers/dri'
 PATCHES = {'radeon_common_context.c': '0001-dri2-no-sarea.patch',
            'radeon_fbo.c': '0002-single-buffer-resize.patch',
-           'radeon_common.c': '0003-no-depth-renderbuffer.patch'}
+           'radeon_common.c': '0003-no-depth-renderbuffer.patch',
+           'radeon_span.c': '0004-16bit-span-address.patch'}
 
 
 def patched(root, source):
     import hashlib
     import subprocess
     patch = root / 'sdk/mesa/drivers/radeon/patches' / PATCHES[source.name]
-    out = root / 'build/external/mesa-7.11.2-radeon-ciuki/src/mesa/drivers/dri/radeon' / source.name
+    out = root / 'build/external/mesa-7.11.2-radeon-ciuki/src/mesa/drivers/dri' / source.parent.name / source.name
     key = hashlib.sha256(source.read_bytes() + patch.read_bytes()).hexdigest()
     stamp = out.with_suffix('.stamp')
     if not out.is_file() or not stamp.is_file() or stamp.read_text() != key:
@@ -64,7 +65,7 @@ def sources(root, variables):
             raise ValueError('R200 copy differs from radeon/: ' + p)
     glue = root / 'sdk/mesa/drivers/radeon'
     libdrm = root / 'third_party/libdrm-2.4.110/radeon'
-    return (r100 + [r200 / p for p in own] +
+    return (r100 + [patched(root, r200 / p) if p in PATCHES else r200 / p for p in own] +
             [libdrm / p for p in ('radeon_bo.c', 'radeon_cs.c', 'radeon_cs_space.c',
                                   'radeon_bo_gem.c', 'radeon_cs_gem.c', 'radeon_surface.c')] +
             [glue / p for p in ('radeon.c', 'wire.c', 'r200_glue.c', 'gem_transport.c', 'kms.c')])

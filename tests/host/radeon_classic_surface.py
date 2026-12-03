@@ -1,11 +1,13 @@
 """Compile complete Mesa 7.11.2 span address functions for the host oracle.
 
-No upstream bytes are edited. Only their private input records are supplied.
+Vendored bytes stay pinned. Use the same listed source correction as the
+production span units; supply only their private input records here.
 The model's command decoding and the independent golden-address tests live
 outside these source selections. This is never part of a production driver.
 """
 from pathlib import Path
 import hashlib
+import runpy
 import subprocess
 
 
@@ -16,7 +18,8 @@ def build(root, folder, flags):
     expected = dict((line.split(None, 1)[1].strip(), line.split()[0])
                     for line in sums.read_text().splitlines())
     assert hashlib.sha256(source.read_bytes()).hexdigest() == expected[relative]
-    text = source.read_text()
+    recipe = runpy.run_path(str(root / 'sdk/mesa/drivers/radeon/recipe.py'))
+    text = recipe['patched'](root, source).read_text()
     names = ('radeon_ptr_4byte', 'radeon_ptr_2byte_8x2', 'r200_depth_2byte', 'r200_depth_4byte')
     functions = []
     for name in names:
@@ -26,6 +29,7 @@ def build(root, folder, flags):
     unit = folder / 'classic_surface.c'
     notice = text[:text.index('**************************************************************************/') + len('**************************************************************************/')]
     unit.write_text(notice + '\n' + '''/* Generated host-only compilation view of Mesa 7.11.2 radeon_span.c.
+ * Listed production correction: 0004-16bit-span-address.patch.
  * Original MIT notice: third_party/mesa-7.11.2/NOTICE.txt and source. */
 #include <stdint.h>
 #include <stddef.h>
@@ -48,11 +52,13 @@ int64_t r1d_surface_offset(unsigned cpp, unsigned pitch, unsigned flags,
 {
     if ((cpp != 2 && cpp != 4) || !pitch || pitch > 8192 || pitch % cpp ||
         x >= pitch / cpp || y >= 2048 || flags > 3 ||
-        ((flags & 1) && pitch % 256) || ((flags & 2) && pitch % 32)) return -1;
+        (depth && r200 ? pitch % 128 : ((flags & 1) && pitch % 256)) ||
+        ((flags & 2) && pitch % 32)) return -1;
     struct radeon_bo bo = {address_space, flags};
     struct radeon_renderbuffer rb = {&bo, 0, cpp, pitch, 0};
     unsigned char *p;
-    if (depth && r200 && flags) p = cpp == 2 ? r200_depth_2byte(&rb, x, y) : r200_depth_4byte(&rb, x, y);
+    /* R200 depth is always tiled, independently of BO tiling flags. */
+    if (depth && r200) p = cpp == 2 ? r200_depth_2byte(&rb, x, y) : r200_depth_4byte(&rb, x, y);
     else p = cpp == 2 ? radeon_ptr_2byte_8x2(&rb, x, y) : radeon_ptr_4byte(&rb, x, y);
     return p - address_space;
 }

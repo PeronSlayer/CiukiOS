@@ -20,7 +20,7 @@
 
 static struct {
     struct radeon_kms_backend_host host;
-    bool configured, selected, lost, loaded;
+    bool configured, selected, lost, loaded, provider_candidate;
     bool vram_held;               /* round 6: radeon2d's VRAM grant is held */
     struct radeon_kms_vram_grant vram;
     bool agp_armed;
@@ -863,7 +863,7 @@ static int owner_poll(void *ctx)
 static bool qualified(void *dev, uint32_t generation)
 {
     (void)dev;
-    if (g.prov) return !g.lost && generation == g.prov->generation;
+    if (g.prov) return g.provider_candidate && !g.lost && generation == g.prov->generation;
     return g.selected && !g.lost && generation == g.host.generation;
 }
 static int no_layout(void *dev, struct render3d_resource *r) { (void)dev; (void)r; return -EOPNOTSUPP; }
@@ -878,6 +878,7 @@ static void quarantine(void *dev)
 {
     (void)dev;
     g.selected = false;
+    g.provider_candidate = false;
 }
 static void caps(void *dev, struct ciuki_r3d_caps *out) { (void)dev; *out = (struct ciuki_r3d_caps){0}; }
 /* c23 (design 21.37): only the provider keeps its clients' files across a
@@ -960,6 +961,9 @@ void radeon_kms_backend_configure(const struct radeon_kms_backend_host *host)
     g.configured = true;
     unsigned int family = 0, flags = 0;
     bool listed = !radeon_kms_identify(host->vendor, host->device, &family, &flags);
+    /* A provider owns its platform independently. A nominated identity
+     * alone grants nothing until the actual worker supplies that owner. */
+    g.provider_candidate = listed && host->generation;
     g.selected = !g.lost && listed && host->engine && host->generation && host->services && host->register_window &&
                  host->register_bytes && ((host->vram_hold && host->vram_release) || host->heap_end > host->heap_first);
     g.reason = g.lost ? g.reason
@@ -971,14 +975,15 @@ void radeon_kms_backend_forget(void)
     if (g.loaded || g.service) return;
     g.configured = false;
     g.selected = false;
+    g.provider_candidate = false;
 }
 
 bool radeon_kms_backend_selected(void)
 {
     /* Pre-R300 has a complete legacy fallback. Select its classic KMS
      * renderer only after the actual DDX provider owns the display. */
-    return g.configured && g.selected && !g.lost &&
-        (g.prov || radeon_kms_renderer(g.host.vendor, g.host.device) == RADEON_KMS_R300_FAMILY);
+    return g.configured && !g.lost && (g.prov ? g.provider_candidate :
+        g.selected && radeon_kms_renderer(g.host.vendor, g.host.device) == RADEON_KMS_R300_FAMILY);
 }
 
 int radeon_kms_backend_stop(void)
@@ -1033,6 +1038,7 @@ void radeon_kms_backend_reset_for_test(void)
     g.mark = MARK_NONE;
     g.agp_armed = false;
     g.configured = g.selected = false;
+    g.provider_candidate = false;
     g.reason = "unconfigured";
 }
 #endif

@@ -1547,5 +1547,22 @@
     ],
     "upstream_changes": "None; no new generated-view patch; test helper uses four complete unchanged definitions",
     "limits": "32-bit connected raw colour/texture tiling and retained drawable resize, supplemental LP64 wire/DC seams; floating interpolation remains, not full silicon precision/depth/shader qualification; IGPs and later admission rows remain open; no support tier or ID change"
+  },
+  "radeonops_round2_span_audit": {
+    "date": "2026-12-03",
+    "source_units": [
+      "src/mesa/drivers/dri/radeon/radeon_span.c",
+      "src/mesa/drivers/dri/r200/radeon_span.c"
+    ],
+    "generated_view": "sdk/mesa/drivers/radeon/patches/0004-16bit-span-address.patch",
+    "corrections": "Two-byte low X address terms in both macro colour branches; R200 Z16 tile-row pitch divisor and bank parity use 128-byte tile width. Original vendored bytes and hashes unchanged.",
+    "composition": "Both complete span units; generated family directories retain R100/R200 flags and namespace. Host span selection uses the same listed correction.",
+    "evidence": [
+      "tests/host/radeon_kms_classic_model_test.c",
+      "tests/host/mesa_radeon_kms_loader_test.c",
+      "tests/host/test_mesa_radeon_gem.py",
+      "tests/host/test_radeon_kms.py --skip-h1 --gallium-ddx"
+    ],
+    "limits": "Independent raw address/bijection and original CPU RGB565/Z16/Z24/S8 readback; not silicon raster precision or full state qualification. No support tier change."
   }
 }

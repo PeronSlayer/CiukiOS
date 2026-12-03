@@ -1,0 +1,32 @@
+--- radeon_span.c
++++ radeon_span.c
+@@ -83,9 +83,9 @@
+     } else {
+ 	GLuint b;
+ 	offset = 0;
+-	b = (((y  >> 4) * (rrb->pitch >> 8) + (x >> 6)));
++	b = (((y  >> 4) * (rrb->pitch >> 7) + (x >> 6)));
+ 	offset += (b >> 1) << 12;
+-	offset += (((rrb->pitch >> 8) & 0x1) ? (b & 0x1) : ((b & 0x1) ^ ((y >> 4) & 0x1))) << 11;
++	offset += (((rrb->pitch >> 7) & 0x1) ? (b & 0x1) : ((b & 0x1) ^ ((y >> 4) & 0x1))) << 11;
+ 	offset += ((y >> 2) & 0x3) << 9;
+ 	offset += ((x >> 3) & 0x1) << 8;
+ 	offset += ((x >> 4) & 0x3) << 6;
+@@ -511,7 +511,7 @@
+ 		offset += ((y >> 1) & 0x1) << 6;
+ 		offset += ((x >> 3) & 0x1) << 5;
+ 		offset += (y & 1) << 4;
+-		offset += (x & 3) << 2;
++		offset += (x & 7) << 1;
+             } else {
+ 		offset = ((y >> 3) * (rrb->pitch >> 8) + (x >> 7)) << 11;
+ 		offset += (((y >> 2) ^ (x >> 7)) & 0x1) << 10;
+@@ -520,7 +520,7 @@
+ 		offset += (((y >> 2) ^ (x >> 5)) & 0x1) << 7;
+ 		offset += (y & 1) << 6;
+ 		offset += ((x >> 4) & 0x1) << 5;
+-                offset += (x & 15) << 2;
++                offset += (x & 15) << 1;
+             }
+         } else {
+ 	    offset = ((y >> 1) * (rrb->pitch >> 4) + (x >> 3)) << 5;

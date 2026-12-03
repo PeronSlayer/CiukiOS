@@ -143,5 +143,17 @@
     "upstream/src/theatre_detect_module.c": "8137a46b30c95aa57215222ac2bdd516157e19f1f5d9a7e1e4f176547153a2a0",
     "upstream/src/theatre_module.c": "f7bb1914b6b00806095a92135442716c6cfd2f6e4e010592bc8392e87c5e87f2",
     "upstream/src/theatre_reg.h": "84bf1c853a0328d5efd754c11ffc14bd5809dd3ac90444ae8477cd55c2e9bf36"
+  },
+  "radeonops_independent_nomination": {
+    "date": "2026-12-03",
+    "source_version": "xf86-video-ati 6.14.6",
+    "upstream_changes": "None; no new upstream units, pinned bytes or generated-view patch",
+    "platform": "radeon2d driver/module nomination and kms_host/kms_owner sparse provider candidate after read-only native layout refusal and successful claim release; actual provider required before rendering",
+    "identities": "RV280 5965 and 38 previously omitted frozen R300/R4xx primaries; native R3xx/R4xx groups equal the pinned Linux table (44/49)",
+    "evidence": [
+      "tests/host/test_radeon2d.py",
+      "tests/host/test_radeon_kms.py --skip-h1 --gallium-ddx"
+    ],
+    "limits": "Synthetic PCI-capability/BIOS register-model evidence only; IGP stolen memory and complete physical output/OEM admission remain open. No support tier raised."
   }
 }

@@ -47,8 +47,57 @@ static void surface_addresses(void)
             assert(at >= 0 && at < 32768 && !(at & 3) && !seen[at / 4]++);
         }
     }
+    /* Two-byte pixels: each low X bit must select a distinct halfword.
+     * Independent golden addresses include both previously colliding pairs,
+     * both bank XORs and row/tile boundaries (pitch 256). */
+    static const unsigned halfwords[][4] = {
+        /* x, y, macro, macro+micro */
+        {0, 0, 0, 0}, {1, 0, 2, 2}, {4, 0, 8, 8}, {8, 0, 16, 32},
+        {15, 0, 30, 46}, {16, 0, 32, 128}, {31, 0, 62, 174},
+        {32, 0, 128, 768}, {64, 0, 768, 3072},
+        {0, 1, 64, 16}, {0, 2, 256, 64}, {0, 4, 1152, 256},
+        {0, 8, 2560, 1152}, {0, 16, 4096, 4608}
+    };
+    for (unsigned i = 0; i < sizeof(halfwords) / sizeof(halfwords[0]); i++) {
+        const unsigned *s = halfwords[i];
+        assert(r1d_surface_offset(2, 256, 1, 0, 0, s[0], s[1]) == s[2]);
+        assert(r1d_surface_offset(2, 256, 3, 0, 0, s[0], s[1]) == s[3]);
+    }
+    for (unsigned cpp = 2; cpp <= 4; cpp += 2)
+        for (unsigned pitch = 256; pitch <= 2048; pitch *= 2)
+            for (unsigned flags = 0; flags < 4; flags++)
+                for (unsigned depth = 0; depth < 2; depth++)
+                    for (unsigned r200 = 0; r200 < 2; r200++) {
+                        unsigned char seen[131072] = {0};
+                        for (unsigned y = 0; y < 64; y++) for (unsigned x = 0; x < pitch / cpp; x++) {
+                            int64_t at = r1d_surface_offset(cpp, pitch, flags, depth, r200, x, y);
+                            assert(at >= 0 && at + cpp <= pitch * 64 && !(at % cpp));
+                            for (unsigned byte = 0; byte < cpp; byte++) {
+                                if (seen[at + byte]) fprintf(stderr, "alias cpp=%u pitch=%u flags=%u depth=%u r200=%u x=%u y=%u at=%lld\n",
+                                    cpp, pitch, flags, depth, r200, x, y, (long long)at);
+                                assert(!seen[at + byte]++);
+                            }
+                        }
+                    }
     assert(r1d_surface_offset(4, 512, 3, 1, 1, 1, 1) == 12);
     assert(r1d_surface_offset(2, 512, 3, 1, 1, 1, 1) == 6);
+    assert(r1d_surface_offset(2, 256, 3, 1, 1, 64, 0) == 2048);
+    assert(r1d_surface_offset(2, 256, 3, 1, 1, 0, 16) == 6144);
+    assert(r1d_surface_offset(2, 512, 3, 1, 1, 0, 16) == 10240);
+    /* Odd numbers of 128-byte depth tiles take the other bank-parity
+     * branch. Check those independently of the DDX's 256-byte alignment. */
+    assert(r1d_surface_offset(2, 128, 3, 1, 1, 0, 16) == 2048);
+    assert(r1d_surface_offset(2, 128, 3, 1, 1, 0, 32) == 4096);
+    assert(r1d_surface_offset(2, 384, 3, 1, 1, 0, 16) == 6144);
+    for (unsigned cpp = 2; cpp <= 4; cpp += 2)
+        for (unsigned pitch = 128; pitch < 1024; pitch += 256) {
+            unsigned char seen[65536] = {0};
+            for (unsigned y = 0; y < 64; y++) for (unsigned x = 0; x < pitch / cpp; x++) {
+                int64_t at = r1d_surface_offset(cpp, pitch, 3, 1, 1, x, y);
+                assert(at >= 0 && at + cpp <= pitch * 64 && !(at % cpp));
+                for (unsigned byte = 0; byte < cpp; byte++) assert(!seen[at + byte]++);
+            }
+        }
     assert(r1d_surface_offset(4, 511, 1, 0, 0, 0, 0) < 0);
     assert(r1d_surface_offset(4, 512, 1, 0, 0, 128, 0) < 0);
 }
@@ -120,6 +169,6 @@ int main(void)
         assert(r1d_packet(m, 0x2f, &short_array, 1, &mem) < 0);
     }
     r1d_destroy(m);
-    puts("classic model: pinned raw tiling addresses, golden bank flips/bijection, tiled render/texture copy, shared edge once, bad packet refusal PASS");
+    puts("classic model: 16/32-bit raw tiling and depth byte bijection, golden bank flips, tiled render/texture copy, shared edge once, bad packet refusal PASS");
     return 0;
 }

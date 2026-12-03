@@ -133,3 +133,27 @@ Private cm_resize/module dispatch is optional; no public SDK/kernel ABI
 changes. Upstream files and the existing generated patches remain unchanged.
 See docs/design/mesa-drm-port.md and build/codex/radeonops-report.md for host
 evidence, source ranges and the remaining precision/IGP/admission limits.
+
+## Round 2 continuation: 16-bit span address correction
+
+Generated-view `sdk/mesa/drivers/radeon/patches/0004-16bit-span-address.patch`
+applies to the complete `radeon/radeon_span.c` and identical
+`r200/radeon_span.c`. It corrects two low-X terms which used a four-byte
+step for two-byte pixels, dropping/overlapping X bits in both macro colour
+branches. It also corrects the R200 Z16 tile-row pitch and bank parity
+divisors from 256 to 128 bytes: each encoded tile has 64x16 two-byte pixels.
+Those expressions otherwise alias distinct physical pixels. No other
+span, format, register or depth algorithm is replaced. Both original files
+and hashes remain pristine. The recipe preserves their family directories
+in generated paths, retaining the existing R200 namespace and flags.
+
+The host-only helper now selects the same corrected complete definitions.
+Independent golden offsets and full-surface byte uniqueness cover both
+pixel sizes, four tiling modes, four pitches and both depth families.
+The production classic archive is separately tested through original Mesa
+glReadPixels on independently seeded macro RGB565 and tiled Z16/Z24/S8
+attachments, front and back, in R100 and R200 contexts. These are CPU span
+and conversion checks, not a hardware raster precision claim. Raw nm and
+the PE composition gate still require unique external driver definitions.
+Primary sources and the unavailable-online-manual limitation are recorded
+in `docs/design/mesa-drm-port.md`'s 16-bit span audit and the report.
