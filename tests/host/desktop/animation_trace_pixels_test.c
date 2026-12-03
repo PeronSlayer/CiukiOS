@@ -11,13 +11,18 @@
 #include <unistd.h>
 static pthread_t input;
 static uint32_t *source;
-static unsigned input_rows, worker_rows, yields, unmapped;
+static unsigned input_rows, worker_rows, yields, unmapped, allow_read;
 static uint64_t worker_ticks;
 static void *copy_pixels(void *out, const void *in, size_t n)
 {
     if ((uintptr_t)in>=(uintptr_t)source && (uintptr_t)in<(uintptr_t)(source+2048u*2048u)) {
         if (pthread_equal(pthread_self(),input)) input_rows++;
-        else worker_rows++;
+        else {
+            while (!__atomic_load_n(&allow_read,__ATOMIC_ACQUIRE)) {
+                struct timespec nap={0,1000000}; nanosleep(&nap,NULL);
+            }
+            worker_rows++;
+        }
     }
     return memcpy(out,in,n);
 }
@@ -46,8 +51,21 @@ static int retain(int fd, int command, ...)
 #undef memcpy
 #undef clock_gettime
 #undef nanosleep
+
+static int arm_ready(struct desktop *d, unsigned n)
+{
+    int r=desk_trace_arm(d,n);
+    if (r || !n) return r;
+    for (unsigned i=0;d->workload_trace && !desk_trace_ready(d);i++) {
+        assert(i<5000); desk_trace_idle(d);
+        struct timespec nap={0,1000000}; nanosleep(&nap,NULL);
+    }
+    return 0;
+}
+#define desk_trace_arm arm_ready
 static void *pin(int fd, int prot) { assert(!pthread_equal(pthread_self(),input) && fd==8 && prot==PROT_READ); return source; }
-static int release(int fd) { assert(fd==8 && !pthread_equal(pthread_self(),input)); return 0; }
+static int release(int fd) { assert((fd==7 && pthread_equal(pthread_self(),input)) || (fd==8 && !pthread_equal(pthread_self(),input))); return 0; }
+#include "adopt.inc"
 static int unpin(void *p, size_t n) { assert(p==source && n==2048u*2048u*4u); unmapped++; return 0; }
 static uint64_t snapshot_ticks;
 static uint64_t snapshot_clock(void) { return snapshot_ticks+=100000; }
@@ -66,11 +84,15 @@ int main(int argc, char **argv)
     snprintf(d.sh.profile.documents,sizeof(d.sh.profile.documents),"%s",argv[1]);
     assert(!desk_trace_arm(&d,1));
     d.ops.map=pin; d.ops.unmap=unpin; d.ops.close=release;
-    d.clients[0].pixels=source; d.clients[0].surface=7;
+    d.clients[0].pixels=source; d.clients[0].surface=adopt_surface(&d,&d.clients[0],7);
+    assert(d.clients[0].surface==-1);
     d.clients[0].info=(struct ciuki_surface_info){.width=2048,.height=2048,.stride=8192,.allocation_bytes=2048u*2048u*4u};
     desk_trace_begin(&d,1,0,(struct desk_box){0,0,1,1},(struct desk_box){0,0,8,4});
     desk_trace_surface(&d,0);
     assert(input_rows==0);
+    assert(!desk_trace_unmap(&d,source,2048u*2048u*4u));
+    assert(!unmapped); /* native destroy/replacement transfers the mapping */
+    __atomic_store_n(&allow_read,1,__ATOMIC_RELEASE);
     for (unsigned i=0;i<100;i++) { assert(desk_trace_arm(&d,1)==-EBUSY); desk_trace_idle(&d); }
     for (unsigned i=0;d.workload_trace;i++) {
         assert(i<10000); desk_trace_idle(&d);
@@ -95,6 +117,8 @@ int main(int argc, char **argv)
     d.workload_trace->sequence=2; trace_u32(d.workload_trace->data+12,2);
     desk_trace_begin(&d,1,0,(struct desk_box){0,0,1,1},(struct desk_box){0,0,8,4});
     desk_trace_surface(&d,0); drain(&d);
+    assert(unmapped==1);
+    assert(!desk_trace_unmap(&d,source,2048u*2048u*4u));
     assert(unmapped==2);
     free(source);
     puts("PASS heap snapshot deadline: <=4 input rows; encoded cap: incomplete END, retained descriptors released");

@@ -22,6 +22,8 @@ enum desk_trace_event {
 /* A null pointer is the entire disabled fast path: no clocks, allocations,
  * formatting, file checks or worker wakeups. Arguments must be cheap. */
 int desk_trace_arm(struct desktop *, unsigned animations);
+int desk_trace_ready(const struct desktop *);
+int desk_trace_unmap(struct desktop *, void *, size_t);
 unsigned desk_trace_remaining(const struct desktop *);
 void desk_trace_dispose(struct desktop *);
 void desk_trace_idle(struct desktop *);

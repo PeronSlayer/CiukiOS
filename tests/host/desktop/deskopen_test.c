@@ -250,6 +250,54 @@ static void completion_starvation(void)
         printf("PASS fx-animhw2 completion starvation: 600 redraws, repaint=%u commit=%u max_us=%llu, exact final scene, trace off\n",repeat,committed,(unsigned long long)(maximum/1000u));
     }
 }
+/* Round 6: exercise both liveness and interruption through production paths. */
+static uint64_t completion_pixel_ns=100;
+static uint64_t completion_clock(void)
+{ return d.now_ns+d.frame_stats.scene_px*completion_pixel_ns+d.frame_stats.copy_bytes*2u; }
+static void completion_round6(int moving)
+{
+    W=1280; H=1024; setup(); settle();
+    int i=launched_slot(10); create(i,11,400,300); damage(i); settle();
+    int target=i;
+    if (moving) {
+        desk_move(&d,i,40,60); settle();
+        target=launched_slot(12); create(target,13,300,200); damage(target); settle();
+        desk_move(&d,target,600,60); desk_focus(&d,i); settle();
+    }
+    struct desk_box held={8,40,1264,moving ? 400 : 32};
+    assert(desk_hold_begin(&d,held,1));
+    d.animation.active=0; d.animation.client=target;
+    d.time_ns=completion_clock; completion_pixel_ns=moving ? 100 : 4000;
+    if (moving==2) {
+        desk_animation_finish(&d); /* cancellation before the first completion redraw */
+        assert(d.animation.hold.active && !d.animation.hold.finishing);
+    }
+    unsigned frames=0; uint64_t maximum=0;
+    while (d.animation.hold.active) {
+        if (moving && frames==1) {
+            desk_move(&d,i,80,120);
+            if (!d.copy_pending) fprintf(stderr,"copy refused: valid=%d pd=%u damage=%u power=%d outline=%d order=%llu visible=%d frame=%d,%d\n",d.frame_valid,d.present_damage.count,d.damage.count,d.power.state,d.geometry_outline,(unsigned long long)d.clients[i].order,desk_scene_visible(&d,&d.clients[i]),d.clients[i].frame.x,d.clients[i].frame.y);
+            assert(d.copy_pending);
+        }
+        if (moving && frames==2) { desk_focus(&d,target); desk_animation_finish(&d); }
+        if (moving && frames==3) assert(!desk_hold_begin(&d,held,1));
+        if (!moving) desk_damage_add(&d.damage,held,W,H); /* repeated late damage cannot restart a partial row */
+        uint64_t before=d.animation.hold.staged_px;
+        d.animation.hold.stage_ns=moving ? 3000000 : 40000000;
+        d.animation.hold.rate_px=10000;
+        memset(&d.frame_stats,0,sizeof(d.frame_stats));
+        d.now_ns+=DESK_FRAME_NS; d.next_frame_ns=d.now_ns; assert(frame()); frames++;
+        uint64_t cost=completion_clock()-d.now_ns;
+        if (cost>maximum) maximum=cost;
+        assert(cost<DESK_FRAME_NS && !d.frame_stats.dropped);
+        if (d.animation.hold.active) assert(d.animation.hold.staged_px>before);
+        assert(frames<600);
+    }
+    d.time_ns=NULL; settle();
+    assert(box_complete((struct desk_box){0,0,(int)W,(int)H})); cleanup(); W=800; H=600;
+    printf("PASS Round 6 completion %s: frames=%u max_us=%llu progress every redraw, no drops, exact scene\n",
+        moving==2 ? "finish before first redraw" : moving ? "drag/focus/finish" : "1280x1024 4us/pixel",frames,(unsigned long long)(maximum/1000u));
+}
 static void closing_completion_slices(void)
 {
     setup(); settle();
@@ -768,6 +816,10 @@ int main(void)
     if (getenv("DESKOPEN_ONLY") && !strcmp(getenv("DESKOPEN_ONLY"),"starvation")) {
         completion_starvation(); return 0;
     }
+    if (getenv("DESKOPEN_ONLY") && !strcmp(getenv("DESKOPEN_ONLY"),"round6-drag")) {
+        completion_round6(1); return 0;
+    }
+    completion_round6(0); completion_round6(1); completion_round6(2);
     completion_starvation();
     reveal_after_logon();
     reveal_concealed();

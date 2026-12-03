@@ -22,11 +22,13 @@ class AnimationTraceTests(unittest.TestCase):
         (ROOT / 'build/host').mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=ROOT / 'build/host', prefix='animation-pixels-') as name:
             binary = Path(name) / 'pixels'
+            source = (ROOT / 'apps/desktop/client.c').read_text()
+            (Path(name) / 'adopt.inc').write_text(source[source.index('static int adopt_surface('):source.index('static void release_surface(')])
             subprocess.run(['clang', '-std=c17', '-D_POSIX_C_SOURCE=200809L', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
                             '-pthread', '-fsanitize=address,undefined', '-fno-sanitize-recover=undefined',
                             '-include', str(ROOT / 'tests/host/desktop/replay_base.h'),
                             '-I', str(ROOT / 'src/kernel/include'),
-                            str(ROOT / 'tests/host/desktop/animation_trace_pixels_test.c'), '-o', str(binary)], check=True)
+                            '-I', name, str(ROOT / 'tests/host/desktop/animation_trace_pixels_test.c'), '-o', str(binary)], check=True)
             result = subprocess.run([str(binary), name], capture_output=True, text=True, timeout=30)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             data = replay.read_trace(Path(name) / 'AnimationTrace-0.awl')

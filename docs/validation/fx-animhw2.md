@@ -633,3 +633,55 @@ checks the FD_CLOEXEC flag after closing the original. The combined 21-test
 host run passes, followed by three passing final descriptor/trace checks;
 commands and results are in the report. Native priority, LeakSanitizer, H1
 and hardware evidence remain lead validations.
+
+## Round 6: sub-row completion and asynchronous capture preparation
+
+The completion invariant was written in `build/codex/animhw2-report.md`
+before this round's production changes: every pending redraw advances a
+bounded unit; interruptions share that policy; completion and outside repaint
+share the refresh budget. Whole-row rounding and synchronous interruption
+drains violate that invariant.
+
+Primary sources were checked before implementation:
+
+- Microsoft [DrawAnimatedRects](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-drawanimatedrects)
+  describes caption geometry and clipping. It does not specify a refresh
+  deadline; the unchanged CiukiOS timing gates remain the acceptance rule.
+- The owner's Resource Kit was read in place at
+  `/home/peronslayer/Desktop/CiukiOS/build/rskt/wrkc28_4.htm:37–55` and
+  `wrkc28_8.htm:73–94`: shell background work and input belong on separate
+  threads. No private text or media is included here.
+- GNU [I/O primitives](https://sourceware.org/glibc/manual/latest/html_node/I_002fO-Primitives.html),
+  [mapping lifetime](https://sourceware.org/glibc/manual/latest/html_node/Memory_002dmapped-I_002fO.html)
+  and [descriptor duplication](https://sourceware.org/glibc/manual/latest/html_node/Duplicating-Descriptors.html)
+  support worker-owned lifetime and keeping blocking work off input.
+  Repository `proc/uaddr.c:714` can wait for pager growth during allocation;
+  the worker must prepare the large arenas. `proc/surface.c:349–363` gives
+  mappings their own backing reference, while `client.c:adopt_surface` closes
+  ordinary descriptors. Preserve that descriptor policy: capture jobs borrow
+  the mapping, and destruction/replacement transfers the last unmap to the
+  last reader. No new kernel operation or public header is needed.
+- The preserved upstream [Savage 2.3.9 source](https://xorg.freedesktop.org/releases/individual/driver/xf86-video-savage-2.3.9.tar.bz2),
+  `src/savage_exa.c:249–283`, was consulted locally. This round changes no
+  engine command or synchronization contract.
+
+Completion now uses a raster cursor that can advance within a row. Frozen
+region queries, damage invalidation, scene composition and publication all
+honor that prefix. One completion dispatch runs before drag/copy handling;
+copy plans become budgeted damage instead of draining the held scene. Explicit
+finish keeps pending completion alive even before its first redraw, and a new
+hold cannot replace it. Pending completion also bypasses the small-damage
+cadence throttle. Publication retains software-pointer save-under handling.
+
+Capture uses one static control block and one detached worker. All three
+large arenas are allocated on that worker. `desk_trace_arm` accepts preparation
+without waiting; `desk_trace_ready` becomes true after input-side activation.
+An animation beginning before activation explicitly marks the capture
+incomplete. Cancellation during preparation never joins the worker. Native
+surface samples use the existing mapping even with `surface == -1`; no rows
+are copied on input, and native replacement/destruction calls the shared
+mapping-release helper. Heap-only images retain the existing bounded snapshot
+allowance. Worker sampling remains asynchronous, not an atomic DAMAGE snapshot.
+
+Verification commands, negative controls and outside-sandbox reruns are in
+`build/codex/animhw2-report.md`. Host costs do not establish hardware acceptance.

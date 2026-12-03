@@ -890,22 +890,26 @@ static struct desk_box desk_box_union(struct desk_box a, struct desk_box b)
     int x1=a.x+a.w>b.x+b.w ? a.x+a.w : b.x+b.w, y1=a.y+a.h>b.y+b.h ? a.y+a.h : b.y+b.h;
     return (struct desk_box){x0,y0,x1-x0,y1-y0};
 }
-/* fx-deskopen round 2: the pieces of clip inside the hold's box that are
- * still frozen (not in its released part, h->live): at most four. */
-static unsigned hold_frozen(const struct desk_hold *h, struct desk_box clip, struct desk_box out[4])
+/* The frozen pieces exclude both the drag's live rectangle and the
+ * completion prefix. Completion's released prefix may end within a row. Subtract it before
+ * the drag's live rectangle; at most eight pieces remain. */
+static unsigned hold_frozen(const struct desk_hold *h, struct desk_box clip, struct desk_box out[8])
 {
-    struct desk_box in, l;
+    struct desk_box in, base[2]; unsigned nb=0,n=0;
     if (!desk_intersect(clip,h->box,&in)) return 0;
-    if (h->finishing && in.y<h->finish_y) {
-        int rows=h->finish_y-in.y;
-        if (rows>=in.h) return 0;
-        in.y+=rows; in.h-=rows;
+    if (h->finishing) {
+        struct desk_box row={h->finish_x,h->finish_y,h->box.x+h->box.w-h->finish_x,1};
+        struct desk_box below={h->box.x,h->finish_y+1,h->box.w,h->box.y+h->box.h-h->finish_y-1}, part;
+        if (row.w>0 && desk_intersect(in,row,&part)) base[nb++]=part;
+        if (below.h>0 && desk_intersect(in,below,&part)) base[nb++]=part;
+    } else base[nb++]=in;
+    for (unsigned j=0;j<nb;j++) {
+        struct desk_box b=base[j],l;
+        if (h->live.w<=0 || h->live.h<=0 || !desk_intersect(b,h->live,&l)) { out[n++]=b; continue; }
+        struct desk_box rest[4]={{b.x,b.y,b.w,l.y-b.y},{b.x,l.y+l.h,b.w,b.y+b.h-l.y-l.h},
+            {b.x,l.y,l.x-b.x,l.h},{l.x+l.w,l.y,b.x+b.w-l.x-l.w,l.h}};
+        for (unsigned k=0;k<4;k++) if (rest[k].w>0 && rest[k].h>0) out[n++]=rest[k];
     }
-    if (h->live.w<=0 || h->live.h<=0 || !desk_intersect(in,h->live,&l)) { out[0]=in; return 1; }
-    struct desk_box rest[4]={{in.x,in.y,in.w,l.y-in.y},{in.x,l.y+l.h,in.w,in.y+in.h-l.y-l.h},
-                             {in.x,l.y,l.x-in.x,l.h},{l.x+l.w,l.y,in.x+in.w-l.x-l.w,l.h}};
-    unsigned n=0;
-    for (unsigned k=0;k<4;k++) if (rest[k].w>0 && rest[k].h>0) out[n++]=rest[k];
     return n;
 }
 static void region_load(struct desktop *,pixman_region32_t *,const struct desk_damage *);
@@ -937,7 +941,7 @@ static int cover_appearance(struct desktop *d, struct desk_box b)
 }
 static void hold_note(struct desktop *d, struct desk_box b)
 {
-    struct desk_hold *h=&d->animation.hold; struct desk_box in, part[4];
+    struct desk_hold *h=&d->animation.hold; struct desk_box in, part[8];
     if (!desk_intersect(b,h->box,&in)) return;
     if (h->mute) { desk_damage_add(&h->bands,in,d->width,d->height); return; }
     if (h->partial) desk_damage_add(&h->changed,in,d->width,d->height);   /* fx-animfluid */
@@ -1023,7 +1027,7 @@ static void hold_note(struct desktop *d, struct desk_box b)
         return;
     }
     for (unsigned k=0;k<n;k++) {
-        struct desk_box rows[4];
+        struct desk_box rows[8];
         unsigned m=hold_frozen(h,(struct desk_box){h->box.x,part[k].y,h->box.w,part[k].h},rows);
         for (unsigned j=0;j<m;j++) desk_damage_add(&h->todo,rows[j],d->width,d->height);
         if (h->clean) memset(h->clean+(part[k].y-h->box.y),0,(size_t)part[k].h);
@@ -2708,11 +2712,15 @@ static void scene_inner(struct desktop *d, struct desk_box clip)
     struct desk_box rest[4]={{clip.x,clip.y,clip.w,in.y-clip.y},{clip.x,in.y+in.h,clip.w,clip.y+clip.h-in.y-in.h},
                              {clip.x,in.y,in.x-clip.x,in.h},{in.x+in.w,in.y,clip.x+clip.w-in.x-in.w,in.h}};
     for (unsigned k=0;k<4;k++) if (rest[k].w>0 && rest[k].h>0) scene_body(d,rest[k]);
-    struct desk_box live, frozen[4];
+    struct desk_box live, frozen[8];
     if (h->finishing && in.y<h->finish_y) {
         struct desk_box released=in;
         if (released.y+released.h>h->finish_y) released.h=h->finish_y-released.y;
         scene_body(d,released);
+    }
+    if (h->finishing && h->finish_x>h->box.x) {
+        struct desk_box prefix={h->box.x,h->finish_y,h->finish_x-h->box.x,1}, released;
+        if (desk_intersect(in,prefix,&released)) scene_body(d,released);
     }
     if (h->live.w>0 && desk_intersect(in,h->live,&live)) scene_body(d,live);   /* released by a drag */
     unsigned n=hold_frozen(h,in,frozen);
@@ -3048,7 +3056,8 @@ void desk_render_release(struct desktop *d)
 int desk_small_damage(const struct desktop *d, uint64_t now)
 {
     /* fx-deskmotion: an animation runs at the refresh rate, not at 30 fps. */
-    if (d->animation.active || d->cursor_dirty || d->move_damage.count || d->present_damage.count || d->copy_pending ||
+    if (d->animation.active || d->animation.hold.active || d->completion_slicing ||
+        d->cursor_dirty || d->move_damage.count || d->present_damage.count || d->copy_pending ||
         d->frame_input_ns || (d->last_input_ns && now-d->last_input_ns<DESK_INPUT_ACTIVE_NS) || !d->damage.count)
         return 0;
     uint64_t area=0;
@@ -5044,7 +5053,7 @@ static int present_hold(struct desktop *d, struct desk_box b, int *result)
     if (!h->committed || !h->vram_slot || !h->clean || d->vram[h->vram_slot].kind!=DESK_VRAM_HOLD || !(d->accel_caps&1u) ||
         !d->accel || d->restore_cpu_frame) return 0;
     const struct desk_vram_entry *e=&d->vram[h->vram_slot];
-    struct desk_box in, piece[4];
+    struct desk_box in, piece[8];
     if (!desk_intersect(b,(struct desk_box){h->box.x,h->box.y,h->box.w,(int)e->height},&in)) return 0;
     /* fx-deskopen round 2: only the frozen pieces (a part a drag released
      * is the live scene, not the rows in video memory). */
@@ -6718,6 +6727,9 @@ void desk_hold_commit(struct desktop *d)
 {
     struct desk_hold *h=&d->animation.hold;
     if (!h->active) return;
+    /* Cancellation can arrive before completion's first redraw too. Keep
+     * its pending scene under the same central budget, not whole damage. */
+    if (d->time_ns && (h->finishing || (!d->animation.active && !h->preparing && (h->todo.count || h->upload.count)))) return;
     struct desk_box b=h->box;
     if (h->at_end && d->animation.client>=0 && d->animation.client<DESK_CLIENTS) d->clients[d->animation.client].zoom_end_ns=d->now_ns;
     h->commits++;
@@ -6727,6 +6739,7 @@ void desk_hold_commit(struct desktop *d)
 int desk_hold_begin(struct desktop *d, struct desk_box box, int at_end)
 {
     desk_hold_commit(d);
+    if (d->animation.hold.active) return 0;
     if (d->animation.hold.committed) desk_hold_drop(d);   /* its rows are in the RAM frame */
     struct desk_hold *h=&d->animation.hold;
     if (!desk_intersect(box,(struct desk_box){0,0,(int32_t)d->width,(int32_t)d->height},&box)) return 0;
@@ -7305,7 +7318,7 @@ static void hold_commit(struct desktop *d)
     hold_drain(d,UINT64_MAX,0);
     /* fx-deskopen round 2: only the frozen pieces; a released part is the
      * live scene already (composed and presented with the frames). */
-    struct desk_box frozen[4];
+    struct desk_box frozen[8];
     unsigned nf=hold_frozen(h,h->box,frozen);
     hold_commit_early(d,frozen,nf);
     int exchanged=hold_exchange_output(d,frozen,nf);
@@ -7437,7 +7450,7 @@ static void hold_commit_sprite(struct desktop *d)
     struct desk_hold *h=&d->animation.hold;
     desk_anim3d_ram_changed(d,h->box);   /* fx-anim3d round 3 */
     hold_drain(d,UINT64_MAX,0);
-    struct desk_box frozen[4], last=d->animation.sprite.shown;
+    struct desk_box frozen[8], last=d->animation.sprite.shown;
     unsigned nf=hold_frozen(h,h->box,frozen);
     int exchanged=hold_exchange_output(d,frozen,nf);
     for (unsigned k=0;k<nf;k++) {
@@ -7555,8 +7568,8 @@ invalidate:
 void desk_hold_release(struct desktop *d, struct desk_box b)
 {
     struct desk_hold *h=&d->animation.hold;
-    struct desk_box cut, fresh[4];
-    if (!h->active || h->at_end || !desk_intersect(b,h->box,&cut)) return;
+    struct desk_box cut, fresh[8];
+    if (!h->active || h->finishing || h->at_end || !desk_intersect(b,h->box,&cut)) return;
     struct desk_box want=desk_box_union(h->live,cut);
     if (want.x==h->live.x && want.y==h->live.y && want.w==h->live.w && want.h==h->live.h) return;
     unsigned n=hold_frozen(h,want,fresh);
@@ -7578,7 +7591,7 @@ static int hold_proves(struct desktop *d, struct desk_box cont[2])
     cont[1]=desk_content(c);
     cont[0]=(struct desk_box){cont[1].x-(r->dst_x-r->src_x),cont[1].y-(r->dst_y-r->src_y),cont[1].w,cont[1].h};
     if (cont[1].w!=(int32_t)c->info.width || cont[1].h!=(int32_t)c->info.height) return 0;
-    struct desk_box piece[4];
+    struct desk_box piece[8];
     unsigned n=hold_frozen(h,cont[0],piece);
     for (unsigned k=0;k<n;k++) {
         struct desk_box p=piece[k];
@@ -7881,13 +7894,13 @@ static int hold_finish_slice(struct desktop *d, uint64_t frame_begin, struct des
     if (h->sprite && !h->revealed) return 0;
     d->completion_slicing=1;
     if (!h->finishing) {
-        h->finishing=1; h->finish_y=h->box.y;
+        h->finishing=1; h->finish_y=h->box.y; h->finish_x=h->box.x;
         /* Completion publishes small CPU row presents; a whole-cache drain
          * or a whole-window copy can no longer hide in its final frame. */
         if (h->vram_slot) vram_free(&d->vram[h->vram_slot]);
         h->vram_slot=0; h->upload.count=0; h->ring=0;
     }
-    struct desk_box frozen[4]; unsigned n=hold_frozen(h,h->box,frozen);
+    struct desk_box frozen[8]; unsigned n=hold_frozen(h,h->box,frozen);
     for (unsigned k=0;k<n;k++) damage_cut(d,&d->damage,frozen[k]);
     struct desk_damage bands=h->bands; h->bands.count=0;
     uint64_t now=time_now(d), elapsed=now>=frame_begin ? now-frame_begin : 0;
@@ -7899,8 +7912,14 @@ static int hold_finish_slice(struct desktop *d, uint64_t frame_begin, struct des
     uint64_t slice=available/2u;
     uint64_t rate=hold_rate(h)+sprite_frame_rate_ps(d);
     uint64_t fit=slice*1000ull/rate;
-    int rows=fit/(unsigned)h->box.w;
-    if (rows>h->box.y+h->box.h-h->finish_y) rows=h->box.y+h->box.h-h->finish_y;
+    /* A unit can be less than one row. The same cursor bounds staging,
+     * publication and invalidation, so late DAMAGE cannot restart it. */
+    int columns=h->box.x+h->box.w-h->finish_x;
+    struct desk_box part={h->finish_x,h->finish_y,columns,1};
+    if (fit>=(unsigned)h->box.w && h->finish_x==h->box.x) {
+        part.h=(int)(fit/(unsigned)h->box.w);
+        if (part.h>h->box.y+h->box.h-part.y) part.h=h->box.y+h->box.h-part.y;
+    } else if (fit<(unsigned)columns) part.w=(int)fit;
     completion_limit_damage(d,(available-slice)*1000ull/rate,deferred);
     /* Clearing the last displayed sprite is part of that frame's visual
      * transition, not unrelated repaint. Keep its bounded image footprint
@@ -7912,24 +7931,26 @@ static int hold_finish_slice(struct desktop *d, uint64_t frame_begin, struct des
      * underlay there. Only the newly prepared strip may replace it. */
     if (h->gpu_cover.w>0) for (unsigned k=0;k<n;k++) damage_cut(d,&d->damage,frozen[k]);
     hold_owner=owner;
-    if (rows>0) {
-        struct desk_box part={h->box.x,h->finish_y,h->box.w,rows};
+    if (part.w>0 && part.h>0) {
         pixman_region32_t want; pixman_region32_init_rect(&want,part.x,part.y,(unsigned)part.w,(unsigned)part.h);
         h->stage_deadline_ns=now+slice;
         uint64_t done=stage_region(d,&want,(uint64_t)part.w*part.h);
         uint64_t end=time_now(d), spent=end>=now ? end-now : 0;
         h->frame_stage_ns+=spent; d->animation.stats.hold_ns+=spent;
         if (done) { h->stage_ns+=spent; h->rate_px+=done; }
-        /* A clock deadline can stop halfway through the candidate strip.
-         * Publish only its fully staged prefix, never stale pixels. */
-        int bottom=part.y+part.h;
+        /* Publish only the contiguous prepared prefix. For a sub-row
+         * candidate stage_region cannot exceed its width. */
+        int bottom=part.y+part.h, right=part.x+part.w;
         for (unsigned k=0;k<h->todo.count;k++) {
             struct desk_box in;
-            if (desk_intersect(part,h->todo.boxes[k],&in) && in.y<bottom) bottom=in.y;
+            if (!desk_intersect(part,h->todo.boxes[k],&in)) continue;
+            if (part.h==1) { if (in.x<right) right=in.x; }
+            else if (in.y<bottom) bottom=in.y;
         }
-        part.h=bottom-part.y;
-        if (part.h>0) {
-            struct desk_box publish[4]; unsigned count=hold_frozen(h,part,publish);
+        if (part.h==1) part.w=right-part.x;
+        else part.h=bottom-part.y;
+        if (part.h>0 && part.w>0) {
+            struct desk_box publish[8]; unsigned count=hold_frozen(h,part,publish);
             for (unsigned k=0;k<count;k++) {
                 struct desk_box b=publish[k];
                 for (int y=b.y;y<b.y+b.h;y++)
@@ -7948,7 +7969,8 @@ static int hold_finish_slice(struct desktop *d, uint64_t frame_begin, struct des
                 damage_cut(d,&d->damage,b);
                 desk_damage_add(&d->present_damage,b,d->width,d->height);
             }
-            h->finish_y=bottom;
+            if (part.h==1 && part.x+part.w<h->box.x+h->box.w) h->finish_x=part.x+part.w;
+            else { h->finish_x=h->box.x; h->finish_y=part.y+part.h; }
             /* Released rows are live from now on. Late producer damage
              * cannot put them back into the frozen completion backlog. */
         }
@@ -7993,6 +8015,17 @@ static void hold_frame(struct desktop *d, uint64_t frame_begin, struct desk_dama
     }
     uint64_t released=0;   /* pixels composed with this frame anyway (a drag's release, its damage) */
     if (!h->active) return;
+    if (d->copy_pending && h->at_end && d->animation.active) motion_end_now(d);
+    if (h->finishing || !d->animation.active) {
+        if (d->copy_pending) {
+            d->copy_pending=0;
+            for (unsigned k=0;k<d->move_damage.count;k++)
+                desk_damage_add(&d->damage,d->move_damage.boxes[k],d->width,d->height);
+            d->move_damage.count=0;
+        }
+        if (hold_finish_slice(d,frame_begin,deferred)) return;
+    }
+
     /* fx-animsmooth: the scene staged ahead (desk_hold_adopt_prestage) leaves
      * the window out, as its close or minimise removes it in the click's turn
      * (client.c). A window still in the scene at the hold's first frame (a
@@ -8043,7 +8076,7 @@ static void hold_frame(struct desktop *d, uint64_t frame_begin, struct desk_dama
         }
         for (unsigned k=0;k<ne;k++) if (desk_intersect(ends[k],h->box,&cut)) want=desk_box_union(want,cut);
         if (want.w>0 && want.h>0 && (want.x!=h->live.x || want.y!=h->live.y || want.w!=h->live.w || want.h!=h->live.h)) {
-            struct desk_box fresh[4];
+            struct desk_box fresh[8];
             unsigned n=hold_frozen(h,want,fresh);   /* the pieces not released before */
             /* The dragged window's content is moved by the copy, as anywhere
              * else, when the frozen image holds it exactly (every frozen row
@@ -8114,7 +8147,7 @@ static void hold_frame(struct desktop *d, uint64_t frame_begin, struct desk_dama
          * prepared, in bounded service slices. No playback frames or held
          * frames are counted here. Once playback begins, this cold work can
          * no longer consume its refreshes. */
-        struct desk_box frozen[4]; unsigned n=hold_frozen(h,h->box,frozen);
+        struct desk_box frozen[8]; unsigned n=hold_frozen(h,h->box,frozen);
         for (unsigned k=0;k<n;k++) damage_cut(d,&d->damage,frozen[k]);
         h->bands.count=0;
         /* Device/texture preparation owns separate slices. Never add a
@@ -8172,7 +8205,7 @@ static void hold_frame(struct desktop *d, uint64_t frame_begin, struct desk_dama
      * the box grew this frame (band rows damaged outside the old box): then
      * the damage there is repainted, as the frozen image, with the rest. */
     if (d->scanout_valid && !grew) {
-        struct desk_box frozen[4];
+        struct desk_box frozen[8];
         unsigned n=hold_frozen(h,h->box,frozen);   /* a released part is composed with the frame */
         for (unsigned k=0;k<n;k++) damage_cut(d,&d->damage,frozen[k]);
     }

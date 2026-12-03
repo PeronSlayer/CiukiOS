@@ -35,15 +35,39 @@ static int slow_close(int fd) { (void)fd; stall(2); closed++; return 0; }
 static unsigned refuse_worker;
 static int create_writer(pthread_t *t, const pthread_attr_t *a, void *(*run)(void *), void *arg)
 { return refuse_worker ? EAGAIN : pthread_create(t,a,run,arg); }
+static unsigned allocation_slow, input_allocations, worker_allocations;
+static void *slow_allocate(size_t n)
+{
+    if (allocation_slow) {
+        if (pthread_equal(pthread_self(),frame_thread)) input_allocations++;
+        else __atomic_add_fetch(&worker_allocations,1,__ATOMIC_RELAXED);
+        struct timespec nap={0,50000000}; nanosleep(&nap,NULL);
+    }
+    return malloc(n);
+}
+#define malloc slow_allocate
 #define pthread_create create_writer
 #define open slow_open
 #define write slow_write
 #define close(...) slow_close(__VA_ARGS__)
 #include "../../../apps/desktop/animation_trace.inc"
+#undef malloc
 #undef pthread_create
 #undef open
 #undef write
 #undef close
+
+static int arm_ready(struct desktop *d, unsigned n)
+{
+    int r=desk_trace_arm(d,n);
+    if (r || !n || refuse_worker) return r;
+    for (unsigned i=0;d->workload_trace && !desk_trace_ready(d);i++) {
+        assert(i<5000); desk_trace_idle(d);
+        struct timespec nap={0,1000000}; nanosleep(&nap,NULL);
+    }
+    return 0;
+}
+#define desk_trace_arm(d,n) arm_ready(d,n)
 static void *rescue(void *unused)
 {
     (void)unused;
@@ -57,6 +81,21 @@ int main(void)
     static struct desktop d;
     frame_thread=pthread_self(); d.time_ns=wall_ns; d.width=8; d.height=4; d.lfb_bytes_per_pixel=4;
     strcpy(d.sh.profile.documents,"/nonexistent-trace-test");
+    allocation_slow=1;
+    uint64_t arm_begin=wall_ns();
+    /* Call the actual non-waiting SSH entry, not the ready test helper. */
+    assert(!(desk_trace_arm)(&d,1));
+    assert(wall_ns()-arm_begin<50000000ull && !input_allocations);
+    for (unsigned k=0;k<100;k++) {
+        assert((desk_trace_arm)(&d,1)==-EBUSY);
+        desk_trace_idle(&d);
+    }
+    assert(wall_ns()-arm_begin<100000000ull);
+    assert(!(desk_trace_arm)(&d,0));
+    while (d.workload_trace) { desk_trace_idle(&d); nap(); }
+    assert(!input_allocations && worker_allocations==3);
+    allocation_slow=0;
+    puts("PASS capture allocation: input_allocations=0 worker_allocations=3 controls=100 cancel during preparation");
     for (mode=0;mode<4;mode++) {
         entered=released=off_thread=calls=opened=closed=0;
         assert(!desk_trace_arm(&d,2));

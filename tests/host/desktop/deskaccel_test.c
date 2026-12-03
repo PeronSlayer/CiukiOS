@@ -179,6 +179,7 @@ static const uint64_t animhw2_sprite_ps=45000;
 static unsigned animhw2_overdue;
 #ifndef ANIMHW2_PARENT
 static void trace_flush_wait(void);
+static void trace_arm_wait(void);
 #endif
 static unsigned u13_queued;
 static unsigned u13_exact_queued;
@@ -3653,7 +3654,7 @@ static struct smooth_row smooth_run(const struct smooth_case *c, const char *tag
     const char *trace_dir=getenv("ANIMHW2_TRACE_DIR");
     if (trace_dir) {
         snprintf(d.sh.profile.documents,sizeof(d.sh.profile.documents),"%s",trace_dir);
-        assert(!desk_trace_arm(&d,1));
+        trace_arm_wait();
     }
 #endif
     struct anim_result r=animation_run(win,c->what,-1);
@@ -4207,6 +4208,14 @@ static void cached_rows_refused(void)
  * function as the existing host model. Recorded waits stay a separate
  * observed input; they are not fitted into a predicted production fix. */
 #ifndef ANIMHW2_PARENT
+static void trace_arm_wait(void)
+{
+    assert(!desk_trace_arm(&d,1));
+    for (unsigned ready=0;!desk_trace_ready(&d);ready++) {
+        assert(ready<5000); desk_trace_idle(&d);
+        struct timespec nap={0,1000000}; nanosleep(&nap,NULL);
+    }
+}
 static void trace_flush_wait(void)
 {
     for (unsigned i=0;d.workload_trace;i++) {
@@ -4224,7 +4233,7 @@ static void trace_gpu_residency(void)
         int win=window_new(10,20,1018,685,3,DESK_TOPBAR,0); anim_resizable(win);
         snprintf(d.sh.profile.documents,sizeof(d.sh.profile.documents),"%s/%u",getenv("ANIMHW2_TRACE_DIR"),warm);
         idle(200000000ull);
-        if (!warm) assert(!desk_trace_arm(&d,1));
+        if (!warm) trace_arm_wait();
         int active=desk_appearance_active; unsigned effects=desk_appearance.effects;
         desk_appearance_active=1; desk_appearance.effects|=AP_NO_WINDOW_ANIMATION;
         d.now_ns=vnow; desk_zoom(&d,win);
@@ -4232,7 +4241,7 @@ static void trace_gpu_residency(void)
         d.clients[win].animated=1;
         idle(3000000000ull);
         assert(gk.open && gk.strips && gk.loads);
-        if (warm) assert(!desk_trace_arm(&d,1));
+        if (warm) trace_arm_wait();
         (void)animation_run(win,ANIM_CLOSE,-1);
         trace_flush_wait(); teardown();
     }

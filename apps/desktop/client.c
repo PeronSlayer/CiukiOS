@@ -893,7 +893,7 @@ void desk_drop_client(struct desktop *d, int i)
      * shortcut walk (desktop.c links_scan_once) holds the drive and 20-30 %
      * of the CPU that the program's next window or the next program needs. */
     if (c->window && !c->internal && desk_program_last_window(d,i)) d->v3_links_force|=DESK_LINKS_SCAN;
-    if (c->pixels && !c->internal) d->ops.unmap((void *)c->pixels, c->info.allocation_bytes);
+    if (c->pixels && !c->internal) desk_trace_unmap(d,(void *)c->pixels, c->info.allocation_bytes);
     if (c->surface >= 0) d->ops.close(c->surface);
     for (unsigned k=0;k<c->tx_count;k++) queued_attachments_close(d,&c->tx[(c->tx_head+k)%DESK_TX_MAX]);
     for (unsigned k=0;k<c->v3_over_count;k++) queued_attachments_close(d,&c->v3_over[(c->v3_over_head+k)%DESK_V3_OVER_MAX]);
@@ -2450,13 +2450,13 @@ void desk_animation_finish(struct desktop *d)
     desk_sprite_damage_clear(d);
     desk_sprite_drop(d);
     d->animation.active=0; d->animation.count=0;
-    d->animation.hold.preparing=0;
     if (d->animation.launch && d->animation.client>=0)
         d->clients[d->animation.client].zoom_end_ns=d->now_ns;
     d->animation.launch=0;
     d->animation.stats.closing=1;
     desk_hold_gpu_uncover(d);
     desk_hold_commit(d);
+    d->animation.hold.preparing=0;
     desk_animation_boost(d);
 }
 /* fx-animsmooth: the compositor thread runs at the high level while a motion
@@ -2994,7 +2994,7 @@ static int replace_client_surface(struct desktop *d,int i,const struct ciuki_mes
     void *pixels=d->ops.map(m->fds[0],PROT_READ);
     if (!pixels || pixels==MAP_FAILED) { close_attachments(d,m,-1);desk_drop_client(d,i);return -1; }
     desk_damage_add(&d->damage,desk_outer(c),d->width,d->height);
-    d->ops.unmap((void *)c->pixels,c->info.allocation_bytes);release_surface(d,c->surface);
+    desk_trace_unmap(d,(void *)c->pixels,c->info.allocation_bytes);release_surface(d,c->surface);
     c->pixels=pixels;c->surface=adopt_surface(d,c,m->fds[0]);c->info=*info;c->applied_serial=serial;
     c->gfx_box=(struct desk_box){0};c->gfx_width=c->gfx_height=0;
     configure(d,i,1);return 0;
@@ -8557,7 +8557,7 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
             else {
                 const void *old=c->pixels; unsigned bytes=c->info.allocation_bytes; int oldfd=c->surface;
                 c->pixels=pixels; c->info=info; c->surface=adopt_surface(d,c,m->fds[0]); c->applied_serial=p.serial;
-                v3_reply(d,peer,&p,0); d->ops.unmap((void *)old,bytes); release_surface(d,oldfd);
+                v3_reply(d,peer,&p,0); desk_trace_unmap(d,(void *)old,bytes); release_surface(d,oldfd);
                 desk_damage_add(&d->damage,b,d->width,d->height); return 0;
             }
         }

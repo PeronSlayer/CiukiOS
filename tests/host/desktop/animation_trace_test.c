@@ -3,6 +3,18 @@
 #include "../../../apps/desktop/animation_trace.inc"
 #include <assert.h>
 #include <limits.h>
+
+static int arm_ready(struct desktop *d, unsigned n)
+{
+    int r=desk_trace_arm(d,n);
+    if (r || !n) return r;
+    for (unsigned i=0;d->workload_trace && !desk_trace_ready(d);i++) {
+        assert(i<5000); desk_trace_idle(d);
+        struct timespec nap={0,1000000}; nanosleep(&nap,NULL);
+    }
+    return 0;
+}
+#define desk_trace_arm arm_ready
 static struct desktop d;
 static unsigned clocks, evaluated;
 static uint64_t now;
@@ -19,7 +31,7 @@ static uint64_t clock_read(void)
 }
 static void persisted(void)
 {
-    for (unsigned i=0;d.workload_trace && (d.workload_trace->writing || !d.workload_trace->remaining);i++) {
+    for (unsigned i=0;d.workload_trace && (d.workload_trace->writing || !d.workload_trace->remaining || !desk_trace_ready(&d));i++) {
         assert(i<5000);
         desk_trace_idle(&d);
         struct timespec nap={0,1000000}; nanosleep(&nap,NULL);
