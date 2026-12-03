@@ -43,7 +43,7 @@ class W32BShellTests(unittest.TestCase):
     def test_printer_drop_ubsan(self):
         # Printers is the Point and Print UI too: the same libprint sources and Have Disk media fixture as
         # tests/host/test_printing.py (the maintained ASan build of this suite).
-        sources = ['tests/host/desktop/printers_test.c', 'apps/libprint/print.c', 'apps/libprint/dialog.c',
+        sources = ['tests/host/desktop/printers_test.c', 'apps/libprint/print.c', 'tests/host/desktop/print_spawn_stub.c', 'apps/libprint/dialog.c',
                    'apps/files/model.c', 'apps/libprint/render.c', 'apps/accessories/acc.c',
                    'apps/accessories/viewer_model.c', 'apps/accessories/viewer_stb.c',
                    'apps/desktop/compositor.c', 'apps/desktop/theme.c', 'apps/desktop/protocol.c']
@@ -131,7 +131,7 @@ class W32BShellTests(unittest.TestCase):
         locale_headers=list((sdk_root/'work').glob('newlib*/newlib/libc/locale/setlocale.h'))
         self.assertEqual(len(locale_headers),1,'prepared newlib locale headers required')
         sources=[ROOT/p for p in ('apps/printers/main.c','apps/files/model.c','sdk/libciuki/locale.c',
-            'apps/files/registry_transport.c','apps/libprint/print.c','apps/libprint/render.c','apps/libprint/dialog.c',
+            'apps/files/registry_transport.c','apps/libprint/print.c', 'tests/host/desktop/print_spawn_stub.c','apps/libprint/render.c','apps/libprint/dialog.c',
             'apps/accessories/acc.c','apps/accessories/viewer_model.c','apps/accessories/viewer_stb.c',
             'apps/desktop/protocol.c','apps/desktop/compositor.c','apps/desktop/theme.c')]
         # The Point and Print sources of apps/desktop/build_desktop.py (sources["printers"]); the list lagged behind since fx-pointprint.

@@ -11,7 +11,10 @@
 #undef _SC_THREAD_STACK_MIN
 #endif
 #define FD_TABLE_STACK_TEST
+/* Keep the process model's scheduler separate from the printer wait probe. */
+#define task_sleep_ms pointprint_fixture_sleep_ms
 #include "../proc/files_test.c"
+#undef task_sleep_ms
 #include "../../../src/kernel/fs/network_runtime.h"
 #include "../../../src/kernel/fs/network_native.h"
 #include "../../../apps/libprint/pointprint.h"
@@ -25,6 +28,8 @@
 #include <sys/stat.h>
 
 static uint32_t source_clock=100;
+static unsigned source_pauses;
+void task_sleep_ms(uint32_t ms) {CHECK(ms==1);source_pauses++;}
 uint32_t fs_host_clock_ms(void) { return source_clock; }
 int network_identity(const struct security_subject *s,struct np_identity *out)
 {
@@ -33,7 +38,16 @@ int network_identity(const struct security_subject *s,struct np_identity *out)
     if(!c || !c->session_id)return -EACCES;
     *out=(struct np_identity){c->uid,c->session_id};return 0;
 }
-int network_session_restore(struct vfs *v,const struct security_subject *s) {(void)v;(void)s;return 0;}
+int network_session_restore(struct vfs *v,const struct security_subject *s)
+{
+    (void)v;(void)s;
+    const struct vfs_request *request=fs_request_current();
+    CHECK(request && request->pause);
+    unsigned before=source_pauses;
+    request->pause(request->arg);
+    CHECK(source_pauses==before+1);
+    return 0;
+}
 static unsigned source_connections,source_disconnects,source_opens,source_closes,source_snapshots,source_reads;
 static int source_fault;
 static bool source_revoke;

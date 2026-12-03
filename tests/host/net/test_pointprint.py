@@ -11,8 +11,12 @@ import select
 from pathlib import Path
 import struct
 import subprocess
+import sys
 import tempfile
 import unittest
+# The authored helper family uses sibling imports in both direct/discovery
+# runs and the dotted unittest invocation used by the complete host sweep.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from pointprint_download_peer import download_case
 
 ROOT = Path(__file__).resolve().parents[3]

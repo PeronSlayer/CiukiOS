@@ -312,7 +312,7 @@ static void device_close_yield(void) {
 #ifdef _MSVCR_VER
     (void)sched_yield();
 #else
-    struct timespec pause={0,1000000};
+    struct timespec pause={.tv_sec=0,.tv_nsec=1000000};
     (void)nanosleep(&pause,NULL);
 #endif
 }

@@ -358,10 +358,18 @@ static void scenario_animation(void)
 {
     begin("window_open_close_animation");
     /* fx-animfluid round 2: the window's own image (minimise into the taskbar and back). */
-    desk_minimize(d, 0);
-    for (int k = 0; k < 8; k++) { turn(25000000ull); frame(); }
-    desk_minimize(d, 0);
-    for (int k = 0; k < 8; k++) { turn(25000000ull); frame(); }
+    for (unsigned phase=0; phase<2; phase++) {
+        desk_minimize(d, 0);
+        assert(d->clients[0].minimized==!phase);
+        assert(d->animation.active);
+        /* Playback starts after preparation. Account for every frame until
+         * this motion commits before starting the opposite transition. */
+        for (unsigned k=0; d->animation.active || d->animation.hold.active; k++) {
+            assert(k<64);
+            turn(25000000ull); frame();
+        }
+        assert(!d->animation.active && !d->animation.hold.active);
+    }
     settle();
     report(0, 0);
 }

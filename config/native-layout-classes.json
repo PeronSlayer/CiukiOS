@@ -3518,7 +3518,6 @@
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["033ce0ea4b97ee9c8aeea2cedfb19fb032a8a174d5105cca9524ee37d274a2ba", [77]],
          ["08b395841376b0d4a89f47e00bcbfeb9c20afbac865bbdf633c88c6e9b15949f", [255]],
          ["0e0189ef76c5520ce0e51185529602d42aa1e6a37fe0d07572bd9cb94a602e7d", [253]],
          ["0ef9280c7f109ea8da9532e97052244a7743d873fb9c3df6c2f486f48ecb2c90", [318]],
@@ -3584,13 +3583,17 @@
        "reason": "Host source list, linker options or build commentary for the desktop executable; no installed namespace operation.", "hits": [
          ["3623a0b6948dc903e3b69773c3b471931a4bab8e95f487310068cf015f46773f", [369]],
          ["88ff0e710f4e8ed3a154f9418361ffd0716f0bfe8b192722fcffe07b23125d56", [259]],
-         ["ecaf3fade9fd367dc1ee9e363a25fed47fb2c5a576b785b87c3d54367ea73b2c", [370]],
-         ["419a6f5ba6c17e6c8c0d4240a135b6193ee9432878f2c32066692331eb8f8893", [395]]
+         ["ecaf3fade9fd367dc1ee9e363a25fed47fb2c5a576b785b87c3d54367ea73b2c", [370]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "fx-u13integ: reviewed integrated API, UI copy, source/build path or lexical vocabulary; no installed filesystem access on this line.", "hits": [
          ["07f04888b447c41da0bb475c4e017a751a14b7906dc5517d976217efe2ec618f", [344]],
          ["b2df6b84cf7df7e70a80a76b1e9002127b88d3e35e68d4c35cdf78e8b04b1d9c", [103]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13pp2: Host compiler source paths, object/archive recipe or application names, not an installed filesystem operation.", "hits": [
+         ["5dee094a17905318e38948e7f4057de20f1a8407f8b7764d590280ff646b5740", [83]],
+         ["0de89cfed5349e56ea1fe1ba94f862f153f274b6df35a173bbf8100a16195a7c", [435]]
        ]}
     ],
     "apps/desktop/builtin_link.h": [
@@ -4291,6 +4294,11 @@
          ["ba020be37e9ab8a1c869d898dda89e06288d414b94ad581abd16eebca7773cf3", [2035]],
          ["c7ea300991db7eb966717843065e202c959bedee7b6cfe21dd6eed458d406133", [8690]],
          ["d0b1babeeeb1a7b20024b3732d4f3b21aabb8fc8261d0c1ce7e0b08e9879721d", [6565]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13pp2: Lexical desktop/command/startup/network API or algorithm vocabulary, not a filesystem location.", "hits": [
+         ["37cc59b7acf38400154fca8a6a57849004d26fff857a380a3e6215b7a4b001fa", [2324]],
+         ["61b0e1ab31556a8d686b6f3d1989b4d1ae47684a4d0202c3f5881d48c719bd76", [3342]]
        ]}
     ],
     "apps/desktop/clipboard.c": [
@@ -4557,7 +4565,6 @@
          ["935c6e61be817dc2f4c68f4838b4665c565fd27cd38fc4a6581977f63c0c85a7", [3]],
          ["93e6cabebfe90c06101accb50b051389b0eb4ffd9502ee1b20e45b1dd54d188b", [5039]],
          ["94658767f5d8cbd7a5ccf4730c9fab67399cec3805c5a84b981a73ef690fa75b", [2959]],
-         ["94955a447de97462e01cf322e8e1d76e24fb2351a455ebb36c93705a44991d68", [5243]],
          ["96cf7f943d18ee374b96d6943d1ce3c26a9db4a9f4ccbf2b9f981c17a61428d9", [2259]],
          ["9869293c5126d26c1aabda40271806b1b6cd699d29e5ebbe839a67020594b3ed", [442]],
          ["9916e3c3b6265824d4a8d462607a79fee5dad55ead54263cb8059f320998e8e3", [2318]],
@@ -4814,7 +4821,6 @@
          ["3f47d763950a40519d075e4db4cee31531652f5ef9ab5a747a77bfc17e8470c6", [7728]],
          ["488378a3b02cfc618f78d9cc223de6d3faf41796f9fbcff029d99cf3ba112df4", [6503]],
          ["49ec537a7a3797b491b75f4cea73770e3a9022ffc64f5d3a25826af0a83af13d", [7948]],
-         ["4e6a8d754fc2b4030790b81ba4f651df2ac4deffa46317fa1f58f166c7373017", [765]],
          ["51f7679dc6895adf692c4535aebf50ed43f9fc1dd8b61011885295829d45097f", [5927]],
          ["5aa0be9b2d390667a97e3508fe2c7e118ff8572737bc7c153639fb8f65a13cfc", [7735]],
          ["5e30136c097193787292ee9b826c84d2b7e6b75f4a713d3d4bed6e615cf566f8", [5]],
@@ -4856,6 +4862,20 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "fx-u13integ: reviewed integrated API, UI copy, source/build path or lexical vocabulary; no installed filesystem access on this line.", "hits": [
          ["538e2e5bbcef6229220a1f7112ecceefdeddce83bcab42c4da0f484a9b8fc83a", [6395]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13pp2: Lexical desktop/command/startup/network API or algorithm vocabulary, not a filesystem location.", "hits": [
+         ["2b12bb0655af7486cd19e07ba1e8351bc5956065666142c1478859853e30a954", [150]],
+         ["608e4c20e161eb83f6b329997dc9f58473831bab20dc8c60e001884d1cfb7986", [151]],
+         ["1542b10dd95ebfc1a55b10bf62e00b583122b640b9fbfb4f03b33213d1ecb25e", [152]],
+         ["8fd81047665400a0967f68c9320564eb8e3e68f7abbd85f4dcdd417b46ef12ef", [153]],
+         ["26704c1f553c4626b75acbab008601a0099010932121647a8ed0c2c88fc25092", [772]],
+         ["c913d89b9109188d857ca7832a46a2c8b018d124228a0d6e7ccd4475453ea171", [791]],
+         ["309bffcff3c61645f701389928cadb0aabe0dd2aaf85c76fd1c121442c4972b5", [2402]],
+         ["7afd00debe41c0ae809d5a2af89760ebb5f04211692394bf9d7d8d48c327d81c", [6824]],
+         ["fb616d577b713c6bd0c0cb426dcb262e19a4bd5f43996306e0a96526a46f98cd", [6883]],
+         ["ea6c3ab0ff2213d096cd995701ddfbd5f7e25ee76c0d7b8b0c6056f57ea6825e", [7068]],
+         ["6ba8f77c1c511762b8a23a0e4d70af6145a1d02208986abbab55b5ee4caf3b4b", [7661]]
        ]}
     ],
     "apps/desktop/console_bridge.c": [
@@ -5436,7 +5456,6 @@
          ["72d182f31cbbd1019ad24ef7996d23d8ef91d6acaf2dee8b1a5709964b400dd4", [4775]],
          ["7314aa2579b3f4a62b864d0cdcfb92ecdd0b0d1ba37ee748fce906bb05d1ab9a", [2598]],
          ["737801943b676e9abdab353ed0b7bb9aa0c2bfef4b84c9ca7a550c300ecdf512", [3058]],
-         ["738c7811619543af268f01c44571e8f2b24c727795ec7d185d65e484f49f9547", [226]],
          ["73cbacff1a83fd6e1d2cb92d9d89dfe6f7b8c769a57dac7763352d06d2c9de3c", [1382]],
          ["740d9471269424f1067cd6f698815ed73c889bf751a7c369cc4cbe76ba506130", [2827]],
          ["741c63d42f631a0c3ca9b085a730c632324e546c0e90f6f17cc43b3a5ec467e6", [3181]],
@@ -5787,6 +5806,13 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "fx-u13integ: reviewed integrated API, UI copy, source/build path or lexical vocabulary; no installed filesystem access on this line.", "hits": [
          ["fa0acef783f4601ec092ee3b34f6d0dcf83c5838452c41bc990ed0174385e000", [5791]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13pp2: Lexical desktop/command/startup/network API or algorithm vocabulary, not a filesystem location.", "hits": [
+         ["7a1e47d645c3f06c246ac8ba0fa0ba9b382933f373b07e1dd2e67b400af8113a", [312]],
+         ["0cad85972e4d1399b322a4988e96b0e4c24a515d01039d921c23eec634ea15e6", [3562]],
+         ["83a9c5ade975a53de316d16f250925e2db068df210c62247cca2bcc8df6ed427", [3563]],
+         ["b9902e3ffce0edceb3f0b4d62e6e5f532797f0f2841042dab1d3a78ed1a6b100", [3564]]
        ]}
     ],
     "apps/desktop/desktop.h": [
@@ -6331,6 +6357,12 @@
          ["2664177d677a38c6a9622ae0472c3b77f19e7012846a2c3dc39854a0e77bbba9", [900]],
          ["b26acc52e9f83da02c2528aeb18b67866b2819457e92ea7f1be6b68e9cd32b56", [902]],
          ["c97243f8d20537992311924ff516206d2fa76d48acc8bedc95eaad6b24fd5744", [1953]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13pp2: Lexical desktop/command/startup/network API or algorithm vocabulary, not a filesystem location.", "hits": [
+         ["55e0b4f5d12c55eff1c367022bb8758398f18d8914c3b6ae28be76f237609a75", [2200]],
+         ["4e9eb325b10f42ee4eb765d16accbd5c0ef29b6fff45bb52ba21214448533621", [2218]],
+         ["001cffc8524e1fd6954de630eead6852e757d3bdef1e62949baaed129cb9ee74", [2225]]
        ]}
     ],
     "apps/desktop/desktop_icons_registry.h": [
@@ -10670,6 +10702,10 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Comment about the desktop frame thread scheduler; no installed namespace operation.", "hits": [
          ["6e2c19b5ff9b183981bb6d08db6736c631ff75644001e50541f38e21645e86bc", [438]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13pp2: Lexical desktop/command/startup/network API or algorithm vocabulary, not a filesystem location.", "hits": [
+         ["0f4b8bf345f0c2b928a0ed6c85b1a799af518d7f59b8962b2ffeb74cf7bc9b42", [233]]
        ]}
     ],
     "apps/desktop/win32_presenter.c": [
@@ -11954,10 +11990,6 @@
        ]}
     ],
     "apps/files/namespace.inc": [
-      {"action": "move", "folders": ["COMMON_DOCUMENTS", "SPOOL"],
-       "reason": "Fallback printer port is a file in shared Documents, not the personal Documents folder or a lexical reference.", "hits": [
-         ["bd449a9f6861e3e7008a83d460aeaa6a6c22ee128fe3916de5bfea8c104e0b99", [94]]
-       ]},
       {"action": "move", "folders": ["DESKTOP"],
        "reason": "Files Desktop navigation and logical parent comparisons resolve the personal Desktop through the committed profile helper.", "hits": [
          ["005079df49d5b47d763ebd169058c17d01d4bc960db913213849a83789bea7c4", [39]],
@@ -11997,6 +12029,14 @@
          ["e71e7842d9248f571c1f156a4ed621af64d7b41c9ee88db14037761136ac96b6", [65]],
          ["fc3f3e9a16077f16e0f37fceaca109d1e90be22e0f964be09c9c1e7607420746", [66]],
          ["6c9b4fb3363a7376e46da9aac851f8bc0e22ad58ed5f25c0832bd3c2f5695270", [67]]
+       ]},
+      {"action": "move", "folders": ["COMMON_DOCUMENTS"],
+       "reason": "fx-u13pp2: The machine printer default names its shared output backing; preserve the native consumer classification for COMMON_DOCUMENTS. The per-user queue is reviewed separately as PROFILE/SPOOL.", "hits": [
+         ["98d51e6c30544f4ebf9203013c8f1232f9bc6abf402d1a4f5ff7ee018cf2288e", [133]]
+       ]},
+      {"action": "move", "folders": ["PROFILE", "SPOOL"],
+       "reason": "fx-u13pp2: Queue consumer uses the committed USERPROFILE and queue helper for either layout; keep per-user ownership and folder-ID-aware resolution.", "hits": [
+         ["59f15ca27f5d41509f9a512e04b7f46e63cd857844fe33dee73deca1e3f84bf4", [138]]
        ]}
     ],
     "apps/files/navigation.h": [
@@ -13260,14 +13300,6 @@
        ]}
     ],
     "apps/libprint/print.c": [
-      {"action": "move", "folders": ["PROFILE"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["af5458df44ac01ddd9de5b721ee0ee3d91b003f6136f8cab93cf53c20e2d94b2", [57]]
-       ]},
-      {"action": "move", "folders": ["USERS", "COMPAT_WINDOWS", "PROFILE"],
-       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
-         ["7289548e2f57b9e1c8ebfda9f2fab11ac419371afbc2aab774371498cfaac479", [59]]
-       ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["834bebdec1470dcd47b5ad263146561ebec935395c66ce2edd917488cb09c50f", [149]],
@@ -13277,6 +13309,14 @@
       {"action": "view", "folders": ["COMMON_DOCUMENTS"],
        "reason": "fx-u13integ: default printer output keeps the existing /Documents view; the changed line adds printer capability bits only.", "hits": [
          ["9a805677dce4f7acfa68f45a8f1d9cf0c763927ea9526b0dbb9d27fbbe66eb45", [180]]
+       ]},
+      {"action": "move", "folders": ["PROFILE", "SPOOL"],
+       "reason": "fx-u13pp2: Queue consumer uses the committed USERPROFILE and queue helper for either layout; keep per-user ownership and folder-ID-aware resolution.", "hits": [
+         ["23078986f0b086ef3a39fd59473038949bb8571bcdc1e83b9493f425ee5af1ec", [69]]
+       ]},
+      {"action": "move", "folders": ["SYSTEM"],
+       "reason": "fx-u13pp2: Native printspool executable path must follow SYSTEM folder backing and retain its trusted image identity; no namespace move is performed here.", "hits": [
+         ["1613823336dc2fb93c3225f5ab41ae2fcebe104f24a56a5f1a37da0aa704505d", [1034]]
        ]}
     ],
     "apps/libprint/print.h": [
@@ -14043,6 +14083,46 @@
        "reason": "Printer worker command variable is UI job control, not the Commands directory.", "hits": [
          ["85f7bf6c4cba76e7832068480c7ad8f4295a4d92287fedbae16085ee806b29d8", [285]],
          ["b4ce2c2e08d60f8868f396caab84b2fadee4f15fe7d320bc5c51193d1dde538a", [284]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13pp2: Lexical desktop/command/startup/network API or algorithm vocabulary, not a filesystem location.", "hits": [
+         ["2a1fad0183d5cd178cc6e60faeb4b5d1608aa82a64172dbd89deb8ddd8058374", [136]],
+         ["f079bfabc6289354c333e5b5edd8b886997a0a9fb737d457c05de33ec5427db6", [141]],
+         ["525f2b9e2a788e546168720aaf54420e022cf66275d1543c813aa22f32506e02", [172]],
+         ["d8fffb6d89cc532e954d27f83537e015623bb486614838e0ca3e52e75dedc78d", [355]],
+         ["7639813e3fd967847519d94004f57aa3b57390affe4fed707abb781673cc7f22", [459]],
+         ["b77f803343f09808a2072b279ab0e24e9897de906a881c401f34682a3ee02aaa", [460]],
+         ["79bd113617970531ecb0a02d07330808de457e29f16255681267fc37034046a0", [464]],
+         ["8c9f2ed15c5d03c62a441e33c3b7260489be0bac97201f8b0a74f910a617c68f", [465]],
+         ["74d7b07e9310c577633a6c79b467d674209d335ff070f19d7ce56d45ac4e12bb", [466]],
+         ["8f86492d3ba4b6ebbc50fd330d0945c2d219be8276371c968391d773f5d90a56", [467]],
+         ["2f9a9787b243b78dc1ee1fcad370524cc4fd6e43e394d3aa79bf84b1a3b9f2fd", [1036]],
+         ["56b72a96e20f885551672348de4fc9cab42bda97bc735ed4eb80a8474e2b3d73", [1351]],
+         ["c62df24e4f3ebf702c9a4547efe62d29007f395be882e58c6243405da4e5cd70", [1354]],
+         ["590286d3d27588569a318bb9bee39dffbbb281588fbc6a25854fd185a2fa44dd", [1366]],
+         ["91223fc3a8e8354daa7d79320e578aa772dad74ec8c6537304d85db3a2779fec", [1399]],
+         ["b1d6f6dde0a7efd1147488d28dff67f29828d8433ec1024b50f9b2f3543ce523", [1400]],
+         ["8f23b56f9ca0a0a9cd82f7ae8e6e6930d84907988d350d4fcb5376991d6fe5a4", [1401]],
+         ["b19a927ed5f78b2350295be762e7dc5aebdf2877fef55fd63fd6d2d659c7d02b", [1402]],
+         ["305faabec663827f137a86784a70cfc724231b72698e40454d9cda9ad17a3f9a", [1403]],
+         ["89bd1e3149d53c522757a6d495d4bb722a4248d6e81c12e7f3869fb59927376b", [1413]],
+         ["b98962c6872bc6d769ddb21bfa25b3bb5e99d64cd4060ebc108c334bb021bdc6", [1415]],
+         ["7327688aa5c42e93f41516aeef0b49f224a5a533506ab6d8177dfe7f5a789cbc", [1418]],
+         ["8fb05fb30acacbcfc289f7b2e23b54773f5b91ef94020cdfea2a2c976d47eb12", [1420]],
+         ["7402b80f18092e4dc0cdb258a7e21bf525ac78ba9e3bb46e0956588a215b4aa9", [1429]],
+         ["11262e0b76157921fa521d9ca53a8f64210e1e460b689efcd2efa32758b8b66b", [1436]],
+         ["268c4cf3aaf2e6e74e571614fe4e0391d4fff8d3367ce1f751e5283215da40db", [1439]],
+         ["8f9ff09760186c7fb26076a9b8691512137c0bfe60fed550bf33ad536dfaddc3", [1463]]
+       ]},
+      {"action": "move", "folders": ["PROFILE", "TEMP"],
+       "reason": "fx-u13pp2: Native provider/file chooser already selects committed profile/root and temporary-directory helpers for the active layout.", "hits": [
+         ["0f93399058a69d1473dd77931a39b27350a4a516bd60e3393717896f0611ac62", [270, 335]],
+         ["c6bd80a0c0e604e2ecd3363eb685ced214c4ff7056e162850e2abeb8a923414e", [887]],
+         ["0e7211f5ad17f611d1b874efecddb6bb295ee81b49b727d670705e259b150c05", [916, 978]]
+       ]},
+      {"action": "move", "folders": ["DRIVERS"],
+       "reason": "fx-u13pp2: SYSTEM-owned printer driver store/backing must follow the approved driver folder mapping while preserving sealed ownership; this annotation authorizes no move.", "hits": [
+         ["5f0d645be8070e223f524085469def13d14cf56e8b17453d04c0e807dcbcf871", [1610]]
        ]}
     ],
     "apps/printers/spool.c": [
@@ -16599,6 +16679,11 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "fx-u13integ: reviewed integrated API, UI copy, source/build path or lexical vocabulary; no installed filesystem access on this line.", "hits": [
          ["058dcd8f3031acc7da884e4c076051c59d1221d129d18c262b7e445fc0c17bb9", [75]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13pp2: Lexical desktop/command/startup/network API or algorithm vocabulary, not a filesystem location.", "hits": [
+         ["2de7583e8559b3859b3d69b7408150158d4d70f2cbbc45668a1c31b4866770fa", [17]],
+         ["9886ee9c5d07d4c489e48e02641e867c72920aff51e20a06f4cce14a97581a24", [18]]
        ]}
     ],
     "apps/w32srv/defaults.c": [
@@ -16804,6 +16889,10 @@
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
          ["f29e6f211442c96a0cc535c1d651090603a6866a46050a34704cb7a7e23b06b4", [55]],
          ["1d9baa48ec53857eaca3f4f6106b0c8d8e2a504bc310e1db37e5a760bb651307", [334]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13pp2: Lexical desktop/command/startup/network API or algorithm vocabulary, not a filesystem location.", "hits": [
+         ["d1f3f9ddc458cf214563ad9c058037785bceeff97bd004ed05712387b2ac5d8c", [55]]
        ]}
     ],
     "apps/w32srv/msi_defaults.inc": [
@@ -16937,6 +17026,10 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Reserved registry key path (Software\\CiukiOS\\Restart of the machine hive and of each HKU branch, written only by the REGISTRY broker's restart maintenance: consumption receipts), not a filesystem location; the registry hive layout is outside the folder table.", "hits": [
          ["ea8ca68b28f44041f52aa97e6670cfe9c6dc7c7c4da0aa2838f14426cff58ce3", [254]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13pp2: Lexical desktop/command/startup/network API or algorithm vocabulary, not a filesystem location.", "hits": [
+         ["04526faaa0d12fd3efdad16a40ddc96f2bc173816cb45b2081c49becc5822d95", [180]]
        ]}
     ],
     "apps/w32srv/restart.c": [
@@ -19100,6 +19193,11 @@
        ]}
     ],
     "scripts/build_image.py": [
+      {"action": "move", "folders": ["SYSTEM"],
+       "reason": "Point and Print trust-anchor provenance and notices are native installation payloads; follow the SYSTEM folder migration alongside the existing component licenses.", "hits": [
+         ["7af21aaa98970a1e53e1f43e5346bf485727d0f6681555e0b68205692305d378", [503]],
+         ["573df22dba7bc628c9a4f6ed9c938814712618ffd9b6f80a1edcd165fd48c5b8", [504]]
+       ]},
       {"action": "move", "folders": ["APPLICATIONS", "ASSETS", "FONTS", "ICONS", "PROGRAM_FILES", "SYSTEM", "UPDATE"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
          ["b279d4b5fa27fde423fd5f93e1ea17eee2f271fe673c53bc4d29b3c01d95c080", [380]]
@@ -19657,6 +19755,10 @@
       {"action": "move", "folders": ["APPLICATIONS", "COMMANDS", "COMMON_DESKTOP", "COMMON_DOCUMENTS", "COMMON_START_MENU", "COMPAT_COMMAND", "PROGRAM_FILES", "WIN16", "WIN32"],
        "reason": "fx-u13stockapps: staging directory inventory includes the compatibility Accessories launchers; preserve native/compatibility planner ownership.", "hits": [
          ["23de02b1e3a5e6c9f9249ff68b9ee72265bc5680254868f6185b8ca724cfafb5", [1572]]
+       ]},
+      {"action": "move", "folders": ["LICENSES"],
+       "reason": "fx-u13pp2: Native image license payload target follows the approved LICENSES folder backing.", "hits": [
+         ["4090e18fe3c0218ed71ecb58230673441d71ef04f5ff301a944eb0dd572e2d48", [526]]
        ]}
     ],
     "scripts/build_jemm_monitor.sh": [
@@ -23407,14 +23509,15 @@
          ["c4e267de0466f1d9db8d0d2b7045a3d555b12313dfdad5614e8b1fde51d3ed6b", [499]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
-       "reason": "Build-host source file list for the desktop, print and browser libraries; no installed native location.", "hits": [
-         ["19e8f3de432a2142ca2c374057e0630445834f86067843d16d2ecb6c12baaf6f", [665]]
-       ]},
-      {"action": "reference", "folders": ["SYSTEM"],
        "reason": "fx-u13integ: reviewed integrated API, UI copy, source/build path or lexical vocabulary; no installed filesystem access on this line.", "hits": [
          ["3b0090151f583152a7ced8e8ae4cfaff8d07be1a7c11e1cef7de2ca5309bbdce", [676]],
          ["8534a6bba4cacd5482a7fc3edcf61715da51429164c2a5a91e2c044a681d6d8b", [135]],
          ["bd3a191e98db16e6a950cae1cf727251ea4e7d07c867012eda8757b4d73ce35c", [679]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13pp2: Host compiler source paths, object/archive recipe or application names, not an installed filesystem operation.", "hits": [
+         ["31c0d39ec633b6f0f05387e46edda9c78e7c066690d2ca2bff7d3bd5bdc173ba", [670]],
+         ["ac779ce5dbd26e02fe5e8657f745f57ef34a7e24a6dc833ce292377995414497", [686]]
        ]}
     ],
     "sdk/netsurf/patches/0001-offline-sdk.patch": [
@@ -24566,6 +24669,18 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
          ["23bd087bc44cd68d84d573e7191e81fe1761926d4faf0b6e1fc07b03fed790a9", [515]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13pp2: Lexical desktop/command/startup/network API or algorithm vocabulary, not a filesystem location.", "hits": [
+         ["d59c8bbec71129545aa406552e0a2932ca563a7a2fae482d75800eb0d7387dee", [532]]
+       ]},
+      {"action": "reference", "folders": ["FONTS"],
+       "reason": "fx-u13pp2: Comment describes native printer font assets; actual file opens are classified separately.", "hits": [
+         ["a77cd4033aaeca4d97c40da6a490c7823e9b71447ed00ca135fd731eddfdcb35", [590]]
+       ]},
+      {"action": "move", "folders": ["FONTS"],
+       "reason": "fx-u13pp2: Native CFN font reader paths follow FONTS backing; keep the individual font filenames and existing fallback behavior.", "hits": [
+         ["65f4437968dc47b5a6e2809438073debd15beb86c662b1fdee2e3d8c9d506923", [648]]
        ]}
     ],
     "sdk/win16/host/run.c": [
@@ -24596,6 +24711,11 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
          ["fc4996c276131cc5c05f4a1eb17e23416f964e1bf35a79ed23c0425ed63cfe30", [1987]]
+       ]},
+      {"action": "reference", "folders": ["REGISTRY", "COMPAT_WINDOWS"],
+       "reason": "fx-u13pp2: Documents Windows printer registry/INI compatibility semantics, not an installed native path operation.", "hits": [
+         ["05648a78da1199177bdf0086fc1b1ff5216cc0d69ca8725c1cda09454f0b755e", [1618]],
+         ["f79961d7dd07cfe941ecf80ed9d1444bfdeebd846914584ba49263f592972f06", [1835]]
        ]}
     ],
     "sdk/win16/host/tasks.c": [
@@ -25162,6 +25282,30 @@
       {"action": "view", "folders": ["COMPAT_SYSTEM"],
        "reason": "Compatibility spelling/API resolves through committed folder/OWNER bindings; retain callable semantics, suffixes and actual short names.", "hits": [
          ["bf7b15ea5a733dbf22d912fc48e8133748cf679835ad95e42a5239c1c6f5ff71", [2197]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13pp2: Lexical desktop/command/startup/network API or algorithm vocabulary, not a filesystem location.", "hits": [
+         ["d35ddd5d547f3152464c1cdd121902a7d6ee96a2e14b4ce2d7aaa4e8f8c58157", [765]],
+         ["e4989c3e762247ea8244ac984f4a251b42295cd2627ed79e079663b594cea929", [771]],
+         ["48cea18afa290b7c0988b56b54ded95ad49a3e1647dbdf5ca2e19e6b5fc4ca50", [795]],
+         ["8c4e47fdf0835956ab005556b42f57ff05e9d548158f02353d5da130482219cd", [798]],
+         ["8320a950a2f293296586c413d4ecb888b8c3964c6c13675ee4cc1842c69e7b65", [800]],
+         ["44c7cce39a1640c735f36cc9bc487815bc423b57e81e2386e166ed00e49036b0", [801]],
+         ["8b3b229bc679915c9d2255a62367884fac4b2519dffb120e990f5756628fcd1a", [802]],
+         ["094371c4f867defe6c97b07f8a26616a400e69cd90f81e6b7cd5c01aada7ccf4", [803]],
+         ["8ec45ac87a67ed0cf8ac5b74172fb363cf5b6efea56fd01bf223c8c8a5c2c256", [804]],
+         ["df39bb64078f136c377359844a8f60212a78d26752962aa6b62112fbf8a0966e", [805]],
+         ["55260f16d0b8a59511ac691d421e98fe30054da26370202a5abcfc4375727b20", [806]],
+         ["678d371caa942e34f439f75bd919a8b2db91681b53271e70366f731f6cddd9a2", [807]],
+         ["8aacadded04e96fc54941da78cd3835da73310a826060880b2391a23cae92ab7", [809]],
+         ["598e1867ace3c2193ebef6a63b63868bebbac3a4969a43b5d29e2c4df46df9c5", [1454]],
+         ["b916533fc8b060d1a8083011aaf7461de0512aceadba2e8f06915bf8fd234c84", [1456]],
+         ["23df8ffcc739e7b6ba8ea05b18d98168d8db3d17bf8e87052f62ccd8bd6ff2f3", [1486]]
+       ]},
+      {"action": "move", "folders": ["SYSTEM"],
+       "reason": "fx-u13pp2: Native printspool executable path must follow SYSTEM folder backing and retain its trusted image identity; no namespace move is performed here.", "hits": [
+         ["800b08cfeabc0f1e35174a6458dc0a7747d48a82f2ae1841927aa92d4efb7906", [799]],
+         ["57194b872b03044703e15ec3e0ec037f1fa5b93978ed7a38ad8ddcadbd6c49cf", [811]]
        ]}
     ],
     "sdk/win32/gdi32/upper.c": [
@@ -25260,6 +25404,15 @@
        "reason": "Compatibility spelling/API resolves through committed folder/OWNER bindings; retain callable semantics, suffixes and actual short names.", "hits": [
          ["1a70ef8c4596ed235f66456c5b8cff0f754c326d99a3b73b58bf04a5b01de62e", [117]],
          ["e2f6c742cbbef2712217c3cb0cae151e2c66429e94d492ed108a2e7c10f3b51f", [119]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13pp2: Lexical desktop/command/startup/network API or algorithm vocabulary, not a filesystem location.", "hits": [
+         ["c92de59b29af2a7a3b89661b90f4d5f32a8b2c72a14caa9f2416b8bcade50cf2", [92]],
+         ["19456e42b1c9a9a3959aef2682483c83774b682a4c5ee9a6cedaed40f8670907", [100]],
+         ["1af349d8c4c31456fe906480257a683baeb41c9269ec1f5585a77695e09cf24a", [104]],
+         ["d4bb6e531d516e962266d600fdf76f9c11d07756d99e207a454c6ee329b79571", [109]],
+         ["923e331e62d6964ba74b1195d52e65e2128772b15958e5f5408cc73540b0259b", [110]],
+         ["4080e680d3f6e964535447fd98b596da97c3245c44156021135714040dfb711b", [119]]
        ]}
     ],
     "sdk/win32/include/w32/shell.h": [
@@ -31777,13 +31930,14 @@
          ["d3991fa3cef89dbab9efa7dbb0edd97d636a5c7fdbb6939caf41c6c20106c3d1", [220]],
          ["e91918d8c46f9580cdb0cf43422272cdc702e4aa74e9d4fb9f4317c822f5a693", [17]]
        ]},
-      {"action": "move", "folders": ["SECURITY"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["f511850bda814c94d6ec5a0ed01362f39d085efb598ed6b8fc2891a39de3f1b2", [109]]
+      {"action": "reference", "folders": ["SECURITY"],
+       "reason": "fx-u13pp2: Comment describes the protected credential store and ownership boundary; it opens no path.", "hits": [
+         ["2d0293c51f9559942f8a3e56b0f68726be4dee4686c618a8b65d50401e5b1502", [123]]
        ]},
-      {"action": "reference", "folders": ["SYSTEM"],
-       "reason": "Folder-ID helper (sdk/private/machine_folders.h user-mode twin, src/kernel/include/ciuki/folder_path.h kernel, fx-folderids): the line names the machine folder by its ID, passes the layout-0 literal to the helper, or is vocabulary around the helper, not a literal location.", "hits": [
-         ["720b6a55219a67300e766120537624901aa826fb6f5851563a2de7da9ef13597", [153]]
+      {"action": "reference", "folders": ["SECURITY"],
+       "reason": "fx-u13pp2: Dynamic PWL path buffer passed to the existing protected-store resolver, not a profile-root spelling.", "hits": [
+         ["274afa53619e6497226e80c75f1a4ff98ab44fce27c54d8fbb43154f1b1d3b79", [209]],
+         ["f986a7287cc504e653a1d29ce84ac238f3ca52176decf02e41c5bb979cff7813", [237]]
        ]}
     ],
     "src/kernel/fs/owner.c": [
@@ -32087,6 +32241,10 @@
       {"action": "view", "folders": ["COMPAT_WINDOWS", "SYSTEM", "USERS"],
        "reason": "Compatibility spelling/API resolves through committed folder/OWNER bindings; retain callable semantics, suffixes and actual short names.", "hits": [
          ["99d3862bf19afec8f495c8edeb699c62d95eed48ed6827f45adc7c77eae45730", [128]]
+       ]},
+      {"action": "move", "folders": ["DRIVERS"],
+       "reason": "fx-u13pp2: SYSTEM-owned printer driver store/backing must follow the approved driver folder mapping while preserving sealed ownership; this annotation authorizes no move.", "hits": [
+         ["2164661cc673104e4c64a608341fac20805f17368a3c9ca346f81405f293d1dd", [126]]
        ]}
     ],
     "src/kernel/fs/security_policy.h": [
@@ -32567,6 +32725,15 @@
        "reason": "fx-u13integ: reviewed integrated API, UI copy, source/build path or lexical vocabulary; no installed filesystem access on this line.", "hits": [
          ["344633b91efeb2cc36593e86e6c116a8fc4727f8ea2351c821497b0accfc6a6d", [7494]],
          ["d5c81962af638e15eb4c76bf145ecc9e66c5463da3ad45fb9581a9d778663d87", [7496]]
+       ]},
+      {"action": "reference", "folders": ["SERVICES"],
+       "reason": "fx-u13pp2: Comment names the installer service image; runtime image declarations are classified separately.", "hits": [
+         ["6371eab7a073d5f1bd83f61b7c5e8ede97e028b657618a3e959ebb8a6937902a", [1397]],
+         ["3241f63d9b6cfc965e9e4cbd8fa15c61109413a8600f88632c6991fb6e60f291", [1442]]
+       ]},
+      {"action": "retain", "folders": ["PROFILE"],
+       "reason": "fx-u13pp2: Public wire-record field carries the committed profile path; retain its field and capacity, with physical backing selected by the profile resolver.", "hits": [
+         ["4bd8a2c45014329d59cc6bb5154014485c6be1c752583aede3aa044f42dfcc97", [1639]]
        ]}
     ],
     "src/kernel/include/ciuki/ac97.h": [
@@ -34201,10 +34368,6 @@
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
          ["89b31cc503e644c24cdde30ae50a3899355b71b22aad5f42d77cd01066bc49dc", [553]]
        ]},
-      {"action": "move", "folders": ["APPLICATIONS", "PROGRAM_FILES", "SERVICES", "WIN32"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["6da096b514fd0899b5a7a462a9f214ed5dcd11ac7fe3f1ec5ad3fe820cc7547a", [554]]
-       ]},
       {"action": "move", "folders": ["PROFILE"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
          ["befa10f7cb7f157795d7e102622186e08c7e9ebb9edfa4d202f94793abdd99d7", [303]],
@@ -34243,6 +34406,10 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
          ["c6bcace52b34f285bc3868391c823c7493e18ae1fad9ee512da26494de082796", [505]]
+       ]},
+      {"action": "move", "folders": ["WIN32", "APPLICATIONS", "SERVICES"],
+       "reason": "fx-u13pp2: Privileged native role image paths use these existing folder families; planner and role-owner evidence remains required before changing their backing.", "hits": [
+         ["35bb07b7b4a9ea69dcc8647f8ab324f36d139c482f7df7a69ecce9c8750ebd90", [1109]]
        ]}
     ],
     "src/kernel/proc/setup_clock.c": [
@@ -35425,10 +35592,15 @@
        "reason": "Compatibility spelling/API resolves through committed folder/OWNER bindings; retain callable semantics, suffixes and actual short names.", "hits": [
          ["1cb3ddaff9e35fc5eb66ef9d5f3e84014a7cf458a8333b82d805c8363a2ba71c", [27]],
          ["2fb83ad83f1e770c830f307a5a885e2da247ae359c201c44063fc42af962490e", [29]],
-         ["5cc5eaa5c8613b63aec76c702c5b5b997c9e2fa5dadaf97aa168506fe5eab3ab", [33]],
-         ["ac226bdb34b5729c501f18d7dc2fb63133ec7f30e4032c9ad6b8c2231dad81a0", [155]],
-         ["ba55c5a8780d37e5c463068f0e5307ced6b82136208fbdec2e74b52e61a5056a", [147]],
-         ["c5c9b3e856218cd90e44bdefd880a9388600a463921a450c364d98266e61fc17", [149]]
+         ["5cc5eaa5c8613b63aec76c702c5b5b997c9e2fa5dadaf97aa168506fe5eab3ab", [33]]
+       ]},
+      {"action": "reference", "folders": ["SPOOL", "COMPAT_WINDOWS"],
+       "reason": "fx-u13pp2: Documentation of the Windows printer configuration view, not a path operation.", "hits": [
+         ["727eb6c7df903c8e646e96bf77062cb9cd813487f48c7210a97be3498a486ab6", [87]]
+       ]},
+      {"action": "view", "folders": ["SPOOL", "COMPAT_WINDOWS"],
+       "reason": "fx-u13pp2: DOS reads the Windows SPOOL configuration view; preserve its compatibility spelling and resolve its backing through folder IDs.", "hits": [
+         ["d3affe8235820f24252b8d026bdc4ff21d363fa50f9c0868b97776df3df5963c", [175]]
        ]}
     ],
     "src/kernel/vm/dosvm_programs.c": [
@@ -37034,6 +37206,10 @@
          ["acaae80a95b284ba18f2ce281332e793b5913227cb99e8ba43bfea8e42cfe371", [854]],
          ["d096cf63e2e77d7b86fa9a4dbfb411976e35719339adffb7c5fb2694a95c9962", [868]],
          ["e01708ba03b5d2127b077cc78f393d2a32924a2bf06b38283f143d8b801c8dba", [958]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13pp2: Lexical desktop/command/startup/network API or algorithm vocabulary, not a filesystem location.", "hits": [
+         ["81d2e07d69afae0c4ef2ba35b0ebde51002fd3481ce4b8a59a0ca40bf5e9991f", [467]]
        ]}
     ],
     "apps/desktop/anim3d.h": [
@@ -37077,6 +37253,10 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
          ["93ea3adf4bf5816aac24cb5dd726749a7ddc28de811329ab29a93ee12b96dec9", [117]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13pp2: Lexical desktop/command/startup/network API or algorithm vocabulary, not a filesystem location.", "hits": [
+         ["fbda20ad919acab704f4c3be686673a0c9ba270ef55b0abba1901e773b38af45", [32]]
        ]}
     ],
     "apps/desktop/anim3d_mesa.c": [
@@ -38743,6 +38923,317 @@
        "reason": "fx-u13integ: reviewed integrated API, UI copy, source/build path or lexical vocabulary; no installed filesystem access on this line.", "hits": [
          ["1f996c54e5d8c5f90b7a0fd8371bdd2d694c6f45497e5c53298d6645b25b0065", [79]],
          ["c7b2ae6778e47ddae8b947939f77a3e47882f53f6be4ac6008decadcd3df9732", [138]]
+       ]}
+    ],
+    "apps/desktop/printconn.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13pp2: Lexical desktop/command/startup/network API or algorithm vocabulary, not a filesystem location.", "hits": [
+         ["935c6e61be817dc2f4c68f4838b4665c565fd27cd38fc4a6581977f63c0c85a7", [6]],
+         ["87c5475cb720b338673842b0e00d00e787d8eba92762c319041971597324b6d1", [15]],
+         ["47d4c2c2dcba18be8fd6b1bedf19c934412368318c89a60b301d88920d5018c6", [16]],
+         ["70cbc5bc00520d17d524f3839cbb19321d80cf582ac0e047cc48899af508d78f", [24]],
+         ["972afc0b3dc208866019f4689571270fb56fd4198c78ffb616f42ce67e763f7d", [36, 56]],
+         ["39801180e2d4f8fae2021dd8cecfab8e72b1e581f672ed1213757b4b05233461", [94]],
+         ["e725ec051ff688a4d92b5246796a4fde3de4ff34d846cc06af593aa819808e9f", [98]],
+         ["35bb74eb52eff4e782ebd9ce1b1f701a407cac922a0007611de93356e2f91896", [104]],
+         ["73333412128c977c25ac25697e259d7fca658f17c898caa552fb5978b448200c", [109]],
+         ["7a0d06ac76c9316c81ba4e526d188894382a3c6507cfc3f6316e9c66726a146a", [120]],
+         ["87bfb6e905982955b24e03ce69a19aab736dd3492533330ddec9ef0bdb553746", [127]],
+         ["09acb8882bc95df90e1254fd7567731a10afb0b8325de098510533fe8e06fbd5", [134]]
+       ]}
+    ],
+    "apps/desktop/printconn.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13pp2: Lexical desktop/command/startup/network API or algorithm vocabulary, not a filesystem location.", "hits": [
+         ["6424173f2596faca6c2c81d9101d34bd27394c4a7ab759e07bf4c73ab3c8a49b", [2]],
+         ["ed6a24f12e8c0e38bf99939af552e666ab1a483e44fe4169737398b259c1cd44", [4]],
+         ["164b784cff5542cd5699743a541a87454905fb2b072b5050b5d85ccc12cb4973", [9]],
+         ["1dca938417f0d71e6cbbf7ad42a55e25d3f31fb86c00c8d4d3130711ca5eafb7", [13]],
+         ["1a8b88492f7fb3fc7104be549d376c0b0e5bdb94238251a7829fe61d845c2832", [15]],
+         ["8f27a09ed1eb3fc0b4f63b64c4e2e84b7dd6c0c1027a8f7f551efa3fd744a6f1", [16]],
+         ["89340e9b940a596812bd8a5e2658a318e02135974dc8d7f14828b3a144af4503", [17]]
+       ]}
+    ],
+    "apps/desktop/printconn_exec.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13pp2: Lexical desktop/command/startup/network API or algorithm vocabulary, not a filesystem location.", "hits": [
+         ["24c0c339b914bdc8ca2a57a5a474766f97e79eac1f44580543aea8993ed970a6", [38]]
+       ]}
+    ],
+    "apps/desktop/printconn_exec.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13pp2: Lexical desktop/command/startup/network API or algorithm vocabulary, not a filesystem location.", "hits": [
+         ["788a7cb27f9829c17d2aac8cdce8317d984e3c0161c0ec82528d662f80094c69", [2]],
+         ["2624bbd5439b620c527075d4b843d8166ca90ed5a0bd3fa36b504bba69928d62", [3]],
+         ["e7e72e591dda659e3cbfda33fe7c987158f0a6c9303a07b95e40b387191905e1", [10]],
+         ["51a90f6676aec8b469281d4adec6600f7f3a8db1f216a0c9d9c2c2d69d76a21b", [11]],
+         ["41d0edca9f799b3cc1a9e34c499b601a0be1aeb8a388090049183d8639eaaf61", [14]]
+       ]}
+    ],
+    "apps/libprint/netprint_nds.h": [
+      {"action": "reference", "folders": ["REGISTRY"],
+       "reason": "fx-u13pp2: Source/specification comment names Windows registry policy keys, not filesystem directories.", "hits": [
+         ["7e8da77842b567bf9c1c60c45bf9d01c43a62f898c207c3d93ab0ac13f75a2cc", [4]],
+         ["01848dc81ed924d576785b35289e23e7d9e6059d5c41dee95412ef66aa271d5e", [5]]
+       ]}
+    ],
+    "apps/libprint/netprint_order.h": [
+      {"action": "reference", "folders": ["REGISTRY"],
+       "reason": "fx-u13pp2: Source/specification comment names Windows registry policy keys, not filesystem directories.", "hits": [
+         ["461a49bec9b9d8f06c75b13e2d5b685da07d453a73bcdee81a72f83c4af1e9fe", [6]],
+         ["5cc9c158168ad9c9a654c0fd27d8f0d9aaf99476c2f1529c5e0b45496c279014", [9]]
+       ]}
+    ],
+    "apps/libprint/netware_config.h": [
+      {"action": "reference", "folders": ["REGISTRY"],
+       "reason": "fx-u13pp2: Source/specification comment names Windows registry policy keys, not filesystem directories.", "hits": [
+         ["50aace1d8effa11bd7b966a1e2d83a7b9b889fccb73b96f236d31881e0c91606", [4]],
+         ["c001c920b01221f8344b8a7998d401b5d3039241e102f4d1e96fa7e7f5750a60", [6]],
+         ["859a9e698512f1e2e29deba724c8b9e17c11a4608e066ab2a730239b105ce8ab", [7]],
+         ["8e9f102b8b5fdbd3c30ef1e0f0c7f39ad5c43ab8519a0fb7afb19a75a5170d14", [8]],
+         ["be697b90ec7b6733cd36f52dd2ff64d7391a0198a45cb5d0e79042b118c6fec3", [16]]
+       ]}
+    ],
+    "apps/libprint/nwcred.c": [
+      {"action": "move", "folders": ["PROFILE", "SPOOL"],
+       "reason": "fx-u13pp2: Queue consumer uses the committed USERPROFILE and queue helper for either layout; keep per-user ownership and folder-ID-aware resolution.", "hits": [
+         ["a686ac17c5c5086928294b7ca899ac144d813a055c78c3afff3b11966a26ebd6", [21]]
+       ]}
+    ],
+    "apps/libprint/nwcred.h": [
+      {"action": "reference", "folders": ["PROFILE"],
+       "reason": "fx-u13pp2: Documentation, parameter or buffer carrying an already committed profile path; no literal filesystem root is constructed here.", "hits": [
+         ["c1f754de44897780bb726c06c8cf57e810fcdbe6c8a7cf6d295fce808e8c7d67", [44]]
+       ]}
+    ],
+    "apps/libprint/pointprint_install.h": [
+      {"action": "reference", "folders": ["REGISTRY", "COMPAT_WINDOWS"],
+       "reason": "fx-u13pp2: Documents Windows printer registry/INI compatibility semantics, not an installed native path operation.", "hits": [
+         ["550211e49942261f389f3620684cee5cd735fcd0f81716ad45da2374ac61ed50", [34]]
+       ]}
+    ],
+    "apps/libprint/pointprint_ipx_sock.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13pp2: sendto is datagram I/O, unrelated to the profile SendTo directory.", "hits": [
+         ["661dde33bb73ac5d586c85fb7f5694f12a9510e2808e7ae5367a9cdc7b541ab7", [17]],
+         ["e67bc77de4e2485db7f3fd0a2611cf4ccac0ab22f0191867ce2f77572aa055e2", [51]],
+         ["463fd987be09ca29cff094806f4b3bdca96baea44857a6dcc16be4fd5b0003bf", [90]]
+       ]}
+    ],
+    "apps/libprint/pointprint_ipx_sock.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13pp2: sendto is datagram I/O, unrelated to the profile SendTo directory.", "hits": [
+         ["a222c1d4b5ad1814ea91910886d1b228b9837cec085e1cdf70c1154faf8698e2", [35]]
+       ]}
+    ],
+    "apps/libprint/pointprint_nds_conn.h": [
+      {"action": "reference", "folders": ["REGISTRY"],
+       "reason": "fx-u13pp2: Source/specification comment names Windows registry policy keys, not filesystem directories.", "hits": [
+         ["d8e8fff4ca3f9e9ccf52a6a74e38538acd26d7f22f68058fea0e0d95548bc2d4", [29]]
+       ]}
+    ],
+    "apps/libprint/pointprint_registry.c": [
+      {"action": "reference", "folders": ["REGISTRY", "COMPAT_WINDOWS"],
+       "reason": "fx-u13pp2: Documents Windows printer registry/INI compatibility semantics, not an installed native path operation.", "hits": [
+         ["cb02205dbe10e8e7204848087a25465ea8950d062a46cecb21efebf877fbe7fd", [130]]
+       ]}
+    ],
+    "apps/libprint/pointprint_registry.h": [
+      {"action": "retain", "folders": ["REGISTRY", "COMPAT_WINDOWS"],
+       "reason": "fx-u13pp2: Windows 4.0 printer-driver registry key spelling is a compatibility ABI and must not be rewritten as a filesystem path.", "hits": [
+         ["e495688a67acd34fc285d3eaaf943b9ffef1658655c99daa6460680f91abb61d", [27]]
+       ]},
+      {"action": "reference", "folders": ["REGISTRY", "COMPAT_WINDOWS"],
+       "reason": "fx-u13pp2: Documents Windows printer registry/INI compatibility semantics, not an installed native path operation.", "hits": [
+         ["1066329899b2ed0c3d660965dfe8901caa5ff1a8e4859414303260771dbc4e31", [63]]
+       ]}
+    ],
+    "apps/libprint/pointprint_service.c": [
+      {"action": "reference", "folders": ["PROFILE"],
+       "reason": "fx-u13pp2: Documentation, parameter or buffer carrying an already committed profile path; no literal filesystem root is constructed here.", "hits": [
+         ["0bdbae528507b9a3ad638a2d7675780a87f83e55261bcf1f57fd49b6310ade9b", [380]],
+         ["7836211fac09cbebdc944cad83e11f8d85b23aa6c36b1943acfff61d22a87193", [441]],
+         ["176a407c6cc566615f0480687ee21bc4e77590e13ee0ab86e4a848ee58fffad8", [498]]
+       ]}
+    ],
+    "apps/libprint/pointprint_service.h": [
+      {"action": "reference", "folders": ["SERVICES"],
+       "reason": "fx-u13pp2: Header documents the SYSTEM print broker image; executable/backing declarations have explicit path classifications.", "hits": [
+         ["1d01db8af0b119b0b1439673f8a854bb6a4398e20b58be8c830c4103a184b0f9", [1]]
+       ]},
+      {"action": "reference", "folders": ["PROFILE"],
+       "reason": "fx-u13pp2: Documentation, parameter or buffer carrying an already committed profile path; no literal filesystem root is constructed here.", "hits": [
+         ["b29dd75c9daf6987b02011f689be4f22ef341ad82691cf46546e85dda3dd9497", [26]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13pp2: Service startup/recovery state, unrelated to a user Startup directory.", "hits": [
+         ["b752d06bb72d1d6b6a05db89ef19e20db912b99a9b72eef0dfc9cd49e679e19f", [58]],
+         ["ed3d85304b3324608da31758e1facdc5ef7b4bc84d3cb00c87f20c2affd9e07a", [70]],
+         ["644f8fe76b59240ac853028a2e6ca12e37a6f83bca434ac025f0e31dad1177d5", [81]]
+       ]}
+    ],
+    "apps/libprint/pointprint_store.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13pp2: Service startup/recovery state, unrelated to a user Startup directory.", "hits": [
+         ["c40bced55d0a075bea0baa1686dff8c3cc3abc6c52a9ad59a0ae12f85ed0da6c", [308]]
+       ]}
+    ],
+    "apps/libprint/pointprint_store.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13pp2: Service startup/recovery state, unrelated to a user Startup directory.", "hits": [
+         ["19898671f86f417f0a89f0451b1e00d11f6afff1e56c620183031cd32f66ce25", [62]]
+       ]}
+    ],
+    "apps/libprint/pointprint_trust.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13pp2: Trust-anchor common-name buffer, not a filesystem root.", "hits": [
+         ["ad0d891b08d25426936bb685162f4e861d4bf8d39dd9988d0387a8bd2b5dd768", [676]]
+       ]}
+    ],
+    "apps/libprint/pointprint_trust.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13pp2: Trust-anchor common-name buffer, not a filesystem root.", "hits": [
+         ["756e2e5990f81c3b9f501a2152899a9bd7617d27ee609191755916741c07b127", [36]]
+       ]}
+    ],
+    "apps/libprint/printconn_status.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13pp2: Lexical desktop/command/startup/network API or algorithm vocabulary, not a filesystem location.", "hits": [
+         ["da1675c677754ab77f8b39f5375648f0cedd0d1c12163997603521ab5ca00807", [3]],
+         ["772bf820d7e39887a4c09be8c8339b44b078b2b9ac07c1003d7249d5151a25aa", [4]]
+       ]}
+    ],
+    "apps/libprint/render.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13pp2: Lexical desktop/command/startup/network API or algorithm vocabulary, not a filesystem location.", "hits": [
+         ["d0438521680abb383991d30527eab1d635ed913f471484d80bd1e8ca1ebd989e", [515]]
+       ]}
+    ],
+    "apps/libprint/userqueue.h": [
+      {"action": "reference", "folders": ["PROFILE"],
+       "reason": "fx-u13pp2: Comment explains host fixture profile-root override, not an installed path.", "hits": [
+         ["2ff2337af871ee9b7f5f6d8094cc5c9223d85f99a737058020585d8290f1e9c8", [10]]
+       ]},
+      {"action": "view", "folders": ["PROFILE", "COMPAT_WINDOWS"],
+       "reason": "fx-u13pp2: Legacy Windows Profiles spelling remains a compatibility view; native committed profile values are resolved separately.", "hits": [
+         ["1cbd6d0782e816b04866b520bd3aa20db7937011f59c3d20740819c852d46457", [11]]
+       ]}
+    ],
+    "apps/libprint/w16render.c": [
+      {"action": "reference", "folders": ["WIN16"],
+       "reason": "fx-u13pp2: Documentation of the Win16 host role; kernel image routing owns its actual native location.", "hits": [
+         ["d81d6330c3b5c1530bc5c26b4fbfc573d6899ab7c2cb2741d8752902e595ae15", [11]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13pp2: Lexical desktop/command/startup/network API or algorithm vocabulary, not a filesystem location.", "hits": [
+         ["81b1aa548e11a5fd12cf12c585863b34a5d34d07a4b32d2b7c61a6e453fa290c", [12]],
+         ["637d6cee6c90cf2ae5a950dafa06ea121a4c9262d080571c62d6d8bb132c389d", [57]],
+         ["fcd42d9bc6f903466b911de6ef48437d95c75a423e99a95158f7a59653bd616f", [224]],
+         ["e770df94cb296cf816e92517cdbb3b7262c6473057b7029cdd5c4715ce0adf53", [225]],
+         ["437ac63ad30621910b0e10d3e3fdcbdda629cf42520ba7d0c0ee48dce77158eb", [227]],
+         ["9d5e35ced1e5ee5bcdf52d10ae891f42b1257bcedb9a09a4d053668f3fbfc1af", [228]],
+         ["caa27a9bd1383befbbbae495296ead5758a4fda443edf452cbeab9c12c55628f", [229]],
+         ["258e4f6f51d9c64fee0e517bf67a891abe4ca0fb23de2ab36e62d5595293ea7b", [230]],
+         ["de5401979fda6fa240557abe3e06fbc67b78b849d7bbd164955e2789e39afd45", [231]],
+         ["8d69f809f2cddc4007fbdb2606ba1bc9d9a5fddfd5f0229fe0dcd9f3051cdd7e", [232]],
+         ["9d0cf08ead4e272c8f4b885e5d434a5aa1679b30ae5d9d224ef2999cddca1407", [233]],
+         ["e13d4ec2ffec5a71ca09e40278bcbd9c518659c81b349e306e95a159f6f9600d", [234]],
+         ["15ce2f7a786ba79e731659c9bc372d488eee92ece39b4c4c5316ece14e4d42b8", [235]],
+         ["d65b3344db89127790cc53629d48776ea8a574e96d495921e5c909855369f911", [236, 346]],
+         ["6d9a86a5aee0290b12943f65897ada374aa1e8f628be5cdf5a77d355ce4bca4a", [340]],
+         ["ffe3139f215c9c81b941c8e1da97b6df16edbba17ee991c03f8b597fcfb984b4", [342]],
+         ["aecaba5f3c2902956cc9a57410903eee12db0fecb3b3a7a88329bf1ec114787e", [344]]
+       ]},
+      {"action": "move", "folders": ["DRIVERS"],
+       "reason": "fx-u13pp2: SYSTEM-owned printer driver store/backing must follow the approved driver folder mapping while preserving sealed ownership; this annotation authorizes no move.", "hits": [
+         ["45ea7665f6a7621e17dc01f4609ed1b12e23425aa3767d63d6553f07b9156db3", [39]]
+       ]}
+    ],
+    "apps/printbroker/build_printbroker.py": [
+      {"action": "reference", "folders": ["SERVICES"],
+       "reason": "fx-u13pp2: Comment names the installer service image; runtime image declarations are classified separately.", "hits": [
+         ["fd12fcdf9eb3fd1e3c0908204e54afc590b64fd501b65849b8c716149900454b", [2]]
+       ]},
+      {"action": "reference", "folders": ["DRIVERS"],
+       "reason": "fx-u13pp2: Comment describes the sealed printer driver store; actual constants and mkdir are classified separately.", "hits": [
+         ["5e9b76e56e28bb15608dc9af5c3ca8f1a69d83e6ce33bd282d68468d3c6796c3", [15]]
+       ]},
+      {"action": "move", "folders": ["SERVICES"],
+       "reason": "fx-u13pp2: Protected native print broker image follows SERVICES backing with unchanged role binding.", "hits": [
+         ["efb24b44eddc57d03189ffa388d97453a07ff1cc008db04c8c99fc6b0027440a", [16]]
+       ]},
+      {"action": "move", "folders": ["DRIVERS"],
+       "reason": "fx-u13pp2: SYSTEM-owned printer driver store/backing must follow the approved driver folder mapping while preserving sealed ownership; this annotation authorizes no move.", "hits": [
+         ["bc33a9505d9ae31ce771b1fd2784e3b48f01ddcd33303c5d04775f8b947444ad", [17]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13pp2: Lexical desktop/command/startup/network API or algorithm vocabulary, not a filesystem location.", "hits": [
+         ["dd61fcac328c7d8a13e01b3bdb76139664f224786b3a7e6865ab741d2917776f", [56]],
+         ["a8d839aa3b0fa54e0908f06071371cce2c0eeb3cb75a35ff0893d33ea14829aa", [91]],
+         ["f13971d78ea7268250ad3b134ab4be27e9c0728d65de94ef58424df56739bd90", [96]]
+       ]},
+      {"action": "move", "folders": ["SYSTEM", "SERVICES", "DRIVERS"],
+       "reason": "fx-u13pp2: Image directories for the SYSTEM service and sealed driver store follow these approved folder families; multi-target planning still requires ownership evidence.", "hits": [
+         ["8bd88f79baf27d5db8fb7131e7010c976ee2a2b66894594940be044a20c07417", [104]]
+       ]}
+    ],
+    "apps/printbroker/main.c": [
+      {"action": "reference", "folders": ["SERVICES"],
+       "reason": "fx-u13pp2: Comment names the installer service image; runtime image declarations are classified separately.", "hits": [
+         ["3da3defc0881bc3cc62e08e753dd2bdf6ac5b6e1db6c4c579df3802710da59bb", [1]]
+       ]},
+      {"action": "move", "folders": ["DRIVERS"],
+       "reason": "fx-u13pp2: SYSTEM-owned printer driver store/backing must follow the approved driver folder mapping while preserving sealed ownership; this annotation authorizes no move.", "hits": [
+         ["f8e360757a7dbcce31fd00ee282e4b04675b76604fecbbc053e6299d79cab6a4", [10]],
+         ["8308434632ebf91cf2a5bdaa877910adc591bd45aedfe8a90a140dbcd23c8fbd", [18]]
+       ]},
+      {"action": "move", "folders": ["SECURITY"],
+       "reason": "fx-u13pp2: SYSTEM-only printer installation journal is security backing, not a user-visible driver or profile directory.", "hits": [
+         ["aa29c7f8614b51e3a61a0982845da97eb2e35302fafba446da6784b5ac3f8283", [11]]
+       ]}
+    ],
+    "apps/printbroker/server.c": [
+      {"action": "reference", "folders": ["PROFILE"],
+       "reason": "fx-u13pp2: Documentation, parameter or buffer carrying an already committed profile path; no literal filesystem root is constructed here.", "hits": [
+         ["5cf533aa397cd7fa1ff6f562626321cde932035100945d61f920a00bd0f22897", [59]]
+       ]}
+    ],
+    "apps/printbroker/server.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13pp2: Service startup/recovery state, unrelated to a user Startup directory.", "hits": [
+         ["115fa151bf3046ea39973505454188925791a0dd53c7f904a06780b3b6aae835", [28]],
+         ["0ae0db9c3253cd3d39e5ce37520359f91212325445a70b1cf7fc046ce95753a7", [35]]
+       ]}
+    ],
+    "apps/printers/spool_netware.c": [
+      {"action": "reference", "folders": ["REGISTRY"],
+       "reason": "fx-u13pp2: Source/specification comment names Windows registry policy keys, not filesystem directories.", "hits": [
+         ["856fafc36edd0eb85f832cc221e9d81372378bddca76264408fe853539a05f79", [3]]
+       ]}
+    ],
+    "apps/w32srv/printconn.inc": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13pp2: Lexical desktop/command/startup/network API or algorithm vocabulary, not a filesystem location.", "hits": [
+         ["de0c8e8491586d4525226aa9ecdbd84ec348aad77295f625f3b16a5824865761", [2]],
+         ["4772082e03ade3d65ce9adef1d4642be627d8ec9676e83082320bb9214cbf0c2", [3]],
+         ["ba12d29655c4bd5d6bb1161151afe025c8349470b1d64231d4c63f2823faef74", [34]],
+         ["f26de73280be03bda8666d1a6d06f9bac050ce7a0be587e7668b7ecc57e3b5e8", [56]],
+         ["51998b07fe77c4565c190c631761da8ab711c4c271d9dd826c3ea16c1cbdb594", [72]],
+         ["b64aefc5047dce950f1fdb6a6f638d7add9a539dd441887bd3bd7be1e0ffe201", [77, 84, 101]],
+         ["7616bb7a3aac63ee4f778bacee3c97efb25f688c2d63c477b7f513ef9d156867", [109]],
+         ["462fdc400202a5884e5894e8c220755e12ae5417a3564b696dbe8a6b084e897f", [114]]
+       ]}
+    ],
+    "sdk/win16/host/prndata.c": [
+      {"action": "reference", "folders": ["REGISTRY"],
+       "reason": "fx-u13pp2: Source/specification comment names Windows registry policy keys, not filesystem directories.", "hits": [
+         ["c4d0b687ed3620478b02da334fb2f79cb6160ed5ca7fdd36f33da53ba670e5b0", [7]]
+       ]}
+    ],
+    "sdk/win16/host/prndrv.c": [
+      {"action": "reference", "folders": ["REGISTRY", "COMPAT_WINDOWS"],
+       "reason": "fx-u13pp2: Documents Windows printer registry/INI compatibility semantics, not an installed native path operation.", "hits": [
+         ["dee98d8feacc0926b9c11341d08cd6e5adf1ca981868ec81ea94b8d6cca118ef", [1125]]
        ]}
     ]
   }

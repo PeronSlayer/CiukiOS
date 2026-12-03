@@ -18,6 +18,10 @@ static inline int print_identity_check(const struct security_subject *s,struct n
 }
 static uint64_t print_elapsed(void *v)
 { return (uint64_t)(uint32_t)(fs_now_ms()-((struct network_print_request *)v)->started)*1000u; }
+/* Storage waiters invoke pause unconditionally. Yield as network logon does
+ * so a blocked printer request lets the storage worker make progress. */
+static void print_pause(void *unused)
+{ (void)unused;task_sleep_ms(1); }
 static bool print_cancelled(void *v)
 {
     struct network_print_request *r=v;

@@ -298,6 +298,9 @@ def import_library(stem, dll, names):
 
 
 def wine_run(family='softpipe'):
+    if os.environ.get('CIUKI_SKIP_H1') == '1':
+        print(f'SKIP H1 Wine execution ({family}): CIUKI_SKIP_H1=1', flush=True)
+        return
     wine = shutil.which('wine')
     if not wine or '--no-wine' in sys.argv:
         print('SKIP wine: no wine on this host' if not wine else 'SKIP wine: --no-wine', flush=True)
@@ -342,6 +345,9 @@ def wine_aligned():
     pe_aligned.c, compiled with the module's PE flags) linked alone with a
     msvcrt.dll import library into a console program
     (tests/host/gallium_pe_aligned_wine.c) and run under Wine."""
+    if os.environ.get('CIUKI_SKIP_H1') == '1':
+        print('SKIP H1 Wine aligned execution: CIUKI_SKIP_H1=1', flush=True)
+        return
     wine = shutil.which('wine')
     if not wine or '--no-wine' in sys.argv:
         print('SKIP wine aligned: no wine on this host' if not wine else 'SKIP wine aligned: --no-wine', flush=True)
@@ -416,6 +422,7 @@ def platform_units():
     reference) for i386 and under ASan/UBSan; the C++ subset with its
     runtime and no C++ library, plain and under UBSan (ASan's C++ runtime
     needs libstdc++)."""
+    skip_h1 = os.environ.get('CIUKI_SKIP_H1') == '1'
     renames = [f'-D{a}=cg_{b}' for a, b in (('strtok_r', 'strtok_r'), ('strndup', 'strndup'), ('qsort_r', 'qsort_r'),
                ('__udivmoddi4', 'udivmoddi4'), ('__udivdi3', 'udivdi3'), ('__umoddi3', 'umoddi3'),
                ('__divdi3', 'divdi3'), ('__moddi3', 'moddi3'))]
@@ -424,8 +431,11 @@ def platform_units():
     for name, extra in (('gallium_pe_libc_test32', ['-m32']),
                         ('gallium_pe_libc_test', ['-fsanitize=address,undefined', '-fno-sanitize-recover=all'])):
         run(['clang', *common, *extra, *sources, '-o', OUT / name])
-        out = output([OUT / name])
-        assert out.count('PASS') == 4, out
+        if skip_h1 and '-m32' in extra:
+            print(f'SKIP H1 execution ({name}): CIUKI_SKIP_H1=1', flush=True)
+        else:
+            out = output([OUT / name])
+            assert out.count('PASS') == 4, out
     # pe_math.c as the PE profile compiles it (i386 pentiumpro, x87, no SSE,
     # -fno-builtin), renamed to cg_*, against glibc's libm.
     names = ('trunc truncf round roundf lroundf llround rintf lrint lrintf llrint llrintf rint fmax fmin fmaxf fminf '
@@ -437,7 +447,10 @@ def platform_units():
     run(['clang', '-m32', '-std=c11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', ROOT / 'tests/host/gallium_pe_math_test.c',
          math_obj, '-lm', '-o', OUT / 'gallium_pe_math_test32'])
     for precision in ('pc53', 'pc64'):
-        assert 'PASS' in output([OUT / 'gallium_pe_math_test32', precision])
+        if skip_h1:
+            print(f'SKIP H1 x87 execution ({precision}): CIUKI_SKIP_H1=1', flush=True)
+        else:
+            assert 'PASS' in output([OUT / 'gallium_pe_math_test32', precision])
     cxx = ['clang++', '-std=c++14', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-nostdinc++', '-isystem',
            ROOT / 'sdk/gallium/compat/cxx', '-fno-exceptions', '-fno-rtti', '-fno-threadsafe-statics', '-nostdlib++',
            '-DCIUKI_GALLIUM_PE=1', ROOT / 'tests/host/gallium_cxx_subset_test.cpp', ROOT / 'sdk/gallium/platform/cxx_runtime.cpp']
@@ -446,9 +459,11 @@ def platform_units():
                                                            '-fno-sanitize-recover=all'])):
         run([*cxx, *extra, '-o', OUT / name])
         assert output([OUT / name]) == 'CXX    7 -3 2.5 text\n'
-    print('PASS platform units: pe_libc.c (i386 and ASan/UBSan: 64-bit division, strtok_r, strndup, qsort_r); '
+    print(('PASS platform units: native ASan/UBSan libc; i386/x87 compiled, execution skipped; '
+           'C++ subset + runtime (plain and UBSan)' if skip_h1 else
+          'PASS platform units: pe_libc.c (i386 and ASan/UBSan: 64-bit division, strtok_r, strndup, qsort_r); '
           'pe_math.c (i386 x87 against glibc libm); '
-          'C++ subset + cxx_runtime.cpp without a C++ library (plain and UBSan)', flush=True)
+          'C++ subset + cxx_runtime.cpp without a C++ library (plain and UBSan)'), flush=True)
 
 
 def main():

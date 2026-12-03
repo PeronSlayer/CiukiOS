@@ -187,7 +187,9 @@ class StagedStoreAndClassificationTests(unittest.TestCase):
         for dll in ('ole32.dll', 'core.dll'):
             for symbol in ('FixtureValue', '#7'):
                 self.assertEqual(r.resolve(dll, symbol)['resolution'], 'implemented', (dll, symbol))
-        self.assertIn('classification.json', [i['path'] for i in r.inputs])
+        # Build-local TMPDIR puts this fixture inside the repository.
+        label = str(path.relative_to(ROOT)) if path.is_relative_to(ROOT) else 'classification.json'
+        self.assertIn({'path': label, 'sha256': self.digest(path.read_bytes())}, r.inputs)
         # A generated table that says otherwise is a conflict, not an override.
         coverage = self.root / 'core-coverage.json'
         coverage.write_text(json.dumps({'exports': [{'name': 'FixtureValue', 'status': 'W21 typed failure', 'directive': 'f5-test'}]}))

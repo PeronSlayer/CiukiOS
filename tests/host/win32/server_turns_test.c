@@ -16,6 +16,14 @@
 #pragma clang diagnostic ignored "-Wmacro-redefined"
 #include <ciuki/abi.h>
 #pragma clang diagnostic pop
+/* The production loop calls glibc's signal(), whose handler constants are
+ * pointers; abi.h supplied the guest's integer transport values. */
+#undef SIG_ERR
+#undef SIG_DFL
+#undef SIG_IGN
+#define SIG_ERR ((__sighandler_t)-1)
+#define SIG_DFL ((__sighandler_t)0)
+#define SIG_IGN ((__sighandler_t)1)
 #include "../../../sdk/sysroot-overlay/include/ciuki/display.h"
 
 /* Use the production guest loop; replace only its platform adapters. */

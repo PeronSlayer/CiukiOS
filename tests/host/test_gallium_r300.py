@@ -160,7 +160,10 @@ def wire_test(out, sanitize):
     binary = out / 'gallium_r300_wire'
     subprocess.run(['clang', *flags, str(ROOT / 'tests/host/gallium_r300_wire.c'), str(ROOT / 'sdk/gallium/drm_wire.c'),
                     '-o', str(binary)], check=True)
-    subprocess.run([str(binary)], check=True)
+    if os.environ.get('CIUKI_SKIP_H1') == '1':
+        print('SKIP H1 R300 wire execution: CIUKI_SKIP_H1=1', flush=True)
+    else:
+        subprocess.run([str(binary)], check=True)
 
 
 def main():

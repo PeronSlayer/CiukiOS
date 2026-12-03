@@ -66,7 +66,8 @@ class DemoShieldFixtureTests(unittest.TestCase):
         for path in (ROOT, ROOT / 'build/private', ROOT.parent):
             with self.subTest(path=path), self.assertRaises(ValueError):
                 external_directory(path)
-        with tempfile.TemporaryDirectory() as directory:
+        # This empty fixture must stay external even with build-local TMPDIR.
+        with tempfile.TemporaryDirectory(dir='/tmp') as directory:
             self.assertEqual(external_directory(directory), Path(directory).resolve())
 
     def test_black_border_and_nonuniform_frames(self):

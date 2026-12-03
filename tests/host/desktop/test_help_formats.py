@@ -42,7 +42,7 @@ class HelpFormatTests(unittest.TestCase):
             chm=out/'rich.chm'; chm.write_bytes(fixtures.chm(rich=True))
             sources=[*accessories.TESTS['help'],*accessories.TOOLKIT,'apps/accessories/acc.c',
                      'apps/libdeskui/client.c','apps/desktop/protocol.c','tests/host/desktop/help_back_job_test.c',
-                     'apps/libprint/print.c','apps/libprint/render.c','apps/libprint/dialog.c']
+                     'apps/libprint/print.c', 'tests/host/desktop/print_spawn_stub.c','apps/libprint/render.c','apps/libprint/dialog.c']
             binary=out/'help-back'
             subprocess.run([*accessories.FLAGS,*accessories.INCLUDES,*icons.defines(),
                             '-include',str(HERE/'replay_base.h'),'-I',str(out/'include'),

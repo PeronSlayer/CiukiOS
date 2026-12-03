@@ -44,6 +44,10 @@ class AccelLostTests(unittest.TestCase):
             str(ROOT/'tests/host/accellost_healthy_owner_fixture.c'),
             str(ROOT/'src/kernel/drivers/video/render3d.c'),
             str(ROOT/'src/kernel/drivers/video/render3d_scalar.c')]
+        if family == 3:
+            # Keep the owner's strict unexpected-yield hook, rather than
+            # also defining the framebuffer fixture's default no-op hook.
+            extra.append('-DFBDEV_FIXTURE_EXTERNAL_PREEMPT')
         subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
                 '-Wno-unused-function', '-Wno-unused-variable', '-ffunction-sections',
                 '-fdata-sections', '-Wl,--gc-sections',

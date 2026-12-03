@@ -97,7 +97,7 @@ class ControlUITests(unittest.TestCase):
             if fixture == 'printers_review':
                 paths = [f'tests/host/l10n/{fixture}.c', *LANE.TOOLKIT,
                          'tests/host/l10n/fit/overlap_test.c', 'apps/desktop/settings.c',
-                         'apps/libprint/print.c', 'apps/libprint/dialog.c', 'apps/libprint/render.c',
+                         'apps/libprint/print.c', 'tests/host/desktop/print_spawn_stub.c', 'apps/libprint/dialog.c', 'apps/libprint/render.c',
                          'apps/files/model.c', 'apps/accessories/acc.c', 'apps/accessories/viewer_model.c',
                          'apps/accessories/viewer_stb.c', 'apps/desktop/compositor.c', 'apps/desktop/theme.c',
                          'apps/desktop/protocol.c', *POINTPRINT]   # c27: the Point and Print / NetWare units printers/main.c links (tests/host/pointprint_sources.py)

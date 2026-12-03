@@ -41,7 +41,7 @@ int network_print_control(struct vfs *v,const struct security_subject *subject,s
     memset(m,0,sizeof(*m));
     struct network_print_request context={subject,id,fs_request_current(),fs_now_ms()};
     struct vfs_request request={.arg=&context,.deadline=(uint64_t)(q->timeout_ms ? q->timeout_ms : PP_OPERATION_MS)*1000u,
-        .now=print_elapsed,.cancelled=print_cancelled,.operation="printer discovery",.site="native"};
+        .now=print_elapsed,.pause=print_pause,.cancelled=print_cancelled,.operation="printer discovery",.site="native"};
     struct fs_request_scope scope;fs_request_enter(&scope,&request);
     e=print_request_error(fs_request_check());
     if(!e)e=network_session_restore(v,subject);
@@ -88,7 +88,7 @@ int network_print_security(struct vfs *v,const struct security_subject *subject,
     if(e)return e;
     struct network_print_request context={subject,id,fs_request_current(),fs_now_ms()};
     struct vfs_request request={.arg=&context,.deadline=(uint64_t)PP_OPERATION_MS*1000u,
-        .now=print_elapsed,.cancelled=print_cancelled,.operation="server security probe",.site="native"};
+        .now=print_elapsed,.pause=print_pause,.cancelled=print_cancelled,.operation="server security probe",.site="native"};
     struct fs_request_scope scope;fs_request_enter(&scope,&request);
     e=print_request_error(fs_request_check());
     if(!e)e=network_session_restore(v,subject);

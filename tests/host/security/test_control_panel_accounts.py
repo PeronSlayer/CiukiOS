@@ -37,7 +37,7 @@ USER = ('sdk/private/accounts_link.c', 'tests/host/security/fake.c', 'apps/deskt
         'apps/logon/logon_proto.c', 'apps/logon/links.c', 'apps/logon/coordinator.c', 'apps/control/accounts_client.c')
 # The Control Panel process, as tests/host/desktop/test_control_jobs.py builds it.
 PANEL = ['tests/host/security/control_panel_test.c', 'apps/control/app.c', 'apps/libprint/netware_config.c', 'apps/libprint/pointprint_nds_name.c', 'apps/desktop/power_policy.c',
-         'apps/control/printing.c', 'apps/control/provider.c','apps/control/dialup.c', 'apps/libprint/print.c', 'apps/libprint/render.c', 'apps/libprint/dialog.c',
+         'apps/control/printing.c', 'apps/control/provider.c','apps/control/dialup.c', 'apps/libprint/print.c', 'tests/host/desktop/print_spawn_stub.c', 'apps/libprint/render.c', 'apps/libprint/dialog.c',
          'apps/systools/devctl.c', 'apps/systools/profiles.c', 'apps/control/driver_pack_ui.c', 'apps/control/display.c',
          'apps/control/fonts.c', 'apps/libdeskui/client.c', 'apps/libdeskui/clipboard.c', 'apps/libdeskui/clipstore.c',
          'apps/desktop/client.c', 'apps/desktop/shell.c', 'apps/desktop/input.c', 'apps/desktop/keymap.c',

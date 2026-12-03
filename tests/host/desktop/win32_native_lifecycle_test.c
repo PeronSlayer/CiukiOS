@@ -163,6 +163,7 @@ uint32_t desk_w32_record(void *record,uint32_t bytes)
     }assert(a->service==1);
     if(a->action==1){if(authorized)a->result=1;else a->error=5;}
     else if(a->action==W32_SVC_LISTEN){listens++;a->result=1;a->endpoint=62;} /* fx-acceptwake */
+    else if(a->action==W32_SVC_NATIVE_IDENTITY){assert(a->pid && a->endpoint);a->result=0;} /* ordinary Win32 peer */
     else {
         assert(a->action==3);accept_calls++;
         if(accept_pending){a->result=1;a->endpoint=61;a->pid=autoplay_fixture ? autoplay_pid : 701;accept_pending=0;}
@@ -190,6 +191,19 @@ ciuki_pid_t ciuki_spawn(const char *path,char *const argv[],char *const env[],co
 static unsigned kills;   /* review P2-7: the bounded shutdown's SIGKILL */
 int __wrap_kill(pid_t pid,int signo){assert(pid==(int)(100+starts) && (signo==SIGTERM || signo==SIGKILL));if(signo==SIGKILL)kills++;else signals++;return 0;}
 int desk_add_client(struct desktop *d,int fd){assert(fd==61);d->clients[1].channel=fd;return 1;}
+/* Lifecycle tests model channel admission; identity binding is covered by the
+ * production client fixtures. */
+int desk_w32_accept_client(struct desktop *d,uint32_t pid,int fd,const struct ciuki_w32_native_identity *identity)
+{
+    assert(!identity); /* This service fixture reports no native identity. */
+    int i=desk_add_client(d,fd);
+    d->clients[i].pid=pid;
+    d->clients[i].awaiting_frame=1;
+    d->clients[i].launch_feedback_remote=1;
+    d->clients[i].w32_client=1;
+    return i;
+}
+
 int ciuki_channel_pair(int *fds)
 {
     if(watch_fixture && watch_fd<0){assert(!pipe(fds));watch_fd=fds[0];return 0;}

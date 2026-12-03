@@ -500,6 +500,8 @@ def desktop_license_payloads(nouveau61_link=None):
     sources["/system/licenses/HELP-LIBMSpack-LGPL.txt"] = ROOT / "sdk/win32/lz32/mspack/COPYING.LIB"
     sources["/system/licenses/HELP-LIBMSpack-NOTICE.txt"] = ROOT / "sdk/win32/lz32/NOTICE.md"
     sources["/system/licenses/HELP-LIBMSpack-UPSTREAM.json"] = ROOT / "sdk/win32/lz32/mspack/UPSTREAM.json"
+    sources["/system/licenses/PointPrint-roots-SOURCE.txt"] = ROOT / "third_party/pointprint-roots/README.md"
+    sources["/system/licenses/PointPrint-roots-NOTICE.txt"] = ROOT / "third_party/pointprint-roots/NOTICE.txt"
     for name in ("hwids-NOTICES.txt", "hwids-GPL-2.0.txt",
                  "linux-cmipci-v6.12-NOTICES.txt", "linux-cmipci-v6.12-GPL-2.0.txt"):
         sources[f"/system/licenses/{name}"] = ROOT / "docs/licenses" / name

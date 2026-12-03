@@ -22,6 +22,18 @@ void dosvm_netbios_detach(struct dosvm *) __attribute__((weak)); /* fx-bc-nw3: o
 void dosvm_audio_close(struct dosvm *v) { (void)v; }
 int dosvm_floppy_close(struct dosvm *v) { (void)v; return 0; }
 void dosvm_perf_dump(struct dosvm *v) { (void)v; }
+/* This storage fixture injects no input; retain the lifecycle audit flags
+ * without linking the keyboard/peripheral implementation. */
+void dosvm_input_audit_end(struct dosvm *v)
+{
+    assert(v==durability_provider_vm() && !v->kbd.count && !v->kbd.ahead_count);
+    v->input_audit.ended=true;
+}
+void dosvm_input_audit_report(struct dosvm *v)
+{
+    v->input_audit.reported=true;
+    dosvm_input_audit_end(v);
+}
 void dosvm_present_notify(struct dosvm *v) { (void)v; }
 void dosvm_fullscreen_stopping(struct dosvm *v) { (void)v; }
 bool dosvm_fullscreen_pinned(const struct dosvm *v) { (void)v; return false; }

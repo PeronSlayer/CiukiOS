@@ -147,6 +147,8 @@ static void replay_trace(const char *portrait, const char *store, const char *th
         if (deadline==UINT64_MAX) deadline=d->next_frame_ns;
         if (virtual_ns<deadline) virtual_ns=deadline;
         host_begin=ns(); d->now_ns=realtime_clock();
+        /* A production turn ticks motion and deadlines before presenting. */
+        desk_heartbeat(d,d->now_ns);
         uint64_t queued=d->frame_input_ns && d->frame_input_ns<=d->now_ns ? d->now_ns-d->frame_input_ns : 0;
         if (frame_action && !strcmp(frame_action,"first_frame")) queued=d->now_ns-d->clients[first_client].launched_ns;
         upload_bytes=operation_count=0;

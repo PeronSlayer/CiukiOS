@@ -16,7 +16,7 @@ class CredentialTests(unittest.TestCase):
         snippets = []
         for start, end in [('int file_fd_slot(', 'int file_fd_reserve('),
                            ('struct proc_object *file_fd_object(', 'struct file_description *file_fd('),
-                           ('int file_close(', 'int file_fcntl(')]:
+                           ('static int file_close_wait(', 'int file_fcntl(')]:
             snippets.append(source[source.index(start):source.index(end)])
         (out / 'fd_detach.inc').write_text('\n'.join(snippets))
         program = out / 'fd_revocation'

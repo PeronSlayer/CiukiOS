@@ -1061,7 +1061,6 @@ const uint8_t font_cfn_sans[95+95*32] = { 0 };       /* f0-55 tagline font */
 const uint8_t font_cfn_latin1[96+96*32] = { 0 };     /* fx-doscp850 console Latin-1 glyphs */
 static unsigned prompt_serial;
 void serial_write(const char *s,size_t n) { CHECK(s && n && s[n-1]=='\n'); prompt_serial++; }
-void kpreempt_point(void) { }
 void task_sleep_ms(uint32_t ms) { CHECK(ms == 100); }
 static void *console_map(uint32_t phys,uint32_t size)
 {

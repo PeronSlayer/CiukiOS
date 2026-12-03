@@ -21,9 +21,9 @@ class BrowserIntegration(unittest.TestCase):
         out=ROOT/'build/host/g26c';out.mkdir(parents=True,exist_ok=True)
         command=['clang','-std=c17','-D_POSIX_C_SOURCE=200809L','-O1','-g','-Wall','-Wextra','-Werror',
                  '-fsanitize=address,undefined','-fno-sanitize-recover=all','-I'+str(ROOT),
-                 '-I'+str(ROOT/'src/kernel/include'),'-include',str(ROOT/'tests/host/desktop/replay_base.h'),'-I'+str(base/'prefix/include'),'-I'+str(source),'-I'+str(source/'include'),'-I'+str(source/'frontends'),
+                 '-I'+str(ROOT/'src/kernel/include'),'-idirafter'+str(ROOT/'sdk/sysroot-overlay/include'),'-include',str(ROOT/'tests/host/desktop/replay_base.h'),'-I'+str(base/'prefix/include'),'-I'+str(source),'-I'+str(source/'include'),'-I'+str(source/'frontends'),
                  str(ROOT/'tests/host/netsurf/print_document_test.c'),str(ROOT/'sdk/netsurf/port/printing.c'),
-                 str(ROOT/'apps/libprint/print.c'),'-Wl,--gc-sections','-ffunction-sections','-fdata-sections','-o',str(out/'printing')]
+                 str(ROOT/'apps/libprint/print.c'),str(ROOT/'tests/host/desktop/print_spawn_stub.c'),'-Wl,--gc-sections','-ffunction-sections','-fdata-sections','-o',str(out/'printing')]
         subprocess.run(command,check=True)
         result=subprocess.run([out/'printing'],capture_output=True,text=True)
         print(result.stdout,end='');self.assertEqual(result.returncode,0,result.stdout+result.stderr)

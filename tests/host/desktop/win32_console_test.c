@@ -2,6 +2,8 @@
  * SPDX-License-Identifier: MIT */
 #define _POSIX_C_SOURCE 200809L
 #include "../../../apps/desktop/desktop.h"
+#include "../../../apps/desktop/printconn.h"
+#pragma weak desk_printconn_exited
 #include "../../../apps/desktop/input_text.h"
 #include "../../../apps/libdeskui/deskui.h"
 #include "../../../apps/w32srv/registry.h"

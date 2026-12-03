@@ -46,7 +46,10 @@ class ControlCompletionTests(unittest.TestCase):
                    *(f'apps/libdeskui/{n}.c' for n in ('draw', 'widgets', 'list', 'menu', 'dialog', 'controls',
                        'commdlg', 'textarea', 'icons', 'icon_map', 'iconx', 'fileicon')), *extra]
         # Shared SHA users may also name it in extras; link each source once.
-        sources = list(dict.fromkeys([*sources, 'tests/host/desktop/present_stub.c']))
+        sources = list(dict.fromkeys(sources))
+        # Some fixtures already own this definition through their header.
+        if not re.search(r'^\s*#\s*include\s+"present_stub\.h"', (ROOT / fixture).read_text(), re.M):
+            sources.append('tests/host/desktop/present_stub.c')
         with tempfile.TemporaryDirectory(prefix='cp-completion-', dir=parent) as temporary:
             work = Path(temporary)
             paths = [ROOT / p for p in sources]
@@ -137,7 +140,7 @@ class ControlCompletionTests(unittest.TestCase):
     def test_printing_and_keyboard(self):
         self.harness('printing', 'tests/host/desktop/control_completion_test.c',
                      ['tests/host/desktop/control_completion_spool.c', 'apps/control/printing.c',
-                      'apps/libprint/print.c', 'apps/libprint/render.c', 'apps/libprint/dialog.c'])
+                      'apps/libprint/print.c', 'tests/host/desktop/print_spawn_stub.c', 'apps/libprint/render.c', 'apps/libprint/dialog.c'])
 
     def test_map_reproducible(self):
         generator = module('cpc_map', ROOT / 'assets/maps/generate.py')

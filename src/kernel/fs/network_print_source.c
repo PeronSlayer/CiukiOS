@@ -36,7 +36,7 @@ int network_print_source_control(struct process *p,struct vfs *v,struct ciuki_pr
     if(e)return e;
     struct network_print_request context={p->subject,id,fs_request_current(),fs_now_ms()};
     struct vfs_request request={.arg=&context,.deadline=(uint64_t)q->timeout_ms*1000u,
-        .now=print_elapsed,.cancelled=print_cancelled,.operation="printer source",.site="native"};
+        .now=print_elapsed,.pause=print_pause,.cancelled=print_cancelled,.operation="printer source",.site="native"};
     struct fs_request_scope scope;fs_request_enter(&scope,&request);
     int opened=-1;
     e=print_request_error(fs_request_check());

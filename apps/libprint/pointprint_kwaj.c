@@ -126,7 +126,8 @@ int pp_kwaj_expand(const void *raw, uint32_t raw_bytes, uint32_t limit, void *ct
     k->ctx=ctx; k->poll=poll;
     int e=0;
     const uint8_t *p=raw;
-    if (raw_bytes<14 || memcmp(p,"KWAJ\x88\xf0\x27\xd1",8)) e=-EPROTO;
+    static const uint8_t signature[]={'K','W','A','J',0x88,0xf0,0x27,0xd1};
+    if (raw_bytes<14 || memcmp(p,signature,sizeof(signature))) e=-EPROTO;
     unsigned method=raw_bytes>=10 ? (unsigned)p[8] | (unsigned)p[9]<<8 : 99u;
     if (!e && ((unsigned)p[12] | (unsigned)p[13]<<8)&~0x3fu) e=-EPROTO; /* only header flag bits 0-5 exist */
     uint32_t fields=0, data=0;

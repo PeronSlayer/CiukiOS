@@ -136,7 +136,7 @@ def inputs(host=False):
             "test_ca": digest(ROOT / "tests/suites/fixtures/f6-browser/ca.pem"),  # f6-18 test-profile anchor
             "host_header":digest(ROOT / "tests/host/desktop/replay_base.h") if host else None,
             "host_present_stub":{name:digest(ROOT / "tests/host/desktop" / name)
-                                 for name in ("present_stub.c", "present_stub.h")} if host else None,
+                                 for name in ("present_stub.c", "present_stub.h", "print_spawn_stub.c")} if host else None,
             "host_abi":{name:digest(ROOT / "src/kernel/include/ciuki" / name) for name in ("abi.h","input_abi.h")} if host else None,
             "host_sdk_headers":hashes(ROOT / "sdk/sysroot-overlay/include/ciuki") if host else None,
             # fx-l10n: the catalog runtime is compiled into the front end.
@@ -680,6 +680,10 @@ def _build(src, folder, host, clean):
         obj = folder / "desk-present-stub.o"
         run([cc,*cflags,*host_header,"-I" + str(adapter_headers),"-I" + str(ROOT),
              "-c",ROOT / "tests/host/desktop/present_stub.c","-o",obj],env=env)
+        desk_objects.append(obj)
+        obj = folder / "desk-print-spawn-stub.o"
+        run([cc,*cflags,*host_header,"-I" + str(adapter_headers),"-I" + str(ROOT),
+             "-c",ROOT / "tests/host/desktop/print_spawn_stub.c","-o",obj],env=env)
         desk_objects.append(obj)
     run(["llvm-ar","rcsD",prefix / "lib/libdeskui.a",*desk_objects],env=env)
     font_flags="-lfont -lfreetype"

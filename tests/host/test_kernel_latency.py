@@ -492,7 +492,7 @@ static void test_irq_restore(uint32_t f) {
                 # with proc_stop_reinterrupt (a session end's kill step).
                 functions('src/kernel/proc/process.c', ('proc_interrupt', 'stop_threads', 'proc_stop')))
             (temp / 'native_poll_fd.inc').write_text(functions(
-                'src/kernel/proc/fdtable.c', ('file_fd_slot', 'file_fd_object', 'file_close_mode', 'file_close')))
+                'src/kernel/proc/fdtable.c', ('file_fd_slot', 'file_fd_object', 'file_close_wait', 'file_close')))
             lwip = runpy.run_path(str(ROOT / 'src/kernel/net/lwip/build.py'))
             poll_includes = lwip['includes'](lwip['source']())
             # f6-21: the jitter collector's turn policy, verbatim from entropy.c.

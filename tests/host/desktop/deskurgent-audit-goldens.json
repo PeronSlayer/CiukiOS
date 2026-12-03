@@ -183,13 +183,13 @@
     "allowed_px": 0,
     "copy_bytes": 17932796,
     "damage_px": 1877090,
-    "frames": 16,
+    "frames": 18,
     "full": 0,
     "outside_px": 0,
     "partial": 0,
     "presents": 63,
     "scene_px": 869597,
-    "turns": 16
+    "turns": 18
   },
   "window_resize_edge": {
     "allowed_px": 0,

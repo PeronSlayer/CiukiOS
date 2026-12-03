@@ -15,6 +15,8 @@ static int fail, revoke;
 static struct security_subject *active;
 struct task *g_current;
 static const struct vfs_request *request_context;
+static unsigned pauses;
+void task_sleep_ms(uint32_t ms) {assert(ms==1);pauses++;}
 const struct vfs_request *fs_request_current(void) {return request_context;}
 void fs_request_enter(struct fs_request_scope *s,const struct vfs_request *r)
 {s->request=request_context;request_context=r;}
@@ -30,7 +32,15 @@ void *fs_contig_alloc(size_t n) {void *p=calloc(1,n);if(p)allocations++;return p
 void fs_contig_free(void *p,size_t n) {(void)n;if(p){assert(allocations);allocations--;free(p);}}
 int network_identity(const struct security_subject *s,struct np_identity *out)
 {if(!s || !s->live)return -EACCES;*out=s->identity;return 0;}
-int network_session_restore(struct vfs *v,const struct security_subject *s) {(void)v;(void)s;return 0;}
+int network_session_restore(struct vfs *v,const struct security_subject *s)
+{
+    (void)v;(void)s;
+    assert(request_context && request_context->pause);
+    unsigned before=pauses;
+    request_context->pause(request_context->arg);
+    assert(pauses==before+1);
+    return 0;
+}
 int copy_from_user(void *p,uint32_t a,uint32_t n) {(void)p;(void)a;(void)n;return -EFAULT;}
 int copy_to_user(uint32_t a,const void *p,uint32_t n) {(void)p;(void)a;(void)n;return -EFAULT;}
 static int accepts(const char *p) {return p[0]=='\\' && p[1]=='\\';}
