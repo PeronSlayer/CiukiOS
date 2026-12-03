@@ -1480,7 +1480,7 @@ def main(argv: list[str] | None = None) -> int:
                     [SRC / "drivers/video/voodoo" / name for name in ("voodoo_hw.c", "voodoo_verify.c", "voodoo_owner.c", "driver.c")] +
                     [SRC / "drivers/video/drm" / name for name in ("drm.c", "dri1_irq.c", "dri1_irq_kernel.c", "shared_map.c")] +
                     [SRC / "drivers/video/linuxdrm" / name for name in ("adapter.c", "kernel.c", "irq_kernel.c", "firmware_kernel.c", "agp_kernel.c")] +
-                    [SRC / "drivers/video/xddx" / name for name in ("services.c", "vga_mode.c", "vgahw.c", "resources.c", "dri1.c")] +
+                    [SRC / "drivers/video/xddx" / name for name in ("services.c", "agp_kernel.c", "vga_mode.c", "vgahw.c", "resources.c", "dri1.c")] +
                     [SRC / "drivers/video/s3savage" / name for name in ("register.c", "owner.c", "savage3d.c", "savage3d_owner.c", "mesa_drm.c", "platform.c", "engine_ddx.c")] +
                     [SRC / "drivers/video/radeon2d" / name for name in ("engine.c", "cursor.c", "driver.c", "radeon3d.c", "radeon3d_owner.c", "mesa_owner.c", "mesa_platform.c", "kms_vram.c", "kms_host.c", "kms_front.c", "kms_ddx.c", "kms_worker.c")] +
                     [SRC / "drivers/video/nv2d" / name for name in ("adapter.c", "engine.c", "hardware.c", "dma_hw.c", "rom.c", "mesa_owner.c", "mesa_platform.c")] +

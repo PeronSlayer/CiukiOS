@@ -19,6 +19,7 @@
  * "[agp] error", "[agp] disabled", and "[agp] linux:" for upstream printk. */
 #include "include/ciuki_linux.h"
 #include <ciuki/agp.h>
+#include <drm/intel-gtt.h> /* AGP_DCACHE_MEMORY owns no system pages */
 #include "../../../../third_party/linux-agpgart/drivers/char/agp/agp.h"  /* struct agp_bridge_data */
 
 #define CIUKI_AGP_MAX_DEVICES 64
@@ -179,6 +180,9 @@ static void pin_range(uint32_t phys, unsigned count, bool pin)
 static const struct agp_memory *pinned_memory[CIUKI_AGP_MAX_MAPS];
 static void pin_memory(const struct agp_memory *m, bool pin)
 {
+    /* intel_fake_agp_alloc_by_type frees the page array of local dcache
+     * memory: these PTEs name on-board memory, never platform RAM. */
+    if (m && m->type == AGP_DCACHE_MEMORY) return;
     if (!m || !m->pages) return;
     for (size_t i = 0; i < m->page_count; i++)
         if (m->pages[i]) pin_range((uint32_t)page_to_phys(m->pages[i]), 1, pin);
@@ -190,6 +194,7 @@ static void pin_memory(const struct agp_memory *m, bool pin)
 }
 static bool memory_pinned(const struct agp_memory *m)
 {
+    if (m && m->type == AGP_DCACHE_MEMORY) return true; /* resident local memory */
     if (!plat->pin_pages) return true;   /* a platform without pins (host fixtures) */
     for (unsigned i = 0; i < CIUKI_AGP_MAX_MAPS; i++) if (pinned_memory[i] == m) return true;
     return false;
@@ -800,6 +805,23 @@ int ciuki_agp_drm_info(struct ciuki_agp_info *out)
     if (cap) { u32 device = 0; pci_read_config_dword(requester_dev, cap + PCI_AGP_STATUS, &device); out->device_mode = device; }
     return 0;
 }
+int ciuki_agp_gart_info(struct ciuki_agp_info *out)
+{
+    if (!out) return -EINVAL;
+    int e = live();
+    if (e) return e;
+    /* frontend.c agpioc_info: the live agp_copy_info snapshot, without
+     * taking the bridge away from its owner just to answer a query. */
+    struct agp_kern_info k;
+    e = agp_copy_info(agp_bridge, &k);
+    if (e) return e;
+    *out = (struct ciuki_agp_info){ .mode = (uint32_t)k.mode, .aperture_base = (uint32_t)k.aper_base,
+        .aperture_bytes = (uint32_t)k.aper_size << 20, .memory_allowed = (uint32_t)k.max_memory << PAGE_SHIFT,
+        .memory_used = (uint32_t)k.current_memory << PAGE_SHIFT,
+        .bridge_vendor = k.device->vendor, .bridge_device = k.device->device,
+        .version_major = k.version.major, .version_minor = k.version.minor };
+    return 0;
+}
 int ciuki_agp_drm_enable(uint32_t mode)
 {
     int e = live(); if (e) return fail("enable", e);
@@ -827,17 +849,24 @@ static struct drm_agp_mem *entry(uint32_t handle)
     list_for_each_entry(m, &drm.agp->memory, head) if (m->handle == handle) return m;
     return NULL;
 }
-int ciuki_agp_drm_alloc(uint32_t bytes, uint32_t *handle)
+int ciuki_agp_drm_alloc_typed(uint32_t bytes, uint32_t type, uint32_t *handle, uint32_t *physical)
 {
+    /* drm_legacy_agp_alloc rounds to pages using unsigned long on i386.
+     * Reject a wrapping round-up before entering upstream. */
+    if (!handle || !bytes || bytes > UINT32_MAX - (PAGE_SIZE - 1u)) return fail("alloc", -EINVAL);
     int e = live(); if (e) return fail("alloc", e);
-    struct drm_agp_buffer b = { .size = bytes, .type = 0 };
+    struct drm_agp_buffer b = { .size = bytes, .type = type };
     e = drm_legacy_agp_alloc(&drm, &b);
     if (e) return fail("alloc", e);
     *handle = (uint32_t)b.handle; stats.allocs++;
-    emit("[agp] alloc handle=%u bytes=%u pages=%u current_pages=%d", *handle, bytes,
-         (unsigned)DIV_ROUND_UP(bytes, PAGE_SIZE), atomic_read(&agp_bridge->current_memory_agp));
+    if (physical) *physical = (uint32_t)b.physical;
+    emit("[agp] alloc handle=%u bytes=%u pages=%u type=%u physical=%08x current_pages=%d", *handle, bytes,
+         (unsigned)DIV_ROUND_UP(bytes, PAGE_SIZE), type, (uint32_t)b.physical,
+         atomic_read(&agp_bridge->current_memory_agp));
     return 0;
 }
+int ciuki_agp_drm_alloc(uint32_t bytes, uint32_t *handle)
+{ return ciuki_agp_drm_alloc_typed(bytes, 0, handle, NULL); }
 int ciuki_agp_drm_bind(uint32_t handle, uint32_t offset, uint32_t *bus)
 {
     int e = live(); if (e) return fail("bind", e);
@@ -1048,6 +1077,9 @@ static int access(uint32_t handle, uint32_t offset, void *data, uint32_t bytes, 
 {
     struct drm_agp_mem *m = entry(handle);
     if (!m || !m->memory || !data || !bytes) return -EINVAL;
+    /* Local dcache has no RAM page array. Its CPU view is the display
+     * owner's aperture mapping, not this system-page copy interface. */
+    if (m->memory->type == AGP_DCACHE_MEMORY) return -EOPNOTSUPP;
     uint64_t total = (uint64_t)m->memory->page_count << PAGE_SHIFT;
     if (offset > total || bytes > total - offset) return -EINVAL;
     unsigned char *p = data;

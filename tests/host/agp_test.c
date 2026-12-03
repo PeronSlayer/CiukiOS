@@ -22,6 +22,7 @@
  * range the display owner gave. Scenarios i810, i810-no-range, i810-gtt-off. */
 #include <ciuki/agp.h>
 #include <ciuki/system_settings.h>
+#include "../../src/kernel/drivers/video/xddx/include/services.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -39,6 +40,7 @@ static unsigned char used[RAM_PAGES];
 static unsigned pins[RAM_PAGES], pinned_total, foreign_pins;
 static unsigned live_pages, live_allocs, flushes, alloc_calls;
 static int fail_contig, fail_after = -1;
+static int fail_heap_after = -1;
 static uint64_t clock_us;
 
 static uint32_t m_alloc_pages(void *ctx, unsigned count, bool zero)
@@ -106,7 +108,15 @@ static void m_unpin(void *ctx, uint32_t phys, unsigned count)
     }
 }
 static bool page_pinned(uint32_t phys) { return phys >= RAM_BASE && phys < RAM_BASE + RAM_PAGES * 4096u && pins[(phys - RAM_BASE) / 4096u]; }
-static void *m_alloc(void *ctx, size_t bytes) { (void)ctx; live_allocs++; return calloc(1, bytes); }
+static void *m_alloc(void *ctx, size_t bytes)
+{
+    (void)ctx;
+    if (fail_heap_after == 0) return NULL;
+    if (fail_heap_after > 0) fail_heap_after--;
+    void *p = calloc(1, bytes);
+    if (p) live_allocs++;
+    return p;
+}
 static void m_free(void *ctx, void *p) { (void)ctx; if (p) { live_allocs--; free(p); } }
 static void m_flush(void *ctx) { (void)ctx; flushes++; memcpy(dev_ram, cpu_ram, (size_t)RAM_PAGES * 4096u); }
 static uint32_t dev_read32(uint32_t phys) { uint32_t v; memcpy(&v, dev_ram + (phys - RAM_BASE), 4); return v; }
@@ -1163,6 +1173,138 @@ static void scenario_i810_no_range(void)
     teardown_and_check_leaks();
     puts("AGP i810 without its owner's range: refused before any probe, firmware GTT untouched PASS");
 }
+static void scenario_i810_typed(void)
+{
+    setup();
+    struct fn *igd = model_i810(true);
+    struct ciuki_agp_pci req = requester_of(igd);
+    struct ciuki_agp_status st;
+    CHECK(!ciuki_agp_i81x_range(I810_FB_ENTRIES, I810_2D_FIRST - I810_FB_ENTRIES));
+    CHECK(!ciuki_agp_bringup(&req, &st));
+    uint32_t key = 0xdeadbeefu, phys = 0xcafebabeu, bus = 0;
+    CHECK(ciuki_agp_drm_alloc_typed(4096, 2, &key, &phys) == -22); /* not acquired */
+    CHECK(key == 0xdeadbeefu && phys == 0xcafebabeu);
+    CHECK(!ciuki_agp_drm_acquire());
+    CHECK(ciuki_agp_drm_alloc_typed(0, 0, &key, &phys) == -22);
+    CHECK(ciuki_agp_drm_alloc_typed(UINT32_MAX, 0, &key, &phys) == -22);
+    CHECK(ciuki_agp_drm_alloc_typed(4096, 0, NULL, &phys) == -22);
+    CHECK(ciuki_agp_drm_alloc_typed(8192, 2, &key, &phys) == -12); /* upstream: 1 or 4 pages */
+    CHECK(ciuki_agp_drm_alloc_typed(4096, 1, &key, &phys) == -12); /* no local dcache */
+    CHECK(key == 0xdeadbeefu && phys == 0xcafebabeu);
+    CHECK(!ciuki_agp_drm_alloc_typed(4097, 0, &key, &phys) && !phys); /* DRM page rounding */
+    CHECK(!ciuki_agp_drm_free(key));
+    for (unsigned pages = 1; pages <= 4; pages += 3) {
+        /* Fail physical allocation, then each allocation inside DRM and
+         * agp_create_memory. Every failure must return the physical run. */
+        unsigned before_pages = live_pages, before_allocs = live_allocs;
+        fail_after = (int)alloc_calls;
+        CHECK(ciuki_agp_drm_alloc_typed(pages * 4096, 2, &key, &phys) == -12);
+        fail_after = -1;
+        CHECK(live_pages == before_pages && live_allocs == before_allocs);
+        for (int ordinal = 0; ordinal < 3; ordinal++) {
+            key = 0xdeadbeefu; phys = 0xcafebabeu;
+            fail_heap_after = ordinal;
+            CHECK(ciuki_agp_drm_alloc_typed(pages * 4096, 2, &key, &phys) == -12);
+            fail_heap_after = -1;
+            CHECK(key == 0xdeadbeefu && phys == 0xcafebabeu);
+            CHECK(live_pages == before_pages && live_allocs == before_allocs);
+        }
+        CHECK(!ciuki_agp_drm_alloc_typed(pages * 4096, 2, &key, &phys));
+        CHECK(key == 1u); /* the first DRM handle: failed allocations lost no AGP key */
+        CHECK(phys >= RAM_BASE && !(phys & 4095u) && live_pages == before_pages + pages);
+        CHECK(!ciuki_agp_drm_bind(key, I810_FB_ENTRIES * 4096u, &bus));
+        for (unsigned j = 0; j < pages; j++) {
+            CHECK(I810_PTE(I810_FB_ENTRIES + j) == ((phys + j * 4096u) | 1u));
+            CHECK(page_pinned(phys + j * 4096u));
+        }
+        uint32_t written = 0x739ab12eu, readback = 0;
+        CHECK(!ciuki_agp_write(key, pages * 4096u - 4u, &written, sizeof(written)));
+        CHECK(!ciuki_agp_read(key, pages * 4096u - 4u, &readback, sizeof(readback)) && readback == written);
+        struct ciuki_agp_stats pins_before, pins_after;
+        ciuki_agp_stats_get(&pins_before);
+        CHECK(ciuki_agp_drm_bind(key, 0, &bus) == -22); /* failed operation keeps pins */
+        ciuki_agp_stats_get(&pins_after);
+        CHECK(pins_before.pinned_pages == pins_after.pinned_pages);
+        CHECK(!ciuki_agp_drm_unbind(key));
+        CHECK(!ciuki_agp_drm_free(key));
+        CHECK(live_pages == before_pages && live_allocs == before_allocs);
+        i810_firmware_kept();
+    }
+    CHECK(!ciuki_agp_drm_release());
+    teardown_and_check_leaks();
+    puts("AGP i810 typed: normal rounding, upstream 1/4-page physical cursor allocation, exact contiguous PTEs, pins, every allocation failure and retry PASS");
+}
+static void scenario_i810_dcache(void)
+{
+    setup();
+    struct fn *igd = model_i810(true);
+    /* A provider lease covering a local-dcache mapping, with no inherited
+     * framebuffer there. Linux's i810_insert_dcache_entries only accepts
+     * the 1024-entry dcache interval. Entries outside it stay firmware-owned. */
+    i810_mmio[0x3000u / 4u] = 1; /* I810_DRAM_ROW_0_SDRAM */
+    for (unsigned j = 0; j < 1024; j++) I810_PTE(j) = 0;
+    struct ciuki_agp_pci req = requester_of(igd);
+    struct ciuki_agp_status st;
+    CHECK(!ciuki_agp_i81x_range(0, 1024));
+    CHECK(!ciuki_agp_bringup(&req, &st) && !ciuki_agp_drm_acquire());
+    uint32_t key = 0, phys = 1, bus = 0;
+    unsigned before_pages = live_pages;
+    CHECK(ciuki_agp_drm_alloc_typed(1023u * 4096u, 1, &key, &phys) == -12);
+    CHECK(!ciuki_agp_drm_alloc_typed(1024u * 4096u, 1, &key, &phys) && !phys);
+    CHECK(live_pages == before_pages); /* local memory, no PMM backing */
+    CHECK(!ciuki_agp_drm_bind(key, 0, &bus) && bus == 0xd0000000u);
+    CHECK(!ciuki_agp_ready(key)); /* local memory needs no system-page pin */
+    uint32_t sentinel = 0x16b329acu;
+    CHECK(ciuki_agp_read(key, 0, &sentinel, sizeof(sentinel)) == -95 && sentinel == 0x16b329acu);
+    CHECK(ciuki_agp_write(key, 0, &sentinel, sizeof(sentinel)) == -95);
+    for (unsigned j = 0; j < 1024; j++) CHECK(I810_PTE(j) == ((j << 12) | 3u));
+    for (unsigned j = 1024; j < I810_2D_FIRST; j++) CHECK(I810_PTE(j) == 0x5a5a5000u);
+    CHECK(!ciuki_agp_drm_unbind(key) && !ciuki_agp_drm_free(key) && !ciuki_agp_drm_release());
+    teardown_and_check_leaks();
+    puts("AGP i810 dcache: upstream local allocation without RAM pages, exact LOCAL PTEs inside the owner's lease PASS");
+}
+static void scenario_i810_xddx(void)
+{
+    setup();
+    struct xddx_services sv = {.ctx = (void *)(uintptr_t)0x83u};
+    struct xddx_services saved = sv;
+    CHECK(xddx_kernel_agp_services(NULL) == -22);
+    CHECK(xddx_kernel_agp_services(&sv) == -19 && !memcmp(&sv, &saved, sizeof(sv)));
+    struct fn *igd = model_i810(true);
+    struct ciuki_agp_pci req = requester_of(igd);
+    struct ciuki_agp_status st;
+    CHECK(!ciuki_agp_i81x_range(I810_FB_ENTRIES, I810_2D_FIRST - I810_FB_ENTRIES));
+    CHECK(!ciuki_agp_bringup(&req, &st));
+    struct ciuki_agp_info info;
+    CHECK(ciuki_agp_gart_info(NULL) == -22 && !ciuki_agp_gart_info(&info));
+    CHECK(ciuki_agp_drm_info(&info) == -22); /* the query did not acquire */
+    CHECK(!xddx_kernel_agp_services(&sv) && sv.ctx == saved.ctx);
+    saved = sv;
+    CHECK(xddx_kernel_agp_services(&sv) == -16 && !memcmp(&sv, &saved, sizeof(sv)));
+    struct xddx_services partial = {.ctx = sv.ctx, .agp_free = sv.agp_free}, old = partial;
+    CHECK(xddx_kernel_agp_services(&partial) == -16 && !memcmp(&partial, &old, sizeof(old)));
+    struct xddx_agp_info xinfo;
+    CHECK(sv.agp_info(sv.ctx, NULL) == -22);
+    CHECK(!sv.agp_info(sv.ctx, &xinfo));
+    CHECK(xinfo.bridge_id == 0x71208086u && xinfo.size == 64u << 20 && xinfo.base == 0xd0000000u &&
+          xinfo.total_pages == xinfo.system_pages && !xinfo.used_pages);
+    CHECK(!sv.agp_acquire(sv.ctx));
+    uint32_t physical = 0;
+    int key = sv.agp_alloc(sv.ctx, 4096, 2, &physical);
+    CHECK(key > 0 && physical >= RAM_BASE);
+    CHECK(!sv.agp_info(sv.ctx, &xinfo) && xinfo.used_pages == 1); /* live, not cached */
+    CHECK(sv.agp_bind(sv.ctx, key, I810_FB_ENTRIES * 4096u + 1u) == -22);
+    CHECK(sv.agp_bind(sv.ctx, -1, 0) == -22 && sv.agp_unbind(sv.ctx, -1) == -22 && sv.agp_free(sv.ctx, -1) == -22);
+    CHECK(!sv.agp_bind(sv.ctx, key, I810_FB_ENTRIES * 4096u));
+    CHECK(I810_PTE(I810_FB_ENTRIES) == (physical | 1u) && page_pinned(physical));
+    ciuki_agp_disable("typed_fixture_fault");
+    CHECK(sv.agp_info(sv.ctx, &xinfo) == -19 && sv.agp_alloc(sv.ctx, 4096, 2, &physical) == -19);
+    CHECK(page_pinned(physical)); /* no fault may recycle a possible writer */
+    CHECK(!sv.agp_unbind(sv.ctx, key) && !sv.agp_free(sv.ctx, key) && !sv.agp_release(sv.ctx));
+    i810_firmware_kept();
+    teardown_and_check_leaks();
+    puts("XDDX kernel AGP: all seven real-provider callbacks, read-only live info, atomic install/refusal, typed cursor, fault retention and cleanup PASS");
+}
 static void scenario_i810_gtt_off(void)
 {
     setup();
@@ -1196,6 +1338,8 @@ int main(int argc, char **argv)
         {"t23-pci-master", scenario_t23_pci_master}, {"pci-master-failed-bringup", scenario_pci_master_after_failed_bringup},
         {"linuxdrm-user", scenario_linuxdrm_user},
         {"i810", scenario_i810}, {"i810-no-range", scenario_i810_no_range}, {"i810-gtt-off", scenario_i810_gtt_off},
+        {"i810-typed", scenario_i810_typed}, {"i810-dcache", scenario_i810_dcache},
+        {"i810-xddx", scenario_i810_xddx},
     };
     if (argc == 2 && !strcmp(argv[1], "list")) {
         for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) puts(cases[i].name);

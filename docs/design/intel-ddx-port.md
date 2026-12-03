@@ -521,3 +521,92 @@ The actual i915 device still selects GEM/RENDER, without MODESET; bitmap
 clipping supplies no KMS/BO transport or production-owner integration.
 The read-only Resource Kit `wrkc24_3.htm` describes common in-memory DIB
 services and initialization-failure VGA recovery; it is not an X ABI source.
+
+## fx-intelops audit and typed AGP transport (2026-12-03)
+
+The statements above that i915 has no KMS provider describe the earlier
+integration state. They are superseded by `f7-family-intel-gen2-gen3.md`
+sections 22–25 and `gpu-platform-complete.md` section 25 and its shared
+native-services amendment. The current module's `device.c` declares
+`DRIVER_GEM | DRIVER_RENDER | DRIVER_MODESET | DRIVER_ATOMIC`; `probe.c`
+removes MODESET/ATOMIC only when the owner does not lend the display.
+The persistent owner already lends the display and owns the console's
+publication, firmware hold and upstream suspend/resume. Do not create a
+second i915 device, GTT allocator or modesetting implementation for UXA.
+
+Research before the new glue used the pinned original Intel 2.21.15
+`src/legacy/i810/i810_memory.c` (normal memory, optional local dcache and
+one/four-page physical cursor allocations), `src/uxa/Makefile.am`,
+`intel_driver.c`, `intel_display.c` and `intel_batchbuffer.c`. Gen2/gen3
+use UXA over libdrm-intel GEM and KMS; i865 keeps the upstream single-page
+batch restriction. i810/i815 use the separate legacy i810 DDX and DRM,
+not i915's KMS path. The exact upstream sources remain the retained
+[Intel release](https://www.x.org/releases/individual/driver/xf86-video-intel-2.21.15.tar.bz2),
+[Linux 6.1.100 agpgart/DRM sources](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/drivers/char/agp?h=v6.1.100)
+and [libdrm release](https://dri.freedesktop.org/libdrm/libdrm-2.4.33.tar.bz2).
+Online exact-file fetches failed; the published
+[DRM ownership documentation](https://docs.kernel.org/6.1/gpu/drm-uapi.html#primary-nodes-drm-master-and-authentication),
+[i915 documentation](https://docs.kernel.org/6.1/gpu/i915.html), libdrm index
+and retained pinned source files supplied the cross-check. The read-only
+Resource Kit `wrkc24_3.htm:202–214` supplies the common drawing/fallback
+policy only.
+
+`ciuki_agp_drm_alloc_typed` now forwards the caller's memory type through
+the existing `drm_legacy_agp_alloc` and returns its real handle and physical
+address only after success. `ciuki_agp_drm_alloc` remains the normal-memory
+wrapper. The same bridge, bind/unbind accounting, GTT range and page pins
+serve both APIs. Invalid or wrapping allocation sizes fail before upstream.
+No framebuffer, aperture or memory budget is enlarged.
+
+`xddx_kernel_agp_services` installs all seven existing shared callbacks
+atomically over that provider. It does not initialize/acquire AGP or replace
+an installed callback. The display owner must already have brought up the
+matching provider under its device/GTT lease. `ciuki_agp_gart_info` is a
+read-only, live `agp_copy_info` snapshot, as the AGPIOC_INFO frontend uses;
+this avoids acquiring another owner's bridge for X's pre-acquire queries
+and reports current allocations rather than DRM's cached load-time count.
+The field mapping follows Linux `frontend.c:agpioc_info_wrap` (the retained
+6.1 archive was checked) and X server 1.7.7 `lnx_agp.c:xf86GetAGPInfo`:
+vendor/device bridge ID, max/system/used pages, with the shared native
+service's existing byte-sized aperture. Partial installations and errors
+leave the service record and the owner's context unchanged.
+
+This adapter is a separate kernel glue unit, `xddx/agp_kernel.c`, built
+beside the shared kernel services. It is not part of any DDX/server recipe:
+those objects import only the callbacks and must retain their existing
+undefined-symbol boundary. The combined standalone-port regression rejects
+direct kernel AGP imports, so moving these callbacks into `services.c`
+(also included by firmware-profile ports) is not appropriate.
+
+The new physical-cursor allocation failure sweep exposed a Linux 6.1.100
+leak: `alloc_agpphysmem_i8xx` allocates its physical run before
+`agp_create_memory`; failure of the latter loses the run. One listed
+`CIUKI_AGP_PORT` hunk releases it using the same single/four-page paths as
+`intel_i810_free_by_type`. The local-dcache test exposed a platform bug:
+that upstream allocator frees its temporary page array because local
+memory has no system pages. `pin_memory` must skip AGP_DCACHE_MEMORY before
+dereferencing that array. The RAM-only read/write helpers likewise refuse
+local memory before reading the array; the display's aperture remains its
+CPU view. Local memory's readiness proof needs no PMM pins. Neither correction changes the upstream allocation
+or register algorithms. Provenance: `third_party/linux-agpgart/PATCHES.md`
+and `UPSTREAM.json`.
+
+This closes the typed kernel allocation seam, not production admission.
+The current i81x AGP range excludes the inherited scanout; the original
+legacy DDX binds its own front allocation at zero. Replacing the native
+owner still requires the complete GTT/display handover and restoration,
+DDX services/broker wiring, shared Mesa ring/SAREA/DMA and pageflip.
+The gen2/gen3 DDX still lacks the complete UXA server vocabulary and native
+libdrm-intel display transport. A direct compile of pristine `uxa.c`
+currently stops at missing `dix.h`; there is no compiled UXA path to admit.
+The report contains the per-obligation inventory and exact verification.
+
+Native CPU BO mapping is also an unresolved implementation dependency:
+libdrm-intel 2.4.33 `intel_bufmgr_gem.c:1124–1160` uses legacy GEM_MMAP.
+The upstream 6.1.100 `gem/i915_gem_mman.c:86–101` returns ENXIO for an object
+without `base.filp`; this port's `region.c:119` creates private objects
+without that file. The classic SDK personality intercepts this request,
+but it is not the native XDDX transport. A direct ioctl binding alone
+therefore cannot provide the complete original CPU-map path. Supply the
+upstream file/shmem mapping and real memory/VM service with reference and
+revocation tests; never return a fabricated successful mapping.

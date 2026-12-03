@@ -61,7 +61,8 @@ class AgpTests(unittest.TestCase):
             objects.append(str(obj))
         subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-fsanitize=' + sanitizer,
                         '-fno-sanitize-recover=undefined', '-I', str(ROOT / 'src/kernel/include'),
-                        str(ROOT / 'tests/host/agp_test.c'), *objects, '-o', str(binary)], check=True)
+                        str(ROOT / 'tests/host/agp_test.c'),
+                        str(ROOT / 'src/kernel/drivers/video/xddx/agp_kernel.c'), *objects, '-o', str(binary)], check=True)
         cases = subprocess.check_output([str(binary), 'list'], text=True).split()
         self.assertGreaterEqual(len(cases), 18)
         for case in cases:
@@ -84,6 +85,15 @@ class AgpTests(unittest.TestCase):
         self.assertIn('kzero_preemptible(P2V(phys)', body)
         self.assertNotIn('memset(', body)
 
+    def test_xddx_optional_provider(self):
+        OUT.mkdir(parents=True, exist_ok=True)
+        binary = OUT / 'xddx_agp_missing_test'
+        subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                        '-fsanitize=address,undefined', '-fno-sanitize-recover=undefined',
+                        '-I', str(ROOT / 'src/kernel/include'), str(ROOT / 'tests/host/xddx_agp_missing_test.c'),
+                        str(ROOT / 'src/kernel/drivers/video/xddx/agp_kernel.c'), '-o', str(binary)], check=True)
+        subprocess.run([str(binary)], check=True)
+
     def test_kernel_objects(self):
         OUT.mkdir(parents=True, exist_ok=True)
         flags = kernel_cflags()
@@ -96,7 +106,8 @@ class AgpTests(unittest.TestCase):
         exported = subprocess.check_output(['nm', '-g', '--defined-only', str(combined)], text=True).split('\n')
         names = {line.split()[2] for line in exported if len(line.split()) == 3}
         self.assertTrue(names and all(n.startswith('ciuki_agp_') for n in names), sorted(names))
-        for seam in ('ciuki_agp_bringup', 'ciuki_agp_drm_alloc', 'ciuki_agp_drm_bind', 'ciuki_agp_write', 'ciuki_agp_shutdown'):
+        for seam in ('ciuki_agp_bringup', 'ciuki_agp_drm_alloc', 'ciuki_agp_drm_alloc_typed', 'ciuki_agp_gart_info',
+                     'ciuki_agp_drm_bind', 'ciuki_agp_write', 'ciuki_agp_shutdown'):
             self.assertIn(seam, names)
         undefined = set(subprocess.check_output(['nm', '-u', str(combined)], text=True).split()) - {'U', 'w'}
         self.assertLessEqual(undefined, {'memcpy', 'memset', 'strlen', 'strcmp', '__stack_chk_fail', '__stack_chk_guard',
@@ -104,8 +115,11 @@ class AgpTests(unittest.TestCase):
         platform = OUT / 'k_agpgart_platform.o'
         subprocess.run(['clang', *flags, '-I', str(ROOT / 'src/kernel/include'), '-c', str(ROOT / 'src/kernel/drivers/agpgart.c'),
                         '-o', str(platform)], check=True)
+        xddx = OUT / 'k_xddx_agp.o'
+        subprocess.run(['clang', *flags, '-I', str(ROOT / 'src/kernel/include'), '-c',
+                        str(ROOT / 'src/kernel/drivers/video/xddx/agp_kernel.c'), '-o', str(xddx)], check=True)
         # No x87/MMX/SSE and no CLFLUSH (asm/agp.h flushes with WBINVD).
-        for obj in [combined, platform]:
+        for obj in [combined, platform, xddx]:
             for line in subprocess.check_output(['objdump', '-d', '--no-show-raw-insn', str(obj)], text=True).splitlines():
                 parts = line.split('\t')
                 if len(parts) < 2 or ':' not in parts[0]:

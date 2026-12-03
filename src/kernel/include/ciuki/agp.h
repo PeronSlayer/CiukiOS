@@ -114,8 +114,16 @@ void ciuki_agp_shutdown(void) __attribute__((weak));
 CKM_EXPORT int ciuki_agp_drm_acquire(void) __attribute__((weak));
 CKM_EXPORT int ciuki_agp_drm_release(void) __attribute__((weak));
 CKM_EXPORT int ciuki_agp_drm_info(struct ciuki_agp_info *out) __attribute__((weak));
+/* AGPIOC_INFO's read-only bridge snapshot, including current allocations.
+ * Unlike the DRM ioctl it needs no acquire (X queries before acquire). */
+CKM_EXPORT int ciuki_agp_gart_info(struct ciuki_agp_info *out) __attribute__((weak));
 CKM_EXPORT int ciuki_agp_drm_enable(uint32_t mode) __attribute__((weak));
 CKM_EXPORT int ciuki_agp_drm_alloc(uint32_t bytes, uint32_t *handle) __attribute__((weak));
+/* drm_agp_buffer.type/physical, forwarded to the same agpgart bridge.
+ * i81x: 0 normal, 1 local dcache, 2 physically contiguous cursor (one or
+ * four pages). Outputs are published only on success. No second GTT. */
+CKM_EXPORT int ciuki_agp_drm_alloc_typed(uint32_t bytes, uint32_t type, uint32_t *handle,
+                                      uint32_t *physical) __attribute__((weak));
 CKM_EXPORT int ciuki_agp_drm_bind(uint32_t handle, uint32_t offset, uint32_t *bus) __attribute__((weak));
 CKM_EXPORT int ciuki_agp_drm_unbind(uint32_t handle) __attribute__((weak));
 CKM_EXPORT int ciuki_agp_drm_free(uint32_t handle) __attribute__((weak));
