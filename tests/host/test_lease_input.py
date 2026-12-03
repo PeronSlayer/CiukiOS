@@ -75,11 +75,19 @@ class LeaseInputTests(unittest.TestCase):
         while the screen is leased; desk_receive_skip and the record are
         exercised by desktop/v3_test.c."""
         source = (ROOT / 'apps/desktop/desktop.c').read_text()
-        self.assertIn('int render_ready=!lease_frame && (gate || desk_frame_due(d,monotonic()));', source)
+        # fx-u13integ2: fx-turncost shares frame admission with its host replay;
+        # fx-u13glerror permits ordinary frames for a composed display lease.
+        frame = source[source.index('static int desktop_turn_frame('):]
+        frame = frame[:frame.index('/* fx-turncost: finished launches')]
+        self.assertIn('int lease_frame=!gate && (d->v3_lease_state==1 && !d->v3_lease_composed);', frame)
+        self.assertIn('*ready=!lease_frame && (gate || desk_frame_due(d,monotonic()));', frame)
+        self.assertIn('int redraw=*ready ? desk_redraw(d) : -1;', frame)
+        self.assertIn('int redraw=desktop_turn_frame(d,gate,&render_ready);', source)
         self.assertIn('desk_lease_turns.renders_skipped++; desk_lease_frame_skipped(d);', source)
         self.assertIn('if (!gate) desktop_watchdog_frame(d,presents_before,lease_frame ? 0 : redraw);', source)
-        self.assertIn('int quiet=!gate && d->v3_lease_state==1 && rx_polled_valid;', source)
-        ipc = source[source.index('int quiet=!gate && d->v3_lease_state==1 && rx_polled_valid;'):]
+        quiet = 'int quiet=!gate && (d->v3_lease_state==1 && !d->v3_lease_composed) && rx_polled_valid;'
+        self.assertEqual(source.count(quiet), 1)
+        ipc = source[source.index(quiet):]
         ipc = ipc[:ipc.index('rx_polled_valid=0;')]
         self.assertIn('desk_receive_skip(d,i,rx_polled_ns)', ipc)
         self.assertIn('rx_polled_fd[i]==d->clients[i].channel', ipc)

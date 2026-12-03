@@ -70,6 +70,21 @@ static void frame_matches(void)
     desk_composite(&d,(struct desk_box){0,0,800,600});
     assert(!memcmp(saved,d.pixels,800*600*4)); free(saved);
 }
+static void motion_sample(const char *name)
+{
+    /* fx-u13integ2 / fx-u13anim: preparation precedes playback. Drive
+     * actual compositor turns, retaining the one-position-per-tick check. */
+    assert(d.animation.active);
+    for (unsigned turns=0;d.animation.hold.preparing;turns++) {
+        assert(turns<32 && d.animation.active);
+        assert(!desk_redraw(&d));
+        d.now_ns+=DESK_FRAME_NS;desk_heartbeat(&d,d.now_ns);
+    }
+    assert(d.now_ns<=d.animation.started+75000000);
+    d.now_ns=d.animation.started+75000000;desk_heartbeat(&d,d.now_ns);
+    assert(d.animation.active && d.animation.step>=1);
+    save(name);
+}
 static void clean(void)
 {
     for (int i=0;i<DESK_CLIENTS;i++) desk_drop_client(&d,i);
@@ -184,11 +199,11 @@ static void geometry(void)
      * hold needs the screen it keeps). Maximise and restore show the window
      * at its new state only when the bands arrive: the outline frames show the
      * old screen under the bands. */
-    desk_zoom(&d,i); d.now_ns+=75000000; desk_heartbeat(&d,d.now_ns); save("maximize-outline");
+    desk_zoom(&d,i); motion_sample("maximize-outline");
     d.now_ns+=200000000; desk_heartbeat(&d,d.now_ns); frame_matches(); desk_zoom(&d,i);
-    frame_matches(); desk_minimize(&d,i); d.now_ns+=75000000; desk_heartbeat(&d,d.now_ns); save("minimize-outline");
+    frame_matches(); desk_minimize(&d,i); motion_sample("minimize-outline");
     d.now_ns+=200000000; desk_heartbeat(&d,d.now_ns); frame_matches(); desk_minimize(&d,i);
-    d.now_ns+=75000000; desk_heartbeat(&d,d.now_ns); save("restore-outline");
+    motion_sample("restore-outline");
 #ifdef DESK_CURSOR_API
     assert(d.animation.active && d.animation.step>=1);   /* fx-deskmotion: one position per tick */
     frame_matches();

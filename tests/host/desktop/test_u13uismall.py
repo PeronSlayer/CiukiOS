@@ -29,13 +29,18 @@ class SmallUITests(unittest.TestCase):
                 shutil.copy2(ROOT / 'sdk/sysroot-overlay/include/ciuki' / header, include / header)
             binary = work / 'accessed'
             sources = ['tests/host/desktop/u13uismall_accessed_test.c',
+                       # fx-u13deskprops: the reused Properties fixture also
+                       # exercises its production asynchronous transport.
+                       'tests/host/desktop/files_properties_transport.c', 'apps/desktop/protocol.c',
                        'tests/host/desktop/fake_vfs.c', 'apps/files/app.c',
                        'apps/files/model.c', 'apps/files/transfer.c', *TOOLKIT]
             subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
                             '-D_POSIX_C_SOURCE=200809L', '-fsanitize=address,undefined',
                             '-fno-sanitize-recover=all', '-pthread',
+                            '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
                             '-I'+str(ROOT/'apps/libdeskui'), '-I'+str(ROOT/'apps/files'),
                             '-I'+str(work/'include'), '-I'+str(ROOT/'src/kernel/include'),
+                            '-idirafter', str(ROOT/'sdk/sysroot-overlay/include'),
                             *icon_assets.defines(), *(str(ROOT/s) for s in sources),
                             '-o', str(binary)], check=True)
             result = subprocess.run([binary], text=True, capture_output=True,

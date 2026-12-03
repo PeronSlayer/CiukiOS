@@ -41,7 +41,10 @@ int main(int argc,char **argv) {
     assert(!ciuki_profile_argument("file:///page.htm",&profile));
     assert(!ui_print_prepare() && ui.printing);
     struct cp_config c;assert(!cp_config_load(ui.print_root,&c) && c.default_printer==1);
-    for(unsigned i=0;i<CP_PRINTERS;i++)assert(c.printers[i].present==(i<3));
+    /* fx-u13integ2 / fx-u13uismall: this complete-config producer supplies
+     * explicit dimensions, now marked known; unused slots stay exactly zero. */
+    for(unsigned i=0;i<CP_PRINTERS;i++)
+        assert(c.printers[i].present==(i<3 ? CP_PRESENT|CP_PAPER_KNOWN : 0));
     assert(!ui_print_drivers(&app));
     const char *names[]={"text.out","ps.out","pcl.out"};
     for(unsigned i=0;i<3;i++) {

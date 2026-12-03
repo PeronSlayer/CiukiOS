@@ -1010,7 +1010,9 @@ void net_fd_changed(struct process *p, unsigned fd) { (void)p; (void)fd; poll_wa
  * listening descriptors' head (channel_service_offered -> poll_wake), no
  * longer every poller through net_fd_changed(0, 0). The fixture polls the
  * listener as native poll() does: one entry on channel_poll_head(). */
-static void listen_poll_woken(struct poll_table *t) { (void)t; poll_wakes++; }
+/* fx-u13integ2: fx-pollherd round 2 supplies the wake context. */
+static void listen_poll_woken(struct poll_table *t, bool any_context)
+{ (void)t; (void)any_context; poll_wakes++; }
 static int listen_ready(struct process *p, int fd)
 {
     struct desktop_description *d=desktop_fd(p,fd);

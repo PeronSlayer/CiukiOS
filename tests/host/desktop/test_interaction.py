@@ -13,6 +13,8 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[3]
 GOLDENS = ROOT / "tests/host/desktop/interaction-goldens.json"
+# fx-u13integ2 / fx-u13anim: motion captures sample 75 ms of playback after
+# real preparation turns, rather than spending playback time on preparation.
 
 
 def replay(reference=False):
