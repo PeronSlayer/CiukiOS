@@ -1,6 +1,7 @@
 /* Linux transport/scheduler adapter. All USER and queue policy is production.
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #define _GNU_SOURCE
+#include "../../fullscreen_model_client.h"
 #include "../../../../sdk/win32/user32/internal.h"
 #include <ciuki/present_abi.h>
 int w32_record_validate(const void *record, uint32_t bytes, _Bool win32); /* records.c */
@@ -593,6 +594,7 @@ static DWORD frames_invalid, frame_calls, frame_inject_error, frame_inject_count
 static void (*frame_during)(void);
 static void gm_scanout_frame(const struct ciuki_w32_display_args *r); /* fx-gamemenus */
 static DWORD lease_surface_w = 320, lease_surface_h = 200;
+static DWORD fslife_pitch,fslife_bpp;
 static BOOL lease_indexed; /* fx-wormsmatch round 2: the lease's scanout shows the palette */
 static uint64_t fake_ns;
 /* q3exec3: a test may add the desktop's own events around a request's
@@ -619,6 +621,7 @@ static BOOL lease_555;
 /* Fake desktop lease: GRANTED (state 1) carries the full 72-byte tuple. */
 static void lease_event(DWORD id, DWORD generation, DWORD state, DWORD w,
                         DWORD h, DWORD bpp) {
+  if(fslife_client_mode)fslife_client_mode(state==1);
   CHECK(in_tail - in_head < 256);
   struct ciuki_message *m = &incoming[in_tail++ % 256];
   desk_v3_message(m, DESK_V3_LEASE_EVENT, 72, 0, id, generation);
@@ -627,7 +630,7 @@ static void lease_event(DWORD id, DWORD generation, DWORD state, DWORD w,
   DWORD words[18] = {state, ++lease_serial, w, h, bpp};
   if (state == 1) {
     lease_surface_w = w;
-    lease_surface_h = h;
+    lease_surface_h = h;fslife_pitch=pitch;fslife_bpp=bpp;
     DWORD tuple[13] = {++lease_token, ++lease_generation, 7, 1, w, h, pitch,
                        pitch * h, bpp == 8 ? 4 : bpp == 16 ? (lease_555 ? 3 : 2) : 1, 800, 600,
                        32, 0};
@@ -1138,6 +1141,8 @@ static DWORD desk_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
       frame_count = r->count;
       frame_address = r->address;
       gm_scanout_frame(r);
+      if(fslife_client_frame && r->address && fslife_pitch)
+        fslife_client_frame((void *)(uintptr_t)r->address,lease_surface_w,lease_surface_h,fslife_pitch,fslife_bpp);
       __atomic_add_fetch(&frames_seen, 1, __ATOMIC_SEQ_CST);
       if (frame_during) {
         void (*during)(void) = frame_during;
@@ -1145,6 +1150,8 @@ static DWORD desk_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
         during();
       }
     }
+    if(r->action==W32_DISPLAY_PALETTE && fslife_client_palette && r->address)
+      fslife_client_palette((void *)(uintptr_t)r->address,r->first,r->count);
     /* fx-wormsmatch round 2: display_present.c answers PALETTE with
      * W32_DISPLAY_PALETTE_SHOWN on an indexed scanout (an INDEX8 lease on
      * an 8-bpp mode, the T23's mode 257); this fixture's lease converts
@@ -4716,6 +4723,44 @@ static void test_demoshield_screen_dc(void) {
   u32_set_gdi(&test_gdi);
   puts("PASS fx-u13demoshield USER GetDC(NULL): device type, logical bounds, bitmap rejection, RGB555/RGB565 format");
 }
+static void test_startup_console_cost(void) {
+  struct timespec begin,end;
+  UINT before=outgoing_count,leases=sent_count(DESK_V3_LEASE),updates=sent_count(DESK_DAMAGE);
+  HWND console=CreateWindowExA(0,"USER fixture","startup console model",WS_CAPTION,
+                                 0,0,320,200,0,0,0,0);
+  CHECK(console && !IsWindowVisible(console));
+  HWND output=CreateWindowExA(0,"Static","",WS_CHILD|WS_VISIBLE,4,4,300,160,console,0,0,0);
+  CHECK(output);
+  for (unsigned i=0;i<64;i++) CHECK(SetWindowTextA(output,"Loading archive / binding module"));
+  u32_flush_now();
+  CHECK(!IsWindowVisible(console) && sent_count(DESK_DAMAGE)==updates);
+  BOOL saved_modules=host_modules;host_modules=1;
+  CHECK(!clock_gettime(CLOCK_MONOTONIC,&begin));
+  ShowWindow(console,5); CHECK(IsWindowVisible(console));
+  CHECK(UpdateWindow(console));
+  /* The dedicated acceptance runner prebuilds this worker. Its real PE
+   * binder/file reads and desktop composition execute inside the visible
+   * console interval; no compiler or fixture preparation is timed. */
+  const char *worker=getenv("CIUKI_FSLIFE_STARTUP_WORKER");
+  if(worker) {
+    pid_t child=fork();CHECK(child>=0);
+    if(!child){execl("/usr/bin/python3","python3","-B",worker,(char *)0);_exit(127);}
+    int status=0;CHECK(waitpid(child,&status,0)==child && status==0);
+  }
+  uint8_t dm[156];q3_devmode(dm,148,0x80000|0x100000,640,480,0);
+  CHECK(ChangeDisplaySettingsA(dm,4)==0);
+  DWORD mode[3];CHECK(w32_user_display_mode(mode) && mode[0]==640 && mode[1]==480);
+  CHECK(!clock_gettime(CLOCK_MONOTONIC,&end));
+  uint64_t ns=(uint64_t)(end.tv_sec-begin.tv_sec)*1000000000u+end.tv_nsec-begin.tv_nsec;
+  CHECK(ns<=3000000000ull); /* asserted show request -> successful game mode budget */
+  CHECK(outgoing_count-before<=32 && sent_count(DESK_V3_LEASE)==leases+1);
+  CHECK(ChangeDisplaySettingsA(0,0)==0);
+  ShowWindow(console,0);CHECK(!IsWindowVisible(console));
+  CHECK(DestroyWindow(console));host_modules=saved_modules;
+  printf("PASS fx-fslife console startup bounded: workload=%u show_to_mode_us=%llu budget_us=3000000 packets=%u packet_bound=32 hidden_frames=0\n",
+         !!worker,(unsigned long long)(ns/1000),outgoing_count-before);
+}
+
 static void test_quake3(void) {
   BOOL saved = host_modules;
   host_modules = 1;
@@ -4781,6 +4826,10 @@ static void test_quake3(void) {
   CHECK(ChangeDisplaySettingsA(dm, 2 /* CDS_TEST */) == 0 && !w32_user_display_mode(mode));
   CHECK(ChangeDisplaySettingsA(dm, 4 /* CDS_FULLSCREEN */) == 0);
   CHECK(w32_user_display_mode(mode) && mode[0] == 640 && mode[1] == 480 && mode[2] == 32);
+  DWORD unpainted_frames=frames_seen;
+  u32_flush_now(); ui_kernel_pause(400); u32_flush_now();
+  CHECK(frames_seen==unpainted_frames && u32_display_gdi_due()==UINT32_MAX);
+  puts("PASS fx-fslife CDS preflight: an offscreen carrier and expired grace timer are not a rendered frame");
   UINT leases = sent_count(DESK_V3_LEASE);
   CHECK(ChangeDisplaySettingsA(dm, 4) == 0 && sent_count(DESK_V3_LEASE) == leases);
   /* A mode RPC remains in flight past both the ordinary 2 s UI timeout and
@@ -5323,6 +5372,36 @@ static void test_gdi_lease_presenter(void) {
   struct dd_lease l;
   CHECK(w32_user_display_lease((uintptr_t)g, 640, 480, 16, &l) == 0 && l.active && l.bpp == 16 &&
         l.pitch == 1280);
+  /* The selected pixel-format slot is the one GDI SetPixelFormat shares
+   * with USER. A slow ICD has not swapped yet: timers and a held window
+   * surface must not invent a GDI game frame or redirect its DC. */
+  w->pixel_format=1;
+  DWORD startup_frames=frames_seen;
+  u32_flush_now(); ui_kernel_pause(600); u32_flush_now();
+  CHECK(frames_seen==startup_frames && !u32_display_primary(w));
+  CHECK(u32_display_gdi_due()==UINT32_MAX);
+  /* A real popup must not expose the GL window's patterned, unrendered
+   * backing allocation. Check every screen pixel, including outside damage. */
+  memset(w->surface.pixels,0x5a,w->surface.pitch*w->surface.height);
+  HWND warning=CreateWindowExA(0,"USER fixture","GL warning",WS_VISIBLE|WS_POPUP,
+                                80,70,60,40,g,0,0,0);
+  CHECK(warning);
+  struct u32_window *popup=u32_window(warning);
+  lease_fill(popup,(RECT){0,0,60,40},0xff0000);
+  u32_flush_now(); ui_kernel_pause(600); u32_flush_now();
+  CHECK(frames_seen>startup_frames && !u32_display_primary(w));
+  const uint8_t *startup=(const uint8_t *)(uintptr_t)frame_address;
+  for (unsigned y=0;y<480;y++) for (unsigned x=0;x<640;x++)
+    CHECK(w32_u16(startup+y*l.pitch+x*2)==(x>=80 && x<140 && y>=70 && y<110 ? 0xf800 : 0));
+  CHECK(DestroyWindow(warning)); u32_flush_now();
+  startup=(const uint8_t *)(uintptr_t)frame_address;
+  for (unsigned y=0;y<480;y++) for (unsigned x=0;x<640;x++) CHECK(!w32_u16(startup+y*l.pitch+x*2));
+  puts("PASS fx-fslife GL dialog: patterned GL backing excluded, painted popup over black, black after dismiss");
+  memset(w->surface.pixels,0,w->surface.pitch*w->surface.height);
+  w->pixel_format=0;
+  w32_user_display_release((uintptr_t)g); u32_flush_now();
+  CHECK(w32_user_display_lease((uintptr_t)g,640,480,16,&l)==0 && l.active);
+  puts("PASS fx-fslife GL startup: no timed GDI backing frame or primary DC redirection before the first app frame");
   lease_fill(w, (RECT){20, 30, 30, 40}, 0x00ff0000u);
   DWORD before = frames_seen;
   u32_flush_now(); /* inside the grace period: the program may present first */
@@ -6828,6 +6907,7 @@ HOST_WEAK void host_ddraw_native555(uintptr_t, const struct seam_hooks *, DWORD 
 HOST_WEAK void *host_ddraw_keep_exclusive(uintptr_t);
 HOST_WEAK void host_ddraw_replace_destroyed(void *,uintptr_t);
 HOST_WEAK void host_ddraw_alttab(uintptr_t, const struct seam_hooks *, int);
+HOST_WEAK void host_ddraw_installer(uintptr_t,const struct seam_hooks *,DWORD (*)(void));
 HOST_WEAK void host_ddraw_alttab_worms(uintptr_t, const struct seam_hooks *, RECT[3]);
 #include "wormsplay_test.inc" /* fx-wormsplay */
 #include "wormsmatch_test.inc" /* fx-wormsmatch */
@@ -7420,6 +7500,18 @@ static void test_production_gdi(void) {
                                    seam_alttab_leave, seam_alttab_back};
   host_ddraw_seam((uintptr_t)dd_window, &hooks);
   CHECK(!lease_retry_count && !lease_hold_ms);
+  alttab_dd=CreateWindowExA(0,"USER fixture","DirectDraw installer model",WS_POPUP|WS_VISIBLE,0,0,640,480,0,0,0,0);
+  CHECK(alttab_dd && host_ddraw_installer);
+  ValidateRect(alttab_dd,0);
+  alttab_client=(RECT){0,0,640,480};
+  alttab_mode[0]=640; alttab_mode[1]=480; alttab_mode[2]=16;
+  alttab_active(alttab_dd); /* the fixture desktop's activation notification */
+  host_ddraw_installer((uintptr_t)alttab_dd,&hooks,seam_frame_address);
+  CHECK(DestroyWindow(alttab_dd)); discard();
+  alttab_active(dd_window);
+  CHECK(ClipCursor(0));
+  alttab_client=(RECT){0,0,320,200};
+  alttab_mode[0]=320; alttab_mode[1]=200; alttab_mode[2]=8;
   {
     static const DWORD hl_modes[3][3] = {{640, 480, 16}, {800, 600, 16}, {800, 600, 32}};
     for (UINT i = 0; i < 3; i++) {
@@ -9005,6 +9097,7 @@ static void run(void) {
   test_hl_presenter(800, 600, 32);
   test_hl_primary_surface();
   test_glerror();
+  test_startup_console_cost();
   test_quake3();
   test_demoshield_screen_dc();
   test_production_gdi();
@@ -9116,5 +9209,6 @@ int main(void) {
   makecontext(&low, run, 0);
   swapcontext(&current_context, &low);
   munmap(stack, 4 * 1024 * 1024);
+  if(fslife_client_finish)fslife_client_finish();
   return 0;
 }

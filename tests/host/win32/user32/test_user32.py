@@ -53,7 +53,7 @@ def build_fixture(out, gl=False, extra_sources=(), extra_includes=(), extra_libr
     sources=sorted((ROOT/'sdk/win32/user32').glob('*.c'))+user32.RICH_SOURCES+[
         ROOT/'apps/libdeskui/metafile.c',ROOT/'apps/libdeskui/clipboard.c',ROOT/'apps/libdeskui/clipfile.c',
         ROOT/'apps/wordpad/rich.c',ROOT/'apps/wordpad/rtf.c',ROOT/'apps/libdeskui/v3.c',ROOT/'apps/libdeskui/iconx.c',ROOT/'apps/libdeskui/clipstore.c',ROOT/'apps/desktop/protocol.c',ROOT/'apps/desktop/keymap.c',
-        ROOT/'sdk/win32/services/bytes.c',HERE/'user32_test.c',
+        ROOT/'sdk/win32/services/bytes.c',HERE/'user32_test.c',ROOT/'tests/host/fullscreen_model_client.c',
         *[ROOT/'apps/w32srv'/n for n in ('registry.c','storage.c','directory.c','defaults.c','protocol.c','posix_io.c','progman.c','restart.c','shell_fs.c')]]
     rich_compiled=set()
     sources += list(extra_sources)
@@ -91,7 +91,7 @@ def build_fixture(out, gl=False, extra_sources=(), extra_includes=(), extra_libr
     subprocess.run([*flags,'-no-pie','-Wl,--gc-sections',*map(str,objects),
         str(ROOT/'src/kernel/fs/path.c'),str(ROOT/'tests/host/proc/signal_legacy.c'),
         str(ROOT/'tests/host/proc/desktop_legacy.c'),*([str(gl_library),'-lm'] if gl else []),
-        *map(str,extra_libraries),'-pthread','-o',str(binary)],check=True)
+        *map(str,extra_libraries),'-pthread','-ldl','-o',str(binary)],check=True)
     return binary
 
 def run_fixture(out,binary):
@@ -145,6 +145,7 @@ class User32Tests(unittest.TestCase):
         out=ROOT/'build/host/win32/user32-gl'
         code,output=run_fixture(out,build_fixture(out,gl=True))
         self.assertEqual(code,0,output)
+        self.assertIn('PASS fx-fslife GL startup:',output)
         self.assertIn('PASS fx-glerror USER:',output)
         self.assertIn('TRACE fx-q3hang production GL',output)
         self.assertIn('TRACE fx-q3lease GL:',output)
@@ -163,6 +164,7 @@ class User32Tests(unittest.TestCase):
         out=ROOT/'build/host/win32/user32'
         code,output=run_fixture(out,build_fixture(out))
         self.assertEqual(code,0,output)
+        self.assertIn('PASS fx-fslife GL startup:',output)
         self.assertIn('PASS fx-glerror USER:',output)
         self.assertIn('TRACE fx-os-metaview Win32 WMF/EMF publish, native expected pixels, WordPad adapter/RTF and CLP byte retention',output)
         self.assertIn('PASS fx-bc Win32 clipboard CP932, delayed CF_LOCALE, exact OEM bytes, cached handle and owner release',output)
@@ -358,6 +360,8 @@ class User32Tests(unittest.TestCase):
             '-I'+str(ROOT/'sdk/win32/include'),'-I'+str(ROOT/'src/kernel/include'),
             '-c',str(source),'-o',str(out/'layout.obj')],check=True)
 
+    @unittest.skipIf(os.environ.get('CIUKI_SKIP_I386')=='1',
+                     'PE store includes the i386 OpenWatcom tool; lead reruns outside sandbox')
     def test_real_pe_census_and_unicode_exports(self):
         from scripts.win32 import builtins,census,stubs
         out=ROOT/'build/host/win32/user32/store'

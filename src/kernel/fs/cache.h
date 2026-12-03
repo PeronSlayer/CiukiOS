@@ -41,6 +41,7 @@ struct cache_stream {
     struct block_cache *cache;
     struct blkdev *dev;
     uint64_t last_offset, lba, useful, wasted, last_useful;
+    uint64_t planned_end; /* file offset examined by the last read-ahead plan; advice only */
     uint32_t sequential, window_bytes, generation, media_generation;
     uint32_t pending, outstanding, resident;
 };

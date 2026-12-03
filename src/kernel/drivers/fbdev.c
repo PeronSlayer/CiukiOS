@@ -1060,6 +1060,21 @@ int fbdev_present(const struct fb_surface *src, const struct fb_rect *dst)
     return rc;
 }
 
+int fbdev_present_black(void)
+{
+    if (!initialized || !device.present) return -ENODEV;
+    if (changing) return -EBUSY;
+    kmutex_lock(&presenter);
+    struct fb_rect screen={0,0,(int32_t)device.width,(int32_t)device.height};
+    int e=live() ? fbdev_fill_to(&device,&screen,0) : -ENODEV;
+    /* A successful accelerated fill can still be queued. Complete it
+     * before returning authority to the next owner. The CPU path drains
+     * its stores in present_end, as for every other software frame. */
+    if (!e && acceleration) e=acceleration->sync(acceleration->ctx);
+    presenter_unlock();
+    return e;
+}
+
 int fbdev_fill(const struct fb_rect *rect, uint32_t colour)
 {
     if (!initialized || !device.present)

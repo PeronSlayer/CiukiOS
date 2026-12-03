@@ -216,6 +216,59 @@ class PresenterTests(unittest.TestCase):
         result=subprocess.run([program],capture_output=True,text=True,env=env)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         print(result.stdout,end='')
+    def test_fullscreen_lifecycle_families(self):
+        import re
+        import resource
+        from tests.host.fullscreen_models import MODELS,build_model
+        from tests.host.win32.user32.test_user32 import build_fixture as build_user
+        from tests.host.desktop.test_v3 import build_fixture as build_desktop
+        source=(ROOT/'src/kernel/drivers/video/registry.c').read_text()
+        order=source.split('static const struct',1)[1].split('};',1)[0]
+        families=re.findall(r'\{"([a-z0-9]+)"\}',order)+['vesa']
+        self.assertEqual(set(families),set(MODELS))
+        # Each library contains the normal family's actual model and driver
+        # objects, with only its privileged transport supplied by the fixture.
+        program,env=self.build('tests/host/fullscreen_lifecycle_test.c',[
+            '-fsanitize=address,undefined',str(ROOT/'src/kernel/core/display_present.c'),'-ldl'])
+        env['ASAN_OPTIONS']=os.environ.get('ASAN_OPTIONS','')
+        out=ROOT/'build/host/presenter/fslife';out.mkdir(parents=True,exist_ok=True)
+        (ROOT/'build/host/win32/user32').mkdir(parents=True,exist_ok=True)
+        user=build_user(out/'user',gl=True)
+        desktop=build_desktop(out/'desktop',env)
+        def no_core(): resource.setrlimit(resource.RLIMIT_CORE,(0,0))
+        for family in families:
+            with self.subTest(family=family):
+                library=build_model(family,out/'models')
+                run_env=dict(env,CIUKI_FSLIFE_MODEL=str(library),CIUKI_FSLIFE_FAMILY=family)
+                for name,binary,args,markers in (
+                    ('kernel',program,[family,str(library)],('PASS fx-fslife actual family='+family,)),
+                    ('user',user,[],('PASS fx-fslife GL dialog:', 'PASS fx-fslife DirectDraw installer model:',
+                        'PASS fx-alttab DirectDraw (StarCraft, Worms):','PASS fx-alttab GL (Quake III)',
+                        'PASS fx-fslife actual client family='+family)),
+                    ('desktop',desktop,['--fslife-only'],('PASS fx-fslife desktop:',
+                        'PASS fx-fslife actual client family='+family)),
+                ):
+                    current=dict(run_env)
+                    if name=='user':current['ASAN_OPTIONS']+=':detect_stack_use_after_return=0'
+                    result=subprocess.run([str(binary),*args],capture_output=True,text=True,env=current,timeout=120)
+                    (out/(family+'-'+name+'.log')).write_text(result.stdout+result.stderr)
+                    self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+                    for marker in markers:self.assertIn(marker,result.stdout)
+                # Rejected names cannot acquire an invented model.
+                wrong=subprocess.run([program,'unregistered',str(library)],capture_output=True,text=True,env=env,
+                    preexec_fn=no_core,timeout=30)
+                self.assertNotEqual(wrong.returncode,0)
+                corrupt=subprocess.run([program,family,str(library)],capture_output=True,text=True,
+                    env=dict(env,CIUKI_FSLIFE_CORRUPT_FRAME='1'),preexec_fn=no_core,timeout=120)
+                self.assertNotEqual(corrupt.returncode,0)
+                self.assertIn('have==expected',corrupt.stdout+corrupt.stderr)
+                print(f'PASS fx-fslife actual family={family}: common kernel + USER/DD/WGL + desktop, shared model VRAM/callbacks',flush=True)
+
+    def test_fullscreen_console_startup(self):
+        from tests.host.test_fullscreen_startup import FullscreenStartupTests
+        FullscreenStartupTests.setUpClass()
+        FullscreenStartupTests('test_bounded_console_startup_and_injected_regression').test_bounded_console_startup_and_injected_regression()
+
     def test_copy_frames(self):
         # fx-swpresent: production frame() through production fbdev/swdib;
         # pixels against cvp_surface_blit, damage, per-frame lock/read bounds.

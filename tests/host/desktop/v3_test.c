@@ -1,3 +1,4 @@
+#include "../fullscreen_model_client.h"
 /* SPDX-License-Identifier: MIT
  * Production protocol/server with fake kernel surfaces. No guest evidence. */
 #include "fake.h"
@@ -13,6 +14,8 @@
 #include <string.h>
 #include <ciuki/w32_diagnostics.h>
 static struct desktop d;
+void fslife_desktop_frame(void)
+{ if(fslife_client_frame && d.pixels)fslife_client_frame(d.pixels,d.width,d.height,d.width*4,32); }
 static int test_present_pause(struct desktop *p, int pause)
 { assert(p==&d && p->v3_lease_state==1 && pause<=1); return 0; }
 static uint32_t token;
@@ -1031,7 +1034,7 @@ static void restored_first_frame(struct desktop *p,const struct desk_client *c,u
 }
 #endif
 static int lease(struct desktop *p,uint32_t pid,int acquire,uint32_t w,uint32_t h,uint32_t bpp,uint32_t gen)
-{ assert(p==&d && (pid==42 || pid==84) && w==320 && h==200 && bpp==8 && gen); if (!acquire) revoke_calls++; if (lease_error) return lease_error; if (acquire) {leases++;p->v3_lease_tuple=(struct desk_lease_tuple){.token=leases,.generation=gen,.mode=0x112,.scale=2,
+{ assert(p==&d && (pid==42 || pid==84) && w==320 && h==200 && bpp==8 && gen); if (!acquire) revoke_calls++; if (lease_error) return lease_error; if(fslife_client_mode)fslife_client_mode(acquire); if (acquire) {leases++;p->v3_lease_tuple=(struct desk_lease_tuple){.token=leases,.generation=gen,.mode=0x112,.scale=2,
     .surface={320,200,320,64000,CIUKI_PRESENT_INDEX8},.native_width=640,.native_height=400,.native_bpp=32};} else revokes++; return 0; }
 static int restart(struct desktop *p,uint32_t pid,uint32_t flags)
 { assert(p==&d && pid==42 && flags==2); restart_count++; return 0; }
@@ -3930,11 +3933,14 @@ static void glerror_retained_renderer(void)
             d.v3_lease_tuple.token,token,revokes,mode_returns);
     assert(!d.v3_lease_composed && d.v3_lease_tuple.token==token && revokes==mode_returns);
     for (unsigned state=1;state<=2;state++) {
+        unsigned presents_before=fake_presents;
         place_state(root,game,state); desk_v3_present_update(&d);
-        assert(d.v3_lease_composed && d.v3_lease_tuple.token==token);
+        assert(!d.v3_lease_composed && d.v3_lease_tuple.token==token);
+        assert(!desk_redraw(&d) && fake_presents==presents_before);
         place_state(root,game,0); desk_focus(&d,game); desk_v3_present_update(&d);
         assert(!d.v3_lease_composed);
     }
+    puts("PASS fx-fslife hidden exclusive drawable: no desktop composition, same token and mode until real app GDI or revoke");
     place_state(root,console,0); desk_focus(&d,console); flush();
     content=desk_content(&d.clients[console]);
     struct ciuki_input_event click={.type=CIUKI_INPUT_BUTTON,.code=CIUKI_BUTTON_LEFT,.value=1};
@@ -6057,12 +6063,36 @@ static void w32resize_desktop(void)
     assert(!rz_fail);
     puts("PASS fx-w32resize desktop: BEGIN/END around the loop, one CONFIGURE in flight paced by the ACK, lagging RESIZE accepted and padded, stalled CONFIGUREs coalesced, outline size with END first, inverted outline, caption move loop");
 }
+static void fslife_console_startup(void)
+{
+    setup();int root=peer(10,42);
+    int console=create_state(root,20,1,1,DESK_V3_OVERLAPPED,0,2);
+    assert(!desk_redraw(&d));uint64_t hidden=d.stats.frames;unsigned hidden_presents=fake_presents;
+    for(unsigned i=0;i<64;i++){flush();assert(!desk_redraw(&d));}
+    assert(d.stats.frames==hidden && fake_presents==hidden_presents);
+    place_state(root,console,0);desk_focus(&d,console);flush();
+    assert(!desk_redraw(&d));uint64_t shown=d.stats.frames;unsigned shown_presents=fake_presents;
+    for(unsigned i=0;i<64;i++){flush();assert(!desk_redraw(&d));}
+    assert(d.stats.frames==shown && fake_presents==shown_presents && shown==hidden+1 && shown_presents-hidden_presents<=8);
+    printf("PASS fx-fslife console composition bounded: hidden_idle=64 shown_idle=64 idle_frames=0 show_frames=%u bound=1\n",(unsigned)(shown-hidden));
+    cleanup();
+}
+
 int main(int argc,char **argv)
 {
     zero_token_requests();
     gaps_access();
     t23logs_access_listeners();
     setvbuf(stdout,NULL,_IONBF,0);
+    if(argc==2 && !strcmp(argv[1],"--console-startup")){fslife_console_startup();return 0;}
+    if(argc==2 && !strcmp(argv[1],"--fslife-only")) {
+        if(fslife_client_mode)fslife_client_mode(0);
+        input_and_lease(); hl_application_lease(); q3tab_hidden_console();
+        glerror_hidden_and_replaced(); alt_tab_leaves_lease_holder(); alttab_minimises_full_screen();
+        if(fslife_client_finish)fslife_client_finish();
+        puts("PASS fx-fslife desktop: exclusive redraw suppression, retained application dialogs, hidden console, Alt-Tab/regrant and quit");
+        return 0;
+    }
     if(argc==2 && !strcmp(argv[1],"--stfiles-only")){stfiles_first_paints();return 0;}
     lease_event_native8();
     if(argc==2 && !strcmp(argv[1],"--hlmode-only")){input_and_lease();return 0;}

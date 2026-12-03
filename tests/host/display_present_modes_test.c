@@ -28,6 +28,51 @@ void ua_unpin(struct uaddr *u,struct ua_pin *pin) { (void)u;(void)pin; }
 int ua_read(const struct uaddr *u,void *out,uint32_t base,uint32_t n)
 { (void)u;(void)out;(void)base;(void)n;return -EFAULT; }
 
+static bool frame_black(void);
+/* Preserve scanout bytes, even when KMS reuses mapping and generation. */
+static unsigned lifecycle_kms_sets;
+static int lifecycle_kms_set(uint16_t id,uint32_t rate)
+{
+    assert(!rate && suspended && switching);
+    const struct ciuki_boot_display_mode *m=listed(id); assert(m);
+    int e=fbdev_kms_begin(); assert(!e);
+    struct fb_device next=*fbdev_get();
+    next.mode_id=id; next.width=m->width; next.height=m->height;
+    next.bpp=m->bpp; next.pitch=m->pitch; next.size=m->pitch*m->height;
+    next.red_size=next.blue_size=m->bpp==16 ? 5 : 8;
+    next.green_size=m->bpp==16 ? 6 : 8;
+    next.red_pos=m->bpp==16 ? 11 : 16;
+    next.green_pos=m->bpp==16 ? 5 : 8; next.blue_pos=0;
+    next.rsvd_size=m->bpp==16 ? 0 : 8; next.rsvd_pos=m->bpp==16 ? 0 : 24;
+    e=fbdev_kms_publish(&next); fbdev_kms_end(!e,false);
+    lifecycle_kms_sets++;
+    return e;
+}
+static int lifecycle_kms_refresh(struct ciuki_display_refresh *out)
+{ out->current_millihz=60000;return 0; }
+static const struct display_kms_provider lifecycle_kms={.set=lifecycle_kms_set,.refresh=lifecycle_kms_refresh};
+static void reused_handoffs(void)
+{
+    for (unsigned kms=0;kms<2;kms++) {
+        lifecycle_kms_sets=0;
+        fixture(); desktop.state=other.state=PROC_LIVE; other.personality=PROC_WIN32;
+        if (kms) kms_provider=&lifecycle_kms;
+        else mode_bind_error=-EBUSY;
+        memset(device.mapped,0x5a,device.size);
+        uint32_t gen=device.generation;
+        struct proc_thread t={.process=&desktop};
+        struct ciuki_w32_display_args a={.action=W32_DISPLAY_GRANT,.pid=other.pid,.mode=0x118,
+            .surface={1024,768,4096,1024*768*4,CIUKI_PRESENT_XRGB8888}};
+        assert(!w32_display_call(&t,&a) && !a.error && a.result);
+        assert(display_present_active() && suspended && device.generation==gen && frame_black());
+        a.action=W32_DISPLAY_REVOKE;
+        assert(!w32_display_call(&t,&a) && !a.error && a.result && !suspended);
+        assert(frame_black() && !switches);
+        assert(lifecycle_kms_sets==(kms ? 2u : 0u));
+        kms_provider=0;
+    }
+    puts("PASS fx-fslife reused handoffs: KMS mapping reuse and failed same-layout bind are black on grant/return");
+}
 static void lease(uint16_t mode)
 {
     desktop.state=other.state=PROC_LIVE; other.personality=PROC_WIN32;
@@ -37,6 +82,7 @@ static void lease(uint16_t mode)
     uint32_t before=fbdev_get()->generation;
     assert(!w32_display_call(&thread,&a) && !a.error && a.result && a.token && a.generation);
     assert(display_present_active() && suspended && fbdev_get()->present);
+    assert(frame_black()); /* neutral before the client can present */
     /* fx-gamecursor: the granting desktop's cursor requests on the lease's generation only. */
     assert(display_present_cursor_admit(desktop.pid,a.generation));
     assert(!display_present_cursor_admit(other.pid,a.generation) && !display_present_cursor_admit(0,a.generation));
@@ -63,6 +109,7 @@ static void lease(uint16_t mode)
     assert(!display_present_active() && !suspended && !switches && fbdev_get()->present);
     assert(!display_present_cursor_admit(desktop.pid,a.generation));   /* fx-gamecursor: ended with the lease */
     assert(fbdev_get()->mode_id==0x118 && fbdev_get()->pitch==4112);
+    assert(frame_black()); /* native restore cannot expose the game's VRAM */
     if (mode==0x111) assert(native_ends==1 && native_completes==1 && native_recovered);
     g_ticks+=10000;display_watchdog_poll();
     assert(!switches && fbdev_get()->mode_id==0x118 && !awaiting_frame);
@@ -206,6 +253,7 @@ static void retire_during_init(void)
 }
 int DISPLAY_MODE_TEST_MAIN(void)
 {
+    reused_handoffs();
     fixture(); is_supersavage=native_supported=prepare_failure=true;
     g_boot.display.modes[1].pitch=1280;
     acceleration=&test_acceleration; accel_ports_owned=true;
@@ -241,10 +289,12 @@ int DISPLAY_MODE_TEST_MAIN(void)
     probe_frozen_clock=false;
     puts("boot pin deadline: exact-boundary completion, stalled/frozen clocks retain ownership and permit later entry PASS");
     fixture(); prepare_failure=true;
+    memset(device.mapped,0x5a,device.size);
     g_boot.display.mode_count=3;
     g_boot.display.modes[2]=g_boot.display.modes[0];g_boot.display.modes[2].id=0x112;
     lease(0x112);
     fixture(); is_supersavage=native_supported=prepare_failure=true;
+    aperture_fill=0x5a;
     g_boot.display.modes[1].pitch=1280;
     acceleration=&test_acceleration;accel_ports_owned=true;
     lease(0x111);

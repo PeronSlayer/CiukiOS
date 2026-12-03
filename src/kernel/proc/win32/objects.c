@@ -867,6 +867,7 @@ void w32_thread_objects_cleanup(struct proc_thread *t)
     t->w32 = 0;
 }
 #pragma weak w32_image_cache_process_exit
+#pragma weak w32_file_load_exit
 void w32_process_cleanup(struct process *p)
 {
     if (!p->w32)
@@ -896,6 +897,7 @@ void w32_process_cleanup(struct process *p)
             }
             w32_free(p->w32->chunks[c], 64 * sizeof(struct w32_handle_entry));
         }
+    if (w32_file_load_exit) w32_file_load_exit(p);
     if (w32_status_unmap) w32_status_unmap(p);   /* fx-q3msg */
     struct w32_process **at = &w32_processes;
     while (*at && *at != p->w32)

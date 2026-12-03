@@ -1793,6 +1793,7 @@ BOOL W32API ShowWindowAsync(HWND h, int cmd) {
   return 1;
 }
 BOOL u32_show_window(HWND h, int cmd, BOOL startup) {
+  int requested_cmd=cmd;
   struct u32_window *w = u32_window(h);
   if (!w) {
     /* fx-xprocwin: another process's window (Wine 10.0 NtUserShowWindow):
@@ -1817,6 +1818,16 @@ BOOL u32_show_window(HWND h, int cmd, BOOL startup) {
   if (!w->parent && startup)
     cmd = u32_startup_show(w, cmd);
   BOOL old = !!(w->style & WS_VISIBLE), child = !!w->parent, show = 1;
+  if (!child) {
+    /* Include the application's command, including SW_SHOWDEFAULT, so a
+     * hidden CREATE followed by an explicit show cannot be misattributed
+     * to the window manager. No per-frame or child-control traffic. */
+    extern int wsprintfA(char *,const char *,...);
+    char line[160];
+    wsprintfA(line,"[user32] show hwnd=%u requested=%d effective=%d old=%u now_ms=%u",
+              U32_PTR(h),requested_cmd,cmd,old,u32_ticks());
+    u32_debug_line(line);
+  }
   DWORD style = w->style;
   if (cmd && w->hidden_since) { /* fx-wormsplay: dialog.c u32_dialog_hidden_check */
     w->show_calls++;

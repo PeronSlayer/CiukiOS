@@ -271,6 +271,8 @@ void w32_activity_tick(struct task *task)
 }
 void w32_activity_poll(void)
 {
+    extern void w32_file_load_poll(void) __attribute__((weak));
+    if (w32_file_load_poll) w32_file_load_poll();
     for (unsigned n=0;n<W32_ACTIVITY_CAPACITY;n++) {
         uint32_t flags=irq_save();
         if (!w32_activity_count) { irq_restore(flags); break; }

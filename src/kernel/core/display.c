@@ -457,7 +457,8 @@ static const struct ciuki_boot_display_mode *listed(uint16_t id)
 static void log_mode(uint16_t mode, int result)
 {
     const struct fb_device *f = fbdev_get();
-    klog("[display] mode=%u %ux%ux%u pitch=%u result=%d", mode, f->width, f->height, f->bpp, f->pitch, result);
+    klog("[display] mode=%u %ux%ux%u pitch=%u result=%d now_ms=%llu", mode, f->width, f->height, f->bpp, f->pitch, result,
+         (unsigned long long)g_ticks);
 }
 
 static int refuse(uint16_t mode, int e) { log_mode(mode, e); return e; }
@@ -862,6 +863,11 @@ static int display_set_impl(struct process *p, uint16_t id, bool delegated)
                 .mode_id=fbdev_get()->mode_id};
             if (!display_refresh_query(&rate)) current_refresh=rate.current_millihz;
             changed();
+            /* KMS may keep the existing framebuffer and generation. Mode
+             * success alone is not a neutral handoff to the next owner. */
+            e=fbdev_present_black();
+            klog("[display] transition mode=%u path=kms neutral=black result=%d ms=%llu",
+                 id,e,(unsigned long long)g_ticks);
         }
         switching=false;
         return refuse(id,e);
@@ -887,7 +893,8 @@ static int display_set_impl(struct process *p, uint16_t id, bool delegated)
     if (returning && id!=present_previous.mode_id) return refuse(id,-EBUSY);
     if (!returning && delegated && !requested_refresh && !kms_attached && !kms_returned) {
         int binding=display_driver_mode_bind(f,&provider);
-        if (binding) return refuse(id,same_layout ? 0 : binding);
+        if (binding && !same_layout) return refuse(id,binding);
+        if (binding) provider=0; /* reuse software scanout, through the clear below */
         /* fx-ddraw8b: an 8-bpp lease goes to a provider only through its own
          * lease_prepare (separately qualified, DAC loads during the lease);
          * every other provider leaves it to the video BIOS (fx-ddraw8). */
@@ -901,8 +908,17 @@ static int display_set_impl(struct process *p, uint16_t id, bool delegated)
         }
     }
     /* An unchanged tuple can still hand firmware ownership to KMS (or
-     * return it). Only a lease without such a provider remains a no-op. */
-    if (same_layout && !provider) return refuse(id,0);
+     * return it). Without such a provider only the picture changes. */
+    if (same_layout && !provider) {
+        /* fx-fslife: ownership changes even without a mode change. The
+         * desktop's pixels must not become the exclusive client's first
+         * picture. Drain drawers/engines before clearing, just as on the
+         * mode-changing path; retain this mapping and generation. */
+        int e=fbdev_present_black();
+        klog("[display] transition mode=%u reused=1 neutral=black result=%d ms=%llu",
+             id,e,(unsigned long long)g_ticks);
+        return refuse(id,e);
+    }
     if (display_worker_start()) return refuse(id, -ENOMEM);
     /* fx-q3vise: which path set the mode, in one durable record before the
      * mode record. biosvm_video_switch (INT 10h 4F02/4F01/4F03) records
@@ -1029,6 +1045,12 @@ static int display_set_impl(struct process *p, uint16_t id, bool delegated)
             }
         }
         if (!e) {
+            /* The native provider may preserve VRAM on entry and restore.
+             * Use the same common neutral frame as apply()'s VBE path,
+             * before publishing presentation authority to either owner. */
+            if (provider) fbdev_change_clear();
+            klog("[display] transition mode=%u reused=0 neutral=black result=0 ms=%llu",
+                 id,(unsigned long long)g_ticks);
             changed();
             awaiting_frame = !delegated;
             awaiting_restored_frame = false;

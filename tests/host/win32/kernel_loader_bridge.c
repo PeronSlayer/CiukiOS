@@ -37,8 +37,10 @@ void klog(const char *fmt, ...) {
     va_end(args);
     putchar('\n');
 }
+static unsigned startup_opens,startup_reads;
+static uint64_t startup_bytes;
 static int disk_read(void *cookie, uint32_t off, void *dst, uint32_t n) {
-    FILE *f = cookie;
+    FILE *f = cookie;startup_reads++;startup_bytes+=n;
     if (fseek(f, (long)off, SEEK_SET))
         return -EIO;
     return fread(dst, 1, n, f) == n ? 0 : -EIO;
@@ -49,7 +51,7 @@ static int search_choice;
 static unsigned search_seen;
 static const char *search_paths[]={"/EXE/target.exe","/target.exe","/WINDOWS/SYSTEM/target.exe","/WINDOWS/target.exe","/TOOLS/target.exe"};
 static int disk_open(void *cwd, const char *path, struct ciuki_file *file) {
-    (void)cwd;
+    (void)cwd;startup_opens++;
     if(observing_search && strstr(path,"target.exe")) {
         CHECK(search_seen<5&&!strcmp(path,search_paths[search_seen]));
         unsigned at=search_seen++;
@@ -234,6 +236,7 @@ void w32_kernel_model_init(const char *root, uint32_t *pid, uint32_t *tid) {
 static struct process *model_launcher;
 void w32_kernel_model_finish(void) {
     sync_to_kernel();
+    printf("FILE_IO opens=%u reads=%u bytes=%llu\n",startup_opens,startup_reads,(unsigned long long)startup_bytes);
     printf("KERNEL_MODEL peak_pages=%u peak_bytes=%u cow_credits=%u loader_calls=%u vm_calls=%u "
            "protect_calls=%u word_calls=%u\n",
            peak_pages, peak_pages * PAGE_SIZE, peak_cow, operations[W32_LOADER],

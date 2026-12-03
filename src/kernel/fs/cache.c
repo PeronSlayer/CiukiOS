@@ -931,6 +931,7 @@ int cache_adaptive_enable(struct block_cache *c, uint32_t usable) {
 }
 static void stream_decay(struct cache_stream *s) {
     __atomic_add_fetch(&s->generation,1,__ATOMIC_RELEASE); s->pending=0; s->sequential=0; s->window_bytes=0;
+    s->planned_end=0;
     s->last_useful=s->useful;
 }
 static uint64_t slice_clock(void) {
@@ -1174,7 +1175,7 @@ void cache_stream_begin(struct block_cache *c, struct cache_stream *s, struct bl
     if (!s->cache) { s->cache=c; s->next=c->streams; c->streams=s; s->generation=1; }
     c->demand_active++;
     for (struct cache_stream *other=c->streams;other;other=other->next)
-        if (other!=s && (other->pending || other->outstanding || other->resident)) stream_decay(other);
+        if (other!=s && (other->pending || other->outstanding || other->resident || other->planned_end)) stream_decay(other);
     if (s->dev!=d || s->media_generation!=d->media_generation || offset!=s->last_offset || c->pressure) stream_decay(s);
     s->dev=d; s->media_generation=d->media_generation;
     fs_lock_drop(&c->lock);
@@ -1194,7 +1195,13 @@ uint32_t cache_stream_end(struct cache_stream *s, uint64_t offset, size_t done, 
     }
     unsigned limit = cache_read_limit();
     if (s->window_bytes > limit) s->window_bytes = limit;
-    uint32_t window=!s->pending && !s->outstanding && s->resident<s->window_bytes/2 ? s->window_bytes : 0;
+    /* A warm window has no speculative tags: queue() found it resident.
+     * Replanning it on every 1/2/4-byte archive read repeatedly walks FAT
+     * links and probes the same cache hashes. Refill after consuming half
+     * the examined range, just as a cold window uses its resident count.
+     * This never bypasses a demand lookup, even if those bytes were evicted. */
+    bool refill=s->planned_end<=s->last_offset || s->planned_end-s->last_offset<=s->window_bytes/2;
+    uint32_t window=refill && !s->pending && !s->outstanding && s->resident<s->window_bytes/2 ? s->window_bytes : 0;
     fs_lock_drop(&c->lock); return window;
 }
 /* fx-dosdisk: the read-ahead a stream queued and no writer pass has issued
@@ -1223,6 +1230,7 @@ void cache_stream_queue(struct cache_stream *s, uint64_t lba, uint32_t count) {
     if (!c->pressure && !s->pending && !s->outstanding && s->window_bytes &&
         s->media_generation==s->dev->media_generation && !blkdev_range(s->dev,lba,count)) {
         s->lba=lba; s->pending=count>s->window_bytes/512 ? s->window_bytes/512 : count;
+        s->planned_end=((s->last_offset+511u)&~(uint64_t)511u)+(uint64_t)s->pending*512u;
         /* fx-23: skip the writer pass when the window is already resident
          * (a cached sequential file); otherwise only the writer is woken. */
         while (s->pending && find(c,s->dev,s->lba)) { s->lba++; s->pending--; }

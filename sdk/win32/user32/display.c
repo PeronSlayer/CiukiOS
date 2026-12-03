@@ -10,8 +10,8 @@ static void display_record(const char *phase, HWND hwnd, DWORD width, DWORD heig
   extern int wsprintfA(char *, const char *, ...);
   DWORD saved=GetLastError();
   char line[240];
-  wsprintfA(line,"[user32] display phase=%s hwnd=%u size=%ux%ux%u result=%d error=%u foreground=%u",
-      phase,U32_PTR(hwnd),width,height,bpp,result,error,U32_PTR(GetForegroundWindow()));
+  wsprintfA(line,"[user32] display phase=%s hwnd=%u size=%ux%ux%u result=%d error=%u foreground=%u now_ms=%u",
+      phase,U32_PTR(hwnd),width,height,bpp,result,error,U32_PTR(GetForegroundWindow()),u32_ticks());
 #ifdef W32_HOST_MODEL
   const struct w32_services *s=w32_get_services ? w32_get_services() : 0;
   if (s && s->diagnostic) s->diagnostic(s->opaque,"info","user32.dll",line);
@@ -635,7 +635,7 @@ static HWND primary_root;
 static BOOL primary_qualifies(struct u32_window *w) {
   struct dd_lease l;
   if (!w || !w->handle || w->parent || w->destroying || !w->surface.pixels ||
-      w->surface.format != U32_SURFACE_XRGB8888 || !IsWindowVisible(w->handle) ||
+      w->pixel_format || w->surface.format != U32_SURFACE_XRGB8888 || !IsWindowVisible(w->handle) ||
       IsIconic(w->handle) || !gdi_leased || !gdi.token || !gdi.pixels || gdi.halted ||
       (gdi.bpp != 16 && gdi.bpp != 32) || !u32_gdi || u32_gdi->version < 7 || !u32_gdi->move ||
       !u32_gdi->copy ||
@@ -924,6 +924,15 @@ static void gdi_compose(RECT area, BOOL black) {
     if (!IntersectRect(&cut, &r, &area))
       continue;
     LONG count = cut.right - cut.left;
+    if (w->pixel_format) {
+      /* Its ICD owns the pixels, not the GDI allocation. Before the first
+       * renderer frame it occludes lower windows with the neutral picture;
+       * higher GDI dialogs still paint normally. Never copy its backing. */
+      if (black)
+        for (LONG y=cut.top;y<cut.bottom;y++)
+          __builtin_memset(gdi.pixels+y*gdi.pitch+cut.left*bytes,0,(size_t)count*bytes);
+      continue;
+    }
     for (LONG y = cut.top; y < cut.bottom; y++) {
       const uint8_t *src = (const uint8_t *)w->surface.pixels + (y - o.y) * w->surface.pitch + (cut.left - o.x) * 4;
       uint8_t *dst = gdi.pixels + y * gdi.pitch + cut.left * bytes;
@@ -1025,6 +1034,29 @@ static void gdi_presented(void) {
   gdi.failures = 0;
   gdi.retry = 0;
 }
+/* A selected GL pixel format is already a rendering target before its ICD
+ * has produced a frame. Do not substitute the unrendered GDI backing store
+ * after a timer expires. GDI dialogs above that target may still paint.
+ * This is only consulted before the first app frame, never per game frame. */
+static BOOL gdi_gl_front(void) {
+  for (UINT i=0;i<u32_window_end;i++) {
+    struct u32_window *w=&u32_windows[i];
+    RECT r;
+    if (!w->handle || w->parent || w->destroying || !w->pixel_format ||
+        !IsWindowVisible(w->handle) || IsIconic(w->handle) || !client_screen(w,&r) ||
+        r.left || r.top || r.right!=(LONG)gdi.width || r.bottom!=(LONG)gdi.height)
+      continue;
+    BOOL covered=0;
+    for (UINT j=0;j<u32_window_end;j++) {
+      struct u32_window *q=&u32_windows[j]; RECT a,cut;
+      if (q!=w && q->handle && !q->parent && !q->destroying && q->z>w->z &&
+          IsWindowVisible(q->handle) && !IsIconic(q->handle) && client_screen(q,&a) &&
+          IntersectRect(&cut,&r,&a)) { covered=1; break; }
+    }
+    if (!covered) return 1;
+  }
+  return 0;
+}
 void u32_display_gdi_present(void) {
   struct dd_lease l;
   if (gdi.busy)
@@ -1060,21 +1092,23 @@ void u32_display_gdi_present(void) {
     gdi.failures = 0;
     gdi.retry = gdi.halted = gdi.reported = 0;
     gdi.full = 1; /* updates recorded since the grant are kept (GDI_DAMAGE runs first) */
-    /* A mode change repaints the whole screen with the windows' contents
-     * (Windows 98 redraws every window after it); the window surfaces
-     * already hold them, so the composition needs no new paint. */
-    gdi.damaged = 1;
+    /* A CDS preflight has no rendered contents yet. Its offscreen carrier
+     * and a new window's backing allocation are not GDI paints. Real GDI
+     * damage is recorded by the normal DC/paint flush, including launchers
+     * that use CDS with GDI. DirectDraw's GDI primary keeps its restore. */
+    if (!cds_mode.active && !cds_mode.changing) gdi.damaged = 1;
   }
   if (gdi.halted) {
     primary_leave();
     gdi_drop();
     return;
   }
+  BOOL app = __atomic_load_n(&app_token, __ATOMIC_SEQ_CST) == l.token &&
+             __atomic_load_n(&app_generation, __ATOMIC_SEQ_CST) == l.generation;
+  if (gdi.full && !app && gdi_gl_front()) { primary_leave(); return; }
   primary_update();
   if (gdi.retry && (int32_t)(u32_ticks() - gdi.retry_at) < 0)
     return; /* nothing is composed before the retry is due */
-  BOOL app = __atomic_load_n(&app_token, __ATOMIC_SEQ_CST) == l.token &&
-             __atomic_load_n(&app_generation, __ATOMIC_SEQ_CST) == l.generation;
   RECT screen = {0, 0, (LONG)gdi.width, (LONG)gdi.height};
   if (gdi.full && !app) {
     /* A program that presents its own frames within the grace period
@@ -1152,12 +1186,14 @@ void u32_display_gdi_present(void) {
 DWORD u32_display_gdi_due(void) {
   if (!gdi_leased || !gdi.token || gdi.halted || gdi.busy)
     return 0xffffffffu;
+  BOOL app = __atomic_load_n(&app_token, __ATOMIC_SEQ_CST) == gdi.token &&
+             __atomic_load_n(&app_generation, __ATOMIC_SEQ_CST) == gdi.generation;
+  if (gdi.full && !app && gdi_gl_front())
+    return 0xffffffffu; /* includes a GDI retry owed before GL selected its format */
   DWORD now = u32_ticks(), at;
   if (gdi.retry && (gdi.n || gdi.full))
     at = gdi.retry_at;
-  else if (gdi.full && gdi.damaged &&
-           !(__atomic_load_n(&app_token, __ATOMIC_SEQ_CST) == gdi.token &&
-             __atomic_load_n(&app_generation, __ATOMIC_SEQ_CST) == gdi.generation))
+  else if (gdi.full && gdi.damaged && !app)
     at = gdi.granted + GDI_GRACE_MS;
   else
     return 0xffffffffu;

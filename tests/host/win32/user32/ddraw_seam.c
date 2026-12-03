@@ -363,6 +363,42 @@ void host_ddraw_alttab(uintptr_t hwnd, const struct seam_hooks *h, int keep) {
   CHECK(!RELEASE(d));
   w32_ddraw_process_exit();
 }
+/* A DirectDraw installer model: page changes reuse one cooperative mode,
+ * with loss/restore at Alt-Tab. Authored stimuli, no private installer code. */
+void host_ddraw_installer(uintptr_t hwnd,const struct seam_hooks *h,DWORD (*address)(void)) {
+  DD *d=0,*back=0;
+  CHECK(!DirectDrawCreateEx(0,(void **)&d,&dd_iids[3],0));
+  CHECK(!COOP(d,hwnd,DDSCL_EXCLUSIVE|DDSCL_FULLSCREEN));
+  CHECK(!SETMODE(d,640,480,16));
+  DD *p=primary(d,1); DWORD caps=DDSCAPS_BACKBUFFER;
+  CHECK(!ATTACHED(p,&caps,&back));
+  DWORD held=h->lease_token(),token=0,generation=0,refused=0;
+  for (unsigned page=0;page<8;page++) {
+    if (page==4) {
+      h->alttab_leave(0);
+      CHECK(LOST(p)==DDERR_SURFACELOST && LOST(back)==DDERR_SURFACELOST);
+      CHECK(RESTORE(p)==DDERR_NOEXCLUSIVEMODE);
+      h->alttab_back(0); CHECK(!RESTORE(p));
+      CHECK(h->lease_token()!=held); held=h->lease_token();
+    }
+    CHECK(h->lease_token()==held); /* page changes do not request a mode */
+    DWORD before=h->frames(&token,&generation,&refused);
+    uint16_t colour=(uint16_t)(0x1821+page*0x103);
+    paint(back,colour,2); CHECK(!FLIP(p,0,DDFLIP_WAIT));
+    CHECK(h->frames(&token,&generation,&refused)==before+1 && token==held && !refused);
+    const uint16_t *pixels=(const uint16_t *)(uintptr_t)address(); CHECK(pixels);
+    for (unsigned i=0;i<640*480;i++) CHECK(pixels[i]==colour);
+  }
+  RELEASE(back); RELEASE(p);
+  CHECK(!METHOD(d,19,DDRESULT (*)(DD *))(d));
+  struct dd_lease ended={0};
+  dd_backend->poll(hwnd,&ended);
+  struct dd_device *device=d->owner;
+  CHECK(!ended.active && !device->mode_set);
+  CHECK(!RELEASE(d));
+  w32_ddraw_process_exit();
+  puts("PASS fx-fslife DirectDraw installer model: eight complete page frames, retained token/mode, Alt-Tab lost/restore, one quit restore");
+}
 /* fx-alttab round 2: Worms Armageddon's shape with fx-wormsplay's window
  * sizing. The cooperative window is a WS_POPUP of the 1024x768 desktop;
  * SetDisplayMode(640, 480, 8) leaves it 0,0-640,480 (Wine 10.0 ddraw.c

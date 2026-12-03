@@ -296,6 +296,9 @@ int fbdev_capture(uint32_t generation, uint32_t *pixels, uint32_t capacity);
 /* fx-ota ssh: a band of native rows (ciuki-screenshot captures in bands). */
 int fbdev_capture_rows(uint32_t generation, unsigned first, unsigned rows, void *pixels, uint32_t capacity);
 int fbdev_fill(const struct fb_rect *rect, uint32_t colour);
+/* Exclusive ownership handoff in an unchanged mode: complete a black fill
+ * through the common presenter, without changing its mapping/generation. */
+int fbdev_present_black(void);
 struct ciuki_accel_request;
 int fbdev_accel_request(const struct ciuki_accel_request *);
 /* fx-deskaccel round 3: show row 0 again after CIUKI_ACCEL_FLIP (grant close). */

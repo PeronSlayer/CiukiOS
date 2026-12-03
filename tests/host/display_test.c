@@ -178,9 +178,10 @@ static const struct display_mode_provider *provider_override;
 const struct display_mode_provider *display_driver_modes(const struct fb_device *fb)
 { (void)fb; return provider_override ? provider_override : is_supersavage ? indexed_fixture ? &indexed_modes : ddx_fixture?&ddx_modes:&fixture_modes : NULL; }
 static const struct display_driver *fixture_bound_driver;
+static int mode_bind_error;
 const struct display_driver *display_driver_bound(void) { return fixture_bound_driver; }
 int display_driver_mode_bind(const struct fb_device *fb,const struct display_mode_provider **out)
-{ *out=display_driver_modes(fb); return 0; }
+{ *out=display_driver_modes(fb); return mode_bind_error; }
 static void wr16(uint8_t *p, uint16_t v) { p[0] = v; p[1] = v >> 8; }
 static void wr32(uint8_t *p, uint32_t v) { for (unsigned i = 0; i < 4; i++) p[i] = v >> (8 * i); }
 static void mode_info(uint16_t id, uint8_t m[256])
@@ -607,6 +608,7 @@ static void fixture(void)
     render_console_provider=NULL;
     provider_override=NULL;cache_alias_hook=NULL;
     fixture_bound_driver = NULL;
+    mode_bind_error=0;
     kms=0; kms_fullscreen=false;
     power_kms=false;
     kms_changing=kms_locked=kms_drawing=kms_view=kms_blocked=kms_firmware=false;

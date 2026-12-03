@@ -11,6 +11,7 @@
 static unsigned slow,activity,suppressed;
 static char last[512];
 static bool irq_off;
+static unsigned load_polls;
 #define CHECK(x) do { if (!(x)) { fprintf(stderr,"syscall latency line %u: %s\n",__LINE__,#x); exit(1); } } while (0)
 void klog(const char *fmt,...) {
     CHECK(!irq_off);
@@ -26,9 +27,12 @@ static void irq_restore(uint32_t flags) { (void)flags; CHECK(irq_off); irq_off=f
 /* fx-q3ping: the peer process an IPC call waited on, named in the record. */
 static struct process registry_process={.pid=33,.name="registry"};
 struct process *proc_find(uint32_t pid) { return pid==33 ? &registry_process : NULL; }
+void w32_file_load_poll(void) __attribute__((weak));
+void w32_file_load_poll(void) { CHECK(!irq_off); load_polls++; }
 #include "syscall_latency_policy.inc"
 #include "activity_poll.inc"
 int main(void) {
+    w32_activity_poll(); CHECK(load_polls==1); /* idle processes need snapshots too */
     struct task task={.id=56,.win32=true,.w32_activity_pid=12,.w32_activity_tid=23};
     struct process process={.pid=12,.state=PROC_LIVE};
     struct proc_thread thread={.tid=23,.process=&process,.task=&task};
@@ -49,6 +53,7 @@ int main(void) {
     task.user_ticks=800;task.kernel_ticks=10;
     w32_latency_record(&task,&thread,900,1000,251,W32_COUNTER,0);
     g_ticks=1000; w32_activity_tick(&task); w32_activity_poll();
+    CHECK(load_polls==2);
     CHECK(activity==1 && strstr(last,"user_ms=800 kernel_ms=10 blocked_ms=251"));
     for (unsigned i=0;i<10;i++) w32_latency_record(&task,&thread,1000,1300,251,W32_SERVICE,0);
     CHECK(slow==8 && task.w32_slow_suppressed==3 && task.w32_slow_max==300);
