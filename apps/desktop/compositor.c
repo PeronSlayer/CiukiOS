@@ -2351,6 +2351,7 @@ static uint64_t frame_damage_px(const struct desktop *d)
 }
 static void region_load(struct desktop *,pixman_region32_t *,const struct desk_damage *);
 static void damage_cut(struct desktop *d, struct desk_damage *damage, struct desk_box cut);
+static void completion_abandon(struct desktop *d, struct desk_box box);   /* fx-animhw2 round 6 */
 /* ---- fx-animfluid round 2: the window's image carried along the path ----
  * (owner 2026-11-21: "quando chiudo la finestra non si smaterializza seguendo
  * l'animazione"; lead decision of 12:10: the image scaled along the path, the
@@ -6585,6 +6586,7 @@ void desk_hold_drop(struct desktop *d)
     h->gpu_cover=(struct desk_box){0,0,0,0}; h->gpu_shown.count=h->gpu_changed.count=0; h->gpu_armed=0;   /* fx-anim3d round 2 */
     h->cpu_cover=0; h->prefill=0; h->preparing=0;   /* fx-animsmooth */
     h->upload.count=0; h->stage_deadline_ns=0;
+    h->finishing=h->completing=0; h->late.count=0;   /* fx-animhw2 round 6 */
     adopted_client=-1;   /* fx-anim3d round 3 */
     if (ring_early_valid) { pixman_region32_fini(&ring_early); ring_early_valid=0; }
     if (hold_owner==d) hold_owner=NULL;
@@ -6729,12 +6731,14 @@ void desk_hold_commit(struct desktop *d)
     if (!h->active) return;
     /* Cancellation can arrive before completion's first redraw too. Keep
      * its pending scene under the same central budget, not whole damage. */
-    if (d->time_ns && (h->finishing || (!d->animation.active && !h->preparing && (h->todo.count || h->upload.count)))) return;
+    if (d->time_ns && (h->completing || (!d->animation.active && !h->preparing && (h->todo.count || h->upload.count)))) {
+        h->completing=1;   /* the dispatch in hold_frame keeps it, whatever motion starts now */
+        return;
+    }
     struct desk_box b=h->box;
     if (h->at_end && d->animation.client>=0 && d->animation.client<DESK_CLIENTS) d->clients[d->animation.client].zoom_end_ns=d->now_ns;
     h->commits++;
-    desk_hold_drop(d);
-    desk_damage_add(&d->damage,b,d->width,d->height);
+    completion_abandon(d,b);
 }
 int desk_hold_begin(struct desktop *d, struct desk_box box, int at_end)
 {
@@ -7519,7 +7523,7 @@ static int hold_extend(struct desktop *d)
     if (!under || !next) {
         free(under); anim_buffer_put(next,next_bytes);
         /* No memory: the change goes on the screen now, in one frame. */
-        struct desk_box old=h->box; desk_hold_drop(d); desk_damage_add(&d->damage,old,d->width,d->height);
+        struct desk_box old=h->box; completion_abandon(d,old);
         return 1;
     }
     hold_capture(d,under,box);
@@ -7618,9 +7622,14 @@ static int hold_proves(struct desktop *d, struct desk_box cont[2])
  * of the budget, what the sprite will uncover at the next refresh, then the rest
  * top first. No frame is longer than a refresh by the staging; a slow machine
  * stretches the motion instead. */
+/* fx-animhw2 round 6: completion's guaranteed unit. Its first band is
+ * staged whatever the clock says (the caller's region is the unit, so the
+ * band is no larger); the deadline bounds only what follows. */
+static int stage_unit_due;
 static uint64_t stage_region(struct desktop *d, pixman_region32_t *want, uint64_t budget)
 {
     struct desk_hold *h=&d->animation.hold;
+    int unit_due=stage_unit_due; stage_unit_due=0;
     if (!h->active || !h->next || !h->todo.count || !budget) return 0;
     pixman_region32_t due; region_load(d,&due,&h->todo);
     pixman_region32_intersect(&due,&due,want);
@@ -7636,7 +7645,8 @@ static uint64_t stage_region(struct desktop *d, pixman_region32_t *want, uint64_
     for (int k=0;k<n && budget;k++) {
         struct desk_box b=box_region(r[k]);
         while (b.h>0 && budget) {
-            if (bounded && h->stage_deadline_ns && time_now(d)>=h->stage_deadline_ns) { budget=0; break; }
+            if (bounded && !unit_due && h->stage_deadline_ns && time_now(d)>=h->stage_deadline_ns) { budget=0; break; }
+            unit_due=0;
             struct desk_box part=b;
             if (bounded && part.h>DESK_HOLD_BAND_ROWS) part.h=DESK_HOLD_BAND_ROWS;
             uint64_t area=(uint64_t)part.w*(uint64_t)part.h;
@@ -7849,14 +7859,96 @@ static void motion_end_now(struct desktop *d)
     desk_sprite_damage_clear(d);
     d->animation.active=0; d->animation.count=0; d->animation.stats.closing=1;
 }
-/* A repaint arriving near the end of a motion must not turn its commit
- * into an unbounded whole-window composition. Keep staging offscreen in
- * refresh-sized slices, and give the final copy/present its own frame. */
+/* fx-animhw2 round 6: THE COMPLETION INVARIANT. Everything a finished or
+ * interrupted motion still owes the screen (its held scene and the repaint
+ * kept back for it) is paid here and nowhere else:
+ *
+ *  1. Progress. Every redraw with completion pending stages at least one
+ *     unit of the held scene and admits at least one unit of the repaint
+ *     outside it. A unit is DESK_COMPLETION_UNIT_PX pixels and may end
+ *     inside a row: no rounding to rows, no clock reading and no learned
+ *     rate can make it zero (completion_fit, completion_slice_ns).
+ *  2. Bound. A redraw composes no more than the refresh allows: the two
+ *     shares of DESK_HOLD_FRAME_NS (13/16 of the period) at the learned
+ *     rate. The guaranteed units cost at most DESK_HOLD_MIN_NS each at the
+ *     slowest admitted rate (DESK_HOLD_RATE_MAX_PS), inside the 3/16 the
+ *     budget leaves free. Nothing is drained whole.
+ *  3. Interruption. A drag, a focus change, an explicit finish, a new
+ *     motion or a lost hold never commits the pending scene at once. They
+ *     keep the hold completing (desk_hold_commit) or hand its box to the
+ *     same budgeted repaint (completion_abandon), and a screen copy planned
+ *     meanwhile is composed as budgeted damage (completion_absorb_copy),
+ *     because its source rows may still be owed.
+ *  4. Termination. What completion has published is never put back by
+ *     later damage (the raster prefix of hold_frozen), and a prepared
+ *     scene is committed in its frame with the unstaged rest as budgeted
+ *     damage, so sustained repaint cannot restart or postpone it.
+ *
+ * hold_finish_slice (the held scene) and completion_limit_damage (the
+ * repaint outside it) are the only two consumers, and both take their
+ * budgets from the helpers below. */
+#define DESK_COMPLETION_UNIT_PX (DESK_HOLD_MIN_NS*1000ull/DESK_HOLD_RATE_MAX_PS)
+static uint64_t completion_fit(uint64_t ns, uint64_t rate_ps)
+{
+    uint64_t fit=ns*1000ull/rate_ps;
+    return fit<DESK_COMPLETION_UNIT_PX ? DESK_COMPLETION_UNIT_PX : fit;
+}
+/* The frame time completion may still use; never less than one unit's. */
+static uint64_t completion_available_ns(struct desktop *d, uint64_t frame_begin, uint64_t *now_out)
+{
+    uint64_t now=time_now(d), elapsed=now>=frame_begin ? now-frame_begin : 0;
+    if (now_out) *now_out=now;
+    return DESK_HOLD_FRAME_NS>elapsed+DESK_HOLD_OTHER_NS ? DESK_HOLD_FRAME_NS-elapsed-DESK_HOLD_OTHER_NS : 0;
+}
+static uint64_t completion_rate_ps(struct desktop *d)
+{ return hold_rate(&d->animation.hold)+sprite_frame_rate_ps(d); }
+/* The repaint kept back after the hold has ended (or was abandoned) has
+ * no staging samples of its own. Its first refresh is sized by the rate
+ * above; from then on by what its own frames measured (composition of
+ * the admitted pixels), so a cautious default does not turn a few
+ * refreshes into a slow wipe and a wrong one corrects itself. */
+#define DESK_COMPLETION_MEASURED_PX 4096ull
+static uint64_t completion_outside_rate_ps(struct desktop *d)
+{
+    if (d->completion_px<DESK_COMPLETION_MEASURED_PX) return completion_rate_ps(d);
+    /* Composition is measured; the present (which may wait for the
+     * vertical blank or the engine) is priced at the image rate, as above. */
+    uint64_t r=d->completion_ns*1000ull/d->completion_px+sprite_frame_rate_ps(d);
+    return r<DESK_HOLD_RATE_MIN_PS ? DESK_HOLD_RATE_MIN_PS : r>DESK_HOLD_RATE_MAX_PS ? DESK_HOLD_RATE_MAX_PS : r;
+}
+/* A copy plan reads the screen. While completion owes rows there it would
+ * carry stale pixels; the move is composed as (budgeted) damage instead. */
+static void completion_absorb_copy(struct desktop *d)
+{
+    if (!d->copy_pending) return;
+    d->copy_pending=0;
+    for (unsigned k=0;k<d->move_damage.count;k++)
+        desk_damage_add(&d->damage,d->move_damage.boxes[k],d->width,d->height);
+    d->move_damage.count=0;
+}
+/* A hold given up outside its completion (another motion replaces it, its
+ * geometry is lost, the magnifier reads RAM): its box is ordinary damage,
+ * repainted under the same per-refresh budget instead of in one frame. */
+static void completion_abandon(struct desktop *d, struct desk_box box)
+{
+    desk_hold_drop(d);
+    desk_damage_add(&d->damage,box,d->width,d->height);
+    if (d->time_ns) d->completion_slicing=1;
+}
 /* Keep excess outside repaint for the next refresh. Completion receives
  * a finite share even when its learned rate makes all outside work look
- * more expensive than one frame. No damage is discarded. */
+ * more expensive than one frame. No damage is discarded, and every call
+ * admits at least one unit (a part of one row when no row fits). */
 static void completion_limit_damage(struct desktop *d, uint64_t fit, struct desk_damage *deferred)
 {
+    /* A frame that is not valid is repainted whole (mode change, lease
+     * end): that is no completion work and cannot be shown in parts. */
+    if (!d->frame_valid) return;
+    if (fit<DESK_COMPLETION_UNIT_PX) fit=DESK_COMPLETION_UNIT_PX;
+    /* Everything fits: nothing is kept back, and a planned copy is safe. */
+    if (!deferred->count && frame_damage_px(d)<=fit) return;
+    completion_absorb_copy(d);
+    unsigned admitted=0;
     struct desk_damage pending=d->damage;
     d->damage.count=0;
     struct desktop *owner=hold_owner; hold_owner=NULL;
@@ -7876,7 +7968,15 @@ static void completion_limit_damage(struct desktop *d, uint64_t fit, struct desk
             struct desk_box part=b; part.h=rows;
             desk_damage_add(&d->damage,part,d->width,d->height);
             fit-=(uint64_t)part.w*part.h; b.y+=rows; b.h-=rows;
-            next=b.y;
+            next=b.y; admitted++;
+        } else if (!admitted && fit && b.w>0 && b.h>0) {
+            /* No whole row fits (a wide box at a slow learned rate): the
+             * unit is the left part of its first row. The service cursor
+             * stays on that row, so the next refresh continues it. */
+            struct desk_box part={b.x,b.y,(int)fit,1}, right={b.x+(int)fit,b.y,b.w-(int)fit,1};
+            desk_damage_add(&d->damage,part,d->width,d->height);
+            desk_damage_add(deferred,right,d->width,d->height);
+            next=b.y; fit=0; admitted++; b.y++; b.h--;
         }
         if (b.h>0) desk_damage_add(deferred,b,d->width,d->height);
     }
@@ -7891,8 +7991,50 @@ static int hold_finish_slice(struct desktop *d, uint64_t frame_begin, struct des
      * adopted underlay has no closing revealed-region proof and the GPU
      * already published the new window over the old opening underlay.
      * This explicit interruption uses its existing prepared commit. */
-    if (h->sprite && !h->revealed) return 0;
-    d->completion_slicing=1;
+    if (h->sprite && !h->revealed) {
+        if (!h->todo.count && !h->upload.count) return 0;   /* prepared: its commit only presents */
+        /* The prepared scene is committed in this frame as before: its
+         * hold does not describe the screen (the image the 3D engine left
+         * there is in neither `under` nor the RAM frame), so it cannot
+         * stay frozen for more refreshes. Damage that reached it since
+         * (one service turn's, or the window of a refused close) is staged
+         * here only up to this frame's unit budget; the rest is committed
+         * as prepared and repainted after the commit as budgeted damage
+         * (hold.late, completion_commit). The commit never drains. */
+        uint64_t begin, room=completion_available_ns(d,frame_begin,&begin), rate=completion_rate_ps(d);
+        uint64_t left=completion_fit(room/2u,rate), done=0;
+        h->stage_deadline_ns=begin+(room/2u>DESK_HOLD_MIN_NS ? room/2u : DESK_HOLD_MIN_NS);
+        stage_unit_due=1;
+        while (left && h->todo.count) {
+            unsigned top=0;
+            for (unsigned i=1;i<h->todo.count;i++)
+                if (h->todo.boxes[i].y<h->todo.boxes[top].y) top=i;
+            struct desk_box part=h->todo.boxes[top];
+            if (left>=(uint64_t)part.w) { uint64_t rows=left/(uint64_t)part.w; if (rows<(uint64_t)part.h) part.h=(int)rows; }
+            else { part.w=(int)left; part.h=1; }
+            pixman_region32_t want; pixman_region32_init_rect(&want,part.x,part.y,(unsigned)part.w,(unsigned)part.h);
+            uint64_t staged=stage_region(d,&want,(uint64_t)part.w*part.h);
+            pixman_region32_fini(&want);
+            if (!staged) break;
+            done+=staged; left=left>staged ? left-staged : 0;
+        }
+        stage_unit_due=0;
+        uint64_t end=time_now(d), spent=end>=begin ? end-begin : 0;
+        h->frame_stage_ns+=spent; d->animation.stats.hold_ns+=spent;
+        if (done) { h->stage_ns+=spent; h->rate_px+=done; }
+        if (h->todo.count) {
+            d->completion_slicing=1;
+            for (unsigned k=0;k<h->todo.count;k++) desk_damage_add(&h->late,h->todo.boxes[k],d->width,d->height);
+            h->todo.count=0;
+        }
+        /* Rows not transferred yet are presented from RAM by the commit. */
+        if (h->upload.count) {
+            if (h->vram_slot) vram_free(&d->vram[h->vram_slot]);
+            h->vram_slot=0; h->upload.count=0; h->ring=0;
+        }
+        return 0;
+    }
+    d->completion_slicing=1; h->completing=1;
     if (!h->finishing) {
         h->finishing=1; h->finish_y=h->box.y; h->finish_x=h->box.x;
         /* Completion publishes small CPU row presents; a whole-cache drain
@@ -7903,15 +8045,14 @@ static int hold_finish_slice(struct desktop *d, uint64_t frame_begin, struct des
     struct desk_box frozen[8]; unsigned n=hold_frozen(h,h->box,frozen);
     for (unsigned k=0;k<n;k++) damage_cut(d,&d->damage,frozen[k]);
     struct desk_damage bands=h->bands; h->bands.count=0;
-    uint64_t now=time_now(d), elapsed=now>=frame_begin ? now-frame_begin : 0;
-    uint64_t available=DESK_HOLD_FRAME_NS>elapsed+DESK_HOLD_OTHER_NS ?
-        DESK_HOLD_FRAME_NS-elapsed-DESK_HOLD_OTHER_NS : 0;
+    uint64_t now, available=completion_available_ns(d,frame_begin,&now);
     /* OTHER includes clearing the bounded final image footprint. There
      * is no scaling now: charging the playback image rate again would
      * reserve that work twice and unnecessarily postpone outside repaint. */
     uint64_t slice=available/2u;
-    uint64_t rate=hold_rate(h)+sprite_frame_rate_ps(d);
-    uint64_t fit=slice*1000ull/rate;
+    uint64_t rate=completion_rate_ps(d);
+    /* Never zero: a late frame or a slow learned rate still stages a unit. */
+    uint64_t fit=completion_fit(slice,rate);
     /* A unit can be less than one row. The same cursor bounds staging,
      * publication and invalidation, so late DAMAGE cannot restart it. */
     int columns=h->box.x+h->box.w-h->finish_x;
@@ -7933,7 +8074,8 @@ static int hold_finish_slice(struct desktop *d, uint64_t frame_begin, struct des
     hold_owner=owner;
     if (part.w>0 && part.h>0) {
         pixman_region32_t want; pixman_region32_init_rect(&want,part.x,part.y,(unsigned)part.w,(unsigned)part.h);
-        h->stage_deadline_ns=now+slice;
+        h->stage_deadline_ns=now+(slice>DESK_HOLD_MIN_NS ? slice : DESK_HOLD_MIN_NS);
+        stage_unit_due=1;
         uint64_t done=stage_region(d,&want,(uint64_t)part.w*part.h);
         uint64_t end=time_now(d), spent=end>=now ? end-now : 0;
         h->frame_stage_ns+=spent; d->animation.stats.hold_ns+=spent;
@@ -7988,6 +8130,16 @@ static int hold_finish_slice(struct desktop *d, uint64_t frame_begin, struct des
     return 1;
 }
 
+/* Nothing is left to stage: the commit only presents. What a prepared
+ * scene could not stage within its frame is repainted after it, under
+ * the budget. */
+static void completion_commit(struct desktop *d, struct desk_damage *deferred)
+{
+    struct desk_hold *h=&d->animation.hold;
+    struct desk_damage late=h->late; h->late.count=0;
+    if (h->sprite) hold_commit_sprite(d); else hold_commit(d);
+    for (unsigned k=0;k<late.count;k++) desk_damage_add(deferred,late.boxes[k],d->width,d->height);
+}
 static void hold_frame(struct desktop *d, uint64_t frame_begin, struct desk_damage *deferred)
 {
     struct desk_hold *h=&d->animation.hold;
@@ -8016,21 +8168,13 @@ static void hold_frame(struct desktop *d, uint64_t frame_begin, struct desk_dama
     uint64_t released=0;   /* pixels composed with this frame anyway (a drag's release, its damage) */
     if (!h->active) return;
     if (d->copy_pending && h->at_end && d->animation.active) motion_end_now(d);
-    if (h->finishing || !d->animation.active) {
-        if (d->copy_pending) {
-            d->copy_pending=0;
-            for (unsigned k=0;k<d->move_damage.count;k++)
-                desk_damage_add(&d->damage,d->move_damage.boxes[k],d->width,d->height);
-            d->move_damage.count=0;
-        }
-        if (hold_finish_slice(d,frame_begin,deferred)) return;
-    }
-
     /* fx-animsmooth: the scene staged ahead (desk_hold_adopt_prestage) leaves
      * the window out, as its close or minimise removes it in the click's turn
      * (client.c). A window still in the scene at the hold's first frame (a
      * close refused, a host test's close that keeps the window) has its box
-     * staged again with the slices, as the scene now holds it. */
+     * staged again with the slices, as the scene now holds it. Before the
+     * completion dispatch (fx-animhw2 round 6): what it adds is staged in
+     * units too, never drained by the commit. */
     if (adopt_check && adopted_client>=0 && adopted_client<DESK_CLIENTS) {
         const struct desk_client *c=&d->clients[adopted_client];
         struct desk_box in;
@@ -8043,6 +8187,20 @@ static void hold_frame(struct desktop *d, uint64_t frame_begin, struct desk_dama
         }
     }
     adopt_check=0;
+    /* The completion invariant's single dispatch: before any interruption
+     * handling below can commit, drop or release the hold. */
+    if (h->completing || !d->animation.active) {
+        /* With nothing owed the hold ends in this frame by its commit (a
+         * present), and a drag keeps its copy as before. */
+        int owed=h->finishing || h->todo.count || h->upload.count;
+        if (owed && d->time_ns && d->frame_valid) completion_absorb_copy(d);
+        if (hold_finish_slice(d,frame_begin,deferred)) return;
+        /* A hold completion owns stays its own even when a newer motion
+         * (one without a hold) runs meanwhile: it is never taken for that
+         * motion's hold by the playback code below. */
+        if (h->completing) { completion_commit(d,deferred); return; }
+    }
+
     if (d->copy_pending && h->at_end && d->copy_client==d->animation.client && d->frame_valid && !d->acc.mag_shown) {
         /* The held window itself moved (laid out again, placed by its
          * program): it is not on the screen, so there is nothing to copy;
@@ -8128,13 +8286,12 @@ static void hold_frame(struct desktop *d, uint64_t frame_begin, struct desk_dama
         struct desk_box b=h->box;
         if (h->at_end && d->animation.client>=0 && d->animation.client<DESK_CLIENTS) d->clients[d->animation.client].zoom_end_ns=d->now_ns;
         if (h->at_end) motion_end_now(d);   /* fx-animfluid */
-        desk_hold_drop(d); h->commits++;
-        desk_damage_add(&d->damage,b,d->width,d->height);
+        completion_abandon(d,b); h->commits++;
         return;
     }
     if (!d->animation.active) {
         if (hold_finish_slice(d,frame_begin,deferred)) return;
-        if (h->sprite) hold_commit_sprite(d); else hold_commit(d);
+        completion_commit(d,deferred);
         return;
     }
     /* Geometry must be protected before any preparation return: otherwise
@@ -8903,11 +9060,11 @@ static int redraw_frame(struct desktop *d)
      * the screen: one frame in flight, as a GL compositor's swap fence. */
     (void)desk_anim3d_fence(d);
     struct desk_damage completion_deferred={0};
+    uint64_t completion_frame_px=0;   /* admitted outside repaint this frame measures */
     if (d->completion_slicing && !d->animation.hold.active) {
-        uint64_t now=time_now(d), elapsed=now>=frame_begin ? now-frame_begin : 0;
-        uint64_t left=DESK_HOLD_FRAME_NS>elapsed+DESK_HOLD_OTHER_NS ?
-            DESK_HOLD_FRAME_NS-elapsed-DESK_HOLD_OTHER_NS : 0;
-        completion_limit_damage(d,left*1000ull/(hold_rate(&d->animation.hold)+sprite_frame_rate_ps(d)),&completion_deferred);
+        uint64_t left=completion_available_ns(d,frame_begin,NULL);
+        completion_limit_damage(d,left*1000ull/completion_outside_rate_ps(d),&completion_deferred);
+        if (d->frame_valid) completion_frame_px=frame_damage_px(d);
     }
     hold_frame(d,frame_begin,&completion_deferred);   /* fx-deskopen: its slice and its commit are this frame's work */
     uint64_t begin=time_now(d);
@@ -9336,7 +9493,12 @@ static int redraw_frame(struct desktop *d)
     if (d->workload_trace) desk_trace_frame(d,1,end);
     for (unsigned k=0;k<completion_deferred.count;k++)
         desk_damage_add(&d->damage,completion_deferred.boxes[k],d->width,d->height);
-    if (!d->animation.hold.active && !completion_deferred.count && complete) d->completion_slicing=0;
+    if (completion_frame_px && complete) {
+        d->completion_ns+=d->frame_stats.composite_ns; d->completion_px+=completion_frame_px;
+    }
+    if (!d->animation.hold.active && !completion_deferred.count && complete) {
+        d->completion_slicing=0; d->completion_ns=d->completion_px=0;
+    }
     return complete ? 0 : -1;
 }
 uint64_t desk_launch_wait(const struct desktop *d, uint64_t now)

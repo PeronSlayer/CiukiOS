@@ -215,6 +215,10 @@ static void completion_slices(void)
     printf("PASS fx-animhw2 completion slices: 760x520 late first paint, frames=%u max_us=%llu, exact final scene\n",
            frames,(unsigned long long)(maximum/1000u));
 }
+/* The regressions of rounds 4-6 use state the lane's frozen parent does
+ * not have (test_animhw2.py test_completion_parent_control compiles this
+ * file against it with -DDESKOPEN_PARENT). */
+#ifndef DESKOPEN_PARENT
 /* Round 4: a completed open must survive the 600-redraw probe even
  * when unrelated repaint consumes every estimated completion budget. */
 static void completion_starvation(void)
@@ -298,6 +302,157 @@ static void completion_round6(int moving)
     printf("PASS Round 6 completion %s: frames=%u max_us=%llu progress every redraw, no drops, exact scene\n",
         moving==2 ? "finish before first redraw" : moving ? "drag/focus/finish" : "1280x1024 4us/pixel",frames,(unsigned long long)(maximum/1000u));
 }
+/* Round 6 (continued): the invariant's remaining corners, each through the
+ * production redraw. DESKOPEN_ONLY=round6-<name> runs one for the frozen
+ * parent comparison. */
+static uint64_t completion_late_ns, completion_step_ns;
+static unsigned completion_clock_calls;
+static uint64_t completion_late_clock(void)
+{
+    unsigned calls=completion_clock_calls++;
+    return completion_clock()+(calls ? completion_late_ns : 0)+calls*completion_step_ns;
+}
+static uint64_t completion_work(void)
+{ return d.frame_stats.scene_px*completion_pixel_ns+d.frame_stats.copy_bytes*2u; }
+static void completion_frame(uint64_t *maximum)
+{
+    memset(&d.frame_stats,0,sizeof(d.frame_stats)); completion_clock_calls=0;
+    d.now_ns+=DESK_FRAME_NS; d.next_frame_ns=d.now_ns; assert(frame());
+    uint64_t cost=completion_work();
+    if (cost>*maximum) *maximum=cost;
+    if (cost>=DESK_FRAME_NS) fprintf(stderr,"round6 frame work_us=%llu scene_px=%llu\n",
+        (unsigned long long)(cost/1000u),(unsigned long long)d.frame_stats.scene_px);
+    /* A clock that jumps at every reading reports its own lateness. */
+    assert(cost<DESK_FRAME_NS && (completion_step_ns || !d.frame_stats.dropped));
+}
+static void completion_scene(void)
+{
+    W=1280; H=1024; setup(); settle();
+    int i=launched_slot(10); create(i,11,400,300); damage(i); settle();
+    d.animation.client=i;
+}
+static void completion_done(const char *name, unsigned frames, uint64_t maximum)
+{
+    d.time_ns=NULL; settle();
+    assert(box_complete((struct desk_box){0,0,(int)W,(int)H})); cleanup(); W=800; H=600;
+    printf("PASS Round 6 completion %s: frames=%u max_us=%llu, bounded every redraw, exact scene\n",
+        name,frames,(unsigned long long)(maximum/1000u));
+}
+/* A frame that reaches completion with its budget already spent (the
+ * clock is 14 ms past the frame's start) still stages a unit. */
+static void completion_round6_late(void)
+{
+    /* Second pass: the thread is preempted between every two readings
+     * (2 ms each), so any deadline taken has passed when it is checked. */
+    for (unsigned preempted=0;preempted<2;preempted++) {
+        completion_scene();
+        struct desk_box held={8,40,1264,8};
+        assert(desk_hold_begin(&d,held,1)); d.animation.active=0;
+        completion_pixel_ns=4000; completion_late_ns=preempted ? 0 : 14000000;
+        completion_step_ns=preempted ? 2000000 : 0; d.time_ns=completion_late_clock;
+        unsigned frames=0; uint64_t maximum=0;
+        while (d.animation.hold.active) {
+            uint64_t before=d.animation.hold.staged_px;
+            d.animation.hold.stage_ns=40000000; d.animation.hold.rate_px=10000;
+            completion_frame(&maximum); frames++;
+            if (d.animation.hold.active) assert(d.animation.hold.staged_px>before);
+            assert(frames<600);
+        }
+        completion_late_ns=completion_step_ns=0;
+        completion_done(preempted ? "preempted between clock readings, 4us/pixel" : "late frame, 4us/pixel",frames,maximum);
+    }
+}
+/* The repaint kept back outside the hold: a full-width strip at 4 us a
+ * pixel has no row that fits a refresh; it must still shrink every redraw. */
+static void completion_round6_outside(void)
+{
+    completion_scene();
+    struct desk_box held={8,40,1264,4}, strip={0,700,1280,3};
+    assert(desk_hold_begin(&d,held,1)); d.animation.active=0;
+    /* 6 ms of the frame are gone when completion runs: 875 pixels fit. */
+    completion_pixel_ns=4000; completion_late_ns=6000000; d.time_ns=completion_late_clock;
+    unsigned frames=0, idle=0; uint64_t maximum=0, painted=0;
+    desk_damage_add(&d.damage,strip,W,H);
+    while (d.animation.hold.active || d.damage.count || d.completion_slicing) {
+        if (d.animation.hold.active) { d.animation.hold.stage_ns=40000000; d.animation.hold.rate_px=10000; }
+        completion_frame(&maximum); frames++;
+        painted+=d.frame_stats.scene_px;
+        idle=d.frame_stats.scene_px ? 0 : idle+1;
+        assert(idle<2);   /* never a redraw without progress */
+        assert(frames<600);
+    }
+    assert(painted>=(uint64_t)strip.w*strip.h);
+    completion_late_ns=0; completion_done("outside repaint, 4us/pixel",frames,maximum);
+}
+/* Another motion replaces a running one (client.c desk_animation_start
+ * calls desk_hold_commit with the motion still active): the abandoned
+ * 1264x900 box is 113 ms of composition at 100 ns a pixel. */
+static void completion_round6_replace(void)
+{
+    completion_scene();
+    struct desk_box held={8,40,1264,900};
+    assert(desk_hold_begin(&d,held,1)); d.animation.active=1;
+    completion_pixel_ns=100; d.time_ns=completion_clock;
+    d.animation.hold.stage_ns=3000000; d.animation.hold.rate_px=30000;
+    desk_hold_commit(&d); d.animation.active=0;
+    assert(!d.animation.hold.active && d.damage.count);
+    unsigned frames=0; uint64_t maximum=0;
+    while (d.damage.count || d.completion_slicing) { completion_frame(&maximum); frames++; assert(frames<600); }
+    assert(frames>4);
+    completion_done("replaced motion",frames,maximum);
+}
+/* A motion without a hold starts before completion's first redraw
+ * (client.c desk_animation_start: desk_hold_commit, then the new motion).
+ * The pending hold stays completion's: sliced, never that motion's hold. */
+static void completion_round6_newmotion(void)
+{
+    completion_scene();
+    struct desk_box held={8,40,1264,900};
+    assert(desk_hold_begin(&d,held,1)); d.animation.active=0;
+    completion_pixel_ns=100; d.time_ns=completion_clock;
+    desk_hold_commit(&d);
+    assert(d.animation.hold.active && !desk_hold_begin(&d,held,0));
+    d.animation.active=1;   /* the newer motion, running without a hold */
+    unsigned frames=0; uint64_t maximum=0;
+    while (d.animation.hold.active) {
+        uint64_t before=d.animation.hold.staged_px;
+        d.animation.hold.stage_ns=3000000; d.animation.hold.rate_px=30000;
+        completion_frame(&maximum); frames++;
+        if (d.animation.hold.active) assert(d.animation.hold.staged_px>before);
+        assert(d.animation.active && frames<600);
+    }
+    d.animation.active=0;
+    assert(frames>4);
+    completion_done("new motion before the first redraw",frames,maximum);
+}
+/* A prepared close (desk_hold_close_prepared: an image hold without a
+ * revealed region) whose scene was damaged before its commit, while a
+ * window keeps painting behind it. */
+static void completion_round6_prepared(void)
+{
+    completion_scene();
+    /* 300 rows: 38 ms of staging at 100 ns a pixel; its prepared commit
+     * (one present of the staged box) fits a refresh in this cost model. */
+    struct desk_box held={8,40,1264,300};
+    assert(desk_hold_begin(&d,held,0)); d.animation.active=0;
+    d.animation.hold.sprite=1; d.animation.hold.rows_commit=1;
+    assert(!d.animation.hold.revealed && d.animation.hold.todo.count);
+    completion_pixel_ns=100; d.time_ns=completion_clock;
+    unsigned frames=0; uint64_t maximum=0;
+    while (d.animation.hold.active) {
+        d.animation.hold.stage_ns=3000000; d.animation.hold.rate_px=30000;
+        desk_damage_add(&d.damage,held,W,H);   /* sustained repaint inside the box */
+        completion_frame(&maximum); frames++; assert(frames<600);
+    }
+    assert(frames==1);   /* committed in its frame; the unstaged rest follows as budgeted damage */
+    while (d.damage.count || d.completion_slicing) { completion_frame(&maximum); frames++; assert(frames<1200); }
+    assert(frames>4);
+    completion_done("prepared close with late damage",frames,maximum);
+}
+static const struct { const char *name; void (*run)(void); } completion_round6_more[]={
+    {"round6-late",completion_round6_late},{"round6-outside",completion_round6_outside},
+    {"round6-replace",completion_round6_replace},{"round6-newmotion",completion_round6_newmotion},{"round6-prepared",completion_round6_prepared}};
+#endif
 static void closing_completion_slices(void)
 {
     setup(); settle();
@@ -813,14 +968,24 @@ int main(void)
     if (getenv("DESKOPEN_ONLY") && !strcmp(getenv("DESKOPEN_ONLY"),"completion")) {
         completion_slices(); return 0;
     }
+#ifndef DESKOPEN_PARENT
     if (getenv("DESKOPEN_ONLY") && !strcmp(getenv("DESKOPEN_ONLY"),"starvation")) {
         completion_starvation(); return 0;
     }
     if (getenv("DESKOPEN_ONLY") && !strcmp(getenv("DESKOPEN_ONLY"),"round6-drag")) {
         completion_round6(1); return 0;
     }
+    if (getenv("DESKOPEN_ONLY") && !strcmp(getenv("DESKOPEN_ONLY"),"round6-rows")) {
+        completion_round6(0); return 0;
+    }
+    for (unsigned k=0;k<sizeof(completion_round6_more)/sizeof(completion_round6_more[0]);k++)
+        if (getenv("DESKOPEN_ONLY") && !strcmp(getenv("DESKOPEN_ONLY"),completion_round6_more[k].name)) {
+            completion_round6_more[k].run(); return 0;
+        }
     completion_round6(0); completion_round6(1); completion_round6(2);
+    for (unsigned k=0;k<sizeof(completion_round6_more)/sizeof(completion_round6_more[0]);k++) completion_round6_more[k].run();
     completion_starvation();
+#endif
     reveal_after_logon();
     reveal_concealed();
     playback_after_preparation();

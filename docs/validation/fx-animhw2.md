@@ -685,3 +685,62 @@ allowance. Worker sampling remains asynchronous, not an atomic DAMAGE snapshot.
 
 Verification commands, negative controls and outside-sandbox reruns are in
 `build/codex/animhw2-report.md`. Host costs do not establish hardware acceptance.
+
+### Round 6, continued: the invariant enforced in one place
+
+The first Round 6 pass stopped before its final verification. The lane was
+continued from that state; nothing of it was redone. Reading the completion
+code against the invariant showed five more ways to break it, each now closed
+and covered by a regression (`tests/host/desktop/deskopen_test.c`,
+`completion_round6_*`):
+
+| Way to break the invariant | Where | Decision |
+|---|---|---|
+| A frame that reaches completion with its budget spent (late frame, long call before it) got a zero slice and an already expired staging deadline: no progress, as with whole-row rounding. | `hold_finish_slice` | The budget has a floor of one unit, `DESK_COMPLETION_UNIT_PX` = `DESK_HOLD_MIN_NS`/`DESK_HOLD_RATE_MAX_PS` = 250 pixels (1 ms at the slowest admitted rate), and the staging deadline a floor of 1 ms. |
+| The repaint kept back outside the hold was still limited in whole rows: a full-width strip at a slow rate was deferred every refresh and never painted. | `completion_limit_damage` | Same floor; when no row fits, the left part of the first row is admitted and the service cursor stays on that row. |
+| A motion replaced while it still runs, a hold whose geometry is lost and a hold given up for the magnifier dropped the hold and damaged its whole box: one frame composed all of it. | `desk_hold_commit`, `hold_extend`, `hold_frame` | `completion_abandon`: the box is damage under the same per-refresh budget (`completion_slicing`). |
+| A motion without a hold starting before completion's first redraw made the playback code treat the pending hold as its own. | `desk_hold_commit`, `hold_frame` | `hold.completing`: a hold completion has taken is served only by the dispatch at the top of `hold_frame`, whatever motion starts meanwhile. |
+| A prepared close (`desk_hold_close_prepared`) damaged before its commit drained that damage in the commit frame; the round-5 exception kept it out of the slices. | `hold_finish_slice`, `hold_note` | The prepared commit stays in its frame (its hold does not describe the screen: the image the 3D engine left there is in neither the frozen copy nor the RAM frame, so it cannot stay frozen longer; the scanout oracle of `u13anim-fences` rejects that). The damage is staged only up to that frame's unit budget; the rest is committed as prepared and repainted after the commit as budgeted damage (`hold.late`). A window painting behind can neither stretch the commit frame nor postpone it. For a few refreshes those boxes show the prepared scene's older content. |
+
+A screen copy planned while completion still owes rows (also after the hold
+has ended, while kept-back repaint remains) is composed as budgeted damage
+(`completion_absorb_copy`): its source rows on the screen may be stale. With
+nothing owed the hold ends in that frame by its commit and the drag keeps its
+copy, as before round 6 (`deskaccel_test.c`, the minimise with a drag across
+it: the first pass turned that copy into damage as well and its scanout
+oracle failed; `test_measurements` was not in the first pass's runs).
+A frame that is not valid (mode change, lease end) is repainted whole as
+before; that is not completion work and cannot be shown in parts.
+
+The repaint kept back after a hold has no staging samples of its own. Its
+first refresh is sized by the hold's rate (the default 260 ns a pixel when
+nothing was measured); from the second on by the composition time its own
+frames measured, plus the image rate for the present. Without that an
+abandoned 1024x743 box took more than the 18 refreshes `u13anim-fences`
+allows after an explicit finish; with it the suite's oracle passes unchanged.
+
+What the invariant does not cover, by decision: the commit of a scene that
+is already completely staged. It composes nothing; it is one present of the
+box (engine copies from the hold's off-screen rows, the output exchange, or
+row presents), as at the end of every motion, and keeps its existing
+`commit_us` and `frame_max_us` gates in `deskaccel_test.c`. Slicing that
+present would change the end of every motion and the measured cadence of
+rounds 1-5. Without a clock (`time_ns` unset, host tests of older
+directives only; `desktop.c` always sets it) there is no budget and the
+former synchronous paths remain.
+
+Capture preparation: the worker now also takes the first touch of every
+page of the three arenas before it publishes them. The kernel charges the
+commitment at allocation (`src/kernel/proc/uaddr.c` `reserve_pages`,
+`commit_admit`), which the first pass already moved to the worker; the
+demand-zero faults of the first writes would otherwise still have been
+taken by the input thread's first records and snapshots.
+
+Sources for this continuation: the same as above (no new hardware
+programming); the Windows 98 behaviour referred to by the lead's round-5
+note is the documented `DrawAnimatedRects` contract, which sets no deadline.
+The frozen-parent comparison of every new regression is in the report.
+`test_animhw2.py` `test_completion_parent_control` compiles `deskopen_test.c`
+against the round-1 parent; it had stopped compiling when round 4 added a
+regression using newer state. The regressions of rounds 4-6 are now guarded
+by `DESKOPEN_PARENT`, which that test defines for the parent build.

@@ -173,6 +173,8 @@ class AnimationHardwareTests(unittest.TestCase):
             # replay_base is a shared host-only POSIX shim, outside the
             # mirrored tests tree. No production parent header is replaced.
             flags[flags.index('-include') + 1] = str(ROOT / 'tests/host/desktop/replay_base.h')
+            if tag == 'parent':
+                flags.append('-DDESKOPEN_PARENT')   # later rounds' regressions use state it lacks
             subprocess.run([*flags, *map(str, sources), '-o', str(binary)], check=True)
             result = subprocess.run([str(binary)], env={**os.environ, 'DESKOPEN_ONLY': 'completion'},
                                     capture_output=True, text=True, timeout=120)

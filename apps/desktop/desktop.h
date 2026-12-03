@@ -938,6 +938,7 @@ struct desktop {
     uint32_t width, height, *pixels;
     uint32_t completion_row; /* fair service of coalesced outside repaint */
     int completion_slicing; /* drain retained completion repaint within frame budgets */
+    uint64_t completion_ns, completion_px; /* fx-animhw2 round 6: this episode's measured outside repaint */
     /* Trusted/system scenes use the ordinary compositor and presenter with
      * their own toolkit content, without starting a shell or client server. */
     void (*system_paint)(struct desktop *, struct desk_box);
@@ -1188,6 +1189,12 @@ struct desktop {
              * work, smoothed. */
             uint64_t stage_ns, rate_px, frame_stage_ns, other_ns;
             int finishing, finish_y, finish_x; /* published raster prefix, including partial rows */
+            /* fx-animhw2 round 6: what a prepared scene could not stage in
+             * its commit frame; repainted after it as budgeted damage. */
+            struct desk_damage late;
+            /* Owned by the completion dispatch (compositor.c hold_frame)
+             * until it ends, whatever motion starts meanwhile. */
+            int completing;
             uint64_t stage_deadline_ns; /* finite staging stops between row bands */
             uint64_t outside_px; /* outside work paired with the measured other_ns */
         } hold;

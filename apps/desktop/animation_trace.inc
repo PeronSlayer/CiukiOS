@@ -42,7 +42,7 @@ static void *trace_write(void *);
 struct desk_workload_trace {
     uint8_t *data, *pixel_data, *snapshots;
     size_t pixel_used;
-    unsigned jobs, worker, pixel_error, ready, initialized;
+    unsigned jobs, worker, pixel_error, ready, initialized, touched;
     unsigned mappings;
     struct trace_mapping mapping[TRACE_PIXEL_JOBS];
     struct trace_pixel_job job[TRACE_PIXEL_JOBS];
@@ -438,6 +438,16 @@ static void *trace_write(void *arg)
     if (!t->snapshots) t->snapshots=malloc(TRACE_SNAPSHOT_CAP);
     if (!t->data || !t->pixel_data || !t->snapshots) {
         t->error=ENOMEM; __atomic_store_n(&t->done,1,__ATOMIC_RELEASE); return NULL;
+    }
+    /* The first touch of every page (a demand-zero fault, through the
+     * pager when memory is short) is paid here as well, never by the
+     * input thread's first records and snapshots. */
+    if (!t->touched) {
+        for (size_t off=0;off<DESK_TRACE_CAP && !__atomic_load_n(&t->cancelled,__ATOMIC_ACQUIRE);off+=4096u)
+            t->data[off]=t->pixel_data[off]=0;
+        for (size_t off=0;off<TRACE_SNAPSHOT_CAP && !__atomic_load_n(&t->cancelled,__ATOMIC_ACQUIRE);off+=4096u)
+            t->snapshots[off]=0;
+        t->touched=1;
     }
     __atomic_store_n(&t->ready,1,__ATOMIC_RELEASE);
     unsigned processed=0;
