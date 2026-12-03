@@ -27,7 +27,7 @@ PV4.0 Windows 98 driver for interoperability; no vendor code or tables).
 
 ## Host probe (tests only, not shipped)
 
-`tests/host/i740_mesa_probe.c` and the WineD3D harness's sanitized module (`build_host_module`) link the whole matching core. These upstream idioms abort a run with
+`tests/host/i740_mesa_probe.c` and the WineD3D/WGL harnesses' sanitized module (`build_host_module`) link the whole matching core. These upstream idioms abort a run with
 `-fno-sanitize-recover=all`; the probe build compiles only these units with a narrower sanitizer set
 (ASan stays on), and does not change them:
 
@@ -35,7 +35,7 @@ PV4.0 Windows 98 driver for interoperability; no vendor code or tables).
 | --- | --- | --- |
 | `swrast_setup/ss_context.c:123` | `SWOffset()`: offsetof through a null `SWvertex *` | `-fno-sanitize=undefined` |
 | `swrast/*.c` (`s_blend.c:150`, `s_span.c:834`, ...) | signed left shifts in blending and stipple masks | `-fno-sanitize=shift` |
-| every upstream core unit, WineD3D harness module only (`host_unit_exceptions`, fx-i740 round 7) | sign-bit tests `bits & (1<<31)`: `main/imports.h` `IS_NEGATIVE`/`DIFFERENT_SIGNS` (tnl clipping, `t_vb_cliptmp.h:203`) and `math/m_matrix.c:1222` `analyse_from_scratch`, reached by WineD3D's vertices and matrices | `-fno-sanitize=shift-base` (the CiukiOS glue keeps every check) |
+| every upstream core unit, WineD3D/WGL harness module only (`host_unit_exceptions`, fx-i740 round 7) | sign-bit tests `bits & (1<<31)`: `main/imports.h` `IS_NEGATIVE`/`DIFFERENT_SIGNS` (tnl clipping, `t_vb_cliptmp.h:203`) and `math/m_matrix.c:1222` `analyse_from_scratch`, reached by WineD3D's vertices and matrices | `-fno-sanitize=shift-base` (the CiukiOS glue keeps every check) |
 | `main/image.c:790` | `byte << 24` in `int` while unpacking a polygon stipple whose row starts with a byte >= 0x80 | none: the probe's stipple keeps those bytes below 0x80 |
 
 ## fx-i740 round 3 additions (new files, MIT; upstream files still unchanged)
@@ -139,6 +139,16 @@ PV4.0 Windows 98 driver for interoperability; no vendor code or tables).
     `build_native`, `build_host_module` and the probe (`tests/host/test_i740_3d.py`). The archive
     and the vendored bytes stay unchanged. The WineD3D harness rebuilds the host module when
     the shared recipe changes (`module_family.py` entry `inputs`).
+
+## fx-i740win (CiukiOS addition, no upstream file changed)
+
+21. `i740_dri.c`: `cm_driver.window_present = 1`. The kernel's DRM driver serves a window drawable's
+    client as a windowed session (private front, back and depth planes of the window's size,
+    `src/kernel/drivers/video/i740/i740_3d_drm.c`) and shows its swap with `CIUKI_DRM_PRESENT_WINDOW`
+    (one 2D copy per visible box, xf86-video-i740 `i740_accel.c` packet), so opengl32 binds a window's
+    context to the device and presents the private front after the swap packet; the renderer itself is
+    unchanged (the planes are its target as for a lease). opengl32 lists the family among the 16-bit
+    window families (`sdk/win32/opengl32/module.c` `gl_module_window16`).
 
 ## Not done
 

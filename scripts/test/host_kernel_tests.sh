@@ -217,6 +217,9 @@ nice -n 19 python3 -B "$root/tests/host/test_i740_3d_sources.py"
 # fx-i740 round 2: grammar from the vendor driver (docs/design/i740-3d-commands.md): kernel verifier,
 # LP_FIFO executor, 3D owner, chip model, mutation sweep; vendor streams cross-checked when the ignored archive exists.
 nice -n 19 python3 -B "$root/tests/host/test_i740_3d.py"
+# fx-i740win: the i740 window present on the production owner, the XFree86 DDX register model and the 3D chip
+# model (the i740 entry of the per-family window present runner; its WGL path runs in test_i740_3d.py).
+nice -n 19 python3 -B "$root/tests/host/test_gpuhist_window_present.py" i740
 # fx-ddxchrome: upstream source/admission audit and shared EXA/I2C/arithmetic models.
 nice -n 19 python3 -B "$root/tests/host/test_openchrome_ddx.py"
 # fx-ddxintel: legacy i810 DDX, AGP ledger, VBE DDC, objects/regions models.

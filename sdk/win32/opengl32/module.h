@@ -65,7 +65,7 @@ int gl_module_family_555(uint32_t family);
  * present_window (SiS 300 (3) and Unichrome (5) present windows too, but their 3D owners qualify on 32 bpp desktops
  * only, so they are not listed here), and the Gallium families R300, NV30, SVGA, i915 (11-14) through the shared
  * linuxdrm adapter's present_window. Not listed: the Voodoo board (22, full screen through its pass-through by
- * design), softpipe, and the other lanes' SiS 315, i740.
+ * design), softpipe, and the other lanes' SiS 315 (the i740 since fx-i740win, below).
  * Round 25 (lead decision 3): SiS 300 (3) and Unichrome (5) too, now that their 3D owners qualify on 16 bpp R5G6B5
  * desktops as upstream Mesa 7.11.2 builds 16-bit visuals for them (sis_screen.c sisFillInModes bpp 16 ->
  * GL_UNSIGNED_SHORT_5_6_5; unichrome/via_screen.c viaFillInModes pixel_bits 16 -> GL_UNSIGNED_SHORT_5_6_5); and,
@@ -74,7 +74,9 @@ int gl_module_family_555(uint32_t family);
  * windows go through the shared linuxdrm adapter's present_window, i915_platform.c present_window_bo at cpp 2).
  * fx-tridentxp round 8: the Trident (21) too, through its owner's present_window (trident_3d_drm.c
  * tri_present_window); its 16-bit buffers are R5G6B5. Round 9: a 5:5:5 desktop is no longer refused at its open; the
- * kernel converts the presented boxes (drm.c drm_present_convert, fx-gpuhist round 25). */
+ * kernel converts the presented boxes (drm.c drm_present_convert, fx-gpuhist round 25).
+ * fx-i740win: the Intel740 (19) too, through its owner's present_window (i740_3d_drm.c window_present; the window's
+ * private R5G6B5 planes on its R5G6B5 desktop, the only one its 3D session takes). */
 #define GL_MODULE_FAMILY_MGA 2u
 #define GL_MODULE_FAMILY_SIS 3u
 #define GL_MODULE_FAMILY_I810 4u

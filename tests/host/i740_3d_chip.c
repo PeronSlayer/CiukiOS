@@ -17,3 +17,7 @@ void i740_chip3d_bind(const struct i740_3d_binding *b, uint8_t *local, const uin
 int i740_chip3d_run(const uint32_t *words, unsigned dwords) { return model_run(&chip, words, dwords); }
 unsigned i740_chip3d_violations(void) { return chip.violations; }
 unsigned i740_chip3d_pixels(void) { return chip.pixels; }
+/* fx-i740win: the scanout a windowed session's present writes (i740_3d_model.h model_screen). */
+void i740_chip3d_screen(uint32_t offset, uint32_t pitch, uint32_t width, uint32_t height)
+{ model_screen(&chip, offset, pitch, width, height); }
+unsigned i740_chip3d_screen_writes(void) { return chip.screen_writes; }

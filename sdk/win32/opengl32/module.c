@@ -112,7 +112,11 @@ int gl_module_window16(uint32_t family) {
            /* fx-tridentxp round 8: the Trident owner presents windows (trident_3d_drm.c tri_present_window) and its
             * 16-bit buffers are R5G6B5; round 9: on a 5:5:5 desktop too, the kernel converts the presented boxes
             * (drm.c drm_present_convert, fx-gpuhist round 25) */
-           family == GL_MODULE_FAMILY_TRIDENT;
+           family == GL_MODULE_FAMILY_TRIDENT ||
+           /* fx-i740win: the Intel740 owner presents windows (i740_3d_drm.c window_present: private planes of the
+            * window's size copied into its boxes by the 2D blitter); its planes are R5G6B5, the only 16-bit format
+            * its 3D session takes (owner.c gl3d_scanout: an R5G6B5 desktop) */
+           family == GL_MODULE_FAMILY_I740;
 }
 
 /* LoadLibraryA/GetProcAddress/FreeLibrary (host model: the test's hooks).

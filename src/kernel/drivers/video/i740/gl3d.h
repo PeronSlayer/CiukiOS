@@ -30,16 +30,24 @@ int i740_3d_attempt_begin(struct vfs *);
 int i740_3d_attempt_end(struct vfs *);
 /* Inside a presenter section. -EOPNOTSUPP: not an active, unquarantined RGB565
  * 2D owner of an AGP i740 (8086:7800), a DOS mode lease, or no room for the
- * planes; -EBUSY: a session exists; -ENOMEM: no batch memory. */
-int i740_3d_open(unsigned process, const struct i740_3d_client *, struct i740_3d_lease *out);
+ * planes; -EBUSY: a session exists; -ENOMEM: no batch memory.
+ * fx-i740win: window_width 0 opens the lease's session (the front plane is the
+ * scanout); otherwise a window drawable's session of window_width x
+ * window_height (i740_3d_plan_window: private planes; its frames reach the
+ * screen only through i740_3d_present_window). */
+struct fb_device;
+int i740_3d_open(unsigned process, const struct i740_3d_client *, unsigned window_width, unsigned window_height,
+                 struct i740_3d_lease *out);
 int i740_3d_submit(unsigned process, unsigned generation, const void *words, unsigned dwords);
 /* Revoke, idle proof, 2D hand-back, batch and texture memory returned. Failure
  * retains the session (retry). */
 int i740_3d_close(unsigned process, unsigned generation);
 int i740_3d_active(void);
 /* The layout an open would use, without side effects beyond the once-per-boot
- * AGP bring-up; the same refusals. */
+ * AGP bring-up; the same refusals. fx-i740win: _window plans a window
+ * drawable's session of that size. */
 int i740_3d_query(struct i740_3d_layout *out);
+int i740_3d_query_window(unsigned width, unsigned height, struct i740_3d_layout *out);
 bool i740_3d_available(uint32_t generation);
 void i740_3d_bound_vfs(struct vfs **out);
 /* The exclusive drawing claim of a render3d job, for requests that run in the
@@ -56,6 +64,14 @@ int i740_3d_transfer(unsigned process, unsigned generation, unsigned region, uns
 int i740_3d_idle(unsigned process, unsigned generation);
 /* Inside a section: the named plane shown on the scanout. FRONT is the scanout
  * itself (the client's swap copied into it); BACK is copied by a kernel-built
- * 2D copy through the verified path. */
+ * 2D copy through the verified path. -EOPNOTSUPP for a windowed session. */
 int i740_3d_present_plane(unsigned process, unsigned generation, unsigned plane);
+/* fx-i740win, inside a section: PRESENT_WINDOW of a windowed session, plane
+ * CIUKI_DRM_FRONT or CIUKI_DRM_BACK into the window's visible boxes (screen
+ * pixels, x1, y1, x2, y2; the window's client area at origin_x, origin_y) on
+ * fb, which must be the scanout the session was planned on (-EOPNOTSUPP for
+ * another generation, -EINVAL for another geometry). i740_3d_owner_present_window's
+ * answers otherwise; count 0 is the idle proof. */
+int i740_3d_present_window(unsigned process, unsigned generation, unsigned plane, const struct fb_device *fb,
+                           const int32_t (*boxes)[4], unsigned count, int32_t origin_x, int32_t origin_y);
 #endif

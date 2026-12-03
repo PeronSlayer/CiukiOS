@@ -6,6 +6,7 @@ Grammar and evidence: docs/design/i740-3d-commands.md."""
 from pathlib import Path
 import ctypes
 import hashlib
+import os
 import re
 import runpy
 import shutil
@@ -316,6 +317,59 @@ class I740ThreeD(unittest.TestCase):
                     self.assertEqual(verify.i740_3d_verify(ctypes.byref(b), ctypes.byref(state), arr, len(words)), 0)
                     total += 1
         self.assertGreater(total, 20)
+
+
+class I740WindowWgl(unittest.TestCase):
+    """fx-i740win: the client's windowed request path. The production opengl32 (sdk/win32/opengl32) with the real
+    ciukigl-i740.dll host build (sdk/mesa-historical/i740/build.py build_host_module, packaged i740_host_cm_* by
+    tests/host/win32/d3d9/module_family.py) over tests/host/i740_wgl_kernel.c: the REAL frontend i740_3d_drm.c,
+    drm.c, render3d.c and the real session core on the 3D chip model. One process per scenario (tests/host/
+    i740_wgl_test.c). The sanitized host module is cached in build/host/i740-wgl-sanitize (rebuilt when its inputs change)."""
+    SCENARIOS = ('lease', 'capability', 'window', 'window-first')
+
+    @classmethod
+    def setUpClass(cls):
+        out = cls.out = ROOT / 'build/host/i740-wgl-sanitize'
+        out.mkdir(parents=True, exist_ok=True)
+        family = runpy.run_path(str(ROOT / 'tests/host/win32/d3d9/module_family.py'))
+        module, kernel = family['build']('i740', out, 'address', jobs=2)
+        sys.path.insert(0, str(ROOT))
+        from scripts.win32 import gdi32
+        tiny = runpy.run_path(str(ROOT / 'sdk/libgl/build.py'))
+        small = tiny['build_tinygl'](out / 'tinygl', flags=tiny['host_flags'](True))
+        video = ROOT / 'src/kernel/drivers/video'
+        objects = []
+        for source in (ROOT / 'tests/host/i740_wgl_kernel.c', video / 'i740/i740_3d_drm.c', video / 'drm/drm.c',
+                       video / 'render3d.c', ROOT / 'tests/host/display_driver_stubs.c', *kernel):
+            obj = out / ('kernel-%d.o' % len(objects))
+            run(['clang', '-std=gnu11', '-D_DEFAULT_SOURCE', '-O1', '-g', '-Wall', '-Wextra', '-Werror', *SAN,
+                 '-ffunction-sections', '-fdata-sections', '-I', ROOT / 'src/kernel/include', '-I', ROOT,
+                 '-c', source, '-o', obj])
+            objects.append(obj)
+        flags = ['-std=gnu11', '-O1', '-g', '-D_GNU_SOURCE', '-D__user=', '-DW32_HOST_MODEL', '-DCIUKI_MESA_HOST',
+                 '-Wall', '-Wextra', '-Werror', '-Wno-unused-function', '-Wno-unused-parameter',
+                 '-Wno-missing-field-initializers', *SAN, '-I' + str(ROOT), '-I' + str(ROOT / 'src/kernel/include'),
+                 '-I' + str(ROOT / 'sdk/win32/include'), '-I' + str(ROOT / 'sdk/libgl/vendor/include'),
+                 '-I' + str(ROOT / 'sdk/mesa'), '-I' + str(ROOT / 'tests/host')]
+        units = [ROOT / 'tests/host/i740_wgl_test.c', *sorted((ROOT / 'sdk/win32/opengl32').glob('*.c'))]
+        units += [ROOT / 'sdk/win32/gdi32' / n for n in gdi32.SOURCES if n not in ('compiler.c', 'compiler.S')]
+        units += [ROOT / 'sdk/win32/services/bytes.c', ROOT / 'tests/host/win32/gdi32/support.c',
+                  ROOT / 'tests/host/win32/no_environment.c', ROOT / 'sdk/libgl/software/renderer.c']
+        cls.binary = out / 'i740-wgl-test'
+        run(['clang', *flags, *units, *objects, module, small, '-Wl,--gc-sections', '-lm', '-lexpat', '-pthread',
+             '-o', cls.binary])
+
+    def run_scenario(self, name):
+        env = dict(os.environ, UBSAN_OPTIONS='print_stacktrace=1')
+        done = subprocess.run([str(self.binary), name], cwd=self.out, env=env, text=True, capture_output=True, timeout=600)
+        sys.stdout.write(''.join(l + '\n' for l in done.stdout.splitlines() if l.startswith('wgl:')))
+        self.assertEqual(done.returncode, 0, done.stdout[-2000:] + done.stderr[-4000:])
+        self.assertIn(f'i740-wgl {name}: PASS', done.stdout)
+
+    def test_lease(self): self.run_scenario('lease')
+    def test_capability(self): self.run_scenario('capability')
+    def test_window(self): self.run_scenario('window')
+    def test_window_first(self): self.run_scenario('window-first')
 
 
 if __name__ == '__main__':
