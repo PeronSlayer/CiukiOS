@@ -291,6 +291,39 @@ static void resources_test(struct ndis_card_services *s,struct ndis_vxd_backend 
     assert(ndis_card_services_owner(s,&device,&s->memory,&owner));assert(ndis_vxd_backend_open(b,7,NULL,&owner));
     puts("PASS Card Services clients, masks, asynchronous register transport, resources, output rollback and removal cleanup fencing");
 }
+static void removal_test(struct ndis_card_services *s,struct ndis_vxd_backend *b)
+{
+    unsigned handle=register_client(b,0x80),before=issued;
+    s->in_service=1;assert(ndis_card_services_remove(s,9)==-EAGAIN && !s->removing);s->in_service=0;
+    /* A failed publication seals admission but is retried atomically. */
+    unsigned allocated=records;fail_after=0;
+    assert(ndis_card_services_remove(s,9)==-ENOMEM && s->removing && !s->removal_queued && records==allocated);
+    service(b,0x10,0,14,0x14);service(b,0x1f,handle,11,0x14);
+    fail_after=-1;queue_busy=true;
+    assert(ndis_card_services_remove(s,9)==-EAGAIN && s->removal_queued && issued==before);
+    allocated=records;assert(ndis_card_services_remove(s,9)==-EAGAIN && records==allocated);
+    /* Physical loss leaves only release access to this insertion. The
+     * exact callback must return before protocol unbind/Halt can begin. */
+    device.live=false;queue_busy=false;
+    assert(ndis_card_services_remove(s,9)==-EAGAIN && issued==before+1 && delivery[issued].event.function==0x82);
+    delivery[issued].state=3;
+    assert(ndis_card_services_remove(s,9)==-EAGAIN && issued==before+2 && delivery[issued].event.function==0x40);
+    delivery[issued].state=3;
+    assert(ndis_card_services_remove(s,9)==-EAGAIN && issued==before+3 && delivery[issued].event.function==5 && delivery[issued].event.info==9);
+    delivery[issued].state=2;assert(ndis_card_services_remove(s,9)==-EAGAIN && issued==before+3);
+    delivery[issued].state=3;assert(!ndis_card_services_remove(s,9) && issued==before+3);
+    assert(!ndis_card_services_remove(s,9) && issued==before+3); /* idempotent */
+    assert(b->provider.cleanup(b,7)==-EINVAL); /* not revoked/fenced */
+    ndis_vxd_backend_revoke(b);
+    assert(ndis_card_services_remove(s,9)==-ENODEV);
+    assert(!b->provider.cleanup(b,7) && b->provider.release(b,7));
+    assert(!records && !device.references);
+    device.live=true;
+    struct ndis_vxd_card_owner owner;
+    assert(ndis_card_services_owner(s,&device,&s->memory,&owner) && ndis_vxd_backend_open(b,7,NULL,&owner));
+    assert(!s->removing && !s->removal_queued);
+    puts("PASS removal delivery: admission sealed on OOM, queue backpressure, exact token return, surprise loss, one notification and fresh owner");
+}
 int main(void)
 {
     struct ndis_card_services engine={0};struct ndis_vxd_card_owner owner;
@@ -336,6 +369,7 @@ int main(void)
     assert(backend.provider.card_services(&backend,7,&call) && call.status==0x15); /* registration is not a success stub */
     clients_test(&engine,&backend);
     resources_test(&engine,&backend);
+    removal_test(&engine,&backend);
     device.live=false;call.function=7;call.bytes=18;
     guest[0]=2;guest[1]=1;guest[4]=0x1b;
     assert(backend.provider.card_services(&backend,7,&call) && call.status==0x14);

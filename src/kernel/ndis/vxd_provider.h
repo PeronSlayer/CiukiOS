@@ -28,6 +28,14 @@ struct ndis_vxd_provider {
     bool (*card_version)(void *,uint32_t generation,uint32_t *version);
     bool (*card_services)(void *,uint32_t generation,struct ndis_vxd_card_call *);
     void (*poll)(void *,uint32_t generation); /* passive worker, no foreign call */
+    /* Passive teardown on a fenced host. Cleanup may sleep: 0 complete,
+     * -EAGAIN waiting, other negative error retains backing/leases.
+     * release runs only after the task, images and runtime have gone. */
+    int (*cleanup)(void *,uint32_t generation);
+    bool (*release)(void *,uint32_t generation);
+    /* Before protocol unbind/Halt, on the ordinary live host transport:
+     * 0 removal callbacks returned, -EAGAIN pending, other error failed. */
+    int (*remove)(void *,uint32_t generation);
 };
 int ndis_vxd_provider_available(const struct ndis_vxd_provider *,uint16_t device,uint16_t service);
 int ndis_vxd_provider_available_name(const struct ndis_vxd_provider *,const char *name);

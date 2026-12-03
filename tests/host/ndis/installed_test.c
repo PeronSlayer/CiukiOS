@@ -1104,6 +1104,40 @@ static void round34_cardbus_retirement(void)
     pci_clean_retirement=false;card=saved;memcpy(installed,slots,sizeof(slots));
     puts("PASS round 34 installed CardBus removal: Halt then Unload, stopped insertion retired once, explicit arrival enables reuse, retained fault not revived");
 }
+static unsigned card_remove_calls,card_remove_pending,card_remove_halts;
+static int card_remove_error;
+static bool card_remove_fault;
+static int card_remove_notification(void *ctx,uint32_t generation)
+{
+    assert(ctx==&card && generation==7 && card.control_busy && halts==card_remove_halts);
+    card_remove_calls++;
+    if(card_remove_fault) card.native.host.state=NDIS_HOST_QUARANTINED;
+    if(card_remove_pending) { card_remove_pending--;return -EAGAIN; }
+    return card_remove_error;
+}
+static void round34_card_notifications(void)
+{
+    struct installed saved=card;
+    struct ndis_vxd_provider provider={.context=&card,.generation=7,.remove=card_remove_notification};
+    memset(&card,0,sizeof(card));card.native.memory.vxd_provider=&provider;
+    card.native.host.state=NDIS_HOST_LIVE;card.native.host.generation=7;
+    card.native.miniport.state=NDIS_MP_RUNNING;card.activation.state=NDIS_ACT_TESTING;
+    pci_clean_retirement=true;card_remove_halts=halts;card_remove_pending=3;
+    assert(!service_stop_one(&card) && card_remove_calls==4 && halts==card_remove_halts+1);
+    assert(card.native.host.state==NDIS_HOST_STOPPED && !card.control_busy);
+    /* A notification allocation failure cannot fall through to Halt. */
+    card.native.host.state=NDIS_HOST_LIVE;card.native.miniport.state=NDIS_MP_RUNNING;
+    card.activation.state=NDIS_ACT_TESTING;card_remove_error=-ENOMEM;card_remove_halts=halts;
+    assert(service_stop_one(&card)==-ENOMEM && card.activation.state==NDIS_ACT_FAILED && !card.control_busy && halts==card_remove_halts);
+    card_remove_error=0;card.activation.state=NDIS_ACT_TESTING;provider.generation=8;
+    unsigned calls=card_remove_calls;
+    assert(service_stop_one(&card)==-EIO && card_remove_calls==calls && halts==card_remove_halts);
+    provider.generation=7;card.native.host.state=NDIS_HOST_LIVE;card.activation.state=NDIS_ACT_TESTING;
+    card_remove_fault=true;card_remove_pending=1;
+    assert(service_stop_one(&card)==-EIO && halts==card_remove_halts && !card.control_busy);
+    card_remove_fault=false;pci_clean_retirement=false;card=saved;
+    puts("PASS installed Card Services Stop: removal callbacks return before Halt/Unload, queue retries, allocation/generation/fault failures contained");
+}
 int main(void)
 {
     /* fx-ndis round 14/15: the host's package is a v9 record of its own
@@ -1116,6 +1150,7 @@ int main(void)
     round34_firmware_lifecycle();
     raw_protocol_ready();
     round34_cardbus_retirement();
+    round34_card_notifications();
     round33b_installed();round33b_installed_net();                       /* fx-ndis round 33 (agent B) */
     struct ndp_manifest *own=card.package;round26_bus();card.package=own;free(card.package);
     puts("PASS installed NDIS: INF friendly name, durable fault retry, skipped Device Manager state, update ownership, completed Disable/Enable and timeout, "

@@ -58,6 +58,8 @@ struct ndis_vxd_card_owner {
     bool (*drained)(void *,uint32_t,uint32_t host_generation);
     void (*release)(void *,uint32_t,uint32_t host_generation);
     void (*poll)(void *,uint32_t,uint32_t host_generation);
+    int (*cleanup)(void *,uint32_t,uint32_t host_generation);
+    int (*remove)(void *,uint32_t,uint32_t host_generation);
 };
 struct ndis_vxd_backend {
     struct ndis_vxd_provider provider;
@@ -65,6 +67,7 @@ struct ndis_vxd_backend {
     struct ndis_vxd_card_owner card;
     struct ndis_vxd_vm_view view;
     bool vm_pinned,card_pinned,revoked;
+    bool cleaning; /* sleeping cleanup must retain both leases */
 };
 /* Zero-initialized, kernel-owned storage; do not overwrite a pinned record.
  * Copies owner interfaces, acquires their actual lifetimes, publishes only

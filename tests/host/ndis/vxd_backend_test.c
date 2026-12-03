@@ -3,6 +3,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
+#include <errno.h>
 #include <ciuki/arch.h>
 #include <ciuki/v86.h>
 #include "src/kernel/ndis/vxd_backend.h"
@@ -11,6 +12,9 @@ static struct v86_pic pic[2];
 static struct ndis_vxd_pm_vector vectors[256];
 static bool vm_live,card_live,can_drain,vm_can_drain,fail_card,invalid_view,revoke_in_call,invalid_code,fail_vm;
 static unsigned vm_refs,card_refs,revocations,vm_revocations;
+static unsigned cleanups;
+static bool cleanup_succeeds;
+static struct ndis_vxd_backend *cleaning_backend;
 static bool remove_vm_in_callable;
 static bool vm_acquire(void *ctx,uint32_t generation,uint32_t host,struct ndis_vxd_vm_view *view)
 {
@@ -48,6 +52,17 @@ static bool card_drained(void *ctx,uint32_t generation,uint32_t host)
 { assert(ctx==&card_live && generation==19 && host==7);return can_drain; }
 static void card_release(void *ctx,uint32_t generation,uint32_t host)
 { assert(ctx==&card_live && generation==19 && host==7 && card_refs==1 && can_drain && (!vm_refs || vm_can_drain));card_refs--; }
+static int card_cleanup(void *ctx,uint32_t generation,uint32_t host)
+{
+    assert(ctx==&card_live && generation==19 && host==7 && card_refs && vm_refs && vm_can_drain);
+    cleanups++;
+    /* A sleeping controller operation cannot let another close release
+     * either owner while the cleanup continuation still uses them. */
+    assert(!cleaning_backend->provider.drained(cleaning_backend,7));
+    assert(!ndis_vxd_backend_close(cleaning_backend) && vm_refs && card_refs);
+    assert(cleaning_backend->provider.cleanup(cleaning_backend,7)==-EAGAIN);
+    return cleanup_succeeds?0:-EIO;
+}
 static const struct ndis_vxd_vm_owner vm={.context=pic,.generation=13,.acquire=vm_acquire,.owned=vm_owned,
     .callable=vm_callable,.revoke=vm_revoke,.drained=vm_drained,.release=vm_release};
 static const struct ndis_vxd_card_owner card={.context=&card_live,.generation=19,.acquire=card_acquire,.owned=card_owned,
@@ -131,6 +146,17 @@ int main(void)
     b.provider.revoke(b.provider.context,7);assert(!ndis_vxd_provider_available(&b.provider,0x97c,1));
     vm_can_drain=false; /* An absent VM has no drain obligation. */
     assert(ndis_vxd_backend_close(&b) && !card_refs && !vm_refs);
+    struct ndis_vxd_card_owner with_cleanup=card;with_cleanup.cleanup=card_cleanup;
+    vm_can_drain=true;cleaning_backend=&b;
+    assert(ndis_vxd_backend_open(&b,7,&vm,&with_cleanup));
+    assert(b.provider.cleanup(&b,7)==-EINVAL && !cleanups); /* live host */
+    ndis_vxd_backend_revoke(&b);vm_can_drain=false;
+    assert(b.provider.cleanup(&b,7)==-EAGAIN && !cleanups && vm_refs && card_refs);
+    vm_can_drain=true;cleanup_succeeds=false;
+    assert(b.provider.cleanup(&b,7)==-EIO && cleanups==1 && vm_refs && card_refs);
+    assert(b.provider.cleanup(&b,8)==-EINVAL && !b.provider.release(&b,8) && cleanups==1);
+    cleanup_succeeds=true;assert(!b.provider.cleanup(&b,7) && cleanups==2);
+    assert(b.provider.release(&b,7) && !vm_refs && !card_refs && !b.provider.generation);
     puts("PASS VxD owner leases, live PIC/vector views, independent generations, revocation and callback drain");
     return 0;
 }

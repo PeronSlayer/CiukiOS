@@ -5,6 +5,7 @@
 #include "card_services.h"
 #include "../drivers/pcmcia/pccard_client.h"
 #include <ciuki/kernel.h>
+#include <ciuki/abi.h>
 struct ndis_card_cursor {
     struct ndis_card_cursor *next;
     struct pcc_tuple *tuple;
@@ -92,6 +93,7 @@ static bool acquire(void *context,uint32_t generation,uint32_t host)
     if(pcc_snapshot(s->device,generation,&state)) { pcc_release(s->device);return false; }
     s->socket=(uint16_t)(state.socket|(state.func<<8));
     s->pinned=true;s->revoked=false;s->host_generation=host;
+    s->removing=s->removal_queued=false;
     return true;
 }
 static void revoke(void *context,uint32_t generation,uint32_t host)
@@ -147,7 +149,7 @@ static uint32_t set_mask(struct ndis_card_services *s,struct ndis_card_client *c
 {
     struct card_event *e=NULL;
     unsigned interest=local?(c->mask|(valid?mask:0)):(mask|(c->socket_mask_valid?c->socket_mask:0));
-    if(c->insertion_pending && (interest&0x80) && pcc_owned(s->device,s->generation)) {
+    if(!s->removing && c->insertion_pending && (interest&0x80) && pcc_owned(s->device,s->generation)) {
         e=new_event(s,c,0x40,s->socket,0);
         if(!e) return CS_OUT_OF_RESOURCE;
         if(!owned(s,s->generation,s->host_generation)) { s->memory.free(s->memory.context,e,sizeof(*e));return CS_NO_CARD; }
@@ -458,6 +460,24 @@ bool ndis_card_services_event(struct ndis_card_services *s,uint8_t function,uint
     while(head) { struct card_event *e=head;head=e->next;s->memory.free(s->memory.context,e,sizeof(*e)); }
     s->in_service--;return ok;
 }
+int ndis_card_services_remove(struct ndis_card_services *s,uint16_t info)
+{
+    if(!s || !owned(s,s->generation,s->host_generation)) return -19;
+    if(s->in_service) return -EAGAIN;
+    /* Closing admission precedes allocation: even an OOM retry must not
+     * allow another client to appear after the removal recipient list. */
+    s->removing=true;
+    if(!s->removal_queued) {
+        if(!ndis_card_services_event(s,5,info)) return owned(s,s->generation,s->host_generation)?-ENOMEM:-ENODEV;
+        s->removal_queued=true;
+    }
+    ndis_card_services_poll(s);
+    if(!owned(s,s->generation,s->host_generation)) return -19;
+    if(s->in_service) return -EAGAIN;
+    for(struct ndis_card_client *c=s->clients;c;c=c->next)
+        if(c->head || c->token) return -EAGAIN;
+    return 0;
+}
 void ndis_card_services_poll(struct ndis_card_services *s)
 {
     if(!s || !s->pinned || s->in_service) return;
@@ -486,6 +506,20 @@ static void poll_owner(void *context,uint32_t generation,uint32_t host)
     struct ndis_card_services *s=context;
     if(owned(s,generation,host)) ndis_card_services_poll(s);
 }
+static int cleanup_owner(void *context,uint32_t generation,uint32_t host)
+{
+    struct ndis_card_services *s=context;
+    if(!s || !s->pinned || !s->revoked || s->generation!=generation || s->host_generation!=host) return -EINVAL;
+    if(s->in_service) return -EAGAIN;
+    for(struct ndis_card_client *c=s->clients;c;c=c->next)
+        if(c->token && !s->transport.idle(s->transport.context,c->token)) return -EAGAIN;
+    return ndis_card_services_cleanup(s)?0:-EIO;
+}
+static int remove_owner(void *context,uint32_t generation,uint32_t host)
+{
+    struct ndis_card_services *s=context;
+    return owned(s,generation,host)?ndis_card_services_remove(s,0):-ENODEV;
+}
 static bool services(void *context,uint32_t generation,uint32_t host,struct ndis_vxd_card_call *call)
 {
     struct ndis_card_services *s=context;
@@ -499,6 +533,10 @@ static bool services(void *context,uint32_t generation,uint32_t host,struct ndis
     s->in_service++;
     uint32_t status=CS_UNSUPPORTED_FUNCTION;
     uint8_t packet[275]={0};
+    if(s->removing && (call->function==0x10 || call->function==0x1f || call->function==0x20 ||
+       call->function==0x30 || call->function==0x21 || call->function==0x22)) {
+        status=CS_NO_CARD;goto done;
+    }
     if(call->function==0x10 || call->function==2 || call->function==0x2e ||
        call->function==0x31 || call->function==0x22 || call->function==0x2f) {
         status=client_service(s,call);goto done;
@@ -590,6 +628,7 @@ int ndis_card_services_owner(struct ndis_card_services *s,struct pcc_dev *device
     if(!generation || !pcc_owned(device,generation)) return 0;
     s->device=device;s->generation=generation;s->memory=*memory;
     *out=(struct ndis_vxd_card_owner){.context=s,.generation=generation,.acquire=acquire,.owned=owned,
-        .version=version,.services=services,.revoke=revoke,.drained=drained,.release=release,.poll=poll_owner};
+        .version=version,.services=services,.revoke=revoke,.drained=drained,.release=release,.poll=poll_owner,
+        .cleanup=cleanup_owner,.remove=remove_owner};
     return 1;
 }

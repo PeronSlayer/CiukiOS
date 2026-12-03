@@ -50,6 +50,7 @@ struct ndis_card_services {
     uint16_t socket;
     unsigned in_service;
     bool pinned,revoked;
+    bool removing,removal_queued;
 };
 /* Initializes kernel-owned zero storage; does not acquire until backend_open.
  * Set transport before opening to enable asynchronous client registration.
@@ -65,6 +66,12 @@ void ndis_card_services_poll(struct ndis_card_services *);
  * interested clients. False on allocation failure, stale owner or bad event.
  * The socket caller must handle failure; it must not silently drop removal. */
 bool ndis_card_services_event(struct ndis_card_services *,uint8_t function,uint16_t info);
+/* Bound remove/Stop callback, before host revoke: publish removal once,
+ * poll the isolated transport, and wait for every queued/running callback.
+ * 0 means returned, -EAGAIN pending, -ENOMEM notification allocation failed,
+ * -ENODEV stale/revoked. No new resource
+ * reservations or clients are accepted once this sequence starts. */
+int ndis_card_services_remove(struct ndis_card_services *,uint16_t info);
 /* Passive, after revoke and transport drain, before backend_close. Releases
  * leftovers only while the exact bound insertion still permits cleanup.
  * False retains storage/leases; never touches a replacement socket. */

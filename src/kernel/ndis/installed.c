@@ -11,6 +11,7 @@
 #include "config_store.h"
 #include "bus.h"
 #include "execution.h"
+#include "vxd_provider.h"
 #include "../acpi/device.h"
 #include "../acpi/pnpbios.h"
 #include "../../../sdk/private/system_ansi.h"
@@ -2773,6 +2774,22 @@ static int service_stop_one(struct installed *s)
     if(s->control_busy) return -EBUSY;
     s->control_busy=true;
     uint64_t end=ndis_execution_now()+2000000;int e=-EAGAIN;
+    const struct ndis_vxd_provider *provider=n->memory.vxd_provider;
+    if(provider && provider->remove) {
+        int pending;
+        /* Removal notifications use the live isolated dispatcher, before
+         * ProtocolUnbind/MiniportHalt. The ordinary callback watchdog still
+         * contains a routine that never returns; a full queue is retried. */
+        do {
+            if(provider->generation!=n->host.generation || !ndis_host_live(&n->host)) { pending=-EIO;break; }
+            pending=provider->remove(provider->context,provider->generation);
+            if(pending==-EAGAIN) { ndis_native_poll(n);task_sleep_ms(1); }
+        } while(pending==-EAGAIN);
+        if(pending) {
+            s->control_busy=false;ndis_activation_fault(&s->activation,"ndis-card-removal-notification-failed");return pending;
+        }
+        end=ndis_execution_now()+2000000;
+    }
     if(n->netif) {
         while(e==-EAGAIN) {
             e=netif_stop(n->netif);

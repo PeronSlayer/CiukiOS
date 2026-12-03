@@ -839,9 +839,13 @@ int ndis_native_stop(struct ndis_native *n,const char *why)
     if(!n) return -EINVAL;
     const struct ndis_vxd_provider *p=n->memory.vxd_provider;
     if(n->host.state==NDIS_HOST_STOPPED) return 0;
+    if(p && (!p->generation || p->generation!=n->memory.generation ||
+       p->generation!=(n->host.orderly?n->host.retired_generation:n->host.generation))) return -EIO;
     if(n->host.orderly && n->host.state==NDIS_HOST_FENCING && n->orderly_waiting_drain) {
-        if(!n->task || n->task==g_current || n->task->state!=T_BLOCKED || n->host.depth || n->host.syscall_active ||
-           (p && p->drained && !p->drained(p->context,p->generation))) return -EAGAIN;
+        if(!n->task || n->task==g_current || n->task->state!=T_BLOCKED || n->host.depth || n->host.syscall_active) return -EAGAIN;
+        const int e=p && p->cleanup?p->cleanup(p->context,p->generation):0;
+        if(e && e!=-EAGAIN) goto failed;
+        if(e || (p && p->drained && !p->drained(p->context,p->generation))) return -EAGAIN;
         n->orderly_waiting_drain=false;
         goto provider_drained;
     }
@@ -885,6 +889,11 @@ int ndis_native_stop(struct ndis_native *n,const char *why)
         n->isa_irq_attached&=(uint16_t)~(1u<<line);
     }
     n->irq_attached=n->detach_pending=false;n->isa_irq_detach=0;
+    if(p && p->cleanup) {
+        const int e=p->cleanup(p->context,p->generation);
+        if(e && e!=-EAGAIN) goto failed;
+        if(e) { n->orderly_waiting_drain=true;return -EAGAIN; }
+    }
     if(p && p->drained && !p->drained(p->context,p->generation)) {
         n->orderly_waiting_drain=true;return -EAGAIN;
     }
@@ -959,7 +968,12 @@ int ndis_native_discard(struct ndis_native *n)
 {
     if(!n || n->retained || (n->host.image && (n->host.image->entered || n->host.image->quarantined))) return 0;
     const struct ndis_vxd_provider *p=n->memory.vxd_provider;
+    if(p && (!p->generation || (n->memory.generation && p->generation!=n->memory.generation))) return 0;
+    if(p && ndis_host_live(&n->host)) return 0;
+    if(p && (n->host.depth || n->host.syscall_active || (n->task && n->task==g_current) ||
+       (n->task && n->task->state!=T_BLOCKED && n->task->state!=T_DEAD && n->task->state!=T_ZOMBIE))) return 0;
     if(p && p->revoke) p->revoke(p->context,p->generation);
+    if(p && p->cleanup && p->cleanup(p->context,p->generation)) return 0;
     if(p && p->drained && !p->drained(p->context,p->generation)) return 0;
     /* The shared \\Callback namespace slot, then the expansion pool runs,
      * while the task's address space exists. */
@@ -987,6 +1001,8 @@ int ndis_native_discard(struct ndis_native *n)
     memset(n->module_unload,0,sizeof(n->module_unload));(void)ndis_unload_walk_init(&n->unload_walk,0);n->unload_phase=0;
     memset(n->held,0,sizeof(n->held));memset(&n->held_release,0,sizeof(n->held_release));   /* round 32 (agent G) */
     if(n->task) { task_kill(n->task,-1);n->task=0; }
+    if(p && p->release && !p->release(p->context,p->generation)) return 0;
+    n->memory.vxd_provider=NULL;
     return 1;
 }
 /* fx-ndis round 25: one import edge of the unload walk (an image importing

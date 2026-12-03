@@ -1038,3 +1038,76 @@ now checks failure unwind, retained failure, refused disable, cleanup retry
 and reuse. Initial insertion notifications masked at registration remain
 pending until a later mask enables them; allocation failure preserves both
 the old mask and the pending notification for retry.
+
+## Part 14: removal callbacks, socket cleanup and native retirement
+
+The owner's Resource Kit `wrkc15_7.htm`, paragraphs on Plug and Play and
+32-bit Card and Socket Services, requires the affected networking components
+to unload in order on Stop. The original
+[pcmcia-cs client contract](https://pcmcia-cs.sourceforge.net/ftp/doc/PCMCIA-PROG-3.html)
+requires clients to return resources before deregistration. Linux v6.12
+[socket_shutdown](https://raw.githubusercontent.com/torvalds/linux/v6.12/drivers/pcmcia/cs.c)
+removes 16-bit clients before powering down the socket; the pinned `ds.c`
+calls the client's remove without `ops_mutex`. This leaves a task-context
+cleanup interval on the exact insertion. The native register transport
+continues to follow [Intel's Win9x VxD binding](https://patents.google.com/patent/US5696970A/en).
+[NdisMRegisterUnloadHandler](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ndis/nf-ndis-ndismregisterunloadhandler)
+places global driver cleanup after the last adapter halts.
+
+Repository comparison found a circular teardown dependency: native Stop
+waited for the backend's drain proof before releasing host backing, while
+the Card Services proof correctly stayed false for outstanding I/O,
+configuration or windows. No native caller performed their cleanup. Merely
+retrying `drained` could never complete an otherwise orderly Stop.
+
+The private provider now supplies separate removal, cleanup and release
+operations, with this ordering:
+
+1. `installed.c:service_stop_one` asks an attached provider to deliver its
+   removal notifications before entering its existing protocol unbind,
+   Halt and Unload paths. `ndis_card_services_remove` seals new client and
+   resource admission, stages all CARD_REMOVAL recipients atomically, and
+   publishes that event once. A full callback queue or running callback
+   returns `-EAGAIN`. Allocation failure returns `-ENOMEM`; it does not
+   silently drop removal or create an infinite Stop retry. The ordinary
+   isolated callback watchdog still contains a nonreturning routine.
+   The exact retained insertion can receive its notification after card
+   detect goes away. Resource release remains possible during that bound
+   insertion's remove callback. New clients and reservations are refused.
+2. The existing native orderly stop proves device idle, blocks the user
+   host, retires its generation, revokes both owners and detaches IRQs.
+   Provider cleanup first proves that the revoked VM's reflection work
+   has drained. Card cleanup then proves that no service or callback is
+   active and returns the insertion's remaining windows, configuration,
+   I/O and IRQ interests while the socket still permits cleanup.
+3. Cleanup returns 0 for completion, `-EAGAIN` for outstanding work, or a
+   real error. An unsuccessful controller release enters the existing
+   host fault containment and retains backing and both leases. Initial
+   and retried cleanup errors take the same path. Both callback drain
+   proofs must hold before native backing is released. An atomic passive
+   cleanup/close guard prevents a sleeping cleanup from releasing its own
+   backend leases through a second close.
+4. `ndis_native_discard` independently checks the provider generation and
+   rejects a live/current/running host or an active callback/syscall. It
+   repeats idempotent cleanup and the combined drain proof, releases the
+   runtime and images, kills the dedicated task, then releases the backend
+   leases (card followed by VM) and clears the native provider pointer.
+   Pre-entry rollback follows the same sequence without entered backing.
+
+These are production installed-stop/native-retirement paths and authored
+host tests, not evidence that an installed 16-bit card can yet start. The
+PCMCIA identity/ranking/import/enumerator, isolated socket hardware grants
+and initial installed start are still absent. Without that caller, no
+installed record acquires this Card Services backend. The insert/start/
+traffic/Stop/surprise-loss/reinsert lifecycle therefore remains incomplete.
+No new original-driver or qualified-image execution result is claimed.
+
+The native System VM is also still absent. Resource Kit `wrkc28_10.htm`
+explicitly distinguishes the shared System VM from each Win32 process's
+address space and from separate DOS VMs. The original Microsoft
+[Virtual Device Adaptation Guide](https://www.pcjs.org/documents/books/mspl13/win/w3ddkvxd/),
+chapters 22 and 29, requires a real System VM handle and callable default
+PM reflection vectors. This change only orders a supplied owner's revoke/
+drain/release; it creates no control block, virtual PIC, executable vector
+or PM/V86 continuation. The existing DOS-client DPMI paths cannot be
+published as that native environment.

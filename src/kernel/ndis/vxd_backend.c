@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: GPL-2.0-only */
 #include "vxd_backend.h"
 #include <ciuki/kernel.h>
+#include <ciuki/abi.h>
 #include <ciuki/v86.h>
 static bool host_owned(void *context,uint32_t generation)
 {
@@ -34,13 +35,24 @@ static void revoke(void *context,uint32_t generation)
     struct ndis_vxd_backend *b=context;
     if(b && b->provider.generation==generation) ndis_vxd_backend_revoke(b);
 }
-static bool drained(void *context,uint32_t generation)
+static bool owners_drained(const struct ndis_vxd_backend *b,uint32_t generation)
 {
-    const struct ndis_vxd_backend *b=context;
     return b && b->revoked && generation && generation==b->provider.generation &&
         (!b->vm_pinned || b->vm.drained(b->vm.context,b->vm.generation,generation)) &&
         (!b->card_pinned || b->card.drained(b->card.context,b->card.generation,generation));
 }
+static bool drained(void *context,uint32_t generation)
+{
+    const struct ndis_vxd_backend *b=context;
+    return b && !__atomic_load_n(&b->cleaning,__ATOMIC_ACQUIRE) && owners_drained(b,generation);
+}
+static bool cleanup_enter(struct ndis_vxd_backend *b)
+{
+    bool expected=false;
+    return __atomic_compare_exchange_n(&b->cleaning,&expected,true,false,__ATOMIC_ACQUIRE,__ATOMIC_RELAXED);
+}
+static void cleanup_leave(struct ndis_vxd_backend *b)
+{ __atomic_store_n(&b->cleaning,false,__ATOMIC_RELEASE); }
 static bool system_vm(void *context,uint32_t generation,uint32_t *handle)
 {
     const struct ndis_vxd_backend *b=context;
@@ -84,16 +96,44 @@ static void poll(void *context,uint32_t generation)
     if(host_owned(b,generation) && card_owned(b) && b->card.poll)
         b->card.poll(b->card.context,b->card.generation,generation);
 }
+static int cleanup(void *context,uint32_t generation)
+{
+    struct ndis_vxd_backend *b=context;
+    if(!b || !generation) return -EINVAL;
+    if(!cleanup_enter(b)) return -EAGAIN;
+    int error=0;
+    if(b->provider.generation!=generation || !b->revoked) { error=-EINVAL;goto done; }
+    /* Reflection can outlive a socket callback. Neither owner can be
+     * released, nor socket resources returned, while that work remains. */
+    if(b->vm_pinned && !b->vm.drained(b->vm.context,b->vm.generation,generation)) { error=-EAGAIN;goto done; }
+    error=b->card_pinned && b->card.cleanup?b->card.cleanup(b->card.context,b->card.generation,generation):0;
+    if(!error && !owners_drained(b,generation)) error=-EAGAIN;
+done:
+    cleanup_leave(b);return error;
+}
+static bool release_provider(void *context,uint32_t generation)
+{
+    struct ndis_vxd_backend *b=context;
+    return b && generation && b->provider.generation==generation && ndis_vxd_backend_close(b);
+}
+static int remove_card(void *context,uint32_t generation)
+{
+    struct ndis_vxd_backend *b=context;
+    if(!host_owned(b,generation) || !card_owned(b)) return -ENODEV;
+    return b->card.remove?b->card.remove(b->card.context,b->card.generation,generation):0;
+}
 int ndis_vxd_backend_open(struct ndis_vxd_backend *b,uint32_t generation,
                           const struct ndis_vxd_vm_owner *vm,const struct ndis_vxd_card_owner *card)
 {
-    if(!b || !generation || b->provider.generation || b->vm_pinned || b->card_pinned || (!vm && !card)) return 0;
+    if(!b || !generation || b->provider.generation || b->vm_pinned || b->card_pinned ||
+       __atomic_load_n(&b->cleaning,__ATOMIC_ACQUIRE) || (!vm && !card)) return 0;
     if(vm && (!vm->generation || !vm->acquire || !vm->owned || !vm->callable ||
        !vm->revoke || !vm->drained || !vm->release)) return 0;
     if(card && (!card->generation || !card->acquire || !card->owned || !card->version ||
        !card->services || !card->revoke || !card->drained || !card->release)) return 0;
     memset(b,0,sizeof(*b));
-    b->provider=(struct ndis_vxd_provider){.context=b,.generation=generation,.owned=host_owned,.available=available,.revoke=revoke,.drained=drained,.poll=poll};
+    b->provider=(struct ndis_vxd_provider){.context=b,.generation=generation,.owned=host_owned,.available=available,
+        .revoke=revoke,.drained=drained,.poll=poll,.cleanup=cleanup,.release=release_provider};
     if(vm) {
         b->vm=*vm;
         if(!b->vm.acquire(b->vm.context,b->vm.generation,generation,&b->view)) goto failed;
@@ -107,6 +147,7 @@ int ndis_vxd_backend_open(struct ndis_vxd_backend *b,uint32_t generation,
         b->card_pinned=true;
         if(!card_owned(b)) goto failed;
         b->provider.card_version=card_version;b->provider.card_services=card_services;
+        if(b->card.remove) b->provider.remove=remove_card;
     }
     return 1;
 failed:
@@ -124,9 +165,9 @@ void ndis_vxd_backend_revoke(struct ndis_vxd_backend *b)
 }
 int ndis_vxd_backend_close(struct ndis_vxd_backend *b)
 {
-    if(!b) return 0;
+    if(!b || !cleanup_enter(b)) return 0;
     ndis_vxd_backend_revoke(b);
-    if(b->provider.generation && !drained(b,b->provider.generation)) return 0;
+    if(b->provider.generation && !owners_drained(b,b->provider.generation)) { cleanup_leave(b);return 0; }
     if(b->card_pinned) b->card.release(b->card.context,b->card.generation,b->provider.generation);
     if(b->vm_pinned) b->vm.release(b->vm.context,b->vm.generation,b->provider.generation);
     memset(b,0,sizeof(*b));return 1;

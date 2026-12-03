@@ -928,10 +928,29 @@ static void round34_isa(const struct ntimage *base)
     puts("PASS round 34 ISA host: no PCI access, CM ranges, PIC mask, claim quarantine and backing retained");
 }
 static bool retirement_drained,retirement_revoked;
+static bool retirement_cleanup_ready;
+static int retirement_cleanup_error;
+static unsigned retirement_cleanups,retirement_releases;
 static void retirement_revoke(void *ctx,uint32_t generation)
 { assert(ctx==&retirement_drained && generation==7);retirement_revoked=true; }
 static bool retirement_drain(void *ctx,uint32_t generation)
 { assert(ctx==&retirement_drained && generation==7 && retirement_revoked);return retirement_drained; }
+static int retirement_cleanup(void *ctx,uint32_t generation)
+{
+    assert(ctx==&retirement_drained && generation==7 && retirement_revoked && n.host.idle_proved);
+    assert(!n.host.depth && !n.host.syscall_active && !irq_handler && n.task && n.task->state==T_BLOCKED);
+    assert(n.host.state==NDIS_HOST_FENCING && n.host.orderly);
+    retirement_cleanups++;
+    if(retirement_cleanup_error) return retirement_cleanup_error;
+    if(retirement_cleanup_ready) retirement_drained=true;
+    return retirement_cleanup_ready?0:-EAGAIN;
+}
+static bool retirement_release(void *ctx,uint32_t generation)
+{
+    assert(ctx==&retirement_drained && generation==7 && retirement_revoked && retirement_drained);
+    assert(!n.task && !n.runtime_physical && !n.host.image->loaded && !n.module_count);
+    retirement_releases++;return true;
+}
 static void round34_pci_retirement(void)
 {
     struct ndis_native saved=n,*saved_adapters[NDIS_HOST_MAX];
@@ -941,7 +960,8 @@ static void round34_pci_retirement(void)
     struct ntimage image={.loaded=true,.entered=true};
     n=(struct ndis_native){.pci=pci,.task=&task,.owner=owner,.irq_claim=2,.irq_generation=3,.hardware=&q};
     n.memory.generation=7;claim_live=true;irq.state=RS_ACTIVE;irq.owner=owner;
-    const struct ndis_vxd_provider provider={.context=&retirement_drained,.generation=7,.revoke=retirement_revoke,.drained=retirement_drain};
+    const struct ndis_vxd_provider provider={.context=&retirement_drained,.generation=7,.revoke=retirement_revoke,
+        .drained=retirement_drain,.cleanup=retirement_cleanup,.release=retirement_release};
     n.memory.vxd_provider=&provider;
     n.host=(struct ndis_user_host){.state=NDIS_HOST_LIVE,.generation=7,.image=&image};
     n.host.ops=(struct ndis_host_ops){&n,owned,mapping,map,mask,cause,notify,fence,detach,retain,cancel,record};
@@ -956,14 +976,50 @@ static void round34_pci_retirement(void)
     n.host.depth=0;
     assert(ndis_native_stop(&n,"test")==-EAGAIN && n.host.state==NDIS_HOST_FENCING && n.host.orderly);
     assert(n.task && image.loaded && image.entered && !n.retained && !irq_handler && !pci_quiesces && retirement_revoked);
-    retirement_drained=true;
+    assert(retirement_cleanups==1 && !retirement_releases && !retirement_drained);
+    assert(ndis_native_stop(&n,"test")==-EAGAIN && retirement_cleanups==2 && !retirement_releases);
+    retirement_cleanup_ready=true;
     assert(!ndis_native_stop(&n,"test") && n.host.state==NDIS_HOST_STOPPED && !n.retained && !n.task && !irq_handler);
     assert(!adapters[0] && quarantines==q0 && pci_quiesces==1 && pci_releases==r0+1 && orderly_kills==k0+1);
     assert(!image.loaded && !image.entered && irq.state==RS_RELEASED);
     assert(hardware_retired==hw0+1);
+    assert(retirement_cleanups==4 && retirement_releases==1 && !n.memory.vxd_provider);
     assert(!ndis_native_stop(&n,"test") && pci_releases==r0+1);
     n=saved;irq=saved_irq;qualified=was_qualified;memcpy(adapters,saved_adapters,sizeof(saved_adapters));
     puts("PASS round 34 PCI orderly retirement: returned Halt/Unload, syscall/callback exclusion, detach before quiesce/release, no fault quarantine, idempotent stop");
+}
+static void round34_card_cleanup_failure(void)
+{
+    struct ndis_native saved=n,*saved_adapters[NDIS_HOST_MAX];
+    const struct resource saved_irq=irq;
+    const bool saved_qualified=qualified,saved_claim=claim_live;
+    memcpy(saved_adapters,adapters,sizeof(adapters));
+    for(unsigned retry=0;retry<2;retry++) {
+        memset(adapters,0,sizeof(adapters));qualified=claim_live=true;irq.state=RS_ACTIVE;irq.owner=owner;
+        struct ntimage image={.loaded=true,.entered=true};
+        n=(struct ndis_native){.pci=pci,.task=&task,.owner=owner,.irq_claim=2,.irq_generation=3,.hardware=&q};
+        n.memory.generation=7;
+        const struct ndis_vxd_provider provider={.context=&retirement_drained,.generation=7,.revoke=retirement_revoke,
+            .drained=retirement_drain,.cleanup=retirement_cleanup,.release=retirement_release};
+        n.memory.vxd_provider=&provider;
+        n.host=(struct ndis_user_host){.state=NDIS_HOST_LIVE,.generation=7,.image=&image};
+        n.host.ops=(struct ndis_host_ops){&n,owned,mapping,map,mask,cause,notify,fence,detach,retain,cancel,record};
+        n.miniport.state=NDIS_MP_STOPPED;n.miniport.halted=true;
+        task.state=T_BLOCKED;task.ndis_user_host=&n.host;adapters[0]=&n;
+        n.irq_attached=true;irq_handler=interrupt;
+        unsigned releases=retirement_releases;
+        retirement_drained=retirement_cleanup_ready=false;retirement_cleanup_error=retry?0:-EIO;
+        if(retry) {
+            assert(ndis_native_stop(&n,"cleanup")==-EAGAIN && n.host.state==NDIS_HOST_FENCING);
+            retirement_cleanup_error=-EIO;
+        }
+        assert(ndis_native_stop(&n,"cleanup")==-EIO && n.retained && n.memory.retained && image.quarantined);
+        assert(image.loaded && image.entered && n.task && n.memory.vxd_provider==&provider && retirement_releases==releases);
+        assert(!ndis_native_discard(&n));
+    }
+    retirement_cleanup_error=0;n=saved;irq=saved_irq;qualified=saved_qualified;claim_live=saved_claim;
+    memcpy(adapters,saved_adapters,sizeof(saved_adapters));
+    puts("PASS native socket cleanup error: initial and retried controller failure contain the host and retain backing/provider leases");
 }
 static uint32_t register_stack[3];
 static int register_stack_write(void *ctx,uint32_t at,const void *data,uint32_t bytes)
@@ -1197,6 +1253,7 @@ int main(void)
     assert(schedules==3 && !retired);
     ndis_native_pci_hotplug(&nic,false);assert(retired==1 && schedules==3);
     round34_pci_retirement();
+    round34_card_cleanup_failure();
     round34_register_transport(&image);
     round34_configuration_retirement();
     puts("PASS native admission gate, registry IRQ->ISR->DPC->rearm, fence, TX cancellation and quarantine; hot-insert schedules the package scan, removal retires");fflush(stdout);return 0;
