@@ -1,5 +1,44 @@
 # PC Card (PCMCIA) and CardBus: the Linux v6.12 socket and Card Services port
 
+## Fifth-review correction (2026-12-03)
+
+Rechecked the original [Linux v6.12 Card Services shutdown](https://raw.githubusercontent.com/torvalds/linux/v6.12/drivers/pcmcia/cs.c),
+[CardBus removal](https://raw.githubusercontent.com/torvalds/linux/v6.12/drivers/pcmcia/cardbus.c)
+and [yenta socket power control](https://raw.githubusercontent.com/torvalds/linux/v6.12/drivers/pcmcia/yenta_socket.c).
+In v6.12 the eject entry is `pccard_store_eject` in the pinned
+[socket_sysfs.c](https://raw.githubusercontent.com/torvalds/linux/v6.12/drivers/pcmcia/socket_sysfs.c),
+not an exported `pcmcia_eject_card`. Its queued event reaches
+`socket_remove`/`socket_shutdown`; the latter blanks
+socket power before `cb_free` stops and removes the PCI devices. CiukiOS's
+existing orderly Stop prepares storage and removes drivers first; surprise
+removal retains the donor ordering. No donor change is needed for this fix.
+The owner's read-only Windows 98 Resource Kit `wrkc15_7.htm` describes the
+tray's orderly driver shutdown; `wrkc10_6.htm`, "Docking", distinguishes
+software ejection after resolving open resources from unannounced manual
+removal and its possible data loss. Neither source defines CiukiOS's FAT
+recovery-object lifetime; the following is the local implementation decision.
+
+Shared `remove_locked` must release the FAT session even on surprise loss,
+including PC Card, USB unplug and removable-reader media change. Announce
+cache media loss first so active operations fail without flushing the lost
+medium; then acquire the exclusive volume reservation and run the existing
+no-I/O `fat_commit_unmount` before clearing `mounted`. This unregisters the
+fault marker and frees the owned compaction redo page once. Cleanup runs
+outside the namespace lock while the reservation excludes active readers
+and mutations. It does not prepare, clean, write, flush, allocate or refuse.
+Repeating removal or a late orderly close sees an unmounted volume and
+cannot release either object again. Fallible Stop preparation remains intact.
+
+Host regressions observe the real marker API and page allocator with linker
+wrappers. They require both releases exactly once, after `cache_media_lost`
+and while still mounted, and check cleared recovery state, stale handles,
+repeated detach and unchanged device write/flush counts. The PC Card case
+uses upstream `ata_host_detach` through the platform and production storage;
+the USB case uses actual detach/service and the BOT model with FAT16/FAT32.
+A deterministic threaded race holds an orderly PC Card Stop in flush while
+surprise removal publishes loss and waits for its reservation: the recovery
+view survives until Stop returns EIO and drains, then is released once.
+
 ## Fourth-review correction (2026-12-03)
 
 Rechecked [Linux v6.12 cs.c](https://raw.githubusercontent.com/torvalds/linux/v6.12/drivers/pcmcia/cs.c),

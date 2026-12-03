@@ -8,6 +8,7 @@
 #undef main
 #include <ciuki/ata.h>
 #include "../../../src/kernel/drivers/pcmcia/platform.h"
+#include "../fs/removal_recovery_fixture.h"
 
 static unsigned channel_removes, irq_detaches, contexts_freed;
 static void free_context(void *p, size_t bytes) { CHECK(p && bytes); contexts_freed++; free(p); }
@@ -21,6 +22,32 @@ void test_ata_detach_replaced(void *channel);
 
 static unsigned holder_ready;
 static bool mutation_only;
+static unsigned stop_flushing;
+static struct blkdev *racing_device;
+static void wait_for(unsigned *flag)
+{
+    for (unsigned waited = 0; !__atomic_load_n(flag, __ATOMIC_ACQUIRE); waited++) {
+        assert(waited < 5000); /* both threads wait; do not share the check counter */
+        struct timespec delay = {0, 1000000}; nanosleep(&delay, 0);
+    }
+}
+static int lost_during_flush(struct blkdev *dev)
+{
+    CHECK(dev == racing_device);
+    __atomic_store_n(&stop_flushing, 1, __ATOMIC_RELEASE);
+    wait_for(&recovery_lost);
+    /* Removal has announced loss, but must wait for Stop's reservation.
+     * Its destructor must not free a view still used by preparation. */
+    CHECK(!recovery_releases && !recovery_frees && recovery_volume->mounted);
+    return -FS_EIO;
+}
+static void *remove_during_stop(void *arg)
+{
+    struct storage *s = arg;
+    wait_for(&stop_flushing);
+    assert(!storage_remove_removable(s, racing_device, true));
+    return 0;
+}
 static void *hold_second_unit(void *arg)
 {
     struct vfs *v = arg;
@@ -67,6 +94,27 @@ int main(int argc, char **argv)
     }
     CHECK(s->vfs.volumes[4] && s->vfs.volumes[5]);
     void *channels[] = { a };
+    if (!strcmp(argv[4], "surprise") || !strcmp(argv[4], "stop-race")) {
+        removal_recovery_arm(&s->volumes[4].fat);
+        unsigned writes = media[1].writes + media[2].writes;
+        unsigned flushes = media[1].flush_calls + media[2].flush_calls;
+        if (!strcmp(argv[4], "stop-race")) {
+            racing_device = &c->devices[0].block;
+            racing_device->flush = lost_during_flush;
+            pthread_t remover; OK(pthread_create(&remover, 0, remove_during_stop, s));
+            CHECK(pcp_ata_prepare_stop(channels, 1) == -FS_EIO);
+            OK(pthread_join(remover, 0));
+            CHECK(!s->vfs.volumes[4] && s->vfs.volumes[5]);
+            removal_recovery_check();
+        }
+        /* Real upstream void detach -> platform -> shared storage path. */
+        test_ata_detach_replaced(a);
+        CHECK(channel_removes == 1 && irq_detaches == 1 && contexts_freed == 1);
+        CHECK(!s->vfs.volumes[4] && !s->vfs.volumes[5]);
+        CHECK(media[1].writes + media[2].writes == writes && media[1].flush_calls + media[2].flush_calls == flushes);
+        removal_recovery_disarm();
+        goto done;
+    }
     if (!strcmp(argv[4], "reservation") || !strcmp(argv[4], "mutation")) {
         mutation_only = !strcmp(argv[4], "mutation");
         pthread_t holder;

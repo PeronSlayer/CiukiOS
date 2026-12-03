@@ -1383,12 +1383,16 @@ static int remove_locked(struct storage *s, struct blkdev *dev, bool surprise, b
             if (surprise) {
                 if (px_volume_detached) px_volume_detached(&s->vfs,d);
                 s->vfs.volumes[d]=0; s->vfs.generation[d]++; namespace_changed();
-                v->fat.mounted=false; v->fat.readonly=true; v->io.quarantined=true;
+                v->fat.readonly=true; v->io.quarantined=true;
                 for (unsigned i=0;i<VFS_TABLES;i++) if (s->vfs.tables[i]) {
                     memcpy(s->vfs.tables[i]->cwd[d],"/",2); s->vfs.tables[i]->cwd_cluster[d]=0;
                 }
             } else vfs_detach_prepared_locked(&s->vfs,d);
         }
+        /* Loss was published before waiting for this reservation. Active
+         * operations have drained: release the session without FAT I/O,
+         * before mounted is cleared (including a FAT not attached to VFS). */
+        if (surprise) VFS_IO_VOID(&s->vfs,fat_commit_unmount(&v->fat));
         if (!surprise) cache_invalidate(&s->cache,&v->io,true);
         s->vfs.drive_flags[d]=0;
         fat_census_end(&v->fat); /* fx-17b: a removed medium cancels its count */

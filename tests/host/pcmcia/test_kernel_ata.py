@@ -103,6 +103,12 @@ class KernelAtaTests(unittest.TestCase):
     def test_storage_flush_refusal(self):
         self.storage_case('flush')
 
+    def test_storage_surprise_cleanup(self):
+        self.storage_case('surprise')
+
+    def test_storage_stop_race_cleanup(self):
+        self.storage_case('stop-race')
+
     def storage_case(self, case):
         OUT.mkdir(parents=True, exist_ok=True)
         source = (ROOT / 'src/kernel/drivers/pcmcia/kernel_platform.c').read_text()
@@ -123,6 +129,7 @@ class KernelAtaTests(unittest.TestCase):
                         '-c', 'tests/host/pcmcia/kernel_ata_detach_test.c', '-o', str(detach)],
                        cwd=ROOT, check=True)
         subprocess.run(['clang', *recipe['COMMON'], '-fno-sanitize-recover=all',
+                        '-Wl,--wrap=cache_fault_mark,--wrap=cache_media_lost,--wrap=fs_page_free',
                         '-I', str(OUT), *recipe['FS'], *recipe['EXTRA'],
                         'tests/host/pcmcia/kernel_ata_storage_test.c', str(detach), '-o', str(binary)],
                        cwd=ROOT, check=True)
