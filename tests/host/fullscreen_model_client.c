@@ -19,7 +19,7 @@ static struct fslife_model *get(void)
     if(!path)return NULL;
     if(model)return model;
     assert(family);
-    library=dlopen(path,RTLD_NOW|RTLD_LOCAL);
+    library=dlopen(path,RTLD_NOW|RTLD_LOCAL|RTLD_NODELETE); /* driver statics stay reachable, as in the kernel */
     if(!library){fprintf(stderr,"%s\n",dlerror());abort();}
     fslife_open_fn open=(fslife_open_fn)dlsym(library,"fslife_backend_open");assert(open);
     model=open(family);assert(model && !strcmp(model->family,family));return model;
