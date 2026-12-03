@@ -16,6 +16,11 @@ struct tdfx_mesa_config {
     uint32_t fifo, front, color_pitch;
     uint32_t back, depth, tile_stride, buffer_bytes;
     uint32_t texture, texture_bytes;
+    /* Physical sample storage is private to the checked platform adapter.
+     * The client verifier continues to accept the logical primary bases. */
+    uint32_t samples, sli_count, samples_per_chip;
+    uint32_t second_front, second_back, second_depth;
+    bool force_old, legacy_offsets;
 };
 struct tdfx_mesa_host {
     void *ctx;

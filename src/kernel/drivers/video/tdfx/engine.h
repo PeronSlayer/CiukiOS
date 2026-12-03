@@ -55,6 +55,8 @@ struct tdfx_engine {
     int (*sli_masks)(unsigned, unsigned, uint32_t, uint32_t [4]);
     int (*sli_gather)(const struct tdfx_napalm_gather *, uint16_t *, size_t);
     int (*sli_pack)(const struct tdfx_napalm_pixels *, enum tdfx_napalm_format, bool, void *, uint32_t, size_t);
+    int (*aa_plan)(const struct tdfx_napalm_aa_request *, struct tdfx_napalm_aa_plan *);
+    int (*aa_gather)(const struct tdfx_napalm_sample_gather *, uint16_t *, size_t, unsigned *);
     /* Changes before reset invalidates every borrower's old state, even
      * when reset itself fails. Display generation and mode remain unchanged. */
     uint32_t reset_epoch;

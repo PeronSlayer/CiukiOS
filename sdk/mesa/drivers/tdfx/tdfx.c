@@ -201,19 +201,33 @@ static struct board *board_open(const struct cm_display *d)
     if (!d->read_only && (d->ioctl(d->opaque, CM_TDFX_TOPOLOGY, &topology, sizeof(topology)) || topology.version != 1 ||
         (topology.chips != 1 && topology.chips != 2 && topology.chips != 4) || topology.samples != 1 ||
         topology.band_height != 1)) goto fail;
+    unsigned physical_samples = 1;
+    const char *aa_sample = getenv("FX_GLIDE_AA_SAMPLE");
+    if (!d->read_only && aa_sample) {
+        char *end;
+        unsigned long samples = strtoul(aa_sample, &end, 10);
+        if (!*aa_sample || *end || (samples != 1 && samples != 2 && samples != 4 && samples != 8)) goto fail;
+        const char *old = getenv("FX_GLIDE_FORCE_OLD_AA");
+        struct cm_tdfx_aa aa = {.version = 1, .samples = (uint32_t)samples,
+            .force_old = old && strtol(old, NULL, 0) != 0, .legacy_offsets = 1};
+        if (d->ioctl(d->opaque, CM_TDFX_CONFIGURE_AA, &aa, sizeof aa) || aa.version != 1 ||
+            aa.samples != samples || aa.texture_bytes > d->texture_bytes || aa.texture_bytes < 1024u*1024u) goto fail;
+        b->display.texture_bytes = aa.texture_bytes;
+        physical_samples = aa.samples;
+    }
     uint32_t fifo = d->front - CM_TDFX_FIFO_BYTES - 4096u;
     b->device = (TDFXDRIRec){.regs = 0x3dfu, .regsSize = CM_TDFX_REGS_BYTES, .deviceID = (int)d->chipset,
         .width = (int)d->width, .height = (int)d->height, .mem = (int)d->framebuffer_bytes,
         .cpp = (int)(d->color_bits / 8u), .stride = (int)d->color_pitch, .fifoOffset = (int)fifo,
         .fifoSize = CM_TDFX_FIFO_BYTES, .fbOffset = (int)d->front, .backOffset = (int)d->back,
-        .depthOffset = (int)d->depth, .textureOffset = (int)d->texture, .textureSize = (int)d->texture_bytes,
+        .depthOffset = (int)d->depth, .textureOffset = (int)d->texture, .textureSize = (int)b->display.texture_bytes,
         .sarea_priv_offset = sizeof(drm_sarea_t)};
     /* No other DRI client shares the ring: the SAREA names this process as
      * the owner of the FIFO it starts at the ring's first word. */
     b->area.driver = (TDFXSAREAPriv){.fifoPtr = (int)fifo, .fifoRead = (int)fifo};
     struct cm_glide_io io = {.ctx = b, .regs = b->regs, .fifo = (uint32_t *)(void *)(d->framebuffer + fifo),
         .fifo_offset = fifo, .fifo_words = CM_TDFX_FIFO_BYTES / 4u, .submit = submit, .lfb = lfb,
-        .physical_chips = topology.chips};
+        .physical_chips = topology.chips, .physical_samples = physical_samples};
     cm_glide_bind(&io);
     b->screen.DriverAPI = cm_tdfx_driDriverAPI;
     b->screen.ddx_version = (__DRIversion){1, 1, 0};
@@ -414,8 +428,9 @@ static void cost(void *p, struct cm_cost *out)
 static int wire(void *p, cm_exchange call, unsigned cmd, void *data, size_t bytes)
 {
     struct ciuki_w32_render3d_args a = {.kind = CIUKI_DRM_CONTROL, .resource = cmd};
-    if (cmd == CM_TDFX_TOPOLOGY) {
-        if (bytes != sizeof(struct cm_tdfx_topology)) return -EINVAL;
+    if (cmd == CM_TDFX_TOPOLOGY || cmd == CM_TDFX_CONFIGURE_AA) {
+        if (!data || bytes != (cmd == CM_TDFX_TOPOLOGY ? sizeof(struct cm_tdfx_topology) : sizeof(struct cm_tdfx_aa)))
+            return -EINVAL;
         a.bytes = (uint32_t)bytes;
         return call(p, &a, data);
     }

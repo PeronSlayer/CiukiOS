@@ -734,7 +734,7 @@ int tdfx_port_napalm_offscreen_begin(const struct tdfx_napalm_io *io, unsigned c
                                     struct tdfx_napalm_state *s, bool *restored)
 {
     if (restored) *restored = true;
-    if (!io_valid(io) || (chips != 2 && chips != 4) || !s || !restored || s->valid) return -22;
+    if (!io_valid(io) || (chips != 1 && chips != 2 && chips != 4) || !s || !restored || s->valid) return -22;
     struct np_context c = {.io = io, .chips = chips};
     if (!context_begin(&c)) return -16;
     s->chips = chips;

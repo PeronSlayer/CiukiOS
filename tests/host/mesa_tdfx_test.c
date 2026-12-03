@@ -577,6 +577,7 @@ static void upstream_texture_verifier(void)
 }
 #ifdef TDFX_MESA_SLI
 #include "tdfx_sli_owner.inc"
+#include "tdfx_fsaa_owner.inc"
 #endif
 int main(void)
 {
@@ -588,12 +589,22 @@ int main(void)
     banshee_verifier();
     upstream_texture_verifier();
 #ifdef TDFX_MESA_SLI
+    fsaa_tests();
     sli_raw_tests();
     for (unsigned chips = 2; chips <= 4; chips += 2) for (unsigned bits = 16; bits <= 32; bits += 16) {
         int child = fork(); assert(child >= 0);
         if (!child) { sli_test_chips = chips; session(9, bits, "VSA-100 SLI"); exit(0); }
         int status = 0; assert(waitpid(child, &status, 0) == child && status == 0);
     }
+    for (unsigned chips = 1; chips <= 4; chips *= 2) for (unsigned samples = 2; samples <= 2*chips; samples *= 2)
+        for (unsigned bits = 16; bits <= 32; bits += 16) {
+            int child = fork(); assert(child >= 0);
+            if (!child) {
+                char text[16]; snprintf(text,sizeof text,"%u",samples); assert(!setenv("FX_GLIDE_AA_SAMPLE",text,1));
+                sli_test_chips = chips; session(9,bits,"VSA-100 FSAA"); exit(0);
+            }
+            int status = 0; assert(waitpid(child,&status,0) == child && status == 0);
+        }
     return 0;
 #endif
     /* Glide keeps one board per process (_GlideRoot, hwcInit's hInfo), as

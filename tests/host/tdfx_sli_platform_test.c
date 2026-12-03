@@ -87,7 +87,7 @@ static int control(void *client, const uint32_t *words, unsigned n)
     struct ciuki_w32_render3d_args a = {.resource = CM_TDFX_SUBMIT};
     return tdfx_mesa_drm_driver.control(client, &a, &p, 8+n*4);
 }
-static void test(unsigned chips, unsigned bits)
+static void test(unsigned chips, unsigned bits, unsigned samples)
 {
     const unsigned width = 129, height = 65, cpp = bits/8;
     for (unsigned chip = 0; chip < chips; chip++) dies[chip] = chip_new();
@@ -95,7 +95,8 @@ static void test(unsigned chips, unsigned bits)
         .fb = {.generation = 12, .pitch = width*cpp}, .io = {.read = rd, .write = wr, .now = tm, .drain = barrier},
         .fifo_release = release_fifo, .fifo_reclaim = reclaim_fifo, .board_io = &board,
         .sli_begin = begin, .sli_end = finish, .sli_idle = idle, .sli_masks = tdfx_port_napalm_masks,
-        .sli_gather = tdfx_port_napalm_gather, .sli_pack = tdfx_port_napalm_pack};
+        .sli_gather = tdfx_port_napalm_gather, .sli_pack = tdfx_port_napalm_pack,
+        .aa_plan = tdfx_port_napalm_aa_plan, .aa_gather = tdfx_port_napalm_gather_samples};
     for (unsigned chip = 1; chip < chips; chip++) engine.die_vram[chip] = dies[chip]->vram;
     experiment.generation = 12; lent = losses = 0; stall_chip = 4;
     struct render3d_service srv = {.host = {.alloc = allocate, .free = deallocate}, .device = &experiment,
@@ -104,6 +105,11 @@ static void test(unsigned chips, unsigned bits)
         .format = bits, .levels = bits == 32 ? 24 : 16};
     struct ciuki_drm_info info; void *client;
     assert(!tdfx_mesa_drm_driver.open(&srv, &a, &info, &client));
+    if (samples > 1) {
+        struct cm_tdfx_aa aa = {.version = 1, .samples = samples};
+        struct ciuki_w32_render3d_args set = {.resource = CM_TDFX_CONFIGURE_AA};
+        assert(!tdfx_mesa_drm_driver.control(client,&set,&aa,sizeof aa));
+    }
     uint32_t words[] = {1u | (0x44u << 3) | (1u << 16), 1u | (1u << 9) | (1u << 17),
         1u | (0x52u << 3) | (1u << 16), 0xff336699u, 1u | (0x49u << 3) | (1u << 16), 0};
     refuse = true;
@@ -136,7 +142,9 @@ static void test(unsigned chips, unsigned bits)
 }
 int main(void)
 {
-    for (unsigned chips = 2; chips <= 4; chips += 2) for (unsigned bits = 16; bits <= 32; bits += 16) test(chips, bits);
+    for (unsigned chips = 2; chips <= 4; chips += 2) for (unsigned bits = 16; bits <= 32; bits += 16) test(chips, bits, 1);
+    for (unsigned chips=1;chips<=4;chips*=2) for (unsigned samples=2;samples<=chips*2;samples*=2)
+        for (unsigned bits=16;bits<=32;bits+=16) test(chips,bits,samples);
     puts("SLI production platform: presenter/FIFO authority, independent apertures, actual per-die fills, original resolve, "
          "refused entry, retained slave fault and closed admission PASS");
     return 0;

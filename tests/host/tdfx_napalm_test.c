@@ -345,7 +345,7 @@ static void offscreen(void)
     struct fixture f, original;
     struct tdfx_napalm_io h = io(&f);
     unsigned operations = 0;
-    for (unsigned chips = 2; chips <= 4; chips += 2) {
+    for (unsigned chips = 1; chips <= 4; chips *= 2) {
         init(&f, chips);
         for (unsigned chip = 0; chip < chips; chip++) f.mask[chip] = UINT32_MAX;
         original = f;

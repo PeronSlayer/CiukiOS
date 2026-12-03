@@ -6,6 +6,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include "mesa_drm.h"
+#include "../../../../../third_party/glide3x/ciuki/napalm.h"
 struct tdfx_mesa_owner {
     int ready;
     uint32_t generation;
@@ -26,6 +27,7 @@ struct tdfx_mesa_owner {
     int (*chip_memory)(void *, unsigned, uint32_t, void *, uint32_t, int);
     int (*resolve)(void *, const struct tdfx_mesa_config *, uint32_t plane,
         uint32_t x, uint32_t y, uint32_t width, uint32_t height, uint16_t *, size_t, void *, uint32_t);
+    int (*aa_plan)(const struct tdfx_napalm_aa_request *, struct tdfx_napalm_aa_plan *);
 };
 struct render3d_service;
 struct tdfx_mesa_owner *tdfx3d_mesa_owner(void *device);

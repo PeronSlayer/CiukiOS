@@ -90,3 +90,15 @@ private exports, adaptations and licence remain in its own PATCHES/UPSTREAM
 records. The original DDX reset still recovers the master; abandoned slaves
 use original Glide reset and require raw idle/state readback before fresh
 service admission. Neither interrupted draws nor old contexts are replayed.
+
+## 14. Production offscreen FSAA platform binding
+
+No original or generated DDX source changes. The existing original Napalm
+AA-plan/sample-read/format-pack functions are bound through the kernel engine
+record to Mesa's checked offscreen owner. The master keeps its DDX mode and
+scanout. One-chip VSA-100 now supplies the same reversible snapshot as paired
+boards, using its existing master resources without a slave BAR relocation.
+Verified physical streams select independent primary/secondary attachments;
+all participating FIFOs must finish before the original desktop state returns.
+Failures retain the existing writer/claim/recovery policy. See continuation 9
+in `docs/design/tdfx-ddx-port.md` and `build/codex/tdfxops-report.md`.

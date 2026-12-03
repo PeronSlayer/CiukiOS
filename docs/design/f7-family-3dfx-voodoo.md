@@ -2268,3 +2268,17 @@ This closes a diagnostic model gap, not the unimplemented whole-source init,
 custom INI DAC integration or exact lock-pointer store tracking. FSAA's
 source-backed configuration and independent-aperture gather are recorded in
 [tdfx-ddx-port.md](tdfx-ddx-port.md); production FSAA remains unwired.
+
+## fx-tdfxops continuation 9: live forced FSAA
+
+Continuation 9 connects the already ported original AA-plan/gather routines to
+production Mesa/Glide and WGL on one/two/four VSA-100 dies. Private pre-submit
+negotiation reserves secondary attachments and supplies the texture budget;
+physical AA controls, sample-preserving swaps/transfers and original resolve
+serve both presentation paths under the existing reversible all-die owner.
+The [design/validation account](tdfx-ddx-port.md#fx-tdfxops-continuation-9-live-offscreen-fsaa-transaction)
+and `build/codex/tdfxops-report.md` distinguish forced `FX_GLIDE_AA_SAMPLE`
+operation from explicit multisample GL/WGL visuals, which remain unfinished.
+Original Voodoo1/2 init/INI and exact returned-pointer store tracking also remain
+unfinished; the earlier sentinel mechanism is not made exact by this change.
+No new owner decision or evidence waiver is required.

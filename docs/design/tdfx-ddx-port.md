@@ -487,3 +487,27 @@ original selection and render-mask routines disagree, exactly as upstream's
 gather checks actual contributors and refuses an inconsistent count before
 reading. PATCHES/UPSTREAM record every generated adaptation. These helpers
 do not yet have a production multisample caller. The ledger remains partial.
+
+## fx-tdfxops continuation 9: live offscreen FSAA transaction
+
+Connect the original AA plan to the virtual DRI screen through a private,
+copied configuration request before its first submission. The request reserves
+secondary colour/depth storage from the client's existing exclusive heap and
+returns the reduced texture extent before Mesa initializes its texture manager.
+It cannot change an active client's layout. Original `gsst.c:2883-2916`
+programs primary and secondary bases using `SST_BUFFER_BASE_SELECT`; original
+`_grAAOffsetValue` supplies jitter controls, and `_grEnableSliCtrl` supplies
+sample-sharing masks. Physical AA controls never enter client authority.
+
+Each sample keeps its own storage across LFB uploads, swaps and presentation.
+Colour reads/presents use original sample gather and format packing; depth reads
+select the primary sample. CPU writes replicate to all samples that own the row.
+Split rows are derived from the original masks, including reversed Y at partial
+last bands. Offscreen begin/end retains the existing reversible all-die snapshot,
+FIFO/presenter exclusion and retained-writer policy. No video mux or desktop mode
+change is needed for an offscreen resolve. Primary sources are the pinned
+[Glide gsst.c](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h5/glide3/src/gsst.c),
+[minihwc.c](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h5/minihwc/minihwc.c)
+and the complete [Mesa 7.11.2 archive](https://archive.mesa3d.org/older-versions/7.x/7.11.2/).
+Verification and any unconnected paths are recorded in the continuation report;
+this section alone does not establish lane completion.

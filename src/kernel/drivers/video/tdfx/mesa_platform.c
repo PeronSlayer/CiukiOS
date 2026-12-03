@@ -203,7 +203,8 @@ static int sli_submit(void *ctx, const struct tdfx_mesa_config *c,
     struct tdfx_fifo_io io[4];
     struct tdfx_fifo_submission group[4];
     struct tdfx_mesa_config physical = *c;
-    physical.height = (c->height + platform.owner.chips-1)/platform.owner.chips;
+    unsigned groups = c->sli_count ? c->sli_count : platform.owner.chips;
+    physical.height = (c->height + groups-1)/groups;
     for (unsigned chip = 0; chip < platform.owner.chips; chip++) {
         io[chip] = (struct tdfx_fifo_io){(void *)(uintptr_t)chip, die_read, die_write, die_store, die_load, now, barrier};
         group[chip] = (struct tdfx_fifo_submission){&io[chip], &physical, words[chip], count[chip], &platform.stats};
@@ -230,18 +231,24 @@ static int chip_memory(void *ctx, unsigned chip, uint32_t at, void *data, uint32
     return section ? give_back() : 0;
 }
 struct resolve_access { const struct tdfx_mesa_config *config; uint32_t plane; };
-static int resolve_read(void *ctx, unsigned chip, uint32_t offset, unsigned bytes, uint32_t *value)
+static int resolve_sample_read(void *ctx, unsigned chip, unsigned sample, uint32_t offset, unsigned bytes, uint32_t *value)
 {
     const struct resolve_access *a = ctx;
     const struct tdfx_mesa_config *k = a->config;
     uint32_t row = k->width*(k->color_bits/8u), y = offset/row, x = offset%row;
-    uint32_t base = a->plane == CIUKI_DRM_FRONT ? k->front : k->back;
+    uint32_t base = sample ? (a->plane == CIUKI_DRM_FRONT ? k->second_front : k->second_back) :
+        (a->plane == CIUKI_DRM_FRONT ? k->front : k->back);
+    if (sample > 1 || (sample && k->samples_per_chip != 2)) return -EACCES;
     uint32_t at = a->plane == CIUKI_DRM_FRONT ? base+y*k->color_pitch+x :
         tdfx_tile_address(base, k->tile_stride, x, y);
     if (chip >= platform.owner.chips || !inside(at, bytes)) return -EACCES;
     volatile uint8_t *p = chip ? platform.engine->die_vram[chip]+at : platform.linear+at-platform.first;
     *value = bytes == 2 ? *(volatile uint16_t *)p : *(volatile uint32_t *)p;
     return 0;
+}
+static int resolve_read(void *ctx, unsigned chip, uint32_t offset, unsigned bytes, uint32_t *value)
+{
+    return resolve_sample_read(ctx, chip, 0, offset, bytes, value);
 }
 static int resolve(void *ctx, const struct tdfx_mesa_config *k, uint32_t plane, uint32_t x, uint32_t y,
     uint32_t width, uint32_t height, uint16_t *components, size_t component_bytes, void *pixels, uint32_t pitch)
@@ -256,9 +263,19 @@ static int resolve(void *ctx, const struct tdfx_mesa_config *k, uint32_t plane, 
     enum tdfx_napalm_format format = k->color_bits == 32 ? TDFX_NAPALM_8888 : TDFX_NAPALM_565;
     struct tdfx_napalm_gather g = {&access, resolve_read, platform.owner.chips, format,
         k->width, k->height, x, y, width, height};
-    if (!e) e = platform.engine->sli_gather(&g, components, component_bytes);
+    unsigned shift = 0;
+    if (!e && k->samples > 1) {
+        if (!platform.engine->aa_gather) e = -EINVAL;
+        else {
+            struct tdfx_napalm_sample_gather samples = {.aa = {.chips = platform.owner.chips, .samples = k->samples,
+                .force_old = k->force_old, .legacy_offsets = k->legacy_offsets}, .ctx = &access,
+                .read = resolve_sample_read, .format = format, .width = k->width, .height = k->height,
+                .x = x, .y = y, .read_width = width, .read_height = height};
+            e = platform.engine->aa_gather(&samples, components, component_bytes, &shift);
+        }
+    } else if (!e) e = platform.engine->sli_gather(&g, components, component_bytes);
     if (!e) {
-        struct tdfx_napalm_pixels p = {components, component_bytes, width, height, 0, format};
+        struct tdfx_napalm_pixels p = {components, component_bytes, width, height, shift, format};
         e = platform.engine->sli_pack(&p, format, false, pixels, pitch, (size_t)pitch*height);
     }
     if (e) { lost(0); fbdev_render3d_leave(); return e; }
@@ -299,12 +316,13 @@ struct tdfx_mesa_owner *tdfx3d_mesa_owner(void *device)
         .device = pci->device, .scanout = start & 0xffffffu,
         .scanout_pitch = e->fb.pitch, .ctx = &platform, .submit = submit,
         .memory = memory, .lost = lost};
-    if (e->dies > 1 && e->board_io && e->sli_begin && e->sli_end && e->sli_masks) {
+    if (e->dies >= 1 && e->board_io && e->sli_begin && e->sli_end && e->sli_masks) {
         platform.owner.chips = e->dies;
         platform.owner.sli_enter = sli_enter; platform.owner.sli_leave = sli_leave;
         platform.owner.sli_submit = sli_submit; platform.owner.chip_memory = chip_memory;
         platform.owner.sli_masks = e->sli_masks;
         platform.owner.resolve = resolve;
+        platform.owner.aa_plan = e->aa_gather ? e->aa_plan : 0;
     }
     fbdev_render3d_leave();
     return &platform.owner;

@@ -2,9 +2,10 @@
 
 The lane is incomplete. The latest continuation implements production
 split-scanline SLI rendering/presentation on independently owned VSA-100
-dies and extends same-mode recovery to initialized slaves. Production FSAA
-and the original-init/INI/LFB Voodoo1/2 gaps remain open. Earlier sections
-are historical; continuation round 7 supplies the current disposition.
+dies and extends same-mode recovery to initialized slaves. Continuation 9
+connects forced FSAA on one/two/four dies to the production Mesa/WGL path.
+Explicit multisample visuals, original-init/INI/LFB Voodoo1/2 gaps and inherited
+active SLI/AA adoption remain open. Earlier sections are historical.
 Design and primary-source links: [tdfx-ddx-port.md](../design/tdfx-ddx-port.md),
 section fx-tdfxops. Complete historical obligation audit, exact commands,
 sandbox exclusions and lead reruns: `build/codex/tdfxops-report.md`.
@@ -476,3 +477,48 @@ SLI/AA firmware adoption. The alpha/W model discrepancy is superseded by
 the manufacturer-source decision above. The ledger stays partial with
 only its evidence basis updated through `hwledger.py`; no new operational
 capability or evidence waiver is published. No new owner decision is needed.
+
+## Continuation 9: production forced FSAA
+
+The checked Mesa owner now negotiates forced FSAA before its first submission.
+`FX_GLIDE_AA_SAMPLE` selects the original 2/4/8-sample modes supported by the
+physical one/two/four-die topology; `FX_GLIDE_FORCE_OLD_AA` selects the original
+legacy branch. An inconsistent original four-chip legacy topology refuses
+atomically. Missing authority or secondary storage returns an error, never a
+reduced sample count. Configuration allocates a replacement verifier before
+publishing any layout or changing device state.
+
+Secondary front/back/depth allocations lie inside the existing exclusive heap,
+with guards and a reduced texture budget supplied before Mesa's texture manager
+starts. The original captured AA/SLI controls program every physical die;
+secondary address/stride selection follows `gsst.c:2883-2916`. CPU attachment
+writes and masked packet-5 uploads reach all owning samples. Swaps preserve each
+unresolved sample. Colour reads and both fullscreen/clipped-window presents use
+original sample gather and format packing; depth reads select a primary sample.
+One-chip VSA-100 now uses the same reversible offscreen snapshot without a slave
+BAR relocation. All-die completion, retained faults and fresh-service recovery
+remain the existing production policy.
+
+Source/decision details are in [tdfx-ddx-port.md](../design/tdfx-ddx-port.md),
+continuation 9. Original upstream units and generated views are unchanged;
+Glide/DDX PATCHES and UPSTREAM records describe the live platform connections.
+No public ABI or installed SDK header changes, new `.c` inclusion, kernel panic,
+image, QEMU, systemd scope, Git index/commit/merge or diary edit is introduced.
+
+Host fixtures cover independent primary/secondary bases and strides, actual
+sample fastfill, both Y origins and odd heights, sample-specific readback and
+swap/resolve, masked front uploads, replicated software spans, storage failure,
+atomic configuration refusals and retained die faults. Complete Mesa/Glide and
+WGL fixtures run 12 forced-AA chip/sample/depth combinations, including window
+boxes, fullscreen frames, textures and shared contexts. The actual production
+platform fixture covers the same legal sample counts under presenter/FIFO
+exclusion. These fixtures deliver/count triangles but do not rasterize triangle
+coverage or establish silicon timing/CRT behavior.
+
+The report records final exact commands/results and unsandboxed LSan/i386/H1
+reruns. Unchanged Voodoo1/2 baselines are carried from the previous round, not
+rerun or claimed as new evidence. Remaining implementation: explicit multisample
+visuals and arbitrary jitter overrides; original whole Voodoo1/2 init units;
+original custom INI parser/executor connected to DAC detection/clocks/video;
+exact arbitrary returned-LFB-pointer store events; inherited active firmware
+SLI/AA adoption. The lane and the ledger's VSA-100 OpenGL tier remain partial.

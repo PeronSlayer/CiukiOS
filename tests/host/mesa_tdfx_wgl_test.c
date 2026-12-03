@@ -119,6 +119,26 @@ int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a, void *data)
     if (window_model_request(a, &fb, &window_result)) return window_result;
     int lease = (a->token == model.token && a->generation == model.generation) || window_model_lease(a);
     int e = drm_dispatch(model.service, 10, a, data, a->bytes, &fb, lease);
+#ifdef TDFX_MESA_SLI
+    if (!e && window_model.on && a->kind == CIUKI_DRM_CONTROL && a->resource == CM_TDFX_CONFIGURE_AA) {
+        /* Seed the independent physical samples used by the window witness.
+         * Configuration completed without a submission; these are fixture
+         * memory contents, not a software substitute for a GPU triangle. */
+        const struct cm_tdfx_aa *aa = data;
+        unsigned samples = aa->samples, per = samples > model.owner.chips ? 2 : 1;
+        unsigned groups = model.owner.chips*per/samples, peers = model.owner.chips/groups;
+        struct tdfx_mesa_config layout;
+        assert(!tdfx_mesa_layout(model.device,640,480,display_bpp,display_bpp == 32 ? 24 : 16,
+            heap_first,model.service->heap_end,&layout));
+        for (unsigned y=0;y<480;y++) for (unsigned x=0;x<640;x++)
+            for (unsigned peer=0;peer<peers;peer++) for (unsigned sample=0;sample<per;sample++) {
+                uint32_t v = (x*7u+y*13u+1u) | 0x01000100u;
+                uint32_t at = tdfx_tile_address(sample ? aa->back : layout.back,layout.tile_stride,
+                    x*(display_bpp/8),y/groups);
+                memcpy(sli_dies[(y%groups)*peers+peer]->vram+at,&v,display_bpp/8);
+            }
+    }
+#endif
     if (e) fprintf(stderr, "DRM kind=%u command=%#x bytes=%u error=%d\n", a->kind, a->resource, a->bytes, e);
     if (e && a->kind == CIUKI_DRM_CONTROL) model.gpu.rejected++;
     if (!e && a->kind == CIUKI_DRM_OPEN) model.opens++;
@@ -217,7 +237,7 @@ static void chip_session(uint16_t device, unsigned bits, const char *name)
         }
     /* Two client swaps (one blit each) and two PRESENT_WINDOW of two boxes each. */
     /* SLI's cross-die swap and resolved present are CPU copies. */
-    assert(model.chip->blits == blits + (model.owner.chips > 1 ? 0 : 6) && model.opens == 1 && model.closes == 1 && !model.presents &&
+    assert(model.chip->blits == blits + (model.owner.chips > 1 || getenv("FX_GLIDE_AA_SAMPLE") ? 0 : 6) && model.opens == 1 && model.closes == 1 && !model.presents &&
            !model.gpu.rejected && model.gpu.triangles == 2);
     printf("%s: window frames on the desktop: swap and family present put the back buffer in the 2 visible boxes, "
            "every other pixel of the 1024x768 desktop untouched PASS\n", name);
@@ -233,7 +253,7 @@ static void chip_session(uint16_t device, unsigned bits, const char *name)
     assert(gl_current()->mesa_private && model.opens == 1);
     printf("%s WGL: vendor=%s renderer=%s\n", name, w32_glGetString(GL_VENDOR), w32_glGetString(GL_RENDERER));
 #ifdef TDFX_MESA_SLI
-    assert(strstr((const char *)w32_glGetString(GL_RENDERER), "Voodoo5"));
+    assert(strstr((const char *)w32_glGetString(GL_RENDERER), model.owner.chips > 1 ? "Voodoo5" : "Voodoo4"));
 #endif
     GLint stencil = -1;
     w32_glGetIntegerv(GL_STENCIL_BITS, &stencil);
@@ -334,5 +354,16 @@ int main(void)
       }
 #endif
     }
+#ifdef TDFX_MESA_SLI
+    for (unsigned dies=1;dies<=4;dies*=2) for (unsigned samples=2;samples<=dies*2;samples*=2)
+        for (unsigned bits=16;bits<=32;bits+=16) {
+            int child=fork(); assert(child>=0);
+            if (!child) {
+                char value[16]; snprintf(value,sizeof value,"%u",samples); assert(!setenv("FX_GLIDE_AA_SAMPLE",value,1));
+                sli_test_chips=dies; chip_session(9,bits,"VSA-100 FSAA WGL"); exit(0);
+            }
+            int status=0; assert(waitpid(child,&status,0)==child && !status);
+        }
+#endif
     return 0;
 }

@@ -12,6 +12,19 @@
 #define CM_TDFX_DRIVER 9u
 #define CM_TDFX_SUBMIT 0x40u
 #define CM_TDFX_TOPOLOGY 0x41u
+#define CM_TDFX_CONFIGURE_AA 0x42u
+/* Before the first submission only. Outputs are owned card offsets, never
+ * process mappings. The layout is published only after complete validation. */
+struct cm_tdfx_aa {
+    uint32_t version;
+    uint32_t samples;
+    uint32_t force_old;
+    uint32_t legacy_offsets;
+    uint32_t texture_bytes;
+    uint32_t front;
+    uint32_t back;
+    uint32_t depth;
+};
 struct cm_tdfx_topology {
     uint32_t version;
     uint32_t chips;

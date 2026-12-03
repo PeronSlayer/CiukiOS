@@ -573,13 +573,13 @@ static const struct tdfx_napalm_io board_io = {0, board_config_read, board_confi
 static int board_idle(struct tdfx_engine *e)
 {
     if (e != &engine) return -EACCES;
-    if (e->dies < 2) return 0;
+    if (!board_binding.active) return e->dies < 2 ? 0 : -EACCES;
     if (!board_binding.active || !board_binding.reserved || board_binding.chips != e->dies) return -EACCES;
     return tdfx_port_napalm_idle(&board_io, board_binding.chips);
 }
 static int board_acquire(void)
 {
-    if (board.dies < 2) return 0;
+    if (board.dies < 2 && !napalm(adopted->device)) return 0;
     board_binding.chips = board.dies;
     for (unsigned chip = 0; chip < board.dies; chip++) {
         struct pci_func f = board_function(chip);
@@ -590,12 +590,14 @@ static int board_acquire(void)
         }
     }
     board_binding.active = true;
-    int e = tdfx_port_napalm_map(&board_io, board.dies);
+    int e = 0;
+    if (board.dies > 1) e = tdfx_port_napalm_map(&board_io, board.dies);
+    else board_binding.reserved = true; /* existing master claims, no decode relocation */
     /* Glide's bare-Linux map gives all slaves one CPU aperture. The
      * kernel owns independent rings, so give each slave a disjoint decode
      * reserved above, before any command or CPU access. */
     uint32_t slave = 0, stride = 0;
-    if (!e) {
+    if (!e && board.dies > 1) {
         const struct resource *r = registry_get((unsigned)claims[C_SLAVE_FB]);
         slave = (uint32_t)r->start; stride = (uint32_t)(r->end-r->start);
     }
@@ -609,6 +611,8 @@ static int board_acquire(void)
         engine.sli_masks = tdfx_port_napalm_masks;
         engine.sli_gather = tdfx_port_napalm_gather;
         engine.sli_pack = tdfx_port_napalm_pack;
+        engine.aa_plan = tdfx_port_napalm_aa_plan;
+        engine.aa_gather = tdfx_port_napalm_gather_samples;
         for (unsigned chip = 1; chip < board.dies; chip++) engine.die_vram[chip] = mapped[C_SLAVE_FB + chip-1];
     }
     return e;
@@ -652,7 +656,7 @@ static int board_release(void)
     }
     board_binding.active = board_binding.dirty = board_binding.reserved = false;
     engine.board_io = 0; engine.sli_begin = engine.sli_end = 0; engine.sli_masks = 0;
-    engine.sli_idle = 0;
+    engine.sli_idle = 0; engine.aa_plan = 0; engine.aa_gather = 0;
     for (unsigned chip = 0; chip < 4; chip++) engine.die_vram[chip] = 0;
     return 0;
 failed:

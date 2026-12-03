@@ -225,3 +225,30 @@ claims and CPU exclusion. Partial-start cleanup first stops the master's
 DDX FIFO; an enabled empty FIFO still belongs to that producer. This changes
 only platform authority; the original Glide units and their hashes remain
 unchanged.
+
+## Production offscreen FSAA continuation
+
+The existing complete AA capture/gather bodies now have live callers in
+`tdfx/mesa_owner.c`, `mesa_sli.h` and `mesa_platform.c`. The private copied
+`CM_TDFX_CONFIGURE_AA` request runs before any submission, reserves secondary
+attachments inside the existing owned heap, creates the replacement verifier
+before publishing the reduced texture extent, and refuses later reconfiguration.
+Original `_grAAOffsetValue`/`_grEnableSliCtrl` output supplies physical state;
+client SLI/AA registers remain outside client authority. Secondary bases and
+strides follow original `gsst.c:2883-2916` and `SST_BUFFER_BASE_SELECT`.
+Sample-preserving CPU swap, raw upload replication and original sample gather
+connect colour reads and both present paths to the actual sample attachments.
+
+`napalm.c` also allows a one-chip offscreen snapshot: the original slave-init
+loop has zero iterations, while the same complete snapshot/rollback protects
+the master's AA controls. No generated/original upstream programming body or
+source hash changes. `sdk/mesa/drivers/tdfx/glue.c` keeps the original DRI RAM
+screen single-sample when its checked kernel has negotiated physical FSAA;
+the kernel owns all physical jitter and secondary buffers. This is a platform
+mapping distinction, not a second GL renderer. `FX_GLIDE_AA_SAMPLE` and
+`FX_GLIDE_FORCE_OLD_AA` reach negotiation; the original four-chip forceOldAA
+inconsistency is refused before memory or device changes. Explicit multisample
+visuals and arbitrary jitter overrides remain separately recorded in the report.
+No new `.c` inclusion is introduced; canonical symbol/no-FPU checks accompany
+the production fixtures. Voodoo1/2 whole-init, custom INI and exact pointer-store
+tracking are unchanged and remain incomplete.
