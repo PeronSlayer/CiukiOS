@@ -1114,6 +1114,7 @@ outside the scope (lead decision R11-1: the vendor's extension list), as are its
 | E12 | the first-use functional test's expectation (Section 11): the colour of two pixels after a 2D fill and one flat triangle; a correct engine that rasterises the triangle's diagonal edge differently from the model still passes, the test reads pixels away from the edges |
 | E13 | the meaning of 0x8BB4/0x8C14 (unit +0x14): written `0xFFFFFFFF` in the first draw after a texture changed (a texture-cache invalidate is the plain reading), and the texture border colour register, which no capture shows (CiukiOS uses `GL_CLAMP_TO_BORDER` only with a transparent black border) |
 | E18 | round 12: vertex packets longer than any capture shows (33792 words) up to the capacity rule's bound (Section 4: the 32768-word block plus a chunk of 144 eleven-word triangles, `SIS315_3D_MAX_PACKET` 37520): the ICD's rule sends them for fans and polygons from vertex arrays in the eleven-word layout; that the chip accepts them as the shorter ones is the board check (one such packet, pixels read back) |
+| E19 | fx-sis315win (Section 12): the 2D engine's copy of one surface to another with distinct base addresses (0x8200/0x8210), pitches (0x8204, 0x8214 low half) and `DEV_HEIGHT` 0xFFF in 0x8214's high half, ROP 0xCC at the colour depth of 0x823C bits 17:16, queued in VRAM-queue records between the 3D engine's records, as xf86-video-sis 0.12.0's EXA copy (`sis310_accel.c SiSPrepareCopy`, `SiSCopy`) sends it; the DDX's XAA path the board already runs addresses one surface. The first board run presents a window and reads the screen back; the first-use test (Section 11) checks the copy's pixels on every session |
 | E15 | the hardware bitmap (Section 7.3): what 0x8B04 bit 28, the texture bits `0x1400` without bit 9, format `0x62` and 0x8BAC/0x8BB0 mean (the host model reads them as: unit 0 sampled nearest only to drop fragments whose texel alpha, the high byte, is zero; the colour is the vertex colour, no combiner); whether the quad's z is the window depth and is fogged; which pixels the quad covers at fractional raster positions (the model: pixel centres at integer coordinates, top-left rule). The first board check draws the zbm scene and reads the pixels back |
 
 ## 11. The first-use functional test (CiukiOS)
@@ -1127,3 +1128,37 @@ words are constants of that state (no floating point in the kernel); the host te
 the encoder's for the same state, word for word. A queue or idle failure quarantines the provider; wrong
 pixels from an idle engine lose only the 3D path for the boot (the session is handed back to 2D and the
 attempt marker is kept); `src/kernel/drivers/video/sis/sis315_3d_owner.c`, `sis315_3d_gl.c`.
+
+fx-sis315win: the test then runs the present's 2D copy (Section 12) on the pixels it just drew: the square's top-right
+8x8 quarter (all fill colour) onto its bottom-left quarter (all triangle), the destination named through a second base
+eight rows down, as a present names the scanout; after the idle proof the pixels (3, 12) and (7, 15) must hold the fill
+colour (they held the triangle's before the copy) and (8, 12), right of the copy, still the triangle's. Wrong pixels or a
+copy the DDX refuses lose the 3D path only; a copy or idle failure after the queue quarantines the provider.
+
+## 12. The window present and the swap (CiukiOS, fx-sis315win)
+
+Not part of the ICD's grammar: the kernel composes these commands itself, never from a client's words, and they do not
+pass the verifier (they are not in the CiukiOS 3D grammar of Section 3, which keeps refusing 2D single writes).
+
+A window drawable's session has one picture, a private plane of the window's size (pitch `width * bpp/8` rounded up to
+64 bytes), which both FRONT and BACK name; its depth plane and texture heap follow it in the free region, disjoint from
+the scanout. Its binding (`sis315_3d_binding.windowed`) has one colour surface and the scanout's range, which no surface,
+depth tail or heap may touch, so the address rules of Sections 6.2, 6.4 and 7 keep every write of a window's stream inside
+its planes.
+
+The present copies the picture into the window's visible boxes, and the lease's swap copies the back buffer onto the
+scanout as the single rectangle at 0,0, with the 2D engine through the same VRAM queue, as xf86-video-sis 0.12.0's EXA
+copy for the 315/330 series [X:sis310_accel.c:1754-1812] builds it from the macros of [X:sis310_accel.h:298-570] (`SiSPrepareCopy` once, `SiSCopy`
+per rectangle; each line below is one 128-bit record, `SIS_SPKC_HEADER` 0x16800000 + register, NIL 0x168F0000):
+
+| Record | Words |
+| --- | --- |
+| `SiSSetupSRCPitchDSTRect` | `0x16808204`, source pitch; `0x16808214`, `0x0FFF0000 \| destination pitch` (`DEV_HEIGHT` 0xFFF) |
+| `SiSSetupSRCDSTBase` | `0x16808200`, source offset; `0x16808210`, destination offset (video-memory offsets, Section 8) |
+| `SiSSetupSRCDSTXY` (per rectangle) | `0x16808208`, `sx << 16 \| sy`; `0x1680820C`, `dx << 16 \| dy` |
+| `SiSSetRectDoCMD` (per rectangle) | `0x16808218`, `h << 16 \| w`; `0x1680823C`, `depth << 16 \| 0xCC00` (depth 1 for 16 bpp, 2 for 32 bpp; ROP 0xCC is `SiSGetCopyROP(GXcopy)`); then the hardware write pointer |
+
+The queue is the one the running DDX set up (`sis_driver.c SiSEnableTurboQueue`, VRAM mode), which matches Linux
+sisfb's VRAM-queue sequence (v6.12 `sis_main.c sisfb_engine_init`); see `docs/design/gpu-historical-ports.md`
+"fx-sis315win" for the comparison. Source and destination never overlap (upstream's EXA copy does not handle overlap).
+The engine is proved idle after the copy (`SiSIdle`, Q_STATUS bit 31) before the present returns.

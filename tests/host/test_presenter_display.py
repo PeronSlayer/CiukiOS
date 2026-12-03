@@ -107,17 +107,24 @@ class PresenterTests(unittest.TestCase):
         members=set(re.findall(r'\(\s*\*\s*(\w+)\s*\)',body))|set(re.findall(r'\b(\w+)\s*;',body))
         self.assertIn('present_window',members)
         kernel,linux_tables={},{}
+        # fx-sis315win: a folder may hold the tables of two families: sis/ has the SiS 300's (mesa_owner.c
+        # sis_mesa_drm_driver) and the SiS 315/330's (sis315_3d_gl.c sis315_drm_driver). Keyed by the folder
+        # alone, the later table hid the earlier one; the SiS 315 is its own family here.
+        own_family={'sis315_drm_driver':'sis315'}
         for path in sorted((ROOT/'src/kernel/drivers/video').rglob('*.c')):
             for name,presents,fields in tables(path):
                 if fields-members:
                     self.assertIn('name',fields,(path,name))  # Linux's table, never drm.c's
                     linux_tables[name]=path.relative_to(ROOT).parts[4]
                     continue
-                kernel[path.relative_to(ROOT).parts[4]]=(name,presents)
+                family=own_family.get(name,path.relative_to(ROOT).parts[4])
+                self.assertNotIn(family,kernel,(path,name))   # one table per family
+                kernel[family]=(name,presents)
         # fx-tridentxp round 9: and the Trident (trident_3d_drm.c trident_drm_driver, a present_window since round 3)
         # fx-i740win: and the Intel740 (i740_3d_drm.c i740_drm_driver: its windowed session's present_window)
+        # fx-sis315win: and the SiS 315/330 (sis315_3d_gl.c sis315_drm_driver, present_window since fx-sis315win)
         families={'i810','mach64','matrox','nv2d','radeon2d','rage128','s3savage','sis','tdfx','unichrome',
-                  'riva128','s3virge','linuxdrm','trident','i740'}
+                  'riva128','s3virge','linuxdrm','trident','i740','sis315'}
         self.assertEqual(set(kernel),families,kernel)
         self.assertEqual({k for k,(_,p) in kernel.items() if not p},set(),kernel)
         # The window copy of each family runs in a host test.
@@ -144,8 +151,11 @@ class PresenterTests(unittest.TestCase):
         # (test_riva_module.py, test_gpuhist_s3v_module.py 'window', test_trident_module.py 'window'), so no mirrored table.
         # fx-i740win: nor has the i740 (its Mesa 6.5.3 module, ciukigl-i740.dll). Each module family's window scenario
         # runs the production opengl32 over its module (the i740's: test_i740_3d.py I740WindowWgl 'window').
+        # fx-sis315win: the SiS 315/330 module (ciukigl-sis315.dll, Mesa 6.5.3) exercises its window device through
+        # CIUKI_DRM_PRESENT_WINDOW in sis315_wgl_test.c.
         modules={'riva128':('test_riva_module.py',"'window'"),'s3virge':('test_gpuhist_s3v_module.py',"'window'"),
-                 'trident':('test_trident_module.py',"'window'"),'i740':('test_i740_3d.py',"'window'")}
+                 'trident':('test_trident_module.py',"'window'"),'i740':('test_i740_3d.py',"'window'"),
+                 'sis315':('sis315_wgl_test.c','cm_device_present_window(')}
         for family,(name,needle) in modules.items():
             self.assertIn(needle,(ROOT/'tests/host'/name).read_text(),(family,name))
         self.assertEqual(families-set(modules),set(tests))

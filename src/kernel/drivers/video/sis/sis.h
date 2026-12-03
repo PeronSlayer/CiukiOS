@@ -36,6 +36,11 @@ struct sis_engine {
     int (*ddx_lend)(struct sis_engine *, bool);
     /* fx-sis315: the 3D owner's queue writer (sis_port_queue3d), 315/330 only. */
     int (*ddx_queue3d)(struct sis_engine *, const uint32_t *, unsigned);
+    /* fx-sis315win: the 3D owner's plane copy (sis_port_copy3d: xf86-video-sis 0.12.0
+     * sis310_accel.c SiSPrepareCopy/SiSCopy through the same VRAM queue), 315/330 only.
+     * src/dst video-memory offsets, rect[i] = {sx, sy, dx, dy, w, h}; no sync. */
+    int (*ddx_copy3d)(struct sis_engine *, uint32_t src, uint32_t src_pitch, uint32_t dst, uint32_t dst_pitch,
+                      unsigned bpp, const uint32_t (*rect)[6], unsigned count);
     struct fb_device fb;
     enum sis_generation generation;
     bool active, quarantined, cpu_safe, touched, cursor_loaded, cursor_enabled;

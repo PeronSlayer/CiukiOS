@@ -23,6 +23,11 @@ struct sis315_3d_layout {
     unsigned texture_bytes;
     unsigned vram_bytes;
     unsigned free_first, free_end;        /* the region the 2D DDX does not use */
+    /* fx-sis315win: 1 for a window drawable's session (sis315_3d_plan_window): front == back, the
+     * window's private picture; 0 for the lease (front is the scanout). screen/screen_bytes: the
+     * scanout's video-memory offset and extent (both kinds), the range a window may not touch. */
+    unsigned windowed;
+    unsigned screen, screen_bytes;
 };
 /* Mode admission and layout. The back buffer, the depth buffer and the texture heap are carved
  * from [free_first, free_end), the region the DDX leaves free (below its command queue and
@@ -32,7 +37,21 @@ struct sis315_3d_layout {
 int sis315_3d_plan(unsigned chip_class, unsigned width, unsigned height, unsigned bpp, unsigned depth_bpp,
                    unsigned pitch, unsigned front_offset, unsigned free_first, unsigned free_end,
                    unsigned vram_bytes, struct sis315_3d_layout *out);
+/* fx-sis315win: a window drawable's session. The window's width x height (64..2048, at most the
+ * screen's: the caller checks) gets one private colour plane, the picture both FRONT and BACK name (the
+ * Riva 128's and Trident's model, docs/design/gpu-historical-ports.md "Round 17j"), pitch
+ * width * bpp/8 rounded up to 64 bytes as the planner's depth pitch, then the depth plane and the
+ * texture heap, all carved from [free_first, free_end) and disjoint from the scanout
+ * [screen, screen + screen_bytes). Same answers as sis315_3d_plan. */
+int sis315_3d_plan_window(unsigned chip_class, unsigned width, unsigned height, unsigned bpp, unsigned depth_bpp,
+                          unsigned screen, unsigned screen_bytes, unsigned free_first, unsigned free_end,
+                          unsigned vram_bytes, struct sis315_3d_layout *out);
 void sis315_3d_binding_of(const struct sis315_3d_layout *, struct sis315_3d_binding *out);
+
+/* fx-sis315win: the most rectangles one present copies (render3d.h R3D_WINDOW_BOXES, asserted by the
+ * session unit), and a 2D copy surface (a video-memory offset, a pitch in bytes, the size in pixels). */
+#define SIS315_3D_PRESENT_RECTS 32u
+struct sis315_3d_surface2d { unsigned offset, pitch, width, height; };
 
 struct sis315_3d_owner_ops {
     void *ctx;
@@ -43,6 +62,12 @@ struct sis315_3d_owner_ops {
      * inside the session's back buffer, through the kernel's own view. 0 / -EIO. */
     int (*read)(void *ctx, unsigned offset, unsigned bytes, uint32_t *value);
     void (*quarantine)(void *ctx, const char *why);
+    /* fx-sis315win, optional: the 2D engine's copy of rect[i] = {source x, y, destination x, y, width,
+     * height} from one surface to another of the same bpp (the DDX's sis_port_copy3d: xf86-video-sis
+     * sis310_accel.c SiSPrepareCopy/SiSCopy through the shared queue), no sync. 0; -EINVAL, -EOPNOTSUPP,
+     * -EBUSY: refused before the queue, nothing written; any other error after the first queue write. */
+    int (*blit)(void *ctx, unsigned src, unsigned src_pitch, unsigned dst, unsigned dst_pitch, unsigned bpp,
+                const uint32_t (*rect)[6], unsigned count);
 };
 
 enum sis315_3d_state_kind { SIS315_3D_CLOSED, SIS315_3D_OPEN, SIS315_3D_REVOKED, SIS315_3D_HANDED_BACK };
@@ -77,8 +102,25 @@ int sis315_3d_owner_submit(struct sis315_3d_owner *, unsigned client, unsigned g
  * -ENODEV (the engine is idle but drew wrong pixels: only the 3D path is unusable, the session
  * stays open for the caller's hand-back). Only in OPEN, before the client's first stream. */
 int sis315_3d_owner_selftest(struct sis315_3d_owner *);
+/* fx-sis315win: with ops.blit, the test then copies the square's top-right 8x8 quarter (fill colour)
+ * onto its bottom-left quarter (triangle) with the 2D engine (sis315_3d_owner_present's copy, the
+ * destination through a base 8 rows down), proves the engine idle and reads three pixels: two that the
+ * copy turns to the fill colour and the one right of the copy, still the triangle's. Wrong pixels are the
+ * same -ENODEV, a blit or idle failure after the queue the same quarantine (-EIO), a blit refused before
+ * the queue -ENODEV (the present path is unusable). */
 /* The test's stream for a layout (host comparison with the encoder): word count, or 0. */
 unsigned sis315_3d_selftest_stream(const struct sis315_3d_layout *, uint32_t *out, unsigned capacity);
+/* fx-sis315win: the present of the session's picture (the back plane) into `dst` (the scanout), one
+ * 2D copy per rect[i] = {source x, y in the plane, destination x, y, width, height} (drm.h
+ * drm_window_rects; the lease's swap is the one rectangle at 0,0), then the idle proof: the window present
+ * of the classic families (gpu-historical-ports.md "Round 24", decision 4) on the 315/330 2D engine.
+ * Every rectangle is checked first (inside the plane and dst, at most SIS315_3D_PRESENT_RECTS) and dst must not
+ * overlap the plane: -EINVAL, nothing touched. count 0: the idle proof alone. 0; -ESTALE/-EPERM (session,
+ * client); -EBUSY (re-entry); -EOPNOTSUPP (no ops.blit); a blit refusal before the queue (-EINVAL,
+ * -EOPNOTSUPP, -EBUSY) unchanged and not a fault; -EIO (a blit or idle failure after the first queue
+ * write: quarantined). */
+int sis315_3d_owner_present(struct sis315_3d_owner *, unsigned client, unsigned generation,
+                            const struct sis315_3d_surface2d *dst, const uint32_t (*rect)[6], unsigned count);
 int sis315_3d_owner_revoke(struct sis315_3d_owner *);
 /* After revoke: the class's initialisation stream (through the same verifier and executor),
  * the idle proof, then ops.reset_2d. Failure keeps the session REVOKED. */

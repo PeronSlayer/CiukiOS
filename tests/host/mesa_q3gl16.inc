@@ -164,9 +164,10 @@ static void savage_window16(void)
      * sisFillInModes / viaFillInModes build 5:6:5 visuals at 16 bpp), i810 4, Rage 128 6, Radeon 7, Mach64 8, 3dfx 9,
      * nouveau 10, the Gallium families 11-14, the classic i915 15, Riva 128 16, ViRGE 20; fx-tridentxp round 8: the
      * Trident 21 (R5G6B5 windows through its owner's present_window); fx-i740win: the i740 19 (its windowed session's
-     * R5G6B5 planes on its R5G6B5 desktop, i740_3d_drm.c window_present); not the other lanes' 17 and 18, nor the
-     * Voodoo board (22, renumbered from 15 in round 25) */
-    static const unsigned yes[]={1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,19,20,21};
+     * R5G6B5 planes on its R5G6B5 desktop, i740_3d_drm.c window_present); fx-sis315win: the SiS 315/330 17
+     * (its session's present_window, R5G6B5 planes, the provider's only 16 bpp mode). Not unused family 18 or the
+     * Voodoo board (22, renumbered from 15 in round 25). */
+    static const unsigned yes[]={1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,19,20,21};
     for(unsigned f=0;f<24;f++) {
         int listed=0; for(unsigned i=0;i<sizeof(yes)/sizeof(yes[0]);i++) listed|=yes[i]==f;
         assert(!gl_module_window16(f)==!listed);
