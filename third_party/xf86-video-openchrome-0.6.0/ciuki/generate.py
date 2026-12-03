@@ -7,11 +7,13 @@ import runpy
 HERE = Path(__file__).resolve().parent
 TREE = HERE.parent
 generate_mono = runpy.run_path(str(HERE / 'mono_view.py'))['generate']
+generate_xvmc_sync = runpy.run_path(str(HERE / 'xvmc_sync_view.py'))['generate']
 PATCHES = {
     'via_memmgr.h': [
         ('    int             domain;', '    int             domain;\n    Bool native_front;\n    Bool native_claimed;\n    Bool native_allocator_released;'),
     ],
     'via_xvmc.c': [
+        ('#endif /* HAVE_DRI */', '#include "via_xvmc_copy.h"\n\n#endif /* HAVE_DRI */'),
         ('#include "dristruct.h"', '/* Unused DRI server internals; public DRI records are in dri.h. */'),
         ('#include "via_xv.h"', '#include "via_xv.h"\n#include "via_screen.h"\n#include "xddx_xvmc.h"'),
         ('initViaXvMC(ViaXvMCPtr vXvMC)\n{\n    unsigned i;',
@@ -787,6 +789,7 @@ def main():
         mono_path.write_text(mono)
     generated = {p.name for p in (TREE / 'upstream/src').glob('*') if p.suffix in ('.c', '.h')}
     generated.add('via_cursor_mono.c')
+    generated.add('via_xvmc_sync.h')
     if '--check' in sys.argv and {p.name for p in (HERE / 'gen').iterdir()} != generated:
         raise SystemExit('compilation view inventory changed')
     for path in sorted((TREE / 'upstream/src').glob('*')):
@@ -1222,6 +1225,13 @@ viaExitVideo(ScrnInfoPtr pScrn)
         else:
             out.parent.mkdir(exist_ok=True)
             out.write_text(text)
+    sync = generate_xvmc_sync(TREE)
+    out = HERE / 'gen/via_xvmc_sync.h'
+    if '--check' in sys.argv:
+        if not out.is_file() or out.read_bytes() != sync.encode('utf-8'):
+            raise SystemExit('stale compilation view: via_xvmc_sync.h')
+    else:
+        out.write_text(sync)
     print('OpenChrome 0.6.0: upstream integrity and compilation views verified')
 if __name__ == '__main__':
     main()

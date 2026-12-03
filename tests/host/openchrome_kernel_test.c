@@ -24,6 +24,11 @@ static unsigned map_calls,fail_mapping;
 static bool stale,busy;
 #ifdef CHROME_DRI_KERNEL
 static bool refuse_bo_release,xvmc_compose_busy;
+static bool xvmc_storage_model;
+static uint32_t xvmc_mpeg_status,xvmc_hqv_status;
+static unsigned xvmc_mpeg_reads,xvmc_hqv_reads;
+static uint64_t xvmc_hqv_address;
+static bool xvmc_read_fault;
 #endif
 static const struct pci_func functions[]={
     {.vendor=0x1106,.device=0x3188,.class_code=6},
@@ -90,6 +95,16 @@ void uc_test_port_out(uint16_t p,uint8_t v){port_out(NULL,p,v);}
 int uc_test_physical_read(uint64_t a,unsigned w,uint32_t *v){
 #ifdef CHROME_DRI_KERNEL
     if(xvmc_compose_busy && a==0xd0000298 && w==32){*v=0x80000000u;return 0;}
+    if(xvmc_storage_model && w==32) {
+        if(a==0xd0000c54) {
+            xvmc_mpeg_reads++;
+            if(xvmc_read_fault)return -EIO;
+            *v=xvmc_mpeg_status;return 0;
+        }
+        if(a==0xd00003d0 || a==0xd00013d0) {
+            xvmc_hqv_reads++;xvmc_hqv_address=a;*v=xvmc_hqv_status;return 0;
+        }
+    }
 #endif
     return physical_read(NULL,a,w,v);
 }

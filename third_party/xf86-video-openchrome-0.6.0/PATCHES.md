@@ -635,3 +635,43 @@ H6 audit adds refusal fixtures for VX800/855/900, whose IDs are absent from
 Linux v6.1.100's actual via PCI table. Neither these negative fixtures nor
 the existing corrected H6 marker register model establishes H6 AGP/IRQ.
 Secure XvMC client, complete upstream rotation and hang recovery stay open.
+
+## 38. Authenticated XvMC copied storage and complete upstream waits
+
+`ciuki/via_xvmc_copy.h` is native storage glue included after the complete
+generated `via_xvmc.c`. It calls that release's unchanged `size_yuv420` /
+`size_xx44`, BO map/unmap and resource records. The shared XvMC service
+resolves the actual active client's typed child on the supplied screen,
+proves owner idle, and excludes resource mutation/reentry while the callback
+copies its checked logical interval. Missing backing, unclaimed/retired BOs,
+allocator padding and wrong clients/screens/types refuse. A full CPU memory
+barrier completes uploads/readback before later device access through the
+potentially WC framebuffer alias (Linux device-io WC ordering and GCC
+__sync_synchronize contracts; linked in the design). Target compilation
+must emit a supported integer barrier, with no external helper or FPU/SIMD.
+No device pointer
+is returned. Copy buffers belong to the trusted kernel transport; this is
+not a new public ABI or an implementation of client mmap.
+
+`ciuki/xvmc_sync_view.py` selects complete 0.6.0 `viaLowLevel.c` functions
+`viaMpegGetStatus`, `viaMpegIsBusy`, `syncMpeg` and `syncVideo`, and the active
+`syncVideo` from `viaLowLevelPro.c` (its alternative is disabled upstream).
+The MPEG functions are checked byte-identical between both libraries. Exact
+original constants come from their source and `viaLowLevel.h`. Namespace
+the functions/constants, project their used private record fields, route
+raw reads through checked MMIO and replace wall-clock sleep polling with
+monotonic bounded polling. Keep original status/error masks and normal/Pro
+register selection. The 50 ms release deadlines also have a 50,000-iteration
+cap and final fault/deadline check, so a stopped clock, late idle or synthetic
+loop exit cannot establish safety. Errors retain backing and latch existing
+VT quarantine. No device write, packet encoder or reset is replaced.
+
+Source commit/tag, URLs and complete hashes are in UPSTREAM.json and the
+design. Original archive/extraction bytes remain unchanged. The target and
+canonical host composition inspect external symbols with nm before object
+collection; the included storage view introduces one private definition.
+Tests cover both desktop depths, actual client/DIX/BO lifetimes, read/write
+guard bytes and logical end boundaries, normal/Pro offsets, decoder errors,
+busy HQV/MPEG, failed reads/maps, late deadlines, frozen clocks and failure
+retention. This closes only the copied-storage prerequisite; complete
+decoder frontend, upstream rotation/recovery and positive H6 remain open.

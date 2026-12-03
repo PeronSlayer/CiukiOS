@@ -1379,3 +1379,70 @@ alone cannot supply it. The [current H6 source](https://github.com/X11Libre/xf86
 still uses the counter as destination; the recorded local operand correction
 is retained. Resource Kit display overview/compatibility sections were
 rechecked and supply no missing device algorithm.
+
+## Continuation: authenticated XvMC surface copies
+
+Before binding the complete decoder client, supply its missing owned-storage
+boundary on the existing server resources. The pinned 0.6.0
+`via_xvmc.c:164–181,515–680` owns each surface/subpicture BO and defines its
+logical layout; `src/xvmc/viaXvMC.c:457–487` instead requests full hardware
+maps. Compare those functions with the [primary-file ownership contract](https://docs.kernel.org/6.1/gpu/drm-uapi.html#primary-nodes-drm-master-and-authentication)
+and the whole [X.Org 1.7.7 XvMC resource implementation](https://github.com/freedesktop-unofficial-mirror/xorg__xserver/blob/xorg-server-1.7.7/Xext/xvmc.c).
+The native boundary must resolve an active client's actual typed DIX ID,
+reject retiring resources, and obtain the bound owner's idle proof before
+CPU access. Its trusted callback operates while resource mutation/reentry is
+excluded. It copies only an explicit interval within the original logical
+surface extent, never page padding, another BO, SAREA or registers. Input
+and output buffers are kernel-owned transport staging, not user pointers.
+No device address or persistent mapping crosses this interface.
+
+Keep the original allocation/layout functions whole and use them directly
+from the VIA callback. Preserve BO/map lifetime on missing backing, stale
+generation, owner refusal, VT loss or private quarantine. Test both copy
+directions and bounds with the actual canonical DDX/master resource fixture,
+plus generic resource identity/reentry/failure tests. This is native storage
+glue toward the client binding, not a decoder implementation or runtime XvMC
+admission. Rotation, full hang recovery and positive H6 remain mandatory.
+
+Ring quiescence does not establish decoder/HQV completion. Generate the whole
+`viaMpegGetStatus`, `viaMpegIsBusy`, `syncMpeg` and both libraries' active
+`syncVideo` functions from pinned OpenChrome 0.6.0. Preserve all original
+status/error masks, control flow and normal/Pro HQV register selection. The
+private record projects the fields these functions use; no Xlib record or
+ABI crosses the boundary. Replace wall-clock sleeps with synchronous checked
+MMIO/monotonic polling, retaining the release's 50 ms deadlines and adding
+an independent 50,000-iteration bound. A final deadline/fault check also
+refuses late idle or a synthetic loop-ending status. Any failure retains the
+BO/DIX/client and latches the existing private VT quarantine before a copy.
+Only ordinary CPU copying follows a successful complete wait transaction.
+The framebuffer alias can be write-combined (`vmm_replace_framebuffer`).
+An explicit full CPU memory barrier completes each copy before subsequent
+device access, following [Linux's WC ordering rule](https://docs.kernel.org/6.1/driver-api/device-io.html#ioremap-wc)
+and the [compiler's full-barrier contract](https://gcc.gnu.org/onlinedocs/gcc/_005f_005fsync-Builtins.html).
+The i686 target audit checks this platform glue introduces no FPU/SIMD
+instruction or unresolved helper; host memory is not physical WC evidence.
+
+The upstream tag `xf86-video-openchrome-0.6.0` resolves to commit
+`5e158c76eb3a0fb0db207229697139f8da2faaae`. Online bytes retrieved from that
+tag match the retained release exactly (the files use Latin-1):
+
+| Complete source | SHA-256 | Native view |
+| --- | --- | --- |
+| [`src/xvmc/viaLowLevel.c`](https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/xvmc/viaLowLevel.c) | `c10859c7d25e02aeff42d957e834c57b0b0936c7f35eda3b900bd5790e1ea3d0` | Whole MPEG status/busy/wait and normal HQV wait functions; checked transport/clock only. |
+| [`src/xvmc/viaLowLevelPro.c`](https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/xvmc/viaLowLevelPro.c) | `c7b1760014dea1b78667147d630976e5c8c16ac436a7316f9c44940fa493a937` | Whole active Pro HQV wait; original `REG_HQV1_INDEX = 0x1000`. MPEG functions are byte-identical to the normal library. |
+| [`src/xvmc/viaLowLevel.h`](https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/xvmc/viaLowLevel.h) | `d0c87529b1c71e20c5ea252a1f9a57f2c4259bf3901c3d79d0eafd3774e4ddf9` | Original decoder masks, idle values and error/mode flags. |
+
+The same continuation checked the immutable older upstream
+[`drm-openchrome` tree d4911867a1f9374d49619d0910b21c28969d0d96](https://github.com/freedesktop-unofficial-mirror/openchrome__drm-openchrome/tree/d4911867a1f9374d49619d0910b21c28969d0d96/drivers/gpu/drm/via).
+Its driver/display files mention H6 identities, but its source inventory
+contains `via_h1_cmdbuf.c`/`via_h1_dma.c`, with no qualified H6 command
+submission implementation. Its `via_cmdbuf_reset` still sends STOP then
+waits idle. Those observations cannot establish positive H6 or hung-device
+recovery; no runtime source is imported from this candidate. The current
+DDX display/UMS candidates cited above were fetched again and still supply
+no rotation shadow callbacks or complete hang/client/display restore.
+The newer upstream `drm-next-6.9` source endpoints were inaccessible; the
+maintainer's branch announcements are not command-execution evidence.
+Resource Kit display overview/compatibility sections were re-read and
+supply no missing device algorithm. The report retains the exact remaining
+client frontend, rotation, recovery and H6 requirements.

@@ -1536,6 +1536,14 @@ pristine imported bytes remain unchanged.
 | MC3 | xvmc.c | Whole extension: resource numbers and event/error bases belong to each native server; reserve DIX resource storage before DDX creation, commit before replying, preserve child reference counts on failed reply registration, reject foreign/duplicate IDs, zero protocol padding, validate geometry/refcount/reply bounds, and propagate refused destruction. Screen/private/extension failures roll back; CloseScreen refuses live children or denied owner retirement. Reuse type/extension registrations across failed ScreenInit retries. Express the original implicit CARD32 ID/count conversions explicitly for strict host sign-compare checking, retaining high-bit IDs. No decoder or device register logic is replaced. |
 | MC4 | xvmc.c | Invoke the original void DDX destructors from the native resource guard before unlinking DIX names. Reserve retirement records before GPU allocation; cancel them on creation refusal. Keep original reference-count/free bodies, releasing bookkeeping with the final upstream record. Failed child/context destruction retains IDs, client identity and references; a completed child or device callback is never repeated after subsequent context/authority refusal. Retiring records permit cleanup only. The existing per-port release proof prevents clearing a transport fault from bypassing private quarantine. No device algorithm changes. |
 
+Native storage glue (no generated patch ID): `xddx/xvmc.c` adds kernel-only
+access to the actual active client's typed surface/subpicture on the expected
+screen. Check generation/VT and owner idle, refuse retiring resources,
+exclude same-screen resource mutation/reentry around a trusted callback,
+and recheck client/authority/faults afterwards. No upstream protocol/resource
+body or public ABI changes; no decoder, client pointer or raw device mapping
+is supplied.
+
 The small `xddx/xvmc.c` adapter borrows real registered XVideo port data and
 uses the one native DIX resource database and copied extension dispatcher.
 An explicit generation-bound owner callback authorizes every operation and

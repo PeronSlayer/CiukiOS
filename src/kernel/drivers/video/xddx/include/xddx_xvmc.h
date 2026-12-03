@@ -14,6 +14,13 @@ int xddx_xvmc_bind(ScreenPtr, uint64_t generation, xddx_xvmc_authorize, void *ct
 int xddx_xvmc_unbind(ScreenPtr);
 XID xddx_xvmc_port(ScreenPtr, unsigned adaptor, unsigned port);
 bool xddx_xvmc_busy(ScreenPtr);
+/* Kernel-only copied-storage boundary. The caller holds presenter exclusion;
+ * visit is trusted server code, never a client-supplied function. Resolve the
+ * actual typed, owned child and prove owner idle before invoking it. Same-screen
+ * resource mutation, nested access and retirement refuse for the duration. No pointer
+ * to the resolved resource may escape the visit. */
+typedef int (*xddx_xvmc_visit)(ScreenPtr, void *child, bool subpicture, void *ctx);
+int xddx_xvmc_access(ScreenPtr, ClientPtr, XID child, bool subpicture, xddx_xvmc_visit, void *ctx);
 /* Reset only after all screens unbind and the resource database resets. */
 void xddx_xvmc_reset(void);
 #endif

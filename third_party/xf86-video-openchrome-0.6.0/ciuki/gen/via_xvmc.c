@@ -1045,4 +1045,6 @@ viaXvMCPutImageSize(ScrnInfoPtr pScrn)
     return 0;
 }
 
+#include "via_xvmc_copy.h"
+
 #endif /* HAVE_DRI */

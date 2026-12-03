@@ -3914,6 +3914,16 @@ The integration uses one native server service for each upstream layer:
   VIA PCI table refuses the actual H6 IDs before hardware/allocation;
   emitting a corrected marker is not H6 AGP/IRQ evidence.
 
+  The next XvMC storage prerequisite resolves an active client's typed child
+  on its actual bound screen and holds the shared resource reentry guard
+  during a trusted native copy callback. The VIA callback uses the original
+  logical BO extent and complete pinned client MPEG/normal/Pro HQV waits
+  before copying. Foreign/retiring resources, page padding, stale authority,
+  absent maps, device errors, timeout and a frozen clock refuse without
+  retiring backing; private quarantine survives clearing the generic fault.
+  This kernel-only seam provides no raw device map or decoder submission,
+  and complete frontend/rotation/recovery/H6 admission remains open.
+
 - `xddx/gc_copy.c` serves every port's `GetScratchGC`/`ValidateGC`/`CopyArea`.
   The pixmap subset follows X.Org 1.7.7 `mi/micopy.c` (`miDoCopy`,
   `miCopyRegion`) and `exa/exa_accel.c` (`exaCopyNtoN`, including the two

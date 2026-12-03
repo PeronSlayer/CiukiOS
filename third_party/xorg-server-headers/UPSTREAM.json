@@ -316,7 +316,8 @@
     "views": "complete units via xddx/generate.py and xvmc_generate.py, MC1-MC4 in PATCHES.md",
     "platform": "Owner-bound native DIX resources and copied extension dispatcher; actual VIA callbacks on the canonical existing-master DRI1/Mesa host binding; complete secure decoder frontend remains unconnected",
     "protocol": "third_party/videoproto-2.3.2/UPSTREAM.json",
-    "retirement": "Original driver destructors run in the native pre-unlink resource guard; preallocated staged completion retains client identity/IDs/references on refusal, prevents duplicate child/final-context destruction and freezes retiring records. No decoder frontend or device recovery is provided."
+    "retirement": "Original driver destructors run in the native pre-unlink resource guard; preallocated staged completion retains client identity/IDs/references on refusal, prevents duplicate child/final-context destruction and freezes retiring records. No decoder frontend or device recovery is provided.",
+    "storage": "Private kernel access (no generated patch ID): actual active client typed child on expected screen, captured authority and idle proof, mutation/reentry exclusion during trusted native copy, post client/generation/fault checks. No decoder frontend or public ABI."
   },
   "native_dri1": {
     "sources": [

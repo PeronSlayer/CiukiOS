@@ -377,6 +377,29 @@ bool xddx_xvmc_busy(ScreenPtr screen)
     struct xddx_screen *s = native_screen(screen);
     return s && s->xvmc && (s->xvmc->checking || s->xvmc->live || !native_retire_ready(screen));
 }
+int xddx_xvmc_access(ScreenPtr expected, ClientPtr client, XID id, bool subpicture,
+                     xddx_xvmc_visit visit, void *ctx)
+{
+    pointer value = NULL;
+    if (!visit || !native_screen(expected) || !xddx_current->xvmc) return -22;
+    if (xddx_current->state != XDDX_ACTIVE ||
+        native_lookup(&value, id, subpicture ? XvMCRTSubpicture : XvMCRTSurface,
+                      client, DixUseAccess) != Success) return -13;
+    XvMCContextPtr context = subpicture ? ((XvMCSubpicturePtr)value)->context :
+        ((XvMCSurfacePtr)value)->context;
+    ScreenPtr screen = context->pScreen;
+    if (screen != expected) return -13;
+    struct xddx_screen *s = native_screen(screen);
+    if (!s || !s->scrn->vtSema || !native_retire_ready(screen)) return -13;
+    struct xddx_xvmc_screen *m = s->xvmc;
+    m->checking = true;
+    int error = visit(screen, value, subpicture, ctx);
+    m->checking = false;
+    /* A callback's return cannot conceal generation loss or a transport
+     * fault. The enclosing presenter transaction keeps its backing live. */
+    if (!xddx_client_active(client) || !native_ready(screen, FALSE)) return -13;
+    return error;
+}
 int xddx_xvmc_unbind(ScreenPtr screen)
 {
     struct xddx_screen *s = native_screen(screen);

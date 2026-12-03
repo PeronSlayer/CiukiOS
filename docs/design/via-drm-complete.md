@@ -643,3 +643,19 @@ establish H6 AGP regulator/IRQ qualification; a source-qualified upstream
 module for the actual H6 device is missing. No PCI identity or command
 grammar is relabeled to conceal that gap. This is negative qualification
 evidence, not a feature implementation or new hardware tier.
+
+## Continuation: XvMC owned-storage prerequisite
+
+The canonical existing-master resource fixture now also exercises private
+typed, client-owned surface/subpicture copies. The shared server resolves
+the original XvMC/DIX child, excludes resource reentry and checks the captured
+owner before the VIA callback uses the original BO layouts. Complete 0.6.0
+client MPEG and normal/Pro HQV wait functions run with checked transport and
+bounded monotonic polling before CPU access. Bounds exclude allocator padding;
+failed owner/map/wait/error/deadline checks retain resources and private VT
+quarantine. Both desktop depths and repeated generations pass the fixture.
+The production mapper still exposes no raw MMIO/framebuffer/AGP map, and no
+decoder packet is submitted by this new storage path. It is not the complete
+`chromeXvMC`/`chromeXvMCPro` client binding. The source pins, exact functions,
+additional DRM-source audit and remaining H6/rotation/recovery boundaries
+are recorded in openchrome-ddx-port.md and the continuation report.

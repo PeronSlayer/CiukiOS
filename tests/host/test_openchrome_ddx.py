@@ -698,6 +698,11 @@ class OpenChromeDdxTests(unittest.TestCase):
                 totals = [sum(int(row[n]) for row in rows) for n in range(3)]
                 print(f'{name}: text={totals[0]} data={totals[1]} bss={totals[2]} bytes; object file={measured.stat().st_size} bytes (before collection)')
             dis = run(['llvm-objdump', '-d', '--no-show-raw-insn', combined], capture_output=True, text=True).stdout
+            storage = re.search(r'(?ms)^[^\n]*<viaNativeXvMCStorage>:\n(.*?)(?=^[0-9a-f]+ <|\Z)', dis)
+            self.assertIsNotNone(storage, 'copied XvMC storage must be compiled and audited before collection')
+            self.assertRegex(storage[1], r'\block\b', 'WC copies need the i686 full integer barrier')
+            self.assertNotRegex(storage[1], r'\b(?:mfence|sfence|lfence)\b',
+                                'the i686 baseline must not acquire an SSE2 fence requirement')
             self.assertEqual(build['audit_disassembly'](dis, {}), [])
             RECIPE['combine'](run, objects, out / 'openchrome_ddxport.o')
             self.assertTrue((out / 'openchrome_ddxport.o').exists())

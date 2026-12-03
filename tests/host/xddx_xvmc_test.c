@@ -415,9 +415,94 @@ static void screen_cuts(void)
     assert(request(&client,&sub,sizeof(sub),sizeof(reply))==BadMatch && !creates[2]);
     finish(TRUE);
 }
+static unsigned visits;
+static int visit_error;
+static bool visit_fault, visit_stale;
+static XID visit_id;
+static int visit_storage(ScreenPtr p, void *child, bool subpicture, void *ctx)
+{
+    assert(p == screen && ctx == &visits);
+    XvMCContextPtr parent = subpicture ? ((XvMCSubpicturePtr)child)->context :
+        ((XvMCSurfacePtr)child)->context;
+    assert(parent == last_context && parent->refcnt == 3);
+    visits++;
+    assert(xddx_xvmc_access(screen, &client, visit_id, subpicture, visit_storage, ctx) == -13);
+    assert(xddx_xvmc_unbind(screen) == -16 && !screen->CloseScreen(0, screen));
+    unsigned attempts = destroy_attempts[subpicture ? 2 : 1];
+    FreeResource(visit_id, RT_NONE);
+    assert(destroy_attempts[subpicture ? 2 : 1] == attempts && parent->refcnt == 3);
+    if (visit_fault) server.fault = "copy_transport_fault";
+    if (visit_stale) generation++;
+    return visit_error;
+}
+static void storage_access(void)
+{
+    setup(); initialize();
+    assert(!make_context(xid(1), 0, 64, 64, sizeof(reply)));
+    xvmcCreateSurfaceReq s = {.xvmcReqType=xvmc_CreateSurface,
+        .context_id=xid(1), .surface_id=xid(2)};
+    xvmcCreateSubpictureReq p = {.xvmcReqType=xvmc_CreateSubpicture,
+        .context_id=xid(1), .subpicture_id=xid(3), .xvimage_id=image.id, .width=64, .height=64};
+    assert(!request(&client, &s, sizeof(s), sizeof(reply)));
+    assert(!request(&client, &p, sizeof(p), sizeof(reply)));
+    visits=0; visit_error=0; visit_fault=visit_stale=false;
+    ScreenRec foreign_screen = {.myNum=1};
+    assert(xddx_xvmc_access(NULL,&client,xid(2),false,visit_storage,&visits)==-22);
+    assert(xddx_xvmc_access(&foreign_screen,&client,xid(2),false,visit_storage,&visits)==-22);
+    ScrnInfoRec other_scrn = {0};
+    struct xddx_screen *other = &server.screens[1];
+    other->scrn=&other_scrn; other->screen.myNum=1; other_scrn.pScreen=&other->screen;
+    assert(xddx_xvmc_access(&other->screen,&client,xid(2),false,visit_storage,&visits)==-13);
+    other->scrn=NULL;
+    assert(xddx_xvmc_access(screen, &client,xid(2),false,NULL,&visits)==-22);
+    ClientRec duplicate = {.index=client.index};
+    ClientPtr denied[] = {NULL, &foreign, &duplicate};
+    for (unsigned i=0; i<sizeof(denied)/sizeof(denied[0]); i++)
+        assert(xddx_xvmc_access(screen, denied[i],xid(2),false,visit_storage,&visits)==-13);
+    assert(xddx_xvmc_access(screen, &client,xid(1),false,visit_storage,&visits)==-13);
+    assert(xddx_xvmc_access(screen, &client,xid(2),true,visit_storage,&visits)==-13);
+    assert(xddx_xvmc_access(screen, &client,xid(3),false,visit_storage,&visits)==-13);
+    assert(xddx_xvmc_access(screen, &client,xid(99),false,visit_storage,&visits)==-13 && !visits);
+    for (unsigned kind=0; kind<2; kind++) {
+        visit_id=xid(2+kind);
+        assert(!xddx_xvmc_access(screen, &client,visit_id,kind,visit_storage,&visits));
+        visit_error=-5;
+        assert(xddx_xvmc_access(screen, &client,visit_id,kind,visit_storage,&visits)==-5);
+        visit_error=0;
+    }
+    assert(visits==4);
+    visit_id=xid(2);
+    retirement=false;
+    assert(xddx_xvmc_access(screen, &client,visit_id,false,visit_storage,&visits)==-13);
+    retirement=true; lease=false;
+    assert(xddx_xvmc_access(screen, &client,visit_id,false,visit_storage,&visits)==-13);
+    lease=true; scrn.vtSema=FALSE;
+    assert(xddx_xvmc_access(screen, &client,visit_id,false,visit_storage,&visits)==-13);
+    scrn.vtSema=TRUE; server.state=XDDX_AWAY;
+    assert(xddx_xvmc_access(screen, &client,visit_id,false,visit_storage,&visits)==-13);
+    server.state=XDDX_BORROWED_3D;
+    assert(xddx_xvmc_access(screen, &client,visit_id,false,visit_storage,&visits)==-13);
+    server.state=XDDX_ACTIVE; server.fault_hold="held";
+    assert(xddx_xvmc_access(screen, &client,visit_id,false,visit_storage,&visits)==-13);
+    server.fault_hold=NULL;
+    assert(visits==4);
+    visit_fault=true;
+    assert(xddx_xvmc_access(screen, &client,visit_id,false,visit_storage,&visits)==-13);
+    assert(visits==5 && server.fault);
+    server.fault=NULL; visit_fault=false; visit_stale=true;
+    assert(xddx_xvmc_access(screen, &client,visit_id,false,visit_storage,&visits)==-13);
+    assert(visits==6); visit_stale=false; generation=9;
+    /* A failed original destructor freezes the child, even if the generic
+     * fault is cleared. Copied storage cannot bypass staged retirement. */
+    destroy_error=1;
+    FreeResource(visit_id,RT_NONE); assert(server.fault);
+    server.fault=NULL;
+    assert(xddx_xvmc_access(screen, &client,visit_id,false,visit_storage,&visits)==-13 && visits==6);
+    destroy_error=-1; finish(TRUE);
+}
 int main(void)
 {
-    lifecycle(); failures(); failed_destruction(); creation_cuts(); allocation_cuts(); screen_cuts(); lifecycle();
+    lifecycle(); failures(); failed_destruction(); storage_access(); creation_cuts(); allocation_cuts(); screen_cuts(); lifecycle();
     puts("X.Org 1.7.7 XvMC: whole screen bridge/protocol/resources, two adaptors, child references, identity/generation/3D/retirement refusal, reply rollback and repeated generations PASS");
     return 0;
 }

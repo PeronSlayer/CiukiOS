@@ -333,5 +333,64 @@
     "scope": "Actual closed-client display/fbdev/BIOS broker/VESA transaction and one production resource registry, live-client refusal before firmware, exclusive VGA mode 13h, conflicting native restart refusal and fresh-generation DDX/WGL return at 16/32 bpp. CPU/BIOS execution and hardware are models; no retained live-context DOS or board qualification.",
     "h6_boundary": "Linux v6.1.100 via PCI table lacks VX800/855/900 IDs 1122/5122/7122; actual module-create refusal is tested before allocations/PCI master access. H6 AGP/IRQ remains unqualified.",
     "runtime_source_changes": false
+  },
+  "chromeops_xvmc_storage": {
+    "version": "0.6.0",
+    "tag": "xf86-video-openchrome-0.6.0",
+    "commit": "5e158c76eb3a0fb0db207229697139f8da2faaae",
+    "sources": [
+      {
+        "path": "src/via_xvmc.c",
+        "sha256": "87c359287d4a7b419b3dff1d51c6a011bf287712a3baa18eb4f6276a16edcdbf",
+        "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/via_xvmc.c"
+      },
+      {
+        "path": "src/xvmc/viaLowLevel.c",
+        "sha256": "c10859c7d25e02aeff42d957e834c57b0b0936c7f35eda3b900bd5790e1ea3d0",
+        "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/xvmc/viaLowLevel.c"
+      },
+      {
+        "path": "src/xvmc/viaLowLevelPro.c",
+        "sha256": "c7b1760014dea1b78667147d630976e5c8c16ac436a7316f9c44940fa493a937",
+        "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/xvmc/viaLowLevelPro.c"
+      },
+      {
+        "path": "src/xvmc/viaLowLevel.h",
+        "sha256": "d0c87529b1c71e20c5ea252a1f9a57f2c4259bf3901c3d79d0eafd3774e4ddf9",
+        "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/xvmc/viaLowLevel.h"
+      }
+    ],
+    "functions": "Whole original size_yuv420/size_xx44 and BO paths; whole viaMpegGetStatus/viaMpegIsBusy/syncMpeg and normal/Pro active syncVideo",
+    "view": "ciuki/xvmc_sync_view.py -> ciuki/gen/via_xvmc_sync.h; checked transport/clock with original masks/control flow, private record projection and namespace; PATCHES 38",
+    "binding": "Kernel-only typed, active client/screen-owned DIX resource access; owner idle and guarded native BO copies over the original logical extent; no persistent device mapping or raw user pointer",
+    "tests": [
+      "tests/host/xddx_xvmc_test.c",
+      "tests/host/openchrome_dri_kernel_test.c"
+    ],
+    "remaining": "Complete secure chromeXvMC/chromeXvMCPro frontend and decoder submission/status client transport, upstream rotation/hang recovery, positive H6 module/AGP/IRQ and board qualification",
+    "drm_research_candidate": {
+      "commit": "d4911867a1f9374d49619d0910b21c28969d0d96",
+      "url": "https://github.com/freedesktop-unofficial-mirror/openchrome__drm-openchrome/tree/d4911867a1f9374d49619d0910b21c28969d0d96/drivers/gpu/drm/via",
+      "checked_files": [
+        {
+          "name": "via_drv.c",
+          "sha256": "30f1345154e2c2a49ceceef4fee5390c29daefd3e1bdc7ebcab6b6dbaa94d247"
+        },
+        {
+          "name": "via_h1_cmdbuf.c",
+          "sha256": "502f334acd9d14ce1af9914d33717c851ff20c3a37d32f7fa2287a765c5868cd"
+        },
+        {
+          "name": "via_display.c",
+          "sha256": "2fb1d48017f34d3803f83775032a364dd61e62088a9f8b2b7f03d387384f1b84"
+        },
+        {
+          "name": "via_h1_dma.c",
+          "sha256": "1a3ac504bf604d5b2b859d7b4df06274db4e3fe56cc2a8f135eea3c39681fb31"
+        }
+      ],
+      "qualification": "Research only, not a runtime import. Driver/display mention H6 identities; inventory contains only H1 command-regulator/DMA units. No positive H6 command/IRQ or full hang/client/display recovery established. Newer drm-next-6.9 endpoints inaccessible."
+    },
+    "cpu_ordering": "Full __sync_synchronize barrier completes CPU copy before future device access through the potentially WC fbdev alias; Linux device-io WC ordering/GCC full-barrier contracts, target no-FPU/undefined-symbol audit."
   }
 }

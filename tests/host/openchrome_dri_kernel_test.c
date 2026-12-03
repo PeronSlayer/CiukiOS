@@ -114,6 +114,99 @@ static void xvmc_port_wrappers(ScrnInfoPtr scrn)
     }
     assert(attribute_reads==14);attribute_reads=0;
 }
+static uint64_t storage_frozen_now(void *ctx) { (void)ctx; return 123; }
+static uint64_t storage_late_now(void *ctx) { (void)ctx; static uint64_t t; return t+=60000; }
+static void xvmc_storage(ScrnInfoPtr scrn,ClientPtr client,ClientPtr foreign,
+                         XID surface,XID subpicture,unsigned surface_index)
+{
+    VIAPtr via=VIAPTR(scrn);
+    ViaXvMCSurfacePriv *private=via->xvmc.sPrivs[surface_index];
+    struct buffer_object *bo=private->memory_ref;
+    unsigned claims_before=active_claims(),allocations_before=live;
+    uint8_t bytes[64],saved[64];memset(bytes,0xa5,sizeof(bytes));
+    xvmc_storage_model=true;xvmc_mpeg_status=0x204;xvmc_hqv_status=0;
+    xvmc_mpeg_reads=xvmc_hqv_reads=0;
+    assert(!viaNativeXvMCCopy(scrn,client,surface,FALSE,0,bytes+1,62,FALSE));
+    assert(bytes[0]==0xa5 && bytes[63]==0xa5);
+    for(unsigned i=1;i<63;i++)assert(!bytes[i]);
+    memset(bytes,0xa5,sizeof(bytes));
+    assert(!viaNativeXvMCCopy(scrn,client,surface,FALSE,4096,bytes+1,62,FALSE));
+    for(unsigned i=1;i<63;i++)assert(bytes[i]==0x80);
+    assert(bytes[0]==0xa5 && bytes[63]==0xa5 && xvmc_mpeg_reads && xvmc_hqv_reads &&
+        xvmc_hqv_address==0xd00003d0);
+    unsigned reads=xvmc_mpeg_reads;
+    assert(viaNativeXvMCCopy(scrn,foreign,surface,FALSE,0,bytes,1,FALSE)<0);
+    assert(viaNativeXvMCCopy(scrn,client,surface,TRUE,0,bytes,1,FALSE)<0);
+    assert(viaNativeXvMCCopy(scrn,client,subpicture,FALSE,0,bytes,1,FALSE)<0);
+    assert(viaNativeXvMCCopy(scrn,client,surface,FALSE,6144,bytes,1,FALSE)<0);
+    assert(viaNativeXvMCCopy(scrn,client,surface,FALSE,6143,bytes,2,TRUE)<0);
+    assert(viaNativeXvMCCopy(scrn,client,surface,FALSE,SIZE_MAX,bytes,2,TRUE)<0);
+    assert(viaNativeXvMCCopy(scrn,client,surface,FALSE,0,NULL,1,FALSE)<0);
+    assert(viaNativeXvMCCopy(scrn,client,surface,FALSE,0,bytes,0,FALSE)<0);
+    assert(xvmc_mpeg_reads==reads);
+    memcpy(saved,pixels+bo->offset+6080,64);
+    for(unsigned i=0;i<64;i++)bytes[i]=(uint8_t)(i^0x5a);
+    assert(!viaNativeXvMCCopy(scrn,client,surface,FALSE,6080,bytes,64,TRUE));
+    assert(!memcmp(pixels+bo->offset+6080,bytes,64));
+    memset(bytes,0,sizeof(bytes));
+    assert(!viaNativeXvMCCopy(scrn,client,surface,FALSE,6080,bytes,64,FALSE));
+    for(unsigned i=0;i<64;i++)assert(bytes[i]==(uint8_t)(i^0x5a));
+    assert(!viaNativeXvMCCopy(scrn,client,surface,FALSE,6080,saved,64,TRUE));
+    assert(!viaNativeXvMCCopy(scrn,client,subpicture,TRUE,4032,bytes,64,TRUE));
+    memset(saved,0,sizeof(saved));
+    assert(!viaNativeXvMCCopy(scrn,client,subpicture,TRUE,4032,saved,64,FALSE));
+    assert(!memcmp(bytes,saved,64));
+    assert(viaNativeXvMCCopy(scrn,client,subpicture,TRUE,4095,bytes,2,TRUE)<0);
+    uint8_t *fb=via->FBBase;via->FBBase=NULL;
+    assert(viaNativeXvMCCopy(scrn,client,surface,FALSE,0,bytes,1,FALSE)==-12);
+    via->FBBase=fb;
+    bo->native_allocator_released=TRUE;
+    assert(viaNativeXvMCCopy(scrn,client,surface,FALSE,0,bytes,1,FALSE)<0);
+    bo->native_allocator_released=FALSE;
+    Bool claimed=bo->native_claimed;bo->native_claimed=FALSE;
+    assert(viaNativeXvMCCopy(scrn,client,surface,FALSE,0,bytes,1,FALSE)<0);
+    bo->native_claimed=claimed;
+    stale=true;reads=xvmc_mpeg_reads;
+    assert(viaNativeXvMCCopy(scrn,client,surface,FALSE,0,bytes,1,FALSE)<0);
+    stale=false;assert(xvmc_mpeg_reads==reads);
+    /* Whole original normal/Pro waits, with literal status/offset models.
+     * The chip selector is varied only to test function dispatch; this is
+     * not a PM800 device or H6 qualification claim. */
+    unsigned chip=via->ChipId;
+    via->ChipId=0x3118;
+    assert(!viaNativeXvMCCopy(scrn,client,surface,FALSE,0,bytes,1,FALSE));
+    assert(xvmc_hqv_address==0xd00013d0);
+    via->ChipId=chip;
+    for(unsigned failure=0;failure<7;failure++) {
+        const struct xddx_services *original=xddx_current->sv;
+        struct xddx_services clocks=*original;
+        xvmc_mpeg_status=failure==0?0:failure==1?0x274:0x204;
+        xvmc_hqv_status=failure==2?0x10:failure==3?0x8000:0;
+        xvmc_read_fault=failure==4;
+        if(failure==5) {xvmc_mpeg_status=0;clocks.now_us=storage_frozen_now;}
+        if(failure==6)clocks.now_us=storage_late_now;
+        xddx_current->sv=&clocks;
+        uint8_t old=pixels[bo->offset];bytes[0]=old^0xff;
+        reads=xvmc_mpeg_reads;
+        assert(viaNativeXvMCCopy(scrn,client,surface,FALSE,0,bytes,1,TRUE)<0);
+        assert(pixels[bo->offset]==old && via->native_vt_failed && xddx_current->fault);
+        assert(xvmc_mpeg_reads-reads<=50002 && private->memory_ref==bo &&
+            via->xvmc.sPrivs[surface_index]==private && active_claims()==claims_before);
+        xddx_current->sv=original;
+        xddx_fault_clear(xddx_current);
+        assert(viaNativeXvMCCopy(scrn,client,surface,FALSE,0,bytes,1,FALSE)<0 && via->native_vt_failed);
+        /* Explicit fixture disposal requires independent module quiescence
+         * and the model restoring decoder/overlay idle. No production reset
+         * or quarantine recovery is claimed. */
+        xvmc_read_fault=false;xvmc_mpeg_status=0x204;xvmc_hqv_status=0;
+        assert(!module_quiesce(bound_engine));
+        xddx_fault_clear(xddx_current);via->native_vt_failed=FALSE;
+        xddx_current->engine_timeouts=0;
+    }
+    assert(active_claims()==claims_before && live==allocations_before && !bo->ptr);
+    xvmc_storage_model=false;
+    puts("XvMC owned surface/subpicture copies: original layouts and decoder/HQV waits, guarded intervals, identity, stale generation, map/idle/error/deadline/frozen-clock refusal and retained backing PASS");
+}
 static void xvmc_resources(ScrnInfoPtr scrn,bool timeout)
 {
     VIAPtr via=VIAPTR(scrn);ScreenPtr screen=scrn->pScreen;
@@ -148,6 +241,7 @@ static void xvmc_resources(ScrnInfoPtr scrn,bool timeout)
     assert(!xddx_extension_dispatch(&client,&s,sizeof(s),reply,sizeof(reply),&used));
     assert(via->xvmc.nSurfaces==1 && used==44);
     uint32_t data[3];memcpy(data,reply+32,sizeof(data));
+    unsigned surface_index=data[0];
     assert(data[1]==1 && data[2]+64*64*3/2<8u<<20);
     for(unsigned i=0;i<64*64;i++)assert(!pixels[data[2]+i]);
     for(unsigned i=0;i<64*64/2;i++)assert(pixels[data[2]+64*64+i]==0x80);
@@ -156,6 +250,7 @@ static void xvmc_resources(ScrnInfoPtr scrn,bool timeout)
         .xvimage_id=FOURCC_IA44,.width=64,.height=64};
     assert(!xddx_extension_dispatch(&client,&p,sizeof(p),reply,sizeof(reply),&used));
     assert(via->xvmc.nSurfaces==2 && xddx_xvmc_busy(screen));
+    xvmc_storage(scrn,&client,&foreign,surface,subpicture,surface_index);
     memcpy(data,reply+32,8);
     drm_via_sarea_t *sarea=DRIGetSAREAPrivate(screen);
     sarea->XvMCSubPicOn[info.xvmc_port]=data[0]|VIA_XVMC_VALID;
