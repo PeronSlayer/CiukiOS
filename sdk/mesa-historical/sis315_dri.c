@@ -9,6 +9,12 @@
  *   - texels go to the session's texture heap with display.upload, from the device's RAM image of
  *     card memory (display.framebuffer), so a reopened lease replays them (cm_device_follow);
  *   - the swap is the kernel's PRESENT (the back buffer onto the leased scanout);
+ *   - fx-sis315win: a window drawable's device (the kernel's windowed session, sis315_3d_gl.c drm_open:
+ *     front == back in the layout) has one picture per window, its private back plane, which the
+ *     kernel's PRESENT_WINDOW copies into the window's visible boxes (opengl32 mesa.c names FRONT after
+ *     the swap). The front renderbuffer of such a device is that plane, so a single-buffered context,
+ *     glDrawBuffer(GL_FRONT) and glReadBuffer(GL_FRONT) work on the picture the next present shows, as
+ *     the Trident and Riva 128 loaders do (docs/design/gpu-historical-ports.md "Round 17j");
  *   - the software fallback (swrast) draws into the device's RAM aperture through
  *     sis315_spans.c: SpanRenderStart submits the hardware stream and reads the three planes
  *     (display.span, CIUKI_DRM_READ), SpanRenderFinish writes them back (CIUKI_DRM_UPLOAD);
@@ -141,11 +147,16 @@ static int wire_control(void *opaque, cm_exchange exchange, unsigned command, vo
 }
 
 /* ---- CPU spans over the device's RAM aperture -------------------------------------------- */
+/* fx-sis315win: the kernel's windowed session (front == back): the front renderbuffer's RAM image is the
+ * back plane's, so both names reach one picture (sdk/mesa/device.c reads and writes FRONT before BACK, so
+ * the BACK image, which carries every CPU write, is the one the kernel keeps). */
+static int windowed(const struct cm_display *d) { return d->front == d->back; }
 static unsigned char *plane_address(void *ctx, unsigned plane, unsigned x, unsigned row)
 {
     struct sis315_loader *c = ctx;
     const struct cm_display *d = &c->display;
     unsigned bpp = plane == 2 ? (d->depth_bits == 16 ? 2u : 4u) : d->color_bits / 8u;
+    if (plane == 0 && windowed(d)) plane = 1;
     return d->aperture + (size_t)plane * d->aperture_pitch * d->height + (size_t)row * d->aperture_pitch +
            (size_t)x * bpp;
 }
@@ -344,6 +355,10 @@ static void rebound(void *device)
         c->render->error = 0;
     }
 }
+/* fx-sis315win: window_present, the kernel's sis315 DRM driver copies a windowed client's picture into the
+ * window's visible boxes (sis315_3d_gl.c present_window over CIUKI_DRM_PRESENT_WINDOW), so opengl32 takes a
+ * window drawable's context on the GPU (mesa.c gl_mesa_window_present) and WineD3D may report windowed
+ * rendering (w32_gl_caps_window). */
 const struct cm_driver sis315_cm_driver = {.id = CM_SIS315_DRIVER_ID, .create = create, .destroy = destroy,
     .make_current = make_current, .swap = swap, .finish = finish, .cost = cost, .wire_control = wire_control,
-    .share = share, .transfer_bytes = 65536, .rebound = rebound};
+    .share = share, .transfer_bytes = 65536, .rebound = rebound, .window_present = 1};

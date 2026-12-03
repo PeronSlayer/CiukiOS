@@ -5583,3 +5583,125 @@ Not done: exact-chip evidence (`i740-3d-commands.md` exact-chip item 9); the Win
 (`tests/host/win32/d3d9 --driver i740`) was not run here (no prepared Wine 9 tree in this worktree): with
 `window_present` the i740 now reports windowed rendering on its 16 bpp desktop (round 25 decision 8), which its D3D8
 `CANRENDERWINDOWED` expectation (`mesa_common.inc` `d3d_native_window_rendering`, 32 bpp only) does not yet know.
+
+## fx-sis315win: the SiS 315/330 window present (2026-11-30)
+
+Directive `docs/directives/fx-sis315win.md` (from wt/gpumerge 9445c8d36). Since gpuhist round 24 every family's kernel
+DRM table presents GL windows in hardware; the SiS 315 lane predated the rule, so its windows fell back to the software
+provider and `test_presenter_display test_window_present_families` was red for it (fx-gpumerge round 5, item 4). The
+SiS 315/330 now follows the same contract (Round 24, decision 4): the windowed session, the verifier bounds of a
+window's requests, the copy of the picture into the window's visible boxes with the SiS 315 2D engine, and the
+client's windowed request path. Only SiS glue was written (driver rule 3): the shared presenter, DRM transport
+(`drm_present_window`, `drm_window_boxes_check`, `drm_window_rects`, `drm_frame_conversion`, `drm_convert_copy`) and
+xddx server are used unchanged, and the families check keeps no exemption.
+
+### Sources (file and version for each sequence)
+
+| Sequence | Upstream | What CiukiOS takes |
+| --- | --- | --- |
+| The 2D copy of one surface to another, per rectangle | xf86-video-sis 0.12.0 (retained pristine, archive SHA-256 `119d3f17...333a5b`) `src/sis310_accel.c` `SiSPrepareCopy` (lines 1754-1801: `SiSSetupDSTColorDepth((bpp >> 4) << 16)`, `SiSSetupSRCPitchDSTRect(src pitch, dst pitch, DEV_HEIGHT)`, `SiSSetupROP(SiSGetCopyROP(alu))`, `SiSSetupSRCDSTBase(srcbase, dstbase)`, `SiSSyncWP`) and `SiSCopy` (lines 1803-1812: `SiSSetupSRCDSTXY`, `SiSSetRectDoCMD`) | `third_party/xf86-video-sis-0.12.0/ciuki/sis_port.c sis_port_copy3d` issues exactly these macros, once and per rectangle, with GXcopy (`sis_dac.c SiSGetCopyROP`: 0xCC) and the full planemask |
+| The macros' queue words | same release, `src/sis310_accel.h` (SISVRAMQ, enabled in `sis.h:220`): `SIS_SPKC_HEADER` 0x16800000 and `SIS_NIL_CMD` 0x168F0000 (179, 184), `SiSSyncWP` (232), `SiSUpdateQueue` (261), `SiSSetupSRCDSTBase` (298), `SiSSetupSRCDSTXY` (310), `SiSSetupSRCPitchDSTRect` (334), `SiSSetupDSTColorDepth` (412), `SiSSetRectDoCMD` (557), `SiSSetupROP` (570) | unchanged; the DDX's own shared write pointer (`cmdQ_SharedWritePort`) as `sis_port_queue3d` (fx-sis315) |
+| The queue's setup | same release, `src/sis_driver.c SiSEnableTurboQueue` (SIS_315_VGA, SISVRAMQ, lines 10255-10282: SR27 = 0x1F, CR55 queue flipping off, SR26 = 0x01 reset, Q_WRITE_PTR 0x85C4 = 0, SR26 = 0x40 \| size \| 0x01 then bit 0 cleared, the shared write pointer = Q_READ_PTR 0x85C8, Q_BASE_ADDR 0x85C0 = `cmdQueueOffset`) with the queue at the top of video memory (`sis_driver.c:4581` `cmdQueueOffset = videoRam * 1024 - cmdQueueSize`) | unchanged: the running DDX set the queue up; the copy only appends records. Checked against Linux sisfb, v6.12 `drivers/video/fbdev/sis/sis_main.c sisfb_engine_init` (fetched 2026-11-30 from `https://raw.githubusercontent.com/torvalds/linux/v6.12/drivers/video/fbdev/sis/sis_main.c`, SHA-256 `d6c389ee2bf3b31b58f34b6ac7568044ca018b23437ebb2f37d21d457baf4d9d`; `sis.h` `16145a8d...ca1e5`; kernel.org's plain view answered 403): its VRAM-queue sequence (the XGI_40 path, `SiS_SetReg(SISSR, IND_SIS_CMDQUEUE_THRESHOLD 0x27, COMMAND_QUEUE_THRESHOLD 0x1F)`, `IND_SIS_CMDQUEUE_SET 0x26 = SIS_CMD_QUEUE_RESET 0x01`, `Q_WRITE_PTR = 0`, SR26 = size code \| `SIS_VRAM_CMDQUEUE_ENABLE 0x40`, `Q_WRITE_PTR = Q_READ_PTR`, `Q_BASE_ADDR = video_size - cmdQueueSize`, then records `0x16800000 + reg`, value, `0x168F0000`, `0x168F0000` and `Q_WRITE_PTR += 16`) agrees with the DDX's on every register, size code (`SIS_CMD_QUEUE_SIZE_512k`..`4M` 0x00/0x04/0x08/0x0C) and the 128-bit record framing. sisfb itself then runs the 315 in MMIO queue mode (`SIS_MMIO_CMD_ENABLE 0x20 \| SIS_CMD_AUTO_CORR 0x02`, "we use MMIO only"); the DDX that owns the CiukiOS display runs VRAM mode, so its sequence is the one in force |
+| The window contract | CiukiOS `drm.h` (Round 24 decision 4); the DRI1 swap per cliprect of the classic families (Linux v6.1 `mga_state.c mga_dma_dispatch_swap` and the others listed there); the one-picture windowed session of the Mesa 6.5.3 families (Riva 128 "Round 19"/"Riva 128 windowed contexts", Trident "Round 17j") | the same admission, translation, repaint and conversion rules |
+
+### Decisions
+
+1. **The windowed session.** A window drawable's OPEN (`render3d_service.window_open`, `core/display_drawable.c`) and a
+   QUERY of another size than the screen's are a windowed session of the window's size (64x64 up to the screen; the
+   planner's engine minimum), at the desktop's depth (the 2D copy does not convert depths). The classic families take a
+   window's OPEN the same way (`sis/mesa_owner.c open_client`); no OPEN_WINDOWED flag is needed because the SiS 315
+   module is new and its client is the shared copied device. `sis315_3d_plan_window` gives the window one private
+   picture (FRONT and BACK name the same plane: `front == back` in the layout, as the Riva 128 and Trident sessions), pitch
+   `width * bpp/8` rounded up to 64 bytes (the planner's depth-pitch rule), then the depth plane and the texture heap, all
+   from the free region below the DDX's queue and cursor and disjoint from the scanout. The lease keeps the whole-screen
+   layout and the window's present (`present_window`) refuses a lease client, the lease's `PRESENT` a window client.
+2. **The verifier bounds of a window's requests.** Every address a stream can name is a binding surface (0x8B28 a colour
+   surface, 0x8B14 the depth surface, the 2D fill's destination one of them, texture levels inside the heap; spec 6.2,
+   6.4, 7). A windowed binding (`sis315_3d_binding.windowed`) has one colour surface (`colour[0] == colour[1]`, the window's
+   plane) and carries the scanout range; `sis315_3d_binding_valid` refuses it when the plane, the depth surface with its
+   one-past tail (spec 7.2) or the texture heap touches the scanout. The window's width and height bound the clip
+   registers and the fill, so a client that took the screen's clip for its window is refused (test). No clip list is
+   needed (no `drm_window_clip`): the client never addresses the screen.
+3. **The copy.** `sis315_3d_owner_present` admits every rectangle first (inside the plane and the destination, at most 32,
+   destination disjoint from the plane), then `ops.blit` (`sis315_3d_gl.c q_blit` -> `sis_engine.ddx_copy3d` ->
+   `sis_port_copy3d`, the upstream EXA copy above) and the idle proof. `present_window` admits and translates the boxes
+   with `drm_window_boxes_check`/`drm_window_rects` (source = box minus the window origin), checks that the screen is the
+   session's (generation, depth, scanout offset) and copies onto the scanout. Count 0 is the idle proof. A 16-bit desktop
+   of the other green width gets the CPU's converted copy of the idle plane (`drm_convert_copy`, round 26); the SiS
+   provider never sets one (`engine.c sis_mode_supported`: R5G6B5 only), so this closes the class.
+4. **The lease's swap is the one-rectangle case** of the same copy (decision 4 of Round 24). Round 3's swap used the DDX's
+   screen-to-screen copy with the back buffer as rows below the screen; the shared server refuses a rectangle outside the
+   screen (`xddx/server.c engine()`: "XAA clips every primitive to the screen"), so that copy never ran and every lease
+   swap took the CPU copy. A copy refused before the queue still falls back to the CPU copy.
+5. **Damage.** The session has one picture, so the desktop's exposure repaint (`R3D_WINDOW_REPAINT`) is skipped (-EAGAIN)
+   while the client has begun its next frame (a stream ran or the CPU wrote FRONT/BACK since its last present), the Riva
+   128's rule; the client's own present shows the frame and clears it.
+6. **Fault containment.** A copy refused before the queue (-EINVAL, -EOPNOTSUPP, -EBUSY: the DDX lent, busy or absent)
+   fails that request alone (round 23 decision 4). A copy that faults after its first queue write, or an idle proof that
+   fails after it, quarantines the provider (`sis315_3d_present_failed`, the shared queue is in an unknown state) and the
+   device is lost (`settle`). The first-use functional test (spec 11) now also runs the present's copy on pixels it just
+   drew (the fill quarter onto the triangle quarter through a second base); a copy that moves nothing or is refused loses
+   the 3D path only, one that never completes quarantines.
+7. **Desktop 2D between windowed requests.** The 2D registers the 3D fill packet and the copy program (0x8200-0x823C) are
+   all rewritten by every DDX 2D operation before it fires (each XAA `SetupFor*` of `sis310_accel.c` starts with
+   `SiSSetupDSTColorDepth` and programs its pitches, bases and command), and `sis_port_copy3d` restores the DDX's
+   `CommandReg` shadow; so the 2D owner needs no hand-back between a window's requests. The session's end keeps its
+   hand-back (`sis315_3d_owner_restore2d`).
+8. **The client** (`sdk/mesa-historical/sis315_dri.c`): a device whose layout has `front == back` is a window's; its front
+   renderbuffer is the picture (one RAM image for both names, so CPU spans on the front buffer survive the device's
+   FRONT-then-BACK write-back), so single-buffered contexts, `glDrawBuffer(GL_FRONT)` and `glReadBuffer(GL_FRONT)` work on
+   the picture the next present shows; `cm_driver.window_present = 1`. opengl32's `gl_module_window16` names family 17
+   (16-bit windows are R5G6B5, the provider's only 16 bpp mode).
+
+### Evidence (host)
+
+- `tests/host/sis315_window_present_test.c` (new, in `test_gpuhist_window_present.py` FAMILIES as `sis315` and run by
+  `test_sis315.py test_window_present`): both chip classes; the windowed session, the window planner's refusals, the
+  verifier bounds (colour address, fill and clip of the screen refused, the binding check), a bounded single-word mutation
+  sweep of a window's stream (2080/2100 mutants, every accepted one executed by the chip model with a containment
+  oracle: 0 writes outside the window's planes), two- and three-box presents of a partly covered window (every screen
+  pixel), FRONT and BACK, windows across each screen edge, the exposure repaint, refusals before any access, count 0,
+  copy refusal, copy fault and copy hang (quarantine, device lost), a busy presenter, R5G6B5 16 bpp (odd window width)
+  and the X1R5G5B5 conversion path (no blit; a hung engine writes nothing).
+- `tests/host/sis_ddx_test.c` `plane_copy` on the release DDX and its register model: the consumed queue writes are
+  exactly `SiSPrepareCopy`'s and `SiSCopy`'s (0x8204 source pitch, 0x8214 `DEV_HEIGHT << 16 | dst pitch`, 0x8200, 0x8210,
+  then per rectangle 0x8208, 0x820C, 0x8218 and 0x823C `depth | 0xCC00`) for 325, 330 and 6330 at 16 and 32 bpp, every
+  screen pixel, refusals before any queue write (overlap, depth, pitch, video memory, DEV_HEIGHT, count), the DDX's fill
+  afterwards, a hang latched by the idle proof; a 300-series DDX refuses (-95).
+- `tests/host/sis315_session_test.c` (its fake kernel moved to `sis315_session_fixture.h`, shared): the self-test's copy,
+  the lease's swap through the copy, its CPU fallback and fault.
+- `tests/host/sis315_wgl_test.c`: the module's window device per class (double-buffered swap then PRESENT_WINDOW of FRONT,
+  `glDrawBuffer(GL_FRONT)`, software spans on the front buffer, a single-buffered context, nothing outside the box).
+- `tests/host/test_presenter_display.py test_window_present_families`: the SiS 315 table is its own family (keyed by the
+  folder alone it had hidden the SiS 300's table in `sis/`); with it every kernel table but the i740's has
+  `present_window` (the i740 is the sibling lane fx-i740win's; the test stays red for it alone until that merges).
+- Hand mutants: 16, all killed by behaviour except one equivalent (`drm_present`'s windowed refusal, repeated in
+  `present_back`); `build/codex/sis315win-report.md`.
+
+### Status
+
+Host evidence only. One new exact-chip item, spec Section 10 E19: the 2D engine's copy between two distinct bases
+through the VRAM queue, interleaved with the 3D engine's records in the same queue, on class 0x400 and 0x800 silicon
+(E8 already holds the shared queue's idle and reset). The first-use test checks that copy on every session, so a chip
+that executes it differently loses only its 3D path. `config/hardware-support.json` (generated by
+`scripts/hwledger.py`) was not changed here: the lead regenerates the ledger at the merge.
+
+## fx-gpumerge Round 7: both window-present lanes
+
+The merged module and strict presenter family gate include both Intel740 (19) and SiS 315/330 (17), alongside all
+previous families. SiS 300 and SiS 315 remain separate entries even though their driver tables share a directory.
+Each family keeps its kernel window copy and its module's WGL window scenario; there is no presenter exemption.
+
+The retained upstream sequences were checked again: [xf86-video-i740 1.3.6](https://cgit.freedesktop.org/xorg/driver/xf86-video-i740/tree/src/i740_accel.c?h=xf86-video-i740-1.3.6)
+`I740SetupForScreenToScreenCopy` / `I740SubsequentScreenToScreenCopy` (vendored `i740_accel.c:251-318`) and
+[xf86-video-sis 0.12.0](https://www.x.org/releases/individual/driver/xf86-video-sis-0.12.0.tar.bz2)
+`SiSPrepareCopy` / `SiSCopy` (vendored `sis310_accel.c:1754-1812`). The source browser/archive endpoints could not
+be retrieved during this round; the pinned pristine sources were inspected locally. Intel's
+[290618-002 datasheet](https://www.vgamuseum.info/images/doc/intel/i740.pdf), Sections 4.1 and 4.4.1, confirms shared
+2D/3D instruction transport and local-memory BitBLTs, but does not replace the upstream packet definitions.
+Decision: retain both existing implementations and take the union of their module admission, behavioural tests
+and documentation. No command encoding, shared presenter contract or public ABI changes in this round.
+
+The post-merge native-layout assessment adds 13 explicit `reference`/`SYSTEM` occurrences and replaces two stale
+hardware-ledger fingerprints. All 15 lines describe graphics commands, display desktops or GPU capability evidence;
+none opens, allocates or names an installed folder. Existing folder policy and relocation decisions are unchanged.
