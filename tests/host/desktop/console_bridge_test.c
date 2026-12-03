@@ -131,6 +131,14 @@ static struct desk_bridge_reply reply_of(struct conn *c, unsigned index)
 
 int main(void)
 {
+    struct desk_bridge_request trace={.magic=DESK_BRIDGE_MAGIC,.version=DESK_BRIDGE_VERSION,
+        .op=DESK_BRIDGE_ANIMATION_TRACE,.values={256}};
+    assert(!desk_bridge_validate(&trace));
+    trace.values[0]=257; assert(desk_bridge_validate(&trace)==-EINVAL);
+    trace.values[0]=0; assert(!desk_bridge_validate(&trace));
+    trace.values[1]=1; assert(desk_bridge_validate(&trace)==-EINVAL);
+    trace.values[1]=0; trace.argument[0]='x'; assert(desk_bridge_validate(&trace)==-EINVAL);
+    assert(!strcmp(desk_bridge_op_name(DESK_BRIDGE_ANIMATION_TRACE),"animation-trace"));
     struct desk_bridge_io io = {.sys = &sys, .apply = apply, .log = log_line, .worker_ops = 1u << DESK_BRIDGE_FONTS,
                                 .available = available};
     struct desk_bridge *b = desk_bridge_create(&io); assert(b);

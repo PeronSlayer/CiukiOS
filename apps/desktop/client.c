@@ -32,6 +32,7 @@ void desk_console_bridge_completed(struct desktop *, uint32_t token, int result)
 #include <stdio.h>
 #include <stdlib.h>
 #include "thread_input.h"
+#include "animation_trace.inc"
 static void thread_input_publish(struct desktop *d,const uint8_t *changed,uint32_t skip)
 {
     if(!d->thread_inputs)return;
@@ -2100,6 +2101,7 @@ static void animation_prepared(struct desktop *d, uint64_t click)
 static int animation_start_held(struct desktop *d, struct desk_box from, struct desk_box to, int kind,
                                 struct desk_box hold, int at_end, int need_hold, int index, struct desk_box image)
 {
+    if (d->workload_trace) desk_trace_begin(d,kind,index,from,to);
     uint64_t click=d->time_ns ? d->time_ns() : d->now_ns;   /* fx-anim3d round 2: the record's start_us */
     animation_boost_click(d,click);   /* fx-animprep: the click's turn runs boosted too */
     if (d->animation.active) desk_sprite_damage_clear(d);
@@ -3032,6 +3034,7 @@ static void client_frame_ready(struct desktop *d,struct desk_client *c)
     else if (desk_client_erased(c)) desk_damage_add(&d->damage,desk_content(c),d->width,d->height);
     if (c->awaiting_frame) {
         c->damage_ns=client_clock(d);
+        if (d->workload_trace) desk_trace_paint(d,(int)(c-d->clients));
         c->launch_frame_pending=1;
         c->awaiting_frame=0;
         int i=(int)(c-d->clients);
@@ -3113,6 +3116,7 @@ int desk_lease_record_line(char *line, size_t size, uint64_t window_ns, const ch
 }
 void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
 {
+    if (d->workload_trace && (!m->length || m->data[0]!=DESK_V3_VERSION)) desk_trace_request(d,i,m);
     if (m->length && m->data[0]==DESK_V3_VERSION) { (void)desk_v3_receive(d,i,m); return; }
     lease_message(d,i,m);
     struct desk_client *c = &d->clients[i];
@@ -3151,6 +3155,7 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
     c->pid = m->sender_pid;
     d->received++;
     struct ciuki_message reply;
+    if (d->workload_trace) desk_trace_native(d,i,&p);
     switch (p.opcode) {
     case DESK_CLIPBOARD:
         if (desk_clip_receive) desk_clip_receive(d,i,m,&p);
@@ -3173,6 +3178,7 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
             close_attachments(d,m,-1);desk_queue(d,i,&reply);break;
         }
         if (p.resize_serial && replace_client_surface(d,i,m,&s,p.resize_serial)) return;
+        if (d->workload_trace) desk_trace_surface(d,i);
         client_frame_ready(d,c);
         struct desk_box content=desk_content(c), old=c->gfx_box;
         struct desk_box region={p.x,p.y,(int32_t)p.width,(int32_t)p.height};
@@ -3368,6 +3374,7 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
             c->damage_caret=!c->awaiting_frame && client_caret_damage(d,c,p.x,p.y,p.width,p.height);
         }
         /* A valid replacement surface can also carry the first rendered frame. */
+        if (d->workload_trace) desk_trace_surface(d,i);
         client_frame_ready(d,c);
         break;
     }
@@ -4197,6 +4204,7 @@ void desk_receive_turn(struct desktop *d, int i,
         int r=receive(c->channel,&m,DONTWAIT);
         int saved_errno=errno;
         if (r==1) desk_receive(d,i,&m);
+        DESK_TRACE(d,DT_CALL,0x20000u,before,client_clock(d),r,i,r==1 && m.length>=2 ? m.data[1] : 0);
         uint64_t end=(d->animation.active || d->animation.hold.active) ? client_clock(d) : 0;
         if (r!=1) errno=saved_errno;
         if ((d->animation.active || d->animation.hold.active) && end>=before && end-before>d->animation.stats.receive_max_ns) {
@@ -8084,6 +8092,7 @@ static int help_launch(struct desktop *d,struct desk_client *c,const char *argum
 }
 int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
 {
+    if (d->workload_trace) desk_trace_request(d,peer,m);
     struct desk_client *anchor=&d->clients[peer];
     if (anchor->v3_peer) peer=(int)anchor->v3_peer-1;
     anchor=&d->clients[peer];
@@ -8346,6 +8355,7 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
     } else if (i<0 && !error) error=-ENOENT;
     if (error) { close_attachments(d,m,-1); if (p.request) v3_reply(d,peer,&p,error); return error; }
     struct desk_client *c=&d->clients[i];
+    if (d->workload_trace) desk_trace_native(d,i,&p);
     switch (p.opcode) {
     case DESK_SESSION_ANSWER:
         if (c->minor<DESK_V3_SESSION_MINOR || c->v3_win32_hwnd) { error=-EINVAL; break; }
@@ -8458,6 +8468,7 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
             client_damage_record(d,c,p.opcode==DESK_DAMAGE && client_caret_damage(d,c,p.x,p.y,p.width,p.height));
         }
         /* A pending resize stretches the old backing (surface_damage). */
+        if (d->workload_trace) desk_trace_surface(d,i);
         int visible=desk_client_damage(d,i,surface_damage(c,(uint32_t)p.x,(uint32_t)p.y,p.width,p.height));
         if(p.opcode==DESK_V3_PRESENT && visible){c->gl_present_request=p.request;return 0;}
         break;

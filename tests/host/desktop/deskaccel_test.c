@@ -3636,7 +3636,17 @@ static struct smooth_row smooth_run(const struct smooth_case *c, const char *tag
     }
     if (u13_cold) desk_damage_add(&d.damage,desk_outer(&d.clients[win]),d.width,d.height);
     if (c->dialog) d.clients[win].owner_id=d.clients[owner].window_id;
+#ifndef ANIMHW2_PARENT
+    const char *trace_dir=getenv("ANIMHW2_TRACE_DIR");
+    if (trace_dir) {
+        snprintf(d.sh.profile.documents,sizeof(d.sh.profile.documents),"%s",trace_dir);
+        assert(!desk_trace_arm(&d,1));
+    }
+#endif
     struct anim_result r=animation_run(win,c->what,-1);
+#ifndef ANIMHW2_PARENT
+    if (trace_dir) desk_trace_idle(&d);
+#endif
     if (c->dialog) d.clients[win].owner_id=0;
     if (animhw2_diagnostic && c->what==ANIM_OPEN) {
         const struct desk_client *me=&d.clients[win];
@@ -4174,8 +4184,38 @@ static void cached_rows_refused(void)
 #endif
     teardown(); batch_on=0;
 }
+/* AWL replay prices the captured operation counters with the SAME cost
+ * function as the existing host model. Recorded waits stay a separate
+ * observed input; they are not fitted into a predicted production fix. */
+static void trace_workload_cost(void)
+{
+    uint32_t native=batch_native; t23hw_profile_begin();
+    animhw2_replay=1; u13_sprite_extra_ps=animhw2_sprite_ps;
+    unsigned long long v[16];
+    for (;;) {
+        int n=scanf("%llu",&v[0]);
+        if (n==EOF) break;
+        assert(n==1);
+        for (unsigned i=1;i<16;i++) assert(scanf("%llu",&v[i])==1);
+        memset(&k,0,sizeof(k)); memset(&t0,0,sizeof(t0)); memset(&f0,0,sizeof(f0));
+        memset(&d.frame_stats,0,sizeof(d.frame_stats));
+        struct desk_frame_stats *f=&d.frame_stats;
+        f->scene_px=v[0]; f->lfb_bytes=v[1]; f->copy_bytes=v[2]; f->compare_px=v[3];
+        k.replay_bytes=v[4]; d.animation.sprite.px=v[5]; u13_sprite_px0=0;
+        reduced_outputs=v[6]; reduced_outputs0=0;
+        k.entries=v[7]; k.engine_ops=v[8]; k.engine_px=v[9];
+        k.write_px=v[10]; k.write_bands=v[11]; k.records=v[12];
+        k.wc_px=v[14]; k.wc_bands=v[15];
+        d.animation.sprite.slide=(int)v[13]; d.animation.sprite.alpha=256;
+        printf("%.0f\n",frame_cost_ns());
+    }
+    t23hw_profile_end(native);
+}
 int main(void)
 {
+    if (getenv("DESKACCEL_ONLY") && !strcmp(getenv("DESKACCEL_ONLY"),"trace-workload")) {
+        trace_workload_cost(); return 0;
+    }
     assert(!atexit(allocation_report));   /* also catches resets after the final teardown */
     setvbuf(stdout,NULL,_IONBF,0);
     if (getenv("DESKACCEL_ONLY") && !strcmp(getenv("DESKACCEL_ONLY"),"fullsurf")) {

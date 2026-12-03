@@ -116,6 +116,9 @@ static void apply(void *ctx, const struct desk_bridge_request *q, struct desk_br
     /* fx-sshfix L5: also checked by available() before every request. */
     if (!d->shell || d->sh.gate || d->sh.user_gate) { r->result = -EACCES; return; }   /* logon screen or locked */
     switch (q->op) {
+    case DESK_BRIDGE_ANIMATION_TRACE:
+        r->result = desk_trace_arm(d,q->values[0]);
+        break;
     case DESK_BRIDGE_LAUNCH: {
         /* fx-sshfix L6: a registered program by the Start menu's path, or
          * any path by the double-click's shell open; the reply waits for

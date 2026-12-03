@@ -75,6 +75,7 @@ enum desk_bridge_op {
     DESK_BRIDGE_QUERY = 7,        /* reply values: width, height, bpp, volume, muted, mode id */
     DESK_BRIDGE_FONTS = 8,        /* values[0] DESK_BRIDGE_FONTS_*, values[1] list start; argument path/name */
     DESK_BRIDGE_JOYSTICK = 9,     /* argument: struct ciuki_joystick_control; reply text: the record */
+    DESK_BRIDGE_ANIMATION_TRACE = 10, /* values[0]: next N motions, zero cancels */
     DESK_BRIDGE_OPS
 };
 #define DESK_BRIDGE_POWER_STANDBY 1u

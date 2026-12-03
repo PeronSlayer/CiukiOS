@@ -6338,6 +6338,7 @@ int main(int argc, char **argv)
                 (void)write(STDERR_FILENO,line,(size_t)n);
             /* fx-deskmotion: one record per finished window animation. */
             if ((n=desk_animation_line(d,line,sizeof(line)))>0) {
+                if (d->workload_trace) desk_trace_bytes(d,DT_RESULT,line,(size_t)n);
                 (void)write(STDERR_FILENO,line,(size_t)n);
                 /* fx-animsmooth: its frames' time attributed, a line of its own */
                 if ((n=desk_animation_time_line(d,line,sizeof(line)))>0) (void)write(STDERR_FILENO,line,(size_t)n);
@@ -6433,6 +6434,7 @@ int main(int argc, char **argv)
         /* fx-gamecursor2: the lease pointer's animation, shape and tracker
          * without waiting for a frame (a lease composes none). */
         if ((d->v3_lease_state==1 && !d->v3_lease_composed)) desk_lease_pointer_turn(d);
+        if (d->workload_trace) desk_trace_idle(d);
         uint64_t sleep_now=monotonic();
         if (lease_turn_start && sleep_now>lease_turn_start) desk_lease_turns.busy_ns+=sleep_now-lease_turn_start;
         desktop_watchdog_loop(sleep_now,d->power.state!=0);
@@ -6506,8 +6508,10 @@ int main(int argc, char **argv)
         unsigned links_n=gate ? 0 : links_watch_poll_set(d,fds+nfds,LINKS_WATCH_MAX);
         if (links_n) { links_at=(int)nfds; nfds+=links_n; }
         desk_turn_due_sleep(&turn_due,sleep_now,wait);   /* fx-turncost: the sleep's deadline; a full wake until proven */
+        uint64_t trace_wait_begin=d->workload_trace ? monotonic() : 0;
         turn_mark_sleep();
         int ready=poll(fds,nfds,du_wait_ms(sleep_now,wait==UINT64_MAX ? UINT64_MAX : sleep_now+wait));
+        DESK_TRACE(d,DT_WAIT,trace_wait_begin,monotonic(),wait,ready);
         if (ready<0) {
             int saved=errno;
             if (saved==EINTR) continue;

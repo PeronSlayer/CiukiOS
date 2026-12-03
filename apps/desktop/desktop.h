@@ -7,6 +7,7 @@
  * of the T23's measured 13.4 ns a pixel (window-animations.md 13.2). */
 #define DESK_COPY_BYTES_PX 8u
 #include "protocol.h"
+#include "animation_trace.h"
 #include "theme.h"
 struct ciuki_pointer_track;   /* fx-t31-ui: kernel ABI record (ciuki/abi.h) */
 #include "start-orb.h"
@@ -862,6 +863,7 @@ struct desk_fg_chain {
     int input_alive;                  /* the process of the last press still runs */
 };
 struct desktop {
+    struct desk_workload_trace *workload_trace; /* null until explicitly armed */
     struct desk_thread_inputs *thread_inputs;
     int console_dirty;
     /* fx-notify: the background print spooler's notification channel

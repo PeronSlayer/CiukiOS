@@ -294,3 +294,169 @@ and `cd.filedlg` has no replay. Workload equivalence remains unproved for all
 79 clean checks. No hardware outlier or producer latency is declared fixed
 from these host results. The continuation section in the report has all 79
 per-check rows, exact commands, remaining causes and outside-sandbox reruns.
+
+
+## Round 3: bounded workload capture
+
+Primary sources were checked again before the Round 3 path was designed:
+Microsoft [DrawAnimatedRects](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-drawanimatedrects)
+and [ANIMATIONINFO](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-animationinfo),
+the supplied Resource Kit `wrkc28_4.htm:37–55` and `wrkc28_8.htm:73–94`,
+and preserved upstream [Savage 2.3.9 EXA](https://xorg.freedesktop.org/releases/individual/driver/xf86-video-savage-2.3.9.tar.bz2)
+`src/savage_exa.c:249–283,352–433`. Remote GitLab retrieval failed; the preserved
+upstream source was read locally. Caption animation is a supported Windows
+behavior; neither that API nor preemptive scheduling guarantees a bound on a
+synchronous driver call. The upstream copy path distinguishes queue admission
+from completion. Preserve completion/error checks and expose individual calls,
+rather than treating a frame budget checked between requests as preemption.
+
+The Round 3 recorder uses a preallocated, bounded memory stream, with no disk
+I/O during motion. It defaults to a null state pointer: disabled hooks must not
+read clocks, allocate memory, poll files or format records. Enabled capture
+has measurable overhead, reported explicitly; it is diagnostic evidence.
+The replay must reject truncated/overflowed input and retain observed stalls
+as observations, never use them as predicted improvements.
+
+
+### Capture and replay procedure
+
+From the already connected, same-user SSH console, while the console desktop
+is unlocked and idle:
+
+```text
+ciuki-update desktop trace=4
+ciuki-areatest run only=gfx.gl_win32
+```
+
+The command is live, with no reboot or persistent setting. `trace=0` stops
+further capture and flushes a completed motion; a moving frame is allowed to
+finish. Values 0–256 are accepted. A second arm while capturing or while a
+motion/hold is active returns EBUSY. The existing bridge's same-user and
+unlocked-console checks apply. The authenticated area self-test also has
+`DESK_AT_OBSERVE` selectors 10 (arm N; UINT32_MAX queries remaining count) and
+11 (FNV-1a check id, phase 0/1). An already armed self-test tags its checks
+automatically; the replay resolves those ids against `config/area-selftest.lst`.
+
+Files are `<current user's Documents>/AnimationTrace-0.awl` through
+`AnimationTrace-3.awl`. Each file is capped at 8 MiB, with a single 8 MiB RAM
+stream buffer and a 32 KiB row scratch buffer while armed. Appends and lossless pixel RLE use that buffer; disk I/O
+runs only after motion and its hold finish, before the next sleep decision.
+The append/RLE overhead is reported in the END record and the
+`[desktop] animation-trace` netlog record. It is an instrumented lower bound,
+not a claim that capture is free: clock calls and wrapper traversal also
+cost time. Disabled hooks evaluate no timestamps or payload arguments and do
+not allocate or poll files. Captures contain actual window pixels and stay
+in the lead's private evidence location, never tracked assets.
+
+Collect the files listed by this run's `animation-trace` records before arming
+another check (other rotation slots can contain older captures), together with the image
+SHA-256, the run's manifest/report and serial/netlog. Use one check per run;
+repeat the commands with `only=shell.files_folder_change`,
+`only=browser.netsurf`, and `only=browser.local_page`, then the other checks
+from the Round 2 table in small batches. Four files rotate: a long full-battery
+capture will overwrite earlier animations. Check the resolved check id and
+window id in each replay rather than assuming the self-test's own window
+consumed no capture slots. A capped file explicitly says incomplete and must
+be recaptured with a smaller workload; replay refuses to price it.
+
+After copying the files to `build/codex/trial-animation/` on the host:
+
+```bash
+nice -n 19 env ASAN_OPTIONS=detect_leaks=0 python3 -B scripts/test/replay_animation_trace.py build/codex/trial-animation/AnimationTrace-*.awl --production-model --output build/codex/trial-animation/replay.json
+```
+
+The tool compiles the existing ASan/UBSan desktop host model once and feeds
+the recorded per-frame operation vectors into its original `frame_cost_ns`
+function. It supplies no synthetic window size, wallpaper, fixed producer
+delay or 1 ms service allowance. The report retains requests, windows,
+cache/epoch changes, first-DAMAGE latency, scheduler waits, presenter/GPU
+calls, decoded-pixel hashes, the original animation result and model costs.
+`observed_minus_model_ns` exposes unexplained cost. Poll waits and nested call
+durations remain observations; they are not added as predicted fixes or
+summed with frame work a second time.
+
+This is captured-operation cost replay. It does not execute the raw captured
+protocol against a reconstructed desktop or predict the different work an
+older compositor would generate from those requests. Pixel data is decoded
+and hashed for integrity/identity; it is not substituted with a synthetic
+picture. Consequently `counterfactual_prediction=false` stays explicit.
+Hardware acceptance, exact scheduling-interference attribution and a
+counterfactual parent/current replay are still open. In particular there is
+no new hardware proof that the 24,365 us GL present or the 51,091 us folder
+commit has disappeared. The first call's payload is now bounded for plain
+CPU presents (64 KiB), and post-playback image reduction has a time slice;
+these are measurable work bounds, not preemption of an already entered
+kernel call. Batches, snapshot drawing and other kernel calls can still
+exceed a refresh and are recorded for diagnosis.
+
+### AWL1 format
+
+The 16-byte file header is `AWL1`, followed by little-endian u32 version
+(1), cap (8388608), and rotation sequence. Every record has little-endian
+u32 type, u32 payload bytes, u64 monotonic timestamp, then its payload. Word
+records contain little-endian u64 values; negative integers use two's
+complement. No process address or C struct padding is serialized.
+
+| Type | Payload |
+|---|---|
+| 1 STATE | width, height, scanout bytes/pixel, next deadline, turn timestamp, display generation, cache epoch, acceleration caps, focus slot, pointer x/y |
+| 2 ANIMATION | kind, client slot, from x/y/w/h, to x/y/w/h |
+| 3 WINDOW | slot, window id, pid, frame x/y/w/h, surface width/height/stride/format, internal, program, minimized, zoomed, closing, awaiting first paint, launched/damage/shown ns, order, owner id, style, GFX source width/height |
+| 4 PIXELS | signed slot, row, width, height (four u64), then u32 run length/u32 ARGB pixel pairs; slots -1/-2 mean desktop/snapshot, -16 through -19 cache shadows |
+| 5 CACHE | entry slot, kind, client owner, valid, row, width, height, uploaded rows, serial, dirty timestamp, order, epoch |
+| 6 REQUEST | three u64 (transport slot, byte count, attachment count), followed by a second REQUEST record containing the exact packet bytes |
+| 7 FIRST_PAINT | slot, window id, launch/damage/shown timestamps; first_frame_ms is (damage-launch)/1000000 when defined |
+| 8 FRAME_BEGIN | next deadline, turn timestamp, active, preparation phase, measured renderer entry ns |
+| 9 FRAME_END | scene pixels, LFB bytes, RAM copy bytes, compared pixels, replay bytes, fills/copies/writes/cache rows, composite/present/marker-wait ns, sprite pixels, sprite x/y/w/h, alpha, next deadline, active, preparation phase, slide, process CPU start/end ns, measured renderer end ns |
+| 10 CALL | op, begin ns, end ns; receive op 131072 adds result/slot/opcode; CPU-present detail op 196608 adds result/surface/src x/y/dst x/y/width/height |
+| 11 WAIT | poll begin/end ns, requested ns, result |
+| 12 RESULT | exact ASCII animate record |
+| 13 END | incomplete flag, animation attempts, measured append/RLE overhead ns; reserved space guarantees END after overflow |
+| 14 REPAINT | scene input x/y/w/h |
+| 15 REDUCE | completed reduction outputs in a row |
+| 16 NATIVE | slot, opcode, window id, x/y/w/h, flags, request, GFX source width/height, damage x/y/w/h |
+| 17 LABEL | slot word followed by a second LABEL record with application UTF-8 bytes |
+| 18 ACCEL | operation, src x/y, dst x/y, width/height, colour, epoch/background, generation, result |
+| 19 BATCH | exact self-relative command blob including clips and pixel payload |
+| 20 RATES | learned CPU/filter/hold/ring-stage/sprite-stage ps, cache epoch, service lead ns |
+| 21 CHECK | FNV-1a check id, phase (0 begins, 1 ends) |
+| 22 GPU | operation and begin/end ns, then operation-specific dimensions/strip/ownership/result: 0 open, 1 load, 2 draw/present, 3 finish, 4 close, 5 image allocation |
+| 23 BATCH_RESULT | syscall result, state, completed, first uncompleted, error, admitted, fence |
+| 24 ALLOCATION | action (0 evict, 1 allocate), cache slot, offset, bytes, epoch |
+
+CALL op 0 is a CPU present; 1+CIUKI_ACCEL operation is the 2D call;
+65536/65537/65538 mean command query/batch/fence release. Detailed and generic
+records refer to the same call and must not be summed. First-paint, call,
+frame and poll intervals may overlap; the stream preserves the timestamps.
+The reader checks version, sizes, monotonic ordering, field counts, RLE
+extents, paired packets, frame pairing, END, and cap/overflow status.
+
+### Round 3 host coverage
+
+`desktop.test_animation_trace` covers default-off clock/argument cost,
+rotation, cap with a valid incomplete END, cancellation, first-DAMAGE
+semantics, lossless pixel decoding (including a producer changing its row between RLE
+passes), malformed input, strict CLI parsing,
+bridge refusals/reply identity, and capture/replay from the production
+XRGB8888 compositor. `TerminalSettingsTests.test_console_bridge_service`
+checks the new operation's validation while retaining the existing same-user
+and locked-console tests. The canonical `--deskaccel` and full host script
+include the trace suite. No public SDK/ABI header changed, and no new code
+was vendored. The report gives final command results and outside-sandbox
+LeakSanitizer/H1 reruns.
+
+
+FRAME_BEGIN/END preserve the renderer's own measured boundaries separately
+from the append timestamps. Replay includes cache/presenter operations inside
+that full measured interval, even if they precede the FRAME_BEGIN append.
+The host vector also preserves write-combined offscreen uploads (capability
+bit 8), exact per-tile 4 KiB row-band rounding, and only completed command
+records after a partial batch. These use the existing host cost function's
+WC and command paths; they do not infer new hardware rates.
+
+When a new motion replaces the last requested one before an idle flush,
+its ANIMATION record stays in the same file: the capture preserves that
+replacement chain rather than attributing its frames to the old motion.
+The row scratch buffer also makes RLE reservation independent of a client
+repainting its shared source between the count and encode passes; this is
+covered by a deterministic source-mutation regression.

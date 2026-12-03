@@ -25,6 +25,7 @@ if [[ ${1:-} == --updateux ]]; then
 fi
 if [[ ${1:-} == --deskaccel ]]; then
     nice -n 19 python3 -B "$root/tests/host/desktop/test_deskaccel.py"
+    (cd "$root" && nice -n 19 python3 -B -m unittest tests.host.desktop.test_animation_trace)
     exit 0
 fi
 if [[ ${1:-} == --mouseaccel ]]; then
@@ -764,6 +765,8 @@ python3 -B "$root/tests/host/test_savage_owner.py"
 # fx-deskaccel: desktop composited through the EXA hooks (engine model, banded
 # moves, scroll hints, cache slots, fallbacks); also alone with --deskaccel.
 nice -n 19 python3 -B "$root/tests/host/desktop/test_deskaccel.py"
+# AWL1 format/cap/default-off and the captured-operation host replay.
+(cd "$root" && nice -n 19 python3 -B -m unittest tests.host.desktop.test_animation_trace)
 # fx-w32gaps: desktop-owned input attachments, native delivery and peer exit.
 (cd "$root" && nice -n 19 python3 -B -m unittest tests.host.desktop.test_thread_input)
 

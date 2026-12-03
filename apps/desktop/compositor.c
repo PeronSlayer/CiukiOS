@@ -1,6 +1,14 @@
 /* SPDX-License-Identifier: MIT
  * Integer-only CPU compositor. All drawing is clipped before pixel access. */
 #include "desktop.h"
+/* Small host/LOGON links without client.c cannot arm a capture. */
+__attribute__((weak)) void desk_trace_words(struct desktop *d, unsigned e, const uint64_t *v, unsigned n)
+{ (void)d; (void)e; (void)v; (void)n; }
+__attribute__((weak)) void desk_trace_bytes(struct desktop *d, unsigned e, const void *p, size_t n)
+{ (void)d; (void)e; (void)p; (void)n; }
+__attribute__((weak)) void desk_trace_frame(struct desktop *d, int end, uint64_t measured_ns) { (void)d; (void)end; (void)measured_ns; }
+__attribute__((weak)) void desk_trace_image(struct desktop *d, int i, const uint32_t *p, uint32_t w, uint32_t h, uint32_t stride)
+{ (void)d; (void)i; (void)p; (void)w; (void)h; (void)stride; }
 #include "fd_guard.h"
 /* fx-picfreeze round 2: empty fallbacks for programs that link libdeskui without fd_guard.c (the desktop's
  * strong definitions win); the SDK checker refuses undefined weak symbols. */
@@ -2408,6 +2416,7 @@ static int sprite_half(struct desktop *d, uint64_t until)
             uint32_t g=((p&0x00ff00u)+(q&0x00ff00u)+(r&0x00ff00u)+(t&0x00ff00u)+0x000200u)>>2&0x00ff00u;
             row[x]=rb|g;
         }
+        DESK_TRACE(d,DT_REDUCE,w);
         s->half_rows=y+1;
         if (desk_sprite_reduce_hook) desk_sprite_reduce_hook((unsigned)w);
     }
@@ -2420,8 +2429,12 @@ static int sprite_half(struct desktop *d, uint64_t until)
 void desk_sprite_prepare(struct desktop *d)
 {
     if (!d->animation.hold.active ||
-        (!d->animation.hold.preparing && d->animation.stats.frames))
-        (void)sprite_half(d,UINT64_MAX);
+        (!d->animation.hold.preparing && d->animation.stats.frames)) {
+        /* A geometry replacement can arrive in the first IPC request.
+         * The full image is valid while its private reduction is pending. */
+        uint64_t now=d->time_ns ? d->time_ns() : d->now_ns;
+        (void)sprite_half(d,now+DESK_FRAME_NS/8u);
+    }
 }
 /* Draws the sprite into d->pixels inside clip. Source column of destination
  * column x: (x-box.x)*src_w/box.w (16.16 steps); a sheet slides: its image
@@ -2595,6 +2608,7 @@ int desk_sprite_take(struct desktop *d, int i, int from_screen)
         d->frame_stats.copy_bytes+=(uint64_t)f.w*(uint64_t)f.h*8u;
     }
     s->img=img; s->img_w=f.w; s->img_h=f.h; s->alpha=256;
+    if (d->workload_trace) desk_trace_image(d,-2,img,(uint32_t)f.w,(uint32_t)f.h,(uint32_t)f.w*4u);
     return 1;
 }
 /* The image of a box of the screen (a close, minimise or maximise: what the
@@ -2614,6 +2628,7 @@ int desk_sprite_take_screen(struct desktop *d, struct desk_box box)
                d->pixels+(size_t)(f.y+y)*d->width+(size_t)f.x,(size_t)f.w*4u);
     struct desk_sprite *s=&d->animation.sprite;
     s->img=img; s->img_w=f.w; s->img_h=f.h; s->alpha=256;
+    if (d->workload_trace) desk_trace_image(d,-2,img,(uint32_t)f.w,(uint32_t)f.h,(uint32_t)f.w*4u);
     return 1;
 }
 /* The motion ended or was replaced: what the image showed is composed again
@@ -2730,6 +2745,7 @@ static void scene_inner(struct desktop *d, struct desk_box clip)
 }
 static void scene_body(struct desktop *d, struct desk_box clip)
 {
+    DESK_TRACE(d,DT_REPAINT,clip.x,clip.y,clip.w,clip.h);
     if (d->saver_active) { saver_scene(d,clip); return; }
     if (!desk_intersect(clip,(struct desk_box){0,0,(int32_t)d->width,(int32_t)d->height},&clip)) return;
     if (desk_accel_fresh && !hold_staging) desk_accel_fresh(d,clip);   /* fx-deskaccel: RAM is current here again */
@@ -3086,6 +3102,7 @@ static void engine_note(struct desktop *d, uint32_t op, uint32_t record, int e)
 }
 static void animation_call(struct desktop *d, unsigned op, uint64_t before)
 {
+    DESK_TRACE(d,DT_CALL,op,before,time_now(d));
     if (!animation_timing(d)) return;
     uint64_t end=time_now(d);
     if (end>=before && end-before>d->animation.stats.frame_call_ns) {
@@ -3102,9 +3119,11 @@ static int accel_call(struct desktop *d, struct ciuki_accel_request *q)
     q->size=sizeof(*q); q->generation=d->accel_generation;
     if (q->operation==CIUKI_ACCEL_COPY || q->operation==CIUKI_ACCEL_COPY_MARK || q->operation==CIUKI_ACCEL_WRITE)
         q->background=d->vram_epoch;
-    uint64_t before=animation_timing(d) ? time_now(d) : 0;
+    uint64_t before=(animation_timing(d) || d->workload_trace) ? time_now(d) : 0;
     int e=d->accel ? d->accel(d->display,q) : -ENOSYS;
     int saved_errno=errno;
+    DESK_TRACE(d,DT_ACCEL,q->operation,q->rect.src_x,q->rect.src_y,q->rect.dst_x,q->rect.dst_y,
+        q->rect.width,q->rect.height,q->colour,q->background,q->generation,e);
     animation_call(d,1u+q->operation,before); errno=saved_errno;
     if (e<0) engine_note(d,q->operation,0,e);
     return e;
@@ -3127,7 +3146,7 @@ static void command_query(struct desktop *d)
 {
     if (!d->commands || !d->batch || !d->fence) return;
     struct ciuki_command_info info;
-    uint64_t before=animation_timing(d) ? time_now(d) : 0;
+    uint64_t before=(animation_timing(d) || d->workload_trace) ? time_now(d) : 0;
     int e=d->commands(d->display,d->accel_generation,&info);
     int saved_errno=errno;
     animation_call(d,0x10000u,before); errno=saved_errno;
@@ -3211,9 +3230,11 @@ static int command_submit_targets(struct desktop *d, const struct ciuki_batch_re
         if (records[i].opcode==CIUKI_CMD_WRITE && !(d->command_native&(1u<<CIUKI_CMD_WRITE)))
             d->frame_stats.replay_bytes+=(uint64_t)records[i].dw*records[i].dh*4u;
     struct ciuki_batch_reply reply={0};
-    uint64_t before=animation_timing(d) ? time_now(d) : 0;
+    uint64_t before=(animation_timing(d) || d->workload_trace) ? time_now(d) : 0;
     int e=d->batch(d->display,blob,total,&reply);
     int saved_errno=errno;
+    if (d->workload_trace) desk_trace_bytes(d,DT_BATCH,blob,total);
+    DESK_TRACE(d,DT_BATCH_RESULT,e,reply.state,reply.completed,reply.first_uncompleted,reply.error,reply.admitted,reply.fence);
     animation_call(d,0x10001u,before); errno=saved_errno;
     free(blob);
     /* fx-picfreeze round 3: the refused record's opcode (+1) when the
@@ -3225,7 +3246,7 @@ static int command_submit_targets(struct desktop *d, const struct ciuki_batch_re
         if (!(reply.flags&CIUKI_FENCE_CPU_SAFE)) d->recovering_fence=reply.fence;
         else {
             struct ciuki_batch_reply released;
-            before=animation_timing(d) ? time_now(d) : 0;
+            before=(animation_timing(d) || d->workload_trace) ? time_now(d) : 0;
             (void)d->fence(d->display,reply.fence,CIUKI_FENCE_RELEASE,0,&released);
             saved_errno=errno;
             animation_call(d,0x10002u,before); errno=saved_errno;
@@ -4560,14 +4581,40 @@ static void command_capture_previous(struct desktop *d)
  * refused present leaves its errno for the frame's outcome (desk_redraw ->
  * frame_outcome): EBUSY/EINTR/EAGAIN are another owner or a retry, anything
  * else is checked (desk_present_recover). */
-static int present_call(struct desktop *d, int surface, const struct ciuki_rect *r)
+static int present_one(struct desktop *d, int surface, const struct ciuki_rect *r)
 {
-    uint64_t before=animation_timing(d) ? time_now(d) : 0;
+    uint64_t before=(animation_timing(d) || d->workload_trace) ? time_now(d) : 0;
     int e=d->ops.present(d->display,surface,r);
     int saved_errno=errno;
+    DESK_TRACE(d,DT_CALL,0x30000u,before,time_now(d),e,surface,
+        r->src_x,r->src_y,r->dst_x,r->dst_y,r->width,r->height);
     animation_call(d,0,before); errno=saved_errno;
     if (e) d->present_error=e<-1 ? -e : errno ? errno : EIO;   /* -1 and errno (the SDK), or a direct -errno */
     return e;
+}
+static int present_call(struct desktop *d, int surface, const struct ciuki_rect *r)
+{
+    /* Limit the payload of the very first syscall too. This is a work
+     * bound, not a wall-clock guarantee: preemption/driver waits remain
+     * visible in the trace. Keep complete-frame/error semantics. */
+    if (!d->animation.active && !d->animation.hold.active) return present_one(d,surface,r);
+    const uint32_t max_pixels=16384u; /* 64 KiB XRGB8888 per native call */
+    for (uint32_t x=0;x<r->width;) {
+        uint32_t width=r->width-x; if (width>max_pixels) width=max_pixels;
+        uint32_t rows=max_pixels/width;
+        for (uint32_t y=0;y<r->height;) {
+            uint32_t height=r->height-y; if (height>rows) height=rows;
+            struct ciuki_rect part=*r;
+            part.src_x+=(int32_t)x; part.dst_x+=(int32_t)x;
+            part.src_y+=(int32_t)y; part.dst_y+=(int32_t)y;
+            part.width=width; part.height=height;
+            int e=present_one(d,surface,&part);
+            if (e) return e;
+            y+=height;
+        }
+        x+=width;
+    }
+    return 0;
 }
 /* A DOS window's own surface descriptor that the kernel no longer knows:
  * the number is not this desktop's any more and is never closed by it; the
@@ -8707,6 +8754,11 @@ static int redraw_frame(struct desktop *d)
     struct desk_frame_stats *s=&d->frame_stats;
     memset(s,0,sizeof(*s)); s->frames=1;
     d->animation.stats.frame_call_ns=0; d->animation.stats.frame_call_op=0;
+    if (d->workload_trace) {
+        desk_trace_frame(d,0,frame_begin);
+        DESK_TRACE(d,DT_RATES,sprite_learned_ps,sprite_filter_learned_ps,hold_learned_ps,
+            ring_stage_learned_ps,sprite_stage_learned_ps,d->vram_epoch,d->frame_service_ns);
+    }
     d->animation.stats.frame_cpu_ns=process_cpu_ns(d);
     /* fx-anim3d round 3: the last frame's queued 3D copy completes (and the
      * engine goes back to the 2D owner) before this frame's first access to
@@ -9136,6 +9188,7 @@ static int redraw_frame(struct desktop *d)
     if(complete && desk_v3_present_complete)desk_v3_present_complete(d);
     /* fx-deskopen: a committed hold's rows served this frame's present. */
     if (d->animation.hold.committed) desk_hold_drop(d);
+    if (d->workload_trace) desk_trace_frame(d,1,end);
     return complete ? 0 : -1;
 }
 uint64_t desk_launch_wait(const struct desktop *d, uint64_t now)

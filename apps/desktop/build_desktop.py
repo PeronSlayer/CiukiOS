@@ -337,7 +337,7 @@ def build():
     sources["resmeter"] = ["../systools/resmeter_main.c", "../systools/resmeter_view.c", *systools]
     sources["schedtask"] = ["../systools/schedtask_main.c", "../systools/schedtask_ui.c", *systools]
     sources["sectest"] = ["../systools/sectest_main.c", "../systools/sectest_model.c"]   # sec-user-06
-    sources["ciuki-update"] = ["../update/update_main.c"]   # fx-ota: CiukiOS Update command (console only)
+    sources["ciuki-update"] = ["../update/update_main.c", "../logon/logon_proto.c", "../logon/client_ciuki.c"]
     # sec-user-04: the Control Panel links accounts_client.c and the LOGON CSC1 client (User Accounts).
     sources["ciuknote"] += ["../ciuknote/fonts.c", "../control/fonts_service.c"]
     sources["control"] = ["../files/model.c", "users.c", "users_io.c", "startup.c", "win32_syscall.c", "win32_native.c", "win32_registry.c", "win32_service.c", "win32_restart.c", "win32_launch.c", "autoplay_registry.c", "../control/main.c", "../control/decoder.c", "../control/programs.c", "../control/default_programs.c", "../control/components.c", "../control/app.c", "../control/accounts_client.c", "../logon/logon_proto.c", "../logon/client_ciuki.c", "../systools/devctl.c", "../systools/profiles.c", "../control/driver_pack_ui.c", "../control/driver_pack.c", "../control/driver_pack_io.c", "../../src/kernel/ndis/package.c", "../../src/kernel/lib/sha256.c", "../control/display.c", "../control/fonts.c", "../control/fonts_service.c", "sounds.c", "sound_storage.c", "settings.c", "power_policy.c", "settings_io.c", "wallpaper.c", "image.c"]

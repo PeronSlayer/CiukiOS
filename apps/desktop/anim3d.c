@@ -164,7 +164,10 @@ static void set_reason(struct desktop *d, unsigned r)
 }
 static void close_device(void)
 {
+    struct desktop *trace_d=g.d;
+    uint64_t trace_begin=trace_d && trace_d->workload_trace ? clock_ns(trace_d) : 0;
     if (g.open && g.b && g.b->close) g.b->close(g.b->ctx);   /* CLOSE completes what was queued */
+    if (trace_d) DESK_TRACE(trace_d,DT_GPU,4,trace_begin,clock_ns(trace_d),g.open,dev_keep);
     g.open=0; g.queued=0; dev_keep=0; res.parked=0; res.fresh=0; res.hashed=0; g.hashed=0;
     res.client=-1; res.strips=0; res.stale=0; res.touched=0; res.pixels=NULL;
 }
@@ -453,6 +456,7 @@ static int prepare(struct desktop *d, struct desk_box hold, struct desk_box imag
         uint32_t keep=keep_fit(d,b,need_rows(d,index),need,NULL);
         e=b->open(b->ctx,d->width,d->height,d->accel_generation,keep);
         g.open_ns=clock_ns(d)-t0;
+        DESK_TRACE(d,DT_GPU,0,t0,t0+g.open_ns,keep,need,e);
         if (e) { g.reason=e==-EBUSY ? DESK_GPU_BUSY : e==-EACCES ? DESK_GPU_LEASE : DESK_GPU_REFUSED; return 0; }
         g.open=1; g.generation=d->accel_generation; dev_keep=keep;
     }
@@ -738,7 +742,9 @@ static void load_step(struct desktop *d, uint64_t frame_begin)
          * the verifier; Mesa's context). The image the motion took becomes its
          * strip grid. */
         const struct desk_sprite *s=&d->animation.sprite;
+        uint64_t trace_image=d->workload_trace ? clock_ns(d) : 0;
         int n=b->image(b->ctx,s->img,(uint32_t)s->img_w,(uint32_t)s->img_w,(uint32_t)s->img_h);
+        DESK_TRACE(d,DT_GPU,5,trace_image,clock_ns(d),n,s->img_w,s->img_h);
         if (n<=0) {
             e=n<0 ? n : -EINVAL;
             if (e==-ENOSPC) { set_reason(d,DESK_GPU_MEMORY); close_device(); g.lost=1; return; }
@@ -768,7 +774,9 @@ static void load_step(struct desktop *d, uint64_t frame_begin)
                 if (clock_ns(d)>until) break;
                 continue;
             }
+            uint64_t trace_load=d->workload_trace ? clock_ns(d) : 0;
             e=b->load(b->ctx,k);
+            DESK_TRACE(d,DT_GPU,1,trace_load,clock_ns(d),k,e);
             if (e) break;
             g.need&=~(1ull<<k); g.loaded++; g.queued=1;
             if (known) g.hash[k]=hash;
@@ -831,6 +839,7 @@ void desk_anim3d_frame(struct desktop *d, uint64_t frame_begin)
         else e=b->present(b->ctx,q.x,q.y,q.x+q.w,q.y+q.h);
     }
     uint64_t spent=clock_ns(d)-t0, px=(uint64_t)q.w*(uint64_t)q.h;
+    DESK_TRACE(d,DT_GPU,2,t0,t0+spent,q.x,q.y,q.w,q.h,exact,queued,e);
     if (e) {
         /* What the 3D engine did not show is the CPU's: composed (the image
          * by the CPU path now) and presented in this frame. */
@@ -870,6 +879,7 @@ uint64_t desk_anim3d_fence(struct desktop *d)
     uint64_t t0=clock_ns(d);
     int e=b->finish(b->ctx);
     uint64_t spent=clock_ns(d)-t0;
+    DESK_TRACE(d,DT_GPU,3,t0,t0+spent,e);
     int exact_complete=!e && g.final==3;
     if (exact_complete) g.final=2;
     if (g.state==G_RUNNING && d->animation.active) {
