@@ -129,6 +129,14 @@ void fs_request_enter(struct fs_request_scope *scope,const struct vfs_request *r
 }
 void fs_request_leave(struct fs_request_scope *scope) { (void)scope;assert(marker_request);marker_request=NULL; }
 void task_sleep_ms(uint32_t ms) { (void)ms; }
+struct task *g_current;
+struct task *task_create_kernel(const char *n,void (*fn)(void *),void *a,enum task_prio p)
+{ (void)n;(void)fn;(void)a;(void)p;return NULL; }
+void task_start(struct task *t) { (void)t;abort(); }
+void task_reap(struct task *t) { (void)t;abort(); }
+bool display_driver_enter(struct display_binding_ref *r) { (void)r;return false; }
+void display_driver_leave(const struct display_binding_ref *r) { (void)r;abort(); }
+const struct display_driver *display_driver_bound(void) { return NULL; }
 int display_attempt_session(struct vfs *vfs,const char *key,const struct pci_func *p,bool clear,bool *previous)
 {
     assert(vfs && p->vendor==0x10de && p->device==0x0110 && !strcmp(key,"3d-nvvieux"));

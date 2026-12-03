@@ -448,13 +448,11 @@ static inline int dmi_check_system(const struct dmi_system_id *list) { (void)lis
 /* ---- acpi (bios/shadowacpi.c without CONFIG_ACPI) ------------------------- */
 typedef void *acpi_handle;
 struct acpi_device;
-/* Round 9 (design 21.5): the display units without CONFIG_ACPI. acpi/video.h
- * is included by nouveau_display.c, which uses it only under CONFIG_ACPI
- * (nouveau_display.c:521-556); acpi/button.h's !CONFIG_ACPI_BUTTON form
- * (include/acpi/button.h:12-15, v6.1.100): the lid is open, so
- * nouveau_connector.c:727-728 keeps a panel's mode as on a machine without
- * the ACPI button driver. */
-static inline int acpi_lid_open(void) { return 1; }
+/* The original connector selects CONFIG_ACPI_BUTTON for its lid test.
+ * CONFIG_ACPI stays common to all units, preserving nouveau_drm layout.
+ * The kernel owns AML and the cached LCD/lid facts. */
+int ciuki_nv61_acpi_lid_open(void);
+static inline int acpi_lid_open(void) { return ciuki_nv61_acpi_lid_open(); }
 /* ---- lib/string_helpers.c (dispnv04/tvnv17.c:653 TV norm option) --------- */
 int match_string(const char *const *array, size_t n, const char *string);
 /* ---- linux/reboot.h (therm/temp.c critical temperature) ------------------- */

@@ -162,6 +162,11 @@ def kernel_object():
     objs = [out / (str(c.relative_to(ROOT)).replace('/', '_') + '.o') for c in recipe.sources()]
     compile_all([['clang', *kflags, *recipe.flags(c), *recipe.includes(), '-c', str(c), '-o', str(o)]
                  for c, o in zip(recipe.sources(), objs)])
+    by_source = dict(zip(recipe.sources(), objs))
+    lvds = {'nouveau_acpi_edid', 'ciuki_nv61_acpi_lid_open'}
+    assert lvds <= set(combine.undefined(by_source[recipe.patched('nouveau_connector.c')]))
+    assert lvds <= set(combine.defined_globals(by_source[PORT / 'acpi.c']))
+    print('original NV61 LVDS connector imports typed owner EDID/lid services (no compiled-out fallback) PASS', flush=True)
     combined = recipe.combine(lambda cmd: subprocess.run(cmd, check=True), objs, out / 'nouveau61.o', symbols)
     exported = combine.defined_globals(combined)
     undefined = combine.undefined(combined)
@@ -680,11 +685,31 @@ def verifier_test(san, out):
     subprocess.run([str(binary)], check=True, cwd=ROOT, env=ENV)
 
 
+def acpi_test(san, out):
+    recipe = load('nv61_acpi_recipe', PORT / 'build.py')
+    connector = recipe.patched('nouveau_connector.c')
+    # Per-unit CONFIG_ACPI would change nouveau_drm after fbcon_new_state.
+    # Keep a uniform Linux layout; only the layout-independent lid guard
+    # differs for the connector's original source view.
+    for source in recipe.sources():
+        assert not {'-DCONFIG_ACPI', '-DCONFIG_X86'} & set(recipe.flags(source))
+    assert '-DCONFIG_ACPI_BUTTON' in recipe.flags(connector)
+    out.mkdir(parents=True, exist_ok=True)
+    binary = out / 'nv61_acpi_test'
+    subprocess.run(['clang', '-ffreestanding', '-O1', '-g', '-fsanitize=' + san, '-fno-sanitize-recover=all',
+                    *recipe.flags(PORT / 'acpi.c'), *recipe.includes(), '-I', str(ROOT),
+                    str(ROOT / 'tests/host/nv61_acpi_test.c'), '-o', str(binary)], check=True)
+    subprocess.run([str(binary)], check=True, env=ENV)
+
+
 def main():
     ubsan = '--ubsan' in sys.argv
     san = 'undefined' if ubsan else 'address,undefined'
     out = ROOT / 'build/host' / ('nv30-port-ubsan' if ubsan else 'nv30-port-sanitize')
     check_hashes()
+    acpi_test(san, out)
+    if '--acpi-only' in sys.argv:
+        return
     check_link_switch_records()
     check_listed_changes()
     check_methods()

@@ -287,6 +287,7 @@ NOUVEAU_DDX_NOTICES = {
 # layer's kernel side outside its library: linuxdrm/adapter.c and kernel.c,
 # klog) besides the layer library's seam and the kernel libc.
 NOUVEAU61_OWNER_KERNEL_IMPORTS = {
+    'display_monitor_acpi_panel_edid', 'power_source_lid',
     "crit_begin", "crit_end", "crit_label", "display_driver_owner", "drm_close_excluded", "fbdev_render3d_enter",
     "fbdev_render3d_leave", "klog", "linuxdrm_ciuki_driver", "linuxdrm_ciuki_present_view",
     "linuxdrm_ciuki_present_view_end", "linuxdrm_ciuki_register", "linuxdrm_ciuki_unregister",

@@ -3,6 +3,175 @@
 Status: partial implementation. The whole-family admission requested by
 `docs/directives/fx-nvops.md` is not established by this change.
 
+## Continuation: boot adoption and remaining service audit
+
+Research checked before implementation with `date -Iseconds`:
+2026-12-03T15:38:43+01:00. Rechecked the primary
+[X.Org lifecycle](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt),
+[DRM ownership contract](https://docs.kernel.org/6.1/gpu/drm-uapi.html), and
+[envytools PFB register database](https://raw.githubusercontent.com/envytools/envytools/master/rnndb/memory/nv10_pfb.xml).
+The requested online Linux framebuffer files were inaccessible; the pinned
+v6.1.100 originals remain the version-specific reference. `ramnv4e.c:26-33`
+supplies a size from PFB, not a physical stolen-memory base. The pinned
+xf86-video-nv 2.1.17 `nv_setup.c:286-318` also supplies sizes only, including
+the older host-bridge configuration paths. No backing address can be derived
+from these size fields or from BAR1 alone. The read-only Resource Kit
+`wrkc30_3.htm:426-436` assigns mapping/GART management to the OS.
+
+Boot adoption must run the existing original-DDX console transaction after
+the first completed desktop frame, without waiting for a GL OPEN. The
+`desktop_presented` callback is notification-only; it must queue work rather
+than revoke a framebuffer inside that callback. The worker must revalidate
+the binding and generation, use the existing global DRM reservation, and
+leave before module release. A transient busy refusal can retry on a later
+frame; an actual failed transaction must not repeat on every frame. Fresh
+framebuffer authority continues to come from the existing display service.
+
+The original v6.1.100 FIFO tables for NV04/NV10/NV17/NV40 have no
+`recover_chan` callback; `fifo/base.c:37-43` refuses that missing operation.
+Its DMA-pusher interrupt repair is a different path from recovery after an
+unproved fence timeout. Neither clearing the port's loss latch nor calling
+that absent callback establishes engine/TTM/scanout recovery. The explicit
+same-mode recovery obligation remains implementation work.
+
+LVDS comparison: v6.1.100 `nouveau_connector.c:665-733` calls the original
+ACPI EDID/lid services; `nouveau_acpi.c:367-392` copies the LCD's base EDID
+block. Unlike the older personality, NV61 still compiled those calls out.
+Use the existing kernel-owned cached LCD EDID and lid facts through private
+typed owner callbacks. Listed change 5 replaces only the connector ACPI
+include with the private typed owner declaration. CONFIG_ACPI stays
+uniformly disabled, preserving nouveau_drm layout across every unit;
+CONFIG_ACPI_BUTTON enables only the original lid condition.
+The [Linux ACPI namespace/physical-device contract](https://docs.kernel.org/6.1/firmware-guide/acpi/namespace.html)
+was checked online before this change. This introduces no AML interpreter,
+hybrid-graphics owner, replacement modesetting code or native backlight
+algorithm. Unknown lid state preserves the original negative-error result;
+absent/short EDID and allocation refusal return no panel EDID.
+
+### Rotation investigation: withdrawn from the operational diff
+
+The following comparisons and experiments exposed an unresolved native
+movable-BO view lifetime. Their code, model and generator changes are not
+part of the operational diff. The retained failure evidence and reviewable
+investigation patch are referenced in the report. Rotation remains an
+implementation obligation; this is not a new exclusion policy.
+
+Rotation comparison: the common server already carries the complete pinned
+X server 1.7.7 `xf86Rotate.c` view and Render dispatch. Nouveau 1.0.1
+`drmmode_display.c:295-360,443-522` supplies the original shadow allocation,
+mapping, framebuffer, modeset and destruction callbacks. Its `NVScreenInit`
+calls `fbPictureInit`, but this port omitted the server's Render opt-in,
+so `xf86CrtcRotate` could never obtain a picture screen. The experiment
+connected that service and tested the original DDX shadow/modeset/redisplay
+lifecycle on both DRM personalities, including actual scanout/framebuffer
+and pixel checks.
+The private native front publication still requires reconciliation for
+multiple/different scanouts; enabling Render does not close that obligation.
+
+The first full NV34 Render rotation run exposed an inventory omission:
+the verifier rejected TEX_MATRIX at 0x06c0. Pinned nouveau 1.0.1
+`nv30_exa.c:295-317` emits the sixteen matrix coefficients for transformed
+Render pictures; its `hwdefs/nv30-40_3d.xml.h:542-544` supplies the exact
+two-dimensional addressing. The generator handled only one-dimensional
+arrays. The online [upstream rnndb](https://raw.githubusercontent.com/envytools/envytools/master/rnndb/graph/nv30-40_3d.xml)
+also identifies the texture-matrix stripe. The experiment generated the
+complete bounded coefficient inventory from that definition. Coefficients change coordinates,
+not DMA ownership: all texture/target/vertex/notifier bounds at draw launch
+remain mandatory. Experimental tests covered every coefficient and class,
+foreign objects and transaction rollback; the independent GPU model
+already executes the matrix.
+
+After the inventory correction, actual rotated NV34 pixels exposed the
+original DDX's `nv30_exa.c:266` RepeatNone setting: it uses value 3, which
+its own class header `nv30-40_3d.xml.h:1737-1738,1753-1754` identifies as
+CLAMP_TO_EDGE rather than CLAMP_TO_BORDER. The source supplies a zero border
+at `:294`, but the edge setting repeats the final source row outside the
+rotated root. The NV40 path already selects the border setting. The experiment applied one
+exact-context generated correction to the NV30 RepeatNone constant (4),
+leaving the pristine release bytes and all other original drawing logic
+unchanged. The full-driver rotation test checks both interior and outside
+pixels so it detects the original defect independently of the generator.
+
+The older complete-driver model initially left its rotation shadow black:
+unlike the kernel's shared server library, that fixture linked only the X
+half of Render and omitted its weak pixman compositor. Original NV04 EXA
+has no accelerated transformed composite, so it needs the original software
+path. Following the existing `test_xddx_render.py` composition and
+[upstream pixman](https://www.pixman.org/), the experiment included all 32
+pinned pixman 0.46.4 library units plus the existing Render bridge in the
+host DDX composition. Existing library sanitizer exceptions and all test
+checks were preserved. The host configuration's SIZEOF_LONG must describe the actual
+compiler ABI for LP64; the production i686 profile is unchanged. Check nm
+before private-symbol localization, including cross-library collisions.
+
+The older model's original Gouraud subset also does not execute NV1x/NV2x
+DDX textured quads. Pinned nouveau 1.0.1 `nv10_exa.c:377-450,540-625`
+emits a Celsius-compatible class, rectangle texture, optional 4x4 texture
+matrix, nearest sampling and a four-vertex PictOpSrc quad for rotation.
+The [upstream NV10 class definition](https://raw.githubusercontent.com/envytools/envytools/master/rnndb/graph/nv10_3d.xml)
+and the pinned header define these methods. The experiment added that
+explicit bounded quad subset only to the full-DDX model composition, decoding actual DMA,
+surface, texture, wrap, matrix and vertex state. Unsupported state must
+raise a model error; no expected framebuffer pixels enter the model.
+The existing untextured Mesa model and production driver are unchanged.
+
+The same RepeatNone comparison applies to the Celsius path:
+`nv10_exa.c:389-390` always selects CLAMP_TO_EDGE, while its pinned class
+header distinguishes edge and border at `nv10_3d.xml.h:904-913`.
+Experimental G4 made nonrepeating pictures select the zero border; the original
+1x1 repeating-picture case keeps edge clamping. This preserves the
+original emitter, matrix and quad path, with no new repeat capability or
+native rendering implementation. The full-driver outside-pixel oracle
+must cover this correction as well as G3.
+
+Rotation-to-PM lifetime audit: the full v3.3 run passes rotated pixels
+but refuses CPU-map reacquisition after retained PM. The initial hypothesis
+was the scratch-header cache (`drmmode_display.c:117-135,513`; X server
+1.7.7 `dix/pixmap.c:76-89`). Retiring that cache entry did not fix the
+failure; that speculative wrapper change is withdrawn. Diagnostics show
+an existing mapped 768-page BO in TTM_PL_TT before suspend and after resume,
+with its original persistent CPU pointer. Its native remap returns -ENOMEM
+because the private v3.3 vmap supports contiguous page views only. More
+generally, original `nouveau_gem_set_domain`/`nouveau_bo_placement_set`
+allow explicit placement validation to move a NO_EVICT BO: that flag is an
+eviction policy, not immutable CPU-address authority. A stable native view
+for movable VRAM/GART BOs remains required; changing the pointer check or
+clearing quarantine would not supply it. Production diagnostics and the
+speculative wrapper edit were removed after the investigation.
+
+The subsequent rotation-only fixture also failed ordinary 2D copy after
+unrotation. The attempted Render opt-in, matrix-generator and border-mode
+changes, Celsius model and software-Render host composition were therefore
+withdrawn. The ordinary original DDX/Mesa/server composition is retained.
+The experimental rotation command switches are absent from the final test
+runner; saved logs and the investigation patch in the report describe their
+source state. Neither separate rotated-pixel success nor an ordinary PM
+pass proves this unresolved combined lifetime. No GPU feature is newly
+disabled, and no original driver path receives a successful stand-in.
+
+### Retained implementation and final host evidence
+
+Checked after `date -Iseconds`: 2026-12-03T17:04:22+01:00. The retained
+continuation implements automatic v3.3 boot DDX adoption, binding/task
+lifetime checks and NV61 cached LCD EDID/lid services. Listed change 5
+changes only the connector ACPI include; all units retain the same
+CONFIG_ACPI-dependent DRM record layout. Source/hash/nm/module checks
+pass in the final NV30 family run; ASan/UBSan DDX models pass on both DRM
+personalities. The separate platform/core tests cover queued-worker OOM,
+changed binding/generation, busy retry, real-transaction failure and
+reaping only a noncurrent zombie.
+
+The shared owner regression, 27 selected kmod groups, ABI section (5,225
+target/native contract checks; sandbox -m32 SIGSYS fallback), API
+generation/check, ledger generation/check and 16 ledger tests pass.
+The new boot-adoption record requires log-schema regeneration; its task
+name is added to hwreport's existing kernel-task table. All four hwreport
+and 14 log-filter tests pass after that correction. Exact commands,
+source-state-specific failures, logs and outside-sandbox LSan/i386/H1
+reruns are in `build/codex/nvops-report.md`. A fresh full kmod or broad
+render3d pass is not claimed. No image, QEMU or hardware evidence is added;
+the family ledger stays partial.
+
 ## Continuation: retained DDX front and power ownership
 
 Research checked on 2026-12-03T13:31:37+01:00, before implementation.

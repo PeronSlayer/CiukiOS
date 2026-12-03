@@ -19,7 +19,39 @@ static void cpu_outw(uint16_t port,uint16_t v) { (void)port;command=v; }
 _Alignas(4096) static uint8_t ram[8u<<20];
 #define P2V(p) (ram+((p)-0x100000u))
 #define V2P(p) ((uint32_t)((uint8_t *)(p)-ram)+0x100000u)
+#define task_create_kernel nvvieux_boot_create
+#define task_start nvvieux_boot_start
+#define task_reap nvvieux_boot_reap
 #include "src/kernel/drivers/video/nv2d/mesa_platform.c"
+static struct task boot_task;
+static void (*boot_entry)(void *);
+static void *boot_arg;
+static unsigned boot_starts, boot_reaps;
+static bool boot_oom;
+struct task *nvvieux_boot_create(const char *name,void (*entry)(void *),void *arg,enum task_prio priority)
+{
+    assert(!strcmp(name,"nouveau-ddx") && entry && !arg && priority==P_IDLE);
+    if (boot_oom) return NULL;
+    assert(!boot_entry);
+    boot_entry=entry;boot_arg=arg;boot_task.state=T_READY;
+    return &boot_task;
+}
+void nvvieux_boot_start(struct task *task) { assert(task==&boot_task);boot_starts++; }
+void nvvieux_boot_reap(struct task *task)
+{ assert(task==&boot_task && task->state==T_ZOMBIE);boot_reaps++;boot_entry=NULL; }
+void nvvieux_display_boot_oom(bool fail) { boot_oom=fail; }
+unsigned nvvieux_display_boot_queued(void) { return boot_starts; }
+unsigned nvvieux_display_boot_reaped(void) { return boot_reaps; }
+void nvvieux_display_boot_run(void)
+{
+    assert(boot_entry && boot_task.state==T_READY);
+    struct task *previous=g_current;g_current=&boot_task;boot_task.state=T_RUNNING;
+    boot_entry(boot_arg);
+    nv2d_mesa_maintain(); /* finished does not yet mean a reapable zombie */
+    assert(boot_adoption.task==&boot_task);
+    boot_task.state=T_ZOMBIE;g_current=previous;
+    nv2d_mesa_maintain();
+}
 void *(kmalloc)(size_t bytes) { return malloc(bytes); }
 void kfree(void *p) { free(p); }
 int ksnprintf(char *buf,size_t bytes,const char *format,...)

@@ -10,7 +10,8 @@ as listed in kernel.org's signed `sha256sums.asc`).
 ## Listed changes (applied at build time)
 
 Round 4 (fx-nv30, lead decisions 2 and 7) needs three changes to upstream
-units; round 5 adds change 4 (proposed). They are kept as unified diffs in
+units; round 5 adds change 4 (proposed), and fx-nvops adds change 5. They
+are kept as unified diffs in
 `src/kernel/drivers/video/nv2d/nouveau61/patches/` and applied by
 `nouveau61/build.py` (`PATCHES`, `apply_patch`) to a copy under
 `build/nouveau61-patched/` that the kernel object and the host tests
@@ -26,6 +27,8 @@ to the vendored unit and compares both hashes with this table.
 | 2 | `drivers/gpu/drm/nouveau/nouveau_abi16.c` | `0002-abi16-channel-verifier-fini.patch` | `4c8136f1aa2d1f10256a9e6da06e54ec22e8476022a6a9c6816cc1ade4f8fdc9` | `c16c95d67ecf2350fa2f2591131965a5dcba228b4ffc15e75472aec2b3a06f37` | The per-channel verifier state of change 1 (shadow, spare copy object) is released in `nouveau_abi16_chan_fini` after `nouveau_channel_idle`, so a later channel never inherits it; `nouveau_abi16_ioctl_gpuobj_free` tells the verifier, after `nouveau_channel_idle` and before `nouveau_abi16_ntfy_fini`, that the object is gone (`ciuki_nv61_vpush_object_fini`): PFIFO resolved the handle to the instance address when the client named it, so the shadow registers naming it are poisoned until the client sends them again. Two insertions and the `#include`. |
 | 3 | `drivers/gpu/drm/nouveau/nvif/driver.c` | `0003-nvif-driver-fini-optional.patch` | `50432c1aa0d867a62c0101be003b3ab11c9b860f498dc925034ca34d2092a52b` | `d501a91ccfce99be1e0e4dc6d7e4f5738f72dc7b2355b47a1468cd49c7328784` | Upstream defect: `nvif_driver_nvkm` (`nouveau_nvif.c`) has no `.fini`, but `nvif_driver_init` calls `client->driver->fini` when `.init` fails (`nvkm_client_new` out of memory): a NULL call on that error path. The call is made only when `.fini` exists. |
 | 4 | `drivers/gpu/drm/nouveau/nouveau_usif.c` | `0004-usif-verifier-objects.patch` | `f928140ea33e39c61a065b6d1900f46da83800b9232bc2aefb559c19aeee1d61` | `9fc406287b7d82eec55dfe5a986c30547b86e3fb6b5d205f19dc6c7f7aea81fd` | Round 5 (proposed, needs the lead's acceptance): libdrm_nouveau 2.4.110 creates engine objects on an abi16 channel through the NVIF ioctl before it tries GROBJ_ALLOC (`nouveau/abi16.c` `abi16_object`: "try NVIF, if supported, before calling func"; `nouveau.c` `nouveau_object_init`), and `usif_object_new` keeps only a route/token record of them, so the verifier of change 1 refused every bind of Mesa's 3D object on the real module. `usif_object_new` reports an object created on an abi16 channel (`parent_abi16`) to the verifier after nvkm created it (`ciuki_nv61_vpush_usif_new`: the channel nouveau_abi16_usif resolved, the handle, the class); `usif_ioctl` reports a successful NVIF DEL (`ciuki_nv61_vpush_usif_del`: the shadow registers naming the handle are poisoned, as for GPUOBJ_FREE); nvkm answers 1 for a deleted object (`nvkm/core/ioctl.c:162` `return ret ? ret : 1`), so the hook tests `ret == 1` beside upstream's `ret == 0` branch, which therefore never frees the usif record of a deleted object (an upstream leak until the client closes, recorded in design 17.2, unchanged). Two insertions and the `#include`. |
+
+| 5 | `drivers/gpu/drm/nouveau/nouveau_connector.c` | `0005-connector-owner-acpi.patch` | `e2364929f92a18661d236c566cbd2812892ba0d85b609a9abc5cf212f8895e13` | `80aa5efa169052d94da51423d3694f2ca8f0840e1794f1263f0986e455d0bdb2` | Only its ACPI include changes to the private typed owner declaration. The original LVDS detection order is unchanged, and CONFIG_ACPI stays disabled uniformly so every unit sees the same nouveau_drm layout. Only CONFIG_ACPI_BUTTON enables the original lid test. |
 
 ## Build-time adaptations outside these files
 
@@ -92,3 +95,21 @@ selection still runs whole; real PCI identity and AGP/PCIe capabilities
 are preserved. Host fixtures cover PCX NV34/NV35/NV36 through the complete
 DDX and original module, plus the platform's separate claim transaction.
 See `docs/validation/fx-nvops.md` for the evidence and remaining obligations.
+
+## fx-nvops continuation: owner-backed LVDS ACPI calls
+
+No additional original source is imported. Listed change 5 replaces only
+the complete pinned `nouveau_connector.c` ACPI include with the private
+typed owner service declaration. CONFIG_ACPI stays uniformly disabled to
+preserve every unit's nouveau_drm layout; only CONFIG_ACPI_BUTTON enables
+the original lid condition. Its original LVDS detector and fallback order
+remain unchanged.
+The private `nouveau61/acpi.c` supplies the two typed OS adapters with the
+semantics of original `nouveau_acpi.c:367-392` and ACPI button lid queries.
+Its independent EDID copy comes from the current display owner's existing
+kernel LCD cache. Absent/short/error/OOM returns no copy; unknown lid keeps
+the negative result. No second AML evaluator or hybrid-graphics owner is
+introduced. The port source recipe adds this private adapter to GLUE;
+the other DISPLAY_OWNER omissions remain separately recorded obligations.
+Kernel-object nm gates require the original connector to import these
+services and the adapter to define them, with no cross-library duplicates.

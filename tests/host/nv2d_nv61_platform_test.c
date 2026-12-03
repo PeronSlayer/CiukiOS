@@ -130,6 +130,11 @@ void kwork_latch_raise(struct kwork_latch *latch) { (void)latch; abort(); }   /*
 #define NV2D_NV61_PLATFORM_SOURCE "src/kernel/drivers/video/nv2d/nouveau61_platform.c"
 #endif
 #include NV2D_NV61_PLATFORM_SOURCE
+static uint32_t cached_lid=1;
+static unsigned panel_queries;
+int display_monitor_acpi_panel_edid(uint8_t *out,unsigned bytes)
+{ assert(bytes==128);panel_queries++;memset(out,0x5a,bytes);return (int)bytes; }
+uint32_t power_source_lid(void) { return cached_lid; }
 
 #define BAR0 0xfd000000u
 #define BAR1 0xd0000000u
@@ -704,6 +709,16 @@ static void bind_at_detection(void)
     run_worker();
     assert(binds == 1 && smokes == 1 && sections == 1 && lends == 1 && !restarts && !presenter_depth);
     assert(nv.loaded && nv.qualified && nv.qualified_generation == 7 && port_bound && !nv.lost && !nv.binding);
+    uint8_t panel[128];
+    assert(io.panel_edid && io.lid_open && io.panel_edid(NULL,panel,sizeof(panel))==128 && panel[0]==0x5a);
+    cached_lid=0;assert(!io.lid_open(NULL));cached_lid=1;assert(io.lid_open(NULL)==1);
+    cached_lid=UINT32_MAX;assert(io.lid_open(NULL)==-ENODEV);cached_lid=1;
+    unsigned queried=panel_queries;
+    nv.lost=true;
+    assert(io.panel_edid(NULL,panel,sizeof(panel))==-ENODEV && io.lid_open(NULL)==-ENODEV && panel_queries==queried);
+    nv.lost=false;engine.quarantined=true;
+    assert(io.panel_edid(NULL,panel,sizeof(panel))==-ENODEV && io.lid_open(NULL)==-ENODEV && panel_queries==queried);
+    engine.quarantined=false;
     assert(engine.lent && !engine.active && engine.port_stop);       /* the engines stay lent */
     assert(marker_begins == 1 && marker_ends == 1 && !marker_file);  /* BEGIN, then END after the fence */
     assert(mode_pins == 1 && mode_unpins == 1 && !b->admission_pending(7));

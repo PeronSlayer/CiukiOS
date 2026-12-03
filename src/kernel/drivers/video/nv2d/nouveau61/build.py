@@ -117,7 +117,7 @@ DISPLAY_OWNER = {
     "nouveau_fbcon.c": "fbdev emulation stays off: the owner keeps the console (gpu-platform-complete.md 13.2)",
     "nv04_fbcon.c": "the fbcon acceleration of nouveau_fbcon.c (fbdev emulation off)",
     "nouveau_backlight.c": "backlight class device (laptop panels): the owner's power interface",
-    "nouveau_acpi.c": "ACPI _DSM/_ROM/MXM and Optimus: CiukiOS's ACPI owner (no switcheroo)",
+    "nouveau_acpi.c": "ACPI _DSM/_ROM/MXM and Optimus: CiukiOS's ACPI owner (no switcheroo); LVDS EDID/lid calls use acpi.c owner adapters",
     "nouveau_hwmon.c": "hwmon class device: nvkm therm keeps its own protection (therm/temp.c)",
     "nouveau_vga.c": "VGA arbiter and vga_switcheroo: the owner decodes legacy VGA",
 }
@@ -149,7 +149,7 @@ LAYER = ROOT / "src/kernel/drivers/video/linuxdrm"
 # Round 3: verify.c, the CiukiOS pushbuffer verifier (gpuplat D5; methods.h is
 # generated from the Mesa 21.3.9 rnndb headers by gen_methods.py).
 # Round 4: vpush.c, the verified submissions of listed changes 1 and 2.
-GLUE = ("port.c", "excluded.c", "excluded_drm.c", "device.c", "verify.c", "vpush.c")
+GLUE = ("port.c", "excluded.c", "excluded_drm.c", "device.c", "verify.c", "vpush.c", "acpi.c")
 
 
 def upstream():
@@ -169,6 +169,8 @@ PATCHES = {
     "nvif/driver.c": "0003-nvif-driver-fini-optional.patch",
     # Round 5: engine objects created through NVIF on an abi16 channel.
     "nouveau_usif.c": "0004-usif-verifier-objects.patch",
+    # Owner services without changing CONFIG_ACPI-dependent DRM layouts.
+    "nouveau_connector.c": "0005-connector-owner-acpi.patch",
 }
 PATCHED = ROOT / "build/nouveau61-patched"
 
@@ -313,6 +315,10 @@ def flags(source=None):
     # reservation in their slot and call them (BIOS_RENAMES).
     if source is not None and Path(source) == NOUVEAU / "nouveau_bios.c":
         out += [f"-D{old}={new}" for old, new in BIOS_RENAMES.items()]
+    # The original lid condition needs only BUTTON. CONFIG_ACPI changes
+    # nouveau_drm's layout and must stay consistent across every unit.
+    if source is not None and unit_name(source) == "nouveau_connector":
+        out += ["-DCONFIG_ACPI_BUTTON"]
     return out
 
 

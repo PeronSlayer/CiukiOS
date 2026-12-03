@@ -695,3 +695,21 @@ until a native mode/console transaction selects that provider
 (`adapter.c:start/desktop_presented`, `mesa_platform.c:prepare`). Automatic
 DDX console adoption before any GL request is not wired for this older
 personality and remains part of whole-family A1 admission.
+
+## fx-nvops continuation: automatic boot console adoption
+
+The first completed classic desktop frame now queues a bounded idle task
+that runs the existing display console adoption transaction. It requires
+the same bound module, native provider and framebuffer generation when it
+executes, and holds the display binding while the existing global DRM
+reservation serializes adoption. Notification itself never revokes fbdev.
+A busy refusal may retry on a later frame; a real transaction result is
+remembered for its resulting generation. Worker allocation refusal leaves
+the classic desktop available. Module stop/unload refuses a live worker;
+its finished task is reaped only after it becomes a zombie.
+
+This supersedes only the unwired automatic-start boundary above. The
+attempted DDX rotation integration exposed the movable-BO CPU-view gap
+described in [nouveau-ddx-port.md](nouveau-ddx-port.md). UMA ownership, same-mode
+hang recovery and the remaining native multihead/vblank/page-flip services
+still prevent whole-family admission. No public SDK or syscall ABI changes.

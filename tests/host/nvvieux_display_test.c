@@ -13,8 +13,17 @@ void nvvieux_display_setup(const struct fb_device *,struct vfs *);
 void nvvieux_display_cleanup(void);
 void nvvieux_display_create_error(int);
 void nvvieux_display_bios_restore(bool);
+void nvvieux_display_boot_oom(bool);
+unsigned nvvieux_display_boot_queued(void);
+unsigned nvvieux_display_boot_reaped(void);
+void nvvieux_display_boot_run(void);
+static bool boot_binding=true;
+bool display_driver_enter(struct display_binding_ref *ref)
+{ *ref=(struct display_binding_ref){0};return boot_binding; }
+void display_driver_leave(const struct display_binding_ref *ref) { (void)ref; }
 const struct render3d_backend *render3d_nouveau_backend(void);
 int nv2d_mesa_probe(uint32_t);
+int nv2d_mesa_unload_ready(void);
 static void *test_alloc(void *ctx,size_t n) { (void)ctx;return calloc(1,n); }
 static void test_free(void *ctx,void *p) { (void)ctx;free(p); }
 static uint64_t test_now(void *ctx) { (void)ctx;static uint64_t time;return ++time; }
@@ -34,7 +43,9 @@ int main(int argc,char **argv)
     bool post=argc==2 && !strcmp(argv[1],"--console-post");
     bool oom=argc==2 && !strcmp(argv[1],"--console-oom");
     bool timeout=argc==2 && !strcmp(argv[1],"--console-timeout");
-    console=console || sleep || post || oom || timeout;
+    bool boot_oom=argc==2 && !strcmp(argv[1],"--boot-oom");
+    bool boot=boot_oom || (argc==2 && !strcmp(argv[1],"--boot"));
+    console=console || sleep || post || oom || timeout || boot;
     bool same=console || (argc==2 && !strcmp(argv[1],"--same"));
     fixture();
     static const struct pci_func pci={.vendor=0x10de,.device=0x0110,.bar={0xfd000000,0xe0000000},.irq_line=11};
@@ -77,7 +88,7 @@ int main(int argc,char **argv)
     }
     const struct render3d_host host={.alloc=test_alloc,.free=test_free,.now_us=test_now};
     struct render3d_service *metadata=NULL;
-    if(console) {
+    if(console && !boot) {
         metadata=calloc(1,sizeof(*metadata));assert(metadata);
         assert(!render3d_nouveau_backend()->attach(metadata,&host,original.generation));
         struct ciuki_w32_render3d_args query={.action=CIUKI_R3D_DRM,.kind=CIUKI_DRM_QUERY,
@@ -86,7 +97,45 @@ int main(int argc,char **argv)
         assert(!drm_dispatch(metadata,10,&query,&info,sizeof(info),fbdev_get(),true));
     }
     acceleration=&test_acceleration;accel_ports_owned=true;
-    if (console) {
+    if (boot) {
+        /* No GL metadata or OPEN precedes the first desktop notification. */
+        nv2d_mesa_desktop_presented(original.generation+1);
+        assert(!nvvieux_display_boot_queued());
+        nvvieux_display_boot_oom(true);
+        nv2d_mesa_desktop_presented(original.generation);
+        assert(!nvvieux_display_boot_queued() && fbdev_get()->generation==original.generation);
+        nvvieux_display_boot_oom(false);
+        nv2d_mesa_desktop_presented(original.generation);
+        nv2d_mesa_desktop_presented(original.generation);
+        assert(nvvieux_display_boot_queued()==1 && !render_console_provider);
+        assert(nv2d_mesa_unload_ready()==-EBUSY);
+        boot_binding=false;nvvieux_display_boot_run();boot_binding=true;
+        assert(!render_console_provider && nvvieux_display_boot_reaped()==1);
+        nv2d_mesa_desktop_presented(original.generation);
+        fixture_bound_driver=NULL;nvvieux_display_boot_run();fixture_bound_driver=&native_driver;
+        assert(!render_console_provider && nvvieux_display_boot_reaped()==2 && !switches);
+        nv2d_mesa_desktop_presented(original.generation);
+        device.generation++;nvvieux_display_boot_run();device.generation--;
+        assert(!render_console_provider && nvvieux_display_boot_reaped()==3 && !switches);
+        nv2d_mesa_desktop_presented(original.generation);
+        busy=true;nvvieux_display_boot_run();busy=false;
+        assert(!render_console_provider && fbdev_get()->generation==original.generation);
+        nv2d_mesa_desktop_presented(original.generation);
+        assert(nvvieux_display_boot_queued()==5);
+        if (boot_oom) nvvieux_display_create_error(-ENOMEM);
+        nvvieux_display_boot_run();
+        if (boot_oom) {
+            assert(nvvieux_display_boot_reaped()==5 && !render_console_provider && switches==1);
+            nv2d_mesa_desktop_presented(fbdev_get()->generation);
+            assert(nvvieux_display_boot_queued()==5 && fbdev_get()->present);
+            nvvieux_display_cleanup();free(aperture);free(window);
+            puts("nouveau boot DDX allocation refusal: fresh firmware generation, no per-frame retry, clean worker teardown PASS");
+            return 0;
+        }
+        assert(nvvieux_display_boot_reaped()==5 && render_console_provider==&nv2d_native_modes);
+        nv2d_mesa_desktop_presented(fbdev_get()->generation);
+        assert(nvvieux_display_boot_queued()==5);
+    } else if (console) {
         assert(display_render3d_adopt(original.generation+1)==-ENODEV);
         busy=true;
         assert(render3d_nouveau_backend()->prepare(original.generation)==-EBUSY);

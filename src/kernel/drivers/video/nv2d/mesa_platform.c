@@ -113,6 +113,23 @@ static struct {
 } native;
 static int native_poll(void);
 static int native_sync(void *);
+/* No generation pin is taken while queued: adoption itself must revoke
+ * the old fbdev generation. unbind_ready and K2's task/stack scans retain
+ * the module until this bounded task has exited and been reaped. */
+static struct {
+    struct task *task;
+    uint32_t generation, attempted;
+    bool finished;
+} boot_adoption;
+static void boot_adoption_reap(void)
+{
+    if (!boot_adoption.task || !__atomic_load_n(&boot_adoption.finished,__ATOMIC_ACQUIRE)) return;
+    struct task *t=__atomic_exchange_n(&boot_adoption.task,(struct task *)0,__ATOMIC_ACQ_REL);
+    if (!t) return;
+    if (t!=task_current() && t->state==T_ZOMBIE) {
+        task_reap(t);
+    } else __atomic_store_n(&boot_adoption.task,t,__ATOMIC_RELEASE);
+}
 
 
 /* The durable record covers initialization, provisional Mesa rendering and
@@ -140,6 +157,7 @@ static int marker(bool clear, bool *previous)
 void nv2d_mesa_bind_vfs(struct vfs *vfs) { if (vfs) platform.marker_vfs = vfs; }
 void nv2d_mesa_maintain(void)
 {
+    boot_adoption_reap();
     /* Called by desktop_presented, outside the presenter, after a clean
      * owner-stop close. OPEN flushes the same pending completion first. */
     if (!__atomic_exchange_n(&platform.pending_end, false, __ATOMIC_ACQ_REL)) return;
@@ -840,6 +858,43 @@ static int prepare_render_serialized(void *arg)
 }
 static int prepare_render(uint32_t generation)
 { return w32_render3d_locked(prepare_render_serialized,(void *)(uintptr_t)generation); }
+static void boot_adoption_run(void *arg)
+{
+    (void)arg;
+    uint32_t generation=boot_adoption.generation;
+    struct display_binding_ref token;
+    int e=-ENODEV;
+    /* A stopped/unbinding owner cannot lend its old framebuffer. K2 keeps
+     * this task's text resident until it returns, including this refusal. */
+    if (display_driver_enter(&token)) {
+        const struct display_driver *d=display_driver_bound();
+        const struct fb_device *f=fbdev_get();
+        if (d && d->modes==&nv2d_native_modes && f && f->present &&
+            f->generation==generation && nv2d_mesa_native_ready(f)) {
+            e=prepare_render(generation);
+            if (e!=-EBUSY) {
+                /* A failed transaction can itself publish a fresh fallback
+                 * generation. Do not retry POST on that frame either. */
+                boot_adoption.attempted=fbdev_get()->generation;
+            }
+        }
+        display_driver_leave(&token);
+    }
+    klog("[accel] nouveau_ddx boot_adopt generation=%u result=%d",generation,e);
+    __atomic_store_n(&boot_adoption.finished,true,__ATOMIC_RELEASE);
+}
+void nv2d_mesa_desktop_presented(uint32_t generation)
+{
+    boot_adoption_reap();
+    const struct fb_device *f=fbdev_get();
+    if (!generation || boot_adoption.task || boot_adoption.attempted==generation ||
+        platform.native || platform.lost || platform.failed || !f || !f->present ||
+        f->generation!=generation || !nv2d_mesa_native_ready(f)) return;
+    boot_adoption.generation=generation;
+    __atomic_store_n(&boot_adoption.finished,false,__ATOMIC_RELEASE);
+    boot_adoption.task=task_create_kernel("nouveau-ddx",boot_adoption_run,NULL,P_IDLE);
+    if (boot_adoption.task) task_start(boot_adoption.task);
+}
 static const struct render3d_backend backend = {.drm = &nv_mesa_drm_driver, .features = 0, .qualified = qualified,
     .quarantine = quarantine, .attach = attach, .detach = detach, .drm_qualified = provisional,.prepare=prepare_render};
 const struct render3d_backend *render3d_nouveau_backend(void) { return &backend; }
@@ -941,6 +996,8 @@ int nv2d_mesa_probe(uint32_t generation)
 
 int nv2d_mesa_unload_ready(void)
 {
+    boot_adoption_reap();
+    if (boot_adoption.task) return -EBUSY;
     if (platform.native || platform.consumer || platform.probing || platform.binding || platform.stopping || platform.loaded || platform.lost || platform.failed ||
         platform.attempt || platform.pending_end || platform.agp.acquired || platform.agp.error || platform.agp_maps ||
         platform.master || platform.heap || platform.pages_count || platform.page_used || platform.pin.ticket)
@@ -959,6 +1016,7 @@ int nv2d_mesa_fini(void)
     if (e) return e;
     if (platform.cookie) vmm_release_mmio(platform.cookie, NV_MESA_COOKIE_BYTES);
     memset(&platform, 0, sizeof(platform));
+    memset(&boot_adoption,0,sizeof(boot_adoption));
     return 0;
 }
 

@@ -568,8 +568,16 @@
     "include/drm/i2c/sil164.h",
     "include/uapi/drm/nouveau_drm.h"
   ],
-  "hashes": "SHA256SUMS records the upstream bytes; PATCHES.md lists the four exact derived-source patches and platform adaptations; original release bytes are unchanged",
+  "hashes": "SHA256SUMS records the upstream bytes; PATCHES.md lists the five exact derived-source patches and platform adaptations; original release bytes are unchanged",
   "nvops_platform": "No additional donor units or patches. nv2d/nouveau61_platform.c verifies PCI Command writes, retains possible DMA ownership on failure, normalizes capability pointers and stops on FF headers (Linux v3.3 drivers/pci/pci.c:161-180), and selects the extra instance-memory BAR by the resolved GPU architecture (Linux v6.1.100 nvkm/engine/device/base.c and subdev/instmem/nv40.c). PCX/HSI original-module/DDX fixtures and Mesa class fixtures: docs/validation/fx-nvops.md.",
   "port": "src/kernel/drivers/video/nv2d/nouveau61 (build.py lists the units compiled in each round); docs/design/f7-family-nvidia-nv30.md",
-  "shared_with_layer": "fx-nv30 round 8 (directive 'Round 8'): lib/rbtree.c, include/linux/rbtree.h, rbtree_augmented.h, rbtree_types.h and drivers/i2c/algos/i2c-algo-bit.c, vendored here in rounds 1-2 byte-identical to third_party/linux-drm-6.1.100 (same v6.1.100 bytes, the SHA-256 recorded there), are deleted: the shared Linux DRM layer compiles its copies once (linuxdrm/build.py LIB_UNITS and KMS_EXTRA) and its include directory comes first in the module's include order (nv2d/nouveau61/build.py includes)"
+  "shared_with_layer": "fx-nv30 round 8 (directive 'Round 8'): lib/rbtree.c, include/linux/rbtree.h, rbtree_augmented.h, rbtree_types.h and drivers/i2c/algos/i2c-algo-bit.c, vendored here in rounds 1-2 byte-identical to third_party/linux-drm-6.1.100 (same v6.1.100 bytes, the SHA-256 recorded there), are deleted: the shared Linux DRM layer compiles its copies once (linuxdrm/build.py LIB_UNITS and KMS_EXTRA) and its include directory comes first in the module's include order (nv2d/nouveau61/build.py includes)",
+  "nvops_lvds_services": {
+    "original_units": [
+      "drivers/gpu/drm/nouveau/nouveau_connector.c:665-733",
+      "drivers/gpu/drm/nouveau/nouveau_acpi.c:367-392"
+    ],
+    "adapter": "src/kernel/drivers/video/nv2d/nouveau61/acpi.c",
+    "configuration": "Listed change 5 replaces only the connector ACPI include with the private typed owner declaration. CONFIG_ACPI stays uniformly disabled (including nouveau_drm layout); only CONFIG_ACPI_BUTTON selects the original connector lid test. Kernel-owned cached LCD EDID and lid callbacks supply original LVDS detection semantics. No new donor unit, hybrid-graphics owner or AML evaluator. Original source hashes unchanged."
+  }
 }

@@ -71,6 +71,8 @@
  * (D1/D2: one owner of PFIFO/PGRAPH per board). Records:
  * "[3d] nouveau61 bind ...", "[3d] nouveau61 attempt ...". */
 #include <ciuki/kernel.h>
+#include <ciuki/display.h>
+#include <ciuki/power_source.h>
 #include <ciuki/cpu.h>
 #include <ciuki/mm.h>
 #include <ciuki/kpages.h>
@@ -430,12 +432,26 @@ static void port_out(void *ctx, uint16_t port, uint8_t value)
     if (port >= 0x3b0 && port <= 0x3df) outb(port, value);
     else lose();
 }
+static int panel_edid(void *ctx,uint8_t *out,unsigned bytes)
+{
+    (void)ctx;
+    if (!out || !owner_valid()) return -ENODEV;
+    return display_monitor_acpi_panel_edid(out,bytes);
+}
+static int lid_open(void *ctx)
+{
+    (void)ctx;
+    if (!owner_valid()) return -ENODEV;
+    uint32_t lid=power_source_lid();
+    return lid<=1 ? (int)lid : -ENODEV;
+}
 /* Round 4: allocation, time, pages, DMA and the log are the shared layer's
  * kernel platform (struct linuxdrm_platform); the owner gives the module only
  * its function's registers, configuration cycles and VGA ports. */
 static const struct nv61_io io = {.read = read32, .write = write32, .read16 = read16, .write16 = write16,
     .read8 = read8, .write8 = write8, .config_read = config_read, .config_write = config_write,
-    .port_in = port_in, .port_out = port_out, .bus_master = bus_master};
+    .port_in = port_in, .port_out = port_out, .bus_master = bus_master,
+    .panel_edid = panel_edid, .lid_open = lid_open};
 
 /* D3: the 3D heap is the VRAM from the first 1 MiB boundary after the
  * scanout to the owner's tail (nv2d_tail_bytes); nvkm's RAMIN reservation

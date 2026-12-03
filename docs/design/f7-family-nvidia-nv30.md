@@ -3209,3 +3209,21 @@ before vtSema while retaining runtime VT checks. The module import
 allowlist names the exact wrappers. Complete DDX GPU models and separate
 production presenter fixtures exercise the path. This adds no host-memory
 ownership or same-mode hang-recovery claim; those obligations remain.
+
+## 27. fx-nvops continuation: LVDS and Render services
+
+Linux v6.1.100 `nouveau_connector.c:665-733` now reaches its original LCD
+ACPI fallback and lid test. Private typed callbacks supply the existing
+kernel-owned cached panel EDID and lid fact; `nouveau_acpi.c:367-392`
+defines the copied base-block semantics. Listed change 5 replaces only the connector ACPI include with the typed
+owner declaration; CONFIG_ACPI stays uniform to preserve nouveau_drm
+layout, while CONFIG_ACPI_BUTTON enables the original lid test. No AML interpreter,
+hybrid-graphics provider or Linux record crosses the owner boundary.
+
+The rotation investigation remains an admission gap. The attempted
+Render/shadow integration is withdrawn because mapped BO relocation needs
+stable native CPU views before 2D reuse and retained PM can be proved.
+Native multiple/different scanouts, vblank/MSC/event/page-flip scheduling,
+monitor/backlight publication, retained NV61 PM and same-mode hang recovery
+remain incomplete. UMA still requires host physical backing ownership,
+not just the original size detection. See the latest fx-nvops validation.

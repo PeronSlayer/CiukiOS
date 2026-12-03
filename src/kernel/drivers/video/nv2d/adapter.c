@@ -55,6 +55,7 @@ static const struct nv2d_nv61_operations nv61_hosted = {
 #if __STDC_HOSTED__
 void nv2d_mesa_bind_vfs(struct vfs *) __attribute__((weak));
 void nv2d_mesa_maintain(void) __attribute__((weak));
+void nv2d_mesa_desktop_presented(uint32_t) __attribute__((weak));
 int nv2d_mesa_unload_ready(void) __attribute__((weak));
 const struct accel_ops *nv2d_mesa_native_accel(const struct fb_device *) __attribute__((weak));
 bool nv2d_mesa_native_matches(const struct fb_device *) __attribute__((weak));
@@ -63,6 +64,7 @@ extern const struct display_mode_provider nv2d_native_modes __attribute__((weak)
 #else
 void nv2d_mesa_bind_vfs(struct vfs *);
 void nv2d_mesa_maintain(void);
+void nv2d_mesa_desktop_presented(uint32_t);
 int nv2d_mesa_unload_ready(void);
 #endif
 static int board_port;
@@ -716,6 +718,18 @@ static void desktop_presented(uint32_t generation)
 #else
     nv2d_mesa_maintain();
 #endif
+    /* Notification only: the v3.3 provider queues its console transaction
+     * after the first real desktop frame. Never nest it in start's
+     * presenter or initialize another DRM device on a GL request. */
+    const struct fb_device *f=fbdev_get();
+    if (board_port==NV2D_3D_V33 && engine.active && persisted &&
+        f && f->present && f->generation==generation && eligible(f)) {
+#if __STDC_HOSTED__
+        if (nv2d_mesa_desktop_presented) nv2d_mesa_desktop_presented(generation);
+#else
+        nv2d_mesa_desktop_presented(generation);
+#endif
+    }
     if (NV61 && NV61->desktop_presented) NV61->desktop_presented(generation);
 }
 /* fx-kmod K2 (KM3, KM10.5, section 11). The 2D owner keeps its register and VRAM-tail claims and

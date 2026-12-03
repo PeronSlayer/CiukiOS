@@ -56,6 +56,10 @@ struct nv61_io {
      * machine off. Without it the port records the event and quarantines. */
     const void *(*rom)(void *, int platform, size_t *bytes);
     void (*thermal_shutdown)(void *);
+    /* OS-owned ACPI video facts of this bound function. panel_edid copies
+     * bytes (or -errno); lid_open returns 1/0, or -errno if unknown. */
+    int (*panel_edid)(void *, uint8_t *, unsigned);
+    int (*lid_open)(void *);
 };
 
 /* The adapter as the owner found it. bar_bus/bar_bytes are the PCI BARs

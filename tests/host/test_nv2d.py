@@ -54,6 +54,8 @@ class NativeTests(unittest.TestCase):
             subprocess.run([str(binary), '--console-post'], check=True)
             subprocess.run([str(binary), '--console-oom'], check=True)
             subprocess.run([str(binary), '--console-timeout'], check=True)
+            subprocess.run([str(binary), '--boot'], check=True)
+            subprocess.run([str(binary), '--boot-oom'], check=True)
 
     def test_pci_contract(self):
         matches = [int(n, 16) for n in re.findall(r'\{0x10de,0x([0-9a-f]{4}),3,255\}',

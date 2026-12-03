@@ -476,3 +476,21 @@ exports, and does not embed another server. The NV04-only real C-loader
 fixture and the canonical dual-backend module link both pass. Common
 DDX/libdrm notices and credits follow that composition; Linux v6.1.100
 notices and its credit remain conditional. No image was built.
+
+## fx-nvops continuation: rotated-view admission finding
+
+An attempted common Render opt-in reaches the original nouveau 1.0.1
+shadow/matrix/FB path, but the complete v3.3 model exposes a missing native
+CPU-view lifetime. Original explicit GEM placement can move a mapped BO
+between VRAM and GART; TTM_PL_FLAG_NO_EVICT is not immutable-address
+ownership. Native raw CPU pointers cannot follow that move, and later
+2D copy or retained-PM map reacquisition fails. The original strict map
+check quarantines the device on uncertainty.
+
+The attempted Render integration, matrix/RepeatNone changes and new host
+compositions are withdrawn from the operational diff. The driver keeps
+its previous Render configuration. A stable native virtual mapping of
+movable BO backing is required before enabling the whole rotation path,
+including original teardown, 2D reuse and retained PM. The failure evidence
+and a reviewable investigation patch are in build/codex/nvops-report.md.
+No whole-family admission claim is made.
