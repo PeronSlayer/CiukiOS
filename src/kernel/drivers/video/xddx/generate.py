@@ -821,6 +821,8 @@ SOURCES['xf86RandR12.c'] = (HEADERS / 'src' / 'xf86RandR12.c', 'xorg-server-1.7.
 SELECT['xf86RandR12.c'] = ('static Bool\nxf86RandR12CrtcSetGamma',)
 SOURCES['xf86Crtc.c'] = (HEADERS / 'src/xf86Crtc.c', 'xorg-server-1.7.7/hw/xfree86/modes/xf86Crtc.c')
 SELECT['xf86Crtc.c'] = ('void\nxf86CrtcSetScreenSubpixelOrder',
+                      'xf86_crtc_notify_proc_ptr\nxf86_wrap_crtc_notify',
+                      'void\nxf86_unwrap_crtc_notify', 'void\nxf86_crtc_notify',
                       'static Rotation\nxf86OutputInitialRotation',
                       'static int\nxf86ModeCompare', 'static DisplayModePtr\nxf86SortModes',
                       'static char *\npreferredMode', 'static void\nGuessRangeFromModes',
@@ -833,6 +835,9 @@ SELECT['xf86Crtc.c'] = ('void\nxf86CrtcSetScreenSubpixelOrder',
                       'Bool\nxf86_crtc_clip_video_helper')
 SOURCES['Monitor.c'] = (HEADERS / 'src/Monitor.c', 'xorg-server-1.7.7/hw/xfree86/parser/Monitor.c')
 SELECT['Monitor.c'] = ('XF86ConfModesPtr\nxf86findModes',)
+PATCHES += [
+    ('DN1', 'xf86Crtc.c', '    if (config->xf86_crtc_notify)',
+     '    if (config && config->xf86_crtc_notify)')]
 PATCHES += [('C11', 'Monitor.c', 'xf86nameCompare', 'xf86NameCmp'),
             ('C12', 'xf86Crtc.c',
              'i < sizeof (edid_monitor->det_mon) / sizeof (edid_monitor->det_mon[0])',
@@ -1430,7 +1435,7 @@ def write(folder, views, check):
         else:
             path.write_bytes(content)
     if check:
-        extra = {p.name for p in folder.iterdir()} - {name + '.inc' for name in views}
+        extra = {p.name for p in folder.iterdir()} - {name + '.inc' for name in views} - {'dri_native.c.inc'}
         if extra:
             raise ValueError('unexpected files in ' + str(folder) + ': ' + ', '.join(sorted(extra)))
 
@@ -1468,7 +1473,9 @@ LEGACY_DRM = ("drmAddMap drmRmMap drmMap drmUnmap drmAgpAcquire drmAgpRelease "
               "drmCtlInstHandler drmCtlUninstHandler drmGetInterruptFromBusID "
               "drmCreateContext drmDestroyContext drmSetContextFlags drmGetContextFlags "
               "drmGetLock drmUnlock drmAddBufs drmMapBufs drmUnmapBufs drmDMA "
-              "drmScatterGatherAlloc drmScatterGatherFree").split()
+              "drmScatterGatherAlloc drmScatterGatherFree drmSetBusid "
+              "drmGetReservedContextList drmFreeReservedContextList "
+              "drmCreateDrawable drmDestroyDrawable drmUpdateDrawableInfo").split()
 
 def legacy_drm_view():
     path = ROOT / 'third_party/libdrm-2.4.110/xf86drm.c'
@@ -1516,6 +1523,14 @@ def legacy_drm_view():
             # forever after a permanent refusal or its timeout result.
             replacements = [('    while (drmIoctl(fd, DRM_IOCTL_LOCK, &lock))\n        ;',
                              '    if (drmIoctl(fd, DRM_IOCTL_LOCK, &lock)) return -errno; /* LD1 */')]
+        elif name == 'drmGetReservedContextList':
+            replacements = [('    if (!res.count)',
+                '    if (!count || res.count <= 0 || res.count > 4096)'),
+                ('    res.contexts = list;', '    int capacity = res.count;\n    res.contexts = list;'),
+                ('    if (drmIoctl(fd, DRM_IOCTL_RES_CTX, &res))\n        goto err_free_context;',
+                 '    if (drmIoctl(fd, DRM_IOCTL_RES_CTX, &res) || res.count < 0 || res.count > capacity)\n        goto err_free_context;'),
+                ('err_free_list:\n    drmFree(list);\nerr_free_context:\n    drmFree(retval);',
+                 'err_free_context:\n    drmFree(retval);\nerr_free_list:\n    drmFree(list);')]
         for old, new in replacements:
             if body.count(old) != 1: raise ValueError('libdrm patch changed: ' + name)
             body = body.replace(old, new)
@@ -1532,6 +1547,7 @@ def main():
     args = [a for a in sys.argv[1:] if not a.startswith('--')]
     trees = [(ROOT / a) if not Path(a).is_absolute() else Path(a) for a in args] or [XSERVER, ROOT / 'third_party/xf86-video-vesa-2.3.0', ROOT / 'third_party/xf86-video-s3virge-1.10.4']
     native_views('--check' in sys.argv)
+    runpy.run_path(str(HERE / 'dri_generate.py'))['write']('--check' in sys.argv)
     counted = [(t.name, verify(t, '--sums' in sys.argv)) for t in trees]
     views = render(SOURCES, PATCHES)
     views['drm_legacy.c'] = legacy_drm_view().encode()

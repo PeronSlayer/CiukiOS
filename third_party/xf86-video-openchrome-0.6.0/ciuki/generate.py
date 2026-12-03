@@ -17,6 +17,45 @@ PATCHES = {
          '''                       "[drm] Failed to clean up DMA ring-buffer: %d\\n", errno);
             viaNativeDRIFail(pVia, "openchrome_dri_ring_stop");
             return;'''),
+        ('    GlxSetVisualConfigs(numConfigs, pConfigs, (void **)pVIAConfigPtrs);',
+         '    GlxSetVisualConfigs(numConfigs, pConfigs, (void **)pVIAConfigPtrs);\n'
+         '#ifndef CIUKI_VIA_DRI_MASTER\n    free(pVIAConfigPtrs); /* native registry copied the vector */\n'
+         '    if (!xddx_current || xddx_current->glx[pScreen->myNum].pending != numConfigs) return FALSE;\n#endif'),
+        ('                   "[dri] DRIScreenInit failed.  Disabling DRI.\\n");',
+         '                   "[dri] DRIScreenInit failed.  Disabling DRI.\\n");\n'
+         '        if (DRIGetSAREAPrivate(pScreen)) { viaNativeDRIFail(pVia,"openchrome_dri_init_retained"); return FALSE; }'),
+        ('    if (pVia->DRIIrqEnable)\n        VIADRIIrqInit(pScrn, pVIADRI);',
+         '    if (pVia->DRIIrqEnable && !pVia->native_dri_borrowed)\n        VIADRIIrqInit(pScrn, pVIADRI);'),
+        ('        if (drmCtlUninstHandler(pVia->drmmode.fd)) {',
+         '        if (!drmCtlUninstHandler(pVia->drmmode.fd)) {\n            pVIADRI->irqEnabled=0;'),
+        ('                       "[drm] Could not uninstall IRQ handler.\\n");',
+         '                       "[drm] Could not uninstall IRQ handler.\\n");\n'
+         '            viaNativeDRIFail(pVia,"openchrome_dri_irq_stop");'),
+        ('            VIADRIIrqExit(pScrn, pVIADRI);\n            free(pVIADRI);',
+         '            VIADRIIrqExit(pScrn, pVIADRI);\n'
+         '            if (pVia->native_vt_failed || (xddx_current && xddx_current->fault)) return;\n'
+         '            free(pVIADRI);'),
+        ('    pDRIInfo = pVia->pDRIInfo;',
+         '    pDRIInfo = pVia->pDRIInfo;\n    pDRIInfo->driverSwapMethod = DRI_KERNEL_SWAP; /* native synchronous ioctl context preservation */'),
+        ('    drm_via_init_t drmInfo;\n\n    pVia->IsPCI',
+         '    drm_via_init_t drmInfo;\n#ifndef CIUKI_VIA_DRI_MASTER\n'
+         '    if (xddx_current && xddx_current->sv->dri1_attach) {\n'
+         '        int error=xddx_current->sv->dri1_attach(xddx_current->sv->drm_ctx,pVia,sizeof(*pVia));\n'
+         '        if (error) viaNativeDRIFail(pVia,"openchrome_dri_attach_failed");\n'
+         '        return error == 0;\n    }\n#endif\n\n    pVia->IsPCI'),
+        ('    pVia->pDRIInfo->driverSwapMethod = DRI_HIDE_X_CONTEXT;',
+         '    pVia->pDRIInfo->driverSwapMethod = DRI_KERNEL_SWAP;'),
+        ('    pVIADRI->ringBufActive = 0;\n    VIADRIRingBufferInit(pScrn);',
+         '    if (!pVia->native_dri_borrowed) pVIADRI->ringBufActive = 0;\n    VIADRIRingBufferInit(pScrn);'),
+        ('    if (pVia->agpSize) {', '    if (pVia->agpSize && !pVia->native_dri_borrowed) {'),
+        ('    DRICloseScreen(pScreen);\n    drm_bo_free(pScrn, pVia->driOffScreenMem);',
+         '    if (pVia->native_vt_failed || (xddx_current && xddx_current->fault)) return;\n'
+         '    if (pVia->driOffScreenSave) {\n        if (!viaNativeDRISnapshotFree(pVia)) return;\n        pVia->driOffScreenSave=NULL;\n        pVia->native_dri_snapshot_bo=NULL;\n        pVia->native_dri_snapshot_bytes=0;\n        pVia->native_dri_snapshot_offset=0;\n    }\n'
+         '    drm_bo_free(pScrn, pVia->driOffScreenMem);\n    pVia->driOffScreenMem=NULL;'),
+        ('        DRIDestroyInfoRec(pVia->pDRIInfo);\n        pVia->pDRIInfo = NULL;\n    }\n\n    if (pVia->pVisualConfigs)',
+         '        DRICloseScreen(pScreen);\n        if (xddx_current && xddx_current->fault) return;\n'
+         '        DRIDestroyInfoRec(pVia->pDRIInfo);\n        pVia->pDRIInfo = NULL;\n    }\n\n    if (pVia->pVisualConfigs)'),
+        ('    DRIFinishScreenInit(pScreen);', '    if (!pVia->driOffScreenMem || !DRIFinishScreenInit(pScreen)) return FALSE;'),
         ('    unsigned long fbOffset = vram->offset, size = vram->size, curSize;',
          '''    if (!vram || !addr || !vram->size || vram->size > UINT32_MAX ||
         vram->offset > UINT32_MAX - vram->size) return -EINVAL;
@@ -290,6 +329,8 @@ PATCHES = {
     memcpy(dst, image, 64 * 64 * sizeof(CARD32));'''),
     ],
     'via_memmgr.c': [
+        ('                    if (domain == TTM_PL_FLAG_VRAM)\n                        drm.offset -= pVia->FBFreeStart;', '                    /* Linux returns an absolute framebuffer offset. */'),
+
         ('#include "via_driver.h"', '#include "via_driver.h"\n#include "via_screen.h"'),
         ('#include <sys/mman.h>', '#include <sys/mman.h>\n#include <limits.h>'),
         ('                   unsigned long size)', '                   unsigned long size, unsigned int alignment)'),
@@ -378,6 +419,8 @@ void*'''),
     if (pVia->directRenderingType == DRI_2)'''),
     ],
     'via_driver.c': [
+        ('        VIADRICloseScreen(pScreen);\n\n    if (pVia->KMS)',
+         '        VIADRICloseScreen(pScreen);\n    if (!viaNativeScreenReady(pScrn)) return FALSE;\n\n    if (pVia->KMS)'),
         ('#include "via_driver.h"', '#include "via_driver.h"\n#include "via_cursor.h"\n#include "via_screen.h"\n#include "xddx.h"\n#include <limits.h>'),
         ('    viaExitAccel(pScreen);', '''    if (!viaNativeScreenReady(pScrn)) return FALSE;
     viaExitAccel(pScreen);
@@ -692,7 +735,7 @@ def main():
             text = text.replace(old, new)
         if name == 'via_driver.h':
             text = text.replace('    struct buffer_object *resize_retained_bo;',
-                '    struct via_mono_cursor *native_mono;\n    Bool native_vt_saved;\n    Bool native_aborting;\n    struct buffer_object *native_dri_snapshot_bo;\n    unsigned long native_dri_snapshot_bytes;\n    unsigned long native_dri_snapshot_offset;\n    Bool native_dri_snapshot_dma;\n    unsigned long native_dri_snapshot_allocation;\n    struct buffer_object *resize_retained_bo;')
+                '    struct via_mono_cursor *native_mono;\n    Bool native_vt_saved;\n    Bool native_aborting;\n    struct buffer_object *native_dri_snapshot_bo;\n    unsigned long native_dri_snapshot_bytes;\n    unsigned long native_dri_snapshot_offset;\n    Bool native_dri_snapshot_dma;\n    Bool native_dri_borrowed;\n    unsigned long native_dri_snapshot_allocation;\n    struct buffer_object *resize_retained_bo;')
         if name == 'via_fp.c':
             text += '''
 /* Typed adaptation of the old driver's single panel record. No register

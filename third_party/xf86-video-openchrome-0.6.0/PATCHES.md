@@ -465,3 +465,36 @@ Additional rotation research pins are recorded in UPSTREAM.json: immutable
 has no CRTC shadow/rotation implementation; `release_0_2_903/src/via_shadow.c`
 also disables its 24-bpp rotating function. Neither is imported as a device
 implementation or substituted for the required CRTC BO/scanout path.
+
+## fx-chromeops: existing-master DRI1 screen and actual VT (34)
+
+Keep the complete 0.6.0 DRI unit and real lifecycle callbacks. Use the
+upstream kernel-swap personality for the native synchronous copied ioctl
+owner. The existing master has already executed this unit's actual
+kernel/AGP/map/IRQ/ring initialization. A checked transport attachment lends
+those exact results to the DDX VIARec; it does not initialize another
+module/master, clear its SAREA, restart a live ring or give away its AGP
+allocation. Only a sole-module-file generation with an existing borrowed
+server context can attach. A borrowed AGP view stays with the original
+master through DDX CloseScreen; the original master performs its teardown.
+
+Linux returns absolute VRAM allocation offsets. Preserve those offsets for
+a nonzero native heap instead of subtracting FBFreeStart before mapping the
+full aperture. Check actual native GLX registration and release its copied
+input pointer vector. Check FinishScreenInit/offscreen allocation. Close
+frees a retained, completed DMA snapshot before its BO, uninstalls the IRQ
+while the descriptor is live, then closes the DRI screen before destroying
+its info. Failed screen cleanup retains its info. This supersedes the older
+missing-screen-only evidence; it does not claim a secure XvMC frontend or
+complete kernel/WGL/DOS integration. Actual DDX DRI1 screen/finish and
+EnterVT/LeaveVT/CloseScreen are host-tested against the existing master and
+whole module, including original IGA2 save/restore and real DMA snapshots.
+
+For a borrowed master, FinishScreenInit keeps the already installed IRQ
+instead of attempting to install it a second time. Correct the release's
+inverted libdrm IRQ-uninstall result check, clear the installed flag only
+on success, and quarantine a failed stop before freeing the DRI info.
+The outer actual CloseScreen also checks that result before invoking its
+lower close callback. The host fixture includes an IRQ-enabled positive
+profile and a refused-uninstall retention cut; its final forced disposal
+uses an independent real module stop and is not a production recovery API.

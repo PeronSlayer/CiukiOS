@@ -172,6 +172,32 @@ static struct uc_via_file *file_open(struct uc_via_device *d, bool master, struc
 }
 struct uc_via_file *uc_via_open_master(struct uc_via_device *d) { return file_open(d, true, NULL); }
 struct uc_via_file *uc_via_open(struct uc_via_device *d, struct uc_mesa_drm *pio) { return pio ? file_open(d, false, pio) : NULL; }
+uint32_t uc_via_native_context(struct uc_via_file *f)
+{ return f && f->f.is_master ? f->ctx.handle : 0; }
+int uc_via_native_lock(struct uc_via_file *f, uint32_t context, unsigned flags)
+{
+    if (!f || !f->f.is_master || context != (uint32_t)f->ctx.handle ||
+        (flags & ~0x3fu) || !maps_ready(f->d)) return -EINVAL;
+    struct uc_via_device *d=f->d;
+    int e=uc_via_engine_claim(d);
+    if (e) return e;
+    volatile unsigned *word=&d->master.lock.hw_lock->lock;
+    unsigned old=__atomic_load_n(word,__ATOMIC_ACQUIRE);
+    /* drm_lock_take: contention cannot steal another context's lock. The
+     * shared bounded libdrm retry supplies the native wait budget. */
+    if ((old & _DRM_LOCK_HELD) || !__atomic_compare_exchange_n(word,&old,
+        _DRM_LOCK_HELD|context,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)) e=-EAGAIN;
+    uc_via_engine_release(d);
+    return e;
+}
+int uc_via_native_unlock(struct uc_via_file *f, uint32_t context)
+{
+    if (!f || !f->f.is_master || context!=(uint32_t)f->ctx.handle || !maps_ready(f->d)) return -EINVAL;
+    volatile unsigned *word=&f->d->master.lock.hw_lock->lock;
+    unsigned old=__atomic_load_n(word,__ATOMIC_ACQUIRE);
+    if ((old & ~_DRM_LOCK_CONT)!=(_DRM_LOCK_HELD|context)) return -EINVAL;
+    return __atomic_compare_exchange_n(word,&old,context,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE) ? 0 : -EAGAIN;
+}
 int uc_via_close(struct uc_via_file *f)
 {
     if (!f) return 0;

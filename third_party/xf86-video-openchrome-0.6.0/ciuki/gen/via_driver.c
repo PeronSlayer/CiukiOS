@@ -1859,6 +1859,7 @@ VIACloseScreen(CLOSE_SCREEN_ARGS_DECL)
 #ifdef HAVE_DRI
     if (pVia->directRenderingType == DRI_1)
         VIADRICloseScreen(pScreen);
+    if (!viaNativeScreenReady(pScrn)) return FALSE;
 
     if (pVia->KMS) {
         drmmode_uevent_fini(pScrn, &pVia->drmmode);

@@ -192,5 +192,11 @@ struct xddx_services {
      * negative errno while hardware or a stale generation retains it. */
     void *(*dma_alloc)(void *, size_t bytes);
     int (*dma_free)(void *, void *address, size_t bytes);
+    /* Kernel-only DRI1 screen authority. Absent providers keep DRI1 refused.
+     * Called before initialization, hardware locking and resource retirement.
+     * The owner checks its captured generation and presenter serialization. */
+    int (*dri1_authorize)(void *ctx);
+    /* Bind a port's private record to this DRM transport's existing owner. */
+    int (*dri1_attach)(void *drm_ctx, void *driver_private, size_t bytes);
 };
 #endif

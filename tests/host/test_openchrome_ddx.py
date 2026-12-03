@@ -103,11 +103,21 @@ class OpenChromeDdxTests(unittest.TestCase):
             run([binary], timeout=30)
 
     def test_dri_missing_screen_retention(self):
+        self.build_dri_lifecycle(False)
+
+    def test_dri_existing_master_lifecycle(self):
+        self.build_dri_lifecycle(True)
+
+    def build_dri_lifecycle(self, master):
         folder = ROOT / 'build/host'
         folder.mkdir(parents=True, exist_ok=True)
         shared = RECIPE['XDDX']
         with tempfile.TemporaryDirectory(prefix='chrome-dri-vt-', dir=folder) as tmp:
             objects = []
+            library = []
+            if master:
+                from via_drm_build import host_library
+                library = [host_library(Path(tmp), master=True, replay=True, owner=True)]
             # The fixture includes the actual private VT/CloseScreen functions.
             # DRI services remain the real server's refusals, never positive
             # fake ScreenInit/lock/SAREA callbacks.
@@ -152,7 +162,9 @@ class OpenChromeDdxTests(unittest.TestCase):
                  '-Wno-everything', '-DHAVE_DRI', *SANITIZE,
                  *RECIPE['includes'](False), ROOT / 'tests/host/openchrome_dri_vt_test.c',
                  '-DCHROME_DRIVER_SOURCE="' + str(lifecycle) + '"',
-                 uevent, *objects, '-Wl,--gc-sections', '-Wl,--wrap=drmModeRmFB', '-lm', '-o', binary])
+                 *(['-DCHROME_DRI_MASTER=1', '-I', ROOT, '-I', ROOT / 'tests/host',
+                    '-I', ROOT / 'src/kernel/include', VIDEO / 'unichrome/mesa_drm.c'] if master else []),
+                 uevent, *objects, *library, '-Wl,--gc-sections', '-Wl,--wrap=drmModeRmFB', '-lm', '-o', binary])
             run([binary], timeout=30)
 
     def test_dri_offscreen(self):

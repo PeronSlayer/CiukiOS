@@ -149,12 +149,14 @@ VIADRIIrqExit(ScrnInfoPtr pScrn, VIADRIPtr pVIADRI)
     VIAPtr pVia = VIAPTR(pScrn);
 
     if (pVIADRI->irqEnabled) {
-        if (drmCtlUninstHandler(pVia->drmmode.fd)) {
+        if (!drmCtlUninstHandler(pVia->drmmode.fd)) {
+            pVIADRI->irqEnabled=0;
             xf86DrvMsg(pScrn->scrnIndex, X_INFO,
                        "[drm] IRQ handler uninstalled.\n");
         } else {
             xf86DrvMsg(pScrn->scrnIndex, X_ERROR,
                        "[drm] Could not uninstall IRQ handler.\n");
+            viaNativeDRIFail(pVia,"openchrome_dri_irq_stop");
         }
     }
 }
@@ -498,6 +500,10 @@ VIAInitVisualConfigs(ScreenPtr pScreen)
     pVia->pVisualConfigs = pConfigs;
     pVia->pVisualConfigsPriv = pVIAConfigs;
     GlxSetVisualConfigs(numConfigs, pConfigs, (void **)pVIAConfigPtrs);
+#ifndef CIUKI_VIA_DRI_MASTER
+    free(pVIAConfigPtrs); /* native registry copied the vector */
+    if (!xddx_current || xddx_current->glx[pScreen->myNum].pending != numConfigs) return FALSE;
+#endif
 
     return TRUE;
 }
@@ -544,6 +550,7 @@ VIADRI1ScreenInit(ScreenPtr pScreen)
         return FALSE;
 
     pDRIInfo = pVia->pDRIInfo;
+    pDRIInfo->driverSwapMethod = DRI_KERNEL_SWAP; /* native synchronous ioctl context preservation */
     pDRIInfo->drmDriverName = VIAKernelDriverName;
     switch (pVia->Chipset) {
         case VIA_K8M890:
@@ -613,6 +620,7 @@ VIADRI1ScreenInit(ScreenPtr pScreen)
     if (!DRIScreenInit(pScreen, pDRIInfo, &pVia->drmmode.fd)) {
         xf86DrvMsg(pScrn->scrnIndex, X_ERROR,
                    "[dri] DRIScreenInit failed.  Disabling DRI.\n");
+        if (DRIGetSAREAPrivate(pScreen)) { viaNativeDRIFail(pVia,"openchrome_dri_init_retained"); return FALSE; }
         free(pDRIInfo->devPrivate);
         pDRIInfo->devPrivate = NULL;
         DRIDestroyInfoRec(pVia->pDRIInfo);
@@ -650,7 +658,7 @@ VIADRICloseScreen(ScreenPtr pScreen)
     VIADRIPtr pVIADRI;
 
     VIADRIRingBufferCleanup(pScrn);
-    if (pVia->agpSize) {
+    if (pVia->agpSize && !pVia->native_dri_borrowed) {
         drmUnmap(pVia->agpMappedAddr, pVia->agpSize);
         drmRmMap(pVia->drmmode.fd, pVia->agpHandle);
         drmAgpUnbind(pVia->drmmode.fd, pVia->agpHandle);
@@ -660,15 +668,26 @@ VIADRICloseScreen(ScreenPtr pScreen)
         drmAgpRelease(pVia->drmmode.fd);
     }
 
-    DRICloseScreen(pScreen);
+    if (pVia->native_vt_failed || (xddx_current && xddx_current->fault)) return;
+    if (pVia->driOffScreenSave) {
+        if (!viaNativeDRISnapshotFree(pVia)) return;
+        pVia->driOffScreenSave=NULL;
+        pVia->native_dri_snapshot_bo=NULL;
+        pVia->native_dri_snapshot_bytes=0;
+        pVia->native_dri_snapshot_offset=0;
+    }
     drm_bo_free(pScrn, pVia->driOffScreenMem);
+    pVia->driOffScreenMem=NULL;
 
     if (pVia->pDRIInfo) {
         if ((pVIADRI = (VIADRIPtr) pVia->pDRIInfo->devPrivate)) {
             VIADRIIrqExit(pScrn, pVIADRI);
+            if (pVia->native_vt_failed || (xddx_current && xddx_current->fault)) return;
             free(pVIADRI);
             pVia->pDRIInfo->devPrivate = NULL;
         }
+        DRICloseScreen(pScreen);
+        if (xddx_current && xddx_current->fault) return;
         DRIDestroyInfoRec(pVia->pDRIInfo);
         pVia->pDRIInfo = NULL;
     }
@@ -707,7 +726,7 @@ VIADRIFinishScreenInit(ScreenPtr pScreen)
     VIAPtr pVia = VIAPTR(pScrn);
     VIADRIPtr pVIADRI;
 
-    pVia->pDRIInfo->driverSwapMethod = DRI_HIDE_X_CONTEXT;
+    pVia->pDRIInfo->driverSwapMethod = DRI_KERNEL_SWAP;
     pVia->agpDMA = FALSE;
 
     pVIADRI = (VIADRIPtr) pVia->pDRIInfo->devPrivate;
@@ -729,7 +748,7 @@ VIADRIFinishScreenInit(ScreenPtr pScreen)
 
     pVia->driOffScreenMem = drm_bo_alloc(pScrn, pVia->driSize, 16, TTM_PL_FLAG_VRAM);
 
-    DRIFinishScreenInit(pScreen);
+    if (!pVia->driOffScreenMem || !DRIFinishScreenInit(pScreen)) return FALSE;
 
     /* Set SAREA value. */
     {
@@ -751,10 +770,10 @@ VIADRIFinishScreenInit(ScreenPtr pScreen)
     pVIADRI->scrnY = pVIADRI->height;
 
     /* Initialize IRQ. */
-    if (pVia->DRIIrqEnable)
+    if (pVia->DRIIrqEnable && !pVia->native_dri_borrowed)
         VIADRIIrqInit(pScrn, pVIADRI);
 
-    pVIADRI->ringBufActive = 0;
+    if (!pVia->native_dri_borrowed) pVIADRI->ringBufActive = 0;
     VIADRIRingBufferInit(pScrn);
     pVia->agpDMA = pVia->dma2d && pVIADRI->ringBufActive;
     return TRUE;
@@ -801,6 +820,13 @@ VIADRIKernelInit(ScrnInfoPtr pScrn)
 {
     VIAPtr pVia = VIAPTR(pScrn);
     drm_via_init_t drmInfo;
+#ifndef CIUKI_VIA_DRI_MASTER
+    if (xddx_current && xddx_current->sv->dri1_attach) {
+        int error=xddx_current->sv->dri1_attach(xddx_current->sv->drm_ctx,pVia,sizeof(*pVia));
+        if (error) viaNativeDRIFail(pVia,"openchrome_dri_attach_failed");
+        return error == 0;
+    }
+#endif
 
     pVia->IsPCI = !VIADRIAgpInit(pScrn);
     if (pVia->IsPCI)

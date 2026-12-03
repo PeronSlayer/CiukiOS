@@ -163,8 +163,7 @@ drm_bo_alloc(ScrnInfoPtr pScrn, unsigned int size, unsigned int alignment, int d
                 ret = drmCommandWriteRead(pVia->drmmode.fd, DRM_VIA_ALLOCMEM,
                                             &drm, sizeof(drm_via_mem_t));
                 if (!ret && (size == drm.size)) {
-                    if (domain == TTM_PL_FLAG_VRAM)
-                        drm.offset -= pVia->FBFreeStart;
+                    /* Linux returns an absolute framebuffer offset. */
                     obj->offset = ALIGN_TO(drm.offset, alignment);
                     obj->handle = drm.index;
                     obj->domain = domain;

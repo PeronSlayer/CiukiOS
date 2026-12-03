@@ -23,4 +23,7 @@ void *xddx_drm_map_view(int fd, int64_t offset, size_t bytes, void **view);
 int xddx_drm_unmap_view(void *view, void *address, size_t bytes);
 int xddx_drm_fd_valid(int);
 void *xddx_drm_file_of(int);
+struct _ScrnInfoRec;
+int xddx_drm_master_open(struct _ScrnInfoRec *, unsigned long, const char *, const char *);
+int xddx_drm_master_fd(struct _ScrnInfoRec *);
 #endif

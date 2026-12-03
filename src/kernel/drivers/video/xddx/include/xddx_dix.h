@@ -484,6 +484,7 @@ typedef struct _DrawableStub {
  * The historic DevUnion slots are distinct from 1.7.7's keyed DIX privates. */
 struct _WindowStub {
     DrawableRec drawable;
+    PrivateRec *devPrivates;
     RegionRec clipList;
     DevUnion legacyPrivates[XDDX_LEGACY_PRIVATES];
     WindowPtr parent, firstChild, nextSib;
@@ -546,6 +547,7 @@ typedef struct _Screen {
     PostValidateTreeProcPtr PostValidateTree;
     ClipNotifyProcPtr ClipNotify;
     Bool (*SetCursorPosition)(ScreenPtr, int, int, Bool);
+    DestroyWindowProcPtr DestroyWindow;
 } ScreenRec;
 typedef struct { ScreenPtr screens[MAXSCREENS]; int numScreens; } ScreenInfo;
 typedef struct { unsigned short red, green, blue; } LOCO;

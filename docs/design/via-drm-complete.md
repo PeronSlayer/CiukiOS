@@ -502,3 +502,44 @@ Only the existing SAREA allocation may be mapped by this provider. MMIO,
 framebuffer and AGP/ring tokens remain refused; this does not implement the
 secure XvMC decoder frontend. The Resource Kit display overview and graphics
 compatibility sections supply no substitute VIA reset/rotation algorithms.
+
+## fx-chromeops continuation: positive borrowed DRI screen and VT
+
+The shared server now uses whole pinned X.Org 1.7.7 DRI screen/entity and
+context functions, with explicit native owner authority. Its libdrm core
+borrows the original master's existing context (one borrower), keeps tags
+per descriptor, enumerates DRM_KERNEL_CONTEXT, and uses checked native
+lock/unlock operations over the same SAREA word. Native map names describe
+only the existing owner maps; naming a framebuffer/register map does not
+make it mappable by a client. A sole-module-file check prevents new DDX
+attachment while clients already use that allocation. No master, map or
+underlying module context is created by the attachment.
+
+The DDX borrows the actual original master results through its generated
+VIARec, including the already-running ring and IRQ. Its complete original
+DRI1 ScreenInit/FinishScreenInit and EnterVT/LeaveVT/CloseScreen now execute
+on this binding in a host fixture. The fixture invokes the original IGA2
+save/restore callbacks and restores a guarded offscreen extent through the
+whole DMA module. It runs three generations with clean reverse teardown.
+FinishScreenInit preserves the borrowed installed IRQ. A fourth generation
+refuses IRQ uninstall: the actual CloseScreen returns failure and retains
+the DRI info, file and SAREA across clearing the generic transport fault.
+Fixture disposal requires an independent module IRQ/engine stop; it is not
+a production recovery path.
+The shared fixture also covers initialization allocation cuts, absent/stale
+authority, nested locks, wrapper restoration and blocked arena destruction.
+These are screen/lifetime results; the canonical kernel still nominates the
+qualified UMS 2D recipe, and a complete secure Mesa/XvMC-client/WGL/DOS
+composition has not been established by this fixture.
+
+The source contracts remain OpenChrome 0.6.0 and Linux v6.1.100. Native lock
+semantics were compared online with
+[drm_lock.c](https://github.com/gregkh/linux/blob/v6.1.100/drivers/gpu/drm/drm_lock.c)
+and the [primary-file contract](https://docs.kernel.org/6.1/gpu/drm-uapi.html#primary-nodes-drm-master-and-authentication).
+The [pinned DRI source](https://github.com/freedesktop-unofficial-mirror/xorg__xserver/blob/xorg-server-1.7.7/hw/xfree86/dri/dri.c)
+controls actual screen ordering. Preserve the existing master's AGP
+allocation through DDX close; the original master owns its final release.
+The original Linux STOP/idle/reset functions still do not supply a complete
+hung-device/client/display restore algorithm. The secure XvMC decoder
+frontend, upstream rotation qualification and combined WGL/DOS evidence
+remain implementation work, independent of sandbox-only LSan/H1 reruns.

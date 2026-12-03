@@ -485,3 +485,106 @@ drm_public int drmScatterGatherFree(int fd, drm_handle_t handle)
         return -errno;
     return 0;
 }
+
+#line 1466 "libdrm-2.4.110/xf86drm.c"
+drm_public int drmSetBusid(int fd, const char *busid)
+{
+    drm_unique_t u;
+
+    memclear(u);
+    u.unique     = (char *)busid;
+    u.unique_len = strlen(busid);
+
+    if (drmIoctl(fd, DRM_IOCTL_SET_UNIQUE, &u)) {
+        return -errno;
+    }
+    return 0;
+}
+
+#line 1965 "libdrm-2.4.110/xf86drm.c"
+drm_public drm_context_t *drmGetReservedContextList(int fd, int *count)
+{
+    drm_ctx_res_t res;
+    drm_ctx_t     *list;
+    drm_context_t * retval;
+    int           i;
+
+    memclear(res);
+    if (drmIoctl(fd, DRM_IOCTL_RES_CTX, &res))
+        return NULL;
+
+    if (!count || res.count <= 0 || res.count > 4096)
+        return NULL;
+
+    if (!(list   = drmMalloc(res.count * sizeof(*list))))
+        return NULL;
+    if (!(retval = drmMalloc(res.count * sizeof(*retval))))
+        goto err_free_list;
+
+    int capacity = res.count;
+    res.contexts = list;
+    if (drmIoctl(fd, DRM_IOCTL_RES_CTX, &res) || res.count < 0 || res.count > capacity)
+        goto err_free_context;
+
+    for (i = 0; i < res.count; i++)
+        retval[i] = list[i].handle;
+    drmFree(list);
+
+    *count = res.count;
+    return retval;
+
+err_free_context:
+    drmFree(retval);
+err_free_list:
+    drmFree(list);
+    return NULL;
+}
+
+#line 2002 "libdrm-2.4.110/xf86drm.c"
+drm_public void drmFreeReservedContextList(drm_context_t *pt)
+{
+    drmFree(pt);
+}
+
+#line 2114 "libdrm-2.4.110/xf86drm.c"
+drm_public int drmCreateDrawable(int fd, drm_drawable_t *handle)
+{
+    drm_draw_t draw;
+
+    memclear(draw);
+    if (drmIoctl(fd, DRM_IOCTL_ADD_DRAW, &draw))
+        return -errno;
+    *handle = draw.handle;
+    return 0;
+}
+
+#line 2125 "libdrm-2.4.110/xf86drm.c"
+drm_public int drmDestroyDrawable(int fd, drm_drawable_t handle)
+{
+    drm_draw_t draw;
+
+    memclear(draw);
+    draw.handle = handle;
+    if (drmIoctl(fd, DRM_IOCTL_RM_DRAW, &draw))
+        return -errno;
+    return 0;
+}
+
+#line 2136 "libdrm-2.4.110/xf86drm.c"
+drm_public int drmUpdateDrawableInfo(int fd, drm_drawable_t handle,
+                                     drm_drawable_info_type_t type,
+                                     unsigned int num, void *data)
+{
+    drm_update_draw_t update;
+
+    memclear(update);
+    update.handle = handle;
+    update.type = type;
+    update.num = num;
+    update.data = (unsigned long long)(unsigned long)data;
+
+    if (drmIoctl(fd, DRM_IOCTL_UPDATE_DRAW, &update))
+        return -errno;
+
+    return 0;
+}

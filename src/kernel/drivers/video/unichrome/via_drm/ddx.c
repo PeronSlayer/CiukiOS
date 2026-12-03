@@ -241,11 +241,13 @@ struct uc_via_master_transport {
     uint64_t generation;
     bool (*valid)(void *, uint64_t);
     unsigned files, maps;
+    void *context_owner;
     char busid[64];
 };
 struct master_fd {
     struct uc_via_master_transport *transport;
     unsigned maps;
+    unsigned context_flags;
 };
 struct master_view {
     struct master_fd *file;
@@ -256,6 +258,29 @@ static int transport_live(struct uc_via_master_transport *t)
     struct uc_via_stats s;
     uc_via_stats_get(t->master->device, &s);
     return s.lost ? -5 : 0;
+}
+int uc_via_master_ddx_attach(void *transport, void *record, size_t bytes)
+{
+    struct uc_via_master_transport *t=transport;
+    int e=transport_live(t);
+    if (e) return e;
+    if (!record || bytes!=sizeof(VIARec) || !t->context_owner) return -22;
+    struct uc_via_master *m=t->master;
+    struct uc_via_stats s; uc_via_stats_get(m->device,&s);
+    if (s.open_files!=1 || !s.maps_ready) return -16;
+    VIAPtr via=record;
+    if (!via->pDRIInfo || !via->pDRIInfo->devPrivate || via->native_dri_borrowed ||
+        via->ChipId!=m->c.device || via->FrameBufferBase!=m->c.platform.fb_bus ||
+        via->MmioBase!=m->c.platform.mmio_bus || via->videoRambytes!=m->c.platform.fb_bytes) return -22;
+    via->agpEnable=m->via.agpEnable; via->agpSize=m->via.agpSize;
+    via->agpAddr=m->via.agpAddr; via->agpHandle=m->via.agpHandle;
+    via->agpMappedAddr=m->via.agpMappedAddr; via->IsPCI=m->via.IsPCI;
+    via->FBFreeStart=m->c.heap_first; via->FBFreeEnd=m->c.heap_first+m->c.heap_bytes;
+    via->frameBufferHandle=m->via.frameBufferHandle; via->registerHandle=m->via.registerHandle;
+    via->drmVerMajor=m->via.drmVerMajor; via->drmVerMinor=m->via.drmVerMinor;
+    *(VIADRIPtr)via->pDRIInfo->devPrivate=m->client;
+    via->native_dri_borrowed=TRUE;
+    return 0;
 }
 int uc_via_master_transport_bind(struct uc_via_master *m, void *ctx, uint64_t generation,
     bool (*valid)(void *, uint64_t), const char *busid, struct uc_via_master_transport **out)
@@ -318,7 +343,7 @@ static int transport_close(void *ctx, void *file)
     struct master_fd *f = file;
     int e = transport_file(t, f);
     if (e) return e;
-    if (f->maps) return -16;
+    if (f->maps || t->context_owner == f) return -16;
     t->files--;
     t->master->c.platform.free(t->master->c.platform.ctx, f);
     return 0;
@@ -330,6 +355,53 @@ static int transport_ioctl(void *ctx, void *file, uint32_t command, void *argume
     if (e) return e;
     if (bytes != ((command >> 16) & 0x3fffu) || (bytes && !argument)) return -22;
     struct uc_via_master *m = t->master;
+    struct master_fd *f = file;
+    if (command == DRM_IOCTL_SET_VERSION) {
+        drm_set_version_t *v=argument;
+        /* drm_setversion ignores the minor paired with an unspecified
+         * major. X.Org 1.7.7 leaves dd_minor unspecified in that request. */
+        if ((v->drm_di_major != -1 && (v->drm_di_major != 1 || v->drm_di_minor < 0 || v->drm_di_minor > 4)) ||
+            (v->drm_dd_major != -1 && (v->drm_dd_major != 2 || v->drm_dd_minor < 0 || v->drm_dd_minor > 11))) return -22;
+        v->drm_di_major=1; v->drm_di_minor=4; v->drm_dd_major=2; v->drm_dd_minor=11;
+        return 0;
+    }
+    if (command == DRM_IOCTL_RES_CTX) {
+        drm_ctx_res_t *r=argument;
+        if (r->count<0 || (r->count && !r->contexts)) return -22;
+        if (r->count) r->contexts[0]=(drm_ctx_t){.handle=0};
+        r->count=1; return 0; /* DRM_KERNEL_CONTEXT, never handed to a client */
+    }
+    if (command == DRM_IOCTL_ADD_CTX) {
+        if (t->context_owner) return -16;
+        struct uc_via_stats s; uc_via_stats_get(m->device,&s);
+        if (s.open_files!=1) return -16;
+        drm_ctx_t *c=argument;
+        c->handle=uc_via_native_context(m->file);
+        if (!c->handle) return -5;
+        c->flags=0; t->context_owner=f; return 0;
+    }
+    if (command == DRM_IOCTL_RM_CTX || command == DRM_IOCTL_MOD_CTX || command == DRM_IOCTL_GET_CTX) {
+        drm_ctx_t *c=argument;
+        if (t->context_owner!=f || c->handle!=uc_via_native_context(m->file)) return -22;
+        if (command==DRM_IOCTL_MOD_CTX) {
+            if (c->flags & ~(DRM_CONTEXT_PRESERVED|DRM_CONTEXT_2DONLY)) return -22;
+            f->context_flags=c->flags;
+        } else if (command==DRM_IOCTL_GET_CTX) c->flags=f->context_flags;
+        else {
+            e=uc_via_engine_claim(m->device);
+            if (e) return e;
+            uc_via_engine_release(m->device);
+            t->context_owner=NULL; /* underlying master context remains live */
+        }
+        return 0;
+    }
+    if (command == DRM_IOCTL_LOCK || command == DRM_IOCTL_UNLOCK) {
+        drm_lock_t *l=argument;
+        if ((command==DRM_IOCTL_LOCK && t->context_owner!=f) ||
+            l->context!=(int)uc_via_native_context(m->file)) return -13;
+        return command==DRM_IOCTL_LOCK ? uc_via_native_lock(m->file,l->context,l->flags) :
+            uc_via_native_unlock(m->file,l->context);
+    }
     if (command == DRM_IOCTL_VERSION) {
         drm_version_t *v = argument;
         struct uc_via_version source;
@@ -368,10 +440,23 @@ static int transport_ioctl(void *ctx, void *file, uint32_t command, void *argume
         drm_map_t *map = argument;
         /* Borrow the existing lock SAREA. Never add a second SAREA, zero
          * its live lock/client data or disclose a hardware map. */
-        if (map->type != DRM_SHM || map->offset || map->size != SAREA_MAX ||
-            (map->flags != 0 && map->flags != DRM_CONTAINS_LOCK)) return -13;
-        map->handle = (void *)(uintptr_t)m->sarea_token;
+        if (map->type == DRM_SHM && !map->offset && map->size == SAREA_MAX &&
+            (map->flags == 0 || map->flags == DRM_CONTAINS_LOCK))
+            map->handle=(void *)(uintptr_t)m->sarea_token;
+        else if (map->type == DRM_FRAME_BUFFER && map->offset == m->c.platform.fb_bus &&
+                 map->size == m->c.platform.fb_bytes && !map->flags)
+            map->handle=(void *)(uintptr_t)m->via.frameBufferHandle;
+        else if (map->type == DRM_REGISTERS && map->offset == m->c.platform.mmio_bus &&
+                 map->size == VIA_MMIO_REGSIZE && map->size <= m->c.platform.mmio_bytes && map->flags == DRM_READ_ONLY)
+            map->handle=(void *)(uintptr_t)m->via.registerHandle;
+        else return -13;
         return 0;
+    }
+    if (command == DRM_IOCTL_RM_MAP) {
+        drm_map_t *map=argument;
+        uintptr_t h=(uintptr_t)map->handle;
+        /* These map names borrow owner registrations, never remove them. */
+        return h==m->sarea_token || h==m->via.frameBufferHandle || h==m->via.registerHandle ? 0 : -22;
     }
     if (command == DRM_IOCTL_WAIT_VBLANK) {
         drmVBlankPtr wait = argument;

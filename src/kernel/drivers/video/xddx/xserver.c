@@ -38,6 +38,9 @@ extern Bool xddx_resources_pending(unsigned long) __attribute__((weak));
 extern void xddx_xvmc_reset(void) __attribute__((weak));
 extern void xddx_legacy_release(unsigned long) __attribute__((weak));
 extern void xddx_legacy_reset(void) __attribute__((weak));
+extern void xddx_dri1_reset(void) __attribute__((weak));
+extern int xddx_dri1_available(void) __attribute__((weak));
+extern int xddx_dri1_busy(void) __attribute__((weak));
 extern Bool xddx_legacy_busy(void) __attribute__((weak));
 extern Bool xddx_client_active(ClientPtr) __attribute__((weak));
 extern WindowPtr xddx_legacy_lookup(XID, ClientPtr) __attribute__((weak));
@@ -79,10 +82,12 @@ void xddx_forget_screen(int index)
 }
 void xddx_reset_server(void)
 {
+    if (xddx_dri1_busy && xddx_dri1_busy()) return;
     if (P && (P->framebuffer_owner || P->mapping_callbacks)) return;
     /* The next server generation never walks an old I2C bus list. */
     xddx_i2c_forget(-1);
     entity_private_count = 0;
+    if (xddx_dri1_reset) xddx_dri1_reset();
     /* fx-kmod K2: the screen table of the ended run goes too (it named
      * records of the port's arena), so nothing of a destroyed run survives
      * in the kernel-resident server (xddx_references below). */
@@ -127,6 +132,7 @@ void xddx_free(void *p)
 }
 void xddx_free_all(void)
 {
+    if (xddx_dri1_busy && xddx_dri1_busy()) { P->fault="cleanup_during_dri1"; return; }
     if (P && P->event_dispatch) { P->fault = "cleanup_during_event"; return; }
     if (P && (P->historical_dri_backend || P->framebuffer_owner || P->mapping_callbacks)) return; /* original CloseScreen + detach first */
     if (xddx_extensions_busy()) { if (P) P->fault = "cleanup_during_extension"; return; }
@@ -1633,6 +1639,8 @@ void xf86AddDriver(DriverPtr driver, pointer module, int flags) {}
  * loader; the built-in server modules' entry points a driver asks for are. */
 Bool xf86LoaderCheckSymbol(const char *name)
 {
+    if (name && xddx_dri1_available && xddx_dri1_available() &&
+        (!xf86NameCmp(name,"GlxSetVisualConfigs") || !xf86NameCmp(name,"drmAvailable"))) return TRUE;
     if (name && !xf86NameCmp(name, "drmGetLibVersion") && xddx_drm_available()) return TRUE;
     static const char *const built_in[] = {"vgaHWFreeHWRec", "vgaHWGetHWRec", "vgaHWSetStdFuncs",
         "DRIQueryVersion", "DRICreatePCIBusID"}; /* record utilities, never drmAvailable/GLX */

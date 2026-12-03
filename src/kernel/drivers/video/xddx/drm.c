@@ -20,6 +20,12 @@ struct xddx_drm_file {
     void *file;
     int fd;
     unsigned maps;
+    struct native_context_tag *tags;
+};
+struct native_context_tag {
+    struct native_context_tag *next;
+    drm_context_t context;
+    void *tag;
 };
 struct xddx_drm_map {
     struct xddx_drm_map *next;
@@ -36,6 +42,7 @@ int xddx_drm_available(void)
     const struct xddx_drm_ops *o = ops();
     return o && o->open && o->close && o->ioctl && o->map && o->unmap && o->read;
 }
+int drmAvailable(void) { return xddx_drm_available(); }
 static struct xddx_drm_file *lookup(int fd)
 {
     for (struct xddx_drm_file *f = xddx_current ? xddx_current->drm_files : NULL; f; f = f->next)
@@ -46,6 +53,33 @@ int xddx_drm_fd_valid(int fd) { return lookup(fd) != NULL; }
 /* The provider's file behind a libdrm descriptor (a port's own transport
  * calls on the same file: ATI's front lease, its event readiness). */
 void *xddx_drm_file_of(int fd) { struct xddx_drm_file *f = lookup(fd); return f ? f->file : NULL; }
+int drmAddContextTag(int fd, drm_context_t context, void *tag)
+{
+    struct xddx_drm_file *f=lookup(fd);
+    if (!f || !tag) return -22;
+    for (struct native_context_tag *t=f->tags;t;t=t->next)
+        if (t->context==context) return -16;
+    struct native_context_tag *t=xddx_global_alloc(sizeof(*t),0);
+    if (!t) return -12;
+    *t=(struct native_context_tag){f->tags,context,tag}; f->tags=t;
+    return 0;
+}
+int drmDelContextTag(int fd, drm_context_t context)
+{
+    struct xddx_drm_file *f=lookup(fd);
+    if (!f) return -9;
+    struct native_context_tag **link=&f->tags;
+    while (*link && (*link)->context!=context) link=&(*link)->next;
+    if (!*link) return -22;
+    struct native_context_tag *t=*link; *link=t->next; xfree(t); return 0;
+}
+void *drmGetContextTag(int fd, drm_context_t context)
+{
+    struct xddx_drm_file *f=lookup(fd);
+    for (struct native_context_tag *t=f?f->tags:NULL;t;t=t->next)
+        if (t->context==context) return t->tag;
+    return NULL;
+}
 int drmOpen(const char *name, const char *busid)
 {
     if (!xddx_drm_available()) return fail(38);
@@ -64,7 +98,7 @@ int drmClose(int fd)
     struct xddx *p = xddx_current;
     struct xddx_drm_file *f = lookup(fd);
     if (!f) return fail(9);
-    if (f->maps) return fail(16);
+    if (f->maps || f->tags) return fail(16);
     int e = ops()->close(p->sv->drm_ctx, f->file);
     if (e) return fail(e);
     struct xddx_drm_file **link = &p->drm_files;
@@ -206,7 +240,7 @@ int drmCheckModesettingSupported(const char *busid)
     if (drmClose(fd) && !e) e = -*xddx_errno_location();
     return e;
 }
-Bool DRIOpenDRMMaster(ScrnInfoPtr scrn, unsigned long sarea, const char *busid, const char *name)
+Bool xddx_drm_master_open(ScrnInfoPtr scrn, unsigned long sarea, const char *busid, const char *name)
 {
     (void)sarea;
     struct xddx_screen *s = xddx_screen(scrn);
@@ -217,7 +251,7 @@ Bool DRIOpenDRMMaster(ScrnInfoPtr scrn, unsigned long sarea, const char *busid, 
     s->drm_master_fd = fd;
     return TRUE;
 }
-int DRIMasterFD(ScrnInfoPtr scrn)
+int xddx_drm_master_fd(ScrnInfoPtr scrn)
 { struct xddx_screen *s = xddx_screen(scrn); return s && lookup(s->drm_master_fd) ? s->drm_master_fd : -1; }
 
 static struct xddx_drm_map *map(int fd, int64_t offset, size_t bytes)

@@ -35,4 +35,5 @@ int uc_via_master_transport_bind(struct uc_via_master *, void *ctx, uint64_t gen
     bool (*valid)(void *, uint64_t), const char *busid, struct uc_via_master_transport **);
 int uc_via_master_transport_unbind(struct uc_via_master_transport *);
 extern const struct xddx_drm_ops uc_via_master_drm_ops;
+int uc_via_master_ddx_attach(void *transport, void *driver_private, size_t bytes);
 #endif

@@ -10,17 +10,67 @@
 #include <string.h>
 #include <stdio.h>
 #include "via_drm.h"
+#include "xf86Crtc.h"
 
 static struct xddx server;
-static unsigned live;
+static unsigned live,fail_at;
 static bool stale;
 static void *allocate(void *ctx, size_t bytes)
-{ (void)ctx; void *p=calloc(1,bytes); if(p)live++; return p; }
+{ (void)ctx; if(fail_at && !--fail_at)return NULL; void *p=calloc(1,bytes); if(p)live++; return p; }
 static void release(void *ctx, void *p, size_t bytes)
 { (void)ctx; (void)bytes; assert(live); live--; free(p); }
 static uint64_t now(void *ctx) { (void)ctx; return uc_replay_native_now(); }
 static bool valid(void *ctx, uint64_t generation)
 { assert(ctx==&server && generation==43); return !stale; }
+static int authorize(void *ctx) { assert(ctx==&server); return stale ? -116 : 0; }
+static Bool destroy_window(WindowPtr window) { (void)window; return TRUE; }
+static const xf86CrtcConfigFuncsRec config_funcs={0};
+
+static void screen_transaction(struct xddx_services *services)
+{
+    ScrnInfoRec scrn={0}; DevUnion privates[8]={0}; int entity=0;
+    struct xddx_screen *s=&server.screens[0];
+    s->used=true; s->scrn=&scrn; server.current=s; server.alloc_owner=1;
+    scrn.pScreen=&s->screen; scrn.entityList=&entity; scrn.numEntities=1;
+    scrn.privates=privates; xf86Screens[0]=&scrn;
+    s->screen.DestroyWindow=destroy_window;
+    xf86CrtcConfigInit(&scrn,&config_funcs);
+    DRIInfoPtr info=DRICreateInfoRec(); assert(info);
+    info->drmDriverName="via"; info->busIdString=xstrdup("pci:0000:01:00.0");
+    info->driverSwapMethod=DRI_KERNEL_SWAP; info->SAREASize=8192;
+    info->maxDrawableTableEntry=256; info->contextSize=16;
+    info->frameBufferPhysicalAddress=(void *)0xd0000000;
+    info->frameBufferSize=16u<<20; info->frameBufferStride=2560;
+    int fd=-1;
+    assert(!DRIScreenInit(&s->screen,info,&fd) && fd==-1);
+    services->dri1_authorize=authorize;
+    for(unsigned cut=1;cut<=16;cut++) {
+        fail_at=cut;
+        Bool initialized=DRIScreenInit(&s->screen,info,&fd);
+        fail_at=0;
+        if(initialized) DRICloseScreen(&s->screen);
+        assert(!server.fault && !server.drm_files && !server.drm_maps &&
+            !DRIGetContext(&s->screen) && !DRIGetSAREAPrivate(&s->screen));
+    }
+    assert(DRIScreenInit(&s->screen,info,&fd) && fd>=32 && !server.fault);
+    unsigned retained_init=live;
+    xddx_free_all();assert(live==retained_init && server.fault);
+    server.fault=NULL;
+    assert(DRIGetContext(&s->screen) && DRIGetSAREAPrivate(&s->screen));
+    assert(((uint8_t *)DRIGetSAREAPrivate(&s->screen))[4096-sizeof(XF86DRISAREARec)]==0x6a);
+    assert(!DRIScreenInit(&s->screen,info,&fd));
+    DRILock(&s->screen,0); DRIUnlock(&s->screen); DRIUnlock(&s->screen);
+    assert(!server.fault); DRILock(&s->screen,0); assert(!server.fault);
+    assert(DRIFinishScreenInit(&s->screen) && s->screen.DestroyWindow!=destroy_window);
+    stale=true; unsigned retained=live;
+    DRICloseScreen(&s->screen); assert(live==retained && server.drm_files && server.drm_maps);
+    stale=false; server.fault=NULL;
+    DRICloseScreen(&s->screen);
+    assert(!server.fault && !server.drm_files && !server.drm_maps &&
+        !DRIGetContext(&s->screen) && !DRIGetSAREAPrivate(&s->screen) &&
+        s->screen.DestroyWindow==destroy_window);
+    DRIDestroyInfoRec(info); services->dri1_authorize=NULL;
+}
 
 int main(void)
 {
@@ -59,6 +109,11 @@ int main(void)
         assert(version && version->version_major==2 && version->version_minor==11 &&
             version->version_patchlevel==1 && !strcmp(version->name,"via"));
         drmFreeVersion(version);
+        drmSetVersion negotiated={.drm_di_major=-1,.drm_di_minor=0x7fffffff,
+            .drm_dd_major=-1,.drm_dd_minor=0x7fffffff};
+        assert(!drmSetInterfaceVersion(fd,&negotiated) && negotiated.drm_di_major==1 && negotiated.drm_dd_major==2);
+        negotiated=(drmSetVersion){.drm_di_major=2,.drm_di_minor=0,.drm_dd_major=-1};
+        assert(drmSetInterfaceVersion(fd,&negotiated)<0);
         char short_name[3]={0x5a,0x5a,0x5a};
         drm_version_t v={.name=short_name,.name_len=2};
         assert(!drmIoctl(fd,DRM_IOCTL_VERSION,&v) && v.name_len==3 &&
@@ -83,10 +138,17 @@ int main(void)
         assert(drmMap(fd,handle+65536,8192,&address)<0);
         drm_handle_t forbidden=0;
         assert(drmAddMap(fd,0xf0000000,65536,DRM_REGISTERS,0,&forbidden)==-13);
-        assert(drmAddMap(fd,0xd0000000,16u<<20,DRM_FRAME_BUFFER,0,&forbidden)==-13);
+        assert(drmAddMap(fd,0xd0000000,(16u<<20)-4096,DRM_FRAME_BUFFER,0,&forbidden)==-13);
+        assert(!drmAddMap(fd,0xd0000000,16u<<20,DRM_FRAME_BUFFER,0,&forbidden));
+        assert(drmMap(fd,forbidden,16u<<20,&address)<0); /* names never authorize raw maps */
         assert(drmAddMap(fd,0,30u<<20,DRM_AGP,0,&forbidden)==-13);
-        assert(drmRmMap(fd,handle)==-25);
-        drm_context_t missing=0; assert(drmCreateContext(fd,&missing)==-25);
+        assert(!drmRmMap(fd,handle));
+        drm_context_t missing=0; assert(!drmCreateContext(fd,&missing) && missing);
+        drm_context_t duplicate=0; assert(drmCreateContext(second,&duplicate)<0);
+        assert(!drmSetContextFlags(fd,missing,DRM_CONTEXT_PRESERVED));
+        drm_context_t flags=0; assert(!drmGetContextFlags(fd,missing,&flags) && flags==DRM_CONTEXT_PRESERVED);
+        assert(!drmGetLock(fd,missing,0) && !drmUnlock(fd,missing));
+        assert(!drmDestroyContext(fd,missing));
         assert(uc_via_master_drm_ops.read(transport,native_file,&missing,sizeof(missing))==-25);
         drm_control_t invalid_control={.func=99,.irq=11};
         assert(drmIoctl(fd,DRM_IOCTL_CONTROL,&invalid_control)<0);
@@ -130,9 +192,10 @@ int main(void)
         stale=false;
         assert(!drmUnmap(first,8192) && !drmUnmap(second_view,8192));
         assert(!drmClose(second) && !drmClose(fd));
+        screen_transaction(&services);
         assert(!uc_via_master_transport_unbind(transport));
         assert(!uc_replay_owner_stop());
-        xddx_free_all(); assert(!live); xddx_current=NULL;
+        xddx_free_all(); assert(!live); xddx_reset_server(); xddx_current=NULL;
     }
     puts("VIA borrowed master/shared libdrm: same file/SAREA, native ring STOP/restart, IRQ, vblank, DMA, metadata, malformed/map refusal, stale retention and repeated teardown PASS");
     return 0;

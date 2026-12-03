@@ -92,6 +92,10 @@ struct uc_via_file *uc_via_open(struct uc_via_device *, struct uc_mesa_drm *pio)
 /* preclose (reclaim), postclose; context_dtor of its context; lastclose
  * after the last file. -EBUSY when a wait cannot finish; kept then. */
 int uc_via_close(struct uc_via_file *);
+/* Kernel-only DRI screen borrowing of the file's existing context/lock. */
+uint32_t uc_via_native_context(struct uc_via_file *);
+int uc_via_native_lock(struct uc_via_file *, uint32_t context, unsigned flags);
+int uc_via_native_unlock(struct uc_via_file *, uint32_t context);
 
 /* Kernel map registration (drm_legacy_addmap for the master): returns the
  * token the master passes in drm_via_init_t. */

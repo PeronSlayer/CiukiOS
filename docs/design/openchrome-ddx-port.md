@@ -1,5 +1,27 @@
 # OpenChrome 0.6.0 DDX platform contract
 
+## Round 2 continuation: native DRI screen transaction
+
+The retained X.Org 1.7.7 `hw/xfree86/dri/dri.c` and `dristruct.h`
+define the screen/entity, SAREA, context and nested-lock lifetime. Compare
+them with the [DDX lifecycle](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt)
+and the [Linux primary-file contract](https://docs.kernel.org/6.1/gpu/drm-uapi.html#primary-nodes-drm-master-and-authentication).
+The latter is an ownership contract, not permission to open another master.
+The shared native implementation must borrow the existing master's context
+and maps, preserve its live SAREA, and propagate failed locking/retirement.
+The native VIA ioctl path already preserves client register images and the
+2D baseline synchronously. Its DDX uses the upstream kernel-swap personality
+instead of requesting a Linux SIGIO context switch that this module never
+emits. Retain the complete upstream screen and resource functions; native
+authorization and checked allocation/cleanup belong at their boundaries.
+The Resource Kit files at the supplied read-only path were checked:
+`wrkc24_3.htm` contains the **Display Driver Overview** subsection
+(lines 202–212) under Configuring Device Settings; it describes common DIB
+drawing and generic VGA fallback on failed driver initialization.
+`wrkc26_5.htm` describes graphics compatibility settings. Neither specifies
+a VIA reset or CRTC rotation algorithm. Evidence below must distinguish the DRI screen
+transaction from the decoder frontend and real board qualification.
+
 ## Round 8 EXA ownership and pending teardown
 
 Checked the [X.Org lifecycle](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt)
@@ -1104,3 +1126,28 @@ and binding retention after generation loss, and allocation cuts. This
 qualifies ordinary ring stop/restart, not recovery of a hung GPU. Complete
 positive DRI1 VT/screen registration, VIA XvMC callbacks/secure frontend and
 the combined replacement-DDX WGL/DOS fixture remain unimplemented.
+
+## Round 2 continuation: positive DRI1 screen and VT callbacks
+
+The shared server now executes the complete pinned X.Org 1.7.7 `dri.c`
+screen/entity/context/wrapper functions, using pristine `dristruct.h` from
+the same retained archive (SHA-256
+`62d5a452c8a74a88e2f3ea3b52e6bd92f965576f0624b47b0ba69b18c1ca9440`).
+See [the upstream DRI source](https://github.com/freedesktop-unofficial-mirror/xorg__xserver/blob/xorg-server-1.7.7/hw/xfree86/dri/dri.c)
+and the shared import's DRI-N1 record. Explicit native authority lends the
+existing module context and SAREA; failed locks/retirement retain backing.
+
+The complete 0.6.0 `via_dri.c` screen/finish functions and actual generated
+`VIAEnterVT_internal`, `VIALeaveVT` and `VIACloseScreen` run against the
+original master in the host model. Its checked attachment borrows actual
+AGP/map/ring/IRQ results. Original IGA2 saves and real module DMA restore the
+offscreen image. Three generations close cleanly; a refused IRQ uninstall
+retains info/file/SAREA and cannot be bypassed by clearing the generic fault.
+The borrowed IRQ is preserved at finish and released before closing its fd.
+
+This supersedes the missing-screen-only callback evidence above, within the
+fixture's scope. The model disables IGA2 for mode selection and allocates its
+front from the master's modeled heap. It does not prove canonical visible
+scanout ownership. The canonical `uc_ddx_start`/UMS recipe, complete secure
+Mesa/XvMC client composition, upstream rotation, whole hung-device recovery
+and combined replacement-DDX WGL/DOS validation remain incomplete.

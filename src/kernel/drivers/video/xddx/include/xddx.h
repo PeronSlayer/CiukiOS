@@ -61,6 +61,8 @@ struct xddx_screen {
     ModifyPixmapHeaderProcPtr exa_modify_pixmap;
     struct exa_storage *exa_pixmaps;
     struct xddx_dri2 *dri2;
+    bool dri1_quarantined; /* partial failed close; generic fault clear is insufficient */
+    bool dri1_live; /* permits cleanup checks without following arena DIX pointers */
     struct xddx_xvmc_screen *xvmc;
     struct _PictureScreen *picture; /* render.c: the Render private (picturestr.h SetPictureScreen) */
     xf86CursorInfoPtr cursor;

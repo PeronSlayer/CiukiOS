@@ -1541,3 +1541,55 @@ An explicit generation-bound owner callback authorizes every operation and
 retirement; initialization alone is no GPU authority. No socket, raw client
 MMIO mapping or successful DRI1 provider is introduced. VIA's whole DRI
 screen/client lifecycle and secure libchromeXvMC frontend remain unconnected.
+
+## fx-chromeops: native DRI1 entity and screen transaction (DRI-N1)
+
+Import complete, pristine `hw/xfree86/dri/dristruct.h` from the same retained
+1.7.7 archive. `xddx/dri_generate.py` selects all complete screen/entity,
+context, drawable, tree, VT lock and record functions of `dri.c`. The Linux
+SIGIO transport and Linux module/configuration callbacks are platform
+boundaries. Native initialization requires an explicit owner and the
+upstream kernel-swap personality: VIA's existing native ioctl path already
+preserves each client image and restores the 2D baseline synchronously.
+Other swap personalities refuse initialization; no successful SIGIO service
+is substituted. The DRI2 master entry points retain their previous native
+implementation when no DRI1 authority is installed.
+
+DRI-N1 borrows the existing lock SAREA without zeroing its live client data,
+records its actual extent, uses nonallocating private reads on absent
+screens, bounds context sizes, checks private/tag allocation, rolls back
+failed context creation and checks lock/unlock results before changing
+nested lock counts. Close failures latch a private quarantine and retain
+subsequent backing; a generic fault clear cannot retry a partially completed
+close. A live-screen flag prevents arena cleanup without dereferencing
+private storage after that arena has been freed. Restore the lower
+DestroyWindow callback even when it is NULL. The drawable lock retains the
+upstream compare/exchange loop, with a time/attempt bound and bounded growth;
+an expired lock faults instead of stealing the lock. No new panic path.
+
+Compile the complete original CRTC notification wrappers in the shared CRTC
+view (guard a NULL configuration for notification). Extend the existing
+native resource database's single-bucket query with the original
+`LookupClientResourceComplex` next/value-before-callback rule. Context tags
+belong to each shared libdrm descriptor and prevent premature close.
+Complete libdrm 2.4.110 reserved-context, bus-ID and drawable wrappers join
+LD1; validate counts and fix its reversed reserved-list error cleanup.
+These are native storage/ownership adaptations, not VIA device algorithms.
+No DRI1 client protocol, XvMC decoder frontend or runtime VIA admission is
+claimed from the screen fixture alone.
+
+| ID | File | Native adaptation |
+| --- | --- | --- |
+| DN1 | xf86Crtc.c | Compile the whole CRTC notification wrappers for DRI1. Notification checks an absent configuration before calling its registered observer; no mode or register sequence changes. |
+
+DRI-N1 applies the original Xinerama gate in both native compile profiles,
+using their common real enable flag. This keeps DRI instruction streams
+configuration independent without changing the layout-safety oracle or
+adding DRI functions to its exceptions. New owner hooks are appended to
+the native service record. Context-size validation uses the allocation
+record's integer-overflow bound, with no arbitrary context-size ceiling.
+The host compilation view converts the original 32-bit XID/DRM handle
+pointer tokens through `uintptr_t`, compares context handles in their
+unsigned DRM type, and checks a nonnegative elapsed time before comparing
+the unsigned timeout. Strict family builds retain their warning policy;
+these conversions do not change the i386 protocol or device algorithms.

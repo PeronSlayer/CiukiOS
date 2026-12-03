@@ -40,6 +40,24 @@ static struct xddx_resource_db *database(Bool create)
     }
     return db;
 }
+pointer LookupClientResourceComplex(ClientPtr client, RESTYPE type,
+                                    Bool (*find)(pointer, XID, pointer), pointer data)
+{
+    struct xddx_resource_db *db = database(FALSE);
+    unsigned index = client ? (unsigned)client->index : 0;
+    if (!db || !find || index >= NATIVE_CLIENTS ||
+        (index && !xddx_client_active(client))) return NULL;
+    /* Whole upstream lookup loop over the native database's single bucket.
+     * Save next and value before the callback (DRI deletes the current type). */
+    for (struct resource_entry *r = db->head, *next; r; r = next) {
+        next = r->next;
+        if (!r->pending && CLIENT_ID(r->id) == index && (!type || r->type == type)) {
+            pointer value = r->value;
+            if (find(value, r->id, data)) return value;
+        }
+    }
+    return NULL;
+}
 static Bool valid_id(XID id)
 {
     /* XID is unsigned long in the native host view; protocol IDs are 32-bit.
