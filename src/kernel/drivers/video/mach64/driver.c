@@ -21,6 +21,7 @@
  * (mesa_platform.c) runs on this owner for the 3D Rage Pro and later (the
  * upstream DRI rule); after each submission the DDX restores its 2D context
  * (m64_port_dri_sync). */
+#include "../resident_heap.h"
 #include <ciuki/kernel.h>
 #include <ciuki/system_settings.h>
 #include <ciuki/cpu.h>
@@ -457,12 +458,64 @@ static void op_pause(void *ctx,int (*pause)(void *),void *arg) { (void)ctx; engi
  * firmware's mode was kept) before any other owner (DOS session, firmware,
  * mode provider) touches the adapter, and the leases end. On a published
  * application mode only the engine and cursor stop; the provider ends it. */
+static int resident_flip(void *ctx,uint32_t row,bool wait)
+{
+    struct m64_engine *s=ctx;if(!s->active || s->quarantined)return -EOPNOTSUPP;
+    if(row && (!ddx.resident_end || row<ddx.resident_first ||
+        (uint64_t)row+s->fb.height>ddx.resident_end))return -EINVAL;
+    if(row)ddx.resident_scanout=true;
+    int e=m64ddx_adjust_frame(&ddx,row);if(!e)ddx.scanout_row=row;
+    if(!e && wait)e=m64ddx_wait_vblank(&ddx);return e;
+}
+static int resident_vblank(void *ctx)
+{ struct m64_engine *s=ctx;return s->active&&!s->quarantined?m64ddx_wait_vblank(&ddx):-EOPNOTSUPP; }
+static void resident_panic_home(void *ctx)
+{
+    struct m64_engine *s=ctx;if(!s || !s->touched || !s->io.write)return;
+    s->io.write(s->io.ctx,CRTC_OFF_PITCH,(s->fb.pitch/(s->fb.bpp/8u)/8u)<<22);ddx.scanout_row=0;
+}
+static struct resident_heap resident;
+static uint32_t resident_rows(void *ctx,uint32_t *first)
+{
+    struct m64_engine *s=ctx;if(first)*first=0;
+    if(!s->active || s->quarantined)return 0;
+    uint32_t begin=0,end=resident_heap_rows(&resident,&begin);
+    if(end && m64ddx_resident_rows(&ddx,begin,end))return 0;
+    if(first)*first=begin;return end;
+}
+static uint8_t *resident_cpu(void *ctx,uint32_t *first,uint32_t *end,uint32_t *pitch)
+{
+    uint32_t begin=0;if(!resident_rows(ctx,&begin))return NULL;
+    return resident_heap_cpu(&resident,first,end,pitch);
+}
+static int resident_write(void *ctx,const struct fb_rect *dst,const struct fb_rect *clip,const void *rows,uint32_t stride)
+{
+    struct m64_engine *s=ctx;uint32_t first=0;
+    if(!resident_rows(s,&first) || !clip || !resident_heap_band(&resident,clip->y,clip->height,0))return -EOPNOTSUPP;
+    int e=op_sync(s);if(e)return e;if(!s->cpu_safe)return -EIO;
+    return resident_heap_write(&resident,dst,clip,rows,stride,s->fb.bpp/8u);
+}
+static int resident_release(void *ctx)
+{
+    struct m64_engine *s=ctx;
+    if(!resident_heap_live(&resident))return resident_heap_release(&resident,s->cpu_safe);
+    int e=op_sync(s);
+    /* A prior home write may have timed out before it latched. Prove a
+     * fresh home retrace on every release attempt, even with cached row 0. */
+    if(!e && ddx.resident_scanout)e=resident_flip(s,0,true);
+    if(!e)e=m64ddx_resident_rows(&ddx,0,0);
+    if(e)return e;
+    ddx.resident_scanout=false;
+    return resident_heap_release(&resident,true);
+}
+
 static int op_stop(void *ctx)
 {
     (void)ctx;
     int e=mach64_mesa_owner_stop ? mach64_mesa_owner_stop(&engine) : 0;
     if (!e && mach64_3d_owner_stop) e=mach64_3d_owner_stop(&engine);
     if (e) return e;
+    e=resident_release(&engine);if(e)return e;
     engine.active=false;
     if (engine.touched && !engine.quarantined) {
         e=m64_idle_proof(&engine);
@@ -603,11 +656,13 @@ static const struct accel_ops *start(const struct fb_device *d,struct vfs *vfs)
     m64_attach(&engine,d,&io,cursor_ok && !cursor_in_registers ? (uint8_t *)mapped[C_CURSOR] : 0,cursor_page_offset);
     engine.vram_bytes=vram;
     engine.mem_cntl=hw_read(0,MEM_CNTL);
+    resident_heap_init(&resident,d,cursor_ok?cursor_page_offset:vram,16384,"mach64-resident");
     engine.render3d_stop=0; /* op_stop closes the 3D owners itself */
     engine.idle=owner_idle; engine.hide=owner_hide; engine.dri_sync=owner_dri_sync;
     engine.ops=(struct accel_ops){.ctx=&engine,.sync=op_sync,.fill_rect=op_fill,.copy_rect=op_copy,.pattern_rect=op_pattern,
         .cursor_set=op_cursor_set,.cursor_move=op_cursor_move,.cursor_show=op_cursor_show,.stop=op_stop,
-        .capabilities=op_caps,.cpu_ready=op_cpu_ready,.set_pause=op_pause,.dpms=op_dpms};
+        .capabilities=op_caps,.cpu_ready=op_cpu_ready,.set_pause=op_pause,.dpms=op_dpms,.offscreen=resident_rows,.offscreen_cpu=resident_cpu,
+        .resident_release=resident_release,.write_rect=resident_write,.flip=resident_flip,.wait_vblank=resident_vblank,.panic_home=resident_panic_home};
     ddx.services=&services;
     logs=log_panning=0;
     engine.touched=true; engine.cpu_safe=false;
@@ -905,6 +960,7 @@ void mach64_module_exit(void)
     bool live=acquired || ddx.lease || ddx.screen || linear;
     for (unsigned i=0;i<NCLAIMS && !live;i++) live=mapped[i] || claims[i]>=0;
     if (!live) {
+        resident_heap_destroy(&resident);
         for (unsigned i=0;i<NCLAIMS;i++) {
             if (windows[i] && sizes[i]) vmm_release_mmio(windows[i],sizes[i]);
             windows[i]=0;

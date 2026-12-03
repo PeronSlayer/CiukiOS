@@ -19,6 +19,9 @@
 #include "../../../fs/vfs.h"
 #include "../../../fs/vfs_table_pages.h"
 #include "sis.h"
+#include "../resident_heap.h"
+#include "../../../../../third_party/xf86-video-sis-0.12.0/ciuki/sis_port.h"
+static struct resident_heap resident;
 #include "sis3d.h"
 
 #include "../render3d.h"
@@ -83,12 +86,56 @@ static int cursor_off(void *ctx)
     engine.cpu_safe=false;
     return -EIO;
 }
+static uint32_t resident_rows(void *ctx,uint32_t *first)
+{
+    struct sis_engine *s=ctx;
+    if(!s->active || s->quarantined || !s->ddx)return 0;
+    uint32_t begin=0,end=resident_heap_rows(&resident,&begin);
+    if(end && sis_port_resident_rows(s->ddx,end)) {
+        (void)resident_heap_release(&resident,s->cpu_safe);end=begin=0;
+    }
+    s->resident_first=begin;s->resident_end=end;
+    if(first)*first=begin;
+    return end;
+}
+static uint8_t *resident_cpu(void *ctx,uint32_t *first,uint32_t *end,uint32_t *pitch)
+{
+    if(!resident_rows(ctx,first))return NULL;
+    return resident_heap_cpu(&resident,first,end,pitch);
+}
+static void scanout_home(void *ctx)
+{
+    struct sis_engine *s=ctx;
+    if(registers && s->ddx)sis_port_scanout_home(s->ddx);
+}
+static int flip(void *ctx,uint32_t row,bool wait)
+{
+    struct sis_engine *s=ctx;
+    if(!s->active || s->quarantined || !s->ddx)return -EIO;
+    if(row && (!resident_heap_live(&resident) || row<s->resident_first ||
+       (uint64_t)row+s->fb.height>s->resident_end))return -EINVAL;
+    int e=sis_port_adjust_frame(s->ddx,row);
+    return e?e:wait?sis_wait_vblank(s):0;
+}
+static int resident_release(void *ctx)
+{
+    if(!resident.initialized || resident.claim<0)return 0;
+    struct sis_engine *s=ctx;
+    int e=sis_sync(ctx);
+    if(!e)scanout_home(ctx);
+    if(!e)e=sis_wait_vblank(ctx);
+    if(!e && s->ddx)e=sis_port_resident_rows(s->ddx,0);
+    if(e)return e;
+    s->resident_first=s->resident_end=0;
+    return resident_heap_release(&resident,s->cpu_safe);
+}
 static const struct accel_ops ops={
     .ctx=&engine,.sync=sis_sync,.copy_rect=sis_copy,.fill_rect=sis_fill,
     .pattern_rect=sis_pattern,.cursor_set=sis_cursor_set,.cursor_move=sis_cursor_move,
     .cursor_show=sis_cursor_show,.stop=runtime_stop,.capabilities=sis_capabilities,
     .cpu_ready=sis_cpu_ready,.set_pause=sis_pause,.cursor_off=cursor_off,
-    .wait_vblank=sis_wait_vblank,.dpms=sis_dpms
+    .wait_vblank=sis_wait_vblank,.dpms=sis_dpms,.flip=flip,.panic_home=scanout_home,
+    .offscreen=resident_rows,.offscreen_cpu=resident_cpu,.resident_release=resident_release
 };
 static bool safe_extent(uint32_t base,uint32_t size)
 {
@@ -232,6 +279,7 @@ static void cleanup(void)
 static int runtime_stop(void *ctx)
 {
     int e=registers ? sis_sync(ctx) : engine.cpu_safe ? 0 : -EIO;
+    if(!e)e=resident_release(ctx);
     bool hidden=!registers || sis_cursor_hide(ctx);
     if (e || !hidden) {
         engine.cpu_safe=false; sis_quarantine(ctx,"stop_unproved");
@@ -316,6 +364,7 @@ static const struct accel_ops *start_with_io(const struct fb_device *d,const str
         if (!engine.reason || !strncmp(engine.reason,"pending",sizeof("pending"))) engine.reason="start_failed";
         return 0;
     }
+    resident_heap_init(&resident,d,engine.cursor_offset,32767,"sis-resident");
     return &ops;
 }
 static bool map_mio(void);
@@ -654,6 +703,7 @@ extern void sis3d_module_release(void);
 extern int sis3d_probe_join(void);
 void sis_module_exit(void)
 {
+    resident_heap_destroy(&resident);
     (void)sis3d_probe_join();
     if (!registers && !cursor_mapping && !vga_mapping && reg_claim<0 && port_claim<0 && scratch_claim<0 &&
         color_claim<0 && mono_claim<0 && vga_claim<0 && mio_claim<0) {

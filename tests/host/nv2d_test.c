@@ -426,6 +426,40 @@ static void refusal(void)
     m.regs[0x100000/4]=2; assert(nv2d_vram(&model_io,4)==8<<20);
     m.regs[0x10020c/4]=16<<20; assert(nv2d_vram(&model_io,0x20)==16<<20);
 }
+/* Resident cache rows are device memory reached by the same FIFO methods.
+ * The model interprets the commands into a larger pixel allocation; changing
+ * only a reported capacity cannot make these assertions pass. */
+static void resident_surfaces(uint16_t id)
+{
+    setup(id,32,false);m.height=128;
+    assert(!nv2d_resident_rows(&engine,64,128));
+    struct fb_rect back={3,64,9,7};
+    assert(!engine.ops.fill_rect(&engine,&back,0x325476));
+    for(unsigned y=64;y<71;y++)for(unsigned x=3;x<12;x++)
+        assert(load_pixel(m.pixels+y*m.pitch+x*4)==0x325476);
+    assert(!engine.ops.copy_rect(&engine,&back,3,2));
+    for(unsigned y=2;y<9;y++)for(unsigned x=3;x<12;x++)
+        assert(load_pixel(m.pixels+y*m.pitch+x*4)==0x325476);
+    unsigned before=m.methods;
+    struct fb_rect gap={0,28,2,37},end={0,127,2,2};
+    assert(engine.ops.fill_rect(&engine,&gap,0)==-EOPNOTSUPP);
+    assert(engine.ops.fill_rect(&engine,&end,0)==-EOPNOTSUPP && m.methods==before);
+    assert(engine.ops.flip(&engine,63,false)==-EINVAL);
+    assert(engine.ops.flip(&engine,100,false)==-EINVAL);
+    assert(!engine.ops.flip(&engine,64,true));
+    assert(reg(0x600800+engine.head_offset)==64*m.pitch);
+    /* Drawing while the back page is visible preserves CRTC ownership. */
+    assert(!engine.ops.fill_rect(&engine,&back,0x123456));
+    engine.ops.panic_home(&engine);
+    assert(!reg(0x600800+engine.head_offset) && !engine.scanout_row);
+    m.vblank_stuck=true;m.frozen=true;unsigned polls=m.delays;
+    assert(engine.ops.wait_vblank(&engine)==-ETIMEDOUT && m.delays-polls<=65536);
+    m.frozen=false;m.vblank_stuck=false;m.vblank_dead=true;
+    assert(engine.ops.wait_vblank(&engine)==-EIO);m.vblank_dead=false;
+    assert(!nv2d_resident_rows(&engine,0,0));before=m.methods;
+    assert(engine.ops.fill_rect(&engine,&back,0)==-EOPNOTSUPP && m.methods==before);
+    assert(!engine.ops.stop(&engine));
+}
 int main(void)
 {
     const uint16_t devices[]={0x0020,0x0028,0x0100,0x0110,0x0150,0x0171,0x0200,0x0250,0x0280,
@@ -434,6 +468,7 @@ int main(void)
     for (unsigned i=0;i<ARRAY_SIZE(devices);i++) {
         sequence(devices[i],16,false); sequence(devices[i],32,false); cursors(devices[i]);
     }
+    resident_surfaces(0x0020);resident_surfaces(0x0110);resident_surfaces(0x0322);resident_surfaces(0x0040);
     sequence(0x0250,16,true); sequence(0x0322,16,true); sequence(0x0040,16,true); failures(); refusal();
     wraps(0x0322);wraps(0x0040);dma_failures(0x0322);dma_failures(0x0040);dma_refusals();
     printf("nv2d: %u full-allocation goldens; cursor, repeated wrap/low-GET, GET/PUT faults, timeout, cancellation, quarantine, refusal PASS\n",comparisons);

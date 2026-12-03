@@ -138,9 +138,18 @@ static uint32_t board_boot0 = 0x040000a1u;
  * ram_user 58880 KiB of 64 MiB). */
 static uint32_t board_vram = VRAM, board_units = 0x00003f00u, view_window = VRAM;
 static uint16_t view_device = 0x0040;
+static uint32_t display_start[2];static uint64_t engine_us;
+static unsigned engine_vblank_reads;static bool engine_vblank_stuck,engine_clock_frozen;
+static void engine_write(void *ctx,uint32_t reg,uint32_t value)
+{(void)ctx;assert(reg==0x600800 || reg==0x602800);display_start[reg==0x602800]=value;}
+static uint8_t engine_read8(void *ctx,uint32_t reg)
+{(void)ctx;assert(reg==NV2D_PCIO+0x3da || reg==NV2D_PCIO+0x2000+0x3da);return engine_vblank_stuck?0:(engine_vblank_reads++&1u)?8:0;}
+static uint64_t engine_clock(void *ctx){(void)ctx;return engine_us;}
+static void engine_delay(void *ctx,unsigned us){(void)ctx;if(!engine_clock_frozen)engine_us+=us;}
 static uint32_t engine_read(void *ctx, uint32_t reg)
 {
     (void)ctx;
+    if(reg==0x600800 || reg==0x602800)return display_start[reg==0x602800];
     return reg == 0 ? board_boot0 : reg == 0x10020c ? board_vram : reg == 0x1540 ? board_units : 0;
 }
 static bool engine_valid(void *ctx) { (void)ctx; return true; }
@@ -179,6 +188,7 @@ static bool port_bound;
 static uint32_t heap_claim_first, heap_claim_bytes;
 int nv2d_nv61_heap(uint32_t first, uint32_t bytes)
 {
+    assert(engine.lent && !engine.active); /* retire resident 2D before the heap claim */
     assert(!heap_live && first >= engine.fb.size && bytes);
     heap_live = true;
     heap_claim_first = first; heap_claim_bytes = bytes;
@@ -207,7 +217,8 @@ static unsigned binds, unbinds, smokes;
 static struct nv61 *const port_cookie = (struct nv61 *)&port_cookie;
 static unsigned display_binds, ddx_opens, ddx_enters, ddx_destroys;
 static int ddx_error;
-static uint8_t ddx_pixels[4096*768];
+static uint8_t ddx_pixels[4096*3072];
+static unsigned ddx_storage_rows=768;
 static struct xddx *const ddx_cookie=(struct xddx *)&ddx_cookie;
 const struct xddx_drm_ops nouveau_ddx_drm_ops={0};
 void *(kmalloc)(size_t bytes) { return calloc(1,bytes); }
@@ -229,7 +240,7 @@ int nouveau_ddx_surface(struct xddx *p,struct nouveau_ddx_surface *out)
 {
     assert(p==ddx_cookie);
     *out=(struct nouveau_ddx_surface){.pixels=ddx_pixels,.offset=nv.heap_first,.bytes=sizeof(ddx_pixels),
-        .pitch=4096,.width=1024,.height=768,.bpp=engine.fb.bpp,
+        .pitch=4096,.width=1024,.height=ddx_storage_rows,.bpp=engine.fb.bpp,
         .depth=engine.fb.red_size+engine.fb.green_size+engine.fb.blue_size}; return 0;
 }
 int nouveau_ddx_start(const struct xddx_pci *pci,const struct xddx_services *sv,
@@ -242,6 +253,10 @@ int nouveau_ddx_start(const struct xddx_pci *pci,const struct xddx_services *sv,
     if (!e) e=nouveau_ddx_surface(*out,front);
     return e;
 }
+int nouveau_ddx_reserve_rows(struct xddx *p,unsigned rows,struct nouveau_ddx_surface *surface)
+{assert(p==ddx_cookie && rows<=3072 && rows>=768);ddx_storage_rows=rows;display_start[0]=nv.heap_first;return nouveau_ddx_surface(p,surface);}
+int nouveau_ddx_resident_rows(struct xddx *p,unsigned rows)
+{assert(p==ddx_cookie && (rows==0 || rows==ddx_storage_rows));return ddx_error;}
 int nouveau_ddx_sync(struct xddx *p) { assert(p==ddx_cookie && !nv.ddx_idle); return ddx_error; }
 int nouveau_ddx_destroy(struct xddx *p)
 { assert(p==ddx_cookie && !nv.published); if (ddx_error) return ddx_error; ddx_destroys++; return 0; }
@@ -463,6 +478,8 @@ static void run_worker(void)
 
 /* ---- the VA windows (round 8: every reservation counted, the WC alias) ---- */
 static unsigned reserves, revokes, mapped, aliases;
+static unsigned framebuffer_drains;
+void framebuffer_write_drain(void) { framebuffer_drains++; }
 static uint64_t reserved_bytes;
 static bool wc_extend = true;
 void *vmm_reserve_mmio(uint32_t capacity)
@@ -546,7 +563,10 @@ static void board(void)
            pci_bar_bytes(&function, 2) == (16u << 20) && pci_bar_bytes(&function, 3) == 0);
     assert(cfg[4] == BAR0 && cfg[5] == (BAR1 | 8u) && cfg[6] == BAR2 && (cfg[1] & 0xffffu) == 7u);
     engine = (struct nv2d){.active = true, .cpu_safe = true, .device = 0x0040, .architecture = 0x40};
-    engine.io = (struct nv2d_io){.read = engine_read, .valid = engine_valid};
+    engine.io = (struct nv2d_io){.read = engine_read,.write=engine_write,.read8=engine_read8,
+        .now=engine_clock,.delay=engine_delay,.valid = engine_valid};
+    memset(display_start,0,sizeof(display_start));engine_us=engine_vblank_reads=0;
+    engine_vblank_stuck=engine_clock_frozen=false;ddx_storage_rows=768;
     static uint8_t scanout[4096 * 768];
     engine.fb = (struct fb_device){.generation = 7, .width = 1024, .height = 768, .bpp = 32, .pitch = 4096,
                                    .red_size=8,.red_pos=16,.green_size=8,.green_pos=8,.blue_size=8,
@@ -962,6 +982,10 @@ static void heap_layout(void)
          256u * 1024 * 1024 - (((0x4a40u * 8 + 16384u) * 32u + (1u << 20) + 4095u) & ~4095u)},
     };
     board();
+    /* This isolated layout fixture starts at port_up's post-stop boundary.
+     * Real detection/OPEN/DDX callers below must reach this state through
+     * nv2d_nv61_lend before their first heap claim. */
+    engine.active=false;engine.lent=true;
     for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         board_boot0 = cases[i].boot0; board_vram = cases[i].vram; board_units = cases[i].units;
         view_window = cases[i].window; view_device = cases[i].device;
@@ -979,6 +1003,7 @@ static void heap_layout(void)
     assert(!nv2d_mesa_view(&nv.view) && layout() == -ENOSPC && !nv.heap && !heap_live);
     board_boot0 = 0x040000a1u; board_vram = VRAM; board_units = 0x3f00u; view_window = VRAM; view_device = 0x0040;
     memset(&nv.view, 0, sizeof(nv.view));
+    engine.lent=false;engine.active=true;
     printf("PASS nouveau61 heap layout: ends at nouveau's ram_user (NV40 6.5 MiB, NV34 512 KiB, G70 instance "
            "memory) or at the 2D window's tail of a 512 MiB board behind a 256 MiB BAR1\n");
 }
@@ -1008,6 +1033,24 @@ static void production_ddx(void)
     engine.quarantined=false;
     assert(!ops->fill_rect(NULL,&rect,0x12345678) && !ops->copy_rect(NULL,&rect,20,20));
     uint32_t pixel;memcpy(&pixel,ddx_pixels+20*4096+20*4,4);assert(pixel==0x12345678);
+    uint32_t first=0,last=ops->offscreen(NULL,&first);assert(first==768 && last==3072);
+    struct fb_rect back={3,769,8,7},over={0,3071,2,2};
+    assert(!ops->fill_rect(NULL,&back,0x765432));memcpy(&pixel,ddx_pixels+769*4096+3*4,4);assert(pixel==0x765432);
+    assert(!ops->copy_rect(NULL,&back,3,30));memcpy(&pixel,ddx_pixels+30*4096+3*4,4);assert(pixel==0x765432);
+    assert(ops->fill_rect(NULL,&over,0)==-EOPNOTSUPP && !nv.lost);
+    uint32_t upload[8*7];for(unsigned i=0;i<8*7;i++)upload[i]=0x123456;
+    unsigned upload_drains=framebuffer_drains;
+    assert(!ops->write_rect(NULL,&back,&back,upload,8*4) && framebuffer_drains==upload_drains+1);
+    memcpy(&pixel,ddx_pixels+769*4096+3*4,4);assert(pixel==0x123456);
+    assert(ops->write_rect(NULL,&over,&over,upload,8*4)==-EOPNOTSUPP && framebuffer_drains==upload_drains+1);
+    assert(ops->flip(NULL,767,false)==-EINVAL && ops->flip(NULL,2305,false)==-EINVAL);
+    unsigned mode_sets=ddx_enters;assert(!ops->flip(NULL,768,true));
+    assert(display_start[0]==nv.heap_first+768*4096 && ddx_enters==mode_sets);
+    ops->panic_home(NULL);assert(display_start[0]==nv.heap_first && !nv.scanout_row);
+    engine_vblank_stuck=engine_clock_frozen=true;assert(ops->wait_vblank(NULL)==-ETIMEDOUT);
+    engine_vblank_stuck=engine_clock_frozen=false;
+    assert(!ops->resident_release(NULL) && !nv.resident_enabled);
+    assert(ops->fill_rect(NULL,&back,0)==-EOPNOTSUPP && !nv.lost);
     if(getenv("NV61_DDX_FAULT") && *getenv("NV61_DDX_FAULT")) {
         ddx_error=-ETIMEDOUT;
         assert(ops->fill_rect(NULL,&rect,0)<0 && nv.lost && !ops->cpu_ready(NULL));

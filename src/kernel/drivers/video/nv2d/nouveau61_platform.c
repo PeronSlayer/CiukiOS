@@ -71,6 +71,7 @@
  * (D1/D2: one owner of PFIFO/PGRAPH per board). Records:
  * "[3d] nouveau61 bind ...", "[3d] nouveau61 attempt ...". */
 #include <ciuki/kernel.h>
+#include <ciuki/mtrr.h>
 #include <ciuki/cpu.h>
 #include <ciuki/mm.h>
 #include <ciuki/kpages.h>
@@ -187,6 +188,8 @@ static struct {
     struct nouveau_ddx_drm drm;
     struct xddx_services services;
     struct fb_device front;
+    uint32_t resident_rows,scanout_offset,scanout_row,scanout_heads;
+    bool resident_enabled;
     struct linuxdrm_bo_view present_view;
     void *present_pin;                 /* retained with the view on release failure */
 } nv;
@@ -693,11 +696,13 @@ static int port_up(struct nv61_config *cfg, bool *lent, int *created)
     if (nv.port) return -EBUSY;
     int e = nv.pci && !nv.lost ? nv2d_mesa_view(&nv.view) : -ENODEV;
     if (!e && nv2d_3d_port(nv.view.engine->io.read(nv.view.engine->io.ctx, 0)) != NV2D_3D_NV61) e = -ENODEV;
-    if (!e) e = layout();
     if (!e) {
+        /* Stop retires the 2D resident lease before the 3D heap planner
+         * inspects free VRAM. Failure cleanup restarts the lent 2D owner. */
         e = nv2d_nv61_lend(owner_stop, NULL);
         *lent = !e;
     }
+    if (!e) e = layout();
     if (!e) {
         bar_sizes();
         e = config_of(cfg);
@@ -842,11 +847,104 @@ static int ddx_sync(void *ctx)
 }
 static bool ddx_cpu(void *ctx) { (void)ctx; return nv.published && nv.ddx_idle && owner_valid(); }
 static unsigned ddx_caps(void *ctx) { (void)ctx; return nv.published && owner_valid() ? 1u : 0; }
+/* One GEM scanout BO holds the primary and its resident rows. The kernel
+ * GEM allocator owns/excludes the whole BO inside the existing heap claim;
+ * neither the legacy 2D heap nor a second MMIO claim may alias that storage. */
+static bool ddx_band(int32_t y,int32_t h)
+{
+    return y>=0 && h>=0 && ((uint64_t)(uint32_t)y+(uint32_t)h<=nv.front.height ||
+        (nv.resident_enabled && (uint32_t)y>=nv.front.height &&
+         (uint64_t)(uint32_t)y+(uint32_t)h<=nv.resident_rows));
+}
+static bool ddx_rect(const struct fb_rect *r)
+{
+    return r && r->x>=0 && r->width>=0 &&
+        (uint64_t)(uint32_t)r->x+(uint32_t)r->width<=nv.front.width && ddx_band(r->y,r->height);
+}
+static uint32_t ddx_resident_rows(void *ctx,uint32_t *first)
+{
+    (void)ctx;if(first)*first=0;
+    if(!ddx_cpu(NULL) || nv.resident_rows<=nv.front.height)return 0;
+    if(!nv.resident_enabled) {
+        if(nouveau_ddx_resident_rows(nv.ddx,nv.resident_rows))return 0;
+        nv.resident_enabled=true;
+    }
+    if(first)*first=nv.front.height;return nv.resident_rows;
+}
+static int ddx_vblank(void *ctx)
+{
+    (void)ctx;struct nv2d *g=nv.view.engine;
+    if(!owner_valid() || !g || !nv.scanout_heads || !g->io.read8 || !g->io.now || !g->io.delay)return -EOPNOTSUPP;
+    uint32_t head=(nv.scanout_heads&1u)?0:0x2000u;
+    uint64_t start=g->io.now(g->io.ctx);bool left=false;
+    for(unsigned n=0;n<65536;n++) {
+        uint8_t v=g->io.read8(g->io.ctx,NV2D_PCIO+head+0x3da);
+        if(v==255)return -EIO;
+        if(!(v&8u))left=true;else if(left)return 0;
+        if(g->io.now(g->io.ctx)-start>=20000u)break;
+        g->io.delay(g->io.ctx,1);
+    }
+    return -ETIMEDOUT;
+}
+static void ddx_panic_home(void *ctx)
+{
+    (void)ctx;struct nv2d *g=nv.view.engine;
+    if(!g || !g->io.write || !nv.published)return;
+    /* Linux dispnv04 hw.h nv_set_crtc_base: register-only display start.
+     * Row 0 is this GEM BO's offset, not the original firmware VRAM base. */
+    for(unsigned head=0;head<2;head++)if(nv.scanout_heads&(1u<<head))
+        g->io.write(g->io.ctx,0x600800u+head*0x2000u,nv.scanout_offset);
+    nv.scanout_row=0;
+}
+static int ddx_flip(void *ctx,uint32_t row,bool wait)
+{
+    (void)ctx;struct nv2d *g=nv.view.engine;
+    if(!ddx_cpu(NULL) || !g || !nv.scanout_heads || !g->io.write || !g->io.read)return -EOPNOTSUPP;
+    if(row && (!nv.resident_enabled || row<nv.front.height || (uint64_t)row+nv.front.height>nv.resident_rows))return -EINVAL;
+    uint64_t offset=(uint64_t)nv.scanout_offset+(uint64_t)row*nv.front.pitch;
+    if((offset&7u) || offset>UINT32_MAX)return -EINVAL;
+    int e=ddx_sync(NULL);if(e)return e;
+    for(unsigned head=0;head<2;head++)if(nv.scanout_heads&(1u<<head)) {
+        g->io.write(g->io.ctx,0x600800u+head*0x2000u,(uint32_t)offset);
+        if(g->io.read(g->io.ctx,0x600800u+head*0x2000u)!=(uint32_t)offset)return -EIO;
+    }
+    nv.scanout_row=row;return wait?ddx_vblank(NULL):0;
+}
+static int ddx_resident_release(void *ctx)
+{
+    (void)ctx;if(!nv.ddx)return 0;
+    int e=ddx_sync(NULL);if(e)return e;
+    if(nv.resident_enabled){e=ddx_flip(NULL,0,true);if(e)return e;}
+    e=nouveau_ddx_resident_rows(nv.ddx,0);
+    if(!e)nv.resident_enabled=false;return e;
+}
+static int ddx_write_rows(void *ctx,const struct fb_rect *dst,const struct fb_rect *clip,const void *rows,uint32_t stride)
+{
+    (void)ctx;
+    if(!ddx_cpu(NULL) || !dst || !clip || !rows || dst->width<=0 || dst->height<=0 ||
+        !ddx_rect(clip) || clip->x<dst->x || clip->y<dst->y ||
+        (int64_t)clip->x+clip->width>(int64_t)dst->x+dst->width ||
+        (int64_t)clip->y+clip->height>(int64_t)dst->y+dst->height ||
+        (uint64_t)(uint32_t)dst->width*(nv.front.bpp/8u)>stride)return -EOPNOTSUPP;
+    uint64_t extent=(uint64_t)((uint32_t)dst->height-1)*stride+(uint64_t)(uint32_t)dst->width*(nv.front.bpp/8u);
+    if(extent>UINTPTR_MAX || (uintptr_t)rows>UINTPTR_MAX-(uintptr_t)extent)return -EINVAL;
+    uintptr_t source=(uintptr_t)rows,base=(uintptr_t)nv.front.mapped;
+    uint64_t video_bytes=(uint64_t)nv.front.pitch*nv.resident_rows;
+    if(video_bytes>UINTPTR_MAX-base || (source<base+(uintptr_t)video_bytes && source+(uintptr_t)extent>base))return -EOPNOTSUPP;
+    int e=ddx_sync(NULL);if(e)return e;
+    size_t bytes=(size_t)(uint32_t)clip->width*(nv.front.bpp/8u);
+    for(int32_t y=0;y<clip->height;y++) {
+        uint8_t *out=nv.front.mapped+(size_t)(uint32_t)(clip->y+y)*nv.front.pitch+(uint32_t)clip->x*(nv.front.bpp/8u);
+        const uint8_t *in=(const uint8_t *)rows+(size_t)(clip->y-dst->y+y)*stride+(uint32_t)(clip->x-dst->x)*(nv.front.bpp/8u);
+        memcpy(out,in,bytes);
+    }
+    framebuffer_write_drain();return 0;
+}
 static int ddx_fill(void *ctx, const struct fb_rect *r, uint32_t pixel)
 {
     (void)ctx;
     if (!ddx_cpu(NULL)) return -EIO;
-    if (!r) return -EINVAL;
+    if (!ddx_rect(r)) return -EOPNOTSUPP;
     nv.ddx_idle=false; /* panic/console readers must see the in-flight writer */
     int e=ddx_result(nouveau_ddx_fill(nv.ddx,r->x,r->y,r->width,r->height,pixel));
     nv.ddx_idle=!e || e==-EOPNOTSUPP || e==-EINVAL;
@@ -857,7 +955,8 @@ static int ddx_copy(void *ctx, const struct fb_rect *r, int32_t x, int32_t y)
 {
     (void)ctx;
     if (!ddx_cpu(NULL)) return -EIO;
-    if (!r) return -EINVAL;
+    if (!ddx_rect(r)) return -EOPNOTSUPP;
+    struct fb_rect dst={x,y,r->width,r->height};if(!ddx_rect(&dst))return -EOPNOTSUPP;
     nv.ddx_idle=false;
     int e=ddx_result(nouveau_ddx_copy(nv.ddx,r->x,r->y,x,y,r->width,r->height));
     nv.ddx_idle=!e || e==-EOPNOTSUPP || e==-EINVAL;
@@ -866,7 +965,8 @@ static int ddx_copy(void *ctx, const struct fb_rect *r, int32_t x, int32_t y)
 }
 static const struct accel_ops ddx_accel = {
     .sync=ddx_sync, .copy_rect=ddx_copy, .fill_rect=ddx_fill, .stop=owner_stop,
-    .cpu_ready=ddx_cpu, .capabilities=ddx_caps
+    .cpu_ready=ddx_cpu, .capabilities=ddx_caps,.offscreen=ddx_resident_rows,
+    .resident_release=ddx_resident_release,.flip=ddx_flip,.wait_vblank=ddx_vblank,.panic_home=ddx_panic_home,.write_rect=ddx_write_rows
 };
 static const struct accel_ops *ddx_fallback(void)
 { return nv.display && (nv.ddx || nv.lost) ? &ddx_accel : NULL; }
@@ -897,15 +997,30 @@ const struct accel_ops *nv2d_nv61_start(const struct fb_device *fb)
         struct xddx_layout l={.bpp=fb->bpp,.depth=fb->red_size+fb->green_size+fb->blue_size,.pitch_pixels=fb->width};
         struct xddx_mode m={.width=fb->width,.height=fb->height,.refresh=60};
         e=nouveau_ddx_start(&nv.drm.pci,&nv.services,&l,&m,&nv.ddx,&front);
+        if(!e) {
+            uint32_t rows=fb->height<=1024?fb->height*4u:4096u;
+            if(rows>4096)rows=4096;
+            /* An allocation refusal preserves the original valid scanout;
+             * try the application's flip pair, then keep primary-only. */
+            int extra=nouveau_ddx_reserve_rows(nv.ddx,rows,&front);
+            if(extra==-ENOMEM && fb->height*2u<rows)extra=nouveau_ddx_reserve_rows(nv.ddx,fb->height*2u,&front);
+            if(extra && extra!=-ENOMEM && extra!=-EOPNOTSUPP)e=extra;
+            if(extra && !e)e=nouveau_ddx_surface(nv.ddx,&front);
+        }
     }
-    if (!e && (nv.lost || front.width!=fb->width || front.height!=fb->height || front.bpp!=fb->bpp ||
+    if (!e && (nv.lost || front.width!=fb->width || front.height<fb->height || front.bpp!=fb->bpp ||
         front.depth!=(uint32_t)(fb->red_size+fb->green_size+fb->blue_size) ||
         front.offset<nv.heap_first || front.offset+front.bytes<front.offset ||
         front.offset+front.bytes>(uint64_t)nv.heap_first+nv.heap_bytes ||
         (uint64_t)nv.bar1_bus+front.offset+front.bytes>UINT32_MAX)) e=-EIO;
     if (!e) {
         nv.front=*fb; nv.front.phys=nv.bar1_bus+(uint32_t)front.offset;
-        nv.front.mapped=front.pixels; nv.front.pitch=front.pitch; nv.front.size=front.pitch*front.height;
+        nv.front.mapped=front.pixels; nv.front.pitch=front.pitch; nv.front.size=front.pitch*fb->height;
+        nv.resident_rows=front.height;nv.resident_enabled=front.height>fb->height;
+        nv.scanout_offset=(uint32_t)front.offset;nv.scanout_row=0;nv.scanout_heads=0;
+        struct nv2d *g=nv.view.engine;
+        if(g && g->io.read)for(unsigned head=0;head<2;head++)
+            if(g->io.read(g->io.ctx,0x600800u+head*0x2000u)==nv.scanout_offset)nv.scanout_heads|=1u<<head;
         for (unsigned y=0;y<fb->height;y++)
             memcpy(nv.front.mapped+(size_t)y*nv.front.pitch,fb->mapped+(size_t)y*fb->pitch,fb->width*(fb->bpp/8));
         e=fbdev_accel_scanout(fb->generation,&nv.front);
@@ -929,7 +1044,7 @@ const struct accel_ops *nv2d_nv61_start(const struct fb_device *fb)
 static int ddx_withdraw(void)
 {
     if (!nv.ddx) return nv.lost ? -EIO : 0;
-    int e=ddx_sync(NULL);
+    int e=ddx_resident_release(NULL);
     if (e) return e;
     if (nv.published) {
         const struct fb_device *old=&nv.view.fb;
@@ -941,7 +1056,7 @@ static int ddx_withdraw(void)
     }
     e=nouveau_ddx_destroy(nv.ddx);
     if (e) return ddx_result(e);
-    nv.ddx=NULL;
+    nv.ddx=NULL;nv.resident_rows=nv.scanout_offset=nv.scanout_row=nv.scanout_heads=0;nv.resident_enabled=false;
     return 0;
 }
 

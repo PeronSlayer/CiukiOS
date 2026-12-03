@@ -209,10 +209,41 @@ static void dm9_and_modes(void)
     CHECK(!neo_chip(1) && !neo_chip(0x83) && neo_chip(5) && neo_chip(0x25) && neo_chip(6) && neo_chip(0x16));
     CHECK(neo_vram(5)==2560*1024 && neo_vram(0x16)==6144*1024 && !neo_vram(1));
 }
+static void resident_goldens(void)
+{
+    model_setup(16,32,false);
+    fake.fb.size=fake.fb.pitch*96;
+    struct fb_device ref=fake.fb;ref.height=96;ref.mapped=golden;
+    memcpy(golden,fake.pixels,ref.size);
+    test_engine.resident_first=48;test_engine.resident_end=96;
+    struct fb_rect fill={2,56,8,7};
+    swdib_fill(&ref,&fill,0x3456);
+    CHECK(!test_engine.ops.fill_rect(&test_engine,&fill,0x3456));check_pixels();
+    swdib_copy(&ref,&fill,3,58);
+    CHECK(!test_engine.ops.copy_rect(&test_engine,&fill,3,58));check_pixels();
+    struct fb_rect source={3,58,8,7};swdib_copy(&ref,&source,2,4);
+    CHECK(!test_engine.ops.copy_rect(&test_engine,&source,2,4));check_pixels();
+    fake.writes=0;struct fb_rect gap={0,40,4,4};
+    CHECK(test_engine.ops.fill_rect(&test_engine,&gap,0)==-EOPNOTSUPP && !fake.writes);
+    fake.gfx[0x09]=0xa1;fake.gfx[0x0e]=0xd0;
+    unsigned launches=fake.launches;
+    CHECK(!test_engine.ops.flip(&test_engine,48,true));
+    uint32_t base=48*fake.fb.pitch/4;
+    CHECK(fake.crt[0x0c]==(uint8_t)(base>>8) && fake.crt[0x0d]==(uint8_t)base);
+    CHECK(fake.gfx[0x0e]==(0xd0|((base>>16)&15)) && fake.gfx[0x09]==0xa1);
+    CHECK(fake.launches==launches && fake.retraces==2);
+    CHECK(test_engine.ops.flip(&test_engine,49,false)==-EINVAL);
+    test_engine.ops.panic_home(&test_engine);
+    CHECK(!fake.crt[0x0c] && !fake.crt[0x0d] && fake.gfx[0x0e]==0xd0 && fake.launches==launches);
+    fake.retrace_stuck=true;fake.step=1000;
+    CHECK(test_engine.ops.wait_vblank(&test_engine)==-ETIMEDOUT);
+    neo_quarantine(&test_engine,"test");CHECK(!test_engine.resident_end);
+    CHECK(test_engine.ops.fill_rect(&test_engine,&fill,0)==-EOPNOTSUPP);
+}
 int main(void)
 {
     goldens(16); goldens(24); write_goldens(16); write_goldens(24);
-    optional_goldens(16); optional_goldens(24);
+    optional_goldens(16); optional_goldens(24); resident_goldens();
     cursors(16); cursors(24); faults(); dm9_and_modes();
     puts("NeoMagic engine: register traces, pixel goldens, DM9, cursor, refusal and quarantine passed");
     return 0;

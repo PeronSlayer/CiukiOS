@@ -47,6 +47,17 @@ static void pixels(unsigned depth)
         int sx=k&1?1:5,dx=k&1?5:1,sy=k&2?2:6,dy=k&2?6:2;
         CHECK(!riva_port_copy(port,sx,sy,dx,dy,12,8));
     }
+    CHECK(!riva_port_resident_rows(port,1024));chip.height=1024;
+    CHECK(!riva_port_fill(port,4,513,9,7,fg));CHECK(model_pixel(&chip,4,513)==fg);
+    CHECK(!riva_port_copy(port,4,513,4,30,9,7));CHECK(model_pixel(&chip,4,30)==fg);
+    CHECK(riva_port_fill(port,0,1023,2,2,0)==-22);
+    CHECK(!riva_port_adjust_frame(port,512));
+    uint32_t address=(uint32_t)chip.cr[0x0d]|(uint32_t)chip.cr[0x0c]<<8|
+        (uint32_t)(chip.cr[0x19]&31u)<<16|(uint32_t)(chip.cr[0x2d]&0x60u)<<16;
+    CHECK(address==512u*chip.pitch/4u);
+    CHECK(!riva_port_adjust_frame(port,0));CHECK(!chip.cr[0x0c] && !chip.cr[0x0d]);
+    CHECK(!riva_port_resident_rows(port,0));chip.height=480;
+    CHECK(riva_port_fill(port,0,513,2,2,0)==-22);
     uint8_t pat[8]={0x81,0x42,0x24,0x18,0xc3,0xa5,0x5a,0xff};
     uint32_t a=depth==24?0x112233:depth==15?0x1234:0x34,b=depth==24?0xaabbcc:depth==15?0x4567:0x67;
     CHECK(!riva_port_pattern(port,32,24,16,16,pat,a,b));

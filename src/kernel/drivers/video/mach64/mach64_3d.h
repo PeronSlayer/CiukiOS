@@ -68,6 +68,8 @@ struct mach64_3d_device {
     struct m64_write writes[MACH64_3D_BATCH_WRITES + MACH64_3D_STATE_WRITES];
     struct render3d_service *consumer;
     void (*lost_notify)(void *);
+    int (*reserve)(void *);
+    void (*unreserve)(void *);
     /* fx-3dquar (render3d_contained): MACH64_3D_DIRTY_STATE once a job wrote
      * an engine register (render3d_writes moved) until restore_state
      * verified the saved set after an idle proof. refused: a contained

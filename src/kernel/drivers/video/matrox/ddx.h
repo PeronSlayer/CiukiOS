@@ -10,3 +10,5 @@ int matrox_ddx_stop(struct matrox_engine *);
 extern const struct display_mode_provider matrox_ddx_modes;
 bool matrox_ddx_allowed(void);
 #endif
+
+int matrox_ddx_resident_rows(struct matrox_engine *,uint32_t first,uint32_t end);

@@ -240,9 +240,35 @@ static void handback_failures(void)
     assert(!sis_port_leave(p)); assert(sis_port_lend(p,true)==-22);
     finish(p);
 }
+static void resident_test(uint16_t device)
+{
+    chip_init(&chip,device);struct xddx_services services=chip_services(&chip);
+    struct xddx_pci pci=identity(device);struct xddx *p=NULL;
+    struct xddx_layout l={16,16,800};struct xddx_mode m={800,600,0};
+    assert(!sis_port_open(&pci,&services,NULL,0,&p));assert(!sis_port_enter(p,&l,&m));
+    assert(!sis_port_resident_rows(p,1536));
+    assert(!sis_port_fill(p,4,700,12,8,0x3456));assert(!sis_port_sync(p));
+    for(unsigned y=700;y<708;y++)for(unsigned x=4;x<16;x++) {
+        uint16_t pixel;memcpy(&pixel,chip.vram+y*1600+x*2,2);assert(pixel==0x3456);
+    }
+    assert(!sis_port_copy(p,4,700,5,702,12,8));assert(!sis_port_sync(p));
+    for(unsigned y=702;y<710;y++)for(unsigned x=5;x<17;x++) {
+        uint16_t pixel;memcpy(&pixel,chip.vram+y*1600+x*2,2);assert(pixel==0x3456);
+    }
+    assert(!sis_port_adjust_frame(p,640));uint32_t base=640*1600/4;
+    assert(chip.indexed[0x54/2][0x0d]==(uint8_t)base && chip.indexed[0x54/2][0x0c]==(uint8_t)(base>>8));
+    assert(chip.indexed[0x44/2][0x0d]==(uint8_t)(base>>16));
+    sis_port_scanout_home(p);
+    assert(!chip.indexed[0x54/2][0x0d] && !chip.indexed[0x54/2][0x0c] && !chip.indexed[0x44/2][0x0d]);
+    assert(!sis_port_adjust_frame(p,0));assert(!sis_port_resident_rows(p,0));
+    unsigned writes=chip.writes;assert(sis_port_fill(p,0,700,1,1,0)<0 && writes==chip.writes);
+    assert(!sis_port_leave(p));finish(p);
+    fprintf(stderr,"SiS resident %04x: offscreen pixels, overlap, upstream start and revocation PASS\n",device);
+}
 int main(void)
 {
     setbuf(stdout,NULL);
+    resident_test(0x300);resident_test(0x325);
     failures();
     handback_failures();
     panel_test(0x300); panel_test(0x325);

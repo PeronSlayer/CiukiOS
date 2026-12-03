@@ -32,4 +32,9 @@ int cirrus_port_cursor_move(struct xddx *, int, int);
 int cirrus_port_cursor_show(struct xddx *, bool);
 int cirrus_port_dpms(struct xddx *, int);
 int cirrus_port_palette(struct xddx *, unsigned, unsigned, const uint8_t *);
+/* Owner-admitted linear VRAM rows and upstream display-start programming. */
+int cirrus_port_resident_rows(struct xddx *, unsigned rows);
+int cirrus_port_adjust_frame(struct xddx *, unsigned row);
+int cirrus_port_wait_vblank(struct xddx *);
+void cirrus_port_home(struct xddx *); /* register-only, no wait, panic-safe */
 #endif

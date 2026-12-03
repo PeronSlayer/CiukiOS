@@ -30,6 +30,9 @@ uint64_t g_tsc_per_ms=1000;
 static uint8_t video[0x100000], reference[sizeof(video)], saved[sizeof(video)];
 static uint32_t mmio[PAGE_SIZE/4];
 static uint8_t xr_regs[256],fr_regs[256],xr_index,fr_index,dac_index,dac_values[6];
+static uint8_t cr_regs[256],cr_index;
+static unsigned retrace_reads;
+static bool retrace_stuck;
 static unsigned irq_depth, ports, delays, resets, drains, gos, drawing, marker_calls;
 static uint64_t now;
 static bool busy, dead, reset_works, frozen, ignore_hide, ignore_depth, corrupt_draw, lease_live, stall_go;
@@ -53,7 +56,10 @@ static uint32_t irq_save(void) { CHECK(!irq_depth); irq_depth++; return 0x200; }
 static void irq_restore(uint32_t flags) { CHECK(flags==0x200 && irq_depth==1); irq_depth--; }
 static uint8_t inb(uint16_t port)
 {
+    if(port==0x3da)return retrace_stuck?0:(uint8_t)((retrace_reads++&1u)?8:0);
     CHECK(irq_depth); ports++;
+    if(port==0x3d4)return cr_index;
+    if(port==0x3d5)return cr_regs[cr_index];
     if (port==0x3d6) return xr_index;
     if (port==0x3d0) return fr_index;
     if (port==0x3c8) return dac_index;
@@ -69,6 +75,8 @@ static uint8_t inb(uint16_t port)
 static void outb(uint16_t port,uint8_t value)
 {
     CHECK(irq_depth); ports++;
+    if(port==0x3d4){cr_index=value;return;}
+    if(port==0x3d5){cr_regs[cr_index]=value;return;}
     if (port==0x3d6) { xr_index=value; return; }
     if (port==0x3d0) { fr_index=value; return; }
     if (port==0x3c8) { dac_index=value; return; }
@@ -450,11 +458,35 @@ static void module_lifecycle(void)
     display_driver_unbind(); CHECK(!display_driver_bound());
     CHECK(display_driver_bind(&fb)==&chipshiqv_driver && kfam_enters==kfam_leaves);
 }
+static void resident_flip_test(void)
+{
+    setup(16);const struct accel_ops *a=activate();
+    engine.resident_first=128;engine.resident_end=256;
+    struct fb_device ref=ref_device();ref.height=256;ref.size=ref.pitch*ref.height;
+    struct fb_rect r={2,140,8,6};swdib_fill(&ref,&r,0x7bcd);
+    CHECK(!a->fill_rect(a->ctx,&r,0x7bcd));CHECK(!memcmp(video,reference,ref.size));
+    swdib_copy(&ref,&r,3,142);CHECK(!a->copy_rect(a->ctx,&r,3,142));
+    CHECK(!memcmp(video,reference,ref.size));
+    unsigned before=gos;struct fb_rect gap={0,80,2,2};
+    CHECK(a->fill_rect(a->ctx,&gap,0)==-EOPNOTSUPP && gos==before);
+    retrace_reads=0;retrace_stuck=false;
+    CHECK(a->flip(a->ctx,128,false)==-EOPNOTSUPP);
+    xr_regs[0x09]|=1u;
+    CHECK(!a->flip(a->ctx,128,true));uint32_t base=128*fb.pitch/4;
+    CHECK(cr_regs[0x0c]==(uint8_t)(base>>8) && cr_regs[0x0d]==(uint8_t)base);
+    CHECK(cr_regs[0x40]==(0x80|((base>>16)&15)) && retrace_reads==2 && gos==before);
+    CHECK(a->flip(a->ctx,127,false)==-EINVAL);
+    a->panic_home(a->ctx);CHECK(!cr_regs[0x0c] && !cr_regs[0x0d] && cr_regs[0x40]==0x80 && gos==before);
+    engine.resident_end=20000;
+    struct fb_rect too_tall={0,128,1,8192};
+    CHECK(a->fill_rect(a->ctx,&too_tall,0)==-EOPNOTSUPP && gos==before);
+    hiqv_engine_quarantine(&engine,"test");CHECK(!engine.resident_end);
+}
 int main(void)
 {
     memcpy(&module_copy,&ckm_module,sizeof(module_copy));
     kfam_load(&module_copy,metas,1,0,0);
-    drawing_tests(16); drawing_tests(24); cursor_tests(); refusal_tests();
+    drawing_tests(16); drawing_tests(24); cursor_tests(); refusal_tests(); resident_flip_test();
     faults_and_markers(); optional_and_identity(); module_lifecycle();
     puts("chipshiqv: register sequences, software goldens, ownership, markers, cursor, quarantine OK");
     return 0;

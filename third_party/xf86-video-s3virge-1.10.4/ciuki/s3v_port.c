@@ -10,6 +10,8 @@
 #include "s3v_port.h"
 
 #define EINVAL_ 22
+#define EIO_ 5
+#define EOPNOTSUPP_ 95
 
 extern DriverRec S3VIRGE;
 
@@ -81,7 +83,55 @@ int s3v_port_enter(struct xddx *p, const struct xddx_layout *l, const struct xdd
 int s3v_port_leave(struct xddx *p) { return xddx_leave(p); }
 int s3v_port_close(struct xddx *p) { return xddx_close(p); }
 int s3v_port_sync(struct xddx *p) { return xddx_sync(p); }
-int s3v_port_fill(struct xddx *p, int x, int y, int w, int h, uint32_t pixel) { return xddx_fill(p, x, y, w, h, pixel); }
+/* Once a seed changed VRAM a later refusal is a failed submitted operation,
+ * never permission to replay the rectangle through a software fallback. */
+static int seeded_error(struct xddx *p,int e)
+{
+    if(e == -EINVAL_ || e == -EOPNOTSUPP_) {
+        if(!p->fault)p->fault="seeded_fill_refused";
+        return -EIO_;
+    }
+    return e;
+}
+int s3v_port_fill(struct xddx *p, int x, int y, int w, int h, uint32_t pixel)
+{
+    int e=xddx_fill(p,x,y,w,h,pixel);
+    if(e != -EOPNOTSUPP_)return e;
+    struct xddx_screen *s=p ? p->current : NULL;
+    if(!s || !s->scrn || !s->scrn->driverPrivate || !s->xaa ||
+       !S3_TRIO_3D_SERIES(S3VPTR(s->scrn)->Chipset) ||
+       !s->xaa->SetupForImageWrite || !s->xaa->SubsequentImageWriteRect ||
+       !s->xaa->SetupForScreenToScreenCopy || !s->xaa->SubsequentScreenToScreenCopy ||
+       (s->xaa->ImageWriteFlags & GXCOPY_ONLY) ||
+       (s->layout.bpp != 8 && s->layout.bpp != 16 && s->layout.bpp != 24))return e;
+    /* S3VAccelInit deliberately withholds Trio3D solid fills and declares
+     * ImageWrite NO_GXCOPY and ROP_NEEDS_SOURCE. GXand with zero then
+     * GXxor with the color establish one native pixel while both consuming
+     * a source; no CPU framebuffer mapping is needed. Each
+     * image is one dword-padded native pixel, independent of rectangle area.
+     * xddx_fill already validated the complete positive, admitted rectangle. */
+    uint32_t zero=0,native=pixel & (s->layout.bpp == 8 ? 0xffu : s->layout.bpp == 16 ? 0xffffu : 0xffffffu);
+    e=xddx_image(p,x,y,1,1,&zero,sizeof(zero),GXand);
+    if(e)return e;
+    e=xddx_image(p,x,y,1,1,&native,sizeof(native),GXxor);
+    if(e)return seeded_error(p,e);
+    /* Grow a completed prefix with disjoint source/destination rectangles;
+     * the synchronized upstream copy completes before the next prefix use.
+     * Each addition stays <= the validated width/height, avoiding overflow. */
+    for(int done=1;done<w;) {
+        int n=done < w-done ? done : w-done;
+        e=xddx_copy(p,x,y,x+done,y,n,1);
+        if(e)return seeded_error(p,e);
+        done+=n;
+    }
+    for(int done=1;done<h;) {
+        int n=done < h-done ? done : h-done;
+        e=xddx_copy(p,x,y,x,y+done,w,n);
+        if(e)return seeded_error(p,e);
+        done+=n;
+    }
+    return 0;
+}
 int s3v_port_copy(struct xddx *p, int sx, int sy, int dx, int dy, int w, int h) { return xddx_copy(p, sx, sy, dx, dy, w, h); }
 int s3v_port_pattern(struct xddx *p, int x, int y, int w, int h, const uint8_t pattern[8], uint32_t fg, uint32_t bg) { return xddx_pattern(p, x, y, w, h, pattern, fg, bg); }
 int s3v_port_expand(struct xddx *p, int x, int y, int w, int h, const uint8_t *bits, unsigned stride, uint32_t fg, uint32_t bg) { return xddx_expand(p, x, y, w, h, bits, stride, fg, bg); }
@@ -124,4 +174,28 @@ void s3v_port_info(const struct xddx *p, struct s3v_info *out)
     out->image_write = s->xaa && s->xaa->SetupForImageWrite && s->xaa->SubsequentImageWriteRect;
     out->hw_cursor = s->cursor != NULL;
     out->scissor_bottom = (unsigned)ps3v->ScissB;
+}
+
+int s3v_port_resident_rows(struct xddx *p, unsigned rows)
+{ return xddx_resident_rows(p, rows); }
+int s3v_port_adjust_frame(struct xddx *p, unsigned row)
+{ return xddx_adjust_frame(p, row); }
+int s3v_port_wait_vblank(struct xddx *p)
+{ return xddx_wait_vblank(p); }
+/* Address bits from the upstream AdjustFrame above. The fatal path cannot
+ * call that entry point: it may poll retrace or move a cursor. Direct owner
+ * services bypass the ordinary DDX fault latch and preserve unrelated bits. */
+void s3v_port_home(struct xddx *p)
+{
+    if (!p || !p->current || !p->sv) return;
+    const struct xddx_services *sv = p->sv;
+    uint16_t cr = (sv->port_in(sv->ctx, 0x3cc) & 1) ? 0x3d4 : 0x3b4;
+    uint8_t previous = sv->port_in(sv->ctx, cr);
+    sv->port_out(sv->ctx, cr, 0x0c); sv->port_out(sv->ctx, cr + 1, 0);
+    sv->port_out(sv->ctx, cr, 0x0d); sv->port_out(sv->ctx, cr + 1, 0);
+    sv->port_out(sv->ctx, cr, 0x69); sv->port_out(sv->ctx, cr + 1, 0);
+    S3VPtr r = S3VPTR(p->current->scrn);
+    if (r && r->STREAMSRunning && !S3_ViRGE_GX2_SERIES(r->Chipset) && !S3_ViRGE_MX_SERIES(r->Chipset))
+        sv->reg_write(sv->ctx, PSTREAM_FBADDR0_REG, 32, 0);
+    sv->port_out(sv->ctx, cr, previous);
 }

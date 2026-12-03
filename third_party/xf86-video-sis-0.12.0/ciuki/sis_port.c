@@ -6,6 +6,7 @@
 #undef free
 #include "xddx.h"
 #include "sis.h"
+#include "sis_regs.h"
 #include "sis_port.h"
 extern DriverRec SIS;
 extern void SISWaitRetraceCRT1(ScrnInfoPtr);
@@ -65,6 +66,48 @@ void sis_port_fault_clear(struct xddx *p) { xddx_fault_clear(p); }
 int sis_port_enter(struct xddx *p, const struct xddx_layout *l, const struct xddx_mode *m) { return lent ? -16 : xddx_enter(p, l, m); }
 int sis_port_leave(struct xddx *p) { return lent ? -16 : xddx_leave(p); }
 int sis_port_close(struct xddx *p) { return lent ? -16 : xddx_close(p); }
+int sis_port_resident_rows(struct xddx *p,unsigned rows) { return lent && rows ? -16 : xddx_resident_rows(p,rows); }
+int sis_port_adjust_frame(struct xddx *p,unsigned row)
+{
+    if(lent)return -16;
+    if(!p || !p->current || !p->current->scrn)return -19;
+    SISPtr t=SISPTR(p->current->scrn);
+    if(!t || t->UseVESA)return -95; /* firmware-only address programming */
+    return xddx_adjust_frame(p,row);
+}
+/* Register-only display reclaim. SISSetStartAddressCRT1/CRT2 and
+ * SiS_UnLockCRT2 provide the packing; bypass xddx scopes and their waits. */
+static uint8_t home_read(struct xddx *p,uint16_t port,uint8_t index)
+{
+    uint8_t old=p->sv->port_in(p->sv->ctx,port);
+    p->sv->port_out(p->sv->ctx,port,index);
+    uint8_t value=p->sv->port_in(p->sv->ctx,port+1);
+    p->sv->port_out(p->sv->ctx,port,old);return value;
+}
+static void home_write(struct xddx *p,uint16_t port,uint8_t index,uint8_t value)
+{
+    uint8_t old=p->sv->port_in(p->sv->ctx,port);
+    p->sv->port_out(p->sv->ctx,port,index);p->sv->port_out(p->sv->ctx,port+1,value);
+    p->sv->port_out(p->sv->ctx,port,old);
+}
+void sis_port_scanout_home(struct xddx *p)
+{
+    if(!p || !p->current || !p->current->scrn || !p->sv->port_in || !p->sv->port_out)return;
+    SISPtr t=SISPTR(p->current->scrn);if(!t || t->UseVESA)return;
+    uint16_t cr=(uint16_t)(t->RelIO+CROFFSET),sr=(uint16_t)(t->RelIO+SROFFSET);
+    uint8_t lock=home_read(p,cr,0x11);home_write(p,cr,0x11,lock&0x7f);
+    home_write(p,cr,0x0d,0);home_write(p,cr,0x0c,0);home_write(p,sr,0x0d,0);
+    if(t->VGAEngine==SIS_315_VGA)home_write(p,sr,0x37,home_read(p,sr,0x37)&0xfe);
+    home_write(p,cr,0x11,lock);
+    if(t->VBFlags & CRT2_ENABLE) {
+        uint16_t part=(uint16_t)(t->RelIO+PART1OFFSET);
+        uint8_t reg=t->VGAEngine==SIS_315_VGA?0x2f:0x24;
+        lock=home_read(p,part,reg);home_write(p,part,reg,lock|1);
+        home_write(p,part,0x06,0);home_write(p,part,0x05,0);home_write(p,part,0x04,0);
+        if(t->VGAEngine==SIS_315_VGA)home_write(p,part,0x02,home_read(p,part,0x02)&0x7f);
+        home_write(p,part,reg,lock);
+    }
+}
 int sis_port_sync(struct xddx *p) { return xddx_sync(p); }
 int sis_port_fill(struct xddx *p, int x, int y, int w, int h, uint32_t pixel) { return lent ? -16 : xddx_fill(p, x, y, w, h, pixel); }
 int sis_port_copy(struct xddx *p, int sx, int sy, int dx, int dy, int w, int h) { return lent ? -16 : xddx_copy(p, sx, sy, dx, dy, w, h); }

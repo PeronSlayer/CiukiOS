@@ -851,6 +851,10 @@ static void query_caps(void *owner,struct ciuki_r3d_caps *out)
         }
     }
 }
+static int reserve_context(void *owner)
+{ struct matrox3d_device *d=owner; return d && d->reserve ? d->reserve(d->memory.ctx) : 0; }
+static void unreserve_context(void *owner)
+{ struct matrox3d_device *d=owner; if (d && d->unreserve) d->unreserve(d->memory.ctx); }
 static uint32_t texture_pool_bytes(void *owner)
 {
     const struct matrox3d_device *d=owner;
@@ -868,6 +872,7 @@ const struct render3d_backend *matrox3d_backend(void)
     static const struct render3d_backend backend={.drm=&matrox_mesa_drm_driver,.features=R3D_ALL_FEATURES,.qualified=qualified,
         .layout=layout,.validate=validate,.enter=enter,.leave=leave,.execute=execute,
         .idle=idle,.quarantine=quarantine,.attach=matrox3d_owner_attach,.max_size=64,.detach=detach,
+        .reserve=reserve_context,.unreserve=unreserve_context,
         .texture_pool_bytes=texture_pool_bytes,.capabilities=&capabilities,.query_caps=query_caps,
         .resident_bytes=(sizeof(struct matrox3d_device)+4095u)&~4095u};
     return &backend;

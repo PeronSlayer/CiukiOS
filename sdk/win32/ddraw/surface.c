@@ -1372,6 +1372,10 @@ static DDRESULT API flip(DD *c, DD *target, DWORD flags) {
     /* A failed hardware flip leaves memory associations unchanged. */
     r=dd_resident_show(s->attached[offset-1]);
     if (r) return r;
+    /* The departing front may contain USER/GDI writes unknown to its RAM
+     * staging. Its new back-buffer owner must read that shared image on
+     * CPU access, even if the primary's last Lock had cleared stale. */
+    s->resident_stale=1;
   } else {
     r=dd_resident_read(s);
     if (r<0) return r;

@@ -139,3 +139,20 @@ int nouveau_ddx_start(const struct xddx_pci *pci, const struct xddx_services *se
     if (!e) e=nouveau_ddx_surface(*out,surface);
     return e;
 }
+
+int nouveau_ddx_reserve_rows(struct xddx *p,unsigned rows,struct nouveau_ddx_surface *out)
+{
+    if(!p || p!=xddx_current || !p->current || p->state!=XDDX_ACTIVE || !out)return -22;
+    struct xddx_screen *s=p->current;ScrnInfoPtr scrn=s->scrn;
+    xf86CrtcConfigPtr config=XF86_CRTC_CONFIG_PTR(scrn);
+    if(rows<p->mode.height || rows>4096 || !s->exa ||
+       !(s->exa->flags&EXA_HANDLES_PIXMAPS) || !config || !config->funcs || !config->funcs->resize)return -95;
+    int e=nouveau_ddx_sync(p);if(e)return e;
+    if(rows!=(unsigned)scrn->virtualY && !config->funcs->resize(scrn,scrn->virtualX,(int)rows))return p->fault?-5:-12;
+    e=nouveau_ddx_surface(p,out);if(e)return e;
+    if(out->height!=rows || (uint64_t)rows*out->pitch>out->bytes ||
+       s->screen.pixmap.drawable.height<rows)return -5;
+    return xddx_resident_rows(p,rows);
+}
+int nouveau_ddx_resident_rows(struct xddx *p,unsigned rows)
+{ return xddx_resident_rows(p,rows); }

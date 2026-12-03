@@ -865,7 +865,9 @@ BOOL W32API MaskBlt(HDC dst, int x, int y, int w, int height, HDC source,
       my < -GDI_LIMIT || my > GDI_LIMIT || d->s.map != MM_TEXT ||
       s->s.map != MM_TEXT)
     return 0;
-  struct w32_dib src = *gdi_target(s);
+  struct w32_dib *source_dib=gdi_target(s);
+  if (!source_dib) return 0;
+  struct w32_dib src = *source_dib;
   void *copy = gdi_alloc(src.size);
   if (!copy)
     return 0;

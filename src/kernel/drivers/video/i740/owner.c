@@ -6,6 +6,7 @@
 #include <ciuki/display.h>
 #include <ciuki/dos_video_modes.h>
 #include <ciuki/mm.h>
+#include <ciuki/mtrr.h>
 #include <ciuki/swdib.h>
 #include <ciuki/kpages.h>
 extern const struct display_driver i740_driver;
@@ -16,6 +17,7 @@ struct i740_owner {
     struct fb_device borrowed;
     uint16_t mode;
     unsigned strikes;
+    uint32_t resident_first,resident_end;
     bool prepared, provider, published, restore_failed;
 };
 static struct i740_owner *owner;
@@ -68,10 +70,71 @@ static int sync_engine(void *ctx)
     if(e)return fault(s,"idle_unproved",e);
     s->cpu_safe=true;return 0;
 }
+static uint32_t offscreen(void *ctx,uint32_t *first)
+{
+    struct video_native *s=ctx;if(first)*first=0;
+    if(!s->ready || s->quarantined || !i740_platform_live(&owner->ddx.platform))return 0;
+    unsigned begin=0,end=0;
+    if(i740_port_resident_band(owner->ddx.port,&begin,&end))return 0;
+    owner->resident_first=begin;owner->resident_end=end;
+    if(first)*first=begin;return end;
+}
+static bool resident_rect(const struct video_native *s,const struct fb_rect *r)
+{
+    return r && r->x>=0 && r->y>=0 && r->width>0 && r->height>0 &&
+        (uint64_t)(uint32_t)r->x+(uint32_t)r->width<=s->fb.width &&
+        ((uint64_t)(uint32_t)r->y+(uint32_t)r->height<=s->fb.height ||
+         (owner->resident_end && (uint32_t)r->y>=owner->resident_first &&
+          (uint64_t)(uint32_t)r->y+(uint32_t)r->height<=owner->resident_end));
+}
+static int wait_vblank(void *ctx)
+{struct video_native *s=ctx;return s->ready && !s->quarantined?i740_port_wait_vblank(owner->ddx.port):-EOPNOTSUPP;}
+static void panic_home(void *ctx)
+{(void)ctx;if(owner)i740_port_home(owner->ddx.port);}
+static int flip(void *ctx,uint32_t row,bool wait)
+{
+    struct video_native *s=ctx;
+    if(!s->ready || s->quarantined)return -EIO;
+    if(row && (!owner->resident_end || row<owner->resident_first ||
+        (uint64_t)row+s->fb.height>owner->resident_end || ((uint64_t)row*s->fb.pitch&7u)))return -EINVAL;
+    int e=i740_port_adjust_frame(owner->ddx.port,row);
+    return !e && wait?wait_vblank(ctx):e;
+}
+static int resident_release(void *ctx)
+{
+    if(!owner->resident_end)return 0;
+    int e=sync_engine(ctx);
+    if(!e)e=i740_port_adjust_frame(owner->ddx.port,0);
+    if(!e)e=wait_vblank(ctx);
+    if(!e)e=i740_port_resident_rows(owner->ddx.port,0);
+    if(!e)owner->resident_first=owner->resident_end=0;
+    return e;
+}
+static int write_rect(void *ctx,const struct fb_rect *dst,const struct fb_rect *clip,const void *rows,uint32_t stride)
+{
+    struct video_native *s=ctx;
+    if(!s->ready || s->quarantined)return -EIO;
+    if(!rows || !resident_rect(s,dst) || !resident_rect(s,clip) || clip->x<dst->x || clip->y<dst->y ||
+        (uint64_t)(uint32_t)clip->x+(uint32_t)clip->width>(uint32_t)dst->x+(uint32_t)dst->width ||
+        (uint64_t)(uint32_t)clip->y+(uint32_t)clip->height>(uint32_t)dst->y+(uint32_t)dst->height ||
+        stride<(uint64_t)(uint32_t)dst->width*(s->fb.bpp/8))return -EOPNOTSUPP;
+    int e=sync_engine(ctx);if(e)return e;
+    volatile uint8_t *frame=owner->ddx.platform.frame;
+    if(!frame)return -EIO;
+    for(int32_t y=0;y<clip->height;y++)
+        memcpy((void *)(frame+(size_t)(clip->y+y)*s->fb.pitch+(size_t)clip->x*(s->fb.bpp/8)),
+            (const uint8_t *)rows+(size_t)(clip->y-dst->y+y)*stride+(size_t)(clip->x-dst->x)*(s->fb.bpp/8),
+            (size_t)clip->width*(s->fb.bpp/8));
+    framebuffer_write_drain();return 0;
+}
 static int fill(void *ctx,const struct fb_rect *r,uint32_t c)
-{struct video_native *s=ctx;return s->ready && !s->quarantined?result(s,i740_ddx_fill(&owner->ddx,r,c)):-EIO;}
+{struct video_native *s=ctx;return s->ready && !s->quarantined?resident_rect(s,r)?result(s,i740_port_fill(owner->ddx.port,r->x,r->y,r->width,r->height,c)):-EOPNOTSUPP:-EIO;}
 static int copy(void *ctx,const struct fb_rect *r,int32_t x,int32_t y)
-{struct video_native *s=ctx;return s->ready && !s->quarantined?result(s,i740_ddx_copy(&owner->ddx,r,x,y)):-EIO;}
+{
+    struct video_native *s=ctx;struct fb_rect dst={x,y,r?r->width:0,r?r->height:0};
+    return s->ready && !s->quarantined?resident_rect(s,r) && resident_rect(s,&dst)?
+        result(s,i740_port_copy(owner->ddx.port,r->x,r->y,x,y,r->width,r->height)):-EOPNOTSUPP:-EIO;
+}
 static int pattern(void *ctx,const struct fb_rect *r,const uint8_t b[8],uint32_t fg,uint32_t bg)
 {struct video_native *s=ctx;return s->ready && !s->quarantined?result(s,i740_ddx_pattern(&owner->ddx,r,b,fg,bg)):-EIO;}
 static int cursor_set(void *ctx,const struct accel_cursor *c)
@@ -85,7 +148,8 @@ static int dpms(void *ctx,int mode)
 static int stop(void *ctx)
 {
     struct video_native *s=ctx;
-    int e=owner->published?i740_ddx_suspend(&owner->ddx):i740_ddx_stop(&owner->ddx);
+    int e=resident_release(ctx);if(e)return e;
+    e=owner->published?i740_ddx_suspend(&owner->ddx):i740_ddx_stop(&owner->ddx);
     if(e)return fault(s,"stop_unproved",e);
     s->ready=s->touched=s->shape=false;s->cpu_safe=true;s->pending_record=true;
     if(!s->quarantined) {s->attempted=s->armed=false;s->reason="stopped";}
@@ -117,7 +181,9 @@ static void setup_ops(struct i740_owner *o)
     s->idle=idle_native;s->hide=hide_native;
     s->ops=(struct accel_ops){.ctx=s,.sync=sync_engine,.fill_rect=fill,.copy_rect=copy,.pattern_rect=pattern,
         .cursor_set=cursor_set,.cursor_move=cursor_move,.cursor_show=cursor_show,.stop=stop,
-        .capabilities=caps,.cpu_ready=video_cpu_ready,.set_pause=video_pause,.dpms=dpms};
+        .capabilities=caps,.cpu_ready=video_cpu_ready,.set_pause=video_pause,.dpms=dpms,
+        .offscreen=offscreen,.write_rect=write_rect,.flip=flip,.wait_vblank=wait_vblank,
+        .panic_home=panic_home,.resident_release=resident_release};
 }
 static const struct accel_ops *start(const struct fb_device *f,struct vfs *vfs)
 {

@@ -756,6 +756,7 @@ static void dac_revoke_wait(uint32_t lease_token)
 #pragma weak fbdev_flip_timing
 #pragma weak fbdev_resident_info
 #pragma weak fbdev_resident_command
+#pragma weak fbdev_resident_can_flip
 #pragma weak fbdev_scanout_home
 struct flip_damage { bool whole, any; unsigned x0, y0, x1, y1; };
 static struct flip_damage flip_pending[2]; /* lease lock; [0] row 0, [1] the second page */
@@ -1230,6 +1231,37 @@ static bool resident_rect(const struct resident_surface *s, int32_t x, int32_t y
     return s && x>=0 && y>=0 && w && h && (uint64_t)(uint32_t)x+w<=s->width &&
         (uint64_t)(uint32_t)y+h<=s->height;
 }
+/* Lease lock and frame_running held. A former primary may still own row 0
+ * after a hardware flip. Preserve that complete surface in an unused part
+ * of the driver's claimed row interval before another operation writes it. */
+static int resident_preserve_row0(const struct ciuki_w32_display_args *a, const struct fb_device *f,
+                                  uint32_t except_id, uint32_t epoch)
+{
+    struct resident_surface *owner=NULL;
+    for (unsigned i=0;i<32;i++) if (resident[i].id && resident[i].id!=except_id &&
+        resident[i].row<f->height && resident[i].height) {
+        if (owner || resident[i].row || resident[i].width!=f->width || resident[i].height!=f->height)
+            return -EBUSY;
+        owner=&resident[i];
+    }
+    if (!owner) return 0;
+    uint32_t row=(resident_next+31u)&~31u;
+    bool collision=true;
+    while (collision) {
+        collision=false;
+        for (unsigned i=0;i<32;i++) if (resident[i].id && row<resident[i].row+resident[i].height &&
+            (uint64_t)row+f->height>resident[i].row) {
+            row=(resident[i].row+resident[i].height+31u)&~31u;collision=true;break;
+        }
+    }
+    if (row<f->height || (uint64_t)row+f->height>resident_end) return -ENOMEM;
+    struct fb_rect r={0,0,(int32_t)f->width,(int32_t)f->height};
+    int e=fbdev_resident_command ? fbdev_resident_command(a->generation,epoch,CIUKI_PRESENT2D_COPY,
+        &r,0,(int32_t)row,0,NULL,0) : -EOPNOTSUPP;
+    /* The source remains intact even after a partial engine failure. */
+    if (!e) owner->row=row;
+    return e;
+}
 static bool resident_gamma_identity(const struct ciuki_present_gamma *g)
 {
     for (unsigned i=0;i<256;i++)
@@ -1246,7 +1278,13 @@ static int resident_gamma_show(struct process *p, const struct ciuki_w32_display
     if (!e && cvp_surface_lut_init(&band_lut,&layout,palette,&gamma,&fmt)) e=-EINVAL;
     kmutex_lock(&lease_lock);
     if (!e) e=admission(p,a);
-    if (!e && fbdev_scanout_home) fbdev_scanout_home();
+    if (!e) {
+        /* Converted bands target row 0. Use the checked SHOW boundary so
+         * a refused or unsettled home cannot be mistaken for success. */
+        struct fb_rect home={0,0,(int32_t)f->width,(int32_t)f->height};
+        e=fbdev_resident_command ? fbdev_resident_command(a->generation,epoch,
+            CIUKI_PRESENT2D_SHOW,&home,0,0,0,NULL,0) : -EOPNOTSUPP;
+    }
     kmutex_unlock(&lease_lock);
     uint32_t stride=f->width*(f->bpp/8);
     uint32_t band=FBDEV_NATIVE_BAND_BYTES/stride;
@@ -1273,6 +1311,10 @@ static int resident_call(struct proc_thread *t, struct ciuki_w32_display_args *a
     kmutex_lock(&lease_lock);
     e=admission(t->process,a);
     if (!e && frame_running) e=-EBUSY;
+    /* The lookup and this request can straddle another thread's Flip.
+     * Prove the shared front under the lock before publishing frame_running;
+     * that flag excludes another resident request until this one finishes. */
+    if (!e && q.primary && (!resident_ready || q.primary!=resident[0].id)) e=-EAGAIN;
     if (!e && q.operation==CIUKI_PRESENT2D_SHOW && dac_loading) e=-EBUSY;
     const struct fb_device f=*fbdev_get();
     bool native=scale==1 && layout.width==f.width && layout.height==f.height &&
@@ -1295,7 +1337,7 @@ static int resident_call(struct proc_thread *t, struct ciuki_w32_display_args *a
     uint32_t first=0, end=0, epoch=0;
     if (creating) {
         if (initialize) flip_stop("resident-primary");
-        e=fbdev_resident_info ? fbdev_resident_info(a->generation,&first,&end,&epoch) : -EOPNOTSUPP;
+        e=fbdev_resident_info ? fbdev_resident_info(a->generation,initialize,&first,&end,&epoch) : -EOPNOTSUPP;
     }
     kmutex_lock(&lease_lock);
     if (!e) e=admission(t->process,a);
@@ -1355,11 +1397,21 @@ static int resident_call(struct proc_thread *t, struct ciuki_w32_display_args *a
     kmutex_unlock(&lease_lock);
     bool io=q.operation==CIUKI_PRESENT2D_WRITE || q.operation==CIUKI_PRESENT2D_READ;
     bool software_gamma=!e && q.operation==CIUKI_PRESENT2D_SHOW && f.bpp!=8 && !gamma_hw && !resident_gamma_identity(&gamma);
-    if (software_gamma && !dst.row) e=-EOPNOTSUPP;
     uint64_t started_cycles=present_cycles(), started_ticks=g_ticks;
     uint32_t row_bytes=q.width*(f.bpp/8);
     bool cursor_excluded=!e && (created || q.operation>CIUKI_PRESENT2D_DESTROY) && fbdev_lease_cursor_exclude;
     if (cursor_excluded) fbdev_lease_cursor_exclude(a->generation);
+    if (!e && q.operation==CIUKI_PRESENT2D_SHOW) {
+        kmutex_lock(&lease_lock);
+        e=admission(t->process,a);
+        /* A blit-only present and software gamma write row 0. Hardware
+         * flips need no extra page and keep a row-zero back buffer intact. */
+        if (!e && (software_gamma || !fbdev_resident_can_flip ||
+            !fbdev_resident_can_flip(a->generation,epoch)))
+            e=resident_preserve_row0(a,&f,software_gamma ? 0u : dst.id,epoch);
+        if (!e && software_gamma) dst=*s;
+        kmutex_unlock(&lease_lock);
+    }
     if (!e && created) {
         struct fb_rect clear={0,(int32_t)dst.row,(int32_t)dst.width,(int32_t)dst.height};
         kmutex_lock(&lease_lock);
@@ -1414,7 +1466,17 @@ static int resident_call(struct proc_thread *t, struct ciuki_w32_display_args *a
     struct present_record summary={0}; int log=0;
     if (!e && q.operation==CIUKI_PRESENT2D_SHOW) {
         kmutex_lock(&lease_lock);
-        if (valid(t->process,a)) {
+        e=admission(t->process,a);
+        struct resident_surface *shown=resident_find(dst.id);
+        if (!e && (!resident_ready || resident_epoch!=epoch || !shown)) e=-EAGAIN;
+        if (!e) {
+            /* DirectDraw rotates the resident IDs of a flip chain. The
+             * shared GDI/DDraw primary follows the successfully shown full
+             * surface; swapping records preserves every ID and VRAM row. */
+            if (shown!=resident) {
+                struct resident_surface previous=resident[0];
+                resident[0]=*shown; *shown=previous;
+            }
             const char *path=software_gamma ? "resident-gamma" : "resident";
             if (awaiting_first_frame) { awaiting_first_frame=false; first_frame_record(holder,token,path); }
             frame_done_ticks=g_ticks; whole_frame=false;
@@ -1488,6 +1550,75 @@ static bool frame_direct(const struct band_plan *b)
     return frame_pinned(b) && b->n==1 && fbdev_present_native_spans && band_lut.exact &&
         b->x0>=b->ox && b->x1<=b->ox+b->w && b->y0>=b->oy && b->y1<=b->oy+b->h;
 }
+/* A RAM FRAME and resident GDI/DDraw share the lease's primary. Keep its
+ * handle and the other allocations. Software gamma keeps its raw pixels
+ * offscreen; otherwise its location changes to row 0. frame_running excludes
+ * another resident request throughout this handoff. */
+static int resident_frame_home(struct proc_thread *t, const struct ciuki_w32_display_args *a,
+                               const struct fb_device *f, bool keep_raw,
+                               struct resident_surface *raw, uint32_t *epoch)
+{
+    bool excluded=fbdev_lease_cursor_exclude!=NULL;
+    if (excluded) fbdev_lease_cursor_exclude(a->generation);
+    kmutex_lock(&lease_lock);
+    int e=admission(t->process,a);
+    if (!e && !resident_ready) e=-EAGAIN;
+    if (!e) e=resident_preserve_row0(a,f,keep_raw ? 0u : resident[0].id,resident_epoch);
+    struct resident_surface *s=&resident[0];
+    if (!e && !keep_raw && s->id && s->row) {
+        struct fb_rect r={0,(int32_t)s->row,(int32_t)f->width,(int32_t)f->height};
+        e=fbdev_resident_command ? fbdev_resident_command(a->generation,resident_epoch,
+            CIUKI_PRESENT2D_COPY,&r,0,0,0,NULL,0) : -EOPNOTSUPP;
+    }
+    if (!e) {
+        /* An offscreen handle can be shown before a primary exists. Home
+         * either case, and wait until row 0 is latched before releasing the
+         * primary's former scanout rows to another resident allocation. */
+        struct fb_rect r={0,0,(int32_t)f->width,(int32_t)f->height};
+        e=fbdev_resident_command ? fbdev_resident_command(a->generation,resident_epoch,
+            CIUKI_PRESENT2D_SHOW,&r,0,0,0,NULL,0) : -EOPNOTSUPP;
+    }
+    if (!e) {
+        /* A partial engine failure is returned without replay or publishing
+         * a new location. The offscreen source remains owned by this ID. */
+        if (!keep_raw && s->id) s->row=0;
+        if (keep_raw) { *raw=*s;*epoch=resident_epoch; }
+        flip_on=false;
+        flip_pending[0]=flip_pending[1]=(struct flip_damage){0};
+    }
+    kmutex_unlock(&lease_lock);
+    if (excluded && fbdev_lease_cursor_include) fbdev_lease_cursor_include(a->generation);
+    return e;
+}
+/* A chosen RAM FRAME updates the raw resident primary and its gamma
+ * scanout from the same bounded input snapshot. Re-reading application
+ * memory for conversion could produce a different raw/displayed image. */
+static int resident_frame_band(struct process *p, const struct ciuki_w32_display_args *a,
+                               struct band_plan *b, unsigned y, unsigned rows,
+                               const struct resident_surface *raw, uint32_t epoch)
+{
+    uint32_t width=b->x1-b->x0,bytes=cvp_surface_bytes(b->s.format),stride=width*bytes;
+    if (!band_source || !band_native) return -ENOMEM;
+    if (!raw->row || b->n!=1 || b->ox || b->oy ||
+        b->w!=b->fmt.width || b->h!=b->fmt.height || bytes!=b->fmt.bytes ||
+        !stride || (uint64_t)rows*stride>FBDEV_NATIVE_BAND_BYTES ||
+        (uint64_t)rows*b->stride>FBDEV_NATIVE_BAND_BYTES) return -EINVAL;
+    int e=0;
+    for (unsigned i=0;!e && i<rows;i++)
+        e=band_read(b,band_source+i*stride,(y+i)*b->s.pitch+b->x0*bytes,stride);
+    for (unsigned i=0;!e && i<rows;i++)
+        if (cvp_surface_convert(&band_lut,band_source+i*stride,1,0,width,
+            band_native+i*b->stride,b->stride)) e=-EINVAL;
+    struct fb_rect r={(int32_t)b->x0,(int32_t)(raw->row+y),(int32_t)width,(int32_t)rows};
+    kmutex_lock(&lease_lock);
+    if (!e) e=admission(p,a);
+    if (!e && (!resident_ready || resident_epoch!=epoch || resident[0].id!=raw->id ||
+        resident[0].row!=raw->row)) e=-EAGAIN;
+    if (!e) e=fbdev_resident_command ? fbdev_resident_command(a->generation,epoch,CIUKI_PRESENT2D_WRITE,
+        &r,0,0,0,band_source,stride) : -EOPNOTSUPP;
+    kmutex_unlock(&lease_lock);
+    return e;
+}
 static int frame(struct proc_thread *t, struct ciuki_w32_display_args *a, bool *retraced)
 {
     *retraced=false;
@@ -1510,16 +1641,21 @@ static int frame(struct proc_thread *t, struct ciuki_w32_display_args *a, bool *
     cvp_format fmt=band_format(&f);
     /* PALETTE/GAMMA are refused while frame_running: the tables stay exact. */
     bool indexed=lease_indexed(&s,&f);
+    bool keep_raw=resident_handoff && f.bpp!=8 && !gamma_hw && !resident_gamma_identity(&gamma);
     if (indexed) indexed_identity(&f,index_identity);
     int e=cvp_surface_lut_init(&band_lut,&s,indexed ? index_identity : palette,indexed ? NULL : &gamma,&fmt) ? -EINVAL : 0;
-    if (!e) { frame_running=true; if (resident_handoff) resident_forget(); }
+    if (!e) frame_running=true;
     bool flip_was=flip_on, render3d=lease_render3d || flip_refused;
     struct flip_damage pending[2]={flip_pending[0],flip_pending[1]};
     kmutex_unlock(&lease_lock);
     if (e) return e;
-    if (resident_handoff) flip_stop("system-frame");
     struct frame_operation op={.memory=p->memory,.running=true};
     t->cleanup=frame_cleanup; t->operation=&op;
+    struct resident_surface raw={0};uint32_t raw_epoch=0;
+    if (resident_handoff) {
+        e=resident_frame_home(t,a,&f,keep_raw,&raw,&raw_epoch);
+        if (!e) flip_was=false;
+    }
     /* fx-scperf round 2: a call that arrives before the lease's next slot
      * sleeps here; the record counts it (present-cadence paced=). The
      * authored DirectDraw keeps its slots on this grid and never does. */
@@ -1540,7 +1676,10 @@ static int frame(struct proc_thread *t, struct ciuki_w32_display_args *a, bool *
     /* fx-hlplay round 4: two pages when the mode and its family allow. */
     uint32_t page_row=0, hidden=0;
     const char *method=0;
-    if (!e && !render3d && fbdev_flip_page) page_row=fbdev_flip_page(a->generation,&method,&hidden);
+    /* Resident handles retain these rows; legacy double buffering must not
+     * borrow them or advance their cache epoch during a RAM FRAME. */
+    if (!e && !resident_handoff && !render3d && fbdev_flip_page)
+        page_row=fbdev_flip_page(a->generation,&method,&hidden);
     bool flipping=page_row!=0;
     unsigned slot=hidden ? 1u : 0u, own[4]={damage[0],damage[1],damage[2],damage[3]};
     int own_partial=partial;
@@ -1572,7 +1711,7 @@ static int frame(struct proc_thread *t, struct ciuki_w32_display_args *a, bool *
     struct band_plan plan;
     band_plan_init(&plan,&s,&f,n,partial ? damage : NULL);
     plan.memory=p->memory; plan.address=a->address;
-    bool direct=!e && op.pinned && !flipping && frame_direct(&plan);
+    bool direct=!e && !raw.id && op.pinned && !flipping && frame_direct(&plan);
     if (!e && op.pinned && !direct && frame_pinned(&plan)) plan.pin=&op.pin;
     struct direct_rows rows_at={.memory=p->memory,.pin=&op.pin,.address=a->address,.pitch=s.pitch,
         .column=(plan.x0-plan.ox)*sb,.sb=sb};
@@ -1618,7 +1757,8 @@ static int frame(struct proc_thread *t, struct ciuki_w32_display_args *a, bool *
     if (!e && flipping) e=fbdev_flip_settle(a->generation);
     for (unsigned y=plan.y0;y<plan.y1 && !e;) {
         unsigned rows=plan.y1-y<plan.band_rows ? plan.y1-y : plan.band_rows;
-        if (!direct) e=band_fill(&plan,y,rows);
+        if (raw.id) e=resident_frame_band(p,a,&plan,y,rows,&raw,raw_epoch);
+        else if (!direct) e=band_fill(&plan,y,rows);
         /* Pin and reads may yield. The final proof is under the same lock
          * as revocation and spans the complete bounded native write. */
         kmutex_lock(&lease_lock);

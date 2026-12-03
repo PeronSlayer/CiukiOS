@@ -233,6 +233,8 @@ BOOL u32_display_obscured(struct u32_window *w) {
 static BOOL gdi_leased;
 BOOL u32_display_leased(void) { return gdi_leased; }
 static void primary_check(void); /* fx-hlplay round 2 */
+static void resident_windows_check(void);
+static BOOL resident_windows_drop(void);
 static void placement_check(void); /* fx-gamemenus */
 void u32_display_cache(void) {
   u32_geometry_touch(); /* fx-xprocwin: every placement and restacking comes here */
@@ -261,6 +263,7 @@ void u32_display_cache(void) {
   }
   placement_check();
   primary_check();
+  resident_windows_check();
 }
 /* 1 copied, 0 no such window, -1 a writer kept the slot busy. */
 static int snapshot(uintptr_t hwnd, struct dd_lease *lease, RECT *r,
@@ -424,6 +427,9 @@ int32_t W32API w32_user_display_lease(uintptr_t hwnd, DWORD width, DWORD height,
   *out = w->lease; u32_display_cache(); return 0;
 }
 static void release_window(struct u32_window *w) {
+  /* Materialize retained GDI images while this tuple is still admitted. */
+  if (w->lease_wanted && !resident_windows_drop()) return;
+  if (!u32_display_primary_release(w)) return;
   HWND borrowed = w->lease_carrier;
   w->lease_carrier = 0;
   w->lease_cds = 0;
@@ -483,6 +489,7 @@ void W32API w32_user_display_release(uintptr_t hwnd) {
   U32_GUARD;
   struct u32_window *w = u32_window((HWND)hwnd);
   if (!w || w->parent || (!w->destroying && w->tid != u32_tid())) return;
+  u32_display_primary_release(w);
   if (w->destroying && cds_mode.active && cds_drawable(w)) {
     BOOL another = 0;
     for (UINT i = 0; i < u32_window_end; i++)
@@ -574,9 +581,12 @@ static struct {
   UINT n, failures;
   RECT dirty[GDI_RECTS];
   DWORD resident_id;
+  DWORD resident_serial;
   BOOL resident_refused;
   DWORD resident_due;
+  DWORD compose_error,compose_primary,resident_error;
 } gdi;
+static DWORD app_serial,app_token,app_generation;
 static DWORD resident_submit(struct ciuki_present2d *q) {
   struct ciuki_w32_display_args a={.header={1,sizeof(a),W32_DISPLAY,0},.action=W32_DISPLAY_SURFACE,
       .token=gdi.token,.generation=gdi.generation,.address=U32_PTR(q),.count=sizeof(*q)};
@@ -584,37 +594,156 @@ static DWORD resident_submit(struct ciuki_present2d *q) {
   return r<0 ? (DWORD)-r : a.error ? a.error : a.result ? 0u : 5u;
 }
 static BOOL resident_begin(void) {
-  if (gdi.resident_id) return 1;
+  DWORD serial=__atomic_load_n(&app_serial,__ATOMIC_SEQ_CST);
+  if (gdi.resident_id && gdi.resident_serial==serial) { gdi.resident_error=0;return 1; }
   if (gdi.resident_refused && (int32_t)(u32_ticks()-gdi.resident_due)<0) return 0;
   struct ciuki_present2d q={.size=sizeof(q),.operation=CIUKI_PRESENT2D_CREATE,.width=gdi.width,.height=gdi.height};
   DWORD e=resident_submit(&q);
-  if (e || !q.id) { gdi.resident_refused=1; gdi.resident_due=u32_ticks()+100; return 0; }
+  if (e || !q.id) { gdi.resident_error=e ? e : 5u;gdi.resident_refused=1; gdi.resident_due=u32_ticks()+100; return 0; }
   gdi.resident_id=q.id;
+  gdi.resident_serial=serial;
+  gdi.resident_refused=0;gdi.resident_error=0;
   return 1;
 }
+/* A stale front is a refused transaction, never permission to replay its
+ * pixels on a new front. The next composition performs a fresh lookup. */
+static DWORD resident_primary_submit(struct ciuki_present2d *q) {
+  DWORD e=resident_submit(q);
+  if (e==11 || e==16) {
+    gdi.resident_serial=__atomic_load_n(&app_serial,__ATOMIC_SEQ_CST)-1u;
+    gdi.resident_refused=0;gdi.resident_error=e;
+  }
+  return e;
+}
+static int resident_reply(DWORD e) { return !e ? 1 : e==11 || e==16 ? -(int)e : -1; }
 /* Private f5-10B DIB prefix; the complete layout remains owned by GDI. */
 struct resident_dib { uint8_t *bits; DWORD width,height,pitch,size,bpp,top_down; };
+/* A window keeps its shared XRGB surface for desktop handback. Its DCs
+ * draw on this native staging layout backed by a retained VRAM allocation.
+ * Presenter copies use ids, never the stale staging image. */
+static struct resident_window {
+  HWND handle;
+  void *shared;
+  struct u32_surface native;
+  DWORD id;
+} resident_windows[31];
+static struct resident_window *resident_window_find(HWND h) {
+  for (UINT i=0;i<31;i++) if (h && resident_windows[i].handle==h) return &resident_windows[i];
+  return 0;
+}
+static DWORD resident_source(const void *bits) {
+  if (bits==gdi.pixels) return resident_begin() ? gdi.resident_id : 0;
+  for (UINT i=0;i<31;i++) if (resident_windows[i].id && resident_windows[i].native.pixels==bits)
+    return resident_windows[i].id;
+  return 0;
+}
 static int W32API resident_gdi_call(void *opaque, unsigned operation, const RECT *r,
                                    const void *input, const POINT *p, DWORD colour) {
-  (void)opaque;
+  if (operation==~0u) return opaque ? 0 : (int)__atomic_load_n(&app_serial,__ATOMIC_SEQ_CST);
+  if (!opaque && !resident_begin()) return resident_reply(gdi.resident_error);
   const struct resident_dib *s=input;
-  struct ciuki_present2d q={.size=sizeof(q),.operation=operation,.id=gdi.resident_id,
+  RECT all;
+  if (!operation) {
+    if (!s) return -1;
+    /* A DirectDraw presentation already owns the shared primary pixels.
+     * Binding a window DC must not seed it from the older window image. */
+    if (!opaque && __atomic_load_n(&app_token,__ATOMIC_SEQ_CST)==gdi.token &&
+        __atomic_load_n(&app_generation,__ATOMIC_SEQ_CST)==gdi.generation) return 1;
+    all=(RECT){0,0,(LONG)s->width,(LONG)s->height};
+    operation=CIUKI_PRESENT2D_WRITE;r=&all;
+  }
+  struct ciuki_present2d q={.size=sizeof(q),.operation=operation,.id=opaque ? *(const DWORD *)opaque : gdi.resident_id,
       .x=r->left,.y=r->top,.width=(DWORD)(r->right-r->left),.height=(DWORD)(r->bottom-r->top),.colour=colour};
+  if (!opaque) q.primary=q.id;
   if (operation==CIUKI_PRESENT2D_COPY) {
-    q.source=q.id; q.source_x=p->x; q.source_y=p->y;
+    if (!s || !p) return -1;
+    if (!(q.source=resident_source(s->bits))) return s->bits==gdi.pixels ? resident_reply(gdi.resident_error) : -1;
+    if (opaque && s->bits==gdi.pixels) q.primary=q.source;
+    q.source_x=p->x; q.source_y=p->y;
   } else if (operation==CIUKI_PRESENT2D_READ || operation==CIUKI_PRESENT2D_WRITE) {
     if (!s) return -1;
     POINT at=p ? *p : (POINT){r->left,r->top};
     q.address=U32_PTR(s->bits+(DWORD)at.y*s->pitch+(DWORD)at.x*(s->bpp/8)); q.pitch=s->pitch;
   }
-  return gdi.resident_id && !resident_submit(&q) ? 1 : -1;
+  if (!gdi.resident_id) return -1;
+  DWORD e=q.primary ? resident_primary_submit(&q) : resident_submit(&q);
+  gdi.resident_error=e;
+  return resident_reply(e);
+}
+static BOOL resident_window_drop(struct resident_window *s) {
+  if (!s->handle) return 1;
+  struct u32_window *w=u32_window(s->handle);
+  if (w && !w->destroying && w->surface.pixels==s->shared) {
+    if (!u32_gdi->move(&s->native,&w->surface)) {
+      if (gdi.resident_error!=11 && gdi.resident_error!=16) gdi.halted=1;
+      return 0; /* retain the sole current image and every bound DC */
+    }
+  }
+  (void)u32_gdi_resident_surface(&s->native,0,0);
+  struct ciuki_present2d q={.size=sizeof(q),.operation=CIUKI_PRESENT2D_DESTROY,.id=s->id};
+  (void)resident_submit(&q);
+  u32_free(s->native.pixels);
+  *s=(struct resident_window){0};
+  return 1;
+}
+static BOOL resident_windows_drop(void) {
+  BOOL ok=1;
+  for (UINT i=0;i<31;i++) if (!resident_window_drop(&resident_windows[i])) ok=0;
+  return ok;
+}
+static BOOL resident_window_eligible(struct u32_window *w) {
+  return w && w->handle && !w->parent && !w->destroying && !w->pixel_format &&
+      w->surface.pixels && w->surface.format==U32_SURFACE_XRGB8888 &&
+      IsWindowVisible(w->handle) && !IsIconic(w->handle) &&
+      w->surface.width && w->surface.height && w->surface.width<=gdi.width && w->surface.height<=gdi.height;
+}
+static void resident_windows_check(void) {
+  for (UINT i=0;i<31;i++) {
+    struct resident_window *s=&resident_windows[i];
+    if (!s->handle) continue;
+    struct u32_window *w=u32_window(s->handle);
+    if (!gdi_leased || !resident_window_eligible(w) || w->surface.pixels!=s->shared ||
+        w->surface.width!=s->native.width || w->surface.height!=s->native.height)
+      resident_window_drop(s);
+  }
+}
+static void resident_windows_update(void) {
+  if (!gdi.resident_id || !u32_gdi || u32_gdi->version<7 || !u32_gdi->move) return;
+  resident_windows_check();
+  for (UINT i=0;i<U32_WINDOWS;i++) {
+    struct u32_window *w=&u32_windows[i];
+    if (!resident_window_eligible(w) || resident_window_find(w->handle)) continue;
+    UINT slot=0;
+    while (slot<31 && resident_windows[slot].handle) slot++;
+    if (slot==31) return;
+    struct ciuki_present2d q={.size=sizeof(q),.operation=CIUKI_PRESENT2D_CREATE,
+        .source=CIUKI_PRESENT2D_OFFSCREEN,.width=w->surface.width,.height=w->surface.height};
+    if (resident_submit(&q) || !q.id) continue;
+    struct resident_window *s=&resident_windows[slot];
+    DWORD pitch=(q.width*(gdi.bpp/8)+3u)&~3u;
+    void *pixels=u32_alloc(pitch*q.height);
+    if (!pixels) {
+      q.operation=CIUKI_PRESENT2D_DESTROY; (void)resident_submit(&q); continue;
+    }
+    *s=(struct resident_window){.handle=w->handle,.shared=w->surface.pixels,.id=q.id,
+        .native={pixels,q.width,q.height,pitch,gdi.bpp==32 ? U32_SURFACE_XRGB8888 :
+            gdi.x555 ? U32_SURFACE_XRGB1555 : U32_SURFACE_RGB565,-1}};
+    BOOL moved=u32_gdi->move(&w->surface,&s->native);
+    if (!moved || !u32_gdi_resident_surface(&s->native,resident_gdi_call,&s->id)) {
+      if (moved && !u32_gdi->move(&s->native,&w->surface)) u32_dcs_retarget(w);
+      (void)u32_gdi_resident_surface(&s->native,0,0);
+      q.operation=CIUKI_PRESENT2D_DESTROY; (void)resident_submit(&q);
+      u32_free(pixels); *s=(struct resident_window){0}; continue;
+    }
+    display_record("gdi-resident-window",w->handle,q.width,q.height,gdi.bpp,1,0);
+  }
 }
 /* The last lease token/generation a DirectDraw or OpenGL frame reached
  * (written by their presenting threads, read under USER). */
-static DWORD app_token, app_generation;
 void W32API w32_user_display_presented(DWORD token, DWORD generation) {
   __atomic_store_n(&app_generation, generation, __ATOMIC_SEQ_CST);
   __atomic_store_n(&app_token, token, __ATOMIC_SEQ_CST);
+  __atomic_add_fetch(&app_serial,1,__ATOMIC_SEQ_CST);
 }
 static BOOL gdi_lease(struct dd_lease *out) {
   if (!gdi_leased)
@@ -695,19 +824,23 @@ static BOOL primary_qualifies(struct u32_window *w) {
  * again. Nothing is published: the screen already shows these pixels, and
  * the desktop, suspended by the lease, composes every surface again when it
  * gets the screen back. */
-static void primary_leave(void) {
+static BOOL primary_leave(void) {
   if (!primary_root)
-    return;
+    return 1;
   struct u32_window *w = u32_window(primary_root);
-  primary_root = 0;
-  if (!w || !w->surface.pixels) {
+  if (!w || w->destroying || !w->surface.pixels) {
+    primary_root = 0;
     (void)u32_gdi_resident_surface(&primary,0,0);
-    return; /* destroyed: its DCs were released with it */
+    return 1; /* destroyed: its DCs were released with it */
   }
-  if (!u32_gdi->move(&primary, &w->surface))
-    u32_dcs_retarget(w); /* the DCs must not keep the screen copy */
+  if (!u32_gdi->move(&primary, &w->surface)) {
+    if (gdi.resident_error!=11 && gdi.resident_error!=16) gdi.halted=1;
+    return 0;
+  }
+  primary_root=0;
   if (gdi.resident_id) (void)u32_gdi_resident_surface(&primary,0,0);
   display_record("gdi-primary-leave", w->handle, gdi.width, gdi.height, gdi.bpp, 0, 0);
+  return 1;
 }
 static struct u32_surface screen_surface(uint8_t *pixels) {
   return (struct u32_surface){pixels, gdi.width, gdi.height, gdi.pitch,
@@ -718,10 +851,7 @@ static void primary_enter(struct u32_window *w) {
   if (gdi.resident_id) {
     primary=screen_surface(gdi.pixels);
     if (!u32_gdi->move(&w->surface,&primary)) return;
-    RECT all={0,0,(LONG)gdi.width,(LONG)gdi.height};
-    struct resident_dib s={gdi.pixels,gdi.width,gdi.height,gdi.pitch,gdi.bytes,gdi.bpp,1};
-    if (resident_gdi_call(0,CIUKI_PRESENT2D_WRITE,&all,&s,0,0)>0 &&
-        u32_gdi_resident_surface(&primary,resident_gdi_call,0)) {
+    if (u32_gdi_resident_surface(&primary,resident_gdi_call,0)) {
       primary_root=w->handle;
       display_record("gdi-resident-primary",w->handle,gdi.width,gdi.height,gdi.bpp,1,0);
       return;
@@ -768,15 +898,28 @@ static void back_free(void) {
 }
 /* The surface ROOT's DCs draw on. */
 const struct u32_surface *u32_display_target(struct u32_window *root) {
+  struct resident_window *s=resident_window_find(root ? root->handle : 0);
+  if (s) return &s->native;
   return root && primary_root && root->handle == primary_root ? &primary : &root->surface;
 }
 BOOL u32_display_primary(const struct u32_window *root) {
-  return root && primary_root && root->handle == primary_root;
+  return root && ((primary_root && root->handle == primary_root) || resident_window_find(root->handle));
 }
 /* Before anything writes ROOT's window surface itself or replaces it. */
-void u32_display_primary_release(struct u32_window *root) {
-  if (u32_display_primary(root))
-    primary_leave();
+BOOL u32_display_primary_release(struct u32_window *root) {
+  struct resident_window *s=resident_window_find(root ? root->handle : 0);
+  if (s && !resident_window_drop(s)) return 0;
+  if (root && primary_root && root->handle==primary_root)
+    return primary_leave();
+  return 1;
+}
+/* A hardware ICD OPEN can reuse every resident row. Preserve all retained
+ * window images before the renderer asks the kernel to transfer that heap.
+ * A software GL implementation continues drawing on the ordinary surfaces. */
+BOOL u32_display_gpu_handoff(void) {
+  if (!resident_windows_drop() || !primary_leave()) return 0;
+  gdi.resident_id=0;
+  return 1;
 }
 /* A window above, a move, a hide: stop drawing on the screen copy at once
  * (u32_display_cache runs after every z-order, placement and lease change). */
@@ -786,6 +929,7 @@ static void primary_check(void) {
 }
 static void primary_update(void) {
   primary_check();
+  for (UINT i=0;i<31;i++) if (resident_windows[i].handle) return;
   if (primary_root || !gdi_leased || !gdi.pixels || (gdi.bpp != 16 && gdi.bpp != 32))
     return;
   for (UINT i = 0; i < U32_WINDOWS; i++)
@@ -951,6 +1095,8 @@ static void placement_check(void) {
  * per-pixel calls to the out-of-line byte helpers (w32_u32, w32_put16,
  * byte-wise w32_fill) made one 640x480 composition cost several ms. */
 static void gdi_compose(RECT area, BOOL black) {
+  DWORD primary=gdi.resident_id;gdi.compose_primary=primary;
+  gdi.compose_error=0;
   struct u32_window *order[U32_WINDOWS];
   UINT n = 0;
   for (UINT i = 0; i < U32_WINDOWS; i++) {
@@ -966,7 +1112,11 @@ static void gdi_compose(RECT area, BOOL black) {
     order[at] = w;
   }
   UINT bytes = gdi.bpp / 8;
-  if (black)
+  if (black && primary) {
+    struct ciuki_present2d q={.size=sizeof(q),.operation=CIUKI_PRESENT2D_FILL,.id=primary,.primary=primary,
+        .x=area.left,.y=area.top,.width=(DWORD)(area.right-area.left),.height=(DWORD)(area.bottom-area.top)};
+    if ((gdi.compose_error=resident_primary_submit(&q))) return;
+  } else if (black)
     for (LONG y = area.top; y < area.bottom; y++)
       __builtin_memset(gdi.pixels + y * gdi.pitch + area.left * bytes, 0,
                        (area.right - area.left) * bytes);
@@ -976,6 +1126,15 @@ static void gdi_compose(RECT area, BOOL black) {
     RECT r = {o.x, o.y, o.x + (LONG)w->surface.width, o.y + (LONG)w->surface.height}, cut;
     if (!IntersectRect(&cut, &r, &area))
       continue;
+    struct resident_window *resident_window=resident_window_find(w->handle);
+    if (primary && resident_window) {
+      struct ciuki_present2d q={.size=sizeof(q),.operation=CIUKI_PRESENT2D_COPY,
+          .id=primary,.primary=primary,.source=resident_window->id,.x=cut.left,.y=cut.top,
+          .source_x=cut.left-o.x,.source_y=cut.top-o.y,
+          .width=(DWORD)(cut.right-cut.left),.height=(DWORD)(cut.bottom-cut.top)};
+      if ((gdi.compose_error=resident_primary_submit(&q))) return;
+      continue;
+    }
     LONG count = cut.right - cut.left;
     for (LONG y = cut.top; y < cut.bottom; y++) {
       const uint8_t *src = (const uint8_t *)w->surface.pixels + (y - o.y) * w->surface.pitch + (cut.left - o.x) * 4;
@@ -1002,17 +1161,24 @@ static void gdi_compose(RECT area, BOOL black) {
           __builtin_memcpy(dst + x * 2, &v, 2);
         }
     }
+    if (primary) {
+      /* An unsupported layout or exhausted VRAM uses only this window's
+       * clipped damage as staging; never upload the composed screen. */
+      struct ciuki_present2d q={.size=sizeof(q),.operation=CIUKI_PRESENT2D_WRITE,.id=primary,.primary=primary,
+          .x=cut.left,.y=cut.top,.width=(DWORD)(cut.right-cut.left),.height=(DWORD)(cut.bottom-cut.top),
+          .address=U32_PTR(gdi.pixels+(DWORD)cut.top*gdi.pitch+(DWORD)cut.left*bytes),.pitch=gdi.pitch};
+      if ((gdi.compose_error=resident_primary_submit(&q))) return;
+    }
   }
 }
 /* 0 presented; otherwise the native errno of the refusal. */
 static DWORD gdi_submit(const RECT *area) {
-  if (gdi.resident_id) {
-    RECT all={0,0,(LONG)gdi.width,(LONG)gdi.height};
-    struct resident_dib s={gdi.pixels,gdi.width,gdi.height,gdi.pitch,gdi.bytes,gdi.bpp,1};
-    if (!primary_root && resident_gdi_call(0,CIUKI_PRESENT2D_WRITE,area ? area : &all,&s,0,0)<0) return 5;
-    struct ciuki_present2d q={.size=sizeof(q),.operation=CIUKI_PRESENT2D_SHOW,.id=gdi.resident_id,
+  DWORD primary=gdi.compose_primary ? gdi.compose_primary : gdi.resident_id;
+  if (primary) {
+    if (gdi.compose_error) return gdi.compose_error;
+    struct ciuki_present2d q={.size=sizeof(q),.operation=CIUKI_PRESENT2D_SHOW,.id=primary,.primary=primary,
         .width=gdi.width,.height=gdi.height};
-    return resident_submit(&q);
+    return resident_primary_submit(&q);
   }
   struct ciuki_w32_display_args a = {.header = {1, sizeof(a), W32_DISPLAY, 0},
                                      .action = W32_DISPLAY_FRAME,
@@ -1092,7 +1258,7 @@ void u32_display_gdi_present(void) {
     return;
   if (!gdi_lease(&l) || (l.bpp != 16 && l.bpp != 32) || l.width > 2048 || l.height > 2048 ||
       l.pitch < l.width * (l.bpp / 8)) {
-    primary_leave(); /* before the screen copy goes */
+    if (!resident_windows_drop() || !primary_leave()) return;
     gdi.token = gdi.generation = 0;
     gdi_drop();
     if (gdi.pixels && !gdi_leased) { /* the lease ended: give the shadow back */
@@ -1104,7 +1270,7 @@ void u32_display_gdi_present(void) {
     return;
   }
   if (l.token != gdi.token || l.generation != gdi.generation) {
-    primary_leave(); /* the screen copy may move or change its layout */
+    if (!resident_windows_drop() || !primary_leave()) return;
     DWORD bytes = l.pitch * l.height;
     if (bytes > gdi.bytes) {
       back_free(); /* primary_leave above took the pixels back */
@@ -1128,12 +1294,15 @@ void u32_display_gdi_present(void) {
     gdi.damaged = 1;
   }
   if (gdi.halted) {
+    resident_windows_drop();
     primary_leave();
     gdi_drop();
     return;
   }
-  (void)resident_begin();
+  if (!resident_begin() && gdi.resident_id) return;
+  if (!primary_root) resident_windows_update();
   primary_update();
+  gdi.compose_error=0;gdi.compose_primary=0;
   if (gdi.retry && (int32_t)(u32_ticks() - gdi.retry_at) < 0)
     return; /* nothing is composed before the retry is due */
   BOOL app = __atomic_load_n(&app_token, __ATOMIC_SEQ_CST) == l.token &&
@@ -1182,6 +1351,7 @@ void u32_display_gdi_present(void) {
     /* fx-gamemenus: without program frames every pixel of the screen is
      * GDI's, and one no window covers is black, as in the complete
      * composition (an exposed area nothing covers any more). */
+    gdi.compose_primary=0;
     if (!primary_root)
       gdi_compose(r, !app);
     else if (!primary_swap(&r)) {

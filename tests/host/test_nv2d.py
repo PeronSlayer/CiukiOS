@@ -158,6 +158,9 @@ class NativeTests(unittest.TestCase):
     # f7-family-nvidia-nv30.md 18.3): the 6.1.100 port's glue against the
     # real resource registry; each mutant puts one defect back.
     NV61_MUTANTS = (
+        ("the 3D heap claimed before retiring resident 2D",
+         "        e = nv2d_nv61_lend(owner_stop, NULL);",
+         "        e = layout();\n        if (!e) e = nv2d_nv61_lend(owner_stop, NULL);"),
         ("the round-5 release of an ACTIVE claim (no quiesce)",
          "        releasing = c;\n        e = registry_quiesce(c->handle, c->generation, claim_unused);\n"
          "        releasing = NULL;\n        if (!e) e = registry_release(c->handle, c->generation);",

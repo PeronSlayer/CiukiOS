@@ -24,7 +24,8 @@ void s3virge_module_release(void) { virge_releases++; }
 void s3_module_release(struct s3_device *s) { (void)s; trio_releases++; }
 static struct pci_func gpu[2];
 static unsigned gpu_count=1;
-static struct resource lease;
+static struct resource lease,resident_lease;
+static unsigned resident_releases;
 static struct fb_device fb;
 static unsigned locks, probes, launches, access_calls, releases;
 static bool access_fail, corrupt, previous, readonly, marker_fail, short_write, probe_busy;
@@ -33,8 +34,24 @@ static struct fat_volume volume;
 static struct vfs vfs;
 unsigned pci_count(void) { return gpu_count; }
 const struct pci_func *pci_get(unsigned n) { return n<gpu_count ? &gpu[n] : 0; }
-const struct resource *registry_get(unsigned n) { return n==0 ? &lease : 0; }
-bool registry_valid(int h,gen_t g) { return h==0 && g==lease.generation && lease.state==RS_ACTIVE; }
+const struct resource *registry_get(unsigned n) { return n==0 ? &lease : n==1 && resident_lease.generation ? &resident_lease:0; }
+bool registry_valid(int h,gen_t g)
+{const struct resource *r=h>=0?registry_get((unsigned)h):NULL;return r && g==r->generation && r->state!=RS_RELEASED && r->state!=RS_QUARANTINED;}
+int registry_claim(enum res_type type,uint32_t start,uint32_t end,const char *owner,bool share)
+{
+    CHECK(type==RES_MMIO && !share && start>=fb.phys+fb.size && end<=fb.phys+4u*1024u*1024u);
+    if(resident_lease.generation && resident_lease.state!=RS_RELEASED)return -EBUSY;
+    resident_lease=(struct resource){.type=type,.start=start,.end=end,.owner=owner,
+        .generation=resident_lease.generation+1,.state=RS_CLAIMED};return 1;
+}
+int registry_activate(int h,gen_t g) {CHECK(h==1 && registry_valid(h,g));resident_lease.state=RS_ACTIVE;return 0;}
+int registry_quiesce(int h,gen_t g,registry_idle_proof_fn proof)
+{CHECK(h==1 && registry_valid(h,g) && proof(h,g));resident_lease.state=RS_QUIESCING;return 0;}
+int registry_release(int h,gen_t g) {CHECK(h==1 && registry_valid(h,g));resident_lease.state=RS_RELEASED;resident_releases++;return 0;}
+int registry_quarantine(int h,gen_t g) {CHECK(h==1 && registry_valid(h,g));resident_lease.state=RS_QUARANTINED;return 0;}
+void *vmm_reserve_mmio(uint32_t bytes) {CHECK(bytes);return (void *)1;}
+void vmm_release_mmio(void *window,uint32_t bytes) {CHECK(window && bytes);}
+void vmm_revoke_mmio(void *window,uint32_t bytes) {CHECK(window && bytes);}
 const struct fb_device *fbdev_get(void) { return &fb; }
 unsigned fbdev_native_capabilities(void) { return 1; }
 bool fbdev_cpu_ready(void) { return true; }
@@ -65,8 +82,10 @@ int vfs_truncate(struct vfs_table *t,int fd,uint64_t n)
 
 struct event { unsigned reg,bits; uint32_t value; };
 static struct fake {
-    uint8_t pixels[640*32*3],cursor[4096],cr[256];
+    uint8_t pixels[4u*1024u*1024u],cursor[4096],cr[256];
     uint32_t regs[0x10000/4];
+    unsigned clip_left,clip_right,clip_top,clip_bottom;
+    bool retrace_stuck;
     struct event trace[256]; unsigned count,reads,drains,pauses;
     struct event cr_trace[256]; unsigned cr_count;
     uint64_t us;
@@ -83,6 +102,7 @@ static uint32_t read_reg(void *ctx,unsigned reg,unsigned bits)
         return busy ? (m->trio ? 0x2ff : 0) : (m->trio ? 0 :
             (m->device->pci.device==0x8a10 || m->device->pci.device==0x8c01 || m->device->pci.device==0x8c03 ? 0xf000 : 0x3000));
     }
+    if(reg==0x83da && bits==8)return m->retrace_stuck?0:m->reads&1?8:0;
     (void)bits; return m->regs[reg/4];
 }
 static uint32_t pixel(unsigned x,unsigned y)
@@ -93,7 +113,7 @@ static uint32_t pixel(unsigned x,unsigned y)
 static void put(unsigned x,unsigned y,uint32_t v)
 {
     unsigned b=f.device->fb.bpp/8;
-    CHECK(x<fb.width && y<fb.height);
+    CHECK(x<fb.width && y<(resident_heap_live(&f.device->resident)?f.device->resident.end:fb.height));
     memcpy(f.pixels+y*fb.pitch+x*b,&v,b);
 }
 static void execute(uint32_t cmd)
@@ -129,6 +149,8 @@ static void execute(uint32_t cmd)
      * A wrong overlap direction therefore corrupts the golden comparison. */
     for (unsigned y=0;y<h;y++) for (unsigned x=0;x<w;x++) {
         int tx=dx+(int)x*xstep,ty=dy+(int)y*ystep;
+        if(f.trio && ((unsigned)tx<f.clip_left || (unsigned)tx>f.clip_right ||
+            (unsigned)ty<f.clip_top || (unsigned)ty>f.clip_bottom))continue;
         put(tx,ty,fill ? colour : pixel(sx+(int)x*xstep,sy+(int)y*ystep));
     }
     if (f.hang_after_launch) f.wedged=true;
@@ -139,6 +161,12 @@ static void write_reg(void *ctx,unsigned reg,uint32_t v,unsigned bits)
     CHECK(m->count<256 && bits==(m->trio && reg!=0xa6e8 && reg!=0xaae8 ? 16u : 32u));
     m->trace[m->count++]=(struct event){reg,bits,v};
     if (m->trio && reg==0xbee8) {
+        switch(v&0xf000u) {
+        case 0x1000:m->clip_top=v&0xfffu;break;
+        case 0x2000:m->clip_left=v&0xfffu;break;
+        case 0x3000:m->clip_bottom=v&0xfffu;break;
+        case 0x4000:m->clip_right=v&0xfffu;break;
+        }
         if (!(v&0xf000)) m->regs[reg/4]=v;
     } else m->regs[reg/4]=v;
     if ((m->trio && reg==0x9ae8) || (!m->trio && reg==0xa500 && (v&(15u<<27))!=(15u<<27))) execute(v);
@@ -178,6 +206,7 @@ static struct s3_device device(const struct s3_backend *b)
 static void setup(const struct s3_backend *b,unsigned bpp,uint16_t id)
 {
     memset(&f,0,sizeof(f)); memset(&g_boot,0,sizeof(g_boot));
+    memset(&resident_lease,0,sizeof(resident_lease));resident_releases=0;
     memset(gpu,0,sizeof(gpu)); gpu_count=1;
     gpu[0]=(struct pci_func){.vendor=0x5333,.device=id,.class_code=3,.command=3,.bar={0xe0000000}};
     g_boot.display.vram_bytes=4*1024*1024;
@@ -417,6 +446,25 @@ static void module_lifecycle(void)
     CHECK(again && !s3trio64_driver.attempt_end(&vfs) && !again->stop(again->ctx));
     puts("PASS S3.CKM module lifecycle: stub nomination, bind, start, query, stop, exit, reload");
 }
+static void resident_frames(void)
+{
+    setup(&s3trio64_backend,16,0x8811);struct s3_device s=device(&s3trio64_backend);activate(&s);
+    uint32_t first=0,end=s.ops.offscreen(&s,&first);CHECK(first>=fb.height && end>first+fb.height);
+    struct fb_rect r={0,(int32_t)first,8,4};CHECK(!s.ops.fill_rect(&s,&r,0x55aa));CHECK(pixel(3,first+2)==0x55aa);
+    CHECK(!s.ops.copy_rect(&s,&r,0,0));CHECK(pixel(3,2)==0x55aa);
+    unsigned before=launches;struct fb_rect bad={0,(int32_t)end-1,8,2};CHECK(s.ops.fill_rect(&s,&bad,0)==-EOPNOTSUPP && launches==before);
+    CHECK(!s.ops.flip(&s,first,false));unsigned base=first*fb.pitch/4;
+    CHECK(f.cr[0x0c]==((base>>8)&255) && f.cr[0x0d]==(base&255));
+    f.retrace_stuck=true;
+    for(unsigned retry=0;retry<2;retry++) {
+        CHECK(s.ops.resident_release(&s)==-ETIMEDOUT && !resident_releases);
+        CHECK(resident_heap_live(&s.resident) && s.resident.end==end);
+    }
+    f.retrace_stuck=false;
+    s.ops.panic_home(&s);CHECK(!f.cr[0x0c] && !f.cr[0x0d] && !(f.cr[0x31]&0x30) && !(f.cr[0x51]&3));
+    CHECK(!s.ops.wait_vblank(&s));CHECK(!s.ops.resident_release(&s) && resident_releases==1);
+    CHECK(!s.ops.stop(&s));
+}
 int main(void)
 {
     memcpy(&module_copy,&ckm_module,sizeof(module_copy));
@@ -424,6 +472,7 @@ int main(void)
     module_lifecycle();   /* first: it drives the driver's own static state from a clean load */
     commands(&s3trio64_backend,16,0x8811);
     faults(&s3trio64_backend,0x8811);
+    resident_frames();
     lifecycle(&s3trio64_backend,0x8811);
     ownership();
     adapter(&s3trio64_backend,0x8811,"S3 Trio64");

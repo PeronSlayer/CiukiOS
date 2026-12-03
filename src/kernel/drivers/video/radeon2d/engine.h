@@ -43,6 +43,8 @@ struct radeon_engine {
     struct accel_ops ops;
     struct fb_device fb;
     uint32_t datatype, local_base, pitch_offset, status;
+    uint32_t resident_first, resident_end, scanout_row;
+    bool resident_scanout;
     uint32_t memory_location;
     uint64_t local_bytes;
     const struct radeon_group_info *group;

@@ -288,14 +288,14 @@ struct w32_dib *gdi_target_raw(struct dc *d) {
 }
 struct w32_dib *gdi_target(struct dc *d) {
   struct w32_dib *s=gdi_target_raw(d);
-  (void)gdi_resident_read(s);
-  return s;
+  return gdi_resident_read(s) ? s : 0;
 }
 DWORD gdi_color(COLORREF c) {
   return ((c & 255) << 16) | (c & 0xff00) | ((c >> 16) & 255);
 }
 DWORD gdi_device_bpp(struct dc *d) {
-  return d->printer ? gdi_target(d)->bpp : desktop.bpp ? desktop.bpp : gdi_target(d)->bpp;
+  struct w32_dib *s=gdi_target_raw(d);
+  return d && d->printer ? (s ? s->bpp : 0) : desktop.bpp ? desktop.bpp : s ? s->bpp : 0;
 }
 COLORREF gdi_colorref(DWORD c) { return gdi_color(c); }
 HGDIOBJ W32API GetStockObject(int n) {
@@ -437,7 +437,7 @@ BOOL W32API w32_gdi_move_surface(const struct w32_dib *from, const struct w32_di
                             (int)a.width, (int)a.height, 3 /* COLORONCOLOR */))
     return 0;
   gdi_dib_copy_rect(&copy, &(RECT){0, 0, (LONG)b.width, (LONG)b.height});
-  gdi_resident_written(&b,&(RECT){0,0,(LONG)b.width,(LONG)b.height});
+  if (!gdi_resident_written(&b,&(RECT){0,0,(LONG)b.width,(LONG)b.height})) return 0;
   for (unsigned i = 21; i < SLOTS; i++) {
     struct object *o = slots[i].object;
     if (o && o->type == GDI_DC && !o->u.dc.memory && o->u.dc.surface.bits == a.bits)
@@ -469,8 +469,7 @@ BOOL W32API w32_gdi_copy_surface(const struct w32_dib *from, const struct w32_di
                             (int)a.width, (int)a.height, 3 /* COLORONCOLOR */))
     return 0;
   gdi_dib_copy_rect(&copy, &r);
-  gdi_resident_written(&b,&r);
-  return 1;
+  return gdi_resident_written(&b,&r);
 }
 BOOL W32API w32_gdi_set_desktop(const struct w32_dib *s) {
   GDI_GUARD;

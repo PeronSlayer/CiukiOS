@@ -43,6 +43,8 @@ struct sis3d_device {
     uint64_t qualification_started;
     struct render3d_service *consumer;
     void (*lost_notify)(void *);
+    int (*reserve)(void *);
+    void (*unreserve)(void *);
     /* fx-3dquar (render3d_contained): SIS3D_DIRTY_STATE from the SR1E
      * module write until restore_state verified every saved 3D/2D register
      * and SR1E read back its saved value after a fresh all-engine idle.

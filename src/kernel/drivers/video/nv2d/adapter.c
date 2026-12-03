@@ -1,6 +1,7 @@
 /* Native registry/lifecycle adaptation. SPDX-License-Identifier: GPL-2.0-only
  * Register fragments and their donor notices live in hardware.c/engine.c.
  * Transport approval is intentionally explicit, never a build variant. */
+#include "../resident_heap.h"
 #include <ciuki/kernel.h>
 #include <ciuki/system_settings.h>
 #include <ciuki/mm.h>
@@ -268,11 +269,46 @@ static int map_claim(uint32_t phys, uint32_t bytes, const char *name,
     }
     return 0;
 }
+static struct resident_heap resident;
+static int (*resident_stop_engine)(void *);
+static uint32_t resident_rows(void *ctx,uint32_t *first)
+{
+    struct nv2d *s=ctx;if(first)*first=0;
+    if(!s->active || s->quarantined || s->lent)return 0;
+    uint32_t begin=0,end=resident_heap_rows(&resident,&begin);
+    if(end && (s->resident_first!=begin || s->resident_end!=end) && nv2d_resident_rows(s,begin,end))return 0;
+    if(first)*first=begin;return end;
+}
+static uint8_t *resident_cpu(void *ctx,uint32_t *first,uint32_t *end,uint32_t *pitch)
+{
+    uint32_t begin=0;if(!resident_rows(ctx,&begin))return NULL;
+    return resident_heap_cpu(&resident,first,end,pitch);
+}
+static int resident_release(void *ctx)
+{
+    struct nv2d *s=ctx;
+    if(!resident_heap_live(&resident))return resident_heap_release(&resident,s->cpu_safe);
+    int e=s->ops.sync(s);
+    if(!e && s->resident_scanout)e=s->ops.flip(s,0,true);
+    if(!e)e=nv2d_resident_rows(s,0,0);
+    if(e)return e;
+    s->resident_scanout=false;
+    return resident_heap_release(&resident,true);
+}
+static int resident_stop(void *ctx)
+{
+    int e=resident_release(ctx);if(e)return e;
+    return resident_stop_engine?resident_stop_engine(ctx):-EIO;
+}
+
 static int activate_probe(void *ctx)
 {
     uint32_t vram=*(uint32_t *)ctx;
     int e=nv2d_engine_init(&engine,&io,&activation_fb,display_driver_owner()->device,vram,tail_mapping);
     if (e) return e;
+    resident_heap_init(&resident,&activation_fb,vram-engine.tail_bytes,engine.architecture==4?2048:4096,"nv2d-resident");
+    resident_stop_engine=engine.ops.stop;engine.ops.stop=resident_stop;
+    engine.ops.offscreen=resident_rows;engine.ops.offscreen_cpu=resident_cpu;engine.ops.resident_release=resident_release;
     return nv2d_compare(&engine);
 }
 static int activate_owner(void *ctx)
@@ -938,6 +974,7 @@ void nv2d_module_exit(void)
      * (bg_join, lane unbind) and keeps its windows behind its own guard. */
     if (NV61 && NV61->module_release) NV61->module_release();
     if (native_grant || engine.active || engine.lent || !engine.cpu_safe || mesa_idle() || nv2d_mesa_heap_release()) return;
+    resident_heap_destroy(&resident);
     if (drop_pinned(&register_claim,register_generation,&registers,NV2D_MMIO_BYTES) ||
         drop_pinned(&tail_claim,tail_generation,&tail_mapping,tail_bytes)) return;
     if (register_window) vmm_release_mmio(register_window,register_capacity);

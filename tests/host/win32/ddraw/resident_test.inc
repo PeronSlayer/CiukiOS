@@ -66,7 +66,11 @@ static void resident_ddraw_test(void) {
   DWORD cap=DDSCAPS_BACKBUFFER; assert(!ATTACHED(front,&cap,&back));
   resident_model_enabled=1; dd_backend=&dd_native_backend;
   struct dd_surface *f=front->owner,*b=back->owner;
+  struct ciuki_present2d existing={.size=sizeof(existing),.operation=CIUKI_PRESENT2D_CREATE,.width=640,.height=480};
+  assert(!dd_native_surface(&f->device->lease,&existing));
+  memset(resident_model_find(existing.id)->bits,0x2a,640u*480u*2u);
   assert(dd_resident_ensure(f) && dd_resident_ensure(b) && dd_resident_ensure(f->attached[1]));
+  assert(f->resident_id==existing.id && resident_model_find(existing.id)->bits[0]==0x2a);
   DDFX fx={.size=sizeof(fx),.fill=0x5a39};
   unsigned writes=resident_model_writes,reads=resident_model_reads;
   assert(!BLT(back,0,0,0,DDBLT_COLORFILL|DDBLT_WAIT,&fx));
@@ -81,7 +85,30 @@ static void resident_ddraw_test(void) {
   assert(!LOCK(front,0,&locked.old,DDLOCK_READONLY|DDLOCK_WAIT));
   assert(((uint8_t *)locked.old.pixels)[0]==0x39 && ((uint8_t *)locked.old.pixels)[1]==0x5a);
   assert(!UNLOCK(front,0) && resident_model_reads>reads);
+  /* USER/GDI shares the primary and can update it between two Locks. */
+  struct resident_model_surface *shown=resident_model_find(f->resident_id);
+  shown->bits[0]=0x21;shown->bits[1]=0x43;
+  assert(!LOCK(front,0,&locked.old,DDLOCK_READONLY|DDLOCK_WAIT));
+  assert(((uint8_t *)locked.old.pixels)[0]==0x21 && ((uint8_t *)locked.old.pixels)[1]==0x43);
+  assert(!UNLOCK(front,0));
   host_resident_gdi=1;
+  HDC primary_dc=0;
+  assert(!METHOD(front,17,DDRESULT (*)(DD *,HDC *))(front,&primary_dc) && f->resident_dc);
+  reads=resident_model_reads;writes=resident_model_writes;
+  shown->bits[0]=0;shown->bits[1]=0xf8;
+  assert(GetPixel(primary_dc,0,0)==RGB(255,0,0));
+  shown->bits[0]=0xe0;shown->bits[1]=0x07; /* another USER/GDI write while DC stays held */
+  assert(GetPixel(primary_dc,0,0)==RGB(0,255,0));
+  assert(resident_model_reads==reads+2 && resident_model_writes==writes);
+  assert(!METHOD(front,26,DDRESULT (*)(DD *,HDC))(front,primary_dc));
+  assert(!LOCK(front,0,&locked.old,DDLOCK_READONLY|DDLOCK_WAIT));
+  assert(!UNLOCK(front,0) && !f->resident_stale);
+  shown=resident_model_find(f->resident_id);shown->bits[0]=0x1f;shown->bits[1]=0;
+  DWORD departing=f->resident_id;reads=resident_model_reads;
+  assert(!FLIP(front,back,DDFLIP_WAIT) && b->resident_id==departing && b->resident_stale);
+  assert(!LOCK(back,0,&locked.old,DDLOCK_READONLY|DDLOCK_WAIT));
+  assert(((uint8_t *)locked.old.pixels)[0]==0x1f && !((uint8_t *)locked.old.pixels)[1]);
+  assert(!UNLOCK(back,0) && resident_model_reads==reads+1);
   HDC dc=0;
   assert(!METHOD(back,17,DDRESULT (*)(DD *,HDC *))(back,&dc) && b->resident_dc);
   unsigned fills=resident_model_fills;writes=resident_model_writes;reads=resident_model_reads;
@@ -93,12 +120,12 @@ static void resident_ddraw_test(void) {
   assert(!METHOD(back,26,DDRESULT (*)(DD *,HDC))(back,dc) && !b->resident_dc);
   assert(resident_model_writes==writes); /* GetPixel/ReleaseDC is not a full upload */
   assert(DeleteObject(brush)); host_resident_gdi=0;
-  DWORD old=f->resident_id;
+  DWORD old=f->resident_id,old_stale=f->resident_stale;
   resident_model_error=1;
-  assert(FLIP(front,back,DDFLIP_WAIT)==DDERR_SURFACELOST && f->resident_id==old);
+  assert(FLIP(front,back,DDFLIP_WAIT)==DDERR_SURFACELOST && f->resident_id==old && f->resident_stale==old_stale);
   resident_model_error=0;
   RELEASE(back); RELEASE(front);
   dd_backend=&backend; clean(root);
   for (unsigned i=0;i<16;i++) { free(resident_model_surfaces[i].bits); resident_model_surfaces[i]=(struct resident_model_surface){0}; }
-  puts("PASS fx-hlaccel DirectDraw resident primary: video-memory fill/copy/Flip without CPU transfers, target override preserves third buffer, lazy Lock readback, GetDC uses the real GDI engine seam, ReleaseDC never uploads a whole frame, failed flip preserves associations");
+  puts("PASS fx-hlaccel DirectDraw resident primary: video-memory fill/copy/Flip without CPU transfers, target override preserves third buffer, lazy Lock readback includes departing shared fronts, held primary GetDC observes USER writes, GetDC uses the real GDI engine seam, ReleaseDC never uploads a whole frame, failed flip preserves associations");
 }

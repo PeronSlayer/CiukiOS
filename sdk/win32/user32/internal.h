@@ -615,7 +615,8 @@ DWORD u32_display_gdi_due(void); /* fx-hlfix: ms until due presenter work, or 0x
 const struct u32_surface *u32_display_target(struct u32_window *root);
 BOOL u32_display_primary(const struct u32_window *root);
 void u32_debug_line(const char *line); /* area3d round 2 diagnostics */
-void u32_display_primary_release(struct u32_window *root);
+BOOL u32_display_primary_release(struct u32_window *root);
+BOOL u32_display_gpu_handoff(void);
 BOOL u32_resize(struct u32_window *);
 void u32_clipboard_owned_clear(void);
 void u32_clipboard_changed(DWORD);

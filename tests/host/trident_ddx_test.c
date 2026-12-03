@@ -112,6 +112,43 @@ static void exa_modes(void)
         trident_port_destroy(port); assert(!chip.live_allocs && !chip.bad_access); chip_free_all(&chip);
     }
 }
+static void resident_frames(void)
+{
+    for(unsigned n=0;n<sizeof(ids)/sizeof(*ids);n++) {
+        chip_init(&chip,ids[n]);struct xddx_services sv=chip_services(&chip);
+        struct xddx_pci pci={.vendor=0x1023,.device=ids[n],.bar0=CHIP_BAR0,.primary=true,
+            .bar={CHIP_BAR0,CHIP_BAR1},.bar_bytes={chip.vram_bytes,0x20000}};
+        struct xddx *p=NULL;assert(!trident_port_open(&pci,&sv,NULL,0,&p));
+        struct xddx_layout l={16,16,1024};struct xddx_mode m={640,480,60};
+        assert(!trident_port_enter(p,&l,&m));
+        /* PreInit keeps a virtual framebuffer covering every valid mode,
+         * which can already include row512. Heap ownership is enforced by
+         * the kernel adapter, while this raw port's flip requires explicit
+         * admission even inside that larger donor virtual framebuffer. */
+        unsigned rejected=chip.commands;
+        assert(trident_port_fill(p,0,32767,8,4,0x55aa)==-EINVAL && chip.commands==rejected);
+        assert(trident_port_adjust_frame(p,512)==-EINVAL);
+        assert(!trident_port_resident_rows(p,1536));
+        assert(!trident_port_fill(p,0,512,8,4,0x55aa));
+        assert(pixel_read(&chip,3,514,2048,2)==0x55aa);
+        assert(!trident_port_copy(p,0,512,2,513,6,3));
+        assert(!trident_port_copy(p,2,513,0,0,6,3));
+        assert(pixel_read(&chip,5,2,2048,2)==0x55aa);
+        unsigned before=chip.commands;
+        assert(trident_port_fill(p,0,1535,8,2,0)==-EINVAL && chip.commands==before);
+        assert(!trident_port_adjust_frame(p,512));
+        assert(chip.cr[0x0c]==0 && chip.cr[0x0d]==0 && (chip.cr[0x27]&7)==2);
+        trident_port_home(p);assert(!(chip.cr[0x1e]&0x20) && !(chip.cr[0x27]&7));
+        assert(!trident_port_wait_vblank(p));
+        chip.no_retrace=true;chip.freeze_clock=true;
+        assert(trident_port_wait_vblank(p)==-ETIMEDOUT);
+        chip.no_retrace=chip.freeze_clock=false;
+        assert(!trident_port_resident_rows(p,0));
+        assert(trident_port_adjust_frame(p,512)==-EINVAL);
+        assert(!trident_port_leave(p));trident_port_destroy(p);
+        assert(!chip.live_allocs && !chip.bad_map && !chip.bad_access);chip_free_all(&chip);
+    }
+}
 int main(void)
 {
     for(unsigned n=0;n<sizeof(ids)/sizeof(*ids);n++) for(unsigned bits=8;bits<=32;bits*=2) {
@@ -165,7 +202,7 @@ int main(void)
         fprintf(stderr,"trident %04x %u: PASS\n",ids[n],bits);
         chip_free_all(&chip);
     }
-    failures(); other_formats(); exa_modes(); timeouts_and_panels();
+    failures(); other_formats(); exa_modes(); timeouts_and_panels(); resident_frames();
     fprintf(stderr,"trident DDX port: PASS\n");
     return 0;
 }

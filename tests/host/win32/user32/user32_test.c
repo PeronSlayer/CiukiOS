@@ -594,6 +594,7 @@ static void (*frame_during)(void);
 static void gm_scanout_frame(const struct ciuki_w32_display_args *r); /* fx-gamemenus */
 static DWORD lease_surface_w = 320, lease_surface_h = 200;
 static BOOL lease_indexed; /* fx-wormsmatch round 2: the lease's scanout shows the palette */
+#include "resident_model.inc"
 static uint64_t fake_ns;
 /* q3exec3: a test may add the desktop's own events around a request's
  * RESULT (a PING queued before the desktop read a DESK_CLOSE, the
@@ -1121,6 +1122,11 @@ static DWORD desk_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
     if (r->token != lease_token || r->generation != lease_generation) {
       r->error = 1;
       __atomic_add_fetch(&frames_refused, 1, __ATOMIC_SEQ_CST);
+      return 0;
+    }
+    if (r->action==W32_DISPLAY_SURFACE && resident_model_enabled) {
+      r->error=resident_model_call((void *)(uintptr_t)r->address);
+      r->result=!r->error;
       return 0;
     }
     if (r->action == W32_DISPLAY_FRAME) {
@@ -5828,6 +5834,7 @@ static void hl_menu_run(BOOL x555) {
 #include "redraw_order_test.inc"
 #include "gamemenus_test.inc"
 #include "glerror_test.inc"
+#include "resident_test.inc"
 static void test_hl_primary_surface(void) {
   if (!host_gdi_proc)
     return; /* tests/host/win32/input reuses this harness without gdi32 */
@@ -9005,6 +9012,7 @@ static void run(void) {
   test_hl_presenter(800, 600, 16);
   test_hl_presenter(800, 600, 32);
   test_hl_primary_surface();
+  test_resident_overlapping_windows();
   test_glerror();
   test_quake3();
   test_demoshield_screen_dc();

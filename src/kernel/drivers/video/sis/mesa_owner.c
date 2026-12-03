@@ -43,13 +43,21 @@ static int open_client(struct render3d_service *s,const struct ciuki_w32_render3
         .color_pitch=cfg.color_pitch,.depth_pitch=cfg.depth_pitch,.texture=cfg.texture,.texture_bytes=cfg.texture_bytes,
         .aperture_pitch=cfg.width*4};
     *out=NULL;if(a->kind==CIUKI_DRM_QUERY) return 0;
-    struct client *c=s->host.alloc(s->host.ctx,sizeof(*c));if(!c) return -ENOMEM;
+    int e=s->backend->reserve ? s->backend->reserve(d) : 0;
+    if(e) return e;
+    struct client *c=s->host.alloc(s->host.ctx,sizeof(*c));
+    if(!c) { if(s->backend->unreserve) s->backend->unreserve(d); return -ENOMEM; }
     *c=(struct client){s,d,cfg,NULL};
     struct sis_mesa_host h={c,allocate,release,submit,idle_client};
     c->module=sis_mesa_create(&h,&cfg);
-    if(!c->module) { s->host.free(s->host.ctx,c);return -ENOMEM; }
-    int e=sis3d_mesa_memory(d,&cfg,true,false);
-    if(e) { sis_mesa_destroy(c->module);s->host.free(s->host.ctx,c);return e; }
+    if(!c->module) {
+        s->host.free(s->host.ctx,c);if(s->backend->unreserve) s->backend->unreserve(d);return -ENOMEM;
+    }
+    e=sis3d_mesa_memory(d,&cfg,true,false);
+    if(e) {
+        sis_mesa_destroy(c->module);s->host.free(s->host.ctx,c);
+        if(s->backend->unreserve) s->backend->unreserve(d);return e;
+    }
     *out=c;return 0;
 }
 static int close_client(void *ctx) {
@@ -57,7 +65,9 @@ static int close_client(void *ctx) {
     if(c->service->busy || c->service->queued) return -EBUSY;
     int e=idle_client(c);if(!e) e=sis3d_mesa_memory(c->device,&c->config,false,true);
     if(e) return e;
-    sis_mesa_destroy(c->module);release(c,c);return 0;
+    struct render3d_service *s=c->service;struct sis3d_device *d=c->device;
+    sis_mesa_destroy(c->module);release(c,c);
+    if(s->backend->unreserve) s->backend->unreserve(d);return 0;
 }
 static int control(void *ctx,struct ciuki_w32_render3d_args *a,void *data,uint32_t bytes) {
     if(a->format) return -EINVAL;

@@ -341,15 +341,22 @@ static int open_device(struct render3d_service *s,const struct ciuki_w32_render3
         .front=c.front,.back=c.back,.depth=c.depth,.color_pitch=c.color_pitch,.depth_pitch=c.depth_pitch,.texture=c.texture,.texture_bytes=c.texture_bytes,
         .aperture_pitch=8192};
     *out=NULL;if(a->kind==CIUKI_DRM_QUERY) return 0;
-    struct mga_client *m=s->host.alloc(s->host.ctx,sizeof(*m));if(!m) return -ENOMEM;
+    int e=s->backend->reserve ? s->backend->reserve(d) : 0;
+    if(e) return e;
+    struct mga_client *m=s->host.alloc(s->host.ctx,sizeof(*m));
+    if(!m) { if(s->backend->unreserve) s->backend->unreserve(d);return -ENOMEM; }
     memset(m,0,sizeof(*m));m->service=s;m->device=d;m->config=c;
-    if(s->ram_bytes>R3D_RAM_LIMIT-DMA_BYTES) { s->host.free(s->host.ctx,m);return -ENOMEM; }
+    if(s->ram_bytes>R3D_RAM_LIMIT-DMA_BYTES) {
+        s->host.free(s->host.ctx,m);if(s->backend->unreserve) s->backend->unreserve(d);return -ENOMEM;
+    }
     m->physical=pmm_alloc_contig(DMA_PAGES);
-    if(!m->physical) { s->host.free(s->host.ctx,m);return -ENOMEM; }
+    if(!m->physical) {
+        s->host.free(s->host.ctx,m);if(s->backend->unreserve) s->backend->unreserve(d);return -ENOMEM;
+    }
     mm_claim(m->physical,DMA_PAGES,MM_DMA);s->ram_bytes+=DMA_BYTES;
     m->pin=(struct mm_pin){.generation=s->generation,.first_pfn=m->physical/4096,.pages=DMA_PAGES,
         .address_mask=UINT32_MAX,.alignment=256,.direction=MM_PIN_TO_DEVICE};
-    int e=mm_pin?mm_pin(&m->pin):0;
+    e=mm_pin?mm_pin(&m->pin):0;
     m->config.warp_bus=m->physical;m->config.vertex_bus=m->physical+BUFFERS_OFFSET;m->config.primary_bus=m->physical+RING_OFFSET;
     if(!e) {
         /* fx-legacydrm round 6 (L.12.2): the retained primary DMA over the
@@ -375,7 +382,11 @@ static int open_device(struct render3d_service *s,const struct ciuki_w32_render3
         }
     }
     if(!e) e=matrox3d_mesa_guards(d,&c,true,false);
-    if(e) { if(m->attached) device_put();mga_mesa_destroy(m->module);mga_ring_destroy(m->ring);free_dma(m);s->host.free(s->host.ctx,m);return e; }
+    if(e) {
+        if(m->attached) device_put();mga_mesa_destroy(m->module);mga_ring_destroy(m->ring);
+        free_dma(m);s->host.free(s->host.ctx,m);
+        if(s->backend->unreserve) s->backend->unreserve(d);return e;
+    }
     *out=m;return 0;
 }
 static int close_device(void *p) {
@@ -391,7 +402,9 @@ static int close_device(void *p) {
     if(e) return e;
     mga_mesa_destroy(m->module);mga_ring_destroy(m->ring);
     if(m->attached) device_put();
-    free_dma(m);m->service->host.free(m->service->host.ctx,m);return 0;
+    struct render3d_service *s=m->service;struct matrox3d_device *d=m->device;
+    free_dma(m);s->host.free(s->host.ctx,m);
+    if(s->backend->unreserve) s->backend->unreserve(d);return 0;
 }
 static int control(void *p,struct ciuki_w32_render3d_args *a,void *data,uint32_t bytes) {
     struct mga_client *m=p;if(a->format || a->sequence_lo || a->sequence_hi) return -EINVAL;

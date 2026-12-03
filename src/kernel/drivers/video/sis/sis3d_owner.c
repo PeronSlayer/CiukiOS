@@ -16,7 +16,7 @@ static void *linear_window;
 static uint32_t linear_capacity;
 static int claims[1]={-1};
 static gen_t generations[1];
-static bool reported, marker_fresh;
+static bool reported, marker_fresh, stopping, return_pending;
 void sis3d_bind_vfs(struct vfs *vfs) { marker_vfs=vfs; }
 static uint32_t memory_read(void *ctx,uint32_t offset,unsigned bytes)
 {
@@ -37,6 +37,7 @@ static void memory_write(void *ctx,uint32_t offset,uint32_t value,unsigned bytes
 static int enter(void *ctx,uint32_t generation)
 {
     (void)ctx;
+    if (!linear || claims[0]<0 || generation!=device.generation) return -ENODEV;
     int e=fbdev_render3d_enter(generation);
     if (!e && device.engine && device.engine->ddx_lend) {
         e=device.engine->ddx_lend(device.engine,true);
@@ -106,6 +107,63 @@ static int release_claims(void)
     }
     return error;
 }
+/* Qualification records survive an idle heap return; VRAM contents do not.
+ * Reacquire the exact qualified interval after the presenter retires resident
+ * 2D rows. A failed claim leaves the cached capability available for retry. */
+static int reserve_heap(void *ctx)
+{
+    (void)ctx;
+    if (linear && claims[0]>=0) { return_pending=false; return 0; }
+    if (bg.control.active || stopping || !sis3d_backend()->qualified(&device,device.generation)) return -ENODEV;
+    int e=-EBUSY;
+    for (unsigned attempt=0;attempt<100 && e==-EBUSY;attempt++) {
+        if (attempt) task_sleep_ms(1);
+        e=fbdev_render3d_prepare(device.generation);
+    }
+    if (e) return e;
+    if (!sis3d_backend()->qualified(&device,device.generation)) e=-ENODEV;
+    if (!e) {
+        uint32_t physical=device.engine->fb.phys+device.heap.first;
+        claims[0]=registry_claim(RES_MMIO,physical,physical+device.heap.bytes,"sis-3d",false);
+        if (claims[0]<0) e=claims[0];
+        else {
+            const struct resource *r=registry_get(claims[0]);
+            if (!r) e=-EIO;
+            else { generations[0]=r->generation; e=registry_activate(claims[0],generations[0]); }
+        }
+        if (!e) {
+            linear=linear_window && device.heap.bytes<=linear_capacity ?
+                vmm_replace_mmio(linear_window,linear_capacity,physical,device.heap.bytes) : 0;
+            if (!linear) e=-ENOMEM;
+        }
+    }
+    if (e && claims[0]>=0 && release_claims()) { device.lost=true; device.qualified=false; }
+    if (!e) return_pending=false;
+    fbdev_render3d_prepared();
+    return e;
+}
+static void return_heap(void *ctx)
+{
+    (void)ctx;
+    if (claims[0]<0) { return_pending=false; return; }
+    if (stopping || device.lost) { return_pending=false; return; }
+    if (bg.control.active) { return_pending=true; return; }
+    if (device.consumer) {
+        if (device.consumer->drm) { return_pending=true; return; }
+        for (unsigned i=0;i<R3D_CONTEXTS;i++) {
+            const struct render3d_context *c=&device.consumer->contexts[i];
+            if (c->live && c->hardware) return;
+            /* Current collect() frees these before unreserve. Keep the heap
+             * if a future lifecycle retains a hardware object beyond that. */
+            if (c->resources) for (unsigned j=0;j<R3D_RESOURCES;j++)
+                if (c->resources[j].live && c->resources[j].hardware) { return_pending=true; return; }
+        }
+    }
+    if (fbdev_render3d_prepare(device.generation)) { return_pending=true; return; }
+    return_pending=false;
+    if (release_claims()) { device.lost=true; device.qualified=false; }
+    fbdev_render3d_prepared();
+}
 static void lost_notify(void *ctx)
 {
     (void)ctx;
@@ -127,7 +185,10 @@ static int sis3d_owner_stop_run(struct sis_engine *engine)
 {
     if (bg.control.active) return -EBUSY;
     if (device.engine!=engine) return 0;
-    if (claims[0]<0 && !device.consumer) return 0;
+    if (claims[0]<0 && !device.consumer) {
+        device.qualified=device.fullsize_qualified=device.perspective_qualified=false;
+        return_pending=false; return 0;
+    }
     /* Called under presenter before its 2D mappings/lease can be revoked. */
     device.qualified=device.fullsize_qualified=device.perspective_qualified=false;
     /* A lost service and its scratch remain quarantined for the boot.
@@ -150,7 +211,9 @@ static int sis3d_owner_stop_run(struct sis_engine *engine)
         return 0;
     }
     if (device.consumer) {
+        stopping=true;
         int e=render3d_close(device.consumer);
+        stopping=false;
         /* fx-q3exit: a service quarantined for the boot with nothing in flight
          * (render3d_close_retained) stays retained, never blocks the stop:
          * with the idle proof below its claims are released, so the next
@@ -161,6 +224,7 @@ static int sis3d_owner_stop_run(struct sis_engine *engine)
         else device.consumer=0;
     }
     if (!engine->cpu_safe) return -EIO;
+    return_pending=false;
     int e=release_claims();
     if (!e) device.lost=true; /* old generation cannot be reattached */
     return e;
@@ -304,12 +368,16 @@ static void qualification(void *arg)
     struct fb_device scanout=fb ? *fb : (struct fb_device){0};
     scanout.size=render3d_scanout_bytes(fb);
     int e=sis3d_mode_heap(engine,fb ? &scanout : 0,bootinfo_get()->display.vram_bytes,&heap,&required);
+    const char *reason="mode_heap";
+    bool pinned=false;
+    /* The presenter returns resident 2D rows before the registry snapshot.
+     * Keep that pin until every planning/refusal/claim path has settled. */
+    if (!e) { e=bg_prepare(fb->generation); pinned=!e; reason="presenter_pin"; }
     uint32_t free_bytes=0,largest_bytes=0;
-    if (heap.bytes && fb) {
+    if (pinned && heap.bytes && fb) {
         available_heap(fb,&heap,&free_bytes,&largest_bytes);
         if (!e && largest_bytes<required) e=-ENOMEM;
     }
-    const char *reason="mode_heap";
     if (!e && (!pci || pci->vendor!=0x1039 || !sis_pci_supported(pci,SIS_300) ||
         engine->generation!=SIS_300 || !engine->active || engine->quarantined || !engine->cpu_safe ||
         !fb || fb->phys!=(pci->bar[0]&~15u) || fb->phys>UINT32_MAX-heap.first ||
@@ -317,14 +385,13 @@ static void qualification(void *arg)
     klog("[3d] probe phase=preflight driver=sis300 vram=%u scanout=%u cursor=%u free_vram=%u largest_vram=%u required=%u host_free_pages=%u host_reserved_pages=%u",
         bootinfo_get()->display.vram_bytes,fb ? fb->size : 0,engine->cursor_offset,
         free_bytes,largest_bytes,required,pmm_free_count(),pmm_total_usable()-pmm_free_count());
-    bool pinned=false;
-    if (!e) { e=bg_prepare(fb->generation); pinned=!e; reason="presenter_pin"; }
     if (!e && !marker_vfs) { e=-ENODEV; reason="marker_store"; }
     if (!e) {
         device=(struct sis3d_device){.qualification=&bg.control,.engine=engine,.generation=fb->generation,.heap=heap,
             .mode_width=fb->width,.mode_height=fb->height,
             .texture_bytes=(heap.bytes-(required-SIS3D_TEXTURE_MIN))&~4095u,
-            .memory={0,memory_read,memory_write,enter,leave},.lost_notify=lost_notify};
+            .memory={0,memory_read,memory_write,enter,leave},.lost_notify=lost_notify,
+            .reserve=reserve_heap,.unreserve=return_heap};
         uint32_t physical=fb->phys+heap.first;
         claims[0]=registry_claim(RES_MMIO,physical,physical+heap.bytes,"sis-3d",false);
         if (claims[0]<0) { e=claims[0]; reason="claim"; }
@@ -387,14 +454,17 @@ static void qualification(void *arg)
     }
     if (!e && r3d_probe_check(&bg.control)) { e=-ETIMEDOUT; reason=bg.control.reason; }
     device.qualified=device.qualified && !e;
-    if (e && !device.lost && device.engine) {
+    /* With Q1-Q4 restored, return idle VRAM to the resident 2D allocator.
+     * First real hardware admission reserves these exact addresses again. */
+    if (!device.lost && device.engine) {
         int released=bg_owner_restored(&engine->active,&engine->quarantined,&engine->cpu_safe);
         if (!released) released=release_claims();
         if (released) {
             /* fx-3dquar: the claims stay quarantined (release_claims); the
              * 2D engine is charged only without an idle proof. */
             bg_charge_unproved(&engine->active,&engine->quarantined,&engine->cpu_safe,&engine->reason);
-            device.lost=true;
+            device.lost=true; device.qualified=false;
+            if (!e) { e=released; reason="heap_return"; }
         }
     }
     if (pinned) bg_prepared();
@@ -412,6 +482,7 @@ void sis3d_desktop_presented(uint32_t generation) { bg_presented(generation); }
 void sis3d_boot_diagnostic(struct sis_engine *engine,const struct fb_device *fb)
 {
     bg_reap();
+    if (return_pending) return_heap(0);
     if (reported || !token() || !engine || !fb || engine->generation!=SIS_300) return;
     pending_engine=engine; pending_fb=*fb;
     reported=bg_queue("sis300",fb->generation,qualification,0,engine->io.now,engine->io.ctx);
@@ -419,7 +490,7 @@ void sis3d_boot_diagnostic(struct sis_engine *engine,const struct fb_device *fb)
 /* fx-kmod K2 (KM10.5): SIS.CKM's exit returns the 3D owner's linear heap window once its claim is released. */
 void sis3d_module_release(void)
 {
-    if (linear || claims[0]>=0) return;
+    if (device.qualified || linear || claims[0]>=0) return;
     if (linear_window) vmm_release_mmio(linear_window,linear_capacity);
     linear_window=0; linear_capacity=0;
 }

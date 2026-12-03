@@ -2,6 +2,36 @@
  * adapter provides a strong definition for the family it exercises.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/display_driver.h>
+#include <ciuki/kernel.h>
+#include <ciuki/mm.h>
+#include <ciuki/mtrr.h>
+
+void __attribute__((weak)) framebuffer_write_drain(void) { }
+void *__attribute__((weak)) vmm_replace_mmio(void *p,uint32_t capacity,uint32_t phys,uint32_t bytes)
+{ (void)p;(void)capacity;(void)phys;(void)bytes;return NULL; }
+const struct resource *__attribute__((weak)) registry_get(unsigned handle)
+{ (void)handle;return NULL; }
+/* Inert defaults for fixtures which never ask for resident rows. A resident
+ * lifecycle fixture supplies its real fake inventory and WC mapping. */
+void __attribute__((weak)) registry_inventory(struct registry_inventory_copy *out)
+{
+    memset(out,0,sizeof(*out));
+    for (unsigned i=0;i<ARRAY_SIZE(out->resources);i++) {
+        const struct resource *r=registry_get(i);
+        if (r && r->state!=RS_RELEASED) out->resources[out->resource_count++]=*r;
+    }
+}
+void *__attribute__((weak)) vmm_alias_write_combined(void *window,uint32_t capacity,uint32_t phys,uint32_t bytes)
+{ (void)window;(void)capacity;(void)phys;(void)bytes;return NULL; }
+bool __attribute__((weak)) vmm_cache_alias_ok(uint32_t phys,uint32_t bytes,uint32_t flags)
+{ (void)phys;(void)bytes;(void)flags;return true; }
+int __attribute__((weak)) registry_quarantine(int handle,gen_t generation)
+{
+    const struct resource *r=handle<0 ? NULL : registry_get((unsigned)handle);
+    if (!r || r->generation!=generation) return -EINVAL;
+    ((struct resource *)r)->state=RS_QUARANTINED;
+    return 0;
+}
 const struct display_driver mach64_driver __attribute__((weak)) = {0};
 const struct display_driver rage128_driver __attribute__((weak)) = {0};
 const struct display_driver radeon2d_driver __attribute__((weak)) = {0};

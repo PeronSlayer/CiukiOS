@@ -16,7 +16,8 @@ static void *linear_window,*extra_window;
 static uint32_t capacity,claim_first,claim_bytes,check_offset;
 static int claims[2]={-1,-1};
 static gen_t generations[2];
-static bool reported,stopping,runtime_marker,runtime_marker_retire;
+static uint32_t claim_bases[2];
+static bool reported,stopping,runtime_marker,runtime_marker_retire,return_pending;
 static struct vfs *marker_store;
 static uint16_t marker_device;
 static uint32_t read_reg(void *ctx,uint32_t r)
@@ -60,6 +61,7 @@ static void memory_write(void *ctx,uint32_t at,uint32_t v,unsigned b)
 static int enter(void *ctx,uint32_t generation)
 {
     (void)ctx;
+    if (!linear || !device.claimed || device.parked || generation!=device.generation) return -ENODEV;
     int e=fbdev_render3d_enter(generation);
     if (!e && engine && engine->fifo_release && (e=engine->fifo_release(engine))) fbdev_render3d_leave();
     return e;
@@ -163,7 +165,67 @@ static int release(void)
         if (e) { registry_quarantine(claims[i],generations[i]); error=e; }
         else claims[i]=-1;
     }
+    if (claims[0]<0 && claims[1]<0) device.claimed=false;
     return error;
+}
+/* The qualified address plan is cached while the physical heap is idle.
+ * The common preparation pin revokes resident 2D rows before exact claims. */
+static int reserve_heap(void *ctx)
+{
+    (void)ctx;
+    if (device.claimed && linear) { return_pending=false; return 0; }
+    if (stopping || bg.control.active || !tdfx3d_backend()->qualified(&device,device.generation)) return -ENODEV;
+    int error=-EBUSY;
+    for (unsigned attempt=0;attempt<100 && error==-EBUSY;attempt++) {
+        if (attempt) task_sleep_ms(1);
+        error=fbdev_render3d_prepare(device.generation);
+    }
+    if (error) return error;
+    if (!tdfx3d_backend()->qualified(&device,device.generation)) error=-ENODEV;
+    unsigned units=tdfx3d_tmus(device.chip);
+    for (unsigned i=0;!error && i<units;i++) {
+        uint32_t bytes=i ? 4096 : claim_bytes;
+        claims[i]=registry_claim(RES_MMIO,claim_bases[i],claim_bases[i]+bytes,"tdfx-3d",false);
+        if (claims[i]<0) error=claims[i];
+        else {
+            const struct resource *r=registry_get(claims[i]);
+            if (!r) error=-EIO;
+            else { generations[i]=r->generation; error=registry_activate(claims[i],generations[i]); }
+        }
+    }
+    if (!error) {
+        linear=linear_window ? vmm_replace_mmio(linear_window,capacity,claim_bases[0],claim_bytes) : 0;
+        extra=units==2 && extra_window ? vmm_replace_mmio(extra_window,4096,claim_bases[1],4096) : 0;
+        if (!linear || (units==2 && !extra)) error=-ENOMEM;
+    }
+    if (error) {
+        if (release()) { device.lost=true; device.qualified=false; }
+    } else { device.claimed=true; device.parked=false; return_pending=false; }
+    fbdev_render3d_prepared();
+    return error;
+}
+static void return_heap(void *ctx)
+{
+    (void)ctx;
+    if (claims[0]<0 && claims[1]<0) { return_pending=false; return; }
+    if (stopping || device.lost) { return_pending=false; return; }
+    if (bg.control.active) { return_pending=true; return; }
+    if (device.consumer) {
+        if (device.consumer->drm) { return_pending=true; return; }
+        for (unsigned i=0;i<R3D_CONTEXTS;i++) {
+            const struct render3d_context *c=&device.consumer->contexts[i];
+            if (c->live && c->hardware) return;
+            /* Current collect() frees these before unreserve. Keep the heap
+             * if a future lifecycle retains a hardware object beyond that. */
+            if (c->resources) for (unsigned j=0;j<R3D_RESOURCES;j++)
+                if (c->resources[j].live && c->resources[j].hardware) { return_pending=true; return; }
+        }
+    }
+    if (fbdev_render3d_prepare(device.generation)) { return_pending=true; return; }
+    return_pending=false;
+    if (release()) { device.lost=true; device.qualified=false; }
+    else device.parked=device.qualified;
+    fbdev_render3d_prepared();
 }
 static int tdfx3d_owner_stop_run(struct tdfx_engine *e);
 /* fx-kmod K2 (docs/design/kernel-modules.md KM10.4 step 4.3, KM10.7.1): a 3D
@@ -181,6 +243,7 @@ static int tdfx3d_owner_stop_run(struct tdfx_engine *e)
 {
     if (bg.control.active) return -EBUSY;
     if (e!=engine) return 0;
+    device.parked=false; return_pending=false;
     if (claims[0]<0 && claims[1]<0 && !device.consumer) {
         device.qualified=false;
         return e->cpu_safe ? 0 : -EIO;
@@ -340,8 +403,13 @@ static void qualification(void *arg)
     if (end>0x1000000) end=0x1000000; /* common proven texture address range */
     end&=~8191u;
     if (first>=end || end-first<65536) { refused(pci,"mode_heap",-ENOMEM); return; }
+    /* Drop resident 2D claims before computing the largest free interval.
+     * Every refusal below returns this preparation pin explicitly. */
+    int error=bg_prepare(e->fb.generation);
+    if (error) { refused(pci,"presenter_pin",error); return; }
+    bool pinned=true; const char *reason="presenter_pin";
     static struct registry_inventory_copy inv; registry_inventory(&inv);
-    if (inv.truncated) { refused(pci,"inventory_truncated",-ENODEV); return; }
+    if (inv.truncated) { bg_prepared(); refused(pci,"inventory_truncated",-ENODEV); return; }
     static struct render3d_extent excluded[TDFX3D_EXCLUSIONS]; unsigned count=0;
     for (unsigned i=0;i<inv.resource_count;i++) {
         const struct resource *r=&inv.resources[i];
@@ -352,35 +420,35 @@ static void qualification(void *arg)
         excluded[count++]=(struct render3d_extent){(uint32_t)(a-fb),(uint32_t)(b-a)};
     }
     struct tdfx3d_plan plan;
-    int error=tdfx3d_plan_vram(chip,(struct render3d_extent){first,end-first},excluded,count,e->fb.width,e->fb.height,&plan);
-    if (error) { refused(pci,"heap_plan",error); return; }
+    error=tdfx3d_plan_vram(chip,(struct render3d_extent){first,end-first},excluded,count,e->fb.width,e->fb.height,&plan);
+    if (error) { bg_prepared(); refused(pci,"heap_plan",error); return; }
     /* Largest interval's first two pages belong solely to the 2D self-check. */
     claim_first=plan.heap.first; claim_bytes=plan.heap.bytes;
     if (claim_first&8191u) { claim_first+=4096; claim_bytes-=4096; }
     claim_bytes&=~8191u;
     check_offset=claim_first+4096;
     struct render3d_extent heap={claim_first+16384,claim_bytes-16384};
-    if (tdfx3d_plan_vram(chip,heap,0,0,e->fb.width,e->fb.height,&plan)) { refused(pci,"guarded_heap",-ENOMEM); return; }
+    if (tdfx3d_plan_vram(chip,heap,0,0,e->fb.width,e->fb.height,&plan)) { bg_prepared(); refused(pci,"guarded_heap",-ENOMEM); return; }
     uint32_t surface=plan.linear.reserved.first+plan.linear.reserved.bytes;
     uint32_t texture_first=(surface+8191u)&~8191u;
     uint32_t texture_bytes=(heap.first+heap.bytes-texture_first)&~8191u;
     /* fx-tdfxold: one guarded pool per TMU; the TMU1 register page
      * (BAR0+0x201000, H3 h3defs.h:1268-1279) exists only with two TMUs. */
     unsigned units=tdfx3d_tmus(chip);
-    if (texture_bytes<units*(TDFX3D_TMU_MIN+8192)) { refused(pci,"texture_pool",-ENOMEM); return; }
-    if (e->fb.phys>UINT32_MAX-claim_first || (pci->bar[0]&~15u)>UINT32_MAX-TDFX_MMIO_BYTES-4096) { refused(pci,"physical_extent",-EINVAL); return; }
+    if (texture_bytes<units*(TDFX3D_TMU_MIN+8192)) { bg_prepared(); refused(pci,"texture_pool",-ENOMEM); return; }
+    if (e->fb.phys>UINT32_MAX-claim_first || (pci->bar[0]&~15u)>UINT32_MAX-TDFX_MMIO_BYTES-4096) { bg_prepared(); refused(pci,"physical_extent",-EINVAL); return; }
     marker_store=vfs; marker_device=pci->device;
     uint32_t bases[]={e->fb.phys+claim_first,(pci->bar[0]&~15u)+TDFX_MMIO_BYTES};
     uint32_t sizes[]={claim_bytes,4096};
-    if (!safe(bases[0],sizes[0]) || (units==2 && !safe(bases[1],sizes[1]))) { refused(pci,"ram_overlap",-ENODEV); return; }
-    bool pinned=false; const char *reason="presenter_pin";
-    error=bg_prepare(e->fb.generation); pinned=!error;
+    claim_bases[0]=bases[0]; claim_bases[1]=bases[1];
+    if (!safe(bases[0],sizes[0]) || (units==2 && !safe(bases[1],sizes[1]))) { bg_prepared(); refused(pci,"ram_overlap",-ENODEV); return; }
     if (!error) {
         device=(struct tdfx3d_experiment){.qualification=&bg.control,.chip=chip,.generation=e->fb.generation,.heap=heap,
             .texture_first=texture_first,.texture_bytes=texture_bytes,
             .mode_width=e->fb.width,.mode_height=e->fb.height,.shadow_valid=true,.restored=true,
             .io={0,read_reg,write_reg,now,delay,drain},
-            .memory={0,memory_read,memory_write,enter,leave,check2d,quarantine},.detach_notify=detached,.yield=yield_cpu,.owner_ready=owner_ready,.record_phase=record_phase};
+            .memory={0,memory_read,memory_write,enter,leave,check2d,quarantine},.detach_notify=detached,
+            .reserve=reserve_heap,.unreserve=return_heap,.yield=yield_cpu,.owner_ready=owner_ready,.record_phase=record_phase};
         device.baseline_count=tdfx3d_shadow_registers(chip,device.baseline);
         device.sgram=!(e->io.read(e->io.ctx,DRAM_INIT1)&MCTL_TYPE_SDRAM);
         for (unsigned i=0;!error && i<units;i++) {
@@ -430,19 +498,23 @@ static void qualification(void *arg)
     if (!error && device.phase_pass[0] && device.phase_pass[1] && device.phase_pass[2]) {
         device.phase_pass[3]=true; device.qualified=true;
     }
-    if (error && !device.lost) {
+    /* Qualification has restored the owner: release idle VRAM and retain
+     * only the capability/address plan until real hardware admission. */
+    if (!device.lost) {
         int released=bg_owner_restored(&e->active,&e->quarantined,&e->cpu_safe);
         if (!released) released=release();
         if (released) {
             /* The presenter is not held here: retain metadata without the
              * cursor writes performed by the ordinary engine fault hook.
              * fx-3dquar: the 2D engine is charged only without an idle proof. */
-            device.lost=true;
+            device.lost=true; device.qualified=false;
+            if (!error) { error=released; reason="heap_return"; }
             if (engine->active && !engine->quarantined && !engine->cpu_safe) engine->reason="3d_fault";
             bg_charge_unproved(&engine->active,&engine->quarantined,&engine->cpu_safe,0);
             for (unsigned i=0;i<2;i++) if (claims[i]>=0) registry_quarantine(claims[i],generations[i]);
         }
     }
+    device.parked=device.qualified && !device.claimed && !device.lost;
     if (pinned) bg_prepared();
     uint64_t ended=now(0);
     bg.control.result=error;
@@ -462,7 +534,7 @@ static void qualification(void *arg)
 volatile uint8_t *tdfx3d_owner_linear(const void *ctx,uint32_t generation,uint32_t *first,uint32_t *bytes,
     struct tdfx_engine **e)
 {
-    if (ctx!=&device || !engine || !linear || !tdfx3d_backend()->qualified(&device,generation)) return 0;
+    if (ctx!=&device || !engine || !tdfx3d_backend()->qualified(&device,generation)) return 0;
     *first=claim_first; *bytes=claim_bytes; *e=engine;
     return linear;
 }
@@ -470,6 +542,7 @@ void tdfx3d_desktop_presented(uint32_t generation) { bg_presented(generation); }
 void tdfx3d_boot_diagnostic(struct tdfx_engine *e,struct vfs *vfs)
 {
     bg_reap();
+    if (return_pending) return_heap(0);
     if (reported || !token() || !e || !vfs || !e->active) return;
     pending_engine=e; pending_vfs=vfs;
     reported=bg_queue("tdfx",e->fb.generation,qualification,0,e->io.now,e->io.ctx);
@@ -477,7 +550,7 @@ void tdfx3d_boot_diagnostic(struct tdfx_engine *e,struct vfs *vfs)
 /* fx-kmod K2 (KM10.5): TDFX.CKM's exit returns the 3D owner's heap windows once its claims are released. */
 void tdfx3d_module_release(void)
 {
-    if (linear || extra || claims[0]>=0 || claims[1]>=0) return;
+    if (device.qualified || linear || extra || claims[0]>=0 || claims[1]>=0) return;
     if (linear_window) vmm_release_mmio(linear_window,capacity);
     if (extra_window) vmm_release_mmio(extra_window,4096);
     linear_window=extra_window=0; capacity=0;

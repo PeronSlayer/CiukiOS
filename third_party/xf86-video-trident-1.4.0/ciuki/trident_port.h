@@ -45,4 +45,9 @@ int trident_port_blank(struct xddx *, bool);
 int trident_port_palette(struct xddx *, unsigned first, unsigned count, const uint8_t *rgb);
 const char *trident_port_fault(const struct xddx *);
 void trident_port_fault_clear(struct xddx *);
+/* Owner-admitted linear VRAM rows and upstream display-start programming. */
+int trident_port_resident_rows(struct xddx *, unsigned rows);
+int trident_port_adjust_frame(struct xddx *, unsigned row);
+int trident_port_wait_vblank(struct xddx *);
+void trident_port_home(struct xddx *); /* register-only, no wait, panic-safe */
 #endif

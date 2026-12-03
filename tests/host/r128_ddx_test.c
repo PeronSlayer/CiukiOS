@@ -275,6 +275,18 @@ static void binding(void)
     CHECK(!r128_ddx_start(&engine,&pci,&sv,&fb,io));CHECK(engine.ops.capabilities(&engine)==3);
     struct fb_rect r={3,4,8,9};CHECK(!engine.ops.fill_rect(&engine,&r,0x1234));
     CHECK(!engine.ops.copy_rect(&engine,&r,7,8));CHECK(engine.cpu_safe);
+    CHECK(!r128_ddx_resident_rows(&engine,512,1536));m.height=1536;
+    struct fb_rect back={4,513,8,7},gap={0,490,2,2};
+    CHECK(!engine.ops.fill_rect(&engine,&back,0x765432));
+    uint32_t resident_pixel;memcpy(&resident_pixel,m.fb+513*fb.pitch+4*4,4);CHECK(resident_pixel==0x765432);
+    CHECK(!engine.ops.copy_rect(&engine,&back,4,30));
+    memcpy(&resident_pixel,m.fb+30*fb.pitch+4*4,4);CHECK(resident_pixel==0x765432);
+    CHECK(engine.ops.fill_rect(&engine,&gap,0)==-EOPNOTSUPP);
+    CHECK(engine.ops.flip(&engine,1536-fb.height+1,false)==-EINVAL);
+    CHECK(!engine.ops.flip(&engine,512,true));CHECK(m.regs[0x224/4]==512*fb.pitch);
+    engine.ops.panic_home(&engine);CHECK(!m.regs[0x224/4] && !engine.scanout_row);
+    CHECK(!r128_ddx_resident_rows(&engine,0,0));m.height=480;
+    CHECK(engine.ops.fill_rect(&engine,&back,0)==-EOPNOTSUPP);
     struct accel_cursor cursor={0};cursor.mask[0]=cursor.image[0]=0x80000000u;
     CHECK(!engine.ops.cursor_set(&engine,&cursor));CHECK(!engine.ops.cursor_show(&engine,true));
     CHECK(!engine.ops.cursor_move(&engine,-7,15));CHECK(!engine.ops.dpms(&engine,3));CHECK(!engine.ops.dpms(&engine,0));

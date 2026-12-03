@@ -19,6 +19,10 @@
 #define RING_BACKING 0x900000u
 #define CURSOR_BACKING 0xa00000u
 #define DMA_BACKING 0x600000u
+#define RESIDENT_BACKING 0x700000u
+static _Alignas(4096) uint8_t resident_bytes[65536];
+static unsigned resident_allocations,resident_frees;
+static bool resident_test;
 static _Alignas(4096) uint8_t dma_bytes[I810_PRIVATE_PAGES*4096u];
 static unsigned dma_allocations,dma_frees,dma_pins,dma_unpins,publications;
 static bool dma_alloc_fail,dma_pin_fail,gtt_restore_fail;
@@ -86,7 +90,7 @@ static void execute(const uint32_t *p)
     }
     for (unsigned y=0;y<height;y++) for (unsigned x=0;x<width;x++) {
         int where=dst+(int)y*pitch+(int)x*xstep;
-        assert(where>=0 && (unsigned)where<live.size);
+        assert(where>=0 && (unsigned)where<(resident_test?sizeof(model.vram):live.size));
         if (solid || pattern) {
             uint32_t colour=model.newer ? p[4] : p[2];
             if (pattern) {
@@ -98,7 +102,7 @@ static void execute(const uint32_t *p)
             model.vram[where]=(uint8_t)(colour>>(x%bytes)*8);
         } else {
             int from=src+(int)y*pitch+(int)x*xstep;
-            assert(from>=0 && (unsigned)from<live.size);
+            assert(from>=0 && (unsigned)from<(resident_test?sizeof(model.vram):live.size));
             model.vram[where]=model.vram[from];
         }
     }
@@ -249,12 +253,17 @@ void *i810_dma_allocate(uint32_t *physical)
 void i810_dma_free(uint32_t physical)
 { assert(physical==DMA_BACKING && dma_pins==dma_unpins); dma_frees++; }
 void i810_dma_publish(void) { publications++; }
+void *i810_resident_allocate(uint32_t pages,uint32_t *physical)
+{assert(!in_probe && pages*4096u<=sizeof(resident_bytes));resident_allocations++;*physical=RESIDENT_BACKING;return resident_bytes;}
+void i810_resident_free(uint32_t physical,uint32_t pages)
+{assert(physical==RESIDENT_BACKING && pages*4096u<=sizeof(resident_bytes));resident_frees++;}
 uint32_t i810_aperture_bytes(const struct pci_func *p)
 { assert(p==&gpu); return aperture_bytes; }
 int mm_pin(struct mm_pin *pin)
 {
-    assert(!in_probe && pin->first_pfn==DMA_BACKING/4096u &&
-        pin->pages==I810_PRIVATE_PAGES && pin->direction==MM_PIN_BIDIRECTIONAL);
+    assert(!in_probe && pin->direction==MM_PIN_BIDIRECTIONAL);
+    assert((pin->first_pfn==DMA_BACKING/4096u && pin->pages==I810_PRIVATE_PAGES) ||
+        (pin->first_pfn==RESIDENT_BACKING/4096u && pin->pages*4096u<=sizeof(resident_bytes)));
     if (dma_pin_fail) return -ENOMEM;
     dma_pins++; pin->ticket=dma_pins; return 0;
 }
@@ -263,6 +272,7 @@ int mm_unpin(struct mm_pin *pin,uint32_t generation)
 static void setup(bool newer, unsigned bpp)
 {
     memset(&model,0,sizeof(model)); model.newer=newer;
+    resident_test=false;resident_allocations=resident_frees=0;
     dma_allocations=dma_frees=dma_pins=dma_unpins=publications=0;
     dma_alloc_fail=dma_pin_fail=gtt_restore_fail=false; aperture_bytes=64u<<20;
     memset(dma_bytes,0xa5,sizeof(dma_bytes));
@@ -330,7 +340,9 @@ static void core_tests(bool newer)
         struct video_native *s=newer ? &a.native : &b.native;
         const struct accel_ops *ops=&s->ops;
         struct fb_device d=refdev();
-        assert(ops->capabilities(s)==3 && !ops->write_rect && !ops->offscreen);
+        assert(ops->capabilities(s)==3 && (newer?ops->write_rect!=NULL:ops->write_rect==NULL));
+        if(newer){uint32_t first=123;assert(ops->offscreen && !ops->offscreen(s,&first) && !first);}
+        else assert(!ops->offscreen);
         assert(!ops->sync(s) && ops->cpu_ready(s));
         for (unsigned i=0;i<100;i++) {
             struct fb_rect r={(int)(i*7%16),(int)(i*3%16),1+(int)(i*11%16),1+(int)(i*5%16)};
@@ -463,7 +475,7 @@ static const struct display_driver *bind_driver(bool newer)
 }
 static void production_tests(bool newer, const char *kind)
 {
-    setup(newer,24);
+    setup(newer,!strcmp(kind,"resident")?16:24);
     const struct display_driver *d=bind_driver(newer);
     assert(!model.reads && !model.writes && !claims); /* read-only nomination */
     assert(d->eligible(&live));
@@ -529,6 +541,38 @@ static void production_tests(bool newer, const char *kind)
         assert(releases==claims-(claim_fail_at ? 1 : 0)); return;
     }
     assert(ops && model.packets>=4 && !memcmp(reference,model.vram,live.size)); /* saved pixels restored */
+    if(newer && !strcmp(kind,"resident")) {
+        resident_test=true;
+        struct i810_engine *engine=ops->ctx;uint32_t first=0;
+        uint32_t end=ops->offscreen(ops->ctx,&first);
+        assert(end>first+live.height && resident_allocations==1 && !resident_frees && engine->resident_gtt_modified);
+        uint32_t pte_first=engine->resident_gtt_first,pages=engine->resident_pages;
+        for(unsigned i=0;i<pages;i++)assert(raw(32,0x10000+(pte_first+i)*4)==((RESIDENT_BACKING+i*4096u)|1u));
+        struct fb_rect fill={0,(int32_t)first,8,4};assert(!ops->fill_rect(ops->ctx,&fill,0x55aa));
+        uint16_t pixel;memcpy(&pixel,model.vram+(first+2)*live.pitch+6,2);
+        assert(pixel==0x55aa);
+        assert(!ops->copy_rect(ops->ctx,&fill,0,0));
+        memcpy(&pixel,model.vram+2*live.pitch+6,2);assert(pixel==0x55aa);
+        uint16_t upload[2]={0x1234,0xabcd};struct fb_rect dst={0,(int32_t)first,2,1};
+        unsigned flushed=publications;
+        assert(!ops->write_rect(ops->ctx,&dst,&dst,upload,sizeof(upload)) && publications>=flushed+2);
+        assert(!memcmp(resident_bytes,upload,sizeof(upload)));
+        assert(!ops->flip(ops->ctx,first,false) && raw(32,0x70020)==first*live.pitch);
+        ops->panic_home(ops->ctx);assert(raw(32,0x70020)==0);
+        model.st01_flip=0;model.step=1000;
+        unsigned unpins_before=dma_unpins;
+        for(unsigned retry=0;retry<2;retry++) {
+            assert(ops->resident_release(ops->ctx)==-ETIMEDOUT);
+            assert(!resident_frees && dma_unpins==unpins_before && engine->resident_scanout);
+            assert(registry_valid(engine->resident.claim,engine->resident.generation));
+            for(unsigned i=0;i<pages;i++)assert(raw(32,0x10000+(pte_first+i)*4)==((RESIDENT_BACKING+i*4096u)|1u));
+        }
+        model.st01_flip=3;model.st01_reads=0;
+        assert(!ops->resident_release(ops->ctx) && resident_frees==1 && !engine->resident_gtt_modified);
+        for(unsigned i=0;i<pages;i++)assert(!raw(32,0x10000+(pte_first+i)*4));
+        assert(!d->attempt_end(&volume_vfs) && !ops->stop(ops->ctx));
+        assert(dma_pins==dma_unpins && releases==claims);return;
+    }
     /* fx-1: VGA I/O is claimed as 3B0h-3BBh + 3C0h-3DFh, never 3BCh-3BFh (LPT). */
     { unsigned ports=0; bool mono=false,color=false;
       for (unsigned i=0;i<slots;i++) if (resources[i].type==RES_PORT) {
@@ -630,7 +674,7 @@ static void vblank_tests(void)
     assert(!s->ops.wait_vblank(s) && model.st01_reads==6);
     model.st01_flip=0; model.st01_reads=0; model.step=1000;    /* never leaves retrace: time bound */
     s->pause=pause_wait; s->pause_arg=&model; model.pauses=0;
-    assert(!s->ops.wait_vblank(s) && model.pauses && s->ready && !s->quarantined);
+    assert(s->ops.wait_vblank(s)==-ETIMEDOUT && model.pauses && s->ready && !s->quarantined);
     assert(model.now>=80000u);
     model.dead=true;                                            /* lost register window */
     assert(s->ops.wait_vblank(s)==-EIO && s->quarantined);

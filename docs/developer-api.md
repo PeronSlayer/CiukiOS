@@ -9660,6 +9660,12 @@ struct ciuki_present2d {
     uint32_t colour;
     uint32_t address;
     uint32_t pitch;
+    uint32_t primary;
+```
+
+Optional current-front ID proof; stale -> EAGAIN before pixel work.
+
+```c
 };
 struct ciuki_accel_request {
     uint32_t size;

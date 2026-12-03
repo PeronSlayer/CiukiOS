@@ -99,7 +99,9 @@ static uint8_t *aperture, *window, *bank_aperture;
 static uint8_t *firmware_window;
 static uint32_t window_size;
 static uint16_t called[64];
-static unsigned sequence[256], sequence_count;
+/* Resident readback also records each bounded mapping/revocation. Keep a
+ * complete scenario trace, including several full-height gamma readbacks. */
+static unsigned sequence[8192], sequence_count;
 static unsigned char user[8192];
 static void event(unsigned n) { assert(sequence_count < ARRAY_SIZE(sequence)); sequence[sequence_count++] = n; }
 bool savage_display_supported(const struct fb_device *f,uint16_t mode)
@@ -385,7 +387,16 @@ void *vmm_replace_framebuffer(void *p, uint32_t cap, uint32_t phys, uint32_t byt
 }
 static bool (*cache_alias_hook)(uint32_t,uint32_t,uint32_t);
 bool vmm_cache_alias_ok(uint32_t phys,uint32_t bytes,uint32_t flags)
-{ if(cache_alias_hook)return cache_alias_hook(phys,bytes,flags);assert(phys==0xE0000000 && bytes==g_boot.display.vram_bytes); return flags==(PTE_PCD|PTE_PWT); }
+{
+    if(cache_alias_hook)return cache_alias_hook(phys,bytes,flags);
+    const struct fb_device *fb=fbdev_get();
+    uint64_t limit=PAGE_ALIGN_UP(g_boot.display.vram_bytes);
+    bool boot=phys>=0xE0000000 && (uint64_t)phys+bytes<=UINT64_C(0xE0000000)+limit;
+    bool current=fb->phys && phys>=PAGE_ALIGN_DOWN(fb->phys) && (uint64_t)phys+bytes<=fb->phys+limit;
+    assert(!(phys&4095u) && bytes && !(bytes&4095u) && phys>=0xE0000000 &&
+        (boot || current));
+    return flags==(PTE_PCD|PTE_PWT);
+}
 uint64_t deadline_after_ms(uint32_t ms) { return g_ticks + ms; }
 void kwait_init(struct kwait *q) { memset(q, 0, sizeof(*q)); }
 bool kwait_wait_until(struct kwait *q, kwait_cond_fn cond, void *arg, uint64_t deadline)

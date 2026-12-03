@@ -237,3 +237,7 @@ void riva_port_info(const struct xddx *p,struct riva_port_info *info)
     info->depth=s->depth; info->pitch=s->displayWidth*(s->bitsPerPixel/8); info->vram_bytes=s->videoRam*1024;
     info->accel=p->current->xaa!=NULL; info->cursor=p->current->cursor!=NULL;
 }
+
+int riva_port_resident_rows(struct xddx *p,unsigned rows){return xddx_resident_rows(p,rows);}
+int riva_port_adjust_frame(struct xddx *p,unsigned row){return xddx_adjust_frame(p,row);}
+int riva_port_wait_vblank(struct xddx *p){return xddx_wait_vblank(p);}

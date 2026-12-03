@@ -67,6 +67,8 @@ struct nv3_engine {
     struct nv3_io io;
     struct fb_device fb;
     uint32_t ram_bytes;
+    uint32_t resident_first,resident_end,scanout_row;
+    bool resident_scanout;
     uint16_t empty_count;
     bool active, quarantined, cpu_safe, touched, configured;
     bool cursor_hidden, cursor_loaded;
@@ -86,6 +88,7 @@ struct nv3_engine {
 int nv3_engine_init(struct nv3_engine *, const struct nv3_io *, const struct fb_device *, uint32_t);
 int nv3_engine_mode_init(struct nv3_engine *, const struct nv3_io *, const struct fb_device *, uint32_t);
 int nv3_engine_resume(struct nv3_engine *, const struct fb_device *);
+int nv3_resident_rows(struct nv3_engine *,uint32_t first,uint32_t end);
 void nv3_engine_quarantine(struct nv3_engine *, const char *);
 int nv3_engine_cursor_test(struct nv3_engine *, uint64_t, bool (*)(void *), void *);
 bool nv3_mode_supported(const struct fb_device *);

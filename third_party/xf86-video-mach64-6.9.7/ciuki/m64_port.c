@@ -348,3 +348,20 @@ void m64_port_info(const struct xddx *p, struct m64_info *out)
     out->image_write = s->xaa && s->xaa->SetupForImageWrite && s->xaa->SubsequentImageWriteRect;
     out->hw_cursor = s->cursor != NULL;
 }
+
+int m64_port_resident_rows(struct xddx *p,unsigned rows)
+{
+    if(rows>ATIMach64MaxY+1u)return -EINVAL_;
+    int e=xddx_resident_rows(p,rows);if(e)return e;
+    ATIPtr a=ATIPTR(p->current->scrn);
+    unsigned bottom=rows?rows-1u:p->mode.height-1u;
+    if(a->NewHW.sc_bottom!=bottom) {
+        /* A kept firmware mode may have a visible-only scissor. Keep the
+         * DDX's authoritative context and its write cache consistent so
+         * both ordinary XAA draws and a DRI hand-back use admitted rows. */
+        a->NewHW.sc_bottom=bottom;e=m64_port_dri_sync(p);
+    }
+    return e;
+}
+int m64_port_adjust_frame(struct xddx *p,unsigned row){return xddx_adjust_frame(p,row);}
+int m64_port_wait_vblank(struct xddx *p){return xddx_wait_vblank(p);}

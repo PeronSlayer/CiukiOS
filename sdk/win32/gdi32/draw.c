@@ -129,7 +129,9 @@ int gdi_brush_pixel(struct dc *d, HBRUSH handle, int x, int y, DWORD *color) {
   return 1;
 }
 void gdi_brush_pattern(struct dc *d, struct w32_dib *pattern, void *storage) {
-  *pattern = *gdi_target(d);
+  struct w32_dib *target=gdi_target(d);
+  if (!target) { *pattern=(struct w32_dib){0}; return; }
+  *pattern = *target;
   pattern->bits = storage;
   pattern->width = pattern->height = 8;
   pattern->top_down = 1;
@@ -149,6 +151,7 @@ static void paint(struct dc *d, int x, int y, COLORREF color, int invert,
   if (!gdi_visible(d, x, y))
     return;
   struct w32_dib *s = gdi_target(d);
+  if (!s) return;
   DWORD dst = w32_dib_raw(s, x, y);
   DWORD src = gdi_encode_color(d, color),
         value = invert ? ~dst
@@ -260,7 +263,8 @@ COLORREF W32API GetPixel(HDC h, int x, int y) {
   POINT p = {x, y};
   if (!d || !gdi_transform(d, &p, 1, 0) || !gdi_visible(d, p.x, p.y))
     return CLR_INVALID;
-  return gdi_colorref(w32_dib_rgb(gdi_target(d), p.x, p.y));
+  struct w32_dib *s=gdi_target(d);
+  return s ? gdi_colorref(w32_dib_rgb(s,p.x,p.y)) : CLR_INVALID;
 }
 COLORREF W32API SetPixel(HDC h, int x, int y, COLORREF c) {
   GDI_GUARD;
@@ -276,7 +280,8 @@ COLORREF W32API SetPixel(HDC h, int x, int y, COLORREF c) {
     return CLR_INVALID;
   paint(d, p.x, p.y, c, 0, 0);
   gdi_damage(d, (RECT){p.x, p.y, p.x + 1, p.y + 1});
-  return gdi_colorref(w32_dib_rgb(gdi_target(d), p.x, p.y));
+  struct w32_dib *s=gdi_target(d);
+  return s ? gdi_colorref(w32_dib_rgb(s,p.x,p.y)) : CLR_INVALID;
 }
 BOOL W32API SetPixelV(HDC h, int x, int y, COLORREF c) {
   return SetPixel(h, x, y, c) != CLR_INVALID;
@@ -769,6 +774,7 @@ BOOL W32API ExtFloodFill(HDC h, int x, int y, COLORREF boundary,
       !gdi_visible(d, p.x, p.y))
     return 0;
   struct w32_dib *s = gdi_target(d);
+  if (!s) return 0;
   DWORD color = gdi_resolve_color(d, boundary), seed = w32_dib_rgb(s, p.x, p.y);
   if ((!mode && seed == color) || (mode && seed != color))
     return 0;
@@ -835,6 +841,7 @@ BOOL W32API w32_gdi_draw_icon(HDC h, int x, int y, int w, int height,
   }
   struct w32_dib *src = c ? &c->u.bitmap.dib : &m->u.bitmap.dib,
                  *dst = gdi_target(d);
+  if (!dst) return 0;
   RECT r = gdi_rect(d, (RECT){x, y, x + w, y + height});
   int dw = r.right - r.left, dh = r.bottom - r.top;
   if (!dw || !dh)

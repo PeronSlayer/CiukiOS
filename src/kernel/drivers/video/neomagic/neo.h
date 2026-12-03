@@ -13,6 +13,9 @@ struct neo_io {
     uint64_t (*now)(void *);
     void (*drain)(void *);
     bool (*hide)(void *); /* independent GR82 disable, including lost MMIO */
+    uint8_t (*indexed)(void *, bool gfx, uint8_t);
+    void (*indexed_write)(void *, bool gfx, uint8_t, uint8_t);
+    uint8_t (*input_status)(void *);
 };
 struct neo_engine {
     struct neo_io io;
@@ -21,7 +24,7 @@ struct neo_engine {
     bool active, quarantined, cpu_safe, cursor_safe, loaded, shown, hidden;
     bool touched, submitted, configured;
     uint8_t *cursor;
-    uint32_t cursor_offset;
+    uint32_t cursor_offset, resident_first, resident_end;
     struct accel_cursor shape;
     int32_t cursor_x, cursor_y;
     uint64_t operations, waits, timeouts;

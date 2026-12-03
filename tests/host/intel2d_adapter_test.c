@@ -75,6 +75,7 @@ static unsigned claims, releases, allocations, frees, pins, unpins, maps, revoke
 static unsigned cfg_writes, files, commits, closes, probe_calls;
 static bool no_clflush, pin_fail, marker_present, marker_fail, commit_fail, close_fail;
 static bool exercise_publish;
+static bool resident_fixture;static unsigned normal_allocations;
 /* fx-i915 round 3, lead decision 2: the owner reserves only its own 25
  * pages at boot, also under 3d=probe (the i915 window is found at
  * hand-over and its pages are allocated while the 3D owner is loaded). */
@@ -156,12 +157,14 @@ bool registry_valid(int i, gen_t generation)
 { return i>=0 && i<8 && resources[i].generation==generation && resources[i].state==RS_ACTIVE; }
 int registry_claim(enum res_type type, uint32_t start, uint32_t end, const char *name, bool share)
 {
-    CHECK(type==RES_MMIO && !share && !strcmp(name,"intel2d") && claims<4);
+    CHECK(type==RES_MMIO && !share && ((!strcmp(name,"intel2d") && claims<4) || (!strcmp(name,"intel2d-resident") && resident_fixture && claims<7)));
     unsigned i=++claims;
     resources[i]=(struct resource){type,start,end,name,100+i,RS_CLAIMED,false};
     return (int)i;
 }
 static bool reject_activation;
+void registry_inventory(struct registry_inventory_copy *out)
+{memset(out,0,sizeof(*out));out->resource_count=8;memcpy(out->resources,resources,sizeof(resources));}
 int registry_activate(int i, gen_t generation)
 { CHECK(resources[i].generation==generation); if (reject_activation) return -EIO; resources[i].state=RS_ACTIVE; return 0; }
 int registry_quiesce(int i, gen_t generation, registry_idle_proof_fn proof)
@@ -183,6 +186,9 @@ void *vmm_map_mmio(uint32_t phys, uint32_t bytes, bool uc)
     if (phys==0xf0070000 && bytes==0x2000u) return mmio+0x70000/4;
     CHECK((phys==0xf2000000 || phys==(host_ifp&~4095u)) && bytes==4096); return flush_page;
 }
+void *vmm_reserve_mmio(uint32_t bytes){(void)bytes;return NULL;}
+void *vmm_alias_write_combined(void *window,uint32_t capacity,uint32_t phys,uint32_t bytes)
+{(void)window;(void)capacity;(void)phys;(void)bytes;return NULL;}
 void vmm_revoke_mmio(void *p, uint32_t bytes)
 {
     CHECK((p==mmio && (bytes==MMIO_BYTES || bytes==0x10000u)) ||
@@ -211,22 +217,25 @@ void *vmm_ioremap(uint32_t phys, uint32_t bytes, int mode, int *applied)
 }
 void vmm_iounmap(void *mapping, uint32_t bytes) { CHECK(mapping==aperture_view && bytes==ioremap_bytes); iounmaps++; }
 unsigned pmm_reservations(const struct pmm_reservation **out) { *out=0; return 0; }
+uint32_t pmm_alloc_normal_run(uint32_t pages)
+{CHECK(resident_fixture && pages && pages<=4096);normal_allocations++;return 0x01200000u;}
 uint32_t pmm_alloc_contig(uint32_t pages)
 { CHECK(pages==wanted_pages()); allocations++; return 0x01000000; }
 void pmm_free(uint32_t phys) { CHECK(phys>=0x01000000 && phys<0x01000000+sizeof(dma_memory)); frees++; }
 void pmm_free_owned(uint32_t phys, enum mm_owner owner)
 { CHECK(owner==MM_DMA && owner_pages); owner_pages--; pmm_free(phys); }
 void ledger_move(uint32_t phys, uint32_t pages, enum mm_owner from, enum mm_owner to)
-{ CHECK(phys==0x01000000 && pages==wanted_pages() && from==MM_KERNEL && to==MM_DMA); owner_pages+=pages; }
+{ CHECK(((phys==0x01000000 && pages==wanted_pages()) || (resident_fixture && phys==0x01200000u)) && from==MM_KERNEL && to==MM_DMA); owner_pages+=pages; }
 int mm_pin(struct mm_pin *p)
 {
-    CHECK(owner_pages==dma_pages && p->pages==dma_pages && p->first_pfn==0x1000 && p->generation==42 &&
+    CHECK(((owner_pages==dma_pages && p->pages==dma_pages && p->first_pfn==0x1000) ||
+        (resident_fixture && p->first_pfn==0x1200 && owner_pages==dma_pages+p->pages)) && p->generation==42 &&
         p->direction==MM_PIN_BIDIRECTIONAL);
     if (pin_fail) return -ENOMEM;
-    pins++; p->ticket=77; return 0;
+    pins++; p->ticket=p->first_pfn==0x1000?77:88; return 0;
 }
 int mm_unpin(struct mm_pin *p, uint32_t generation)
-{ CHECK(p->ticket==77 && generation==42); p->ticket=0; unpins++; return 0; }
+{ CHECK((p->ticket==77 || (resident_fixture && p->ticket==88)) && generation==42); p->ticket=0; unpins++; return 0; }
 void framebuffer_write_drain(void) { }
 uint64_t ktime_cycles(void) { return 0; }
 int fbdev_accel_exclusive(const struct fb_device *d, int (*callback)(void *), void *ctx)
@@ -249,7 +258,7 @@ int fbdev_accel_probe(const struct fb_device *d, int (*callback)(void *), void *
             CHECK(wbinvd_calls==1 && mmio[0x70/4]==0x1234u && !flush_page[0]);
         }
     }
-    probe_calls++; return -EBUSY; /* presenter refused the exclusive claim */
+    probe_calls++;if(resident_fixture){engine.active=true;return 0;}return -EBUSY; /* presenter refused the exclusive claim */
 }
 void klog(const char *fmt, ...) { (void)fmt; }
 int ksnprintf(char *buf, size_t n, const char *fmt, ...)
@@ -282,6 +291,9 @@ int vfs_close(struct vfs_table *t, int fd)
 { CHECK(t==marker_table && fd==1); closes++; return close_fail ? -FS_EIO : 0; }
 static void reset(void)
 {
+    resident_fixture=false;normal_allocations=0;
+    resident=(struct resident_heap){0};resident_phys=resident_count=0;resident_saved=NULL;
+    resident_pin=(struct mm_pin){0};resident_bound=false;resident_error=0;
     display_lent=display_revoked=ports_released=false;display_mmio=0;
     for (unsigned i=0;i<2;i++) display_gaps[i]=(struct lease){.handle=-1};
     for (unsigned i=0;i<3;i++) vga_leases[i]=(struct lease){.handle=-1};
@@ -521,6 +533,53 @@ static void module_records(void)
     ckm_module.exit(); CHECK(joins3d==1 && legacy_releases==2 && window_releases==released && !dma_phys && leases[0].handle<0);
     puts("intel2d: INTEL.CKM gen2/gen3 records equal the drivers; the exit leaves the gen2/gen3 owner alone PASS");
 }
+static bool resident_vblank_fail;
+static unsigned resident_vblank_calls;
+static int resident_vblank_fixture(void *ctx)
+{
+    struct intel_engine *s=ctx;resident_vblank_calls++;
+    CHECK(resident_bound && resident_phys && resident_pin.ticket==88 && !unpins);
+    if(resident_vblank_fail)return -ETIMEDOUT;
+    write_reg(NULL,0x70184,s->scanout_row*s->fb.pitch);s->scanout_pending=false;return 0;
+}
+static int resident_idle_fixture(void *ctx){struct intel_engine *s=ctx;s->cpu_safe=true;return 0;}
+static int resident_flip_fixture(void *ctx,uint32_t row,bool wait)
+{(void)wait;struct intel_engine *s=ctx;s->scanout_row=row;write_reg(NULL,0x70184,row*s->fb.pitch);return 0;}
+static void resident_lifecycle(void)
+{
+    reset();resident_fixture=true;CHECK(!attempt_begin(&filesystem));
+    const struct accel_ops *ops=start(&fb,NULL);CHECK(ops==&engine.ops && engine.active);
+    engine.ops.sync=resident_idle_fixture;engine.ops.flip=resident_flip_fixture;
+    engine.ops.wait_vblank=resident_vblank_fixture;resident_vblank_calls=0;resident_vblank_fail=false;
+    table[1]=0x12345000u;table[2]=0xabab0000u;table[3]=0xcccc0000u;
+    uint32_t saved[3];memcpy(saved,table+1,sizeof(saved));
+    uint32_t first=0,last=ops->offscreen(&engine,&first);
+    CHECK(first==32 && last==128 && resident_bound && normal_allocations==1 && resident_pin.ticket==88);
+    CHECK(owner_pages==dma_pages+3 && resident_count==3 && engine.resident_pages==3);
+    for(unsigned i=0;i<3;i++)CHECK(table[1+i]==((0x01200000u+i*4096u)|1u));
+    struct fb_rect back={2,33,4,3};uint32_t pixels[12];for(unsigned i=0;i<12;i++)pixels[i]=0x123456u+i;
+    CHECK(!ops->write_rect(&engine,&back,&back,pixels,4*4));
+    for(unsigned y=0;y<3;y++)CHECK(!memcmp((uint8_t *)P2V(0x01200000u)+(1+y)*128+2*4,pixels+y*4,4*4));
+    struct fb_rect gap={0,22,2,2};CHECK(ops->write_rect(&engine,&gap,&gap,pixels,16)==-EOPNOTSUPP);
+    CHECK(!ops->flip(&engine,32,false) && mmio[0x70184/4]==4096);
+    /* Register-only home can leave the old plane origin latched until
+     * vblank. A failed latch wait must retain its live GGTT backing. */
+    engine.scanout_previous_row=32;engine.scanout_row=0;engine.scanout_pending=true;
+    resident_vblank_fail=true;int heap_claim=resident.claim;
+    CHECK(ops->resident_release(&engine)==-ETIMEDOUT && resident_bound && !unpins);
+    CHECK(mmio[0x70184/4]==4096 && engine.scanout_pending && resources[heap_claim].state!=RS_RELEASED);
+    resident_vblank_fail=false;CHECK(!ops->resident_release(&engine) && resident_vblank_calls==2);
+    CHECK(!memcmp(saved,table+1,sizeof(saved)) && !resident_bound && !resident_phys && !resident_saved);
+    CHECK(!engine.resident_pages && !engine.resident_end && !engine.scanout_row && !mmio[0x70184/4]);
+    CHECK(resources[heap_claim].state==RS_RELEASED && owner_pages==dma_pages && pins==2 && unpins==1);
+    /* A pin refusal frees backing and the aperture claim before reporting
+     * no rows. No PTE, even invalid software bits, changes. */
+    pin_fail=true;first=99;CHECK(!ops->offscreen(&engine,&first) && !first);
+    CHECK(!memcmp(saved,table+1,sizeof(saved)) && owner_pages==dma_pages && !resident_phys && !resident_bound);
+    pin_fail=false;CHECK(!runtime_stop(&engine) && owner_pages==0 && pins==unpins);
+    CHECK(!attempt_end(&filesystem));resident_fixture=false;
+    puts("Intel resident GGTT: NORMAL/pin lifecycle, exact invalid PTE restore, glyph pixels, home, refusal cleanup PASS");
+}
 int main(void)
 {
     kms_authority_tests();
@@ -617,7 +676,7 @@ int main(void)
         CHECK(!start(&fb,0) && probe_calls==1 && allocations==1 && frees==25 && unpins==1 && releases==4);
         CHECK(!pte_allocation && !mmio[0x203c/4] && !cfg_writes);
     }
-    gen3_round5();
+    resident_lifecycle();gen3_round5();
     printf("intel2d adapter: PASS (probe, ownership, marker, rollback, UI identity, pinned unsafe guard, 830M/865G stolen decode, no boot-time 3D window; round 5: gen3 chips, aperture from the BAR, the bus page for the flush page, gen3 platform view and lease bounds)\n");
     return 0;
 }

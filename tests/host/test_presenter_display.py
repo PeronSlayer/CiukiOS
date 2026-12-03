@@ -274,7 +274,11 @@ class PresenterTests(unittest.TestCase):
             # config word (fx-legacydrm round 5 config.flip = 1), not a flip.
             for m in re.finditer(r'\.flip\s*=\s*([A-Za-z_]\w*)',text):
                 flips+=1
-                window=text[m.start():m.start()+400]
+                # Designated initializers may put panic_home before flip.
+                # Check the containing ops initializer, not field order.
+                start=text.rfind('{',0,m.start())
+                end=text.find('}',m.end())
+                window=text[start:end]
                 self.assertRegex(window,r'\.panic_home\s*=\s*\w+',f'{path}: accel_ops.flip without panic_home')
         self.assertGreaterEqual(flips,1)
     def test_ssh_capture_bands(self):

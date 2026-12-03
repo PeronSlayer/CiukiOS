@@ -91,12 +91,23 @@ static int open_device(struct render3d_service *s, const struct ciuki_w32_render
         .aperture_pitch = c.width * 4u};
     *out = 0;
     if (a->kind == CIUKI_DRM_QUERY) return 0;
+    e = s->backend->reserve ? s->backend->reserve(s->device) : 0;
+    if (e) return e;
+    o = tdfx3d_mesa_owner(s->device);
+    if (!o || !o->ready) {
+        if (s->backend->unreserve) s->backend->unreserve(s->device);
+        return -19;
+    }
     struct client *k = s->host.alloc(s->host.ctx, sizeof(*k));
-    if (!k) return -12;
+    if (!k) { if (s->backend->unreserve) s->backend->unreserve(s->device); return -12; }
     *k = (struct client){.service = s, .owner = o, .config = c};
     struct tdfx_mesa_host h = {.ctx = k, .alloc = allocate, .free = deallocate, .submit = submit, .idle = idle};
     k->verifier = tdfx_mesa_create(&h, &c);
-    if (!k->verifier) { s->host.free(s->host.ctx, k); return -12; }
+    if (!k->verifier) {
+        s->host.free(s->host.ctx, k);
+        if (s->backend->unreserve) s->backend->unreserve(s->device);
+        return -12;
+    }
     *out = k;
     return 0;
 }
@@ -105,8 +116,10 @@ static int close_device(void *ctx)
     struct client *c = ctx;
     if (!c) return 0;
     if (c->service->busy || c->service->queued) return -16;
+    struct render3d_service *s = c->service;
     tdfx_mesa_destroy(c->verifier);
-    c->service->host.free(c->service->host.ctx, c);
+    s->host.free(s->host.ctx, c);
+    if (s->backend->unreserve) s->backend->unreserve(s->device);
     return 0;
 }
 static int control(void *ctx, struct ciuki_w32_render3d_args *a, void *data, uint32_t bytes)

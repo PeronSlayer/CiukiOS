@@ -170,3 +170,6 @@ void ciuki_r128_keep_controllers(ScrnInfoPtr s)
         c->crtc[n]->enabled=!!(ctl&(private->crtc_id?R128_CRTC2_EN:R128_CRTC_EN));
     }
 }
+
+int r128_port_resident_rows(struct xddx *p,unsigned rows){return xddx_resident_rows(p,rows);}
+int r128_port_adjust_frame(struct xddx *p,unsigned row){return xddx_adjust_frame(p,row);}

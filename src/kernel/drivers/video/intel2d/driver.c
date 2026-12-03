@@ -3,6 +3,8 @@
  * Register references: Haiku r1beta5 intel_extreme private header and
  * Linux v6.7 intel-gtt.c / gt/intel_engine_regs.h. No upstream C inclusion.
  */
+#include "../resident_heap.h"
+#include <ciuki/kpages.h>
 #include <ciuki/kernel.h>
 #include <ciuki/system_settings.h>
 #include <ciuki/cpu.h>
@@ -286,7 +288,12 @@ static uint32_t read_reg(void *ctx, uint32_t reg)
     return *(volatile uint32_t *)((uint8_t *)leases[0].mapping+reg);
 }
 static void write_reg(void *ctx, uint32_t reg, uint32_t value)
-{ (void)ctx; *(volatile uint32_t *)((uint8_t *)leases[0].mapping+reg)=value; }
+{
+    (void)ctx;
+    if(chip->gen2 && reg>=0x70000u)
+        *(volatile uint32_t *)((uint8_t *)leases[2].mapping+reg-0x70000u)=value;
+    else *(volatile uint32_t *)((uint8_t *)leases[0].mapping+reg)=value;
+}
 static uint32_t read_pte(void *ctx, unsigned i)
 { (void)ctx; return ((volatile uint32_t *)leases[1].mapping)[i]; }
 static void write_pte(void *ctx, unsigned i, uint32_t pte)
@@ -365,7 +372,9 @@ static bool live(void *ctx)
     }
     if (read_reg(0,INTEL_PGTBL)!=original_pgtbl ||
         (read_reg(0,0x2098)&65535u)!=65535u || /* no asynchronous ISR HWS writes */
-        read_reg(0,0x70180)!=plane_control || read_reg(0,0x70184) ||
+        read_reg(0,0x70180)!=plane_control ||
+        (read_reg(0,0x70184)!=engine.scanout_row*display.pitch &&
+         (!engine.scanout_pending || read_reg(0,0x70184)!=engine.scanout_previous_row*display.pitch)) ||
         read_reg(0,0x70188)!=display.pitch || (read_reg(0,0x71180)&(1u<<31)) ||
         (read_reg(0,0x204c)&1u) || (!chip->gen2 && (read_reg(0,0x205c)&1u)) ||
         (read_reg(0,0x210c)&1u) || (read_reg(0,0x211c)&1u)) return false;
@@ -410,6 +419,125 @@ static int release_all(void)
     if (ifp_owned) { config_write(bridge,0x60,firmware_ifp,4); ifp_owned=false; original_ifp=firmware_ifp; }
     return 0;
 }
+/* UMA resident primary/backing: GGTT addresses after scanout are not
+ * physical VRAM. Back only an invalid-PTE run with pinned NORMAL pages;
+ * exact prior PTEs survive stop, hand-over and failed publication. */
+static struct resident_heap resident;
+static uint32_t resident_phys,resident_count,*resident_saved;
+static struct mm_pin resident_pin;
+static bool resident_bound;
+static int resident_error;
+static struct intel_wait resident_budget(void)
+{ uint64_t t=now(NULL);return (struct intel_wait){.deadline=t+INTEL_WAIT_US,.slice=t}; }
+static int resident_release(void *ctx)
+{
+    struct intel_engine *s=ctx;
+    if(!resident_phys && !resident_saved)return resident_heap_release(&resident,s->cpu_safe);
+    int e=s->ops.sync(s);if(e)return e;
+    if(s->scanout_row){e=s->ops.flip(s,0,true);if(e)return e;}
+    else if(s->scanout_pending){e=s->ops.wait_vblank(s);if(e)return e;}
+    s->resident_first=s->resident_end=0;
+    if(resident_bound) {
+        for(unsigned i=0;i<resident_count;i++)
+            if(read_pte(NULL,s->resident_gtt+i)!=((resident_phys+i*4096u)|1u))return -EIO;
+        for(unsigned i=0;i<resident_count;i++)write_pte(NULL,s->resident_gtt+i,resident_saved[i]);
+        struct intel_wait b=resident_budget();e=publish(NULL,NULL,0,&b);
+        if(e){resident_error=e;intel_engine_quarantine(s,"resident_restore_flush");return e;}
+        for(unsigned i=0;i<resident_count;i++)
+            if(read_pte(NULL,s->resident_gtt+i)!=resident_saved[i])return -EIO;
+        resident_bound=false;s->resident_pages=0;s->resident_pfn=0;s->resident_gtt=0;
+    }
+    if(resident_pin.ticket && (!mm_unpin || mm_unpin(&resident_pin,resident_pin.generation)))return -EIO;
+    if(resident_phys)for(unsigned i=0;i<resident_count;i++)mm_free(resident_phys+i*4096u,MM_DMA);
+    resident_phys=resident_count=0;resident_pin=(struct mm_pin){0};
+    if(resident_saved){kpages_free(resident_saved,resident.bytes/4096u*sizeof(uint32_t));resident_saved=NULL;}
+    e=resident_heap_release(&resident,true);if(!e)resident_error=0;return e;
+}
+static bool resident_prepare(struct intel_engine *s)
+{
+    if(resident_error || !s->active || s->quarantined || s->handed)return false;
+    if(resident_bound)return true;
+    if(resident_phys || resident_saved)return false;
+    /* Four screen pages give the front, flip back and window cache; the
+     * allocation is limited by the actual GGTT run and 16 MiB NORMAL-run
+     * allocator contract, never by an assumed amount of stolen memory. */
+    uint64_t wanted=(uint64_t)s->fb.pitch*s->fb.height*4u;
+    if(wanted>16u*1024u*1024u)wanted=16u*1024u*1024u;
+    unsigned target=(unsigned)((wanted+4095u)/4096u),run=0,best=0,begin=0;
+    unsigned floor=(s->fb.size+4095u)/4096u;
+    for(unsigned i=floor;i<s->first;i++) {
+        if(read_pte(NULL,i)&1u){run=0;continue;}
+        if(++run>best){best=run;begin=i+1-run;if(best==target)break;}
+    }
+    if(!best)return false;
+    struct fb_device bounds=s->fb;bounds.size=begin*4096u;
+    resident_heap_init(&resident,&bounds,(begin+best)*4096u,32767u,"intel2d-resident");
+    uint32_t first=0,end=resident_heap_rows(&resident,&first);
+    if(!end)return false;
+    unsigned pages=resident.bytes/4096u,gtt=first*s->fb.pitch/4096u;
+    resident_saved=kpages_alloc((size_t)pages*sizeof(uint32_t));
+    if(!resident_saved)goto refused;
+    for(unsigned i=0;i<pages;i++){
+        resident_saved[i]=read_pte(NULL,gtt+i);if(resident_saved[i]&1u)goto refused;
+    }
+    resident_phys=pmm_alloc_normal_run(pages);if(!resident_phys)goto refused;
+    resident_count=pages;mm_claim(resident_phys,pages,MM_DMA);
+    resident_pin=(struct mm_pin){.generation=s->fb.generation,.first_pfn=resident_phys/4096u,
+        .pages=pages,.address_mask=UINT32_MAX,.alignment=4096,.direction=MM_PIN_BIDIRECTIONAL};
+    if(!mm_pin || !mm_unpin || mm_pin(&resident_pin))goto refused;
+    memset(P2V(resident_phys),0,(size_t)pages*4096u);clean(P2V(resident_phys),pages*4096u);
+    if(s->ops.sync(s))goto retained;
+    for(unsigned i=0;i<pages;i++)write_pte(NULL,gtt+i,(resident_phys+i*4096u)|1u);
+    /* A failed PTE readback retains every page; it never becomes a CPU
+     * fallback or frees a frame a stale GGTT translation might still read. */
+    resident_bound=true;s->resident_gtt=gtt;s->resident_pages=pages;s->resident_pfn=resident_phys/4096u;
+    for(unsigned i=0;i<pages;i++)if(read_pte(NULL,gtt+i)!=((resident_phys+i*4096u)|1u))goto retained;
+    struct intel_wait b=resident_budget();if(publish(NULL,NULL,0,&b))goto retained;
+    s->resident_first=first;s->resident_end=end;return true;
+retained:
+    resident_error=-EIO;intel_engine_quarantine(s,"resident_publish_failed");
+    (void)registry_quarantine(resident.claim,resident.generation);return false;
+refused:
+    if(resident_pin.ticket && (!mm_unpin || mm_unpin(&resident_pin,resident_pin.generation)))goto retained;
+    if(resident_phys)for(unsigned i=0;i<resident_count;i++)mm_free(resident_phys+i*4096u,MM_DMA);
+    resident_phys=resident_count=0;resident_pin=(struct mm_pin){0};
+    if(resident_saved){kpages_free(resident_saved,(size_t)pages*sizeof(uint32_t));resident_saved=NULL;}
+    (void)resident_heap_release(&resident,true);return false;
+}
+static uint32_t resident_rows(void *ctx,uint32_t *first)
+{
+    struct intel_engine *s=ctx;if(first)*first=0;
+    if(!resident_prepare(s))return 0;
+    if(first)*first=s->resident_first;return s->resident_end;
+}
+static uint8_t *resident_cpu(void *ctx,uint32_t *first,uint32_t *end,uint32_t *pitch)
+{
+    uint32_t begin=0;if(!resident_rows(ctx,&begin))return NULL;
+    return resident_heap_cpu(&resident,first,end,pitch);
+}
+static int resident_write(void *ctx,const struct fb_rect *dst,const struct fb_rect *clip,const void *rows,uint32_t stride)
+{
+    struct intel_engine *s=ctx;
+    if(!dst || !clip || !rows || dst->width<=0 || dst->height<=0 || !resident_prepare(s) ||
+        !resident_heap_band(&resident,clip->y,clip->height,0) || clip->x<0 ||
+        (uint64_t)(uint32_t)clip->x+(uint32_t)clip->width>s->fb.width || clip->x<dst->x || clip->y<dst->y ||
+        (int64_t)clip->x+clip->width>(int64_t)dst->x+dst->width ||
+        (int64_t)clip->y+clip->height>(int64_t)dst->y+dst->height ||
+        (uint64_t)(uint32_t)dst->width*(s->fb.bpp/8u)>stride)return -EOPNOTSUPP;
+    uint64_t extent=(uint64_t)((uint32_t)dst->height-1)*stride+(uint64_t)(uint32_t)dst->width*(s->fb.bpp/8u);
+    if(extent>UINTPTR_MAX || (uintptr_t)rows>UINTPTR_MAX-(uintptr_t)extent)return -EINVAL;
+    uintptr_t source=(uintptr_t)rows,base=(uintptr_t)P2V(resident_phys);
+    if(source<base+resident.bytes && source+(uintptr_t)extent>base)return -EOPNOTSUPP;
+    int e=s->ops.sync(s);if(e)return e;
+    size_t bytes=(size_t)(uint32_t)clip->width*(s->fb.bpp/8u);
+    for(int32_t y=0;y<clip->height;y++){
+        uint8_t *out=(uint8_t *)P2V(resident_phys)+(size_t)((uint32_t)(clip->y+y)-s->resident_first)*s->fb.pitch+(uint32_t)clip->x*(s->fb.bpp/8u);
+        const uint8_t *in=(const uint8_t *)rows+(size_t)(clip->y-dst->y+y)*stride+(uint32_t)(clip->x-dst->x)*(s->fb.bpp/8u);
+        clean(out,(unsigned)bytes);memcpy(out,in,bytes);clean(out,(unsigned)bytes);
+    }
+    struct intel_wait b=resident_budget();return publish(NULL,NULL,0,&b);
+}
+
 static int runtime_stop(void *ctx)
 {
     struct intel_engine *s=ctx;
@@ -585,7 +713,9 @@ static const struct accel_ops *start(const struct fb_device *d, struct vfs *vfs)
     struct intel_io io={0,read_reg,write_reg,read_pte,write_pte,publish,status,now,relax,live};
     e=intel_reserve(&engine,d,&io,P2V(dma_phys),dma_phys,aperture/4096u,gpu->device);
     if (e) goto refused;
-    engine.ops.stop=runtime_stop;
+    engine.scanout_pipe=(plane_control>>24)&1u;
+    engine.ops.offscreen=resident_rows;engine.ops.offscreen_cpu=resident_cpu;
+    engine.ops.resident_release=resident_release;engine.ops.write_rect=resident_write;engine.ops.stop=runtime_stop;
     e=fbdev_accel_probe(d,activation,&engine);
     if (e) goto refused;
     reason="none"; return &engine.ops;

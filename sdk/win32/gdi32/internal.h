@@ -152,7 +152,7 @@ typedef int (W32API *gdi_resident_call)(void *, unsigned, const RECT *, const vo
 BOOL W32API w32_gdi_resident_surface(const void *, gdi_resident_call, void *);
 int gdi_resident_read(const struct w32_dib *);
 void gdi_resident_reset(void);
-void gdi_resident_written(const struct w32_dib *, const RECT *);
+int gdi_resident_written(const struct w32_dib *, const RECT *);
 int gdi_resident_fill(struct w32_dib *, const RECT *, DWORD);
 int gdi_resident_copy(struct w32_dib *, const RECT *, const struct w32_dib *, POINT);
 void gdi_ref(HGDIOBJ, int);

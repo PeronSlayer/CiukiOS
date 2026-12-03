@@ -2,12 +2,14 @@
 #include "config.h"
 #include "xddx.h"
 #include "xf86xv.h"
+#include "xf86fbman.h"
 #include "i740.h"
 #include "i740_port.h"
 
 extern DriverRec I740;
 static bool keep_scanout;
 static bool transport_away;
+static FBAreaPtr resident_area;
 static const unsigned char cursor_registers[] = {
     CURSOR_CONTROL, CURSOR_BASEADDR_LO, CURSOR_BASEADDR_HI,
     CURSOR_X_LO, CURSOR_X_HI, CURSOR_Y_LO, CURSOR_Y_HI
@@ -277,6 +279,7 @@ static void generation_end(ScrnInfoPtr s, bool failed)
 {
     I740Ptr r = I740PTR(s);
     if (!r) return;
+    resident_area = NULL; /* framebuffer manager frees the generation */
     if (failed && r->AccelInfoRec) XAADestroyInfoRec(r->AccelInfoRec);
     r->AccelInfoRec = NULL;
     if(failed && r->CursorInfoRec && xddx_screen(s)->cursor!=r->CursorInfoRec)
@@ -418,3 +421,47 @@ int i740_port_dpms(struct xddx *p, int mode) { return transport_away ? -16 : xdd
 int i740_port_palette(struct xddx *p, unsigned start, unsigned n, const uint8_t *rgb) { return transport_away ? -16 : xddx_palette(p, start, n, rgb); }
 const char *i740_port_fault(const struct xddx *p) { return xddx_fault(p); }
 void i740_port_fault_clear(struct xddx *p) { if(p && p==xddx_current)xddx_fault_clear(p); }
+
+int i740_port_resident_rows(struct xddx *p, unsigned rows)
+{
+    int e=xddx_resident_rows(p,rows);
+    if(!e && !rows && resident_area) {xf86FreeOffscreenArea(resident_area);resident_area=NULL;}
+    return e;
+}
+int i740_port_resident_band(struct xddx *p,unsigned *first,unsigned *end)
+{
+    if(!p || p!=xddx_current || !p->current || !(i740_port_capabilities(p)&1))return -95;
+    struct xddx_screen *s=p->current;
+    /* Keep XAA's cached mono pattern outside the resident surface heap. */
+    if(!s->mono_pattern)s->mono_pattern=xf86AllocateOffscreenArea(&s->screen,8,1,8,NULL,NULL,NULL);
+    if(!s->mono_pattern)return -12;
+    if(!resident_area) {
+        int width=0,height=0;
+        if(!xf86QueryLargestOffscreenArea(&s->screen,&width,&height,0,0,0) || height<=0)return -95;
+        resident_area=xf86AllocateOffscreenArea(&s->screen,width,height,0,NULL,NULL,NULL);
+        if(!resident_area)return -12;
+    }
+    unsigned begin=(unsigned)resident_area->box.y1,last=(unsigned)resident_area->box.y2;
+    int e=xddx_resident_rows(p,last);
+    if(e)return e;
+    *first=begin;*end=last;return 0;
+}
+int i740_port_adjust_frame(struct xddx *p, unsigned row)
+{ return xddx_adjust_frame(p, row); }
+int i740_port_wait_vblank(struct xddx *p)
+{ return xddx_wait_vblank(p); }
+/* Address bits from the upstream AdjustFrame above. The fatal path cannot
+ * call that entry point: it may poll retrace or move a cursor. Direct owner
+ * services bypass the ordinary DDX fault latch and preserve unrelated bits. */
+void i740_port_home(struct xddx *p)
+{
+    if (!p || !p->current || !p->sv) return;
+    const struct xddx_services *sv = p->sv;
+    uint16_t cr = (sv->port_in(sv->ctx, 0x3cc) & 1) ? 0x3d4 : 0x3b4;
+    uint8_t previous = sv->port_in(sv->ctx, cr);
+    sv->port_out(sv->ctx, cr, 0x0c); sv->port_out(sv->ctx, cr + 1, 0);
+    sv->port_out(sv->ctx, cr, 0x0d); sv->port_out(sv->ctx, cr + 1, 0);
+    sv->port_out(sv->ctx, cr, EXT_START_ADDR_HI); sv->port_out(sv->ctx, cr + 1, 0);
+    sv->port_out(sv->ctx, cr, EXT_START_ADDR); sv->port_out(sv->ctx, cr + 1, EXT_START_ADDR_ENABLE);
+    sv->port_out(sv->ctx, cr, previous);
+}

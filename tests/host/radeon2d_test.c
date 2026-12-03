@@ -69,6 +69,7 @@ static struct {
     uint32_t required_cache, host[RADEON_UPLOAD_WORDS];
     unsigned host_count, host_width;
     unsigned row_us;
+    bool vblank_stuck,vblank_dead;
     bool host_pending, no_pattern, no_upload, bad_cache;
 } model;
 static uint16_t fixture_id=0x5159;
@@ -93,7 +94,7 @@ bool registry_valid(int h, gen_t gen)
 { return h>=0 && (unsigned)h<resource_count && resources[h].generation==gen && resources[h].state==RS_ACTIVE; }
 int registry_claim(enum res_type type, uint32_t first, uint32_t end, const char *owner, bool share)
 {
-    CHECK(!locks && type==RES_MMIO && !share && first<end);
+    CHECK((!locks || (locks==1 && !strcmp(owner,"radeon-resident"))) && type==RES_MMIO && !share && first<end);
     if (cursor_conflict && !strcmp(owner,"radeon-cursor")) return -EBUSY;
     CHECK(resource_count<ARRAY_SIZE(resources));
     unsigned n=resource_count++;
@@ -101,6 +102,8 @@ int registry_claim(enum res_type type, uint32_t first, uint32_t end, const char 
     claimed++;
     return (int)n;
 }
+void registry_inventory(struct registry_inventory_copy *out)
+{ memset(out,0,sizeof(*out));out->resource_count=resource_count;memcpy(out->resources,resources,resource_count*sizeof(*resources)); }
 int registry_activate(int h, gen_t generation)
 {
     CHECK(resources[h].generation==generation && resources[h].state==RS_CLAIMED);
@@ -127,9 +130,9 @@ void *vmm_map_mmio(uint32_t phys, uint32_t bytes, bool uncached)
 { CHECK(phys==0xe0000000u && bytes==register_size() && uncached); return map_failure ? 0 : model.regs; }
 void *vmm_reserve_mmio(uint32_t bytes)
 {
-    CHECK(bytes==register_size() || bytes==RADEON_CURSOR_BYTES);
+    CHECK(bytes==register_size() || bytes==RADEON_CURSOR_BYTES || (bytes<=sizeof(model.vram) && !(bytes&4095u)));
     if (map_failure) return 0;
-    return register_sized(bytes) ? (void *)model.regs : model.vram+sizeof(model.vram)-RADEON_CURSOR_BYTES;
+    return register_sized(bytes) ? (void *)model.regs : bytes==RADEON_CURSOR_BYTES ? model.vram+sizeof(model.vram)-RADEON_CURSOR_BYTES : model.vram+((device.size+4095u)&~4095u);
 }
 void *vmm_replace_mmio(void *window, uint32_t capacity, uint32_t phys, uint32_t bytes)
 {
@@ -140,8 +143,10 @@ void *vmm_replace_mmio(void *window, uint32_t capacity, uint32_t phys, uint32_t 
     CHECK(phys==device.phys+sizeof(model.vram)-RADEON_CURSOR_BYTES && bytes==RADEON_CURSOR_BYTES);
     return window;
 }
+void *vmm_alias_write_combined(void *window,uint32_t capacity,uint32_t phys,uint32_t bytes)
+{ CHECK(capacity>=bytes && phys>=device.phys && (uint64_t)phys+bytes<=device.phys+sizeof(model.vram));CHECK(window==model.vram+(phys-device.phys));return window; }
 void vmm_revoke_mmio(void *ptr, uint32_t bytes)
-{ CHECK(ptr && (bytes==register_size() || bytes==RADEON_CURSOR_BYTES)); revoked++; }
+{ CHECK(ptr && (bytes==register_size() || bytes==RADEON_CURSOR_BYTES || (bytes<=sizeof(model.vram) && !(bytes&4095u)))); revoked++; }
 /* fx-kmod K2 (KM10.5): RADEON.CKM's exit gives the windows of this load back once. */
 static unsigned window_releases, owner3d_releases;
 void vmm_release_mmio(void *window, uint32_t bytes)
@@ -194,6 +199,7 @@ static uint32_t m_read(void *ctx, uint32_t reg)
     }
     if (reg==DSTCACHE_CTLSTAT) return model.cache_busy ? RB2D_DC_BUSY : 0;
     if (reg==DP_GUI_MASTER_CNTL) return model.regs[reg/4] & 0xf800000fu;
+    if (reg==0x005c) return model.vblank_dead?UINT32_MAX:model.vblank_stuck?0:2;
     if (reg==CUR_OFFSET && model.bad_cursor) return UINT32_MAX;
     return model.regs[reg/4];
 }
@@ -285,7 +291,9 @@ static void m_write(void *ctx, uint32_t reg, uint32_t value)
     case CUR_OFFSET: case CUR_CLR0: case CUR_CLR1: case CUR_HORZ_VERT_POSN: case CUR_HORZ_VERT_OFF:
         CHECK(!model.host_pending); break;
     /* fx-legacydrm round 5: panic_home's CP stop and console scanout only. */
-    case CP_CSQ_CNTL: case CRTC_OFFSET_CNTL: case CRTC_OFFSET: CHECK(panic_writes && !value); break;
+    case CP_CSQ_CNTL: case CRTC_OFFSET_CNTL: CHECK(panic_writes && !value); break;
+    case CRTC_OFFSET: CHECK(panic_writes ? !value : value%device.pitch==0);break;
+    case 0x005c: CHECK(value==2);break;
     default: CHECK(reg>=HOST_DATA0 && reg<=HOST_DATA_LAST); break;
     }
     if (model.trace_count<ARRAY_SIZE(model.trace)) model.trace[model.trace_count++]=(typeof(model.trace[0])){reg,value};
@@ -312,7 +320,7 @@ static void setup(unsigned bpp)
     if (rgb555) bpp=16;
     CHECK(!locks);
     memset(&g_boot,0,sizeof(g_boot)); memset(&model,0,sizeof(model));
-    memset(&engine,0,sizeof(engine)); memset(resources,0,sizeof(resources));
+    memset(&engine,0,sizeof(engine)); memset(resources,0,sizeof(resources));resident=(struct resident_heap){0};
     memset(&test_vfs,0,sizeof(test_vfs)); memset(&test_volume,0,sizeof(test_volume));
     g_boot.display.vram_bytes=sizeof(model.vram); test_volume.mounted=true; test_vfs.volumes[2]=&test_volume;
     device=(struct fb_device){.width=32,.height=32,.pitch=bpp==24 ? 192 : bpp*4,.size=(bpp==24 ? 192 : bpp*4)*32,
@@ -405,7 +413,7 @@ static void goldens(void)
         CHECK(engine.ops.fill_rect(&engine,&(struct fb_rect){-1,0,1,1},0)==-EINVAL);
         CHECK(engine.ops.copy_rect(&engine,&fill,INT32_MAX,0)==-EINVAL && model.trace_count==n);
         CHECK((engine.ops.pattern_rect!=0)==(fixture_id!=0x5159));
-        CHECK((engine.ops.write_rect!=0)==(fixture_id!=0x5159));
+        CHECK(engine.ops.write_rect!=0); /* R100: bounded offscreen CPU upload */
         end_draw();
         model.busy_reads=300; /* 1.5 ms: exercise the real service pause. */
         struct ciuki_accel_request sliced={.size=sizeof(sliced),.generation=42,
@@ -805,7 +813,7 @@ static void charged_loss(void)
 static void flip_lend(void)
 {
     setup(32); activate(); claim_draw();
-    CHECK(engine.ops.panic_home && !engine.ops.flip);
+    CHECK(engine.ops.panic_home && engine.ops.flip);
     engine.scanout_lent=true;
     model.regs[CRTC_OFFSET/4]=0x200000u; model.regs[CRTC_OFFSET_CNTL/4]=1u<<16;
     CHECK(!engine.ops.fill_rect(&engine,&(struct fb_rect){0,0,4,4},0) && !engine.quarantined);
@@ -904,11 +912,48 @@ static void firmware_lease(void)
     puts("firmware lease after LOST: fresh mapping, all eight words, stale registry/PCI/BAR/decode/map refusal PASS");
 }
 
+static void resident_surfaces(void)
+{
+    setup(32);activate();claim_draw();
+    uint32_t first=0,end=engine.ops.offscreen(&engine,&first);
+    CHECK(first>=device.height && end>first+device.height && resident_heap_live(&resident));
+    struct fb_rect r={2,(int32_t)first+1,7,5};
+    CHECK(!engine.ops.fill_rect(&engine,&r,0x456789));
+    for(unsigned y=first+1;y<first+6;y++)for(unsigned x=2;x<9;x++){
+        uint32_t got;memcpy(&got,model.vram+y*device.pitch+x*4,4);CHECK(got==0x456789);
+    }
+    CHECK(!engine.ops.copy_rect(&engine,&r,2,3));
+    for(unsigned y=3;y<8;y++)for(unsigned x=2;x<9;x++){
+        uint32_t got;memcpy(&got,model.vram+y*device.pitch+x*4,4);CHECK(got==0x456789);
+    }
+    unsigned writes=model.trace_count;struct fb_rect over={0,(int32_t)end-1,2,2};
+    CHECK(engine.ops.fill_rect(&engine,&over,0)==-EINVAL && model.trace_count==writes);
+    CHECK(engine.ops.flip(&engine,end-device.height+1,false)==-EINVAL);
+    CHECK(!engine.ops.flip(&engine,first,true) && model.regs[CRTC_OFFSET/4]==first*device.pitch);
+    CHECK(!engine.ops.fill_rect(&engine,&r,0x998877) && !engine.quarantined);
+    panic_writes=1;engine.ops.panic_home(&engine);panic_writes=0;
+    CHECK(!model.regs[CRTC_OFFSET/4] && !engine.scanout_row);
+    model.vblank_stuck=true;model.frozen=true;unsigned delays=model.delays;
+    CHECK(engine.ops.wait_vblank(&engine)==-ETIMEDOUT && model.delays-delays<=RADEON_POLLS);
+    int claim=resident.claim;
+    for(unsigned retry=0;retry<2;retry++) {
+        CHECK(engine.ops.resident_release(&engine)==-ETIMEDOUT);
+        CHECK(resident_heap_live(&resident) && resources[claim].state==RS_ACTIVE && engine.resident_scanout);
+        CHECK(engine.resident_end==end);
+    }
+    model.vblank_stuck=false;model.frozen=false;model.vblank_dead=true;
+    CHECK(engine.ops.wait_vblank(&engine)==-EIO);model.vblank_dead=false;
+    CHECK(!engine.ops.resident_release(&engine) && !engine.resident_scanout);
+    CHECK(resources[claim].state==RS_RELEASED && !engine.resident_end && !resident_heap_live(&resident));
+    writes=model.trace_count;CHECK(engine.ops.fill_rect(&engine,&r,0)==-EINVAL && model.trace_count==writes);
+    end_draw();stop();
+    puts("Radeon resident VRAM: actual engine FILL/COPY pixels, bounded flips, panic home, release and stale-row refusal PASS");
+}
 int main(void)
 {
     setbuf(stdout,0);
     kfam_load(&ckm_module,metas,1,NULL,0);
-    goldens(); cursors(); faults(); refusals(); charged_loss(); flip_lend(); power_cycle(); firmware_lease();
+    resident_surfaces();goldens(); cursors(); faults(); refusals(); charged_loss(); flip_lend(); power_cycle(); firmware_lease();
     setup(32);
     struct radeon_engine temporary;
     struct fb_device large=device; large.height=1024; large.size=large.height*large.pitch;

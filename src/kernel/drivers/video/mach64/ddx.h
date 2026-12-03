@@ -51,6 +51,8 @@ struct m64ddx {
     struct xddx_layout layout;
     struct xddx_mode mode;
     struct fb_device fb;
+    uint32_t resident_first,resident_end,scanout_row;
+    bool resident_scanout;
     bool cursor_page, screen, lease, shape; /* lease: an application mode the provider entered */
     const char *reason;
     struct xddx_option option;
@@ -70,6 +72,9 @@ void m64ddx_close(struct m64ddx *);
 bool m64ddx_quiet(const struct m64ddx *);
 unsigned m64ddx_capabilities(const struct m64ddx *); /* bit 0 rectangles, bit 1 cursor */
 int m64ddx_sync(struct m64ddx *);
+int m64ddx_resident_rows(struct m64ddx *,uint32_t first,uint32_t end);
+int m64ddx_adjust_frame(struct m64ddx *,uint32_t row);
+int m64ddx_wait_vblank(struct m64ddx *);
 int m64ddx_fill(struct m64ddx *, const struct fb_rect *, uint32_t);
 int m64ddx_copy(struct m64ddx *, const struct fb_rect *, int32_t dx, int32_t dy);
 int m64ddx_pattern(struct m64ddx *, const struct fb_rect *, const uint8_t[8], uint32_t fg, uint32_t bg);

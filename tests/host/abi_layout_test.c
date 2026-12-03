@@ -827,7 +827,7 @@ _Static_assert(GLU_ERROR == 100103, "fx-beta-glu GLU_ERROR");
 _Static_assert(GLU_EDGE_FLAG == 100104, "fx-beta-glu GLU_EDGE_FLAG");
 #include <ciuki/present_abi.h>
 _Static_assert(W32_DISPLAY_SURFACE==9u,"resident surface action");
-_Static_assert(sizeof(struct ciuki_present2d)==52u,"resident surface record size");
+_Static_assert(sizeof(struct ciuki_present2d)==56u,"resident surface record size");
 _Static_assert(_Alignof(struct ciuki_present2d)==4u,"resident surface record alignment");
 _Static_assert(__builtin_offsetof(struct ciuki_present2d,size)==0u,"ciuki_present2d.size");
 _Static_assert(__builtin_offsetof(struct ciuki_present2d,operation)==4u,"ciuki_present2d.operation");
@@ -842,6 +842,7 @@ _Static_assert(__builtin_offsetof(struct ciuki_present2d,source_y)==36u,"ciuki_p
 _Static_assert(__builtin_offsetof(struct ciuki_present2d,colour)==40u,"ciuki_present2d.colour");
 _Static_assert(__builtin_offsetof(struct ciuki_present2d,address)==44u,"ciuki_present2d.address");
 _Static_assert(__builtin_offsetof(struct ciuki_present2d,pitch)==48u,"ciuki_present2d.pitch");
+_Static_assert(__builtin_offsetof(struct ciuki_present2d,primary)==52u,"ciuki_present2d.primary");
 _Static_assert(CIUKI_PRESENT2D_CREATE==1u,"resident CREATE");
 _Static_assert(CIUKI_PRESENT2D_DESTROY==2u,"resident DESTROY");
 _Static_assert(CIUKI_PRESENT2D_FILL==3u,"resident FILL");
@@ -5674,7 +5675,7 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_driver_pack_query.reserved", __builtin_offsetof(struct ciuki_driver_pack_query, reserved), 112u},
     /* f1-26: optional display-grant accelerator, literal wire contract. */
     {"constant.CIUKI_SYS_DISPLAY_ACCEL", CIUKI_SYS_DISPLAY_ACCEL, 77u},
-    {"sizeof.ciuki_present2d", sizeof(struct ciuki_present2d), 52u},
+    {"sizeof.ciuki_present2d", sizeof(struct ciuki_present2d), 56u},
     {"alignof.ciuki_present2d", _Alignof(struct ciuki_present2d), 4u},
     {"offsetof.ciuki_present2d.size", __builtin_offsetof(struct ciuki_present2d,size), 0u},
     {"offsetof.ciuki_present2d.operation", __builtin_offsetof(struct ciuki_present2d,operation), 4u},
@@ -5689,6 +5690,7 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_present2d.colour", __builtin_offsetof(struct ciuki_present2d,colour), 40u},
     {"offsetof.ciuki_present2d.address", __builtin_offsetof(struct ciuki_present2d,address), 44u},
     {"offsetof.ciuki_present2d.pitch", __builtin_offsetof(struct ciuki_present2d,pitch), 48u},
+    {"offsetof.ciuki_present2d.primary", __builtin_offsetof(struct ciuki_present2d,primary), 52u},
     {"constant.CIUKI_PRESENT2D_CREATE", CIUKI_PRESENT2D_CREATE, 1u},
     {"constant.CIUKI_PRESENT2D_DESTROY", CIUKI_PRESENT2D_DESTROY, 2u},
     {"constant.CIUKI_PRESENT2D_FILL", CIUKI_PRESENT2D_FILL, 3u},

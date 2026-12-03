@@ -628,13 +628,33 @@ static void test_module(void)
     display_driver_unbind(); CHECK(!display_driver_bound());
     CHECK(display_driver_bind(&fb) == &tdfx_driver && kfam_enters == kfam_leaves);
 }
+static void test_resident(void)
+{
+    scenario="resident";setup(5,1024,768,16);
+    const struct accel_ops *a=activate();CHECK(a && a->offscreen && a->flip && a->resident_release);
+    uint32_t first=0,end=a->offscreen(a->ctx,&first);
+    CHECK(first>=fb.height && end-first>=fb.height && live_claims()==7);
+    uint32_t last=first+64;CHECK((uint64_t)last*fb.pitch<=sizeof(reference));
+    memcpy(reference,chip.vram,last*fb.pitch);struct fb_device ref=fb;
+    ref.height=last;ref.size=last*fb.pitch;ref.mapped=reference;
+    struct fb_rect r={12,(int32_t)first+4,16,8};
+    swdib_fill(&ref,&r,0x1234);CHECK(!a->fill_rect(a->ctx,&r,0x1234));
+    swdib_copy(&ref,&r,14,(int32_t)first+6);CHECK(!a->copy_rect(a->ctx,&r,14,(int32_t)first+6));
+    CHECK(!a->sync(a->ctx) && !memcmp(reference,chip.vram,last*fb.pitch));
+    CHECK(!a->flip(a->ctx,first,false) && chip.io[R_VIDDESKTOPSTARTADDR/4]==first*fb.pitch);
+    a->panic_home(a->ctx);CHECK(!chip.io[R_VIDDESKTOPSTARTADDR/4]);
+    CHECK(!a->resident_release(a->ctx) && live_claims()==6);
+    CHECK(a->fill_rect(a->ctx,&r,0)==-EOPNOTSUPP);
+    CHECK(!a->stop(a->ctx) && !live_claims());
+}
 int main(int argc, char **argv)
 {
     const char *only = argc > 1 ? argv[1] : "all";
     memcpy(&module_copy, &ckm_module, sizeof(module_copy));
     kfam_load(&module_copy, metas, 1, ckm_meta_companion_tdfx,
               sizeof(ckm_meta_companion_tdfx) / sizeof(ckm_meta_companion_tdfx[0]));
-    if (!strcmp(only, "module")) test_module();
+    if (!strcmp(only, "resident")) test_resident();
+    else if (!strcmp(only, "module")) test_module();
     else
     if (!strcmp(only, "identity")) test_identity();
     else if (!strcmp(only, "activation16")) test_activation(16);

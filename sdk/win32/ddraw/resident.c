@@ -21,6 +21,9 @@ BOOL dd_resident_ensure(struct dd_surface *s) {
       .width=s->dib.width,.height=s->dib.height};
   if (resident_submit(s,&q) || !q.id) return 0;
   s->resident_id=q.id; s->resident_token=d->lease.token; s->resident_generation=d->lease.generation;
+  /* The primary may already contain USER/GDI pixels. Attaching another
+   * consumer must not replace the shared image with its new RAM staging. */
+  if (s->caps&DDSCAPS_PRIMARYSURFACE) { s->resident_stale=1; return 1; }
   if (dd_resident_write(s,0)<0) { dd_resident_forget(s); return 0; }
   return 1;
 }
@@ -33,7 +36,7 @@ static DDRESULT resident_transfer(struct dd_surface *s, const RECT *area, unsign
   return resident_submit(s,&q);
 }
 DDRESULT dd_resident_read(struct dd_surface *s) {
-  if (!s || !s->resident_id || !s->resident_stale) return 0;
+  if (!s || !s->resident_id || (!s->resident_stale && !(s->caps&DDSCAPS_PRIMARYSURFACE))) return 0;
   DDRESULT r=resident_transfer(s,0,CIUKI_PRESENT2D_READ);
   if (!r) s->resident_stale=0;
   return r;
@@ -71,9 +74,15 @@ DDRESULT dd_resident_blt(struct dd_surface *d, const RECT *dr, struct dd_surface
 }
 typedef BOOL (API *resident_bind_fn)(const void *,
     int (API *)(void *,unsigned,const RECT *,const void *,const POINT *,DWORD),void *);
+static DWORD resident_query_serial;
 static int API resident_gdi(void *opaque,unsigned op,const RECT *r,const void *input,const POINT *p,DWORD colour) {
-  const struct w32_dib *src=input;
+  if (!op) return 1; /* private GDI attach: this surface already owns VRAM */
   struct dd_surface *s=opaque;
+  /* USER/GDI can change a shared primary while this DC remains held. A
+   * primary CPU access always refreshes; private offscreen images retain
+   * their ordinary local dirty tracking. This query moves no pixel data. */
+  if (op==~0u) return (s->caps&DDSCAPS_PRIMARYSURFACE) ? (int)++resident_query_serial : 0;
+  const struct w32_dib *src=input;
   DDRESULT result;
   if (op==CIUKI_PRESENT2D_READ) result=dd_resident_read(s);
   else if (op==CIUKI_PRESENT2D_WRITE && !p) result=dd_resident_write(s,r);

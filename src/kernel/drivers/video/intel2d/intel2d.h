@@ -58,6 +58,9 @@ struct intel_engine {
     uint32_t *memory;
     uint32_t physical, gpu, tail, seq, pgtbl;
     unsigned entries, first;
+    uint32_t resident_first,resident_end,resident_pfn,resident_gtt,resident_pages,scanout_row;
+    unsigned scanout_pipe;
+    uint32_t scanout_previous_row;bool scanout_pending;
     uint32_t saved_ptes[INTEL_DMA_PAGES], saved_ring[4], saved_hws;
     /* fx-i915: the engine is leased to the Linux i915 port (handover);
      * the registers it found there, which the port must put back. */

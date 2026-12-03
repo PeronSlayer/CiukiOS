@@ -42,6 +42,7 @@ struct chip {
     uint8_t *vram, *regwin, vga[0x10000], rom[1024];
     /* behaviour switches */
     bool hang_engine, no_retrace, rom_missing, refuse_vga_map;
+    unsigned hang_after_data_dwords; /* fault after an already written native seed */
     /* observation */
     uint64_t now_us, delay_us;
     unsigned st01_reads, status_reads, delays, commands, data_dwords;
@@ -261,6 +262,7 @@ static void chip_reg_write(void *ctx, uint32_t at, unsigned width, uint32_t v)
         if (!c->cpu.active) { c->bad_access = true; return; }
         c->cpu.words[c->cpu.have++] = v;
         if (c->cpu.have == c->cpu.need) chip_cpu_row(c);
+        if(c->hang_after_data_dwords && c->data_dwords>=c->hang_after_data_dwords)c->hang_engine=true;
         return;
     }
     chip_trace(c, T_MMIO_W, width, at, v);

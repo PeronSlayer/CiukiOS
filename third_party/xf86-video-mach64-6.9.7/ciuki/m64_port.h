@@ -114,3 +114,7 @@ int m64_port_dri_sync(struct xddx *);
 const char *m64_port_fault(const struct xddx *);
 void m64_port_fault_clear(struct xddx *);
 #endif
+
+int m64_port_resident_rows(struct xddx *,unsigned);
+int m64_port_adjust_frame(struct xddx *,unsigned);
+int m64_port_wait_vblank(struct xddx *);

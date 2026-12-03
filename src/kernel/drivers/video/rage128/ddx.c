@@ -91,10 +91,18 @@ static int sync_ddx(void *ctx)
     if(s->dma_idle){int e=s->dma_idle(s->dma_context);if(e)return finish(s,e);}
     return finish(s,r128_port_sync(port));
 }
+static bool resident_rect(struct r128_engine *s,const struct fb_rect *r)
+{
+    return r && r->x>=0 && r->y>=0 && r->width>=0 && r->height>=0 &&
+        (uint64_t)(uint32_t)r->x+(uint32_t)r->width<=s->fb.width &&
+        ((uint64_t)(uint32_t)r->y+(uint32_t)r->height<=s->fb.height ||
+         (s->resident_end && (uint32_t)r->y>=s->resident_first &&
+          (uint64_t)(uint32_t)r->y+(uint32_t)r->height<=s->resident_end));
+}
 static int fill_ddx(void *ctx,const struct fb_rect *r,uint32_t color)
 {
     struct r128_engine *s=ctx;if(!s->active||s->quarantined)return -ENODEV;
-    if(!r)return -EINVAL;
+    if(!resident_rect(s,r))return -EOPNOTSUPP;
     if(!access(s))return finish(s,-EIO);
     s->cpu_safe=false;int e=r128_port_fill(port,r->x,r->y,r->width,r->height,color);
     if(e==-EOPNOTSUPP || e==-EINVAL){s->cpu_safe=true;return e;}
@@ -103,8 +111,9 @@ static int fill_ddx(void *ctx,const struct fb_rect *r,uint32_t color)
 static int copy_ddx(void *ctx,const struct fb_rect *r,int32_t x,int32_t y)
 {
     struct r128_engine *s=ctx;if(!s->active||s->quarantined)return -ENODEV;
-    if(!r)return -EINVAL;
+    if(!resident_rect(s,r))return -EOPNOTSUPP;
     if(!access(s))return finish(s,-EIO);
+    struct fb_rect dst={x,y,r->width,r->height};if(!resident_rect(s,&dst))return -EOPNOTSUPP;
     s->cpu_safe=false;int e=r128_port_copy(port,r->x,r->y,x,y,r->width,r->height);
     if(e==-EOPNOTSUPP || e==-EINVAL){s->cpu_safe=true;return e;}
     if(!e)e=r128_port_sync(port);if(!e)s->operations++;return finish(s,e);
@@ -112,7 +121,7 @@ static int copy_ddx(void *ctx,const struct fb_rect *r,int32_t x,int32_t y)
 static int pattern_ddx(void *ctx,const struct fb_rect *r,const uint8_t p[8],uint32_t fg,uint32_t bg)
 {
     struct r128_engine *s=ctx;if(!s->active||s->quarantined)return -ENODEV;
-    if(!r)return -EINVAL;
+    if(!resident_rect(s,r))return -EOPNOTSUPP;
     if(!access(s))return finish(s,-EIO);
     s->cpu_safe=false;int e=r128_port_pattern(port,r->x,r->y,r->width,r->height,p,fg,bg);
     if(e==-EOPNOTSUPP || e==-EINVAL){s->cpu_safe=true;return e;}
@@ -204,6 +213,23 @@ static int wait_vblank_ddx(void *ctx)
     struct r128_port_info i;r128_port_info(port,&i);if(i.state!=XDDX_ACTIVE)return -EOPNOTSUPP;
     return control_result(s,r128_port_wait_vblank(port));
 }
+int r128_ddx_resident_rows(struct r128_engine *s,uint32_t first,uint32_t end)
+{
+    if(!s || !s->active || s->quarantined || !port)return -EOPNOTSUPP;
+    int e=r128_port_resident_rows(port,end);
+    if(!e){s->resident_first=first;s->resident_end=end;}return e;
+}
+static int flip_ddx(void *ctx,uint32_t row,bool wait)
+{
+    struct r128_engine *s=ctx;
+    if(!s->active || s->quarantined || !access(s))return -EOPNOTSUPP;
+    if(row && (!s->resident_end || row<s->resident_first ||
+        (uint64_t)row+s->fb.height>s->resident_end))return -EINVAL;
+    if(row)s->resident_scanout=true;
+    int e=r128_port_adjust_frame(port,row);if(!e)s->scanout_row=row;
+    if(!e && wait)e=wait_vblank_ddx(s);return e;
+}
+
 /* fx-xddxinteg round 2: accel_ops.power (fx-legacydrm round 5 gave the
  * native owner one: docs/design/mesa-drm-port.md L.11, L.7.3 P2). Presenter
  * held by fbdev's power transaction. xf86-video-r128 6.12.1 registers no
@@ -254,7 +280,7 @@ int r128_ddx_start(struct r128_engine *s,const struct xddx_pci *pci,const struct
     s->ops=(struct accel_ops){.ctx=s,.sync=sync_ddx,.fill_rect=fill_ddx,.copy_rect=copy_ddx,
         .pattern_rect=pattern_ddx,.cursor_set=cursor_set_ddx,.cursor_move=cursor_move_ddx,.cursor_show=cursor_show_ddx,
         .dpms=dpms_ddx,.stop=stop_ddx,.capabilities=caps_ddx,.cpu_ready=cpu_ready_ddx,
-        .set_pause=set_pause_ddx,.wait_vblank=wait_vblank_ddx,.panic_home=r128_engine_panic_home,.power=power_ddx};
+        .set_pause=set_pause_ddx,.wait_vblank=wait_vblank_ddx,.flip=flip_ddx,.panic_home=r128_engine_panic_home,.power=power_ddx};
     if(!mode_lease)r128_ddx_close();
     s->fb=*fb;s->io=io;s->ddx_reclaim=reclaim_ddx;
     struct xddx_layout l={fb->bpp,fb->bpp==32||fb->bpp==24?24:fb->bpp==16&&fb->green_size==5?15:fb->bpp,fb->pitch/(fb->bpp/8)};

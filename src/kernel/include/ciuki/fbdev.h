@@ -275,7 +275,8 @@ int fbdev_accel_request(const struct ciuki_accel_request *);
  * info qualifies offscreen access and returns the cache epoch; command
  * refuses a changed epoch before submitting anything. READ/WRITE staging
  * contains exactly rect.width*bpp/8 bytes per row. No conversion/replay. */
-int fbdev_resident_info(uint32_t generation, uint32_t *first, uint32_t *end, uint32_t *epoch);
+int fbdev_resident_info(uint32_t generation, bool acquire, uint32_t *first, uint32_t *end, uint32_t *epoch);
+bool fbdev_resident_can_flip(uint32_t generation, uint32_t epoch);
 int fbdev_resident_command(uint32_t generation, uint32_t epoch, unsigned operation,
                            const struct fb_rect *rect, int32_t x, int32_t y,
                            uint32_t colour, void *rows, uint32_t pitch);

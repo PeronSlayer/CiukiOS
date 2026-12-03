@@ -15,6 +15,8 @@
 #include "../../../fs/vfs.h"
 #include "../../../fs/vfs_table_pages.h"
 #include "engine.h"
+#include "../resident_heap.h"
+static struct resident_heap resident;
 #include "regs.h"
 #include "unichrome3d.h"
 #include "via_platform.h"
@@ -195,7 +197,16 @@ static bool io_valid(void *ctx)
         (!scratch_mapping || registry_valid(scratch_claim,scratch_gen)) && engine.fb &&
         registry_valid(engine.fb->handle,engine.generation);
 }
-static const struct uc_io native_io={0,io_read,io_write,io_indexed,io_now,io_drain,io_valid,io_indexed_write};
+static uint8_t input_status(void *ctx)
+{
+    (void)ctx;
+#ifdef UC_HOST_TEST
+    return (uint8_t)io_read(NULL,0x83da);
+#else
+    return registers ? registers[0x83da] : 255;
+#endif
+}
+static const struct uc_io native_io={0,io_read,io_write,io_indexed,io_now,io_drain,io_valid,io_indexed_write,input_status};
 
 static bool release_idle(int handle, gen_t generation)
 {
@@ -240,10 +251,36 @@ static int claim(uint32_t base, uint32_t bytes, const char *name, gen_t *gen)
     if (err) { if (registry_release(h,*gen)) registry_quarantine(h,*gen); return err; }
     return h;
 }
+static uint32_t resident_rows(void *ctx,uint32_t *first)
+{
+    struct uc_engine *e=ctx;
+    if(!e->active || e->quarantined)return 0;
+    uint32_t begin=0,end=resident_heap_rows(&resident,&begin);
+    e->resident_first=begin;e->resident_end=end;
+    if(first)*first=begin;
+    return end;
+}
+static uint8_t *resident_cpu(void *ctx,uint32_t *first,uint32_t *end,uint32_t *pitch)
+{
+    if(!resident_rows(ctx,first))return NULL;
+    return resident_heap_cpu(&resident,first,end,pitch);
+}
+static int resident_release(void *ctx)
+{
+    if(!resident.initialized || resident.claim<0)return 0;
+    struct uc_engine *e=ctx;
+    int err=e->ops.sync(ctx);
+    if(!err && e->ops.panic_home)e->ops.panic_home(ctx);
+    if(!err)err=e->ops.wait_vblank(ctx);
+    if(err)return err;
+    e->resident_first=e->resident_end=0;
+    return resident_heap_release(&resident,e->cpu_safe);
+}
 static int stop_adapter(void *ctx)
 {
     if (!registers && engine.cpu_safe) return 0;
     int idle=engine.ops.sync(ctx);
+    if(!idle)idle=resident_release(ctx);
     if (idle) return idle; /* sync's fault path hides independently */
     int render_stop=uc3d_owner_stop(&engine);
     if (render_stop) return render_stop;
@@ -301,6 +338,12 @@ static const struct accel_ops *start(const struct fb_device *fb, struct vfs *vfs
         } else release_resources();
         return 0;
     }
+    engine.early_cle266=p->device==0x3122 && p->revision<0x10;
+    uint32_t resident_limit=size<bootinfo_get()->display.vram_bytes?size:bootinfo_get()->display.vram_bytes;
+    if(resident_limit>=65536)resident_limit-=65536; /* firmware cursor/reserved tail */
+    resident_heap_init(&resident,fb,resident_limit,4096,"unichrome-resident");
+    engine.ops.offscreen=resident_rows;engine.ops.offscreen_cpu=resident_cpu;
+    engine.ops.resident_release=resident_release;
     uc_via_kernel_bind(&engine,p,registers,size);
     decision="none";
     return &engine.ops;
@@ -463,6 +506,7 @@ extern void unichrome3d_module_release(void);
 extern int uc3d_probe_join(void);
 void unichrome_module_exit(void)
 {
+    resident_heap_destroy(&resident);
     (void)uc3d_probe_join();
     if (!registers && !scratch_mapping && register_claim<0 && scratch_claim<0) {
         if (register_window) vmm_release_mmio(register_window,UC_MMIO_BYTES);

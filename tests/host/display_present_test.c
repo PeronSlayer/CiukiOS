@@ -172,8 +172,9 @@ int ua_write(const struct uaddr *u,uint32_t dst,const void *src,uint32_t n){
 #ifndef MESA_PRESENT_FIXTURE
 int copy_to_user(uint32_t dst,const void *src,uint32_t n) { return ua_write(NULL,dst,src,n); }
 #endif
-int fbdev_resident_info(uint32_t generation,uint32_t *first,uint32_t *end,uint32_t *epoch)
+int fbdev_resident_info(uint32_t generation,bool acquire,uint32_t *first,uint32_t *end,uint32_t *epoch)
 {
+    (void)acquire;
     assert(generation==device.generation && suspended);
     *first=device.height;*end=device.height*3;*epoch=1;return 0;
 }

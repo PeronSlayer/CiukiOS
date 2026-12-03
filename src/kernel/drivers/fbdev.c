@@ -143,6 +143,7 @@ static struct task *inflight_owner;
 /* fx-t34-reboot: call 73 settles the acceleration attempts before the final
  * flush: no new 3D pin, and the one in progress is asked to cancel. */
 static bool render3d_shutdown;
+static const struct accel_ops *render3d_pin_acceleration;
 static void (*render3d_cancel_prepare)(void);
 static uint32_t video_cache_epoch;
 /* fx-deskaccel round 3: the page CIUKI_ACCEL_FLIP shows (0: the visible
@@ -155,6 +156,8 @@ static uint64_t batch_slice_start;
 static bool batch_recovery_active;
 static struct task *batch_recovery_task;
 static uint32_t batch_video_first, batch_video_end, batch_video_generation;
+static uint32_t batch_video_epoch;
+static const struct accel_ops *batch_video_ops;
 static uint32_t offscreen_end(uint32_t *first);
 static uint64_t full_count, full_bytes, full_total_us, full_last_us, full_max_us, full_log_tick;
 enum { CONSOLE_BUSY = 1, PRESENT_BUSY = 2 };
@@ -299,9 +302,12 @@ static void presenter_unlock(void)
         accel_blocked=quarantine_block=true;
         evidence.quarantine_latches++;
     }
-    batch_video_first=batch_video_end=0;
-    batch_video_generation=device.generation;
-    if (!accel_initializing && !accel_blocked) batch_video_end=offscreen_end(&batch_video_first);
+    /* Publish only coordinates proved during the operation. Querying the
+     * owner here can lazily claim a new heap after a failed handoff or a
+     * stale request, outside that request's admission checks. */
+    if (accel_initializing || accel_blocked || render3d_preparing || render3d_pin_acceleration ||
+        batch_video_generation!=device.generation || batch_video_epoch!=video_cache_epoch ||
+        batch_video_ops!=acceleration) batch_video_first=batch_video_end=0;
     kmutex_unlock(&presenter);
 }
 
@@ -1288,9 +1294,13 @@ static void verify_writes(void)
 /* Engine-only rows: [*first, end), 0 without an active offscreen lease. */
 static uint32_t offscreen_end(uint32_t *first)
 {
-    if (!acceleration || !acceleration->offscreen || !(acceleration->capabilities(acceleration->ctx) & 1u))
-        return 0;
-    return acceleration->offscreen(acceleration->ctx, first);
+    uint32_t begin=0,end=0;
+    if (!render3d_preparing && !render3d_pin_acceleration && acceleration && acceleration->offscreen &&
+        (acceleration->capabilities(acceleration->ctx)&1u)) end=acceleration->offscreen(acceleration->ctx,&begin);
+    if (first) *first=begin;
+    batch_video_first=begin;batch_video_end=end;
+    batch_video_generation=device.generation;batch_video_epoch=video_cache_epoch;batch_video_ops=acceleration;
+    return end;
 }
 /* Visible rows, or a rectangle wholly inside the offscreen rows. */
 static int row_band(int32_t y, uint32_t height, uint32_t first, uint32_t end)
@@ -1806,7 +1816,11 @@ int fbdev_accel_validate(uint64_t deadline, bool (*cancel)(void *), void *ctx, u
             swdib_write(&ref,&block,&block,upload,16*4); kind=CIUKI_ENGINE_WRITE;
             e=acceleration->write_rect(acceleration->ctx,&block,&block,upload,16*4);
         }
-        if (e) break; /* refusal is recorded as unsupported, never replayed */
+        /* A family may upload only to its owned offscreen heap. A clean
+         * refusal of this visible diagnostic leaves that operation untested;
+         * it never requests a CPU replay. Submitted faults still stop. */
+        if (e==-EOPNOTSUPP) { e=0; continue; }
+        if (e) break;
         e=acceleration->sync(acceleration->ctx);
         if (e || !fbdev_cpu_ready()) { e=-EIO; break; }
         for (unsigned y=0;y<16;y++) if (memcmp(reference+y*ref.pitch,device.mapped+y*device.pitch,ref.pitch)) {
@@ -2724,8 +2738,27 @@ int fbdev_render3d_prepare_cancel(uint32_t generation,void (*cancel)(void))
     int e=-EBUSY;
     if (!changing && !render3d_mode_waiting && !render3d_draining && !render3d_shutdown && !accel_initializing && !render3d_preparing &&
         acceleration && device.generation==generation) {
-        render3d_cancel_prepare=cancel;
-        render3d_preparing=true; e=0;
+        e=0;
+        if (acceleration->resident_release) {
+            if (accel_inflight || batch_owner || drawing) e=-EBUSY;
+            else if (video_cache_epoch==INT32_MAX) e=-EOVERFLOW;
+            else if (!(e=acceleration->sync(acceleration->ctx))) {
+                /* The driver owns the home-and-retrace transaction. Calling
+                 * flip(0,false) first would clear its saved row before the
+                 * display latched home, allowing backing reuse too soon. */
+                e=acceleration->resident_release(acceleration->ctx);
+                if (!e) {
+                    scanout_row=0; scanout_ops=0;
+                    fbdev_render3d_scanout(0,true);
+                }
+                /* A failed release may already have withdrawn its alias. */
+                video_cache_epoch++;
+            }
+        }
+        if (!e) {
+            render3d_cancel_prepare=cancel;
+            render3d_preparing=true;
+        }
     }
     presenter_unlock(); return e;
 }
@@ -2842,7 +2875,6 @@ int fbdev_render3d_cache(uint32_t generation,int (*transfer)(void *,bool),void *
     return e;
 }
 static uint32_t render3d_pin_generation;
-static const struct accel_ops *render3d_pin_acceleration;
 int fbdev_render3d_enter(uint32_t generation)
 {
     if (!initialized || !live()) return -EBUSY;
@@ -3328,18 +3360,37 @@ static void flip_timing_init(bool engine)
 extern void *vmm_replace_mmio(void *window, uint32_t capacity, uint32_t phys, uint32_t bytes) __attribute__((weak));
 /* An uncached alias of BYTES of the framebuffer's memory from byte AT
  * (capture_window, revoked by the caller); 0 outside VRAM or the window. */
-static uint8_t *vram_window(uint64_t at, uint32_t bytes)
+#pragma weak vmm_alias_write_combined
+#pragma weak vmm_cache_alias_ok
+static uint8_t *vram_window(uint64_t at, uint32_t bytes, uint32_t resident_first, uint32_t resident_end)
 {
     uint64_t end=at+bytes;
+    /* The active driver's offscreen callback authenticates its owned row
+     * interval, including fresh GGTT backing not counted by the boot VBE
+     * video-RAM field. Only a caller that already validated that interval
+     * may bypass the firmware's VRAM limit; captures of other GPU planes
+     * retain their existing firmware-bound qualification. */
+    bool resident=resident_end!=0;
+    if (!bytes || end<at || (resident && (resident_first>=resident_end ||
+        at<(uint64_t)resident_first*device.pitch || end>(uint64_t)resident_end*device.pitch))) return 0;
     if (!vmm_replace_mmio || !vmm_reserve_mmio || !change_capacity || !device.phys ||
         (uint64_t)bytes+PAGE_SIZE>change_capacity ||
-        (g_boot.display.vram_bytes && end>g_boot.display.vram_bytes) || device.phys+end>UINT32_MAX) return 0;
+        (!resident && g_boot.display.vram_bytes && end>g_boot.display.vram_bytes) || device.phys+end>UINT32_MAX) return 0;
     if (!capture_window) {
         capture_capacity=change_capacity;
         capture_window=vmm_reserve_mmio(capture_capacity);
         if (!capture_window) return 0;
     }
-    return vmm_replace_mmio(capture_window,capture_capacity,(uint32_t)(device.phys+at),bytes);
+    uint32_t phys=(uint32_t)(device.phys+at);
+    uint32_t base=PAGE_ALIGN_DOWN(phys), span=PAGE_ALIGN_UP((phys&4095u)+bytes);
+    /* A resident CPU-upload alias may still map these rows WC. Readback
+     * must use compatible cache attributes on every alias of the page. */
+    if (vmm_alias_write_combined && (!vmm_cache_alias_ok || vmm_cache_alias_ok(base,span,0))) {
+        uint8_t *mapped=vmm_alias_write_combined(capture_window,capture_capacity,phys,bytes);
+        if (mapped) return mapped;
+    }
+    if (vmm_cache_alias_ok && !vmm_cache_alias_ok(base,span,PTE_PCD|PTE_PWT)) return 0;
+    return vmm_replace_mmio(capture_window,capture_capacity,phys,bytes);
 }
 static bool module_page_live(void)
 {
@@ -3353,7 +3404,7 @@ static const volatile uint8_t *capture_page(unsigned first, unsigned rows, bool 
      * claim, or borrows a parked one whose owner proved its queue). */
     if (module_page_live()) {
         if (!module_page.settled) return 0;
-        uint8_t *mapped=vram_window((uint64_t)module_page.offset+(uint64_t)first*device.pitch,rows*device.pitch);
+        uint8_t *mapped=vram_window((uint64_t)module_page.offset+(uint64_t)first*device.pitch,rows*device.pitch,0,0);
         *windowed=mapped!=0;
         return mapped;
     }
@@ -3363,7 +3414,9 @@ static const volatile uint8_t *capture_page(unsigned first, unsigned rows, bool 
         row=scanout_row;
     if (!row) return device.mapped+(size_t)first*device.pitch;
     if (lease_flip.mapped && row==lease_flip.shown) return lease_flip.mapped+(size_t)(row+first)*device.pitch;
-    uint8_t *mapped=vram_window((uint64_t)(row+first)*device.pitch,rows*device.pitch);
+    uint32_t video_first=0,video_end=offscreen_end(&video_first);
+    if (!video_end) return NULL;
+    uint8_t *mapped=vram_window((uint64_t)(row+first)*device.pitch,rows*device.pitch,video_first,video_end);
     *windowed=mapped!=0;
     return mapped;
 }
@@ -3371,18 +3424,22 @@ static const volatile uint8_t *capture_page(unsigned first, unsigned rows, bool 
  * uploaded RAM frame. All families use the same validated engine boundary.
  * The desktop cache is suspended by the lease; epoch loss still invalidates
  * every allocation before a driver/3D owner can reuse its rows. */
-int fbdev_resident_info(uint32_t generation, uint32_t *first, uint32_t *end, uint32_t *epoch)
+int fbdev_resident_info(uint32_t generation, bool acquire, uint32_t *first, uint32_t *end, uint32_t *epoch)
 {
     kmutex_lock(&presenter);
     int e=0;
     const struct accel_ops *a=acceleration;
     if (!live() || generation!=device.generation) e=-EAGAIN;
-    else if (changing || accel_inflight || accel_initializing) e=-EBUSY;
+    else if (changing || accel_inflight || accel_initializing || render3d_preparing || render3d_pin_acceleration) e=-EBUSY;
+    else if (acquire && video_cache_epoch==INT32_MAX) e=-EOVERFLOW;
     else if (!a || !(a->capabilities(a->ctx)&1u) || !a->copy_rect || !a->fill_rect || device.windowed) e=-EOPNOTSUPP;
     else {
         struct fb_rect busy={0,0,(int32_t)device.width,(int32_t)device.height};
         if (!present_begin(&device,&busy)) e=-EBUSY;
         else {
+            /* The lease may overwrite the desktop's retained video cache.
+             * Its old coordinates must never become valid again on resume. */
+            if (acquire) video_cache_epoch++;
             verify_writes();
             *first=0; *end=offscreen_end(first); *epoch=video_cache_epoch;
             if (!(a->capabilities(a->ctx)&1u)) e=-EIO;
@@ -3391,6 +3448,20 @@ int fbdev_resident_info(uint32_t generation, uint32_t *first, uint32_t *end, uin
     }
     presenter_unlock();
     return e;
+}
+/* A read-only predicate: no offscreen query (which may allocate), engine
+ * submission, or scanout change. The caller still proves its epoch when it
+ * submits; this only chooses whether SHOW needs to preserve a row-0 owner. */
+bool fbdev_resident_can_flip(uint32_t generation, uint32_t epoch)
+{
+    kmutex_lock(&presenter);
+    const struct accel_ops *a=acceleration;
+    bool yes=live() && generation==device.generation && epoch==video_cache_epoch &&
+        !changing && !accel_inflight && !accel_initializing && !render3d_preparing &&
+        !render3d_pin_acceleration && !device.windowed && a && a->flip &&
+        (a->capabilities(a->ctx)&1u);
+    presenter_unlock();
+    return yes;
 }
 static uint32_t resident_log_generation;
 static const char *resident_log_method;
@@ -3403,12 +3474,14 @@ int fbdev_resident_command(uint32_t generation, uint32_t epoch, unsigned operati
     int e=0;
     bool cpu_upload=false;
     const struct accel_ops *a=acceleration;
-    uint32_t first=0, end=offscreen_end(&first), bytes=device.bpp/8;
+    uint32_t first=0, end=0, bytes=device.bpp/8;
     struct fb_rect busy={0,0,(int32_t)device.width,(int32_t)device.height};
     if (!live() || generation!=device.generation || epoch!=video_cache_epoch) e=-EAGAIN;
-    else if (changing || accel_inflight || accel_initializing) e=-EBUSY;
+    else if (changing || accel_inflight || accel_initializing || render3d_preparing || render3d_pin_acceleration) e=-EBUSY;
     else if (!a || !(a->capabilities(a->ctx)&1u)) e=-EOPNOTSUPP;
-    else if ((uint64_t)(uint32_t)r->x+(uint32_t)r->width>device.width ||
+    if (e) { presenter_unlock(); return e; }
+    end=offscreen_end(&first);
+    if ((uint64_t)(uint32_t)r->x+(uint32_t)r->width>device.width ||
              row_band(r->y,(uint32_t)r->height,first,end)<0 ||
              (operation==CIUKI_PRESENT2D_COPY && (x<0 ||
               (uint64_t)(uint32_t)x+(uint32_t)r->width>device.width ||
@@ -3430,7 +3503,7 @@ int fbdev_resident_command(uint32_t generation, uint32_t epoch, unsigned operati
                 e=row_band(r->y,(uint32_t)r->height,first,end)>0 ? offscreen_cpu_write(r,r,rows,pitch,first,end) : -EOPNOTSUPP;
                 if (!e) cpu_upload=true;
                 if (e==-EOPNOTSUPP && a->write_rect) e=a->write_rect(a->ctx,r,r,rows,pitch);
-                else if (e==-EOPNOTSUPP && row_band(r->y,(uint32_t)r->height,first,end)==0) {
+                if (e==-EOPNOTSUPP && row_band(r->y,(uint32_t)r->height,first,end)==0) {
                     swdib_write(&device,r,r,rows,pitch); e=0; cpu_upload=true;
                 }
             }
@@ -3451,7 +3524,7 @@ int fbdev_resident_command(uint32_t generation, uint32_t epoch, unsigned operati
             } else if (operation==CIUKI_PRESENT2D_READ) {
                 bool windowed=(uint32_t)r->y+(uint32_t)r->height>device.height;
                 const volatile uint8_t *src=windowed ? vram_window((uint64_t)(uint32_t)r->y*device.pitch,
-                    (uint32_t)r->height*device.pitch) : device.mapped+(size_t)r->y*device.pitch;
+                    (uint32_t)r->height*device.pitch,first,end) : device.mapped+(size_t)r->y*device.pitch;
                 if (!src) e=-EIO;
                 else for (int32_t row=0;row<r->height;row++)
                     for (int32_t b=0;b<r->width*(int32_t)bytes;b++)
@@ -3865,7 +3938,9 @@ static bool lsc_map(unsigned slot, uint32_t first, uint32_t rows, struct lcur_pa
         at=(uint64_t)(lease_flip.row+first)*device.pitch;
     }
     if (!vmm_revoke_mmio) return false;
-    uint8_t *m=vram_window(at,rows*device.pitch);
+    uint32_t video_first=0,video_end=slot==1 ? offscreen_end(&video_first):0;
+    if (slot==1 && !video_end) return false;
+    uint8_t *m=vram_window(at,rows*device.pitch,video_first,video_end);
     if (!m) return false;
     *windowed=true; p->base=m;
     return true;

@@ -1,7 +1,162 @@
 # fx-hlaccel: launcher, message polling and game cleanup
 
+## Round 2 continuation: retained windows and indexed activation
+
+Continuation research checked the Microsoft [surface callback contract](https://learn.microsoft.com/en-us/windows/win32/api/ddrawint/ns-ddrawint-dd_surfacecallbacks),
+[blit records](https://learn.microsoft.com/en-us/windows/win32/api/ddrawint/ns-ddrawint-dd_bltdata),
+[flip records](https://learn.microsoft.com/en-us/windows/win32/api/ddrawint/ns-ddrawint-dd_flipdata),
+[Flip associations](https://learn.microsoft.com/en-us/windows/win32/api/ddraw/nf-ddraw-idirectdrawsurface7-flip)
+and [shared GDI primary](https://learn.microsoft.com/en-us/windows/win32/api/ddraw/nf-ddraw-idirectdraw7-getgdisurface).
+The read-only Resource Kit `wrkc12_1.htm` line 18 describes offscreen
+bitmaps, accelerated blits and buffer flipping. USER previously withdrew its
+single native primary when a dialog overlaps it and resumes CPU composition.
+The continuation retains each eligible window in native VRAM instead, draws
+through the existing GDI binding, and composes damage with engine copies in
+z order. RAM remains staging for software primitives and lease withdrawal.
+These are private implementations of the existing surface ABI.
+
+The continuation also admits owned offscreen rows and display-start flips
+through the existing engines below. Upstream DDX entry points remain the
+authority for address packing and engine commands; the Ciuki adapter owns
+the additional interval, bounds, synchronization and teardown.
+
+| Providers | Checked engine/display-start source and decision |
+| --- | --- |
+| Mach64, Rage128, Matrox, Riva128 | Pinned X.Org `ATIAdjustFrame`, `R128AdjustFrame`, `MGAAdjustFrame`, `RivaAdjustFrame`; widen engine limits only inside claimed rows. |
+| Cirrus, Trident, ViRGE, i740 | Pinned X.Org `Alp/LgAdjustFrame`, `TRIDENTAdjustFrame`, `S3VAdjustFrame`, `I740AdjustFrame`; preserve cursor/mono reservations and restore family clipping per operation. |
+| Radeon, NVIDIA native | Existing native engine and CRTC registers; NVIDIA nouveau61 grows its actual pinned scanout BO before publication, rather than inventing a linear EXA object. |
+| i810, Intel gen2/gen3 | Fresh NORMAL RAM backing, ledger pins and saved/restored GGTT entries; display-base register flip, no BIOS mode set. |
+| NeoMagic, HiQV, UniChrome | Vendor/upstream display-start fields; full row/address bounds and bounded vblank waits. HiQV requires extended CR40 addressing enabled. |
+| SiS300/315, 3dfx | Pinned X.Org `SISAdjustFrame`/`TDFXAdjustFrame`; checked CRT1/CRT2/desktop start writes. |
+
+Pinned source archives are the corresponding releases from the official
+[X.Org driver archive](https://xorg.freedesktop.org/archive/individual/driver/),
+already retained in `third_party/`. Shared XDDX uses `AdjustFrame` with the
+admitted root layout. BO-managed EXA keeps its real root object; only a
+linear, separately owned framebuffer may use a temporary extended header.
+
+The Linux [i810 register definitions](https://codebrowser.dev/linux/linux/drivers/video/fbdev/i810/i810_regs.h.html)
+and [Intel GTT implementation](https://codebrowser.dev/linux/linux/drivers/char/agp/intel-gtt.c.html)
+describe valid PTE publication and cache flushing. The Intel
+[primary-plane implementation](https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/i915/display/i9xx_plane.c)
+records i830 erratum ALM026: reads can return the previously latched base.
+The native driver therefore tracks one pending latch, waits before reuse
+or release, and verifies the new base after vblank. A timeout retains its
+GGTT backing, pins and claims.
+
+The continuation audit extended the same release ordering to all new
+offscreen backends: home the display, complete a bounded retrace, then
+withdraw the rows and return their claims. A cached row-zero value after
+a failed wait is not proof of a completed latch. Every release retry for
+potentially displayed storage waits again; unused heaps can still leave an
+idle recovered engine. i810 retains its backing and saved GGTT entries until the home
+readback succeeds. Regression schedules hold retrace stuck over two release
+attempts before allowing recovery. Emergency register-only home callbacks
+remain separate from this checked normal teardown.
+
+NeoMagic packing follows upstream
+[neofb pan-display](https://github.com/torvalds/linux/blob/v6.12/drivers/video/fbdev/neofb.c).
+The [65554 datasheet](https://copleyservices.com/65554_Datasheet.pdf), pages
+137–138, 153 and 186, defines CR40/XR09 and the 13-bit BR08 dimensions.
+UniChrome follows upstream
+[viaIGA1SetFBStartingAddress](https://sources.debian.org/src/xserver-xorg-video-openchrome/1%3A0.6.0-4/src/via_display.c).
+Reserved register bits and silicon-specific address limits remain enforced.
+
+There is one hardware-capability exception: legacy VMware SVGA2 has no
+writable display-start register. Its FIFO rectangle commands address the
+visible console. The supported
+[QEMU SVGA implementation](https://raw.githubusercontent.com/qemu/qemu/v9.2.0/hw/display/vmware_vga.c)
+validates rectangles against that console, returns zero for FB_OFFSET and
+does not advertise offscreen/screen-object capabilities. VMware's upstream
+[SVGA register contract](https://github.com/freedesktop-unofficial-mirror/xorg__driver__xf86-video-vmware/blob/8f0cf7c03597532feb1a8ccf3bb1cafcd6170f89/src/svga_reg.h)
+makes newer screen-object backing device-owned and capability-dependent.
+The existing linear-row contract cannot truthfully expose those objects.
+VMware retains its accelerated visible primary and explicitly refuses
+offscreen/hardware flip; no CPU copy is reported as a hardware flip.
+
+Every resident heap excludes other active or quarantined claims. Uploads
+map WC only after cache-alias proof, or a temporary compatible UC mapping
+for bounded Lock/software-raster damage. Readback uses matching cache
+attributes and the current driver's owned interval, including fresh GGTT
+rows beyond the firmware's VRAM field. Failed operations are returned
+without CPU replay. A 3D handoff waits for the owner's home latch before
+releasing rows, invalidates the desktop cache epoch, and excludes lazy heap
+reacquisition until preparation ends.
+
+The ownership audit also found successful native qualification retaining
+the entire free heap in SiS, 3dfx, Mach64, Radeon and Matrox. Their idle
+qualification now returns claims/mappings while retaining its tested plan.
+First hardware-context reservation reacquires those exact addresses under
+the existing preparation pin; last-context destruction returns them only
+after resources and queued work are gone. Capability queries remain
+claim-free. Existing Mach64/Rage128 Mesa and Radeon KMS paths already have
+reserve/unreserve lifetimes. Nouveau's active DDX scanout remains a pinned
+BO and supplies resident rows from that same owned object. Intel's probe
+prepares before module load and unloads after the probe. No new memory
+limit or board-specific image follows from this audit.
+
+Upstream [Mach64 last-client cleanup](https://chromium.googlesource.com/chromiumos/third_party/drm/+/ee746a83cecd99d4c380fbc5d391399a6d9fde9e/shared-core/mach64_dma.c)
+and the pinned Matrox `mga_dri.c:1229` cleanup order stop DMA before
+returning mappings and backing. Keeping Ciuki's qualification metadata
+while returning an idle heap is our lifecycle decision, following the
+existing UniChrome model; upstream does not define that cache. Independent
+Mach64/Rage128 Mesa and Radeon KMS reservation now prepares the presenter
+before planning/claiming. Nouveau's late 3D bind stops/lends 2D before its
+heap planner runs.
+
+A RAM FRAME preserves resident handles and other allocations. Its shared
+primary moves to row zero through one engine copy and a checked home latch;
+subsequent frames upload only the application's requested damage. USER's
+primary staging coherence follows application presentation notifications.
+Successful SHOW rotates complete surface records so CREATE-primary follows
+the displayed member of a flip chain. A prior row-zero owner is relocated
+to a free claimed band before a RAM FRAME or blit-only SHOW overwrites it;
+insufficient storage refuses before pixel loss. Hardware flips need no extra
+page. Software-gamma RAM frames retain raw offscreen pixels, use one bounded
+input snapshot for raw upload and converted scanout, and never apply gamma
+twice on a subsequent SHOW.
+Readback failure retains window/DC storage and refuses GL takeover; a
+possibly partial GDI engine/upload failure latches an error until detach.
+Transient stale-front/busy refusals do not poison a binding or replay its
+RAM staging. An optional `ciuki_present2d.primary` proves the current front
+under the lease lock before pixel work; USER freezes that proof through
+each damage composition and SHOW. A concurrent DirectDraw flip therefore
+refuses stale USER work instead of restoring an older game frame. The
+record is 56 bytes, with `primary` at offset 52; every field has a literal
+ABI oracle entry. This extends the already integrated resident surface
+record and requires the kernel and SDK consumers to be rebuilt together.
+Software gamma uses the checked, waited SHOW boundary to home scanout;
+home failure returns before conversion or visible writes.
+
+Upstream [Savage XAA](https://raw.githubusercontent.com/freedesktop-unofficial-mirror/xorg__driver__xf86-video-savage/master/src/savage_xaa.c)
+and [mode driver](https://raw.githubusercontent.com/freedesktop-unofficial-mirror/xorg__driver__xf86-video-savage/master/src/savage_driver.c)
+support indexed depth in their bitmap descriptors and mode setup; our DDX
+already accepts 8 bpp. The owner-side 16/32-only activation check is the
+former restriction. Activation and native indexed pixel tests use
+palette indices rather than treating an index as RGB. This does not enable
+8-bpp 3D contexts, whose separate 16/32-bit restriction remains correct.
+
+The [PeekMessage contract](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-peekmessagea)
+and [Wine message implementation](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/win32u/message.c)
+were rechecked for the already committed polling behavior. The official
+GoldSrc command-line wiki was inaccessible again; Valve's published
+[client interface](https://github.com/ValveSoftware/halflife/blob/master/cl_dll/cl_dll.h)
+does not supply the retail engine or demonstrate its runtime renderer.
+Qualification still requires actual process-tagged hw.dll/WGL/GPU-present
+and normal-exit evidence; a host model cannot substitute for that evidence.
+
 Directive: `docs/directives/fx-hlaccel.md`. Host implementation and evidence;
 physical acceptance remains with the lead.
+
+The all-family rerun exposed a setup-timeout case in Trio3D's new seeded
+engine fill. The shared XAA image path transferred data after the void
+Setup/Subsequent callback had latched a supervised timeout, with no pending
+hardware image command. The server now checks that fault between callbacks
+and before image/mono transfers, including scanline staging. This applies
+the same bounded-failure rule already used by its scanline image path.
+The engine-hang fixture asserts zero orphan data dwords; post-seed failure
+still returns an error without software replay. Upstream callbacks remain
+unchanged; the extra checks belong to Ciuki's supervised server layer.
 
 ## Research and implementation decisions
 
