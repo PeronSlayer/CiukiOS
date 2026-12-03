@@ -1,5 +1,5 @@
-"""fx-r300 rounds 1-4: the Linux stable v6.1.100 radeon KMS units for
-R300/R350/RV350/RV380 and R420/R423/RV410 (docs/design/f7-family-radeon-r300.md).
+"""The Linux stable v6.1.100 radeon KMS units for discrete R100/R200 and
+R300/R350/RV350/RV380/R420/R423/RV410 (docs/design/f7-family-radeon-r300.md).
 
 The pinned upstream files remain unchanged; listed error-unwind patches
 are applied to generated copies. Round 13 compiles the display units on

@@ -173,7 +173,7 @@ int rk_ddx_transport(void)
     DDX_CHECK(!strcmp(name, "radeon") && version.version_major == 2);
     struct drm_mode_card_res res = {0};
     DDX_CHECK(!radeon_kms_ddx_ioctl(fd, DRM_IOCTL_MODE_GETRESOURCES, &res));
-    DDX_CHECK(res.count_crtcs == 2);
+    DDX_CHECK(res.count_crtcs == (unsigned)((struct radeon_device *)linuxdrm_drm_device(radeon_kms_layer_device())->dev_private)->num_crtc);
     unsigned char event[128];
     DDX_CHECK(radeon_kms_ddx_read(fd, event, sizeof(event)) == -EAGAIN);
     DDX_CHECK(radeon_kms_ddx_read(fd, NULL, sizeof(event)) == -EINVAL);
@@ -321,7 +321,8 @@ int rk_status(struct rk_status *s)
     s->agp_head = rdev->agp != NULL;
     s->default_sclk = rdev->clock.default_sclk;
     s->default_mclk = rdev->clock.default_mclk;
-    s->asic = rdev->asic == NULL ? "none" : (rdev->family >= CHIP_R420 ? "r420_asic" :
+    s->asic = rdev->asic == NULL ? "none" : (rdev->family <= CHIP_RS200 ? "r100_asic" :
+              rdev->family <= CHIP_RV280 ? "r200_asic" : rdev->family >= CHIP_R420 ? "r420_asic" :
               (rdev->flags & RADEON_IS_PCIE) ? "r300_asic_pcie" : "r300_asic");
     return 0;
 }

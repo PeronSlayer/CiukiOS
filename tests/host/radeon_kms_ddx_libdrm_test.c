@@ -119,7 +119,7 @@ static int native_retained_present(ScreenPtr screen, RADEONInfoPtr info)
     LEASE_CHECK(!radeon_bo_map(info->front_bo, 0));
     LEASE_CHECK(image_matches(info->front_bo->ptr, screen->pixmap.devKind, 0x10293847));
     LEASE_CHECK(!radeon_bo_unmap(info->front_bo));
-    if (getenv("CIUKI_R300_GALLIUM_DDX_MODULE")) {
+    if (info->ChipFamily >= CHIP_FAMILY_R300 && getenv("CIUKI_R300_GALLIUM_DDX_MODULE")) {
         /* Frames 0-1: the legacy front naming; frame 2 (c21, design 21.34):
          * the KMS provider's DRI2 back naming, the client's back path
          * (sdk/gallium/r300.c: blit, flush without a wait, PRESENT). */
@@ -442,7 +442,7 @@ static int native_modeset(int fd, struct radeon_bo_manager *manager)
         .accel_state = &accel, .bufmgr = manager, .dri = &dri, .CurrentLayout = {.pixel_bytes = 4},
         .drmmode = {.fd = fd, .cpp = 4}};
     int family = native_chip_family(fd);
-    MODE_CHECK(family >= CHIP_FAMILY_R300 && family <= CHIP_FAMILY_RV410);
+    MODE_CHECK(family >= CHIP_FAMILY_RADEON && family <= CHIP_FAMILY_RV410);
     info.ChipFamily = family;
     DevUnion privates[XDDX_SCRN_PRIVATES] = {0};
     ScrnInfoRec scrn = {.pScreen = &s->screen, .driverPrivate = &info, .privates = privates,
@@ -552,7 +552,7 @@ static int native_storage(int fd, struct radeon_bo_manager *manager)
         .useEXA = TRUE, .accel_state = &accel, .cp = &cp, .drmmode = {.fd = fd},
         .dri2 = {.enabled = TRUE, .drm_fd = fd}, .bufmgr = manager};
     int family = native_chip_family(fd);
-    REQUIRE(family >= CHIP_FAMILY_R300 && family <= CHIP_FAMILY_RV410);
+    REQUIRE(family >= CHIP_FAMILY_RADEON && family <= CHIP_FAMILY_RV410);
     info.ChipFamily = family;
     ScrnInfoRec scrn = {.pScreen = &s->screen, .driverPrivate = &info, .vtSema = TRUE, .depth = 24,
         .virtualX = 64, .virtualY = 32, .displayWidth = 64};
@@ -736,7 +736,11 @@ int rk_ddx_libdrm(void)
     REQUIRE(version && version->version_major == 1 && version->version_minor == 3 && !version->version_patchlevel);
     drmFreeVersion(version);
     drmModeResPtr modes = drmModeGetResources(fd);
-    REQUIRE(modes && modes->count_crtcs == 2);
+    struct drm_radeon_info device_info = {.request = RADEON_INFO_DEVICE_ID};
+    uint32_t device_id = 0;
+    device_info.value = (uint64_t)(uintptr_t)&device_id;
+    REQUIRE(!drmCommandWriteRead(fd, DRM_RADEON_INFO, &device_info, sizeof(device_info)));
+    REQUIRE(modes && modes->count_crtcs == (device_id >= 0x5144 && device_id <= 0x5147 ? 1 : 2));
     drmModeFreeResources(modes);
     struct radeon_bo_manager *manager = radeon_bo_manager_gem_ctor(fd);
     REQUIRE(manager);

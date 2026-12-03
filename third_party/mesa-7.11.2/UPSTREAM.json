@@ -1488,5 +1488,12 @@
   },
   "generated": {
     "src/glsl/builtin_function.cpp": "sdk/mesa/generate_builtins.py; original Mesa compiler and Python generators, all builtin profiles"
+  },
+  "radeonops_round2": {
+    "date": "2026-12-03",
+    "source_version": "Mesa 7.11.2, unchanged radeon/ and r200/ source groups",
+    "build": "HAVE_LIBDRM_RADEON=1 with the complete existing libdrm 2.4.110 radeon source group and its public/internal BO/CS headers; bundled no-libdrm CS_SOURCES omitted as its original Makefile does with RADEON_LDFLAGS",
+    "evidence": "test_mesa_radeon.py preserves DRI1; test_mesa_radeon_gem.py audits raw nm and exercises upstream GEM/CS over the copied process transport",
+    "remaining": "The native classic screen/context adapter still creates a DRI1 screen. Its DRI2 loader/attachment and WGL/provider wiring are not implemented."
   }
 }

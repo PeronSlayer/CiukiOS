@@ -890,7 +890,7 @@
    "functions": {
     "2d": {
      "tier": "partial",
-     "basis": "native radeon2d owner; complete xf86-video-ati 6.14.6 UMS/DRI1/EXA source composition on unified xddx, operational UMS lifecycle not admitted (docs/design/radeon-ddx-port.md)"
+     "basis": "native radeon2d owner; ATI 6.14.6 KMS/EXA activation on the Linux 6.1.100 provider host-tested for R100/RV100/RV200, including freeze/thaw and firmware handback; production KMS/classic DRI2 migration remains incomplete (docs/design/f7-family-radeon-r300.md, fx-radeonops Round 2)"
     },
     "opengl": {
      "tier": "partial",
@@ -995,7 +995,7 @@
    "functions": {
     "2d": {
      "tier": "partial",
-     "basis": "native radeon2d owner; complete xf86-video-ati 6.14.6 UMS/DRI1/EXA source composition on unified xddx, operational UMS lifecycle not admitted (docs/design/radeon-ddx-port.md)"
+     "basis": "native radeon2d owner; ATI 6.14.6 KMS/EXA activation on the Linux 6.1.100 provider host-tested for R200/RV250/RV280, including freeze/thaw and firmware handback; production KMS/classic DRI2 migration remains incomplete (docs/design/f7-family-radeon-r300.md, fx-radeonops Round 2)"
     },
     "opengl": {
      "tier": "partial",

@@ -5370,3 +5370,51 @@ The shared presenter has one unchanged SiS window-present failure, outside
 this lane. Complete-family admission remains open; the exact commands,
 source inventory, ownership proposal and missing implementations are in
 `build/codex/radeonops-report.md`.
+
+## fx-radeonops Round 2 ownership amendment (2026-12-03)
+
+The lead's Round 2 decision extends the existing KMS provider to R100/R200.
+It supersedes the older R100/R200 DRI1-only policy in this record and in
+radeon-ddx-port.md. Linux 6.1.100 `radeon_asic_init` selects `r100_asic`
+for R100/RV100/RV200/RS100/RS200 and `r200_asic` for R200/RV250/RV280/RS300;
+`r100_cp_init_microcode` selects R100_cp.bin and R200_cp.bin respectively.
+These complete ASIC, CP, CS checker and display units already belong to the
+pinned module composition. ATI 6.14.6 `radeon_probe.c:113-139` selects KMS
+by the provider's modesetting capability, without an R300 cutoff. The one
+primary/master and ATI drmmode/EXA/DRI2 lifecycle must therefore serve the
+older chips too; the v4.4 DRI1 renderer is fallback after failed takeover.
+
+Mesa 7.11.2 `radeon_bocs_wrapper.h` selects real libdrm BO/CS through
+HAVE_LIBDRM_RADEON; without that define its GEM constructors deliberately
+return NULL. Enabling kernel identities alone does not port this userspace
+branch. The GEM-based classic driver must use real DRI2 attachments and the
+existing authenticated native transport, rather than reinterpret DRI1 heap
+offsets as handles. Admission requires connected rendering and presentation
+evidence as well as provider bring-up. No support tier rises on identity tests.
+
+Primary sources: [Linux 6.1 KMS](https://docs.kernel.org/6.1/gpu/drm-kms.html),
+[DRM primary/master](https://docs.kernel.org/6.1/gpu/drm-uapi.html),
+[pinned Linux module](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/drivers/gpu/drm/radeon?h=v6.1.100),
+[ATI 6.14.6](https://www.x.org/releases/individual/driver/xf86-video-ati-6.14.6.tar.bz2),
+[Mesa 7.11.2](https://archive.mesa3d.org/older-versions/7.x/7.11.2/MesaLib-7.11.2.tar.bz2).
+Exact branch behavior is checked against the retained, hash-pinned sources.
+
+The platform filter now admits the 30 discrete pre-R300 primary IDs from
+the same v6.1.100 PCI table (123 total). The host module fixture adds
+R100 5144, RV100 5159, RV200 5157, R200 514c, RV250 4966 and RV280 5960.
+Its MC idle register model supplies RADEON_MC_IDLE as well as R300_MC_IDLE;
+writeback assertions follow radeon_wb_init's pre-R300 refusal and CRTC
+counts follow RADEON_SINGLE_CRTC. It drives actual ATI KMS/EXA CPU uploads,
+solid/copy, cursor, DPMS and VT operations through the original module.
+The older boards have separate display-only freeze/thaw/firmware cycles;
+R300-specific Composite/rotation/Gallium fixtures remain the seven-board
+R300/R4xx tier and are not classic-renderer evidence. The two unchanged
+R100/R200 microcode files are also installed at the vendor-qualified KMS
+names; their flat DRI1 fallback names remain available.
+
+The production kms_host selector still selects R300/R4xx, and the classic
+process adapter still constructs a DRI1 screen. Whole-family migration is
+therefore incomplete. The real classic GEM/CS source composition and its
+process transport are described in mesa-drm-port.md's Round 2 section and
+the upstream PATCHES/UPSTREAM records; neither supplies a production
+DRI2 drawable/context loader or connected classic WGL presentation yet.

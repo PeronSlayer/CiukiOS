@@ -1579,3 +1579,33 @@ front, ring, `I810_DMA_BUF_NR x I810_DMA_BUF_SZ` buffers and textures), 755-830 
 - Evidence: host (the agp fixture with an i81x GMCH model: the firmware table kept, only the owned range cleared,
   inserts/removes with `i810_write_entry`; the ring model consuming batch buffers and writing the status words); real
   i810/i815 board (no QEMU model).
+
+## fx-radeonops Round 2: the classic real GEM/CS branch (2026-12-03)
+
+The lead selected KMS for R100/R200, with DRI1 retained for failed takeover.
+Mesa 7.11.2 radeon/r200 Makefiles omit bundled CS_SOURCES when linked with
+libdrm_radeon; `radeon_bocs_wrapper.h` selects real GEM constructors under
+HAVE_LIBDRM_RADEON. The build now follows that branch with all six unchanged
+libdrm 2.4.110 radeon units (`radeon/meson.build`). Legacy managers remain
+compiled, and their existing rendering tests pass with the shared dispatch.
+The GEM ioctl/map transport uses copied kernel requests, authentic GEM names
+and real map/unmap errors; a refused unmap retains its callback and extent
+for retry. No DRI1 heap offset is treated as a GEM handle.
+
+The process screen/context adapter still constructs a DRI1 screen. Native
+InitScreen2, DRI2 attachment acquisition/invalidation, renderer selection
+and connected classic WGL/fullscreen/window present remain unimplemented;
+the kernel host selector still keeps these chips on the legacy route.
+The new GEM protocol fixture does not render or qualify those paths.
+
+Primary inputs: [Mesa 7.11.2](https://archive.mesa3d.org/older-versions/7.x/7.11.2/MesaLib-7.11.2.tar.bz2),
+[libdrm 2.4.110](https://dri.freedesktop.org/libdrm/libdrm-2.4.110.tar.xz),
+[DRM primary/master](https://docs.kernel.org/6.1/gpu/drm-uapi.html),
+[Linux 6.1 KMS](https://docs.kernel.org/6.1/gpu/drm-kms.html).
+Exact source branches were read from the retained hash-pinned trees.
+
+The PE-only libdrm binding in `gem_platform.h` uses a private 64-bit off_t
+spelling after Wine's CRT declarations, as the existing Gallium PE module
+does. CRT _off_t/stat layouts and public SDK types remain unchanged.
+libdrm's large-file static assertion is retained; the copied kernel MAP
+request already carries a 64-bit offset.

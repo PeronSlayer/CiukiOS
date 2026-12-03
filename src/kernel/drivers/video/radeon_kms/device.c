@@ -707,7 +707,8 @@ static void radeon_kms_remove(struct linuxdrm_device *ld)
     dev.ddev = NULL;
 }
 
-static const char *const firmware[] = {"radeon/R300_cp.bin", "radeon/R420_cp.bin", NULL};
+static const char *const firmware[] = {"radeon/R100_cp.bin", "radeon/R200_cp.bin",
+                                     "radeon/R300_cp.bin", "radeon/R420_cp.bin", NULL};
 
 /* ---- the VRAM heap (gpu-platform-complete.md 12.2) -------------------------
  * radeon_ttm_init_vram (radeon_ttm.c 77-81) creates the VRAM range manager

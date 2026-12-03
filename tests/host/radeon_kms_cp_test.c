@@ -543,7 +543,7 @@ static unsigned reg_read(void *ctx, unsigned reg)
     }
     case RBBM_STATUS:                          /* 64 free FIFO entries; GUI idle unless hung */
         return 0x40 | (m.cp_hung ? GUI_ACTIVE : 0) | (m.reset_fails ? GA_BUSY | GUI_ACTIVE : 0);
-    case MC_STATUS: return 1u << 4;            /* R300_MC_IDLE */
+    case MC_STATUS: return (1u << 4) | (1u << 2); /* R300_MC_IDLE / RADEON_MC_IDLE */
     case CP_RB_RPTR: return m.rptr;
     case PCIE_DATA: return m.pcie[m.reg[PCIE_INDEX / 4] & 0xff];
     case CLOCK_CNTL_DATA: {
@@ -1250,18 +1250,20 @@ static void test_identity(void)
     unsigned accepted = 0, family, flags, per[CHIP_LAST] = {0};
     for (unsigned d = 0; d < 0x10000; d++)
         if (!rk_identify(d, &family, &flags)) { accepted++; per[family]++; }
-    CHECK(accepted == 93);
+    CHECK(accepted == 123);
+    CHECK(per[CHIP_R100] == 4 && per[CHIP_RV100] == 6 && per[CHIP_RV200] == 4);
+    CHECK(per[CHIP_R200] == 4 && per[CHIP_RV250] == 5 && per[CHIP_RV280] == 7);
     CHECK(per[CHIP_R300] == 8 && per[CHIP_R350] == 8 && per[CHIP_RV350] == 13 && per[CHIP_RV380] == 15);
     CHECK(per[CHIP_R420] == 15 && per[CHIP_R423] == 22 && per[CHIP_RV410] == 12);
-    CHECK(rk_identify(0x5144, &family, &flags) != 0); /* R100 QD */
-    CHECK(rk_identify(0x514c, &family, &flags) != 0); /* R200 QL */
+    CHECK(!rk_identify(0x5144, &family, &flags) && family == CHIP_R100);
+    CHECK(!rk_identify(0x514c, &family, &flags) && family == CHIP_R200);
     CHECK(rk_identify(0x5954, &family, &flags) != 0); /* RS480 IGP (Xpress 200M) */
     CHECK(rk_identify(0x7140, &family, &flags) != 0); /* RV515 */
     CHECK(!rk_identify(0x4e44, &family, &flags) && family == CHIP_R300);
     CHECK(!rk_identify(0x5b60, &family, &flags) && family == CHIP_RV380);
     CHECK(!rk_identify(0x4a49, &family, &flags) && family == CHIP_R420);
     CHECK(!rk_identify(0x5d52, &family, &flags) && family == CHIP_R423); /* X850 XT (decision D1) */
-    printf("identity: %u admitted IDs (R300 8, R350 8, RV350 13, RV380 15, R420 15, R423 22, RV410 12) PASS\n", accepted);
+    printf("identity: %u KMS IDs, discrete R100/R200 and R300/R4xx PASS\n", accepted);
 }
 
 struct board { unsigned device, bus; int atom; const char *name, *asic, *firmware; bool pcie_gart; };
@@ -1273,6 +1275,12 @@ static const struct board boards[] = {
     {0x4a49, RK_BUS_AGP, 0, "R420 Radeon X800 (AGP, COMBIOS)", "r420_asic", "R420_cp.bin", false},
     {0x5549, RK_BUS_PCIE, 1, "R423 Radeon X800 (PCIe, ATOM)", "r420_asic", "R420_cp.bin", true},
     {0x5e4b, RK_BUS_PCIE, 1, "RV410 Radeon X700 (PCIe, ATOM)", "r420_asic", "R420_cp.bin", true},
+    {0x5144, RK_BUS_AGP, 0, "R100 Radeon QD (AGP, COMBIOS)", "r100_asic", "R100_cp.bin", false},
+    {0x5159, RK_BUS_PCI, 0, "RV100 Radeon QY (PCI, COMBIOS)", "r100_asic", "R100_cp.bin", false},
+    {0x5157, RK_BUS_AGP, 0, "RV200 Radeon QW (AGP, COMBIOS)", "r100_asic", "R100_cp.bin", false},
+    {0x514c, RK_BUS_AGP, 0, "R200 Radeon QL (AGP, COMBIOS)", "r200_asic", "R200_cp.bin", false},
+    {0x4966, RK_BUS_AGP, 0, "RV250 Radeon If (AGP, COMBIOS)", "r200_asic", "R200_cp.bin", false},
+    {0x5960, RK_BUS_AGP, 0, "RV280 Radeon 9200 (AGP, COMBIOS)", "r200_asic", "R200_cp.bin", false},
 };
 
 static void test_bringup(const struct board *b)
@@ -1301,13 +1309,17 @@ static void test_bringup(const struct board *b)
     if (b->pcie_gart) CHECK(s.gart_table_offset >= st.heap_first && s.gart_table_offset < st.heap_end);
     CHECK(!strncmp(firmware_last, "radeon/", 7) && !strcmp(firmware_last + 7, b->firmware));
     CHECK(firmware_matches(b->firmware));
-    CHECK(s.wb_enabled && m.reg[SCRATCH_UMSK / 4] == 0xff && m.reg[SCRATCH_ADDR / 4] == (uint32_t)s.wb_gpu);
+    unsigned family = 0, flags = 0;
+    CHECK(!rk_identify(b->device, &family, &flags));
+    bool wb = family >= CHIP_R300; /* radeon_wb_init disables unreliable pre-R300 writeback. */
+    CHECK(s.wb_enabled == wb && m.reg[SCRATCH_UMSK / 4] == (wb ? 0xffu : 0u));
+    CHECK(m.reg[SCRATCH_ADDR / 4] == (uint32_t)s.wb_gpu);
     CHECK(m.reg[CP_RB_BASE / 4] == (uint32_t)s.ring_gpu);
-    CHECK((m.reg[CP_RB_CNTL / 4] & 0x3f) == 17 && !(m.reg[CP_RB_CNTL / 4] & RB_NO_UPDATE)); /* 1 MiB ring */
+    CHECK((m.reg[CP_RB_CNTL / 4] & 0x3f) == 17 && !!(m.reg[CP_RB_CNTL / 4] & RB_NO_UPDATE) == !wb);
     CHECK(m.reg[CP_CSQ_CNTL / 4] == (4u << 28));                                              /* PRIBM_INDBM */
     CHECK(m.config[4] & 4);                                                                   /* bus master */
     CHECK(s.ring_gpu >= s.gtt_start && s.ring_gpu < s.gtt_end);                                /* fetched through the GART */
-    CHECK(m.ring_packets > 20 && m.ib_runs >= 1 && m.scratch_writebacks >= 2 && m.unmapped == 0 && m.sw_ints >= 1);
+    CHECK(m.ring_packets > 20 && m.ib_runs >= 1 && m.scratch_writebacks >= (wb ? 2u : 0u) && m.unmapped == 0 && m.sw_ints >= 1);
     CHECK(s.last_fence_seq >= 1);
     /* Decision D5: the module's request_irq reached the owner's line (the
      * layer's irq_attach); the ring/IB tests' fences were signalled by the
@@ -1325,6 +1337,37 @@ static void test_bringup(const struct board *b)
     unload_and_check();
     /* Unload gives the VGA BIOS its scratch registers back. */
     CHECK(m.reg[BIOS_6_SCRATCH / 4] == 0x5 && m.reg[BIOS_7_SCRATCH / 4] == 0);
+}
+
+/* The older ASICs use the same upstream AGP backend, without converting
+ * a DRI1 offset into a GEM handle. Exercise the bridge/GATT and GEM
+ * lifetimes with the real R100/R200 ASIC tables, not only PCI fallback. */
+static void test_classic_agp(void)
+{
+    memset(&agpb, 0, sizeof(agpb));
+    agpb.present = 1;
+    agpb.cant_use_aperture = 1; /* The CiukiOS bridge maps backing pages, not the aperture. */
+    for (unsigned i = 7; i < sizeof(boards) / sizeof(boards[0]); i++) {
+        const struct board *b = &boards[i];
+        if (b->bus != RK_BUS_AGP) continue;
+        struct rk_status s;
+        struct radeon_kms_file *file = NULL;
+        unsigned handle = 0;
+        CHECK(!load(b->device, b->bus, b->atom));
+        CHECK(!rk_status(&s) && s.accel_working && s.agp_head && (s.flags & 0x00080000u));
+        CHECK(agpb.acquired && agpb.enabled_mode && agp_live());
+        CHECK(!radeon_kms_open(CLIENT_A, &file));
+        CHECK(!rk_gem_create(file, 8192, GEM_DOMAIN_GTT, 0, &handle));
+        unsigned long long offset = 0;
+        CHECK(!rk_gem_mmap(file, handle, &offset));
+        CHECK(!map_copy(file, offset, 8192, 0, NULL, 0x5a, 8192));
+        CHECK(!rk_gem_close(file, handle));
+        radeon_kms_close(file);
+        unload_and_check();
+        CHECK(!agpb.acquired && !agp_live());
+    }
+    memset(&agpb, 0, sizeof(agpb));
+    puts("R100/R200 AGP: upstream ASIC/GART, GATT-backed GEM mapping and complete teardown PASS");
 }
 
 /* GEM and CS end to end through the upstream ioctls. */
@@ -2400,8 +2443,8 @@ static void test_owner(void)
     struct radeon_kms_file *f = NULL;
     struct radeon_kms_status st;
     CHECK(radeon_kms_unbind() == 0);   /* the owner binds the port itself */
-    /* identity: R100/R200 stay with the DRI1 port */
-    owner_board(0x5144, RK_BUS_AGP); o = owner_host(0x5144);
+    /* Unsupported silicon never acquires the shared owner. */
+    owner_board(0x7140, RK_BUS_AGP); o = owner_host(0x7140);
     CHECK(radeon_kms_owner_prepare(&o) == -95 && radeon_kms_owner_state() == RADEON_KMS_IDLE);
     /* D8: a BIOS layout with VRAM away from BAR0 is relocated by upstream;
      * the owner rebases its 2D surfaces before its idle proof. */
@@ -2800,7 +2843,7 @@ static void test_backend(void)
     CHECK(radeon_kms_unbind() == 0);
     owner_board(0x4150, RK_BUS_AGP);
     /* an ID outside the frozen list is not this backend's */
-    env.device = 0x5144;
+    env.device = 0x7140;
     rkb_configure(&env);
     CHECK(!rkb_selected());
     env.device = 0x4150;
@@ -3685,7 +3728,7 @@ static void test_failures(void)
         unload_and_check();
     }
     /* An ID outside the list never reaches the module. */
-    CHECK(load(0x5144, RK_BUS_AGP, 0) == -95);
+    CHECK(load(0x7140, RK_BUS_AGP, 0) == -95);
     /* Round 5: radeon.lockup_timeout must flag a hang inside the layer's
      * bound on unbounded waits (10 s, two 500 ms check periods of margin). */
     {
@@ -3758,7 +3801,7 @@ static void test_userptr(void)
 int rk_ddx_activation(unsigned device, int (*scanout)(void *, unsigned, unsigned, uint32_t *), void *ctx);
 /* Continuation 19 (design 21.30): RADEON.CKM's KMS scanout worker (radeon_kms_worker_test.c). */
 int rk_ddx_activation_worker(unsigned device, const struct radeon_kms_provider_host *tmpl,
-                             int (*scanout)(void *, unsigned, unsigned, uint32_t *), void *ctx);
+                             int (*scanout)(void *, unsigned, unsigned, uint32_t *), void *ctx, bool display_only);
 static int scanout_pixel(void *ctx, unsigned x, unsigned y, uint32_t *pixel)
 {
     (void)ctx;
@@ -4517,7 +4560,7 @@ static void test_provider_owner(void)
     CHECK(radeon_kms_provider_load(NULL) == -22);
     h.io_map = NULL;
     CHECK(radeon_kms_provider_load(&h) == -22);
-    h = provider_host(0x5159);                          /* R100: the DRI1 port's, not this module's */
+    h = provider_host(0x7140);                          /* R500 remains outside this module's list. */
     CHECK(radeon_kms_provider_load(&h) == -95);
     provider_board(&boards[0]);
     h = provider_host(boards[0].device);
@@ -4566,7 +4609,9 @@ static void test_provider_owner(void)
         rk_ddx_model_2d_state();
         ddc_reset();
         ddc_edid = ddc_crt();
-        int worker = rk_ddx_activation_worker(board->device, &h, scanout_pixel, NULL);
+        unsigned family = 0, flags = 0;
+        CHECK(!rk_identify(board->device, &family, &flags));
+        int worker = rk_ddx_activation_worker(board->device, &h, scanout_pixel, NULL, family < CHIP_R300);
         ddc_edid = NULL;
         if (worker) fprintf(stderr, "provider %04x: worker failed at fixture line %d\n", board->device, worker);
         CHECK(!worker && radeon_kms_provider_state() == RADEON_KMS_PROVIDER_IDLE);
@@ -4575,7 +4620,7 @@ static void test_provider_owner(void)
     }
     CHECK(live_allocs == before);
     CHECK(radeon_kms_bind(&platform) == 0);
-    puts("provider owner: whole-VRAM KMS provider on 7 boards, ATI KMS activation on it, live-file refusal, "
+    puts("provider owner: whole-VRAM KMS provider on 13 boards, ATI KMS activation on it, live-file refusal, "
          "BIOS scratch back, bus mastering off, guest exclusion and identity refusals, KMS scanout worker cycles PASS");
 }
 
@@ -4634,7 +4679,9 @@ static void test_display_provider(void)
         CHECK(result == 0);
         if (result) continue;
         CHECK(rk_display_counts(&crtcs, &encoders, &connectors) == 0);
-        CHECK(crtcs == 2);
+        unsigned family = 0, flags = 0;
+        CHECK(!rk_identify(board->device, &family, &flags));
+        CHECK(crtcs == ((flags & 0x00040000u) ? 1u : 2u)); /* RADEON_SINGLE_CRTC */
         if (!i) {
             capture_alloc_bytes = true;
             CHECK(!rk_pid_probe_alloc());
@@ -4744,6 +4791,7 @@ int main(int argc, char **argv)
     test_dma_views();
     test_identity();
     for (unsigned i = 0; i < sizeof(boards) / sizeof(boards[0]); i++) test_bringup(&boards[i]);
+    test_classic_agp();
     test_gem(&boards[3]); /* RV380, PCIE GART */
     test_gem(&boards[4]); /* R420 AGP board on the PCI GART */
     test_gem(&boards[6]); /* RV410, ATOM */

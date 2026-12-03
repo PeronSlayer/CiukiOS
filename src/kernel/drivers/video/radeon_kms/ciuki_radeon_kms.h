@@ -35,7 +35,7 @@ struct radeon_kms_platform {
      * record (-EBUSY otherwise). Its step is the owner's wait step (on the
      * host: the device model advances), its irq_attach the PCI line of
      * decision D5 (-ENODEV: polled delivery), its firmware hook the image's
-     * checked copy of radeon/R300_cp.bin and radeon/R420_cp.bin, its agp the
+     * checked R100/R200/R300/R420 microcode, its agp the
      * agpgart bridge (NULL: no AGP), its unmap the revoke of client mappings
      * of decision D3. */
     const struct linuxdrm_platform *services;
@@ -197,7 +197,8 @@ int radeon_kms_freeze(void);
 int radeon_kms_thaw(void);
 int radeon_kms_frozen(void);
 /* The CP microcode file r100_cp_init_microcode requests for a family of
- * the frozen list ("radeon/R300_cp.bin", "radeon/R420_cp.bin"); NULL else. */
+ * the admitted ASIC groups (radeon/R100_cp.bin, R200_cp.bin, R300_cp.bin
+ * and R420_cp.bin); NULL else. Identity admission is checked separately. */
 const char *radeon_kms_firmware_name(unsigned int family);
 /* The bound device of the shared layer (NULL: not loaded), for the owner's
  * linuxdrm_ciuki_register (gpu-platform-complete.md 4.1). */

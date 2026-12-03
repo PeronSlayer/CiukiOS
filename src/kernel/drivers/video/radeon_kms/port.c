@@ -331,6 +331,10 @@ static const struct pci_device_id ids[] = { radeon_PCI_IDS };
 const char *radeon_kms_firmware_name(unsigned int family)
 {
     switch (family) {
+    case CHIP_R100: case CHIP_RV100: case CHIP_RV200: case CHIP_RS100: case CHIP_RS200:
+        return "radeon/R100_cp.bin";
+    case CHIP_R200: case CHIP_RV250: case CHIP_RV280: case CHIP_RS300:
+        return "radeon/R200_cp.bin";
     case CHIP_R300: case CHIP_R350: case CHIP_RV350: case CHIP_RV380: return "radeon/R300_cp.bin";
     case CHIP_R420: case CHIP_R423: case CHIP_RV410: return "radeon/R420_cp.bin";
     default: return NULL;
@@ -342,7 +346,7 @@ int radeon_kms_identify(unsigned int vendor, unsigned int device, unsigned int *
     for (unsigned i = 0; i < ARRAY_SIZE(ids) && ids[i].vendor; i++) {
         if (ids[i].vendor != vendor || ids[i].device != device) continue;
         unsigned f = (unsigned)(ids[i].driver_data & RADEON_FAMILY_MASK);
-        if (f < CHIP_R300 || f > CHIP_RV410 || f == CHIP_RS400 || f == CHIP_RS480 ||
+        if (f > CHIP_RV410 || f == CHIP_RS400 || f == CHIP_RS480 ||
             (ids[i].driver_data & (RADEON_IS_IGP | RADEON_IS_IGPGART))) return -EOPNOTSUPP;
         *family = f;
         *flags = (unsigned)(ids[i].driver_data & RADEON_FLAGS_MASK);

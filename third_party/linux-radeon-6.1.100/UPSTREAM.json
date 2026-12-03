@@ -188,5 +188,18 @@
     "lib/math/gcd.c",
     "include/linux/backlight.h",
     "include/acpi/video.h"
-  ]
+  ],
+  "radeonops_round2": {
+    "date": "2026-12-03",
+    "upstream_files": [
+      "drivers/gpu/drm/radeon/r100.c",
+      "drivers/gpu/drm/radeon/r200.c",
+      "drivers/gpu/drm/radeon/radeon_asic.c",
+      "drivers/gpu/drm/radeon/radeon_device.c",
+      "drivers/gpu/drm/radeon/radeon_display.c",
+      "include/drm/drm_pciids.h"
+    ],
+    "changes": "No pinned bytes changed. Platform identity filter admits the 30 discrete pre-R300 primary IDs; firmware selection and inventory add the existing pinned R100/R200 microcode. Existing upstream ASIC/CS/display implementations run unchanged. IGP paths and production classic DRI2/WGL migration remain incomplete.",
+    "evidence": "tests/host/test_radeon_kms.py (13 synthetic boards; classic display/EXA/freeze/thaw distinguished from the seven R300/R4xx Gallium boards)"
+  }
 }

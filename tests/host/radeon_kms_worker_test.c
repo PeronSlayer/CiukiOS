@@ -21,7 +21,7 @@
 
 typedef int (*rk_worker_scanout_fn)(void *ctx, unsigned x, unsigned y, uint32_t *pixel);
 int rk_ddx_activation_worker(unsigned device, const struct radeon_kms_provider_host *tmpl,
-                             rk_worker_scanout_fn scanout, void *ctx);
+                             rk_worker_scanout_fn scanout, void *ctx, bool display_only);
 
 /* fx-r300 c21 (design 21.34), outside the composition: the backend glue's
  * forwarding to the real kms_owner.c (as kms_host.c pw_present) and the
@@ -532,7 +532,7 @@ static int cycle(struct radeon_kms_worker *w, const struct fb_device *fw, rk_wor
 }
 
 int rk_ddx_activation_worker(unsigned device, const struct radeon_kms_provider_host *tmpl,
-                             rk_worker_scanout_fn scanout, void *ctx)
+                             rk_worker_scanout_fn scanout, void *ctx, bool display_only)
 {
     wdevice = device;
     memset(&f, 0, sizeof(f));
@@ -575,6 +575,30 @@ int rk_ddx_activation_worker(unsigned device, const struct radeon_kms_provider_h
     host_error = -12;
     WCHECK(f.registered->handover(&w, &fw, &owed) == -12 && !owed && !f.takes && w.stage == RADEON_KMS_WORKER_IDLE);
     host_error = 0;
+    if (display_only) {
+        /* R100/R200 use the same real provider and ATI KMS lifecycle.
+         * The R300 Gallium triangle helpers below are a different Mesa
+         * driver and must not be used as evidence for classic GEM/CS. */
+        int c = handover_ok(&w, &fw, 0x00224466u);
+        if (!c) c = attached(&w, &fw, scanout, ctx, 0x00224466u);
+        if (c) return c;
+        struct xddx *server = w.server;
+        const uint32_t epoch = w.epoch;
+        c = handback_kept(&w, &fw);
+        if (c) return c;
+        c = handover_ok(&w, &fw, 0x00336699u);
+        if (!c) c = attached(&w, &fw, scanout, ctx, 0x00336699u);
+        if (c) return c;
+        WCHECK(w.server == server && w.epoch == epoch && w.resumes == 1 && !w.restarts);
+        const struct display_kms_provider *s = f.registered;
+        WCHECK(!change_begin() && !s->handback(&w) && !s->release(&w) && !s->restore(&w, &fw));
+        WCHECK(!radeon_kms_worker_unregister(&w) && !f.registered && !w.server && !w.provided);
+        WCHECK(radeon_kms_provider_state() == RADEON_KMS_PROVIDER_IDLE && live_allocations == baseline);
+        WCHECK(host_builds == host_releases && !forbidden);
+        printf("worker %04x: R100/R200 provider, ATI KMS/EXA pixels, freeze/thaw with the same server/front, "
+               "firmware handback and complete release PASS; classic GEM rendering not covered\n", device);
+        return 0;
+    }
     /* Two complete cycles ended by the release: the module, the server and
      * the front come and go (c19's sequence, now a present lease's). */
     int c = cycle(&w, &fw, scanout, ctx, 0x00abcdefu);

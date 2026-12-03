@@ -1,8 +1,10 @@
 """Registration data for the complete upstream R100 (radeon) and R200 DRI drivers.
 
 Both Mesa 7.11.2 directories are vendored whole. Their original Makefiles
-compile the same RADEON_COMMON_SOURCES and CS_SOURCES (byte-identical copies
-in both directories); only radeon_screen.c and radeon_span.c depend on the
+compile the same RADEON_COMMON_SOURCES (byte-identical copies in both
+directories). The no-libdrm CS_SOURCES branch is replaced by the pinned
+complete libdrm_radeon source group, as their Makefiles specify when
+RADEON_LDFLAGS is set. Only radeon_screen.c and radeon_span.c depend on the
 RADEON_R100/RADEON_R200 define. The static library therefore compiles the
 shared files once from radeon/ and each driver's own units from its own
 directory, with the R200 copies of the two dependent units namespaced by
@@ -31,7 +33,10 @@ def sources(root, variables):
     shared = set(m100('RADEON_COMMON_SOURCES') + m100('CS_SOURCES'))
     if shared != set(m200('RADEON_COMMON_SOURCES') + m200('CS_SOURCES')):
         raise ValueError('radeon/r200 common source lists diverge')
-    r100 = [radeon / p for p in m100('DRIVER_SOURCES') + m100('CS_SOURCES')]
+    # HAVE_LIBDRM_RADEON selects the upstream real GEM/CS branch as well
+    # as retaining Mesa's legacy managers. The libdrm dispatchers replace
+    # the three bundled no-libdrm CS_SOURCES; never link both definitions.
+    r100 = [radeon / p for p in m100('DRIVER_SOURCES')]
     # radeon_span.c is a common unit but depends on RADEON_R200.
     own = [p for p in m200('DRIVER_SOURCES') if p not in shared or p == 'radeon_span.c']
     for p in own:
@@ -40,7 +45,11 @@ def sources(root, variables):
         if p.startswith('radeon_') and (r200 / p).read_bytes() != (radeon / p).read_bytes():
             raise ValueError('R200 copy differs from radeon/: ' + p)
     glue = root / 'sdk/mesa/drivers/radeon'
-    return r100 + [r200 / p for p in own] + [glue / 'radeon.c', glue / 'wire.c', glue / 'r200_glue.c']
+    libdrm = root / 'third_party/libdrm-2.4.110/radeon'
+    return (r100 + [r200 / p for p in own] +
+            [libdrm / p for p in ('radeon_bo.c', 'radeon_cs.c', 'radeon_cs_space.c',
+                                  'radeon_bo_gem.c', 'radeon_cs_gem.c', 'radeon_surface.c')] +
+            [glue / p for p in ('radeon.c', 'wire.c', 'r200_glue.c', 'gem_transport.c')])
 
 
 def includes(root):
@@ -49,6 +58,28 @@ def includes(root):
 
 def flags(root, source):
     parts = source.parts
+    mine = source.parent == root / 'sdk/mesa/drivers/radeon'
+    libdrm = source.parent == root / 'third_party/libdrm-2.4.110/radeon'
+    if not (mine or libdrm or ('dri' in parts and ('radeon' in parts or 'r200' in parts))):
+        return []
+    modern = root / 'third_party/libdrm-2.4.110'
+    base = ['-DHAVE_LIBDRM_RADEON=1', '-DHAVE_LIBDRM_ATOMIC_PRIMITIVES=1',
+            '-I', str(modern / 'radeon'), '-I', str(modern),
+            '-include', str(modern / 'include/drm/radeon_drm.h')]
+    # Mesa's copied internal CS layout predates libdrm's trailing id.
+    # Legacy constructors and modern dispatchers must share one allocation
+    # layout, including getters that the current legacy renderer does not
+    # call. Their common guards suppress the older copied declarations.
+    for header in ('radeon_bo.h', 'radeon_bo_int.h', 'radeon_cs.h', 'radeon_cs_int.h'):
+        base += ['-include', str(modern / 'radeon' / header)]
+    return base + _family_flags(root, source, libdrm)
+
+
+def _family_flags(root, source, libdrm):
+    parts = source.parts
+    if libdrm:
+        return ['-I', str(root / 'sdk/mesa/drivers/i915/compat'),
+                '-include', str(root / 'sdk/mesa/drivers/radeon/gem_platform.h')]
     if 'dri' in parts and 'radeon' in parts:
         return ['-DRADEON_R100', '-I', str(root / DRI / 'radeon'), '-I', str(root / DRI / 'radeon/server'),
                 '-include', str(root / 'sdk/mesa/drivers/radeon/platform.h')]

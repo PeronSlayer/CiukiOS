@@ -764,3 +764,16 @@ pixmap registration/migration and DRI2 buffer import/lifetimes. The pinned
 by USE_DRI2_SCHEDULING are absent while drmmode references their event
 handlers. No no-op event callbacks are supplied to hide that dependency.
 These are implementation dependencies, not an undecided owner policy.
+
+## fx-radeonops Round 2: R100/R200 KMS decision
+
+The lead selected the same KMS ownership for R100/R200 as R300/R4xx,
+superseding the older R100/R200 UMS-only paragraphs above. The existing
+ATI 6.14.6 drmmode/EXA/DRI2 source path runs unchanged over the extended
+Linux 6.1.100 provider on six additional discrete-chip host fixtures.
+They cover actual driver activation, BO-backed drawing/copy, DPMS/cursor,
+VT and display freeze/thaw. The complete production migration still needs
+the classic Mesa DRI2 drawable/context adapter, native renderer routing
+and connected WGL fullscreen/window present; the native host selector has
+not been changed ahead of that implementation. The complete source and
+remaining-obligation inventory is build/codex/radeonops-report.md.

@@ -1,0 +1,63 @@
+# Classic Radeon R100/R200: platform adaptations
+
+## fx-radeonops Round 2
+
+Upstream is Mesa 7.11.2, pinned by UPSTREAM.json. No vendored source byte
+changes. Both `src/mesa/drivers/dri/radeon/` and `r200/` remain complete.
+
+`sdk/mesa/drivers/radeon/recipe.py` defines HAVE_LIBDRM_RADEON for both
+drivers. This selects the real BO/CS constructors in
+`radeon_bocs_wrapper.h`, the kernel-memory-manager paths in
+`radeon_screen.c`, `radeon_common.c`, `radeon_common_context.c`, and the
+family's original GEM command encoding throughout its remaining units.
+The recipe replaces bundled CS_SOURCES with the complete existing
+libdrm 2.4.110 radeon source group, following the original Makefiles'
+RADEON_LDFLAGS branch. Common Mesa units are still compiled once; the
+existing R200 screen/span namespace is unchanged. The pinned modern
+radeon_drm.h is forced in before older fallback headers.
+
+The recipe also forces the pinned libdrm Radeon public and internal BO/CS
+headers before Mesa's copied declarations. Their shared guards select one
+layout in every unit. In particular libdrm 2.4.110 adds a trailing CS id;
+the legacy constructor must allocate that layout before modern dispatchers
+or radeon_cs_get_id can consume it. A sanitized fixture constructs and
+destroys both managers and reads the legacy CS id through libdrm.
+
+`gem_platform.h` binds libdrm's raw ioctls and BO mmap/munmap to
+`gem_transport.c`. The shared private DRI descriptor lookup borrows the
+display's existing copied ioctl callback. BO placement, tiling, waits,
+name import and command generation are all upstream; CiukiOS only
+forwards process requests and retains refused mapping releases for retry.
+The per-profile pthread header is reused from the existing classic i915
+platform. No sanitizer default or upstream algorithm is changed.
+
+The GEM fixture runs the real R100/R200 InitScreen2 and libdrm BO/CS
+constructors on a scripted process transport and audits raw strong
+definitions across the classic archive and PE source composition.
+The native screen/context adapter still creates a DRI1 screen: a production
+DRI2 drawable/context loader, attachment invalidation, renderer routing and
+connected classic WGL presentation remain required. This record does not
+claim completion of those paths.
+
+The PE raw-nm audit distinguishes compiler-pooled constants from strong
+driver definitions. Only reserved string/real/XMM constant names in
+read-only LINK_ONCE_DISCARD COMDAT data sections may repeat, and their
+section bytes must match. All other strong definitions remain unique.
+This follows the [PE/COFF COMDAT selection rules](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format#comdat-sections-object-only);
+it does not localize or suppress a duplicate driver symbol.
+
+The private PE libdrm binding uses a 64-bit off_t spelling after including
+Wine's CRT sys/types.h. CRT _off_t and stat layouts remain unchanged, as in
+the existing Gallium PE module; only these libdrm units' mmap offset type
+changes. libdrm's large-file static assertion remains enabled, and the
+copied process map request already carries a 64-bit offset.
+
+The GEM command binding preserves both the classic callback's negative
+error result and libdrm's errno convention, including EINTR/EAGAIN retries.
+Non-page-sized BO mappings
+are passed intact to linuxdrm_map/ld_unmap, which perform the kernel's
+page rounding. A retained release uses its original callback even after
+the descriptor slot is reused. The PE-only O_CLOEXEC spelling imports the
+existing Linux DRM flag value from CiukiOS abi.h; it is never passed to
+msvcrt open. Reference: [upstream mmap manual](https://www.kernel.org/doc/man-pages/online/pages/man2/mmap.2.html),
+libdrm 2.4.110 xf86drm.c command helpers and radeon_bo_gem.c.

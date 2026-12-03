@@ -487,3 +487,14 @@ changes. Tests inject refused publication/front/server/module/quiescence
 release on the actual module/DDX model and test a live hang/reset without
 a display-generation change. See the family's fx-radeonops design record
 and `build/codex/radeonops-report.md` for results and remaining obligations.
+
+## fx-radeonops Round 2 (2026-12-03)
+
+No pinned upstream source or patch changed. `port.c` extends its PCI-table
+filter and firmware-name forwarding to the 30 discrete R100/R200 primary
+IDs; `device.c` inventories both existing pinned firmware files. The
+unchanged `r100.c`, `r200.c`, `radeon_asic.c`, `radeon_device.c` and display
+units supply ASIC/GART/CS/display behavior. The 13-board host suite tests
+actual ATI KMS/EXA activation and classic display freeze/thaw separately
+from the seven R300/R4xx Gallium rendering boards. IGP admission and the
+production classic DRI2/WGL migration are still missing.

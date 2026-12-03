@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""fx-r300 rounds 1-3: the Linux v6.1.100 radeon KMS port for R300/R4xx.
+"""Linux v6.1.100 Radeon KMS provider, discrete R100 through R4xx.
 
 1. Pins: every vendored file matches its SHA256SUMS (Linux radeon subset,
-   libdrm 2.4.110 radeon_surface, the R300/R420 CP microcode); the Mesa
+   libdrm 2.4.110 radeon_surface, the R100/R200/R300/R420 CP microcode); the Mesa
    21.3.9 r300 driver and radeon winsys files are in the shared
    third_party/mesa-21.3.9 (UPSTREAM.json) with the hashes round 1 pinned
    (no second copy); the register-safety tables come from mkregtable.
@@ -54,7 +54,9 @@ out.mkdir(parents=True, exist_ok=True)
 gen = recipe["generate"](ROOT / "build/host/radeon-kms-gen")
 ENV = dict(os.environ, ASAN_OPTIONS=os.environ.get("ASAN_OPTIONS", "detect_leaks=1"), UBSAN_OPTIONS="print_stacktrace=1")
 
-FIRMWARE = {"R300_cp.bin": "c3e2184fe221a1ee872075fef7e4a1e71860a7f87823801339d5be010d524fe5",
+FIRMWARE = {"R100_cp.bin": "ed3acccf755c7270dd8893605f44ff8b9e7f6c542f66ed0738c9fb7bbbd75d7c",
+            "R200_cp.bin": "2b7b4bf988c3f7c69f98ea2ec6c4155fa85e2c9d5f5aee77912baaf50f5f7bac",
+            "R300_cp.bin": "c3e2184fe221a1ee872075fef7e4a1e71860a7f87823801339d5be010d524fe5",
             "R420_cp.bin": "76ca2621fe624524e4c09f4b1e7f71ae84bce435abcb50cc8e52814f7b54ca14"}
 KERNEL_LIBC = {"memcpy", "memset", "memmove", "memcmp", "strlen", "strcmp", "strncmp", "__stack_chk_fail",
                "__stack_chk_guard", "__udivdi3", "__umoddi3", "__divdi3", "__moddi3"}
