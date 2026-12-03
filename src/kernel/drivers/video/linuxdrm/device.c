@@ -164,7 +164,8 @@ int linuxdrm_bind(const struct linuxdrm_module *m, const struct linuxdrm_owner *
     dev->parent.init_name = o->name ? o->name : m->name;
     device_initialize(&dev->parent);
     ldrm.binding = dev;
-    ret = m->probe ? m->probe(dev, &dev->owner) : generic_probe(dev, &dev->owner);
+    ret = ldrm_dmi_setup();
+    if (!ret) ret = m->probe ? m->probe(dev, &dev->owner) : generic_probe(dev, &dev->owner);
     ldrm.binding = NULL;
     if (!ret && !dev->drm) {
         ldrm_record("[linuxdrm] %s: probe registered no drm_device", m->name ? m->name : "module");
@@ -196,6 +197,7 @@ int linuxdrm_bind(const struct linuxdrm_module *m, const struct linuxdrm_owner *
         }
         ldrm_put_device(&dev->parent);
         list_del_init(&dev->retained_ciuki);
+        ldrm_dmi_release();
         ldrm_kfree(dev);
         ldrm_leave(&f);
         return ret;
@@ -235,6 +237,7 @@ int linuxdrm_unbind(struct linuxdrm_device *dev)
     ldrm_put_device(&dev->parent);
     list_del_init(&dev->retained_ciuki);
     ldrm.bound = NULL;
+    ldrm_dmi_release();
     ldrm_kfree(dev);
     ldrm_leave(&f);
     ldrm_mem_unbind_check();

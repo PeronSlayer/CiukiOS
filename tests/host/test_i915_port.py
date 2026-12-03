@@ -58,6 +58,7 @@ SCENARIOS += ('display-cursor-gen2', 'display-cursor-gen3')
 SCENARIOS += ('display-reset-failure-irq', 'display-reset-failure-945')
 SCENARIOS += ('shmem-failure',)
 SCENARIOS += ('native-mmap',)
+SCENARIOS += ('display-dmi',)
 
 
 def load(name, path):

@@ -3975,3 +3975,24 @@ remaining dependencies are in the latest continuation of
 [GEM memory management](https://docs.kernel.org/6.1/gpu/drm-mm.html) and the
 original libdrm 2.4.33 CPU-map/munmap caller. This is display-platform glue,
 not another implementation of DRM authentication, GEM or Intel commands.
+
+## fx-intelops shared DMI service continuation
+
+`linuxdrm/dmi.c` compiles the pinned Linux 6.1.100 DMI firmware decoder and
+matcher once. `linuxdrm_platform.dmi_read` copies checked system firmware
+bytes; it is separate from GPU ROM/MMIO access and grants no display or
+rendering authority. The kernel uses existing direct PTEs or a reserved
+read-only firmware window and revokes temporary aliases before returning.
+The original scanner handles BIOS SMBIOS2/3 and legacy DMI. Every system,
+board, chassis, UUID and BIOS field, OEM matching and device/DIMM catalogue
+is available to modules that include the shared DMI header.
+
+Bind establishes a snapshot before module probe. Allocation failure refuses
+probe; safe failure/removal releases the complete snapshot after callbacks
+retire; quarantine retains it. Original quirk tables remain in their modules
+and no module callback is stored by matching. Intel is the first consumer;
+other family personalities are unchanged. No syscall or SDK record changes.
+Pinned source/provenance, the decoder bounds corrections, the managed minor
+OOM cleanup patch and host evidence are in the shared Linux PATCHES/UPSTREAM
+records and [Intel DDX contract](intel-ddx-port.md). Operational Intel DRI1,
+kernel BO VM, UXA/OpRegion and final DDX admission remain separate work.

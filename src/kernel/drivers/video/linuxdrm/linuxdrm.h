@@ -167,6 +167,10 @@ struct linuxdrm_platform {
      * a module directly. NULL: host/polled deferred-work service. */
     int (*irq_thread_queue)(void *ctx, uint32_t irq);
     void (*irq_thread_complete)(void *ctx, uint32_t irq, int recognized);
+    /* Read-only system firmware bytes for Linux's original DMI scanner.
+     * The kernel validates physical coverage; no pointer escapes this copy.
+     * Absent firmware returns negative errno. No GPU lease is acquired. */
+    int (*dmi_read)(void *ctx, linuxdrm_u64 physical, void *out, size_t bytes);
 };
 
 /* Caching modes of vmap and set_caching (ttm_caching values renamed). */

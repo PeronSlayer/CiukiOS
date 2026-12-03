@@ -3292,3 +3292,23 @@ and VMA. Source decisions, exact pinned file/line references and incomplete
 kernel-VM/UXA/admission obligations are in the latest continuation of
 [intel-ddx-port.md](intel-ddx-port.md). This does not close P4e or claim
 operational Intel DDX admission. No upstream source or public ABI changes.
+
+## fx-intelops Round 3 continuation: upstream DMI matching
+
+The earlier section 22.7 no-SMBIOS/no-quirk item is superseded. The shared
+Linux DRM layer compiles the original 6.1.100 DMI scanner/decoder/matcher
+on a binding-owned firmware snapshot, and this module includes its exact
+declarations instead of the former always-no-match functions. All original
+i915 DMI quirk tables and callbacks are unchanged. The kernel supplies
+checked firmware copies using existing direct mappings or a temporary
+reserved read-only window. Failed snapshot allocation refuses probe;
+quarantine retains the snapshot and safe removal releases it.
+
+The host runs the original `intel_lvds.c` AOpen no-LVDS callback on 915GM,
+then a nonmatching board with the same connected panel, repeated bindings
+and display suspend/resume. Shared tests cover all identity fields, OEM
+matching, devices/DIMMs, SMBIOS2/3, malformed input and allocation failure.
+Sources, exact adaptations and lifetime evidence are recorded in the latest
+[Intel DDX continuation](intel-ddx-port.md) and shared Linux import ledger.
+The original OpRegion VBT/mailbox transport and operational UXA/DDX owner
+remain incomplete; DMI matching alone does not close P4e or promote a tier.

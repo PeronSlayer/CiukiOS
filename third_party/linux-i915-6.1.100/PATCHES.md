@@ -545,3 +545,18 @@ This is host-tested platform glue, not a kernel lazy-VM
 implementation or full UXA/DDX admission. Source decisions and exact
 upstream master/event/GEM_MMAP references are recorded in the latest
 continuation of `docs/design/intel-ddx-port.md`.
+
+## fx-intelops complete shared DMI matching
+
+`include/ciuki_i915_display.h` now imports the exact shared Linux 6.1.100
+DMI declarations instead of its former always-no-match functions. The
+shared layer owns BIOS/SMBIOS scan, complete field/device/OEM decoding and
+the original matcher/callback routines on a binding-owned snapshot. All
+original i915 DMI tables and callbacks remain unchanged. The actual AOpen
+no-LVDS callback in `display/intel_lvds.c` is exercised on 915GM, beside
+the nonmatching connected panel and repeated suspend/resume/bind cycles.
+No original i915 source byte, source list, register or reset sequence is
+changed. Shared decoder adaptations and the DRM minor OOM cleanup patch
+are enumerated in `third_party/linux-drm-6.1.100/PATCHES.md`.
+The original OpRegion VBT and mailbox services remain implementation work;
+this shared metadata service alone does not admit operational UXA/DDX.

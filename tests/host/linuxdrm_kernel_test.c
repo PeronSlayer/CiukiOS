@@ -22,6 +22,8 @@
 #include <string.h>
 #include <ciuki/kernel.h>
 #include <ciuki/mm.h>
+#include <ciuki/cpu.h>
+#undef irq_save /* the test invokes the platform callback with a context */
 #include <ciuki/ledger.h>
 #include <ciuki/process.h>
 #include <ciuki/uaddr.h>
@@ -49,9 +51,14 @@ static int pin_error, unpin_error, alias_refuse, high_next, contig_fail, init_er
 static const struct linuxdrm_platform *installed;
 volatile uint64_t g_ticks = 5;
 uint64_t g_tsc_per_ms;
+struct ciuki_boot_info g_boot;
+static unsigned char dmi_bios[65536], dmi_high[8192];
+static unsigned dmi_maps, dmi_unmaps;
+static bool dmi_map_fail;
 
 void *ldk_test_p2v(uint32_t p)
 {
+    if (p >= 0xf0000 && p < 0x100000) return dmi_bios + (p - 0xf0000);
     if (p >= POOL_BASE && p < POOL_BASE + sizeof(pool)) return pool + (p - POOL_BASE);
     if (p >= ISA_BASE && p < ISA_BASE + sizeof(isa)) return isa + (p - ISA_BASE);
     if (p == HIGH_PAGE) return high;
@@ -111,7 +118,22 @@ void ledger_move(uint32_t phys, uint32_t pages, enum mm_owner from, enum mm_owne
 }
 bool vmm_cache_alias_ok(uint32_t physical, uint32_t bytes, uint32_t flags)
 { (void)bytes; CHECK(!flags); return !(alias_refuse && physical == (uint32_t)alias_refuse); }
-uint32_t vmm_kernel_pte(uint32_t va) { (void)va; CHECK(0); return 0; }
+uint32_t vmm_kernel_pte(uint32_t va)
+{
+    uint32_t p = va - KERNEL_VBASE;
+    return p >= 0xf0000 && p < 0x100000 ? p | PTE_P : 0;
+}
+const void *vmm_map_physical_ro(uint32_t physical, uint32_t bytes)
+{
+    CHECK(physical >= 0x90000000u && (uint64_t)physical + bytes <= 0x90002000ull);
+    dmi_maps++;
+    return dmi_map_fail ? NULL : dmi_high + (physical - 0x90000000u);
+}
+void vmm_revoke_mmio(void *p, uint32_t bytes)
+{
+    CHECK(p >= (void *)dmi_high && p < (void *)(dmi_high + sizeof(dmi_high)) && bytes);
+    dmi_unmaps++;
+}
 int mm_pin(struct mm_pin *pin)
 {
     CHECK(pin->generation == 1 && pin->pages && pin->alignment >= pin->pages * 4096 &&
@@ -366,6 +388,31 @@ int main(void)
     CHECK(!linuxdrm_kernel_init() && inits == 2 && installed == linuxdrm_kernel_platform());
     CHECK(!linuxdrm_kernel_init() && inits == 2);
     const struct linuxdrm_platform *p = installed;
+    CHECK(p->dmi_read);
+    {
+        unsigned char copied[8];
+        memcpy(dmi_bios + 7, "DMIbios!", 8);
+        CHECK(!p->dmi_read(p->ctx, 0xf0007, copied, 8) && !memcmp(copied, "DMIbios!", 8) && !dmi_maps);
+        CHECK(p->dmi_read(p->ctx, 0x100000000ull, copied, 8) == -EINVAL);
+        CHECK(p->dmi_read(p->ctx, 0xfffffffeull, copied, 8) == -EINVAL);
+        CHECK(p->dmi_read(p->ctx, 0xf0000, NULL, 8) == -EINVAL);
+        CHECK(p->dmi_read(p->ctx, 0xf0000, copied, 0) == -EINVAL);
+        CHECK(p->dmi_read(p->ctx, 0x90000007, copied, 8) == -EFAULT && !dmi_maps);
+        g_boot.e820_count = 1;
+        g_boot.e820[0] = (struct ciuki_e820){ .base = 0x90000000, .length = 8192, .type = 1 };
+        CHECK(p->dmi_read(p->ctx, 0x90000007, copied, 8) == -EFAULT);
+        g_boot.e820[0].type = 2;
+        memcpy(dmi_high + 7, "DMIhigh!", 8);
+        CHECK(!p->dmi_read(p->ctx, 0x90000007, copied, 8) && !memcmp(copied, "DMIhigh!", 8));
+        CHECK(dmi_maps == 1 && dmi_unmaps == 1);
+        dmi_map_fail = true;
+        CHECK(p->dmi_read(p->ctx, 0x90000007, copied, 8) == -ENOMEM && dmi_maps == 2 && dmi_unmaps == 1);
+        dmi_map_fail = false;
+        g_boot.e820[0].base++; g_boot.e820[0].length--;
+        CHECK(p->dmi_read(p->ctx, 0x90000007, copied, 8) == -EFAULT && dmi_maps == 2);
+        memset(&g_boot, 0, sizeof(g_boot));
+        puts("DMI firmware copy: existing direct map, reserved read-only alias, overflow/hole/map failure and revoke PASS");
+    }
     /* The 12.1 table: what the kernel provides and what it refuses. */
     CHECK(p->alloc && p->free && p->now_ns && p->delay_us && p->step && p->log && p->dma_alloc && p->dma_free &&
           p->dma_alloc_run && p->dma_free_run && p->ram_bytes && p->irq_attach && p->irq_detach && p->irq_save &&

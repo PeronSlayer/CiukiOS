@@ -2544,6 +2544,41 @@ static struct i915_port_config display_config(const struct display_chip *chip, b
     for (uint32_t i = 0; i < pitch * 768u; i++) M.scan[i] = (uint8_t)(i * 7u + (i >> 11));
     return cfg;
 }
+/* Real original intel_lvds.c DMI quirk, with firmware bytes supplied by the
+ * platform rather than a replacement match function in the Intel module. */
+static uint8_t dmi_test_bios[65536], dmi_test_table[64];
+static int display_dmi_read(void *ctx, linuxdrm_u64 bus, void *out, size_t bytes)
+{
+    (void)ctx;
+    if (bus == 0xf0000 && bytes == sizeof(dmi_test_bios)) memcpy(out, dmi_test_bios, bytes);
+    else if (bus == 0x200000 && bytes == sizeof(dmi_test_table)) memcpy(out, dmi_test_table, bytes);
+    else return -EFAULT;
+    return 0;
+}
+static void scenario_display_dmi(void)
+{
+    /* AOpen's board-table entry is upstream and applies before LVDS probe.
+     * The synthetic firmware otherwise exposes a real connected panel. */
+    for (unsigned round = 0; round < 2; round++) {
+        memset(dmi_test_bios, 0, sizeof(dmi_test_bios));
+        memset(dmi_test_table, 0, sizeof(dmi_test_table));
+        uint8_t *e = dmi_test_bios + 16;
+        memcpy(e, "_DMI_", 5); e[6] = sizeof(dmi_test_table); e[10] = 0x20; e[12] = 1; e[14] = 0x24;
+        unsigned sum = 0; for (unsigned i = 0; i < 15; i++) sum += e[i]; e[5] = -sum;
+        dmi_test_table[0] = 2; dmi_test_table[1] = 6; dmi_test_table[4] = 1; dmi_test_table[5] = 2;
+        memcpy(dmi_test_table + 6, round ? "Other\0i915GMm-HFS\0" : "AOpen\0i915GMm-HFS\0", 18);
+        const struct display_chip *chip = &display_gen3[2]; /* 915GM */
+        struct i915_port_config cfg = display_config(chip, true, 2048);
+        struct i915_port *p = NULL;
+        CHECK(!i915_port_create(&IO_DISPLAY, &cfg, &p));
+        struct i915_port_stats st; i915_port_stats(p, &st);
+        CHECK(st.connectors == chip->connectors - (round ? 0u : 1u));
+        CHECK(!i915_port_display_suspend(p) && !i915_port_display_resume(p));
+        CHECK(!i915_port_destroy(p));
+        CHECK(!M.error && M.allocs == M.frees && !M.runs_live);
+    }
+    puts("PASS i915 DMI: original AOpen no-LVDS quirk matches SMBIOS, nonmatching board retains panel; suspend/resume and repeated binding");
+}
 /* The pipes that show a picture now, as a mask (bit 0 pipe A, bit 1 pipe
  * B): the pipe enabled with a primary plane enabled on it. The hardware
  * state is the functional answer (GETRESOURCES is not a render-node
@@ -3511,7 +3546,10 @@ int main(int argc, char **argv)
     model_memory_alloc();
     const char *only = argc > 1 ? argv[1] : NULL;
     struct linuxdrm_platform platform = PLATFORM;
-    if (only && (!strcmp(only, "display-irq") || !strcmp(only, "display-reset-failure-irq"))) {
+    if (only && !strcmp(only, "display-dmi")) {
+        platform.dmi_read = display_dmi_read;
+        CHECK(!linuxdrm_init(&platform));
+    } else if (only && (!strcmp(only, "display-irq") || !strcmp(only, "display-reset-failure-irq"))) {
         platform.irq_attach = model_irq_attach; platform.irq_detach = model_irq_detach;
         CHECK(!linuxdrm_init(&platform));
     } else model_platform_init();
@@ -3538,6 +3576,7 @@ int main(int argc, char **argv)
     RUN("present-blt", scenario_present_blt());
     RUN("display-gen2", scenario_display_gen2());
     RUN("display-gen3", scenario_display_gen3());
+    RUN("display-dmi", scenario_display_dmi());
     RUN("display-hotplug", scenario_display_hotplug());
     RUN("display-biosfb", scenario_display_biosfb());
     RUN("display-reset-gen2", scenario_display_reset(false));

@@ -145,6 +145,41 @@ static void ldk_step(void *ctx)
     (void)hw_delay_us(LDK_STEP_US, LDK_STEP_US, NULL);
 }
 
+/* Linux DMI scans the BIOS area and follows its validated table pointer.
+ * Read mapped firmware without adding an alias; high reserved tables use
+ * the existing read-only firmware window, revoked before returning. */
+static int ldk_dmi_read(void *ctx, linuxdrm_u64 physical, void *out, size_t bytes)
+{
+    (void)ctx;
+    if (!out || !bytes || physical >= 0x100000000ull || bytes > 0x100000000ull - physical)
+        return -EINVAL;
+    uint32_t address = (uint32_t)physical;
+    uint64_t end = physical + bytes;
+    bool mapped = end <= (uint64_t)PMM_MAX_PAGES * PAGE_SIZE;
+    for (uint64_t p = PAGE_ALIGN_DOWN(address); mapped && p < end; p += PAGE_SIZE) {
+        uint32_t pte = vmm_kernel_pte(KERNEL_VBASE + (uint32_t)p);
+        if (!(pte & PTE_P) || (pte & ~(PAGE_SIZE - 1)) != p) mapped = false;
+    }
+    if (mapped) { memcpy(out, LDK_P2V(address), bytes); return 0; }
+    /* A used PMM bit is not proof of firmware ownership. Match the existing
+     * SMBIOS reader's requirement for wholly reserved rounded pages. */
+    uint64_t at = PAGE_ALIGN_DOWN(address);
+    uint64_t rounded = (end + PAGE_SIZE - 1) & ~(uint64_t)(PAGE_SIZE - 1);
+    for (unsigned i = 0; i < g_boot.e820_count && at < rounded; i++) {
+        const struct ciuki_e820 *e = &g_boot.e820[i];
+        uint64_t limit = e->base + e->length;
+        if (limit <= at) continue;
+        if (e->base > at || e->type != 2) return -EFAULT;
+        at = limit;
+    }
+    if (at < rounded || bytes > UINT32_MAX) return -EFAULT;
+    const void *p = vmm_map_physical_ro(address, (uint32_t)bytes);
+    if (!p) return -ENOMEM;
+    memcpy(out, p, bytes);
+    vmm_revoke_mmio((void *)p, (uint32_t)bytes);
+    return 0;
+}
+
 static void ldk_log(void *ctx, const char *line)
 {
     (void)ctx;
@@ -424,6 +459,7 @@ static const struct linuxdrm_platform platform = {
     /* Round 6 (N6): the FIRMWARE folder's file of the Linux name, checked
      * against the folder's manifest (firmware_kernel.c). */
     .firmware = linuxdrm_kernel_firmware, .firmware_release = linuxdrm_kernel_firmware_release,
+    .dmi_read = ldk_dmi_read,
     /* fx-r300 round 8 (owner decision 2026-11-25 15:32, AGP on by default for
      * the R300/R4xx module): the agpgart port's seam (agp_kernel.c). */
     .agp = &linuxdrm_kernel_agp, .hotplug = NULL,

@@ -30,29 +30,8 @@
 #define CONFIG_FB_DEFERRED_IO 1
 #define CONFIG_FB 1
 
-/* ---- linux/dmi.h without CONFIG_DMI (include/linux/dmi.h 137-164; the
- * table types of include/linux/mod_devicetable.h 541-588). No SMBIOS
- * strings reach the module yet, so no quirk table matches. ----------------- */
-enum dmi_field {
-    DMI_NONE, DMI_BIOS_VENDOR, DMI_BIOS_VERSION, DMI_BIOS_DATE, DMI_BIOS_RELEASE, DMI_EC_FIRMWARE_RELEASE,
-    DMI_SYS_VENDOR, DMI_PRODUCT_NAME, DMI_PRODUCT_VERSION, DMI_PRODUCT_SERIAL, DMI_PRODUCT_UUID, DMI_PRODUCT_SKU,
-    DMI_PRODUCT_FAMILY, DMI_BOARD_VENDOR, DMI_BOARD_NAME, DMI_BOARD_VERSION, DMI_BOARD_SERIAL, DMI_BOARD_ASSET_TAG,
-    DMI_CHASSIS_VENDOR, DMI_CHASSIS_TYPE, DMI_CHASSIS_VERSION, DMI_CHASSIS_SERIAL, DMI_CHASSIS_ASSET_TAG,
-    DMI_STRING_MAX, DMI_OEM_STRING,
-};
-struct dmi_strmatch { unsigned char slot:7; unsigned char exact_match:1; char substr[79]; };
-struct dmi_system_id {
-    int (*callback)(const struct dmi_system_id *);
-    const char *ident;
-    struct dmi_strmatch matches[4];
-    void *driver_data;
-};
-#define DMI_MATCH(a, b) { .slot = a, .substr = b }
-#define DMI_EXACT_MATCH(a, b) { .slot = a, .substr = b, .exact_match = 1 }
-static inline int dmi_check_system(const struct dmi_system_id *list) { (void)list; return 0; }
-static inline const char *dmi_get_system_info(int field) { (void)field; return NULL; }
-static inline const struct dmi_system_id *dmi_first_match(const struct dmi_system_id *list) { (void)list; return NULL; }
-static inline bool dmi_match(enum dmi_field f, const char *str) { (void)f; (void)str; return false; }
+/* The shared layer owns the complete Linux DMI decoder and matcher. */
+#include "dmi_records.h"
 
 /* ---- linux/pwm.h without CONFIG_PWM (include/linux/pwm.h 61-67, 102-106,
  * 209-238, 419-430, 475-480): pwm_get answers -ENODEV, so no panel takes the

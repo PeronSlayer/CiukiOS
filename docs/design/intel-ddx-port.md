@@ -1090,3 +1090,48 @@ This is the host-tested native-front transaction, still outside operational
 registration and INTEL.CKM. The missing full DRI1 server/DRM/Mesa lifetime,
 firmware DDC/monitor callbacks and repeated real firmware/DOS composition
 must be supplied before installation. It is not production admission.
+
+## Round 3 continuation: complete Linux DMI driver services
+
+The earlier no-DMI statements are superseded for the i915 module. The
+shared Linux DRM layer now compiles the Linux **6.1.100** BIOS scanner,
+complete firmware decoder, device/OEM/memory catalogue, date helpers and
+system match routines from `drivers/firmware/dmi_scan.c`. Its exact source
+and the original `include/linux/{dmi,mod_devicetable}.h` declarations are
+retained with Git blob and SHA-256 identities in the shared import. The
+deterministic views and every adaptation are recorded in
+`third_party/linux-drm-6.1.100/PATCHES.md` and `UPSTREAM.json`.
+
+Primary research: [pinned DMI source](https://github.com/gregkh/linux/blob/v6.1.100/drivers/firmware/dmi_scan.c),
+[pinned declarations](https://github.com/gregkh/linux/blob/v6.1.100/include/linux/mod_devicetable.h#L539),
+[DRM ownership](https://docs.kernel.org/6.1/gpu/drm-uapi.html#primary-nodes-drm-master-and-authentication),
+and the retained Intel **2.21.15** legacy/UXA sources. The GitHub primary
+connector returned exact pinned bytes where raw browser endpoints failed.
+The original `display/intel_lvds.c` DMI quirk tables and callbacks remain
+unchanged. This is system firmware transport, rather than a replacement
+Intel quirk algorithm. Resource Kit `wrkc24_3.htm:202–214` supplies shared
+drawing/fallback policy only.
+
+The kernel copies BIOS/SMBIOS bytes through existing direct mappings or a
+checked reserved-memory read-only window, revoked after the copy. The
+original scanner selects SMBIOS3 before SMBIOS2/legacy DMI. All system,
+board, chassis, UUID and BIOS fields and exact OEM strings are available;
+there is no truncated ThinkPad-only identity. A binding owns the decoded
+snapshot through module removal, pending callbacks and quarantine. Any
+snapshot allocation failure refuses probe before a partial identity can
+select quirks; safe unbind or failed-probe cleanup frees the snapshot.
+No public ABI, SDK or GPU register sequence changes.
+
+Host evidence includes all fields, original substring/exact/OEM match and
+callback stopping, SMBIOS2/3 precedence/checksums, old/new UUID byte order,
+malformed records, onboard/slot/IPMI/DIMM data and all bind allocation
+ordinals with retry. The i915 fixture executes the original AOpen no-LVDS
+quirk and a nonmatching board with an otherwise connected 915GM panel,
+including suspend/resume and repeated binding. The same allocation sweep
+found an existing `drm_minor_alloc` error pointer reaching managed device
+release; listed patch 0002 clears that failed result before cleanup.
+
+Full i810 DRI1, recoverable kernel BO mappings, complete UXA and operational
+DDX/Mesa/WGL composition remain required. OpRegion-only VBT and its original
+mailbox/firmware services are still missing; DMI transport does not provide
+them. No functional admission or ledger tier is promoted by this work.

@@ -11,6 +11,11 @@
 #define LDRM_LOCK_DEPTH 64u
 #define LDRM_RECORDS 512u
 
+/* Firmware snapshot established before probe and retained through remove
+ * and every quarantined callback. A failed allocation refuses binding. */
+int ldrm_dmi_setup(void);
+void ldrm_dmi_release(void);
+
 /* An entry frame (linuxdrm.h header comment). The seam function keeps it
  * on its stack and calls __builtin_setjmp(frame.jmp) right after
  * ldrm_enter; BUG() and a hung untimed wait unwind to the innermost frame,

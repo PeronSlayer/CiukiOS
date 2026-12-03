@@ -341,3 +341,54 @@ open a later owner binding that reused the same storage.
 The kernel build links the native transport outside the Linux library.
 All upstream hashes remain unchanged. See the latest continuation in
 `docs/design/intel-ddx-port.md` for source lines and evidence boundaries.
+
+## fx-intelops complete DMI driver services (Linux 6.1.100)
+
+The pristine `drivers/firmware/dmi_scan.c` and reference copies of
+`include/linux/dmi.h` and `include/linux/mod_devicetable.h` come from the
+exact `gregkh/linux` tag `v6.1.100`. `UPSTREAM.json` records their original
+Git blob identities and SHA256SUMS covers their untouched bytes. They
+remain GPL-2.0 licensed. `linuxdrm/dmi_generate.py` checks those hashes and
+produces the deterministic `ciuki/dmi_scan.inc` and `dmi_records.h` views.
+
+The view keeps the complete BIOS scan, SMBIOS2/3/legacy entry validation,
+record decoder, all identification fields, OEM/onboard/slot/IPMI and DIMM
+catalogues, matching/callback functions, date/vendor/serial and walk APIs.
+Only sysfs table-file publication (`raw_table_read` through `dmi_init`) is
+outside the native display personality. EFI discovery is not selected by
+the BIOS boot contract; the original non-EFI scan path is selected. There
+is no substituted parser or per-card quirk algorithm. Changes to the view:
+
+1. Replace Linux includes with the existing shared service declarations;
+   retain exact DMI records and public Linux function declarations.
+2. Before advancing a formatted record, bound its length by the remaining
+   table. Stop before advancing past a missing double-NUL terminator.
+3. `dmi_save_release` requires the indexed minor byte to exist (`<=`, not
+   `<`). OEM string allocation failure must not create a NULL device name.
+4. Read the original potentially unaligned device/slot u16 fields with
+   the packed unaligned service, retaining all original field offsets.
+5. Route printk's `%pUl`/`%pUb` UUID conversion to deterministic native
+   formatting with Linux's original byte order; keep the version choice.
+6. Make the DIMM save index binding-owned and resettable with the snapshot.
+7. Bound invalid DMI field/slot indexes; preserve NULL/equality semantics.
+8. Reject a SMBIOS3 physical address unrepresentable by this non-PAE
+   kernel before conversion to `phys_addr_t`; the scanner may then find
+   its original 32-bit fallback.
+
+`linuxdrm/dmi.c` supplies the firmware-copy and tracked allocation services.
+Snapshot OOM refuses driver probe; a failed probe, normal removal and
+quarantine retain/release it with the module's actual lifetime. Native
+firmware copying uses existing direct PTEs or a reserved read-only firmware
+mapping, revoked on return. No sysfs/EFI/GPU operation reports a fabricated
+success. The layer exports these Linux names through its existing
+`linuxdrm__` namespace. The original source view has its raw strong symbols
+checked against the other library and module objects by the Intel gates.
+
+The full bind allocation sweep also exposes a pristine `drm_drv.c`
+managed-release bug: `drm_minor_alloc` registers `drm_minor_alloc_release`,
+then stores `drm_sysfs_minor_alloc`'s error pointer in `minor->kdev`.
+Its registered cleanup calls `put_device` on that failed value. Listed
+patch `0002-drm-minor-failed-device.patch` saves the errno and clears
+`minor->kdev` before returning, so cleanup releases only real devices.
+The original file remains pristine; `build.py` applies the single hunk.
+Every allocation ordinal in a real bind is covered with retry/accounting.

@@ -25,6 +25,7 @@
     "drivers/dma-buf/st-dma-fence-unwrap.c": "5eed6e6f88273a92bb4bbcfc912ddce70c26c62092398301463cc6836cc2316b",
     "drivers/dma-buf/st-dma-fence.c": "071d6433fb0b8a7bfb24e58b3452efc3828b28892538258fdeffb6422898ca1d",
     "drivers/dma-buf/st-dma-resv.c": "8d7d22477644dcae09ad92f6a57e649f925f532efe662e8f47c7dbb9c604a2cf",
+    "drivers/firmware/dmi_scan.c": "a5be26ac70e40e63be447b8b404e5b1992811f38ac0b9fd203ec6a730a2e1564",
     "drivers/gpu/drm/drm_atomic.c": "d27af6ab2e774c17c4775a06d9ab139f3877952549de344bf6f80deba5b401e5",
     "drivers/gpu/drm/drm_atomic_helper.c": "d2d3e46f8be3014b841ba5c9605a63fd17ee151ad26b7297afe2041d65d77fe2",
     "drivers/gpu/drm/drm_atomic_state_helper.c": "b373a9d8d05501ab14190311c441d13e4327baf9aabd6a481c9a4deb15acee97",
@@ -237,8 +238,27 @@
     "lib/sort.c": "4f21a52bb807682c6634e52a2043b94987fc339a3c4c870e14fa38346ef72e71",
     "lib/test_xarray.c": "dc2deff6b559faafffca2cfb547cc8c52e533a1b50b51bf2789b487b1ff760c7",
     "lib/xarray.c": "f7aadc765c69c170df1108eda888e01cad2cd56eab57600d5b559919fc36b494",
-    "mm/dmapool.c": "cff26be904a94abceaecdd3f2c006f49f97bdc54dc6029587141279fa68952d5"
+    "mm/dmapool.c": "cff26be904a94abceaecdd3f2c006f49f97bdc54dc6029587141279fa68952d5",
+    "reference/dmi.h": "7ac204e4c1d9395936a2f55dc9e3e528e93d1a4e71b9e220b9290c8239b0ac83",
+    "reference/mod_devicetable.h": "0193f140c43f1ed8c175c30a68c01b884158dc5671734f7ed665dc80481c6d6f"
   },
   "intelops_round3_continuation": "fx-intelops Round 3 continuation: shared resident-file mmap/fault service, explicit linuxdrm_ioctl_mapped caller transport, saved entry-frame transport, VMA revocation and retained release/refusal; no source-byte or syscall/SDK ABI change. See PATCHES.md. Native WB aliases are revoked before a resident-file WC/UC conversion; refault uses the applied type. The original five-unit libdrm-intel caller is host-tested on ten models; production transport remains incomplete.",
-  "intelops_round3_native_ddx": "Native DDX platform glue only: native_ddx.c owns binding-specific opaque contexts and primary/display files, original master/auth/ioctl/event/poll transport and retained CPU/GTT alias records through linuxdrm_map_mapped. xddx/drm.c records implicit ioctl aliases before dispatch. Owner completion errors retain cleanup tokens without double release. No upstream bytes or syscall/SDK ABI change. Production kernel lazy VM and full UXA remain incomplete."
+  "intelops_round3_native_ddx": "Native DDX platform glue only: native_ddx.c owns binding-specific opaque contexts and primary/display files, original master/auth/ioctl/event/poll transport and retained CPU/GTT alias records through linuxdrm_map_mapped. xddx/drm.c records implicit ioctl aliases before dispatch. Owner completion errors retain cleanup tokens without double release. No upstream bytes or syscall/SDK ABI change. Production kernel lazy VM and full UXA remain incomplete.",
+  "intelops_round3_dmi": {
+    "version": "v6.1.100",
+    "sources": {
+      "drivers/firmware/dmi_scan.c": "ac2a5d2d47463f121a4a13e2cc3b7894bce64d4c",
+      "reference/dmi.h": "927f8a8b7a1dddff8bec506bd14b970bd1691119",
+      "reference/mod_devicetable.h": "a18b7b43fbbbf551b774e29c056e4fcea3d7a497"
+    },
+    "source": "https://github.com/gregkh/linux/tree/v6.1.100",
+    "adaptations": "PATCHES.md: fx-intelops complete DMI driver services",
+    "boundary": "Complete BIOS scan/decoding/matching, device and memory APIs; sysfs publication is outside the native display personality. One binding snapshot retained through remove/quarantine. No i915 quirk algorithm change.",
+    "original_paths": {
+      "drivers/firmware/dmi_scan.c": "drivers/firmware/dmi_scan.c",
+      "reference/dmi.h": "include/linux/dmi.h",
+      "reference/mod_devicetable.h": "include/linux/mod_devicetable.h"
+    },
+    "listed_patch": "0002-drm-minor-failed-device.patch: drm_minor_alloc clears an error pointer before its managed put_device cleanup; full bind allocation sweep"
+  }
 }

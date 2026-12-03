@@ -54,8 +54,16 @@ static uint64_t steps;
 static char last_log[256];
 static unsigned logs;
 static unsigned fail_alloc;
+unsigned ciuki_dmi_alloc_count, ciuki_dmi_fail_at;
+int ciuki_dmi_tests(void);
+int ciuki_dmi_read(void *, linuxdrm_u64, void *, size_t);
 static void *p_alloc(void *c, size_t n)
-{ (void)c; if (fail_alloc) { fail_alloc--; return NULL; } return malloc(n); }
+{
+    (void)c;
+    if (++ciuki_dmi_alloc_count == ciuki_dmi_fail_at) return NULL;
+    if (fail_alloc) { fail_alloc--; return NULL; }
+    return malloc(n);
+}
 static void p_free(void *c, void *p) { (void)c; free(p); }
 static linuxdrm_u64 p_now(void *c) { (void)c; return clock_ns; }
 static void p_delay(void *c, unsigned us) { (void)c; clock_ns += us * 1000ull; }
@@ -74,6 +82,7 @@ static void p_log(void *c, const char *line)
 }
 static const struct linuxdrm_platform platform = {
     .alloc = p_alloc, .free = p_free, .now_ns = p_now, .delay_us = p_delay, .step = p_step, .log = p_log,
+    .dmi_read = ciuki_dmi_read,
 };
 
 /* ---- the calling process's memory (the transport's ua_read/ua_write) ----- */
@@ -490,6 +499,9 @@ int main(int argc, char **argv)
     clock_ns=(clock_ns+999999)/1000000*1000000;
     puts("layer callbacks: queued/active scans, sync cancellation, no-rearm shutdown, device lifetime PASS");
     if (!strcmp(mode, "main")) {
+        int dmi_result = ciuki_dmi_tests();
+        if (dmi_result) fprintf(stderr, "DMI fixture failed at line %d\n", -dmi_result);
+        CHECK(!dmi_result);
         upstream_suites();
         bind_refusals();
         generic_device();
