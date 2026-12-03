@@ -28,6 +28,72 @@ def run(args, **kwargs):
 
 
 class OpenChromeDdxTests(unittest.TestCase):
+    def test_shared_legacy_drm(self):
+        folder = ROOT / 'build/host'
+        folder.mkdir(parents=True, exist_ok=True)
+        shared = RECIPE['XDDX']
+        with tempfile.TemporaryDirectory(prefix='chrome-legacy-drm-', dir=folder) as tmp:
+            binary = Path(tmp) / 'model'
+            run(['clang', '-std=gnu99', '-O1', '-g', '-ffunction-sections', '-fdata-sections',
+                 '-Wno-everything', '-Werror=implicit-function-declaration', *SANITIZE,
+                 *shared['SERVER_DEFINES'], *shared['server_includes'](False),
+                 ROOT / 'tests/host/xddx_drm_legacy_test.c', *shared['server_sources'](),
+                 '-Wl,--gc-sections', '-lm', '-o', binary])
+            run([binary], timeout=30)
+
+    def test_dri_missing_screen_retention(self):
+        folder = ROOT / 'build/host'
+        folder.mkdir(parents=True, exist_ok=True)
+        shared = RECIPE['XDDX']
+        with tempfile.TemporaryDirectory(prefix='chrome-dri-vt-', dir=folder) as tmp:
+            objects = []
+            # The fixture includes the actual private VT/CloseScreen functions.
+            # DRI services remain the real server's refusals, never positive
+            # fake ScreenInit/lock/SAREA callbacks.
+            for files, flags, includes in (
+                    (shared['server_sources'](), shared['SERVER_DEFINES'], shared['server_includes'](False)),
+                    (shared['driver_sources'](RECIPE['sources']()),
+                     ['-DHAVE_DRI', '-DHAVE_CONFIG_H', '-DHAVE_XORG_CONFIG_H', '-DNDEBUG', '-DCIUKI_NO_FPU'], RECIPE['includes'](False)),
+                    ([DDX / 'ciuki/gen/via_dri.c', DDX / 'ciuki/gen/via_xvmc.c'],
+                     ['-DHAVE_DRI', '-DHAVE_CONFIG_H', '-DHAVE_XORG_CONFIG_H'], RECIPE['includes'](False))):
+                for source in files:
+                    if source in (DDX / 'ciuki/gen/via_driver.c', DDX / 'ciuki/chrome_port.c'):
+                        continue
+                    unit_flags = [f for f in flags if f != '-DHAVE_DRI'] if source == DDX / 'ciuki/gen/via_kms.c' else flags
+                    obj = Path(tmp) / f'{len(objects)}.o'
+                    run(['clang', '-std=gnu99', '-O1', '-g', '-ffunction-sections', '-fdata-sections',
+                         '-Wno-everything', '-Werror=implicit-function-declaration', *SANITIZE,
+                         *unit_flags, *includes, '-c', source, '-o', obj])
+                    objects.append(obj)
+            # Select whole actual functions, without the unrelated global
+            # VIA DriverRec (its ASan global table roots all PreInit/KMS).
+            lifecycle = Path(tmp) / 'lifecycle.c.inc'
+            text = (DDX / 'ciuki/gen/via_driver.c').read_text()
+            functions = []
+            for name in ('viaNativeVTDRIReady', 'VIAEnterVT_core', 'VIAEnterVT_internal',
+                         'VIAEnterVT', 'VIALeaveVT_core', 'VIALeaveVT', 'VIACloseScreen'):
+                matches = list(re.finditer(r'(?m)^static (?:Bool|void)\s+' + name + r'\([^;{]*\)\s*\{.*?^\}', text, re.S))
+                self.assertEqual(len(matches), 1, name)
+                functions.append(matches[0].group())
+            lifecycle.write_text('\n\n'.join(functions) + '\n')
+            # UMS has no udev provider. Compile the release's whole optional
+            # init/fini bodies, without rooting its unrelated KMS tables.
+            text = (DDX / 'ciuki/gen/via_kms.c').read_text()
+            uevent = Path(tmp) / 'uevent.c'
+            functions = []
+            for name in ('drmmode_uevent_init', 'drmmode_uevent_fini'):
+                matches = list(re.finditer(r'(?m)^void ' + name + r'\([^;{]*\)\s*\{.*?^\}', text, re.S))
+                self.assertEqual(len(matches), 1, name)
+                functions.append(matches[0].group())
+            uevent.write_text('#include "config.h"\n#include "via_driver.h"\n' + '\n\n'.join(functions) + '\n')
+            binary = Path(tmp) / 'model'
+            run(['clang', '-std=gnu99', '-O1', '-g', '-ffunction-sections', '-fdata-sections',
+                 '-Wno-everything', '-DHAVE_DRI', *SANITIZE,
+                 *RECIPE['includes'](False), ROOT / 'tests/host/openchrome_dri_vt_test.c',
+                 '-DCHROME_DRIVER_SOURCE="' + str(lifecycle) + '"',
+                 uevent, *objects, '-Wl,--gc-sections', '-Wl,--wrap=drmModeRmFB', '-lm', '-o', binary])
+            run([binary], timeout=30)
+
     def test_dri_offscreen(self):
         from via_drm_build import host_library
         folder = ROOT / 'build/host'
@@ -56,7 +122,7 @@ class OpenChromeDdxTests(unittest.TestCase):
             self.assertNotIn('xddx_current', subprocess.check_output(
                 ['nm', '-u', str(library)], text=True))
             build = runpy.run_path(str(ROOT / 'scripts/build_kernel.py'))
-            for source in ('via_dri.c', 'via_driver.c'):
+            for source in ('via_dri.c', 'via_driver.c', 'via_xvmc.c', 'via_kms.c'):
                 target = out / (source + '-i386.o')
                 run(['clang', *build['CFLAGS'], *recipe['flags'](),
                      '-I', DDX / 'ciuki/gen', *recipe['includes'](),

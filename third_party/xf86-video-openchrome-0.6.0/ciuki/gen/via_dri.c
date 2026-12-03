@@ -928,12 +928,12 @@ viaDRIOffscreenSave(ScrnInfoPtr pScrn)
         return;
     }
 
-    pVia->driOffScreenSave = malloc(srcSize + 16);
+    pVia->driOffScreenSave = viaNativeDRISnapshotAlloc(pVia, srcSize + 16);
     if (pVia->driOffScreenSave) {
         void *dst, *src = drm_bo_map(pScrn, pVia->driOffScreenMem);
 
         if (!src) {
-            free(pVia->driOffScreenSave);
+            if (!viaNativeDRISnapshotFree(pVia)) return;
             pVia->driOffScreenSave = NULL;
             viaNativeDRIFail(pVia, "openchrome_dri_offscreen_map");
             return;
@@ -989,7 +989,10 @@ viaDRIOffscreenRestore(ScrnInfoPtr pScrn)
 
         src = (void *) ALIGN_TO((unsigned long) pVia->driOffScreenSave, 16);
         memcpy(dst, src, pVia->driOffScreenMem->size);
-        free(pVia->driOffScreenSave);
+        if (!viaNativeDRISnapshotFree(pVia)) {
+            drm_bo_unmap(pScrn, pVia->driOffScreenMem);
+            return;
+        }
         pVia->driOffScreenSave = NULL;
         pVia->native_dri_snapshot_bo = NULL;
         pVia->native_dri_snapshot_bytes = 0;

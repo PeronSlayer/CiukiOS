@@ -7,6 +7,7 @@
 #include <ciuki/vga_ports.h>
 #include "ddx.h"
 #include "unichrome3d.h"
+#include "via_platform.h"
 #include "../xddx/include/resources.h"
 #include "../../../../../third_party/xf86-video-openchrome-0.6.0/ciuki/chrome_port.h"
 
@@ -208,6 +209,22 @@ static uint8_t in_port(void *ctx,uint16_t p)
 static void out_port(void *ctx,uint16_t p,uint8_t value){(void)port_write(ctx,p,value);}
 static void *allocate(void *ctx,size_t n){(void)ctx;return kpages_alloc(n);}
 static void deallocate(void *ctx,void *p,size_t n){(void)ctx;kpages_free(p,n);}
+/* Standalone 2D hosts need no DMA provider. The canonical family links the
+ * real VIA platform; an absent provider must refuse a requested transfer. */
+extern void *uc_via_kernel_dma_alloc(struct uc_engine *,gen_t,size_t) __attribute__((weak));
+extern int uc_via_kernel_dma_free(struct uc_engine *,gen_t,void *,size_t) __attribute__((weak));
+static void *dma_allocate(void *ctx,size_t n)
+{
+    (void)ctx;
+    return lease(NULL,platform.generation) && uc_via_kernel_dma_alloc ?
+        uc_via_kernel_dma_alloc(owner,platform.generation,n):NULL;
+}
+static int dma_deallocate(void *ctx,void *p,size_t n)
+{
+    (void)ctx;
+    if(!lease(NULL,platform.generation))return -ESTALE;
+    return uc_via_kernel_dma_free ? uc_via_kernel_dma_free(owner,platform.generation,p,n):-ENODEV;
+}
 static uint64_t now(void *ctx){(void)ctx;return owner->io.now(owner->io.ctx);}
 static int delay(void *ctx,unsigned us)
 { (void)ctx;return lease(NULL,platform.generation)?hw_delay_us(us,HW_DELAY_STEP_US,0):-ESTALE; }
@@ -406,7 +423,8 @@ int uc_ddx_start(struct uc_engine *s,const struct pci_func *p,const struct fb_de
             .reg_read=read_reg,.reg_write=write_reg,.port_in=in_port,.port_out=out_port,
             .port_read=port_read,.port_write=port_write,.alloc=allocate,.free=deallocate,
             .now_us=now,.delay_us=delay_us,.checked_delay_us=delay,.pci_at=pci_at,.pci_read=pci_read,
-            .gpu_quiesce=quiesce,.vram_claim=bo_claim,.vram_release=bo_release}};
+            .gpu_quiesce=quiesce,.vram_claim=bo_claim,.vram_release=bo_release,
+            .dma_alloc=dma_allocate,.dma_free=dma_deallocate}};
     int e=acquire(MONO,RES_PORT,CIUKI_VGA_MONO_FIRST,CIUKI_VGA_MONO_END-CIUKI_VGA_MONO_FIRST);
     if(!e)e=acquire(COLOUR,RES_PORT,CIUKI_VGA_COLOR_FIRST,CIUKI_VGA_COLOR_END-CIUKI_VGA_COLOR_FIRST);
     struct xddx_pci pci={.vendor=p->vendor,.device=p->device,.revision=p->revision,.primary=true,

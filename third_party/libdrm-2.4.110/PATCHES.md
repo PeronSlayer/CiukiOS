@@ -198,3 +198,19 @@ release one by an aliased kernel address. Process exit walks the mapping
 records directly, including scoped views, before closing files. The host
 fixture mixes plain and scoped same-address views and verifies independent
 release, refusal retention and exit cleanup.
+
+# fx-chromeops shared legacy DRI wrappers
+
+Pristine source bytes remain unchanged. The shared xddx generator selects
+30 whole `xf86drm.c` 2.4.110 functions (map/AGP/IRQ/context/lock) into
+`xddx/gen/drm_legacy.c.inc`; there is one native core, not a VIA-private
+libdrm. `xddx/drm_legacy.c` binds errno, mmap and munmap to that core.
+View LD1 adds null/overflow checks, native 4096-byte page rounding (also
+on munmap), and makes drmGetLock propagate the core's bounded retry/error
+instead of restarting its transaction forever. Missing provider ioctls
+remain errors. Whole wrapper fixtures check exact records and retained
+mappings; full DRI1 screen registration remains a separate requirement.
+ATI's former compiled legacy view is removed. Its whole AddBufs/MapBufs/
+UnmapBufs/DMA/scatter-gather wrappers and existing checked allocation/unmap
+adaptations are included here too, with their original fixture. There are
+30 functions in the shared union and no private native-core duplicate.

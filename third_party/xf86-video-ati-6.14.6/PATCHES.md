@@ -649,3 +649,13 @@ the former private native lease path excluded them. Shared-core exit
 releases those records directly. Front/scanout host fixtures now keep
 libdrm descriptors and raw transport tokens separate, including the native
 fbdev fixture's master operations.
+
+# fx-chromeops shared legacy libdrm integration
+
+The legacy wrapper view is now generated and compiled only by xddx, from
+the same pristine libdrm 2.4.110 source. Its existing allocation, DMA retry
+and retained-unmap adaptations are preserved in that shared generator.
+`ddx_build.py` and the real KMS fixture no longer compile the ATI copy;
+the existing legacy-wrapper fixture calls the shared functions. The
+uncollected-object symbol audit enforces this boundary. ATI device logic,
+native DRM transport and source pins are unchanged.

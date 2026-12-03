@@ -55,7 +55,7 @@
 #include <X11/extensions/XvMC.h>
 #include "dixstruct.h"
 #include "via_xvmc.h"
-#include "dristruct.h"
+/* Unused DRI server internals; public DRI records are in dri.h. */
 #include "dri.h"
 #include "via_xvpriv.h"
 #include "via_xv.h"

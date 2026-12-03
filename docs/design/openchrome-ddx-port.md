@@ -956,3 +956,71 @@ functions are empty. This additional retained research pin is not a runtime
 import and cannot supply the required CRTC BO/scanout rotation. It joins the
 earlier checked 0.6.0/0.6.403 and legacy software-refresh candidates; it does
 not establish absence from every possible upstream source.
+
+## Round 2 continuation: DMA snapshot backing and close ordering
+
+The retained 0.6.0 `via_dri.c:905–962` allocates the offscreen snapshot
+with malloc, then passes its aligned interior to the whole Linux VIA DMA
+blit path. The kernel's DDX allocator uses kpages; the VIA platform's
+`virt_to_bus`/pin resolver recognizes only its own pinned runs. Connect
+these services explicitly rather than interpreting arbitrary kernel RAM as
+DMA backing. DMA snapshots require paired platform allocation/release
+callbacks; older CPU-copy snapshots keep their original allocator. Record
+the allocation kind and exact extent, retain it on refused release, and
+never silently change a requested DMA transfer into an ordinary-heap copy.
+The existing VIA platform owns these runs under its captured display
+generation. Outstanding pins, lost hardware, stale ownership and a refused
+unpin prevent release and master retirement.
+
+Research: [OpenChrome 0.6.0](https://www.x.org/releases/individual/driver/xf86-video-openchrome-0.6.0.tar.bz2),
+the retained Linux v6.1.100 VIA module, and the
+[DRM aperture ownership contract](https://docs.kernel.org/6.1/gpu/drm-internals.html#managing-ownership-of-the-framebuffer-aperture)
+were compared before this change. The [DDX lifecycle](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt)
+requires VT restoration before screen resources retire. The release's
+CloseScreen frees acceleration before its DRI LeaveVT uses the engine,
+and the generated HAVE_DRI close currently omits the native fault guards.
+Keep the whole original callbacks and their register sequences, but run
+the DRI VT stop/save before acceleration retirement and check every fallible
+teardown stage. A failed stage retains all subsequent storage. These are
+platform lifetime adaptations, not DRI screen-provider or hang-reset
+implementations. Neither the Resource Kit display overview nor its graphics
+compatibility options supplies those missing device algorithms.
+
+The single shared libdrm core also needs its retained 2.4.110 legacy map,
+AGP, IRQ and context ioctl wrappers before a HAVE_DRI DDX lifecycle can
+link. Generate complete upstream functions from the already pinned
+`xf86drm.c` (SHA-256
+`8d670706f4387b54604e6dc9902f5320b1c7ed563b6f013a071f63a90be48bd4`).
+Bind mmap/munmap and errno to the existing native core. Validate arguments,
+bound its otherwise infinite hardware-lock retry using the core's bounded
+ioctl operation, and retain refused mappings. These wrappers do not provide
+a successful missing kernel ioctl or DRI screen registration. The upstream
+[libdrm release](https://dri.freedesktop.org/libdrm/libdrm-2.4.110.tar.xz)
+and source-browser endpoints were attempted online; authenticated retained
+release bytes control the exact functions.
+
+Conditional-source checks also compile the complete 0.6.0 `via_xvmc.c` and
+`via_kms.c` with the kernel flags. The latter's strdup binds to the same
+native server-owned string allocator. The former needs the complete pinned
+1.7.7 `xf86xvpriv.h`; its unused dristruct.h include is omitted from the
+generated view. The two missing protocol flags use
+[videoproto 2.3.2 XvMC.h](https://github.com/freedesktop-unofficial-mirror/xorg__proto__videoproto/blob/videoproto-2.3.2/XvMC.h),
+SHA-256 `aa0c708ce394aedb18f72f6382ff7bd08734e25eace1a52f778cec5cf6aa5420`.
+No decoder/client resource provider is installed by these declarations.
+
+The upstream frontend `src/xvmc/viaXvMC.c:457–487` maps the full register
+and framebuffer apertures as well as SAREA. CiukiOS's authenticated client
+mapper intentionally exposes only its own SAREA allocation. A complete
+frontend port therefore still needs the actual native resource/context and
+copied-command boundary; handing clients the raw MMIO map would violate the
+existing owner/security contract. This is a remaining implementation item,
+not an authorization question and not a working XvMC path.
+
+The unified-server symbol audit found that ATI's KMS composition still
+compiled its old legacy libdrm view. Move that whole remaining wrapper set
+into the shared core too (30 functions in the union), preserving its
+already-qualified DMA-buffer allocation/rollback and scatter/gather
+adaptations. Remove the ATI compiled/generated duplicate and make its
+existing legacy fixture call the shared functions. The actual Radeon
+transport, device logic and library versions do not change; the original
+collision audit remains mandatory before collection.

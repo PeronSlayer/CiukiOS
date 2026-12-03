@@ -311,6 +311,8 @@ typedef struct _VIA {
     struct buffer_object *native_dri_snapshot_bo;
     unsigned long native_dri_snapshot_bytes;
     unsigned long native_dri_snapshot_offset;
+    Bool native_dri_snapshot_dma;
+    unsigned long native_dri_snapshot_allocation;
     struct buffer_object *resize_retained_bo; /* failed native scanout restore */
     Bool xv_surface_quarantined;
     Bool accel_quarantined;

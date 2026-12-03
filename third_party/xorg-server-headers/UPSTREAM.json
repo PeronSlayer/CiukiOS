@@ -127,7 +127,8 @@
     "src/fbpict.c": "fb/fbpict.c",
     "src/exa_render.c": "exa/exa_render.c",
     "src/xf86Rotate.c": "hw/xfree86/modes/xf86Rotate.c",
-    "src/Monitor.c": "hw/xfree86/parser/Monitor.c"
+    "src/Monitor.c": "hw/xfree86/parser/Monitor.c",
+    "include/xf86xvpriv.h": "hw/xfree86/common/xf86xvpriv.h"
   },
   "users": [
     "third_party/xf86-video-vesa-2.3.0 (fx-vesaddx)",
@@ -267,7 +268,8 @@
     "src/fbpict.c": "bca14de7f4eb342a50bf6a9b4617876a5db42c18109535c075015dc55caf87a2",
     "src/exa_render.c": "f400d2ae2440ab43de7e9ad0f3d6e88d4c146abe5c83cfa48e84fac05922c3bb",
     "src/xf86Rotate.c": "5051fa6a165ff82d9b36641124748b5ff8efdad939c0bd7af9ca7245717ea7e2",
-    "src/Monitor.c": "ba4e8a6643fe053d028d557f7dc4194857dfe040d5a039e62038febc7ef2b203"
+    "src/Monitor.c": "ba4e8a6643fe053d028d557f7dc4194857dfe040d5a039e62038febc7ef2b203",
+    "include/xf86xvpriv.h": "49035e77baae5b8b474d267ad292769642be5056a3eed63a404b13b812fca8b3"
   },
   "archive": "xorg-server-1.7.7.tar.bz2",
   "chromeops_native_paths": {
@@ -277,7 +279,8 @@
       "hw/xfree86/i2c/xf86i2c.c: complete protocol provider",
       "hw/xfree86/modes/xf86Crtc.c: whole xf86ProbeOutputModes, sorting, preferred-mode and range helpers",
       "hw/xfree86/modes/xf86Modes.c: whole Flags/Size/Clocks/ReducedBlanking validators and configuration-mode construction",
-      "hw/xfree86/parser/Monitor.c: whole xf86findModes"
+      "hw/xfree86/parser/Monitor.c: whole xf86findModes",
+      "hw/xfree86/common/xf86xvpriv.h: complete 1.7.7 XVideo private records for whole conditional VIA XvMC compilation"
     ],
     "adaptations": "xddx/generate.py C6-C11 (desired-mode restore and complete output probe), I7-I8 (platform fault and delay checks); PATCHES.md",
     "tests": [
@@ -286,6 +289,16 @@
       "tests/host/xddx_output_modes_test.c",
       "tests/host/openchrome_port_test.c",
       "tests/host/xddx_exa_test.c"
-    ]
+    ],
+    "protocol_constants": {
+      "source": "videoproto 2.3.2 XvMC.h",
+      "url": "https://github.com/freedesktop-unofficial-mirror/xorg__proto__videoproto/blob/videoproto-2.3.2/XvMC.h",
+      "sha256": "aa0c708ce394aedb18f72f6382ff7bd08734e25eace1a52f778cec5cf6aa5420",
+      "constants": [
+        "XVMC_MPEG_1 = 1",
+        "XVMC_OVERLAID_SURFACE = 1"
+      ],
+      "scope": "Existing internal compatibility header vocabulary, no public SDK or client service"
+    }
   }
 }

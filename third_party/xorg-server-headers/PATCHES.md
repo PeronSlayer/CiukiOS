@@ -1501,3 +1501,18 @@ including `EXA_TWO_BITBLT_DIRECTIONS`, `exaMarkSync` and the
 only, so drawable offsets are zero. ATI's private copy-only GC is removed;
 every DDX uses these same scratch-GC entry points. Native synchronous
 providers can additionally fence through their `sync_pixmap` hook.
+
+## fx-chromeops: conditional XVideo compilation vocabulary
+
+Import the complete unmodified 1.7.7
+`hw/xfree86/common/xf86xvpriv.h` (SHA-256
+`49035e77baae5b8b474d267ad292769642be5056a3eed63a404b13b812fca8b3`)
+from the retained authenticated server archive. Native privates.h selects
+the existing single DIX implementation; DestroyWindowProcPtr and NameForAtom
+use the existing server signatures. XvMC's MPEG-1 and overlaid-surface
+protocol flags are both 1, as in the upstream XvMC.h. This is vocabulary for
+compiling the whole conditional VIA unit, not an XvMC resource service.
+The protocol constants are checked against upstream videoproto 2.3.2
+`XvMC.h`, SHA-256
+`aa0c708ce394aedb18f72f6382ff7bd08734e25eace1a52f778cec5cf6aa5420`
+([pinned file](https://github.com/freedesktop-unofficial-mirror/xorg__proto__videoproto/blob/videoproto-2.3.2/XvMC.h)).

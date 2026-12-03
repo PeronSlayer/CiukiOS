@@ -143,5 +143,6 @@
     "upstream/src/theatre_detect_module.c": "8137a46b30c95aa57215222ac2bdd516157e19f1f5d9a7e1e4f176547153a2a0",
     "upstream/src/theatre_module.c": "f7bb1914b6b00806095a92135442716c6cfd2f6e4e010592bc8392e87c5e87f2",
     "upstream/src/theatre_reg.h": "84bf1c853a0328d5efd754c11ffc14bd5809dd3ac90444ae8477cd55c2e9bf36"
-  }
+  },
+  "shared_legacy_libdrm": "fx-chromeops: the former generated/compiled ciuki/gen/libdrm_legacy.c is retired; complete 2.4.110 legacy wrappers and their checked adaptations now come from the single xddx core (xddx/gen/drm_legacy.c.inc). No device logic or source pin changed."
 }

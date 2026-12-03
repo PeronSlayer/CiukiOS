@@ -444,3 +444,21 @@ complete hung-device/display/client restore algorithm. The
 [DRM ownership documentation](https://docs.kernel.org/6.1/gpu/drm-internals.html#managing-ownership-of-the-framebuffer-aperture)
 and the read-only Resource Kit sections cited above do not supply that
 missing device sequence. No recovery or expanded hardware tier is claimed.
+
+## fx-chromeops pinned DDX snapshot backing
+
+The private kernel VIA platform now lends its existing pinned runs to the
+DDX's DMA snapshots, with exact size/provenance and the captured display
+generation. The DDX never converts an arbitrary kpages pointer to a DMA
+address. Outstanding module pins/staging, loss, quarantine, stale ownership
+and refused unpin retain the allocation; master stop refuses while any DDX
+run remains. The ordinary master allocator cannot free a DDX run. Complete
+OpenChrome save/restore functions consume paired shared-server DMA hooks;
+CPU-only snapshots keep their original allocator. This closes the backing
+provenance gap, not the absent DRI1 screen provider or full XvMC frontend.
+
+The existing master and module remain the sole DRM owner. Complete actual
+HAVE_DRI entry-point tests use the shared server's genuine missing-provider
+refusal, preserving all engine/front/VT resources before any I/O. Original
+Linux aborted-blit completion semantics and full same-owner WGL/DOS
+qualification remain open; no hang-reset or board evidence is inferred.

@@ -92,5 +92,18 @@
     "coexistence": "third_party/libdrm-intel (libdrm 2.4.33) stays the gen2 classic Mesa 7.11.2 client library (830M/845G/855GM/865G/E7221); the two define the same external names and are never linked into one module"
   },
   "xddx": "fx-ddxnouveau adds pristine xf86drmMode.c/.h for the shared native KMS transport; no upstream changes.",
-  "retained_archive": "libdrm-2.4.110.tar.xz"
+  "retained_archive": "libdrm-2.4.110.tar.xz",
+  "xddx_legacy": {
+    "source": "xf86drm.c",
+    "sha256": "8d670706f4387b54604e6dc9902f5320b1c7ed563b6f013a071f63a90be48bd4",
+    "view": "src/kernel/drivers/video/xddx/gen/drm_legacy.c.inc",
+    "generator": "src/kernel/drivers/video/xddx/generate.py: legacy_drm_view",
+    "selection": "30 complete map, DMA-buffer, AGP, scatter/gather, IRQ, context and hardware-lock ioctl wrappers on the single shared native DRM core; includes the six additional wrappers formerly compiled by ATI",
+    "adaptations": "Native mmap/munmap and errno; page rounding and overflow/null guards; drmGetLock uses the existing bounded drmIoctl instead of restarting it forever. No successful missing ioctl or DRI screen provider. PATCHES.md",
+    "tests": [
+      "tests/host/xddx_drm_legacy_test.c",
+      "tests/host/test_openchrome_ddx.py OpenChromeDdxTests.test_shared_legacy_drm",
+      "tests/host/test_radeon_ddx.py RadeonDdxTests.test_native_legacy_drm"
+    ]
+  }
 }

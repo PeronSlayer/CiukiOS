@@ -26,6 +26,8 @@ static struct buffer_object bo;
 static void *snapshot_raw, *snapshot;
 static unsigned alignment, allocations, frees, maps, unmaps, commands, retries;
 static bool refuse_alloc, refuse_map, retry_sync, freeze_clock, refuse_stop;
+static bool refuse_dma_free;
+static unsigned dma_allocations, dma_frees;
 static uint64_t clock_us, step_us, command_delay;
 static uint8_t expected[8192];
 
@@ -44,6 +46,14 @@ void xddx_free(void *p)
 {
     assert(p==snapshot && snapshot_raw);
     uc_replay_native_free(snapshot_raw);snapshot_raw=snapshot=NULL;frees++;
+}
+static void *dma_allocate(void *ctx,size_t bytes)
+{ (void)ctx;dma_allocations++;return xddx_malloc(bytes); }
+static int dma_free(void *ctx,void *p,size_t bytes)
+{
+    (void)ctx;assert(bytes==bo.size+16 && p==snapshot);
+    if(refuse_dma_free)return -16;
+    dma_frees++;xddx_free(p);return 0;
 }
 void *drm_bo_map(ScrnInfoPtr s,struct buffer_object *b)
 {
@@ -79,10 +89,11 @@ static void reset(void)
     via=(VIARec){0};bo=(struct buffer_object){.offset=0x100000,.size=sizeof(expected)};
     scrn=(ScrnInfoRec){.driverPrivate=&via};
     via.driOffScreenMem=&bo;via.drmmode.fd=32;
-    services=(struct xddx_services){.now_us=now};
+    services=(struct xddx_services){.now_us=now,.dma_alloc=dma_allocate,.dma_free=dma_free};
     server=(struct xddx){.sv=&services,.driver=&driver,.state=XDDX_ACTIVE};
     xddx_current=&server;
     allocations=frees=maps=unmaps=commands=retries=0;
+    dma_allocations=dma_frees=0;refuse_dma_free=false;
     refuse_alloc=refuse_map=retry_sync=freeze_clock=false;clock_us=command_delay=0;step_us=1;
     for(unsigned i=0;i<sizeof(expected);i++)expected[i]=(i*37u+(i>>3))&255;
     memcpy((uint8_t *)uc_replay_native_vram()+bo.offset,expected,sizeof(expected));
@@ -95,6 +106,7 @@ static void restore_and_check(void)
     assert(!via.driOffScreenSave && !via.native_dri_snapshot_bo && !via.native_dri_snapshot_bytes &&
         !via.native_dri_snapshot_offset);
     assert(!snapshot_raw && allocations==frees && !via.native_vt_failed && !server.fault);
+    assert(!via.native_dri_snapshot_allocation && !via.native_dri_snapshot_dma);
 }
 int main(void)
 {
@@ -111,7 +123,27 @@ int main(void)
         for(uint8_t *p=snapshot_raw;p<saved;p++)assert(*p==0xa5);
         for(unsigned i=0;i<16;i++)assert(saved[sizeof(expected)+i]==0xa5);
         assert(commands==(dma?2u:0u));uc_replay_native_drain();restore_and_check();
+        assert(dma_allocations==dma && dma_frees==dma);
     }
+    reset();via.drmVerMajor=2;via.drmVerMinor=11;services.dma_alloc=NULL;
+    viaDRIOffscreenSave(&scrn);
+    assert(via.native_vt_failed && !allocations && !maps && !commands);
+    reset();via.drmVerMajor=2;via.drmVerMinor=11;services.dma_free=NULL;
+    viaDRIOffscreenSave(&scrn);
+    assert(via.native_vt_failed && !allocations && !dma_allocations && !commands);
+    reset();via.drmVerMajor=2;via.drmVerMinor=11;refuse_map=true;refuse_dma_free=true;
+    viaDRIOffscreenSave(&scrn);
+    assert(via.native_vt_failed && snapshot && via.native_dri_snapshot_allocation==bo.size+16 &&
+        via.native_dri_snapshot_dma && !commands && !frees);
+    refuse_dma_free=false;assert(!dma_free(NULL,snapshot,bo.size+16));
+    reset();via.drmVerMajor=2;via.drmVerMinor=11;
+    viaDRIOffscreenSave(&scrn);uc_replay_native_drain();refuse_dma_free=true;
+    viaDRIOffscreenRestore(&scrn);
+    assert(via.native_vt_failed && snapshot && via.native_dri_snapshot_bo==&bo &&
+        via.native_dri_snapshot_dma && !dma_frees && unmaps==2);
+    server.fault=NULL;unsigned before_maps=maps;viaDRIOffscreenRestore(&scrn);
+    assert(snapshot && maps==before_maps && !dma_frees);
+    refuse_dma_free=false;assert(!dma_free(NULL,snapshot,bo.size+16));
     reset();refuse_alloc=true;viaDRIOffscreenSave(&scrn);
     assert(via.native_vt_failed && !snapshot && !maps && !commands);
     reset();refuse_map=true;viaDRIOffscreenSave(&scrn);

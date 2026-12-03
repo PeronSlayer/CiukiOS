@@ -49,7 +49,7 @@ SHARED = (HERE / "xserver.c", HERE / "server.c", HERE / "softfloat.c", HERE / "c
                            ("fbsolid", "fbblt", "fbbltone", "fbtile", "fbstipple", "fbutil", "fbfillrect", "fbfillsp")],
           XSERVER / "ciuki/native_vbe.c",
           XSERVER / "ciuki/gen/vgaHW.c", XSERVER / "src/xaaROP.c",
-          HERE / "math/rint.c", HERE / "dri.c", HERE / "drm.c", HERE / "dri2.c", HERE / "cursors.c", HERE / "transform.c",
+          HERE / "math/rint.c", HERE / "dri.c", HERE / "drm.c", HERE / "drm_legacy.c", HERE / "dri2.c", HERE / "cursors.c", HERE / "transform.c",
           HERE / "randr.c", HERE / "randr_core.c",
           HERE / "regions.c", HERE / "damage.c", HERE / "shadow.c", HERE / "io.c", HERE / "timers.c", HERE / "events.c",
           HERE / "xv.c", HERE / "render.c", HERE / "rotate.c")

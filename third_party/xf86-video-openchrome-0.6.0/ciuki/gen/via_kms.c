@@ -109,7 +109,7 @@ drmmode_ConvertFromKMode(ScrnInfoPtr pScrn, drmModeModeInfo *kmode,
     mode->VScan = kmode->vscan;
 
     mode->Flags = kmode->flags; //& FLAG_BITS;
-    mode->name = strdup(kmode->name);
+    mode->name = xstrdup(kmode->name); /* native server-owned string */
 
     if (kmode->type & DRM_MODE_TYPE_DRIVER)
         mode->type = M_T_DRIVER;

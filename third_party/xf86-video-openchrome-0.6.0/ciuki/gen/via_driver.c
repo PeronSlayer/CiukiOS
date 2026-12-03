@@ -303,6 +303,21 @@ VIAAdjustFrame(ADJUST_FRAME_ARGS_DECL)
     }
 }
 
+static Bool viaNativeVTDRIReady(ScrnInfoPtr scrn)
+{
+#ifdef HAVE_DRI
+    VIAPtr via = VIAPTR(scrn);
+    if (via->directRenderingType == DRI_1 &&
+        (!via->pDRIInfo || !via->pDRIInfo->devPrivate ||
+         !DRIGetSAREAPrivate(scrn->pScreen) || !DRIGetContext(scrn->pScreen))) {
+        via->native_vt_failed = TRUE;
+        if (!xddx_current->fault) xddx_current->fault = "openchrome_dri_screen_missing";
+        return FALSE;
+    }
+#endif
+    return TRUE;
+}
+
 static Bool
 VIAEnterVT_core(ScrnInfoPtr pScrn, int flags)
 {
@@ -366,7 +381,7 @@ VIAEnterVT_internal(ScrnInfoPtr pScrn, int flags)
     /* The server publishes ACTIVE only after EnterVT returns. Permit the
      * original video/engine callbacks during this one owned AWAY call. */
     via->native_vt_entering = TRUE;
-    Bool ok = viaNativeScreenReady(pScrn) && VIAEnterVT_core(pScrn, flags);
+    Bool ok = viaNativeScreenReady(pScrn) && viaNativeVTDRIReady(pScrn) && VIAEnterVT_core(pScrn, flags);
     via->native_vt_entering = FALSE;
     if (!ok || xddx_current->fault) via->native_vt_failed = TRUE;
     return ok && !xddx_current->fault;
@@ -449,7 +464,7 @@ VIALeaveVT(VT_FUNC_ARGS_DECL)
 {
     SCRN_INFO_PTR(arg);
     VIAPtr via = pScrn ? VIAPTR(pScrn) : NULL;
-    if (!via || !viaNativeScreenReady(pScrn)) return;
+    if (!via || !viaNativeScreenReady(pScrn) || !viaNativeVTDRIReady(pScrn)) return;
     VIALeaveVT_core(VT_FUNC_ARGS(0));
     if (xddx_current->fault) via->native_vt_failed = TRUE;
     else via->native_vt_saved = FALSE;
@@ -1796,29 +1811,29 @@ VIACloseScreen(CLOSE_SCREEN_ARGS_DECL)
     int i;
 
     DEBUG(xf86DrvMsg(pScrn->scrnIndex, X_INFO, "VIACloseScreen\n"));
-#ifndef HAVE_DRI
-    if (!viaNativeScreenReady(pScrn)) return FALSE;
+    if (!viaNativeScreenReady(pScrn) || !viaNativeVTDRIReady(pScrn)) return FALSE;
+#ifdef HAVE_DRI
+    /* LeaveVT uses the live sync/VQ/offscreen storage. Stop/save before
+     * retiring any of it; the later original vtSema test then skips it. */
+    if (pVia->directRenderingType == DRI_1 && pScrn->vtSema) {
+        VIALeaveVT(VT_FUNC_ARGS(0));
+        if (!viaNativeScreenReady(pScrn)) return FALSE;
+    }
 #endif
 
     if (pVia->directRenderingType != DRI_2)
         viaExitVideo(pScrn);
 
-#ifndef HAVE_DRI
     if (!viaNativeScreenReady(pScrn)) return FALSE;
-#endif
     viaExitAccel(pScreen);
-#ifndef HAVE_DRI
     if (!viaNativeScreenReady(pScrn)) return FALSE;
-#endif
 
     /* Keep shadow storage live until VT restore succeeds. */
 
     /* Is the display currently visible? */
     if (pScrn->vtSema)
         VIALeaveVT(VT_FUNC_ARGS(0));
-#ifndef HAVE_DRI
     if (!viaNativeScreenReady(pScrn)) return FALSE;
-#endif
 
 #ifdef HAVE_DRI
     drmmode_uevent_fini(pScrn, &pVia->drmmode);

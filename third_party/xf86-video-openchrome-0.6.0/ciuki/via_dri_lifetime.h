@@ -19,6 +19,36 @@ static void viaNativeDRIFail(VIAPtr via, const char *reason)
     (void)reason;
 #endif
 }
+static void *viaNativeDRISnapshotAlloc(VIAPtr via, size_t bytes)
+{
+    const struct xddx_services *sv = xddx_current ? xddx_current->sv : NULL;
+    Bool dma = via->drmVerMajor == 2 && via->drmVerMinor >= 8;
+    if (dma && (!sv || !sv->dma_alloc || !sv->dma_free)) {
+        viaNativeDRIFail(via, "openchrome_dri_dma_backing_missing");
+        return NULL;
+    }
+    void *p = dma ? sv->dma_alloc(sv->ctx, bytes) : malloc(bytes);
+    if (p) {
+        via->native_dri_snapshot_dma = dma;
+        via->native_dri_snapshot_allocation = bytes;
+    }
+    return p;
+}
+static Bool viaNativeDRISnapshotFree(VIAPtr via)
+{
+    if (!via->driOffScreenSave || !via->native_dri_snapshot_allocation) return FALSE;
+    if (via->native_dri_snapshot_dma) {
+        const struct xddx_services *sv = xddx_current ? xddx_current->sv : NULL;
+        if (!sv || !sv->dma_free || sv->dma_free(sv->ctx, via->driOffScreenSave,
+                                               via->native_dri_snapshot_allocation)) {
+            viaNativeDRIFail(via, "openchrome_dri_dma_release_failed");
+            return FALSE;
+        }
+    } else free(via->driOffScreenSave);
+    via->native_dri_snapshot_allocation = 0;
+    via->native_dri_snapshot_dma = FALSE;
+    return TRUE;
+}
 static Bool viaNativeDRIOffscreenReady(ScrnInfoPtr scrn)
 {
     VIAPtr via = scrn ? VIAPTR(scrn) : NULL;

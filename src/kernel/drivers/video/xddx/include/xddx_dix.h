@@ -209,6 +209,7 @@ typedef void (*WindowExposuresProcPtr)(WindowPtr, struct _Region *, struct _Regi
 typedef int (*ValidateTreeProcPtr)(WindowPtr, WindowPtr, VTKind);
 typedef void (*PostValidateTreeProcPtr)(WindowPtr, WindowPtr, VTKind);
 typedef void (*ClipNotifyProcPtr)(WindowPtr, int, int);
+typedef Bool (*DestroyWindowProcPtr)(WindowPtr);
 /* xproto X11/Xdefs.h (the X server's OSTimePtr and handler types):
  * "typedef struct timeval **OSTimePtr;" and
  * "typedef void (*BlockHandlerProcPtr)(pointer, OSTimePtr, pointer);".
@@ -711,6 +712,7 @@ void xf86UnMapVidMem(int screenNum, pointer base, unsigned long size);
 void ErrorF(const char *format, ...) _X_ATTRIBUTE_PRINTF(1, 2);
 void FatalError(const char *format, ...) _X_ATTRIBUTE_PRINTF(1, 2);
 Atom MakeAtom(const char *string, unsigned length, Bool makeit);
+const char *NameForAtom(Atom atom);
 void NoopDDA(void); /* dix.h */
 void UpdateCurrentTime(void); /* dix.h */
 PixmapPtr GetScratchPixmapHeader(ScreenPtr,int,int,int,int,int,void *);

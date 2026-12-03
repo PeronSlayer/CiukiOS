@@ -109,7 +109,20 @@
     "adaptations": "ciuki/config.h restores the release X_NEED_I2CSTART define; no source bytes changed; PATCHES.md",
     "tests": [
       "tests/host/openchrome_i2c_test.c"
-    ]
+    ],
+    "dri_backing_continuation": {
+      "sources": [
+        "src/via_dri.c: whole offscreen save/restore and DMA copy",
+        "src/via_driver.c: whole actual HAVE_DRI VT and CloseScreen bodies",
+        "src/via_xvmc.c: whole conditional source, no runtime admission"
+      ],
+      "adaptations": "Paired pinned DMA snapshot backing through the existing VIA kernel platform, exact allocation provenance and retained failed release; absent real DRI screen refuses before any VT/mode/retirement I/O; DRI LeaveVT precedes acceleration retirement. Complete DRI1/XvMC screen provider remains absent. PATCHES item 34",
+      "tests": [
+        "tests/host/openchrome_dri_offscreen_test.c",
+        "tests/host/openchrome_dri_vt_test.c",
+        "tests/host/via_drm_platform_test.c"
+      ]
+    }
   },
   "operational_round_2": {
     "implementation_sources": [

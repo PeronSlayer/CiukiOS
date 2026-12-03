@@ -186,5 +186,11 @@ struct xddx_services {
      * refusal must retain the live allocation and latch the server fault. */
     int (*vram_claim)(void *, uint32_t offset, uint32_t bytes);
     int (*vram_release)(void *, uint32_t offset, uint32_t bytes);
+    /* Optional paired DMA backing for DDX transfers. The display owner
+     * allocates/pins the complete run; ordinary alloc is not a substitute.
+     * Release checks exact identity/extent and completion, returning a
+     * negative errno while hardware or a stale generation retains it. */
+    void *(*dma_alloc)(void *, size_t bytes);
+    int (*dma_free)(void *, void *address, size_t bytes);
 };
 #endif

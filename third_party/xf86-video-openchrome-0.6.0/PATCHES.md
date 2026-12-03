@@ -410,3 +410,31 @@ not change the non-DRI X server profile described in items 1 and 6.
     production quarantine. Target compilation covers the full HAVE_DRI
     via_dri/via_driver views; nm checks coexistence with the included-source
     master. Complete DRI1/XvMC screen/VT qualification remains open.
+
+34. Round 2 DMA-backing/close continuation keeps those whole 0.6.0 functions.
+    DMA offscreen snapshots now use paired native `dma_alloc`/`dma_free`
+    callbacks, through the existing VIA platform's actual pinned runs and bus
+    resolver. Record DMA/CPU provenance and exact allocation extent. A failed
+    map or final release retains a DMA allocation when its provider refuses
+    release; clearing a fault never makes the retained image disposable.
+    CPU-only snapshots keep the original allocator. Missing DMA backing is a
+    checked refusal, never an ordinary-heap success. The kernel checks the
+    captured generation, outstanding pins/staging, loss and failed unpin;
+    live DDX runs prevent master retirement. Normal master frees cannot retire
+    a DDX-owned run.
+
+    Actual HAVE_DRI EnterVT/LeaveVT/CloseScreen now validate the real DRI
+    screen/context/SAREA before any mode/video/engine traffic. The single
+    shared server still refuses absent DRI1 screen services. CloseScreen's
+    checked guards also apply with HAVE_DRI; run its whole DRI LeaveVT before
+    freeing the acceleration storage that LeaveVT uses. The missing-provider
+    fixture selects complete actual functions from the generated view, with
+    no successful replacement screen/lock/SAREA callback. This is negative
+    lifetime evidence, not successful complete DRI initialization or handback.
+
+    Compile the complete conditional `via_xvmc.c`, using the pinned server's
+    complete `xf86xvpriv.h` and existing XvMC protocol constants. Remove only
+    its unused dristruct.h include in the generated view. No native XvMC
+    resource/decoder frontend is invented or admitted by this source audit.
+    The conditional KMS unit's strdup uses the existing native xstrdup
+    allocator; target compilation is not KMS runtime admission.

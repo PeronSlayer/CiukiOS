@@ -12,7 +12,13 @@
 #include "../drm/dri1_irq_kernel.h"
 #include "../drm/shared_map.h"
 
-struct block { uint32_t phys, pages; struct mm_pin pin; struct block *next; };
+struct block {
+    uint32_t phys, pages;
+    struct mm_pin pin;
+    struct block *next;
+    size_t bytes;
+    bool ddx;
+};
 static struct {
     struct uc_engine *engine;
     const struct pci_func *pci;
@@ -25,6 +31,7 @@ static struct {
     void *ring_window, *heap_window;
     uint32_t ring_bytes, agp_base;
     bool agp_up;
+    gen_t generation;
 } kp;
 #if __STDC_HOSTED__
 extern void *uc_via_test_p2v(uint32_t);
@@ -33,7 +40,12 @@ extern void *uc_via_test_p2v(uint32_t);
 #define VIA_P2V(p) P2V(p)
 #endif
 static bool valid(void)
-{ return kp.engine && kp.engine->fb && kp.mmio && kp.engine->io.valid(kp.engine->io.ctx); }
+{
+    return kp.engine && kp.engine->fb && kp.mmio && kp.generation && kp.engine->io.valid &&
+        kp.engine->generation == kp.generation &&
+        kp.engine->fb->generation == kp.generation &&
+        kp.engine->io.valid(kp.engine->io.ctx);
+}
 static uint32_t read32(void *ctx, uint32_t reg)
 {
     (void)ctx;
@@ -62,7 +74,7 @@ static void *allocate(void *ctx, size_t bytes)
     mm_claim(phys,pages,MM_DMA);
     struct block *b = VIA_P2V(phys);
     memset(b, 0, pages * PAGE_SIZE);
-    b->phys = phys; b->pages = pages;
+    b->phys = phys; b->pages = pages; b->bytes = bytes;
     b->pin = (struct mm_pin){ .generation = kp.engine->generation, .first_pfn = phys / PAGE_SIZE, .pages = pages, .address_mask = UINT32_MAX,
                              .alignment = PAGE_SIZE, .direction = MM_PIN_BIDIRECTIONAL };
     if (mm_pin(&b->pin)) {
@@ -73,18 +85,55 @@ static void *allocate(void *ctx, size_t bytes)
     b->next = kp.blocks; kp.blocks = b;
     return (uint8_t *)b + PAGE_SIZE;
 }
-static void deallocate(void *ctx, void *ptr)
+static int release_block(void *ptr, bool ddx)
 {
-    (void)ctx; if (!ptr) return;
+    if (!ptr) return 0;
     struct block **at = &kp.blocks;
     while (*at && (uint8_t *)*at + PAGE_SIZE != ptr) at = &(*at)->next;
-    if (!*at) { klog("[via-drm] unknown allocation retained"); return; }
+    if (!*at) return -EINVAL;
     struct block *b = *at;
+    if (b->ddx != ddx) return -EINVAL;
     uint32_t phys = b->phys, pages = b->pages;
-    if (mm_unpin(&b->pin, b->pin.generation)) { klog("[via-drm] refused unpin retained"); return; }
+    int err = mm_unpin(&b->pin, b->pin.generation);
+    if (err) return err;
     *at = b->next;
     mm_release(phys,pages,MM_DMA);
     for (uint32_t i = 0; i < pages; i++) pmm_free(phys + i * PAGE_SIZE);
+    return 0;
+}
+static void deallocate(void *ctx, void *ptr)
+{
+    (void)ctx;
+    int err = release_block(ptr, false);
+    if (err == -EINVAL) klog("[via-drm] unknown allocation retained");
+    else if (err) klog("[via-drm] refused unpin retained");
+}
+
+/* A DDX snapshot borrows the same pinned-run resolver as the real master,
+ * never a guessed physical address for an ordinary kpages allocation. */
+void *uc_via_kernel_dma_alloc(struct uc_engine *e, gen_t generation, size_t bytes)
+{
+    if (e != kp.engine || generation != kp.generation || !valid() ||
+        !kp.master || !e->drm || e->quarantined) return NULL;
+    struct uc_via_stats stats;
+    uc_via_stats_get(e->drm, &stats);
+    if (stats.lost) return NULL;
+    void *p = allocate(NULL, bytes);
+    if (p) kp.blocks->ddx = true;
+    return p;
+}
+int uc_via_kernel_dma_free(struct uc_engine *e, gen_t generation, void *ptr, size_t bytes)
+{
+    if (e != kp.engine || generation != kp.generation || !valid()) return -ESTALE;
+    struct block *b = kp.blocks;
+    while (b && (uint8_t *)b + PAGE_SIZE != ptr) b = b->next;
+    if (!b || !b->ddx || b->bytes != bytes) return -EINVAL;
+    if (!kp.master || !e->drm) return -ENODEV;
+    struct uc_via_stats stats;
+    uc_via_stats_get(e->drm, &stats);
+    if (stats.lost || e->quarantined) return -EIO;
+    if (stats.pinned_pages || stats.staging_buffers) return -EBUSY;
+    return release_block(ptr, true);
 }
 static void *page_alloc(void *ctx) { return allocate(ctx, PAGE_SIZE); }
 static uint32_t bus(void *ctx, const void *ptr)
@@ -221,6 +270,7 @@ static int agp_free(void *ctx, uint32_t handle) { (void)ctx; return ciuki_agp_dr
 static void log_line(void *ctx, const char *line) { (void)ctx; klog("[via-drm] %s", line); }
 static int quiesce(struct uc_engine *e)
 {
+    if (e != kp.engine || !valid()) return -ESTALE;
     if (!e->drm) return 0;
     int err = uc_via_engine_claim(e->drm);
     if (!err) uc_via_engine_release(e->drm);
@@ -229,6 +279,7 @@ static int quiesce(struct uc_engine *e)
 }
 static int start(struct uc_engine *e, uint32_t first, uint32_t bytes)
 {
+    if (e != kp.engine) return -EINVAL;
     if (kp.master) return e->drm ? 0 : -EBUSY;
     if (kp.blocks || kp.irq_claimed) return -EBUSY;
     if (!valid()) return -ENODEV;
@@ -257,6 +308,9 @@ static int start(struct uc_engine *e, uint32_t first, uint32_t bytes)
 }
 static int stop(struct uc_engine *e)
 {
+    if (e != kp.engine) return -EINVAL;
+    for (struct block *b = kp.blocks; b; b = b->next)
+        if (b->ddx) return -EBUSY;
     int err = kp.master ? uc_via_master_stop(kp.master) : 0;
     if (err) return err;
     kp.master = NULL; e->drm = NULL;
@@ -274,6 +328,7 @@ void uc_via_kernel_bind(struct uc_engine *e, const struct pci_func *pci, volatil
 {
     if (kp.master || kp.irq_claimed || kp.blocks) return;
     kp.engine = e; kp.pci = pci; kp.mmio = mmio; kp.vram_bytes = vram_bytes;
+    kp.generation = e->generation;
     e->drm_start = start; e->drm_stop = stop; e->drm_quiesce = quiesce;
     e->drm_map_create = shared_create; e->drm_map_control = shared_control; e->drm_map_close = shared_close;
 }
