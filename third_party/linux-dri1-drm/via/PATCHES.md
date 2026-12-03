@@ -17,6 +17,16 @@ numbers). The file is compiled twice:
 
 Without either macro the file is the upstream text plus inert guards.
 
+The fx-chromeops borrowed-master transport adds no upstream source hunk.
+`module.c:uc_via_native_ioctl` validates native kernel-only requests against
+the actual compiled `via_ioctls[]` descriptors before calling them. Type,
+record size and required input direction must match. OpenChrome uses
+CommandWrite for IOWR setup and WriteRead for IOW DMA_BLIT; those original
+native call conventions are preserved. `uc_via_version_get` reads metadata
+from the compiled upstream drm_driver. The existing copied client decoder,
+permissions, verifier and IOC_OUT policy are unchanged. This transport is
+not a client raw-pointer ABI or a DRI1/XvMC screen provider.
+
 ## `via_dri1.c`
 
 | New line | Guard | Change and reason |

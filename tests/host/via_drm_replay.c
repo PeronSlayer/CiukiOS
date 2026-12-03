@@ -150,6 +150,8 @@ int uc_replay_owner_stop(void)
 }
 int uc_replay_native_command(unsigned command,void *data)
 { return uc_via_ioctl(replay.d->master_file,command,data); }
+struct uc_via_master *uc_replay_native_master(void) { return owner; }
+void uc_replay_native_fail_allocation(unsigned countdown) { H.fail_allocation=countdown; }
 void *uc_replay_native_alloc(size_t bytes) { return p_alloc(&H,bytes); }
 void uc_replay_native_free(void *p) { p_free(&H,p); }
 void *uc_replay_native_vram(void) { return H.vram; }

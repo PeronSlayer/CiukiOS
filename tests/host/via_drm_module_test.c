@@ -51,6 +51,7 @@ static struct model {
     int irq_disabled, in_irq, deferred;
     struct uc_via_device *dev;
     unsigned irq_deliveries, set_master, ioremaps, iounmaps, logs;
+    unsigned fail_allocation;           /* independent owner-allocation cuts */
     uint8_t crtc_index, crtc[256];
     bool vblank_on;
     uint64_t next_vblank_us;
@@ -331,6 +332,7 @@ static void p_write8(void *c, uint32_t reg, uint8_t v)
 static void *p_alloc(void *c, size_t n)
 {
     (void)c;
+    if (H.fail_allocation && !--H.fail_allocation) return NULL;
     size_t whole = n >= 4096 ? (n + 4095u) & ~(size_t)4095u : n;
     uint8_t *p = n >= 4096 ? aligned_alloc(4096, whole) : calloc(1, n);
     assert(p); memset(p, 0, whole); region_add(p, whole); H.allocations++; return p;

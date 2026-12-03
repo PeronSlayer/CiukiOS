@@ -26,4 +26,13 @@ struct uc_via_master *uc_via_master_start(const struct uc_via_master_config *);
 int uc_via_master_stop(struct uc_via_master *);
 struct uc_via_device *uc_via_master_device(struct uc_via_master *);
 uint32_t uc_via_master_sarea_offset(void);
+/* Kernel-only borrowed descriptor for the single xddx libdrm core. The
+ * owner serializes calls and validates the captured generation, including
+ * retirement. The binding pins the existing master; it creates no file. */
+struct xddx_drm_ops;
+struct uc_via_master_transport;
+int uc_via_master_transport_bind(struct uc_via_master *, void *ctx, uint64_t generation,
+    bool (*valid)(void *, uint64_t), const char *busid, struct uc_via_master_transport **);
+int uc_via_master_transport_unbind(struct uc_via_master_transport *);
+extern const struct xddx_drm_ops uc_via_master_drm_ops;
 #endif

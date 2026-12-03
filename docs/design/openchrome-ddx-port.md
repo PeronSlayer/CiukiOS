@@ -1055,3 +1055,52 @@ change their bit values. The pinned 1.7.7
 detailed-monitor loop starts at zero and iterates a fixed array extent.
 Generated C12 compares that index as unsigned, preserving its bound/body
 while satisfying strict sign-compare checking. Pristine sources stay intact.
+
+## Round 2 continuation: existing-master libdrm boundary
+
+The actual shared libdrm core can now borrow the existing VIA module/master
+through `uc_via_master_drm_ops`. Its generation-authorized binding pins the
+master before a descriptor is opened; each SAREA view pins its descriptor.
+Closing/unbinding while views/files remain or after generation loss retains
+all backing. Multiple server descriptors share the same actual module file,
+SAREA, ring and IRQ service; no second master or device is created. Only the
+existing exact SAREA may be mapped. Hardware/framebuffer/AGP tokens and
+unimplemented context/core requests return errors. The transport does not
+install a DRI1 screen or enable the client decoder/frontend.
+
+Native driver ioctls are validated against the compiled Linux v6.1.100
+`via_ioctls[]` table, including their native record size and required input
+direction. Preserve OpenChrome's original CommandWrite on IOWR setup and
+WriteRead on IOW DMA_BLIT: the in-kernel caller needs the actual asynchronous
+sync handle, while the copied client ABI keeps Linux IOC_OUT semantics.
+Metadata comes from the actual upstream drm_driver; the native VERSION and
+GET_UNIQUE copies follow the already pinned 6.1.100 `drm_ioctl.c` contracts.
+This is the kernel/libdrm platform boundary, with no new register sequence.
+
+Primary sources were checked online through the GitHub connector, against
+the retained sources:
+
+| Source / immutable pin | SHA-256 / finding |
+| --- | --- |
+| [X.Org 1.7.7 DRI screen](https://github.com/freedesktop-unofficial-mirror/xorg__xserver/blob/xorg-server-1.7.7/hw/xfree86/dri/dri.c) | `056cd4b3afa28638c7887588f58476ec1630b4d567c6559ffab7da514e3b66c7`; DRIScreenInit needs a real entity/SAREA/context/lock and DRIFinishScreenInit wraps the screen. The native server still refuses this missing transaction. |
+| [Linux v6.1.100 DRM core ioctl](https://github.com/gregkh/linux/blob/v6.1.100/drivers/gpu/drm/drm_ioctl.c) | `c3a364783bb600fd3a5da71bf1f303ebd38be072cffd8876ecf7b653c0a61038`; native metadata lengths/copies and ioctl dispatch compared with the shared libdrm boundary. |
+| [Linux v6.1.100 VIA module](https://github.com/gregkh/linux/blob/v6.1.100/drivers/gpu/drm/via/via_dri1.c) | `a771a2993492494c09bf611a286711efd4df5111d9b1d1096202f4f7f78271c1` for the upstream original; via_wait_idle and via_cmdbuf_reset poll/STOP/idle, with no full hung-device/display/client restore. |
+| [OpenChrome git e3b0eb8c41e6aefd7cde2d9fa726e2ead433a2fc via_display.c](https://github.com/X11Libre/xf86-video-openchrome/blob/e3b0eb8c41e6aefd7cde2d9fa726e2ead433a2fc/src/via_display.c) | `6337c68b8b835bfb95702f7cd440d869347cd86d956d6721e43167a79b820c44`; no CRTC shadow allocation/create/destroy or rotation scanout implementation. Research only. |
+| [OpenChrome release_0_2_903 via_shadow.c](https://github.com/X11Libre/xf86-video-openchrome/blob/5063876175292aa25b2fda2b38b494fe28a0ad32/src/via_shadow.c) | `55b221103fb90c5da1c4506e33c68f9481ecc8fc3e03e115dcc175dcf760ccee`; legacy software refresh, 24-bpp rotating implementation under `#if 0`, no later CRTC BO/scanout hooks. Research only. |
+
+The [DRM primary-file contract](https://docs.kernel.org/6.1/gpu/drm-uapi.html#primary-nodes-drm-master-and-authentication)
+and [DDX lifecycle](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt)
+were also checked online. The read-only Resource Kit display overview and
+graphics compatibility sections provide no missing VIA device algorithm.
+These additional candidates do not qualify rotation or full hang recovery;
+no local replacement is substituted for them.
+
+`openchrome_master_transport_test.c` uses actual shared libdrm wrappers,
+the actual existing master and complete module, and the independent
+regulator/IRQ/DMA model. It exercises three generations, native ring
+query/STOP/restart, IRQ uninstall/install, vblank, guarded DMA readback,
+metadata truncation, malformed ioctl refusal, SAREA-only views, descriptor
+and binding retention after generation loss, and allocation cuts. This
+qualifies ordinary ring stop/restart, not recovery of a hung GPU. Complete
+positive DRI1 VT/screen registration, VIA XvMC callbacks/secure frontend and
+the combined replacement-DDX WGL/DOS fixture remain unimplemented.

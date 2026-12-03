@@ -69,6 +69,12 @@ struct uc_via_stats {
     uint32_t pinned_pages, staging_buffers, open_files;
     bool lost, ring_up, irq_installed, irq_line, maps_ready;
 };
+struct uc_via_version {
+    int major, minor, patchlevel;
+    const char *name, *date, *description;
+};
+/* Metadata from the compiled upstream drm_driver, not another version pin. */
+void uc_via_version_get(struct uc_via_version *);
 
 /* Module init (via_init: verifier tables, num_ioctls) once, then
  * driver.load with the viadrv_PCI_IDS family of pci_device. NULL when the
@@ -101,6 +107,10 @@ void uc_via_set_agp(struct uc_via_device *, uint32_t aperture_base);
 /* Native ioctl of the upstream table (master or in-kernel caller): data is
  * the native drm_via_* record. Linux drm_ioctl_permit rules apply. */
 int uc_via_ioctl(struct uc_via_file *, unsigned command, void *data);
+/* Kernel-only libdrm personality: validate the encoded ioctl against the
+ * actual upstream descriptor before passing native records/pointers. This
+ * is never an untrusted client ioctl entry point. */
+int uc_via_native_ioctl(struct uc_via_file *, uint32_t encoded, void *, uint32_t bytes);
 /* drm_legacy_irq_control DRM_INST_HANDLER / DRM_UNINST_HANDLER (master). */
 int uc_via_irq_install(struct uc_via_file *, int irq);
 int uc_via_irq_uninstall(struct uc_via_file *);

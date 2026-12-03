@@ -14,6 +14,7 @@
 #undef realloc
 #undef log
 #include "master.h"
+#include "xddx_drm.h"
 #include <stdarg.h>
 
 struct uc_via_master {
@@ -27,6 +28,8 @@ struct uc_via_master {
     struct pci_device pci;
     bool acquired, allocated, bound;
     int error;
+    unsigned borrowers;
+    uint32_t sarea_token;
 };
 /* Only master bring-up/teardown uses libdrm. No client call uses this slot.
  * The display owner serializes master transactions; callbacks may sleep. */
@@ -182,6 +185,7 @@ struct uc_via_master *uc_via_master_start(const struct uc_via_master_config *c)
     m->via.FBFreeStart = c->heap_first; m->via.FBFreeEnd = c->heap_bytes;
     uint32_t sarea, fb, mmio;
     int e = uc_via_add_sarea(m->device, SAREA_MAX, &sarea);
+    if (!e) m->sarea_token = sarea;
     if (!e) e = uc_via_add_map(m->device, UC_VIA_MAP_FB, c->platform.fb_bus, c->platform.fb_bytes, NULL, &fb);
     if (!e) e = uc_via_add_map(m->device, UC_VIA_MAP_REGISTERS, c->platform.mmio_bus,
                               c->platform.mmio_bytes, (void *)c->platform.mmio, &mmio);
@@ -206,7 +210,7 @@ int uc_via_master_stop(struct uc_via_master *m)
     if (!m) return 0;
     struct uc_via_stats s; uc_via_stats_get(m->device, &s);
     /* Unknown hardware completion keeps every page, binding and callback. */
-    if (s.open_files > 1 || s.lost || s.pinned_pages || s.staging_buffers) return -16;
+    if (m->borrowers || s.open_files > 1 || s.lost || s.pinned_pages || s.staging_buffers) return -16;
     int e = uc_via_engine_claim(m->device);
     if (e) return e;
     uc_via_engine_release(m->device);
@@ -228,3 +232,197 @@ int uc_via_master_stop(struct uc_via_master *m)
     if (!e) m->c.platform.free(m->c.platform.ctx, m);
     return e;
 }
+
+/* This is a kernel display-owner transport, not a client mapper. The
+ * actual shared libdrm core owns the descriptor/view records above it. */
+struct uc_via_master_transport {
+    struct uc_via_master *master;
+    void *ctx;
+    uint64_t generation;
+    bool (*valid)(void *, uint64_t);
+    unsigned files, maps;
+    char busid[64];
+};
+struct master_fd {
+    struct uc_via_master_transport *transport;
+    unsigned maps;
+};
+struct master_view {
+    struct master_fd *file;
+};
+static int transport_live(struct uc_via_master_transport *t)
+{
+    if (!t || !t->master || !t->valid(t->ctx, t->generation)) return -116;
+    struct uc_via_stats s;
+    uc_via_stats_get(t->master->device, &s);
+    return s.lost ? -5 : 0;
+}
+int uc_via_master_transport_bind(struct uc_via_master *m, void *ctx, uint64_t generation,
+    bool (*valid)(void *, uint64_t), const char *busid, struct uc_via_master_transport **out)
+{
+    if (out) *out = NULL;
+    if (!m || !out || !generation || !valid || !busid || !busid[0] ||
+        !m->file || m->borrowers) return -22;
+    unsigned length = 0;
+    while (length < sizeof(((struct uc_via_master_transport *)0)->busid) && busid[length]) length++;
+    if (length == sizeof(((struct uc_via_master_transport *)0)->busid)) return -22;
+    if (!valid(ctx, generation)) return -116;
+    struct uc_via_stats s;
+    uc_via_stats_get(m->device, &s);
+    if (s.lost || !s.maps_ready) return -5;
+    struct uc_via_master_transport *t = m->c.platform.alloc(m->c.platform.ctx, sizeof(*t));
+    if (!t) return -12;
+    *t = (struct uc_via_master_transport){.master=m, .ctx=ctx,
+        .generation=generation, .valid=valid};
+    memcpy(t->busid, busid, length + 1);
+    m->borrowers++;
+    *out = t;
+    return 0;
+}
+int uc_via_master_transport_unbind(struct uc_via_master_transport *t)
+{
+    int e = transport_live(t);
+    if (e) return e;
+    if (t->files || t->maps) return -16;
+    struct uc_via_master *m = t->master;
+    m->borrowers--;
+    m->c.platform.free(m->c.platform.ctx, t);
+    return 0;
+}
+static int transport_open(void *ctx, const char *name, const char *bus, void **out)
+{
+    struct uc_via_master_transport *t = ctx;
+    if (out) *out = NULL;
+    if (!out || !t || (!name && !bus)) return -19;
+    int e = transport_live(t);
+    if (e) return e;
+    struct uc_via_version version;
+    uc_via_version_get(&version);
+    if ((name && strcmp(name, version.name)) || (bus && strcmp(bus, t->busid))) return -19;
+    struct uc_via_master *m = t->master;
+    struct master_fd *f = m->c.platform.alloc(m->c.platform.ctx, sizeof(*f));
+    if (!f) return -12;
+    *f = (struct master_fd){.transport=t};
+    t->files++;
+    *out = f;
+    return 0;
+}
+static int transport_file(struct uc_via_master_transport *t, struct master_fd *f)
+{
+    if (!f || f->transport != t) return -9;
+    return transport_live(t);
+}
+static int transport_close(void *ctx, void *file)
+{
+    struct uc_via_master_transport *t = ctx;
+    struct master_fd *f = file;
+    int e = transport_file(t, f);
+    if (e) return e;
+    if (f->maps) return -16;
+    t->files--;
+    t->master->c.platform.free(t->master->c.platform.ctx, f);
+    return 0;
+}
+static int transport_ioctl(void *ctx, void *file, uint32_t command, void *argument, uint32_t bytes)
+{
+    struct uc_via_master_transport *t = ctx;
+    int e = transport_file(t, file);
+    if (e) return e;
+    if (bytes != ((command >> 16) & 0x3fffu) || (bytes && !argument)) return -22;
+    struct uc_via_master *m = t->master;
+    if (command == DRM_IOCTL_VERSION) {
+        drm_version_t *v = argument;
+        struct uc_via_version source;
+        uc_via_version_get(&source);
+        v->version_major=source.major; v->version_minor=source.minor; v->version_patchlevel=source.patchlevel;
+        /* drm_version: lengths report the complete strings; copy at most
+         * each caller's capacity, without appending an ABI-external NUL. */
+#define COPY_VERSION(member, text) do { \
+        size_t n = strlen(text), capacity = v->member##_len; \
+        if (capacity && v->member) memcpy(v->member, text, capacity < n ? capacity : n); \
+        v->member##_len = n; \
+    } while (0)
+        COPY_VERSION(name, source.name);
+        COPY_VERSION(date, source.date);
+        COPY_VERSION(desc, source.description);
+#undef COPY_VERSION
+        return 0;
+    }
+    if (command == DRM_IOCTL_GET_UNIQUE) {
+        drm_unique_t *unique = argument;
+        size_t n = strlen(t->busid);
+        if (unique->unique_len && !unique->unique) return -22;
+        if (unique->unique_len >= n) memcpy(unique->unique, t->busid, n);
+        unique->unique_len = n;
+        return 0;
+    }
+    if ((command & 0xffu) >= DRM_COMMAND_BASE)
+        return uc_via_native_ioctl(m->file, command, argument, bytes);
+    if (command == DRM_IOCTL_CONTROL) {
+        drm_control_t *control = argument;
+        if (control->func == DRM_INST_HANDLER) return uc_via_irq_install(m->file, control->irq);
+        if (control->func == DRM_UNINST_HANDLER) return uc_via_irq_uninstall(m->file);
+        return -22;
+    }
+    if (command == DRM_IOCTL_ADD_MAP) {
+        drm_map_t *map = argument;
+        /* Borrow the existing lock SAREA. Never add a second SAREA, zero
+         * its live lock/client data or disclose a hardware map. */
+        if (map->type != DRM_SHM || map->offset || map->size != SAREA_MAX ||
+            (map->flags != 0 && map->flags != DRM_CONTAINS_LOCK)) return -13;
+        map->handle = (void *)(uintptr_t)m->sarea_token;
+        return 0;
+    }
+    if (command == DRM_IOCTL_WAIT_VBLANK) {
+        drmVBlankPtr wait = argument;
+        uint32_t wire[4] = {wait->request.type, wait->request.sequence, 0, 0};
+        if (wait->request.signal) return -22;
+        e = uc_via_wait_vblank(m->file, wire);
+        if (!e) {
+            wait->reply.type = wire[0]; wait->reply.sequence = wire[1];
+            wait->reply.tval_sec = wire[2]; wait->reply.tval_usec = wire[3];
+        }
+        return e;
+    }
+    return -25;
+}
+static int transport_map(void *ctx, void *file, uint64_t offset, size_t bytes, void **address, void **lease)
+{
+    struct uc_via_master_transport *t = ctx;
+    struct master_fd *f = file;
+    if (address) *address = NULL;
+    if (lease) *lease = NULL;
+    if (!address || !lease) return -22;
+    int e = transport_file(t, f);
+    if (e) return e;
+    struct uc_via_master *m = t->master;
+    if (offset != m->sarea_token || bytes != SAREA_MAX) return -13;
+    struct master_view *v = m->c.platform.alloc(m->c.platform.ctx, sizeof(*v));
+    if (!v) return -12;
+    v->file = f;
+    f->maps++; t->maps++;
+    *address = uc_via_sarea(m->device);
+    *lease = v;
+    return 0;
+}
+static int transport_unmap(void *ctx, void *lease)
+{
+    struct uc_via_master_transport *t = ctx;
+    struct master_view *v = lease;
+    if (!v) return -22;
+    int e = transport_file(t, v->file);
+    if (e) return e;
+    v->file->maps--; t->maps--;
+    t->master->c.platform.free(t->master->c.platform.ctx, v);
+    return 0;
+}
+static long transport_read(void *ctx, void *file, void *buffer, size_t bytes)
+{
+    (void)buffer; (void)bytes;
+    int e = transport_file(ctx, file);
+    return e ? e : -25; /* no native VIA event-read implementation */
+}
+const struct xddx_drm_ops uc_via_master_drm_ops = {
+    .open=transport_open, .close=transport_close, .ioctl=transport_ioctl,
+    .map=transport_map, .unmap=transport_unmap, .read=transport_read
+};

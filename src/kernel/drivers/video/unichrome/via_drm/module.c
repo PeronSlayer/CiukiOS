@@ -23,6 +23,11 @@
 
 /* ---- module init, device ---------------------------------------------------- */
 static bool module_loaded;
+void uc_via_version_get(struct uc_via_version *v)
+{
+    if (v) *v = (struct uc_via_version){driver.major, driver.minor, driver.patchlevel,
+        driver.name, driver.date, driver.desc};
+}
 /* viadrv_PCI_IDS (include/drm/drm_pciids.h): the family is driver_data. */
 static int family_of(uint16_t device)
 {
@@ -292,6 +297,23 @@ int uc_via_ioctl(struct uc_via_file *f, unsigned command, void *data)
 {
     if (!f || (!data && command != DRM_VIA_FLUSH)) return -EINVAL;
     return call(f, command, data);
+}
+int uc_via_native_ioctl(struct uc_via_file *f, uint32_t encoded, void *data, uint32_t bytes)
+{
+    unsigned nr = DRM_IOCTL_NR(encoded);
+    if (!f || !f->f.is_master || nr < DRM_COMMAND_BASE) return -EACCES;
+    nr -= DRM_COMMAND_BASE;
+    if (nr >= (unsigned)driver.num_ioctls || !via_ioctls[nr].func) return -EINVAL;
+    unsigned expected = via_ioctls[nr].cmd;
+    /* OpenChrome uses CommandWrite for IOWR initializers and WriteRead for
+     * the IOW DMA_BLIT (its native caller needs the returned sync handle).
+     * Preserve those upstream calls, but never let a missing input direction,
+     * wrong type/size or another ioctl number reach a handler. */
+    if ((encoded & 0x3fffffffu) != (expected & 0x3fffffffu) ||
+        bytes != ((expected >> _IOC_SIZESHIFT) & 0x3fffu) ||
+        ((_IOC_DIR(expected) & _IOC_WRITE) && !(_IOC_DIR(encoded) & _IOC_WRITE)) ||
+        (!_IOC_DIR(expected) && _IOC_DIR(encoded)) || (bytes && !data)) return -EINVAL;
+    return uc_via_ioctl(f, nr, data);
 }
 int uc_via_irq_install(struct uc_via_file *f, int irq)
 {

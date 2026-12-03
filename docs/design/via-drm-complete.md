@@ -480,3 +480,25 @@ screen/VT transaction, checked XvMC device callbacks and secure decoder
 frontend still need to bind this service to the existing master and owned
 SAREA. The client frontend's raw framebuffer/MMIO mapping contract remains
 incompatible with the native authenticated mapper and is not enabled.
+
+## fx-chromeops continuation: borrowed native libdrm transport
+
+The shared libdrm core needs a provider for the existing VIA master before
+the complete DRI1 screen can be connected. Bind a generation-authorized,
+kernel-only descriptor to that master; never open another module/master.
+Keep the master alive until every borrowed descriptor and SAREA view is
+returned. A stale generation refuses operations and retirement, retaining
+the descriptor and its backing for the owner. Native commands use the actual
+upstream ioctl descriptors, argument sizes and module handlers; malformed
+directions/sizes must fail before any hardware access. Core commands with no
+implementation return errors. Do not claim a DRI1 screen from this transport.
+
+The source contracts are the retained Linux v6.1.100 VIA module and
+[DRM primary-file ownership](https://docs.kernel.org/6.1/gpu/drm-uapi.html#primary-nodes-drm-master-and-authentication),
+OpenChrome 0.6.0 `via_dri.c`, and the retained libdrm 2.4.110 wrappers.
+Compare the actual native descriptor sizes, including pointer-sized fields,
+with the upstream table rather than forwarding arbitrary command numbers.
+Only the existing SAREA allocation may be mapped by this provider. MMIO,
+framebuffer and AGP/ring tokens remain refused; this does not implement the
+secure XvMC decoder frontend. The Resource Kit display overview and graphics
+compatibility sections supply no substitute VIA reset/rotation algorithms.

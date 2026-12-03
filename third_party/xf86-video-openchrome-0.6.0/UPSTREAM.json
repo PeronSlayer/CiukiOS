@@ -143,10 +143,28 @@
       "Actual complete UMS generation fixture with active CRTC, EXA, ARGB cursor, VT round trips and early ScreenInit allocation cuts; kernel nomination added by continuation",
       "Shared BO/EXA framebuffer proof from retained multi-aperture ledger; cursor registration independent of hardware dispatch VT precondition",
       "Kernel driver.c nominates uc_ddx_start; checked MMIO/BLT/VRAM/VGA, PCI catalogue, generation validation and exact BO registry leases; actual Copy activation probe. No second DRM master.",
-      "PATCHES item 33: aligned DRI offscreen restore, saved BO/extent/offset identity, bounded DMA retries, balanced maps, retained uncertain completion, checked ring stop and VT failure propagation. Master includes the same complete generated release view; no DRI1/XvMC provider is fabricated."
+      "PATCHES item 33: aligned DRI offscreen restore, saved BO/extent/offset identity, bounded DMA retries, balanced maps, retained uncertain completion, checked ring stop and VT failure propagation. Master includes the same complete generated release view; no DRI1/XvMC provider is fabricated.",
+      "Borrowed native libdrm transport over the actual existing master file/SAREA; generation-pinned descriptor/view lifetime and descriptor-table validation. Actual module ring/IRQ/vblank/DMA and refusal/retention are host-tested; complete DRI1 screen and secure XvMC frontend remain unconnected."
     ],
     "admitted": true,
     "research_candidates": [
+      {
+        "version": "git e3b0eb8c41e6aefd7cde2d9fa726e2ead433a2fc",
+        "commit": "e3b0eb8c41e6aefd7cde2d9fa726e2ead433a2fc",
+        "path": "src/via_display.c",
+        "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/e3b0eb8c41e6aefd7cde2d9fa726e2ead433a2fc/src/via_display.c",
+        "sha256": "6337c68b8b835bfb95702f7cd440d869347cd86d956d6721e43167a79b820c44",
+        "qualification": "Not imported: no CRTC shadow allocation/create/destroy or rotation scanout implementation"
+      },
+      {
+        "version": "0.2.903",
+        "tag": "release_0_2_903",
+        "commit": "5063876175292aa25b2fda2b38b494fe28a0ad32",
+        "path": "src/via_shadow.c",
+        "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/5063876175292aa25b2fda2b38b494fe28a0ad32/src/via_shadow.c",
+        "sha256": "55b221103fb90c5da1c4506e33c68f9481ecc8fc3e03e115dcc175dcf760ccee",
+        "qualification": "Not imported: legacy software refresh; 24-bpp rotating implementation is disabled by upstream; no later CRTC BO/scanout hooks"
+      },
       {
         "version": "0.6.403",
         "commit": "9721ba4664902dc3a5f3cc0f142195dbab57b925",

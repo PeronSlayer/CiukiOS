@@ -447,3 +447,21 @@ videoproto 2.3.2 supplies complete protocol headers. Shared PATCHES MC1-MC3
 document native owner authority, resource/reply transactions and screen
 rollback. The VIA DRI1 provider, checked actual XvMC callbacks and secure
 libchromeXvMC frontend remain unconnected; no raw client MMIO is admitted.
+
+## fx-chromeops: existing-master native libdrm transport
+
+No additional OpenChrome source transformation. The master wrapper lends
+its already-open VIA module file and exact SAREA to the single shared
+libdrm core. Its private transport pins that master across descriptors and
+views, checks the owner's generation for operations/retirement, and returns
+errors for absent core/context/frontend services. Actual module descriptors
+validate native command type/size/input direction, preserving the release's
+CommandWrite IOWR initializers and WriteRead IOW DMA_BLIT sync result.
+The host fixture uses actual libdrm/module/ring/IRQ/DMA functions; it never
+substitutes successful DRIScreenInit, context or decoder callbacks.
+
+Additional rotation research pins are recorded in UPSTREAM.json: immutable
+`e3b0eb8c41e6aefd7cde2d9fa726e2ead433a2fc/src/via_display.c`
+has no CRTC shadow/rotation implementation; `release_0_2_903/src/via_shadow.c`
+also disables its 24-bpp rotating function. Neither is imported as a device
+implementation or substituted for the required CRTC BO/scanout path.

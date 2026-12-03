@@ -28,6 +28,43 @@ def run(args, **kwargs):
 
 
 class OpenChromeDdxTests(unittest.TestCase):
+    def test_existing_master_transport(self):
+        from via_drm_build import host_library
+        folder = ROOT / 'build/host'
+        folder.mkdir(parents=True, exist_ok=True)
+        shared = RECIPE['XDDX']
+        with tempfile.TemporaryDirectory(prefix='chrome-master-transport-', dir=folder) as tmp:
+            out = Path(tmp)
+            library = host_library(out, master=True, replay=True, owner=True)
+            objects = []
+            for source in shared['server_sources']():
+                obj = out / f'server-{len(objects)}.o'
+                run(['clang', '-std=gnu99', '-O1', '-g', '-ffunction-sections', '-fdata-sections',
+                     '-Wno-everything', '-Werror=implicit-function-declaration', *SANITIZE,
+                     '-mllvm', '-asan-globals-live-support=0',
+                     *shared['SERVER_DEFINES'], *shared['server_includes'](False),
+                     '-c', source, '-o', obj])
+                objects.append(obj)
+            # The master includes a whole generated .c; inspect every server
+            # object before gc/localization can hide a duplicate definition.
+            def symbols(path):
+                return {p[-1] for row in subprocess.check_output(
+                    ['nm', '-g', '--defined-only', str(path)], text=True).splitlines()
+                    if len(p := row.split()) == 3 and p[1] in 'TDBRSC'}
+            exports = symbols(library)
+            for obj in objects:
+                self.assertFalse(exports & symbols(obj))
+                exports |= symbols(obj)
+            run(['clang', '-std=gnu99', '-O1', '-g', '-ffunction-sections', '-fdata-sections',
+                 '-Wno-everything', '-Werror=implicit-function-declaration', *SANITIZE,
+                 '-D__user=',
+                 *shared['SERVER_DEFINES'], *shared['server_includes'](False),
+                 '-I', ROOT, '-I', ROOT / 'tests/host', '-I', DDX / 'upstream/src',
+                 ROOT / 'tests/host/openchrome_master_transport_test.c',
+                 VIDEO / 'unichrome/mesa_drm.c', *objects, library,
+                 '-I', ROOT / 'src/kernel/include', '-Wl,--gc-sections', '-lm', '-o', out / 'model'])
+            run([out / 'model'], timeout=30)
+
     def test_upstream_xvmc_resources(self):
         protocol = ROOT / 'third_party/videoproto-2.3.2'
         record = json.loads((protocol / 'UPSTREAM.json').read_text())
