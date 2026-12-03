@@ -301,6 +301,17 @@ class DeskAccelTests(unittest.TestCase):
         self.assertIn("RECOVERY timing_misses=0", result.stdout)
         self.assertIn("PASS fx-u13leak allocations:", result.stdout)
 
+    def test_u13anim_late_gpu_damage(self):
+        """The last GPU frame's late first paint also completes within a refresh."""
+        binary = self.build(None, "deskaccel_test.c", ("-fno-builtin-memcmp", "-Wl,--wrap=memcmp"))
+        result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=600,
+                                env={**os.environ, "DESKACCEL_ONLY": "u13anim-fences", "DESKACCEL_BPP": "32",
+                                     "U13_RECOVERY_GATE": "1", "U13_LATE_DAMAGE": "1"})
+        print(result.stdout, end="")
+        self.assertEqual(result.returncode, 0, result.stdout[-8000:] + result.stderr[-4000:])
+        self.assertIn("RECOVERY timing_misses=0", result.stdout)
+        self.assertIn("PASS fx-u13leak allocations:", result.stdout)
+
     def test_u13anim_fences(self):
         """The scanout oracle distinguishes submission from completion."""
         binary = self.build(None, "deskaccel_test.c", ("-fno-builtin-memcmp", "-Wl,--wrap=memcmp"))

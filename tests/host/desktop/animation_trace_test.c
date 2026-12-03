@@ -19,7 +19,7 @@ static uint64_t clock_read(void)
 }
 static void persisted(void)
 {
-    for (unsigned i=0;d.workload_trace && d.workload_trace->writing;i++) {
+    for (unsigned i=0;d.workload_trace && (d.workload_trace->writing || !d.workload_trace->remaining);i++) {
         assert(i<5000);
         desk_trace_idle(&d);
         struct timespec nap={0,1000000}; nanosleep(&nap,NULL);
@@ -28,6 +28,11 @@ static void persisted(void)
 int main(int argc, char **argv)
 {
     assert(argc==2);
+    int original=open(argv[0],O_RDONLY|O_CLOEXEC); assert(original>=0);
+    int retained=desk_trace_surface_dup(original); assert(retained>=0);
+    assert(!close(original));
+    assert(fcntl(retained,F_GETFD)&FD_CLOEXEC);
+    assert(!close(retained));
     d.time_ns=clock_read;
     for (unsigned i=0;i<10000;i++) {
         DESK_TRACE(&d,DT_CALL,++evaluated,clock_read());
@@ -76,12 +81,19 @@ int main(int argc, char **argv)
     d.workload_trace->sequence=6; trace_u32(d.workload_trace->data+12,6);
     desk_trace_idle(&d); persisted(); assert(!d.workload_trace);
     assert(!desk_trace_arm(&d,1));
-    assert(!desk_trace_arm(&d,0) && !d.workload_trace);
+    assert(!desk_trace_arm(&d,0)); persisted(); assert(!d.workload_trace);
     assert(!desk_trace_arm(&d,1));
     desk_trace_begin(&d,1,0,(struct desk_box){0,0,1,1},(struct desk_box){0,0,8,4});
     desk_trace_begin(&d,2,0,(struct desk_box){0,0,8,4},(struct desk_box){0,0,1,1});
     assert(d.workload_trace->motions==2 && !desk_trace_remaining(&d));
-    desk_trace_dispose(&d);
+    d.animation.active=1;
+    assert(!desk_trace_arm(&d,0));
+    if (d.workload_trace) {
+        unsigned jobs=d.workload_trace->jobs;
+        desk_trace_image(&d,0,pixels,8,4,32);
+        assert(d.workload_trace->jobs==jobs && d.workload_trace->sealed);
+    }
+    persisted(); assert(!d.workload_trace); d.animation.active=0;
     puts("PASS AWL1 default-off clocks=0 arguments=0; bounded capture, rotation, cancellation and overflow");
     return 0;
 }

@@ -649,7 +649,7 @@ static struct {
     unsigned queued_exact, published_exact, discarded;
 } gk;
 static uint64_t gpu_extra_delay_ns;
-static int u13_fence_error, u13_interrupt;
+static int u13_fence_error, u13_interrupt, u13_late_damage;
 static uint32_t gpu_before_exact[1024u*768u];
 static struct desk_box u13_gpu_box;
 static int u13_gpu_alpha, u13_gpu_motion;
@@ -2184,6 +2184,16 @@ static struct anim_result animation_run(int win, int what, int other)
                     desk_damage_owner(&d,-1);
                     d.clients[win].window=0;
                     u13_interrupt=0; replaced=1;
+                }
+                if (u13_late_damage) {
+                    /* A real first paint can arrive after the exact GPU
+                     * frame was queued. Keep its original workload and
+                     * invalidate the whole backing before completion. */
+                    struct desk_client *late=&d.clients[win];
+                    ((uint32_t *)late->pixels)[0]^=0x00ffffffu;
+                    client_damage(win,(struct desk_box){0,0,(int)late->info.width,(int)late->info.height});
+                    assert(d.animation.hold.todo.count);
+                    u13_late_damage=0; replaced=1;
                 }
                 if (u13_fence_error || replaced) continue; /* next frame observes the new scene/fence */
             }
@@ -3917,7 +3927,8 @@ static void u13anim_fences(void)
     u13_replay=1; smooth_boost=1; anim_close_removes=1;
     u13anim_finish_preparation();
     gpu_extra_delay_ns=500000ull;
-    for (unsigned mode=0;mode<5;mode++) {
+    unsigned modes=getenv("U13_LATE_DAMAGE") ? 1u : 5u;
+    for (unsigned mode=0;mode<modes;mode++) {
         desk_anim3d_reset(); desk_gpu_backend_override=&fake_gpu;
         setup(1); d.time_ns=smooth_clock; d.frame_boost=smooth_frame_boost;
         int win=window_new(10,20,1018,685,3,DESK_TOPBAR,1);
@@ -3929,13 +3940,18 @@ static void u13anim_fences(void)
         d.clients[win].animated=1; idle(3000000000ull);
         unsigned queued=u13_exact_queued, published=gk.published_exact, discarded=gk.discarded;
         u13_fence_error=errors[mode]; u13_interrupt=mode==4;
+        u13_late_damage=!mode && getenv("U13_LATE_DAMAGE");
         struct anim_result r=animation_run(win,ANIM_OPEN,-1);
         assert(u13_exact_queued>queued && !gk.pending_copy.w);
         if (mode==3) assert(gk.discarded==discarded+1 && gk.published_exact==published);
+        else if (!mode && getenv("U13_LATE_DAMAGE")) {
+            assert(u13_exact_queued==queued+2 && gk.published_exact==published+2);
+        }
         else assert(gk.published_exact==published+1);
         if (!mode) assert(r.completion_max_ms<=(double)DESK_FRAME_NS/1e6);
         else if (r.completion_max_ms>(double)DESK_FRAME_NS/1e6) recovery_missed++;
         if (mode==4) assert(!u13_interrupt);
+        assert(!u13_late_damage);
         printf("FENCE mode=%u error=%d queued_exact=%u published_exact=%u discarded=%u completion_max_ms=%.3f hold=%d\n",
                mode,errors[mode],u13_exact_queued-queued,gk.published_exact-published,gk.discarded-discarded,
                r.completion_max_ms,d.animation.hold.active);

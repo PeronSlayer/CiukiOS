@@ -38,7 +38,7 @@ static int create_writer(pthread_t *t, const pthread_attr_t *a, void *(*run)(voi
 #define pthread_create create_writer
 #define open slow_open
 #define write slow_write
-#define close slow_close
+#define close(...) slow_close(__VA_ARGS__)
 #include "../../../apps/desktop/animation_trace.inc"
 #undef pthread_create
 #undef open

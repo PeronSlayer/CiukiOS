@@ -530,3 +530,106 @@ fallback work peaks at 24,262 us. Ordinary completion remains 9,544 us
 maximum (closing producer repaint 5,090 us). Blocked open/write/close
 and repeated EINTR leave the frame-side control entry available. The
 report includes the exact commands, negative controls and lead reruns.
+
+## Round 5: bounded completion and pixel capture
+
+Research was repeated before implementation against Microsoft
+[DrawAnimatedRects](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-drawanimatedrects),
+[ANIMATIONINFO](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-animationinfo),
+the supplied Resource Kit `wrkc28_4.htm:37–55` and `wrkc28_8.htm:73–94`,
+the GNU C Library [I/O primitives](https://snapshots.sourceware.org/glibc/trunk/2026-04-15_23-51_1776297061/manual/html_node/I_002fO-Primitives.html),
+and the preserved upstream [Savage 2.3.9 source](https://xorg.freedesktop.org/releases/individual/driver/xf86-video-savage-2.3.9.tar.bz2),
+`src/savage_exa.c:249–283,352–433`. Remote X.Org retrieval remained unavailable;
+the original local upstream source was read. The Windows API describes the
+animation and its enablement, without promising a refresh bound. The
+Resource Kit separates shell input and I/O threads. The DDX separates queue
+admission and completion. Keep those responsibilities and completion checks;
+neither a storage cap nor preemptive scheduling bounds synchronous desktop
+work. No engine sequence or timing threshold changes in this round.
+
+The sixteen-deferral synchronous fallback from Round 4 is superseded.
+Completion stages, copies and publishes a finite strip, then releases those
+rows to the live scene. Later DAMAGE cannot invalidate that completed
+prefix. Outside repaint shares the remaining frame allowance; unserved
+damage is retained, served fairly by row, and continues to be sliced after
+the hold ends. There is no final whole-window drain in this path. The last
+displayed image's clearing footprint remains in its transition frame.
+Previously released live rectangles and software-pointer save-under are
+preserved when publishing a strip. Existing explicit interruption paths
+remain separate from normal completion, including Round 4's prepared-close
+replacement proof. Prepared strips use row presents; generic batch replay
+must not introduce a whole-window read/replay behind a small completion.
+An XRGB8888 late-DAMAGE probe also showed CPU staging delaying an opening
+GPU submission: 12.480 ms of staging produced a 28.441 ms completion. Opening
+GPU frames now queue before their bounded CPU staging, matching the existing
+closing-frame order. The new probe retains its full 1018×685 backing and the
+16,666 us completion gate.
+
+Native surface capture now retains a close-on-exec descriptor in the request handler.
+The worker maps it, takes stable rows, RLE-encodes them, unmaps and closes
+its references. Inspection of `sdk/libciuki/posix.c:125`,
+`src/kernel/proc/surface.c:349–360`, and
+`src/kernel/proc/uaddr.c:1949–1979` confirms separate mapping references
+and a per-page mapping walk: moving just RLE while mapping on input would
+still perform surface-sized work there. Mappings retain their backing after
+the original descriptor closes, consistently with the
+[GNU mapping contract](https://snapshots.sourceware.org/glibc/trunk/2026-04-15_23-51_1776297061/manual/html_node/Memory_002dmapped-I_002fO.html).
+The worker checks cancellation every row and yields at a 1 ms deadline.
+Deadline granularity is one stable row, at most 32 KiB. No worker borrows a
+client's existing mapping across its destruction. Native workers use the
+existing `pthread_setschedprio(..., CIUKI_THREAD_PRIORITY_LOWEST)` facade
+(`sdk/libciuki/priority.c`, `src/kernel/proc/priority.c`), leaving the desktop
+process's priority alone. Microsoft's
+[background-thread scheduling guidance](https://learn.microsoft.com/en-us/windows/win32/procthread/scheduling-priorities)
+and the Resource Kit's input/I/O separation support that policy; no scheduler
+table changes here. Failure to establish the native worker priority makes
+the trace incomplete and suppresses pixel sampling. The worker's final
+record includes `priority_error`; the native-only call needs the lead's
+i386/hardware validation.
+
+Heap-owned compositor images use raw snapshots because their owners can
+free or reuse them immediately after the hook. Their input-side copying
+shares a 500 us allowance per refresh, checked before each row. Exceeding
+that allowance makes the capture incomplete, rather than completing a
+whole-surface scan. All RLE work runs on the worker. The enabled recorder
+has at most 64 pixel jobs, 8 MiB of events, 8 MiB of encoded pixels and a
+16 MiB reusable raw-snapshot arena, plus fixed metadata/row storage and one
+worker. The file cap remains 8 MiB and rotation remains four files. Arena,
+job, encoding or output exhaustion produces incomplete evidence; if combined
+events and encoded pixels cannot fit, pixel payloads are omitted and END
+marks the stream incomplete. Default replay rejects it. Worker creation
+failure and cancellation release retained descriptors without frame-side
+file I/O or joining the worker. The disabled recorder still has no clock,
+payload evaluation, allocation or worker activity.
+`trace=0` cancels and seals an in-progress encoder without waiting, discarding
+that unfinished capture. A sealed recorder cannot enqueue another surface
+after its worker exits. Previously completed files remain available.
+
+AWL1 keeps its existing PIXELS records. The private in-memory job references
+never reach disk. New private event 27, PIXEL_SAMPLE, carries six u64 fields:
+signed slot, enqueue time, worker sampling begin/end time, width, height.
+Its record timestamp is the enqueue time so expansion preserves stream
+ordering. Worker times use CLOCK_MONOTONIC; host virtual-clock fixtures use
+a different epoch, so only worker intervals are comparable there. END's
+overhead value now measures input-side appends/snapshots; PIXEL_SAMPLE
+intervals cover worker mapping, sampling, encoding and service yields. Sampling
+is asynchronous and rows can observe concurrent producer repaint; these
+records explicitly identify the sampling interval instead of claiming an
+atomic surface snapshot at DAMAGE. The replay preserves the intervals and
+continues to price recorded operations, without claiming a counterfactual
+replay of changed production code.
+
+Receive CALL and receive_max_ns now share the endpoint taken immediately
+after the transport/handler returns and before serialization. Recording
+overhead cannot extend that interval. No kernel ABI or public SDK header
+was changed. Host evidence, negative controls and required lead reruns are
+in `build/codex/animhw2-report.md`; hardware timing acceptance remains open.
+
+The retained-descriptor helper uses existing `F_DUPFD_CLOEXEC` support
+(`src/kernel/proc/surface.c:178`), checked against the GNU
+[descriptor-duplication contract](https://sourceware.org/glibc/manual/latest/html_node/Duplicating-Descriptors.html).
+A real-descriptor negative control fails with plain dup; the final regression
+checks the FD_CLOEXEC flag after closing the original. The combined 21-test
+host run passes, followed by three passing final descriptor/trace checks;
+commands and results are in the report. Native priority, LeakSanitizer, H1
+and hardware evidence remain lead validations.

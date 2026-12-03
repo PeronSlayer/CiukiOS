@@ -18,6 +18,47 @@ spec.loader.exec_module(replay)
 
 
 class AnimationTraceTests(unittest.TestCase):
+    def test_pixel_worker_deadline(self):
+        (ROOT / 'build/host').mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=ROOT / 'build/host', prefix='animation-pixels-') as name:
+            binary = Path(name) / 'pixels'
+            subprocess.run(['clang', '-std=c17', '-D_POSIX_C_SOURCE=200809L', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                            '-pthread', '-fsanitize=address,undefined', '-fno-sanitize-recover=undefined',
+                            '-include', str(ROOT / 'tests/host/desktop/replay_base.h'),
+                            '-I', str(ROOT / 'src/kernel/include'),
+                            str(ROOT / 'tests/host/desktop/animation_trace_pixels_test.c'), '-o', str(binary)], check=True)
+            result = subprocess.run([str(binary), name], capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            data = replay.read_trace(Path(name) / 'AnimationTrace-0.awl')
+            self.assertEqual(data['pixel_rows'], 2048)
+            self.assertEqual(data['pixel_samples'][0]['fields'][4:], [2048, 2048])
+            for sequence in (1, 2):
+                path = Path(name) / f'AnimationTrace-{sequence}.awl'
+                self.assertLessEqual(path.stat().st_size, replay.CAP)
+                self.assertTrue(replay.read_trace(path, allow_incomplete=True)['incomplete'])
+                with self.assertRaisesRegex(replay.TraceError, 'overflowed'):
+                    replay.read_trace(path)
+            print(result.stdout, end='')
+
+    def test_receive_attribution(self):
+        # Compile the unchanged production function, including its endpoint
+        # ordering, with deterministic transport and recorder callbacks.
+        source = (ROOT / 'apps/desktop/client.c').read_text()
+        function = source[source.index('void desk_receive_turn('):source.index('\nint desk_receive_skip(')]
+        (ROOT / 'build/host').mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=ROOT / 'build/host', prefix='animation-receive-') as name:
+            folder = Path(name)
+            (folder / 'receive.inc').write_text(function)
+            binary = folder / 'receive'
+            subprocess.run(['clang', '-std=c17', '-D_POSIX_C_SOURCE=200809L', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                            '-fsanitize=address,undefined', '-fno-sanitize-recover=undefined',
+                            '-include', str(ROOT / 'tests/host/desktop/replay_base.h'), '-I', str(folder),
+                            '-I', str(ROOT / 'src/kernel/include'),
+                            str(ROOT / 'tests/host/desktop/animation_receive_test.c'), '-o', str(binary)], check=True)
+            result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            print(result.stdout, end='')
+
     def test_call_attribution(self):
         (ROOT / 'build/host').mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=ROOT / 'build/host', prefix='animation-call-') as name:
@@ -120,6 +161,7 @@ class AnimationTraceTests(unittest.TestCase):
                 result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=120,
                                         env={**os.environ, 'DESKACCEL_ONLY': 'trace-residency', 'ANIMHW2_TRACE_DIR': name})
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                print(result.stderr, end='')
                 cold = replay.read_trace(Path(name) / '0/AnimationTrace-0.awl')
                 warm = replay.read_trace(Path(name) / '1/AnimationTrace-0.awl')
                 # Open/image/load from idle warming have origin=1; the

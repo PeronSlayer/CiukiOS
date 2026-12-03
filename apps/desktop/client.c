@@ -4204,8 +4204,9 @@ void desk_receive_turn(struct desktop *d, int i,
         int r=receive(c->channel,&m,DONTWAIT);
         int saved_errno=errno;
         if (r==1) desk_receive(d,i,&m);
-        DESK_TRACE(d,DT_CALL,0x20000u,before,client_clock(d),r,i,r==1 && m.length>=2 ? m.data[1] : 0);
-        uint64_t end=(d->animation.active || d->animation.hold.active) ? client_clock(d) : 0;
+        uint64_t end=(d->animation.active || d->animation.hold.active || d->workload_trace) ? client_clock(d) : 0;
+        /* The shared endpoint precedes every recorder hook. */
+        DESK_TRACE(d,DT_CALL,0x20000u,before,end,r,i,r==1 && m.length>=2 ? m.data[1] : 0);
         if (r!=1) errno=saved_errno;
         if ((d->animation.active || d->animation.hold.active) && end>=before && end-before>d->animation.stats.receive_max_ns) {
             d->animation.stats.receive_max_ns=end-before;

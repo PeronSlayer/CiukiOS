@@ -219,32 +219,36 @@ static void completion_slices(void)
  * when unrelated repaint consumes every estimated completion budget. */
 static void completion_starvation(void)
 {
-    setup(); settle();
-    int i=launched_slot(10); create(i,11,400,300);
-    memset(&d.frame_stats,0,sizeof(d.frame_stats)); d.time_ns=sliced_clock;
-    damage(i); damage(i);
-    d.now_ns=d.animation.stats.click_ns+DESK_ANIM_NS+2*DESK_ANIM_EXTEND_NS+1;
-    desk_animation_tick(&d);
-    d.now_ns+=DESK_ANIM_EXTEND_NS+1; desk_animation_tick(&d);
-    assert(!d.animation.active && d.animation.hold.active && d.animation.hold.todo.count);
-    assert(!d.workload_trace);
-    unsigned committed=0; uint64_t maximum=0;
-    for (unsigned k=0;k<600;k++) {
-        memset(&d.frame_stats,0,sizeof(d.frame_stats));
-        /* A measured 300 ns/pixel composition rate makes this unrelated
-         * bottom strip alone exceed the refresh's staging allowance. */
-        if (d.animation.hold.active) {
-            d.animation.hold.stage_ns=3000000; d.animation.hold.rate_px=10000;
+    for (unsigned repeat=0;repeat<2;repeat++) {
+        setup(); settle();
+        int i=launched_slot(10); create(i,11,400,300);
+        memset(&d.frame_stats,0,sizeof(d.frame_stats)); d.time_ns=sliced_clock;
+        damage(i); damage(i);
+        d.now_ns=d.animation.stats.click_ns+DESK_ANIM_NS+2*DESK_ANIM_EXTEND_NS+1;
+        desk_animation_tick(&d);
+        d.now_ns+=DESK_ANIM_EXTEND_NS+1; desk_animation_tick(&d);
+        assert(!d.animation.active && d.animation.hold.active && d.animation.hold.todo.count);
+        assert(!d.workload_trace);
+        unsigned committed=0; uint64_t maximum=0;
+        for (unsigned k=0;k<600;k++) {
+            memset(&d.frame_stats,0,sizeof(d.frame_stats));
+            /* A measured 300 ns/pixel composition rate makes this unrelated
+             * bottom strip alone exceed the refresh's staging allowance. */
+            if (d.animation.hold.active) {
+                d.animation.hold.stage_ns=3000000; d.animation.hold.rate_px=10000;
+            }
+            if (repeat && d.animation.hold.active) damage(i); /* keep repainting already released rows too */
+            desk_damage_add(&d.damage,(struct desk_box){0,450,(int)W,100},W,H);
+            d.now_ns+=DESK_FRAME_NS; d.next_frame_ns=d.now_ns; assert(frame());
+            uint64_t cost=sliced_clock()-d.now_ns; if (cost>maximum) maximum=cost;
+            assert(cost<DESK_FRAME_NS && !d.frame_stats.dropped);
+            if (!d.animation.hold.active && !committed) committed=k+1;
         }
-        desk_damage_add(&d.damage,(struct desk_box){0,450,(int)W,100},W,H);
-        d.now_ns+=DESK_FRAME_NS; d.next_frame_ns=d.now_ns; assert(frame());
-        uint64_t cost=sliced_clock()-d.now_ns; if (cost>maximum) maximum=cost;
-        if (!d.animation.hold.active && !committed) committed=k+1;
+        assert(committed && committed<=17 && !d.animation.hold.active);
+        assert(box_complete((struct desk_box){0,0,(int)W,(int)H}));
+        d.time_ns=NULL; cleanup();
+        printf("PASS fx-animhw2 completion starvation: 600 redraws, repaint=%u commit=%u max_us=%llu, exact final scene, trace off\n",repeat,committed,(unsigned long long)(maximum/1000u));
     }
-    assert(committed && committed<=17 && !d.animation.hold.active);
-    assert(box_complete((struct desk_box){0,0,(int)W,(int)H}));
-    d.time_ns=NULL; cleanup();
-    printf("PASS fx-animhw2 completion starvation: 600 redraws, commit=%u max_us=%llu, exact final scene, trace off\n",committed,(unsigned long long)(maximum/1000u));
 }
 static void closing_completion_slices(void)
 {

@@ -9,15 +9,41 @@
 #include <fcntl.h>
 #include <pthread.h>
 #include <time.h>
+#include <sys/mman.h>
+#include "worker_role.h"
 extern void desk_anim3d_trace(struct desktop *) __attribute__((weak));
+#define TRACE_PIXEL_JOBS 64u
+#define TRACE_SNAPSHOT_CAP (DESK_TRACE_CAP*2u)
+/* Host adapters override descriptor retention, just as desk_ops supplies
+ * their map/unmap/close operations. Retention must not survive exec. */
+__attribute__((weak)) int desk_trace_surface_dup(int fd) { return fcntl(fd,F_DUPFD_CLOEXEC,0); }
+#define TRACE_PIXEL_REF 0x80000004u /* in-memory only, expanded by the worker */
+#define TRACE_SLICE_NS 1000000ull
+struct trace_pixel_job {
+    const uint32_t *pixels;
+    uint32_t width, height, stride;
+    int slot;
+    size_t mapping_bytes, offset, bytes, snapshot_offset, snapshot_bytes;
+    unsigned complete;
+    int fd;
+    void *(*map)(int, int);
+    int (*unmap)(void *, size_t);
+    int (*close_fd)(int);
+    uint64_t queued_ns, begin_ns, end_ns;
+};
+static void *trace_write(void *);
 struct desk_workload_trace {
-    uint8_t *data;
+    uint8_t *data, *pixel_data, *snapshots;
+    size_t pixel_used;
+    unsigned jobs, worker, pixel_error;
+    struct trace_pixel_job job[TRACE_PIXEL_JOBS];
+    uint64_t snapshot_window_ns, snapshot_spent_ns;
     size_t used;
     unsigned remaining, sequence, motions, overflow, sealed;
     /* Only the writer touches the immutable sealed payload. done publishes
      * its final access; the frame thread can then reclaim/reset it. */
     unsigned writing, done, cancelled, incomplete, write_remaining;
-    int error;
+    int error, priority_error;
     uint64_t check, phase;
     uint64_t overhead_ns, sprite_px;
     uint32_t row[8192]; /* one stable row from a concurrently painting client */
@@ -61,42 +87,132 @@ void desk_trace_bytes(struct desktop *d, unsigned type, const void *data, size_t
     uint64_t end=trace_clock(d);
     if (end>=start) d->workload_trace->overhead_ns+=end-start;
 }
-/* RLE per row: (count,pixel) pairs, lossless ARGB, no addresses on disk.
- * A row is atomic. The strict cap includes incompressible photographs. */
-static void trace_pixels(struct desktop *d, int slot, const uint32_t *pixels,
-                         uint32_t width, uint32_t height, uint32_t stride)
+/* The input thread retains a descriptor; the worker pins its own mapping,
+ * never borrowing a client's mapping across its destruction. Heap-only compositor images use a bounded raw snapshot;
+ * all counting/encoding runs on the worker. A missed snapshot deadline is
+ * explicit incomplete evidence, never a best-effort replay. */
+static void trace_pixels_queue(struct desktop *d, int slot, const uint32_t *pixels,
+    uint32_t width, uint32_t height, uint32_t stride, size_t mapping_bytes, int fd)
 {
     struct desk_workload_trace *t=d->workload_trace;
-    if (!t || t->sealed || !pixels || !width || !height || stride<width*4ull) return;
-    if (width>sizeof(t->row)/sizeof(t->row[0])) { t->overflow=1; return; }
+    if (!t || t->sealed || t->overflow || !pixels || !width || !height || stride<width*4ull) return;
+    if (width>8192 || height>8192 || t->jobs==TRACE_PIXEL_JOBS) { t->overflow=1; return; }
     uint64_t start=trace_clock(d);
-    for (uint32_t y=0;y<height && !t->overflow;y++) {
-        /* Count and encode the SAME pixels. The producer may change its
-         * shared surface between these passes; counting live memory then
-         * encoding it again could write more runs than were reserved. */
-        memcpy(t->row,(const uint8_t *)pixels+(size_t)y*stride,(size_t)width*4u);
-        const uint32_t *row=t->row;
-        unsigned runs=0;
-        for (uint32_t x=0;x<width;) { uint32_t p=row[x++]; while (x<width && row[x]==p) x++; runs++; }
-        uint8_t *out=trace_record(d,DT_PIXELS,32u+(size_t)runs*8u);
-        if (!out) break;
-        trace_u64(out,(uint64_t)(int64_t)slot); trace_u64(out+8,y);
-        trace_u64(out+16,width); trace_u64(out+24,height); out+=32;
-        for (uint32_t x=0;x<width;) {
-            uint32_t first=x,p=row[x++]; while (x<width && row[x]==p) x++;
-            trace_u32(out,x-first); trace_u32(out+4,p); out+=8;
+    struct trace_pixel_job job={.pixels=pixels,.width=width,.height=height,.stride=stride,.slot=slot,.queued_ns=start};
+    if (mapping_bytes) {
+        job.mapping_bytes=mapping_bytes; job.unmap=d->ops.unmap;
+        job.fd=fd; job.map=d->ops.map; job.close_fd=d->ops.close;
+    } else {
+        size_t bytes=(size_t)width*height*4u;
+        size_t at=0;
+        for (unsigned pass=0;pass<=t->jobs;pass++) {
+            size_t next=at;
+            for (unsigned i=0;i<t->jobs;i++) {
+                const struct trace_pixel_job *old=&t->job[i];
+                if (!__atomic_load_n(&old->complete,__ATOMIC_ACQUIRE) && old->snapshot_bytes &&
+                    at<old->snapshot_offset+old->snapshot_bytes && old->snapshot_offset<at+bytes)
+                    next=old->snapshot_offset+old->snapshot_bytes;
+            }
+            if (next==at) break;
+            at=next;
         }
+        if (at>TRACE_SNAPSHOT_CAP || bytes>TRACE_SNAPSHOT_CAP-at) { t->overflow=3; return; }
+        job.snapshot_offset=at; job.snapshot_bytes=bytes;
+        if (start-t->snapshot_window_ns>=DESK_FRAME_NS) {
+            t->snapshot_window_ns=start; t->snapshot_spent_ns=0;
+        }
+        uint64_t allowance=TRACE_SLICE_NS/2u;
+        uint64_t left=allowance>t->snapshot_spent_ns ? allowance-t->snapshot_spent_ns : 0;
+        uint64_t until=start+left;
+        uint32_t *copy=(uint32_t *)(t->snapshots+at);
+        for (uint32_t y=0;y<height;y++) {
+            if (!left || trace_clock(d)>=until) { t->overflow=4; break; }
+            memcpy(copy+(size_t)y*width,(const uint8_t *)pixels+(size_t)y*stride,(size_t)width*4u);
+        }
+        uint64_t end=trace_clock(d), spent=end>=start ? end-start : 0;
+        t->snapshot_spent_ns+=spent; t->overhead_ns+=spent;
+        if (t->overflow) return;
+        job.pixels=copy; job.stride=width*4u;
     }
-    uint64_t end=trace_clock(d); if (end>=start) t->overhead_ns+=end-start;
+    uint8_t *ref=trace_record(d,TRACE_PIXEL_REF,8);
+    if (!ref) { if (job.close_fd) job.close_fd(fd); return; }
+    unsigned index=t->jobs; trace_u64(ref,index); t->job[index]=job;
+    __atomic_store_n(&t->jobs,index+1u,__ATOMIC_RELEASE);
 }
+static void trace_pixels(struct desktop *d, int slot, const uint32_t *pixels,
+    uint32_t width, uint32_t height, uint32_t stride)
+{ trace_pixels_queue(d,slot,pixels,width,height,stride,0,-1); }
 void desk_trace_surface(struct desktop *d, int i)
 {
-    if (!d->workload_trace || d->workload_trace->sealed || i<0 || i>=DESK_CLIENTS) return;
-    struct desk_client *c=&d->clients[i];
-    trace_pixels(d,i,c->pixels,c->info.width,c->info.height,c->info.stride);
+    struct desk_workload_trace *t=d->workload_trace;
+    if (!t || t->sealed || t->overflow || i<0 || i>=DESK_CLIENTS) return;
+    const struct desk_client *c=&d->clients[i];
+    if (!c->pixels || !c->info.width || !c->info.height) return;
+    if (!c->internal && c->surface>=0 && c->info.allocation_bytes && d->ops.map && d->ops.unmap && d->ops.close) {
+        if (t->jobs==TRACE_PIXEL_JOBS || c->info.width>8192 || c->info.height>8192 ||
+            c->info.stride<c->info.width*4ull ||
+            (uint64_t)(c->info.height-1u)*c->info.stride+c->info.width*4ull>c->info.allocation_bytes) { t->overflow=1; return; }
+        int fd=desk_trace_surface_dup(c->surface);
+        if (fd<0) { t->overflow=1; return; }
+        trace_pixels_queue(d,i,c->pixels,c->info.width,c->info.height,c->info.stride,c->info.allocation_bytes,fd);
+    } else trace_pixels(d,i,c->pixels,c->info.width,c->info.height,c->info.stride);
 }
 void desk_trace_image(struct desktop *d, int slot, const uint32_t *p, uint32_t w, uint32_t h, uint32_t stride)
 { trace_pixels(d,slot,p,w,h,stride); }
+static uint64_t trace_worker_clock(void)
+{
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC,&ts)) return 0;
+    return (uint64_t)ts.tv_sec*1000000000ull+(uint64_t)ts.tv_nsec;
+}
+/* A cooperative deadline on the worker prevents a highly compressible
+ * surface from consuming an unlimited timeslice. Storage and work caps
+ * are independent. Cancellation is checked between every stable row. */
+static void trace_encode(struct desk_workload_trace *t, struct trace_pixel_job *j)
+{
+    j->begin_ns=trace_worker_clock(); uint64_t deadline=j->begin_ns+TRACE_SLICE_NS;
+    if (j->map) {
+        void *mapping=t->pixel_error || __atomic_load_n(&t->cancelled,__ATOMIC_ACQUIRE) ? MAP_FAILED : j->map(j->fd,PROT_READ);
+        (void)j->close_fd(j->fd);
+        if (mapping==MAP_FAILED || !mapping) { t->pixel_error=1; j->pixels=NULL; }
+        else j->pixels=mapping;
+    }
+    j->offset=t->pixel_used;
+    uint8_t *sample=NULL;
+    if (DESK_TRACE_CAP-t->pixel_used<64u) t->pixel_error=1;
+    if (!t->pixel_error) {
+        sample=t->pixel_data+t->pixel_used; t->pixel_used+=64u;
+        trace_u32(sample,DT_PIXEL_SAMPLE); trace_u32(sample+4,48); trace_u64(sample+8,j->queued_ns);
+        trace_u64(sample+16,(uint64_t)(int64_t)j->slot); trace_u64(sample+24,j->queued_ns);
+        trace_u64(sample+32,j->begin_ns); trace_u64(sample+48,j->width); trace_u64(sample+56,j->height);
+    }
+    for (uint32_t y=0;y<j->height && !t->pixel_error;y++) {
+        if (__atomic_load_n(&t->cancelled,__ATOMIC_ACQUIRE)) break;
+        uint64_t now=trace_worker_clock();
+        if (now>=deadline) {
+            struct timespec pause={0,1000000}; nanosleep(&pause,NULL);
+            deadline=trace_worker_clock()+TRACE_SLICE_NS;
+        }
+        memcpy(t->row,(const uint8_t *)j->pixels+(size_t)y*j->stride,(size_t)j->width*4u);
+        unsigned runs=0;
+        for (uint32_t x=0;x<j->width;) { uint32_t p=t->row[x++]; while (x<j->width && t->row[x]==p) x++; runs++; }
+        size_t bytes=48u+(size_t)runs*8u;
+        if (bytes>DESK_TRACE_CAP-t->pixel_used) { t->pixel_error=1; break; }
+        uint8_t *out=t->pixel_data+t->pixel_used; t->pixel_used+=bytes;
+        trace_u32(out,DT_PIXELS); trace_u32(out+4,(uint32_t)bytes-16u); trace_u64(out+8,j->queued_ns); out+=16;
+        trace_u64(out,(uint64_t)(int64_t)j->slot); trace_u64(out+8,y);
+        trace_u64(out+16,j->width); trace_u64(out+24,j->height); out+=32;
+        for (uint32_t x=0;x<j->width;) {
+            uint32_t first=x,p=t->row[x++]; while (x<j->width && t->row[x]==p) x++;
+            trace_u32(out,x-first); trace_u32(out+4,p); out+=8;
+        }
+    }
+    j->bytes=t->pixel_used-j->offset; j->end_ns=trace_worker_clock();
+    if (sample) trace_u64(sample+40,j->end_ns);
+    if (j->unmap && j->pixels) { j->unmap((void *)j->pixels,j->mapping_bytes); j->unmap=NULL; }
+    __atomic_store_n(&j->complete,1,__ATOMIC_RELEASE);
+}
+
 void desk_trace_windows(struct desktop *d, int pixels)
 {
     if (!d->workload_trace || d->workload_trace->sealed) return;
@@ -125,13 +241,27 @@ void desk_trace_windows(struct desktop *d, int pixels)
 static void trace_reset(struct desktop *d)
 {
     struct desk_workload_trace *t=d->workload_trace;
-    t->writing=t->done=t->cancelled=0; t->error=0;
+    t->writing=t->done=t->cancelled=t->worker=0; t->error=t->priority_error=0;
+    t->jobs=t->pixel_error=0; t->pixel_used=0;
+    t->snapshot_window_ns=trace_clock(d); t->snapshot_spent_ns=0;
     t->used=16; t->overflow=t->sealed=t->motions=0; t->overhead_ns=0; t->sprite_px=0;
     memcpy(t->data,"AWL1",4); trace_u32(t->data+4,1); trace_u32(t->data+8,DESK_TRACE_CAP); trace_u32(t->data+12,t->sequence);
     DESK_TRACE(d,DT_STATE,d->width,d->height,d->lfb_bytes_per_pixel,d->next_frame_ns,d->now_ns,
         d->accel_generation,d->vram_epoch,d->accel_caps,d->focus,d->mouse_x,d->mouse_y);
     if (t->check) DESK_TRACE(d,DT_CHECK,t->check,t->phase);
     desk_trace_windows(d,1);
+    pthread_attr_t attr;
+    int error=pthread_attr_init(&attr);
+    if (!error) {
+        error=pthread_attr_setdetachstate(&attr,PTHREAD_CREATE_DETACHED);
+        if (!error) { pthread_t worker; error=pthread_create(&worker,&attr,trace_write,t); }
+        pthread_attr_destroy(&attr);
+    }
+    if (error) {
+        for (unsigned i=0;i<t->jobs;i++) if (t->job[i].close_fd)
+            t->job[i].close_fd(t->job[i].fd);
+        t->error=error; t->overflow=1; t->done=1;
+    } else t->worker=1;
 }
 int desk_trace_arm(struct desktop *d, unsigned n)
 {
@@ -139,7 +269,10 @@ int desk_trace_arm(struct desktop *d, unsigned n)
     if (!n) {
         if (d->workload_trace) {
             d->workload_trace->remaining=0;
-            if (d->workload_trace->writing) __atomic_store_n(&d->workload_trace->cancelled,1,__ATOMIC_RELEASE);
+            if (d->workload_trace->worker) {
+                __atomic_store_n(&d->workload_trace->cancelled,1,__ATOMIC_RELEASE);
+                __atomic_store_n(&d->workload_trace->sealed,1,__ATOMIC_RELEASE);
+            }
             if (d->workload_trace->motions) desk_trace_idle(d);
             else desk_trace_dispose(d);
         }
@@ -150,10 +283,12 @@ int desk_trace_arm(struct desktop *d, unsigned n)
     if (!path[0] || path[0]!='/') return -ENOENT;
     struct desk_workload_trace *t=calloc(1,sizeof(*t));
     if (!t) return -ENOMEM;
-    t->data=malloc(DESK_TRACE_CAP);
-    if (!t->data) { free(t); return -ENOMEM; }
+    t->data=malloc(DESK_TRACE_CAP); t->pixel_data=malloc(DESK_TRACE_CAP); t->snapshots=malloc(TRACE_SNAPSHOT_CAP);
+    if (!t->data || !t->pixel_data || !t->snapshots) {
+        free(t->data); free(t->pixel_data); free(t->snapshots); free(t); return -ENOMEM;
+    }
     if (snprintf(t->directory,sizeof(t->directory),"%s",path)>=(int)sizeof(t->directory)) {
-        free(t->data); free(t); return -ENAMETOOLONG;
+        free(t->data); free(t->pixel_data); free(t->snapshots); free(t); return -ENAMETOOLONG;
     }
     t->remaining=n; d->workload_trace=t; trace_reset(d); return 0;
 }
@@ -163,12 +298,13 @@ void desk_trace_dispose(struct desktop *d)
 {
     struct desk_workload_trace *t=d->workload_trace;
     if (!t) return;
-    if (t->writing && !__atomic_load_n(&t->done,__ATOMIC_ACQUIRE)) {
+    if (t->worker && !__atomic_load_n(&t->done,__ATOMIC_ACQUIRE)) {
         t->remaining=0;
         __atomic_store_n(&t->cancelled,1,__ATOMIC_RELEASE);
+        __atomic_store_n(&t->sealed,1,__ATOMIC_RELEASE);
         return; /* Never join or free a blocked writer's buffer. */
     }
-    free(t->data); free(t); d->workload_trace=NULL;
+    free(t->data); free(t->pixel_data); free(t->snapshots); free(t); d->workload_trace=NULL;
 }
 void desk_trace_begin(struct desktop *d, int kind, int client, struct desk_box from, struct desk_box to)
 {
@@ -217,45 +353,100 @@ void desk_trace_frame(struct desktop *d, int end, uint64_t measured_ns)
             d->animation.stats.frame_cpu_ns,d->cpu_ns ? d->cpu_ns() : 0,measured_ns);
     }
 }
+static uint32_t trace_get32(const uint8_t *p)
+{ return (uint32_t)p[0]|(uint32_t)p[1]<<8|(uint32_t)p[2]<<16|(uint32_t)p[3]<<24; }
+static int trace_write_bytes(struct desk_workload_trace *t, int fd, const uint8_t *p, size_t bytes)
+{
+    unsigned interruptions=0;
+    while (bytes && !__atomic_load_n(&t->cancelled,__ATOMIC_ACQUIRE)) {
+        size_t chunk=bytes>65536u ? 65536u : bytes;
+        ssize_t n=write(fd,p,chunk);
+        if (n<0 && errno==EINTR && ++interruptions<1024u) {
+            struct timespec retry={0,1000000}; nanosleep(&retry,NULL); continue;
+        }
+        if (n<=0) return n<0 ? errno : EIO;
+        interruptions=0; p+=n; bytes-=(size_t)n;
+    }
+    return bytes ? ECANCELED : 0;
+}
 static void *trace_write(void *arg)
 {
     struct desk_workload_trace *t=arg;
+    desk_worker_role("animation-capture");
+#ifdef __i386__
+    /* Use the existing native Win98 priority steps, never nice() (which
+     * would lower the entire desktop process). Fail incomplete if the
+     * background policy cannot be established. */
+    t->priority_error=pthread_setschedprio(pthread_self(),CIUKI_THREAD_PRIORITY_LOWEST);
+    if (t->priority_error) t->pixel_error=1;
+#endif
+    unsigned processed=0;
+    for (;;) {
+        unsigned count=__atomic_load_n(&t->jobs,__ATOMIC_ACQUIRE);
+        while (processed<count) trace_encode(t,&t->job[processed++]);
+        if (__atomic_load_n(&t->cancelled,__ATOMIC_ACQUIRE)) {
+            /* Release all pins, including jobs queued just before cancel. */
+            count=__atomic_load_n(&t->jobs,__ATOMIC_ACQUIRE);
+            while (processed<count) trace_encode(t,&t->job[processed++]);
+            t->error=ECANCELED; __atomic_store_n(&t->done,1,__ATOMIC_RELEASE); return NULL;
+        }
+        if (__atomic_load_n(&t->sealed,__ATOMIC_ACQUIRE)) {
+            /* Acquire sealed before the last job-count read. */
+            count=__atomic_load_n(&t->jobs,__ATOMIC_ACQUIRE);
+            if (processed==count) break;
+            continue;
+        }
+        struct timespec pause={0,1000000}; nanosleep(&pause,NULL);
+    }
+    /* Expand private pixel references in stream order. The worker's encoded
+     * rows never race the frame thread's small event append buffer. */
+    size_t bytes=16;
+    for (size_t off=16;off<t->used;) {
+        const uint8_t *p=t->data+off; size_t n=16u+trace_get32(p+4);
+        if (trace_get32(p)==TRACE_PIXEL_REF) bytes+=t->job[trace_get32(p+16)].bytes;
+        else bytes+=n;
+        off+=n;
+    }
+    t->incomplete|=t->pixel_error || bytes>DESK_TRACE_CAP;
+    /* END is the final fixed-size record. Even a pixel/output cap failure
+     * produces a parseable incomplete stream, never a replayable prefix. */
+    trace_u64(t->data+t->used-24,t->incomplete);
     char path[320];
     snprintf(path,sizeof(path),"%s/AnimationTrace-%u.awl",t->directory,t->sequence%DESK_TRACE_ROTATIONS);
     int error=0;
-    int fd=-1;
-    if (!__atomic_load_n(&t->cancelled,__ATOMIC_ACQUIRE)) fd=open(path,O_WRONLY|O_CREAT|O_TRUNC,0600);
+    int fd=open(path,O_WRONLY|O_CREAT|O_TRUNC,0600);
     if (fd<0) error=errno ? errno : ECANCELED;
     else {
-        size_t off=0;
-        unsigned interruptions=0;
-        while (off<t->used && !__atomic_load_n(&t->cancelled,__ATOMIC_ACQUIRE)) {
-            size_t bytes=t->used-off;
-            if (bytes>65536u) bytes=65536u;
-            ssize_t n=write(fd,t->data+off,bytes);
-            /* Cancellation is observable between calls, including a storm
-             * of EINTR. Also cap consecutive interruptions without input. */
-            if (n<0 && errno==EINTR && ++interruptions<1024u) {
-                struct timespec retry={0,1000000}; nanosleep(&retry,NULL);
-                continue;
+        size_t written=16;
+        error=trace_write_bytes(t,fd,t->data,16);
+        for (size_t off=16;off<t->used && !error;) {
+            const uint8_t *p=t->data+off; size_t record=16u+trace_get32(p+4), n=record;
+            if (trace_get32(p)==TRACE_PIXEL_REF) {
+                const struct trace_pixel_job *j=&t->job[trace_get32(p+16)];
+                p=t->pixel_data+j->offset; n=j->bytes;
             }
-            if (n<=0) { error=n<0 ? errno : EIO; break; }
-            interruptions=0; off+=(size_t)n;
+            if (trace_get32(t->data+off)!=TRACE_PIXEL_REF || bytes<=DESK_TRACE_CAP) {
+                error=trace_write_bytes(t,fd,p,n); written+=n;
+            }
+            off+=record;
         }
         if (close(fd) && !error) error=errno;
         if (__atomic_load_n(&t->cancelled,__ATOMIC_ACQUIRE)) error=ECANCELED;
         if (error) (void)unlink(path);
+        bytes=written;
     }
-    fprintf(stderr,"[desktop] animation-trace file=%s bytes=%u incomplete=%u error=%d remaining=%u overhead_us=%llu\n",
-        path,(unsigned)t->used,t->incomplete,error,t->write_remaining,(unsigned long long)(t->overhead_ns/1000u));
+    fprintf(stderr,"[desktop] animation-trace file=%s bytes=%u incomplete=%u error=%d remaining=%u overhead_us=%llu priority_error=%d\n",
+        path,(unsigned)bytes,t->incomplete,error,t->write_remaining,(unsigned long long)(t->overhead_ns/1000u),t->priority_error);
     t->error=error;
     __atomic_store_n(&t->done,1,__ATOMIC_RELEASE); /* last access to t */
     return NULL;
 }
+
 void desk_trace_idle(struct desktop *d)
 {
     struct desk_workload_trace *t=d->workload_trace;
     if (!t) return;
+    if (__atomic_load_n(&t->done,__ATOMIC_ACQUIRE) && t->error) { desk_trace_dispose(d); return; }
     if (t->writing) {
         if (!__atomic_load_n(&t->done,__ATOMIC_ACQUIRE)) return;
         if (t->error || !t->remaining) { desk_trace_dispose(d); return; }
@@ -267,15 +458,6 @@ void desk_trace_idle(struct desktop *d)
     unsigned incomplete=t->overflow; t->overflow=0;
     DESK_TRACE(d,DT_END,incomplete,t->motions,t->overhead_ns);
     t->incomplete=incomplete; t->write_remaining=t->remaining;
-    t->sealed=1; t->writing=1;
-    int saved=errno;
-    pthread_attr_t attr;
-    int error=pthread_attr_init(&attr);
-    if (!error) {
-        error=pthread_attr_setdetachstate(&attr,PTHREAD_CREATE_DETACHED);
-        if (!error) { pthread_t worker; error=pthread_create(&worker,&attr,trace_write,t); }
-        pthread_attr_destroy(&attr);
-    }
-    if (error) { t->error=error; __atomic_store_n(&t->done,1,__ATOMIC_RELEASE); }
-    errno=saved;
+    t->writing=1;
+    __atomic_store_n(&t->sealed,1,__ATOMIC_RELEASE);
 }

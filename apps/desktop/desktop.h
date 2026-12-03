@@ -936,6 +936,8 @@ struct desktop {
     int (*v3_fault_close)(uint32_t);
     int (*v3_hard_error)(uint32_t id, uint32_t response); /* fx-peimage round 2: W32_REPORT_ANSWER */
     uint32_t width, height, *pixels;
+    uint32_t completion_row; /* fair service of coalesced outside repaint */
+    int completion_slicing; /* drain retained completion repaint within frame budgets */
     /* Trusted/system scenes use the ordinary compositor and presenter with
      * their own toolkit content, without starting a shell or client server. */
     void (*system_paint)(struct desktop *, struct desk_box);
@@ -1185,7 +1187,7 @@ struct desktop {
              * frame_stage_ns: this frame's; other_ns: the frames' other
              * work, smoothed. */
             uint64_t stage_ns, rate_px, frame_stage_ns, other_ns;
-            unsigned finish_slices; /* bounded deferrals after playback ends */
+            int finishing, finish_y; /* top rows incrementally published after playback */
             uint64_t stage_deadline_ns; /* finite staging stops between row bands */
             uint64_t outside_px; /* outside work paired with the measured other_ns */
         } hold;

@@ -6,7 +6,7 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <signal.h>
-struct fake_fd { int live, mapped; struct ciuki_surface_info info; uint32_t *pixels; };
+struct fake_fd { int live, mapped, retained; struct ciuki_surface_info info; uint32_t *pixels; };
 static struct fake_fd fds[FAKE_FDS];
 unsigned fake_closed, fake_unmapped, fake_sent, fake_presents;
 int fake_block, fake_fail_map, fake_fail_present;
@@ -19,7 +19,7 @@ struct ciuki_rect fake_rects[64];
 int fake_present_surfaces[64];
 void fake_reset(void)
 {
-    for (int i=0; i<FAKE_FDS; i++) { assert(!fds[i].live && !fds[i].mapped); free(fds[i].pixels); }
+    for (int i=0; i<FAKE_FDS; i++) { assert(!fds[i].live && !fds[i].mapped && !fds[i].retained); free(fds[i].pixels); }
     memset(fds,0,sizeof(fds));
     fake_closed=fake_unmapped=fake_sent=fake_presents=0;
     fake_block=fake_fail_map=fake_fail_present=0;
@@ -28,7 +28,7 @@ void fake_reset(void)
 void fake_channel(int fd) { assert(!fds[fd].live); fds[fd].live=1; }
 void fake_surface(int fd, uint32_t w, uint32_t h, uint32_t colour)
 {
-    assert(!fds[fd].live && !fds[fd].mapped);
+    assert(!fds[fd].live && !fds[fd].mapped && !fds[fd].retained);
     free(fds[fd].pixels);
     fake_channel(fd);
     fds[fd].info=(struct ciuki_surface_info){24,w,h,w*4,1,(w*h*4+4095)&~4095u};
@@ -37,10 +37,10 @@ void fake_surface(int fd, uint32_t w, uint32_t h, uint32_t colour)
     for (unsigned i=0; i<w*h; i++) fds[fd].pixels[i]=colour;
 }
 /* fx-15b: a descriptor neither open nor mapped, which a long scenario may reuse. */
-int fake_fd_free(int fd) { return fd>=0 && fd<FAKE_FDS && !fds[fd].live && !fds[fd].mapped; }
+int fake_fd_free(int fd) { return fd>=0 && fd<FAKE_FDS && !fds[fd].live && !fds[fd].mapped && !fds[fd].retained; }
 unsigned fake_live(void)
 {
-    unsigned n=0; for (int i=0; i<FAKE_FDS; i++) n+=(unsigned)fds[i].live+(unsigned)fds[i].mapped;
+    unsigned n=0; for (int i=0; i<FAKE_FDS; i++) n+=(unsigned)fds[i].live+(unsigned)fds[i].mapped+(unsigned)fds[i].retained;
     return n;
 }
 static int fake_send(int fd, const struct ciuki_message *m, uint32_t flags)
@@ -73,22 +73,35 @@ static int info(int fd, struct ciuki_surface_info *s)
     if (fd<0 || fd>=FAKE_FDS || !fds[fd].pixels || !fds[fd].live) { errno=EBADF; return -1; }
     *s=fds[fd].info; return 0;
 }
+int desk_trace_surface_dup(int fd)
+{
+    assert(fd>=0 && fd<FAKE_FDS && fds[fd].live);
+    __atomic_add_fetch(&fds[fd].retained,1,__ATOMIC_RELAXED);
+    return FAKE_FDS+fd;
+}
 static void *map(int fd, int prot)
 {
+    int retained=fd>=FAKE_FDS;
+    if (retained) fd-=FAKE_FDS;
     assert(prot==PROT_READ);
     if (fake_fail_map) { errno=ENOMEM; return MAP_FAILED; }
-    assert(fds[fd].live && fds[fd].pixels); fds[fd].mapped++; return fds[fd].pixels;
+    assert((fds[fd].live || retained) && fds[fd].pixels); __atomic_add_fetch(&fds[fd].mapped,1,__ATOMIC_RELAXED); return fds[fd].pixels;
 }
 static int unmap(void *p, size_t n)
 {
     for (int fd=0; fd<FAKE_FDS; fd++) if (fds[fd].pixels==p) {
-        assert(fds[fd].mapped==1 && n==fds[fd].info.allocation_bytes);
-        fds[fd].mapped--; fake_unmapped++; return 0;
+        assert(n==fds[fd].info.allocation_bytes);
+        assert(__atomic_fetch_sub(&fds[fd].mapped,1,__ATOMIC_RELAXED)>0);
+        __atomic_add_fetch(&fake_unmapped,1,__ATOMIC_RELAXED); return 0;
     }
     assert(0); return -1;
 }
 static int close_fd(int fd)
 {
+    if (fd>=FAKE_FDS) {
+        fd-=FAKE_FDS; assert(fd<FAKE_FDS);
+        assert(__atomic_fetch_sub(&fds[fd].retained,1,__ATOMIC_RELAXED)>0); return 0;
+    }
     assert(fd>=0 && fd<FAKE_FDS && fds[fd].live); fds[fd].live=0; fake_closed++; return 0;
 }
 static int present(int display, int surface, const struct ciuki_rect *r)
