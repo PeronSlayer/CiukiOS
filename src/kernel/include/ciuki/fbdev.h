@@ -141,8 +141,10 @@ CKM_EXPORT int fbdev_change_take_aperture(uint32_t start, uint32_t bytes, const 
  * mappings and restore firmware registers; it runs without the presenter
  * and is not retained. Success permits firmware restore, never CPU drawing.
  * False proof quarantines and retains the closed transaction. */
+/* The proof has registry_idle_proof_fn's type, spelled out: fbdev.h is also
+ * included where <ciuki/registry.h> resolves to the SDK's user registry API. */
 CKM_EXPORT int fbdev_aperture_quiesce(const struct fbdev_aperture_lease *lease,
-                                    registry_idle_proof_fn proof);
+                                    bool (*proof)(int handle, gen_t generation));
 /* After quiesce AND a confirmed firmware restore, narrow ownership to the
  * contained frame, map/activate and publish. Only success consumes the lease
  * and permits change_end. Failed mapping/activation retains quarantine. */
