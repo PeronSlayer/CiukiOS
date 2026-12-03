@@ -410,7 +410,14 @@ struct ciuki_com_mouse {
 };
 enum ciuki_com_chip { CIUKI_COM_UNKNOWN, CIUKI_COM_8250, CIUKI_COM_16450,
     CIUKI_COM_16550, CIUKI_COM_16550A, CIUKI_COM_16650, CIUKI_COM_16750 };
-enum ciuki_com_origin { CIUKI_COM_BDA = 1, CIUKI_COM_PNP, CIUKI_COM_PCI };
+enum ciuki_com_origin { CIUKI_COM_BDA = 1, CIUKI_COM_PNP, CIUKI_COM_PCI,
+    CIUKI_COM_PCCARD
+```
+
+fx-cardbus round 2: a 16-bit PC Card UART (serial_cs)
+
+```c
+};
 enum ciuki_com_parity { CIUKI_COM_PARITY_NONE, CIUKI_COM_PARITY_ODD,
     CIUKI_COM_PARITY_EVEN, CIUKI_COM_PARITY_MARK, CIUKI_COM_PARITY_SPACE };
 #define CIUKI_COM_DTR 1u
@@ -1597,6 +1604,15 @@ number was free on `main` (ends at 101) and on every local branch
 
 ```c
 CIUKI_SYS_DRIVER_CONTROL = 106,
+```
+
+fx-cardbus (docs/design/pccard-cardbus.md 8): PC Card (PCMCIA)
+status and Stop. ebx = struct ciuki_pccard_control *, ecx = its size.
+The call number was free on `main` and on this line (both end at 106)
+when fx-cardbus round 1 was written.
+
+```c
+CIUKI_SYS_PCCARD = 107,
 };
 ```
 
@@ -2322,7 +2338,13 @@ extended functions 8000_0005h/8000_0006h (AMD pub. 20734)
 #define CIUKI_DEVICE_SOUND 6u
 #define CIUKI_DEVICE_NETWORK 7u
 #define CIUKI_DEVICE_PORT 8u
-#define CIUKI_DEVICE_CLASSES 9u
+#define CIUKI_DEVICE_PCMCIA 9u
+```
+
+fx-cardbus: Windows 98's "PCMCIA socket" class (CardBus/PC Card controllers)
+
+```c
+#define CIUKI_DEVICE_CLASSES 10u
 #define CIUKI_DEVICE_READY 0u
 #define CIUKI_DEVICE_ABSENT 1u
 #define CIUKI_DEVICE_QUARANTINED 2u
@@ -2331,6 +2353,12 @@ extended functions 8000_0005h/8000_0006h (AMD pub. 20734)
 #define CIUKI_BUS_PCI 1u
 #define CIUKI_BUS_LOADER 2u
 #define CIUKI_BUS_USB 3u
+#define CIUKI_BUS_PCMCIA 4u
+```
+
+fx-cardbus: a 16-bit PC Card function; bus = socket, function = CIS function
+
+```c
 #define CIUKI_RESOURCE_IO 0u
 #define CIUKI_RESOURCE_IRQ 1u
 #define CIUKI_RESOURCE_DMA 2u
@@ -2659,6 +2687,275 @@ char reason[48];
 out: the KM10.8 reason
 
 ```c
+};
+```
+
+fx-cardbus (docs/design/pccard-cardbus.md 8): call 107. QUERY fills
+`info` (any caller); STOP asks the socket's card to stop as Windows 98's
+PC Card "Stop" does (Linux pccardctl eject: the drivers are told to stop,
+the socket is powered off and the card may then be removed); the caller
+must be an administrator or the interactive user (EACCES otherwise).
+STOP returns once the card is stopped (0), -ENODEV for an empty socket,
+-EALREADY for a stopped one, -ETIMEDOUT after CIUKI_PCCARD_STOP_MS.
+
+```c
+#define CIUKI_PCCARD_VERSION 1u
+#define CIUKI_PCCARD_QUERY 0u
+#define CIUKI_PCCARD_STOP 1u
+#define CIUKI_PCCARD_STOP_MS 5000u
+#define CIUKI_PCCARD_SOCKETS 4u
+#define CIUKI_PCCARD_FUNCTIONS 4u
+```
+
+socket flags
+
+```c
+#define CIUKI_PCCARD_PRESENT 0x0001u
+```
+
+a card is in the socket
+
+```c
+#define CIUKI_PCCARD_CARDBUS 0x0002u
+```
+
+it is a 32-bit CardBus card
+
+```c
+#define CIUKI_PCCARD_POWERED 0x0004u
+```
+
+the socket supplies Vcc
+
+```c
+#define CIUKI_PCCARD_STOPPED 0x0008u
+```
+
+stopped by the user; remove the card
+
+```c
+#define CIUKI_PCCARD_SUSPENDED 0x0010u
+#define CIUKI_PCCARD_POLLED 0x0020u
+```
+
+no PCI interrupt: status polled once a second
+
+```c
+#define CIUKI_PCCARD_SURPRISE 0x0040u
+```
+
+the last card left without Stop
+
+```c
+#define CIUKI_PCCARD_UNSUPPORTED 0x0080u
+```
+
+the card could not be set up (voltage, resources)
+
+function flags
+
+```c
+#define CIUKI_PCCARD_FN_CONFIGURED 0x0001u
+```
+
+its driver enabled the function
+
+```c
+#define CIUKI_PCCARD_FN_BOUND 0x0002u
+```
+
+a driver claimed it
+
+```c
+#define CIUKI_PCCARD_FN_CARDBUS 0x0004u
+```
+
+a PCI function behind the bridge
+
+```c
+#define CIUKI_PCCARD_FN_RESOURCE_FAILED 0x0008u
+```
+
+discovered; resource assignment refused
+
+info flags (round 2)
+
+```c
+#define CIUKI_PCCARD_INFO_MEMORY_MANUAL 0x0001u
+```
+
+Global Settings: Automatic selection off (pccard.cfg memory=)
+
+```c
+struct ciuki_pccard_function {
+    uint32_t number;
+```
+
+16-bit: the CIS function; CardBus: devfn (behind a bridge on the card: bus << 8 | devfn)
+
+```c
+uint32_t flags;
+```
+
+CIUKI_PCCARD_FN_*
+
+```c
+uint32_t manf_id;
+```
+
+16-bit: CISTPL_MANFID manufacturer; CardBus: PCI vendor
+
+```c
+uint32_t card_id;
+```
+
+16-bit: CISTPL_MANFID card; CardBus: PCI device
+
+```c
+uint32_t func_id;
+```
+
+16-bit: CISTPL_FUNCID; CardBus: PCI class code (24 bits)
+
+```c
+uint32_t irq;
+    uint32_t io_start[2];
+    uint32_t io_end[2];
+```
+
+inclusive; 0 with io_start 0: none
+
+```c
+uint32_t mem_start[4];
+    uint32_t mem_end[4];
+    char product[64];
+```
+
+CISTPL_VERS_1 strings joined by a space
+
+```c
+char driver[32];
+};
+struct ciuki_pccard_socket {
+    uint32_t number;
+```
+
+Linux socket number (pcmcia_socket%u)
+
+```c
+uint32_t flags;
+```
+
+CIUKI_PCCARD_*
+
+```c
+uint32_t bus;
+```
+
+the controller's PCI address
+
+```c
+uint32_t devfn;
+    uint32_t vendor;
+    uint32_t device;
+    uint32_t sub_vendor;
+    uint32_t sub_device;
+    uint32_t irq;
+```
+
+the controller's PCI line, 0: polled
+
+```c
+uint32_t vcc;
+```
+
+tenths of a volt
+
+```c
+uint32_t vpp;
+    uint32_t card_bus;
+```
+
+the CardBus bus number
+
+```c
+uint32_t function_count;
+    uint32_t insertions;
+```
+
+cards set up since boot
+
+```c
+uint32_t surprises;
+```
+
+round 2: cards removed without Stop since boot (the tray's warning)
+
+```c
+char controller[32];
+```
+
+Linux's bridge family: "TI12XX", "Ricoh", ...
+
+```c
+struct ciuki_pccard_function functions[4];
+};
+struct ciuki_pccard_info {
+    uint32_t version;
+    uint32_t size;
+    uint32_t generation;
+```
+
+changes with every insertion, removal and Stop
+
+```c
+uint32_t socket_count;
+    uint32_t flags;
+```
+
+CIUKI_PCCARD_INFO_*
+
+```c
+struct ciuki_pccard_socket sockets[4];
+```
+
+round 2: Windows 98's Global Settings "Card services shared memory":
+with CIUKI_PCCARD_INFO_MEMORY_MANUAL the window pccard.cfg names (in
+effect since boot), otherwise the window the sockets read the CIS
+through (rsrc_nonstatic's choice), 0 and 0 before any card was read.
+
+```c
+uint32_t memory_start;
+    uint32_t memory_end;
+```
+
+inclusive
+
+```c
+};
+struct ciuki_pccard_control {
+    uint32_t version;
+    uint32_t size;
+    uint32_t operation;
+```
+
+CIUKI_PCCARD_QUERY or CIUKI_PCCARD_STOP
+
+```c
+uint32_t socket;
+```
+
+STOP: the socket number
+
+```c
+int32_t result;
+```
+
+out: 0 or -errno
+
+```c
+uint32_t reserved;
+    struct ciuki_pccard_info info;
 };
 ```
 
@@ -7824,6 +8121,12 @@ fx-agpport: C:\SYSTEM\SETTINGS\display3d.cfg, agp=0|1, present_overlap=0|1; fx-q
 ```
 
 fx-hangdiag2: C:\SYSTEM\SETTINGS\watchdog.cfg, tco=0|1, nmi=0|1, lapic=0|1
+
+```c
+#define CIUKI_SYSTEM_SETTING_PCCARD 13u
+```
+
+fx-cardbus round 2: C:\SYSTEM\SETTINGS\pccard.cfg, memory=auto|0xSTART-0xEND (Global Settings)
 
 ```c
 #define CIUKI_SYSTEM_SETTING_MAX 24575u
@@ -14392,6 +14695,16 @@ too late).
 
 ```c
 int ciuki_driver_control(struct ciuki_driver_control *control);
+```
+
+fx-cardbus (docs/design/pccard-cardbus.md 8). Call 107: the PC Card
+sockets and cards (operation CIUKI_PCCARD_QUERY), or Windows 98's Stop of
+a socket's card (CIUKI_PCCARD_STOP: the interactive session or SYSTEM;
+`result` says how it ended). Set version=CIUKI_PCCARD_VERSION and
+size=sizeof(*control). Returns 0 (info filled), or -1 with errno.
+
+```c
+int ciuki_pccard(struct ciuki_pccard_control *control);
 #endif
 ```
 

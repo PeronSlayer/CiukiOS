@@ -170,6 +170,19 @@ class KernelLatencyTests(unittest.TestCase):
             ('audio/backend.c', 'backend_dma_init'): ['pic_unmask(5)'],
             ('vm/biosvm.c', 'biosvm_init_for'): ['pic_unmask(1)', 'pic_unmask(12)'],
             ('probes/registry_probe.c', 'shared_fixture'): ['pic_mask((unsigned)irq)'],
+            # fx-cardbus round 2: Linux's ISA autoprobe (kernel/irq/autoprobe.c) on
+            # lines nobody owns, once per CardBus bridge at boot: started, masked by
+            # their first interrupt, stopped; never on a request path.
+            ('arch/irq_autoprobe.c', 'irq_probe_start'): ['pic_unmask(irq)'],
+            ('arch/irq_autoprobe.c', 'irq_probe_fired'): ['pic_mask(irq)'],
+            ('arch/irq_autoprobe.c', 'irq_probe_stop'): ['pic_mask(irq)'],
+            # fx-cardbus round 2: a 16-bit PC Card's ISA line: opened with its
+            # first handler (Linux __setup_irq -> irq_startup), masked with its last
+            # (free_irq -> irq_shutdown); and the COM driver's PC Card UART line.
+            ('drivers/pcmcia/kernel_platform.c', 'isa_attach'): ['pic_unmask(m->irq)'],
+            ('drivers/pcmcia/kernel_platform.c', 'isa_detach'): ['pic_mask(m->irq)'],
+            ('drivers/com.c', 'pccard_line_attach'): ['pic_unmask(irq)'],
+            ('drivers/com.c', 'pccard_line_detach'): ['pic_mask(irq)'],
         }
         actual = {}
         call = re.compile(r'\bpic_(?:mask|unmask)\s*\(')

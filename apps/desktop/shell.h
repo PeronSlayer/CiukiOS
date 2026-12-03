@@ -54,7 +54,13 @@ void desk_shell_program_remove(struct desktop *, uint32_t);
 
 /* G30 Resource Meter: shown while a resmeter client has a window; levels as apps/systools rm_state (0 ok, 1 low, 2 critical). */
 struct sh_resources { int visible; unsigned system, user, gdi, level; };
-enum sh_tray_icon { SH_TRAY_VOLUME, SH_TRAY_NETWORK, SH_TRAY_NOTIFICATION, SH_TRAY_MEDIA, SH_TRAY_POWER, SH_TRAY_LANGUAGE, SH_TRAY_RESOURCES, SH_TRAY_ACCESS /* G25 */ };
+/* fx-cardbus: what the shell keeps of call 107's record. card: a card is in
+ * the socket and was not stopped (the tray icon, a Stop item); configured:
+ * a driver enabled one of its functions (Windows 98's insertion beep). */
+#define SH_PCCARD_PERIOD_NS 1000000000ull
+struct sh_pccard_socket { uint32_t number, surprises; uint8_t card, configured; char product[64]; };
+struct sh_pccard { uint32_t valid, generation, count; struct sh_pccard_socket socket[CIUKI_PCCARD_SOCKETS]; };
+enum sh_tray_icon { SH_TRAY_VOLUME, SH_TRAY_NETWORK, SH_TRAY_NOTIFICATION, SH_TRAY_MEDIA, SH_TRAY_POWER, SH_TRAY_LANGUAGE, SH_TRAY_RESOURCES, SH_TRAY_ACCESS /* G25 */, SH_TRAY_PCCARD /* fx-cardbus */ };
 enum sh_notify_action { SH_NOTIFY_DETAILS, SH_NOTIFY_MEDIA, SH_NOTIFY_NETWORK, SH_NOTIFY_VOLUME, SH_NOTIFY_LOWRES,
                        /* fx-notify system sources with their own actions */
                        SH_NOTIFY_UPDATE, SH_NOTIFY_DEVICE, SH_NOTIFY_POWER, SH_NOTIFY_PRINT, SH_NOTIFY_SCANDISK };
@@ -110,7 +116,10 @@ enum sh_menu_kind { SH_MENU_NONE, SH_MENU_START, SH_MENU_PROGRAMS, SH_MENU_DEVEL
                     SH_MENU_DRAG, SH_MENU_TASKBAR, SH_MENU_FIND,
                     SH_MENU_POWER /* G11: tray scheme choice */, SH_MENU_POWER_METER /* G11: tray right click */,
                     SH_MENU_TOOLBARS, SH_MENU_START_ITEM, SH_MENU_TOOLBAR_CONTEXT, SH_MENU_TOOLBAR_ALL, SH_MENU_ARRANGE, SH_MENU_CLASSIC_GAMES /* Programs > Games > Classic Games */, SH_MENU_ENTERTAINMENT, SH_MENU_COMMUNICATIONS /* Accessories > Communications (fx-tapi) */, SH_MENU_NOTIFY /* fx-notify: right click on a notification */, SH_MENU_LINK_ITEM, SH_MENU_WIN32_ITEM, SH_MENU_BUILTIN_ITEM, SH_MENU_GAME_ITEM, SH_MENU_START_BUTTON /* fx-w98audit: right click on Start: Open, Explore, Find */, SH_MENU_TRAY_VOLUME /* fx-w98audit: Open Volume Controls, Adjust Audio Properties */,
-                    SH_MENU_START_FCTX /* deskicons: a Start menu folder's context menu */, SH_MENU_START_SENDTO /* deskicons: Send To of a Start menu item */, SH_MENU_FOLDER_BASE=100 };
+                    SH_MENU_START_FCTX /* deskicons: a Start menu folder's context menu */, SH_MENU_START_SENDTO /* deskicons: Send To of a Start menu item */,
+                    SH_MENU_PCCARD /* fx-cardbus: the PC Card icon's Stop menu (left click) */, SH_MENU_PCCARD_PROPERTIES /* its right click */,
+                    SH_MENU_KINDS_END, SH_MENU_FOLDER_BASE=100 };
+_Static_assert(SH_MENU_KINDS_END <= SH_MENU_FOLDER_BASE, "menu kinds stay below the folder menus");
 /* fx-areafix2: a Start menu folder's menu is SH_MENU_FOLDER_BASE + its snapshot
  * folder (0..SH_FOLDERS-1); an installed-shortcut group menu (shell_g18.h) is
  * SH_LINK_MENU_BASE + link * SH_LINK_MENU_DEPTH + depth. The two ranges must
@@ -150,7 +159,8 @@ enum sh_action { SH_ACT_NONE, SH_ACT_SUBMENU, SH_ACT_LAUNCH, SH_ACT_ABOUT, SH_AC
                  SH_ACT_LINK_DELETE /* fx-w98audit: delete an installed shortcut (arg: v3 link index) */,
                  SH_ACT_START_CLIP /* deskicons: Start item Cut (arg 1) or Copy (arg 0) */, SH_ACT_START_SHORTCUT /* deskicons: Create Shortcut on the desktop (Send To > Desktop) */,
                  SH_ACT_START_SORT /* deskicons: Sort by Name of a Start menu folder */,
-                 SH_ACT_COLLECT_LOGS /* fx-testerlogs: System Tools > Collect logs for CiukiOS */, SH_ACT_ACTIONS_END };
+                 SH_ACT_COLLECT_LOGS /* fx-testerlogs: System Tools > Collect logs for CiukiOS */,
+                 SH_ACT_PCCARD_STOP /* fx-cardbus: Stop the card in socket arg */, SH_ACT_ACTIONS_END };
 _Static_assert(SH_ACT_ACTIONS_END <= 256, "sh_item.action is a byte");
 #define SH_ITEM_SEPARATOR 1u
 #define SH_ITEM_DISABLED 2u
@@ -331,6 +341,15 @@ struct desk_shell {
     char media_labels[26][33];
     struct desk_autoplay autoplay;
     int media_open, want_remove;
+    /* fx-cardbus round 2 (docs/design/pccard-cardbus.md 8): the PC Card
+     * sockets as call 107 last reported them (pccard.c polls, shell_pccard.inc
+     * shows the tray icon, its Stop menu, the beeps and the warning), the
+     * per-user options of desktop.cfg (zero: Windows 98's defaults) and the
+     * Stop request served by pccard.c (socket + 1). */
+    struct sh_pccard pccard;
+    int pccard_hidden, pccard_quiet, pccard_no_warning;
+    int want_pccard_stop;
+    uint64_t pccard_click_ns;
     unsigned media_scroll;
     uint32_t remove_generation;
     uint64_t network_poll_ns;
@@ -604,6 +623,12 @@ void desk_shell_power_flyout_parts(const struct desktop *, struct desk_box parts
 struct desk_box desk_shell_osd_box(const struct desktop *);
 /* G11: desktop.cfg was (re)loaded into sh.cfg: parse its power_* lines. */
 void desk_shell_power_config(struct desktop *);
+/* fx-cardbus round 2. config: the per-user pccard_* lines of desktop.cfg
+ * (pccard_prefs.h); update: a call 107 QUERY record (NULL: the call failed);
+ * stopped: the result of the Stop the shell asked for in want_pccard_stop. */
+void desk_shell_pccard_config(struct desktop *);
+void desk_shell_pccard_update(struct desktop *, const struct ciuki_pccard_info *);
+void desk_shell_pccard_stopped(struct desktop *, unsigned socket, int result);
 void desk_shell_power_scheme(struct desktop *, int scheme);   /* tray menu: make active and save */
 /* G30: the Resource Meter tray icon (hidden when !visible); damages only what changed. */
 void desk_shell_resources_update(struct desktop *, const struct sh_resources *);

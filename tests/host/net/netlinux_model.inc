@@ -169,3 +169,5 @@ static void init(void)
     model.eeprom[8]=0x5452;model.eeprom[9]=0x1200;model.eeprom[10]=0x5634;
     T(!nlc_linux_init(&context,&device));T(!nlc_linux_enter(&context));
 }
+/* fx-cardbus round 2: the PC Card port model the netlinux PC Card units link against */
+#include "netlinux_pccard_port.inc"

@@ -156,6 +156,9 @@ int irq_chain_add(unsigned irq, irq_chain_handler_t handler, const char *owner)
 { CHECK(irq == 11 && handler && owner); irq_adds++; return irq_add_fail ? -16 : 0; }
 int irq_chain_remove(unsigned irq, irq_chain_handler_t handler, const char *owner)
 { CHECK(irq == 11 && handler && owner); irq_removes++; return 0; }
+/* fx-cardbus: net_init subscribes to the registry's hot-plug inventory
+ * (registry.c, its own tests in registry_hotplug_test.c). */
+int registry_pci_hotplug_register(registry_pci_hotplug_fn fn) { CHECK(fn); return 0; }
 static struct pci_func functions[2];
 unsigned pci_count(void) { return 2; }
 const struct pci_func *pci_get(unsigned n) { return n < 2 ? &functions[n] : 0; }

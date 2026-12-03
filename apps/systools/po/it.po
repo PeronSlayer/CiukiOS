@@ -1640,6 +1640,10 @@ msgid "Ports"
 msgstr "Porte"
 
 #: apps/systools/sysinfo.c
+msgid "PCMCIA socket"
+msgstr "Socket PCMCIA"
+
+#: apps/systools/sysinfo.c
 msgid "Working properly"
 msgstr "Funziona correttamente"
 

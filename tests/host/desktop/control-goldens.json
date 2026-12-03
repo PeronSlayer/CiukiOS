@@ -9,7 +9,7 @@
   "control-appearance": "966df6d9ac740f75b1485ffc34d6ee6abfc63b7c2e5483db538e73479e44637a",
   "control-autoplay": "f2d02f3b8e323a19b5fc1ec693ccaba31c1e96b613deb31447bfc80a7daead35",
   "control-category-0": "491a85ef2fdd687c6a47ea162dbc4d697da98aa697e287b731f74ca8d4bb34ca",
-  "control-category-1": "d60a0b6a62841809d7e887bd25d64fe5d03f15e9b2c3f45a44edccf477da5a01",
+  "control-category-1": "f2b6ebf2a52c15a0d19c9be4ded499fa43bacb5acfd0ec2f967b7c826314203c",
   "control-category-2": "1bc2ed5093b71a395e152d6e59ceeb25815c50802c8f8fad8cf3ab0a7ca9da67",
   "control-category-3": "8e109ec64259200a55a06fdea831c45d328effd46cd77109b8c975b691fae840",
   "control-category-4": "3b50bdaed6c84c3eb3c7d8a062c5a06e8f2ae5234f55eac58af5e4ecc8e7f5aa",
@@ -51,6 +51,8 @@
   "control-network": "e6d05fa56a27c3cf678e18551194ce2c952b037d6310950fa494498f7e712daf",
   "control-notifications": "9401e1f4658abea863842c9fc27f3d4bc2a6996462b5bd9df11037320a46521f",
   "control-passwords": "3a476b333f866ad01833fc5609d2de0fb11a0cadfc9265cb1899929a86d93456",
+  "control-pccard": "a1a9a0ceb49ab417d645089a457ba7a8bd2508e3afb2388d7bc3a50c581e6597",
+  "control-pccard-stopped": "a87238265ab7c4fb8cf60c46bfb7d0551ffd3fe9e3168d3848b01868d02fad1c",
   "control-performance": "3739d6f0811f5979b96d309df6c3d77c77845d9bbb7f251bc2f6e66b3fc9df8d",
   "control-power": "28825af0d21d4ab461a4566d829ca7e5dc63ccd1a79b2b1076e64fa9e5f2045f",
   "control-printers": "f95e8f63dbfa9ea8dbdc5abd9c7729d34421f0c8cb59a746e92b541e293f1149",
@@ -87,5 +89,5 @@
   "positions-control-mouse-pointers": "5e0924b319b80b46ff0fa41dd1b38224e72c1dd5fddd2a0763049e328ce731a0",
   "positions-control-taskbar": "926f37de36e5015979f0dad5e5a7ff26d1143b0f6ba784cd5fe381ad8a21da52",
   "system-advanced": "ab4df4bb9255c0467d6c3b449c3a05adea7e56847876716960a56287579285c9",
-  "system-hardware": "ee02296d01fee99f6b028ea719c8f471ceb193c1b84df7606a3aaf7a287bfa59"
+  "system-hardware": "00bd58221542f71cd62185521e47c6886f5120cc7a5b50ee72dc435f8f61374f"
 }

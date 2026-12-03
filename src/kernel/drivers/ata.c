@@ -226,6 +226,7 @@ static int pace(struct ata_channel *c)
     return c->ops->delay_us(c->port_ctx, 1);
 }
 
+static void channel_init(struct ata_channel *c, unsigned index, const struct ata_port_ops *ops, void *ctx);
 int ata_channel_setup(struct ata_channel *c, unsigned index, const struct ata_port_ops *ops, void *ctx)
 {
     if (!c || index >= ATA_CHANNELS || !ops || !ops->in8 || !ops->out8 || !ops->in16 ||
@@ -233,6 +234,11 @@ int ata_channel_setup(struct ata_channel *c, unsigned index, const struct ata_po
         return -FS_EINVAL;
     for(unsigned i=0;i<ATA_CHANNELS;i++)
         if(c==&channels[i] && (c->native || c->discovered || c->stopped)) return -FS_EQUARANTINED;
+    channel_init(c, index, ops, ctx);
+    return 0;
+}
+static void channel_init(struct ata_channel *c, unsigned index, const struct ata_port_ops *ops, void *ctx)
+{
     if(!addin_mutex_ready) {kmutex_init(&addin_mutex);addin_mutex_ready=true;}
     memset(c, 0, sizeof(*c));
     c->ops = ops;
@@ -260,7 +266,6 @@ int ata_channel_setup(struct ata_channel *c, unsigned index, const struct ata_po
         c->devices[i].block.sector_size = BLKDEV_SECTOR_SIZE;
         c->devices[i].block.queue = &c->requests;
     }
-    return 0;
 }
 
 void ata_channel_irq(struct ata_channel *c)
@@ -2248,7 +2253,7 @@ bool ata_power_resume_ready(void)
     if (!ata_storage) return true;
     for (unsigned i = 0; i < ATA_CHANNELS; i++) {
         struct ata_channel *c = &channels[i];
-        if (!c->discovered) continue;
+        if (!c->discovered || c->hotplug) continue;   /* fx-cardbus: the PC Card stage's */
         if(c->sata)return false; /* no unqualified suspend context replay */
         if (c->stopped || c->quiescing || !ata_addin_power_ready(c)) return false;
         for (unsigned u = 0; u < ATA_DEVICES; u++) {
@@ -2307,7 +2312,7 @@ int ata_power_resume(void)
     int first = 0;
     for (unsigned i = 0; i < ATA_CHANNELS; i++) {
         struct ata_channel *c = &channels[i];
-        if (!c->sleeping) continue;
+        if (!c->sleeping || c->hotplug) continue;
         ata_lock(c);
         int restore=ata_addin_power_restore(c);
         if(restore && !first)first=restore;
@@ -2333,7 +2338,7 @@ int ata_power_suspend(void)
     int e = 0;
     for (unsigned i = 0; !e && i < ATA_CHANNELS; i++) {
         struct ata_channel *c = &channels[i];
-        if (!c->discovered) continue;
+        if (!c->discovered || c->hotplug) continue;
         for (unsigned u = 0; !e && u < ATA_DEVICES; u++) {
             struct ata_device *d = &c->devices[u];
             if (d->identified && !d->atapi) e = ata_flush(&d->block);
@@ -2828,4 +2833,155 @@ uint64_t ata_command_count(void)
     for (unsigned i = 0; i < ATA_CHANNELS; i++)
         n += channels[i].commands;
     return n;
+}
+
+/* ---------------------------------------------------------------- hot plug */
+/* fx-cardbus round 2 (ata.h; docs/design/pccard-cardbus.md 9): the channel of
+ * a PC Card ATA function. pata_pcmcia (through the PC Card port's libata
+ * facade) found its ports and line; this layer runs the channel as any other
+ * PIO channel. The PC Card port holds the I/O window and the line, so the
+ * channel is not native (no registry claim or PIC line of its own). */
+static struct kmutex hotplug_mutex;
+static bool hotplug_mutex_ready;
+static bool hotplug_slot_free(const struct ata_channel *c)
+{
+    if (c->hotplug) return c->hotplug_free;
+    /* a slot the boot scan left without hardware: no bus binding, claim,
+     * discovery or request worker */
+    return c->ops && c->stopped && !c->native && !c->discovered && !c->pci && !c->sata &&
+        c->addin_claim < 0 && c->dma.claim < 0 && c->claims[0] < 0 && c->claims[1] < 0 && c->claims[2] < 0 &&
+        !c->requests.worker;
+}
+int ata_hotplug_slot(void)
+{
+    if (!ata_storage || !initialized) return -FS_EBUSY;
+    if (!hotplug_mutex_ready) { kmutex_init(&hotplug_mutex); hotplug_mutex_ready = true; }
+    kmutex_lock(&hotplug_mutex);
+    int slot = -FS_EBUSY;
+    for (unsigned i = 0; i < ATA_CHANNELS; i++)
+        if (hotplug_slot_free(&channels[i])) {
+            /* taken: hotplug without hotplug_free until init or a release */
+            channels[i].hotplug = true; channels[i].hotplug_free = false;
+            slot = (int)i; break;
+        }
+    kmutex_unlock(&hotplug_mutex);
+    return slot;
+}
+struct ata_channel *ata_hotplug_channel(unsigned index)
+{ return ata_storage && index < ATA_CHANNELS ? &channels[index] : 0; }
+int ata_hotplug_init(struct ata_channel *c, unsigned index, const struct ata_port_ops *ops, void *ctx,
+                     uint16_t base, uint16_t control, unsigned irq)
+{
+    if (!c || index >= ATA_CHANNELS || !ops || !ops->in8 || !ops->out8 || !ops->in16 || !ops->out16 ||
+        !ops->now_ms || !ops->deadline_ticks || !ops->delay_us || !base || !control || irq >= 16)
+        return -FS_EINVAL;
+    channel_init(c, index, ops, ctx);
+    c->hotplug = true;
+    c->base = base; c->control = control; c->irq = irq;
+    /* no boot-only timing transaction follows: requests may run at once */
+    c->modes_published = true;
+    klog("[ata%u] pccard cmd=0x%x ctl=0x%x irq=%u", index, base, control, irq);
+    return 0;
+}
+int ata_hotplug_discover(struct ata_channel *c)
+{
+    if (!c || !c->hotplug || c->discovered) return -FS_EINVAL;
+    int found = ata_channel_discover(c);
+    klog("[ata%u] pccard identified=%d", c->index, found);
+    return found;
+}
+int ata_hotplug_start(struct ata_channel *c, const bool keep[ATA_DEVICES])
+{
+    if (!c || !c->hotplug || !c->discovered || c->stopped) return -FS_EINVAL;
+    unsigned kept = 0;
+    for (unsigned u = 0; u < ATA_DEVICES; u++) {
+        struct ata_device *d = &c->devices[u];
+        if (!d->identified) continue;
+        if (!keep[u]) {
+            /* pata_pcmcia's ghost slave (ata_dev_disable): never published */
+            d->block.quarantined = true;
+            klog("[ata%u] pccard unit=%u dropped (ghost of the master)", c->index, u);
+            continue;
+        }
+        kept++;
+    }
+    if (!kept) return -FS_ENOENT;
+    int e = blk_queue_start(&c->requests);
+    if (e) {
+        c->stopped = true;
+        for (unsigned u = 0; u < ATA_DEVICES; u++) c->devices[u].block.quarantined = true;
+    }
+    return e;
+}
+void ata_hotplug_remove(struct ata_channel *c, bool surprise)
+{
+    if (!c || !c->hotplug || c->hotplug_free) return;
+    /* Stop: the card is still powered, its write cache is flushed first
+     * (Windows 98 Stop, Linux's ata_port_detach after a clean shutdown) */
+    for (unsigned u = 0; !surprise && u < ATA_DEVICES; u++) {
+        struct ata_device *d = &c->devices[u];
+        if (c->discovered && !c->stopped && d->identified && !d->atapi && !d->block.quarantined)
+            (void)ata_flush(&d->block);
+    }
+    for (unsigned u = 0; u < ATA_DEVICES; u++) {
+        c->devices[u].block.quarantined = true;
+        blk_queue_cancel_device(&c->requests, &c->devices[u].block);
+    }
+    ata_lock(c);
+    c->quiescing = true;
+    ata_unlock(c);
+    /* blkreq.c: the worker ends once its cancelled requests completed */
+    int e = 0;
+    for (unsigned i = 0; i < 2000 && (e = blk_queue_destroy(&c->requests)); i++) task_sleep_ms(1);
+    c->stopped = true;
+    if (e) { klog("[ata%u] pccard removal: queue still busy, slot retained", c->index); return; }
+    c->hotplug_free = true;
+    klog("[ata%u] pccard removed surprise=%u", c->index, surprise);
+}
+int ata_hotplug_suspend(struct ata_channel *c)
+{
+    if (!c || !c->hotplug || c->hotplug_free || !c->discovered || c->stopped) return 0;
+    int e = 0;
+    for (unsigned u = 0; !e && u < ATA_DEVICES; u++) {
+        struct ata_device *d = &c->devices[u];
+        if (d->identified && !d->atapi && !d->block.quarantined) e = ata_flush(&d->block);
+    }
+    if (e) return e;
+    ata_lock(c);
+    c->sleep_owner = g_current; c->sleeping = true;
+    for (unsigned u = 0; u < ATA_DEVICES; u++) {
+        struct ata_device *d = &c->devices[u];
+        if (!d->identified || d->atapi || d->block.quarantined) continue;
+        int s = ata_power_command(d, 0xe0);
+        if (s && s != -FS_EOPNOTSUPP) e = s;
+    }
+    ata_unlock(c);
+    if (e) { ata_lock(c); c->sleeping = false; c->sleep_owner = NULL; ata_unlock(c); }
+    return e;
+}
+int ata_hotplug_resume(struct ata_channel *c)
+{
+    if (!c || !c->hotplug || !c->sleeping) return 0;
+    int first = 0;
+    ata_lock(c);
+    /* The socket was off: the card starts from its power-on defaults. */
+    for (unsigned u = 0; u < ATA_DEVICES; u++) {
+        struct ata_device *d = &c->devices[u];
+        if (!d->identified || d->atapi || d->block.quarantined) continue;
+        int e = ata_power_command(d, 0xe1);
+        if (!e && d->multiple_sectors) e = ata_power_command(d, 0xc6);
+        if (!e && d->power_mgmt) e = ata_power_command(d, 0xe3);
+        if (e == -FS_EOPNOTSUPP) e = 0;
+        if (e && !first) first = e;
+    }
+    c->sleeping = false; c->sleep_owner = NULL;
+    ata_unlock(c);
+    return first;
+}
+bool ata_hotplug_irq(struct ata_channel *c)
+{
+    if (!c || !c->hotplug) return false;
+    bool waiting = c->active && c->request_generation && !c->stopped && !c->quiescing;
+    ata_channel_irq(c);
+    return waiting;
 }

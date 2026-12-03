@@ -18,7 +18,8 @@ static int add(struct si_tree *t, int parent, unsigned kind, const char *label, 
     return (int)t->count++;
 }
 static const char *const class_name[CIUKI_DEVICE_CLASSES] = {
-    N_("System devices"), N_("Display"), N_("Keyboard"), N_("Mouse"), N_("Disk drives"), "CD-ROM", N_("Sound"), N_("Network"), N_("Ports") };
+    N_("System devices"), N_("Display"), N_("Keyboard"), N_("Mouse"), N_("Disk drives"), "CD-ROM", N_("Sound"), N_("Network"), N_("Ports"),
+    N_("PCMCIA socket") };
 static const char *state_text(unsigned s)
 {
     return s == CIUKI_DEVICE_READY ? _("Working properly") : s == CIUKI_DEVICE_ABSENT ? _("Not present") :

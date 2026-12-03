@@ -1434,6 +1434,10 @@ msgstr "Mouse"
 msgid "Game controllers"
 msgstr "Periferiche di gioco"
 
+#: apps/desktop/l10n_shared.inc apps/desktop/shell_pccard.inc
+msgid "PC Card (PCMCIA)"
+msgstr "PC Card (PCMCIA)"
+
 #: apps/desktop/l10n_shared.inc apps/desktop/shell.c
 msgid "Accessibility Options"
 msgstr "Accesso facilitato"
@@ -3216,6 +3220,10 @@ msgid "Notification Settings"
 msgstr "Impostazioni notifiche"
 
 #: apps/desktop/shell.c
+msgid "Adjust PC Card Properties"
+msgstr "Modifica proprietà PC Card"
+
+#: apps/desktop/shell.c
 msgid "Open Power Meter"
 msgstr "Apri Misuratore alimentazione"
 
@@ -4120,6 +4128,43 @@ msgstr "Nessun driver installato per %.200s e altre %u periferiche. Installarne 
 #, c-format
 msgid "No driver is installed for %.200s. Install one from a driver pack in Device Manager."
 msgstr "Nessun driver installato per %.200s. Installarne uno da un pacchetto driver in Gestione periferiche."
+
+#: apps/desktop/shell_pccard.inc
+#, c-format
+msgid "Stop %s"
+msgstr "Arresta %s"
+
+#: apps/desktop/shell_pccard.inc
+msgid "PC Card"
+msgstr "PC Card"
+
+#: apps/desktop/shell_pccard.inc
+msgid "A PC Card was removed before it was stopped. This can lose data or make programs stop responding.\n\nBefore you remove a PC Card, click the PC Card icon on the taskbar, and then click the Stop command for the card."
+msgstr "Una PC Card è stata rimossa prima di essere arrestata. Questo può causare la perdita di dati o il blocco dei programmi.\n\nPrima di rimuovere una PC Card, fare clic sull'icona PC Card sulla barra delle applicazioni e scegliere il comando Arresta della scheda."
+
+#: apps/desktop/shell_pccard.inc
+msgid "You may safely remove this device."
+msgstr "È ora possibile rimuovere la periferica."
+
+#: apps/desktop/shell_pccard.inc
+msgid "There is no card in this socket."
+msgstr "Nel socket non è presente alcuna scheda."
+
+#: apps/desktop/shell_pccard.inc
+msgid "Only the logged-on user or an administrator can stop a PC Card."
+msgstr "Solo l'utente connesso o un amministratore può arrestare una PC Card."
+
+#: apps/desktop/shell_pccard.inc
+msgid "The device cannot be stopped now. Close the programs that use it and try again."
+msgstr "Impossibile arrestare il dispositivo ora. Chiudere i programmi che lo usano e riprovare."
+
+#: apps/desktop/shell_pccard.inc
+msgid "The card did not stop in time. Close the programs that use it and try again."
+msgstr "La scheda non si è arrestata in tempo. Chiudere i programmi che la usano e riprovare."
+
+#: apps/desktop/shell_pccard.inc
+msgid "The card could not be stopped."
+msgstr "Impossibile arrestare la scheda."
 
 #: apps/desktop/shell_power.inc
 #, c-format

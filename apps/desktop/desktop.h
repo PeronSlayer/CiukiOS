@@ -1516,6 +1516,7 @@ struct desktop {
     void (*media_sound)(struct desktop *, int connected);
     struct desk_shell sh;
     uint64_t resources_next_ns;     /* G30: next Resource Meter sample (resources.c) */
+    uint64_t pccard_next_ns;        /* fx-cardbus: next call 107 QUERY (pccard.c); UINT64_MAX: no sockets, never again */
     struct desk_schedsvc *schedsvc; /* G30: scheduled tasks service (schedsvc.c), or NULL */
     struct desk_access acc;
     struct desk_power_sequence power;
@@ -1723,6 +1724,14 @@ static inline int desk_shell_power_shown(const struct desktop *d)
     const struct ciuki_power_status *p=&d->sh.power_status;
     if (p->version != CIUKI_POWER_VERSION || d->sh.power_meter_hidden) return 0;
     return p->battery_count > 0 && p->battery_count <= CIUKI_POWER_BATTERIES;
+}
+/* fx-cardbus round 2: Windows 98 shows the PC Card icon while a card is in
+ * a socket and "Show control on taskbar" is set. Inline for the same reason. */
+static inline int desk_shell_pccard_shown(const struct desktop *d)
+{
+    if (d->sh.pccard_hidden || !d->sh.pccard.valid) return 0;
+    for (unsigned i=0;i<d->sh.pccard.count && i<CIUKI_PCCARD_SOCKETS;i++) if (d->sh.pccard.socket[i].card) return 1;
+    return 0;
 }
 /* Worker publication only; never inspect live shell state from a worker. */
 static inline void desk_wake(struct desktop *d)

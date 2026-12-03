@@ -1869,40 +1869,47 @@ static int ro_handle(struct vfs *v, struct vfs_node *n)
     if (n->drive >= 26 || n->generation != v->generation[n->drive] || v->ro_volumes[n->drive] != n->ro) return -FS_EIO;
     return vfs_ro_check_locked(v, n->drive);
 }
-int vfs_detach_locked(struct vfs *v, unsigned d) {
-    vfs_reserve_locked(v,vfs_drive_mask(d));
-    if (d>=26) return -FS_EINVAL;
-    if (v->transaction_users[d]) return -FS_EBUSY;
+void vfs_detach_prepared_locked(struct vfs *v, unsigned d) {
     if (v->ro_volumes[d]) {
         struct fs_ro_volume *ro = v->ro_volumes[d];
-        for (unsigned i=0; i<VFS_NODES; i++) if (v->nodes[i].refs && v->nodes[i].ro==ro && v->nodes[i].generation==v->generation[d]) return -FS_EBUSY;
-        if (px_ro_busy && px_ro_busy(v,ro)) return -FS_EBUSY;
         if(v->policy[d]) { v->policy[d]->ready=false; v->policy[d]=0; }
         if (px_volume_detached) px_volume_detached(v,d);
         VFS_IO_VOID(v,fs_ro_unmount(ro)); v->ro_volumes[d]=0; v->generation[d]++; namespace_changed();
         ro->changed=0; ro->changed_ctx=0; watch_drive_changed(v,d,ro); /* fx-gap61 w32r4: eject */
         for (unsigned i=0; i<VFS_TABLES; i++) if (v->tables[i]) { memcpy(v->tables[i]->cwd[d],"/",2); v->tables[i]->cwd_cluster[d]=0; }
-        return 0;
+        return;
     }
-    int e=0; struct fat_volume *vol=v->volumes[d];
-    if (!vol) e=-FS_ENOENT;
-    for (unsigned i=0;i<VFS_NODES;i++) if (v->nodes[i].refs && v->nodes[i].volume==vol) e=-FS_EBUSY;
-    if (!e && px_volume_busy && px_volume_busy(v,vol)) e=-FS_EBUSY;
-    if (!e && vfs_identity_busy(v,vol)) e=-FS_EBUSY;
-    if (!e) e=VFS_IO(v,fat_unmount(vol));
-    if (!e) {
-        if(v->policy[d]) { v->policy[d]->ready=false; v->policy[d]=0; }
-        if (px_volume_detached) px_volume_detached(v,d);
-        vfs_identity_expire(v,vol); vol->identity_changed=0; vol->identity_ctx=0;
-        fs_lock_take(&v->identity_lock); watch_volume_changed(v,vol,true); fs_lock_drop(&v->identity_lock);
-        watch_drive_changed(v,d,0); /* fx-gap61 w32r4 */
-        vol->io_window=0; vol->io_window_ctx=0;
-        v->volumes[d]=0; v->generation[d]++; namespace_changed();
-        for (unsigned i=0;i<VFS_TABLES;i++) if (v->tables[i]) {
-            v->tables[i]->cwd[d][0]='/'; v->tables[i]->cwd[d][1]=0; v->tables[i]->cwd_cluster[d]=0;
-        }
+    struct fat_volume *vol=v->volumes[d];
+    VFS_IO_VOID(v,fat_commit_unmount(vol));
+    if(v->policy[d]) { v->policy[d]->ready=false; v->policy[d]=0; }
+    if (px_volume_detached) px_volume_detached(v,d);
+    vfs_identity_expire(v,vol); vol->identity_changed=0; vol->identity_ctx=0;
+    fs_lock_take(&v->identity_lock); watch_volume_changed(v,vol,true); fs_lock_drop(&v->identity_lock);
+    watch_drive_changed(v,d,0); /* fx-gap61 w32r4 */
+    vol->io_window=0; vol->io_window_ctx=0;
+    v->volumes[d]=0; v->generation[d]++; namespace_changed();
+    for (unsigned i=0;i<VFS_TABLES;i++) if (v->tables[i]) {
+        v->tables[i]->cwd[d][0]='/'; v->tables[i]->cwd[d][1]=0; v->tables[i]->cwd_cluster[d]=0;
     }
-    return e;
+}
+int vfs_detach_locked(struct vfs *v, unsigned d) {
+    vfs_reserve_locked(v,vfs_drive_mask(d));
+    if (d>=26) return -FS_EINVAL;
+    if (v->transaction_users[d]) return -FS_EBUSY;
+    if (v->ro_volumes[d]) {
+        struct fs_ro_volume *ro=v->ro_volumes[d];
+        for (unsigned i=0;i<VFS_NODES;i++) if (v->nodes[i].refs && v->nodes[i].ro==ro && v->nodes[i].generation==v->generation[d]) return -FS_EBUSY;
+        if (px_ro_busy && px_ro_busy(v,ro)) return -FS_EBUSY;
+    } else {
+        struct fat_volume *vol=v->volumes[d];
+        if (!vol) return -FS_ENOENT;
+        for (unsigned i=0;i<VFS_NODES;i++) if (v->nodes[i].refs && v->nodes[i].volume==vol) return -FS_EBUSY;
+        if (px_volume_busy && px_volume_busy(v,vol)) return -FS_EBUSY;
+        if (vfs_identity_busy(v,vol)) return -FS_EBUSY;
+        int e=VFS_IO(v,fat_unmount(vol)); if (e) return e;
+    }
+    vfs_detach_prepared_locked(v,d);
+    return 0;
 }
 int vfs_detach(struct vfs *v, unsigned d) {
     vfs_lock(v,0);

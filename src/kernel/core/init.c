@@ -63,6 +63,7 @@ extern int power_platform_start(void) __attribute__((weak));
 #pragma weak net_settings_load
 extern void net_settings_load(struct vfs *);
 #pragma weak net_init
+int pccard_kernel_start(void) __attribute__((weak));
 #pragma weak fbdev_accel_schedule
 /* G14 (docs/design/startup-recovery.md 2.1-2.3): driver classes, the
  * Automatic Skip Driver record and safe mode with disks. */
@@ -353,6 +354,11 @@ void drivers_init(void)
     splash_report(SPLASH_PHASE_AUDIO);
     if (net_settings_load) net_settings_load((storage_get() ? &storage_get()->vfs : 0));
     if (sntp_service_start) sntp_service_start();
+    /* fx-cardbus: the PC Card sockets before the network layer: Linux's
+     * PC Card start (docs/design/pccard-cardbus.md 6); cards present now
+     * are set up by pccardd within about a second and reach the network
+     * layer through the registry's hot-plug notification. */
+    if (pccard_kernel_start && !state.safe) pccard_kernel_start();
     if (net_init && !skipped(BOOTSTAT_NETWORK)) {
         class_begin(BOOTSTAT_NETWORK);
         if(nlc_native_firmware_bind)nlc_native_firmware_bind((storage_get() ? &storage_get()->vfs : 0));

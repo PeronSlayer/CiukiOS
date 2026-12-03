@@ -109,6 +109,7 @@ check cp.fonts kind=program area=2 bound=20000 program=control arg=--panel=fonts
 check cp.autoplay kind=program area=2 bound=20000 program=control arg=--panel=autoplay rows=KB-15
 check cp.programs kind=program area=2 bound=20000 program=control arg=--panel=programs rows=CP-3,W32-5
 check cp.joystick kind=program area=2 bound=20000 program=control arg=--panel=joystick rows=CP-7,IN-7
+check cp.pccard kind=program area=2 bound=20000 program=control arg=--panel=pccard rows=CP-23
 check cp.multimedia kind=program area=2 bound=20000 program=control arg=--panel=multimedia rows=CP-12,MM-4
 check cp.users kind=program area=2 bound=20000 program=control arg=--panel=users rows=CP-21,SS-4
 check cp.passwords kind=program area=2 bound=20000 program=control arg=--panel=passwords rows=CP-14,SS-2
@@ -666,6 +667,7 @@ row CP-19 area=2
 row CP-20 area=2
 row CP-21 area=2
 row CP-22 area=2 gap=missing_feature
+row CP-23 area=2
 row AX-1 area=3
 row AX-2 area=3
 row AX-3 area=3

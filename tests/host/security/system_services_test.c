@@ -830,6 +830,7 @@ static void test_settings(void)
         CHECK(setting(refused[i],CIUKI_SYSTEM_SETTING_TRIAL,"update_confirm=manual\n",22)==-EPERM);
         CHECK(setting(refused[i],CIUKI_SYSTEM_SETTING_DISPLAY3D,"agp=1\n",6)==-EPERM);
         CHECK(setting(refused[i],CIUKI_SYSTEM_SETTING_WATCHDOG,"tco=0\n",6)==-EPERM);
+        CHECK(setting(refused[i],CIUKI_SYSTEM_SETTING_PCCARD,"memory=auto\n",12)==-EPERM);
     }
     /* fx-agpport: the 3D hardware-path switches, administrators only,
      * validated as the boot reader parses them. */
@@ -859,6 +860,17 @@ static void test_settings(void)
     CHECK(!kernel_exists("C:/System/Settings/watchdog.cfg"));
     CHECK(!setting(&admin,CIUKI_SYSTEM_SETTING_WATCHDOG,"tco=0\nnmi=0\nlapic=1\n",20));
     CHECK(!kernel_read("C:/System/Settings/watchdog.cfg",text,sizeof(text),&n) && n==20 && !memcmp(text,"tco=0\nnmi=0\nlapic=1\n",20));
+    /* fx-cardbus round 2: the PC Card Global Settings (the Card Services
+     * shared memory window), administrators only, validated as the boot
+     * reader parses them: 4 KiB boundaries, at least 4 KiB, from 0xc0000. */
+    CHECK(!kernel_exists("C:/System/Settings/pccard.cfg"));
+    CHECK(setting(&admin,CIUKI_SYSTEM_SETTING_PCCARD,"memory=0xd0000-0xd0800\n",23)==-EINVAL);
+    CHECK(setting(&admin,CIUKI_SYSTEM_SETTING_PCCARD,"memory=0x9f000-0x9ffff\n",23)==-EINVAL);
+    CHECK(setting(&admin,CIUKI_SYSTEM_SETTING_PCCARD,"memory=auto\nagp=1\n",18)==-EINVAL);
+    CHECK(!kernel_exists("C:/System/Settings/pccard.cfg"));
+    CHECK(!setting(&admin,CIUKI_SYSTEM_SETTING_PCCARD,"memory=0xd0000-0xd3fff\n",23));
+    CHECK(!kernel_read("C:/System/Settings/pccard.cfg",text,sizeof(text),&n) && n==23 && !memcmp(text,"memory=0xd0000-0xd3fff\n",23));
+    CHECK(!setting(&admin,CIUKI_SYSTEM_SETTING_PCCARD,"memory=auto\n",12));
     test_system_edit();
     CHECK(!kernel_exists("C:/System/DOS/CONFIG.SYS") && !kernel_exists("C:/System/DOS/AUTOEXEC.BAT"));
     CHECK(!kernel_exists("C:/System/DOSBOOT.CFG") && !kernel_exists("C:/System/Settings/" UPDATE_TRIAL_LEAF));
@@ -1202,7 +1214,8 @@ static void h13_native(void)
      * numbers outside every table reach proc_syscall's default (core/syscall.c
      * routes the default case file -> desktop fd -> process). */
     /* fx-hostfix: 106 is DRIVER_CONTROL; probe unassigned selectors. */
-    static const uint32_t unknown_nr[] = {6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 92, 93, 94, 95, 107, 108, 255, 0x7fffffffu, 0xffffffffu};
+    /* fx-cardbus: 107 is CIUKI_SYS_PCCARD since round 1 */
+    static const uint32_t unknown_nr[] = {6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 92, 93, 94, 95, 108, 109, 255, 0x7fffffffu, 0xffffffffu};
     for (unsigned i = 0; i < sizeof(unknown_nr) / sizeof(*unknown_nr); i++)
         H13_REFUSED(&alice, "unknown syscall", h13_proc(&alice, unknown_nr[i], USER, 64, 0), -ENOSYS, -ENOSYS);
     /* fx-census: probes stay unassigned (15 is SERVICE_LISTEN, call 99 op 13

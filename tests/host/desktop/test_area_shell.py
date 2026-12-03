@@ -41,7 +41,9 @@ SAME_IN_ITALIAN = {"Volume: %d%%", "Volume", "ScanDisk", "Desktop", "Input", "Mu
                    "File system:", "&Backup...", "&File", "Backup", "Files - %.*s", "&Password:", "Password",
                    "Copyright", "Script",
                    # fx-itterms (Windows 98 SE Italian media): the Start button and Magnifier keep their English names
-                   "Start", "Magnifier"}
+                   # fx-cardbus: the PC Card applet and its cards keep the term "PC Card" in Italian
+                   # (to be checked against the Italian media in the upd13d integration lane)
+                   "Start", "Magnifier", "PC Card (PCMCIA)", "PC Card"}
 JARGON = re.compile(r"\bworker\b|\bchannel\b|\bbroker\b|\bcall \d+|\berrno\b|\bPID\b|\bsyscall\b|\bmailbox\b|\bw32srv\b",
                     re.I)
 

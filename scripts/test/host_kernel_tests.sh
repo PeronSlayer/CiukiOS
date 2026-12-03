@@ -449,6 +449,18 @@ clang -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-
     -ffunction-sections -fdata-sections -Wl,--gc-sections -I "$root/src/kernel/include" \
     "$root/tests/host/registry_bar_size_test.c" -o "$out/registry_bar_size_test"
 "$out/registry_bar_size_test"
+# fx-cardbus: the registry's hot-plug inventory (CardBus functions come and go
+# with their card) and the Linux v6.12 PC Card port on the simulated laptop
+# (tests/host/pcmcia/run.sh: i386 build, ASan/UBSan, two compile jobs, bounded run).
+clang -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -ffunction-sections -fdata-sections -Wl,--gc-sections -I "$root/src/kernel/include" \
+    "$root/tests/host/registry_hotplug_test.c" -o "$out/registry_hotplug_test"
+ASAN_OPTIONS=detect_leaks=0 "$out/registry_hotplug_test"
+# fx-cardbus round 2: Linux's ISA autoprobe states on the 8259A (arch/irq_autoprobe.c).
+clang -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -I "$root/src/kernel/include" "$root/tests/host/irq_autoprobe_test.c" -o "$out/irq_autoprobe_test"
+"$out/irq_autoprobe_test"
+nice -n 19 bash "$root/tests/host/pcmcia/run.sh"
 
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/kernel_lib_test.c" -o "$out/kernel_lib_test"
@@ -582,7 +594,7 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/pmm_contig_test.c" -o "$out/pmm_contig_test"
 "$out/pmm_contig_test"
 "$out/ata_test"
-for family in piix via sis ali nv amd amd-timing amd-power resources transaction power-device addin-promise addin-highpoint addin-resources addin-raid addin-faults addin-transactions ataerr; do
+for family in piix via sis ali nv amd amd-timing amd-power resources transaction power-device addin-promise addin-highpoint addin-resources addin-raid addin-faults addin-transactions ataerr pccard; do
     "$out/ata_test" "$family"
 done
 # fx-ataerr: the libata EH policy units and the Linux v6.12 donor oracle.
@@ -680,6 +692,10 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/power_sleep_test.c" -o "$out/power_sleep_test"
 "$out/power_sleep_test"
+# fx-cardbus round 2: the standby transaction with the PC Card stage.
+clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+    -I "$root/src/kernel/include" "$root/tests/host/power_pccard_test.c" -o "$out/power_pccard_test"
+"$out/power_pccard_test"
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/sleep_context_test.c" -o "$out/sleep_context_test"
 "$out/sleep_context_test"

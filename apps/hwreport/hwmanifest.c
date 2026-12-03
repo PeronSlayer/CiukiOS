@@ -47,8 +47,8 @@ static void key_str(struct json *j, const char *key, const char *s, size_t cap)
 { put(j, "\"%s\":", key); str(j, s, cap); }
 
 static const char *const state_names[] = {"ready", "absent", "quarantined", "firmware_first"};
-static const char *const class_names[] = {"system", "display", "keyboard", "mouse", "disk", "cdrom", "sound", "network", "port"};
-static const char *const bus_names[] = {"legacy", "pci", "loader", "usb"};
+static const char *const class_names[] = {"system", "display", "keyboard", "mouse", "disk", "cdrom", "sound", "network", "port", "pcmcia"};
+static const char *const bus_names[] = {"legacy", "pci", "loader", "usb", "pcmcia"};
 
 static void build(struct json *j, const struct hr_source *s)
 {
@@ -124,7 +124,7 @@ static void display(struct json *j, const struct hr_source *s)
 }
 static void device(struct json *j, const struct hr_source *s, const struct ciuki_device_record *r)
 {
-    const char *bus = r->bus_type < 4 ? bus_names[r->bus_type] : "unknown";
+    const char *bus = r->bus_type < 5 ? bus_names[r->bus_type] : "unknown";
     put(j, "{\"id\":%u,\"bus\":\"%s\",\"location\":\"%02x:%02x.%u\",\"vendor\":\"%04x\",\"device\":\"%04x\","
         "\"subsystem_vendor\":\"%04x\",\"subsystem_device\":\"%04x\",\"revision\":\"%02x\",\"class\":\"%02x%02x%02x\",", r->id, bus,
         r->bus & 0xffu, r->slot & 0xffu, r->function & 7u, r->vendor & 0xffffu, r->device & 0xffffu, r->sub_vendor & 0xffffu,

@@ -57,6 +57,7 @@ static int settings_load(void *c, char *s, size_t cap, size_t *n)
 { (void)c; const char text[] = "version=1\nwallpaper=none\n"; assert(cap >= sizeof(text)); memcpy(s, text, sizeof(text)); *n = sizeof(text) - 1; return 0; }
 static int devices(void *ctx, struct ciuki_devices_info *out)
 { (void)ctx; queries++; assert(out->version == CIUKI_DEVICES_VERSION && out->size == sizeof(*out)); *out = sample; return fail_query; }
+#include "pccard_fixture.h"   /* fx-cardbus: two sockets, a 3Com Megahertz 3CXEM556 and a CardBus RTL8139 */
 static int firmware_error, firmware_queries;
 static int firmware(void *ctx, struct ciuki_firmware_page *p)
 {
@@ -107,7 +108,7 @@ int main(int argc, char **argv)
     sample.devices[0].resource_count = 9; assert(!cp_snapshot_valid(&sample)); sample.devices[0].resource_count = 1;
     sample.driver_count = 17; assert(!cp_snapshot_valid(&sample)); sample.driver_count = 4;
     memset(sample.cpu_brand, 'X', sizeof(sample.cpu_brand)); assert(!cp_snapshot_valid(&sample)); device_fixture(&sample);
-    sample.devices[0].class_id = 9; assert(!cp_snapshot_valid(&sample)); device_fixture(&sample);
+    sample.devices[0].class_id = CIUKI_DEVICE_CLASSES; assert(!cp_snapshot_valid(&sample)); device_fixture(&sample);   /* fx-cardbus: 9 is PCMCIA socket */
     char out[128];
     const char duplicate[] = "safe=1\tserial=0 serial=1\r\nprobe=f2:app video=1024x768 extra=yes";
     assert(!cp_boot_serial(duplicate, sizeof(duplicate) - 1, 0, out, sizeof(out)));
@@ -136,7 +137,7 @@ int main(int argc, char **argv)
         assert(cp_hwid_lookup_json(only_subsys, 0x8086, 0x1031, hwid, sizeof(hwid)));
         assert(cp_hwid_lookup_json(only_subsys, 0x1014, 0x022d, hwid, sizeof(hwid)));
     }
-    app.host = (struct cp_host){.pack_scan=pack_scan, .pack_preview=pack_preview, .pack_install=pack_install, .pack_remove=pack_remove, .load = settings_load, .devices = devices, .firmware = firmware, .display=display, .engine=engine, .network=network, .mixer=mixer, .power=action, .log_read=log_read, .autoplay_list=autoplay, .hwid_name = hwid_lookup, .usb_hwid_name = usb_hwid_lookup, .boot_load = boot_load, .boot_save = boot_save,
+    app.host = (struct cp_host){.pccard=pccard_fixture, .pack_scan=pack_scan, .pack_preview=pack_preview, .pack_install=pack_install, .pack_remove=pack_remove, .load = settings_load, .devices = devices, .firmware = firmware, .display=display, .engine=engine, .network=network, .mixer=mixer, .power=action, .log_read=log_read, .autoplay_list=autoplay, .hwid_name = hwid_lookup, .usb_hwid_name = usb_hwid_lookup, .boot_load = boot_load, .boot_save = boot_save,
         .portrait = portrait, .screen_w = 1024, .screen_h = 768, .mem_total_k = 512 * 1024, .mem_free_k = 480 * 1024,
         .version = "0.9.0 pre-alpha", .build = "host-preview", .machine = "i686", .processes = 6, .fonts_path = argv[3]};
     du_init(&ui, pixels, CP_WIDTH, CP_HEIGHT); ui.focused_window = 1;
@@ -144,7 +145,7 @@ int main(int argc, char **argv)
     assert(app.page==CP_HOME && kind(DU_TREE)->count==CP_CATEGORIES);
     render(renders,"control-folder");
     unsigned seen[CP_PAGES]={0}, count=0;
-    static const char *const page_files[]={"display","mouse","keyboard","sounds","datetime","system","devices","drivers","network","power","adapter","fonts","autoplay","programs","joystick","multimedia","users","passwords","regional","internet","addhw","access","taskbar","modems","telephony","notifications","themes","effects","desktop-web","printers","performance","default-programs","accwiz"};
+    static const char *const page_files[]={"display","mouse","keyboard","sounds","datetime","system","devices","drivers","network","power","adapter","fonts","autoplay","programs","joystick","multimedia","users","passwords","regional","internet","addhw","access","taskbar","modems","telephony","notifications","themes","effects","desktop-web","printers","performance","default-programs","accwiz","pccard"};
     _Static_assert(sizeof(page_files)/sizeof(*page_files)==CP_PAGES,"every applet has a render filename");
     for (int cat=0;cat<CP_CATEGORIES;cat++) {
         du_focus(&ui,CP_CATEGORY); at_tap(&ui,DU_KEY_HOME);
@@ -179,7 +180,7 @@ int main(int argc, char **argv)
         click("Control Panel");
     }
     cp_open(&app, CP_DEVICES);
-    assert(app.tree_count == 19 && !strcmp(app.tree_items[0].text[0], "Computer"));
+    assert(app.tree_count == 20 && !strcmp(app.tree_items[0].text[0], "Computer"));   /* fx-cardbus: + PCMCIA socket */
     click("Firmware..."); assert(strstr(ui.dialog.text, "PNP0C0A") && strstr(ui.dialog.text, "battery") && strstr(ui.dialog.text, "unknown"));
     render(renders, "firmware-devices");
     for (unsigned i = 0; i < 4; i++) {
@@ -232,15 +233,15 @@ int main(int argc, char **argv)
     assert(strstr(ui.dialog.text, "I/O: 0xC000 - 0xC0FF") && strstr(ui.dialog.text, "IRQ: 11") && strstr(ui.dialog.text, "size unknown"));
     render(renders, "device-properties-resources"); at_tap(&ui, DU_KEY_ESC); assert(!du_dialog_id(&ui));
     int q0 = queries; click("Refresh"); assert(queries == q0 + 1 && kind(DU_TREE)->active == tree_row(6));
-    tree = kind(DU_TREE); du_post(&ui, DU_EV_OPEN, tree->id, 1); assert(app.tree_count == 18); /* collapse System */
+    tree = kind(DU_TREE); du_post(&ui, DU_EV_OPEN, tree->id, 1); assert(app.tree_count == 19); /* collapse System */
     du_post(&ui, DU_EV_OPEN, tree->id, 0); assert(app.tree_count == 1);
-    du_post(&ui, DU_EV_OPEN, tree->id, 0); assert(app.tree_count == 18);
+    du_post(&ui, DU_EV_OPEN, tree->id, 0); assert(app.tree_count == 19);
     app.collapsed = 0;
     for (unsigned k = 0; k < 64; k++) {
         sample.devices[k] = sample.devices[k % 9]; sample.devices[k].id = k + 1;
     }
     sample.count = 64; click("Refresh"); assert(app.tree_count == CP_TREE_MAX);
-    fail_query = 1; click("Refresh"); assert(!app.devices_ok && app.tree_count == 10);
+    fail_query = 1; click("Refresh"); assert(!app.devices_ok && app.tree_count == 11);
     assert(find(DU_LABEL, "Device information is unavailable.")); render(renders, "devices-unavailable");
     fail_query = 0; device_fixture(&sample);
     cp_open(&app, CP_DRIVERS); assert(du_get(&ui, 105)->count == 4 && du_get(&ui, 106)->count == 4);
@@ -256,7 +257,7 @@ int main(int argc, char **argv)
     assert(find(DU_LABEL, "Uptime: 0 days, 02:02:03"));
     monotonic_ns += 5000000000ull; cp_tick(&app);
     assert(find(DU_LABEL, "Uptime: 0 days, 02:02:08"));
-    tab(1); render(renders, "system-hardware"); assert(app.page==CP_DEVICES && kind(DU_TREE) && app.tree_count==19);
+    tab(1); render(renders, "system-hardware"); assert(app.page==CP_DEVICES && kind(DU_TREE) && app.tree_count==20);
     tab(2); render(renders, "system-advanced"); assert(kind(DU_CHECKBOX)->value == 1);
     at_click_widget(&ui, kind(DU_CHECKBOX)->id); assert(app.serial_next == 0);
     /* A different writer updated the boot file while the page was open. */
@@ -290,6 +291,24 @@ int main(int argc, char **argv)
     cp_engine_refresh(&app);
     assert(!strcmp(app.engine_line,"2D acceleration: enabled") && app.retry_available);
     assert(strstr(app.render3d_line,"the previous startup test did not finish"));
+    /* fx-cardbus: PC Card (PCMCIA) Properties lists every function and empty
+     * socket; Stop asks the selected socket's card to stop (call 107). */
+    cp_open(&app, CP_PCCARD);
+    struct du_widget *pc_list = kind(DU_LISTVIEW);
+    assert(pc_list && pc_list->count == 2);   /* one row per socket (card), as Windows 98 */
+    assert(!strcmp(pc_list->items[0].text[0], "Socket 1") && !strcmp(pc_list->items[0].text[1], "3Com Megahertz 3CXEM556") &&
+           !strcmp(pc_list->items[0].text[2], "No driver"));
+    assert(!strcmp(pc_list->items[1].text[0], "Socket 2") && !strcmp(pc_list->items[1].text[1], "CardBus 10ec:8139") &&
+           !strcmp(pc_list->items[1].text[2], "Working"));
+    du_post(&ui, DU_EV_SELECT, pc_list->id, 1);
+    click("Stop");
+    assert(pccard_stops == 1 && pccard_stop_socket == 1);
+    assert(!strcmp(du_get(&ui, 9303)->text, "You may safely remove this device."));
+    pc_list = kind(DU_LISTVIEW);
+    assert(pc_list->count == 2 && !strcmp(pc_list->items[1].text[1], "(Stopped: you may remove the card)") &&
+           !strcmp(pc_list->items[1].text[2], "Stopped"));
+    render(renders, "control-pccard-stopped");
+    click("Control Panel");
     puts("PASS device manager: nine categorized applets, keyboard navigation, bounded class tree, refresh, Properties, drivers/leases, system and preserving BOOT.CFG edits");
     return 0;
 }

@@ -267,6 +267,16 @@ int storage_remove_removable(struct storage *, struct blkdev *, bool surprise);
 int storage_removable_media_changed(struct storage *, struct blkdev *,
                                     bool (*cancel)(void *), void (*pause)(void *), void *);
 int storage_remove_removable_locked(struct storage *, struct blkdev *, bool surprise);
+/* Namespace held: reserve all device volumes and refuse live handles/cwd
+ * before any flush or detach. Reservation lasts through vfs_unlock. */
+int storage_preflight_removable_locked(struct storage *, struct blkdev *);
+/* Multi-device orderly removal: reserve the union first, preflight every
+ * device, prepare every device, then commit every device. Retain the full
+ * reservations through commit; preparation never withdraws a mount and
+ * commit performs no fallible checks or FAT I/O (other filesystem
+ * destructors retain their void cleanup semantics). Kernel-internal API. */
+int storage_prepare_removable_locked(struct storage *, struct blkdev *);
+void storage_commit_removable_locked(struct storage *, struct blkdev *);
 /* fx-usbstick round 3: FastFAT FatVerifyVolume for a removable device whose
  * medium reported a UNIT ATTENTION while its I/O is fenced (the driver
  * refuses READ/WRITE until it decides). probe reads the device directly

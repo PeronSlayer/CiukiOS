@@ -906,7 +906,7 @@ msgstr "Scegliere l'account da modificare:"
 msgid "Your account:"
 msgstr "Account personale:"
 
-#: apps/control/accounts.inc apps/control/hardware.inc apps/control/network.inc
+#: apps/control/accounts.inc apps/control/hardware.inc apps/control/network.inc apps/control/pccard.inc
 msgid "Status"
 msgstr "Stato"
 
@@ -1227,7 +1227,11 @@ msgstr "Prestazioni"
 msgid "Default Programs"
 msgstr "Programmi predefiniti"
 
-#: apps/control/app.c apps/control/game_properties.inc apps/control/hardware.inc apps/control/network_admin.inc apps/control/provider.inc apps/control/regional.inc apps/control/setup_ui.inc
+#: apps/control/app.c
+msgid "PC Card (PCMCIA)"
+msgstr "PC Card (PCMCIA)"
+
+#: apps/control/app.c apps/control/game_properties.inc apps/control/hardware.inc apps/control/network_admin.inc apps/control/pccard.inc apps/control/provider.inc apps/control/regional.inc apps/control/setup_ui.inc
 msgid "Apply"
 msgstr "Applica"
 
@@ -2380,6 +2384,10 @@ msgid "Ports"
 msgstr "Porte (COM e LPT)"
 
 #: apps/control/app.c
+msgid "PCMCIA socket"
+msgstr "Socket PCMCIA"
+
+#: apps/control/app.c
 msgid "Unknown devices"
 msgstr "Periferiche sconosciute"
 
@@ -2580,6 +2588,10 @@ msgstr "Bus: %s   Canale/unità: %u/%u\n"
 msgid "Loader"
 msgstr "Loader"
 
+#: apps/control/app.c apps/control/pccard.inc
+msgid "PC Card"
+msgstr "PC Card"
+
 #: apps/control/app.c
 msgid "Legacy"
 msgstr "Legacy"
@@ -2690,7 +2702,7 @@ msgstr "Aggiorna driver..."
 msgid "Print..."
 msgstr "Stampa..."
 
-#: apps/control/app.c apps/control/certificates.inc apps/control/codecs_ui.inc apps/control/game_properties.inc apps/control/multimedia.inc apps/control/network.inc apps/control/network_admin.inc apps/control/provider.inc apps/control/setup_ui.inc apps/control/users.inc
+#: apps/control/app.c apps/control/certificates.inc apps/control/codecs_ui.inc apps/control/game_properties.inc apps/control/multimedia.inc apps/control/network.inc apps/control/network_admin.inc apps/control/pccard.inc apps/control/provider.inc apps/control/setup_ui.inc apps/control/users.inc
 msgid "Refresh"
 msgstr "Aggiorna"
 
@@ -2960,6 +2972,14 @@ msgstr "Pulsanti e movimento"
 #: apps/control/app.c
 msgid "Pointers"
 msgstr "Puntatori"
+
+#: apps/control/app.c
+msgid "Socket Status"
+msgstr "Stato socket"
+
+#: apps/control/app.c
+msgid "Global Settings"
+msgstr "Impostazioni globali"
 
 #: apps/control/app.c apps/control/codecs_ui.inc
 msgid "Audio"
@@ -6448,7 +6468,7 @@ msgstr "Solo gli amministratori possono modificare le impostazioni delle prestaz
 msgid "Cannot save performance settings (error %d)."
 msgstr "Impossibile salvare le impostazioni delle prestazioni (errore %d)."
 
-#: apps/control/hardware.inc
+#: apps/control/hardware.inc apps/control/pccard.inc
 msgid "Settings saved. Restart the computer for the changes to take effect."
 msgstr "Impostazioni salvate. Riavviare il computer per rendere effettive le modifiche."
 
@@ -8405,7 +8425,7 @@ msgstr "Usare da 1 a 14 caratteri ASCII per questa password di rete."
 msgid "Change Password"
 msgstr "Cambia password"
 
-#: apps/control/network_admin.inc
+#: apps/control/network_admin.inc apps/control/pccard.inc
 msgid "You must be an administrator to change these settings."
 msgstr "Per modificare queste impostazioni è necessario essere amministratori."
 
@@ -8519,6 +8539,136 @@ msgstr "Mostra di nuovo"
 #: apps/control/notifications.inc
 msgid "Right-click a notification to hide those of its application."
 msgstr "Fare clic con il pulsante destro su una notifica per nascondere quelle della sua applicazione."
+
+#: apps/control/pccard.inc
+msgid "The saved setting takes effect when the computer restarts."
+msgstr "L'impostazione salvata avrà effetto al riavvio del computer."
+
+#: apps/control/pccard.inc
+msgid "Card services shared memory"
+msgstr "Memoria condivisa di Card Services"
+
+#: apps/control/pccard.inc
+msgid "&Automatic selection"
+msgstr "Selezione &automatica"
+
+#: apps/control/pccard.inc
+msgid "&Start:"
+msgstr "&Inizio:"
+
+#: apps/control/pccard.inc
+msgid "&End:"
+msgstr "&Fine:"
+
+#: apps/control/pccard.inc
+msgid "&Length:"
+msgstr "&Lunghezza:"
+
+#: apps/control/pccard.inc
+msgid "Addresses are hexadecimal. Change the Start address only if a PC Card is not recognized; the new setting takes effect after a restart."
+msgstr "Gli indirizzi sono esadecimali. Modificare l'indirizzo iniziale solo se una PC Card non viene riconosciuta; la nuova impostazione ha effetto dopo il riavvio."
+
+#: apps/control/pccard.inc
+msgid "&Disable PC card sound effects"
+msgstr "&Disattiva effetti sonori PC Card"
+
+#: apps/control/pccard.inc
+msgid "Enter Start and End as hexadecimal addresses on 4 KB boundaries, at or above 000C0000 (for example 000D0000 and 000DFFFF)."
+msgstr "Immettere Inizio e Fine come indirizzi esadecimali allineati a 4 KB, a partire da 000C0000 (ad esempio 000D0000 e 000DFFFF)."
+
+#: apps/control/pccard.inc
+msgid "The setting could not be saved."
+msgstr "Impossibile salvare l'impostazione."
+
+#: apps/control/pccard.inc
+#, c-format
+msgid "Socket %u"
+msgstr "Socket %u"
+
+#: apps/control/pccard.inc
+msgid "(Stopped: you may remove the card)"
+msgstr "(Arrestata: è possibile rimuovere la scheda)"
+
+#: apps/control/pccard.inc
+msgid "(Empty)"
+msgstr "(Vuoto)"
+
+#: apps/control/pccard.inc
+msgid "Stopped"
+msgstr "Arrestata"
+
+#: apps/control/pccard.inc
+msgctxt "PC Card status"
+msgid "Working"
+msgstr "Funzionante"
+
+#: apps/control/pccard.inc
+msgid "Driver loaded"
+msgstr "Driver caricato"
+
+#: apps/control/pccard.inc
+msgid "No driver"
+msgstr "Nessun driver"
+
+#: apps/control/pccard.inc
+msgid "PC Card status is unavailable."
+msgstr "Lo stato delle PC Card non è disponibile."
+
+#: apps/control/pccard.inc
+msgid "This computer has no PC Card sockets."
+msgstr "Questo computer non ha socket PC Card."
+
+#: apps/control/pccard.inc
+msgid "A PC Card was removed before it was stopped."
+msgstr "Una PC Card è stata rimossa prima di essere arrestata."
+
+#: apps/control/pccard.inc
+msgid "To remove a PC Card, select it in the list and click Stop."
+msgstr "Per rimuovere una PC Card, selezionarla nell'elenco e scegliere Arresta."
+
+#: apps/control/pccard.inc
+msgid "Socket"
+msgstr "Socket"
+
+#: apps/control/pccard.inc
+msgid "Stop"
+msgstr "Arresta"
+
+#: apps/control/pccard.inc
+msgid "Show &control on taskbar"
+msgstr "Mostra &controllo sulla barra delle applicazioni"
+
+#: apps/control/pccard.inc
+msgid "&Display warning if card is removed before it is stopped"
+msgstr "&Visualizza avviso se la scheda viene rimossa prima di essere arrestata"
+
+#: apps/control/pccard.inc
+msgid "Select a PC Card first."
+msgstr "Selezionare prima una PC Card."
+
+#: apps/control/pccard.inc
+msgid "You may safely remove this device."
+msgstr "È ora possibile rimuovere la periferica."
+
+#: apps/control/pccard.inc
+msgid "This card is already stopped. You may remove it."
+msgstr "Questa scheda è già arrestata. È possibile rimuoverla."
+
+#: apps/control/pccard.inc
+msgid "There is no card in this socket."
+msgstr "Nel socket non è presente alcuna scheda."
+
+#: apps/control/pccard.inc
+msgid "Only the logged-on user or an administrator can stop a PC Card."
+msgstr "Solo l'utente connesso o un amministratore può arrestare una PC Card."
+
+#: apps/control/pccard.inc
+msgid "The card did not stop in time. Close the programs that use it and try again."
+msgstr "La scheda non si è arrestata in tempo. Chiudere i programmi che la usano e riprovare."
+
+#: apps/control/pccard.inc
+msgid "The card could not be stopped."
+msgstr "Impossibile arrestare la scheda."
 
 #: apps/control/power.inc
 msgid "Stand by is not available: the kernel does not report it."
@@ -9408,6 +9558,10 @@ msgstr "Layout, ripetizione e cursore."
 #: apps/control/taxonomy.inc
 msgid "Test and calibrate controllers."
 msgstr "Prova e calibra i controller."
+
+#: apps/control/taxonomy.inc
+msgid "Sockets, cards and safe removal."
+msgstr "Socket, schede e rimozione sicura."
 
 #: apps/control/taxonomy.inc
 msgid "Tools for seeing, hearing and input."

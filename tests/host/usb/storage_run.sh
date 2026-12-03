@@ -22,6 +22,9 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -DCIUKI_USB_HOST -DFS_HOST -D_POSIX_
     -Wl,--wrap=storage_removable_media_changed,--wrap=storage_add_removable_bounded \
     -I "$out" -o "$out/$name"
 }
+build_test removal_recovery_test -Wl,--wrap=cache_fault_mark,--wrap=cache_media_lost,--wrap=fs_page_free
+"$out/removal_recovery_test" "$root/build/host/fs/fat12.img" "$root/build/host/fs/fat16.img" "$root/build/host/fs/fat32.img"
+if [[ ${1:-} == --removal-recovery-only ]]; then exit 0; fi
 build_test storage_test
 "$out/storage_test" "$root/build/host/fs/fat12.img" "$root/build/host/fs/fat16.img" "$root/build/host/fs/fat32.img"
 build_test f1_74_test

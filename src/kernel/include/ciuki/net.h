@@ -110,6 +110,15 @@ struct netif {
     int (*power_suspend)(struct netif *);
     int (*power_resume)(struct netif *);
     void (*external_fault)(struct netif *,const char *);
+    /* fx-cardbus round 2: a 16-bit PC Card NIC (netif_attach_pccard). Its
+     * I/O window and interrupt line are the PC Card port's (borrowed, never
+     * claimed here; base is set when the driver's pcmcia_request_io
+     * succeeds); pccard_irq attaches/detaches the interrupt member through
+     * the port. vacant: the card left; the slot stays listed, is skipped by
+     * standby and is reused by the next insertion. */
+    void *pccard;
+    int (*pccard_irq)(struct netif *,bool attach);
+    bool vacant;
 };
 int net_e100_media(struct netif *, unsigned, unsigned);
 int net_e1000_media(struct netif *, unsigned, unsigned);
@@ -131,6 +140,20 @@ int netif_attach(struct netif *, const struct pci_func *, const struct net_io *)
  * donor stop and IRQ revocation, before any lease is released. */
 int netif_attach_isa(struct netif *,const struct netif_driver *,unsigned,unsigned,
                      const struct net_io *,void *,int (*)(void *),int (*)(void *));
+/* fx-cardbus round 2: a 16-bit PC Card NIC (src/kernel/drivers/netlinux/
+ * pccard.c, the PC Card port's client bridge, whose net_io is the port's
+ * port I/O and clock). net_pccard_add takes a free or vacant slot and attaches it as netif_attach_isa does, without port or
+ * IRQ claims: init runs the Linux driver's probe, which configures the card
+ * through the port; net_pccard_remove stops the interface when its card is
+ * stopped or removed (task context, the PC Card thread) and leaves the slot
+ * vacant. Standby: the interface is masked and kept; the card's own
+ * suspend/resume run in the PC Card stage (Linux PM), net_power_resume
+ * unmasks it again. */
+int netif_attach_pccard(struct netif *,const struct netif_driver *,unsigned irq,const struct net_io *,
+                        void *pccard,int (*pccard_irq)(struct netif *,bool));
+int net_pccard_add(const struct netif_driver *,const struct net_io *,unsigned irq,void *pccard,
+                   int (*pccard_irq)(struct netif *,bool),struct netif **out);
+void net_pccard_remove(struct netif *);
 struct netif *netif_publish_sibling(struct netif *,const struct netif_driver *,
                                    const uint8_t[6],void (*)(struct netif *,const char *));
 int netif_transmit(struct netif *, gen_t, const void *, unsigned length);

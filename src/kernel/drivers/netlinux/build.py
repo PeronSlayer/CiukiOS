@@ -161,4 +161,6 @@ def includes(output):
 
 def sources():
     return [HERE / (name + '.c') for name in
-            ('core', 'platform', 'extra', 'mac', 'phy', 'phy_lifecycle', 'firmware', 'firmware_native', 'sis900', 'sis_services', 'forcedeth', 'r8169_firmware', 'r8169_phy_config', 'r8169_main', 'remaining', '8139cp', 'natsemi', 'epic100', 'via_velocity', 'ssb', 'b44', 'marvell', 'skge', 'sky2', 'isa', '3c509', '3c515', 'ne_isa', 'native', 'native_ports')]
+            ('core', 'platform', 'extra', 'mac', 'phy', 'phy_lifecycle', 'firmware', 'firmware_native', 'sis900', 'sis_services', 'forcedeth', 'r8169_firmware', 'r8169_phy_config', 'r8169_main', 'remaining', '8139cp', 'natsemi', 'epic100', 'via_velocity', 'ssb', 'b44', 'marvell', 'skge', 'sky2', 'isa', '3c509', '3c515', 'ne_isa', 'native', 'native_ports',
+             # fx-cardbus round 2: the 16-bit PC Card NICs over the PC Card port's bridge
+             'pccard', 'pcnet_cs', '3c589_cs')]

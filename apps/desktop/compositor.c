@@ -467,6 +467,7 @@ static int tray_width_at(const struct desktop *d, uint64_t second)
 {
     unsigned icons = 3 + (d->sh.cfg.language_indicator && (d->sh.cfg.keyboard_mask&(d->sh.cfg.keyboard_mask-1))) +
         (desk_media_tray_mask(&d->sh.media) != 0) +
+        (desk_shell_pccard_shown(d) != 0) +
         (desk_shell_power_shown(d) != 0) +
         (d->sh.resources.visible != 0) + d->acc.shown_visible;
     for (unsigned i=0;i<SH_PROGRAM_TRAY;i++) icons+=!!d->sh.program_tray[i].window;
@@ -494,15 +495,20 @@ struct desk_box desk_shell_tray_icon_box(const struct desktop *d, enum sh_tray_i
     int has_media = desk_media_tray_mask(&d->sh.media) != 0;
     int has_power = desk_shell_power_shown(d) != 0;
     int has_resources = d->sh.resources.visible != 0;
-    if (icon < SH_TRAY_VOLUME || icon > SH_TRAY_ACCESS ||
+    /* fx-cardbus: the PC Card icon stands beside the removable-media icon,
+     * before the battery gauge (Windows 98 kept both by the clock). */
+    int has_pccard = desk_shell_pccard_shown(d) != 0;
+    if (icon == SH_TRAY_PCCARD && !has_pccard) return (struct desk_box){0, 0, 0, 0};
+    has_media += has_pccard;   /* every later slot moves one place */
+    if (icon < SH_TRAY_VOLUME || icon > SH_TRAY_PCCARD ||
         (icon == SH_TRAY_LANGUAGE && !(d->sh.cfg.language_indicator && (d->sh.cfg.keyboard_mask&(d->sh.cfg.keyboard_mask-1)))) ||
         (icon == SH_TRAY_POWER && !has_power) ||
         (icon == SH_TRAY_RESOURCES && !has_resources) ||
         (icon == SH_TRAY_ACCESS && !d->acc.shown_visible) ||
-        (icon == SH_TRAY_MEDIA && !has_media)) return (struct desk_box){0, 0, 0, 0};
+        (icon == SH_TRAY_MEDIA && has_media == has_pccard)) return (struct desk_box){0, 0, 0, 0};
     struct desk_box c = desk_shell_clock_box(d);
     int slot = icon == SH_TRAY_NOTIFICATION ? 0 :
-        icon == SH_TRAY_MEDIA ? 3 : icon == SH_TRAY_POWER ? 3 + has_media :
+        icon == SH_TRAY_MEDIA ? 3 : icon == SH_TRAY_PCCARD ? 2 + has_media : icon == SH_TRAY_POWER ? 3 + has_media :
         icon == SH_TRAY_RESOURCES ? 3 + has_media + has_power :
         icon == SH_TRAY_LANGUAGE ? 3 + has_media + has_power + has_resources :
         icon == SH_TRAY_ACCESS ? 3 + has_media + has_power + has_resources + (d->sh.cfg.language_indicator && (d->sh.cfg.keyboard_mask&(d->sh.cfg.keyboard_mask-1))) :
