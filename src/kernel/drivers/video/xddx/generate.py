@@ -20,6 +20,7 @@ from pathlib import Path
 import hashlib
 import json
 import re
+import runpy
 import sys
 
 HERE = Path(__file__).resolve().parent
@@ -833,6 +834,9 @@ SELECT['xf86Crtc.c'] = ('void\nxf86CrtcSetScreenSubpixelOrder',
 SOURCES['Monitor.c'] = (HEADERS / 'src/Monitor.c', 'xorg-server-1.7.7/hw/xfree86/parser/Monitor.c')
 SELECT['Monitor.c'] = ('XF86ConfModesPtr\nxf86findModes',)
 PATCHES += [('C11', 'Monitor.c', 'xf86nameCompare', 'xf86NameCmp'),
+            ('C12', 'xf86Crtc.c',
+             'i < sizeof (edid_monitor->det_mon) / sizeof (edid_monitor->det_mon[0])',
+             '(unsigned)i < sizeof (edid_monitor->det_mon) / sizeof (edid_monitor->det_mon[0])'),
             ('C9', 'xf86Crtc.c', 'xf86nameCompare (direction[i]', 'xf86NameCmp (direction[i]'),
             ('C10', 'xf86Crtc.c', '    /* Probe the list of modes for each output. */',
              '''    if (!scrn || !config_for(scrn) || !scrn->display) return;
@@ -1243,6 +1247,11 @@ def render(sources, patches):
         text, includes = INCLUDE.subn(lambda m: '/* CiukiOS I1: ' + m.group(1).strip() + ' */', text)
         if includes:
             applied.insert(0, 'I1(%d)' % includes)
+        if name in ('xvmc.c', 'xf86xvmc.c', 'xvdix.h'):
+            # MC views preserve pristine inventory bytes separately. Normalize
+            # whitespace only; tabs in mixed indentation use their C columns.
+            text = '\n'.join(re.sub(r'^[ \t]+', lambda m: m.group().expandtabs(8), line).rstrip()
+                             for line in text.splitlines()).rstrip() + '\n'
         if name in ('xf86Crtc.c', 'rrtransform.c'):
             text = '\n'.join(line.rstrip() for line in text.splitlines()).rstrip() + '\n'
             if name == 'rrtransform.c':
@@ -1513,6 +1522,10 @@ def legacy_drm_view():
         parts.append('#line %d "libdrm-2.4.110/xf86drm.c"\n%s' %
                      (text.count('\n', 0, match.start()) + 1, body))
     return '\n\n'.join(parts) + '\n'
+
+
+# Whole pinned XvMC bridge/extension; native lifetime adaptations only.
+runpy.run_path(str(HERE / 'xvmc_generate.py'))['configure'](SOURCES, SELECT, PATCHES, HEADERS)
 
 
 def main():

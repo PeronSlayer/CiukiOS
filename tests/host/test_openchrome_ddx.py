@@ -28,6 +28,30 @@ def run(args, **kwargs):
 
 
 class OpenChromeDdxTests(unittest.TestCase):
+    def test_upstream_xvmc_resources(self):
+        protocol = ROOT / 'third_party/videoproto-2.3.2'
+        record = json.loads((protocol / 'UPSTREAM.json').read_text())
+        self.assertEqual(record['version'], '2.3.2')
+        for name, digest in record['files'].items():
+            data = (protocol / name).read_bytes()
+            self.assertEqual(hashlib.sha256(data).hexdigest(), digest)
+            self.assertEqual(hashlib.sha1(b'blob ' + str(len(data)).encode() + b'\0' + data).hexdigest(),
+                             record['sources'][name]['git_blob'])
+        folder = ROOT / 'build/host'
+        folder.mkdir(parents=True, exist_ok=True)
+        shared = RECIPE['XDDX']
+        with tempfile.TemporaryDirectory(prefix='chrome-xvmc-', dir=folder) as tmp:
+            run(['clang', '-std=gnu99', '-Wno-everything', '-Werror=sign-compare',
+                 '-Werror=typedef-redefinition', *shared['SERVER_DEFINES'],
+                 *shared['server_includes'](False), '-fsyntax-only', VIDEO / 'xddx/xvmc.c'])
+            binary = Path(tmp) / 'model'
+            run(['clang', '-std=gnu99', '-O1', '-g', '-ffunction-sections', '-fdata-sections',
+                 '-Wno-everything', '-Werror=implicit-function-declaration', *SANITIZE,
+                 *shared['SERVER_DEFINES'], *shared['server_includes'](False),
+                 ROOT / 'tests/host/xddx_xvmc_test.c', *shared['server_sources'](),
+                 '-Wl,--gc-sections', '-lm', '-o', binary])
+            run([binary], timeout=30)
+
     def test_shared_legacy_drm(self):
         folder = ROOT / 'build/host'
         folder.mkdir(parents=True, exist_ok=True)

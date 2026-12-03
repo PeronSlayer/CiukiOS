@@ -1024,3 +1024,34 @@ adaptations. Remove the ATI compiled/generated duplicate and make its
 existing legacy fixture call the shared functions. The actual Radeon
 transport, device logic and library versions do not change; the original
 collision audit remains mandatory before collection.
+
+## Round 2 continuation: upstream XvMC server resources
+
+Research checked the pinned [1.7.7 XvMC server](https://github.com/freedesktop-unofficial-mirror/xorg__xserver/blob/xorg-server-1.7.7/Xext/xvmc.c)
+and [DDX bridge](https://github.com/freedesktop-unofficial-mirror/xorg__xserver/blob/xorg-server-1.7.7/hw/xfree86/common/xf86xvmc.c)
+online against the authenticated retained server archive. Port complete
+functions through the shared generator; keep context/child reference counts,
+adaptor matching and callback order upstream. The existing native DIX
+resource database and copied extension dispatcher supply client identity,
+resource ownership and bounded replies. Reserve resource storage before
+calling a DDX allocation, publish replies only after registration, and
+retain screen/port backing while children remain. Reject absent callbacks,
+invalid IDs and stale/foreign owners before GPU work. A refused screen
+initialization must restore its private and CloseScreen chain completely.
+
+Protocol records come from complete, unmodified videoproto 2.3.2 headers;
+the new import records their URL and hashes. Native XVideo adaptor/port
+records borrow the existing registered DDX adaptor data; they grant no
+hardware lease. XvMC native dispatch requires an explicit owner authorization
+callback, checked for every request and resource retirement. The complete
+VIA DRI and secure decoder frontend remain independent requirements: a
+working common resource service does not authorize raw client MMIO maps.
+
+The full kmod matrix also compiles strict legacy port compositions. Preserve
+the pinned videoproto input/output mask definitions by replacing the earlier
+native aliases inside a guarded wrapper; do not suppress macro warnings or
+change their bit values. The pinned 1.7.7
+[`xf86Crtc.c`](https://github.com/freedesktop-unofficial-mirror/xorg__xserver/blob/xorg-server-1.7.7/hw/xfree86/modes/xf86Crtc.c)
+detailed-monitor loop starts at zero and iterates a fixed array extent.
+Generated C12 compares that index as unsigned, preserving its bound/body
+while satisfying strict sign-compare checking. Pristine sources stay intact.

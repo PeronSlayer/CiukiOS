@@ -239,5 +239,6 @@
         "tests/host/test_openchrome_ddx.py"
       ]
     }
-  ]
+  ],
+  "native_xvmc_server": "The shared xorg-server 1.7.7 Xext/xvmc.c and xf86xvmc.c now have complete generated views and owner-bound native resource/dispatch host evidence; the VIA DRI1 and decoder frontend remain unconnected. See shared UPSTREAM.json, PATCHES MC1-MC3 and openchrome-ddx-port.md."
 }

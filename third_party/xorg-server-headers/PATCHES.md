@@ -1195,6 +1195,7 @@ Native xorgGetVersion returns the pinned server version.
 | C9 | xf86Crtc.c | Use the existing native xf86NameCmp at the initial-rotation boundary. Retain the output probe, sort, preferred-mode and range inference bodies whole from 1.7.7. |
 | C10 | xf86Crtc.c | Name the whole output-probe body xddx_ProbeOutputModes_core behind checked screen/configuration/range validation. Stop after checked detect/get_modes/mode_valid faults; retain mode-list ownership. OpenChrome opts in through its descriptor; previously qualified ports retain their mode policy. |
 | C11 | Monitor.c | Import the complete pinned parser file and select its whole xf86findModes lookup. Use the existing native xf86NameCmp at that parser boundary. |
+| C12 | xf86Crtc.c | Compare the nonnegative detailed-monitor loop index as unsigned against its fixed array extent. Preserve the original bound and body; compile strict host compositions without suppressing sign-compare warnings. |
 
 Output probing continuation: E1's helper selection now also includes the
 complete Flags/Size/Clocks/ReducedBlanking validators and
@@ -1516,3 +1517,27 @@ The protocol constants are checked against upstream videoproto 2.3.2
 `XvMC.h`, SHA-256
 `aa0c708ce394aedb18f72f6382ff7bd08734e25eace1a52f778cec5cf6aa5420`
 ([pinned file](https://github.com/freedesktop-unofficial-mirror/xorg__proto__videoproto/blob/videoproto-2.3.2/XvMC.h)).
+
+## fx-chromeops: complete native XvMC server services
+
+The generator now compiles all of pinned 1.7.7 `xf86xvmc.c`, and the entire
+`Xext/xvmc.c`, including every protocol handler and resource destructor.
+`reference/xvdix.h` supplies the original complete DIX records. These new
+pristine files are extracted from the retained authenticated 1.7.7 archive;
+UPSTREAM.json and SHA256SUMS record their bytes. Whole protocol headers live
+in the shared videoproto 2.3.2 import, with their own provenance/hashes.
+Only generated MC views normalize indentation and trailing whitespace;
+pristine imported bytes remain unchanged.
+
+| ID | File | Native adaptation |
+| --- | --- | --- |
+| MC1 | xvdix.h | Name two anonymous records for the existing native forward declarations; reuse its identical existing XvRationalRec and the three already declared native pointer typedefs, without C11-only repeated typedef declarations. No record fields/layout are changed. |
+| MC2 | xf86xvmc.c | Whole DDX bridge: bind the actual XvMCScreenInit service; check private allocation, roll back the CloseScreen chain and both records on every failure, clear private pointers on close and retain all backing while children/owner prevent retirement. The public entry validates records and requires the native owner's explicit binding before invoking the whole core. |
+| MC3 | xvmc.c | Whole extension: resource numbers and event/error bases belong to each native server; reserve DIX resource storage before DDX creation, commit before replying, preserve child reference counts on failed reply registration, reject foreign/duplicate IDs, zero protocol padding, validate geometry/refcount/reply bounds, and propagate refused destruction. Screen/private/extension failures roll back; CloseScreen refuses live children or denied owner retirement. Reuse type/extension registrations across failed ScreenInit retries. Express the original implicit CARD32 ID/count conversions explicitly for strict host sign-compare checking, retaining high-bit IDs. No decoder or device register logic is replaced. |
+
+The small `xddx/xvmc.c` adapter borrows real registered XVideo port data and
+uses the one native DIX resource database and copied extension dispatcher.
+An explicit generation-bound owner callback authorizes every operation and
+retirement; initialization alone is no GPU authority. No socket, raw client
+MMIO mapping or successful DRI1 provider is introduced. VIA's whole DRI
+screen/client lifecycle and secure libchromeXvMC frontend remain unconnected.

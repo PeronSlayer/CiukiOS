@@ -3877,6 +3877,14 @@ as D25/D26 were.
 
 The integration uses one native server service for each upstream layer:
 
+- The fx-chromeops continuation adds the complete pinned X.Org 1.7.7
+  XvMC bridge/extension on the same native DIX resources and copied request
+  dispatcher. Owner binding checks display generation and retirement;
+  borrowed XVideo ports and original context/child references retain their
+  lifetimes through failed screen/reply/cleanup operations. This is common
+  service evidence; the VIA DRI1 and secure decoder frontend are still
+  unconnected. No extra DRM master or raw client MMIO mapping is created.
+
 - `xddx/gc_copy.c` serves every port's `GetScratchGC`/`ValidateGC`/`CopyArea`.
   The pixmap subset follows X.Org 1.7.7 `mi/micopy.c` (`miDoCopy`,
   `miCopyRegion`) and `exa/exa_accel.c` (`exaCopyNtoN`, including the two

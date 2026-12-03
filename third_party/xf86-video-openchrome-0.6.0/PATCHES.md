@@ -438,3 +438,12 @@ not change the non-DRI X server profile described in items 1 and 6.
     resource/decoder frontend is invented or admitted by this source audit.
     The conditional KMS unit's strdup uses the existing native xstrdup
     allocator; target compilation is not KMS runtime admission.
+## fx-chromeops: complete shared XvMC server dependency
+
+No additional VIA register/decoder implementation is substituted. Shared
+xorg-server 1.7.7 whole `Xext/xvmc.c`, `xf86xvmc.c` and DIX records now run
+on the native resource database and copied extension dispatcher. Pinned
+videoproto 2.3.2 supplies complete protocol headers. Shared PATCHES MC1-MC3
+document native owner authority, resource/reply transactions and screen
+rollback. The VIA DRI1 provider, checked actual XvMC callbacks and secure
+libchromeXvMC frontend remain unconnected; no raw client MMIO is admitted.

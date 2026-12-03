@@ -265,7 +265,7 @@ typedef struct _CursorStub {
     int refcnt;
 } CursorRec, *CursorPtr;
 typedef struct _PictureStub *PicturePtr;
-typedef struct _XvPort *XvPortPtr;
+typedef struct _XvPortRec *XvPortPtr;
 typedef struct _XvAdaptor *XvAdaptorPtr;
 typedef struct _XvImage *XvImagePtr;
 pointer exaGetPixmapDriverPrivate(PixmapPtr);

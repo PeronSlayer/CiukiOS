@@ -128,7 +128,9 @@
     "src/exa_render.c": "exa/exa_render.c",
     "src/xf86Rotate.c": "hw/xfree86/modes/xf86Rotate.c",
     "src/Monitor.c": "hw/xfree86/parser/Monitor.c",
-    "include/xf86xvpriv.h": "hw/xfree86/common/xf86xvpriv.h"
+    "include/xf86xvpriv.h": "hw/xfree86/common/xf86xvpriv.h",
+    "src/xvmc.c": "Xext/xvmc.c",
+    "reference/xvdix.h": "Xext/xvdix.h"
   },
   "users": [
     "third_party/xf86-video-vesa-2.3.0 (fx-vesaddx)",
@@ -269,7 +271,9 @@
     "src/exa_render.c": "f400d2ae2440ab43de7e9ad0f3d6e88d4c146abe5c83cfa48e84fac05922c3bb",
     "src/xf86Rotate.c": "5051fa6a165ff82d9b36641124748b5ff8efdad939c0bd7af9ca7245717ea7e2",
     "src/Monitor.c": "ba4e8a6643fe053d028d557f7dc4194857dfe040d5a039e62038febc7ef2b203",
-    "include/xf86xvpriv.h": "49035e77baae5b8b474d267ad292769642be5056a3eed63a404b13b812fca8b3"
+    "include/xf86xvpriv.h": "49035e77baae5b8b474d267ad292769642be5056a3eed63a404b13b812fca8b3",
+    "src/xvmc.c": "3cb2c89a24aef522a98e0fbc04b3fe2e04b1ddd30e119cc0cf66ad8e22311514",
+    "reference/xvdix.h": "0aca9518c748a469795421f13c60abdccbe3949b6aadc4d3feb2bbdb9fd71209"
   },
   "archive": "xorg-server-1.7.7.tar.bz2",
   "chromeops_native_paths": {
@@ -300,5 +304,15 @@
       ],
       "scope": "Existing internal compatibility header vocabulary, no public SDK or client service"
     }
+  },
+  "native_xvmc": {
+    "sources": [
+      "src/xf86xvmc.c",
+      "src/xvmc.c",
+      "reference/xvdix.h"
+    ],
+    "views": "complete units via xddx/generate.py and xvmc_generate.py, MC1-MC3 in PATCHES.md",
+    "platform": "owner-bound native DIX resources and copied extension dispatcher; VIA DRI1 and decoder frontend still unconnected",
+    "protocol": "third_party/videoproto-2.3.2/UPSTREAM.json"
   }
 }

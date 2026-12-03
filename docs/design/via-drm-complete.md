@@ -462,3 +462,21 @@ HAVE_DRI entry-point tests use the shared server's genuine missing-provider
 refusal, preserving all engine/front/VT resources before any I/O. Original
 Linux aborted-blit completion semantics and full same-owner WGL/DOS
 qualification remain open; no hang-reset or board evidence is inferred.
+
+## fx-chromeops shared XvMC resource continuation
+
+The single xddx server now compiles the complete pinned xorg-server 1.7.7
+`Xext/xvmc.c` and `hw/xfree86/common/xf86xvmc.c`. Native glue binds an
+explicit display-generation authority to the existing XVideo ports and
+the shared DIX resources/copied dispatcher. Original context/child reference
+counts and all protocol handlers are retained, with checked native resource
+reservation, reply rollback and screen teardown. Shared-server sources,
+hashes and adaptations are recorded in its UPSTREAM/PATCHES MC1–MC3 and
+the OpenChrome design. Positive common-service fixtures model only the DDX
+decoder callbacks; they do not supply a successful DRI1 provider.
+
+No VIA master/file/map policy is changed. The actual complete VIA DRI1
+screen/VT transaction, checked XvMC device callbacks and secure decoder
+frontend still need to bind this service to the existing master and owned
+SAREA. The client frontend's raw framebuffer/MMIO mapping contract remains
+incompatible with the native authenticated mapper and is not enabled.

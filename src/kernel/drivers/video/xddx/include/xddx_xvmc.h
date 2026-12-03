@@ -1,0 +1,19 @@
+/* Native owner boundary for the pinned XvMC server. Private, no SDK ABI.
+ * SPDX-License-Identifier: MIT */
+#ifndef XDDX_NATIVE_XVMC_H
+#define XDDX_NATIVE_XVMC_H
+#include "xddx.h"
+/* The caller holds the existing presenter reservation across the complete
+ * bind/dispatch/cleanup operation. The callback validates that held authority
+ * and the captured display generation; it does not acquire/release a lock.
+ * retirement additionally proves that decoder/overlay/DMA
+ * work cannot still touch a resource being destroyed. It cannot reenter the
+ * server. The owner and ctx remain alive until unbind succeeds. */
+typedef bool (*xddx_xvmc_authorize)(void *ctx, uint64_t generation, bool retirement);
+int xddx_xvmc_bind(ScreenPtr, uint64_t generation, xddx_xvmc_authorize, void *ctx);
+int xddx_xvmc_unbind(ScreenPtr);
+XID xddx_xvmc_port(ScreenPtr, unsigned adaptor, unsigned port);
+bool xddx_xvmc_busy(ScreenPtr);
+/* Reset only after all screens unbind and the resource database resets. */
+void xddx_xvmc_reset(void);
+#endif

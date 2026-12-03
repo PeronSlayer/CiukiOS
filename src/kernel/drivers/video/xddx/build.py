@@ -52,7 +52,7 @@ SHARED = (HERE / "xserver.c", HERE / "server.c", HERE / "softfloat.c", HERE / "c
           HERE / "math/rint.c", HERE / "dri.c", HERE / "drm.c", HERE / "drm_legacy.c", HERE / "dri2.c", HERE / "cursors.c", HERE / "transform.c",
           HERE / "randr.c", HERE / "randr_core.c",
           HERE / "regions.c", HERE / "damage.c", HERE / "shadow.c", HERE / "io.c", HERE / "timers.c", HERE / "events.c",
-          HERE / "xv.c", HERE / "render.c", HERE / "rotate.c")
+          HERE / "xv.c", HERE / "xvmc.c", HERE / "render.c", HERE / "rotate.c")
 # What a driver's combined object may leave undefined: the kernel's C
 # library subset, 64-bit division and the stack protector.
 # fx-r300 continuation 20: render.c's weak reference to fbComposite's pixman
@@ -135,7 +135,7 @@ SECTION_FLAGS = ("-ffunction-sections", "-fdata-sections")
 # (native_services.c), the SiS EDID copy entry (edid.c), the newlib
 # selection (libm) and Intel's log (math/e_log.c and math/log.c).
 EXTRA_SERVER = (HERE / "native_services.c", HERE / "edid.c", HERE / "media.c",
-                HERE / "native_helpers.c", HERE / "xvmc.c")
+                HERE / "native_helpers.c")
 LOG = (MATH / "math/e_log.c", HERE / "math/log.c")
 
 

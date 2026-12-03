@@ -601,6 +601,7 @@ FAMILIES = [
       notes="Host evidence only: actual Mesa ring replay, native WGL fullscreen/window present, "
             "OpenChrome source/EXA/UMA/cursor/overlay fixtures and shared desired-mode/I2C services. "
             "Whole DRI offscreen helpers are host-tested through the actual existing master/module DMA model: aligned CPU/DMA save/restore, bounded retries, retained uncertain completion and refused ring STOP. This is separate from complete DRI1 screen/VT qualification. Pinned DMA snapshot backing and actual HAVE_DRI entry-point refusal/retention are separately host-tested; shared upstream libdrm legacy wrappers are connected. "
+            "The complete shared X.Org 1.7.7 XvMC screen/protocol/resource service is owner-bound and host-tested independently; VIA DRI1/decoder frontend binding remains open. "
             "Complete 0.2.903 CLE266/KM400 mono cursor with BO, panel and actual UMS VT retention is host-tested. "
             "Repeated complete UMS generations, non-DDC output probing, active CRTC VT, early ScreenInit allocation cuts and proven-stop abort are host-tested. "
             "The H6 marker destination operand is corrected and its emitted BLT is register-model tested. "
