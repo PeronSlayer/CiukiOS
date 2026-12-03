@@ -43,6 +43,15 @@ struct xddx_services {
     int (*file_open)(void *, const char *path, void **handle);
     long (*file_read)(void *, void *handle, void *buffer, size_t bytes);
     int (*file_close)(void *, void *handle);
+    /* Optional writable streams for upstream command decoders/AUB capture.
+     * mode uses the C fopen vocabulary. Open returns a handle only on
+     * success; close has the same consuming contract as file_close above.
+     * Write returns a short count or negative errno. No CPU BO copies. */
+    int (*stream_open)(void *, const char *path, const char *mode, void **handle);
+    long (*stream_write)(void *, void *handle, const void *, size_t);
+    int (*stream_flush)(void *, void *handle);
+    /* Borrowed immutable option string, valid through this server session. */
+    const char *(*environment)(void *, const char *name);
     /* Drivers may dereference the returned pointers directly (image transfer
      * areas, cursor images); each driver port documents which parts. All
      * other register access goes through reg_read/reg_write with the offset

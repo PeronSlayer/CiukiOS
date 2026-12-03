@@ -29,5 +29,15 @@
     "xf86atomic.h": "0394e3960d00cc5cdd0b4ba93ef9a66615d07ae99da29fd45a6e744bbee2ced7"
   },
   "changes": {},
-  "intelops_round3_continuation": "Host caller validation of all five unchanged libdrm_intel_la_SOURCES on the original Linux 6.1.100 GEM_MMAP/file-VMA service, preserving the old 32-byte ioctl record. Ten gen2/gen3 models cover actual shared-page CPU aliases, cached/nested mappings, failure/retry, relocation/exec/wait, hold/revoke/refault and complete VMA/file lifetime. Raw nm strong-definition uniqueness audited against the provider and shared layer. This is not a production native DDX transport or admission. Source pins and bytes unchanged; design and adaptation inventory: docs/design/intel-ddx-port.md Round 3 continuation and third_party/linux-drm-6.1.100/PATCHES.md."
+  "intelops_round3_continuation": "Host caller validation of all five unchanged libdrm_intel_la_SOURCES on the original Linux 6.1.100 GEM_MMAP/file-VMA service, preserving the old 32-byte ioctl record. Ten gen2/gen3 models cover actual shared-page CPU aliases, cached/nested mappings, failure/retry, relocation/exec/wait, hold/revoke/refault and complete VMA/file lifetime. Raw nm strong-definition uniqueness audited against the provider and shared layer. This is not a production native DDX transport or admission. Source pins and bytes unchanged; design and adaptation inventory: docs/design/intel-ddx-port.md Round 3 continuation and third_party/linux-drm-6.1.100/PATCHES.md.",
+  "native_compilation": {
+    "recipe": "src/kernel/drivers/video/intelddx/bufmgr_build.py",
+    "platform": "src/kernel/drivers/video/intelddx/bufmgr_platform.h",
+    "runtime": "src/kernel/drivers/video/xddx/libdrm_runtime.c",
+    "units": "every libdrm_intel_la_SOURCES member of intel/Makefile.am",
+    "views": "Exact-match whole-unit stack/OOM/AUB-lifetime/required-query and LLC-value adaptations in PATCHES.md; retained source bytes unchanged. The LLC expression is an exact backport from retained original libdrm 2.4.110; no library version upgrade.",
+    "transport": "Unified xddx DRM primary/master/file/CPU/GTT/event transport on the persistent i915 device, default native kernel mapper and retained execution scope; no SDK CPU shadow",
+    "evidence": "tests/host/test_intel_bufmgr.py; tests/host/test_i915_native_vm.py; tests/host/test_i915_port.py --freestanding-bufmgr",
+    "admission": "Complete DRI1, UXA/DRI2 and OpRegion/display-owner composition remain required"
+  }
 }

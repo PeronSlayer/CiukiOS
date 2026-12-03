@@ -112,3 +112,15 @@ Intel 2.21.15 `i810_memory.c:75–108`, `i810_driver.c:1446–1535,1851–1960`,
 the original XAA `I810Sync`, Linux 6.1 DRM ownership/PAT contracts linked in
 `docs/design/intel-ddx-port.md`. Full DRI1 and operational owner installation
 remain incomplete; no tier is promoted on this platform boundary alone.
+
+
+## fx-intelops native BO-library continuation
+
+No retained DDX source or generated DDX view changes in this continuation.
+The complete five-unit libdrm-intel 2.4.33 native recipe now uses the shared
+server runtime and default kernel CPU/GTT mapper/execution scope. Its source,
+stack/OOM/AUB corrections and full-unit target/model gates are recorded in
+`third_party/libdrm-intel/{PATCHES.md,UPSTREAM.json}`. The numeric dependency
+uses the same pinned Newlib import, with all source/view changes recorded
+there. The DDX still lacks full DRI1, complete UXA/DRI2 and OpRegion/owner
+composition; a host-tested BO library does not admit an operational DDX.

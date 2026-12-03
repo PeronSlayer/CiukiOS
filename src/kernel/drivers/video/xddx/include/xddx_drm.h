@@ -24,6 +24,10 @@ struct xddx_drm_ops {
     int (*ioctl_mapped)(void *ctx, void *file, uint32_t command, void *argument,
                         uint32_t bytes, struct xddx_drm_ioctl_map *mapping);
     int (*ready)(void *ctx, void *file);
+    /* Required by a native BO library with process-fatal invariants. The
+     * caller already holds this owner's guarded execution scope. This
+     * callback contains the device and never returns to the failed code. */
+    void (*fatal)(void *ctx, int error) __attribute__((noreturn));
 };
 struct xddx;
 int xddx_drm_available(void);

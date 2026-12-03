@@ -157,14 +157,15 @@ int linuxdrm_execution_active(const struct linuxdrm_device *dev)
 }
 void linuxdrm_execution_fault(struct linuxdrm_device *dev, int error)
 {
-    /* Only the native platform's validated alias-fault fixup calls this.
+    /* The native platform's validated alias-fault fixup and BO-library
+     * invariant transport call this under the same retained execution.
      * An inner ioctl keeps its own unwind frame; abandoning the outer
      * callback here would skip its lock and operation-end bookkeeping. */
     /* The platform checked execution_active before redirecting the trap;
      * its service reservation keeps that exact task/frame alive. */
     (void)dev;
     if (error >= 0) error = -EFAULT;
-    quarantine(error, "native BO mapping", 0, "CPU data fault");
+    quarantine(error, "native display callback", 0, "execution fault");
     unwind(error);
 }
 

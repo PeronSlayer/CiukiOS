@@ -9,6 +9,9 @@
 #include "../../src/kernel/drivers/video/linuxdrm/native_vm_kernel.h"
 
 static struct task caller, other_task;
+_Static_assert((DRM_IOCTL_I915_GEM_SET_DOMAIN & 0xffffu) == 0x645fu &&
+               I915_GEM_DOMAIN_GTT == 0x40 && sizeof(struct drm_i915_gem_set_domain) == 12,
+               "pinned native caller domain oracle");
 struct task *g_current = &caller;
 static uint32_t cpu_flags = 0x200, fault_address;
 uint32_t ldn_test_irq_save(void) { uint32_t f = cpu_flags; cpu_flags &= ~0x200u; return f; }
@@ -149,6 +152,21 @@ static int inner_fault(void *arg) { return linuxdrm_execute(native.device, faile
 static int nested(void *arg) { return linuxdrm_native_kernel_call(&native, pixels, arg); }
 static int trivial(void *arg) { return *(int *)arg; }
 static int close_scope(void *arg) { return linuxdrm_native_fini(arg); }
+int i915_core_begin(const struct xddx_drm_ops *, void *);
+int i915_core_close(int);
+int i915_core_end(void);
+int i915_core_library(int, int (*)(uintptr_t, uint32_t), const uint32_t *, unsigned, int);
+void i915_core_fatal(void);
+static int library_scope(void *arg)
+{
+    int fd = i915_core_begin(linuxdrm_native_ops(), linuxdrm_native_context(&native));
+    CHECK(fd >= 32);
+    if (arg == &native) i915_core_fatal();
+    uint32_t words[8]; unsigned count = batch_words(words, 0x5a193c27);
+    CHECK(!i915_core_library(fd, resolve, words, count, arg != NULL));
+    CHECK(!i915_core_close(fd) && !i915_core_end());
+    return 0;
+}
 static void run_chip(const struct display_chip *chip, const char *failure)
 {
     model_reset(chip->device, chip->bridge, chip->gen3);
@@ -160,6 +178,13 @@ static void run_chip(const struct display_chip *chip, const char *failure)
         .alloc = allocate_owner, .free = free_owner };
     CHECK(!linuxdrm_native_kernel_mapper(&native, &owner.mapper));
     CHECK(!linuxdrm_native_init(&native, &owner));
+    if (failure && (!strcmp(failure, "library-fatal") || !strcmp(failure, "library-read"))) {
+        CHECK(linuxdrm_native_kernel_call(&native, library_scope,
+              !strcmp(failure, "library-fatal") ? &native : (void *)1) == -EIO);
+        CHECK(linuxdrm_quarantined(native.device) && !native.executions && native.files);
+        puts("native BO library fatal invariant: original retained DRM execution scope unwinds and quarantines PASS");
+        return;
+    }
     /* A callback itself retains its owner before any DRM file exists. */
     CHECK(linuxdrm_native_kernel_call(&native, close_scope, &native) == -EBUSY && !native.executions);
     void *ctx = linuxdrm_native_context(&native), *token = NULL;
@@ -224,6 +249,8 @@ static void run_chip(const struct display_chip *chip, const char *failure)
     fail_release = 0;
     CHECK(!ops->unmap(ctx, cpu.lease) && !ops->unmap(ctx, second.lease) && !ops->unmap(ctx, lease));
     CHECK(!host_aliases && !ops->close(ctx, token));
+    CHECK(!linuxdrm_native_kernel_call(&native, library_scope, NULL));
+    CHECK(!host_aliases && !native.files);
     CHECK(linuxdrm_native_kernel_call(&native, close_scope, &native) == -EBUSY && !native.executions);
     CHECK(!linuxdrm_native_fini(&native) && !allocated);
     CHECK(!i915_port_destroy(port));

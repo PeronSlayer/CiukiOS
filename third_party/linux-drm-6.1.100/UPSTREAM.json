@@ -268,5 +268,6 @@
     "evidence": "Ten-chip original i915 CPU/GTT VM model; production VMM page-table fixture; persistent owner default mapper/master/lastclose fixture; i386 fault return remains target/board execution evidence.",
     "remaining": "Full freestanding original libdrm-intel, DRI1, selected UXA/DRI2/overlay composition, OpRegion mailboxes and operational admission.",
     "record": "PATCHES.md; docs/design/intel-ddx-port.md"
-  }
+  },
+  "intelops_native_bo_invariants": "Platform glue only, no retained Linux source/pin change: native primary operations lend fatal BO-library invariants to the existing retained execution fault/quarantine boundary. Generic native-display execution diagnostic covers both library invariants and validated alias faults. File/VMA backing remains retained. Whole-library/default-mapper tests and source composition are in docs/design/intel-ddx-port.md."
 }

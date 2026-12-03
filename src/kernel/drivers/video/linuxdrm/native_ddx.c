@@ -284,8 +284,16 @@ int linuxdrm_native_ready(struct linuxdrm_native *n, void *token)
     return e ? e : ready;
 }
 static int ready_file(void *ctx, void *token) { return linuxdrm_native_ready(owner_of(ctx), token); }
+static void __attribute__((noreturn)) fatal_file(void *ctx, int error)
+{
+    /* Native libraries enter through the same retained execution scope as
+     * their CPU faults. No independent reset, teardown or panic path. */
+    struct linuxdrm_native *n = owner_of(ctx);
+    linuxdrm_execution_fault(n->device, error);
+}
 const struct xddx_drm_ops linuxdrm_native_ddx_ops = {
     .open = open_file, .close = close_file, .ioctl = ioctl_file, .map = map_file,
-    .unmap = unmap_file, .read = read_file, .ioctl_mapped = ioctl_mapped, .ready = ready_file
+    .unmap = unmap_file, .read = read_file, .ioctl_mapped = ioctl_mapped, .ready = ready_file,
+    .fatal = fatal_file
 };
 const struct xddx_drm_ops *linuxdrm_native_ops(void) { return &linuxdrm_native_ddx_ops; }

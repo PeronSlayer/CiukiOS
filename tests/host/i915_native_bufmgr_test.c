@@ -249,7 +249,12 @@ static void native_bufmgr_chip(const struct display_chip *chip)
     drm_intel_bo_unreference(batch);
     drm_intel_bo_unreference(target);
     drm_intel_bufmgr_destroy(manager);
+#ifdef NATIVE_FREESTANDING
+    CHECK(cpu_maps);
+    for (unsigned i = 0; i < 8; i++) CHECK(!native_aliases[i].mapping);
+#else
     CHECK(cpu_maps && cpu_maps == cpu_unmaps);
+#endif
     result_error=-ENOSPC;
     CHECK(i915_core_close(native_fd)==-1 && i915_core_error()==ENOSPC);
     CHECK(!linuxdrm_native_layer_file(&native_owner,native_token));

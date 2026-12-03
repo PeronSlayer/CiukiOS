@@ -359,9 +359,11 @@ def main():
         mesa_end_to_end(san, ubsan, common, link, module, lib, out)
     if '--native-bufmgr' in sys.argv or '--mesa' in sys.argv:
         native_bufmgr(common, link, module, lib, out)
+    if '--freestanding-bufmgr' in sys.argv:
+        native_bufmgr(common, link, module, lib, out, freestanding=True)
 
 
-def native_bufmgr(common, link, module, lib, out):
+def native_bufmgr(common, link, module, lib, out, freestanding=False):
     """All five unchanged libdrm_intel_la_SOURCES on the original GEM_MMAP
     handler, through the unified xddx libdrm core and native file transport.
     A real shared-page host alias, not the SDK's CPU shadow. The production
@@ -375,12 +377,13 @@ def native_bufmgr(common, link, module, lib, out):
     includes = [a for p in (drm / 'intel', drm / 'include/drm', drm,
                             ROOT / 'third_party/libdrm-headers') for a in ('-I', str(p))]
     objects = []
-    for source in sources:
-        obj = out / ('native-' + source + '.o')
+    bo_recipe = load('native_bo_build', ROOT / 'src/kernel/drivers/video/intelddx/bufmgr_build.py')
+    for source in bo_recipe.sources() if freestanding else [drm / 'intel' / n for n in sources]:
+        obj = out / ('native-' + source.name + '.o')
+        flags = [*bo_recipe.flags(32768), *bo_recipe.includes(False)] if freestanding else [
+            '-Dioctl=i915_native_ioctl', '-Dmmap=i915_native_mmap', '-Dmunmap=i915_native_munmap', *includes]
         run(['clang', *common, '-std=gnu99', '-D_GNU_SOURCE', '-DHAVE_LIBDRM_ATOMIC_PRIMITIVES=1',
-             '-DdrmIoctl=i915_native_drm_ioctl', '-Dioctl=i915_native_ioctl',
-             '-Dmmap=i915_native_mmap', '-Dmunmap=i915_native_munmap',
-             '-Wno-everything', *includes, '-c', drm / 'intel' / source, '-o', obj])
+             '-DdrmIoctl=i915_native_drm_ioctl', '-Wno-everything', *flags, '-c', source, '-o', obj])
         objects.append(obj)
     for source in (ROOT / 'tests/host/i915_native_bufmgr_test.c',
                    ROOT / 'src/kernel/drivers/video/linuxdrm/native_ddx.c',
@@ -388,6 +391,7 @@ def native_bufmgr(common, link, module, lib, out):
                    ROOT / 'tests/host/display_driver_stubs.c'):
         obj = out / ('native-' + source.stem + '.o')
         run(['clang', *common, '-std=gnu11', '-D_GNU_SOURCE', '-D__user=',
+             *(['-DNATIVE_FREESTANDING'] if freestanding else []),
              '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
              '-I', ROOT / 'src/kernel/include', '-I', LINUX / 'include/uapi',
              '-I', drm / 'intel', '-c', source, '-o', obj])
@@ -399,7 +403,8 @@ def native_bufmgr(common, link, module, lib, out):
         upstream = bool({'gen', 'upstream', 'xorg-server-headers'} & set(source.parts))
         san = ['-fno-sanitize=undefined'] if upstream else []
         run(['clang', *common, *san, '-std=gnu99', '-ffunction-sections', '-fdata-sections',
-             *xddx.server_flags(32768), *xddx.server_includes(False), '-c', source, '-o', obj])
+             *xddx.server_flags(32768), *xddx.server_includes(False), '-I', drm / 'intel',
+             '-c', source, '-o', obj])
         objects.append(obj)
     # Raw symbols, before the final link: no original BO library or test
     # definition may duplicate a provider/layer definition. Undefined
@@ -417,7 +422,8 @@ def native_bufmgr(common, link, module, lib, out):
     run(['clang', *link, *objects, module, lib, '-pthread', '-Wl,--gc-sections', '-lm', '-o', binary])
     run([binary], env=ENV)
     for obj in objects: obj.unlink()
-    print('PASS unified xddx core, native DRM transport, original five-unit libdrm-intel GEM_MMAP caller and raw nm uniqueness', flush=True)
+    print('PASS unified xddx core, native DRM transport, original five-unit libdrm-intel GEM_MMAP caller and raw nm uniqueness' +
+          ('; native freestanding runtime, no host allocator/thread/stdio personality' if freestanding else ''), flush=True)
 
 
 def aperture_host(common, out):

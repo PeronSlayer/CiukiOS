@@ -409,3 +409,16 @@ so checked fini refuses even when no file has been opened yet.
 The VMM shares its existing vmap arena and ioremap memory-type selection;
 no driver register, firmware mailbox or command algorithm is added here.
 See docs/design/intel-ddx-port.md for primary sources and host boundaries.
+
+
+## Native BO-library invariant transport (fx-intelops continuation)
+
+No Linux source/pin change. The shared native primary-file operations now
+lend a fatal-library callback to the same retained execution scope as the
+native BO mapper. Upstream process-fatal invariants and unchecked realloc
+failure unwind that scope and retain/quarantine the display device rather
+than returning to the failed operation or panicking. The common execution
+fault diagnostic now names a native display callback, covering both BO
+invariants and validated alias faults. The original Linux frame/quarantine
+algorithm and all file/VMA references remain unchanged. Caller, complete
+library/source records and model evidence are in the Intel DDX contract.

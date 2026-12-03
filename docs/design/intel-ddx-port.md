@@ -1185,3 +1185,101 @@ owner fixture also exercises default-mapper installation and the guarded
 master/lastclose callback. These are host evidence, not execution of an i386
 IRET fault on a board. Full original libdrm-intel freestanding composition,
 DRI1, all selected UXA/DRI2 and OpRegion services remain required.
+
+## Round 3 continuation: freestanding Intel BO library
+
+The next dependency is all five `libdrm_intel_la_SOURCES` of the retained
+**libdrm 2.4.33** `intel/Makefile.am`, including the fake buffer manager,
+allocator and command decoder. They must use the unified server's heap,
+DRM files and CPU/GTT mappings, not the SDK's CPU shadow or host POSIX
+services. Keep the original units intact and describe every compilation
+adaptation in the existing libdrm import records.
+
+Research before implementation: [original libdrm release](https://dri.freedesktop.org/libdrm/libdrm-2.4.33.tar.bz2),
+[Intel 2.21.15 release](https://www.x.org/releases/individual/driver/xf86-video-intel-2.21.15.tar.bz2),
+[DRM primary/master ownership](https://docs.kernel.org/6.1/gpu/drm-uapi.html#primary-nodes-drm-master-and-authentication)
+and [i915 driver services](https://docs.kernel.org/6.1/gpu/i915.html).
+The documentation was accessible; archive retrieval was refused by the
+browser. Exact source inspection uses the retained hash-verified files:
+`intel_bufmgr_gem.c:1110–1187,2640–2860`, `intel_bufmgr_fake.c:245–409`
+and `intel_decode.c:3720–3882`. Resource Kit `wrkc24_3.htm:202–214` was
+reread for shared drawing/fallback policy; it defines no Intel operation.
+
+The common runtime must transport writable diagnostic/AUB streams and
+environment options explicitly, preserve failed unmap/close tokens, use
+the platform monotonic clock, and preserve the original mutex boundaries
+under the server's serialized native execution scope. A fatal library
+invariant must unwind that same retained DRM execution scope; it must not
+panic or resume the failed operation. This dependency alone supplies no
+DRI1, UXA, OpRegion or operational display-owner admission.
+
+The native recipe now compiles the complete **2.4.33** library:
+`intel/intel_bufmgr.c`, `intel/intel_bufmgr_fake.c`,
+`intel/intel_bufmgr_gem.c`, `intel/intel_decode.c` and `intel/mm.c`.
+`intelddx/bufmgr.h` preserves its original public declarations with the
+native server stream type; it is a private kernel interface, not an SDK.
+Required aperture-query failure or a missing chip ID must unwind native
+construction, including failure of the shared ioctl bookkeeping allocation;
+the native profile cannot adopt the original guessed 128 MiB capacity.
+Optional queries retain upstream fallbacks. LLC detection needs the returned
+parameter value, not ioctl success: pinned Linux 6.1.100
+`i915_getparam.c:57–59` returns `HAS_LLC` through that value. Backport the exact
+`has_llc = *gp.value` expression from the already retained original
+libdrm **2.4.110**, `intel_bufmgr_gem.c:3642–3651`, preserving 2.4.33's
+complete original unsynchronized-map algorithm. On gen2/gen3 it must select
+the original synchronized GTT path. Primary source endpoints
+[libdrm 2.4.110](https://cgit.freedesktop.org/mesa/drm/tree/intel/intel_bufmgr_gem.c?h=libdrm-2.4.110)
+and [Linux 6.1.100 getparam](https://github.com/gregkh/linux/blob/v6.1.100/drivers/gpu/drm/i915/i915_getparam.c)
+refused browser access; exact comparison uses both retained hash-verified
+sources. No source pin, memory budget or mapping algorithm changes.
+Exact whole-unit compilation views contain only the stack, allocation and
+AUB-lifetime/capability corrections enumerated in `libdrm-intel/PATCHES.md`.
+The original AUB disable path closed then immediately reopened its file;
+replacement and final destruction also leaked streams. Those lifetimes are
+now balanced, without removing capture or changing its packets. Its local
+ring array contains precisely the two serialized words instead of an unused
+4094-word tail, so it fits the canonical 4 KiB frame limit.
+
+All native C services are shared in `xddx/libdrm_runtime.c` and `xddx/io.c`.
+An internal mutex retains its original lock/unlock boundaries and verifies
+the owning server instance under the existing outer display reservation.
+Assertions/abort and unchecked validation-array realloc failure stop through
+the retained Linux DRM execution scope. Failed unmap/close still retains
+the original server token. Writable streams preserve short/error counts,
+flush and consuming close errors; options borrow immutable platform strings.
+The platform clock ages the original BO cache. Missing required clock/fatal
+transport refuses library construction. There is no host libc personality,
+CPU shadow, new master or GTT allocator in this profile.
+
+The same retained **Newlib 4.5.0.20241231** archive now provides full numeric
+conversion through `newlib/libc/stdlib/{strtod.c,dtoa.c,mprec.c,
+gdtoa-gethex.c,gdtoa-hexnan.c,mprec.h,gdtoa.h}`. Original C-locale hexadecimal/
+decimal parsing and nearest/even digit algorithms serve the device-ID option
+and decoder `%f` diagnostics. The [Newlib library manual](https://sourceware.org/newlib/libc.html#strtod)
+and [primary release index](https://sourceware.org/pub/newlib/) were checked.
+Only includes, namespace and reentrancy/heap transport are adapted, plus one
+explicit call to the existing shared soft-float int64 conversion where Clang
+cannot lower the original no-x87 cast. Per-call failure unwinds and frees
+all temporary allocations. Algorithms, constants and source pin stay intact;
+the exhaustive ledger is `newlib-xddx-math/PATCHES.md`.
+
+The native VM fixture composes all five BO units, the actual unified server,
+persistent native primary file, original Linux CPU/GTT VMA handlers and the
+default kernel lazy mapper inside `linuxdrm_native_kernel_call`. All ten
+chip models exercise coherent aliases, original relocation/exec/wait drawing,
+AUB packets and balanced lifetime. The CPU PTE transport remains a host
+model, not i386 IRET execution. A fatal library invariant independently
+unwinds the same retained execution, closes further admission and keeps its
+device/file backing. The separate runtime fixture checks the original fake
+manager/decoder, constructor/relocation/scratch OOM, numeric differential and
+allocation sweeps, short/error streams and mutex misuse containment.
+Target gates compile every unit with canonical flags, audit raw nm before
+localization and check allowed imports, 4 KiB frames and no FPU/SIMD.
+
+This closes the native BO-library dependency as a host-tested freestanding
+composition. Its production UXA caller/owner installation is still missing.
+Full i810 DRI1 and its real AGP DMA/SAREA/pageflip lifetime, all selected UXA
+units and server dispatch, full OpRegion/ACPI mailboxes, and complete DDX/
+Mesa/WGL/DOS-session admission remain required. Intel ledger tiers remain
+partial; their basis is regenerated through `hwledger.py`, recording only
+this host-model evidence. No physical-board or operational-DDX claim follows.

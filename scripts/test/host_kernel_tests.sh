@@ -224,6 +224,7 @@ nice -n 19 python3 -B "$root/tests/host/test_gpuhist_window_present.py" i740
 nice -n 19 python3 -B "$root/tests/host/test_openchrome_ddx.py"
 # fx-ddxintel: legacy i810 DDX, AGP ledger, VBE DDC, objects/regions models.
 nice -n 19 python3 -B "$root/tests/host/test_intel_ddx.py"
+nice -n 19 python3 -B "$root/tests/host/test_intel_bufmgr.py"
 nice -n 19 python3 -B "$root/tests/host/test_vesa_ddx.py"
 python3 -B "$root/tests/host/test_gpu_admission.py"
 python3 -B "$root/tests/host/test_display_driver_model.py"
@@ -239,7 +240,7 @@ nice -n 19 python3 -B "$root/tests/host/test_riva_ddx.py"
 python3 -B "$root/tests/host/test_intel2d.py"
 # fx-i915 round 2: the port plus Mesa 7.11.2 i830 end to end through the
 # intel2d DRM driver (tests/host/mesa_i915_kernel_test.c).
-python3 -B "$root/tests/host/test_i915_port.py" --mesa
+nice -n 19 python3 -B "$root/tests/host/test_i915_port.py" --mesa --freestanding-bufmgr
 nice -n 19 python3 -B "$root/tests/host/test_i915_native_vm.py"
 python3 -B "$root/tests/host/test_unichrome.py"
 python3 -B "$root/tests/host/test_unichrome3d.py"
