@@ -48,6 +48,15 @@ class TdfxMesaPlatform(unittest.TestCase):
                         '-o', str(binary)], check=True)
         subprocess.run([str(binary)], check=True, timeout=30)
 
+    def test_fifo_group(self):
+        binary = Path(self.temp.name) / 'fifo-group'
+        subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                        '-Wno-unused-function', '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                        '-fno-omit-frame-pointer', '-I', str(ROOT), '-I', str(ROOT / 'tests/host'),
+                        str(ROOT / 'tests/host/tdfx_fifo_group_test.c'), str(TDFX / 'mesa_transport.c'),
+                        '-o', str(binary)], check=True)
+        subprocess.run([str(binary)], check=True, timeout=60)
+
 
 if __name__ == '__main__':
     unittest.main()

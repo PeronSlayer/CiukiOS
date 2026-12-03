@@ -329,3 +329,54 @@ independent integer pixel-format arithmetic, distinct row padding and all
 three source/output formats, one/two/four/eight samples and both dither
 settings. This closes final packing as a dependency; it does not connect
 the still-missing multi-chip provider or establish a production present.
+
+
+## fx-tdfxops continuation: all-die completion and production handback
+
+The pinned Glide `glide3x/h5/glide3/src/fifo.c:1017-1040` samples each
+slave's read pointer before reclaiming command space. A completed master
+cannot prove the board idle. The original DDX 1.5.0 `tdfx_priv.c`
+`InstallFifo`/`TDFXSyncFifo`/`TDFXShutdownFifo` protocol remains the transport
+protocol; the platform now coordinates independently owned die interfaces
+through `tdfx_fifo_submit_group`. Each member supplies its already verified
+stream, physical layout and optional counters. Complete grammar, packet
+capacity, FIFO extent and distinct interface checks run before any MMIO;
+a malformed tail cannot execute an earlier valid chunk. Every member is
+snapshotted before the first write. FIFO1 is checked as well as FIFO0.
+All participating rings are installed and filled, then all are drained,
+before any is disabled or any desktop state returns. Unequal stream lengths
+keep independent positions. An unproved writer retains board authority;
+failed readable-state restoration returns an error. This API performs no
+SLI state encoding, layout translation or command replay after failure.
+
+The production single-chip `tdfx_fifo_submit` now uses that same group
+transport with one member. **The multi-chip production caller remains
+missing:** the DRI client still reports one chip and the physical layouts,
+per-die state, swap, resolve and both present paths are not connected.
+The group fixture therefore establishes the transport dependency, not
+operational SLI/FSAA or a second chip contributing pixels.
+
+Separately, actual driver FIFO lending and reclaim now invoke the existing
+Napalm raw idle proof for every discovered die. STATUS and both FIFO
+enable/depth pairs must be idle before CPU access or desktop reuse. This
+also gates assignment rollback at stop/DOS/firmware handback. An enabled
+empty slave FIFO1, queued depth, busy status or failed read retains every
+claim and excludes CPU access. Partial activation failure stops the master's
+DDX FIFO before the whole-board proof and assignment rollback. This fixes
+the previous rollback ordering, where the still-enabled desktop ring
+prevented a complete-board proof.
+
+Primary sources, read online at Glide commit
+`2f226f0f9225ce8ee83e6a4a7042981e719d19ee`:
+[Glide fifo.c](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h5/glide3/src/fifo.c),
+[lin_mode.c](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h5/minihwc/lin_mode.c),
+[linhwc.c](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h5/minihwc/linhwc.c),
+[minihwc.c](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h5/minihwc/minihwc.c),
+[DDX 1.5.0](https://www.x.org/releases/individual/driver/xf86-video-tdfx-1.5.0.tar.bz2)
+and [Linux v6.2 tdfx](https://github.com/torvalds/linux/blob/v6.2/drivers/gpu/drm/tdfx/tdfx_drv.c).
+Linux still supplies no family SLI/reset ioctl. The read-only Resource Kit
+`wrkc24_3.htm:202-214` supplies fallback policy, not a hardware sequence.
+No upstream source was newly imported or included as a `.c` file; the private
+API and original-unit inventory are recorded in Glide's PATCHES/UPSTREAM.
+Exact commands, results and mandatory continuation work are in
+`build/codex/tdfxops-report.md` round 6.

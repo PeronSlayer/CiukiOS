@@ -61,6 +61,7 @@ static volatile uint8_t *mapped[NCLAIMS];
 static const uint32_t window_bytes[NCLAIMS] = {TDFX_MMIO_BYTES, 0, 0, 0, TDFX_PORT_TOP_BYTES, VGA_BYTES,
     TDFX_MMIO_BYTES + 4096u, TDFX_MMIO_BYTES + 4096u, TDFX_MMIO_BYTES + 4096u, 0};
 static int board_release(void);
+static int board_idle(struct tdfx_engine *);
 static bool acquired, vga_window, authorized, blocked;
 static struct vfs *render_vfs;
 static struct vfs_table *marker_table; /* lowmem2: NORMAL pages while open (vfs_table_pages.h) */
@@ -549,6 +550,13 @@ static int board_reserve(void *ctx, unsigned chips, uint32_t regs, uint32_t fb, 
 static uint64_t board_now(void *ctx) { (void)ctx; return clock_us(); }
 static const struct tdfx_napalm_io board_io = {0, board_config_read, board_config_write, board_read, board_write,
     board_port_read, board_port_write, board_reserve, board_now};
+static int board_idle(struct tdfx_engine *e)
+{
+    if (e != &engine) return -EACCES;
+    if (e->dies < 2) return 0;
+    if (!board_binding.active || !board_binding.reserved || board_binding.chips != e->dies) return -EACCES;
+    return tdfx_port_napalm_idle(&board_io, board_binding.chips);
+}
 static int board_acquire(void)
 {
     if (board.dies < 2) return 0;
@@ -568,28 +576,29 @@ static int board_release(void)
 {
     if (!board_binding.active) return 0;
     if (board_binding.dirty) {
-        /* No FIFO was submitted on a slave by this ownership step. Prove
-         * that no inherited writer is live before moving its decode back. */
-        for (unsigned chip = 1; chip < board_binding.chips; chip++) for (unsigned n = 0; n < 3; n++) {
-            uint32_t status, size, depth;
-            if (board_read(0, chip, 0, &status) || board_read(0, chip, 0x80024, &size) ||
-                board_read(0, chip, 0x80044, &depth) || (status & (1u << 9)) || (size & 0x100u) || depth)
-                return -EIO;
-        }
+        /* Prove every die and both command FIFOs before moving any decode.
+         * A completed master does not retire a slave's outstanding writer. */
+        int idle = tdfx_port_napalm_idle(&board_io, board_binding.chips);
+        if (idle) { engine.cpu_safe = false; return idle; }
         /* Move slaves with I/O and memory decode disabled. The master never
          * moves its BARs, so its scanout and the live frame alias stay put. */
         for (unsigned chip = board_binding.chips; chip-- > 0;) {
             struct pci_func f = board_function(chip);
             const uint32_t *s = board_binding.saved[chip];
-            if (chip && pci_store(&f, 4, s[0] & ~3u)) return -EIO;
-            if (pci_store(&f, 0x40, s[4] | 0x700u)) return -EIO;
+            if (chip && pci_store(&f, 4, s[0] & ~3u)) goto failed;
+            if (pci_store(&f, 0x40, s[4] | 0x700u)) goto failed;
             if (chip) for (unsigned i = 1; i < 4; i++)
-                if (pci_store(&f, board_config[i], s[i])) return -EIO;
-            if (pci_store(&f, 0x48, s[5]) || pci_store(&f, 0x40, s[4]) || pci_store(&f, 4, s[0])) return -EIO;
+                if (pci_store(&f, board_config[i], s[i])) goto failed;
+            if (pci_store(&f, 0x48, s[5]) || pci_store(&f, 0x40, s[4]) || pci_store(&f, 4, s[0])) goto failed;
         }
     }
     board_binding.active = board_binding.dirty = board_binding.reserved = false;
     return 0;
+failed:
+    /* A failed store may already have changed decode/snooping. Retained
+     * claims alone do not make a CPU alias safe. */
+    engine.cpu_safe = false;
+    return -EIO;
 }
 
 /* display_driver.h companion: a slave die of a Voodoo4/5 board, as
@@ -775,11 +784,21 @@ static int fifo_release(struct tdfx_engine *e)
     int x = tdfx_ddx_fifo_release(&ddx);
     if (x == -ETIMEDOUT) (void)reset_engine();
     else if (x) (void)fault("fifo_release");
+    if (!x && board_idle(e)) {
+        e->cpu_safe = false;
+        (void)fault("board_idle");
+        return -EIO;
+    }
     return x ? -EIO : 0;
 }
 static int fifo_reclaim(struct tdfx_engine *e)
 {
     if (e != &engine || !ddx.screen) return -EIO;
+    if (board_idle(e)) {
+        e->cpu_safe = false;
+        (void)fault("board_idle");
+        return -EIO;
+    }
     int x = tdfx_ddx_fifo_reclaim(&ddx);
     if (x == -ETIMEDOUT) (void)reset_engine();
     else if (x) (void)fault("fifo_reclaim");
@@ -913,7 +932,9 @@ static const struct accel_ops *start(const struct fb_device *f, struct vfs *unus
     if (e) {
         /* A partial PCI transaction is rolled back by release only while
          * every lease is still ours. Failed rollback keeps the mappings. */
-        if (board_release() || tdfx_ddx_stop(&ddx) || release()) {
+        /* Stop the master's DDX FIFO before the whole-board idle proof and
+         * assignment rollback. Its empty but enabled ring is still owned. */
+        if (tdfx_ddx_stop(&ddx) || board_release() || release()) {
             blocked = true; engine.cpu_safe = false; (void)fault("board_rollback_failed");
         } else { engine.active = false; engine.reason = "board_resources_refused"; }
         return 0;

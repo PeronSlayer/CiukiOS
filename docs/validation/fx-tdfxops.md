@@ -324,3 +324,44 @@ APIs have no production paired-render/present caller. Full slave state and
 resource authority, per-chip rendering/storage, resolved fullscreen/windowed
 present and complete pair handback/reset remain mandatory. No ledger tier is
 promoted. The Voodoo1/2 original-init/INI and LFB/model gaps also remain.
+
+
+## Continuation round 6: per-die transport and production handback
+
+The production single-chip submission now uses the group transport which
+can coordinate independently owned one/two/four-die streams. The complete
+board is preflighted and snapshotted before the first write. Each die's
+FIFO/stream position and counters remain independent. No FIFO is disabled
+or desktop state restored until every participant in that chunk completes;
+failed completion retains ownership. Grammar errors in a late packet,
+aliased die interfaces, inherited FIFO1 and inaccessible saved registers
+refuse before any write. Readback detects a failed desktop-state restore.
+This is the transport dependency; **the production multi-chip caller and
+SLI pixel paths remain incomplete**.
+
+Actual driver FIFO lending, reclaim and PCI assignment handback now prove
+STATUS and both FIFO enable/depth pairs idle on every discovered die. A
+failed proof or failed PCI rollback retains all mappings/claims and clears
+CPU safety. The partial-start cleanup stops the master's DDX FIFO before
+assignment rollback; the prior order kept that FIFO enabled during a
+whole-board proof. Fixtures cover a busy slave, enabled FIFO1, queued
+FIFO1 depth, failed lend/reclaim, and failure after each of four selected
+PCI rollback writes (including writes that already reached the model).
+
+`tdfx_fifo_group_test.c` uses independent register/VRAM fixtures for every
+die, checks distinct packet effects, all-die completion and retirement
+order, unequal stream lengths/chunking, frozen/reversed clocks, dead MMIO,
+failed restore, retained rings and atomic malformed-tail refusals. The
+Napalm fixture additionally faults each raw-idle read and every die's
+STATUS/FIFO0/FIFO1/depth controls. These are command/ownership fixtures,
+not a model of SLI triangle rasterization, FSAA or silicon timing.
+
+Source versions, decisions and exact links are in the matching design
+continuation in `tdfx-ddx-port.md`; Glide's PATCHES/UPSTREAM records describe
+the private raw-idle entry. No upstream programming unit was rewritten,
+newly vendored or included as a `.c` file. No public ABI/SDK header changed.
+The VSA-100 ledger basis records these host results through hwledger and
+retains its existing partial tier. Exact fresh commands, failure/skip
+results and outside-sandbox reruns are in `build/codex/tdfxops-report.md`,
+round 6. No image, QEMU, systemd scope, Git index/commit/merge or diary edit
+is part of this continuation.

@@ -4,7 +4,7 @@
 #include <string.h>
 #include "third_party/glide3x/ciuki/napalm.h"
 struct fixture {
-    uint32_t cfg[4][64], mmio[4][64], sli[4], aa[4], mask[4], fifo[4];
+    uint32_t cfg[4][64], mmio[4][64], sli[4], aa[4], mask[4], fifo[4], fifo1[4], depth[4], depth1[4];
     uint8_t graphics[4][256], attr[4][32], gx[4], ax[4], misc[4], enable[4];
     bool attr_data[4];
     uint8_t crtc[4][256], seq[4][256], index[4], seq_index[4];
@@ -41,7 +41,9 @@ static int read_reg(void *ctx, unsigned chip, unsigned off, uint32_t *v)
     else if (off == 0x200210) *v = f->aa[chip];
     else if (off == 0x200214) *v = f->mask[chip];
     else if (off == 0x80024) *v = f->fifo[chip];
-    else if (off == 0x80054 || off == 0x80044 || off == 0x80074) *v = 0;
+    else if (off == 0x80054) *v = f->fifo1[chip];
+    else if (off == 0x80044) *v = f->depth[chip];
+    else if (off == 0x80074) *v = f->depth1[chip];
     else { assert(off < 256); *v = f->mmio[chip][off / 4]; }
     return 0;
 }
@@ -298,9 +300,41 @@ static void transaction(void)
     assert(tdfx_port_napalm_begin(&h,&m,&state,&restored)==-110 && restored && !f.writes);
     printf("tdfx Napalm handback: %u end fault positions with independent retry, frozen/reversed clocks PASS\n",end_count);
 }
+static void board_idle(void)
+{
+    struct fixture f;
+    struct tdfx_napalm_io h = io(&f);
+    for (unsigned chips = 1; chips <= 4; chips *= 2) {
+        init(&f, chips);
+        assert(!tdfx_port_napalm_idle(&h, chips) && !f.writes);
+        unsigned accesses = f.operations;
+        for (unsigned failure = 1; failure <= accesses; failure++) {
+            init(&f, chips); f.fail_at = failure;
+            assert(tdfx_port_napalm_idle(&h, chips) == -5 && !f.writes);
+        }
+        for (unsigned chip = 0; chip < chips; chip++) {
+            for (unsigned kind = 0; kind < 5; kind++) for (unsigned clock = 0; clock < 3; clock++) {
+                init(&f, chips); f.frozen = clock == 1; f.reverse = clock == 2; f.time = 100;
+                if (!kind) f.mmio[chip][0] |= 1u << 9;
+                if (kind == 1) f.fifo[chip] = 0x100;
+                if (kind == 2) f.fifo1[chip] = 0x100;
+                if (kind == 3) f.depth[chip] = 1;
+                if (kind == 4) f.depth1[chip] = 1;
+                /* A reversed clock can terminate on an earlier healthy
+                 * die before reaching the inherited FIFO under test. */
+                int expected = (kind == 1 || kind == 2) && !(clock == 2 && chip) ? -16 : -110;
+                assert(tdfx_port_napalm_idle(&h, chips) == expected);
+                assert(!f.writes && f.operations < 5000100u);
+            }
+        }
+    }
+    init(&f, 4);
+    assert(tdfx_port_napalm_idle(&h, 3) == -22 && !f.operations);
+    puts("tdfx Napalm raw board idle: all dies/both FIFOs, per-read faults, advancing/frozen/reversed clocks PASS");
+}
 int main(void)
 {
-    pair(); variants(); failures(); transaction();
+    pair(); variants(); failures(); transaction(); board_idle();
     puts("tdfx Napalm original slave init, SLI/AA, render masks, faults: PASS");
     return 0;
 }

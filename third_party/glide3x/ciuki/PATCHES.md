@@ -116,3 +116,16 @@ CiukiOS does not implement a second packing algorithm. Host tests use separate
 integer pixel-format arithmetic over all source/target formats, sample counts,
 dither settings and padded rows, plus atomic refusal cases. This closes the
 packing dependency, not the production SLI submission/presentation bridge.
+
+
+The private `tdfx_port_napalm_idle` entry exposes the mode transaction's
+existing bounded raw proof independently of a mode change. The caller must
+exclude every producer and own all register mappings. It checks every die's
+STATUS and both FIFO enable/depth pairs with three stable idle samples,
+clock-reversal/deadline/read limits and no writes. `tdfx/driver.c` now uses
+it before granting a CPU/FIFO borrower, before reclaiming the desktop FIFO,
+and before returning any relocated assignment. Failed proof retains all
+claims and CPU exclusion. Partial-start cleanup first stops the master's
+DDX FIFO; an enabled empty FIFO still belongs to that producer. This changes
+only platform authority; the original Glide units and their hashes remain
+unchanged.

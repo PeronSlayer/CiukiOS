@@ -55,6 +55,10 @@ struct tdfx_napalm_state {
 int tdfx_port_napalm_begin(const struct tdfx_napalm_io *, const struct tdfx_napalm_mode *,
                           struct tdfx_napalm_state *, bool *restored);
 int tdfx_port_napalm_end(const struct tdfx_napalm_io *, struct tdfx_napalm_state *, bool *restored);
+/* Raw, bounded proof for the complete board, with FIFO 0 and FIFO 1
+ * disabled. May be used without a mode transaction, before CPU access or
+ * assignment handback. Performs no write, reset or mode change. */
+int tdfx_port_napalm_idle(const struct tdfx_napalm_io *, unsigned chips);
 /* Offscreen counterpart of minihwc's hwcAAReadRegion16. The owner must
  * exclude every producer and own both decode ranges before prepare returns.
  * read_lfb addresses the current master aperture after upstream remapping.

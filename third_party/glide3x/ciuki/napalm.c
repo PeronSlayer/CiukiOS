@@ -354,6 +354,11 @@ static int state_idle(const struct tdfx_napalm_io *io, unsigned chips)
     }
     return 0;
 }
+int tdfx_port_napalm_idle(const struct tdfx_napalm_io *io, unsigned chips)
+{
+    if (!io || !io->read || !io->now || (chips != 1 && chips != 2 && chips != 4)) return -22;
+    return state_idle(io, chips);
+}
 /* The BAR2 ports are shared. Enabling one chip without first disabling all
  * others can program two VGA cores at once. PCI STATUS is never written. */
 static int state_select(const struct tdfx_napalm_io *io, const struct tdfx_napalm_state *s, unsigned chip)

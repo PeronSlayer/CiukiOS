@@ -457,7 +457,9 @@ FAMILIES = [
           "waits with retained ownership on timeout/dead MMIO; production per-slave decode ownership and PCI assignment rollback "
           "through original Glide mapSlavePhysical; automatic 2D reset recovery invalidates old 3D users, retires their queues/handles "
           "after a proved baseline restore and runs fresh same-mode 3D admission; original individual-chip SLI/AA readback "
-          "is host-tested, while dual-chip command/buffer/present integration remains missing; verifier uses original Glide "
+          "is host-tested; production FIFO lend/reclaim and PCI assignment handback prove every discovered die and both FIFOs idle; "
+          "the one/two/four-die transport coordinates independent verified streams and retains failed writers, with host fixtures; "
+          "dual-chip command/buffer/present integration remains missing; verifier uses original Glide "
           "linear/tiled/compressed/multibase layout routines "
           "(docs/validation/fx-tdfxops.md)",
           "partial", D3D_SHARED),

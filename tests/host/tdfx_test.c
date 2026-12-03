@@ -699,11 +699,28 @@ static void test_board_failure(const char *name)
     if (!strncmp(name, "board_write", 11)) fail_config_write = (unsigned)atoi(name + 11);
     fail_config_persistent = !strcmp(name, "board_rollback");
     const struct accel_ops *ops = activate();
-    if (!strcmp(name, "board_busy")) {
+    if (!strncmp(name, "board_stop_write", 16)) {
         CHECK(ops && live_claims() == 8);
-        *(uint32_t *)slave_windows[0] = 1u << 9;
-        unsigned writes = config_writes;
+        fail_config_write = config_writes + (unsigned)atoi(name + 16);
         CHECK(ops->stop(ops->ctx) && live_claims() == 8 && mapped_windows);
+        CHECK(!ops->cpu_ready(ops->ctx));
+        tdfx_module_exit(); CHECK(!window_releases && live_claims() == 8);
+        return;
+    }
+    if (!strcmp(name, "board_busy") || !strcmp(name, "board_fifo1") || !strcmp(name, "board_depth1") ||
+        !strcmp(name, "board_lend_busy") || !strcmp(name, "board_reclaim_busy")) {
+        CHECK(ops && live_claims() == 8);
+        struct tdfx_engine *e = ops->ctx;
+        bool lending = !strcmp(name, "board_lend_busy"), reclaiming = !strcmp(name, "board_reclaim_busy");
+        if (reclaiming) CHECK(!e->fifo_release(e));
+        uint32_t offset = !strcmp(name, "board_fifo1") || reclaiming ? 0x80054u :
+            !strcmp(name, "board_depth1") ? 0x80074u : 0;
+        *(uint32_t *)(slave_windows[0] + offset) = offset == 0x80074u ? 1u : offset ? 0x100u : 1u << 9;
+        unsigned writes = config_writes;
+        if (lending) CHECK(e->fifo_release(e) && !ops->cpu_ready(ops->ctx));
+        if (reclaiming) CHECK(e->fifo_reclaim(e) && !ops->cpu_ready(ops->ctx));
+        CHECK(ops->stop(ops->ctx) && live_claims() == 8 && mapped_windows);
+        CHECK(!ops->cpu_ready(ops->ctx));
         CHECK(config_writes == writes); /* no BAR rollback while a writer is live */
         tdfx_module_exit(); CHECK(!window_releases && live_claims() == 8);
         return;
