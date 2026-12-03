@@ -826,6 +826,31 @@ _Static_assert(GLU_END == 100102, "fx-beta-glu GLU_END");
 _Static_assert(GLU_ERROR == 100103, "fx-beta-glu GLU_ERROR");
 _Static_assert(GLU_EDGE_FLAG == 100104, "fx-beta-glu GLU_EDGE_FLAG");
 #include <ciuki/present_abi.h>
+_Static_assert(W32_DISPLAY_SURFACE==9u,"resident surface action");
+_Static_assert(sizeof(struct ciuki_present2d)==52u,"resident surface record size");
+_Static_assert(_Alignof(struct ciuki_present2d)==4u,"resident surface record alignment");
+_Static_assert(__builtin_offsetof(struct ciuki_present2d,size)==0u,"ciuki_present2d.size");
+_Static_assert(__builtin_offsetof(struct ciuki_present2d,operation)==4u,"ciuki_present2d.operation");
+_Static_assert(__builtin_offsetof(struct ciuki_present2d,id)==8u,"ciuki_present2d.id");
+_Static_assert(__builtin_offsetof(struct ciuki_present2d,source)==12u,"ciuki_present2d.source");
+_Static_assert(__builtin_offsetof(struct ciuki_present2d,x)==16u,"ciuki_present2d.x");
+_Static_assert(__builtin_offsetof(struct ciuki_present2d,y)==20u,"ciuki_present2d.y");
+_Static_assert(__builtin_offsetof(struct ciuki_present2d,width)==24u,"ciuki_present2d.width");
+_Static_assert(__builtin_offsetof(struct ciuki_present2d,height)==28u,"ciuki_present2d.height");
+_Static_assert(__builtin_offsetof(struct ciuki_present2d,source_x)==32u,"ciuki_present2d.source_x");
+_Static_assert(__builtin_offsetof(struct ciuki_present2d,source_y)==36u,"ciuki_present2d.source_y");
+_Static_assert(__builtin_offsetof(struct ciuki_present2d,colour)==40u,"ciuki_present2d.colour");
+_Static_assert(__builtin_offsetof(struct ciuki_present2d,address)==44u,"ciuki_present2d.address");
+_Static_assert(__builtin_offsetof(struct ciuki_present2d,pitch)==48u,"ciuki_present2d.pitch");
+_Static_assert(CIUKI_PRESENT2D_CREATE==1u,"resident CREATE");
+_Static_assert(CIUKI_PRESENT2D_DESTROY==2u,"resident DESTROY");
+_Static_assert(CIUKI_PRESENT2D_FILL==3u,"resident FILL");
+_Static_assert(CIUKI_PRESENT2D_COPY==4u,"resident COPY");
+_Static_assert(CIUKI_PRESENT2D_WRITE==5u,"resident WRITE");
+_Static_assert(CIUKI_PRESENT2D_READ==6u,"resident READ");
+_Static_assert(CIUKI_PRESENT2D_SHOW==7u,"resident SHOW");
+_Static_assert(CIUKI_PRESENT2D_PRIMARY==0u,"resident PRIMARY");
+_Static_assert(CIUKI_PRESENT2D_OFFSCREEN==1u,"resident OFFSCREEN");
 _Static_assert(W32_DISPLAY_CAPTURE == 6u, "fx-keys2 one-shot capture action");
 /* fx-glwindow: the desktop's GPU window regions (W32_DISPLAY_DRAWABLE). */
 _Static_assert(W32_DISPLAY_COMPOSE == 8u, "fx-u13glerror composition action");
@@ -5649,6 +5674,30 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_driver_pack_query.reserved", __builtin_offsetof(struct ciuki_driver_pack_query, reserved), 112u},
     /* f1-26: optional display-grant accelerator, literal wire contract. */
     {"constant.CIUKI_SYS_DISPLAY_ACCEL", CIUKI_SYS_DISPLAY_ACCEL, 77u},
+    {"sizeof.ciuki_present2d", sizeof(struct ciuki_present2d), 52u},
+    {"alignof.ciuki_present2d", _Alignof(struct ciuki_present2d), 4u},
+    {"offsetof.ciuki_present2d.size", __builtin_offsetof(struct ciuki_present2d,size), 0u},
+    {"offsetof.ciuki_present2d.operation", __builtin_offsetof(struct ciuki_present2d,operation), 4u},
+    {"offsetof.ciuki_present2d.id", __builtin_offsetof(struct ciuki_present2d,id), 8u},
+    {"offsetof.ciuki_present2d.source", __builtin_offsetof(struct ciuki_present2d,source), 12u},
+    {"offsetof.ciuki_present2d.x", __builtin_offsetof(struct ciuki_present2d,x), 16u},
+    {"offsetof.ciuki_present2d.y", __builtin_offsetof(struct ciuki_present2d,y), 20u},
+    {"offsetof.ciuki_present2d.width", __builtin_offsetof(struct ciuki_present2d,width), 24u},
+    {"offsetof.ciuki_present2d.height", __builtin_offsetof(struct ciuki_present2d,height), 28u},
+    {"offsetof.ciuki_present2d.source_x", __builtin_offsetof(struct ciuki_present2d,source_x), 32u},
+    {"offsetof.ciuki_present2d.source_y", __builtin_offsetof(struct ciuki_present2d,source_y), 36u},
+    {"offsetof.ciuki_present2d.colour", __builtin_offsetof(struct ciuki_present2d,colour), 40u},
+    {"offsetof.ciuki_present2d.address", __builtin_offsetof(struct ciuki_present2d,address), 44u},
+    {"offsetof.ciuki_present2d.pitch", __builtin_offsetof(struct ciuki_present2d,pitch), 48u},
+    {"constant.CIUKI_PRESENT2D_CREATE", CIUKI_PRESENT2D_CREATE, 1u},
+    {"constant.CIUKI_PRESENT2D_DESTROY", CIUKI_PRESENT2D_DESTROY, 2u},
+    {"constant.CIUKI_PRESENT2D_FILL", CIUKI_PRESENT2D_FILL, 3u},
+    {"constant.CIUKI_PRESENT2D_COPY", CIUKI_PRESENT2D_COPY, 4u},
+    {"constant.CIUKI_PRESENT2D_WRITE", CIUKI_PRESENT2D_WRITE, 5u},
+    {"constant.CIUKI_PRESENT2D_READ", CIUKI_PRESENT2D_READ, 6u},
+    {"constant.CIUKI_PRESENT2D_SHOW", CIUKI_PRESENT2D_SHOW, 7u},
+    {"constant.CIUKI_PRESENT2D_PRIMARY", CIUKI_PRESENT2D_PRIMARY, 0u},
+    {"constant.CIUKI_PRESENT2D_OFFSCREEN", CIUKI_PRESENT2D_OFFSCREEN, 1u},
     {"sizeof.ciuki_accel_request", sizeof(struct ciuki_accel_request), 308u},
     {"alignof.ciuki_accel_request", _Alignof(struct ciuki_accel_request), 4u},
     {"offsetof.ciuki_accel_request.size", __builtin_offsetof(struct ciuki_accel_request,size), 0u},

@@ -160,10 +160,14 @@ static void paint(struct dc *d, int x, int y, COLORREF color, int invert,
 struct solid_fill {
   struct w32_dib *dib;
   DWORD value;
+  int failed;
 };
 static void solid_rect(void *opaque, const RECT *r) {
   struct solid_fill *fill = opaque;
   struct w32_dib *s = fill->dib;
+  int gpu=gdi_resident_fill(s,r,fill->value);
+  if (gpu) { if (gpu<0) fill->failed=1; return; }
+  if (!gdi_resident_read(s)) { fill->failed=1; return; }
   /* USER surfaces are BGRX. Keep the unused byte exactly as w32_dib_put
    * does, and use byte stores for unaligned rows and odd pitches. Other
    * formats retain the pitch/mask-aware writer with one color conversion
@@ -193,7 +197,7 @@ static void solid_rect(void *opaque, const RECT *r) {
   }
 }
 int gdi_fill(struct dc *d, RECT r, HBRUSH b, int invert) {
-  struct w32_dib *s = gdi_target(d);
+  struct w32_dib *s = gdi_target_raw(d);
   struct object *brush = invert ? 0 : gdi_object(b, GDI_BRUSH);
   if (!s || (!invert && !brush))
     return 0;
@@ -207,11 +211,13 @@ int gdi_fill(struct dc *d, RECT r, HBRUSH b, int invert) {
     r.bottom = (LONG)s->height;
   if (brush && brush->u.brush.log.lbStyle == BS_SOLID) {
     COLORREF color = b == GetStockObject(DC_BRUSH) ? d->s.dcbrush : brush->u.brush.log.lbColor;
-    struct solid_fill fill = {s, gdi_encode_color(d, color)};
+    struct solid_fill fill = {s, gdi_encode_color(d, color),0};
     gdi_clip_rects(d, r, solid_rect, &fill);
+    if (fill.failed) return 0;
     gdi_damage(d, r);
     return 1;
   }
+  if (!gdi_resident_read(s)) return 0;
   for (int y = r.top; y < r.bottom; y++)
     for (int x = r.left; x < r.right; x++) {
       DWORD c = 0;

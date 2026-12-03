@@ -271,6 +271,14 @@ int fbdev_capture_rows(uint32_t generation, unsigned first, unsigned rows, void 
 int fbdev_fill(const struct fb_rect *rect, uint32_t colour);
 struct ciuki_accel_request;
 int fbdev_accel_request(const struct ciuki_accel_request *);
+/* Native lease surfaces, serialized with all framebuffer/engine writers.
+ * info qualifies offscreen access and returns the cache epoch; command
+ * refuses a changed epoch before submitting anything. READ/WRITE staging
+ * contains exactly rect.width*bpp/8 bytes per row. No conversion/replay. */
+int fbdev_resident_info(uint32_t generation, uint32_t *first, uint32_t *end, uint32_t *epoch);
+int fbdev_resident_command(uint32_t generation, uint32_t epoch, unsigned operation,
+                           const struct fb_rect *rect, int32_t x, int32_t y,
+                           uint32_t colour, void *rows, uint32_t pitch);
 /* fx-deskaccel round 3: show row 0 again after CIUKI_ACCEL_FLIP (grant close). */
 void fbdev_scanout_home(void);
 int fbdev_cursor_track(uint32_t generation, int32_t x, int32_t y); /* fx-t31-ui */

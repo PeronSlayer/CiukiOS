@@ -72,6 +72,13 @@ DDRESULT dd_provider_open(struct dd_device *d) {
   const BOOL existing = d->provider_root != 0;
   if (existing && same_display(snapshot, d->provider_display))
     return 0;
+  /* The provider's context may reuse the 2D heap as soon as OPEN runs.
+   * Import current resident contents before that handoff, under DD's lock. */
+  for (struct dd_surface *s=d->surfaces;s;s=s->next) if (s->resident_id) {
+    DDRESULT e=dd_resident_read(s);
+    if (e<0) return e;
+    dd_resident_forget(s);
+  }
   const uintptr_t driver = d->driver;
   const DWORD modern = d->d3d_mask == 8u;
   void *root = d->provider_root;

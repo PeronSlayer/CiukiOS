@@ -26,6 +26,8 @@
  * held mode; first=0 resumes. No mode or tuple change. Busy work is retried.
  * All other payload fields must be zero. Reset/exit still REVOKE normally. */
 #define W32_DISPLAY_COMPOSE 8u
+/* Holder only: address names one ciuki_present2d, count is its size. */
+#define W32_DISPLAY_SURFACE 9u
 #define CIUKI_DRAWABLE_VERSION 1u
 #define CIUKI_DRAWABLE_BOXES 32u
 #define CIUKI_DRAWABLE_DESTROY 1u
@@ -146,13 +148,15 @@ _Static_assert(sizeof(struct ciuki_w32_display_args)==80,"display wire");
  * Returns 1 for a well-formed record, 0 otherwise. */
 static inline int ciuki_w32_display_record_valid(const struct ciuki_w32_display_args *a)
 {
-    if (a->result || a->error || a->action<W32_DISPLAY_GRANT || a->action>W32_DISPLAY_COMPOSE) return 0;
+    if (a->result || a->error || a->action<W32_DISPLAY_GRANT || a->action>W32_DISPLAY_SURFACE) return 0;
     if (a->action==W32_DISPLAY_GRANT)
         return !(a->token || a->generation || a->address || a->count ||
                  (a->first && a->first!=W32_DISPLAY_GRANT_NATIVE16));
     if (a->mode || a->scale) return 0;
     const unsigned char *surface=(const unsigned char *)&a->surface;
     for (unsigned i=0;i<sizeof(a->surface);i++) if (surface[i]) return 0;
+    if (a->action==W32_DISPLAY_SURFACE)
+        return !a->pid && a->token && a->generation && !a->first && a->address && a->count==sizeof(struct ciuki_present2d);
     if (a->action==W32_DISPLAY_COMPOSE)
         return a->pid && a->token && a->generation && a->first<=1 && !a->address && !a->count;
     if (a->action==W32_DISPLAY_DRAWABLE)

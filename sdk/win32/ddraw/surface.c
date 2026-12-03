@@ -271,6 +271,7 @@ static void unlink_surface(struct dd_surface *s) {
  * Release so a stale pointer never reaches freed memory. A surface still
  * locked or holding a DC keeps its storage until then. */
 static void orphan_implicit(struct dd_surface *b) {
+  dd_resident_forget(b);
   dd_provider_forget(&b->base);
   unlink_surface(b);
   b->orphan = 1;
@@ -306,6 +307,7 @@ void dd_surface_detach_private(struct dd_surface *s) {
   dd_release(&s->base.interfaces[0]);
 }
 void dd_surface_destroy(struct dd_surface *s) {
+  dd_resident_forget(s);
   struct dd_device *d = s->device;
   if (s->dc)
     DeleteDC(s->dc);
@@ -391,7 +393,9 @@ DDRESULT dd_surface_ready(struct dd_surface *s, DWORD flags, DWORD wait_flag) {
       return DDERR_WASSTILLDRAWING;
     return DDERR_SURFACEBUSY;
   }
-  return dd_provider_read(s);
+  DDRESULT r=dd_provider_read(s);
+  if (!r) (void)dd_resident_ensure(s);
+  return r;
 }
 /* fx-scperf round 2: one exclusive frame of D, its FRAME call from START to
  * DONE (CLOCK_MONOTONIC ns), R its result; BY_TICK: the pacing worker sent
@@ -476,6 +480,7 @@ DWORD dd_cadence_line(struct dd_device *d, uint64_t now, char *line, DWORD size)
  * front-buffer update of Unlock and hands the Blt rectangles to
  * ddraw_surface_update_frontbuffer (dlls/ddraw/surface.c). */
 void dd_damage(struct dd_surface *s, const RECT *area) {
+  if (s->resident_id && !s->resident_stale && dd_resident_write(s,area)<0) s->lost=1;
   dd_provider_modified(s);
   struct dd_device *d = s->device;
   if (!d || d->primary != s)
@@ -673,6 +678,7 @@ DDRESULT dd_present(struct dd_surface *s, BOOL wait, DWORD interval) {
   dd_sync(d);
   if (s->lost)
     return DDERR_SURFACELOST;
+  if (d->provider_busy || s->base.provider_busy) return DDERR_SURFACEBUSY;
   if (s->busy) {
     d->dirty = 1;
     return DDERR_WASSTILLDRAWING;
@@ -686,6 +692,7 @@ DDRESULT dd_present(struct dd_surface *s, BOOL wait, DWORD interval) {
     d->dirty = 1;
     return synchronized;
   }
+  (void)dd_resident_ensure(s);
   /* fx-scperf: a frame of this device is in the kernel (another thread's
    * present, the lock released): this change goes with the next slot. */
   if (__atomic_load_n(&d->presenting, __ATOMIC_SEQ_CST)) {
@@ -739,7 +746,7 @@ DDRESULT dd_present(struct dd_surface *s, BOOL wait, DWORD interval) {
       }
       d->gamma_pending = 0;
     }
-    if (!dd_backend->frame && !dd_backend->frame_rect)
+    if (!s->resident_id && !dd_backend->frame && !dd_backend->frame_rect)
       return DDERR_UNSUPPORTED;
     /* fx-scperf: only the area changed since the last frame (the whole
      * primary when unknown, and at least once a second), and the kernel's
@@ -764,8 +771,9 @@ DDRESULT dd_present(struct dd_surface *s, BOOL wait, DWORD interval) {
     dd_add(&s->base.interfaces[0]);
     retained = exclusive = 1;
     DWORD depth = dd_suspend();
-    r = dd_backend->frame_rect ? dd_backend->frame_rect(&lease, &snapshot, whole ? 0 : &area)
-                               : dd_backend->frame(&lease, &snapshot);
+    r=dd_resident_show(s);
+    if (r==1) r = dd_backend->frame_rect ? dd_backend->frame_rect(&lease, &snapshot, whole ? 0 : &area)
+                                        : dd_backend->frame(&lease, &snapshot);
     dd_resume(depth);
     if (r == DD_FRAME_RETRACE) { /* fx-wormsflick */
       retraced = 1;
@@ -957,6 +965,7 @@ static DDRESULT API restore(DD *c) {
     if (s->attached[i]->locked || s->attached[i]->dc)
       return DDERR_SURFACEBUSY;
   s->lost = 0;
+  dd_resident_forget(s);
   s->uniqueness++;
   if (s->device && s->device->primary == s)
     s->device->stats.restores++; /* fx-wormsmatch */
@@ -966,6 +975,7 @@ static DDRESULT API restore(DD *c) {
   for (DWORD i = 0; i < s->count; i++)
     if (s->attached[i]->implicit) {
       struct dd_surface *b = s->attached[i];
+      dd_resident_forget(b);
       b->lost = 0;
       b->uniqueness++;
       if (b->allocation)
@@ -1001,6 +1011,8 @@ static DDRESULT API lock_surface(DD *c, const RECT *rect, DDDESC *out,
   RECT area = rect ? *rect : (RECT){0, 0, s->dib.width, s->dib.height};
   if (!dd_rect_valid(area, &s->dib))
     return DDERR_INVALIDRECT;
+  r=dd_resident_read(s);
+  if (r<0) return r;
   s->locked = 1;
   s->lock_flags = flags;
   s->lock_rect = area;
@@ -1053,6 +1065,8 @@ static DDRESULT API get_dc(DD *c, HDC *out) {
   DDRESULT r = dd_surface_ready(s, 1, 1);
   if (r)
     return r;
+  dd_resident_dc(s,1);
+  if (!s->resident_dc && dd_resident_read(s)<0) return DDERR_SURFACELOST;
   s->dc = w32_gdi_surface_dc(&s->dib, (POINT){0, 0}, 0, 0);
   if (!s->dc)
     return DDERR_OUTOFMEMORY;
@@ -1066,6 +1080,8 @@ static DDRESULT API release_dc(DD *c, HDC dc) {
     return DDERR_INVALIDPARAMS;
   if (!DeleteDC(dc))
     return DDERR_INVALIDPARAMS;
+  if (s->resident_dc) s->resident_stale=1; /* every GDI write already reached VRAM */
+  dd_resident_dc(s,0);
   s->dc = 0;
   s->uniqueness++;
   if (s->device && s->device->primary == s)
@@ -1337,6 +1353,35 @@ static DDRESULT API flip(DD *c, DD *target, DWORD flags) {
     return dd_present(s, wait, interval);
   }
   d->stats.flips++; /* fx-wormsmatch */
+  BOOL resident_chain=dd_resident_ensure(s);
+  for (DWORD i=0;i<s->count;i++) resident_chain=dd_resident_ensure(s->attached[i]) && resident_chain;
+  if (resident_chain) {
+    if (!(flags&DDFLIP_NOVSYNC) && dd_backend->clock_ns()<d->next_frame) dd_backend->wait_ns(d->next_frame);
+    dd_sync(d);
+    if (s->lost) return DDERR_SURFACELOST;
+    if (d->palette_pending && s->palette && dd_backend->palette) {
+      r=palette_load(d,s,dd_backend->clock_ns());
+      if (r<0) return r;
+      d->stats.palette_with_frame++;
+    }
+    if (d->gamma_pending && dd_backend->gamma) {
+      r=dd_backend->gamma(&d->lease,&s->gamma);
+      if (r) return r;
+      d->gamma_pending=0;
+    }
+    /* A failed hardware flip leaves memory associations unchanged. */
+    r=dd_resident_show(s->attached[offset-1]);
+    if (r) return r;
+  } else {
+    r=dd_resident_read(s);
+    if (r<0) return r;
+    dd_resident_forget(s);
+    for (DWORD i=0;i<s->count;i++) {
+      r=dd_resident_read(s->attached[i]);
+      if (r<0) return r;
+      dd_resident_forget(s->attached[i]);
+    }
+  }
   d->stats.flip_overrides += !!target; /* fx-wormsflick */
   /* Rotate backing ownership, preserving identity and attached palettes/DCs.
    * fx-wormsflick: with a target override only the front buffer and that
@@ -1357,6 +1402,9 @@ static DDRESULT API flip(DD *c, DD *target, DWORD flags) {
     void *allocation = s->allocation;
     DWORD bytes = s->allocation_bytes;
     uint8_t *bits = s->dib.bits;
+    DWORD resident_id=s->resident_id, resident_stale=s->resident_stale;
+    s->resident_id=t->resident_id; s->resident_stale=t->resident_stale;
+    t->resident_id=resident_id; t->resident_stale=resident_stale;
     s->allocation = t->allocation;
     s->allocation_bytes = t->allocation_bytes;
     s->dib.bits = t->dib.bits;
@@ -1371,8 +1419,10 @@ static DDRESULT API flip(DD *c, DD *target, DWORD flags) {
     DWORD bytes = s->allocation_bytes;
     uint8_t *bits = s->dib.bits;
     struct dd_surface *previous = s;
+    DWORD resident_id=s->resident_id, resident_stale=s->resident_stale;
     for (DWORD i = 0; i < s->count; i++) {
       struct dd_surface *b = s->attached[i];
+      previous->resident_id=b->resident_id; previous->resident_stale=b->resident_stale;
       previous->allocation = b->allocation;
       previous->allocation_bytes = b->allocation_bytes;
       previous->dib.bits = b->dib.bits;
@@ -1381,6 +1431,7 @@ static DDRESULT API flip(DD *c, DD *target, DWORD flags) {
       previous = b;
     }
     previous->allocation = allocation;
+    previous->resident_id=resident_id; previous->resident_stale=resident_stale;
     previous->allocation_bytes = bytes;
     previous->dib.bits = bits;
     previous->uniqueness++;

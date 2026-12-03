@@ -388,6 +388,8 @@ void u32_window_end_refresh(void);
 extern struct u32_class u32_classes[U32_CLASSES];
 extern struct u32_timer u32_timers[U32_TIMERS];
 extern const struct u32_gdi *u32_gdi;
+typedef int (W32API *u32_resident_call)(void *, unsigned, const RECT *, const void *, const POINT *, DWORD);
+BOOL u32_gdi_resident_surface(const struct u32_surface *, u32_resident_call, void *);
 extern struct du3_connection u32_desktop;
 void u32_shell_changed(DWORD pid);
 extern HWND u32_capture, u32_foreground;

@@ -1927,9 +1927,12 @@ static void legacy_dib(void) {
   puts("PASS fx-os-dib GDI CORE/RLE independent pixels, DDB and pattern input, truncated streams atomic and OOM");
 }
 #include "layout_test.inc"
+#include "resident_test.inc"
 int main(int argc, char **argv) {
   assert(argc >= 2);
-  if (!strcmp(argv[1], "rtl-layout"))
+  if (!strcmp(argv[1], "resident"))
+    resident_gdi_test();
+  else if (!strcmp(argv[1], "rtl-layout"))
     rtl_layout();
   else if (!strcmp(argv[1], "rle-skips"))
     rle_review(0);

@@ -114,7 +114,9 @@ void w32_diag(const char *event,const char *module,const char *detail)
   if (!strcmp(detail,"frame")) host_play_frames++;
   else assert(0);
 }
-const struct dd_backend dd_native_backend = {0};
+extern uint64_t host_resident_clock(void);
+extern void host_resident_wait(uint64_t);
+const struct dd_backend dd_native_backend = {.clock_ns=host_resident_clock,.wait_ns=host_resident_wait};
 void dd_native_start(void) {}
 void dd_native_stop(void) {}
 DDRESULT dd_native_exclusive_window(uintptr_t h, BOOL changes) { (void)h; (void)changes; return 0; }
@@ -192,12 +194,17 @@ void *W32API LoadLibraryA(const char *a) {
   return 0;
 }
 void *W32API GetProcAddress(void *m, const char *a) {
+  extern BOOL host_resident_gdi;
+  extern BOOL W32API w32_gdi_resident_surface(const void *,int (W32API *)(void *,unsigned,const RECT *,const void *,const POINT *,DWORD),void *);
+  if (host_resident_gdi && !strcmp(a,"w32_gdi_resident_surface")) return (void *)w32_gdi_resident_surface;
   (void)m, (void)a;
   return 0;
 }
 /* fx-d3dsav round 14 (ddraw/glcaps.c): no module is loaded in this fixture;
  * the window-caps case replaces the resolvers. */
 void *W32API GetModuleHandleA(const char *a) {
+  extern BOOL host_resident_gdi;
+  if (host_resident_gdi && !strcmp(a,"gdi32.dll")) return (void *)1;
   (void)a;
   return 0;
 }

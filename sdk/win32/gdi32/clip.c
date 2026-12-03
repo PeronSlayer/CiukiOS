@@ -14,7 +14,7 @@ static int point_visible(struct dc *d, int x, int y, RECT bounds) {
 }
 int gdi_visible(void *opaque, int x, int y) {
   struct dc *d = opaque;
-  struct w32_dib *s = gdi_target(d);
+  struct w32_dib *s = gdi_target_raw(d);
   return s && point_visible(d, x, y, (RECT){0, 0, (LONG)s->width, (LONG)s->height});
 }
 /* fx-instpaint: Wine 10.0 dibdrv/graphics.c brush_rect clips rectangles
@@ -45,7 +45,7 @@ static void clipped_rects(const struct region *const *regions, unsigned n,
 }
 void gdi_clip_rects(struct dc *d, RECT box,
                     void (*visit)(void *, const RECT *), void *ctx) {
-  struct w32_dib *s = gdi_target(d);
+  struct w32_dib *s = gdi_target_raw(d);
   if (!s) return;
   if (box.left < 0) box.left = 0;
   if (box.top < 0) box.top = 0;
@@ -119,7 +119,7 @@ int W32API ExtSelectClipRgn(HDC h, HRGN region, int mode) {
     return ERROR;
   }
   if(d->s.layout & 1) {
-    LONG width=(LONG)gdi_target(d)->width;
+    LONG width=(LONG)gdi_target_raw(d)->width;
     for(unsigned n=0;n<translated.count;n++) {RECT *q=&translated.rects[n];LONG l=q->left;q->left=width-q->right;q->right=width-l;}
   }
   int result = select_device_region(d, &translated, mode);
@@ -184,7 +184,7 @@ int W32API OffsetClipRgn(HDC h, int x, int y) {
   return gdi_region_type(&d->s.clip);
 }
 static int effective(struct dc *d, struct region *out) {
-  struct w32_dib *s = gdi_target(d);
+  struct w32_dib *s = gdi_target_raw(d);
   if (!s)
     return 0;
   if (!gdi_region_add(out, gdi_dc_bounds(d)))
@@ -231,7 +231,7 @@ int W32API GetClipRgn(HDC h, HRGN region) {
     return 0;
   if(!gdi_region_copy(&r->u.region, &d->s.clip))return -1;
   if(d->s.layout & 1) {
-    LONG width=(LONG)gdi_target(d)->width;
+    LONG width=(LONG)gdi_target_raw(d)->width;
     for(unsigned n=0;n<r->u.region.count;n++) {RECT *q=&r->u.region.rects[n];LONG l=q->left;q->left=width-q->right;q->right=width-l;}
   }
   return gdi_region_shift(&r->u.region,-d->origin.x,-d->origin.y) ? 1 : -1;
@@ -274,7 +274,7 @@ int W32API GetRandomRgn(HDC h, HRGN region, int kind) {
     version = GetVersion();
 #endif
     POINT origin = version & 0x80000000u ? (POINT){0, 0} : d->screen_origin;
-    struct w32_dib *s = gdi_target(d);
+    struct w32_dib *s = gdi_target_raw(d);
     if (!s || !gdi_region_add(&out, gdi_dc_bounds(d)) ||
         (d->has_visible && !gdi_region_combine(&out, &out, &d->visible, RGN_AND)) ||
         (d->has_shape && !gdi_region_combine(&out, &out, &d->shape, RGN_AND)) ||

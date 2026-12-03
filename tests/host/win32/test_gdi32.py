@@ -344,6 +344,7 @@ class Gdi32Tests(unittest.TestCase):
     def test_dib_section_direct_writes_scan_bands_sections_masks_and_padding(self): self.execute('bitmaps')
     def test_logical_palette_static_colors_reserved_animation_and_notifications(self): self.execute('palettes')
     def test_shapes_strokes_and_flood_fill(self): self.execute('drawing')
+    def test_resident_primary_driver(self): self.execute('resident')
     def test_all_256_rops_independent_bit_oracle_overlap_and_allocation_failure(self): self.execute('rops')
     def test_concurrent_object_and_dc_lifetime(self): self.execute('concurrency')
     def test_reflections_clip_phase_mask_transparency_mono_conversion_and_pattern_origin(self): self.execute('transfers')

@@ -1351,6 +1351,7 @@ static void scanout_home_locked(void)
         (acceleration->capabilities(acceleration->ctx)&1u))
         (void)acceleration->flip(acceleration->ctx,0,false);
     scanout_row=0; scanout_ops=0;
+    fbdev_render3d_scanout(0,true);
 }
 void fbdev_scanout_home(void)
 {
@@ -3365,6 +3366,109 @@ static const volatile uint8_t *capture_page(unsigned first, unsigned rows, bool 
     uint8_t *mapped=vram_window((uint64_t)(row+first)*device.pitch,rows*device.pitch);
     *windowed=mapped!=0;
     return mapped;
+}
+/* A resident primary is the displayed VRAM allocation, never a periodically
+ * uploaded RAM frame. All families use the same validated engine boundary.
+ * The desktop cache is suspended by the lease; epoch loss still invalidates
+ * every allocation before a driver/3D owner can reuse its rows. */
+int fbdev_resident_info(uint32_t generation, uint32_t *first, uint32_t *end, uint32_t *epoch)
+{
+    kmutex_lock(&presenter);
+    int e=0;
+    const struct accel_ops *a=acceleration;
+    if (!live() || generation!=device.generation) e=-EAGAIN;
+    else if (changing || accel_inflight || accel_initializing) e=-EBUSY;
+    else if (!a || !(a->capabilities(a->ctx)&1u) || !a->copy_rect || !a->fill_rect || device.windowed) e=-EOPNOTSUPP;
+    else {
+        struct fb_rect busy={0,0,(int32_t)device.width,(int32_t)device.height};
+        if (!present_begin(&device,&busy)) e=-EBUSY;
+        else {
+            verify_writes();
+            *first=0; *end=offscreen_end(first); *epoch=video_cache_epoch;
+            if (!(a->capabilities(a->ctx)&1u)) e=-EIO;
+            (void)present_end(&device,&busy,false);
+        }
+    }
+    presenter_unlock();
+    return e;
+}
+static uint32_t resident_log_generation;
+static const char *resident_log_method;
+int fbdev_resident_command(uint32_t generation, uint32_t epoch, unsigned operation,
+                           const struct fb_rect *r, int32_t x, int32_t y,
+                           uint32_t colour, void *rows, uint32_t pitch)
+{
+    if (!r || r->x<0 || r->y<0 || r->width<=0 || r->height<=0) return -EINVAL;
+    kmutex_lock(&presenter);
+    int e=0;
+    bool cpu_upload=false;
+    const struct accel_ops *a=acceleration;
+    uint32_t first=0, end=offscreen_end(&first), bytes=device.bpp/8;
+    struct fb_rect busy={0,0,(int32_t)device.width,(int32_t)device.height};
+    if (!live() || generation!=device.generation || epoch!=video_cache_epoch) e=-EAGAIN;
+    else if (changing || accel_inflight || accel_initializing) e=-EBUSY;
+    else if (!a || !(a->capabilities(a->ctx)&1u)) e=-EOPNOTSUPP;
+    else if ((uint64_t)(uint32_t)r->x+(uint32_t)r->width>device.width ||
+             row_band(r->y,(uint32_t)r->height,first,end)<0 ||
+             (operation==CIUKI_PRESENT2D_COPY && (x<0 ||
+              (uint64_t)(uint32_t)x+(uint32_t)r->width>device.width ||
+              row_band(y,(uint32_t)r->height,first,end)<0))) e=-EINVAL;
+    else if ((operation==CIUKI_PRESENT2D_READ || operation==CIUKI_PRESENT2D_WRITE) &&
+             (!rows || !bytes || pitch<(uint32_t)r->width*bytes ||
+              (uint64_t)pitch*(uint32_t)r->height>FBDEV_NATIVE_BAND_BYTES)) e=-EINVAL;
+    else if (!present_begin(&device,&busy)) e=-EBUSY;
+    else {
+        service_begin();
+        e=a->sync(a->ctx);
+        if (!e && !a->cpu_ready(a->ctx)) e=-EIO;
+        if (!e) {
+            if (operation==CIUKI_PRESENT2D_FILL)
+                e=a->fill_rect ? a->fill_rect(a->ctx,r,colour) : -EOPNOTSUPP;
+            else if (operation==CIUKI_PRESENT2D_COPY)
+                e=a->copy_rect ? a->copy_rect(a->ctx,r,x,y) : -EOPNOTSUPP;
+            else if (operation==CIUKI_PRESENT2D_WRITE) {
+                e=row_band(r->y,(uint32_t)r->height,first,end)>0 ? offscreen_cpu_write(r,r,rows,pitch,first,end) : -EOPNOTSUPP;
+                if (!e) cpu_upload=true;
+                if (e==-EOPNOTSUPP && a->write_rect) e=a->write_rect(a->ctx,r,r,rows,pitch);
+                else if (e==-EOPNOTSUPP && row_band(r->y,(uint32_t)r->height,first,end)==0) {
+                    swdib_write(&device,r,r,rows,pitch); e=0; cpu_upload=true;
+                }
+            }
+            else if (operation==CIUKI_PRESENT2D_SHOW) {
+                e=r->x || r->width!=(int32_t)device.width || r->height!=(int32_t)device.height ? -EINVAL :
+                    a->flip ? scanout_row==(uint32_t)r->y && scanout_ops==a ? 0 : a->flip(a->ctx,(uint32_t)r->y,!colour) :
+                    !r->y ? 0 : a->copy_rect ? a->copy_rect(a->ctx,r,0,0) : -EOPNOTSUPP;
+                if (!e) {
+                    scanout_row=a->flip ? (uint32_t)r->y : 0; scanout_ops=a; scanout_generation=generation;
+                    fbdev_render3d_scanout(scanout_row*device.pitch,true);
+                    const char *method=r->y ? (a->flip ? "flip" : "blit") : "visible";
+                    if (resident_log_generation!=generation || resident_log_method!=method) {
+                        resident_log_generation=generation; resident_log_method=method;
+                        klog("[display] present2d method=%s generation=%u row=%u pitch=%u",
+                             method,generation,(uint32_t)r->y,device.pitch);
+                    }
+                }
+            } else if (operation==CIUKI_PRESENT2D_READ) {
+                bool windowed=(uint32_t)r->y+(uint32_t)r->height>device.height;
+                const volatile uint8_t *src=windowed ? vram_window((uint64_t)(uint32_t)r->y*device.pitch,
+                    (uint32_t)r->height*device.pitch) : device.mapped+(size_t)r->y*device.pitch;
+                if (!src) e=-EIO;
+                else for (int32_t row=0;row<r->height;row++)
+                    for (int32_t b=0;b<r->width*(int32_t)bytes;b++)
+                        ((uint8_t *)rows)[(size_t)row*pitch+(unsigned)b]=src[(size_t)row*device.pitch+(size_t)r->x*bytes+(unsigned)b];
+                if (windowed && src) vmm_revoke_mmio(capture_window,capture_capacity);
+            } else e=-EINVAL;
+        }
+        /* No replay after a possibly partial engine operation. */
+        if (!e) e=a->sync(a->ctx);
+        if (!e && operation==CIUKI_PRESENT2D_FILL) display_driver_count(CIUKI_ENGINE_FILL,true);
+        if (!e && operation==CIUKI_PRESENT2D_COPY) display_driver_count(CIUKI_ENGINE_COPY,true);
+        if (!e && operation==CIUKI_PRESENT2D_WRITE) display_driver_count(CIUKI_ENGINE_WRITE,!cpu_upload);
+        service_end();
+        (void)present_end(&device,&busy,false);
+    }
+    presenter_unlock();
+    return e;
 }
 /* Whole milliseconds of g_ticks that contain one period: the tick count is
  * read once at the flip and once at the check, each up to 1 ms late. */

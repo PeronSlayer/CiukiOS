@@ -481,10 +481,32 @@ static int blt_visible(void *opaque, int x, int y) {
 }
 /* fx-hlplay: the SRCCOPY row path; 0 leaves the request to the per-pixel
  * engine. Its own frame keeps the 1 KiB table off blt_covered's. */
+struct resident_copy { struct w32_dib *dst; const struct w32_dib *src; int dx,dy,sx,sy,failed; };
+static void resident_copy_rect(void *opaque, const RECT *r) {
+  struct resident_copy *c=opaque;
+  if (!c->failed && gdi_resident_copy(c->dst,r,c->src,
+      (POINT){c->sx+r->left-c->dx,c->sy+r->top-c->dy})<=0) c->failed=1;
+}
 static __attribute__((noinline)) BOOL blt_copy(struct dc *d, int x, int y,
                                                int w, int h,
                                                const struct w32_dib *src,
                                                int sx, int sy, int sw, int sh) {
+  struct w32_dib *target=gdi_target_raw(d);
+  if (target && w==sw && h==sh && w>0 && h>0 && sx>=0 && sy>=0 &&
+      (uint64_t)(unsigned)sx+(unsigned)w<=src->width && (uint64_t)(unsigned)sy+(unsigned)h<=src->height &&
+      target->bpp==src->bpp && target->masks[0]==src->masks[0] &&
+      target->masks[1]==src->masks[1] && target->masks[2]==src->masks[2]) {
+    /* Probe without touching pixels: a nonresident destination returns 0. */
+    struct resident_copy c={target,src,x,y,sx,sy,0};
+    RECT r={x,y,x+w,y+h};
+    int gpu=gdi_resident_copy(target,&(RECT){0,0,0,0},src,(POINT){0,0});
+    if (gpu) {
+      gdi_clip_rects(d,r,resident_copy_rect,&c);
+      if (!c.failed) gdi_damage(d,r);
+      return c.failed ? -1 : 1;
+    }
+  }
+  if (!gdi_resident_read(src)) return 0;
   struct gdi_dib_copy copy;
   if (!gdi_dib_copy_prepare(&copy, gdi_target(d), x, y, w, h, src, sx, sy, sw,
                             sh, (unsigned)d->s.stretch))
@@ -614,7 +636,7 @@ static BOOL blt_covered(struct dc *d, int x, int y, int w, int height,
       dw > 0 && dw <= GDI_LIMIT && dh > 0 && dh <= GDI_LIMIT &&
       p[0].x >= -GDI_LIMIT && p[0].x <= GDI_LIMIT &&
       p[0].y >= -GDI_LIMIT && p[0].y <= GDI_LIMIT &&
-      w32_dib_validate(gdi_target(d)))
+      w32_dib_validate(gdi_target_raw(d)))
     return gdi_fill(d, (RECT){p[0].x, p[0].y, p[1].x, p[1].y}, d->s.brush, 0);
   /* fx-hlplay: a plain source copy goes row by row through the DC's clip
    * rectangles (Wine 10.0 dibdrv copy_rect); the per-pixel engine below
@@ -622,9 +644,11 @@ static BOOL blt_covered(struct dc *d, int x, int y, int w, int height,
    * blt_visible (gdi_visible, no pattern for SRCCOPY) holds. */
   if (r == 0xcc && src && !coverage && key < 0 && dw > 0 && dh > 0 &&
       p[0].x >= -GDI_LIMIT && p[0].x <= GDI_LIMIT && p[0].y >= -GDI_LIMIT &&
-      p[0].y <= GDI_LIMIT &&
-      blt_copy(d, p[0].x, p[0].y, dw, dh, src, sx, sy, sw, sh))
-    return 1;
+      p[0].y <= GDI_LIMIT) {
+    int copied=blt_copy(d,p[0].x,p[0].y,dw,dh,src,sx,sy,sw,sh);
+    if (copied) return copied>0;
+  }
+  if (!gdi_resident_read(src)) return 0;
   if (!coverage && key < 0 && dw > 0 && dh > 0 && (!((r ^ (r >> 2)) & 0x33) || (sw == dw && sh == dh)) &&
       p[0].x >= -GDI_LIMIT && p[0].x <= GDI_LIMIT && p[0].y >= -GDI_LIMIT && p[0].y <= GDI_LIMIT &&
       wine_blt(d, p[0].x, p[0].y, dw, dh, src, sx, sy, r))
@@ -727,7 +751,7 @@ BOOL W32API StretchBlt(HDC dst, int x, int y, int w, int height, HDC source,
     p[0].x++; p[1].x++;
     if (s->s.layout & 8) { LONG temp=p[0].x; p[0].x=p[1].x; p[1].x=temp; }
   }
-  struct w32_dib src = *gdi_target(s);
+  struct w32_dib src = *gdi_target_raw(s);
   struct object *b = gdi_object(s->s.bitmap, GDI_BITMAP);
   if (s->memory && b && b->u.bitmap.mono) {
     src.colors[0] = gdi_resolve_color(d, d->s.text);

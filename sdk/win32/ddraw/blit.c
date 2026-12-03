@@ -271,6 +271,16 @@ DDRESULT API dd_blt(DD *c, const RECT *dest, DD *source, const RECT *src,
   }
   if ((source_key && sk.low > sk.high) || (dest_key && dk.low > dk.high))
     { r = DDERR_INVALIDPARAMS; goto done; }
+  if (!source_key && !dest_key && !(flags&DDBLT_DDFX) && (fill || rop==0xcc) && !d->clipper) {
+    r=dd_resident_blt(d,&dr,s,&sr,fill,fill ? (DWORD)fx->fill : 0);
+    if (r!=1) {
+      if (!r) { d->uniqueness++; dd_damage(d,&dr); r=dd_present(d,0,1); }
+      goto done;
+    }
+  }
+  r=dd_resident_read(d);
+  if (!r && s) r=dd_resident_read(s);
+  if (r<0) goto done;
   struct w32_dib input = {0};
   void *snapshot = 0;
   if (s) {

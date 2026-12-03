@@ -12,7 +12,7 @@ if str(ROOT) not in sys.path:
 from scripts.win32 import stubs
 from scripts import build_kernel
 
-SOURCES = ('dib.c', 'region.c', 'objects.c', 'clip.c', 'bitmap.c', 'palette.c',
+SOURCES = ('dib.c', 'region.c', 'objects.c', 'resident.c', 'clip.c', 'bitmap.c', 'palette.c',
            'draw.c', 'path.c', 'utilities.c', 'render3d.c', 'printing.c', 'printprops.c', 'text.c', 'font.c', 'compat.c', 'upper.c', 'metafile.c',
            'uniscribe.c', 'bridge.c', 'pixelformat.c', 'wine_dibdrv.c', 'w32r4.c', 'compiler.c', 'compiler.S')
 # fx-gap61 w32r4: Windows 9x GDI32 data exports (Wine 10.0 gdi32.spec `extern`), sdk/win32/gdi32/palette.c.

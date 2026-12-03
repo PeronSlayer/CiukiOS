@@ -155,3 +155,75 @@ conversion fallback on every family. Host pixel and failure tests cover
 both the alias and the existing engine/VBE paths. This is still a CPU
 upload from a RAM frame; it does not satisfy Round 2's resident-primary
 requirement. That part of the directive remains unimplemented.
+
+## Round 2 continuation: lease-resident 2D surfaces
+
+The continuation adds a copied `ciuki_present2d` record behind
+`W32_DISPLAY_SURFACE`. This follows the separation in Microsoft's
+[DD_SURFACECALLBACKS](https://learn.microsoft.com/en-us/windows/win32/api/ddrawint/ns-ddrawint-dd_surfacecallbacks),
+[DD_BLTDATA](https://learn.microsoft.com/en-us/windows/win32/api/ddrawint/ns-ddrawint-dd_bltdata)
+and [DD_FLIPDATA](https://learn.microsoft.com/en-us/windows/win32/api/ddrawint/ns-ddrawint-dd_flipdata):
+surface identity, native fill/copy, bounded CPU lock transfers and scanout.
+Those surviving DDI pages use Windows 2000 names; they do not establish
+binary identity with the Windows 98 DDK. Microsoft's
+[VIDEOMEMORYINFO](https://learn.microsoft.com/en-us/windows/win32/api/ddrawint/ns-ddrawint-videomemoryinfo)
+explicitly documents the Windows 98 `VIDMEMINFO` differences. The read-only
+Resource Kit `wrkc12_1.htm` lines 18 and 249–251 independently describes
+offscreen display memory, hardware blits, flipping and the DirectDraw HAL.
+The original Windows 98 DDK was not available locally.
+
+The common presenter authenticates every operation against the holder,
+token and framebuffer generation. Handles do not expose VRAM addresses.
+The driver supplies qualified offscreen bounds; a cache epoch change,
+composition, revoke or a 3D takeover invalidates access. GDI and DirectDraw
+share the primary. Native callbacks perform fills and resident copies.
+DirectDraw flips rotate the VRAM handles and their RAM staging allocations;
+a failed flip does not change those associations.
+
+GDI keeps a lazy staging image. Solid fills and native screen copies invoke
+the engine; pixel reads and software raster operations materialize that
+image only when needed. Software drawing uploads clipped damage. USER
+binds its eligible fullscreen window to the resident surface and reports
+`path=resident`, without its former front/back RAM copy and FRAME upload.
+DirectDraw locks use bounded read/write transfers. An explicit system-memory
+source is uploaded by rectangle. No user mapping of framebuffer or
+driver-reserved memory is introduced.
+
+Capability limits remain material: the existing family tables expose
+qualified offscreen 2D rows and a hardware display-start callback only on
+Savage. Other engines can use the visible VRAM primary and their fill/copy
+callbacks. The presenter family gate covers every registered provider's
+production model; it does not turn an absent callback into hardware-flip
+evidence. All-family resident back buffers and hardware flips remain
+required for full directive acceptance. Physical Half-Life engine, refresh
+and quit evidence remains with the lead.
+
+Integration with `wt/fslife`: read commits `e9a608352` and `ff462be00`.
+Its common-present changes append lifecycle timestamps; retain those when
+integrating the branches. No lifecycle transaction, mode-set or restoration
+rewrite is included here.
+
+The USER merge also retains fslife's `w->pixel_format` exclusion,
+`gdi_gl_front()` and its CDS damage rule. In `u32_display_gdi_present`, its
+GL-front guard must run **before** the new `resident_begin()` call. Retain
+its `gdi_compose` treatment of ICD-owned windows and its `u32_display_gdi_due` guard.
+The neutral-frame changes in `core/display.c` remain wholly on `wt/fslife`;
+this worktree does not rewrite that file or merge the branch.
+
+New allocations are cleared before their handles are published. Engine
+operations hold lease admission through the framebuffer call, including a
+same-mode return; the threaded host test proves revoke waits and no writer
+resumes after its return. Source uploads may use the already qualified WC
+alias, with an engine fallback only on a clean refusal before writes.
+Resident scanout uses the existing private-plane cursor/capture tracking.
+Indexed palette changes drain with SHOW; a non-hardware gamma ramp on an
+offscreen primary is explicitly logged `resident-gamma` and retains software
+correction. A visible-only primary refuses an unsupported nonidentity
+software ramp rather than repeatedly correcting its own pixels.
+
+The 8-bpp common-model result is not Savage 8-bpp qualification:
+`s3savage/owner.c:mode_supported` still admits only 16/32 bpp. Scaled and
+converted layouts retain FRAME. Multiple overlapping GDI windows still
+use USER's damage composer and a source upload; their retained window
+images have not all been migrated to VRAM. These limits prevent claiming
+that the directive's central all-family item is complete.

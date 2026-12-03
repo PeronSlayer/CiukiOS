@@ -2415,7 +2415,10 @@ static void wormsflick_round2(void)
 {
     round2_finding1(); round2_finding2(); round2_finding4(); round2_finding3();
 }
-int main(int argc, char **argv)
+#ifndef DISPLAY_FRAMES_MAIN
+#define DISPLAY_FRAMES_MAIN main
+#endif
+int DISPLAY_FRAMES_MAIN(int argc, char **argv)
 {
     bool bench=argc>1 && !strcmp(argv[1],"--bench");
     if (bench) { costs(true); indexed_costs(true); return 0; }

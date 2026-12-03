@@ -9629,6 +9629,38 @@ uint32_t clip_height;
 
 ```c
 };
+```
+
+Lease-local DirectDraw HAL surfaces. Handles never encode VRAM addresses.
+Coordinates are native pixels; READ/WRITE use native rows at address,
+stride bytes apart. CREATE takes id=0 and source=PRIMARY or OFFSCREEN,
+returning id/pitch. No user mapping.
+
+```c
+#define CIUKI_PRESENT2D_CREATE 1u
+#define CIUKI_PRESENT2D_DESTROY 2u
+#define CIUKI_PRESENT2D_FILL 3u
+#define CIUKI_PRESENT2D_COPY 4u
+#define CIUKI_PRESENT2D_WRITE 5u
+#define CIUKI_PRESENT2D_READ 6u
+#define CIUKI_PRESENT2D_SHOW 7u
+#define CIUKI_PRESENT2D_PRIMARY 0u
+#define CIUKI_PRESENT2D_OFFSCREEN 1u
+struct ciuki_present2d {
+    uint32_t size;
+    uint32_t operation;
+    uint32_t id;
+    uint32_t source;
+    int32_t x;
+    int32_t y;
+    uint32_t width;
+    uint32_t height;
+    int32_t source_x;
+    int32_t source_y;
+    uint32_t colour;
+    uint32_t address;
+    uint32_t pitch;
+};
 struct ciuki_accel_request {
     uint32_t size;
     uint32_t operation;
@@ -15404,6 +15436,12 @@ All other payload fields must be zero. Reset/exit still REVOKE normally.
 
 ```c
 #define W32_DISPLAY_COMPOSE 8u
+```
+
+Holder only: address names one ciuki_present2d, count is its size.
+
+```c
+#define W32_DISPLAY_SURFACE 9u
 #define CIUKI_DRAWABLE_VERSION 1u
 #define CIUKI_DRAWABLE_BOXES 32u
 #define CIUKI_DRAWABLE_DESTROY 1u
@@ -15557,13 +15595,15 @@ Returns 1 for a well-formed record, 0 otherwise.
 ```c
 static inline int ciuki_w32_display_record_valid(const struct ciuki_w32_display_args *a)
 {
-    if (a->result || a->error || a->action<W32_DISPLAY_GRANT || a->action>W32_DISPLAY_COMPOSE) return 0;
+    if (a->result || a->error || a->action<W32_DISPLAY_GRANT || a->action>W32_DISPLAY_SURFACE) return 0;
     if (a->action==W32_DISPLAY_GRANT)
         return !(a->token || a->generation || a->address || a->count ||
                  (a->first && a->first!=W32_DISPLAY_GRANT_NATIVE16));
     if (a->mode || a->scale) return 0;
     const unsigned char *surface=(const unsigned char *)&a->surface;
     for (unsigned i=0;i<sizeof(a->surface);i++) if (surface[i]) return 0;
+    if (a->action==W32_DISPLAY_SURFACE)
+        return !a->pid && a->token && a->generation && !a->first && a->address && a->count==sizeof(struct ciuki_present2d);
     if (a->action==W32_DISPLAY_COMPOSE)
         return a->pid && a->token && a->generation && a->first<=1 && !a->address && !a->count;
     if (a->action==W32_DISPLAY_DRAWABLE)
