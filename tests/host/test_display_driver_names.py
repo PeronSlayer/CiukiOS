@@ -90,8 +90,8 @@ EXACT={
     'src/kernel/core/devices.c': {
         # audio driver description
         '{"ac97", "Intel ICH, SiS 7012 and nForce AC97; safe mode disables activation", CIUKI_DEVICE_SOUND},',
-        # audio and storage owners represented by their own records
-        '!strncmp(r->owner, "usb-", 4) || !strncmp(r->owner, "net-", 4) || equal(r->owner, "ata0") || equal(r->owner, "ata1") || equal(r->owner, "ac97") || equal(r->owner, "ac97-dma") || equal(r->owner, "es137x") || equal(r->owner, "via82xx") || equal(r->owner, "ess1978") || equal(r->owner, "emu10k1") || equal(r->owner, "cmipci") || equal(r->owner, "ymfpci") || equal(r->owner, "trident") || equal(r->owner, "ali5451") || equal(r->owner, "maestro3") || equal(r->owner, "audiomore") || equal(r->owner, "isapnp") || equal(r->owner, "solo1") || equal(r->owner, "vortex") || equal(r->owner, "cs4281") || equal(r->owner, "cs46xx") || equal(r->owner, "sb16")) continue;',
+        # audio, storage and PC Card owners represented by their own records
+        '!strncmp(r->owner, "usb-", 4) || !strncmp(r->owner, "net-", 4) || !strncmp(r->owner, "pccard-", 7) || equal(r->owner, "ata0") || equal(r->owner, "ata1") || equal(r->owner, "ac97") || equal(r->owner, "ac97-dma") || equal(r->owner, "es137x") || equal(r->owner, "via82xx") || equal(r->owner, "ess1978") || equal(r->owner, "emu10k1") || equal(r->owner, "cmipci") || equal(r->owner, "ymfpci") || equal(r->owner, "trident") || equal(r->owner, "ali5451") || equal(r->owner, "maestro3") || equal(r->owner, "audiomore") || equal(r->owner, "isapnp") || equal(r->owner, "solo1") || equal(r->owner, "vortex") || equal(r->owner, "cs4281") || equal(r->owner, "cs46xx") || equal(r->owner, "sb16")) continue;',
         # ATA chipset family names in the disk record
         'static const char *const chips[] = {"firmware", "PIIX/ICH", "VIA", "SiS", "ALi", "NVIDIA", "AMD",',
     },

@@ -220,6 +220,7 @@ int main(int argc, char **argv)
     if (getenv("CIUKI_LOCALE_DIR")) {
         assert(!ciuki_intl_set_language("it"));
         socket_status(renders, "-it");
+        assert(find(DU_BUTTON, "Disattiva"));
         assert(!strcmp(kind(DU_TABS)->items[0].text[0], "Stato socket") && !strcmp(kind(DU_TABS)->items[1].text[0], "Impostazioni globali"));
         global_settings(renders, "-it", "");
         at_click_widget(&ui, PC_AUTO); edit(PC_START, "000D4100"); at_click_widget(&ui, PC_APPLY); layout("refused-it");

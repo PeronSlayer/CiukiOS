@@ -720,7 +720,14 @@ int main(void)
     def test_power_call_wiring_and_sdk_wrapper(self):
         abi = (ROOT / 'src/kernel/include/ciuki/abi.h').read_text()
         self.assertRegex(abi, r'CIUKI_SYS_DOSVM = 72,\n    CIUKI_SYS_POWER = 73,\n    CIUKI_SYS_DISPLAY = 74,\n    CIUKI_SYS_LAUNCH_MARK = 75,\n    CIUKI_SYS_DEVICES = 76,\n    CIUKI_SYS_DISPLAY_ACCEL = 77,\n    CIUKI_SYS_SOCKET = 78,\n    CIUKI_SYS_BIND = 79,\n    CIUKI_SYS_CONNECT = 80,\n    CIUKI_SYS_LISTEN = 81,\n    CIUKI_SYS_ACCEPT = 82,\n    CIUKI_SYS_SENDTO = 83,\n    CIUKI_SYS_RECVFROM = 84,\n    CIUKI_SYS_SHUTDOWN = 85,\n    CIUKI_SYS_SOCKNAME = 86,\n    CIUKI_SYS_SOCKOPT = 87,\n    CIUKI_SYS_POLL = 88,\n    CIUKI_SYS_RESOLVE4 = 89,\n    CIUKI_SYS_NETCTL = 90,\n    CIUKI_SYS_GETENTROPY = 91,\n')
-        self.assertRegex(abi, r'CIUKI_SYS_TIME = 97,\n    CIUKI_SYS_FILE_INFO = 98,\n    CIUKI_SYS_RECOVERY = 99,\n    CIUKI_SYS_NET_INFO = 100,\n    CIUKI_SYS_SECURITY = 101,\n    /\* [^\n]*\*/\n    CIUKI_SYS_NPIPE = 102,\n    /\* [^\n]*\n     \* [^\n]*\*/\n    CIUKI_SYS_SURFACE_REOPEN = 103,\n    /\* [^\n]*\*/\n    CIUKI_SYS_PRIORITY = 104,\n    /\* [^\n]*\n     \* [^\n]*\n     \* [^\n]*\*/\n    CIUKI_SYS_MAILSLOT = 105,\n    /\* [^}]*\*/\n    CIUKI_SYS_DRIVER_CONTROL = 106,\n};')  # fx-kmod K1 adds 106
+        # Pin the existing calls without requiring the enum to end here.
+        syscalls = abi.split('enum ciuki_syscall {', 1)[1].split('};', 1)[0]
+        for name, value in (('TIME', 97), ('FILE_INFO', 98), ('RECOVERY', 99),
+                            ('NET_INFO', 100), ('SECURITY', 101), ('NPIPE', 102),
+                            ('SURFACE_REOPEN', 103), ('PRIORITY', 104),
+                            ('MAILSLOT', 105), ('DRIVER_CONTROL', 106)):
+            self.assertEqual(re.findall(r'^\s*CIUKI_SYS_' + name + r'\s*=\s*(\d+)\s*,',
+                                        syscalls, re.M), [str(value)], name)
         for name, value in (('REBOOT', 1), ('OFF', 2), ('QUERY', 3), ('CAN_REBOOT', 1), ('CAN_OFF', 2)):
             self.assertIn(f'#define CIUKI_POWER_{name} {value}u', abi)
         syscall = (ROOT / 'src/kernel/core/syscall.c').read_text()

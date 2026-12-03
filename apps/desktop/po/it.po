@@ -4132,7 +4132,7 @@ msgstr "Nessun driver installato per %.200s. Installarne uno da un pacchetto dri
 #: apps/desktop/shell_pccard.inc
 #, c-format
 msgid "Stop %s"
-msgstr "Arresta %s"
+msgstr "Interrompi %s"
 
 #: apps/desktop/shell_pccard.inc
 msgid "PC Card"
@@ -4140,7 +4140,7 @@ msgstr "PC Card"
 
 #: apps/desktop/shell_pccard.inc
 msgid "A PC Card was removed before it was stopped. This can lose data or make programs stop responding.\n\nBefore you remove a PC Card, click the PC Card icon on the taskbar, and then click the Stop command for the card."
-msgstr "Una PC Card è stata rimossa prima di essere arrestata. Questo può causare la perdita di dati o il blocco dei programmi.\n\nPrima di rimuovere una PC Card, fare clic sull'icona PC Card sulla barra delle applicazioni e scegliere il comando Arresta della scheda."
+msgstr "Una PC Card è stata rimossa prima di essere disattivata. Questo può causare la perdita di dati o il blocco dei programmi.\n\nPrima di rimuovere una PC Card, fare clic sull'icona Stato PC Card (PCMCIA) sulla barra delle applicazioni e scegliere il comando Interrompi della scheda."
 
 #: apps/desktop/shell_pccard.inc
 msgid "You may safely remove this device."
@@ -4148,23 +4148,23 @@ msgstr "È ora possibile rimuovere la periferica."
 
 #: apps/desktop/shell_pccard.inc
 msgid "There is no card in this socket."
-msgstr "Nel socket non è presente alcuna scheda."
+msgstr "Nello slot non è presente alcuna scheda."
 
 #: apps/desktop/shell_pccard.inc
 msgid "Only the logged-on user or an administrator can stop a PC Card."
-msgstr "Solo l'utente connesso o un amministratore può arrestare una PC Card."
+msgstr "Solo l'utente connesso o un amministratore può disattivare una PC Card."
 
 #: apps/desktop/shell_pccard.inc
 msgid "The device cannot be stopped now. Close the programs that use it and try again."
-msgstr "Impossibile arrestare il dispositivo ora. Chiudere i programmi che lo usano e riprovare."
+msgstr "Impossibile disattivare la periferica ora. Chiudere i programmi che la usano e riprovare."
 
 #: apps/desktop/shell_pccard.inc
 msgid "The card did not stop in time. Close the programs that use it and try again."
-msgstr "La scheda non si è arrestata in tempo. Chiudere i programmi che la usano e riprovare."
+msgstr "La scheda non si è disattivata in tempo. Chiudere i programmi che la usano e riprovare."
 
 #: apps/desktop/shell_pccard.inc
 msgid "The card could not be stopped."
-msgstr "Impossibile arrestare la scheda."
+msgstr "Impossibile disattivare la scheda."
 
 #: apps/desktop/shell_power.inc
 #, c-format
@@ -4485,3 +4485,8 @@ msgstr "Impossibile avviare il programma con gli argomenti o la cartella di lavo
 #: apps/desktop/win32_storage.inc
 msgid "CiukiOS could not complete the request for the Windows programs. Try again."
 msgstr "CiukiOS non ha potuto completare la richiesta per i programmi Windows. Riprovare."
+
+#: apps/desktop/shell_pccard.inc
+msgctxt "PC Card tray status"
+msgid "PC Card (PCMCIA)"
+msgstr "Stato PC Card (PCMCIA)"

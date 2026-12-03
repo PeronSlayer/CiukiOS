@@ -2385,7 +2385,7 @@ msgstr "Porte (COM e LPT)"
 
 #: apps/control/app.c
 msgid "PCMCIA socket"
-msgstr "Socket PCMCIA"
+msgstr "Slot PCMCIA"
 
 #: apps/control/app.c
 msgid "Unknown devices"
@@ -6625,7 +6625,7 @@ msgstr "Compressione disco:"
 
 #: apps/control/hardware.inc
 msgid "PC Cards (PCMCIA):"
-msgstr "Schede PC (PCMCIA):"
+msgstr "Schede PCMCIA:"
 
 #: apps/control/hardware.inc
 msgid "Graphics:"
@@ -8546,7 +8546,7 @@ msgstr "L'impostazione salvata avrà effetto al riavvio del computer."
 
 #: apps/control/pccard.inc
 msgid "Card services shared memory"
-msgstr "Memoria condivisa di Card Services"
+msgstr "Memoria condivisa dei Servizi schede PCMCIA"
 
 #: apps/control/pccard.inc
 msgid "&Automatic selection"
@@ -8583,11 +8583,11 @@ msgstr "Impossibile salvare l'impostazione."
 #: apps/control/pccard.inc
 #, c-format
 msgid "Socket %u"
-msgstr "Socket %u"
+msgstr "Slot %u"
 
 #: apps/control/pccard.inc
 msgid "(Stopped: you may remove the card)"
-msgstr "(Arrestata: è possibile rimuovere la scheda)"
+msgstr "(Disattivata: è possibile rimuovere la scheda)"
 
 #: apps/control/pccard.inc
 msgid "(Empty)"
@@ -8595,7 +8595,7 @@ msgstr "(Vuoto)"
 
 #: apps/control/pccard.inc
 msgid "Stopped"
-msgstr "Arrestata"
+msgstr "Disattivata"
 
 #: apps/control/pccard.inc
 msgctxt "PC Card status"
@@ -8616,23 +8616,23 @@ msgstr "Lo stato delle PC Card non è disponibile."
 
 #: apps/control/pccard.inc
 msgid "This computer has no PC Card sockets."
-msgstr "Questo computer non ha socket PC Card."
+msgstr "Questo computer non ha slot PCMCIA."
 
 #: apps/control/pccard.inc
 msgid "A PC Card was removed before it was stopped."
-msgstr "Una PC Card è stata rimossa prima di essere arrestata."
+msgstr "Una PC Card è stata rimossa prima di essere disattivata."
 
 #: apps/control/pccard.inc
 msgid "To remove a PC Card, select it in the list and click Stop."
-msgstr "Per rimuovere una PC Card, selezionarla nell'elenco e scegliere Arresta."
+msgstr "Per rimuovere una PC Card, selezionarla nell'elenco e scegliere Disattiva."
 
 #: apps/control/pccard.inc
 msgid "Socket"
-msgstr "Socket"
+msgstr "Slot"
 
 #: apps/control/pccard.inc
 msgid "Stop"
-msgstr "Arresta"
+msgstr "Disattiva"
 
 #: apps/control/pccard.inc
 msgid "Show &control on taskbar"
@@ -8640,7 +8640,7 @@ msgstr "Mostra &controllo sulla barra delle applicazioni"
 
 #: apps/control/pccard.inc
 msgid "&Display warning if card is removed before it is stopped"
-msgstr "&Visualizza avviso se la scheda viene rimossa prima di essere arrestata"
+msgstr "&Visualizza avviso se la scheda viene rimossa prima di essere disattivata"
 
 #: apps/control/pccard.inc
 msgid "Select a PC Card first."
@@ -8652,23 +8652,23 @@ msgstr "È ora possibile rimuovere la periferica."
 
 #: apps/control/pccard.inc
 msgid "This card is already stopped. You may remove it."
-msgstr "Questa scheda è già arrestata. È possibile rimuoverla."
+msgstr "Questa scheda è già disattivata. È possibile rimuoverla."
 
 #: apps/control/pccard.inc
 msgid "There is no card in this socket."
-msgstr "Nel socket non è presente alcuna scheda."
+msgstr "Nello slot non è presente alcuna scheda."
 
 #: apps/control/pccard.inc
 msgid "Only the logged-on user or an administrator can stop a PC Card."
-msgstr "Solo l'utente connesso o un amministratore può arrestare una PC Card."
+msgstr "Solo l'utente connesso o un amministratore può disattivare una PC Card."
 
 #: apps/control/pccard.inc
 msgid "The card did not stop in time. Close the programs that use it and try again."
-msgstr "La scheda non si è arrestata in tempo. Chiudere i programmi che la usano e riprovare."
+msgstr "La scheda non si è disattivata in tempo. Chiudere i programmi che la usano e riprovare."
 
 #: apps/control/pccard.inc
 msgid "The card could not be stopped."
-msgstr "Impossibile arrestare la scheda."
+msgstr "Impossibile disattivare la scheda."
 
 #: apps/control/power.inc
 msgid "Stand by is not available: the kernel does not report it."
@@ -9561,7 +9561,7 @@ msgstr "Prova e calibra i controller."
 
 #: apps/control/taxonomy.inc
 msgid "Sockets, cards and safe removal."
-msgstr "Socket, schede e rimozione sicura."
+msgstr "Slot, schede e rimozione sicura."
 
 #: apps/control/taxonomy.inc
 msgid "Tools for seeing, hearing and input."

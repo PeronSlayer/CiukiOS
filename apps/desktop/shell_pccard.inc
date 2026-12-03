@@ -61,7 +61,7 @@ static void pccard_menu(struct desktop *d, struct sh_menu *m)
 static void pccard_tooltip(const struct desktop *d, char *text, size_t size)
 {
     const struct sh_pccard *p = &d->sh.pccard;
-    int n = snprintf(text, size, "%s", _("PC Card (PCMCIA)"));
+    int n = snprintf(text, size, "%s", C_("PC Card tray status", "PC Card (PCMCIA)"));
     for (unsigned i = 0; i < p->count && i < CIUKI_PCCARD_SOCKETS && n > 0 && (size_t)n < size; i++)
         if (p->socket[i].card) n += snprintf(text + n, size - (size_t)n, "\n%s", p->socket[i].product);
 }

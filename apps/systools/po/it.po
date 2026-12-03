@@ -578,12 +578,12 @@ msgstr "Non installato"
 #, c-format
 msgid "%u PC Card socket(s)"
 msgid_plural "%u PC Card socket(s)"
-msgstr[0] "%u slot PC Card"
-msgstr[1] "%u slot PC Card"
+msgstr[0] "%u slot PCMCIA"
+msgstr[1] "%u slot PCMCIA"
 
 #: apps/systools/profiles.c
 msgid "No PC Card sockets are installed."
-msgstr "Nessuno slot PC Card installato."
+msgstr "Nessuno slot PCMCIA installato."
 
 #: apps/systools/profiles.c
 msgid "System resources are low, which reduces performance."
@@ -1641,7 +1641,7 @@ msgstr "Porte"
 
 #: apps/systools/sysinfo.c
 msgid "PCMCIA socket"
-msgstr "Socket PCMCIA"
+msgstr "Slot PCMCIA"
 
 #: apps/systools/sysinfo.c
 msgid "Working properly"

@@ -1760,20 +1760,20 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_NOTIFICATIONS, "Show again | Mostra di nuovo"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NOTIFICATIONS, "Show notifications | Mostra notifiche"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PCCARD, "(Empty) | (Vuoto)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_PCCARD, "(Stopped: you may remove the card) | (Arrestata: è possibile rimuovere la scheda)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_PCCARD, "A PC Card was removed before it was stopped. | Una PC Card è stata rimossa prima di essere arrestata."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PCCARD, "(Stopped: you may remove the card) | (Disattivata: è possibile rimuovere la scheda)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PCCARD, "A PC Card was removed before it was stopped. | Una PC Card è stata rimossa prima di essere disattivata."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PCCARD, "Addresses are hexadecimal. Change the Start address only if a PC Card is not recognized; the new setting takes effect after a restart. | Gli indirizzi sono esadecimali. Modificare l'indirizzo iniziale solo se una PC Card non viene riconosciuta; la nuova impostazione ha effetto dopo il riavvio."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PCCARD, "Apply | Applica"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PCCARD, "Automatic selection | Selezione automatica"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_PCCARD, "Card services shared memory | Memoria condivisa di Card Services"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PCCARD, "Card services shared memory | Memoria condivisa dei Servizi schede PCMCIA"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PCCARD, "Disable PC card sound effects | Disattiva effetti sonori PC Card"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_PCCARD, "Display warning if card is removed before it is stopped | Visualizza avviso se la scheda viene rimossa prima di essere arrestata"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PCCARD, "Display warning if card is removed before it is stopped | Visualizza avviso se la scheda viene rimossa prima di essere disattivata"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PCCARD, "Driver loaded | Driver caricato"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PCCARD, "End: | Fine:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PCCARD, "Enter Start and End as hexadecimal addresses on 4 KB boundaries, at or above 000C0000 (for example 000D0000 and 000DFFFF). | Immettere Inizio e Fine come indirizzi esadecimali allineati a 4 KB, a partire da 000C0000 (ad esempio 000D0000 e 000DFFFF)."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PCCARD, "Length: | Lunghezza:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PCCARD, "No driver | Nessun driver"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_PCCARD, "Only the logged-on user or an administrator can stop a PC Card. | Solo l'utente connesso o un amministratore può arrestare una PC Card."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PCCARD, "Only the logged-on user or an administrator can stop a PC Card. | Solo l'utente connesso o un amministratore può disattivare una PC Card."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PCCARD, "PC Card (PCMCIA) | PC Card (PCMCIA)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PCCARD, "PC Card status is unavailable. | Lo stato delle PC Card non è disponibile."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PCCARD, "PC Card | PC Card"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -1781,20 +1781,20 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_PCCARD, "Select a PC Card first. | Selezionare prima una PC Card."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PCCARD, "Settings saved. Restart the computer for the changes to take effect. | Impostazioni salvate. Riavviare il computer per rendere effettive le modifiche."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PCCARD, "Show control on taskbar | Mostra controllo sulla barra delle applicazioni"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_PCCARD, "Socket %u | Socket %u"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_PCCARD, "Socket | Socket"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PCCARD, "Socket %u | Slot %u"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PCCARD, "Socket | Slot"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PCCARD, "Start: | Inizio:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PCCARD, "Status | Stato"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_PCCARD, "Stop | Arresta"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_PCCARD, "Stopped | Arrestata"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_PCCARD, "The card could not be stopped. | Impossibile arrestare la scheda."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_PCCARD, "The card did not stop in time. Close the programs that use it and try again. | La scheda non si è arrestata in tempo. Chiudere i programmi che la usano e riprovare."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PCCARD, "Stop | Disattiva"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PCCARD, "Stopped | Disattivata"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PCCARD, "The card could not be stopped. | Impossibile disattivare la scheda."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PCCARD, "The card did not stop in time. Close the programs that use it and try again. | La scheda non si è disattivata in tempo. Chiudere i programmi che la usano e riprovare."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PCCARD, "The saved setting takes effect when the computer restarts. | L'impostazione salvata avrà effetto al riavvio del computer."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PCCARD, "The setting could not be saved. | Impossibile salvare l'impostazione."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_PCCARD, "There is no card in this socket. | Nel socket non è presente alcuna scheda."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_PCCARD, "This card is already stopped. You may remove it. | Questa scheda è già arrestata. È possibile rimuoverla."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_PCCARD, "This computer has no PC Card sockets. | Questo computer non ha socket PC Card."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_PCCARD, "To remove a PC Card, select it in the list and click Stop. | Per rimuovere una PC Card, selezionarla nell'elenco e scegliere Arresta."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PCCARD, "There is no card in this socket. | Nello slot non è presente alcuna scheda."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PCCARD, "This card is already stopped. You may remove it. | Questa scheda è già disattivata. È possibile rimuoverla."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PCCARD, "This computer has no PC Card sockets. | Questo computer non ha slot PCMCIA."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PCCARD, "To remove a PC Card, select it in the list and click Stop. | Per rimuovere una PC Card, selezionarla nell'elenco e scegliere Disattiva."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PCCARD, "Working | Funzionante"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PCCARD, "You may safely remove this device. | È ora possibile rimuovere la periferica."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PCCARD, "You must be an administrator to change these settings. | Per modificare queste impostazioni è necessario essere amministratori."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -1833,7 +1833,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_PERFORMANCE, "Network server | Server di rete"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PERFORMANCE, "None | Nessuna"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PERFORMANCE, "Only administrators can change performance settings. | Solo gli amministratori possono modificare le impostazioni delle prestazioni."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_PERFORMANCE, "PC Cards (PCMCIA): | Schede PC (PCMCIA):"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_PERFORMANCE, "PC Cards (PCMCIA): | Schede PCMCIA:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PERFORMANCE, "Pagefile inactive | File di paging inattivo"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PERFORMANCE, "Pagefile unavailable | File di paging non disponibile"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PERFORMANCE, "Performance settings apply after restarting the computer. | Le impostazioni delle prestazioni vengono applicate dopo il riavvio del computer."}, /* l10n-ignore: bilingual index from marked source text; never displayed */

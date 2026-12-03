@@ -1,5 +1,77 @@
 # PC Card (PCMCIA) and CardBus: the Linux v6.12 socket and Card Services port
 
+## upd13d Round 1: integration and Italian PC Card terminology (2026-12-03)
+
+The integrated module suite also exposed a stale priority ABI test: it
+required the syscall enum to end immediately after call 106, so adding
+the contracted PC Card call 107 failed despite all 5,318 target/native
+layout checks passing. [WG14 N1570, section 6.7.2.2](https://www.open-std.org/jtc1/sc22/wg14/www/docs/n1570.pdf#page=136)
+specifies explicit enumerator values independently of later enumerators.
+The same end-of-enum assumption existed in the power-call wiring test.
+Decision: pin each test’s existing bindings exactly once within the syscall
+enum, without coupling them to comments or the end of the enum. The ABI
+layout oracle continues to pin call 107 and every PC Card record/constant.
+No ABI header, syscall value or runtime behaviour changes.
+
+The display-name audit also pinned the exact non-display resource-owner
+filter in `core/devices.c`. Adding the already-represented `pccard-` owners
+made that line stale; its audio owner `trident` was then misidentified as
+a generic display-family reference. Refresh only that exact allowed line
+and its non-display rationale. Keep the display-family detector and its
+negative examples unchanged; do not exempt a file or a family globally.
+
+The G30B boot-settings fixture also allowed only the pre-CardBus machine
+files, so the new `pccard.cfg` read hit its `hwprofiles.cfg` assertion.
+The owner's Resource Kit `wrkc24_4.htm`, "To change the memory window for
+a PC Card device", describes Automatic Selection and an explicit manual
+Start address. The integrated `system_settings.h` contract selects automatic
+settings when the file is absent. Extend only the fixture's exact file
+allowlist, count the new read and its folder-marker probe, and assert the
+automatic defaults. Keep unknown filenames rejected and the production
+boot-settings loader unchanged.
+
+Checked the owner's read-only Italian Windows 98 SE media: `WIN98_25.CAB`
+(`main.cpl`), `WIN98_44.CAB` (`systray.exe`), `WIN98_36.CAB`
+(`mspcic.dll`, ANSI resources), and `inf/pcmcia.inf`. The applet is
+`PC Card (PCMCIA)`; its tray status is `Stato PC Card (PCMCIA)`.
+The tray uses `Interrompi`, while the properties dialog uses `Disattiva`
+and describes stopped cards as disabled. The device class is `Slot PCMCIA`,
+and the driver description is `Servizi schede PCMCIA`. The properties tab
+is `Stato socket`; retaining that label is intentional.
+
+Decision: keep the applet and card names in English as the Italian media
+does; use the Italian verbs in their respective UI contexts, `Slot PCMCIA`
+for the device class and slots in prose, and `Servizi schede PCMCIA` in
+the shared-memory description. Give the tray tooltip a translation context
+so its Italian status title can differ from the applet name. CiukiOS
+explanatory sentences remain our own; no resource or binary is vendored.
+[GNU gettext, section 3.4](https://www.gnu.org/software/gettext/manual/gettext.html)
+describes contexts that distinguish translations of the same source string.
+The stable `PC Card tray status` context separates the status tooltip from
+the applet name without changing the English fallback.
+
+The new PC Card tray snapshot file also predates the accepted upd13c
+window chrome. Comparing the lane commit `788b470de` with the integrated
+source shows the already-approved arcade captions and hard step shadows
+in `theme.c`; the Italian Start label changed from `Avvio` to `Start`.
+Reviewed every changed PC Card frame and reconciled those existing visual
+choices with the terminology corrections. No theme or identity asset is
+changed by this round. Other Control Panel pins are updated only for the
+PCMCIA class rows and their effect on tree scrolling, or the PC Card applet.
+
+The owner's Resource Kit `wrkc15_7.htm` (Plug and Play networking) and
+`wrkc24_2.htm` (Using PC Cards) describe orderly removal from the taskbar
+and notification on configuration; terminology changes preserve that
+behaviour. Rechecked the primary upstream
+[Card Services core](https://raw.githubusercontent.com/torvalds/linux/v6.12/drivers/pcmcia/cs.c)
+and [CardBus removal](https://raw.githubusercontent.com/torvalds/linux/v6.12/drivers/pcmcia/cardbus.c):
+upstream `socket_shutdown` blanks socket power before `cb_free` removes
+CardBus PCI devices. CiukiOS already distinguishes orderly Stop (driver
+teardown before the queued shutdown) from surprise removal (donor ordering),
+as documented below. No lifecycle or resource policy change is required
+by this integration round.
+
+
 ## Fifth-review correction (2026-12-03)
 
 Rechecked the original [Linux v6.12 Card Services shutdown](https://raw.githubusercontent.com/torvalds/linux/v6.12/drivers/pcmcia/cs.c),

@@ -176,7 +176,9 @@ static void scenario(unsigned width,unsigned height,const char *theme,int pin)
     d.mouse_x=box.x+8; d.mouse_y=box.y+8; desk_shell_motion(&d); d.now_ns+=700000000ull; desk_shell_tick(&d);
     assert(d.sh.hover_target==11 && d.sh.tooltip==11);
     char tip[256]; desk_shell_tooltip_text(&d,tip,sizeof(tip));
-    assert(!strncmp(tip,_("PC Card (PCMCIA)"),strlen(_("PC Card (PCMCIA)"))) && strstr(tip,"\n3Com Megahertz 3CXEM556\nCardBus 10ec:8139"));
+    const char *title = C_("PC Card tray status", "PC Card (PCMCIA)");
+    if (!strcmp(language, "it")) assert(!strcmp(title, "Stato PC Card (PCMCIA)"));
+    assert(!strncmp(tip,title,strlen(title)) && strstr(tip,"\n3Com Megahertz 3CXEM556\nCardBus 10ec:8139"));
     capture("tooltip");
 
     /* ---- left click: one Stop command per card ---- */
@@ -185,6 +187,7 @@ static void scenario(unsigned width,unsigned height,const char *theme,int pin)
     const struct sh_item *it=d.sh.menus[0].items;
     char want[64]; snprintf(want,sizeof(want),_("Stop %s"),"3Com Megahertz 3CXEM556"); assert(!strcmp(it[0].label,want));
     snprintf(want,sizeof(want),_("Stop %s"),"CardBus 10ec:8139"); assert(!strcmp(it[1].label,want));
+    if (!strcmp(language, "it")) assert(!strncmp(it[0].label, "Interrompi ", 11));
     assert(it[0].action==SH_ACT_PCCARD_STOP && it[0].arg==0 && it[1].action==SH_ACT_PCCARD_STOP && it[1].arg==1);
     struct desk_box menu=d.sh.menus[0].box;
     assert(menu.x>=0 && menu.x+menu.w<=(int)width && menu.y>=DESK_TOPBAR-2 && menu.y+menu.h<=(int)height);   /* on the screen, under the bar */
@@ -245,7 +248,7 @@ static void scenario(unsigned width,unsigned height,const char *theme,int pin)
     /* ---- the card pulled out before Stop: falling beep and the warning ---- */
     reset_tones(); pccard_card0_absent=1; pccard_card0_surprises=1; pccard_events++; second();
     assert(tone_count==1 && tones[ACC_TONE_CARD_OUT]==1 && !desk_shell_pccard_shown(&d) && desk_shell_tray_box(&d).w==empty);
-    assert(notice()>=0 && !strcmp(d.sh.message_title,_("PC Card (PCMCIA)")) && strstr(d.sh.message_text,strcmp(language,"it") ? "A PC Card was removed before it was stopped." : "Una PC Card è stata rimossa prima di essere arrestata."));
+    assert(notice()>=0 && !strcmp(d.sh.message_title,_("PC Card (PCMCIA)")) && strstr(d.sh.message_text,strcmp(language,"it") ? "A PC Card was removed before it was stopped." : "Una PC Card è stata rimossa prima di essere disattivata."));
     assert(strlen(d.sh.message_text)<sizeof(d.sh.message_text)-1);   /* the whole text, not cut by the notice's buffer */
     capture("warning");
     dismiss(); redraw();
