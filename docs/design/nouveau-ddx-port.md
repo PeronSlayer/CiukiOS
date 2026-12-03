@@ -380,3 +380,28 @@ LP64 GPU models supplement the kernel i686 compile/link gates; they do not
 replace the i386 H1 adapter or hardware evidence. The existing primary-file
 authenticated DRI2 model remains separate from the SDK's render-file
 personality; this round makes no new userspace ABI.
+
+## fx-nvops continuation: v3.3 display-file composition
+
+The same complete 25-unit DDX and private libdrm 2.4.110 run against the
+separate retained v3.3 device through `nv2d/ddx_vieux.c`. That adapter
+aliases one private trusted display file, bounds descriptor/map lifetimes
+and preserves errors discarded by upstream void callbacks. Original
+v3.3 KMS/auth/GEM handlers, reference-counted master groups, native event
+reads and checked GEM/pin/TTM views live in `mesa/display.c`. Ordinary
+process controls keep their existing bounded user-copy policy.
+
+`test_nouveau_port.py --ddx-vieux` links the whole original DDX/server/
+libdrm composition beside the original DRM personality, preserving their
+separate symbol namespaces. Twenty direct/synthetic-bridge chip models
+exercise KMS, solid/copy pixels, authenticated DRI2 name imports and swaps,
+VT return and clean teardown. The model adds the GDI rectangle effect and
+keeps the original NV04 trapped software methods active. Host Clang's ELF
+registration guard stays shared across executable TUs before localization;
+sanitizer checks and ODR detection remain enabled.
+
+The production native-provider front publication and its GL/DOS/retained
+PM ownership are still separate integration work. The currently forced
+GLXVBlank/PageFlip/HWCursor options, native WFB and rotated-CRTC services
+remain outstanding whole-driver obligations. This section makes no
+operational-family admission claim.

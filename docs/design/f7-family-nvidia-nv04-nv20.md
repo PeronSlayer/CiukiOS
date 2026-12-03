@@ -626,3 +626,21 @@ Those versioned KMS records cannot be shared by casting. The missing v3.3
 trusted display-file transport and DDX/front/DRI2/DOS/PM lifetime work, UMA
 ownership, and recovery after a hang are explicit remaining implementation
 obligations in [fx-nvops validation](../validation/fx-nvops.md).
+
+## fx-nvops continuation: trusted display files
+
+The original v3.3 authentication unit now builds whole alongside its KMS
+core (93 compile units, 142 original source pins). A private typed
+display-file transport runs the existing complete nouveau 1.0.1 DDX and
+libdrm 2.4.110 ABI16 path without sharing any NV61 Linux record. Host
+composition covers actual KMS, EXA solid/copy, authenticated DRI2 name
+import/swap, VT transitions and balanced teardown on all ten older chips,
+also under synthetic bridge identities. Checked mappings retain GEM/pin/
+TTM backing, and live files block native modes, PM and unload. Source
+patches fix GET_MAGIC allocation failure and SETCRTC temporary-mode
+allocation/cleanup; original bytes remain pinned.
+
+This does not replace the production native provider's CPU 2D: the DDX
+front still needs reconciliation with its existing retained BO publication,
+GL borrow, DOS and PM transactions. UMA and same-mode hang recovery remain
+open. See the continuation in [the validation record](../validation/fx-nvops.md).

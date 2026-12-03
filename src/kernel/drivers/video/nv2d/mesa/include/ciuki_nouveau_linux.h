@@ -492,7 +492,7 @@ static inline void hlist_del_init(struct hlist_node *n) { if (n->pprev) { hlist_
 #define list_del_rcu list_del
 #define list_for_each_entry_rcu list_for_each_entry
 static inline unsigned long hash_long(unsigned long val, unsigned int bits)
-{ return (unsigned long)(((u32)val * 0x9e370001UL) >> (32 - bits)); }
+{ return (unsigned long)((u32)((u32)val * 0x9e370001u) >> (32 - bits)); }
 
 /* ---- kref, kobject (refcounted; no sysfs) ----------------------------------- */
 struct kref { atomic_t refcount; };

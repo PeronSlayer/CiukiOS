@@ -68,7 +68,16 @@ struct ciuki_nv_port {
     uintptr_t reloc_user;
     uint32_t reloc_bytes, reloc_buffers;
     int reloc_refused;
+    /* Only the trusted kernel display transport may copy native nested
+     * pointers. Process CONTROL/CONTROL_REF never enable this scope. */
+    bool display_copy;
+    unsigned display_files, display_maps;
+    struct list_head display_file_list;
 };
+struct ciuki_nv_port *ciuki_nv_display_port(struct nv_mesa *);
+struct drm_file *ciuki_nv_file_open(struct drm_device *, int);
+void ciuki_nv_file_close(struct drm_device *, struct drm_file *);
+int ciuki_nv_display_ioctl(struct nv_mesa *, struct drm_file *, uint32_t, void *, uint32_t);
 
 void ciuki_nv_agp_init(struct ciuki_nv_port *, struct drm_device *);
 void ciuki_nv_agp_fini(struct drm_device *);

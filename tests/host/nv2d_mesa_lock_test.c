@@ -978,6 +978,19 @@ int main(int argc,char **argv) {
     bool unreported=!strcmp(argv[1],"admission_missing");
     bool provisional=!strcmp(argv[1],"admission") || !strcmp(argv[1],"admission_fail") || unreported;
     setup(!provisional);
+    if (!strcmp(argv[1], "bridge_identity")) {
+        unsigned before = accesses, claims = heap_claims;
+        pci_model.device = 0x00f1;
+        struct nv_mesa_config config = {0};
+        assert(!layout(&config));
+        assert(config.pci_device == 0x00f1 && config.engine_device == 0x0110);
+        assert(config.bar1_bytes == VRAM * 2 && !config.pci_bdf);
+        assert(accesses == before && heap_claims == claims);
+        pci_model.device = 0x0110;
+        teardown();
+        fprintf(stderr, "nv2d mesa lock bridge_identity: PASS (real requester/resolved GPU remain separate, no hardware mutation)\n");
+        return 0;
+    }
     if(unreported || !strcmp(argv[1],"marker_cancel")) {
         if(unreported) unreported_admission(); else cancelled_marker();
         fprintf(stderr,"nv2d mesa lock %s: PASS\n",argv[1]);return 0;

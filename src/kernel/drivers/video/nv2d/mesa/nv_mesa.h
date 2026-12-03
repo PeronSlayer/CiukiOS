@@ -143,6 +143,9 @@ struct nv_mesa_config {
     uint32_t debug;
     /* KMS server only: defer drawable BOs/client file until a GL borrow. */
     uint32_t display_only;
+    /* Resolved GPU programming identity for a 00f/02e bridge alias. Zero
+     * means pci_device on direct devices; PCI config/requester stays real. */
+    uint16_t engine_device;
 };
 
 struct nv_mesa_stats {
@@ -159,6 +162,19 @@ struct nv_mesa_stats {
 };
 
 struct nv_mesa;
+/* Kernel-private display files. The caller serializes with the retained
+ * device's owner reservation. These are never Linux records or process FDs.
+ * One trusted display file can create names; authenticated primary clients
+ * can import them only while that same master remains current. */
+struct nv_mesa_display_file;
+struct nv_mesa_display_map;
+int nv_mesa_display_open(struct nv_mesa *, int display, struct nv_mesa_display_file **);
+int nv_mesa_display_close(struct nv_mesa_display_file *);
+int nv_mesa_display_ioctl(struct nv_mesa_display_file *, uint32_t, void *, uint32_t);
+int nv_mesa_display_map(struct nv_mesa_display_file *, uint64_t, size_t, void **,
+                        struct nv_mesa_display_map **);
+int nv_mesa_display_unmap(struct nv_mesa_display_map *);
+long nv_mesa_display_read(struct nv_mesa_display_file *, void *, size_t);
 /* Kernel-private copied attribute view. IDs are monotonic for this retained
  * device and cannot name removed/replaced attributes. No store entry is
  * exported to clients; original stores stay private to the personality. */

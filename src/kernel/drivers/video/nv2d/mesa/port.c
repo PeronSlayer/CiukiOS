@@ -105,7 +105,7 @@ static void user_clear(struct ciuki_nv_port *p)
 
 void ciuki_nv_leave(void)
 {
-    if (ciuki_nv_current) { ciuki_nv_current->nwindows = 0; user_clear(ciuki_nv_current); }
+    if (ciuki_nv_current) { ciuki_nv_current->nwindows = 0; user_clear(ciuki_nv_current); ciuki_nv_current->display_copy = false; }
 }
 
 void ciuki_nv_user_window(uint64_t base, uint32_t bytes, int writable)
@@ -149,6 +149,7 @@ static int inside(const void *at, unsigned long n, int write)
     struct ciuki_nv_port *p = ciuki_nv_current;
     if (!p || !at) return 0;
     uintptr_t a = (uintptr_t)at;
+    if (p->display_copy && n <= UINTPTR_MAX - a) return 1;
     for (unsigned i = 0; i < p->nwindows; i++) {
         uintptr_t b = (uintptr_t)p->windows[i].base;
         if ((!write || p->windows[i].writable) && a >= b && n <= p->windows[i].bytes &&
@@ -904,7 +905,7 @@ int drm_get_pci_dev(struct pci_dev *pdev, const struct pci_device_id *ent, struc
     if (!dev) return -ENOMEM;
     dev->pdev = pdev;
     dev->dev = &pdev->dev;
-    dev->pci_device = pdev->device;
+    dev->pci_device = p->cfg.engine_device ? p->cfg.engine_device : pdev->device;
     dev->pci_vendor = pdev->vendor;
     INIT_LIST_HEAD(&dev->filelist);
     INIT_LIST_HEAD(&dev->maplist);

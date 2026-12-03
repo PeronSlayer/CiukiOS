@@ -73,7 +73,7 @@ struct nvgm {
     struct nvgm_object objects[NVGM_OBJECTS];
     /* statistics */
     unsigned methods, binds, draws, sw_traps, ctx_switches, cache_errors, ref_updates, semaphores;
-    unsigned m2mf_copies, blits, notifies, pusher_errors, dma_faults, kicks, pages_live, pages_peak;
+    unsigned m2mf_copies, blits, solids, notifies, pusher_errors, dma_faults, kicks, pages_live, pages_peak;
     unsigned class_methods[0x600];
     uint64_t m2mf_bytes;
     /* Explicit functional-triangle subset; complex command tests leave it off. */
@@ -354,6 +354,44 @@ static void nvgm_blit(struct nvgm *g, struct nvgm_object *blit)
 
 #include "nouveau_raster_model.h"
 
+/* nv04_exa.c's GDI rectangle launch on the original CONTEXT_SURFACES_2D.
+ * RECT uses X in the high halfword, unlike IMAGE_BLIT's coordinates. */
+static void nvgm_rectangle(struct nvgm *g, struct nvgm_object *o, uint32_t method)
+{
+    uint32_t bound = o->dma[(0x198 - 0x180) / 4];
+    struct nvgm_object *s = nvgm_object(g, bound ? bound : g->last_surf2d);
+    if (!s) { g->dma_faults++; return; }
+    unsigned cpp = s->m[0] == 6 || s->m[0] == 7 || s->m[0] == 10 || s->m[0] == 11 ? 4 : 2;
+    uint32_t point = o->graph[(method - 4) / 4], size = o->graph[method / 4];
+    unsigned x = point >> 16, y = point & 0xffff, w = size >> 16, h = size & 0xffff;
+    uint32_t color = o->graph[0x3fc / 4], pitch = s->m[1] >> 16;
+    uint32_t operation = o->graph[0x2fc / 4];
+    struct nvgm_object *rop = operation == 1 ? nvgm_object(g, o->dma[3]) : NULL;
+    struct nvgm_object *pattern = operation == 1 ? nvgm_object(g, o->dma[2]) : NULL;
+    if (!w || !h) return;
+    if ((operation != 3 && operation != 1) || (operation == 1 && (!rop || !pattern)) ||
+        (uint64_t)(x + w) * cpp > pitch) { g->dma_faults++; return; }
+    for (unsigned row = 0; row < h; row++) {
+        uint8_t *dst = nvgm_dma(g, s->dma[2], s->m[3] + (y + row) * pitch + x * cpp, w * cpp);
+        if (!dst) return;
+        for (unsigned col = 0; col < w; col++) {
+            uint32_t result = color;
+            if (operation == 1) {
+                unsigned bit = ((y + row) & 7) * 8 + ((x + col) & 7);
+                uint32_t bitmap = pattern->graph[(0x318 + (bit / 32) * 4) / 4];
+                uint32_t p = pattern->graph[(0x310 + ((bitmap >> (bit & 31)) & 1) * 4) / 4];
+                uint32_t d = 0;
+                memcpy(&d, dst + col * cpp, cpp);
+                result = 0;
+                for (unsigned truth = 0; truth < 8; truth++) if ((rop->m[0] >> truth) & 1)
+                    result |= ((truth & 4) ? p : ~p) & ((truth & 2) ? color : ~color) & ((truth & 1) ? d : ~d);
+            }
+            memcpy(dst + col * cpp, &result, cpp);
+        }
+    }
+    g->solids++;
+}
+
 static void nvgm_graph_method(struct nvgm *g, struct nvgm_object *o, uint32_t mthd, uint32_t data)
 {
     uint32_t c = o->grclass;
@@ -365,6 +403,7 @@ static void nvgm_graph_method(struct nvgm *g, struct nvgm_object *o, uint32_t mt
     if ((c == 0x42 || c == 0x62) && mthd >= 0x300 && mthd < 0x310) g->last_surf2d = o->inst;
     if (c == 0x39 && mthd == 0x328) nvgm_m2mf(g, o);
     if ((c == 0x5f || c == 0x9f) && mthd == 0x308) nvgm_blit(g, o);
+    if (c == 0x4a && mthd >= 0x404 && mthd <= 0x4fc && (mthd & 7) == 4) nvgm_rectangle(g, o, mthd);
     if (c == 0x54 && mthd >= 0x600 && mthd < 0x640) g->draws++;
     if (c == 0x55 && mthd >= 0x540 && mthd < 0x600) g->draws++;
     if ((c == 0x56 || c == 0x96 || c == 0x99) && (mthd == 0x0dfc || mthd == 0x13fc) && data) g->draws++;
@@ -433,6 +472,13 @@ software:
     }
     struct nvgm_object *o = nvgm_object(g, c->subc_inst[subc]);
     if (nvgm_trapped(g, o->grclass, mthd)) {
+        /* NV04 software emulates GDI context/operation methods. Retain
+         * their represented surface/effect state while the original
+         * handler still validates/programs the trapped method. */
+        if (o->grclass == 0x4a && (mthd == 0x2fc || (mthd >= 0x180 && mthd < 0x1a0))) {
+            o->graph[mthd / 4] = data;
+            if (mthd >= 0x180 && mthd < 0x1a0) o->dma[(mthd - 0x180) / 4] = data;
+        }
         /* Original NV04 software scissor methods raise an interrupt before
          * drawing resumes. Retain their decoded arguments for rasterization. */
         if (o->grclass == 0x53 && (mthd == 0x2f8 || mthd == 0x2fc))

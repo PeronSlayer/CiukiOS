@@ -774,7 +774,7 @@ int nv2d_mesa_native_begin(struct nv2d_mesa_view *v)
         !r->owner || strncmp(r->owner,"fbdev",sizeof("fbdev")) || r->start!=activation_fb.phys ||
         r->end!=(uint64_t)activation_fb.phys+activation_fb.size ||
         f->generation!=activation_fb.generation || f->phys!=activation_fb.phys ||
-        p->vendor!=0x10de || p->device!=engine.device || nv2d_architecture(engine.device)>=0x30)
+        p->vendor!=0x10de || nv2d_chipset(&engine.io,p->device)!=engine.device || nv2d_architecture(engine.device)>=0x30)
         return -EBUSY;
     /* Revoke the old 2D tail before allowing INIT_COMPUTE_MEM to map the
      * whole measured aperture. The old fbdev claim is already idle-proven;

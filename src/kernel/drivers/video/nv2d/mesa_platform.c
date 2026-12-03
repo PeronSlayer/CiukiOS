@@ -510,6 +510,8 @@ static int layout(struct nv_mesa_config *c)
 {
     const struct pci_func *pci=display_driver_owner();
     if (!pci) return -ENODEV;
+    c->pci_device=pci->device;
+    c->engine_device=platform.view.device;
     c->pci_bdf=(unsigned)pci->bus<<8 | (unsigned)pci->dev<<3 | pci->fn;
     c->pci_subsystem_vendor=pci->sub_vendor;
     c->pci_subsystem_device=pci->sub_device;
@@ -869,7 +871,6 @@ static int __attribute__((unused)) probe_board(uint32_t generation)
     struct nv_mesa *nv = NULL;
     if (!e) {
         platform.owner.pci_device = platform.view.device;
-        c.pci_device = platform.view.device;
         e = nv_mesa_create(&io, &c, &nv);
         if (!e) {
             struct nv_mesa_stats st;

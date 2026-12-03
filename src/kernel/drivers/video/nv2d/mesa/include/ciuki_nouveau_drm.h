@@ -107,7 +107,18 @@ struct drm_gem_object {
 #define DRM_MINOR_CONTROL 2
 struct drm_minor { int index; int type; struct drm_device *dev; struct drm_master *master;
     struct drm_mode_group mode_group; };
-struct drm_master { struct kref refcount; struct drm_minor *minor; void *driver_priv; };
+struct drm_magic_entry {
+    struct list_head head;
+    struct drm_hash_item hash_item;
+    struct drm_file *priv;
+};
+struct drm_master {
+    struct kref refcount;
+    struct drm_minor *minor;
+    void *driver_priv;
+    struct drm_open_hash magiclist;
+    struct list_head magicfree;
+};
 struct drm_file {
     int authenticated;
     pid_t pid;
@@ -121,11 +132,15 @@ struct drm_file {
     void *driver_priv;
     int is_master;
     struct drm_master *master;
+    drm_magic_t magic;
     struct list_head fbs;
     wait_queue_head_t event_wait;
     struct list_head event_list;
     int event_space;
 };
+int drm_getmagic(struct drm_device *, void *, struct drm_file *);
+int drm_authmagic(struct drm_device *, void *, struct drm_file *);
+int drm_remove_magic(struct drm_master *, drm_magic_t);
 /* Original v3.3 drmP.h event records; lists belong to their DRM file. */
 struct drm_pending_event {
     struct drm_event *event;

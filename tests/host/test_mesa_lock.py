@@ -98,7 +98,7 @@ class Nouveau(Family, unittest.TestCase):
     # fx-nv30 round 6: the real render3d.c serves the owner stop's service close
     units = ('nv2d/mesa_owner.c', 'drm/drm.c', 'render3d.c', 'linuxdrm/agp_kernel.c')
     scenarios = ('concurrent', 'refused', 'probe', 'handoff', 'handoff_refused', 'handoff_lost',
-                 'probe_teardown', 'probe_dma', 'open_cleanup', 'close_heap', 'close_unpin',
+                 'bridge_identity', 'probe_teardown', 'probe_dma', 'open_cleanup', 'close_heap', 'close_unpin',
                  'admission', 'admission_fail', 'admission_missing', 'marker_store', 'marker_previous',
                  'marker_deferred', 'marker_deferred_fail', 'marker_end', 'marker_cancel', 'agp', 'agp_map_refused', 'agp_retained',
                  'rom', 'rom_lost', 'native', 'native_load', 'native_nomode', 'native_restore', 'native_publish', 'native_reclaim',

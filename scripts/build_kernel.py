@@ -749,7 +749,7 @@ MODULES = [
     # without it nv61_absent.c defines the pointer as NULL (nv2d.h), so the
     # module never carries a weak or unexported reference to the port (KM2).
     {"name": "NVIDIA.CKM", "class": "display",
-     "sources": ["drivers/video/nv2d/adapter.c", "drivers/video/nv2d/engine.c", "drivers/video/nv2d/hardware.c", "drivers/video/nv2d/dma_hw.c", "drivers/video/nv2d/rom.c", "drivers/video/nv2d/mesa_owner.c", "drivers/video/nv2d/mesa_platform.c",
+     "sources": ["drivers/video/nv2d/adapter.c", "drivers/video/nv2d/engine.c", "drivers/video/nv2d/hardware.c", "drivers/video/nv2d/dma_hw.c", "drivers/video/nv2d/rom.c", "drivers/video/nv2d/mesa_owner.c", "drivers/video/nv2d/mesa_platform.c", "drivers/video/nv2d/ddx_vieux.c",
                  *([] if NOUVEAU61_LINK else ["drivers/video/nv2d/nv61_absent.c"]), "drivers/video/nv2d/module.c"],
      "prebuilt": ["nouveau_drm", "nouveau61"],
      "recipes": ["drivers/video/nv2d/ddx/build.py"] if NOUVEAU61_LINK else []},

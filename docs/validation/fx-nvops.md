@@ -3,6 +3,62 @@
 Status: partial implementation. The whole-family admission requested by
 `docs/directives/fx-nvops.md` is not established by this change.
 
+## Continuation: v3.3 trusted display transport research
+
+Date checked before writing: 2026-12-03T11:49:16+01:00.
+Rechecked the [X.Org driver lifecycle](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt)
+and [DRM primary/master authentication](https://docs.kernel.org/6.1/gpu/drm-uapi.html)
+online. The version-specific raw v3.3 authentication/master requests were
+unavailable; the retained Linux v3.3 archive supplies the original code.
+`drm_auth.c:49-201` implements magic issuance/consumption; `drm_stub.c:138-268`
+defines reference-counted master lifetime and drop/set; `drm_drv.c:147-181`
+dispatches KMS to the original CRTC handlers. libdrm 2.4.110
+`nouveau/abi16.c:37-65,130-156` still drives the old channel/object ABI.
+The DDX need not change releases or share Linux records with NV61.
+
+Decision before implementation: add a private display-file seam to the
+existing v3.3 device, compile the complete original authentication unit,
+and dispatch KMS through the existing complete v3.3 CRTC core. A native
+mapping owns a GEM reference, a VRAM pin and a TTM CPU view until checked
+release. Display files block native scanout/PM/destruction until retired.
+Trusted kernel nested pointers are enabled only inside this private seam;
+the existing process wire retains its bounded copy rules. The read-only
+Resource Kit `wrkc30_3.htm:426-436` retains OS-owned device/GART mappings;
+it provides no additional NVIDIA programming contract.
+
+Older bridge comparison: xf86-video-nv 2.1.17
+`upstream/src/nv_driver.c:712-758,895-923` resolves 00f/02e aliases through
+BAR0+0x1800 and then checks its full supported-chip table; it has no NV30
+lower bound. The existing bound function remains the PCI/AGP requester.
+Use the resolved identity for architecture selection only, retain the real
+PCI identity in the v3.3 configuration, and recheck the alias at native
+entry. This is the same owner transaction for both direct and bridged
+devices; it does not invent an unlisted PCI alias or bypass UMA ownership.
+
+The first whole-DDX teardown exposed two outstanding temporary allocations
+from v3.3 `drm_mode_setcrtc:1859-1938`: its created mode is neither checked
+for allocation failure nor destroyed after `set_config`. The retained
+v6.1.100 `drm_crtc.c:776-781,900-901` checks and destroys that temporary;
+the helper copies its mode into the CRTC and does not take ownership.
+Apply the same lifetime correction as an explicit derived-source patch,
+then test successful DDX teardown and refused allocation. The new auth
+path also exposed the existing host-only `hash_long` overflow: match
+v3.3 `include/linux/hash.h:60-67`'s 32-bit multiplication before shifting.
+Canonical i686 behavior is unchanged.
+
+Bridge-model follow-up: the original v3.3 `nouveau_drv.h:1641-1680`
+uses `drm_device.pci_device` for physical display architecture/PLL quirks,
+whereas its `nouveau_getparam:1207` exposes that field as the PCI identity.
+An NV10 model behind 00f1 consequently acquired a second head incorrectly.
+Keep the real ID in `pci_dev.device` and config, and supply the owner's
+independently resolved GPU programming ID to the private DRM device field.
+Verify that split against the actual 0x1800 alias before loading; patch
+only GETPARAM's PCI_DEVICE return to use the real PCI function. The pinned
+newer `dispnv04/disp.h:130-145` also uses the PCI ID in its display helpers;
+it therefore supplies no missing older-bridge identity reconciliation.
+Both identities remain explicit; neither PCI configuration nor
+the requester-bound AGP owner is synthesized.
+
 ## Source comparison and decisions
 
 Online research checked the [X.Org DDX lifecycle](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt),
@@ -77,7 +133,7 @@ original NV34/NV35 shader-class selection and full driver command stream.
 LP64 models supplement the canonical i686 compile/link gates; they do not
 replace i386/H1 execution or hardware evidence.
 
-No donor bytes, compile units, public SDK records or syscall ABI change.
+Round 1 changed no donor bytes, compile units, public SDK records or syscall ABI.
 The source provenance update is in the existing Linux nouveau 6.1.100
 `PATCHES.md`/`UPSTREAM.json`. NVIDIA.CKM continues to import one shared
 server and DRM layer. The host gates check its symbol namespaces and
@@ -87,12 +143,15 @@ v3.3 family runner does.
 
 ## Remaining admission obligations
 
-1. NV04–NV2x still needs the whole accelerated DDX lifecycle on its v3.3
-   device. The native provider/CPU 2D and nouveau_vieux borrowed rendering
-   are implemented, but `ddx/drm_linux.c` only transports nv61 files/maps.
-   A trusted v3.3 display-file transport, matching KMS/auth/mapping/events,
-   EXA/DRI2 lifetime, front publication and DOS/PM/unload reconciliation
-   with the existing native provider are missing.
+1. NV04–NV2x still needs the production accelerated DDX lifecycle on its
+   v3.3 device. The continuation supplies typed trusted display files,
+   original KMS/auth/GEM handlers, mappings/events and native descriptor
+   aliases. The complete DDX host composition covers EXA, DRI2, VT and
+   teardown. Front publication, GL borrowing, DOS/retained-PM/IRQ/unload
+   reconciliation with the existing native provider are still missing.
+   That publisher retires its whole heap alias before splitting the front
+   claim to fbdev; persistent DDX front views/pixmap headers must join the
+   exact transfer/reacquisition rather than survive over revoked memory.
 2. UMA needs chip-specific host backing address/size discovery and proof
    that the complete backing is excluded from PMM and overlaps no other
    owner, followed by registry/POST/DMA/restore lifetimes. BAR1 and a PFB
@@ -115,10 +174,12 @@ v3.3 family runner does.
    NV30/NV40 monitoring/backlight/ACPI/PM publication is not demonstrated
    by the DDX models here. NV50+/DisplayPort exclusions remain chipset
    boundaries rather than a request to enable unrelated hardware.
-6. Bridge resolution below NV30 still refuses (`engine.c:276`); the v3.3
-   native begin checks PCI identity against the resolved engine identity
-   (`adapter.c:777`). The new NV3x/NV4x bridge evidence does not reconcile
-   those v3.3 bridge paths.
+6. Bridge resolution now admits the whole known chip table. Native entry
+   rechecks the alias, while v3.3 config/requester/GETPARAM retain the real
+   PCI identity and the original programming helpers use a separately
+   verified GPU identity. Ten synthetic older bridge DDX models cover the
+   original device's KMS/EXA/DRI2/VT/teardown paths and malformed aliases.
+   The production native bridge front/GL/PM transaction still needs item 1.
 
 The exact command/result table, exhaustive source-line statement inventory
 and required outside-sandbox leak/H1/i386 reruns are in
@@ -166,3 +227,35 @@ ownership and accelerated DDX admission remain incomplete. The bridge
 descriptor records only the modeled architectures above. All eight field
 evidence records and the empty unknown-device list retain their pre-change
 digests; hardware qualification is unchanged.
+
+## Continuation host verification
+
+The continuation's full v3.3 port/Mesa suite passes with 142 original
+source pins and 93 i686 compile units. The new whole-DDX composition
+passes ten direct and ten synthetic older-bridge models, with the normal
+ASan/UBSan runner and an independent UBSan run. Original KMS/EXA/DRI2/VT
+paths, trusted native descriptor aliases, allocation refusals and retained
+mapping faults are covered. The existing nouveau DDX, kernel WGL, Mesa,
+NV30 DDX/Gallium, shared xddx/presenter, focused render3d owner and DRM
+suites pass. This remains host evidence for selected display paths.
+
+The full module suite passes all 73 groups with H1 omitted. Standalone
+NV2D and nouveau lock reruns pass all nine and two tests respectively
+after correcting a misplaced layout assignment and a fixture result
+marker. ABI checks pass the same 5,225 target/native contracts, 126 devctl
+commands and 130 desk opcodes; API reference generation/check passes.
+
+The first log-schema check correctly rejects the stale generated file.
+Regeneration adds exactly the three code literals `ddx_vieux.h`,
+`display_unpin` and `display_map_cleanup`; no literals are removed and
+the tag/pattern/key/enum counts stay unchanged. The regenerated check,
+all four hwreport tests and all 14 log-filter tests pass. Canonical DRM
+and combined DDX object namespace inspection finds no duplicate external
+symbols. Ledger generation/check and all 16 ledger tests pass, preserving
+the exact eight field-evidence records and empty unknown-device list.
+
+The continuation command/result table and exact outside-sandbox LSan,
+H1 and i386 reruns are in `build/codex/nvops-report.md`. Sanitizer defaults
+are unchanged. Production DDX front/GL/DOS/PM ownership, UMA backing,
+same-mode hang recovery and the remaining DDX/platform services remain
+open; the generated hardware ledger retains partial admission.
