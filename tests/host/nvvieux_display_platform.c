@@ -149,6 +149,9 @@ void pmm_free_owned(uint32_t phys,enum mm_owner o) { (void)o;pmm_free(phys); }
 int mm_pin(struct mm_pin *p) { p->ticket=++pins;return 0; }
 int mm_unpin(struct mm_pin *p,uint32_t gen) { assert(gen==p->generation && pins);p->ticket=0;pins--;return 0; }
 void vmm_release_mmio(void *p,uint32_t bytes) { assert(bytes==(16u<<20));free(p); }
+uint32_t vmm_kernel_pte(uint32_t address) { (void)address;abort(); }
+int vmm_replace_frames(void *p,uint32_t bytes,const uint32_t *frames,uint32_t count,uint32_t cache)
+{ (void)p;(void)bytes;(void)frames;(void)count;(void)cache;abort(); }
 void *vmm_ioremap(uint32_t phys,uint32_t bytes,int requested,int *applied)
 { (void)phys;(void)bytes;(void)requested;(void)applied;abort(); }
 void vmm_iounmap(void *p,uint32_t bytes) { (void)p;(void)bytes;abort(); }

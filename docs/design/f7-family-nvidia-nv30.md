@@ -3227,3 +3227,25 @@ Native multiple/different scanouts, vblank/MSC/event/page-flip scheduling,
 monitor/backlight publication, retained NV61 PM and same-mode hang recovery
 remain incomplete. UMA still requires host physical backing ownership,
 not just the original size detection. See the latest fx-nvops validation.
+
+## 28. fx-nvops continuation: original Render and power query
+
+The common DDX Render opt-in reaches the original rotated shadow/FB/mode
+lifecycle. The Rankine verifier generator now expands the full 8x16
+texture-matrix stripe from the pinned 1.0.1 class definition. G3 corrects
+NV30 RepeatNone to its already supplied zero border; the original NV40
+border choice is unchanged. Pristine release bytes and all draw-time
+buffer ownership checks remain. The full host composition includes the
+production pixman bridge and all 32 original library units, checked with
+nm before localization. Native rotated/multiple/different-front publication
+and vblank/page-flip scheduling remain open; see the latest validation.
+
+The original v6.1.100 clock work now reads an owner-mediated cached power
+supply fact instead of the port's constant-true inline. The query preserves
+battery/external/backup, the upstream no-class mains default, unknown/error
+and revoked-owner results. It evaluates no firmware and replaces no
+original clock policy. The upstream comparison is Linux v6.1
+power_supply_core.c:322-352 and pinned nvkm/subdev/clk/base.c:308-315.
+Power-change notification, original monitoring/backlight publication,
+VGA/console reconciliation and full retained NV61 PM remain incomplete.
+UMA backing ownership and same-mode hang recovery still block admission.

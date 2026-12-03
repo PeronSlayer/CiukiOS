@@ -2,7 +2,8 @@
 
 No upstream file is modified. Every path in `SHA256SUMS` stays byte-identical
 to xf86-video-nouveau 1.0.1. Round 2 has one checked generated source view,
-described below; the donor file remains pristine.
+described below; the donor file remains pristine. G2, G3 and G4 add the later
+checked EXA source views recorded below.
 
 The source candidate builds every one of the 25 units selected by
 `src/Makefile.am`; the inventory is `src/kernel/drivers/video/nv2d/ddx/build.py`.
@@ -126,3 +127,31 @@ retained-mapping list. Legacy void callers remain supported.
     backend. Only its NV61-specific native transport `ddx/drm_linux.c` is
     omitted for the v3.3-only profile; the full original DDX/private libdrm
     and `ddx_vieux.c` remain. Common credits/notices follow that composition.
+
+14. fx-nvops rotation connects the port's driver_render hook to the common
+    server's existing Render service. Original drmmode_display.c:295-360,
+    443-522 and the complete server xf86Rotate.c view own all rotated
+    BO/FB/shadow/modeset/redisplay/destruction operations. NV30's original
+    transformed-picture upload (nv30_exa.c:295-317) requires the full
+    TEX_MATRIX stripe (hwdefs/nv30-40_3d.xml.h:213-215,542-544). The existing
+    verifier generator expands its 8x16 coefficients for Rankine only;
+    draw-time BO/texture/target/notifier checks are unchanged.
+15. G3, nv2d/ddx/build.py checked_nv30_exa: an exact-context generated view
+    changes card_repeat = 3 (repeatNone) to 4, CLAMP_TO_BORDER. The pinned
+    class header names 3 CLAMP_TO_EDGE and 4 CLAMP_TO_BORDER
+    (nv30-40_3d.xml.h:1737-1738,1753-1754). The original already supplies a
+    zero border colour. With the original constant, an actual NV34 90-degree
+    rotated root incorrectly extends its last row into the outside region.
+    Interior/outside pixel checks detect this independently; the NV40 path
+    already selects the border mode. No other original drawing logic changes.
+    Every pristine SHA256SUMS entry remains unchanged.
+
+16. G4, nv2d/ddx/build.py checked_nv10_exa: an exact-context generated view
+    selects the NV10 class header's CLAMP_TO_BORDER for nonrepeating
+    pictures, preserving edge clamping for the original 1x1 repeating case.
+    Original nv10_exa.c:389-390 always selected CLAMP_TO_EDGE; its own
+    hwdefs/nv10_3d.xml.h:904-913 defines both modes. The original matrix,
+    texture, combiner and quad emitters remain whole. The full-driver
+    pixel oracle checks rotated interior/outside pixels through a dedicated
+    bounded Celsius quad model, as well as NV04's complete pixman fallback.
+    Production server composition and all pristine donor hashes are unchanged.

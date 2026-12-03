@@ -3,6 +3,78 @@
 Status: partial implementation. The whole-family admission requested by
 `docs/directives/fx-nvops.md` is not established by this change.
 
+## Continuation: native movable buffer views
+
+Research before implementation: the primary [DRM memory-management
+contract](https://docs.kernel.org/6.1/gpu/drm-mm.html) assigns BO movement
+and CPU mappings to TTM; the [DMA guide](https://docs.kernel.org/core-api/dma-api-howto.html)
+distinguishes CPU virtual, physical and device bus addresses. The pinned
+Linux v3.3 `ttm_bo_util.c:505-543` requires vmap of noncontiguous TT pages;
+`ttm_bo.c:354-436,1620-1639` invalidates userspace mappings at placement
+changes. Native DDX mappings are kernel aliases, so a raw permanent TTM
+kmap cannot implement that mmap lifetime. `nouveau_bo.c:869-922` remains
+the complete original mover; NO_EVICT does not exclude explicit placement.
+
+Decision: retain a private virtual reservation per native display mapping,
+retain its GEM lifetime, and refresh its page translations from the
+original BO's current placement before returning from serialized driver
+entry points. CPU and GPU data are shared aliases, never copied shadows.
+Detach the aliases before publication or sleep and rebind the same virtual
+reservation only after backing ownership returns. Real arbitrary-page vmap
+also serves original temporary TTM maps. Native platform callbacks verify
+every RAM page against the pinned DMA allocation or every VRAM page against
+the live heap mapping, and preserve its actual cache type. Invalid/rebind
+failures contain the device and retain leases. This is platform mapping
+glue; it replaces no upstream placement, movement, fence or drawing logic.
+
+The original `drm_gem.c:695-701` retains a mapping reference without a
+placement pin. Native mappings must follow that contract too. The prior
+extra `nouveau_bo_pin` was unnecessary for a movable view and corrupted
+available-domain accounting when an explicitly moved mapped BO was later
+unpinned in a different domain. Keep the original KMS/channel pins only;
+native views retain GEM backing and are rebound under the existing owner
+reservation. No available-memory limit is increased to mask this error.
+
+## Continuation: restored original rotation lifecycle
+
+The withdrawn experiment below is historical. With stable movable views,
+the complete original X server/DDX Render path is restored: original
+shadow allocation, DRM framebuffer replacement, transformed redisplay,
+shadow reuse and destruction. The original software path includes all 32
+pinned pixman units and the production Render bridge. The host fixtures
+check 90/180/270-degree rotation and reflection, actual framebuffer identity,
+252 interior/outside samples, then unrotation, borrowed Mesa drawing,
+three retained power cycles, fresh 2D/DRI2 and teardown. Both sanitizer
+configurations pass for the ten discrete v3.3 chip models and their ten
+synthetic bridge identities. The NV30/NV40/G7x/PCX composition also checks
+the original accelerated Render path. These are driver-model results;
+native rotated/multiple-front publication is still incomplete.
+
+The retained fixes are exact generated corrections for nonrepeating
+NV10/NV30 Render border selection and the complete original NV30 texture
+matrix inventory. They preserve the original emitters and drawing paths.
+The model's Celsius quad decoder is test-only and rejects unsupported
+state. The tests check external symbols with llvm-nm before localization.
+
+The retained-PM oracle follows the actual resumed front placement. An
+unchanged BO, virtual CPU address and geometry do not require an unchanged
+physical VRAM offset; original suspend/resume can repin the same front at
+a different offset. No scanout pointer or stale physical offset is used
+as a substitute for the live original KMS front.
+
+## Continuation: cached power-source query
+
+Power-source follow-up research: Linux v6.1
+[`power_supply_core.c:322-352`](https://raw.githubusercontent.com/torvalds/linux/v6.1/drivers/power/supply/power_supply_core.c)
+returns an online non-battery supply, assumes mains when no supply class
+device exists, and preserves iteration errors. The pinned v6.1.100
+`nvkm/subdev/clk/base.c:308-315` uses that result for the original AC/DC
+performance policy. Replace the port's constant-true service with a typed
+read of the existing kernel power-provider cache, including battery,
+backup, missing-provider and error states. This connects the original clock
+query; ACPI power-change notification and full NV61 retained PM remain
+separate implementation obligations.
+
 ## Continuation: boot adoption and remaining service audit
 
 Research checked before implementation with `date -Iseconds`:
@@ -48,13 +120,13 @@ hybrid-graphics owner, replacement modesetting code or native backlight
 algorithm. Unknown lid state preserves the original negative-error result;
 absent/short EDID and allocation refusal return no panel EDID.
 
-### Rotation investigation: withdrawn from the operational diff
+### Historical rotation investigation: withdrawn before the movable-view fix
 
-The following comparisons and experiments exposed an unresolved native
-movable-BO view lifetime. Their code, model and generator changes are not
-part of the operational diff. The retained failure evidence and reviewable
-investigation patch are referenced in the report. Rotation remains an
-implementation obligation; this is not a new exclusion policy.
+The following comparisons and experiments exposed the native movable-BO
+view lifetime fixed by the continuation above. They describe the earlier
+withdrawal; the corrected original rotation composition is now restored.
+The retained failure evidence and investigation patch are referenced in
+the report. Native output publication remains a separate obligation.
 
 Rotation comparison: the common server already carries the complete pinned
 X server 1.7.7 `xf86Rotate.c` view and Render dispatch. Nouveau 1.0.1
@@ -565,3 +637,36 @@ hardware before VT entry and finalization returns all allocations. Its
 corrected final run and the transform fixture both pass (two tests):
 1,184 image matrices, 8,126,464 byte checks and 20,174 independent points.
 The report records the obsolete expectation's failed run separately.
+
+
+## Movable-view continuation: final host verification
+
+Checked after `date -Iseconds`: 2026-12-03T18:27:44+01:00.
+All 36 selected final checks pass, including the complete original v3.3
+DDX/DRM/Mesa rotation/retained-PM composition under both sanitizer tiers,
+NV30/NV40/G7x/PCX original Render, kernel-owner/frame-mapping tests,
+window present/WGL, shared server/presenter/modes/DRM and 27 affected
+module groups (zero failures, H1 omitted). The final window-present compile
+caught a fixture host-mmap/native-ABI include-order collision; reordering
+those fixture includes fixes it without modifying ABI definitions or
+warning policy. Its focused rerun passes. WGL builds its dependency
+without implicitly replaying the full port baseline; its rendering,
+share-group, single-buffer and software-fallback assertions still pass.
+
+The ABI oracle passes 5225 target/native layout checks with its recorded
+fixed-width fallback for the sandbox-blocked i386 runtime. API-reference,
+log-schema and generated-ledger checks pass; the 16 ledger tests pass.
+All eight field-evidence records and the unknown-device list preserve
+exact digests. The generated schema adds the `display_view_rebind` and
+`mesa_cpu_views.h` code literals and removes obsolete `display_unpin`;
+record/enumeration inventories stay unchanged. Actual changed kernel units
+compile with the canonical freestanding i686 flags. No public SDK/ABI
+record changed and no new panic path was added.
+
+Exact commands, results, primary-source comparisons, corrected failures
+and outside-sandbox LSan/H1/i386 commands are in
+`build/codex/nvops-report.md`, final continuation. UMA ownership, retained
+same-mode recovery, native multiple/different/rotated publication and
+vblank/page-flip scheduling, plus the remaining NV61 owner services and
+retained-PM/movable-view/I2C lifetimes remain incomplete. No whole-family
+admission or image/hardware qualification is claimed.

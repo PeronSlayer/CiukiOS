@@ -92,6 +92,10 @@ const void *vmm_map_physical_ro(uint32_t phys, uint32_t bytes);
 CKM_EXPORT void *vmm_reserve_mmio(uint32_t capacity);
 CKM_EXPORT void vmm_revoke_mmio(void *mapped, uint32_t bytes);
 CKM_EXPORT void *vmm_replace_mmio(void *window, uint32_t capacity, uint32_t phys, uint32_t bytes);
+/* Rebind a reserved window to owned pages, preserving its VA. Cache is raw
+ * PCD/PWT bits; every existing alias must agree. Refusal changes no PTE. */
+CKM_EXPORT int vmm_replace_frames(void *window, uint32_t capacity, const uint32_t *frames,
+                                 uint32_t count, uint32_t cache);
 /* fx-xddxinteg round 4 (kernel-modules.md KM10.5): give a reserved window
  * back (its pages are revoked first). A module that reserved windows for its
  * load releases them in its exit; a later reservation of the same capacity

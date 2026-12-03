@@ -1562,7 +1562,7 @@
    "functions": {
     "2d": {
      "tier": "partial",
-     "basis": "complete nouveau 1.0.1 DDX on the retained v3.3 native KMS device: EXA fill/copy/sync, original KMS cursor and actual-front publication; discrete-chip host models, UMA and whole-family DDX services incomplete"
+     "basis": "complete nouveau 1.0.1 DDX on the retained v3.3 native KMS device: EXA fill/copy/sync, original KMS cursor and actual-front publication; stable movable GEM CPU views and original Render rotation with retained PM host-tested; native multihead/rotated publication, vblank/page-flip scheduling, UMA and whole-family services incomplete"
     },
     "opengl": {
      "tier": "partial",
@@ -1628,7 +1628,7 @@
    "functions": {
     "2d": {
      "tier": "partial",
-     "basis": "complete nouveau 1.0.1 DDX on the retained v3.3 native KMS device: EXA fill/copy/sync, original KMS cursor and actual-front publication; discrete-chip host models, UMA and whole-family DDX services incomplete"
+     "basis": "complete nouveau 1.0.1 DDX on the retained v3.3 native KMS device: EXA fill/copy/sync, original KMS cursor and actual-front publication; stable movable GEM CPU views and original Render rotation with retained PM host-tested; native multihead/rotated publication, vblank/page-flip scheduling, UMA and whole-family services incomplete"
     },
     "opengl": {
      "tier": "partial",
@@ -1929,7 +1929,7 @@
    "functions": {
     "2d": {
      "tier": "partial",
-     "basis": "xf86-video-nouveau 1.0.1 EXA on NVIDIA.CKM nouveau 6.1.100 DRM/KMS; pinned front-buffer production owner and original KMS cursor; UMA IGP ownership remains incomplete"
+     "basis": "xf86-video-nouveau 1.0.1 EXA on NVIDIA.CKM nouveau 6.1.100 DRM/KMS; pinned front-buffer production owner and original KMS cursor; original Render rotation and cached supply-policy service host-tested; native rotated/multihead publication, vblank/page-flip scheduling, UMA IGP ownership and other NV61 services remain incomplete"
     },
     "opengl": {
      "tier": "partial",

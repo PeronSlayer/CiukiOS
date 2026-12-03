@@ -9,6 +9,7 @@ import importlib.util
 import os
 import subprocess
 import sys
+from types import SimpleNamespace
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
@@ -22,14 +23,23 @@ def module(name, path):
 
 ubsan = '--ubsan' in sys.argv
 san = 'undefined' if ubsan else 'address,undefined'
-argv = sys.argv
-sys.argv = [argv[0], '--no-kernel'] + (['--ubsan'] if ubsan else [])
-port = module('nv_port_test', 'tests/host/test_nouveau_port.py')  # runs the port suite first
-sys.argv = argv
+# Build this test's dependency without replaying the complete port suite.
+# Its independent command owns the KMS/PM/fault battery. Use the same
+# helper-loading convention as test_gpuhist_window_present.py.
+path = ROOT / 'tests/host/test_nouveau_port.py'
+source = path.read_text().rstrip()
+assert source.endswith('main()')
+namespace = {'__file__': str(path), '__name__': 'nv_port_helpers'}
+exec(compile(source[:-len('main()')], str(path), 'exec'), namespace)
+port = SimpleNamespace(**namespace)
 mesa = module('mesa_build', 'sdk/mesa/build.py')
 tiny = module('tinygl_build', 'sdk/libgl/build.py')
 from scripts.win32 import gdi32
 pout = ROOT / 'build/host' / ('nouveau-port-ubsan' if ubsan else 'nouveau-port-sanitize')
+pout.mkdir(parents=True, exist_ok=True)
+port.check_hashes()
+port.traps(pout / 'nouveau_traps.h')
+port.host_build(san, pout)
 out = ROOT / 'build/host' / ('mesa-nouveau-wgl-kernel-ubsan' if ubsan else 'mesa-nouveau-wgl-kernel-sanitize')
 out.mkdir(parents=True, exist_ok=True)
 lib = mesa.build(ROOT / 'build/host' / ('mesa-r128-ubsan' if ubsan else 'mesa-r128-sanitize'), sanitize=san)

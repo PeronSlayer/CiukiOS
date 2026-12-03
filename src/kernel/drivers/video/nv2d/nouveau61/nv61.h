@@ -60,6 +60,9 @@ struct nv61_io {
      * bytes (or -errno); lid_open returns 1/0, or -errno if unknown. */
     int (*panel_edid)(void *, uint8_t *, unsigned);
     int (*lid_open)(void *);
+    /* Cached external supply: 0 battery, 1 external, -errno unknown/fault.
+     * Absent callback has Linux's no-power-class-device mains default. */
+    int (*system_supplied)(void *);
 };
 
 /* The adapter as the owner found it. bar_bus/bar_bytes are the PCI BARs

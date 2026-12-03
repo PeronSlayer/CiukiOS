@@ -274,6 +274,10 @@ static char cookie[16];
 static unsigned cookie_reserves,cookie_releases;
 void *vmm_reserve_mmio(uint32_t bytes) { (void)bytes;cookie_reserves++;return cookie; }
 void vmm_release_mmio(void *p,uint32_t bytes) { assert(p==cookie && bytes==(16u<<20));cookie_releases++; }
+uint32_t vmm_kernel_pte(uint32_t address) { (void)address;abort(); }
+void vmm_revoke_mmio(void *p,uint32_t bytes) { (void)p;(void)bytes;abort(); }
+int vmm_replace_frames(void *p,uint32_t bytes,const uint32_t *frames,uint32_t count,uint32_t cache)
+{ (void)p;(void)bytes;(void)frames;(void)count;(void)cache;abort(); }
 void *desktop_buffer_alloc(uint32_t bytes,enum mm_owner owner) { (void)owner;return malloc(bytes); }
 void desktop_buffer_free(void *p,uint32_t bytes,enum mm_owner owner) { (void)bytes;(void)owner;free(p); }
 /* render3d.c is linked (round 6); the DRM-only service runs no software job. */

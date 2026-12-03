@@ -20,6 +20,8 @@ static int panel(void *ctx,uint8_t *out,unsigned bytes)
     return copied;
 }
 static int lid_query(void *ctx) { assert(ctx==cached);return lid; }
+static int supplied=1;
+static int supply_query(void *ctx) { assert(ctx==cached);return supplied; }
 void *ldrm_kmemdup(const void *src,size_t bytes,gfp_t flags)
 {
     assert(bytes==EDID_LENGTH && flags==GFP_KERNEL);allocations++;
@@ -57,7 +59,13 @@ int main(void)
     lid=0;assert(!acpi_lid_open());lid=1;assert(acpi_lid_open()==1);
     lid=2;assert(acpi_lid_open()==-ENODEV);lid=-5;assert(acpi_lid_open()==-5);
     env.io.lid_open=NULL;assert(acpi_lid_open()==-ENODEV);
+    assert(ciuki_nv61_system_supplied()==1); /* original no-class default */
+    env.io.system_supplied=supply_query;
+    supplied=0;assert(!ciuki_nv61_system_supplied());
+    supplied=1;assert(ciuki_nv61_system_supplied()==1);
+    supplied=-EIO;assert(ciuki_nv61_system_supplied()==-EIO);
     ciuki_nv61_env=NULL;assert(acpi_lid_open()==-ENODEV);
+    assert(ciuki_nv61_system_supplied()==-ENODEV);
     puts("NV61 LVDS ACPI: typed owner, LCD-only independent EDID, short/error/OOM refusal, lid states and removal PASS");
     return 0;
 }

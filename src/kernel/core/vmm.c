@@ -432,6 +432,30 @@ static void *replace_mmio(void *window, uint32_t capacity, uint32_t phys, uint32
 void *vmm_replace_mmio(void *window, uint32_t capacity, uint32_t phys, uint32_t bytes)
 { return replace_mmio(window, capacity, phys, bytes, false); }
 
+int vmm_replace_frames(void *window, uint32_t capacity, const uint32_t *frames,
+                       uint32_t count, uint32_t cache)
+{
+    uint32_t va = (uint32_t)(uintptr_t)window;
+    if (!window || !frames || !count || (capacity & (PAGE_SIZE - 1)) ||
+        (uint64_t)count * PAGE_SIZE != capacity || va < MMIO_REGION ||
+        (va & (PAGE_SIZE - 1)) || (uint64_t)va + capacity > mmio_next ||
+        (cache & ~(PTE_PCD | PTE_PWT))) return -EINVAL;
+    /* Preflight tables as well: this entry never reaches kmap's panic. */
+    for (uint32_t i = 0; i < count; i++)
+        if ((frames[i] & (PAGE_SIZE - 1)) || !kpte_ptr(va + i * PAGE_SIZE)) return -EINVAL;
+    for (uint32_t i = 0; i < count;) {
+        uint32_t end = i + 1;
+        while (end < count && (uint64_t)frames[end - 1] + PAGE_SIZE == frames[end]) end++;
+        if (!vmm_cache_alias_ok(frames[i], (end - i) * PAGE_SIZE, cache)) return -EINVAL;
+        i = end;
+    }
+    for (uint32_t i = 0; i < count; i++) {
+        *kpte_ptr(va + i * PAGE_SIZE) = frames[i] | PTE_P | PTE_W | kglobal | cache;
+        invlpg(va + i * PAGE_SIZE);
+    }
+    return 0;
+}
+
 void *vmm_replace_framebuffer(void *window, uint32_t capacity, uint32_t phys, uint32_t bytes)
 { return replace_mmio(window, capacity, phys, bytes, true); }
 

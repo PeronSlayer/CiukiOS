@@ -445,13 +445,24 @@ static int lid_open(void *ctx)
     uint32_t lid=power_source_lid();
     return lid<=1 ? (int)lid : -ENODEV;
 }
+static int system_supplied(void *ctx)
+{
+    (void)ctx;
+    if (!owner_valid()) return -ENODEV;
+    struct power_source_snapshot source;
+    power_source_snapshot(&source);
+    if (source.error) return source.error;
+    if (!source.active) return 1; /* Linux: no supply class devices, mains */
+    if (source.status.ac == POWER_SOURCE_UNKNOWN) return -ENODEV;
+    return source.status.ac == 0 ? 0 : source.status.ac <= 2 ? 1 : -ENODEV;
+}
 /* Round 4: allocation, time, pages, DMA and the log are the shared layer's
  * kernel platform (struct linuxdrm_platform); the owner gives the module only
  * its function's registers, configuration cycles and VGA ports. */
 static const struct nv61_io io = {.read = read32, .write = write32, .read16 = read16, .write16 = write16,
     .read8 = read8, .write8 = write8, .config_read = config_read, .config_write = config_write,
     .port_in = port_in, .port_out = port_out, .bus_master = bus_master,
-    .panel_edid = panel_edid, .lid_open = lid_open};
+    .panel_edid = panel_edid, .lid_open = lid_open, .system_supplied = system_supplied};
 
 /* D3: the 3D heap is the VRAM from the first 1 MiB boundary after the
  * scanout to the owner's tail (nv2d_tail_bytes); nvkm's RAMIN reservation

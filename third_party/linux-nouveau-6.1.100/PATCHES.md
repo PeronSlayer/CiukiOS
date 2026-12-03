@@ -113,3 +113,14 @@ introduced. The port source recipe adds this private adapter to GLUE;
 the other DISPLAY_OWNER omissions remain separately recorded obligations.
 Kernel-object nm gates require the original connector to import these
 services and the adapter to define them, with no cross-library duplicates.
+
+Owner power-query continuation: `ciuki_nv61_linux.h` binds the original
+`nvkm/subdev/clk/base.c:308` power-supply query to the private typed adapter
+in `nouveau61/acpi.c`. `nouveau61_platform.c` reads the existing kernel
+power-source cache under bound-owner authority. It preserves battery,
+external/backup, missing-provider and unknown/error states instead of a
+constant true. Linux v6.1 `power_supply_core.c:322-352` supplies the no-class
+mains default. Original clock policy is unchanged. No new donor byte,
+compile unit or upstream source patch. ACPI notifications/full NV61 retained
+PM remain incomplete. The Rankine method inventory also includes the
+original DDX's 8x16 texture-matrix stripe; launch ownership checks remain.

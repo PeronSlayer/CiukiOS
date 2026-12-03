@@ -118,6 +118,7 @@ def host_build(san, out):
 
 def ddx_object(common, out):
     recipe = load('nv_vieux_ddx', ROOT / 'src/kernel/drivers/video/nv2d/ddx/build.py')
+    render = load('nv_vieux_render', ROOT / 'tests/host/xddx_render_host.py')
     objects = []
     for i, source in enumerate([s for s in recipe.sources() if s.name != 'drm_linux.c'] +
                                 [ROOT / 'tests/host/nouveau_ddx_vieux_client.c']):
@@ -127,6 +128,8 @@ def ddx_object(common, out):
                         *recipe.flags(32768), *recipe.includes(False), '-I', str(ROOT),
                         '-c', str(source), '-o', str(obj)], check=True)
         objects.append(obj)
+    objects.extend(render.objects(common, out / 'pixman'))
+    render.unique(objects)
     result = out / 'nouveau_ddx_vieux.o'
     # Check every original definition before hiding libdrm/server symbols.
     whole = result.with_suffix('.whole.o')

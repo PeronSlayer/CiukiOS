@@ -505,6 +505,41 @@ static void ioremap_tests(void)
     fbwc_base = fbwc_bytes = 0;
     g_cpu_pse = g_cpu_pge = false; mtrr_split = 0; test_ro_start = test_ro_end = 0;
 }
+static void movable_views(void)
+{
+    boot(true);
+    void *view = vmm_reserve_mmio(3 * PAGE_SIZE);
+    uint32_t va = (uint32_t)(uintptr_t)view;
+    uint32_t frames[] = {MIB(40), MIB(43), MIB(41)};
+    CHECK(view && !vmm_replace_frames(view, 3 * PAGE_SIZE, frames, 3, 0));
+    for (unsigned i = 0; i < 3; i++)
+        CHECK((vmm_kernel_pte(va + i * PAGE_SIZE) & ~(PTE_A | PTE_D)) == (frames[i] | PTE_P | PTE_W | kglobal));
+    CHECK(!vmm_kernel_pte(va + 3 * PAGE_SIZE));
+    uint32_t before[3];
+    for (unsigned i = 0; i < 3; i++) before[i] = vmm_kernel_pte(va + i * PAGE_SIZE);
+    CHECK(vmm_replace_frames(view, 3 * PAGE_SIZE, frames, 3, PTE_PCD | PTE_PWT) == -EINVAL);
+    frames[2]++;
+    CHECK(vmm_replace_frames(view, 3 * PAGE_SIZE, frames, 3, 0) == -EINVAL);
+    frames[2]--;
+    CHECK(vmm_replace_frames(view, 2 * PAGE_SIZE, frames, 3, 0) == -EINVAL);
+    CHECK(vmm_replace_frames(view, 3 * PAGE_SIZE, frames, 3, PTE_U) == -EINVAL);
+    CHECK(vmm_replace_frames((void *)(uintptr_t)(MMIO_REGION - PAGE_SIZE), 3 * PAGE_SIZE, frames, 3, 0) == -EINVAL);
+    for (unsigned i = 0; i < 3; i++) CHECK(vmm_kernel_pte(va + i * PAGE_SIZE) == before[i]);
+    /* A missing final table must refuse before changing earlier leaves. */
+    uint32_t last = kpd[va >> 22]; kpd[va >> 22] = 0;
+    CHECK(vmm_replace_frames(view, 3 * PAGE_SIZE, frames, 3, 0) == -EINVAL);
+    kpd[va >> 22] = last;
+    vmm_revoke_mmio(view, 3 * PAGE_SIZE);
+    for (unsigned i = 0; i < 3; i++) CHECK(!vmm_kernel_pte(va + i * PAGE_SIZE));
+    frames[0] = MIB(44); frames[1] = MIB(42);
+    CHECK(!vmm_replace_frames(view, 3 * PAGE_SIZE, frames, 3, 0));
+    for (unsigned i = 0; i < 3; i++) CHECK((vmm_kernel_pte(va + i * PAGE_SIZE) & ~0xfffu) == frames[i]);
+    vmm_release_mmio(view, 3 * PAGE_SIZE);
+    for (unsigned i = 0; i < 4; i++) CHECK(!vmm_kernel_pte(va + i * PAGE_SIZE));
+    CHECK(vmm_reserve_mmio(3 * PAGE_SIZE) == view);
+    vmm_release_mmio(view, 3 * PAGE_SIZE);
+    puts("native movable views: scatter frames, stable VA, revoke/rebind, guards, cache and table preflight, atomic refusal PASS");
+}
 static void boot_map_exhaustion(void)
 {
     expected_panic = true;
@@ -523,6 +558,7 @@ int main(void)
     tlb_tests();
     cache_tests();
     ioremap_tests();
+    movable_views();
     total = replay(false, &spawn_errors, &index, &xor);
     printf("f6-21b negative control (PDE without the accessed flag): after the two spawns shared_kernel_errors=%u first=%u xor=%03x; "
            "after the jitter buffer and a syscall touch %u\n", spawn_errors, index, xor, total);

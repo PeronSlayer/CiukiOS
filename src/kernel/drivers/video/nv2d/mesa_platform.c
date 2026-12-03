@@ -91,6 +91,7 @@ static struct {
     bool attempt, pending_end, failed;
     struct linuxdrm_kernel_agp_binding agp;
     unsigned agp_maps;
+    unsigned cpu_views;
     int (*irq_service)(void *);
     void *irq_context;
     bool irq_attached;
@@ -284,6 +285,7 @@ static void dma_page_free(void *ctx, void *pointer, uint32_t bus)
     }
     platform.page_used[i] = 0;
 }
+#include "mesa_cpu_views.h"
 /* Linux pci_set_master: the NV04 push-buffer fetch over PCI and every GART
  * object are bus-master cycles. */
 static int bus_master(void *ctx, int enabled)
@@ -495,7 +497,8 @@ static const struct nv_mesa_io io = {.alloc = allocate, .free = deallocate, .rea
     .bios_fb_map = bios_fb_map, .bios_fb_unmap = bios_fb_unmap, .bios_fb_status = bios_fb_status,
     .irq_attach = irq_attach, .irq_detach = irq_detach, .irq_status = irq_status, .heap_acquire = heap_acquire,
     .pci_read = config_read, .pci_write = config_write, .environment = environment_snapshot,
-    .acpi_panel_edid = acpi_panel_edid, .heap_release = heap_release_sleep};
+    .acpi_panel_edid = acpi_panel_edid, .heap_release = heap_release_sleep,
+    .cpu_reserve = cpu_reserve, .cpu_bind = cpu_bind, .cpu_release = cpu_release};
 
 static void release_pages(void)
 {
@@ -1000,7 +1003,7 @@ int nv2d_mesa_unload_ready(void)
     if (boot_adoption.task) return -EBUSY;
     if (platform.native || platform.consumer || platform.probing || platform.binding || platform.stopping || platform.loaded || platform.lost || platform.failed ||
         platform.attempt || platform.pending_end || platform.agp.acquired || platform.agp.error || platform.agp_maps ||
-        platform.master || platform.heap || platform.pages_count || platform.page_used || platform.pin.ticket)
+        platform.master || platform.heap || platform.pages_count || platform.page_used || platform.pin.ticket || platform.cpu_views)
         return -EBUSY;
     if (platform.irq_attached || platform.irq_service || platform.irq_context) return -EBUSY;
     int e = nv2d_rom_unload_ready();

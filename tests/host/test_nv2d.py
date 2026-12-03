@@ -12,6 +12,18 @@ DRIVER = ROOT / "src/kernel/drivers/video/nv2d"
 DRM_C = ROOT / "src/kernel/drivers/video/drm/drm.c"   # fx-gpuhist round 26: drm_convert_copy, linked beside the platform test
 
 class NativeTests(unittest.TestCase):
+    def test_cpu_view_authority(self):
+        folder = ROOT / 'build/host'
+        folder.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='nvvieux-views-', dir=folder) as tmp:
+            binary = Path(tmp) / 'views'
+            subprocess.run(['clang', '-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                '-Wno-unused-function', '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
+                '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                '-I', str(ROOT), '-I', str(ROOT/'src/kernel/include'),
+                str(ROOT/'tests/host/nv2d_cpu_views_test.c'), '-o', str(binary)], check=True)
+            subprocess.run([str(binary)], check=True)
+
     def test_bound_pci_services(self):
         folder = ROOT / 'build/host'
         folder.mkdir(parents=True, exist_ok=True)

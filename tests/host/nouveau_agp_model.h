@@ -19,10 +19,7 @@ static struct {
 static void model_agp_init(void)
 {
     memset(&model_agp, 0, sizeof(model_agp));
-    model_agp.fd = memfd_create("nouveau-agp-fixture", 0);
-    assert(model_agp.fd >= 0 && !ftruncate(model_agp.fd, NVGM_AGP_BYTES));
-    gpu.page_arena = mmap(NULL, NVGM_AGP_BYTES, PROT_READ | PROT_WRITE, MAP_SHARED, model_agp.fd, 0);
-    assert(gpu.page_arena != MAP_FAILED);
+    model_agp.fd = gpu.pages_fd;
     gpu.agp_gatt = calloc(NVGM_PAGES, sizeof(uint32_t)); assert(gpu.agp_gatt);
 }
 static void model_agp_fini(void)
@@ -33,8 +30,6 @@ static void model_agp_fini(void)
     for (unsigned i = 0; i < NVGM_PAGES; i++) assert(!gpu.agp_gatt[i]);
     printf("AGP rendered: %u GATT binds/unbinds, %u coherent CPU maps, %u GPU aperture fetches PASS\n",
            model_agp.binds, model_agp.map_total, gpu.agp_fetches);
-    assert(!munmap(gpu.page_arena, NVGM_AGP_BYTES) && !close(model_agp.fd));
-    gpu.page_arena = NULL;
     free(gpu.agp_gatt); gpu.agp_gatt = NULL;
 }
 static int model_agp_acquire(void *ctx)

@@ -26,6 +26,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
+#include <sys/types.h>
+extern int memfd_create(const char *, unsigned);
+extern int ftruncate(int, off_t);
+extern int close(int);
 #include "nouveau_reg.h"
 #include "nouveau_traps.h" /* struct nvgm_trap nvgm_traps[] */
 /* NV_SW channel methods (nouveau_drv.h): the NV17+ puller semaphores. */
@@ -60,6 +65,8 @@ struct nvgm {
     uint8_t *pages[NVGM_PAGES];
     /* Optional borrowed arena/GATT for coherent AGP CPU aliases. */
     uint8_t *page_arena;
+    int vram_fd, pages_fd;
+    unsigned cpu_views, cpu_binds;
     uint32_t *agp_gatt;
     unsigned agp_fetches;
     uint64_t now_ns;
@@ -89,9 +96,14 @@ static void nvgm_init(struct nvgm *g, uint32_t chipset, uint32_t device, uint32_
     g->chipset = chipset;
     g->device = device;
     g->vram_bytes = vram_bytes;
-    g->vram = calloc(1, vram_bytes);
+    g->vram_fd = memfd_create("nouveau-vram", 0);
+    g->pages_fd = memfd_create("nouveau-pages", 0);
+    if (g->vram_fd < 0 || g->pages_fd < 0 || ftruncate(g->vram_fd, vram_bytes) ||
+        ftruncate(g->pages_fd, NVGM_PAGES * 4096u)) abort();
+    g->vram = mmap(NULL, vram_bytes, PROT_READ | PROT_WRITE, MAP_SHARED, g->vram_fd, 0);
+    g->page_arena = mmap(NULL, NVGM_PAGES * 4096u, PROT_READ | PROT_WRITE, MAP_SHARED, g->pages_fd, 0);
     g->regs = calloc(0x700000 / 4, 4);
-    if (!g->vram || !g->regs) abort();
+    if (g->vram == MAP_FAILED || g->page_arena == MAP_FAILED || !g->regs) abort();
     g->now_ns = 1000000;
     g->cur = NVGM_CHANNELS - 1;
     /* PMC_BOOT_0 as nouveau_load decodes it. */
@@ -125,15 +137,21 @@ static void nvgm_init(struct nvgm *g, uint32_t chipset, uint32_t device, uint32_
 
 static void nvgm_free(struct nvgm *g)
 {
-    if (!g->page_arena) for (unsigned i = 0; i < NVGM_PAGES; i++) free(g->pages[i]);
-    free(g->vram);
+    if (g->cpu_views) abort();
+    munmap(g->page_arena, NVGM_PAGES * 4096u);
+    munmap(g->vram, g->vram_bytes);
+    close(g->vram_fd); close(g->pages_fd);
     free(g->regs);
 }
 
 /* Host DMA pages: the bus address names the page. */
 static void *nvgm_page_alloc(struct nvgm *g, uint32_t *bus)
 {
-    for (unsigned i = 1; i < NVGM_PAGES; i++) if (!g->pages[i]) {
+    /* Deliberately nonconsecutive pinned pages: vmap must build aliases,
+     * rather than accidentally pass on an arena's contiguous allocation. */
+    for (unsigned slot = 1; slot < NVGM_PAGES; slot++) {
+        unsigned i = (slot * 8191u) % NVGM_PAGES;
+        if (g->pages[i]) continue;
         g->pages[i] = g->page_arena ? g->page_arena + i * 4096u : calloc(1, 4096);
         if (g->page_arena) memset(g->pages[i], 0, 4096);
         if (!g->pages[i]) return NULL;
@@ -151,6 +169,36 @@ static void nvgm_page_free(struct nvgm *g, void *ptr, uint32_t bus)
     if (!g->page_arena) free(ptr);
     g->pages[i] = NULL;
     g->pages_live--;
+}
+
+static void *nvgm_cpu_reserve(struct nvgm *g, uint32_t bytes)
+{
+    void *p = mmap(NULL, bytes, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (p == MAP_FAILED) return NULL;
+    g->cpu_views++;
+    return p;
+}
+static int nvgm_cpu_bind(struct nvgm *g, void *address, const uint32_t *frames, uint32_t count, int iomem)
+{
+    if (!frames) return mprotect(address, (size_t)count * 4096u, PROT_NONE) ? -1 : 0;
+    for (unsigned i = 0; i < count; i++) {
+        uint32_t base = iomem ? NVGM_BAR1 : NVGM_BUS_BASE;
+        uint32_t bytes = iomem ? g->vram_bytes : NVGM_PAGES * 4096u;
+        if (frames[i] < base || frames[i] - base >= bytes || (frames[i] & 4095u) ||
+            (!iomem && !g->pages[(frames[i] - base) / 4096u])) return -1;
+    }
+    for (unsigned i = 0; i < count; i++) {
+        void *wanted = (char *)address + i * 4096u;
+        if (mmap(wanted, 4096u, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED,
+                 iomem ? g->vram_fd : g->pages_fd, frames[i] - (iomem ? NVGM_BAR1 : NVGM_BUS_BASE)) != wanted) return -1;
+    }
+    g->cpu_binds++;
+    return 0;
+}
+static void nvgm_cpu_release(struct nvgm *g, void *address, uint32_t bytes)
+{
+    if (!g->cpu_views || munmap(address, bytes)) abort();
+    g->cpu_views--;
 }
 
 static uint32_t nvgm_ri32(struct nvgm *g, uint32_t at)
@@ -353,6 +401,9 @@ static void nvgm_blit(struct nvgm *g, struct nvgm_object *blit)
 }
 
 #include "nouveau_raster_model.h"
+#ifdef NVGM_DDX
+#include "nouveau_ddx_celsius_model.h"
+#endif
 
 /* nv04_exa.c's GDI rectangle launch on the original CONTEXT_SURFACES_2D.
  * RECT uses X in the high halfword, unlike IMAGE_BLIT's coordinates. */
@@ -409,6 +460,9 @@ static void nvgm_graph_method(struct nvgm *g, struct nvgm_object *o, uint32_t mt
     if ((c == 0x56 || c == 0x96 || c == 0x99) && (mthd == 0x0dfc || mthd == 0x13fc) && data) g->draws++;
     if ((c == 0x97 || c == 0x597) && mthd == 0x17fc && data) g->draws++;
     if (g->raster_enabled) nvgm_raster_method(g, o, mthd, data);
+#ifdef NVGM_DDX
+    nvgm_ddx_celsius_method(g,o,mthd,data);
+#endif
 }
 
 /* One method from the puller. Returns 0 when consumed, 1 when the channel

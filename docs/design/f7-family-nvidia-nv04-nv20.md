@@ -713,3 +713,24 @@ attempted DDX rotation integration exposed the movable-BO CPU-view gap
 described in [nouveau-ddx-port.md](nouveau-ddx-port.md). UMA ownership, same-mode
 hang recovery and the remaining native multihead/vblank/page-flip services
 still prevent whole-family admission. No public SDK or syscall ABI changes.
+
+## fx-nvops continuation: movable display mappings
+
+Native display mappings now follow original GEM mmap lifetime: retained
+references and stable virtual addresses, with original TTM placement and
+eviction still active. The native owner maps arbitrary pinned RAM pages
+and live VRAM heap pages with their existing cache attributes. The adapter
+refreshes the mappings before returning from serialized driver operations,
+and revokes/restores them for publication and retained PM. Extra native
+placement pins are removed; original KMS/channel pins are preserved.
+Temporary original TTM kmaps reserve the BO before touching its LRU state.
+
+The complete original DDX/server/DRM composition exercises explicit
+VRAM/GART moves on noncontiguous pages, stable shared CPU stores, rotation,
+unrotation and subsequent retained PM/2D reuse. The front may repin at a
+different physical VRAM offset; fresh native publication reads the actual
+original CRTC/BO graph. Reference, cursor, DRI2, VT and teardown checks
+remain mandatory. See the latest [DDX contract](nouveau-ddx-port.md) and
+[validation](../validation/fx-nvops.md) for precise evidence and limits.
+UMA ownership, same-mode recovery, native multiple/different scanout
+publication and vblank/page-flip scheduling remain admission work.

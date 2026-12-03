@@ -253,6 +253,21 @@
       ],
       "limits": "Original DDX/DRM/Mesa GPU composition and separate production native display/fbdev/presenter fixtures; no physical output or whole-family admission. UMA, same-mode hang recovery and remaining DDX/platform services are still open.",
       "bridge_identity": "Keep pci_dev/config identity and GETPARAM real; verify the 00f/02e BAR0+0x1800 alias against the owner-provided engine_device before the original v3.3 DRM helpers use that resolved programming identity."
+    },
+    "movable_display_views": {
+      "original_units": [
+        "drivers/gpu/drm/drm_gem.c:695-701",
+        "drivers/gpu/drm/ttm/ttm_bo.c:354-436,1620-1639",
+        "drivers/gpu/drm/ttm/ttm_bo_util.c:505-543",
+        "drivers/gpu/drm/nouveau/nouveau_bo.c:194-265,869-922"
+      ],
+      "glue": [
+        "src/kernel/drivers/video/nv2d/mesa/display.c",
+        "src/kernel/drivers/video/nv2d/mesa/port.c",
+        "src/kernel/drivers/video/nv2d/mesa_cpu_views.h",
+        "src/kernel/core/vmm.c"
+      ],
+      "services": "Stable native virtual reservations with GEM references and current-placement page aliases; arbitrary-page vmap/vunmap; temporary TTM maps hold the BO reservation. No extra native placement pin: original KMS/channel pins remain upstream. Serialized return refreshes mapped BOs after relocation, with owner/cache validation and retained-fault semantics. Publication and retained PM revoke/rebind aliases at the same VA; the physical front may change offset. Original source bytes and recipe units unchanged."
     }
   }
 }

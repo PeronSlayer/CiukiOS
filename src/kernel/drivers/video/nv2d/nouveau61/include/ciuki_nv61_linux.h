@@ -462,7 +462,8 @@ void ciuki_nv61_orderly_poweroff(bool force);
 #define request_module(...) (-ENOENT)
 #define request_module_nowait(...) (-ENOENT)
 /* ---- linux/power_supply.h -------------------------------------------------- */
-static inline bool power_supply_is_system_supplied(void) { return true; }
+int ciuki_nv61_system_supplied(void);
+#define power_supply_is_system_supplied ciuki_nv61_system_supplied
 
 /* ---- linux/i2c.h, linux/i2c-algo-bit.h ------------------------------------
  * Round 7: the I2C core is the layer's (fx-gpuplat round 4, ciuki_linuxdrm.h

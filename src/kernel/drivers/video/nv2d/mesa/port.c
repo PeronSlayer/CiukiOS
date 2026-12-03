@@ -105,7 +105,12 @@ static void user_clear(struct ciuki_nv_port *p)
 
 void ciuki_nv_leave(void)
 {
-    if (ciuki_nv_current) { ciuki_nv_current->nwindows = 0; user_clear(ciuki_nv_current); ciuki_nv_current->display_copy = false; }
+    if (ciuki_nv_current) {
+        ciuki_nv_display_refresh(ciuki_nv_current);
+        ciuki_nv_current->nwindows = 0;
+        user_clear(ciuki_nv_current);
+        ciuki_nv_current->display_copy = false;
+    }
 }
 
 void ciuki_nv_user_window(uint64_t base, uint32_t bytes, int writable)
@@ -417,12 +422,52 @@ int ciuki_nv_set_pages_caching(struct page **pages, int n, int caching)
     return 0;
 }
 
+struct ciuki_nv_vmap {
+    struct ciuki_nv_vmap *next;
+    void *address;
+    uint32_t count;
+};
 void *ciuki_nv_vmap(struct page **pages, unsigned int n)
 {
-    if (!n) return NULL;
+    struct ciuki_nv_port *p = ciuki_nv_current;
+    if (!p || !pages || !n || n > UINT32_MAX / PAGE_SIZE || p->lost) return NULL;
+    if (p->io->cpu_reserve && p->io->cpu_bind && p->io->cpu_release) {
+        struct ciuki_nv_vmap *v = kzalloc(sizeof(*v), GFP_KERNEL);
+        uint32_t *frames = kmalloc((size_t)n * sizeof(*frames), GFP_KERNEL);
+        if (!v || !frames) { kfree(v); kfree(frames); return NULL; }
+        for (unsigned i = 0; i < n; i++) {
+            if (!pages[i]) { kfree(v); kfree(frames); return NULL; }
+            frames[i] = pages[i]->bus;
+        }
+        v->count = n;
+        v->address = p->io->cpu_reserve(p->io->ctx, n * PAGE_SIZE);
+        int ret = v->address ? p->io->cpu_bind(p->io->ctx, v->address, frames, n, 0) : -ENOMEM;
+        kfree(frames);
+        if (ret) {
+            if (v->address) p->io->cpu_release(p->io->ctx, v->address, n * PAGE_SIZE);
+            kfree(v);
+            return NULL;
+        }
+        v->next = p->vmaps; p->vmaps = v;
+        return v->address;
+    }
+    if (!pages[0]) return NULL;
     for (unsigned int i = 1; i < n; i++)
-        if ((char *)pages[i]->virtual != (char *)pages[0]->virtual + i * PAGE_SIZE) return NULL;
+        if (!pages[i] || (char *)pages[i]->virtual != (char *)pages[0]->virtual + i * PAGE_SIZE) return NULL;
     return pages[0]->virtual;
+}
+void ciuki_nv_vunmap(void *address)
+{
+    struct ciuki_nv_port *p = ciuki_nv_current;
+    if (!p || p->lost) return;
+    for (struct ciuki_nv_vmap **link = &p->vmaps; *link; link = &(*link)->next) {
+        struct ciuki_nv_vmap *v = *link;
+        if (v->address != address) continue;
+        p->io->cpu_release(p->io->ctx, address, v->count * PAGE_SIZE);
+        *link = v->next;
+        kfree(v);
+        return;
+    }
 }
 
 void ciuki_nv_si_meminfo(struct sysinfo *si)

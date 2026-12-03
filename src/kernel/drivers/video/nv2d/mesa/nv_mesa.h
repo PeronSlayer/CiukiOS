@@ -119,6 +119,13 @@ struct nv_mesa_io {
      * reservation. Resume's heap_acquire must return that same VA with a
      * fresh mapping authority, after exclusive original POST. */
     int (*heap_release)(void *);
+    /* Native CPU virtual views, a complete optional group. Frames are owner
+     * physical addresses (x86 identity DMA), not arbitrary client bus values.
+     * bind validates live backing/cache authority; NULL frames revokes PTEs.
+     * A reservation survives backing changes/PM until its explicit release. */
+    void *(*cpu_reserve)(void *, uint32_t bytes);
+    int (*cpu_bind)(void *, void *, const uint32_t *frames, uint32_t count, int iomem);
+    void (*cpu_release)(void *, void *, uint32_t bytes);
 };
 
 /* The adapter as the owner found it. bar0/bar1 are bus addresses; irq is
@@ -176,8 +183,9 @@ int nv_mesa_display_map(struct nv_mesa_display_file *, uint64_t, size_t, void **
                         struct nv_mesa_display_map **);
 int nv_mesa_display_unmap(struct nv_mesa_display_map *);
 long nv_mesa_display_read(struct nv_mesa_display_file *, void *, size_t);
-/* Owner-serialized CPU view retirement/reacquisition. Pins/references and
- * retained pointer identities survive; no display entry while detached.
+/* Owner-serialized CPU view retirement/reacquisition. GEM references and
+ * retained pointer identities survive; no extra placement pin is taken.
+ * Original KMS/channel pins remain with their original owners.
  * Resume requires the owner to have restored the exact backing mappings.
  * A failed reacquisition quarantines and keeps every lease rooted. */
 int nv_mesa_display_cpu(struct nv_mesa *, int acquire);

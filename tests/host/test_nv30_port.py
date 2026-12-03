@@ -166,6 +166,8 @@ def kernel_object():
     lvds = {'nouveau_acpi_edid', 'ciuki_nv61_acpi_lid_open'}
     assert lvds <= set(combine.undefined(by_source[recipe.patched('nouveau_connector.c')]))
     assert lvds <= set(combine.defined_globals(by_source[PORT / 'acpi.c']))
+    assert 'ciuki_nv61_system_supplied' in combine.undefined(by_source[recipe.NOUVEAU / 'nvkm/subdev/clk/base.c'])
+    assert 'ciuki_nv61_system_supplied' in combine.defined_globals(by_source[PORT / 'acpi.c'])
     print('original NV61 LVDS connector imports typed owner EDID/lid services (no compiled-out fallback) PASS', flush=True)
     combined = recipe.combine(lambda cmd: subprocess.run(cmd, check=True), objs, out / 'nouveau61.o', symbols)
     exported = combine.defined_globals(combined)
@@ -410,6 +412,7 @@ def host_build(san, out, ddx=False, ddx_lp64=False):
     user.append(obj)
     if ddx:
         ddx_recipe=load('nouveau_ddx_recipe',ROOT/'src/kernel/drivers/video/nv2d/ddx/build.py')
+        render=load('nv30_ddx_render',ROOT/'tests/host/xddx_render_host.py')
         ddx_objects=[]
         for i,source in enumerate([*ddx_recipe.sources(), ROOT/'tests/host/nv30_ddx_client.c']):
             obj=out/f'ddx_{i}.o';ddx_objects.append(obj)
@@ -418,10 +421,16 @@ def host_build(san, out, ddx=False, ddx_lp64=False):
                             *ddx_recipe.flags(32768),*ddx_recipe.includes(False),
                             '-I',str(PORT),'-I',str(LAYER),'-I',str(ROOT/'tests/host'),
                             '-c',str(source),'-o',str(obj)],check=True)
+        ddx_objects.extend(render.objects([*common,*lfs],out/'pixman'))
+        render.unique(ddx_objects)
         # Link every definition before localization, then keep only the
         # native port interface. Its libdrm stays private beside Gallium's.
         obj=out/'nouveau_ddx.o'
-        ddx_recipe.XDDX['combine'](lambda cmd:subprocess.run(cmd,check=True),ddx_objects,obj,'nouveau_ddx_*',linker=linker)
+        whole=obj.with_suffix('.whole.o')
+        subprocess.run([*linker,'-r','-o',str(whole),*map(str,ddx_objects)],check=True)
+        subprocess.run(['llvm-objcopy','--wildcard','--keep-global-symbol=nouveau_ddx_*',
+                        '--keep-global-symbol=___asan_globals_registered',str(whole),str(obj)],check=True)
+        whole.unlink()
         user.append(obj)
     obj = out / 'nv30_libdrm_client.o'
     subprocess.run(['clang', *common, *lfs, '-std=gnu11', '-D_GNU_SOURCE', '-Wall', '-Wextra', '-Werror',

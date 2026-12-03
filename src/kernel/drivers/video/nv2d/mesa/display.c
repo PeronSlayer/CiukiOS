@@ -19,10 +19,51 @@ struct nv_mesa_display_map {
     struct list_head link;
     struct nv_mesa_display_file *file;
     struct drm_gem_object *gem;
-    struct ttm_bo_kmap_obj view;
     void *address;
-    bool pinned, mapped, broken;
+    uint32_t *frames, *pending;
+    uint32_t count;
+    bool iomem;
+    bool mapped, broken;
 };
+
+static int map_bind(struct nv_mesa_display_map *m)
+{
+    struct ciuki_nv_port *p = m->file->port;
+    struct ttm_buffer_object *bo = &nouveau_gem_object(m->gem)->bo;
+    bool iomem = bo->mem.mem_type == TTM_PL_VRAM;
+    if (bo->num_pages != m->count) return -EIO;
+    for (uint32_t i = 0; i < m->count; i++) {
+        if (iomem) {
+            uint64_t offset = ((uint64_t)bo->mem.start + i) * PAGE_SIZE;
+            if (offset < p->cfg.heap_first || offset + PAGE_SIZE > (uint64_t)p->cfg.heap_first + p->cfg.heap_bytes ||
+                (uint64_t)p->cfg.bar1 + offset + PAGE_SIZE > 0x100000000ull) return -EACCES;
+            m->pending[i] = p->cfg.bar1 + offset;
+        } else {
+            if (!bo->ttm || !bo->ttm->pages || !bo->ttm->pages[i]) return -EIO;
+            m->pending[i] = bo->ttm->pages[i]->bus;
+        }
+    }
+    if (m->mapped && m->iomem == iomem && !memcmp(m->pending, m->frames, m->count * sizeof(*m->frames))) return 0;
+    int ret = p->io->cpu_bind(p->io->ctx, m->address, m->pending, m->count, iomem);
+    if (!ret) {
+        memcpy(m->frames, m->pending, m->count * sizeof(*m->frames));
+        m->mapped = true; m->iomem = iomem;
+    }
+    return ret;
+}
+void ciuki_nv_display_refresh(struct ciuki_nv_port *p)
+{
+    if (!p || p->lost || !p->display_files || p->display_paused || p->pm_sleep || p->pm_transition || p->pci_d3) return;
+    struct nv_mesa_display_file *f;
+    list_for_each_entry(f, &p->display_file_list, link) {
+        struct nv_mesa_display_map *m;
+        list_for_each_entry(m, &f->maps, link) if (m->address && map_bind(m)) {
+            m->broken = true;
+            ciuki_nv_fail(p, "display_view_rebind");
+            return;
+        }
+    }
+}
 
 /* Linux v3.3 drm_stub.c master reference/magic lifetime, on this private
  * device's single native display owner. No legacy SAREA mappings exist. */
@@ -271,15 +312,14 @@ static int map_release(struct nv_mesa_display_map *m)
     if (m->broken || p->lost) return -EIO;
     int ret = ciuki_nv_scanout_drain(p);
     if (ret) return ret;
-    if (m->mapped) { ttm_bo_kunmap(&m->view); m->mapped = false; }
-    if (m->pinned) {
-        ret = nouveau_bo_unpin(nouveau_gem_object(m->gem));
-        if (ret) { m->broken = true; ciuki_nv_fail(p, "display_unpin"); return -EIO; }
-        m->pinned = false;
+    if (m->address) {
+        p->io->cpu_release(p->io->ctx, m->address, m->count * PAGE_SIZE);
+        m->address = NULL; m->mapped = false;
     }
     drm_gem_object_unreference_unlocked(m->gem);
     list_del(&m->link);
     p->display_maps--;
+    kfree(m->frames);
     kfree(m);
     return 0;
 }
@@ -292,6 +332,7 @@ int nv_mesa_display_map(struct nv_mesa_display_file *f, uint64_t offset, size_t 
     if (ret) return ret;
     if (!bytes || bytes > UINT32_MAX) return -EINVAL;
     struct ciuki_nv_port *p = f->port;
+    if (!p->io->cpu_reserve || !p->io->cpu_bind || !p->io->cpu_release) return -EOPNOTSUPP;
     ciuki_nv_enter(p);
     struct drm_gem_object *gem = NULL;
     for (int i = 0; i < f->file->object_idr.size; i++) {
@@ -308,15 +349,31 @@ int nv_mesa_display_map(struct nv_mesa_display_file *f, uint64_t offset, size_t 
     list_add_tail(&m->link, &f->maps);
     p->display_maps++;
     struct nouveau_bo *bo = nouveau_gem_object(gem);
-    ret = nouveau_bo_pin(bo, bo->pin_refcnt ? 1u << bo->bo.mem.mem_type : TTM_PL_FLAG_VRAM);
-    if (!ret) m->pinned = true;
-    if (!ret) ret = ttm_bo_kmap(&bo->bo, 0, bo->bo.mem.num_pages, &m->view);
+    m->count = bo->bo.num_pages;
+    if (!m->count || m->count > UINT32_MAX / PAGE_SIZE || m->count > SIZE_MAX / (2 * sizeof(*m->frames))) ret = -EOVERFLOW;
+    else {
+        m->frames = kzalloc((size_t)m->count * 2 * sizeof(*m->frames), GFP_KERNEL);
+        m->pending = m->frames ? m->frames + m->count : NULL;
+        ret = m->frames ? 0 : -ENOMEM;
+    }
+    /* A native mmap holds a GEM reference, not a scanout pin. Upstream
+     * mmap likewise allows TTM placement/eviction and resolves new backing.
+     * Only the original KMS/channel owner may pin its own objects. */
+    /* Populate through the original TTM service. This temporary kmap leaves
+     * before the stable native mmap view is published. */
     if (!ret) {
-        bool iomem;
-        m->mapped = true;
-        *address = ttm_kmap_obj_virtual(&m->view, &iomem);
-        m->address = *address;
-        if (!*address) ret = -EIO;
+        struct ttm_bo_kmap_obj temporary;
+        ret = ttm_bo_reserve(&bo->bo, false, false, false, 0);
+        if (!ret) {
+            ret = ttm_bo_kmap(&bo->bo, 0, bo->bo.num_pages, &temporary);
+            if (!ret) ttm_bo_kunmap(&temporary);
+            ttm_bo_unreserve(&bo->bo);
+        }
+    }
+    if (!ret) {
+        m->address = p->io->cpu_reserve(p->io->ctx, m->count * PAGE_SIZE);
+        ret = m->address ? map_bind(m) : -ENOMEM;
+        if (!ret) *address = m->address;
     }
     if (ret) {
         int released = map_release(m);
@@ -429,17 +486,14 @@ int nv_mesa_display_cpu(struct nv_mesa *nv, int acquire)
             struct nv_mesa_display_map *m;
             list_for_each_entry(m, &f->maps, link) {
                 if (!acquire) {
-                    if (m->mapped) { ttm_bo_kunmap(&m->view); m->mapped = false; }
-                } else {
-                    struct nouveau_bo *bo = nouveau_gem_object(m->gem);
-                    ret = ttm_bo_kmap(&bo->bo, 0, bo->bo.mem.num_pages, &m->view);
-                    if (!ret) {
-                        bool iomem;
-                        m->mapped = true;
-                        if (ttm_kmap_obj_virtual(&m->view, &iomem) != m->address) ret = -EIO;
+                    if (m->mapped) {
+                        ret = p->io->cpu_bind(p->io->ctx, m->address, NULL, m->count, m->iomem);
+                        if (!ret) m->mapped = false;
                     }
-                    if (ret) break;
+                } else {
+                    ret = map_bind(m);
                 }
+                if (ret) break;
             }
             if (ret) break;
         }

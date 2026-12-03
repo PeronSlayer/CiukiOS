@@ -135,6 +135,8 @@ static unsigned panel_queries;
 int display_monitor_acpi_panel_edid(uint8_t *out,unsigned bytes)
 { assert(bytes==128);panel_queries++;memset(out,0x5a,bytes);return (int)bytes; }
 uint32_t power_source_lid(void) { return cached_lid; }
+static struct power_source_snapshot cached_power={.active=true,.provider=POWER_SOURCE_ACPI,.status={.ac=1}};
+void power_source_snapshot(struct power_source_snapshot *out) { *out=cached_power; }
 
 #define BAR0 0xfd000000u
 #define BAR1 0xd0000000u
@@ -713,8 +715,16 @@ static void bind_at_detection(void)
     assert(io.panel_edid && io.lid_open && io.panel_edid(NULL,panel,sizeof(panel))==128 && panel[0]==0x5a);
     cached_lid=0;assert(!io.lid_open(NULL));cached_lid=1;assert(io.lid_open(NULL)==1);
     cached_lid=UINT32_MAX;assert(io.lid_open(NULL)==-ENODEV);cached_lid=1;
+    assert(io.system_supplied && io.system_supplied(NULL)==1);
+    cached_power.status.ac=0;assert(!io.system_supplied(NULL));
+    cached_power.status.ac=2;assert(io.system_supplied(NULL)==1);
+    cached_power.status.ac=POWER_SOURCE_UNKNOWN;assert(io.system_supplied(NULL)==-ENODEV);
+    cached_power.status.ac=1;cached_power.error=-EIO;assert(io.system_supplied(NULL)==-EIO);
+    cached_power.active=false;assert(io.system_supplied(NULL)==-EIO);cached_power.active=true;
+    cached_power.error=0;cached_power.active=false;assert(io.system_supplied(NULL)==1);cached_power.active=true;
     unsigned queried=panel_queries;
     nv.lost=true;
+    assert(io.system_supplied(NULL)==-ENODEV);
     assert(io.panel_edid(NULL,panel,sizeof(panel))==-ENODEV && io.lid_open(NULL)==-ENODEV && panel_queries==queried);
     nv.lost=false;engine.quarantined=true;
     assert(io.panel_edid(NULL,panel,sizeof(panel))==-ENODEV && io.lid_open(NULL)==-ENODEV && panel_queries==queried);

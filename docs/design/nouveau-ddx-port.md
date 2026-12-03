@@ -494,3 +494,41 @@ movable BO backing is required before enabling the whole rotation path,
 including original teardown, 2D reuse and retained PM. The failure evidence
 and a reviewable investigation patch are in build/codex/nvops-report.md.
 No whole-family admission claim is made.
+
+## fx-nvops continuation: movable native views and rotation lifetime
+
+The v3.3 display-file adapter now retains a native virtual reservation and
+a GEM reference per mapping, rather than a permanent TTM kmap and extra
+placement pin. Original Linux v3.3 `drm_gem.c:695-701` retains mmap by
+reference; `ttm_bo_util.c:505-543` requires arbitrary-page vmap, and
+`ttm_bo.c:354-436,1620-1639` invalidates mappings on relocation. The
+native serialized return boundary rebinds owned page aliases to the BO's
+current VRAM or TT backing. Original KMS/channel pins remain upstream.
+Temporary original TTM maps hold the required BO reservation. Native
+aliases detach for publication/sleep and preserve their VA when restored;
+the physical VRAM offset may change through original retained PM.
+
+`mesa_cpu_views.h` validates every pinned RAM page or live heap translation
+and its cache bits before using `vmm_replace_frames`. The VMM preflights
+the whole range and all alias types before changing PTEs; it adds no panic
+path. Original placement, GPU copying, fences and mode programming remain
+in the complete pinned drivers.
+
+The common Render hook now reaches original nouveau 1.0.1 rotated shadow,
+FB/modeset/redisplay/destruction callbacks and the complete server rotation
+view. G3/G4 correct the original RepeatNone edge constants through checked
+compile copies, preserving the original zero-border behavior and all
+pristine donor hashes. The Rankine generator includes the complete 8x16
+texture matrix stripe, retaining every draw-time memory check. Full host
+DDX compositions include all 32 original pixman units and the production
+Render bridge; `nm` checks external definitions before localization.
+
+The combined regression includes 90/180/270/reflection, unchanged outside
+pixels, retained same-size shadows, unrotation, ordinary 2D reuse, three
+original retained-PM cycles, cursor/DRI2/VT and final cleanup. Celsius
+textured quads have an explicit bounded test-model subset; the existing
+Mesa triangle model is unchanged. This supersedes the earlier withdrawn
+rotation implementation and contiguous-only vmap finding only where the
+new host results pass. Native publication of different rotated/multihead
+scanouts and vblank/MSC/event/page-flip scheduling remain open, as do NV61
+movable native views and retained PM. Full admission is still incomplete.

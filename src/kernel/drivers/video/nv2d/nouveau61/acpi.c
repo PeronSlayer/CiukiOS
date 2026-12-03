@@ -26,3 +26,10 @@ int ciuki_nv61_acpi_lid_open(void)
     int lid=env->io.lid_open(env->io.ctx);
     return lid==0 || lid==1 || lid<0 ? lid : -ENODEV;
 }
+int ciuki_nv61_system_supplied(void)
+{
+    struct ciuki_nv61_env *env=ciuki_nv61_env;
+    if (!env) return -ENODEV;
+    if (!env->io.system_supplied) return 1;
+    return env->io.system_supplied(env->io.ctx);
+}

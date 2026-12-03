@@ -18,6 +18,7 @@
 #include <stdio.h>
 #include <string.h>
 #define CHECK(c) do { if (!(c)) { fprintf(stderr,"nouveau DDX model: line %u: %s (fault %s)\n",__LINE__,#c,port?nouveau_ddx_fault(port):"closed");return -1;} } while(0)
+#include "nouveau_ddx_rotation.h"
 static int map_absent(void *ctx,enum xddx_map_kind k,uint64_t phys,uint32_t bytes,void **out)
 { (void)ctx;(void)k;(void)phys;(void)bytes;*out=NULL;return -95; }
 static void unmap_absent(void *ctx,enum xddx_map_kind k,void *p,uint32_t bytes)
@@ -87,6 +88,7 @@ int nouveau_ddx_model_run(struct nv61 *device,uint16_t pci_device,void (*stall)(
     CHECK(read_register(stall_arg,0x680300)==cursor0 && read_register(stall_arg,0x682300)==cursor1);
     port->engine_timeouts--; /* synthetic entry guard, not a hardware recovery */
     CHECK(!nouveau_ddx_cursor_show(port,false));
+    CHECK(!nouveau_rotation_test(port));
     PixmapPtr screen=&port->current->screen.pixmap;
     CHECK(!nouveau_ddx_fill(port,3,5,32,16,0x00123456));
     uint32_t front_pixel=0;

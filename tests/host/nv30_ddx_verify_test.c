@@ -118,6 +118,30 @@ static void inventory(uint32_t chip)
     }
 }
 
+static void texture_matrices(void)
+{
+    const uint32_t classes[]={0x397,0x497,0x697,0x4097,0x4497};
+    for (unsigned cls=0;cls<sizeof(classes)/sizeof(*classes);cls++) {
+        struct nv61_vfy *v=calloc(1,sizeof(*v));CHECK(v);
+        nv61_vfy_init(v,cls<3?0x34:0x40);
+        CHECK(!nv61_vfy_add_object(v,0x100,classes[cls]));
+        struct stream s={0};m(&s,7,0,0x100);CHECK(!submit(v,&s,0));
+        for (unsigned unit=0;unit<8;unit++) {
+            s.n=0;
+            for (unsigned word=0;word<16;word++)
+                m(&s,7,0x6c0+0x40*unit+4*word,word%5==0?0x3f800000:0);
+            if (cls<3) CHECK(!submit(v,&s,0));
+            else refuse(v,&s,0);
+        }
+        s.n=0;m(&s,7,0,0x999);m(&s,7,0x6c0,0);refuse(v,&s,0);
+        /* Accepted coefficient writes followed by forbidden fence spoofing
+         * must leave the entire live transaction unchanged. */
+        s.n=0;m(&s,7,0x6c0,0x40400000);m(&s,7,0x50,0);refuse(v,&s,0);
+        free(v);
+    }
+    puts("DDX TEX_MATRIX: all 8x16 coefficients on each Rankine class, Curie/foreign refusal, atomic rollback PASS");
+}
+
 static void scaled(uint32_t chip)
 {
     struct nv61_vfy *v=calloc(1,sizeof(*v));CHECK(v);nv61_vfy_init(v,chip);
@@ -153,6 +177,7 @@ static void scaled(uint32_t chip)
 }
 int main(void)
 {
+    texture_matrices();
     const uint32_t chips[]={0x34,0x40,0x46,0x47,0x49,0x4a,0x4b};
     for(unsigned i=0;i<sizeof(chips)/sizeof(*chips);i++) {
         run(chips[i]);inventory(chips[i]);scaled(chips[i]);

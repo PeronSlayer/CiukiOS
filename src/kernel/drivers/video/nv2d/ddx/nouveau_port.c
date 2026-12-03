@@ -21,6 +21,7 @@ static int valid(uint16_t device, const struct xddx_layout *l, const struct xddx
 }
 static int last_row(ScrnInfoPtr s) { return s->virtualY - 1; }
 static bool individual_modes(void) { return true; }
+static bool driver_render(void) { return true; }
 static int sync_pixmap(PixmapPtr pixmap)
 {
     NVPtr n = NVPTR(xf86ScreenToScrn(pixmap->drawable.pScreen));
@@ -80,7 +81,8 @@ static bool halt(void) { return true; }
 static const struct xddx_hooks hooks = {
     .individual_modes = individual_modes, .screen_dispose = dispose,
     .release_ready = release_ready, .driver_halt_on_fault = halt,
-    .driver_timeout_proof = halt, .sync_pixmap = sync_pixmap, .driver_abort_start = abort_start
+    .driver_timeout_proof = halt, .sync_pixmap = sync_pixmap, .driver_abort_start = abort_start,
+    .driver_render = driver_render
 };
 static const struct xddx_driver driver = {
     .driver = &NV, .mode_valid = valid, .last_row = last_row,

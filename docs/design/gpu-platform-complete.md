@@ -3945,3 +3945,16 @@ The protocol behavior was checked against Microsoft's
 [MOUSEINPUT reference](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-mouseinput),
 [mouse_event reference](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-mouse_event) and
 [SetForegroundWindow rules](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setforegroundwindow).
+
+## NVIDIA native movable-view continuation
+
+The v3.3 NVIDIA personality uses kernel-private `vmm_replace_frames` over
+its own retained MMIO-window reservations. The owner validates every RAM
+frame against its pinned DMA run or every VRAM frame against the live
+registry-backed heap mapping, and supplies those mappings' cache bits.
+The VMM validates the full address/table/frame/cache-alias range before
+replacing PTEs and invalidates each changed virtual page. Refusal preserves
+the old PTEs. This adds neither user-mapping authority nor a RAM limit.
+BO movement stays in the original v3.3 TTM/nouveau; the private serialized
+return boundary refreshes native DDX views, while publication/PM explicitly
+revokes and restores them. See [the DDX continuation](nouveau-ddx-port.md).

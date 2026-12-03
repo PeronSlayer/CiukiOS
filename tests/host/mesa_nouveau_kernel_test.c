@@ -65,7 +65,14 @@ static void *t_dma_alloc(void *c, uint32_t *bus) { (void)c; return nvgm_page_all
 static void t_dma_free(void *c, void *p, uint32_t bus) { (void)c; nvgm_page_free(&gpu, p, bus); }
 static void t_step(void *c) { (void)c; gpu.now_ns += 1000; nvgm_pump(&gpu); }
 static void t_log(void *c, const char *line) { (void)c; if (getenv("NV_LOG")) fprintf(stderr, "%s", line); }
+static void *t_cpu_reserve(void *ctx, uint32_t bytes)
+{ (void)ctx; return nvgm_cpu_reserve(&gpu, bytes); }
+static int t_cpu_bind(void *ctx, void *view, const uint32_t *frames, uint32_t count, int iomem)
+{ (void)ctx; return nvgm_cpu_bind(&gpu, view, frames, count, iomem); }
+static void t_cpu_release(void *ctx, void *view, uint32_t bytes)
+{ (void)ctx; nvgm_cpu_release(&gpu, view, bytes); }
 static const struct nv_mesa_io io = {
+    .cpu_reserve = t_cpu_reserve, .cpu_bind = t_cpu_bind, .cpu_release = t_cpu_release,
     .alloc = t_alloc, .free = t_free, .read = t_read, .write = t_write, .read8 = t_read8, .write8 = t_write8,
     .now_ns = t_now, .delay_us = t_delay, .dma_alloc = t_dma_alloc, .dma_free = t_dma_free, .step = t_step, .log = t_log, .bus_master = t_master,
 };

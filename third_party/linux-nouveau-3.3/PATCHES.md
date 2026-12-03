@@ -154,3 +154,14 @@ the borrower drains. Admission observes the exact permanent channel set.
 DOS return closes DDX files/views before original saved-display restoration.
 All programming remains in the pinned original drivers; the new service
 records are private to NVIDIA.CKM, not SDK or syscall ABI.
+
+Native movable-view continuation: original `drm_gem.c:695-701` retains mmap
+by reference, not a placement pin. `mesa/display.c` now owns a native VA
+reservation and GEM reference per mapping, refreshing its page aliases from
+original TTM placement at serialized return. `mesa/port.c` supplies actual
+arbitrary-page vmap/vunmap; temporary original TTM maps reserve the BO.
+`mesa_cpu_views.h` validates the owner's live pinned RAM/heap mapping and
+cache type before the kernel-private VMM rebind. Original KMS/channel pins,
+placement, copies, fences and PM stay upstream. Native views revoke/rebind
+at the same VA for publication/PM, with no immutable physical-offset claim.
+No original unit, source patch or donor byte changes in this continuation.

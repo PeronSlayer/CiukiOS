@@ -78,5 +78,15 @@
       "src/kernel/drivers/video/xddx/cursors.c"
     ],
     "services": "Original default HWCursor and KMS cursor callbacks on both retained DRM personalities; native bitmap/colour adaptation only. Shared CRTC graph registration supports ScreenInit before vtSema and executes the original initialization hide; runtime callbacks and reload retain VT checks. Typed transports retain non-retry MODE_CURSOR errors discarded by void callbacks, and wrappers reject fault/expired-engine entry and propagate a request fault. Shared libdrm retries EINTR/EAGAIN with its existing bound. No new original unit or generated-source patch. GLXVBlank/PageFlip, WFB and rotated-shadow admission remain incomplete."
+  },
+  "native_rotation_services": {
+    "original_units": [
+      "src/drmmode_display.c:295-360,443-522",
+      "src/nv30_exa.c:295-317",
+      "src/hwdefs/nv30-40_3d.xml.h:213-215,542-544,1737-1738,1753-1754",
+      "src/nv10_exa.c:377-450,540-625",
+      "src/hwdefs/nv10_3d.xml.h:904-913"
+    ],
+    "adaptations": "Common server Render opt-in; complete original rotation lifecycle. Verifier expands Rankine TEX_MATRIX 8x16 coefficients with draw-time memory rules retained. G3 exact-context generated nv30_exa.c changes RepeatNone CLAMP_TO_EDGE (3) to CLAMP_TO_BORDER (4); source border is already zero. Pristine release bytes unchanged. Native multihead/different-shadow publication and vblank/MSC/event/page-flip scheduling remain incomplete. G4 exact-context generated nv10_exa.c selects CLAMP_TO_BORDER for RepeatNone, keeping edge clamp for the original 1x1 repeating case. Full host composition includes all 32 pinned pixman 0.46.4 units and the production Render bridge, with external-symbol nm checks before localization. Celsius transformed quads have an explicit bounded register-model subset."
   }
 }

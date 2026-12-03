@@ -275,7 +275,15 @@ static void t_log(void *c, const char *line) {
     if (strstr(line, "MXM: no VBIOS data, nothing to do")) mxm_absent++;
     if (verbose) fprintf(stderr, "%s", line);
 }
+static unsigned cpu_reserve_refuse, cpu_bind_refuse;
+static void *t_cpu_reserve(void *ctx, uint32_t bytes)
+{ (void)ctx; if(cpu_reserve_refuse){cpu_reserve_refuse--;return NULL;}return nvgm_cpu_reserve(&gpu, bytes); }
+static int t_cpu_bind(void *ctx, void *view, const uint32_t *frames, uint32_t count, int iomem)
+{ (void)ctx; if(frames && cpu_bind_refuse){cpu_bind_refuse--;return -ENOMEM;}return nvgm_cpu_bind(&gpu, view, frames, count, iomem); }
+static void t_cpu_release(void *ctx, void *view, uint32_t bytes)
+{ (void)ctx; nvgm_cpu_release(&gpu, view, bytes); }
 static const struct nv_mesa_io io = {
+    .cpu_reserve = t_cpu_reserve, .cpu_bind = t_cpu_bind, .cpu_release = t_cpu_release,
     .alloc = t_alloc, .free = t_free, .read = t_read, .write = t_write, .read8 = t_read8, .write8 = t_write8,
     .now_ns = t_now, .delay_us = t_delay, .dma_alloc = t_dma_alloc, .dma_free = t_dma_free,
     .bus_master = t_bus_master, .step = t_step, .log = t_log,
@@ -424,6 +432,48 @@ static int pb_fire_ref(struct pb *p, int bad_reloc)
 
 static int display_ioctl(struct nv_mesa_display_file *f, uint32_t cmd, void *arg)
 { return nv_mesa_display_ioctl(f, cmd, arg, (cmd >> 16) & 0x3fff); }
+static void display_relocate(struct nv_mesa_display_file *file, uint32_t handle, void *pixels, uint32_t bytes)
+{
+    struct drm_nouveau_channel_alloc channel = {.fb_ctxdma_handle=0xabcdef01,.tt_ctxdma_handle=0xabcdef02};
+    assert(!display_ioctl(file,DRM_IOCTL_NOUVEAU_CHANNEL_ALLOC,&channel));
+    struct drm_nouveau_gem_new pushbo={.info={.size=4096,.domain=NOUVEAU_GEM_DOMAIN_VRAM}};
+    assert(!display_ioctl(file,DRM_IOCTL_NOUVEAU_GEM_NEW,&pushbo));
+    struct nv_mesa_display_map *view=NULL;
+    void *commands=NULL;
+    assert(!nv_mesa_display_map(file,pushbo.info.map_handle,4096,&commands,&view));
+    memset(commands,0,4096);
+    struct drm_nouveau_gem_pushbuf suffix={.channel=(uint32_t)channel.channel};
+    assert(!display_ioctl(file,DRM_IOCTL_NOUVEAU_GEM_PUSHBUF,&suffix));
+    for (unsigned cycle=0;cycle<4;cycle++) {
+        memcpy((char *)commands+8,&suffix.suffix0,4);
+        memcpy((char *)commands+12,&suffix.suffix1,4);
+        uint32_t domain=cycle&1 ? NOUVEAU_GEM_DOMAIN_VRAM : NOUVEAU_GEM_DOMAIN_GART;
+        struct drm_nouveau_gem_pushbuf_bo buffers[2]={
+            {.handle=pushbo.info.handle,.read_domains=NOUVEAU_GEM_DOMAIN_VRAM,.valid_domains=NOUVEAU_GEM_DOMAIN_VRAM},
+            {.handle=handle,.read_domains=domain,.valid_domains=domain}};
+        struct drm_nouveau_gem_pushbuf_push push={.bo_index=0,.length=16};
+        struct drm_nouveau_gem_pushbuf submit={.channel=(uint32_t)channel.channel,.nr_buffers=2,
+            .buffers=(uintptr_t)buffers,.nr_push=1,.push=(uintptr_t)&push,
+            .suffix0=suffix.suffix0,.suffix1=suffix.suffix1};
+        assert(!display_ioctl(file,DRM_IOCTL_NOUVEAU_GEM_PUSHBUF,&submit));
+        suffix.suffix0=submit.suffix0;suffix.suffix1=submit.suffix1;
+        struct drm_nouveau_gem_cpu_prep prep={.handle=handle};
+        assert(!display_ioctl(file,DRM_IOCTL_NOUVEAU_GEM_CPU_PREP,&prep));
+        struct drm_nouveau_gem_info info={.handle=handle};
+        assert(!display_ioctl(file,DRM_IOCTL_NOUVEAU_GEM_INFO,&info) && info.domain==domain);
+        for (unsigned i=0;i<bytes;i++) assert(((uint8_t *)pixels)[i]==(uint8_t)(0x73+cycle));
+        memset(pixels,0x74+cycle,bytes);
+        struct drm_nouveau_gem_cpu_fini fini={.handle=handle};
+        assert(!display_ioctl(file,DRM_IOCTL_NOUVEAU_GEM_CPU_FINI,&fini));
+    }
+    memset(pixels,0x73,bytes);
+    assert(!nv_mesa_display_unmap(view));
+    struct drm_gem_close close={.handle=pushbo.info.handle};
+    assert(!display_ioctl(file,DRM_IOCTL_GEM_CLOSE,&close));
+    struct drm_nouveau_channel_free free_channel={.channel=channel.channel};
+    assert(!display_ioctl(file,DRM_IOCTL_NOUVEAU_CHANNEL_FREE,&free_channel));
+    puts("native display view: four original VRAM/GART placement moves, noncontiguous pages, stable VA, coherent CPU stores and GPU copies PASS");
+}
 static void display_files(struct nv_mesa *nv, uint16_t identity)
 {
     struct nv_mesa_display_file *master = NULL, *client = NULL, *extra = NULL;
@@ -476,7 +526,7 @@ static void display_files(struct nv_mesa *nv, uint16_t identity)
     assert(!display_ioctl(client, DRM_IOCTL_GET_MAGIC, &auth) && auth.magic);
     assert(!display_ioctl(master, DRM_IOCTL_AUTH_MAGIC, &auth));
     assert(display_ioctl(master, DRM_IOCTL_AUTH_MAGIC, &auth) == -EINVAL);
-    struct drm_nouveau_gem_new bo = {.info = {.size = 4096, .domain = NOUVEAU_GEM_DOMAIN_VRAM}};
+    struct drm_nouveau_gem_new bo = {.info = {.size = 12288, .domain = NOUVEAU_GEM_DOMAIN_VRAM}};
     assert(!display_ioctl(master, DRM_IOCTL_NOUVEAU_GEM_NEW, &bo));
     struct drm_gem_flink name_req = {.handle = bo.info.handle};
     assert(!display_ioctl(master, DRM_IOCTL_GEM_FLINK, &name_req) && name_req.name);
@@ -488,8 +538,17 @@ static void display_files(struct nv_mesa *nv, uint16_t identity)
     void *pixels = NULL, *no_pixels = NULL;
     assert(nv_mesa_display_map(master, bo.info.map_handle, bo.info.size + 1, &no_pixels, &bad) == -EINVAL && !bad && !no_pixels);
     assert(nv_mesa_display_map(master, bo.info.map_handle + 4096, 4096, &no_pixels, &bad) == -EINVAL && !bad);
-    assert(!nv_mesa_display_map(master, bo.info.map_handle, 4096, &pixels, &map) && pixels && map);
-    memset(pixels, 0x73, 4096);
+    baseline=live_allocs;
+    unsigned views=gpu.cpu_views;
+    cpu_reserve_refuse=1;
+    assert(nv_mesa_display_map(master,bo.info.map_handle,bo.info.size,&no_pixels,&bad)==-ENOMEM && !bad && !no_pixels);
+    assert(live_allocs==baseline && gpu.cpu_views==views);
+    cpu_bind_refuse=1;
+    assert(nv_mesa_display_map(master,bo.info.map_handle,bo.info.size,&no_pixels,&bad)==-ENOMEM && !bad && !no_pixels);
+    assert(live_allocs==baseline && gpu.cpu_views==views);
+    assert(!nv_mesa_display_map(master, bo.info.map_handle, bo.info.size, &pixels, &map) && pixels && map);
+    memset(pixels, 0x73, bo.info.size);
+    display_relocate(master,bo.info.handle,pixels,bo.info.size);
     assert(nv_mesa_display_cpu(nv, 0) == -EBUSY); /* primary client must retire first */
     struct drm_gem_close close_bo = {.handle = bo.info.handle};
     assert(!display_ioctl(master, DRM_IOCTL_GEM_CLOSE, &close_bo));
