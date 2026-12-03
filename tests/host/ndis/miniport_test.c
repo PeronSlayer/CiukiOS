@@ -3495,6 +3495,10 @@ static void r30_tick(void)
     ndis_mp_poll(&mp);ndis_upper_poll(&r30u);(void)ndis_bind_poll(&r30e);
 }
 static void r30_settle(void) { for(unsigned i=0;i<400 && h.state==NDIS_HOST_LIVE;i++) r30_tick(); }
+static uint32_t r34_buffer(void *ctx,uint32_t buffer,uint32_t bytes)
+{ (void)ctx;return ndis_nt_mdl(&r,buffer,bytes); }
+static int r34_buffer_free(void *ctx,uint32_t mdl)
+{ (void)ctx;return ndis_nt_free_mdl(&r,mdl); }
 static void r30_setup(bool plain)
 {
     mp_setup(true);
@@ -3515,7 +3519,7 @@ static void r30_setup(bool plain)
         r30_send,r30_req,r30_reset,r30_returned,r30_start,r30_halt,
         veneers+NDIS_OP_CiukiOpenSend*32u,veneers+NDIS_OP_CiukiOpenSendPackets*32u,veneers+NDIS_OP_CiukiOpenTransferData*32u,
         veneers+NDIS_OP_CiukiOpenReset*32u,veneers+NDIS_OP_CiukiOpenRequest*32u};
-    assert(ndis_bind_init(&r30e,&b));ns.binding=&r30e;
+    assert(ndis_bind_init(&r30e,&b));r30e.buffers.create=r34_buffer;r30e.buffers.destroy=r34_buffer_free;ns.binding=&r30e;
     struct ndis_mp_ops ops={0,mp_queue,mp_result,mp_irq,mp_link,mp_record};
     struct ndis_upper_ops u={0,r30_model_alloc,r30_model_free};
     assert(ndis_upper_init(&r30u,&r30e,&ns,&mp,&ops,&u,r30_physical) && ns.upper==&r30u);
@@ -3535,6 +3539,38 @@ static void r30_setup(bool plain)
     uint32_t chars=ndis_nt_pool(&r,0,108,1),out=ndis_nt_pool(&r,0,8,1);assert(chars && out && wr(0,chars,&pc,108));
     uint32_t v[4]={out,out+4,chars,108};assert(!svc(NDIS_OP_NdisRegisterProtocol,v,4) && r30_word(out)==NDIS_SUCCESS);
     r30_protocol=r30_word(out+4);
+    /* Part 9: original service aliases dispatch the Win9x table and
+     * ANSI open, while the NT registration in this same host stays NT. */
+    {
+        uint32_t wire=ndis_nt_pool(&r,0,66,1),ansi=ndis_nt_pool(&r,0,128,1);assert(wire && ansi);
+        uint8_t c[66]={3,10};pe_put32(c+62,ansi+8);uint32_t text=ansi+8;
+        assert(wr(0,wire,c,66) && wr(0,ansi+4,&text,4) && wr(0,text,"VxdService",11));
+        uint32_t saved=ns.component_entry;ns.component_entry=2;
+        uint32_t vr[4]={out,out+4,wire,66};assert(!svc(NDIS_OP_CiukiVxdNdisRegisterProtocol,vr,4) && !r30_word(out));
+        uint32_t vh=r30_word(out+4);assert(vh && r30e.protocol[1].vxd && r30e.protocol[1].owner==2 && !r30e.protocol[0].vxd);
+        text=ansi+32;assert(wr(0,ansi+4,&text,4) && wr(0,text,r30_physical,sizeof(r30_physical)));
+        uint32_t vo[11]={wire,wire+4,wire+8,wire+12,r30_media,1,vh,0xface,ansi,0,0};
+        assert(!svc(NDIS_OP_CiukiVxdNdisOpenAdapter,vo,11) && !r30_word(wire));uint32_t vb=r30_word(wire+8);
+        assert(ndis_bind_vxd_open(&r30e,vb) && r30_word(vb+16)==vb);
+        uint32_t packet=ndis_nt_pool(&r,0,320,1);assert(packet);
+        uint32_t prefix[8]={0,60,packet+192,packet+192,0,1,0,1},buf[4]={0,packet+224,0,60};
+        uint8_t frame[60]={0};frame[12]=8;
+        assert(wr(0,packet,prefix,32) && wr(0,packet+192,buf,16) && wr(0,packet+224,frame,60));
+        uint32_t send[3]={wire,vb,packet};assert(!svc(NDIS_OP_CiukiVxdNdisSend,send,3) && r30_word(wire)==NDIS_PENDING);
+        unsigned sent=0;while(sent<NDIS_BIND_PACKETS && !r30e.sent[sent].live) sent++;assert(sent<NDIS_BIND_PACKETS);
+        uint32_t mdl=r30e.sent[sent].mdl;assert(mdl && r30e.sent[sent].lower_packet!=packet);
+        uint32_t query[3]={mdl,wire+20,wire+24};assert(!svc(NDIS_OP_NdisQueryBuffer,query,3) && r30_word(wire+24)==60);
+        /* Pump only the physical send; ANS's queued Bind cannot run
+         * until its layered-miniport registration below is installed. */
+        for(unsigned tick=0;tick<8;tick++) { ndis_mp_poll(&mp);(void)run_callback();ndis_mp_poll(&mp); }
+        assert(h.state==NDIS_HOST_LIVE && r30e.sent[sent].live);
+        assert(ndis_mp_send_complete(&mp,r30e.sent[sent].lower_packet,NDIS_SUCCESS));ndis_mp_poll(&mp);
+        assert(h.state==NDIS_HOST_LIVE && !r30e.sent[sent].live);
+        assert(ndis_nt_free(&r,packet));
+        uint32_t vc[2]={wire,vb};assert(!svc(NDIS_OP_CiukiVxdNdisCloseAdapter,vc,2) && !r30_word(wire));
+        vc[1]=vh;assert(!svc(NDIS_OP_CiukiVxdNdisDeregisterProtocol,vc,2) && !r30_word(wire));
+        ns.component_entry=saved;assert(ndis_nt_free(&r,wire) && ndis_nt_free(&r,ansi));
+    }
     if(plain) return;
     struct ndis_chars32 mc={.major=5,.minor=1,.initialize=R30(V_INIT),.halt=R30(V_HALT),.query=R30(V_QUERY),.set=R30(V_SET),
         .reset=R30(V_RESET),.send_packets=R30(V_SEND),.return_packet=R30(V_RETURN)};

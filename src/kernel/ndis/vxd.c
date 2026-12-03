@@ -286,6 +286,14 @@ const char *vxd_ndis_host_export(uint16_t n)
     case 0x1b:return "CiukiVxdNdisQueryPacket";
     case 0x21:return "CiukiVxdNdisQueryBuffer";
     case 0x27:return "CiukiVxdNdisGetNextBuffer";
+    case 0x29:return "CiukiVxdNdisRegisterProtocol";
+    case 0x2a:return "CiukiVxdNdisDeregisterProtocol";
+    case 0x2b:return "CiukiVxdNdisOpenAdapter";
+    case 0x2c:return "CiukiVxdNdisCloseAdapter";
+    case 0x2d:return "CiukiVxdNdisSend";
+    case 0x2e:return "CiukiVxdNdisTransferData";
+    case 0x2f:return "CiukiVxdNdisReset";
+    case 0x30:return "CiukiVxdNdisRequest";
     case 0x42:return "CiukiVxdNdisEqualString";
     case 0x45:return "CiukiVxdNdisWriteErrorLogEntry";
     case 0x46:return "CiukiVxdNdisMapIoSpace";

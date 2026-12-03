@@ -3588,3 +3588,11 @@ binding after the host is fenced. These operations are host-tested with
 owner models. They do not designate or create a System VM, implement the
 socket's Win9x Card Services packet/client engine, or supply original-driver
 execution evidence. See [the complete integration boundary](ndis-fullmac-host.md).
+
+Part 9 joins the original VxD protocol service ABI to that binding engine:
+3.10/4/5 reordered characteristics, ANSI names, Win9x open-block offsets,
+request prefixes, packet/buffer conversion and original-packet completion.
+An NT lower edge receives tracked runtime MDLs with PFNs; Win9x receive
+views live through all packet returns. Both representations coexist in one
+host. These paths have authored host fixtures; the actual System VM/socket
+owners and original protocol execution remain separate integration work.

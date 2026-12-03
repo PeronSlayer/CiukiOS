@@ -942,6 +942,13 @@ int ndis_services_child_resources(struct ndis_services *s,uint32_t raw,uint32_t 
 static uint32_t binding_service(struct ndis_services *s,uint32_t op,const uint32_t *a)
 {
     struct ndis_binding *e=s->binding;
+    bool vxd=op>=NDIS_OP_CiukiVxdNdisRegisterProtocol && op<=NDIS_OP_CiukiVxdNdisRequest;
+    if(vxd) {
+        static const uint32_t mapped[]={NDIS_OP_NdisRegisterProtocol,NDIS_OP_NdisDeregisterProtocol,
+            NDIS_OP_NdisOpenAdapter,NDIS_OP_NdisCloseAdapter,NDIS_OP_NdisSend,NDIS_OP_NdisTransferData,
+            NDIS_OP_NdisReset,NDIS_OP_NdisRequest};
+        op=mapped[op-NDIS_OP_CiukiVxdNdisRegisterProtocol];
+    }
     if(op==NDIS_OP_CiukiOpenSend || op==NDIS_OP_CiukiOpenSendPackets || op==NDIS_OP_CiukiOpenTransferData ||
        op==NDIS_OP_CiukiOpenReset || op==NDIS_OP_CiukiOpenRequest) {
         if(!e) return fault(s,"ndis-open-handler-without-binding");   /* no open block can exist */
@@ -965,7 +972,7 @@ static uint32_t binding_service(struct ndis_services *s,uint32_t op,const uint32
         /* Round 32: the registration belongs to the DriverEntry running
          * (a component's, else the host's own image), whose unload later
          * calls its ProtocolUnload (binding.h ndis_bind_owner_*). */
-        uint32_t r=ndis_bind_register_protocol(e,a[0],a[1],a[2],a[3]),handle=0;
+        uint32_t r=vxd?ndis_bind_vxd_register_protocol(e,a[0],a[1],a[2],a[3]):ndis_bind_register_protocol(e,a[0],a[1],a[2],a[3]),handle=0;
         if(s->component_entry && e->live && a[1] && rd(s,a[1],&handle,4) && handle)
             (void)ndis_bind_protocol_owner(e,handle,s->component_entry);
         return r;
@@ -1448,6 +1455,7 @@ static uint32_t service_call(struct ndis_services *s,uint32_t op,uint32_t argume
     _Static_assert(sizeof(a)/4>=11,"NdisOpenAdapter takes eleven arguments");
     if(specs[op].argc>sizeof(a)/4) return fault(s,"ndis-service-arguments");
     if(specs[op].argc && !rd(s,arguments,a,specs[op].argc*4)) return NDIS_FAILURE;
+    if(op>=NDIS_OP_CiukiVxdNdisRegisterProtocol && op<=NDIS_OP_CiukiVxdNdisRequest) return binding_service(s,op,a);
     if(op>=NDIS_OP_CiukiVxdNdisOpenConfiguration && op<=NDIS_OP_CiukiVxdNdisCompleteDmaTransfer) return vxd_basic(s,op,a,arguments);
     if(op>=NDIS_OP_CiukiVxdNdisInitializeWrapper && op<=NDIS_OP_CiukiVxdNdisCompleteQueryStatistics) {
         /* Service numbers are fixed by the Windows 98 NDIS.VXD table;

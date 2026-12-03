@@ -141,6 +141,7 @@ struct ndis_bind_ops {
 };
 struct ndis_bind_protocol {
     bool live,binding_pass,binds_complete_sent,deregistered;
+    bool vxd;                           /* original Win9x service ABI, not PELDR/NT */
     uint32_t handle;                     /* host block, the NdisProtocolHandle */
     struct ndis_proto_chars32 chars;
     unsigned chars_bytes;
@@ -217,9 +218,10 @@ struct ndis_bind_packet {                /* an indicated receive packet held by 
     bool live;
     unsigned adapter,references,calls;
     uint32_t packet,data,bytes,header;   /* copied frame and actual MAC header for TransferData */
+    uint32_t vxd_packet;                /* Win9x view of an NT lower packet, retained through returns */
     bool returned;                       /* status RESOURCES: back to the miniport at once */
 };
-struct ndis_bind_sent { bool live;unsigned open;uint32_t packet;bool complete_always; };
+struct ndis_bind_sent { bool live;unsigned open;uint32_t packet,lower_packet,copy,mdl;bool complete_always; };
 enum ndis_instance_state { NDIS_IM_FREE,NDIS_IM_CONFIGURED,NDIS_IM_REQUESTED,NDIS_IM_STARTING,
                            NDIS_IM_RUNNING,NDIS_IM_HALTING,NDIS_IM_FAILED };
 struct ndis_bind_instance {              /* a virtual miniport the configuration tool created */
@@ -234,6 +236,14 @@ struct ndis_bind_instance {              /* a virtual miniport the configuration
 struct ndis_binding {
     struct ndis_bind_ops ops;
     struct ndis_bind_lower_ops lower;
+    /* A Win9x packet sent to an NT lower edge needs a REAL tracked MDL,
+     * with PFNs and runtime ownership, for QueryBuffer and DMA services.
+     * The native owner installs these before any protocol can register. */
+    struct {
+        void *context;
+        uint32_t (*create)(void *,uint32_t buffer,uint32_t bytes);
+        int (*destroy)(void *,uint32_t mdl);
+    } buffers;
     bool live;
     struct ndis_bind_protocol protocol[NDIS_BIND_PROTOCOLS];
     struct ndis_bind_adapter adapter[NDIS_BIND_ADAPTERS];
@@ -279,6 +289,10 @@ int ndis_bind_instance_started(struct ndis_binding *,const char *device_name,boo
  * the value the export returns (NDIS status or VOID 0); Status outputs are
  * written by the engine. */
 uint32_t ndis_bind_register_protocol(struct ndis_binding *,uint32_t status_out,uint32_t handle_out,uint32_t chars,uint32_t bytes);
+/* Original NDIS.VXD 0029 table (two-byte packing AND reordered fields).
+ * Names, bind callback strings, open blocks and buffers retain that ABI. */
+uint32_t ndis_bind_vxd_register_protocol(struct ndis_binding *,uint32_t status_out,uint32_t handle_out,uint32_t chars,uint32_t bytes);
+bool ndis_bind_vxd_open(const struct ndis_binding *,uint32_t binding);
 uint32_t ndis_bind_deregister_protocol(struct ndis_binding *,uint32_t status_out,uint32_t handle);
 uint32_t ndis_bind_open_adapter(struct ndis_binding *,const uint32_t a[11]);
 uint32_t ndis_bind_close_adapter(struct ndis_binding *,uint32_t status_out,uint32_t binding);

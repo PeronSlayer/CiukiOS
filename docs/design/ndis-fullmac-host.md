@@ -599,5 +599,56 @@ of the NT protocol structure would also be incorrect. The original
 [Windows 95 DDK network introduction](https://techshelps.github.io/MSDN/WIN95DDK/HTML/S2D14.HTM)
 distinguishes the full-MAC and miniport interfaces. The VxD protocol-host
 characteristics, open block, request/packet callbacks and binding to the
-full-MAC lower edge still require their own ABI implementation. Those
-unimplemented entry points have not been advertised as served imports.
+full-MAC lower edge still required their own ABI implementation at part 8.
+Part 9 below supersedes that implementation gap; original protocol execution
+and its other imported VMM services remain separate runtime work.
+
+## Part 9: protocol table translation
+
+The original NDIS.VXD supplies its own primary-source cross-check: object
+4:E7D0–E92D translates the NT PELDR protocol registration into the table
+consumed by the VxD service at E020. In that translated table, the ten
+ordinary callbacks are at 06–2A, Bind/Unbind/Unload at 2E/32/36, the ANSI
+name at 3A (Buffer 3E), ReceivePacket at 42, PnP at 46, four reserved words
+at 4A–56 and the four CO callbacks at 5A–66. Its size is 6A. This establishes
+the fields independently of the NT structure's packing. The VxD open path
+at E180–E28E allocates 7D bytes: BindingHandle at 10, Send/Transfer at
+3C/40, Receive/ReceiveComplete at 4C/50, Reset/Request at 60/64 and the
+other completion/status fields through 74. These offsets must be decoded
+explicitly. An NT open block cannot be exposed to a VxD protocol.
+
+The implementation normalizes protocol characteristics into the existing
+kernel binding engine and retains the original ABI on each registration.
+Names and callback names for that registration use ANSI descriptors; open
+blocks use the measured offsets. Full-MAC sends copy Win9x buffer chains
+or NT MDLs according to the actual upper registration, retaining the
+protocol's own original packet for completion. Requests consume only their
+common 40-byte prefix, never reading NT-only trailing reservations from a
+legacy request. TransferData writes the destination's actual buffer layout.
+All callback dispatch, asynchronous lower ownership and unload ordering
+continue through the existing isolated binding engine.
+
+A Win9x protocol over an NT miniport gets a copied NT packet and a real
+`ndis_nt_mdl`, including its PFNs and runtime ownership record. Handwriting
+only an MDL-shaped header is insufficient: QueryBuffer and DMA services
+validate that record. Its lower completion releases the MDL before the
+copied backing and reports the protocol's original packet. A failed MDL
+release retains backing and contains the host. NT packet indications to a
+Win9x protocol similarly use a retained Win9x descriptor/data copy; its
+NdisReturnPackets releases the original lower packet only after all views
+and callbacks drain. Pure NT bindings keep their existing representations.
+
+Host evidence covers 3.10/4/5 table offsets, truncated tables, version
+refusal, reserved words, ANSI hot binding, owner unload order, NT lower
+sends and retained receives, Win9x/NT service dispatch in one host, tracked
+QueryBuffer and full-MAC open/send/request/reset/receive/transfer/close.
+These are authored models, not original protocol or NIC execution.
+
+The System VM owner is still absent here. The read-only fx-cardbus
+`drivers/pcmcia/pccard_client.h` exposes probe/remove callbacks and first-
+tuple/config/window/IRQ operations, but no retained-insertion lease or tuple
+cursor. Its objects cannot safely be borrowed beyond remove. The required
+owner contract remains `vxd_backend.h`: acquire/owned/revoke/drained/release
+for a specific insertion, plus the Win9x packet/event engine. A present
+bit cannot supply that lifetime. These remain cross-lane integration work;
+this section does not manufacture either environment.

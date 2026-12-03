@@ -15,6 +15,7 @@ static uint8_t arena[TEST_BYTES],image_bytes[16384];
 static uint32_t arena_next,allocations,stores,serial,mac_handle,adapter_handle,request_fail,activate_status;
 static unsigned calls,sends,transfers,tx_done,exits,faults,timers,stall_us,shutdowns,dma_claims,dma_releases;
 static bool defer_transfer,refuse_enqueue,irq_busy,protocol_fixture;
+static uint32_t short_request;
 static unsigned protocol_opens,protocol_closes,protocol_sends,protocol_requests,protocol_resets,protocol_receives,protocol_receive_completes,protocol_statuses;
 static uint32_t received_context;
 static uint32_t medium_fixture,expected_header=14,expected_payload=46,transfer_binding,transfer_packet,transfer_count;
@@ -24,7 +25,7 @@ static struct ntimage image;
 static struct ndis_channel_shared shared;
 static struct { uint32_t token,fn,args[9],result;unsigned argc;enum ndis_host_kind kind;bool live,executed; } call[128];
 static int guest_read(void *ctx,uint32_t at,void *out,uint32_t bytes)
-{ (void)ctx;if(at<TEST_BASE || at-TEST_BASE>TEST_BYTES || bytes>TEST_BYTES-(at-TEST_BASE)) return 0;memcpy(out,arena+at-TEST_BASE,bytes);return 1; }
+{ (void)ctx;if(short_request && at==short_request && bytes>40) return 0;if(at<TEST_BASE || at-TEST_BASE>TEST_BYTES || bytes>TEST_BYTES-(at-TEST_BASE)) return 0;memcpy(out,arena+at-TEST_BASE,bytes);return 1; }
 static int guest_write(void *ctx,uint32_t at,const void *in,uint32_t bytes)
 { (void)ctx;if(at<TEST_BASE || at-TEST_BASE>TEST_BYTES || bytes>TEST_BYTES-(at-TEST_BASE)) return 0;memcpy(arena+at-TEST_BASE,in,bytes);return 1; }
 static uint32_t g32(uint32_t at) { uint32_t out;assert(guest_read(0,at,&out,4));return out; }
@@ -72,7 +73,7 @@ static void execute(unsigned i)
         unsigned selected=0;while(selected<a[4] && g32(a[3]+selected*4)!=medium_fixture) selected++;
         assert(selected<a[4]);w32(a[0],0);w32(a[1],0x12345678);w32(a[2],selected);
     } else if(call[i].fn==TEST_FN(6)) {
-        struct ndis_request32 r;assert(call[i].argc==2 && a[0]==0x12345678 && guest_read(0,a[1],&r,sizeof(r)));
+        struct ndis_request32 r={0};assert(call[i].argc==2 && a[0]==0x12345678 && guest_read(0,a[1],&r,40));
         uint32_t scalar=0;uint8_t mac[]={2,3,4,5,6,7};
         if(r.oid==request_fail) { call[i].result=NDIS_FM_NOT_SUPPORTED;return; }
         if(!r.type) {
@@ -84,7 +85,7 @@ static void execute(unsigned i)
             else w32(r.buffer,scalar);
         } else if(r.oid==0x1010e) assert(g32(r.buffer)==(medium_fixture?0u:9u));
         else { assert(!medium_fixture && r.oid==0x1010f && g32(r.buffer)==1500); }
-        r.done=r.length;assert(guest_write(0,a[1],&r,sizeof(r)));
+        r.done=r.length;assert(guest_write(0,a[1],&r,40));
     } else if(call[i].fn==TEST_FN(3)) { assert(a[0]==0x12345678);sends++;call[i].result=NDIS_FM_PENDING; }
     else if(call[i].fn==TEST_FN(4)) {
         assert(call[i].kind==NDIS_HOST_INLINE && call[i].argc==6 && !a[2]);transfers++;
@@ -306,41 +307,62 @@ static void platform_test(void)
     assert(ndis_nt_free(&n.nt,t) && ndis_nt_free(&n.nt,out) && ndis_nt_free(&n.nt,interrupt));finish();
     puts("PASS full-MAC VxD timer/stall/interrupt layouts, synchronization, pending IRQ removal and real adapter activation");
 }
-static void protocol_test(void)
+static void protocol_test(bool vxd)
 {
     protocol_fixture=true;setup();assert(n.fullmac->published && n.binding.adapter[0].running);
     uint32_t memory=ndis_nt_pool(&n.nt,0,512,0),chars=memory+64;
     struct ndis_proto_chars32 p={.major=3,.open_complete=TEST_FN(30),.close_complete=TEST_FN(31),.send_complete=TEST_FN(32),
         .request_complete=TEST_FN(33),.reset_complete=TEST_FN(34),.receive=TEST_FN(35),.receive_complete=TEST_FN(36),
         .status=TEST_FN(37),.status_complete=TEST_FN(38),.name_length=2,.name_maximum=2,.name_buffer=memory+192};
-    uint16_t name='P';assert(guest_write(0,chars,&p,56) && guest_write(0,memory+192,&name,2));
-    assert(!ndis_bind_register_protocol(&n.binding,memory,memory+4,chars,56) && !g32(memory));uint32_t protocol=g32(memory+4);
+    if(vxd) {
+        uint8_t raw[66]={3,10};memcpy(raw+6,&p.open_complete,40);pe_put32(raw+62,memory+192);
+        assert(guest_write(0,chars,raw,66) && guest_write(0,memory+192,"P",2));
+        assert(!ndis_bind_vxd_register_protocol(&n.binding,memory,memory+4,chars,66));
+    } else {
+        uint16_t name='P';assert(guest_write(0,chars,&p,56) && guest_write(0,memory+192,&name,2));
+        assert(!ndis_bind_register_protocol(&n.binding,memory,memory+4,chars,56));
+    }
+    assert(!g32(memory));uint32_t protocol=g32(memory+4);
+    uint32_t adapter_name=n.binding.adapter[0].name_string;
+    if(vxd) {
+        adapter_name=memory+208;w32(adapter_name+4,adapter_name+8);
+        assert(guest_write(0,adapter_name+8,"\\Device\\MODEL",14));
+    }
     w32(memory+8,0);
-    uint32_t open[11]={memory,memory+12,memory+16,memory+20,memory+8,1,protocol,111,n.binding.adapter[0].name_string,0,0};
+    uint32_t open[11]={memory,memory+12,memory+16,memory+20,memory+8,1,protocol,111,adapter_name,0,0};
     assert(!ndis_bind_open_adapter(&n.binding,open) && g32(memory)==NDIS_FM_PENDING);uint32_t first=g32(memory+16);
     open[7]=222;open[2]=memory+24;assert(!ndis_bind_open_adapter(&n.binding,open) && g32(memory)==NDIS_FM_PENDING);uint32_t second=g32(memory+24);
     for(unsigned i=0;i<4;i++) { ndis_native_fullmac_poll(&n);assert(ndis_bind_poll(&n.binding)>=-EAGAIN); }
     assert(protocol_opens==2 && first!=second && n.fullmac->opens && n.fullmac->opens->next && n.fullmac->opens->lower!=n.fullmac->opens->next->lower);
     struct fmn_open *a=foreign_binding(n.fullmac,first,false),*b=foreign_binding(n.fullmac,second,false);assert(a && b);
+    assert(ndis_bind_vxd_open(&n.binding,first)==vxd);
+    if(vxd) {
+        assert(g32(first)==0x4e504f4e && g32(first+16)==first && g32(first+0x3c)==TEST_FN(1));
+        assert(g32(first+0x44)==TEST_FN(32) && g32(first+0x4c)==TEST_FN(35) && g32(first+0x74)==TEST_FN(33));
+    }
     uint32_t packet=ndis_nt_pool(&n.nt,0,192,0),mdl=ndis_nt_pool(&n.nt,0,28,0),data=ndis_nt_pool(&n.nt,0,60,0);
     uint32_t packet_prefix[8]={0,60,mdl,mdl},buffer[7]={0,28,0,data,data,60,0};uint8_t frame[60]={0};frame[12]=8;
-    assert(guest_write(0,packet,packet_prefix,32) && guest_write(0,mdl,buffer,28) && guest_write(0,data,frame,60));
+    if(vxd) { buffer[1]=data;buffer[2]=0;buffer[3]=60; }
+    assert(guest_write(0,packet,packet_prefix,32) && guest_write(0,mdl,buffer,vxd?16:28) && guest_write(0,data,frame,60));
     assert(ndis_bind_send(&n.binding,first,packet)==NDIS_FM_PENDING);ndis_native_fullmac_poll(&n);
     struct fmn_packet *sent=n.fullmac->packets;assert(sent && sent->open==a && sent->original==packet && g32(sent->descriptor+4)==sent->data);
     assert(!ndis_bind_close_adapter(&n.binding,memory,first) && g32(memory)==NDIS_FM_PENDING && !a->request);
     uint32_t send_complete[]={a->lower,sent->packet,0};assert(!service(0x39,send_complete,3));
     for(unsigned i=0;i<6;i++) { ndis_native_fullmac_poll(&n);(void)ndis_bind_poll(&n.binding); }
     assert(protocol_sends==1 && protocol_closes==1 && !foreign_binding(n.fullmac,first,false));
-    struct ndis_request32 request={.oid=0x10114,.buffer=memory+48,.length=4};assert(guest_write(0,chars,&request,sizeof(request)));
+    struct ndis_request32 request={.oid=0x10114,.buffer=memory+48,.length=4};assert(guest_write(0,chars,&request,vxd?40:sizeof(request)));
+    short_request=vxd?chars:0;
     assert(ndis_bind_request_service(&n.binding,memory,second,chars)==NDIS_FM_PENDING);
     for(unsigned i=0;i<3;i++) { ndis_native_fullmac_poll(&n);(void)ndis_bind_poll(&n.binding); }
-    assert(protocol_requests==1 && g32(chars+32)==4);
+    assert(protocol_requests==1 && g32(chars+32)==4);short_request=0;
     assert(ndis_bind_reset_service(&n.binding,memory,second)==NDIS_FM_PENDING);
     for(unsigned i=0;i<3;i++) { ndis_native_fullmac_poll(&n);(void)ndis_bind_poll(&n.binding); }
     assert(protocol_resets==1);
+    transfer_binding=second;transfer_packet=packet;transfer_count=memory+44;
     uint32_t rx[]={memory,b->lower,0xabcd,data,14,data+14,46,46};assert(!service(0x3d,rx,8) && !g32(memory));
     assert(!service(0x3e,&b->lower,1));(void)ndis_bind_poll(&n.binding);
-    assert(protocol_receives==1 && received_context==222 && protocol_receive_completes==1);
+    assert(protocol_receives==1 && received_context==222 && protocol_receive_completes==1 && g32(transfer_count)==32);
+    transfer_packet=transfer_binding=transfer_count=0;
     uint32_t indication[]={b->lower,0x4001000b,0,0};assert(!service(0x3f,indication,4) && !service(0x40,&b->lower,1));(void)ndis_bind_poll(&n.binding);assert(protocol_statuses==2);
     /* NDIS3 has no PnP Unbind callback: orderly adapter removal still
      * closes the genuine lower binding before freeing its upper block. */
@@ -349,7 +371,7 @@ static void protocol_test(void)
     assert(!ndis_bind_deregister_protocol(&n.binding,memory,protocol) && !g32(memory));
     assert(ndis_nt_free(&n.nt,packet) && ndis_nt_free(&n.nt,mdl) && ndis_nt_free(&n.nt,data) && ndis_nt_free(&n.nt,memory));
     ndis_native_fullmac_release(&n);assert(!allocations && !stores && !faults);protocol_fixture=false;
-    puts("PASS full-MAC distinct protocol bindings, asynchronous open/close/send/request/reset, targeted receive/status and NDIS3 removal");
+    puts(vxd?"PASS full-MAC Win9x protocol table/open/buffer ABI, send/request/reset/receive/transfer/close":"PASS full-MAC distinct protocol bindings, asynchronous open/close/send/request/reset, targeted receive/status and NDIS3 removal");
 }
 static int admission_begin(void *ctx) { (void)ctx;admission_begins++;return 1; }
 static int admission_clear(void *ctx) { (void)ctx;admission_clears++;return 1; }
@@ -445,4 +467,4 @@ static void shutdown_test(void)
     ndis_native_fullmac_release(&n);assert(!allocations && !stores && !faults);
     puts("PASS full-MAC actual system shutdown registration/deregistration, callback once and no Remove/Unload");
 }
-int main(void) { lifecycle_test();invalid_test();platform_test();protocol_test();raw_medium_test();shutdown_test();return 0; }
+int main(void) { lifecycle_test();invalid_test();platform_test();protocol_test(false);protocol_test(true);raw_medium_test();shutdown_test();return 0; }

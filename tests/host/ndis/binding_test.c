@@ -27,7 +27,7 @@ enum { F_BIND=1,F_UNBIND,F_PNP,F_OPEN_COMPLETE,F_CLOSE_COMPLETE,F_SEND_COMPLETE,
 static bool in_range(uint32_t at,uint32_t bytes) { return at>=BASE && bytes<=SIZE && at-BASE<=SIZE-bytes; }
 static int m_read(void *c,uint32_t at,void *out,uint32_t n) { (void)c;if(!in_range(at,n)) return 0;memcpy(out,mem+(at-BASE),n);return 1; }
 static int m_write(void *c,uint32_t at,const void *in,uint32_t n) { (void)c;if(!in_range(at,n)) return 0;memcpy(mem+(at-BASE),in,n);return 1; }
-static bool pool_dry;
+static bool pool_dry,vxd_fixture,buffer_busy;
 static uint32_t m_alloc(void *c,uint32_t n)
 {
     (void)c;if(pool_dry) return 0;
@@ -102,6 +102,7 @@ static uint32_t wide(const char *s)
 static void ascii_of(uint32_t string,char *out)
 {
     uint16_t l;uint32_t b;assert(m_read(0,string,&l,2) && m_read(0,string+4,&b,4));
+    if(vxd_fixture) { assert(l<200 && m_read(0,b,out,l));out[l]=0;return; }
     for(unsigned i=0;i<l/2u;i++) { uint16_t ch;assert(m_read(0,b+2*i,&ch,2));out[i]=(char)ch; }
     out[l/2]=0;
 }
@@ -159,11 +160,12 @@ static void execute(unsigned i)
     case F_SEND_COMPLETE:send_completes++;last_complete_packet=a[1];last_complete_status=a[2];break;
     case F_REQUEST_COMPLETE:request_completes++;last_complete_packet=a[1];last_complete_status=a[2];break;
     case F_RESET_COMPLETE:reset_completes++;last_complete_status=a[1];break;
-    case F_RECEIVE_PACKET:receive_packets++;value=receive_hold;break;
+    case F_RECEIVE_PACKET:receive_packets++;got_packet=a[1];value=receive_hold;break;
     case F_RECEIVE: {
         receives++;assert(a[3]==14);
         uint8_t h[14];assert(m_read(0,a[2],h,14) && h[12]==0x08 && h[13]==0x00);
         got_packet=ndis_bind_get_received_packet(&e,open_handle,a[1]);
+        if(vxd_fixture && got_packet) assert(rd32(rd32(got_packet+8)+12)==60);
         value=NDIS_BIND_SUCCESS;break;
     }
     case F_RECEIVE_COMPLETE:receive_completes++;break;
@@ -223,8 +225,16 @@ static uint32_t make_packet(const uint8_t *frame,unsigned bytes,uint32_t status)
     uint32_t b[7]={0,(28u<<16)|0,0,data,data,bytes,0};b[1]=28;assert(m_write(0,mdl,b,28));
     return p;
 }
+static uint32_t m_buffer(void *ctx,uint32_t buffer,uint32_t bytes)
+{
+    uint32_t at=m_alloc(ctx,28);if(!at) return 0;
+    uint32_t b[7]={0,28u|(4u<<16),0,buffer,buffer&~4095u,bytes,buffer&4095u};
+    assert(m_write(0,at,b,sizeof(b)));return at;
+}
+static int m_buffer_free(void *ctx,uint32_t mdl) { return buffer_busy?0:m_free(ctx,mdl); }
 static void fresh(void)
 {
+    vxd_fixture=buffer_busy=false;
     memset(q,0,sizeof(q));memset(mem,0,sizeof(mem));brk_at=BASE+0x1000;allocations=0;faulted[0]=0;clock_us=1000;
     protocol_handle=second_handle=im_handle=open_handle=0;bind_mode=unbind_mode=0;
     pnp_mode=0;pending_pnp=0;queued=0;
@@ -232,7 +242,7 @@ static void fresh(void)
     binds=unbinds=close_completes=send_completes=request_completes=receives=receive_completes=0;
     statuses=status_completes=receive_packets=reset_completes=starts=halts=returned_count=0;memset(pnp_events,0,sizeof(pnp_events));
     lower_sends=lower_requests=lower_resets=0;
-    assert(ndis_bind_init(&e,&ops));
+    assert(ndis_bind_init(&e,&ops));e.buffers.create=m_buffer;e.buffers.destroy=m_buffer_free;
     medium_array=scratch(8);wr32(medium_array,5);wr32(medium_array+4,0);   /* 802.5 first: the adapter's 802.3 is index 1 */
     virtual_name=wide("\\Device\\{VIRT-1}");device_context_area=scratch(16);
 }
@@ -276,8 +286,66 @@ static void round34_query_remove(void)
     clock_us+=NDIS_BIND_CALL_US;assert(ndis_bind_poll(&e)==-EIO && !strcmp(faulted,"ndis-bind-handler-hang"));
     puts("PASS round 34 protocol query-remove, veto, cancel, early and deferred completion, dispatch hang containment");
 }
+static void round34_vxd_protocol(void)
+{
+    for(unsigned pass=0;pass<9;pass++) {
+        unsigned major=3+pass%3;fresh();vxd_fixture=true;
+        assert(ndis_bind_adapter_add(&e,0,"\\Device\\{PHYS-0}",0,0x2000000u,0x77) && ndis_bind_adapter_running(&e,0,true));
+        uint32_t chars=scratch(106),name=scratch(16),out=scratch(8);
+        assert(m_write(0,name,"VxDProtocol",12));
+        uint8_t raw[106]={0};raw[0]=(uint8_t)major;raw[1]=major==3?10:0;
+        /* Golden Win9x offsets from the original PELDR translator, not
+         * offsetof of the host's NT table. */
+        uint32_t callbacks[]={FN(F_OPEN_COMPLETE),FN(F_CLOSE_COMPLETE),FN(F_SEND_COMPLETE),FN(F_TRANSFER_COMPLETE),
+            FN(F_RESET_COMPLETE),FN(F_REQUEST_COMPLETE),FN(F_RECEIVE),FN(F_RECEIVE_COMPLETE),FN(F_STATUS),FN(F_STATUS_COMPLETE),
+            FN(F_BIND),FN(F_UNBIND),FN(F_UNLOAD)};
+        memcpy(raw+6,callbacks,52);memcpy(raw+62,&name,4); /* counts deliberately zero: original reads ASCIIZ */
+        if(major>=4) { uint32_t fn=FN(F_RECEIVE_PACKET);memcpy(raw+66,&fn,4);fn=FN(F_PNP);memcpy(raw+70,&fn,4); }
+        if(major==5) { uint32_t reserved[4]={1,2,3,4};memcpy(raw+74,reserved,16); }
+        assert(m_write(0,chars,raw,106));unsigned bytes=major==3?66:major==4?74:106;
+        assert(!ndis_bind_vxd_register_protocol(&e,out,out+4,chars,bytes-1) && rd32(out)==NDIS_BIND_BAD_CHARACTERISTICS);
+        assert(!ndis_bind_vxd_register_protocol(&e,out,out+4,chars,bytes) && !rd32(out));protocol_handle=rd32(out+4);
+        assert(e.protocol[0].vxd && e.protocol[0].chars.bind==FN(F_BIND) && e.protocol[0].chars.unload==FN(F_UNLOAD));
+        assert(e.protocol[0].chars.name_buffer==name && e.protocol[0].chars.receive_packet==(major>=4?FN(F_RECEIVE_PACKET):0));
+        settle();assert(binds==1 && ndis_bind_vxd_open(&e,open_handle) && rd32(open_handle+16)==open_handle && rd32(open_handle+0x3c)==FN(F_V_SEND));
+        assert(!strcmp(bound_device,"\\Device\\{PHYS-0}") && strstr(bound_path,"VXDPROTOCOL"));
+        uint8_t frame[60]={0};frame[12]=8;
+        uint32_t packet=make_packet(frame,sizeof(frame),NDIS_BIND_SUCCESS),buffer=rd32(packet+8);
+        uint32_t data=rd32(buffer+12),small[4]={0,data,0,60};assert(m_write(0,buffer,small,16));
+        pool_dry=true;assert(ndis_bind_send(&e,open_handle,packet)==NDIS_BIND_RESOURCES && e.live && !lower_sends);pool_dry=false;
+        assert(ndis_bind_send(&e,open_handle,packet)==NDIS_BIND_PENDING && last_send!=packet);
+        uint32_t copy=last_send,mdl=rd32(copy+8);assert(rd32(mdl+20)==60 && rd32(mdl+12)!=data);
+        assert(ndis_bind_send_complete(&e,0,copy,NDIS_BIND_SUCCESS));settle();assert(send_completes==1 && last_complete_packet==packet);
+        uint32_t incoming=make_packet(frame,sizeof(frame),NDIS_BIND_SUCCESS);
+        assert(ndis_bind_indicate_packets(&e,0,&incoming,1));settle();
+        assert(got_packet && got_packet!=incoming);
+        if(major>=4) assert(rd32(rd32(got_packet+8)+12)==60);
+        if(major>=4) {
+            uint32_t array=scratch(4);wr32(array,got_packet);assert(!ndis_bind_return_packets(&e,array,1) && returned_last==incoming);
+        }
+        if(pass>=3 && pass<6) {
+            int before=allocations;assert(ndis_bind_send(&e,open_handle,packet)==NDIS_BIND_PENDING && allocations==before+2);
+            buffer_busy=true;assert(!ndis_bind_send_complete(&e,0,last_send,NDIS_BIND_SUCCESS) && !e.live);
+            assert(!strcmp(faulted,"ndis-packet-abi-mdl-owned") && allocations==before+2 && e.sent[0].copy && e.sent[0].mdl && e.sent[0].live);
+            continue; /* retained mock backing belongs to the fenced host */
+        }
+        if(pass>=6) {
+            wr32(buffer,buffer);int before=allocations;
+            assert(ndis_bind_send(&e,open_handle,packet)==NDIS_BIND_FAILURE && !e.live && allocations==before);
+            assert(!strcmp(faulted,"ndis-packet-abi-cycle"));continue;
+        }
+        uint32_t unloads[NDIS_BIND_PROTOCOLS];
+        assert(ndis_bind_protocol_owner(&e,protocol_handle,1) && ndis_bind_owner_unloads(&e,1,unloads)==1 && unloads[0]==FN(F_UNLOAD));
+        assert(ndis_bind_owner_release(&e,1));settle();assert(unbinds==1 && ndis_bind_owner_quiet(&e,1));
+        assert(ndis_bind_owner_drop(&e,1)==1 && !faulted[0]);
+    }
+    fresh();uint32_t chars=scratch(66),out=scratch(8);uint8_t version[2]={3,0};assert(m_write(0,chars,version,2));
+    assert(!ndis_bind_vxd_register_protocol(&e,out,out+4,chars,66) && rd32(out)==NDIS_BIND_BAD_VERSION);
+    puts("PASS round 34 Win9x 3.10/4/5 tables, ANSI hot binding, open offsets and protocol unload ownership");
+}
 int main(void)
 {
+    round34_vxd_protocol();
     round34_eight_member_capacity();
     round34_query_remove();
     static const uint8_t frame[60]={1,2,3,4,5,6,7,8,9,10,11,12,0x08,0x00,0x45,0,0,46};

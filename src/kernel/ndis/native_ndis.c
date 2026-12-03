@@ -422,6 +422,10 @@ static void bind_fault(void *ctx,const char *why) { struct ndis_native *n=ctx;nd
 static void bind_record(void *ctx,const char *what) { record(ctx,what); }
 /* Round 30: the adapters' lower edges are the host's miniports (upper.h). */
 static uint32_t bind_send(void *ctx,unsigned a,uint32_t p) { struct ndis_native *n=ctx;return ndis_upper_send(&n->upper,a,p); }
+static uint32_t bind_buffer(void *ctx,uint32_t buffer,uint32_t bytes)
+{ return ndis_nt_mdl(&((struct ndis_native *)ctx)->nt,buffer,bytes); }
+static int bind_buffer_free(void *ctx,uint32_t mdl)
+{ return ndis_nt_free_mdl(&((struct ndis_native *)ctx)->nt,mdl); }
 static uint32_t bind_request(void *ctx,unsigned a,bool set,uint32_t oid,uint32_t buffer,uint32_t bytes,uint32_t *done,uint32_t *needed)
 { struct ndis_native *n=ctx;return ndis_upper_request(&n->upper,a,set,oid,buffer,bytes,done,needed); }
 static uint32_t bind_reset(void *ctx,unsigned a) { struct ndis_native *n=ctx;return ndis_upper_reset(&n->upper,a); }
@@ -647,6 +651,7 @@ int ndis_native_miniport_init(struct ndis_native *n)
             veneers+NDIS_OP_CiukiOpenSend*32u,veneers+NDIS_OP_CiukiOpenSendPackets*32u,veneers+NDIS_OP_CiukiOpenTransferData*32u,
             veneers+NDIS_OP_CiukiOpenReset*32u,veneers+NDIS_OP_CiukiOpenRequest*32u};
         if(!ndis_bind_init(&n->binding,&b)) return 0;
+        n->binding.buffers.context=n;n->binding.buffers.create=bind_buffer;n->binding.buffers.destroy=bind_buffer_free;
         n->ndis.binding=&n->binding;
         /* The physical adapter's name for protocols, "\Device\{GUID}":
          * name-based from the function's identity until the package record

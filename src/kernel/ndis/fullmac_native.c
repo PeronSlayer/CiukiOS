@@ -332,11 +332,14 @@ static uint32_t lower_send(void *ctx,uint32_t binding,uint32_t packet)
 {
     struct ndis_native *n=ctx;struct ndis_fullmac_native *f=n->fullmac;struct fmn_open *o=foreign_binding(f,binding,false);if(!o) return NDIS_FM_FAILURE;
     uint32_t original[8];if(!read_guest(n,packet,original,sizeof(original))) return NDIS_FM_FAILURE;
-    /* NT protocols use MDLs; the Win9x MAC gets its own 16-byte buffers.
+    /* Each protocol retains its actual buffer ABI; the Win9x MAC gets its own buffers.
      * Copying also protects each protocol's private packet from MAC writes. */
+    bool vxd=ndis_bind_vxd_open(&n->binding,binding);
     uint32_t current=original[2],slow=current,fast=current,total=0,last=0;
     while(current) {
-        uint32_t mdl[7];if(!read_guest(n,current,mdl,sizeof(mdl)) || total>n->miniport.total || mdl[5]>n->miniport.total-total) return NDIS_FM_FAILURE;
+        uint32_t mdl[7]={0};if(!read_guest(n,current,mdl,vxd?16u:sizeof(mdl))) return NDIS_FM_FAILURE;
+        if(vxd) { mdl[5]=mdl[3];mdl[3]=mdl[1]; }
+        if(total>n->miniport.total || mdl[5]>n->miniport.total-total) return NDIS_FM_FAILURE;
         total+=mdl[5];last=current;current=mdl[0];
         if(slow && !read_guest(n,slow,&slow,4)) return NDIS_FM_FAILURE;
         for(unsigned i=0;i<2 && fast;i++) if(!read_guest(n,fast,&fast,4)) return NDIS_FM_FAILURE;
@@ -346,7 +349,8 @@ static uint32_t lower_send(void *ctx,uint32_t binding,uint32_t packet)
     struct fmn_packet *p=foreign_packet(f,o,total,0,false);if(!p) return NDIS_FM_RESOURCES;p->original=packet;
     uint8_t chunk[256];uint32_t done=0;current=original[2];
     while(current) {
-        uint32_t mdl[7];if(!read_guest(n,current,mdl,sizeof(mdl))) { foreign_packet_free(f,p);return NDIS_FM_FAILURE; }
+        uint32_t mdl[7]={0};if(!read_guest(n,current,mdl,vxd?16u:sizeof(mdl))) { foreign_packet_free(f,p);return NDIS_FM_FAILURE; }
+        if(vxd) { mdl[5]=mdl[3];mdl[3]=mdl[1]; }
         for(uint32_t offset=0;offset<mdl[5];) {
             uint32_t count=mdl[5]-offset>sizeof(chunk)?sizeof(chunk):mdl[5]-offset;
             if(mdl[3]>UINT32_MAX-offset || !read_guest(n,mdl[3]+offset,chunk,count) || !write_guest(n,p->data+done,chunk,count)) { foreign_packet_free(f,p);return NDIS_FM_FAILURE; }
@@ -390,7 +394,7 @@ static bool foreign_complete(struct ndis_fullmac_native *f,enum ndis_fm_operatio
     } else if(op==NDIS_FM_CLOSE && (cookie&~FOREIGN_ID)==FOREIGN_CLOSE) {
         (void)ndis_bind_lower_close_complete(&n->binding,p->upper,value);if(!value) foreign_open_free(f,p);
     } else if(op==NDIS_FM_REQUEST && (cookie&~FOREIGN_ID)==FOREIGN_REQUEST) {
-        struct ndis_request32 r;if(!p->request || !read_guest(n,p->request,&r,sizeof(r))) { fault(n,"ndis-fullmac-protocol-request-owner");return true; }
+        struct ndis_request32 r={0};if(!p->request || !read_guest(n,p->request,&r,40)) { fault(n,"ndis-fullmac-protocol-request-owner");return true; }
         p->request=0;(void)ndis_bind_request_complete(&n->binding,0,value,r.done,r.needed);
     } else if(op==NDIS_FM_RESET && (cookie&~FOREIGN_ID)==FOREIGN_RESET) (void)ndis_bind_reset_complete(&n->binding,0,value);
     else fault(n,"ndis-fullmac-protocol-operation-owner");

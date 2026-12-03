@@ -553,3 +553,9 @@ bridge still need integration; the census remains **39/41**, with no new
 original-driver or hardware qualification claim. The exact owner API is
 `src/kernel/ndis/vxd_backend.h` and its obligations are in
 [the full-MAC contract](ndis-fullmac-host.md#part-8-segment-and-owner-integration-rules).
+
+Part 9 implements the original VxD protocol table/open/request/buffer ABI
+through the isolated binding engine, with full-MAC and NT packet conversion
+fixtures. This supplies no new original NIC import set: the two missing
+VM/socket owners still leave the census at 39/41. Original protocol
+execution, memory-space IOConfig 0056 and hardware packet evidence remain.
