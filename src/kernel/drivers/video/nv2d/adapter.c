@@ -422,6 +422,8 @@ static bool heap_split;
 static int heap_parts[3]={-1,-1,-1};
 static gen_t heap_part_generations[3];
 static uint32_t heap_hole_phys, heap_hole_bytes;
+static struct registry_mmio_view heap_front_view;
+static bool heap_front_live;
 volatile uint8_t *nv2d_mesa_heap(uint32_t first, uint32_t bytes)
 {
     if (heap_mapping) return heap_phys==activation_fb.phys+first && heap_bytes==bytes ? heap_mapping : NULL;
@@ -888,6 +890,7 @@ int nv2d_mesa_native_publish(uint32_t offset, uint32_t bytes)
 }
 int nv2d_mesa_native_reclaim(void)
 {
+    if (heap_front_live) return -EBUSY;
     if (!heap_split || native_grant!=2 || !native_access_valid()) return -EINVAL;
     int h=heap_parts[1];gen_t g=heap_part_generations[1];
     const struct resource *r=registry_get((unsigned)h);
@@ -911,6 +914,38 @@ int nv2d_mesa_native_reclaim(void)
         registry_quarantine(h,heap_generation);return -EIO;
     }
     return 0;
+}
+static bool native_front_idle(void *ctx)
+{
+    (void)ctx;
+    vmm_revoke_mmio((uint8_t *)heap_window + (heap_hole_phys - heap_phys), heap_hole_bytes);
+    return true; /* caller drained DDX/GL and detached their CPU views */
+}
+int nv2d_mesa_native_cpu_begin(const struct fb_device *f)
+{
+    if (!f || !f->present || !heap_split || native_grant != 2 || !native_access_valid() ||
+        f->phys != heap_hole_phys || f->size != heap_hole_bytes || f->handle < 0 || !f->mapped) return -EINVAL;
+    if (heap_front_live) return registry_mmio_view_valid(&heap_front_view) &&
+        heap_front_view.parent == f->handle && heap_front_view.parent_generation == f->generation ? 0 : -EIO;
+    int e = registry_mmio_view_open(f->handle, f->generation, heap_hole_phys,
+        heap_hole_phys + heap_hole_bytes, &heap_front_view);
+    if (e) return e;
+    heap_front_live = true;
+    /* fbdev and this view select the same applied framebuffer cache type.
+     * The VMM's alias oracle rejects any incompatible existing alias. */
+    if (!vmm_replace_framebuffer((uint8_t *)heap_window + (heap_hole_phys - heap_phys),
+        heap_hole_bytes, heap_hole_phys, heap_hole_bytes)) {
+        (void)nv2d_mesa_native_cpu_end();
+        return -EIO;
+    }
+    return 0;
+}
+int nv2d_mesa_native_cpu_end(void)
+{
+    if (!heap_front_live) return 0;
+    int e = registry_mmio_view_close(&heap_front_view, native_front_idle, NULL);
+    if (!e) { heap_front_live = false; memset(&heap_front_view, 0, sizeof(heap_front_view)); }
+    return e;
 }
 extern void nv2d_mesa_module_release(void);
 static int mesa_idle(void)

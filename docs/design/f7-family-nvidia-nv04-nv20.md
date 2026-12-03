@@ -644,3 +644,54 @@ This does not replace the production native provider's CPU 2D: the DDX
 front still needs reconciliation with its existing retained BO publication,
 GL borrow, DOS and PM transactions. UMA and same-mode hang recovery remain
 open. See the continuation in [the validation record](../validation/fx-nvops.md).
+
+## fx-nvops continuation: operational DDX front and retained lifetime
+
+The native provider now runs the same complete nouveau 1.0.1 DDX through
+the retained v3.3 DRM device. `mesa_platform.c` selects the original DDX
+Probe/PreInit/ScreenInit and EXA fill/copy/sync; it no longer constructs a
+competing private scanout for this provider. `mesa/display.c` obtains the
+front from the actual original KMS CRTC/framebuffer/BO graph, checks its
+master/heap/pin ownership and hardware scanout address, and gives GL a
+server-owned reference to that same BO. Window presents check the front's
+actual byte extent. Admission compares the exact original channel set,
+including the DDX channel, after the disposable GL context leaves.
+
+Persistent DDX TTM views detach with GEM references and pins retained before
+front publication or sleep. A registry view delegates only the new fbdev
+front into the retained heap VA; it closes before parent claim retirement.
+All DDX map addresses must be reproduced before callbacks resume. GL
+borrowers exclude CRTC/framebuffer replacement, flips, master withdrawal,
+sleep and teardown. The existing presenter/device reservation covers DDX,
+GL, DOS mode-provider return, IRQ, retained PCI PM and module handback.
+The original saved display is restored only after DDX files/maps have left.
+
+Programming sources remain Linux v3.3 `drm_crtc.c`, `nouveau_display.c`,
+`nv04_display.c`, `nouveau_drv.c` and the complete 1.0.1 DDX, with private
+libdrm 2.4.110's ABI16 path and Mesa 7.11.2 nouveau_vieux. No donor byte,
+source inventory or public ABI changes. Host composition exercises both
+16/32-bit Mesa rendering and repeated PCI/AGP retained-PM cycles on all ten
+discrete chip models. The actual native display/fbdev and concurrency
+fixtures cover delegated front publication and DOS/console return using
+modeled upstream callbacks; they are separate from the complete DRM/DDX
+GPU composition. Exact results are in `build/codex/nvops-report.md`.
+
+This supersedes the production CPU-2D/borrowed-GL/PM integration hold in the
+previous section. UMA backing ownership, same-mode hang recovery, forced
+DDX options/WFB/rotated shadows and NV61 platform-service reconciliation
+remain whole-family admission obligations.
+
+The subsequent cursor continuation removes HWCursor=false and exposes the
+original DDX KMS image/colour/move/show path through native accel_ops. Native
+bitmap/colour conversion is shared with the NV61 platform in the private
+`nv2d/ddx_cursor.h`; original upload/programming stays in the full drivers.
+Shared-server cursor registration supports the original ScreenInit ordering
+before vtSema, while runtime callbacks retain VT checks. See the latest
+cursor section of [nouveau-ddx-port.md](nouveau-ddx-port.md).
+
+Startup boundary: the DDX is the active 2D owner after the native provider
+is adopted. Ordinary boot acceleration still starts the classic adapter
+until a native mode/console transaction selects that provider
+(`adapter.c:start/desktop_presented`, `mesa_platform.c:prepare`). Automatic
+DDX console adoption before any GL request is not wired for this older
+personality and remains part of whole-family A1 admission.

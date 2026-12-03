@@ -303,6 +303,7 @@ int nv_mesa_create(const struct nv_mesa_io *io,const struct nv_mesa_config *c,st
 }
 int nv_mesa_destroy(struct nv_mesa *m) {
     if (fail_destroy) return fail_destroy;
+    if (native_granted && native_restore_error) return native_restore_error;
     m->io->write(m->io->ctx,PFIFO_CACHES,0);m->io->write(m->io->ctx,PFIFO_PUSH0,0);
     m->io->free(m->io->ctx,m);assert(port_live);port_live--;return 0;
 }
@@ -311,7 +312,7 @@ static bool drawable_borrowed;
 static unsigned drawable_acquires, drawable_returns;
 int nv_mesa_drawable_acquire(struct nv_mesa *m, struct nv_mesa_config *c)
 {
-    assert(m==native.nv && native_exported && native_cpu_external && holder==me);
+    assert(m==native.nv && native_exported && !native.ddx_paused && holder==me);
     assert(!drawable_borrowed && c->cpp==native.scanout.cpp);
     c->scanout_pitch=native.scanout.pitch;c->scanout_offset=0;
     drawable_borrowed=true;drawable_acquires++;return 0;
@@ -902,8 +903,10 @@ static void native_platform(const char *scenario)
                 native_transaction=false;
                 fb=published;fb.present=true;fb.generation=GEN+1;
                 engine_model.fb=fb;
+                assert(!fbdev_render3d_enter(GEN+1));
                 const struct accel_ops *ops=nv2d_mesa_native_accel(&fb);
-                assert(ops && ops->cpu_ready(NULL) && !ops->capabilities(NULL));
+                assert(ops && ops->cpu_ready(NULL) && ops->capabilities(NULL)==3);
+                fbdev_render3d_leave();
                 for (unsigned attempt=0; attempt<2; attempt++) {
                     service=calloc(1,sizeof(*service));assert(service);
                     struct render3d_host h={.alloc=host_alloc,.free=host_free,.now_us=host_now};
@@ -1030,3 +1033,42 @@ int nv_mesa_attribute_next(struct nv_mesa *nv, uint32_t after, struct nv_mesa_at
 { (void)nv; (void)after; (void)out; return -ENOENT; }
 int nv_mesa_attribute_read(struct nv_mesa *nv, uint32_t id, char *out, uint32_t bytes)
 { (void)nv; (void)id; (void)out; (void)bytes; return -ENOENT; }
+
+/* The original DDX/DRM/Mesa composition is exercised separately. This
+ * fixture models the same callback lifetimes while checking presenter and
+ * device serialization of the production platform against concurrent use. */
+const struct xddx_drm_ops nv2d_vieux_drm_ops={0};
+void *(kmalloc)(size_t bytes) { return malloc(bytes); }
+void kfree(void *p) { free(p); }
+int ksnprintf(char *buf,size_t bytes,const char *format,...)
+{ va_list args;va_start(args,format);int n=vsnprintf(buf,bytes,format,args);va_end(args);return n; }
+static struct nv_mesa_scanout ddx_front_model;
+int nouveau_ddx_start(const struct xddx_pci *pci,const struct xddx_services *services,
+    const struct xddx_layout *l,const struct xddx_mode *mode,struct xddx **out,struct nouveau_ddx_surface *front)
+{
+    (void)pci;assert(services->drm==&nv2d_vieux_drm_ops);
+    int e=nv_mesa_kms_set(native.nv,0,mode->width,mode->height,l->bpp/8,&ddx_front_model);
+    if(e)return e;
+    *front=(struct nouveau_ddx_surface){.pixels=(void *)ddx_front_model.pixels[0],.offset=ddx_front_model.offset[0],
+        .pitch=ddx_front_model.pitch,.width=mode->width,.height=mode->height,.bpp=l->bpp,.depth=l->depth,
+        .bytes=ddx_front_model.bytes};
+    *out=(struct xddx *)&ddx_front_model;return 0;
+}
+int nouveau_ddx_sync(struct xddx *p) { assert(p && !native.ddx_paused);return nv_mesa_idle(native.nv); }
+int nouveau_ddx_destroy(struct xddx *p) { assert(p && !native.ddx_paused);return 0; }
+const char *nouveau_ddx_fault(const struct xddx *p) { (void)p;return NULL; }
+int nouveau_ddx_fill(struct xddx *p,int x,int y,int w,int h,uint32_t color)
+{ (void)p;(void)x;(void)y;(void)w;(void)h;(void)color;abort(); }
+int nouveau_ddx_copy(struct xddx *p,int x,int y,int dx,int dy,int w,int h)
+{ (void)p;(void)x;(void)y;(void)dx;(void)dy;(void)w;(void)h;abort(); }
+bool nouveau_ddx_cursor_capable(const struct xddx *p) { return p!=NULL; }
+int nouveau_ddx_cursor_image(struct xddx *p,const uint8_t s[512],const uint8_t m[512],uint32_t bg,uint32_t fg)
+{ (void)p;(void)s;(void)m;(void)bg;(void)fg;abort(); }
+int nouveau_ddx_cursor_move(struct xddx *p,int x,int y) { (void)p;(void)x;(void)y;abort(); }
+int nouveau_ddx_cursor_show(struct xddx *p,bool show) { (void)p;(void)show;abort(); }
+int nv_mesa_display_scanout(struct nv_mesa *m,struct nv_mesa_scanout *out)
+{ (void)m;*out=ddx_front_model;out->hotplug_generation=native_generation;out->pixels[0]=out->pixels[1]=NULL;return 0; }
+int nv_mesa_display_cpu(struct nv_mesa *m,int acquire)
+{ (void)m;assert(native_cpu_external==!!acquire && !drawable_borrowed);native_cpu_external=!acquire;return 0; }
+int nv2d_mesa_native_cpu_begin(const struct fb_device *f) { assert(f->present && native_exported);return 0; }
+int nv2d_mesa_native_cpu_end(void) { return 0; }

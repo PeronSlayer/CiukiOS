@@ -405,3 +405,74 @@ PM ownership are still separate integration work. The currently forced
 GLXVBlank/PageFlip/HWCursor options, native WFB and rotated-CRTC services
 remain outstanding whole-driver obligations. This section makes no
 operational-family admission claim.
+
+## fx-nvops continuation: native v3.3 production owner
+
+The older native mode provider now starts this complete DDX on its retained
+v3.3 device and publishes the DDX's own pinned root BO. The original CRTC
+graph remains authoritative; native GL borrows that exact front. Persistent
+TTM CPU views detach around registry front transfer and retained PCI PM,
+retaining references/pins and requiring identical virtual addresses on
+return. The fbdev delegation is a checked registry view with matching cache
+type, revoked before the parent's generation changes. EXA fill/copy/sync
+serve the native presenter; DOS and console return close DDX files before
+original saved-display restoration. The disposable GL admission check now
+requires the exact permanent channel identities, including the DDX channel.
+Master/CRTC/framebuffer withdrawal waits for borrower release.
+
+No additional upstream source is imported or patched. Linux v3.3
+`drm_crtc.c:1806-1967,2228-2268,3143-3220`, `nv04_display.c:188-277` and
+`nouveau_drv.c:169-380` remain the mode, handback and retained-PM authority.
+The model composes the original DDX/libdrm/DRM/Mesa paths; native registry,
+display/fbdev and presenter tests exercise the production glue separately.
+This closes that production integration hold on the tested discrete models;
+the forced GLXVBlank/PageFlip/HWCursor options and native WFB/rotated-shadow
+obligations above remain. Whole-family admission is still incomplete.
+
+## fx-nvops continuation: original KMS cursor
+
+The HWCursor override is removed. Original nouveau 1.0.1
+`drmmode_display.c:380-439,1242-1251` and both pinned dispnv04 backends
+(Linux v3.3 `nv04_crtc.c:892-1007`; v6.1.100
+`dispnv04/crtc.c:928-1040,1250-1251`) implement the cursor. Native
+`accel_ops` now call its registered image/colour/move/show path through
+the existing common CRTC cursor multiplexer. The private
+`nv2d/ddx_cursor.h` converts native bitmap order and colours only.
+
+Nouveau registers during ScreenInit before setting `vtSema`
+(`nv_driver.c:1186-1215`); native server registration now validates the
+CRTC graph without requiring that later runtime flag. Image/move/show
+callbacks and reload still require the appropriate active-VT authority.
+The original-driver models check actual programmed cursor positions before
+and after retained cycles; native presenter fixtures check bitmap order,
+colour conversion and the module wrapper calls. This supersedes only the
+HWCursor hold above. GLXVBlank/PageFlip, WFB and rotated shadows remain.
+
+Registration still executes the pinned initializer's hardware hide before
+VT entry. A registration-scoped flag permits only that hide; image/move/
+show and ordinary reload retain their runtime checks. The host regression
+registers with vtSema false, observes the original hide, then confirms
+that reload cannot upload, move or show before VT entry.
+
+## fx-nvops reachability correction: WFB
+
+The earlier generic WFB hold is not an NV04–NV40/G7x admission gap.
+Pinned 1.0.1 `nv_driver.c:804-808` assigns wfb_enabled only when
+Architecture >= NV_ARCH_50, and `nouveau_exa.c:157-165` similarly restricts
+the wrapped tiled-pixmap path. Every chipset in this directive selects an
+earlier architecture; the original WFB unit remains compiled unchanged.
+The native server's WFB refusal therefore remains an NV50+ service boundary.
+Rotated CRTC shadows, non-origin/different-front multihead publication and
+the forced GLXVBlank/PageFlip options remain actual gaps for this lane.
+
+## fx-nvops module composition
+
+NVIDIA.CKM includes the complete common DDX and private libdrm for both
+DRM personalities. With NOUVEAU61_LINK off, only the NV61-specific
+`ddx/drm_linux.c` platform transport is excluded; `ddx_vieux.c` supplies
+the retained v3.3 transport. The module recipe takes the actual selected
+prebuilt backends, imports the one common server through versioned library
+exports, and does not embed another server. The NV04-only real C-loader
+fixture and the canonical dual-backend module link both pass. Common
+DDX/libdrm notices and credits follow that composition; Linux v6.1.100
+notices and its credit remain conditional. No image was built.

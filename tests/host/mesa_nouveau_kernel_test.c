@@ -32,6 +32,11 @@
 static struct nvgm gpu;
 #include "nouveau_agp_model.h"
 static int use_agp, agp_fault, master, native_display, retained_pm;
+static int ddx_display;
+#ifdef NVGM_DDX
+int nouveau_ddx_vieux_model_begin(struct nv_mesa *, uint16_t, unsigned, void **);
+int nouveau_ddx_vieux_model_end(void *);
+#endif
 static unsigned hsync_samples;
 static int t_master(void *ctx, int enabled) { (void)ctx; master = enabled; return 0; }
 static long live_allocs;
@@ -225,9 +230,18 @@ static void run(const struct chip *chip, int bits, unsigned depth, unsigned w, u
     int e = nv_mesa_create(&effective, &cfg, &nv);
     if (e) { fprintf(stderr, "%s: create %d\n", chip->name, e); abort(); }
     struct nv_mesa_scanout scanout;
+    void *ddx = NULL;
+    (void)ddx;
     if (native_display) {
-        assert(!nv_mesa_kms_set(nv, 0, 640, 480, cpp, &scanout));
-        assert(!nv_mesa_kms_cpu(nv, 0, &scanout));
+        if (ddx_display) {
+#ifdef NVGM_DDX
+            assert(!nouveau_ddx_vieux_model_begin(nv, chip->device, cpp, &ddx));
+            assert(!nv_mesa_display_scanout(nv,&scanout));
+#endif
+        } else {
+            assert(!nv_mesa_kms_set(nv, 0, 640, 480, cpp, &scanout));
+            assert(!nv_mesa_kms_cpu(nv, 0, &scanout));
+        }
         struct nv_mesa_config drawable = {.width=w,.height=h,.cpp=cpp,.zcpp=zcpp};
         assert(!nv_mesa_drawable_acquire(nv, &drawable));
     }
@@ -365,19 +379,19 @@ static void run(const struct chip *chip, int bits, unsigned depth, unsigned w, u
     cm_destroy(ctx);
     cm_device_close(device);
     nv_mesa_get_stats(nv, &st);
-    assert(st.channels == 2); /* the client's channel is freed; kernel's and server's remain */
+    assert(st.channels == (ddx_display ? 3u : 2u)); /* exact channel-set oracle is also checked in the kernel */
     if (native_display) {
         assert(!nv_mesa_present(nv));
         /* A new borrow must run the disposable checker again; the native
          * port, saved mode, server channel and published front survive. */
         assert(!nv_mesa_drawable_release(nv));
         if (retained_pm) {
-            assert(!nv_mesa_kms_cpu(nv,1,&scanout));
+            assert(!(ddx_display ? nv_mesa_display_cpu(nv,0) : nv_mesa_kms_cpu(nv,1,&scanout)));
             unsigned binds_before=use_agp ? model_agp.binds : 0;
             assert(!nv_mesa_suspend(nv) && !pm_model.heap_live && pm_model.releases==1);
             assert(!nv_mesa_resume(nv,&scanout) && pm_model.heap_live && pm_model.acquisitions==1);
             if (use_agp) assert(model_agp.binds>binds_before && model_agp.acquired);
-            assert(!nv_mesa_kms_cpu(nv,0,&scanout));
+            assert(!(ddx_display ? nv_mesa_display_cpu(nv,1) : nv_mesa_kms_cpu(nv,0,&scanout)));
         }
         struct nv_mesa_config drawable = {.width=w,.height=h,.cpp=cpp,.zcpp=zcpp};
         assert(!nv_mesa_drawable_acquire(nv, &drawable));
@@ -393,7 +407,11 @@ static void run(const struct chip *chip, int bits, unsigned depth, unsigned w, u
         cm_destroy(fresh);cm_device_close(again);
         if (retained_pm) printf("%s: %s retained PM -> fresh complete Mesa context/triangle/readback PASS\n",chip->name,use_agp ? "requester AGP" : "PCI GART");
         assert(!nv_mesa_drawable_release(nv));
-        assert(!nv_mesa_kms_cpu(nv,1,&scanout) && !nv_mesa_kms_restore(nv));
+        if (ddx_display) {
+#ifdef NVGM_DDX
+            assert(!nouveau_ddx_vieux_model_end(ddx));
+#endif
+        } else assert(!nv_mesa_kms_cpu(nv,1,&scanout) && !nv_mesa_kms_restore(nv));
     }
     assert(!nv_mesa_destroy(nv));
     assert(!live_allocs && !gpu.pages_live && !master);
@@ -404,8 +422,9 @@ static void run(const struct chip *chip, int bits, unsigned depth, unsigned w, u
 
 int main(int argc, char **argv)
 {
+    ddx_display = argc > 1 && strstr(argv[1], "ddx") != NULL;
     retained_pm = argc > 1 && strstr(argv[1], "pm") != NULL;
-    native_display = retained_pm || (argc > 1 && !strcmp(argv[1], "--native"));
+    native_display = ddx_display || retained_pm || (argc > 1 && !strcmp(argv[1], "--native"));
     use_agp = argc > 1 && !strncmp(argv[1], "--agp", 5);
     agp_fault = argc > 1 ? (!strcmp(argv[1], "--agp-hang") ? 1 : !strcmp(argv[1], "--agp-bus") ? 2 : 0) : 0;
     if (agp_fault) {

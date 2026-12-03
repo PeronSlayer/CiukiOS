@@ -48,6 +48,7 @@ static unsigned functions=1, claims, maps, file_ops, opens, commits, closes, des
 static struct resource lease, extra[32];
 static const char *offered[32];
 static bool allow_maps;
+static bool front_view_live;
 static unsigned probes;
 static struct vfs filesystem;
 static struct fat_volume volume;
@@ -94,6 +95,7 @@ int registry_quarantine(int h,gen_t gen)
 { assert(h>0 && h<=32 && gen==extra[h-1].generation);extra[h-1].state=RS_QUARANTINED;return 0; }
 int registry_quiesce(int h,gen_t gen,registry_idle_proof_fn proof)
 {
+    if (front_view_live && h==heap_front_view.parent) return -EBUSY;
     assert(h>0 && h<=32 && gen==extra[h-1].generation && extra[h-1].state==RS_ACTIVE && proof);
     quiesces++;extra[h-1].state=RS_QUIESCING;
     if (!proof(h,gen)) { extra[h-1].state=RS_QUARANTINED;return -EFAULT; }
@@ -127,6 +129,17 @@ int registry_mmio_partition(int h,gen_t gen,uint32_t first,uint32_t end,int piec
     }
     return 0;
 }
+int registry_mmio_view_open(int h,gen_t gen,uint32_t first,uint32_t end,struct registry_mmio_view *out)
+{
+    const struct resource *r=registry_get((unsigned)h);
+    if(front_view_live || !r || r->state!=RS_ACTIVE || r->generation!=gen || first<r->start || end>r->end)return -EBUSY;
+    *out=(struct registry_mmio_view){.slot=1,.generation=1,.parent=h,.parent_generation=gen,.start=first,.end=end};
+    front_view_live=true;return 0;
+}
+bool registry_mmio_view_valid(const struct registry_mmio_view *v)
+{ return front_view_live && registry_valid(v->parent,v->parent_generation); }
+int registry_mmio_view_close(const struct registry_mmio_view *v,registry_mmio_view_proof_fn proof,void *ctx)
+{ assert(front_view_live && v->slot==1 && proof(ctx));front_view_live=false;return 0; }
 void vmm_revoke_mmio(void *p,uint32_t n) { (void)p;(void)n;revokes++; }
 /* fx-kmod K2 (KM10.5): NVIDIA.CKM's exit gives the windows of this load back once. */
 static unsigned window_releases, mesa_module_releases;
@@ -148,6 +161,8 @@ void *vmm_reserve_mmio(uint32_t n)
 }
 void *vmm_replace_mmio(void *w,uint32_t n,uint32_t p,uint32_t b)
 { assert(n>=b && p);maps++;return w; }
+void *vmm_replace_framebuffer(void *w,uint32_t n,uint32_t p,uint32_t b)
+{ return vmm_replace_mmio(w,n,p,b); }
 const struct fb_device *fbdev_get(void) { return &fb; }
 bool fbdev_firmware_ready(void) {
     const struct resource *r=fb.handle>=0 ? registry_get((unsigned)fb.handle) : NULL;
@@ -458,6 +473,16 @@ static void native_handoff(bool consume)
         assert(frame==hole && extra[frame-1].generation!=hole_gen);
         fb.phys=heap_hole_phys;fb.size=heap_hole_bytes;fb.handle=frame;fb.generation=extra[frame-1].generation;
         assert(!registry_activate(frame,fb.generation));fb.present=true;
+        fb.mapped=(uint8_t *)heap_window+(heap_hole_phys-heap_phys);
+        assert(!nv2d_mesa_native_cpu_begin(&fb) && heap_front_live && front_view_live);
+        assert(!nv2d_mesa_native_cpu_begin(&fb)); /* one retained view, same generation */
+        struct fb_device stale=fb;stale.generation++;
+        assert(nv2d_mesa_native_cpu_begin(&stale)==-EIO);
+        assert(nv2d_mesa_native_reclaim()==-EBUSY);
+        assert(registry_quiesce(frame,fb.generation,framebuffer_idle_fixture)==-EBUSY);
+        unsigned old_revokes=revokes;
+        assert(!nv2d_mesa_native_cpu_end() && !heap_front_live && !front_view_live && revokes==old_revokes+1);
+        assert(!nv2d_mesa_native_cpu_end());
         assert(nv2d_mesa_native_reclaim()==-EIO); /* live fbdev alias cannot be borrowed */
         fb.present=false;assert(!registry_quiesce(frame,fb.generation,framebuffer_idle_fixture));
     }

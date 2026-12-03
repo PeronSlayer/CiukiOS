@@ -119,7 +119,7 @@ static int ioctl_file(void *ctx, void *file, uint32_t cmd, void *arg, uint32_t b
     /* Fatal engine errors may be ignored by void upstream callbacks. Keep
      * them visible at the native request boundary and retain all backing. */
     if ((e == -5 || e == -110 ||
-         (nr == DRM_COMMAND_BASE + DRM_NOUVEAU_GEM_PUSHBUF && e && e != -4 && e != -11)) &&
+         ((nr == DRM_COMMAND_BASE + DRM_NOUVEAU_GEM_PUSHBUF || cmd == DRM_IOCTL_MODE_CURSOR) && e && e != -4 && e != -11)) &&
         xddx_current && !xddx_current->fault)
         xddx_current->fault = "nouveau_ddx_drm_failure";
     return e;

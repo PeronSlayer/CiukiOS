@@ -9,7 +9,7 @@ struct xddx_native_cursor {
     struct xddx_native_cursor *next;
     ScrnInfoPtr scrn;
     unsigned long owner;
-    Bool mono_valid, argb_valid, position_valid, colours_valid;
+    Bool mono_valid, argb_valid, position_valid, colours_valid, registering;
     int x, y, bg, fg;
     unsigned width, height;
     unsigned hot_x, hot_y;
@@ -22,9 +22,9 @@ static struct xddx_native_cursor *find_cursor(ScrnInfoPtr scrn)
     while (p && p->scrn != scrn) p = p->next;
     return p;
 }
-static Bool cursor_ready(ScrnInfoPtr scrn, Bool argb)
+static Bool cursor_graph(ScrnInfoPtr scrn, Bool argb)
 {
-    if (!xddx_current || xddx_current->fault || !scrn || !scrn->vtSema ||
+    if (!xddx_current || xddx_current->fault || !scrn ||
         !scrn->privates || xf86CrtcConfigPrivateIndex < 0 ||
         xf86CrtcConfigPrivateIndex >= XDDX_SCRN_PRIVATES) return FALSE;
     xf86CrtcConfigPtr cfg = XF86_CRTC_CONFIG_PTR(scrn);
@@ -44,6 +44,8 @@ static Bool cursor_ready(ScrnInfoPtr scrn, Bool argb)
     }
     return TRUE;
 }
+static Bool cursor_ready(ScrnInfoPtr scrn, Bool argb)
+{ return scrn && scrn->vtSema && cursor_graph(scrn,argb); }
 static CARD8 *xddx_saved_cursor_mono(ScrnInfoPtr scrn)
 {
     struct xddx_native_cursor *s = find_cursor(scrn);
@@ -180,7 +182,9 @@ static void xf86_load_cursor_argb(ScrnInfoPtr scrn, CursorPtr cursor)
 }
 void xf86_hide_cursors(ScrnInfoPtr scrn)
 {
-    if (cursor_ready(scrn, FALSE)) xddx_xf86_hide_cursors_core(scrn);
+    struct xddx_native_cursor *s = find_cursor(scrn);
+    if (cursor_ready(scrn, FALSE) || (s && s->registering && cursor_graph(scrn,FALSE)))
+        xddx_xf86_hide_cursors_core(scrn);
 }
 void xf86_show_cursors(ScrnInfoPtr scrn)
 {
@@ -253,7 +257,9 @@ Bool xf86_cursors_init(ScreenPtr screen, int width, int height, int flags)
 {
     if (!screen || screen->myNum < 0 || screen->myNum >= MAXSCREENS || (width != 32 && width != 64) || height != width) return FALSE;
     ScrnInfoPtr scrn = xf86Screens[screen->myNum];
-    if (!cursor_ready(scrn, !!(flags & HARDWARE_CURSOR_ARGB)) || find_cursor(scrn)) return FALSE;
+    /* Registration belongs to ScreenInit, before nouveau sets vtSema.
+     * Runtime image/move/show and VT reload still require the active VT. */
+    if (!cursor_graph(scrn, !!(flags & HARDWARE_CURSOR_ARGB)) || find_cursor(scrn)) return FALSE;
     xf86CrtcConfigPtr cfg = XF86_CRTC_CONFIG_PTR(scrn);
     if (cfg->cursor_info || cfg->cursor_image) return FALSE;
     struct xddx_native_cursor *s = xcalloc(1, sizeof(*s));
@@ -265,7 +271,12 @@ Bool xf86_cursors_init(ScreenPtr screen, int width, int height, int flags)
     s->scrn = scrn; s->owner = xddx_current->alloc_owner;
     s->next = xddx_current->crtc_cursors; xddx_current->crtc_cursors = s;
     cfg->cursor_fg = 0xffffffff; cfg->cursor_bg = 0xff000000;
-    if (!xddx_xf86_cursors_init_core(screen, width, height, flags) || xddx_current->fault) {
+    /* The original initializer hides the hardware cursor before VT entry.
+     * Permit only that registration call; runtime entry still needs VT. */
+    s->registering = TRUE;
+    Bool initialized = xddx_xf86_cursors_init_core(screen, width, height, flags);
+    s->registering = FALSE;
+    if (!initialized || xddx_current->fault) {
         xddx_cursors_detach(scrn); return FALSE;
     }
     return TRUE;

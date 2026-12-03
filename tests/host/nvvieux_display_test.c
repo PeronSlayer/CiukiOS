@@ -115,6 +115,17 @@ int main(int argc,char **argv)
     assert(resources[fb->handle].state==RS_ACTIVE && !strcmp(resources[fb->handle].owner,"fbdev"));
     const struct accel_ops *ops=nv2d_mesa_native_accel(fb);
     assert(ops && ops->cpu_ready(ops->ctx));
+    assert(ops->capabilities(ops->ctx)==3 && ops->fill_rect && ops->copy_rect);
+    struct fb_rect fill={.x=1,.y=1,.width=4,.height=4};
+    assert(!ops->fill_rect(ops->ctx,&fill,0x1234) && !ops->copy_rect(ops->ctx,&fill,12,1));
+    extern uint32_t nvvieux_display_pixel(unsigned,unsigned);
+    assert(nvvieux_display_pixel(2,2)==0x1234 && nvvieux_display_pixel(13,2)==0x1234);
+    struct accel_cursor cursor={.mask={0xc0000000u},.image={0x80000000u},.exact_rgb=true,
+        .background_rgb=0x123456,.foreground_rgb=0xabcdef};
+    assert(!ops->cursor_set(ops->ctx,&cursor) && !ops->cursor_move(ops->ctx,-1,7));
+    cursor.exact_rgb=false;cursor.foreground=UINT32_MAX;cursor.background=0;
+    assert(!ops->cursor_set(ops->ctx,&cursor));
+    assert(!ops->cursor_show(ops->ctx,true) && !ops->cursor_off(ops->ctx));
     acceleration=ops;adapter=&native_driver;
     if(console) assert(!nv2d_mesa_probe(fb->generation)); /* same retained device, no new POST */
     if(console) {

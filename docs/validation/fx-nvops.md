@@ -3,6 +3,72 @@
 Status: partial implementation. The whole-family admission requested by
 `docs/directives/fx-nvops.md` is not established by this change.
 
+## Continuation: retained DDX front and power ownership
+
+Research checked on 2026-12-03T13:31:37+01:00, before implementation.
+Rechecked [X.Org's DDX lifecycle](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt)
+and [DRM primary/master ownership](https://docs.kernel.org/6.1/gpu/drm-uapi.html)
+online. Version-specific raw Linux requests were inaccessible; the pinned
+Linux v3.3 and v6.1.100 originals remain the programming authority.
+The retained v3.3 `drm_mode_setcrtc` installs the actual framebuffer on
+the CRTC; `nouveau_pci_suspend/resume` preserves that graph. A DDX front
+must be taken from this graph, with its own GEM reference, rather than
+creating a second native CRTC owner. TTM mapping leases must retain their
+GEM references and pins while CPU views are detached for publication or
+sleep. Remapping must reproduce the retained CPU addresses before any
+DDX callback runs. A partial failure must retain the entire lease set.
+
+The GL admission oracle must compare the exact retained channel identities,
+including the DDX's original channels. A larger permissible channel count
+would also admit an undisposed temporary GL channel and is insufficient.
+Native and DDX modes, files, mappings, GL borrowers and retained PM must
+share one serialized device lifetime. These are platform adaptations;
+original DDX/DRM programming remains in the pinned complete drivers.
+
+Lease audit checked at 2026-12-03T13:54:04+01:00. Original v3.3
+`drm_crtc.c:1806-1967,2228-2268,3143-3220` lets a master replace a CRTC's
+framebuffer, destroy a framebuffer or queue a flip. These operations must
+wait until the native GL borrower returns its front; DROP_MASTER and master
+file close must wait too. The native transport checks this lease before
+calling those original handlers. Queries, allocation and ordinary DDX
+drawing retain their original paths. This preserves the front's identity
+and authority for the whole borrow, rather than relying on a synchronous
+ioctl lock to protect the interval between calls.
+
+Cursor comparison before implementation: nouveau 1.0.1
+`drmmode_display.c:380-439,1242-1251` registers the shared server's CRTC
+cursor multiplexer and submits original DRM cursor BO/move requests.
+Linux v3.3 `nv04_crtc.c:892-1007` converts ARGB to the older hardware's
+format and programs the original cursor backend; v6.1.100 dispnv04 has
+the corresponding complete backend. The existing pinned-server
+`xddx/cursors.c` retains uploads and reloads them during original modesets.
+Use those paths and remove the forced HWCursor option. The native adapter
+only converts the platform's 32x32 MSB-first source/mask to X bitmap order
+and normalizes packed framebuffer colours; it programs no cursor register.
+
+The first original-driver cursor run exposed an initialization-order defect
+in the native server: cursor registration required `vtSema`, but nouveau
+sets it only after registering the cursor (`nv_driver.c:1186-1215`). The
+original `xf86_cursors_init` registers from the CRTC graph independently of
+that flag. Separate graph validation from runtime VT validation in the
+shared service; image/move/show/reload retain the active-VT check. Do not
+fabricate a VT grant in the DDX or skip the driver's registration.
+
+The final cursor audit also follows the original void
+`drmmode_set_cursor_position/load_cursor_argb/hide_cursor/show_cursor`
+callbacks: their discarded DRM result cannot become a native success.
+Both typed transports retain non-retry MODE_CURSOR errors, as they do
+PUSHBUF errors; the port wrappers propagate a latched server fault even
+when the shared nonphysical cursor callback returns zero. Focused provider
+fixtures cover EINTR/EAGAIN separately from ENOMEM/EINVAL/EIO/ETIMEDOUT.
+
+Reachability correction: the pinned DDX `nv_driver.c:804-808` enables WFB
+only for Architecture >= NV_ARCH_50; `nouveau_exa.c:157-165` likewise
+restricts wrapped tiled pixmaps. WFB source still builds whole, but its
+native refusal is outside the NV04–NV40/G7x chipset scope. Earlier generic
+WFB holds must not be presented as a missing reachable family feature.
+Rotation/multihead publication and vblank/page-flip scheduling remain open.
+
 ## Continuation: v3.3 trusted display transport research
 
 Date checked before writing: 2026-12-03T11:49:16+01:00.
@@ -259,3 +325,74 @@ H1 and i386 reruns are in `build/codex/nvops-report.md`. Sanitizer defaults
 are unchanged. Production DDX front/GL/DOS/PM ownership, UMA backing,
 same-mode hang recovery and the remaining DDX/platform services remain
 open; the generated hardware ledger retains partial admission.
+
+The full K2 run found the NV61-off packaging boundary: the v3.3 provider
+now needs the common DDX too. NVIDIA.CKM includes that recipe for both
+profiles; only `ddx/drm_linux.c`, which depends on nv61, is omitted when
+the optional backend is absent. `ddx_vieux.c` supplies the old-device
+transport. The production linker receives the actual prebuilt-backend
+selection, and the NV04 fixture composes that same common port with the
+one imported server and real versioned library exports. Its real C loader
+accepts the module and refuses metadata mutations. DDX/private-libdrm
+credits and four notices are common; Linux v6.1.100 credits/notices remain
+conditional. The canonical NOUVEAU61_LINK setting is unchanged.
+
+## Final native-owner continuation verification
+
+Verification time checked with `date -Iseconds` before this record:
+2026-12-03T15:26:07+01:00. This section supersedes earlier continuation
+status and generated-schema counts where the source state differs.
+
+The adopted native v3.3 path now composes the original DDX front, EXA,
+borrowed Mesa GL, delegated framebuffer views, DOS return and retained
+PCI/AGP power management. Both native providers expose the original KMS
+cursor. Twelve DDX tests pass, including the two typed-transport cursor
+error fixtures. Final original-driver runs pass for direct/synthetic
+older bridges and NV30/NV40/PCX/reverse-HSI models under the normal
+ASan/UBSan and independent UBSan configurations. Direct-register and VGA
+callbacks abort in the complete KMS DDX fixtures; no such fallback was
+needed. These GPU compositions and the production presenter/registry
+fixtures remain separate host evidence, not a running-image claim.
+
+The latest full K2 invocation completed 73 groups: 72 passed and the
+NV04-only module link failed at the packaging boundary described above.
+After correction, that focused script group passes (five tests, one
+optional canonical comparison skipped). The fresh canonical NVIDIA.CKM
+compile/link also passes with both DRM generations and the complete DDX.
+No fresh zero-failure full K2 invocation is claimed for this source state.
+The previous all-green full K2 records above describe earlier source states.
+
+ABI checks pass 5,225 target/native contracts, 126 distinct DEVCTL
+commands and 130 desk opcodes; API generation/check passes without a
+public ABI or SDK change. The final schema generation/check passes:
+15,506 to 15,509 literals, adding exactly `ddx_cursor.h`,
+`display_cpu_reclaim` and `display_restore`, with no removed literals or
+tag/pattern/key/enum-count changes. Four hwreport, fourteen tester-log
+and sixteen ledger tests pass. Eight field-evidence records and the empty
+unknown-device list preserve their exact pre-change digests. Canonical
+i686 v3.3 nouveau, NV61, shared DRM and common DDX objects have no duplicate
+external definitions, within or between libraries.
+
+Automatic older-chip DDX adoption before the first GL/native-mode request,
+UMA physical backing ownership, same-mode hang recovery, rotated/multihead
+publication, vblank/page-flip scheduling and the six NV61 DISPLAY_OWNER
+service units remain unimplemented admission items. WFB is an NV50+
+boundary, as the reachability audit above records. No family tier is
+promoted. Exact commands/results, primary-source lines, numbered obligation
+inventory and outside-sandbox LeakSanitizer/H1/i386 reruns are in
+`build/codex/nvops-report.md`. No owner decision is needed for those reruns.
+
+The direct shared CRTC fixture also exercises pre-VT registration with a
+shown cursor. Original X server 1.7.7 `xf86Cursors.c:258-280,546-587`
+only programs a hide for that state; the first direct fixture incorrectly
+expected a hide with the default false state. After correcting that setup,
+the one-test PCI/CRTC service run passes under ASan/UBSan, including the
+original initialization hide and refusal of runtime operations before VT.
+The registration-scoped runtime glue was unchanged by this fixture fix.
+
+The existing 64x64 mono/ARGB cursor fixture now follows that same
+registration rule while verifying show/upload/position/reload cannot reach
+hardware before VT entry and finalization returns all allocations. Its
+corrected final run and the transform fixture both pass (two tests):
+1,184 image matrices, 8,126,464 byte checks and 20,174 independent points.
+The report records the obsolete expectation's failed run separately.

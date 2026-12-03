@@ -168,6 +168,7 @@ struct nv_mesa;
  * can import them only while that same master remains current. */
 struct nv_mesa_display_file;
 struct nv_mesa_display_map;
+struct nv_mesa_scanout;
 int nv_mesa_display_open(struct nv_mesa *, int display, struct nv_mesa_display_file **);
 int nv_mesa_display_close(struct nv_mesa_display_file *);
 int nv_mesa_display_ioctl(struct nv_mesa_display_file *, uint32_t, void *, uint32_t);
@@ -175,6 +176,14 @@ int nv_mesa_display_map(struct nv_mesa_display_file *, uint64_t, size_t, void **
                         struct nv_mesa_display_map **);
 int nv_mesa_display_unmap(struct nv_mesa_display_map *);
 long nv_mesa_display_read(struct nv_mesa_display_file *, void *, size_t);
+/* Owner-serialized CPU view retirement/reacquisition. Pins/references and
+ * retained pointer identities survive; no display entry while detached.
+ * Resume requires the owner to have restored the exact backing mappings.
+ * A failed reacquisition quarantines and keeps every lease rooted. */
+int nv_mesa_display_cpu(struct nv_mesa *, int acquire);
+/* Snapshot of the actual DDX-programmed CRTC/front, with no CPU pointer.
+ * Refuses differing active fronts, an unowned framebuffer or lost device. */
+int nv_mesa_display_scanout(struct nv_mesa *, struct nv_mesa_scanout *);
 /* Kernel-private copied attribute view. IDs are monotonic for this retained
  * device and cannot name removed/replaced attributes. No store entry is
  * exported to clients; original stores stay private to the personality. */

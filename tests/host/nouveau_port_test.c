@@ -41,7 +41,7 @@ static int deferred_heap, deferred_refuse;
 static int display_test;
 static int bridge_test;
 #ifdef NVGM_DDX
-int nouveau_ddx_vieux_model_run(struct nv_mesa *, uint16_t);
+int nouveau_ddx_vieux_model_run(struct nv_mesa *, uint16_t, uint32_t (*)(void *,uint32_t),void *);
 #endif
 static unsigned heap_acquisitions;
 static int pm_test, pm_no_cap;
@@ -490,11 +490,11 @@ static void display_files(struct nv_mesa *nv, uint16_t identity)
     assert(nv_mesa_display_map(master, bo.info.map_handle + 4096, 4096, &no_pixels, &bad) == -EINVAL && !bad);
     assert(!nv_mesa_display_map(master, bo.info.map_handle, 4096, &pixels, &map) && pixels && map);
     memset(pixels, 0x73, 4096);
+    assert(nv_mesa_display_cpu(nv, 0) == -EBUSY); /* primary client must retire first */
     struct drm_gem_close close_bo = {.handle = bo.info.handle};
     assert(!display_ioctl(master, DRM_IOCTL_GEM_CLOSE, &close_bo));
     assert(((uint8_t *)pixels)[4095] == 0x73); /* map's GEM reference survives handle close */
     assert(nv_mesa_display_close(master) == -EBUSY);
-    assert(!nv_mesa_display_unmap(map));
     assert(!display_ioctl(master, DRM_IOCTL_DROP_MASTER, NULL));
     assert(display_ioctl(client, DRM_IOCTL_GEM_OPEN, &imported) == -EACCES);
     assert(display_ioctl(master, DRM_IOCTL_MODE_GETRESOURCES, &res) == -EACCES);
@@ -504,6 +504,14 @@ static void display_files(struct nv_mesa *nv, uint16_t identity)
     assert(!display_ioctl(client, DRM_IOCTL_GET_MAGIC, &auth) && auth.magic && auth.magic != old_magic);
     assert(!display_ioctl(master, DRM_IOCTL_AUTH_MAGIC, &auth));
     assert(!nv_mesa_display_close(client));
+    assert(!nv_mesa_display_cpu(nv, 0));
+    assert(nv_mesa_display_cpu(nv, 0) == -EBUSY);
+    assert(display_ioctl(master, DRM_IOCTL_VERSION, &version) == -EBUSY);
+    assert(nv_mesa_display_unmap(map) == -EBUSY);
+    assert(nv_mesa_display_close(master) == -EBUSY);
+    assert(!nv_mesa_display_cpu(nv, 1));
+    assert(nv_mesa_display_cpu(nv, 1) == -EBUSY && ((uint8_t *)pixels)[4095] == 0x73);
+    assert(!nv_mesa_display_unmap(map));
     assert(!nv_mesa_display_close(master));
     /* Actual native descriptor aliases use the very same transport. */
     struct nv2d_vieux_drm d = {.device = nv, .busid = "pci:0000:01:00.0"};
@@ -586,7 +594,7 @@ static void run(const struct chip *chip)
     heap_acquisitions=0; platform_ac=1;
     heap_live=heap_releases=0;
     memset(pm_config,0,sizeof(pm_config));
-    pm_config[0]=0x10deu | (uint32_t)chip->device<<16; pm_config[1]=0x00100002u;
+    pm_config[0]=0x10deu | (uint32_t)pci_identity<<16; pm_config[1]=0x00100002u;
     pm_config[4]=cfg.bar0; pm_config[5]=cfg.bar1; pm_config[0x34/4]=pm_no_cap ? 0 : 0x40; pm_config[0x40/4]=1;
     if (deferred_heap) cfg.heap=NULL;
     if (bridge_test) {
@@ -698,7 +706,7 @@ static void run(const struct chip *chip)
 #ifdef NVGM_DDX
         if (display_test == 2) {
             unsigned solids = gpu.solids, blits = gpu.blits;
-            assert(!nouveau_ddx_vieux_model_run(nv, pci_identity));
+            assert(!nouveau_ddx_vieux_model_run(nv, pci_identity,t_read,NULL));
             assert(gpu.solids > solids && gpu.blits > blits && !gpu.dma_faults && !gpu.pusher_errors);
         }
 #endif
@@ -1157,8 +1165,11 @@ static void fault_case(const struct chip *chip, const char *kind)
         assert(!ops->ioctl(&d, fd, DRM_IOCTL_NOUVEAU_GEM_NEW, &bo, sizeof(bo)));
         assert(!ops->map(&d, fd, bo.info.map_handle, bo.info.size, &pixels, &mapping));
         assert(pixels && mapping && d.mappings == 1 && d.references == 1);
-        if (!strcmp(kind, "display-bus")) gpu.bus_fault = 1;
-        else { assert(!strcmp(kind, "display-hang")); gpu.hung = 1; }
+        bool reclaim = strstr(kind,"reclaim") != NULL, pause = strstr(kind,"pause") != NULL;
+        if (reclaim) assert(!nv_mesa_display_cpu(nv,0));
+        if (strstr(kind,"bus")) gpu.bus_fault = 1;
+        else { assert(strstr(kind,"hang")); gpu.hung = 1; }
+        if (reclaim || pause) assert(nv_mesa_display_cpu(nv,reclaim ? 1 : 0)==-EIO);
         assert(ops->unmap(&d, mapping) == -EIO && d.failed);
         long allocations = live_allocs;
         unsigned pages = gpu.pages_live;
@@ -1366,6 +1377,7 @@ int main(int argc, char **argv)
     scanout_dcb = argc == 2 && !strcmp(argv[1], "--scanout-dcb");
     pm_no_cap = argc==2 && !strcmp(argv[1],"--pm-no-cap");
     pm_test = pm_no_cap || (argc == 2 && !strcmp(argv[1], "--pm"));
+    if (display_test == 2) pm_test = 1;
     scanout_test = display_test || pm_test || scanout_oom || scanout_dcb || (argc == 2 && !strcmp(argv[1], "--scanout"));
     refuse_mem = argc == 2 && !strcmp(argv[1], "--refuse-mem");
     deferred_refuse = argc==2 && !strcmp(argv[1],"--deferred-refuse");

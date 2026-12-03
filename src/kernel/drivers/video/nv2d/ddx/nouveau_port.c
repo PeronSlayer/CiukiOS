@@ -108,6 +108,27 @@ int nouveau_ddx_fill(struct xddx *p, int x, int y, int w, int h, uint32_t pixel)
 { return xddx_fill(p, x, y, w, h, pixel); }
 int nouveau_ddx_copy(struct xddx *p, int sx, int sy, int dx, int dy, int w, int h)
 { return xddx_copy(p, sx, sy, dx, dy, w, h); }
+bool nouveau_ddx_cursor_capable(const struct xddx *p)
+{ return p && p->state == XDDX_ACTIVE && p->current && p->current->cursor && !p->fault && !p->engine_timeouts; }
+int nouveau_ddx_cursor_image(struct xddx *p, const uint8_t source[512], const uint8_t mask[512], uint32_t bg, uint32_t fg)
+{
+    if (!p || p->fault || p->engine_timeouts) return -5;
+    if (!source || !mask) return -22;
+    int e = xddx_cursor_use(p, 0, 0);
+    if (!e) e = xddx_cursor_colors(p, bg, fg);
+    if (!e) e = xddx_cursor_image(p, source, mask);
+    return p && p->fault ? -5 : e;
+}
+int nouveau_ddx_cursor_move(struct xddx *p, int x, int y)
+{
+    if (!p || p->fault || p->engine_timeouts) return -5;
+    int e=xddx_cursor_move(p,x,y);return p->fault ? -5 : e;
+}
+int nouveau_ddx_cursor_show(struct xddx *p, bool show)
+{
+    if (!p || p->fault || p->engine_timeouts) return -5;
+    int e=xddx_cursor_show(p,show);return p->fault ? -5 : e;
+}
 const char *nouveau_ddx_fault(const struct xddx *p) { return xddx_fault(p); }
 int nouveau_ddx_surface(struct xddx *p, struct nouveau_ddx_surface *out)
 {
@@ -133,7 +154,7 @@ int nouveau_ddx_start(const struct xddx_pci *pci, const struct xddx_services *se
 {
     if (!out || !surface) return -22;
     *out=NULL;
-    static const struct xddx_option options[]={{"GLXVBlank","false"},{"PageFlip","false"},{"HWCursor","false"}};
+    static const struct xddx_option options[]={{"GLXVBlank","false"},{"PageFlip","false"}};
     int e=nouveau_ddx_open(pci,services,options,sizeof(options)/sizeof(*options),out);
     if (!e) e=nouveau_ddx_enter(*out,layout,mode);
     if (!e) e=nouveau_ddx_surface(*out,surface);

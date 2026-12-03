@@ -6,6 +6,7 @@
 #include "port.h"
 #include "nouveau_drv.h"
 #include "nouveau_drm.h"
+#include "nouveau_fb.h"
 
 struct nv_mesa_display_file {
     struct list_head link, maps;
@@ -19,6 +20,7 @@ struct nv_mesa_display_map {
     struct nv_mesa_display_file *file;
     struct drm_gem_object *gem;
     struct ttm_bo_kmap_obj view;
+    void *address;
     bool pinned, mapped, broken;
 };
 
@@ -48,6 +50,7 @@ static int usable(struct nv_mesa_display_file *f)
     if (!f || !f->file || ciuki_nv_display_port(f->nv) != f->port) return -ENODEV;
     if (f->port->lost || f->port->pci_d3) return -EIO;
     if (f->port->pm_sleep || f->port->pm_transition) return -EBUSY;
+    if (f->port->display_paused) return -EBUSY;
     return 0;
 }
 int nv_mesa_display_open(struct nv_mesa *nv, int display, struct nv_mesa_display_file **out)
@@ -58,7 +61,7 @@ int nv_mesa_display_open(struct nv_mesa *nv, int display, struct nv_mesa_display
     struct ciuki_nv_port *p = ciuki_nv_display_port(nv);
     if (!p) return -ENODEV;
     if (p->lost || p->pci_d3) return -EIO;
-    if (p->pm_sleep || p->pm_transition || p->scanout || !p->cfg.display_only) return -EBUSY;
+    if (p->pm_sleep || p->pm_transition || p->display_paused || p->scanout || !p->cfg.display_only) return -EBUSY;
     if (display && p->display_files) return -EBUSY;
     struct nv_mesa_display_file *f;
     if (!display && !p->primary.master) return -EACCES;
@@ -90,6 +93,7 @@ int nv_mesa_display_open(struct nv_mesa *nv, int display, struct nv_mesa_display
     }
     list_add_tail(&f->link, &p->display_file_list);
     p->display_files++;
+    if (display) p->display_used = true;
     *out = f;
     ret = 0;
     goto done;
@@ -126,6 +130,7 @@ int nv_mesa_display_close(struct nv_mesa_display_file *f)
 {
     int ret = usable(f);
     if (ret) return ret;
+    if (f->display && f->port->drawable_borrowed) return -EBUSY;
     if (!list_empty(&f->maps)) return -EBUSY;
     struct ciuki_nv_port *p = f->port;
     ciuki_nv_enter(p);
@@ -192,6 +197,17 @@ int nv_mesa_display_ioctl(struct nv_mesa_display_file *f, uint32_t cmd, void *ar
     if (((cmd >> 8) & 0xff) != DRM_IOCTL_BASE || bytes != _IOC_SIZE(cmd) || (bytes && !arg)) return -EINVAL;
     struct ciuki_nv_port *p = f->port;
     struct drm_file *file = f->file;
+    /* A drawable holds the exact DDX front and master across many calls.
+     * The owner closes it before changing mode/VT; serialization of one
+     * ioctl alone cannot authorize replacing or withdrawing that front. */
+    if (p->drawable_borrowed && current_master(file)) switch (cmd) {
+    case DRM_IOCTL_MODE_SETCRTC:
+    case DRM_IOCTL_MODE_SETPLANE:
+    case DRM_IOCTL_MODE_RMFB:
+    case DRM_IOCTL_MODE_PAGE_FLIP:
+    case DRM_IOCTL_DROP_MASTER:
+        return -EBUSY;
+    }
     ciuki_nv_enter(p);
     p->display_copy = true;
     ret = -EINVAL;
@@ -299,6 +315,7 @@ int nv_mesa_display_map(struct nv_mesa_display_file *f, uint64_t offset, size_t 
         bool iomem;
         m->mapped = true;
         *address = ttm_kmap_obj_virtual(&m->view, &iomem);
+        m->address = *address;
         if (!*address) ret = -EIO;
     }
     if (ret) {
@@ -337,4 +354,98 @@ long nv_mesa_display_read(struct nv_mesa_display_file *f, void *buffer, size_t b
     long result = drm_read(f->file->filp, buffer, bytes, NULL);
     ciuki_nv_leave();
     return result;
+}
+
+/* The DDX has already committed the mode through the original KMS ioctl.
+ * Keep that graph authoritative; never create a second framebuffer/CRTC.
+ * Multiple lit heads must scan the same root BO at origin for this native
+ * single-frame publication contract. Other layouts need an explicit view. */
+int ciuki_nv_display_target(struct ciuki_nv_port *p, struct drm_file *file,
+                            uint32_t *handle, struct nv_mesa_scanout *out)
+{
+    if (!p || !out || !p->display_files || p->lost || p->pci_d3 || p->pm_sleep) return -ENODEV;
+    struct drm_crtc *crtc, *front = NULL;
+    list_for_each_entry(crtc, &p->dev->mode_config.crtc_list, head) if (crtc->enabled && crtc->fb) {
+        if (crtc->x || crtc->y || (front && crtc->fb != front->fb)) return -EOPNOTSUPP;
+        front = crtc;
+    }
+    if (!front) return -ENOENT;
+    struct nouveau_framebuffer *fb = nouveau_framebuffer(front->fb);
+    struct nouveau_bo *bo = fb->nvbo;
+    bool owned = false;
+    struct nv_mesa_display_file *f;
+    list_for_each_entry(f, &p->display_file_list, link) if (f->display && current_master(f->file)) {
+        for (int i = 0; i < f->file->object_idr.size; i++)
+            if (f->file->object_idr.slot[i] == bo->gem) owned = true;
+    }
+    u64 bytes = (u64)front->fb->pitches[0] * front->fb->height;
+    if (!owned || !bo->pin_refcnt || bo->bo.mem.mem_type != TTM_PL_VRAM ||
+        bo->bo.offset < p->cfg.heap_first || !bytes || bytes > bo->gem->size ||
+        bo->bo.offset + bo->gem->size > (u64)p->cfg.heap_first + p->cfg.heap_bytes) return -EACCES;
+    list_for_each_entry(crtc, &p->dev->mode_config.crtc_list, head) if (crtc->enabled && crtc->fb) {
+        int checked = ciuki_nv_scanout_check(p, crtc, bo->bo.offset);
+        if (checked) return checked;
+    }
+    struct nv_mesa_scanout result = {.width = front->fb->width, .height = front->fb->height,
+        .pitch = front->fb->pitches[0], .cpp = front->fb->bits_per_pixel / 8,
+        .bytes = bytes, .crtc_id = front->base.id, .hotplug_generation = p->dev->hotplug_generation};
+    result.offset[0] = bo->bo.offset;
+    struct drm_connector *connector;
+    list_for_each_entry(connector, &p->dev->mode_config.connector_list, head)
+        if (connector->encoder && connector->encoder->crtc == front) { result.connector_id = connector->base.id; break; }
+    if (!result.connector_id) return -ENOENT;
+    int ret = file && handle ? drm_gem_handle_create(file, bo->gem, handle) : 0;
+    if (!ret) *out = result;
+    return ret;
+}
+int nv_mesa_display_scanout(struct nv_mesa *nv, struct nv_mesa_scanout *out)
+{
+    struct ciuki_nv_port *p = ciuki_nv_display_port(nv);
+    if (!p || !out) return -EINVAL;
+    if (p->lost || p->pci_d3) return -EIO;
+    if (p->pm_sleep || p->pm_transition) return -EBUSY;
+    ciuki_nv_enter(p);
+    int ret = ciuki_nv_display_target(p, NULL, NULL, out);
+    ciuki_nv_leave();
+    return ret;
+}
+int nv_mesa_display_cpu(struct nv_mesa *nv, int acquire)
+{
+    struct ciuki_nv_port *p = ciuki_nv_display_port(nv);
+    if (!p || (acquire != 0 && acquire != 1)) return -EINVAL;
+    if (p->lost || p->pci_d3) return -EIO;
+    if (!p->display_files || p->pm_sleep || p->pm_transition || p->display_paused == !acquire) return -EBUSY;
+    if (p->drawable_borrowed) return -EBUSY;
+    struct nv_mesa_display_file *client;
+    list_for_each_entry(client, &p->display_file_list, link) if (!client->display) return -EBUSY;
+    ciuki_nv_enter(p);
+    int ret = ciuki_nv_scanout_drain(p);
+    if (!ret) {
+        /* Block entries before the first detach and until every remap is
+         * verified. No partial success can expose stale retained pointers. */
+        p->display_paused = true;
+        struct nv_mesa_display_file *f;
+        list_for_each_entry(f, &p->display_file_list, link) {
+            struct nv_mesa_display_map *m;
+            list_for_each_entry(m, &f->maps, link) {
+                if (!acquire) {
+                    if (m->mapped) { ttm_bo_kunmap(&m->view); m->mapped = false; }
+                } else {
+                    struct nouveau_bo *bo = nouveau_gem_object(m->gem);
+                    ret = ttm_bo_kmap(&bo->bo, 0, bo->bo.mem.num_pages, &m->view);
+                    if (!ret) {
+                        bool iomem;
+                        m->mapped = true;
+                        if (ttm_kmap_obj_virtual(&m->view, &iomem) != m->address) ret = -EIO;
+                    }
+                    if (ret) break;
+                }
+            }
+            if (ret) break;
+        }
+        if (!ret && acquire) p->display_paused = false;
+        if (ret) { ciuki_nv_fail(p, "display_cpu_reclaim"); ret = -EIO; }
+    }
+    ciuki_nv_leave();
+    return p->lost ? -EIO : ret;
 }

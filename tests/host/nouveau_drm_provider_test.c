@@ -12,7 +12,7 @@
 #include <string.h>
 #define GEM_INFO DRM_IOWR(DRM_COMMAND_BASE + DRM_NOUVEAU_GEM_INFO, struct drm_nouveau_gem_info)
 static unsigned live, pins, views, unpin_calls, unmap_calls;
-static int map_error, unmap_error, unpin_error;
+static int map_error, unmap_error, unpin_error, cursor_error;
 static char pixels[4096];
 static void *allocate(void *ctx, size_t n)
 { (void)ctx; void *p=calloc(1,n);if(p)live++;return p; }
@@ -28,6 +28,7 @@ long linuxdrm_read(struct linuxdrm_file *f,linuxdrm_u64 a,uint32_t n,const struc
 int linuxdrm_ioctl(struct linuxdrm_file *f,uint32_t cmd,void *arg,uint32_t n,linuxdrm_u64 a,const struct linuxdrm_user *u)
 {
     (void)f;(void)n;(void)a;(void)u;
+    if(cmd==DRM_IOCTL_MODE_CURSOR)return cursor_error;
     assert(cmd==GEM_INFO);
     struct drm_nouveau_gem_info *i=arg;i->map_handle=4096;i->size=sizeof(pixels);return 0;
 }
@@ -55,6 +56,18 @@ int main(void)
 {
     const struct xddx_services services={.alloc=allocate,.free=release};
     const struct xddx_drm_ops *ops=&nouveau_ddx_drm_ops;
+    const int cursor_errors[]={-4,-11,-12,-22,-5,-110};
+    for(unsigned i=0;i<sizeof(cursor_errors)/sizeof(*cursor_errors);i++) {
+        struct xddx owner={.sv=&services};xddx_current=&owner;
+        struct nouveau_ddx_drm d={.device=(struct nv61 *)&owner,.pci={.vendor=0x10de}};
+        void *file=NULL;assert(!ops->open(&d,"nouveau",NULL,&file));
+        cursor_error=cursor_errors[i];
+        struct drm_mode_cursor cursor={0};
+        assert(ops->ioctl(&d,file,DRM_IOCTL_MODE_CURSOR,&cursor,sizeof(cursor))==cursor_error);
+        assert(!!owner.fault==(cursor_error!=-4 && cursor_error!=-11));
+        assert(!ops->close(&d,file));xddx_free_all();assert(!live);
+    }
+    cursor_error=0;
     for(unsigned scenario=0;scenario<5;scenario++) {
         struct xddx owner={.sv=&services};xddx_current=&owner;
         struct nouveau_ddx_drm d={.device=(struct nv61 *)&owner,.pci={.vendor=0x10de}};

@@ -38,7 +38,7 @@
 #include "nv30_port_linux.h"
 #include "nv30_libdrm_client.h"
 #include "nv30_ddx_client.h"
-extern int nouveau_ddx_model_run(struct nv61 *, uint16_t, void (*)(void *), void *) __attribute__((weak));
+extern int nouveau_ddx_model_run(struct nv61 *, uint16_t, void (*)(void *), void *, uint32_t (*)(void *,uint32_t)) __attribute__((weak));
 #include "nv40_gpu_model.h"
 #include "nouveau_drm.h"    /* libdrm 2.4.110: the abi16 records (and drm.h) */
 
@@ -2450,6 +2450,7 @@ static void test_chip(const struct chip *c, enum rom_source source)
 }
 
 static void ddx_stall(void *arg) { ((struct nv40gm *)arg)->stalled=1; }
+static uint32_t ddx_register(void *arg,uint32_t offset) { return nv40gm_read(arg,offset); }
 static void ddx_chip(const struct chip *c)
 {
     if(failures)return;
@@ -2473,7 +2474,7 @@ static void ddx_chip(const struct chip *c)
         gr3d_init(gr,c->cls3d>=0x4097,gx,nv40gm_gr3d_dma);
         H.g.gr3d=gr;H.g.gr3d_chid=-1;H.g.ddx_auto3d=1;
         int fault=getenv("NV30_DDX_FAULT")!=NULL;
-        e=nouveau_ddx_model_run?nouveau_ddx_model_run(nv,c->pci_device,fault?ddx_stall:NULL,&H.g):-ENOSYS;
+        e=nouveau_ddx_model_run?nouveau_ddx_model_run(nv,c->pci_device,fault?ddx_stall:NULL,&H.g,ddx_register):-ENOSYS;
         CHECK(!e,"%s whole DDX (%d): %s",c->name,e,H.g.error);
         CHECK(!H.g.errors,"%s DDX model effects: %s",c->name,H.g.error);
         if(e) {

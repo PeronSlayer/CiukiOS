@@ -245,13 +245,13 @@
         "drivers/gpu/drm/drm_gem.c"
       ],
       "glue": "src/kernel/drivers/video/nv2d/mesa/display.c; src/kernel/drivers/video/nv2d/ddx_vieux.c",
-      "services": "Typed retained-device primary files, original legacy mode group and KMS/ioctl handlers, original authentication, master-scoped name export/import, checked persistent GEM/pin/TTM views, native descriptor aliases and events. Display files block native modes, PM and unload. Only this kernel transport enables trusted nested-pointer copies; process CONTROL_REF is unchanged.",
+      "services": "Typed retained-device primary files, original legacy mode group and KMS/ioctl handlers, original authentication, master-scoped name export/import, checked persistent GEM/pin/TTM views, native descriptor aliases and events. The native provider runs the complete DDX on this device and publishes its actual KMS front; GL borrows that exact pinned BO and admission requires the exact permanent channel identities. Persistent CPU views detach for publication/sleep with references and pins retained, and must return at identical addresses. A registry view delegates the published fbdev front into the retained heap VA until checked stop. Borrowers prevent CRTC/framebuffer/master withdrawal; retained PCI PM and DOS/console return share that owner. Only this kernel transport enables trusted nested-pointer copies; process CONTROL_REF is unchanged.",
       "source_patches": [
         "drm_auth.c.patch",
         "drm_crtc_display.c.patch",
         "nouveau_bridge.c.patch"
       ],
-      "limits": "Transport and complete-DDX host composition; production front publication/borrowed GL/DOS/retained-PM reconciliation remains incomplete. No whole-family admission.",
+      "limits": "Original DDX/DRM/Mesa GPU composition and separate production native display/fbdev/presenter fixtures; no physical output or whole-family admission. UMA, same-mode hang recovery and remaining DDX/platform services are still open.",
       "bridge_identity": "Keep pci_dev/config identity and GETPARAM real; verify the 00f/02e BAR0+0x1800 alias against the owner-provided engine_device before the original v3.3 DRM helpers use that resolved programming identity."
     }
   }

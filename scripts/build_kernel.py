@@ -262,6 +262,10 @@ NOUVEAU61_LINK = True
 # goldens re-pinned) is caught.
 NOUVEAU61_CREDITS = (
     ("Linux nouveau DRM (GeForce FX to 7)", "Linux v6.1.100", "MIT; GPL-2.0"),
+)
+# The complete DDX/private libdrm also serve the retained v3.3 provider.
+# Keep these records with NVIDIA.CKM even when the optional NV61 is absent.
+NOUVEAU_DDX_CREDITS = (
     ("X.Org nouveau DDX", "1.0.1", "MIT/X11"),
     ("libdrm_nouveau (GeForce FX to 7)", "2.4.110", "MIT"),
 )
@@ -270,6 +274,8 @@ NOUVEAU61_NOTICES = {
     "Nouveau61-COPYING.txt": "third_party/linux-nouveau-6.1.100/COPYING",
     "Nouveau61-GPL-2.txt": "third_party/linux-nouveau-6.1.100/LICENSES/preferred/GPL-2.0",
     "Nouveau61-MIT.txt": "third_party/linux-nouveau-6.1.100/LICENSES/preferred/MIT",
+}
+NOUVEAU_DDX_NOTICES = {
     "Nouveau-DDX-NOTICE.txt": "third_party/xf86-video-nouveau-1.0.1/NOTICE.txt",
     "Nouveau-DDX-COPYING.txt": "third_party/xf86-video-nouveau-1.0.1/COPYING",
     "Nouveau-DDX-UPSTREAM.json": "third_party/xf86-video-nouveau-1.0.1/UPSTREAM.json",
@@ -303,7 +309,8 @@ NOUVEAU61_OWNER_KERNEL_IMPORTS = {
     "task_current", "vmm_release_mmio", "kmalloc", "kfree", "pmm_alloc_normal_run", "pmm_free", "pmm_free_owned",
     "ledger_move", "fbdev_accel_scanout",
     "nouveau_ddx_start", "nouveau_ddx_destroy", "nouveau_ddx_sync",
-    "nouveau_ddx_fill", "nouveau_ddx_copy", "nouveau_ddx_drm_ops"}
+    "nouveau_ddx_fill", "nouveau_ddx_copy", "nouveau_ddx_drm_ops",
+    "nouveau_ddx_cursor_capable", "nouveau_ddx_cursor_image", "nouveau_ddx_cursor_move", "nouveau_ddx_cursor_show"}
 # Upstream data the module keeps in .data/.bss at or above the boot-statics
 # limit (tests/host/test_kernel_boot_statics.py): none so far.
 NOUVEAU61_LARGE_STATICS = set()
@@ -752,7 +759,7 @@ MODULES = [
      "sources": ["drivers/video/nv2d/adapter.c", "drivers/video/nv2d/engine.c", "drivers/video/nv2d/hardware.c", "drivers/video/nv2d/dma_hw.c", "drivers/video/nv2d/rom.c", "drivers/video/nv2d/mesa_owner.c", "drivers/video/nv2d/mesa_platform.c", "drivers/video/nv2d/ddx_vieux.c",
                  *([] if NOUVEAU61_LINK else ["drivers/video/nv2d/nv61_absent.c"]), "drivers/video/nv2d/module.c"],
      "prebuilt": ["nouveau_drm", "nouveau61"],
-     "recipes": ["drivers/video/nv2d/ddx/build.py"] if NOUVEAU61_LINK else []},
+     "recipes": ["drivers/video/nv2d/ddx/build.py"]},
     {"name": "SIS.CKM", "class": "display",
      "sources": ["drivers/video/sis/engine.c", "drivers/video/sis/cursor.c", "drivers/video/sis/ddx.c", "drivers/video/sis/register.c", "drivers/video/sis/mesa_drm.c", "drivers/video/sis/mesa_owner.c", "drivers/video/sis/sis3d.c", "drivers/video/sis/sis3d_owner.c", "drivers/video/sis/sis315_3d_verify.c", "drivers/video/sis/sis315_3d_exec.c", "drivers/video/sis/sis315_3d_owner.c", "drivers/video/sis/sis315_3d_gl.c", "drivers/video/sis/module.c"],
      "recipes": ["drivers/video/sis/build.py"]},
@@ -845,7 +852,7 @@ def xddx_server_objects(obj_dir: Path, run_cmd=None) -> list[Path]:
     return objects
 
 
-def ddx_port_objects(recipe_path: str, obj_dir: Path, run_cmd=None) -> tuple[list[Path], str, bool]:
+def ddx_port_objects(recipe_path: str, obj_dir: Path, run_cmd=None, nv61_link: bool | None = None) -> tuple[list[Path], str, bool]:
     """A DDX recipe's own objects (kernel CFLAGS, the recipe's flags at the
     kernel frame limit and its includes, plus one section per function and
     object): (objects, exports wildcard, native profile). A native port's
@@ -856,6 +863,10 @@ def ddx_port_objects(recipe_path: str, obj_dir: Path, run_cmd=None) -> tuple[lis
     family = xddx_family(recipe_path)
     obj_dir.mkdir(parents=True, exist_ok=True)
     files = recipe["sources"]()
+    # The complete DDX serves both DRM generations. Only this native
+    # transport depends on the optional NV61 object; v3.3 uses ddx_vieux.c.
+    if recipe_path == "drivers/video/nv2d/ddx/build.py" and not (NOUVEAU61_LINK if nv61_link is None else nv61_link):
+        files = [c for c in files if c != SRC / "drivers/video/nv2d/ddx/drm_linux.c"]
     native = xddx["uses_server"](files)
     port_objs = []
     for c in (xddx["driver_sources"](files) if native else files):
@@ -866,7 +877,8 @@ def ddx_port_objects(recipe_path: str, obj_dir: Path, run_cmd=None) -> tuple[lis
     return port_objs, recipe["EXPORTS"], native
 
 
-def module_port_object(recipe_path: str, obj_dir: Path, run_cmd=None, server_dir: Path | None = None) -> Path:
+def module_port_object(recipe_path: str, obj_dir: Path, run_cmd=None, server_dir: Path | None = None,
+                       nv61_link: bool | None = None) -> Path:
     """A module's DDX port: its own objects (ddx_port_objects), keeping only
     <family>_port_*, into obj_dir/<family>_ddxport.o. fx-kmod K2: a native
     port no longer links a private copy of the shared X server; it imports the
@@ -876,7 +888,7 @@ def module_port_object(recipe_path: str, obj_dir: Path, run_cmd=None, server_dir
     its own server view in its translation unit and is linked alone."""
     run_cmd = run_cmd or run
     xddx = runpy.run_path(str(XDDX_BUILD))
-    objects, exports, native = ddx_port_objects(recipe_path, obj_dir, run_cmd)
+    objects, exports, native = ddx_port_objects(recipe_path, obj_dir, run_cmd, nv61_link)
     recipe = runpy.run_path(str(SRC / recipe_path))
     imported = xddx["server_globals"](xddx_server_objects(server_dir or obj_dir, run_cmd)) if native else None
     # fx-r300 continuation 18: a recipe's MODULE_IMPORTS are names another
@@ -1086,7 +1098,8 @@ def build_modules(out: Path, obj: Path, ident: dict, kernel_objects=None, work: 
             (descriptors if Path(rel).name == "module.c" else objects).append(rel)
         objects = [compile_unit(SRC / rel, mobj) for rel in objects]
         for recipe_path in spec.get("recipes", ()):      # fx-xddxinteg round 4: the family's DDX port
-            objects.append(module_port_object(recipe_path, mobj, server_dir=obj))
+            objects.append(module_port_object(recipe_path, mobj, server_dir=obj,
+                nv61_link="nouveau61" in (prebuilt or {})))
         for key in spec.get("prebuilt", ()):            # fx-kmod K2: combined DRI1/Linux objects, staged modules
             if prebuilt is None or key not in (prebuilt or {}):
                 if key in ("nouveau61", "i915"):         # behind NOUVEAU61_LINK / I915_LINK

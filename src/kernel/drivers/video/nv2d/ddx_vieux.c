@@ -37,7 +37,9 @@ static int ioctl_file(void *ctx, void *file, uint32_t cmd, void *arg, uint32_t b
     int ret = nv_mesa_display_ioctl(d->file, cmd, arg, bytes);
     /* Upstream libdrm's void flush can discard errors. Preserve them at
      * the owner's synchronous drawing boundary, as the NV61 transport. */
-    if (ret == -5 || ret == -110 || ((cmd & 0xff) == 0x81 && ret && ret != -4 && ret != -11)) d->failed = true;
+    /* v3.3 drm.h: MODE_CURSOR nr 0xa3. Its DDX callbacks are void too. */
+    unsigned nr = cmd & 0xff;
+    if (ret == -5 || ret == -110 || ((nr == 0x81 || nr == 0xa3) && ret && ret != -4 && ret != -11)) d->failed = true;
     return ret;
 }
 static int map_file(void *ctx, void *file, uint64_t offset, size_t bytes, void **address, void **lease)

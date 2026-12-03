@@ -95,6 +95,12 @@ def check_link_records(link):
     rows_inc = re.findall(r'^CREDIT\(0, "([^"]*)", "([^"]*)", "([^"]*)"\)$', inc, re.M)
     notices = image.desktop_license_payloads(link)
     problems = []
+    for row in bk.NOUVEAU_DDX_CREDITS:
+        if tuple(row) not in rows_inc or not any((n,v,l,st)==(*row,'image') for n,v,l,st in rows_md):
+            problems.append(f'common NVIDIA DDX About row {row[0]!r} missing')
+    for name,source in bk.NOUVEAU_DDX_NOTICES.items():
+        if notices.get(f'/system/licenses/{name}') != ROOT/source:
+            problems.append(f'common NVIDIA DDX notice {name} missing')
     for row in bk.NOUVEAU61_CREDITS:
         in_md = any((n, v, l, st) == (*row, 'image') for n, v, l, st in rows_md)
         in_inc = tuple(row) in rows_inc

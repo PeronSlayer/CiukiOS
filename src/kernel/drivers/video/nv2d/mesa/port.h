@@ -71,6 +71,9 @@ struct ciuki_nv_port {
     /* Only the trusted kernel display transport may copy native nested
      * pointers. Process CONTROL/CONTROL_REF never enable this scope. */
     bool display_copy;
+    bool display_paused; /* pinned display leases, no CPU views or DDX entry */
+    bool drawable_borrowed;
+    bool display_used; /* saved pre-load graph needs checked restore after DDX closes */
     unsigned display_files, display_maps;
     struct list_head display_file_list;
 };
@@ -78,6 +81,8 @@ struct ciuki_nv_port *ciuki_nv_display_port(struct nv_mesa *);
 struct drm_file *ciuki_nv_file_open(struct drm_device *, int);
 void ciuki_nv_file_close(struct drm_device *, struct drm_file *);
 int ciuki_nv_display_ioctl(struct nv_mesa *, struct drm_file *, uint32_t, void *, uint32_t);
+int ciuki_nv_scanout_check(struct ciuki_nv_port *, struct drm_crtc *, uint32_t);
+int ciuki_nv_display_target(struct ciuki_nv_port *, struct drm_file *, uint32_t *, struct nv_mesa_scanout *);
 
 void ciuki_nv_agp_init(struct ciuki_nv_port *, struct drm_device *);
 void ciuki_nv_agp_fini(struct drm_device *);

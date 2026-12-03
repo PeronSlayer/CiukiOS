@@ -3195,3 +3195,17 @@ reservation, provide the missing v3.3 accelerated DDX transport, or turn
 boot-long hang quarantine into recovery without a mode change. These
 remain implementation obligations of fx-nvops; the existing functional
 NV30/NV40 DDX integration and containment policy continue to apply.
+
+## 26. fx-nvops original KMS cursor integration
+
+The complete 1.0.1 DDX now uses its default hardware cursor configuration.
+Its original `drmmode_display.c:380-439,1242-1251` calls the common native
+X server CRTC cursor multiplexer and original DRM cursor requests. The
+v6.1.100 `dispnv04/crtc.c:928-1040,1250-1251` backend remains unchanged.
+`nouveau61_platform.c` exposes those wrappers through native cursor
+operations; `nv2d/ddx_cursor.h` converts only native bitmap order/colours.
+The shared registration service supports nouveau's ScreenInit ordering
+before vtSema while retaining runtime VT checks. The module import
+allowlist names the exact wrappers. Complete DDX GPU models and separate
+production presenter fixtures exercise the path. This adds no host-memory
+ownership or same-mode hang-recovery claim; those obligations remain.

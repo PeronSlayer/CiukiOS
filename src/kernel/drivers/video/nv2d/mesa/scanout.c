@@ -124,7 +124,7 @@ int ciuki_nv_scanout_target(struct ciuki_nv_port *p, struct drm_file *file,
     return ret;
 }
 
-static int verify_start(struct ciuki_nv_port *p, struct drm_crtc *crtc, u32 offset)
+int ciuki_nv_scanout_check(struct ciuki_nv_port *p, struct drm_crtc *crtc, u32 offset)
 {
     unsigned head = nouveau_crtc(crtc)->index;
     struct drm_nouveau_private *priv = p->dev->dev_private;
@@ -151,7 +151,7 @@ static int commit(struct ciuki_nv_port *p, struct ciuki_nv_scanout *s, bool chec
         ciuki_nv_fail(p, "scanout_graph");
         return -EIO;
     }
-    if (!ret && check_start) ret = verify_start(p, s->crtc, s->fb[s->front]->nvbo->bo.offset);
+    if (!ret && check_start) ret = ciuki_nv_scanout_check(p, s->crtc, s->fb[s->front]->nvbo->bo.offset);
     return ret;
 }
 
@@ -162,7 +162,7 @@ static int restore_managed(struct ciuki_nv_port *p, struct ciuki_nv_scanout *s)
      * driver mode_set. Its same-mode fast path need not touch hardware;
      * explicitly force the saved timing again and check the bool result. */
     if (!ret && !drm_crtc_helper_set_mode(s->crtc, &s->mode, 0, 0, &s->fb[s->front]->base)) ret = -EIO;
-    if (!ret) ret = verify_start(p, s->crtc, s->fb[s->front]->nvbo->bo.offset);
+    if (!ret) ret = ciuki_nv_scanout_check(p, s->crtc, s->fb[s->front]->nvbo->bo.offset);
     return p->lost ? -EIO : ret;
 }
 
@@ -183,7 +183,7 @@ static int original_display(struct ciuki_nv_port *p, struct drm_crtc *crtc)
             u32 expected = saved->fb_start;
             if (priv->card_type == NV_04)
                 expected = (expected & ~(1u << 24)) | ((u32)(saved->CRTC[NV_CIO_CRE_HEB__INDEX] & 0x40) << 18);
-            ret = verify_start(p, c, expected);
+            ret = ciuki_nv_scanout_check(p, c, expected);
             if (ret) break;
         }
     }
@@ -296,7 +296,7 @@ int ciuki_nv_scanout_flip(struct ciuki_nv_port *p, unsigned buffer, struct nv_me
         if (!p->lost) {
             int idle = ciuki_nv_scanout_drain(p);
             if (idle) { ciuki_nv_fail(p, "scanout_flip_drain"); return -EIO; }
-            int check = verify_start(p, s->crtc, s->fb[submitted ? buffer : s->front]->nvbo->bo.offset);
+            int check = ciuki_nv_scanout_check(p, s->crtc, s->fb[submitted ? buffer : s->front]->nvbo->bo.offset);
             if (check) return check;
         }
         if (!ret) s->front = buffer;
@@ -309,7 +309,21 @@ int ciuki_nv_scanout_restore(struct ciuki_nv_port *p)
 {
     if (p->lost) return -EIO;
     struct ciuki_nv_scanout *s = p->scanout;
-    if (!s) return 0;
+    if (!s) {
+        if (!p->display_used) return 0;
+        if (p->display_files || p->display_maps || p->drawable_borrowed) return -EBUSY;
+        int ret = ciuki_nv_scanout_drain(p);
+        struct drm_crtc *crtc;
+        mutex_lock(&p->dev->mode_config.mutex);
+        list_for_each_entry(crtc, &p->dev->mode_config.crtc_list, head) {
+            if (!ret) ret = original_display(p, crtc);
+            break; /* original display.init restores and verifies every head */
+        }
+        mutex_unlock(&p->dev->mode_config.mutex);
+        if (ret) { ciuki_nv_fail(p, "display_restore"); return -EIO; }
+        p->display_used = false;
+        return 0;
+    }
     if (s->external) return -EBUSY;
     int ret = ciuki_nv_scanout_drain(p);
     mutex_lock(&p->dev->mode_config.mutex);
@@ -355,7 +369,7 @@ int ciuki_nv_scanout_pm_finish(struct ciuki_nv_port *p, struct nv_mesa_scanout *
     if (s->crtc->fb != &s->fb[s->front]->base || !s->crtc->enabled) return -EIO;
     for (unsigned i = 0; i < 2; i++)
         if (!s->fb[i]->nvbo->kmap.virtual || !s->fb[i]->nvbo->pin_refcnt) return -EIO;
-    int ret = verify_start(p, s->crtc, s->fb[s->front]->nvbo->bo.offset);
+    int ret = ciuki_nv_scanout_check(p, s->crtc, s->fb[s->front]->nvbo->bo.offset);
     if (!ret) describe(p, s, out);
     return ret;
 }

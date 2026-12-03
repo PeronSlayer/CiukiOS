@@ -28,6 +28,7 @@
 #include <ciuki/kernel.h>
 #include <ciuki/cpu.h>
 #include <ciuki/mm.h>
+#include <ciuki/kpages.h>
 #include <ciuki/ledger.h>
 #include <ciuki/desktop.h>
 #include <ciuki/fbdev.h>
@@ -40,6 +41,9 @@
 #include "mesa_owner.h"
 #include "mesa_native.h"
 #include "mesa_pci.h"
+#include "ddx_vieux.h"
+#include "ddx/nouveau_port.h"
+#include "ddx_cursor.h"
 #include "rom.h"
 #include "../linuxdrm/agp_kernel.h"
 #include "../linuxdrm/irq_kernel.h"
@@ -98,10 +102,17 @@ static struct {
     struct fb_device desktop;
     struct nv_mesa *nv;
     struct nv_mesa_scanout scanout;
+    struct xddx *ddx;
+    struct nv2d_vieux_drm drm;
+    struct xddx_pci pci;
+    struct xddx_services services;
+    struct nouveau_ddx_surface front;
+    bool ddx_paused;
     uint32_t output, generation;
     bool prepared, touched, restored, published, idle, bios_restore_required, suspended;
 } native;
 static int native_poll(void);
+static int native_sync(void *);
 
 
 /* The durable record covers initialization, provisional Mesa rendering and
@@ -744,7 +755,8 @@ static int native_borrow(void *ctx, struct nv_mesa_config *c, struct nv_mesa **o
 {
     (void)ctx;
     if (!platform.native || !native.published || !native.nv || platform.failed || !valid()) return -ENODEV;
-    int e = nv_mesa_drawable_acquire(native.nv, c);
+    int e = native_sync(NULL);
+    if (!e) e = nv_mesa_drawable_acquire(native.nv, c);
     if (!e) *out = native.nv;
     return e;
 }
@@ -991,20 +1003,86 @@ static int native_prepare(const struct fb_device *f, uint16_t id)
     native.prepared=true;
     return 0;
 }
+/* The complete KMS DDX uses DRM only. Direct register/VGA mappings are
+ * outside its native service contract and become contained driver faults. */
+static int native_ddx_map(void *ctx, enum xddx_map_kind k, uint64_t phys, uint32_t bytes, void **out)
+{ (void)ctx; (void)k; (void)phys; (void)bytes; *out=NULL; return -EOPNOTSUPP; }
+static void native_ddx_unmap(void *ctx, enum xddx_map_kind k, void *map, uint32_t bytes)
+{ (void)ctx; (void)k; (void)map; (void)bytes; }
+static uint32_t native_ddx_read(void *ctx, uint32_t at, unsigned width)
+{ (void)ctx; (void)at; (void)width; platform.lost=true; return UINT32_MAX; }
+static void native_ddx_write(void *ctx, uint32_t at, unsigned width, uint32_t value)
+{ (void)ctx; (void)at; (void)width; (void)value; platform.lost=true; }
+static uint8_t native_ddx_in(void *ctx, uint16_t at)
+{ (void)ctx; (void)at; platform.lost=true; return UINT8_MAX; }
+static void native_ddx_out(void *ctx, uint16_t at, uint8_t value)
+{ (void)ctx; (void)at; (void)value; platform.lost=true; }
+static void native_ddx_delay(void *ctx, unsigned us) { delay_us(ctx,us); }
+static void *native_ddx_alloc(void *ctx, size_t bytes)
+{ (void)ctx; return bytes<=KHEAP_MAX_REQUEST ? kmalloc(bytes) : kpages_alloc(bytes); }
+static void native_ddx_free(void *ctx, void *ptr, size_t bytes)
+{ (void)ctx; if (bytes<=KHEAP_MAX_REQUEST) kfree(ptr); else kpages_free(ptr,bytes); }
+static int native_ddx_quiesce(void *ctx) { (void)ctx; return nv_mesa_idle(native.nv); }
+static uint64_t native_ddx_now(void *ctx)
+{ (void)ctx; return platform.view.engine->io.now(platform.view.engine->io.ctx); }
+static int native_ddx_result(int e)
+{
+    if (platform.lost || native.drm.failed || (native.ddx && nouveau_ddx_fault(native.ddx)) ||
+        e==-EIO || e==-ETIMEDOUT) {
+        (void)bus_master(NULL,0); platform.lost=true; native.idle=false; return -EIO;
+    }
+    return e;
+}
+static int native_ddx_cpu(void)
+{
+    if (!native.ddx_paused) return 0;
+    int e=native.published ? nv2d_mesa_native_cpu_begin(fbdev_get()) : 0;
+    if (!e) e=nv_mesa_display_cpu(native.nv,1);
+    if (!e) native.ddx_paused=false;
+    return native_ddx_result(e);
+}
+static int native_ddx_pause(void)
+{
+    int e=0;
+    if (!native.ddx_paused) {
+        e=nouveau_ddx_sync(native.ddx);
+        if (!e) e=nv_mesa_display_cpu(native.nv,0);
+        if (!e) native.ddx_paused=true;
+    }
+    if (!e) e=nv2d_mesa_native_cpu_end();
+    return native_ddx_result(e);
+}
 static int native_set(uint16_t id)
 {
     const struct dos_video_mode *m=dos_video_mode(id);
     if (!platform.native || !native.nv || platform.lost || native.published) return -ENODEV;
     if (!native_format(m)) return -EOPNOTSUPP;
-    struct nv_mesa_scanout next;
-    int e=nv_mesa_kms_set(native.nv,native.output,m->width,m->height,m->bpp/8u,&next);
-    if (!e) {
-        uint32_t pitch=(m->width*(m->bpp/8u)+63u)&~63u;
-        if (next.pitch!=pitch || next.width!=m->width || next.height!=m->height || next.cpp!=m->bpp/8u) e=-EIO;
-        else { native.scanout=next; native.requested=*m; native.requested.pitch=next.pitch;native.generation=next.hotplug_generation; }
+    int e=native_ddx_cpu();
+    if (!e && native.ddx) {
+        e=nouveau_ddx_destroy(native.ddx);
+        if (!e) native.ddx=NULL;
     }
-    if (e==-EIO) { (void)bus_master(NULL,0); platform.lost=true; }
-    return e;
+    struct xddx_layout l={.bpp=m->bpp,.depth=m->bpp==32 ? 24 : 16,.pitch_pixels=m->width};
+    struct xddx_mode mode={.width=m->width,.height=m->height,.refresh=60};
+    if (!e) e=nouveau_ddx_start(&native.pci,&native.services,&l,&mode,&native.ddx,&native.front);
+    struct nv_mesa_scanout next;
+    if (!e) e=nv_mesa_display_scanout(native.nv,&next);
+    if (!e && (next.width!=m->width || next.height!=m->height || next.cpp!=m->bpp/8u ||
+        next.pitch!=native.front.pitch || next.offset[0]!=native.front.offset ||
+        native.front.bytes>UINT32_MAX)) e=-EIO;
+    if (!e) {
+        next.pixels[0]=native.front.pixels;
+        native.scanout=next; native.requested=*m; native.requested.pitch=next.pitch;
+        native.generation=next.hotplug_generation;
+        struct nv_mesa_stats stats; nv_mesa_get_stats(native.nv,&stats);
+        for (uint32_t index=0;index<stats.kms_connectors;index++) {
+            struct linuxdrm_kms_output output;
+            if (!nv_mesa_kms_output(native.nv,index,&output,NULL,0) && output.connector_id==next.connector_id) {
+                native.output=index; break;
+            }
+        }
+    }
+    return native_ddx_result(e);
 }
 /* Publish original monitor/platform facts through the native driver's
  * ordinary diagnostics. Read once at bind, outside the frame hot path;
@@ -1068,15 +1146,17 @@ static int native_begin_serialized(void *arg)
         struct nv_mesa_stats stats;
         nv_mesa_get_stats(native.nv,&stats);
         native.bios_restore_required=stats.bios_restore_required!=0;
-        e=-ENOENT;
-        /* Original output probing, timing validation and encoder routing
-         * decide the output. Never synthesize a DMT timing from a VBE ID. */
-        for (uint32_t output=0; output<stats.kms_connectors; output++) {
-            native.output=output;
-            e=native_set(id);
-            if (!e || e==-EIO) break;
-        }
-        if (e==-EOPNOTSUPP) e=-ENOENT; /* post-load refusal needs normal rollback */
+        const struct pci_func *p=display_driver_owner();
+        native.drm=(struct nv2d_vieux_drm){.device=native.nv};
+        (void)ksnprintf(native.drm.busid,sizeof(native.drm.busid),"pci:0000:%02x:%02x.%u",p->bus,p->dev,p->fn);
+        native.pci=(struct xddx_pci){.vendor=p->vendor,.device=p->device,.revision=p->revision,
+            .bus=p->bus,.dev=p->dev,.func=p->fn,.primary=true,.bar0=platform.view.bar0};
+        for (unsigned i=0;i<6;i++) { native.pci.bar[i]=p->bar[i]&~15u;native.pci.bar_bytes[i]=pci_bar_bytes(p,i); }
+        native.services=(struct xddx_services){.map=native_ddx_map,.unmap=native_ddx_unmap,
+            .reg_read=native_ddx_read,.reg_write=native_ddx_write,.port_in=native_ddx_in,.port_out=native_ddx_out,
+            .delay_us=native_ddx_delay,.now_us=native_ddx_now,.alloc=native_ddx_alloc,.free=native_ddx_free,
+            .gpu_quiesce=native_ddx_quiesce,.drm=&nv2d_vieux_drm_ops,.drm_ctx=&native.drm};
+        e=native_set(id); /* original DDX probes and routes its own KMS outputs */
     }
     if (!e) native_attribute_diagnostics();
     if (e==-EIO) { (void)bus_master(NULL,0); platform.lost=true; }
@@ -1135,15 +1215,16 @@ static int native_publish(struct fb_device *out)
 {
     if (!out || !platform.native || !native.nv || native.published || platform.lost) return -EINVAL;
     int e=native_poll();
+    if (!e) e=native_ddx_cpu();
+    if (!e) e=nouveau_ddx_sync(native.ddx);
     struct nv_mesa_scanout frame;
-    if (!e) e=nv_mesa_kms_cpu(native.nv,0,&frame);
-    if (e) return e;
-    /* All pointers returned before publication are now retired. Keep BOs
-     * pinned; only the physical front's registry slice changes owner. */
+    if (!e) e=nv_mesa_display_scanout(native.nv,&frame);
+    if (!e) e=native_ddx_pause();
+    if (e) return native_ddx_result(e);
     native.scanout=frame;
     native.published=true;
-    native.idle=true; /* kms_cpu just proved every channel idle */
-    uint32_t bytes=(frame.bytes+PAGE_SIZE-1)&~(PAGE_SIZE-1);
+    native.idle=false; /* re-enabled only after the new fbdev view is delegated */
+    uint32_t bytes=((uint32_t)native.front.bytes+PAGE_SIZE-1)&~(PAGE_SIZE-1);
     e=nv2d_mesa_native_publish(frame.offset[frame.front],bytes);
     if (e) { (void)bus_master(NULL,0);platform.lost=true;return -EIO; }
     *out=(struct fb_device){.width=frame.width,.height=frame.height,.pitch=frame.pitch,.size=bytes,
@@ -1162,14 +1243,18 @@ static int native_end_serialized(void *arg)
         __atomic_exchange_n(&platform.binding,true,__ATOMIC_ACQ_REL)) return -EBUSY;
     int e=0;
     if (native.published) {
-        e=nv2d_mesa_native_reclaim();
-        if (!e) e=nv_mesa_kms_cpu(native.nv,1,&native.scanout);
+        e=native_ddx_pause();
+        if (!e) e=nv2d_mesa_native_reclaim();
         if (!e) native.published=false;
+        if (!e) e=native_ddx_cpu();
     }
     if (!e && native.nv) {
-        e=nv_mesa_kms_restore(native.nv);
-        if (!e) { native.restored=true; e=nv_mesa_destroy(native.nv); }
-        if (!e) native.nv=NULL;
+        if (native.ddx) {
+            e=nouveau_ddx_destroy(native.ddx);
+            if (!e) native.ddx=NULL;
+        }
+        if (!e) e=nv_mesa_destroy(native.nv); /* original display destroy restores saved graph */
+        if (!e) { native.nv=NULL; native.restored=true; }
     }
     if (!e) {
         /* Clean unload before returning pages/heap; no 2D take-back inside
@@ -1201,10 +1286,11 @@ static int native_suspend_serialized(void *arg)
         __atomic_exchange_n(&platform.binding, true, __ATOMIC_ACQ_REL)) return -EBUSY;
     int e = 0;
     if (native.published) {
-        e = nv2d_mesa_native_reclaim();
-        if (!e) e = nv_mesa_kms_cpu(native.nv, 1, &native.scanout);
+        e = native_ddx_pause();
+        if (!e) e = nv2d_mesa_native_reclaim();
         if (!e) native.published = false;
     }
+    if (!e) e = native_ddx_pause();
     if (!e) e = nv_mesa_suspend(native.nv);
     if (!e) native.suspended = true;
     if (e == -EIO) { (void)bus_master(NULL, 0); platform.lost = true; }
@@ -1223,14 +1309,15 @@ static int native_resume_serialized(void *arg)
      * can follow it. Both aborts republish the same retained BO with a fresh
      * framebuffer claim, never restore old grants. */
     if (native.published) {
-        e = nv2d_mesa_native_reclaim();
-        if (!e) e = nv_mesa_kms_cpu(native.nv, 1, &native.scanout);
+        e = native_ddx_pause();
+        if (!e) e = nv2d_mesa_native_reclaim();
         if (!e) native.published = false;
     }
     if (!e && native.suspended) {
         e = nv_mesa_resume(native.nv, &native.scanout);
         if (!e) native.suspended = false;
     }
+    if (!e) e = native_ddx_cpu();
     if (!e) e = native_publish(out);
     if (e == -EIO) { (void)bus_master(NULL, 0); platform.lost = true; }
     __atomic_store_n(&platform.binding, false, __ATOMIC_RELEASE);
@@ -1246,13 +1333,15 @@ const struct display_mode_provider nv2d_native_modes={.supported=native_supporte
  * interval without GL. fbdev retains these synchronous presenter hooks;
  * ordinary CPU drawing uses the published front only after sync. */
 static bool native_cpu_ready(void *ctx)
-{ (void)ctx; return platform.native && native.idle && !native.suspended && !platform.lost; }
-static unsigned native_caps(void *ctx) { (void)ctx; return 0; }
+{ (void)ctx; return platform.native && native.idle && !native.ddx_paused && !native.suspended && !platform.lost; }
+static unsigned native_caps(void *ctx)
+{ (void)ctx; return native_cpu_ready(NULL) ? 1u | (nouveau_ddx_cursor_capable(native.ddx) ? 2u : 0) : 0; }
 static int native_sync(void *ctx)
 {
     (void)ctx;
     int e = native_poll();
-    if (!e) e = nv_mesa_idle(native.nv);
+    if (!e) e = native_ddx_cpu();
+    if (!e) e = native_ddx_result(nouveau_ddx_sync(native.ddx));
     native.idle = !e;
     if (e == -EIO) { (void)bus_master(NULL,0); platform.lost=true; }
     return e;
@@ -1262,10 +1351,54 @@ static int native_stop(void *ctx)
     (void)ctx;
     /* Called with the presenter held, as the ordinary 2D owner's stop. */
     int e = nv2d_mesa_owner_stop();
-    if (!e) e = native_sync(NULL);
+    if (!e) e = native_ddx_pause();
+    native.idle=false;
     return e;
 }
+static int native_fill(void *ctx, const struct fb_rect *r, uint32_t pixel)
+{
+    (void)ctx;
+    if (!r || !native_cpu_ready(NULL) || native.ddx_paused) return -EIO;
+    native.idle=false;
+    int e=native_ddx_result(nouveau_ddx_fill(native.ddx,r->x,r->y,r->width,r->height,pixel));
+    native.idle=!e || e==-EINVAL || e==-EOPNOTSUPP;
+    return e;
+}
+static int native_copy(void *ctx, const struct fb_rect *r, int32_t x, int32_t y)
+{
+    (void)ctx;
+    if (!r || !native_cpu_ready(NULL) || native.ddx_paused) return -EIO;
+    native.idle=false;
+    int e=native_ddx_result(nouveau_ddx_copy(native.ddx,r->x,r->y,x,y,r->width,r->height));
+    native.idle=!e || e==-EINVAL || e==-EOPNOTSUPP;
+    return e;
+}
+static int native_cursor_set(void *ctx, const struct accel_cursor *c)
+{
+    (void)ctx;
+    if (!native_cpu_ready(NULL)) return -EIO;
+    native.idle=false;
+    int e=native_ddx_result(nv2d_ddx_cursor_set(native.ddx,c,fbdev_get()));
+    native.idle=!e || e==-EINVAL || e==-EOPNOTSUPP;
+    return e;
+}
+static int native_cursor_move(void *ctx, int32_t x, int32_t y)
+{
+    (void)ctx;
+    if (!native_cpu_ready(NULL)) return -EIO;
+    return native_ddx_result(nouveau_ddx_cursor_move(native.ddx,x,y));
+}
+static int native_cursor_show(void *ctx, bool show)
+{
+    (void)ctx;
+    if (!native_cpu_ready(NULL)) return -EIO;
+    return native_ddx_result(nouveau_ddx_cursor_show(native.ddx,show));
+}
+static int native_cursor_off(void *ctx) { return native_cursor_show(ctx,false); }
 static const struct accel_ops native_ops = {.sync=native_sync,.stop=native_stop,
+    .fill_rect=native_fill,.copy_rect=native_copy,
+    .cursor_set=native_cursor_set,.cursor_move=native_cursor_move,.cursor_show=native_cursor_show,
+    .cursor_off=native_cursor_off,
     .capabilities=native_caps,.cpu_ready=native_cpu_ready};
 bool nv2d_mesa_native_matches(const struct fb_device *f)
 {
@@ -1291,5 +1424,6 @@ const struct accel_ops *nv2d_mesa_native_accel(const struct fb_device *f)
 {
     if (!nv2d_mesa_native_matches(f)) return NULL;
     platform.owner.generation = f->generation;
+    if (native_ddx_cpu() || native_sync(NULL)) return NULL;
     return &native_ops;
 }

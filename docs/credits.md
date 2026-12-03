@@ -280,10 +280,12 @@ The retained source inventory also includes `third_party/linux-crystal`,
 GeForce FX to 7 stack, linked with accelerated X.Org nouveau DDX 2D in NVIDIA.CKM
 (`NOUVEAU61_LINK=True`, owner decision 2026-11-25), keeps `third_party/linux-nouveau-6.1.100` and
 `third_party/xf86-video-nouveau-1.0.1`, and its libdrm_nouveau subset is in
-`third_party/libdrm-2.4.110` beside the Radeon surface allocator. Its About
-row and image notices come with that switch (`scripts/build_kernel.py`
-`NOUVEAU61_CREDITS`, `NOUVEAU61_NOTICES`; checked by
-`tests/host/test_nv30_port.py`).
+`third_party/libdrm-2.4.110` beside the Radeon surface allocator. The Linux
+6.1.100 About row and notices follow that switch (`NOUVEAU61_CREDITS`,
+`NOUVEAU61_NOTICES`). Since fx-nvops the complete DDX/private libdrm also
+serve the retained v3.3 provider, so their existing About rows and four
+notices stay with NVIDIA.CKM independently (`NOUVEAU_DDX_CREDITS`,
+`NOUVEAU_DDX_NOTICES`; both cases checked by `tests/host/test_nv30_port.py`).
 Their original per-file grants and component notices remain in those trees;
 this source inventory does not confer runtime hardware qualification.
 

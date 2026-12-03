@@ -89,6 +89,7 @@
 #include "../render3d_probe_worker.h"  /* round 10: the bind after the desktop's first frame */
 #include "../attempt_session.h"        /* round 10: the ASD session marker of the bind */
 #include "ddx/nouveau_port.h"
+#include "ddx_cursor.h"
 #include "ddx/drm_linux.h"
 
 /* adapter.c: the owner's state and lending path (shared with mesa_platform.c). */
@@ -867,7 +868,8 @@ static int ddx_sync(void *ctx)
     return e;
 }
 static bool ddx_cpu(void *ctx) { (void)ctx; return nv.published && nv.ddx_idle && owner_valid(); }
-static unsigned ddx_caps(void *ctx) { (void)ctx; return nv.published && owner_valid() ? 1u : 0; }
+static unsigned ddx_caps(void *ctx)
+{ (void)ctx; return nv.published && owner_valid() ? 1u | (nouveau_ddx_cursor_capable(nv.ddx) ? 2u : 0) : 0; }
 static int ddx_fill(void *ctx, const struct fb_rect *r, uint32_t pixel)
 {
     (void)ctx;
@@ -890,9 +892,24 @@ static int ddx_copy(void *ctx, const struct fb_rect *r, int32_t x, int32_t y)
     if (!e) nv.view.engine->operations++;
     return e;
 }
+static int ddx_cursor_set(void *ctx, const struct accel_cursor *c)
+{
+    (void)ctx;
+    if (!ddx_cpu(NULL)) return -EIO;
+    nv.ddx_idle=false;
+    int e=ddx_result(nv2d_ddx_cursor_set(nv.ddx,c,fbdev_get()));
+    nv.ddx_idle=!e || e==-EINVAL || e==-EOPNOTSUPP;
+    return e;
+}
+static int ddx_cursor_move(void *ctx, int32_t x, int32_t y)
+{ (void)ctx; return ddx_cpu(NULL) ? ddx_result(nouveau_ddx_cursor_move(nv.ddx,x,y)) : -EIO; }
+static int ddx_cursor_show(void *ctx, bool show)
+{ (void)ctx; return ddx_cpu(NULL) ? ddx_result(nouveau_ddx_cursor_show(nv.ddx,show)) : -EIO; }
+static int ddx_cursor_off(void *ctx) { return ddx_cursor_show(ctx,false); }
 static const struct accel_ops ddx_accel = {
     .sync=ddx_sync, .copy_rect=ddx_copy, .fill_rect=ddx_fill, .stop=owner_stop,
-    .cpu_ready=ddx_cpu, .capabilities=ddx_caps
+    .cpu_ready=ddx_cpu, .capabilities=ddx_caps,
+    .cursor_set=ddx_cursor_set, .cursor_move=ddx_cursor_move, .cursor_show=ddx_cursor_show, .cursor_off=ddx_cursor_off
 };
 static const struct accel_ops *ddx_fallback(void)
 { return nv.display && (nv.ddx || nv.lost) ? &ddx_accel : NULL; }

@@ -105,3 +105,24 @@ retained-mapping list. Legacy void callers remain supported.
     nonblocking; EAGAIN means no event), as the earlier native dispatch did.
     The ATI port's generated `drmmode_display.c` makes the same two
     substitutions in its source view (xf86-video-ati `ciuki/generate.py`).
+13. fx-nvops native cursor integration changes platform glue only. The
+    port's `nouveau_ddx_start` no longer overrides `HWCursor`; original
+    `nv_driver.c:777-791,1186-1215` and
+    `drmmode_display.c:380-439,1242-1251` register and run the complete KMS
+    cursor path. Private port wrappers invoke the common X server's
+    image/colour/move/show functions. `nv2d/ddx_cursor.h` converts native
+    32x32 bitmap order and framebuffer colours for both retained DRM
+    personalities; it contains no GPU programming. The shared
+    `xddx/cursors.c` validates the CRTC graph at registration independently
+    of `vtSema`, matching original cursor initialization during ScreenInit;
+    runtime callbacks/reload keep their active-VT requirement. The native
+    module import allowlist names the four new wrappers explicitly.
+    Both typed DRM transports retain non-retry MODE_CURSOR errors discarded
+    by the original void callbacks. Image/move/show wrappers reject a
+    fault/expired engine before entry and propagate any fault raised by the
+    request. Raw EINTR/EAGAIN keep the shared libdrm core's bounded retries.
+    No original release byte or generated-source patch is changed.
+    NVIDIA.CKM includes this common port with or without the optional NV61
+    backend. Only its NV61-specific native transport `ddx/drm_linux.c` is
+    omitted for the v3.3-only profile; the full original DDX/private libdrm
+    and `ddx_vieux.c` remain. Common credits/notices follow that composition.

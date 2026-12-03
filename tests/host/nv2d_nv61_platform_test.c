@@ -269,6 +269,13 @@ int nouveau_ddx_copy(struct xddx *p,int sx,int sy,int dx,int dy,int w,int h)
     for(int j=0;j<h;j++)memmove(ddx_pixels+(dy+j)*4096+dx*4,ddx_pixels+(sy+j)*4096+sx*4,w*4);
     return 0;
 }
+bool nouveau_ddx_cursor_capable(const struct xddx *p) { return p==ddx_cookie; }
+int nouveau_ddx_cursor_image(struct xddx *p,const uint8_t s[512],const uint8_t m[512],uint32_t bg,uint32_t fg)
+{ assert(p==ddx_cookie && !ddx_cpu(NULL) && s[0]==1 && m[0]==3 && bg==0x123456 && fg==0xabcdef);return ddx_error; }
+int nouveau_ddx_cursor_move(struct xddx *p,int x,int y)
+{ assert(p==ddx_cookie && ddx_cpu(NULL) && x==-1 && y==7);return ddx_error; }
+int nouveau_ddx_cursor_show(struct xddx *p,bool show)
+{ assert(p==ddx_cookie && ddx_cpu(NULL));(void)show;return ddx_error; }
 int fbdev_accel_scanout(uint32_t generation,const struct fb_device *view)
 {
     assert(generation==7 && presenter_depth==1 && port_bound);
@@ -1258,13 +1265,17 @@ static void production_ddx(void)
         fbdev_render3d_leave(); return;
     }
     assert(ops && display_binds==1 && ddx_opens==1 && ddx_enters==1 && nv.published && nv.qualified);
-    assert(ops->capabilities(NULL)==1 && ops->cpu_ready(NULL));
+    assert(ops->capabilities(NULL)==3 && ops->cpu_ready(NULL));
     struct fb_rect rect={2,3,8,8};
     engine.quarantined=true;
     assert(!ops->cpu_ready(NULL) && !ops->capabilities(NULL) && ops->fill_rect(NULL,&rect,0)<0);
     engine.quarantined=false;
     assert(!ops->fill_rect(NULL,&rect,0x12345678) && !ops->copy_rect(NULL,&rect,20,20));
     uint32_t pixel;memcpy(&pixel,ddx_pixels+20*4096+20*4,4);assert(pixel==0x12345678);
+    struct accel_cursor cursor={.mask={0xc0000000u},.image={0x80000000u},.exact_rgb=true,
+        .background_rgb=0x123456,.foreground_rgb=0xabcdef};
+    assert(!ops->cursor_set(NULL,&cursor) && !ops->cursor_move(NULL,-1,7));
+    assert(!ops->cursor_show(NULL,true) && !ops->cursor_off(NULL));
     if(getenv("NV61_DDX_FAULT") && *getenv("NV61_DDX_FAULT")) {
         ddx_error=-ETIMEDOUT;
         assert(ops->fill_rect(NULL,&rect,0)<0 && nv.lost && !ops->cpu_ready(NULL));

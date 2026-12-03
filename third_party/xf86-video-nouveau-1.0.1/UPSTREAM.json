@@ -64,5 +64,19 @@
     "src/vl_hwmc.h"
   ],
   "requirements": "configure.ac: libdrm_nouveau >= 2.4.25 (2.x API, satisfied by libdrm 2.4.110), xorg-server >= 1.8, KMS (drmmode_display.c) and DRI2; the CiukiOS xddx framework carries server headers 1.7.7 (third_party/xorg-server-headers), so the server ABI gap is resolved once in xddx (design document, DDX plan)",
-  "changes": "none; hashes in SHA256SUMS"
+  "changes": "none; hashes in SHA256SUMS",
+  "native_cursor_services": {
+    "original_units": [
+      "src/nv_driver.c:777-791,1186-1215",
+      "src/drmmode_display.c:380-439,1242-1251"
+    ],
+    "glue": [
+      "src/kernel/drivers/video/nv2d/ddx/nouveau_port.c",
+      "src/kernel/drivers/video/nv2d/ddx_cursor.h",
+      "src/kernel/drivers/video/nv2d/mesa_platform.c",
+      "src/kernel/drivers/video/nv2d/nouveau61_platform.c",
+      "src/kernel/drivers/video/xddx/cursors.c"
+    ],
+    "services": "Original default HWCursor and KMS cursor callbacks on both retained DRM personalities; native bitmap/colour adaptation only. Shared CRTC graph registration supports ScreenInit before vtSema and executes the original initialization hide; runtime callbacks and reload retain VT checks. Typed transports retain non-retry MODE_CURSOR errors discarded by void callbacks, and wrappers reject fault/expired-engine entry and propagate a request fault. Shared libdrm retries EINTR/EAGAIN with its existing bound. No new original unit or generated-source patch. GLXVBlank/PageFlip, WFB and rotated-shadow admission remain incomplete."
+  }
 }

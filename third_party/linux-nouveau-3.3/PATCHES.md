@@ -138,3 +138,19 @@ directly, allowing their deadlines to expire without GPU access. Those
 ticks are never hardware-time/qualification evidence. Original fence waits
 refuse immediately while I/O is revoked. This closes the same fault class
 as the explicit wait-cancellation patch; no new upstream byte change.
+
+The fx-nvops production continuation adds platform glue only, with no new
+original unit or derived-source patch. `mesa/display.c` reads the original
+v3.3 CRTC/framebuffer graph (`drm_crtc.c`, `nouveau_display.c`,
+`nv04_display.c`) to lend the DDX front to GL. Its checked persistent TTM
+views retain GEM references/pins while CPU mappings are detached for native
+front publication or the existing original PCI PM callbacks
+(`nouveau_drv.c:169-380`), and verify identical addresses before resuming
+the DDX. `mesa_platform.c` supplies the existing full nouveau 1.0.1 DDX with
+this transport and synchronous native services. `adapter.c` delegates the
+new fbdev front using a registry view rather than overlapping resource
+claims. Borrowed fronts prevent mode/framebuffer/master withdrawal until
+the borrower drains. Admission observes the exact permanent channel set.
+DOS return closes DDX files/views before original saved-display restoration.
+All programming remains in the pinned original drivers; the new service
+records are private to NVIDIA.CKM, not SDK or syscall ABI.
