@@ -167,3 +167,11 @@ exit from an observed retrace. `sis_port_wait_vblank` uses shared wait
 supervision: no supervised status reads means unavailable, an expired time
 budget or the upstream 65,536-read watchdog means timeout. Neither result
 quarantines the drawing engine. The original wait routine is unchanged.
+
+## 3D session entries (fx-sis315, fx-sis315win)
+
+The SiS 315/330 3D session appends to the DDX's own VRAM command queue through two port entries,
+`sis_port_queue3d` (verified 3D streams) and `sis_port_copy3d` (the window present and the swap: upstream's EXA copy
+sequence of `sis310_accel.c`, `SiSPrepareCopy`/`SiSCopy`, between two video-memory surfaces). Both use the release's
+SISVRAMQ macros and shared write pointer and leave the queue's setup (`sis_driver.c SiSEnableTurboQueue`) as the driver
+made it; see `third_party/xf86-video-sis-0.12.0/PATCHES.md` and `docs/design/gpu-historical-ports.md` "fx-sis315win".

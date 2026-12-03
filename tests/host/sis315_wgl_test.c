@@ -7,7 +7,11 @@
  * the kernel owner (sis315_3d_owner.c: copy, verifier, executor) into the host chip model, IDLE
  * proves nothing more, UPLOAD/READ of the texture heap and of the planes (packed rows onto pitched
  * surfaces, as the kernel transfer), PRESENT copies the back buffer onto the front. Output: one
- * line per phase. */
+ * line per phase. fx-sis315win: a window drawable's device (the kernel's windowed session: the layout of
+ * sis315_3d_plan_window, front == back, the scanout excluded) and its CIUKI_DRM_PRESENT_WINDOW, which the
+ * kernel owner's sis315_3d_owner_present serves with a 2D copy executed here on the video memory; the
+ * module's window path (sis315_dri.c: the front renderbuffer is the window's one picture) is checked on the
+ * screen after each present. */
 #include "glheader.h"
 #include "context.h"
 #include "GL/gl.h"
@@ -31,6 +35,13 @@ static struct sis315_model model;
 static struct sis315_3d_owner owner;
 static struct sis315_3d_layout layout;
 static unsigned cls, generation, opens, controls, idles, uploads, reads, writes, presents, closes, refusals;
+/* fx-sis315win: the window drawable (its size, screen position and one visible box) on a W x H scanout at 0. */
+#define WINW 96u
+#define WINH 72u
+#define WINX 40
+#define WINY 30
+static int windowed;
+static unsigned window_presents, window_rects;
 
 /* The queue is a word stream: records may straddle the executor's chunks, so the model runs on
  * what was queued when the idle proof is asked for. */
@@ -61,6 +72,20 @@ static int k_read(void *ctx, unsigned offset, unsigned bytes, uint32_t *v)
     memcpy(v, vram + offset, bytes);
     return 0;
 }
+/* The DDX's plane copy (sis_engine.ddx_copy3d; its queue words: tests/host/sis_ddx_test.c), executed after the
+ * queued 3D words, as the one queue orders them. */
+static int k_blit(void *ctx, unsigned src, unsigned sp, unsigned dst, unsigned dp, unsigned bpp, const uint32_t (*r)[6],
+                  unsigned n)
+{
+    (void)ctx;
+    CHECK(!queued_n || !sis315_model_run(&model, queued, queued_n));
+    queued_n = 0;
+    for (unsigned i = 0; i < n; ++i, ++window_rects)
+        for (unsigned j = 0; j < r[i][5]; ++j)
+            memmove(vram + dst + (r[i][3] + j) * dp + r[i][2] * (bpp / 8u), vram + src + (r[i][1] + j) * sp + r[i][0] * (bpp / 8u),
+                    r[i][4] * (bpp / 8u));
+    return 0;
+}
 static void k_quarantine(void *ctx, const char *why)
 {
     (void)ctx;
@@ -74,19 +99,23 @@ static int wire(void *opaque, struct ciuki_w32_render3d_args *a, void *data)
     switch (a->kind) {
     case CIUKI_DRM_QUERY: case CIUKI_DRM_OPEN: {
         struct ciuki_drm_info *i = data;
-        unsigned depth = a->levels;
-        if (a->bytes != sizeof(*i) || a->width != W || a->height != H || a->format != 32 ||
+        unsigned depth = a->levels, ww = windowed ? WINW : W, wh = windowed ? WINH : H;
+        if (a->bytes != sizeof(*i) || a->width != ww || a->height != wh || a->format != 32 ||
             (depth != 16 && depth != 24 && depth != 32))
             return -EOPNOTSUPP;
-        CHECK(!sis315_3d_plan(cls, W, H, 32, depth == 16 ? 16 : 32, W * 4u, 0, 1u << 20, 4u << 20, VRAM, &layout));
+        if (windowed)   /* fx-sis315win: sis315_3d_gl.c drm_open's windowed session */
+            CHECK(!sis315_3d_plan_window(cls, WINW, WINH, 32, depth == 16 ? 16 : 32, 0, W * 4u * H, 1u << 20, 4u << 20, VRAM,
+                                         &layout));
+        else
+            CHECK(!sis315_3d_plan(cls, W, H, 32, depth == 16 ? 16 : 32, W * 4u, 0, 1u << 20, 4u << 20, VRAM, &layout));
         *i = (struct ciuki_drm_info){.version = CIUKI_DRM_VERSION, .driver = CM_SIS315_DRIVER_ID,
-            .chipset = cls == 0x400 ? 0x0325u : 0x0330u, .generation = a->generation, .width = W, .height = H,
+            .chipset = cls == 0x400 ? 0x0325u : 0x0330u, .generation = a->generation, .width = ww, .height = wh,
             .color_bits = 32, .depth_bits = depth, .heap_first = layout.back, .heap_bytes = layout.free_end - layout.back,
             .front = layout.front, .back = layout.back, .depth = layout.depth, .color_pitch = layout.pitch,
             .depth_pitch = layout.depth_pitch, .texture = layout.texture, .texture_bytes = layout.texture_bytes,
-            .aperture_pitch = W * 4u};
+            .aperture_pitch = ww * 4u};
         if (a->kind == CIUKI_DRM_OPEN) {
-            struct sis315_3d_owner_ops ops = {0, {0, k_queue, k_idle}, k_copy, k_reset, k_read, k_quarantine};
+            struct sis315_3d_owner_ops ops = {0, {0, k_queue, k_idle}, k_copy, k_reset, k_read, k_quarantine, k_blit};
             memset(&owner, 0, sizeof owner);
             CHECK(!sis315_3d_owner_open(&owner, &layout, &ops, 9, &generation));
             CHECK(!sis315_3d_owner_selftest(&owner)); /* the session's first-use functional test */
@@ -120,8 +149,8 @@ static int wire(void *opaque, struct ciuki_w32_render3d_args *a, void *data)
         if (plane < CIUKI_DRM_FRONT || plane > CIUKI_DRM_DEPTH) return -EINVAL;
         base = plane == CIUKI_DRM_FRONT ? layout.front : plane == CIUKI_DRM_BACK ? layout.back : layout.depth;
         pitch = plane == CIUKI_DRM_DEPTH ? layout.depth_pitch : layout.pitch;
-        row = W * (plane == CIUKI_DRM_DEPTH ? layout.depth_bpp / 8u : 4u);
-        if (off > row * H || n > row * H - off) return -EINVAL;
+        row = layout.width * (plane == CIUKI_DRM_DEPTH ? layout.depth_bpp / 8u : 4u);
+        if (off > row * layout.height || n > row * layout.height - off) return -EINVAL;
         for (unsigned k = 0; k < n; ++k) {
             uint8_t *v = vram + base + ((off + k) / row) * pitch + (off + k) % row;
             if (a->kind == CIUKI_DRM_UPLOAD) *v = p[k]; else p[k] = *v;
@@ -130,9 +159,21 @@ static int wire(void *opaque, struct ciuki_w32_render3d_args *a, void *data)
         return 0;
     }
     case CIUKI_DRM_PRESENT:
+        if (windowed) return -EOPNOTSUPP;   /* a window's swap is PRESENT_WINDOW */
         presents++;
         for (unsigned y = 0; y < H; ++y) memcpy(vram + layout.front + y * layout.pitch, vram + layout.back + y * layout.pitch, W * 4u);
         return 0;
+    case CIUKI_DRM_PRESENT_WINDOW: {
+        /* fx-sis315win: the window's one visible box (drm.c drm_window_rects: source = box - window origin), the
+         * kernel owner's copy onto the scanout at offset 0 (sis315_3d_gl.c present_window). */
+        const struct sis315_3d_surface2d screen = {0, W * 4u, W, H};
+        const uint32_t rect[1][6] = {{0, 0, WINX, WINY, WINW, WINH}};
+        if (!windowed || a->bytes || (a->resource != CIUKI_DRM_FRONT && a->resource != CIUKI_DRM_BACK)) return -EINVAL;
+        CHECK(!sis315_3d_owner_present(&owner, 9, generation, &screen, rect, 1));
+        window_presents++;
+        a->levels = 1;
+        return 0;
+    }
     default:
         return -EINVAL;
     }
@@ -271,10 +312,93 @@ static void run_class(unsigned c)
     cm_device_close(dev);
 }
 
+/* fx-sis315win: a window drawable's device. The screen (offset 0, W x H) holds the desktop's pixels; the window's
+ * planes are elsewhere; every PRESENT_WINDOW copies the one picture into the box at WINX, WINY. */
+static uint32_t screen_px(unsigned x, unsigned y) { uint32_t v; memcpy(&v, vram + y * W * 4u + x * 4u, 4); return v; }
+static uint32_t win_px(unsigned x, unsigned gl_y) { return screen_px(WINX + x, WINY + (WINH - 1u - gl_y)); }
+static void desktop(void) { for (unsigned i = 0; i < W * H; ++i) memcpy(vram + i * 4u, &(uint32_t){0x5a5a5a5au}, 4); }
+static unsigned outside_box(void)
+{
+    unsigned changed = 0;
+    for (unsigned y = 0; y < H; ++y)
+        for (unsigned x = 0; x < W; ++x)
+            if ((x < WINX || x >= WINX + WINW || y < WINY || y >= WINY + WINH) && screen_px(x, y) != 0x5a5a5a5au) changed++;
+    return changed;
+}
+static void run_window(unsigned c)
+{
+    struct ciuki_w32_render3d_args req = {.token = 1, .generation = 1, .width = WINW, .height = WINH, .format = 32, .levels = 16};
+    struct cm_device *dev;
+    struct cm_context *gl;
+    unsigned out[4] = {0, 0, 0, 0}, yellow = 0;
+    cls = c;
+    windowed = 1;
+    memset(vram, 0, sizeof vram);
+    desktop();
+    sis315_model_init(&model, vram, VRAM, 0, cls);
+    opens = controls = idles = uploads = reads = writes = presents = closes = refusals = window_presents = window_rects = 0;
+    dev = cm_device_open(wire, 0, &req);
+    CHECK(dev && opens == 1 && cm_device_window_present(dev));
+    CHECK(cm_device_info(dev)->front == cm_device_info(dev)->back && cm_device_info(dev)->front >= W * 4u * H);
+    /* 1. a double-buffered window context: the swap's stream, then the window present names FRONT (opengl32 mesa.c) */
+    gl = cm_device_context(dev, NULL, 1, 8, 0);
+    CHECK(gl && cm_make_current(gl) == 1);
+    glViewport(0, 0, WINW, WINH);
+    glClearColor(0, 0, 0.5f, 1);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glBegin(GL_TRIANGLES);
+    glColor3f(1, 0, 0); glVertex2f(-1, -1); glVertex2f(1, -1); glVertex2f(-1, 1);
+    glEnd();
+    CHECK(cm_swap(gl) == 0 && outside_box() == 0 && win_px(5, 5) == 0x5a5a5a5au);   /* nothing shown before the present */
+    CHECK(cm_device_present(dev) != 0);                                              /* a window has no lease PRESENT */
+    CHECK(cm_device_present_window(dev, CIUKI_DRM_FRONT, out) == 0 && out[0] == 1 && window_presents == 1);
+    CHECK(win_px(5, 5) == 0xffff0000u && win_px(WINW - 5, WINH - 5) == 0xff000080u && outside_box() == 0 && !refusals);
+    /* 2. glDrawBuffer(GL_FRONT): the hardware draws the window's picture, the flush's present shows it */
+    glDrawBuffer(GL_FRONT);
+    glBegin(GL_TRIANGLES);
+    glColor3f(0, 1, 0); glVertex2f(1, 1); glVertex2f(-1, 1); glVertex2f(1, -1);
+    glEnd();
+    CHECK(cm_finish(gl) == 0 && cm_device_present_window(dev, CIUKI_DRM_FRONT, out) == 0);
+    CHECK(win_px(WINW - 5, WINH - 5) == 0xff00ff00u && win_px(5, 5) == 0xffff0000u && outside_box() == 0);
+    /* 3. software spans on the front buffer (a line-mode polygon is swrast's): the device reads and writes both names
+     *    of the one picture, the module keeps one RAM image of it, so the CPU's pixels survive and are shown */
+    glClear(GL_COLOR_BUFFER_BIT);
+    glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
+    glBegin(GL_TRIANGLES);
+    glColor3f(1, 1, 0); glVertex2f(-0.5f, -0.5f); glVertex2f(0.5f, -0.5f); glVertex2f(0, 0.5f);
+    glEnd();
+    glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+    CHECK(cm_finish(gl) == 0 && cm_device_present_window(dev, CIUKI_DRM_FRONT, out) == 0);
+    for (unsigned y = 0; y < WINH; ++y)
+        for (unsigned x = 0; x < WINW; ++x) yellow += win_px(x, y) == 0xffffff00u;
+    CHECK(yellow > 50 && win_px(1, 1) == 0xff000080u && outside_box() == 0);
+    glDrawBuffer(GL_BACK);
+    cm_make_current(NULL);
+    cm_destroy(gl);
+    /* 4. a single-buffered context on the same window: its finish is shown by the present */
+    gl = cm_device_context(dev, NULL, 0, 8, 0);
+    CHECK(gl && cm_make_current(gl) == 1);
+    glViewport(0, 0, WINW, WINH);
+    glClearColor(1, 1, 1, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    CHECK(cm_finish(gl) == 0 && cm_device_present_window(dev, CIUKI_DRM_FRONT, out) == 0);
+    CHECK(win_px(10, 10) == 0xffffffffu && outside_box() == 0 && !refusals);
+    printf("sis315 wgl class 0x%x: a window drawable's device (front == back, the scanout excluded): %u PRESENT_WINDOW, "
+           "%u 2D copies; double-buffered swap, glDrawBuffer(GL_FRONT), software spans on the front buffer, a "
+           "single-buffered context, nothing outside the window's box PASS\n", cls, window_presents, window_rects);
+    cm_make_current(NULL);
+    cm_destroy(gl);
+    cm_device_close(dev);
+    CHECK(closes == 1);
+    windowed = 0;
+}
+
 int main(void)
 {
     run_class(0x400);
     run_class(0x800);
+    run_window(0x400);
+    run_window(0x800);
     printf("sis315 wgl: all checks PASS\n");
     return 0;
 }

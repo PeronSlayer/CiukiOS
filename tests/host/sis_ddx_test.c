@@ -240,6 +240,89 @@ static void handback_failures(void)
     assert(!sis_port_leave(p)); assert(sis_port_lend(p,true)==-22);
     finish(p);
 }
+/* fx-sis315win: sis_port_copy3d, the 3D session's plane copy (the window present, the swap, the first-use
+ * test's copy): upstream's EXA copy for the 315/330 (sis310_accel.c SiSPrepareCopy, then SiSCopy per rectangle)
+ * through the same VRAM queue. The model's consumed register writes must be exactly those macros' (NIL padding
+ * aside), the copy must move every pixel of each rectangle from the plane to the screen and nothing else, every
+ * refusal comes before any queue write, and the DDX's own 2D keeps working afterwards. */
+static void plane_copy(uint16_t device,unsigned bpp)
+{
+    chip_init(&chip,device);
+    struct xddx_services services=chip_services(&chip);
+    struct xddx_pci pci=identity(device);
+    struct xddx *p=NULL;
+    assert(!sis_port_open(&pci,&services,NULL,0,&p));
+    struct xddx_layout l={bpp,bpp==32 ? 24 : bpp,800};
+    struct xddx_mode m={800,600,0};
+    assert(!sis_port_enter(p,&l,&m) && !sis_port_sync(p));
+    unsigned bytes=bpp/8, pitch=800*bytes, plane=4u<<20, plane_pitch=bpp==32 ? 832u : 448u, pw=200, ph=120;
+    for(unsigned y=0;y<600;y++) for(unsigned x=0;x<800;x++) { uint32_t v=0xa5a5a5a5u^(x*3u+y*1031u); memcpy(chip.vram+y*pitch+x*bytes,&v,bytes); }
+    for(unsigned y=0;y<ph;y++) for(unsigned x=0;x<pw;x++) { uint32_t v=(x*7u+y*13u+1u)|0x00010000u; memcpy(chip.vram+plane+y*plane_pitch+x*bytes,&v,bytes); }
+    uint8_t *screen=malloc(pitch*600); assert(screen); memcpy(screen,chip.vram,pitch*600);
+    /* A window at 100,50 whose lower right part is covered: two boxes (drm_window_rects' form). */
+    const uint32_t rect[2][6]={{0,0,100,50,80,120},{80,0,180,50,120,60}};
+    static uint32_t log[256];
+    chip.log=log; chip.log_n=0; chip.log_cap=256;
+    unsigned commands=chip.commands;
+    assert(!sis_port_copy3d(p,plane,plane_pitch,0,pitch,bpp,rect,2) && !sis_port_sync(p));
+    const uint32_t cmd=(bpp>>4)<<16|0xccu<<8;
+    const uint32_t want[]={0x8204,plane_pitch, 0x8214,0xfffu<<16|pitch, 0x8200,plane, 0x8210,0,
+        0x8208,0, 0x820c,100u<<16|50u, 0x8218,120u<<16|80u, 0x823c,cmd,
+        0x8208,80u<<16, 0x820c,180u<<16|50u, 0x8218,60u<<16|120u, 0x823c,cmd};
+    if(chip.log_n!=sizeof(want)/4 || memcmp(log,want,sizeof(want))) {
+        fprintf(stderr,"SiS %04x/%u copy3d queue:",device,bpp);
+        for(unsigned i=0;i<chip.log_n;i+=2) fprintf(stderr," %04x=%08x",log[i],log[i+1]);
+        fprintf(stderr,"\n"); assert(!"the upstream SiSPrepareCopy/SiSCopy words");
+    }
+    assert(chip.commands==commands+2);
+    for(unsigned y=0;y<600;y++) for(unsigned x=0;x<800;x++) {
+        uint32_t got=0,exp=0;
+        memcpy(&got,chip.vram+y*pitch+x*bytes,bytes);
+        bool in=(x>=100 && x<180 && y>=50 && y<170) || (x>=180 && x<300 && y>=50 && y<110);
+        if(in) memcpy(&exp,chip.vram+plane+(y-50)*plane_pitch+(x-100)*bytes,bytes);
+        else memcpy(&exp,screen+y*pitch+x*bytes,bytes);
+        assert(got==exp);
+    }
+    chip.log=NULL;
+    /* Refusals before any queue write. */
+    unsigned writes=chip.writes;
+    const uint32_t overlap[1][6]={{0,0,0,0,16,16}}, past[1][6]={{0,0,0,0,16,16}};
+    assert(sis_port_copy3d(p,plane,plane_pitch,plane+8u*plane_pitch,plane_pitch,bpp,overlap,1)==-22);   /* rows overlap */
+    assert(sis_port_copy3d(p,plane,plane_pitch,0,pitch,8,rect,2)==-22);                               /* 8 bpp */
+    assert(sis_port_copy3d(p,plane,plane_pitch+2u,0,pitch,bpp,rect,2)==-22);                          /* pitch % 4 */
+    assert(sis_port_copy3d(p,SIS_TEST_VRAM-64u,plane_pitch,0,pitch,bpp,past,1)==-22);                 /* past VRAM */
+    assert(sis_port_copy3d(p,plane,plane_pitch,0,pitch,bpp,rect,33)==-22);                            /* too many */
+    const uint32_t tall[1][6]={{0,0,0,4090,10,10}}, empty[1][6]={{0,0,0,0,0,10}};
+    assert(sis_port_copy3d(p,plane,plane_pitch,0,pitch,bpp,tall,1)==-22);                             /* past DEV_HEIGHT */
+    assert(sis_port_copy3d(p,plane,plane_pitch,0,pitch,bpp,empty,1)==-22);
+    assert(chip.writes==writes && !sis_port_copy3d(p,plane,plane_pitch,0,pitch,bpp,rect,0) && chip.writes==writes);
+    /* The DDX's own 2D afterwards (its setup rewrites what the copy programmed). */
+    uint32_t color=0x123456u&((bpp==32) ? 0xffffffu : (1u<<bpp)-1);
+    assert(!sis_port_fill(p,1,2,10,20,color) && !sis_port_sync(p)); pixels(bpp);
+    /* A hang: the copy is queued, the idle proof (the caller's) fails and the fault is latched. */
+    chip.hang=true;
+    assert(!sis_port_copy3d(p,plane,plane_pitch,0,pitch,bpp,rect,1) && sis_port_sync(p)==-110 && sis_port_fault(p));
+    assert(sis_port_copy3d(p,plane,plane_pitch,0,pitch,bpp,rect,1)==-5);
+    chip.hang=false; sis_port_fault_clear(p); assert(!sis_port_sync(p));
+    free(screen);
+    fprintf(stderr,"SiS %04x/%u copy3d: SiSPrepareCopy/SiSCopy queue words, two boxes, every screen pixel, refusals "
+            "before the queue, 2D afterwards, hang latched PASS\n",device,bpp);
+    finish(p);
+}
+static void plane_copy_300(void)
+{
+    chip_init(&chip,0x300);
+    struct xddx_services services=chip_services(&chip);
+    struct xddx_pci pci=identity(0x300);
+    struct xddx *p=NULL;
+    assert(!sis_port_open(&pci,&services,NULL,0,&p));
+    struct xddx_layout l={32,24,800}; struct xddx_mode m={800,600,0};
+    assert(!sis_port_enter(p,&l,&m));
+    const uint32_t rect[1][6]={{0,0,0,0,16,16}};
+    unsigned writes=chip.writes;
+    assert(sis_port_copy3d(p,4u<<20,832,0,3200,32,rect,1)==-95 && chip.writes==writes);   /* no 315 VRAM queue */
+    finish(p);
+}
 int main(void)
 {
     setbuf(stdout,NULL);
@@ -251,6 +334,8 @@ int main(void)
     for(unsigned i=0;i<sizeof(ids)/sizeof(*ids);i++)
         for(unsigned bpp=16;bpp<=32;bpp+=16) scenario(ids[i],bpp,true);
     scenario(0x300,8,false); scenario(0x315,8,false);
+    plane_copy(0x325,16); plane_copy(0x325,32); plane_copy(0x330,16); plane_copy(0x330,32); plane_copy(0x6330,32);
+    plane_copy_300();
     fputs("SiS DDX: mode/output discovery, pixels, cursor, DPMS, VT, handback, faults PASS\n",stderr);
     return 0;
 }

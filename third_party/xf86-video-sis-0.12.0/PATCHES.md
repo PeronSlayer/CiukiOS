@@ -59,3 +59,22 @@ marker, mapping, recovery, and DOS-provider glue remain platform services in
 `register.c`/`modes.inc`. `engine.c` and `cursor.c` dispatch events rather than
 retaining the retired donor register recipes. SiS 315 hardware 3D is not
 implemented or advertised: the missing complete client is a separate lane.
+
+### The 3D session's queue entries (fx-sis315, fx-sis315win)
+
+Two later `sis_port_*` entries serve the SiS 315/330 3D session (`src/kernel/drivers/video/sis/sis315_3d_*.c`); both
+write the DDX's own VRAM command queue through the unchanged SISVRAMQ macros of `src/sis310_accel.h`, so the shared
+write pointer (`cmdQ_SharedWritePort`) stays the driver's, and neither syncs (the caller proves idle with
+`sis_port_sync`, `SiSIdle`). No pristine file is edited.
+
+- `sis_port_queue3d` (fx-sis315): whole 128-bit groups of a verified 3D stream (`SIS_WQINDEX`, `SiSUpdateQueue`,
+  `SiSSetSwWP`, then `SiSSyncWP`).
+- `sis_port_copy3d` (fx-sis315win): the copy of one video-memory surface to another per rectangle, the window present
+  and the swap. The sequence is upstream's EXA copy for the 315/330, `src/sis310_accel.c` `SiSPrepareCopy` (lines
+  1754-1801) once and `SiSCopy` (1803-1812) per rectangle, with GXcopy and the full planemask; the macros are those
+  functions' own. EXA is not selected in this profile (XAA serves the desktop), and XAA's screen-to-screen copy cannot
+  address a surface below the screen through the shared server (`xddx/server.c engine()` clips to the screen), so the
+  EXA sequence, which takes the two pixmaps' offsets and pitches, is the upstream form for this copy. Upstream's own
+  limit (no overlapping blits, its TODO) is a refusal; every argument is checked before the first queue write. The
+  DDX's `CommandReg` shadow is restored afterwards (every XAA setup rewrites it first anyway). Evidence:
+  `tests/host/sis_ddx_test.c` `plane_copy` (the consumed queue writes equal the macros', pixels, refusals, hang).

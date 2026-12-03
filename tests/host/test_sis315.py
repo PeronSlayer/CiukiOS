@@ -11,6 +11,7 @@ import re
 import runpy
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -180,6 +181,19 @@ class SiS315(unittest.TestCase):
         result = self.link_and_run('wgl', sources, strict)
         self.assertIn('sis315 wgl: all checks PASS', result)
         self.assertEqual(result.count('24/8 context'), 2)
+        # fx-sis315win: a window drawable's device per class, presented through CIUKI_DRM_PRESENT_WINDOW
+        self.assertEqual(result.count("a window drawable's device (front == back, the scanout excluded)"), 2)
+
+    def test_window_present(self):
+        """fx-sis315win: the SiS 315/330 window present (tests/host/sis315_window_present_test.c, the session unit on
+        the chip model through the shared transport), run by the families' runner test_gpuhist_window_present.py."""
+        out = subprocess.run(['nice', '-n', '19', sys.executable, str(ROOT / 'tests/host/test_gpuhist_window_present.py'),
+                              'sis315'], check=True, timeout=900, capture_output=True, text=True).stdout
+        print(out[-3000:], flush=True)
+        self.assertIn('sis315 window present: all checks PASS', out)
+        self.assertEqual(out.count("0 writes outside the window's planes PASS"), 2)
+        self.assertEqual(out.count('every screen pixel PASS'), 2)
+        self.assertEqual(out.count('quarantines the provider and loses the device'), 2)
 
     def test_wire_numbers_agree(self):
         """DRM family 17 and its commands: kernel, client module and opengl32 agree."""

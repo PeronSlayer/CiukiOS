@@ -116,7 +116,12 @@ int gl_module_window16(uint32_t family) {
            /* fx-i740win: the Intel740 owner presents windows (i740_3d_drm.c window_present: private planes of the
             * window's size copied into its boxes by the 2D blitter); its planes are R5G6B5, the only 16-bit format
             * its 3D session takes (owner.c gl3d_scanout: an R5G6B5 desktop) */
-           family == GL_MODULE_FAMILY_I740;
+           family == GL_MODULE_FAMILY_I740 ||
+           /* fx-sis315win: the SiS 315/330 session presents windows (sis315_3d_gl.c present_window, the 2D engine's
+            * copy of the window's private plane) and renders 16-bit colour as R5G6B5 (sisgl.dll's 16 bpp colour
+            * control, docs/design/sis315-3d-commands.md 6.2), the only 16 bpp mode the SiS provider sets
+            * (engine.c sis_mode_supported) */
+           family == GL_MODULE_FAMILY_SIS315;
 }
 
 /* LoadLibraryA/GetProcAddress/FreeLibrary (host model: the test's hooks).

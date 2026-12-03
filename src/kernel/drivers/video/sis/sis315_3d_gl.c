@@ -72,6 +72,19 @@ static int q_copy(void *ctx,void *kernel,const void *client,unsigned bytes)
     return 0;
 }
 static int q_reset(void *ctx) { return q_idle(ctx); }
+/* fx-sis315win: the 2D engine's copy for the window present, the lease's swap and the first-use test: the
+ * running DDX's sis_port_copy3d (xf86-video-sis 0.12.0 sis310_accel.c SiSPrepareCopy/SiSCopy through the
+ * shared VRAM queue). No DDX (or no hook): refused before any queue write. */
+static int q_blit(void *ctx,unsigned src,unsigned src_pitch,unsigned dst,unsigned dst_pitch,unsigned bpp,
+                  const uint32_t (*rect)[6],unsigned count)
+{
+    (void)ctx;
+    struct sis_engine *e=sis315_3d_engine();
+    if (!e || !e->ddx_copy3d) return -EOPNOTSUPP;
+    int r=e->ddx_copy3d(e,src,src_pitch,dst,dst_pitch,bpp,rect,count);
+    return r==-ENODEV ? -EOPNOTSUPP : r;
+}
+_Static_assert(SIS315_3D_PRESENT_RECTS==R3D_WINDOW_BOXES,"one present copies at most a window's boxes");
 static int q_read(void *ctx,unsigned offset,unsigned bytes,uint32_t *value)
 {
     (void)ctx;
@@ -106,9 +119,12 @@ static int release_claim(void)
 /* The provider's facts: the scanout offset inside video memory and the free region below the
  * DDX's queue/cursor reservation (the same rule as the SiS 300 owner, sis3d_mode_heap), capped
  * at 32 MiB: the client's copied device keeps a RAM image of [0, heap end) and accepts at most
- * that (sdk/mesa/device.c device_open). depth_bits is the client's request (16, 24 or 32). */
+ * that (sdk/mesa/device.c device_open). depth_bits is the client's request (16, 24 or 32).
+ * fx-sis315win: plan() is the lease's layout (the whole screen); plan_window() a window drawable's
+ * (sis315_3d_plan_window: the window's own planes in the same free region, the scanout excluded). */
 #define SIS315_3D_HEAP_END (32u<<20)
-static int plan(unsigned depth_bits,struct sis315_3d_layout *out)
+struct facts { unsigned cls, width, height, bpp, pitch, front, screen_bytes, first, end, vram; };
+static int provider_facts(unsigned depth_bits,struct facts *f)
 {
     struct sis_engine *e=sis315_3d_engine();
     const struct pci_func *p=sis315_3d_pci();
@@ -122,7 +138,24 @@ static int plan(unsigned depth_bits,struct sis315_3d_layout *out)
     uint32_t end=e->cursor_offset&~4095u;
     if (end>SIS315_3D_HEAP_END) end=SIS315_3D_HEAP_END;
     if (fb->size>vram-front || first>=end) return -ENOSPC;
-    return sis315_3d_plan(cls,fb->width,fb->height,fb->bpp,depth_bits==16 ? 16u : 32u,fb->pitch,front,first,end,vram,out);
+    *f=(struct facts){cls,fb->width,fb->height,fb->bpp,fb->pitch,front,fb->size,first,end,vram};
+    return 0;
+}
+static int plan(unsigned depth_bits,struct sis315_3d_layout *out)
+{
+    struct facts f;
+    int e=provider_facts(depth_bits,&f);
+    if (e) return e;
+    return sis315_3d_plan(f.cls,f.width,f.height,f.bpp,depth_bits==16 ? 16u : 32u,f.pitch,f.front,f.first,f.end,f.vram,out);
+}
+static int plan_window(unsigned depth_bits,unsigned width,unsigned height,struct sis315_3d_layout *out)
+{
+    struct facts f;
+    int e=provider_facts(depth_bits,&f);
+    if (e) return e;
+    if (!width || !height || width>f.width || height>f.height) return -EOPNOTSUPP;
+    return sis315_3d_plan_window(f.cls,width,height,f.bpp,depth_bits==16 ? 16u : 32u,f.front,f.screen_bytes,f.first,f.end,
+                                 f.vram,out);
 }
 
 static int marker(struct vfs *vfs,bool clear,bool *previous)
@@ -196,13 +229,14 @@ int sis315_3d_attempt_retire(struct vfs *vfs)
 }
 
 static int session_end(void);
-static int session_open(unsigned process,unsigned depth_bits,struct sis315_3d_layout *out,unsigned *generation)
+static int session_open(unsigned process,unsigned depth_bits,bool windowed,unsigned width,unsigned height,
+                        struct sis315_3d_layout *out,unsigned *generation)
 {
     const struct pci_func *p=sis315_3d_pci();
     struct sis315_3d_layout l;
     if (!process || STATE()!=SIS315_3D_CLOSED || claim_handle>=0) return -EBUSY;
     if (!marker_held || !rec) return -EPERM;
-    int e=plan(depth_bits,&l);
+    int e=windowed ? plan_window(depth_bits,width,height,&l) : plan(depth_bits,&l);
     if (e) return e;
     e=q_idle(0);
     if (e) return e;
@@ -225,7 +259,7 @@ static int session_open(unsigned process,unsigned depth_bits,struct sis315_3d_la
     }
     if (!e) {
         struct sis315_3d_owner_ops ops={.ctx=0,.io={.ctx=0,.queue=q_write,.idle=q_idle},.copy_from=q_copy,
-            .reset_2d=q_reset,.quarantine=q_quarantine,.read=q_read};
+            .reset_2d=q_reset,.quarantine=q_quarantine,.read=q_read,.blit=q_blit};
         e=sis315_3d_owner_open(rec,&l,&ops,process,generation);
     }
     if (e) { unmap_view(); (void)release_claim(); return e; }
@@ -294,10 +328,15 @@ static int transfer(unsigned process,unsigned generation,unsigned region,unsigne
     return 0;
 }
 
-/* The swap: the back buffer onto the leased scanout once the engine is idle. The DDX's own
- * screen-to-screen copy (xf86-video-sis's SiS310 2D path through sis_port_copy) with the back
- * buffer as rows below the screen (sis315_3d_plan aligns it); a CPU copy through the kernel's
- * view when the DDX refuses the rectangle. */
+/* The swap: the back buffer onto the leased scanout. fx-sis315win: the whole-surface present is the
+ * one-rectangle case of the window present (gpu-historical-ports.md "Round 24", decision 4): the owner's
+ * 2D copy of the back plane onto the scanout (sis315_3d_owner_present: xf86-video-sis 0.12.0
+ * sis310_accel.c SiSPrepareCopy/SiSCopy with the back plane and the screen as the two pixmaps, then the
+ * idle proof). Round 3 used the DDX's screen-to-screen copy with the back buffer as framebuffer rows
+ * below the screen; the shared server refuses a rectangle outside the screen (xddx/server.c engine(), as
+ * XAA clips every primitive to the screen), so that copy never ran and every swap took the CPU copy. A
+ * copy refused before the queue (no DDX, a busy or lent DDX) still falls back to the CPU copy through the
+ * kernel's view once the engine is idle; a fault after the queue quarantines the provider (the owner). */
 static int present_back(void)
 {
     struct sis_engine *eng=sis315_3d_engine();
@@ -306,17 +345,13 @@ static int present_back(void)
     if (STATE()!=SIS315_3D_OPEN || !view || !eng) return -ESTALE;
     if (rec->quarantined) return -EIO;
     l=&rec->layout;
+    if (l->windowed) return -EOPNOTSUPP;
+    const struct sis315_3d_surface2d screen={l->front,l->pitch,l->width,l->height};
+    const uint32_t whole[1][6]={{0,0,0,0,l->width,l->height}};
+    e=sis315_3d_owner_present(rec,rec->client,rec->generation,&screen,whole,1);
+    if (e!=-EINVAL && e!=-EOPNOTSUPP && e!=-EBUSY) return e;   /* copied, or a fault the owner quarantined */
     e=q_idle(0);
     if (e) { sis315_3d_quarantine("sis315_3d_present_idle"); return -EIO; }
-    if (l->back>l->front && !((l->back-l->front)%l->pitch) && eng->ddx_ops.copy_rect) {
-        struct fb_rect r={0,(int32_t)((l->back-l->front)/l->pitch),(int32_t)l->width,(int32_t)l->height};
-        e=eng->ddx_ops.copy_rect(eng->ddx_ops.ctx,&r,0,0);
-        if (!e && eng->ddx_ops.sync) e=eng->ddx_ops.sync(eng->ddx_ops.ctx);
-        if (!e) return 0;
-        /* An engine fault after the copy was queued: the shared queue is in an unknown state. A
-         * refusal (rectangle, busy DDX) falls through to the CPU copy below. */
-        if (e==-EIO || e==-ETIMEDOUT) { sis315_3d_quarantine("sis315_3d_present_copy"); return -EIO; }
-    }
     for (unsigned y=0;y<l->height;y++) {
         volatile const uint32_t *s=(volatile const uint32_t *)(view+l->back+y*l->pitch);
         volatile uint32_t *d=(volatile uint32_t *)(view+l->front+y*l->pitch);
@@ -328,7 +363,11 @@ static int present_back(void)
 
 /* ---- the DRM frontend -------------------------------------------------------------------- */
 
-struct drm_client { struct render3d_service *service; unsigned token, generation; bool open, marker; };
+/* fx-sis315win: windowed, a window drawable's client (its picture is the private back plane, presented by
+ * PRESENT_WINDOW); frame_dirty, the picture holds a frame the client has started since its last present (a
+ * stream ran or the CPU wrote the plane), which the desktop's exposure repaint must not show (the Riva 128's
+ * rule, gpu-historical-ports.md "Riva 128 windowed contexts", round 22). */
+struct drm_client { struct render3d_service *service; unsigned token, generation; bool open, marker, windowed, frame_dirty; };
 static struct drm_client client;
 static struct { struct render3d_service *consumer; uint32_t generation; bool lost, stopping; } plat;
 
@@ -352,7 +391,17 @@ static int drm_open(struct render3d_service *s,const struct ciuki_w32_render3d_a
     if (a->token==CIUKI_DRM_DESKTOP_TOKEN) return -EOPNOTSUPP;
     int e=plan(a->levels,&l);
     if (e) return e;
-    if (a->width!=l.width || a->height!=l.height || a->format!=l.bpp) return -EOPNOTSUPP;
+    if (a->format!=l.bpp) return -EOPNOTSUPP;
+    /* fx-sis315win: a window drawable's OPEN (render3d_service window_open, core/display_drawable.c) is a
+     * windowed session of the window's size, at the desktop's depth (the 2D copy does not convert depths);
+     * a QUERY of another size than the screen's plans that layout too (opengl32's preselect asks with the
+     * window's size before the OPEN). A lease and a QUERY of the screen's size keep the whole-screen rule.
+     * The classic owners take the window's OPEN the same way (sis/mesa_owner.c open_client). */
+    bool windowed=s->window_open || (a->kind==CIUKI_DRM_QUERY && (a->width!=l.width || a->height!=l.height));
+    if (windowed) {
+        e=plan_window(a->levels,a->width,a->height,&l);
+        if (e) return e;
+    } else if (a->width!=l.width || a->height!=l.height) return -EOPNOTSUPP;
     /* depth_bits answers the request (16, 24 with or without stencil, 32); aperture_pitch is the
      * row of the client's RAM image of each plane (sdk/mesa/device.c spans). */
     *info=(struct ciuki_drm_info){.version=CIUKI_DRM_VERSION,.driver=SIS315_DRM_DRIVER_ID,.chipset=p->device,
@@ -366,8 +415,8 @@ static int drm_open(struct render3d_service *s,const struct ciuki_w32_render3d_a
     if (e) return e;
     e=fbdev_render3d_enter(s->generation);
     if (!e) {
-        client=(struct drm_client){.service=s,.token=a->token};
-        e=session_open(a->token,a->levels,&l,&client.generation);
+        client=(struct drm_client){.service=s,.token=a->token,.windowed=windowed};
+        e=session_open(a->token,a->levels,windowed,a->width,a->height,&l,&client.generation);
         fbdev_render3d_leave();
     }
     if (e) {
@@ -410,6 +459,7 @@ static int drm_control(void *priv,struct ciuki_w32_render3d_args *a,void *data,u
         scope=(struct client_scope){data,bytes};
         e=STATE()==SIS315_3D_OPEN ? sis315_3d_owner_submit(rec,c->token,c->generation,data,bytes/4u) : -ESTALE;
         scope=(struct client_scope){0};
+        if (e!=-EINVAL && e!=-EFAULT && e!=-ESTALE && e!=-EPERM) c->frame_dirty=true;   /* a refused stream wrote nothing */
         fbdev_render3d_leave();
         return settle(e);
     case SIS315_DRM_CMD_IDLE:
@@ -430,6 +480,7 @@ static int drm_transfer(void *priv,uint32_t region,uint32_t offset,void *data,ui
     int e=fbdev_render3d_enter(c->service->generation);
     if (e) return settle(e);
     e=transfer(c->token,c->generation,region,offset,data,bytes,write);
+    if (!e && write && (region==CIUKI_DRM_FRONT || region==CIUKI_DRM_BACK)) c->frame_dirty=true;  /* the CPU painted it */
     fbdev_render3d_leave();
     return e;
 }
@@ -437,6 +488,7 @@ static int drm_present(void *priv,const struct fb_device *fb)
 {
     struct drm_client *c=priv;
     if (c!=&client || !c->open) return -EACCES;
+    if (c->windowed) return -EOPNOTSUPP;   /* fx-sis315win: a window's swap is PRESENT_WINDOW */
     if (!fb || fb->generation!=c->service->generation) return -ESTALE;
     int e=fbdev_render3d_enter(c->service->generation);
     if (e) return settle(e);
@@ -446,9 +498,58 @@ static int drm_present(void *priv,const struct fb_device *fb)
     return settle(e);
 }
 
+/* fx-sis315win: PRESENT_WINDOW of a window drawable's client (drm.c drm_present_window: the boxes placed
+ * and clipped to the screen by core/display_drawable.c), the contract of every family (gpu-historical-ports.md
+ * "Round 24", decision 4). The session has one picture, its private back plane: FRONT (the client's swap and
+ * the desktop's repaint) and BACK both name it, as the Riva 128's and the Trident's windowed sessions do. The
+ * boxes pass the shared admission (drm_window_boxes_check: inside the screen and the window's client area of
+ * the plane's size, at most R3D_WINDOW_BOXES) and translation (drm_window_rects: source = box - window origin)
+ * before any access, then the owner's 2D copy per box onto the scanout and the idle proof
+ * (sis315_3d_owner_present). Count 0 (nothing visible) is the idle proof alone. The copy is synchronous, so
+ * R3D_WINDOW_RELEASE and R3D_WINDOW_ASYNC are complete at return; R3D_WINDOW_REPAINT while the client has
+ * begun its next frame copies nothing (-EAGAIN), the client's own present follows. A screen of another
+ * generation, depth or position than the session's is refused (-EACCES); a refusal before the queue fails
+ * this request alone (round 23, decision 4); a fault after it quarantines (the owner). fx-gpuhist round 26:
+ * a 16-bit desktop of the other green width (drm_frame_conversion; the SiS provider admits only R5G6B5,
+ * engine.c sis_mode_supported, so this closes the class for a caller that presents on such a screen) gets
+ * the CPU's converted copy of the idle plane through the kernel's view (drm_convert_copy), never the blit. */
+static int present_window(void *priv,const struct fb_device *fb,uint32_t plane,const struct render3d_window *w)
+{
+    struct drm_client *c=priv;
+    const struct pci_func *p=sis315_3d_pci();
+    uint32_t rect[R3D_WINDOW_BOXES][6];
+    if (c!=&client || !c->open || !c->windowed) return -EOPNOTSUPP;
+    if (plane!=CIUKI_DRM_FRONT && plane!=CIUKI_DRM_BACK) return -EINVAL;
+    if (!fb || !w || !p || STATE()!=SIS315_3D_OPEN) return -EINVAL;
+    const struct sis315_3d_layout *l=&rec->layout;
+    if (fb->generation!=c->service->generation || fb->bpp!=l->bpp || fb->phys<(p->bar[0]&~15u) ||
+        fb->phys-(p->bar[0]&~15u)!=l->screen) return -EACCES;
+    if (drm_window_boxes_check(w,fb,l->width,l->height)) return -EINVAL;
+    if ((w->flags&R3D_WINDOW_REPAINT) && c->frame_dirty) return -EAGAIN;
+    unsigned count=drm_window_rects(w,rect);
+    unsigned mode=drm_frame_conversion(fb,false);
+    int e=fbdev_render3d_enter(c->service->generation);
+    if (e) return settle(e);
+    if (STATE()!=SIS315_3D_OPEN || !view) e=-ESTALE;
+    else if (c->token!=rec->client || c->generation!=rec->generation) e=-EPERM;
+    else if (rec->quarantined) e=-EIO;
+    else if (mode && count) {
+        e=q_idle(0);
+        if (e) { sis315_3d_quarantine("sis315_3d_present_idle"); e=-EIO; }
+        else e=drm_convert_copy(fb,view+l->back,l->pitch,(uint64_t)l->pitch*l->height,
+                                (const uint32_t (*)[6])rect,count,mode);
+    } else {
+        const struct sis315_3d_surface2d screen={l->screen,fb->pitch,fb->width,fb->height};
+        e=sis315_3d_owner_present(rec,c->token,c->generation,&screen,(const uint32_t (*)[6])rect,count);
+    }
+    if (!e && !(w->flags&R3D_WINDOW_REPAINT)) c->frame_dirty=false;   /* the client's present completed its frame */
+    fbdev_render3d_leave();
+    return settle(e);
+}
+
 static const struct drm_driver sis315_drm_driver={
     .id=SIS315_DRM_DRIVER_ID,.open=drm_open,.close=drm_close,.control=drm_control,.transfer=drm_transfer,
-    .present=drm_present,
+    .present=drm_present,.present_window=present_window,
 };
 
 static bool backend_qualified(void *device,uint32_t generation)
