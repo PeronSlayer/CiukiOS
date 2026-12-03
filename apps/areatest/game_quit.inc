@@ -35,6 +35,16 @@ static int game_cleanup(struct app *a, struct at_check *c)
     mark("quit-cleanup", c->id, error ? "failed_stop_run" : "all_processes_exited");
     return error;
 }
+static void game_open_cleanup(struct app *a, struct at_check *c, uint32_t pid)
+{
+    if (pid) (void)game_cleanup(a,c); /* a failed launch can own a live, windowless process */
+    else {
+        /* No process identity was returned and no window identified it:
+         * never terminate a previous family or continue past this launch. */
+        a->closed=1;
+        mark("quit-cleanup",c->id,"unknown_process_stop_run");
+    }
+}
 /* fx-endtask: Alt+F4 to the game's focused window, as a user closes it (the
  * desktop's Alt+F4 is desk_user_close: WM_CLOSE through SC_CLOSE, the title
  * button's path). Never sent while no window of the game holds the focus:

@@ -47,6 +47,13 @@ def build(name, sources, extra=()):
 
 
 class Model(unittest.TestCase):
+    def test_game_media(self):
+        binary = build("areatest_game_media", [ROOT / "tests/host/areatest/game_media_test.c"],
+                       ["-D_GNU_SOURCE", "-I", str(ROOT / "src/kernel/include")])
+        result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("PASS game media:", result.stdout)
+
     def test_game_family(self):
         binary = build("areatest_game_family", [ROOT / "tests/host/areatest/game_family_test.c"],
                        ["-I", str(ROOT / "src/kernel/include")])
@@ -1037,6 +1044,9 @@ class GameCheck(unittest.TestCase):
 
     def test_predicates_name_emitted_records(self):
         emitted = {
+            "[win32] module pid=%PID% name=hw.dll ": ("src/kernel/proc/win32/diagnostics.c", '"[win32] module pid=%u name=%s preferred=%08x base=%08x size=%08x"'),
+            "[gl] mesa phase=open result=opened error=0 ": ("sdk/win32/opengl32/mesa.c", 'static const char head[]="[gl] mesa phase=open result=";'),
+            "[3d] present method=blit reason=drm-swap pid=%PID% ": ("src/kernel/core/display_present.c", '"[3d] present method=%s reason=%s pid=%u token=%u generation=%u error=%d"'),
             "[areatest] quit-fallback games.hl ": ("apps/areatest/game_quit.inc", 'mark("quit-fallback", c->id, "player_quit_failed");'),
             "[areatest] quit-fallback games.hl.newgame ": ("apps/areatest/game_quit.inc", 'mark("quit-fallback", c->id, "player_quit_failed");'),
             "[display] present_lease=grant pid=%PID% *result=0 ": ("src/kernel/core/display_present.c", "[display] present_lease=grant pid=%u"),
@@ -1212,6 +1222,51 @@ class LeadScript(unittest.TestCase):
                            capture_output=True, text=True, timeout=60)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("unknown game", r.stderr)
+
+    def test_missing_halflife_disc_is_not_run(self):
+        report = GAME_REPORT.format(q3="PASS", reason="", summary="SUMMARY checks=4 passed=3 failed=0 skipped=1 unchecked=0 kernel=0 rows=3 rows_pass=3 rows_fail=0 rows_skip=0 rows_unchecked=0 rows_kernel=0 ms=1")
+        report = report.replace("CHECK PASS games.hl ", "CHECK SKIP games.hl reason=hl_disc_absent ")
+        result = self.run_script(report, "--games", "hl")
+        self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+        self.assertIn("NOT_RUN", result.stdout)
+
+    def test_disc_path_is_data_and_is_validated_before_ssh(self):
+        for path in ("relative.iso", "/one\ncommand", "C:/" + "x" * 1024):
+            result = subprocess.run([sys.executable, str(ROOT / "scripts/test/t23_games.py"),
+                                     "--host", "unused", "--hl-disc", path],
+                                    capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("one absolute machine-local path", result.stderr)
+
+    def test_disc_configuration_transfer_and_failure(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        script = load("t23_games_media_test", ROOT / "scripts/test/t23_games.py")
+        args = SimpleNamespace(user="tester", host="fixture", key=None,
+                               hl_disc="/media fixtures/$disc.iso", sc_key=None, no_shots=True, timeout=30)
+        for failed in (False, True):
+            calls = []
+            def transfer(command, **kwargs):
+                calls.append(command)
+                if command[0] == "scp" and command[-1].endswith("/hl-disc.txt"):
+                    self.assertEqual(Path(command[-2]).read_text(), args.hl_disc + "\n")
+                    return SimpleNamespace(returncode=int(failed), stderr="fixture refusal")
+                return SimpleNamespace(returncode=0, stderr="")
+            OUT.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(dir=OUT) as folder, \
+                    patch.object(script.subprocess, "run", side_effect=transfer), \
+                    patch.object(script.subprocess, "Popen") as launch:
+                launch.return_value.stdout = []
+                launch.return_value.wait.return_value = 0
+                if failed:
+                    with self.assertRaisesRegex(RuntimeError, "disc configuration failed"):
+                        script.run_remote(args, "games.hl.newgame", Path(folder))
+                    launch.assert_not_called()
+                else:
+                    self.assertEqual(script.run_remote(args, "games.hl.newgame", Path(folder)), 0)
+                    self.assertEqual(launch.call_args.args[0][-1], "ciuki-areatest run only=games.hl.newgame")
+            self.assertTrue(calls[0][-1].endswith("/hl-disc.txt"))
+            self.assertFalse(any(args.hl_disc in command for command in calls))  # setting only, no ISO transfer
 
     def test_floor_matches_the_model(self):
         script = (ROOT / "scripts/test/t23_games.py").read_text()

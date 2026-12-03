@@ -3491,10 +3491,21 @@ int fbdev_flip_rows(uint32_t generation, uint32_t page, unsigned x, unsigned y, 
         else {
             verify_writes();
             lsc_exclude(page ? 1u : 0u,x,y,width,rows);   /* fx-gamecursor2: before the engine writes there */
-            service_begin();
-            e=acceleration->write_rect(acceleration->ctx,&dst,&dst,pixels,stride);
-            service_end();
-            if (!e) display_driver_count(CIUKI_ENGINE_WRITE,true);
+            /* FRAME already carries native pixels. Use the same qualified
+             * WC aperture as DISPLAY_ACCEL uploads before resorting to
+             * engine host-data writes (one uncached store per pixel on
+             * Savage). A failed idle proof must never replay on the engine.
+             * The flip still uses the family's display-start operation. */
+            uint32_t first=0, end=offscreen_end(&first);
+            e=offscreen_cpu_write(&dst,&dst,pixels,stride,first,end);
+            bool native=false;
+            if (e==-EOPNOTSUPP) {
+                native=true;
+                service_begin();
+                e=acceleration->write_rect(acceleration->ctx,&dst,&dst,pixels,stride);
+                service_end();
+            }
+            if (!e) display_driver_count(CIUKI_ENGINE_WRITE,native);
             (void)present_end(&device,&busy,false);
         }
     }

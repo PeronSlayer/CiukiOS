@@ -721,6 +721,61 @@ static void flip_frames(void)
            "revoke back at row 0, captures read the shown page, a panic shows row 0 (engine) or mirrors it (vbe)\n",method);
 }
 
+#ifndef FLIP_VBE_FIXTURE
+static unsigned flip_wc_mode, flip_wc_maps;
+static uint8_t *flip_wc_view(void *ctx,uint32_t *first,uint32_t *end,uint32_t *pitch)
+{
+    (void)ctx; flip_wc_maps++;
+    const struct fb_device *f=fbdev_get();
+    *first=f->height; *end=2*f->height+32; *pitch=f->pitch+(flip_wc_mode==2 ? 4u : 0u);
+    return flip_wc_mode==1 ? NULL : flip_vram;
+}
+static bool flip_wc_ready(void *ctx) { (void)ctx; return flip_wc_mode!=3; }
+static int flip_wc_sync(void *ctx) { (void)ctx; return flip_wc_mode==3 ? -EIO : 0; }
+static void flip_wc_frames(void)
+{
+    struct ciuki_present_surface s={640,480,1280,640*480*2,CIUKI_PRESENT_RGB565};
+    lease_mode(0x111,s,1);
+    const struct fb_device *f=fbdev_get();
+    flip_vram=calloc(1,(size_t)f->pitch*(f->height+32));assert(flip_vram);
+    struct accel_ops engine=fake_engine;
+    engine.offscreen_cpu=flip_wc_view;engine.cpu_ready=flip_wc_ready;engine.sync=flip_wc_sync;
+    acceleration=&engine;
+    flip_wc_mode=flip_wc_maps=flip_writes=flip_calls=flip_row_shown=0;
+    uint64_t before=offscreen_cpu_bytes;
+    fill_source();assert(!present(0,0));reference(NULL);
+    assert(flip_wc_maps && !flip_writes && offscreen_cpu_bytes-before==640u*480u*2u);
+    same_page(flip_row_shown,"WC hidden page");
+    assert(!present_damage(2,3,7,9));same_page(flip_row_shown,"CPU visible page");
+    before=offscreen_cpu_bytes;
+    assert(!present_damage(10,11,5,6));same_page(flip_row_shown,"WC damage union");
+    assert(offscreen_cpu_bytes>before && offscreen_cpu_bytes-before<640u*480u*2u && !flip_writes);
+    /* No alias or an inconsistent alias refuses before any pixel, then
+     * the family's existing host-data writer handles the exact rectangle. */
+    for (unsigned mode=1;mode<=2;mode++) {
+        uint32_t hidden=flip_row_shown ? 0 : f->height;
+        if (!hidden) {assert(!present_damage(20,21,3,4));hidden=f->height;}
+        flip_wc_mode=mode;
+        unsigned writes=flip_writes;
+        assert(!present_damage(22,23,3,4) && flip_writes>writes);
+        same_page(flip_row_shown,"WC clean refusal, engine fallback");
+    }
+    if (!flip_row_shown) {flip_wc_mode=0;assert(!present_damage(25,26,3,4));}
+    assert(flip_row_shown);assert(!present_damage(30,31,3,4));assert(!flip_row_shown);
+    /* Failed idle proof: no engine replay, no flip, no writes. Retry still
+     * reconstructs the page from the application's accumulated damage. */
+    flip_wc_mode=3;unsigned writes=flip_writes,calls=flip_calls;
+    before=offscreen_cpu_bytes;
+    fill_damage(40,41,3,4);
+    assert(present(pack(41,40),pack(4,3))==EIO);
+    assert(flip_writes==writes && flip_calls==calls && offscreen_cpu_bytes==before);
+    flip_wc_mode=0;
+    assert(!present(pack(41,40),pack(4,3)));reference(NULL);same_page(flip_row_shown,"WC retry");
+    unlease();free(flip_vram);flip_vram=0;acceleration=NULL;
+    puts("PASS fx-hlaccel flip uploads: qualified WC, bounded damage, engine fallback only before writes, failed idle never replayed");
+}
+#endif
+
 /* fx-hlplay round 5: the refresh period a flipped frame waits out is the
  * mode's own: the programmed CRTC timing, else two measured vertical
  * retraces (the engine's wait_vblank; two VBE 4F07h BL=80h calls), else the
@@ -2381,6 +2436,9 @@ int main(int argc, char **argv)
     direct_frames();
     native16();
     flip_frames();
+#ifndef FLIP_VBE_FIXTURE
+    flip_wc_frames();
+#endif
     flip_timing();
     soft_cursor_flip();
 #ifndef FLIP_VBE_FIXTURE

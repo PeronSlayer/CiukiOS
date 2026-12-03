@@ -386,6 +386,7 @@ struct at_game_slice {
     uint8_t lk_seen, dk_seen;
     uint32_t lk_presses, lk_releases, lk_held, dk_released, dk_owed;
     uint16_t revokes, file_fails;   /* "[win32] display lease=revoke pid=<pid>", "[win32] file-fail" (any process) */
+    uint8_t disc_not_ready;        /* GetVolumeInformation error 21 on this check's prepared disc */
     int32_t revoke_result;          /* the last revoke's result= */
     char cd_track[8], cd_path[8];   /* the first "[winmm] cdaudio ... track=" of the slice */
     char box[40];                   /* scinstall: the first MessageBox text of any process of the slice */

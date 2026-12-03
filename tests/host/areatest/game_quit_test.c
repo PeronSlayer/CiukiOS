@@ -89,7 +89,8 @@ static int press_enter(struct app *a,uint32_t id)
 static void mark(const char *verb,const char *id,const char *extra)
 {
     if (!strcmp(verb,"quit-cleanup")) {
-        assert(!strcmp(extra,(cleanup_refuse || cleanup_stall || list_error) ? "failed_stop_run":"all_processes_exited"));cleanup_marks++;return;
+        assert(!strcmp(extra,"unknown_process_stop_run") ||
+               !strcmp(extra,(cleanup_refuse || cleanup_stall || list_error) ? "failed_stop_run":"all_processes_exited"));cleanup_marks++;return;
     }
     assert(!strcmp(verb,"quit-fallback") && !strncmp(id,"games.hl",8) && !strcmp(extra,"player_quit_failed"));marked++;
 }
@@ -151,5 +152,12 @@ int main(void)
         assert(run("hl",TASK_EXIT,0,1)==-EAGAIN && !strstr(keys,"28") && marked && ended);
         hide_launcher=0;
     }
-    puts("PASS game quit sequences: retained launcher, duplicate titles, reversed enumeration, hidden windows");
+    struct app no_window={.family_count=1,.family={41}};
+    ended=cleanup_calls=cleanup_marks=0;child_ended=1;
+    game_open_cleanup(&no_window,&check,41);
+    assert(ended && cleanup_calls==1 && cleanup_marks==1 && !no_window.closed);
+    ended=cleanup_calls=cleanup_marks=0;
+    game_open_cleanup(&no_window,&check,0);
+    assert(!ended && !cleanup_calls && cleanup_marks==1 && no_window.closed);
+    puts("PASS game quit sequences: retained launcher, duplicate titles, reversed enumeration, hidden windows, windowless launch cleanup");
 }

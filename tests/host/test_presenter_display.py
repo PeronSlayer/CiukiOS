@@ -161,6 +161,7 @@ class PresenterTests(unittest.TestCase):
         result=subprocess.run([program],capture_output=True,text=True,env=env)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertIn('PASS fx-hlplay page flip (engine)',result.stdout)
+        self.assertIn('PASS fx-hlaccel flip uploads: qualified WC, bounded damage, engine fallback only before writes, failed idle never replayed',result.stdout)
         # fx-scperf: the 8-bpp INDEX8 lease goes direct (no conversion).
         self.assertIn('PASS fx-scperf 640x480x8 INDEX8 lease',result.stdout)
         # fx-scperf round 2: the lease's frame cadence record.

@@ -73,3 +73,85 @@ physical acceptance remains with the lead.
 
 Exact host commands, results, measurements and physical confirmation records
 are recorded in `build/codex/hlaccel-report.md`.
+
+## Round 2 research and implementation contract
+
+Microsoft's [DD_BLTDATA](https://learn.microsoft.com/en-us/windows/win32/api/ddrawint/ns-ddrawint-dd_bltdata)
+describes surface-to-surface blits and fills, and
+[DD_FLIPDATA](https://learn.microsoft.com/en-us/windows/win32/api/ddrawint/ns-ddrawint-dd_flipdata)
+names the current and target surfaces. A
+[Flip](https://learn.microsoft.com/en-us/windows/win32/api/ddraw/nf-ddraw-idirectdrawsurface7-flip)
+exchanges their display-memory association, synchronized to vertical blank.
+[VIDMEMINFO/VIDEOMEMORYINFO](https://learn.microsoft.com/en-us/windows/win32/api/ddrawint/ns-ddrawint-videomemoryinfo)
+identifies the primary's offset and pitch in video memory and documents the
+Windows 98/Me heap-list differences from the Windows 2000 structure.
+[GetGDISurface](https://learn.microsoft.com/en-us/windows/win32/api/ddraw/nf-ddraw-idirectdraw7-getgdisurface)
+identifies the same primary memory for GDI. These are the surviving Microsoft
+DDI references; the old Windows 98 DDK itself was not available for inspection.
+The local Resource Kit `wrkc12_1.htm`, DirectX overview and DirectDraw HAL
+with VPE, corroborates offscreen video memory, accelerated blits and flipping.
+
+The current authored DirectDraw allocates its ordinary surfaces in RAM
+(`surface.c:allocate_pixels`); USER likewise keeps its GDI primary in RAM
+(`display.c:primary_enter`). `FRAME` uploads those pixels, rather than naming
+a resident video-memory surface. Its engine-page writer also bypasses the
+existing qualified write-combined offscreen upload used by DISPLAY_ACCEL.
+Using that qualified alias for these uploads removes costly host-data engine
+writes but must not be reported as resident GDI/DirectDraw acceleration.
+
+Disc preparation uses the existing `/dev/media` image mount interface; its
+publication is already machine-wide (`isomount.c:optical_image_visible`).
+It must check mounted data volumes, including file-backed images, rather
+than only physical ATAPI slots. The optional image path is machine-local
+test configuration, never a distributed payload. Missing media is a
+not-run result; mount/transport errors remain failures. Runtime CD-read
+failures in the evaluated log must also prevent a launcher-only pass.
+
+## Disc configuration and acceptance
+
+`scripts/test/t23_games.py --host <machine> --games hl,hlnew --hl-disc
+"<absolute ISO path on machine>"` writes only that path to
+`/Documents/SelfTest/hl-disc.txt` on the machine. It never transfers the ISO.
+The setting persists for subsequent runs and can also be created locally as
+one UTF-8 path line. `games.hl` and `games.hl.newgame` attach it through
+`MEDIA_IMAGE_MOUNT`, reuse an existing matching attachment, and verify the
+mounted filesystem generation and directory access. With no setting they
+use an already mounted data CD (physical or image); an unavailable source
+also permits an inserted data CD. No test ejects or replaces another disc.
+The game still performs its own retail-disc validation; this prerequisite
+does not bypass it or identify a disc from its filename.
+
+No media gives `CHECK SKIP ... reason=hl_disc_absent outcome=NOT_RUN` in
+the existing report protocol, and `t23_games.py` displays `NOT_RUN` (exit 3
+when every selected check is skipped). A permission, filesystem, generation,
+or mount error fails preparation before launching the game. A failed setting
+transfer stops the script before starting a check or reading a stale report.
+Report evaluation fails with `hl_disc_not_ready` on `GetVolumeInformation`
+error 21 for this game's prepared `disc_drive`, even if a launcher appeared
+to settle. A probe of another empty optical drive or another process's
+failure is not that evidence. The New Game check additionally
+requires these actual records for the game's PID:
+
+```text
+[win32] module pid=<pid> name=hw.dll ...
+[gl] mesa phase=open result=opened error=0 ...
+[gl] path=render3d phase=select ...
+[3d] present method=blit reason=drm-swap pid=<pid> ... error=0
+```
+
+Only the process-tagged `hw.dll` and GPU-present predicates bind `%PID%`;
+USER's GL diagnostic lines carry the enclosing `[user <pid>]` tag. The
+checks run sequentially. The lead must confirm that tag in physical logs.
+New Game must still render the required played seconds and quit normally.
+An initial window timeout now invokes the same family cleanup as a failed
+quit; an unidentified launch stops the run instead of using an old family.
+
+The page writer now uses the driver's already qualified offscreen WC alias,
+with the same idle proof, extent/pitch validation and write drain as the
+existing DISPLAY_ACCEL uploader. A missing or inconsistent alias falls
+back before writes; a failed idle proof never replays on the engine.
+It retains hardware display-start flipping, damage accumulation and
+conversion fallback on every family. Host pixel and failure tests cover
+both the alias and the existing engine/VBE paths. This is still a CPU
+upload from a RAM frame; it does not satisfy Round 2's resident-primary
+requirement. That part of the directive remains unimplemented.

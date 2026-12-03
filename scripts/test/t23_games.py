@@ -27,6 +27,7 @@ import datetime as dt
 import importlib.util
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -46,6 +47,9 @@ FPS_FLOOR = 12   # apps/areatest/model.h AT_GAME_FPS_FLOOR
 # What each reason means, for the lead reading the verdict at a glance.
 REASONS = {
     "not_installed": "the game's executable is not on this machine",
+    "hl_disc_absent": "NOT_RUN: no mounted data disc and no available configured Half-Life image (--hl-disc)",
+    "hl_disc_prepare_failed": "the configured Half-Life disc could not be prepared (see error); the game was not launched",
+    "hl_disc_not_ready": "Half-Life could no longer read the disc prepared for this check; a CD-check dialog cannot pass as a menu",
     "shortcut_unusable": "the Start menu shortcut could not be read or copied",
     "launch_refused": "the shell refused to open the shortcut",
     "no_window": "the game opened no window within 90 s",
@@ -161,7 +165,8 @@ def verdicts(tool, text: str, selected: str) -> tuple[list, int]:
     for cid, data in games.items():
         status, reason = data["status"], data.get("reason", "")
         figures = " ".join(f"{k}={v}" for k, v in data.items() if k not in ("status", "kind", "area", "rows", "reason"))
-        line = f"{cid:<20} {status}"
+        shown = "NOT_RUN" if status == "SKIP" and reason == "hl_disc_absent" else status
+        line = f"{cid:<20} {shown}"
         if reason:
             line += f" reason={reason}"
         lines.append(line)
@@ -186,6 +191,16 @@ def verdicts(tool, text: str, selected: str) -> tuple[list, int]:
 def run_remote(args, selected: str, out: Path) -> int:
     target = f"{args.user}@{args.host}"
     command = f"ciuki-areatest run only={selected}"
+    # Configure the path of an image already on the machine. Only this small
+    # text setting crosses SSH; the commercial disc image is never copied.
+    if args.hl_disc and any(p == "games" or p.startswith("games.hl") for p in selected.split(",")):
+        with tempfile.TemporaryDirectory(prefix="hl-disc-", dir=out) as folder:
+            setting = Path(folder) / "hl-disc.txt"
+            setting.write_text(args.hl_disc + "\n", encoding="utf-8")
+            sent = subprocess.run(["scp", "-O", *ssh_options(args), str(setting), f"{target}:{REMOTE_DIR}/hl-disc.txt"],
+                                  capture_output=True, text=True, timeout=120)
+            if sent.returncode:
+                raise RuntimeError(f"disc configuration failed: {sent.stderr.strip()}")
     key = Path(args.sc_key) if args.sc_key else None
     send_key = "inst.starcraft" in selected.split(",") and key is not None and key.is_file()
     if send_key:   # fx-t23verify: the owner's CD key for the installer check; the driver deletes it when it reads it
@@ -234,7 +249,13 @@ def main(argv=None) -> int:
     parser.add_argument("--netlog", type=Path, default=NETLOG, help="the netlog receiver's folder (heartbeat after a hang)")
     parser.add_argument("--report", type=Path, help="evaluate a copied AREAREPORT.TXT or AREATEST.LOG instead of running")
     parser.add_argument("--sc-key", default=str(SC_KEY), help="the owner's StarCraft CD key file (name, Tab, key; never tracked)")
+    parser.add_argument("--hl-disc", help="absolute path on the trial machine of its Half-Life ISO; persist in SelfTest/hl-disc.txt")
     args = parser.parse_args(argv)
+    if args.hl_disc:
+        import re
+        if (len(args.hl_disc.encode("utf-8")) >= 1024 or any(c in args.hl_disc for c in "\r\n\0") or
+                not (args.hl_disc.startswith("/") or re.match(r"^[A-Za-z]:[/\\]", args.hl_disc))):
+            parser.error("--hl-disc must be one absolute machine-local path of at most 1023 bytes")
     selected = prefixes(args.games)
     tool = load_tool()
     if args.report:
@@ -244,7 +265,11 @@ def main(argv=None) -> int:
             parser.error("--host is required (or --report)")
         out = args.out or ROOT / "build/lead-scratch/gamecheck" / dt.datetime.now().strftime("%Y%m%d-%H%M%S")
         out.mkdir(parents=True, exist_ok=True)
-        run_remote(args, selected, out)
+        try:
+            run_remote(args, selected, out)
+        except RuntimeError as error:
+            print(f"[games] {error}", flush=True)
+            return 2  # no stale local report can turn a configuration failure into PASS
         path = out / "AREAREPORT.TXT" if (out / "AREAREPORT.TXT").exists() else out / "AREATEST.LOG"
         print(f"[games] files in {out}", flush=True)
     try:
