@@ -464,3 +464,26 @@ without 0003) is kept locally in `build/codex/c17/` (UBSan: `load of value
 plain: the PLL bytes change); reporting it upstream is the owner's call.
 The host-tier `-fno-sanitize=bool` exemption of `radeon_connectors.c`
 (Continuation 16) is removed.
+
+## fx-radeonops: native lifetime glue (no upstream byte changes)
+
+The source pin remains Linux v6.1.100. `radeon_kms/device.c` admits the
+real DROP_MASTER ioctl while frozen, alongside GEM_CLOSE: ATI 6.14.6
+CloseScreen repeats that release after LeaveVT. `drm_auth.c:298-330`
+retains its permission checks and EINVAL for an already dropped master;
+the copied kms_driver has no master_drop hardware callback. Other frozen
+requests remain gated until thaw. `radeon2d/kms_worker.c` stops cleanup
+at the first refused release and retains its exact resource/retry stage,
+including a failed publication's retained unpublished (token-zero) view
+before front/server destruction. Initial handover and RandR publication
+use the same lifetime rule. A provider returning with IF clear retains its
+entire stage until an IF-set retry; the registry close's IF refusal must
+not be confused with an absent unpublished view. Resize also retains a
+replacement front's identity when release of both old and replacement
+leases refuses; cleanup retries the replacement before the old front and
+the server.
+No register/CS/display algorithm, generated upstream view or source hash
+changes. Tests inject refused publication/front/server/module/quiescence
+release on the actual module/DDX model and test a live hang/reset without
+a display-generation change. See the family's fx-radeonops design record
+and `build/codex/radeonops-report.md` for results and remaining obligations.

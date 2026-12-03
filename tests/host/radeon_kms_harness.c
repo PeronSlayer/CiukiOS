@@ -28,6 +28,15 @@
 #include <drm/drm_auth.h>
 #include <drm/drm_framebuffer.h>
 
+int rk_worker_frozen_master(int fd)
+{
+    /* LeaveVT already dropped this primary's master. A repeated release
+     * returns upstream EINVAL; reacquisition must still wait for thaw. */
+    if (radeon_kms_ddx_ioctl(fd, DRM_IOCTL_SET_MASTER, NULL) != -EAGAIN) return -1;
+    if (radeon_kms_ddx_ioctl(fd, DRM_IOCTL_DROP_MASTER, NULL) != -EINVAL) return -2;
+    return 0;
+}
+
 struct front_probe_fence { struct dma_fence base; spinlock_t lock; };
 int rk_front_mapping_query(const void *address, unsigned long long bytes,
                             unsigned long long *physical, int *applied)

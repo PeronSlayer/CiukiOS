@@ -59,6 +59,9 @@ void rkb_service_generation(unsigned generation);
 void rkb_display_frame(unsigned generation, unsigned width, unsigned height);
 void rkb_detach(void);
 void rkb_reset_boot(void);
+void rk_worker_gpu_hang(void);
+unsigned rk_worker_gpu_resets(void);
+int rk_worker_frozen_master(int fd);
 unsigned rk_scanout_width(void);   /* c23 (radeon_kms_cp_test.c) */
 void rk_ddc_monitor(int wide);     /* c25 (radeon_kms_cp_test.c): the four-width monitor */
 int rkb_provider_attach(unsigned generation, unsigned width, unsigned height, unsigned bpp, unsigned device);
@@ -113,6 +116,41 @@ static void env_present(void *ctx, const struct radeon_kms_backend_provider *p)
 #define WCHECK(c) do { if (!(c)) { fprintf(stderr, "worker check (%04x): %s\n", wdevice, #c); return __LINE__; } } while (0)
 static unsigned wdevice;
 
+/* fx-radeonops: only the worker's calls are redirected to these wrappers.
+ * A failure retains the real publication/front/server/module; the next
+ * call executes its actual release on the register/CP model. */
+static int front_release_error, deactivate_error, unload_error;
+static unsigned front_release_repeats;
+static unsigned front_release_calls, deactivate_calls, unload_calls;
+static uint32_t worker_flags = 0x200u;
+uint32_t rk_worker_eflags(void) { return worker_flags; }
+int rk_worker_front_release(int fd, const struct radeon_kms_front *bo)
+{
+    front_release_calls++;
+    if (front_release_error) {
+        int e = front_release_error;
+        if (front_release_repeats) front_release_repeats--;
+        else front_release_error = 0;
+        return e;
+    }
+    return radeon_kms_ddx_front_release(fd, bo);
+}
+int rk_worker_deactivate(struct xddx *x)
+{
+    deactivate_calls++;
+    if (deactivate_error) { int e = deactivate_error; deactivate_error = 0; return e; }
+    int e = ciuki_radeon_kms_deactivate(x);
+    if (e) fprintf(stderr, "worker (%04x): deactivate %d state=%u fault=%s\n", wdevice, e,
+                   (unsigned)xddx_state(x), xddx_fault(x) ? xddx_fault(x) : "none");
+    return e;
+}
+int rk_worker_unload(void)
+{
+    unload_calls++;
+    if (unload_error) { int e = unload_error; unload_error = 0; return e; }
+    return radeon_kms_provider_unload();
+}
+
 /* ---- the kernel services the worker uses (models) ---- */
 void klog(const char *fmt, ...)
 {
@@ -129,7 +167,10 @@ static struct {
     void *provider_ctx;
     const struct accel_ops *ops;
     unsigned accesses, takes, attaches, withdraws, quiesces, restores;
-    int publish_error, withdraw_error, last_applied;
+    int publish_error, withdraw_error, attach_error, last_applied;
+    bool retain_failed_publish;
+    bool publish_irq_off;
+    int unpublished_withdraw_error;
     uint32_t draw_x, draw_y, draw_colour;
     const struct display_kms_provider *registered;
 } f;
@@ -180,8 +221,12 @@ int fbdev_native_publish(const struct fbdev_aperture_lease *lease, const struct 
     if (!same_lease(lease) || !f.active || f.published || !frame || frame->mapped || !provider || !publication ||
         frame->phys < lease->start || frame->size > lease->end - frame->phys ||
         (uint64_t)frame->pitch * frame->height != frame->size) return -22;
-    if (f.publish_error) return f.publish_error;
     f.frame = *frame; f.provider = provider; f.provider_ctx = ctx;
+    if (f.publish_error) {
+        if (f.retain_failed_publish) { f.published = true; f.publication = 0; }
+        if (f.publish_irq_off) worker_flags = 0;
+        return f.publish_error;
+    }
     int e = access_front(0);
     if (e) return e;
     f.published = true; f.publication = 500 + f.takes;
@@ -192,6 +237,7 @@ int fbdev_native_attach(const struct fbdev_aperture_lease *lease, gen_t publicat
                         const struct accel_ops *accel)
 {
     if (!same_lease(lease) || !f.published || publication != f.publication || flags || f.attached) return -22;
+    if (f.attach_error) return f.attach_error;
     int e = access_front(1);   /* the proof, and the desktop's first pixel through the front */
     if (e) return e;
     f.attached = true; f.ops = accel; f.attaches++;
@@ -202,6 +248,9 @@ int fbdev_native_withdraw(const struct fbdev_aperture_lease *lease, gen_t public
     if (!same_lease(lease) || !f.published || publication != f.publication) return -22;
     if (f.attached) return -16;   /* a change detaches first */
     if (f.withdraw_error) { int e = f.withdraw_error; f.withdraw_error = 0; return e; }
+    if (!publication && f.unpublished_withdraw_error) {
+        int e = f.unpublished_withdraw_error; f.unpublished_withdraw_error = 0; return e;
+    }
     f.published = false; f.withdraws++;
     return 0;
 }
@@ -471,6 +520,7 @@ static int cycle(struct radeon_kms_worker *w, const struct fb_device *fw, rk_wor
     /* c22: the module and the server kept; the release (a present lease's
      * transaction) then drops them before the restore: the c19 end state. */
     WCHECK(w->frozen && w->server && w->provider.away);
+    WCHECK(!rk_worker_frozen_master(w->front.fd));
     WCHECK(s->release(s->ctx) == 0 && !w->frozen && !w->server && w->stage == RADEON_KMS_WORKER_QUIESCED);
     struct rkb_provider_stats ps;
     rkb_provider_stats(&ps);
@@ -889,6 +939,107 @@ int rk_ddx_activation_worker(unsigned device, const struct radeon_kms_provider_h
     WCHECK(radeon_kms_worker_unregister(&w) == -EBUSY);   /* a returned scanout is restored first */
     WCHECK(!f.registered->restore(&w, &fw) && w.stage == RADEON_KMS_WORKER_IDLE);
     f.publish_error = 0;
+    /* A refused cleanup must stop at its first retained object, preserve
+     * all dependency identities and retry exactly there. No new firmware
+     * owner is admitted before the final DMA proof and restore. */
+    for (unsigned cut = 0; cut < 7; cut++) {
+        const unsigned fronts = front_release_calls, servers = deactivate_calls, modules = unload_calls;
+        const unsigned restores = f.restores, hosts = host_builds;
+        if (cut == 0) { f.attach_error = -ENOMEM; f.withdraw_error = -EBUSY; }
+        else f.publish_error = -ENOMEM;
+        if (cut == 1) front_release_error = -EBUSY;
+        if (cut == 2) deactivate_error = -EBUSY;
+        if (cut == 3) unload_error = -EBUSY;
+        if (cut == 4) f.quiesce_error = -EBUSY;
+        if (cut == 5) { f.retain_failed_publish = true; f.withdraw_error = -EBUSY; }
+        if (cut == 6) { f.retain_failed_publish = true; f.publish_irq_off = true; }
+        owed = true;
+        WCHECK(f.registered->handover(&w, &fw, &owed) == -ENOMEM && !owed);
+        const enum radeon_kms_worker_stage stages[] = {RADEON_KMS_WORKER_PUBLISHED, RADEON_KMS_WORKER_FRONT,
+            RADEON_KMS_WORKER_ACTIVE, RADEON_KMS_WORKER_LOADED, RADEON_KMS_WORKER_LEASE,
+            RADEON_KMS_WORKER_PUBLISHED, RADEON_KMS_WORKER_PUBLISHED};
+        WCHECK(w.stage == stages[cut] && f.restores == restores && !f.attached && !f.quiesced && w.hosted);
+        WCHECK(f.published == (cut == 0 || cut >= 5) && (w.publication != 0) == (cut == 0));
+        WCHECK((w.server != NULL) == (cut < 3 || cut >= 5) && !!radeon_kms_front_live() == (cut < 2 || cut >= 5));
+        WCHECK(front_release_calls == fronts + (cut > 0 && cut < 5) &&
+               deactivate_calls == servers + (cut >= 2 && cut < 5) && unload_calls == modules + (cut >= 3 && cut < 5));
+        WCHECK(radeon_kms_worker_unregister(&w) == -EBUSY);
+        WCHECK(f.registered->restore(&w, &fw) == -EINVAL && f.restores == restores);
+        if (cut == 6) WCHECK(f.registered->handback(&w) == -EINVAL && f.published &&
+                            front_release_calls == fronts && deactivate_calls == servers && unload_calls == modules);
+        worker_flags = 0x200u;
+        f.attach_error = f.publish_error = 0; f.retain_failed_publish = f.publish_irq_off = false;
+        /* Alternate display hand-back retry and a new hand-over retry. The
+         * latter first finishes cleanup, reporting firmware owed; it must
+         * not load another module in the same aperture transaction. */
+        if (cut & 1u) WCHECK(!f.registered->handback(&w));
+        else {
+            WCHECK(f.registered->handover(&w, &fw, &owed) == -EAGAIN && owed);
+            WCHECK(host_builds == hosts + 1);
+        }
+        WCHECK(w.stage == RADEON_KMS_WORKER_QUIESCED && f.quiesced && !f.published && !w.server &&
+               !radeon_kms_front_live() && radeon_kms_provider_state() == RADEON_KMS_PROVIDER_IDLE);
+        WCHECK(front_release_calls == fronts + 1 + (cut == 1) && deactivate_calls == servers + 1 + (cut == 2) &&
+               unload_calls == modules + 1 + (cut == 3));
+        WCHECK(!f.registered->restore(&w, &fw) && w.stage == RADEON_KMS_WORKER_IDLE && !w.hosted);
+        WCHECK(live_allocations == baseline && host_builds == host_releases);
+    }
+    printf("worker %04x: six retained cleanup boundaries (including unpublished token zero), IF-off refusal and exact-stage retries PASS\n",
+           device);
+    /* RandR's show/hide pair has the same unpublished-view lifetime as
+     * initial takeover. A refused close stops rollback while the view
+     * still holds the front; a later hand-back retires it before teardown. */
+    for (unsigned irq_off = 0; irq_off < 2; irq_off++) {
+        const struct display_kms_provider *s = f.registered;
+        WCHECK(!s->handover(&w, &fw, &owed) && !owed && f.attached);
+        const unsigned fronts = front_release_calls, servers = deactivate_calls, modules = unload_calls;
+        void *server = w.server;
+        const uint32_t epoch = w.epoch;
+        WCHECK(!change_begin());
+        f.publish_error = -ENOMEM;
+        f.retain_failed_publish = true;
+        f.publish_irq_off = irq_off;
+        f.unpublished_withdraw_error = irq_off ? 0 : -EBUSY;
+        WCHECK(s->mode(s->ctx, &fw) == -ENOMEM && w.stage == RADEON_KMS_WORKER_PUBLISHED &&
+               f.published && !f.publication && !w.publication && !f.attached && w.server == server &&
+               radeon_kms_front_live() && w.epoch == epoch && w.provided && w.provider.away);
+        WCHECK(front_release_calls == fronts && deactivate_calls == servers && unload_calls == modules);
+        WCHECK(s->restore(s->ctx, &fw) == -EINVAL && radeon_kms_worker_unregister(&w) == -EBUSY);
+        if (irq_off) WCHECK(s->handback(s->ctx) == -EINVAL && f.published && w.server == server &&
+                            w.provided && w.provider.away);
+        worker_flags = 0x200u;
+        f.publish_error = 0; f.retain_failed_publish = f.publish_irq_off = false;
+        WCHECK(!s->handback(s->ctx) && w.stage == RADEON_KMS_WORKER_QUIESCED && !f.published &&
+               !w.server && !radeon_kms_front_live());
+        WCHECK(!s->restore(s->ctx, &fw) && w.stage == RADEON_KMS_WORKER_IDLE && !w.hosted);
+        WCHECK(live_allocations == baseline && host_builds == host_releases);
+        printf("worker %04x: RandR unpublished view retains front/server until close retry (IF-off=%u) PASS\n", device, irq_off);
+    }
+    /* The replacement acquired during ATI's resize is also retained when
+     * both front releases refuse. Retrying its release must precede the
+     * old front and server, even when that retry itself refuses once. */
+    {
+        const struct display_kms_provider *s = f.registered;
+        WCHECK(!s->handover(&w, &fw, &owed) && !owed && f.attached);
+        const unsigned servers = deactivate_calls, modules = unload_calls;
+        struct fb_device big = fw;
+        big.width = 800; big.height = 600; big.pitch = 3328; big.size = 3328u * 600u; big.mode_id = 0x115;
+        WCHECK(!change_begin());
+        front_release_error = -EBUSY; front_release_repeats = 1;
+        WCHECK(s->mode(s->ctx, &big) == -EBUSY && w.stage == RADEON_KMS_WORKER_FRONT &&
+               w.pending_front_live && w.pending_front.bo.width == 800 && w.front.bo.width == 640 &&
+               !f.published && !f.attached && w.server && w.provided && w.provider.away);
+        WCHECK(deactivate_calls == servers && unload_calls == modules);
+        front_release_error = -EBUSY;
+        WCHECK(s->handback(s->ctx) == -EBUSY && w.stage == RADEON_KMS_WORKER_FRONT &&
+               w.pending_front_live && w.server && deactivate_calls == servers && unload_calls == modules);
+        WCHECK(s->restore(s->ctx, &fw) == -EINVAL && radeon_kms_worker_unregister(&w) == -EBUSY);
+        WCHECK(!s->handback(s->ctx) && w.stage == RADEON_KMS_WORKER_QUIESCED && !w.pending_front_live &&
+               !w.server && !radeon_kms_front_live());
+        WCHECK(!s->restore(s->ctx, &fw) && w.stage == RADEON_KMS_WORKER_IDLE && !w.hosted);
+        WCHECK(live_allocations == baseline && host_builds == host_releases);
+        printf("worker %04x: resize retains old/replacement fronts across refused cleanup retries PASS\n", device);
+    }
     /* A refused withdraw keeps the module: the front is attached again. */
     const struct display_kms_provider *s = f.registered;
     f.draw_colour = 0x00777777u;
@@ -898,6 +1049,26 @@ int rk_ddx_activation_worker(unsigned device, const struct radeon_kms_provider_h
     WCHECK(s->handback(&w) == -16 && w.stage == RADEON_KMS_WORKER_ATTACHED && f.attached && f.published);
     WCHECK(radeon_kms_provider_state() == RADEON_KMS_PROVIDER_LOADED && w.server && shows(scanout, ctx, 5, 7, 0x00777777u));
     WCHECK(w.provided && !w.provider.away);   /* c22: the record back as it was */
+    /* A hang on the live desktop recovers through the module's own
+     * fence/reset path. No display transaction, hand-back, new server or
+     * publication is needed to draw the next frame. */
+    {
+        const unsigned resets = rk_worker_gpu_resets(), takes = f.takes, restores = f.restores;
+        const unsigned handbacks = w.handbacks, epoch = w.epoch;
+        struct xddx *server = w.server;
+        const gen_t publication = w.publication;
+        const struct fb_device frame = w.frame;
+        const struct fb_rect box = {17, 19, 13, 11};
+        rk_worker_gpu_hang();
+        WCHECK(!f.ops->fill_rect(f.ops->ctx, &box, 0x00bada55u));
+        WCHECK(rk_worker_gpu_resets() == resets + 1 && w.server == server && w.epoch == epoch &&
+               w.publication == publication && f.takes == takes && f.restores == restores &&
+               w.handbacks == handbacks && !memcmp(&w.frame, &frame, sizeof(frame)));
+        WCHECK(w.stage == RADEON_KMS_WORKER_ATTACHED && f.attached && w.provided && !w.provider.away);
+        WCHECK(!f.ops->fill_rect(f.ops->ctx, &box, 0x00bada55u));
+        WCHECK(shows(scanout, ctx, 17, 19, 0x00bada55u) && shows(scanout, ctx, 29, 29, 0x00bada55u));
+        printf("worker %04x: upstream hang reset and subsequent EXA draw on the same display generation PASS\n", device);
+    }
     /* c22: a kept hand-back, then the module's exit while SUSPENDED: the
      * unregister drops the provider, the away server and the frozen module. */
     WCHECK(!change_begin() && !s->handback(&w) && !s->restore(&w, &fw) && w.stage == RADEON_KMS_WORKER_SUSPENDED);

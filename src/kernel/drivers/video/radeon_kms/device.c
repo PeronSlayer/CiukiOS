@@ -581,8 +581,13 @@ static long ciuki_radeon_drm_ioctl(struct file *filp, unsigned int cmd, unsigned
     /* c22 (design 21.35): while the firmware has the device the request
      * waits for the thaw as a frozen process would: EAGAIN, which libdrm's
      * drmIoctl repeats (xf86drm.c 624-632). GEM_CLOSE needs no hardware:
-     * every fence was waited for or forced by the freeze. */
-    if (dev.frozen && cmd != DRM_IOCTL_GEM_CLOSE) return -EAGAIN;
+     * every fence was waited for or forced by the freeze. DROP_MASTER is
+     * also a release: ATI CloseScreen calls it after LeaveVT. Our copied
+     * kms_driver has no master_drop callback, so upstream drm_auth.c
+     * changes DRM state only (or returns EINVAL when already dropped).
+     * Retain its real permission checks; never let a frozen client take
+     * master or program hardware. */
+    if (dev.frozen && cmd != DRM_IOCTL_GEM_CLOSE && cmd != DRM_IOCTL_DROP_MASTER) return -EAGAIN;
     /* A request of another type than DRM's own ('d'): -ENOTTY (drm_ioctl
      * would index its table by the number alone). Round 7: the private
      * MAP/UNMAP/PRESENT of abi.h are the adapter's (fx-gpuplat round 5,

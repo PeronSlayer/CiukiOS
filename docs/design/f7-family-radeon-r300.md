@@ -5290,3 +5290,83 @@ Lead decisions 2 and 5 on the round-3 questions:
   EXA keeps a faulted driver's BOs (`exa_pixmaps.c destroy_pixmap`, `exa.c exaDriverFini`); the server's own screen
   teardown (`objects.c xddx_objects_screen_fini`) closes it after the owner's recovery and never destroys the
   generation's pixmaps while DRI2 records still name them. `xddx_dri2_storage_test.c` checks both halves.
+
+## fx-radeonops: ownership reconciliation and retained teardown
+
+The original D4 is superseded by section 20 and continuations 18–25: the
+R300/R4xx provider owns display and memory and ATI 6.14.6 runs drmmode on
+it. Linux v6.1.100 `radeon_drv.c:594-619` has a MODESET/GEM/RENDER driver;
+`radeon_kms.c:151-163` initializes device and display. ATI's
+`radeon_probe.c:113-139,173-195` selects KMS by the device's modesetting
+query, including R100/R200 when KMS is available. The retained v4.4 DRI1
+port is not a KMS provider. The R100/R200 migration proposal and the
+document-by-document admission inventory are in
+`build/codex/radeonops-report.md`; the lead decides that migration.
+
+The retained Linux v4.4 `radeon_drv.c:637-674` also defaults to KMS:
+modeset -1 becomes 1 and selects kms_driver with DRIVER_MODESET. Its
+disabled-modesetting branch selects driver_old only with
+CONFIG_DRM_RADEON_UMS. The CiukiOS DRI1 import explicitly excludes that
+release's KMS implementation; this is a port selection, not an upstream
+R100/R200 hardware rule. Its original source hash
+`74b244a00cc4e9a9533430637b8d7031dd966ff82fca020248e81fb2bb3f0bbe`
+matches the retained SHA256SUMS. The
+[v4.4 source endpoint](https://raw.githubusercontent.com/torvalds/linux/v4.4/drivers/gpu/drm/radeon/radeon_drv.c)
+was checked online but inaccessible; the exact retained source is the oracle.
+
+Independent lifetime requirement: a worker cleanup refusal must retain the
+first unreleased resource and every dependency, with its exact retry stage.
+Do not withdraw a BO's lifetime underneath a refused publication close,
+close the server underneath a live front lease, or erase a server pointer
+after refused deactivation. Firmware restoration remains barred until all
+steps and the DMA-stopped proof succeed. This is platform glue; upstream
+DDX, DRM and Mesa algorithms and source pins are unchanged.
+
+A failed `fbdev_native_publish` can retain a draining view with token zero
+(21.20). Both initial handover and RandR publication must retire it before
+the front BO or server. The worker enters the publication stage before
+calling publish; a close refusal retains that stage. Under the worker's
+held, serialized aperture transaction with IF=1, EINVAL for token zero denotes no
+matching unpublished view; a nonzero token never treats EINVAL as success.
+If the failed provider returns with IF=0, cleanup and RandR hide retain
+the entire stage without attempting release: the registry's IF check also
+returns EINVAL. A later IF=1 transaction retries it. The host failure fixture
+covers this sixth cleanup boundary, IF-off refusal and RandR close retries.
+
+Resize has the same dependency rule: if release of the old front and the
+newly acquired replacement both refuse, keep the replacement's BO/file
+identity in the worker. Cleanup retries that lease before the old front,
+the server and the module. Never discard a refused replacement release's
+identity in a stack temporary. Both leases remain under the same aperture
+transaction; no new DRM or public interface is introduced.
+
+Primary research, compared with those retained releases:
+[Linux KMS](https://docs.kernel.org/6.1/gpu/drm-kms.html),
+[DRM file/master lifetimes](https://docs.kernel.org/6.1/gpu/drm-uapi.html),
+[BO reservations](https://docs.kernel.org/6.1/driver-api/dma-buf.html) and
+[X.Org VT/close lifecycle](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt).
+The read-only Resource Kit `wrkc24_3.htm:202-212` supplies the generic
+fallback requirement, not an X.Org or Linux interface definition.
+
+Frozen provider cleanup also needs the real `DRM_IOCTL_DROP_MASTER`.
+ATI's `RADEONCloseScreen_KMS` calls it even after LeaveVT dropped master.
+The shared libdrm core retries EAGAIN, so refusing this operation as frozen
+would time out and retain every later server resource. Linux 6.1.100
+`drm_auth.c:298-330` checks the actual file/master and returns EINVAL when
+it is already dropped. The copied Radeon `kms_driver` has no master_drop
+callback: this release changes DRM state only. Admit DROP_MASTER while
+frozen alongside GEM_CLOSE, preserving the upstream checks and errors.
+SET_MASTER, modesets and GPU work remain gated until thaw. This is a
+platform freeze-gate correction, not a successful synthetic release.
+
+Host evidence for this change: ATI DDX 32 tests (one i386 execution skip),
+unified xddx 11, shared render3d 40, display modes 13, hwreport 4 and kmod
+73 groups passed. The full Radeon KMS suite with the supplemental live
+LP64 Gallium/DDX tier passed on seven synthetic boards, including all
+retained-release, IF-off, RandR/resize and same-generation reset fixtures.
+ABI target/native checks and API/schema generators passed. LSan was
+explicitly omitted and the official i386/H1 adapters remain lead reruns.
+The shared presenter has one unchanged SiS window-present failure, outside
+this lane. Complete-family admission remains open; the exact commands,
+source inventory, ownership proposal and missing implementations are in
+`build/codex/radeonops-report.md`.

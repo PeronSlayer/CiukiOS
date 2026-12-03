@@ -31,7 +31,8 @@
 --host-compile-only compiles and links that adapter without executing it.
 --gallium-ddx additionally builds/loads the real LP64 Gallium host module
 into a separate LP64 instance of the module/DDX model. It preserves the
-official ILP32 tier and does not replace its process-mapping/H1 oracle."""
+official ILP32 tier and does not replace its process-mapping/H1 oracle.
+With --skip-h1, --gallium-ddx runs only that supplemental LP64 tier."""
 from pathlib import Path
 import hashlib
 import os
@@ -460,6 +461,9 @@ def activation_ddx_object(hdir, common):
                ROOT / "tests/host/radeon_kms_composite_test.c", *sorted(kernel_units)]
     folder = hdir / "activation"
     folder.mkdir(exist_ok=True)
+    worker_cpu = folder / "worker_cpu.h"
+    worker_cpu.write_text("#define CIUKI_CPU_H\n#include <stdint.h>\n"
+                          "uint32_t rk_worker_eflags(void);\n#define read_eflags rk_worker_eflags\n")
 
     def build(item):
         index, source = item
@@ -475,6 +479,12 @@ def activation_ddx_object(hdir, common):
         if source in kernel_units:
             exempt, flags = [], ["-std=c17", "-D__user=", "-Wall", "-Wextra", "-Werror"]
             includes = ["-I", ROOT, "-I", ROOT / "src/kernel/include"]
+        if source.name == "kms_worker.c":
+            # Failure injection at the platform lifetime boundaries only;
+            # successful calls still execute the actual module/DDX release.
+            flags += ["-Dradeon_kms_ddx_front_release=rk_worker_front_release",
+                      "-Dciuki_radeon_kms_deactivate=rk_worker_deactivate",
+                      "-Dradeon_kms_provider_unload=rk_worker_unload", "-include", worker_cpu]
         result = subprocess.run([str(a) for a in ["clang", *common, *exempt, "-ffp-contract=off",
                                  "-ffunction-sections", "-fdata-sections", *flags, *includes, "-c", source, "-o", obj]],
                                 capture_output=True, text=True)
@@ -724,6 +734,8 @@ model_tier()
 display3d_tier()
 if "--skip-h1" in sys.argv:
     print("SKIP Radeon i386 host adapter: lead reruns outside sandbox", flush=True)
+    if "--gallium-ddx" in sys.argv:
+        host_tier([f for f in host_common() if f != "-m32"] + ["-DCONFIG_COMPILE_TEST"])
 else:
     host_tier()
 print("test_radeon_kms: PASS")

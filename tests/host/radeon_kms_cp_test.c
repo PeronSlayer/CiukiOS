@@ -4502,6 +4502,12 @@ static int scratch_back(void)
     for (unsigned i = 0; i < 8; i++) if (m.reg[(0x10u + 4u * i) / 4] != (0x5c000000u | i)) return 0;
     return 1;
 }
+/* Independent injection/observation for the activated worker test. The
+ * actual fence timeout, ASIC reset, CP restart and display restoration
+ * still run through the pinned Linux module; no success is synthesized. */
+void rk_worker_gpu_hang(void) { m.cp_hung = 1; }
+unsigned rk_worker_gpu_resets(void) { return m.soft_resets; }
+
 static void test_provider_owner(void)
 {
     CHECK(radeon_kms_unbind() == 0);   /* the harness's own binding: the provider binds its platform */

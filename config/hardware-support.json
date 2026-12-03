@@ -890,7 +890,7 @@
    "functions": {
     "2d": {
      "tier": "partial",
-     "basis": "native radeon2d engine; whole xf86-video-ati DDX absent"
+     "basis": "native radeon2d owner; complete xf86-video-ati 6.14.6 UMS/DRI1/EXA source composition on unified xddx, operational UMS lifecycle not admitted (docs/design/radeon-ddx-port.md)"
     },
     "opengl": {
      "tier": "partial",
@@ -995,7 +995,7 @@
    "functions": {
     "2d": {
      "tier": "partial",
-     "basis": "native radeon2d engine; whole xf86-video-ati DDX absent"
+     "basis": "native radeon2d owner; complete xf86-video-ati 6.14.6 UMS/DRI1/EXA source composition on unified xddx, operational UMS lifecycle not admitted (docs/design/radeon-ddx-port.md)"
     },
     "opengl": {
      "tier": "partial",
@@ -1130,11 +1130,11 @@
    "functions": {
     "2d": {
      "tier": "partial",
-     "basis": "native radeon2d engine; whole xf86-video-ati DDX absent"
+     "basis": "complete xf86-video-ati 6.14.6 KMS/EXA composition on unified xddx; whole-VRAM Linux 6.1.100 KMS provider and native scanout worker, seven synthetic-board activation/Render/rotation fixtures; full-family admission obligations remain (docs/design/f7-family-radeon-r300.md, fx-radeonops)"
     },
     "opengl": {
      "tier": "partial",
-     "basis": "Mesa 21.3.9 Gallium r300 + Linux 6.1.100 radeon KMS/TTM/GEM; GPU scanout path depends on the display provider, CPU present available (docs/design/f7-family-radeon-r300.md)"
+     "basis": "Mesa 21.3.9 Gallium r300 + Linux 6.1.100 KMS/TTM/GEM; authenticated DRI2 GPU copy for fullscreen/windowed present and kept-client buffer invalidation, host component evidence; native guest/CPU fallback where takeover fails (docs/design/f7-family-radeon-r300.md)"
     },
     "direct3d": {
      "tier": "partial",
@@ -1397,11 +1397,11 @@
    "functions": {
     "2d": {
      "tier": "partial",
-     "basis": "native radeon2d engine on selected IDs"
+     "basis": "same complete ATI 6.14.6 KMS/EXA and Linux 6.1.100 provider/worker as R300; synthetic R420/R423/RV410 activation/Render/rotation fixtures; native nomination still covers selected IDs (docs/design/f7-family-radeon-r300.md, fx-radeonops)"
     },
     "opengl": {
      "tier": "partial",
-     "basis": "same Gallium r300/KMS route and presentation limits as R300; master family decoded by the module, later IDs retained beyond baseline"
+     "basis": "same Gallium r300/KMS DRI2 fullscreen/windowed GPU-copy route and host-evidence limits as R300; master family decoded by the module, later IDs retained beyond baseline"
     },
     "direct3d": {
      "tier": "partial",
