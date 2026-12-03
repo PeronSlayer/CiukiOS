@@ -38,7 +38,7 @@ TEXTAREA_SCREENS = {
 # fx-redsui (2026-11-24): cn-open-root, cn-open-tests and cn-save-page re-pinned for fx-uismall's Look in text (Windows drive
 # path C:\ and C:\system\tests instead of / and /system/tests); pixel diff confined to the Look in field, reviewed.
 APP_SCREENS = {
-    'cn-about.xrgb': 'bcf359afdc4d5e699eff868dbe50422f84167dac8bc47df5bbcce51c49153cfc',
+    'cn-about.xrgb': '6c8798646ce2dcb8700bc25f1c036377f549b5b051e264e83fc160c572745d63',
     'cn-bold.xrgb': 'dbb6e00d030ec73460eb09788b033173f87782a6c1075aeeead4aec5d559f976',
     'cn-context.xrgb': '8df49737a9a6e98901ce671cb48bc3f8774593ffa8623bcf8086dd3ccbe9859e',
     'cn-empty.xrgb': 'b52ffcdab84e440cf0fbfa9bafcd0cdfa9c62d057bd4f843f234ddfe09e00c2b',

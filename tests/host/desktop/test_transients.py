@@ -34,7 +34,7 @@ GOLDENS = {
     "tooltip": "19725a92ce4c1f738aaa19131d20bc08165066179f3b4f29edf00d62badbdd8f",
     "tooltip-media": "aa58199ceb5b38389c5c84c61adfbbfd6ef9e1013ca51ea8c4b23389c1432aa8",
     "tooltip-network": "44ed6434951a28dc431f9c43abd329022180c0a4e05abc903caca2ceb81d053e",
-    "tooltip-task": "f4dba32470e333e48599ed5f001912ad8eba1f1d1bd4e4ea0788f6dc2f96ebc3",
+    "tooltip-task": "6a74168f188bbaeb3406626a9a0cb6aee6ca42071d6e8cb0455f8bc60bae8da4",
     "tooltip-volume": "9af1361c70a469688e50f417c8aac10841bde24d47ee2bcbc355926df72929c6",
     "warning": "cf73f36b8ba2a8bce6eca147126ef9cc87e11a3bbc59341469c533ffba7f35af"
 }

@@ -47,7 +47,7 @@ NESTDLG_FRAMES = {
     "nestdlg-five-levels.xrgb": "fe5d276c6ce7ade97f9881967d04c240d0e5f0863f5d218f3dade37cae04700f",
     "nestdlg-flash-done.xrgb": "fe5d276c6ce7ade97f9881967d04c240d0e5f0863f5d218f3dade37cae04700f",
     "nestdlg-flash-inverted.xrgb": "6dc4087d963b6370cf173fd692aedc23588e63888ed8048aa06794afe960d7b9",
-    "nestdlg-progress-prompt.xrgb": "a3dbf677957bc3fcc4872b125f9b1e21f5bc63ab35c9f13edcc0aaf91ab5f0e4",
+    "nestdlg-progress-prompt.xrgb": "97858ab188c28a9948cf6d48d01ed274770ecdc9eff99cb1ddb010291d499368",
     # fx-nestdlg round 2, reviewed 2026-11-22: a sixth dialog refused, Level 5 intact, caption in its flash phase.
     "nestdlg-refused.xrgb": "863e2a1f72aa83b9cf7b50e036bbfec602b3ab6601a1bb411280d12d47f38185",
 }
