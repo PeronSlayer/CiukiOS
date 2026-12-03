@@ -91,10 +91,12 @@ static int close_fd(int fd)
 {
     assert(fd>=0 && fd<FAKE_FDS && fds[fd].live); fds[fd].live=0; fake_closed++; return 0;
 }
+extern void fslife_desktop_frame(void) __attribute__((weak));
 static int present(int display, int surface, const struct ciuki_rect *r)
 {
     (void)display;
     if (fake_fail_present) { errno=EINTR; return -1; }
+    if(fslife_desktop_frame)fslife_desktop_frame();
     assert(fake_presents<64); fake_present_surfaces[fake_presents]=surface; fake_rects[fake_presents++]=*r; return 0;
 }
 const struct desk_ops fake_ops={fake_send,info,map,unmap,close_fd,present};

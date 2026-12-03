@@ -1,6 +1,7 @@
 /* Linux transport/scheduler adapter. All USER and queue policy is production.
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #define _GNU_SOURCE
+#include "../../fullscreen_model_client.h"
 #include "../../../../sdk/win32/user32/internal.h"
 #include <ciuki/present_abi.h>
 int w32_record_validate(const void *record, uint32_t bytes, _Bool win32); /* records.c */
@@ -593,6 +594,7 @@ static DWORD frames_invalid, frame_calls, frame_inject_error, frame_inject_count
 static void (*frame_during)(void);
 static void gm_scanout_frame(const struct ciuki_w32_display_args *r); /* fx-gamemenus */
 static DWORD lease_surface_w = 320, lease_surface_h = 200;
+static DWORD fslife_pitch,fslife_bpp;
 static BOOL lease_indexed; /* fx-wormsmatch round 2: the lease's scanout shows the palette */
 static uint64_t fake_ns;
 /* q3exec3: a test may add the desktop's own events around a request's
@@ -619,6 +621,7 @@ static BOOL lease_555;
 /* Fake desktop lease: GRANTED (state 1) carries the full 72-byte tuple. */
 static void lease_event(DWORD id, DWORD generation, DWORD state, DWORD w,
                         DWORD h, DWORD bpp) {
+  if(fslife_client_mode)fslife_client_mode(state==1);
   CHECK(in_tail - in_head < 256);
   struct ciuki_message *m = &incoming[in_tail++ % 256];
   desk_v3_message(m, DESK_V3_LEASE_EVENT, 72, 0, id, generation);
@@ -627,7 +630,7 @@ static void lease_event(DWORD id, DWORD generation, DWORD state, DWORD w,
   DWORD words[18] = {state, ++lease_serial, w, h, bpp};
   if (state == 1) {
     lease_surface_w = w;
-    lease_surface_h = h;
+    lease_surface_h = h;fslife_pitch=pitch;fslife_bpp=bpp;
     DWORD tuple[13] = {++lease_token, ++lease_generation, 7, 1, w, h, pitch,
                        pitch * h, bpp == 8 ? 4 : bpp == 16 ? (lease_555 ? 3 : 2) : 1, 800, 600,
                        32, 0};
@@ -1130,6 +1133,8 @@ static DWORD desk_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
       frame_count = r->count;
       frame_address = r->address;
       gm_scanout_frame(r);
+      if(fslife_client_frame && r->address && fslife_pitch)
+        fslife_client_frame((void *)(uintptr_t)r->address,lease_surface_w,lease_surface_h,fslife_pitch,fslife_bpp);
       __atomic_add_fetch(&frames_seen, 1, __ATOMIC_SEQ_CST);
       if (frame_during) {
         void (*during)(void) = frame_during;
@@ -1137,6 +1142,8 @@ static DWORD desk_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
         during();
       }
     }
+    if(r->action==W32_DISPLAY_PALETTE && fslife_client_palette && r->address)
+      fslife_client_palette((void *)(uintptr_t)r->address,r->first,r->count);
     /* fx-wormsmatch round 2: display_present.c answers PALETTE with
      * W32_DISPLAY_PALETTE_SHOWN on an indexed scanout (an INDEX8 lease on
      * an 8-bpp mode, the T23's mode 257); this fixture's lease converts
@@ -4710,7 +4717,6 @@ static void test_demoshield_screen_dc(void) {
 }
 static void test_startup_console_cost(void) {
   struct timespec begin,end;
-  timespec_get(&begin,TIME_UTC);
   UINT before=outgoing_count,leases=sent_count(DESK_V3_LEASE),updates=sent_count(DESK_DAMAGE);
   HWND console=CreateWindowExA(0,"USER fixture","startup console model",WS_CAPTION,
                                  0,0,320,200,0,0,0,0);
@@ -4720,15 +4726,33 @@ static void test_startup_console_cost(void) {
   for (unsigned i=0;i<64;i++) CHECK(SetWindowTextA(output,"Loading archive / binding module"));
   u32_flush_now();
   CHECK(!IsWindowVisible(console) && sent_count(DESK_DAMAGE)==updates);
+  BOOL saved_modules=host_modules;host_modules=1;
+  CHECK(!clock_gettime(CLOCK_MONOTONIC,&begin));
   ShowWindow(console,5); CHECK(IsWindowVisible(console));
   CHECK(UpdateWindow(console));
-  ShowWindow(console,0); CHECK(!IsWindowVisible(console));
-  CHECK(DestroyWindow(console) && sent_count(DESK_V3_LEASE)==leases);
-  timespec_get(&end,TIME_UTC);
+  /* The dedicated acceptance runner prebuilds this worker. Its real PE
+   * binder/file reads and desktop composition execute inside the visible
+   * console interval; no compiler or fixture preparation is timed. */
+  const char *worker=getenv("CIUKI_FSLIFE_STARTUP_WORKER");
+  if(worker) {
+    pid_t child=fork();CHECK(child>=0);
+    if(!child){execl("/usr/bin/python3","python3","-B",worker,(char *)0);_exit(127);}
+    int status=0;CHECK(waitpid(child,&status,0)==child && status==0);
+  }
+  uint8_t dm[156];q3_devmode(dm,148,0x80000|0x100000,640,480,0);
+  CHECK(ChangeDisplaySettingsA(dm,4)==0);
+  DWORD mode[3];CHECK(w32_user_display_mode(mode) && mode[0]==640 && mode[1]==480);
+  CHECK(!clock_gettime(CLOCK_MONOTONIC,&end));
   uint64_t ns=(uint64_t)(end.tv_sec-begin.tv_sec)*1000000000u+end.tv_nsec-begin.tv_nsec;
-  printf("PASS fx-fslife console startup model: 64 hidden text updates, hidden_frames=0 mode_requests=0 packets=%u host_us=%llu explicit_show_hide=1\n",
-         outgoing_count-before,(unsigned long long)(ns/1000));
+  CHECK(ns<=3000000000ull); /* asserted show request -> successful game mode budget */
+  CHECK(outgoing_count-before<=32 && sent_count(DESK_V3_LEASE)==leases+1);
+  CHECK(ChangeDisplaySettingsA(0,0)==0);
+  ShowWindow(console,0);CHECK(!IsWindowVisible(console));
+  CHECK(DestroyWindow(console));host_modules=saved_modules;
+  printf("PASS fx-fslife console startup bounded: workload=%u show_to_mode_us=%llu budget_us=3000000 packets=%u packet_bound=32 hidden_frames=0\n",
+         !!worker,(unsigned long long)(ns/1000),outgoing_count-before);
 }
+
 static void test_quake3(void) {
   BOOL saved = host_modules;
   host_modules = 1;
@@ -9166,5 +9190,6 @@ int main(void) {
   makecontext(&low, run, 0);
   swapcontext(&current_context, &low);
   munmap(stack, 4 * 1024 * 1024);
+  if(fslife_client_finish)fslife_client_finish();
   return 0;
 }

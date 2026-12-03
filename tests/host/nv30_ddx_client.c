@@ -188,3 +188,35 @@ int nouveau_ddx_model_run(struct nv61 *device,uint16_t pci_device,void (*stall)(
     puts("nouveau whole DDX model: Probe/PreInit/ScreenInit, KMS, EXA solid/copy/composite with BO fences, textured Xv pixels, DRI2 names/client import/swap, VT leave/enter, teardown PASS");
     return 0;
 }
+
+/* fx-fslife Round 4: retain the same whole-DDX client for the common
+ * lifecycle harness, instead of running unrelated driver/policy tests. */
+#include "fullscreen_model.h"
+#include <assert.h>
+static struct xddx *fl_port;
+static struct nouveau_ddx_drm fl_drm;
+static struct xddx_services fl_services;
+static struct fslife_model fl_model;
+static int fl_mode(int game)
+{
+    (void)game;
+    int e=fl_port?nouveau_ddx_destroy(fl_port):0;fl_port=NULL;
+    if(e)return e;
+    const struct xddx_layout l={32,24,640};const struct xddx_mode m={640,480,60};
+    struct nouveau_ddx_surface s;
+    e=nouveau_ddx_start(&fl_drm.pci,&fl_services,&l,&m,&fl_port,&s);
+    if(!e){fl_model.pixels=s.pixels;fl_model.pitch=s.pitch;}
+    return e;
+}
+static int fl_fill(unsigned x,unsigned y,unsigned w,unsigned h,uint32_t colour)
+{ int e=nouveau_ddx_fill(fl_port,x,y,w,h,colour);return e?e:nouveau_ddx_sync(fl_port); }
+static void fl_close(void) { assert(!nouveau_ddx_destroy(fl_port));fl_port=NULL; }
+struct fslife_model *nouveau_ddx_lifecycle_open(struct nv61 *device,uint16_t pci_device)
+{
+    fl_drm=(struct nouveau_ddx_drm){.device=device,.pci={.vendor=0x10de,.device=pci_device,.bus=1,.primary=true}};
+    fl_services=(struct xddx_services){.ctx=device,.map=map_absent,.unmap=unmap_absent,.reg_read=read_absent,
+        .reg_write=write_absent,.port_in=in_absent,.port_out=out_absent,.delay_us=delay,.now_us=clock_us,
+        .alloc=allocate,.free=release,.log=message,.gpu_quiesce=stopped,.drm=&nouveau_ddx_drm_ops,.drm_ctx=&fl_drm};
+    fl_model=(struct fslife_model){"nv2d",640,480,2560,32,NULL,fl_mode,fl_fill,fl_close};
+    assert(!fl_mode(0));return &fl_model;
+}

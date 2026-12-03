@@ -16,11 +16,12 @@ def build_fixture(work, env):
     sources += SHELL_SOURCES
     sources += [ROOT / 'apps/libdeskui' / n for n in ('icons.c', 'icon_map.c', 'iconx.c', 'fileicon.c', 'v3.c')]
     sources += [ROOT / 'tests/host/desktop' / n for n in ('fake.c', 'v3_test.c')]
+    sources += [ROOT/'tests/host/fullscreen_model_client.c']
     subprocess.run(['cc', '-std=c17', '-D_POSIX_C_SOURCE=200809L', '-include',
                     str(ROOT / 'tests/host/desktop/replay_base.h'), '-O1', '-g', '-Wall', '-Wextra', '-Werror',
                     '-fsanitize=address,undefined', '-fno-omit-frame-pointer',
                     '-I', str(ROOT / 'apps/desktop'), '-I', str(ROOT / 'src/kernel/include'),
-                    *(str(s) for s in sources), '-o', str(binary)], check=True, env=env)
+                    *(str(s) for s in sources), '-ldl', '-o', str(binary)], check=True, env=env)
     return binary
 
 
