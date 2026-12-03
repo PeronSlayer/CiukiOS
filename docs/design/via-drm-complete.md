@@ -588,3 +588,35 @@ item 36 for the complete evidence boundary. The canonical Mesa fixture's
 reverse BLT register-model arithmetic was corrected: unsigned loop indices
 must be widened before multiplying by a negative step. The driver stream is
 unchanged; its actual live-client VT/ring/SAREA composition now passes.
+
+## Continuation: retained XvMC clients and full-size Mesa layouts
+
+The shared pinned X.Org 1.7.7 MC4 guard now runs the original device
+destructors before DIX unlinks their names. Actual VIA compose-timeout
+failure retains the child/context records, references and closing client
+identity across transport-fault clearing. Its existing private quarantine
+and owner stop proof still control retirement. After an independent module
+stop, fixture disposal uses ordinary FreeClientResources and the original
+callbacks; no manual private-record free is substituted. Completion of a
+child is remembered if final context destruction subsequently refuses.
+This changes native lifetime glue, not the module's decoder ABI or registers.
+
+The same canonical K8M800 master/DDX fixture now runs actual full Mesa
+640x480 drawing and swaps at RGB565/Z16 and XRGB8888/Z24. Its texture extent
+follows the production remaining-heap plan after exact DDX claims, rather
+than assuming a fixed 1 MiB. Three generations at each depth preserve a
+live client across the original VT callbacks and balance reverse teardown.
+This closes the earlier small-layout-only evidence limit. Complete secure
+XvMC decode, H6 AGP/IRQ, combined WGL/DOS, upstream rotation and whole-device
+hang recovery remain independent work; no module/master/map policy changes.
+
+The additional canonical WGL fixture now routes the production WGL frontend
+and complete Mesa library through the real copied DRM dispatcher, kernel
+unichrome_mesa_drm_driver and native presenter on the same DDX/master. It
+executes the original native HC baseline encoder/restore and one-pixel check,
+full/window presentation with every copied/clipped pixel checked, native
+2D coexistence, live-client VT and busy close over three generations at
+16/32 bpp. Prequalified-device and authority inputs are modeled, and no
+triangle raster or board qualification is inferred. The real DOS broker
+is still absent from the composition; source/client/decoder/recovery and
+H6 AGP/IRQ obligations remain as recorded above.

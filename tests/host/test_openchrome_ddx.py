@@ -212,7 +212,7 @@ class OpenChromeDdxTests(unittest.TestCase):
                  '-Wl,--gc-sections', '-lm', '-o', binary])
             run([binary], timeout=30)
 
-    def build_owner_model(self, kernel=False, dri=False):
+    def build_owner_model(self, kernel=False, dri=False, wgl=False):
         folder = ROOT / 'build/host'
         folder.mkdir(parents=True, exist_ok=True)
         shared = RECIPE['XDDX']
@@ -226,16 +226,47 @@ class OpenChromeDdxTests(unittest.TestCase):
                 spec=importlib.util.spec_from_file_location('chrome_mesa_build',ROOT/'sdk/mesa/build.py')
                 mesa=importlib.util.module_from_spec(spec);spec.loader.exec_module(mesa)
                 mesa_library=mesa.build(ROOT/'build/host/mesa-savage-sanitize',sanitize='address,undefined')
-                obj=Path(tmp)/'mesa-client.o'
-                run(['clang','-std=c17','-O1','-g',*SANITIZE,
-                    *[a for p in [ROOT/'sdk/mesa',ROOT/'src/kernel/include',ROOT,*mesa.includes()] for a in ('-I',p)],
-                    '-c',ROOT/'tests/host/openchrome_dri_mesa_client.c','-o',obj])
+                client_objects=[]
+                if wgl:
+                    sys.path.insert(0,str(ROOT))
+                    from scripts.win32 import gdi32
+                    tiny_spec=importlib.util.spec_from_file_location('chrome_tiny_build',ROOT/'sdk/libgl/build.py')
+                    tiny=importlib.util.module_from_spec(tiny_spec);tiny_spec.loader.exec_module(tiny)
+                    tiny_library=tiny.host_tinygl(sanitize=True)
+                    client_sources=[ROOT/'tests/host/openchrome_wgl_client.c']
+                    client_sources += list((ROOT/'sdk/win32/opengl32').glob('*.c'))
+                    client_sources += [ROOT/'sdk/win32/gdi32'/n for n in gdi32.SOURCES if n not in ('compiler.c','compiler.S')]
+                    client_sources += [ROOT/'sdk/win32/services/bytes.c',ROOT/'tests/host/win32/gdi32/support.c',
+                                       ROOT/'tests/host/win32/no_environment.c']
+                    # The whole TinyGL archive already owns renderer.c.
+                    # Compiling it again duplicates its sw_* definitions.
+                    for source in client_sources:
+                        obj=Path(tmp)/f'wgl-{len(client_objects)}.o'
+                        run(['clang','-std=c17','-O1','-g','-ffunction-sections','-fdata-sections',*SANITIZE,
+                            '-D_GNU_SOURCE','-D__user=','-DW32_HOST_MODEL','-DCIUKI_MESA_HOST',
+                            *[a for p in [ROOT,ROOT/'src/kernel/include',ROOT/'sdk/win32/include',
+                               ROOT/'sdk/libgl/vendor/include',ROOT/'sdk/mesa',ROOT/'tests/host'] for a in ('-I',p)],
+                            '-c',source,'-o',obj])
+                        client_objects.append(obj)
+                else:
+                    obj=Path(tmp)/'mesa-client.o'
+                    run(['clang','-std=c17','-O1','-g',*SANITIZE,
+                        *[a for p in [ROOT/'sdk/mesa',ROOT/'src/kernel/include',ROOT,*mesa.includes()] for a in ('-I',p)],
+                        '-c',ROOT/'tests/host/openchrome_dri_mesa_client.c','-o',obj])
+                    client_objects.append(obj)
                 # The native Mesa module and kernel server have independent
                 # libdrm personalities, as in production's separate images.
                 # Keep the complete library behind this fixture boundary.
                 whole=Path(tmp)/'mesa-whole.o';private=Path(tmp)/'mesa-private.o'
-                run(['ld.lld','-r',obj,'--whole-archive',mesa_library,'--no-whole-archive','-o',whole])
-                run(['llvm-objcopy','--wildcard','--keep-global-symbol=chrome_mesa_*',
+                # Check the client image before its own collection too.
+                seen=set()
+                for path in [*client_objects,mesa_library,*([tiny_library] if wgl else [])]:
+                    names={p[-1] for row in subprocess.check_output(['nm','-g','--defined-only',str(path)],text=True).splitlines()
+                        if len(p:=row.split())==3 and p[1] in 'TDBRSC' and p[-1]!='___asan_globals_registered'}
+                    self.assertFalse(seen&names,sorted(seen&names));seen|=names
+                run(['ld.lld','-r',*client_objects,'--whole-archive',mesa_library,
+                     *([tiny_library] if wgl else []),'--no-whole-archive','-o',whole])
+                run(['llvm-objcopy','--wildcard','--keep-global-symbol=chrome_wgl_*' if wgl else '--keep-global-symbol=chrome_mesa_*',
                      '--keep-global-symbol=___asan_globals_registered',whole,private])
                 libraries.append(private)
             for files, flags, includes in (
@@ -266,6 +297,19 @@ class OpenChromeDdxTests(unittest.TestCase):
                 run(['clang','-std=c17','-O1','-g',*SANITIZE,
                     '-I',ROOT/'src/kernel/include','-c',VIDEO/'unichrome/mesa_drm.c','-o',obj])
                 objects.append(obj)
+                if wgl:
+                    for source in [VIDEO/'unichrome'/f'{n}.c' for n in ('mesa_owner','unichrome3d','unichrome3d_state')]+[
+                            ROOT/'tests/host/openchrome_wgl_backend.c',VIDEO/'drm/drm.c',
+                            VIDEO/'render3d.c',VIDEO/'render3d_scalar.c',VIDEO/'swdib.c']:
+                        obj=Path(tmp)/f'kernel-wgl-{len(objects)}.o'
+                        run(['clang','-std=c17','-O1','-g','-ffunction-sections','-fdata-sections',*SANITIZE,
+                             '-I',ROOT,'-I',ROOT/'src/kernel/include','-c',source,'-o',obj])
+                        objects.append(obj)
+                    source=(ROOT/'tests/host/openchrome_dri_kernel_test.c').read_text()
+                    signature='int main(int argc,char **argv)'
+                    self.assertEqual(source.count(signature),1)
+                    fixture=Path(tmp)/'dri-fixture.c'
+                    fixture.write_text(source.replace(signature,'int chrome_dri_regression_main(int argc,char **argv)'))
                 seen=set()
                 for obj in [*objects,*libraries]:
                     exported={parts[-1] for row in subprocess.check_output(
@@ -274,12 +318,23 @@ class OpenChromeDdxTests(unittest.TestCase):
                         and parts[-1]!='___asan_globals_registered'}
                     self.assertFalse(seen&exported,sorted(seen&exported))
                     seen|=exported
+            main_object=Path(tmp)/'model-main.o'
             run(['clang', '-std=gnu99', '-O1', '-g', *SANITIZE, *RECIPE['includes'](False),
                  *(['-DHAVE_DRI','-DCHROME_DRI_KERNEL','-I',ROOT,'-I',ROOT/'sdk/mesa'] if dri else []),
+                 *(['-ffunction-sections','-fdata-sections','-I',ROOT/'tests/host',
+                    '-DCHROME_DRI_MODEL_SOURCE="'+str(fixture)+'"'] if wgl else []),
                  '-I', ROOT / 'src/kernel/include',
-                 ROOT / ('tests/host/openchrome_dri_kernel_test.c' if dri else 'tests/host/openchrome_kernel_test.c' if kernel else 'tests/host/openchrome_port_test.c'),
-                 *objects, *libraries, '-Wl,--gc-sections', '-lm', '-pthread', '-o', binary])
+                 '-c',
+                 ROOT / ('tests/host/openchrome_wgl_kernel_test.c' if wgl else 'tests/host/openchrome_dri_kernel_test.c' if dri else 'tests/host/openchrome_kernel_test.c' if kernel else 'tests/host/openchrome_port_test.c'),
+                 '-o',main_object])
+            if dri:
+                names={p[-1] for row in subprocess.check_output(['nm','-g','--defined-only',str(main_object)],text=True).splitlines()
+                    if len(p:=row.split())==3 and p[1] in 'TDBRSC' and p[-1]!='___asan_globals_registered'}
+                self.assertFalse(seen&names,sorted(seen&names))
+            run(['clang',*SANITIZE,main_object,*objects,*libraries,'-Wl,--gc-sections','-lm','-pthread','-o',binary])
             run([binary], timeout=30)
+            if dri:
+                run([binary, 'desktop16'], timeout=30)
 
     def test_owner_boundary(self):
         self.build_owner_model()
@@ -289,6 +344,9 @@ class OpenChromeDdxTests(unittest.TestCase):
 
     def test_canonical_dri_mesa_binding(self):
         self.build_owner_model(kernel=True,dri=True)
+
+    def test_canonical_wgl_binding(self):
+        self.build_owner_model(kernel=True,dri=True,wgl=True)
 
     def test_upstream_i2c_registers(self):
         folder = ROOT / 'build/host'

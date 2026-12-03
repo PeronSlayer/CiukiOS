@@ -577,3 +577,38 @@ evidence. The full `src/xvmc/viaXvMC.c`, `viaLowLevel.c` and
 `viaLowLevelPro.c` secure decoder transport is still unconnected. Production
 XvMC is not advertised, and no decode, hang recovery or WGL/DOS qualification
 is inferred from these callbacks.
+
+## 37. XvMC retirement and full-size canonical Mesa continuation
+
+The original 0.6.0 device destructors and register sequences stay unchanged
+in this continuation. Shared pinned X.Org 1.7.7 MC4 runs those callbacks
+inside its existing native resource guard before DIX unlinks names. A compose
+timeout or BO-release failure retains children, context references and the
+closing client identity. Completed child cleanup is not repeated if final
+context retirement subsequently fails. The established per-port stop proof
+checks private VIA quarantine after generic transport-fault clearing.
+Actual VIA fixture cleanup now retries the original callbacks after an
+independent module stop, instead of manually freeing their private records.
+That fixture-only disposal is not a production recovery path.
+
+The canonical existing-master/Mesa fixture now uses complete 640x480 client
+layouts at RGB565/Z16 and XRGB8888/Z24, with the production owner's maximal
+remaining-heap texture plan and final guard. Actual Mesa drawing and swap,
+live-client DRI/VT/ring/SAREA, busy close and three reverse generations run
+at each depth. Source versions and all pristine hashes are unchanged. This
+does not supply the secure XvMC decoder frontend, CRTC rotation scanout,
+no-mode-change hang recovery or the combined WGL/DOS fixture.
+
+The further `openchrome_wgl_{client,backend,kernel_test}.c` fixture composes
+the actual WGL frontend/Mesa library and kernel copied dispatcher,
+unichrome_mesa_drm_driver and presenter with the canonical DDX/master. The
+native HC baseline encoder/restoration and one-pixel check are the complete
+production functions, compiled once through the backend fixture. It checks
+fullscreen/window pixels from known private-plane backing, pixel-checked
+native Copy, live-client VT, busy close and three generations at 16/32 bpp.
+Prequalified-device and authority inputs are modeled; no 3D raster/board
+qualification follows. The DOS broker remains outside this composition.
+The helper audits client inputs, included backend and main objects with nm
+before collection. TinyGL owns the sole renderer.c definition. Restore
+assertions after TinyGL's NDEBUG header so fixture setup executes. No
+production WGL, DRM or device sequence changes are introduced by this test.

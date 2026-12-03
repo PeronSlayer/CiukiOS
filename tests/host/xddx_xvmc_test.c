@@ -20,6 +20,9 @@ static ClientRec client, foreign;
 static unsigned live, allocations, fail_at, creates[3], destroys[3], closes;
 static bool lease = true, retirement = true;
 static int driver_error, reply_words = 2;
+static int destroy_error = -1;
+static unsigned destroy_attempts[3];
+static bool change_generation_on_destroy;
 static uint64_t generation = 9;
 static unsigned retirement_checks, refuse_retirement_at;
 static ScreenPtr screen;
@@ -61,19 +64,40 @@ static int context_create(ScrnInfoPtr s, XvMCContextPtr p, int *n, CARD32 **data
     last_context = p; last_adaptor=p->adapt_num;
     return driver_create(0, &p->driver_priv, n, data);
 }
+static Bool destroy_ready(unsigned kind)
+{
+    destroy_attempts[kind]++;
+    if (destroy_error != (int)kind) return TRUE;
+    server.fault = "modeled_device_destructor_refusal";
+    return FALSE;
+}
 static void context_destroy(ScrnInfoPtr s, XvMCContextPtr p)
-{ assert(s == &scrn && !p->refcnt); destroys[0]++; xfree(p->driver_priv); last_context=NULL; }
+{
+    assert(s == &scrn && !p->refcnt);
+    if (!destroy_ready(0)) return;
+    destroys[0]++; xfree(p->driver_priv); last_context=NULL;
+    if (change_generation_on_destroy) generation++;
+}
 static int surface_create(ScrnInfoPtr s, XvMCSurfacePtr p, int *n, CARD32 **data)
 { assert(s==&scrn && p->context->driver_priv); return driver_create(1, &p->driver_priv, n, data); }
 static void surface_destroy(ScrnInfoPtr s, XvMCSurfacePtr p)
-{ assert(s==&scrn && p->context->refcnt>=1); destroys[1]++; xfree(p->driver_priv); }
+{
+    assert(s==&scrn && p->context->refcnt>=1);
+    if (!destroy_ready(1)) return;
+    destroys[1]++; xfree(p->driver_priv);
+    if (change_generation_on_destroy) generation++;
+}
 static int subpicture_create(ScrnInfoPtr s, XvMCSubpicturePtr p, int *n, CARD32 **data)
 {
     assert(s==&scrn && p->context->driver_priv); p->num_palette_entries=16; p->entry_bytes=4;
     memcpy(p->component_order,"YUV",4); return driver_create(2, &p->driver_priv, n, data);
 }
 static void subpicture_destroy(ScrnInfoPtr s, XvMCSubpicturePtr p)
-{ assert(s==&scrn && p->context->refcnt>=1); destroys[2]++; xfree(p->driver_priv); }
+{
+    assert(s==&scrn && p->context->refcnt>=1);
+    if (!destroy_ready(2)) return;
+    destroys[2]++; xfree(p->driver_priv);
+}
 static XF86ImageRec image = {.id=0x34344149, .bits_per_pixel=8, .num_planes=1};
 static XF86ImagePtr images[] = {&image};
 static int image_ids[] = {0x34344149};
@@ -93,6 +117,8 @@ static void setup(void)
 {
     assert(!live); memset(&server,0,sizeof(server)); memset(&scrn,0,sizeof(scrn));
     allocations=fail_at=0; lease=retirement=true; generation=9; driver_error=0; reply_words=2;
+    destroy_error=-1; memset(destroy_attempts,0,sizeof(destroy_attempts));
+    change_generation_on_destroy=false;
     surface_info.surface_type_id=17; image.id=image_ids[0]=0x34344149;
     surface_info.compatible_subpictures=&compatible;
     retirement_checks=refuse_retirement_at=0;
@@ -248,6 +274,113 @@ static void allocation_cuts(void)
     }
     assert(failed>=12 && passed); printf("XvMC allocation cuts: %u initial failures, %u initial successes PASS\n",failed,passed);
 }
+static void failed_destruction(void)
+{
+    for (unsigned kind=0; kind<3; kind++) for (unsigned disconnect=0; disconnect<2; disconnect++) {
+        setup(); initialize();
+        assert(!make_context(xid(1),0,640,480,sizeof(reply)));
+        XID id=xid(1);
+        if (kind==1) {
+            xvmcCreateSurfaceReq q={.xvmcReqType=xvmc_CreateSurface,.context_id=id,.surface_id=xid(2)};
+            assert(!request(&client,&q,sizeof(q),sizeof(reply))); id=xid(2);
+        } else if (kind==2) {
+            xvmcCreateSubpictureReq q={.xvmcReqType=xvmc_CreateSubpicture,.context_id=id,
+                .subpicture_id=xid(2),.xvimage_id=0x34344149,.width=64,.height=64};
+            assert(!request(&client,&q,sizeof(q),sizeof(reply))); id=xid(2);
+        }
+        unsigned allocations_held=live,refs=last_context->refcnt;
+        destroy_error=kind;
+        if (disconnect) FreeClientResources(&client);
+        else {
+            xvmcDestroyContextReq q={.xvmcReqType=kind==0?xvmc_DestroyContext:
+                kind==1?xvmc_DestroySurface:xvmc_DestroySubpicture,.context_id=id};
+            assert(request(&client,&q,sizeof(q),sizeof(reply))==BadAccess);
+        }
+        assert(server.fault && destroy_attempts[kind]==1 && !destroys[kind] &&
+            last_context->refcnt==(int)refs && live==allocations_held && xddx_xvmc_busy(screen));
+        if (disconnect) {
+            ClientRec replacement={.index=client.index};
+            assert(xddx_client_closing(&client) && !InitClientResources(&client) && !InitClientResources(&replacement));
+        }
+        /* Clearing the generic fault cannot bypass denied owner recovery. */
+        server.fault=NULL; retirement=false;
+        FreeClientResources(&client);
+        assert(destroy_attempts[kind]==1 && live==allocations_held && xddx_client_closing(&client));
+        destroy_error=-1; retirement=true;
+        FreeClientResources(&client);
+        assert(!xddx_client_closing(&client) && !xddx_client_active(&client) &&
+            !last_context && destroys[kind]==1 && !xddx_xvmc_busy(screen));
+        finish(TRUE);
+    }
+    /* A deleted context name is held by its last child. If that child
+     * retires but context cleanup fails, retain the child DIX entry and
+     * retry only context cleanup; never call the child destructor twice. */
+    for (unsigned kind=1; kind<3; kind++) {
+        setup(); initialize(); assert(!make_context(xid(1),0,640,480,sizeof(reply)));
+        if (kind==1) {
+            xvmcCreateSurfaceReq q={.xvmcReqType=xvmc_CreateSurface,.context_id=xid(1),.surface_id=xid(2)};
+            assert(!request(&client,&q,sizeof(q),sizeof(reply)));
+        } else {
+            xvmcCreateSubpictureReq q={.xvmcReqType=xvmc_CreateSubpicture,.context_id=xid(1),
+                .subpicture_id=xid(2),.xvimage_id=0x34344149,.width=64,.height=64};
+            assert(!request(&client,&q,sizeof(q),sizeof(reply)));
+        }
+        xvmcDestroyContextReq dc={.xvmcReqType=xvmc_DestroyContext,.context_id=xid(1)};
+        assert(!request(&client,&dc,sizeof(dc),sizeof(reply)) && last_context->refcnt==1);
+        destroy_error=0; FreeClientResources(&client);
+        assert(server.fault && last_context && last_context->refcnt==1 && !destroys[0] &&
+            destroys[kind]==1 && destroy_attempts[kind]==1 && xddx_client_closing(&client));
+        server.fault=NULL; destroy_error=-1; FreeClientResources(&client);
+        assert(!last_context && destroys[0]==1 && destroy_attempts[0]==2 && destroy_attempts[kind]==1 &&
+            !xddx_xvmc_busy(screen) && !xddx_client_closing(&client));
+        finish(TRUE);
+    }
+    setup(); initialize(); assert(!make_context(xid(1),0,640,480,sizeof(reply)));
+    xvmcCreateSurfaceReq cs={.xvmcReqType=xvmc_CreateSurface,.context_id=xid(1),.surface_id=xid(2)};
+    assert(!request(&client,&cs,sizeof(cs),sizeof(reply)));
+    change_generation_on_destroy=true;
+    xvmcDestroySurfaceReq ds={.xvmcReqType=xvmc_DestroySurface,.surface_id=xid(2)};
+    assert(request(&client,&ds,sizeof(ds),sizeof(reply))==BadAccess && destroys[1]==1 && last_context->refcnt==2);
+    /* No further work while stale. The fixture returns authority only to
+     * prove that completed cleanup cannot execute a second time. */
+    FreeClientResources(&client); assert(xddx_client_closing(&client) && destroy_attempts[1]==1);
+    generation=9; change_generation_on_destroy=false; FreeClientResources(&client);
+    assert(!last_context && !xddx_xvmc_busy(screen) && destroys[1]==1 && destroy_attempts[1]==1);
+    finish(TRUE);
+    setup(); initialize(); assert(!make_context(xid(1),0,640,480,sizeof(reply)));
+    change_generation_on_destroy=true;
+    xvmcDestroyContextReq dc={.xvmcReqType=xvmc_DestroyContext,.context_id=xid(1)};
+    assert(request(&client,&dc,sizeof(dc),sizeof(reply))==BadAccess && destroys[0]==1);
+    generation=9; change_generation_on_destroy=false;
+    assert(request(&client,&cs,sizeof(cs),sizeof(reply))==BadAccess && !creates[1]);
+    assert(!request(&client,&dc,sizeof(dc),sizeof(reply)) && destroy_attempts[0]==1 && !xddx_xvmc_busy(screen));
+    finish(TRUE);
+    puts("XvMC failed retirement: all void callbacks retain DIX/client/references; final-context retry never repeats completed child teardown PASS");
+}
+static void creation_cuts(void)
+{
+    for (unsigned kind=0;kind<3;kind++) for (unsigned cut=1;cut<=5;cut++) {
+        setup(); initialize();
+        if (kind) assert(!make_context(xid(1),0,640,480,sizeof(reply)));
+        unsigned retained=live,calls=creates[kind];
+        fail_at=allocations+cut;
+        int error;
+        if (!kind) error=make_context(xid(1),0,640,480,sizeof(reply));
+        else if (kind==1) {
+            xvmcCreateSurfaceReq q={.xvmcReqType=xvmc_CreateSurface,.context_id=xid(1),.surface_id=xid(2)};
+            error=request(&client,&q,sizeof(q),sizeof(reply));
+        } else {
+            xvmcCreateSubpictureReq q={.xvmcReqType=xvmc_CreateSubpicture,.context_id=xid(1),
+                .subpicture_id=xid(2),.xvimage_id=0x34344149,.width=64,.height=64};
+            error=request(&client,&q,sizeof(q),sizeof(reply));
+        }
+        assert(error==BadAlloc && !written && live==retained);
+        if (cut<=3) assert(creates[kind]==calls); /* no driver allocation before reservation */
+        if (kind) assert(last_context->refcnt==1);
+        fail_at=0; finish(TRUE);
+    }
+    puts("XvMC retirement reservation: context/surface/subpicture allocation cuts before GPU publication and balanced rollback PASS");
+}
 static void screen_cuts(void)
 {
     setup(); assert(!xddx_xvmc_bind(screen,9,authorize,&scrn));
@@ -284,7 +417,7 @@ static void screen_cuts(void)
 }
 int main(void)
 {
-    lifecycle(); failures(); allocation_cuts(); screen_cuts(); lifecycle();
+    lifecycle(); failures(); failed_destruction(); creation_cuts(); allocation_cuts(); screen_cuts(); lifecycle();
     puts("X.Org 1.7.7 XvMC: whole screen bridge/protocol/resources, two adaptors, child references, identity/generation/3D/retirement refusal, reply rollback and repeated generations PASS");
     return 0;
 }

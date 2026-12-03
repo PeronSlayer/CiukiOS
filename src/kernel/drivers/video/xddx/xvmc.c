@@ -28,12 +28,22 @@ struct xddx_xvmc_server {
     unsigned long context_type, surface_type, subpicture_type, port_type;
     int request, event, error;
 };
+enum native_resource_kind { NATIVE_CONTEXT, NATIVE_SURFACE, NATIVE_SUBPICTURE };
+/* A context outlives its DIX name while children hold references. Keep its
+ * retirement record until the original final-reference destructor runs. */
+struct native_resource {
+    struct native_resource *next;
+    pointer ticket, value;
+    enum native_resource_kind kind;
+    bool retiring, destroyed;
+};
 struct xddx_xvmc_screen {
     xddx_xvmc_authorize authorize;
     void *ctx;
     uint64_t generation;
     unsigned live;
     bool checking;
+    struct native_resource *resources;
     XvScreenRec xv;
     XvPortRecPrivatePtr *privates;
 };
@@ -61,21 +71,58 @@ static Bool native_ready(ScreenPtr screen, Bool retirement)
         xddx_current->state == XDDX_BORROWED_3D) return FALSE;
     m->checking = true;
     Bool ok = m->authorize(m->ctx, m->generation, retirement);
+    /* A driver's private quarantine can outlive clearing the transport
+     * fault. The established owner-retirement proof remains authoritative. */
+    if (ok && retirement && XDDX_HOOK(release_ready)) ok = XDDX_HOOK(release_ready)(s->scrn);
     m->checking = false;
     return ok && !xddx_current->fault && !xddx_current->fault_hold;
 }
 static Bool native_retire_ready(ScreenPtr screen) { return native_ready(screen, TRUE); }
 static unsigned native_live(ScreenPtr screen)
 { struct xddx_screen *s = native_screen(screen); return s && s->xvmc ? s->xvmc->live : 0; }
-static void native_retired(ScreenPtr screen)
-{ struct xddx_screen *s = native_screen(screen); if (s && s->xvmc && s->xvmc->live) s->xvmc->live--; }
+static struct native_resource *native_record(ScreenPtr screen, pointer value)
+{
+    struct xddx_screen *s = native_screen(screen);
+    struct native_resource *r = s && s->xvmc ? s->xvmc->resources : NULL;
+    while (r && r->value != value) r = r->next;
+    return r;
+}
+static void native_retired(ScreenPtr screen, pointer value)
+{
+    struct xddx_screen *s = native_screen(screen);
+    if (!s || !s->xvmc) return;
+    struct native_resource **link = &s->xvmc->resources;
+    while (*link && (*link)->value != value) link = &(*link)->next;
+    if (*link) {
+        struct native_resource *r = *link;
+        *link = r->next;
+        xfree(r);
+        if (s->xvmc->live) s->xvmc->live--;
+    }
+}
+static Bool native_destroy(ScreenPtr, pointer, enum native_resource_kind);
 
 static Bool native_context_guard(pointer value, XID id)
-{ (void)id; return native_retire_ready(((XvMCContextPtr)value)->pScreen); }
+{
+    (void)id;
+    XvMCContextPtr p = value;
+    return native_retire_ready(p->pScreen) &&
+        (p->refcnt > 1 || native_destroy(p->pScreen, p, NATIVE_CONTEXT));
+}
 static Bool native_surface_guard(pointer value, XID id)
-{ (void)id; return native_retire_ready(((XvMCSurfacePtr)value)->context->pScreen); }
+{
+    (void)id;
+    XvMCContextPtr p = ((XvMCSurfacePtr)value)->context;
+    return native_retire_ready(p->pScreen) && native_destroy(p->pScreen, value, NATIVE_SURFACE) &&
+        (p->refcnt > 1 || native_destroy(p->pScreen, p, NATIVE_CONTEXT));
+}
 static Bool native_subpicture_guard(pointer value, XID id)
-{ (void)id; return native_retire_ready(((XvMCSubpicturePtr)value)->context->pScreen); }
+{
+    (void)id;
+    XvMCContextPtr p = ((XvMCSubpicturePtr)value)->context;
+    return native_retire_ready(p->pScreen) && native_destroy(p->pScreen, value, NATIVE_SUBPICTURE) &&
+        (p->refcnt > 1 || native_destroy(p->pScreen, p, NATIVE_CONTEXT));
+}
 static Bool native_initialized(ScreenPtr);
 
 static int native_lookup(pointer *out, XID id, RESTYPE type, ClientPtr client, Mask access)
@@ -94,6 +141,10 @@ static int native_lookup(pointer *out, XID id, RESTYPE type, ClientPtr client, M
     else if (type == XvMCRTSubpicture) screen = ((XvMCSubpicturePtr)value)->context->pScreen;
     else return BadAccess;
     if (!native_initialized(screen) || !native_ready(screen, access == DixDestroyAccess)) return BadAccess;
+    if (type != xddx_current->xvmc->port_type) {
+        struct native_resource *r = native_record(screen, value);
+        if (!r || (r->retiring && access != DixDestroyAccess)) return BadAccess;
+    }
     *out = value;
     return Success;
 }
@@ -109,16 +160,32 @@ static pointer native_reserve(ClientPtr client, XID id, RESTYPE type, ScreenPtr 
     if (!LegalNewID(id, client) || !native_ready(screen, FALSE)) return NULL;
     unsigned long owner = xddx_current->alloc_owner;
     xddx_current->alloc_owner = screen->myNum + 1;
-    pointer ticket = xddx_resource_reserve(id, type);
+    struct native_resource *r = xcalloc(1, sizeof(*r));
+    if (r) {
+        r->kind = type == XvMCRTContext ? NATIVE_CONTEXT :
+            type == XvMCRTSurface ? NATIVE_SURFACE : NATIVE_SUBPICTURE;
+        r->ticket = xddx_resource_reserve(id, type);
+        if (!r->ticket) { xfree(r); r = NULL; }
+    }
     xddx_current->alloc_owner = owner;
-    return ticket;
+    return r;
+}
+static void native_cancel(pointer ticket)
+{
+    struct native_resource *r = ticket;
+    if (r && xddx_resource_cancel(r->ticket)) xfree(r);
 }
 static Bool native_commit(pointer ticket, pointer value, ScreenPtr screen)
 {
-    if (!xddx_resource_commit(ticket, value)) {
+    struct native_resource *r = ticket;
+    if (!r || !xddx_resource_commit(r->ticket, value)) {
         if (!xddx_current->fault) xddx_current->fault = "xvmc_resource_commit";
         return FALSE; /* retain reservation/backing on an impossible reentry */
     }
+    r->ticket = NULL;
+    r->value = value;
+    r->next = native_screen(screen)->xvmc->resources;
+    native_screen(screen)->xvmc->resources = r;
     native_screen(screen)->xvmc->live++;
     return TRUE;
 }
@@ -145,6 +212,39 @@ static Bool native_extension_init(void);
 static void native_drop_ports(ScreenPtr);
 #include "gen/xvmc.c.inc"
 #include "gen/xf86xvmc.c.inc"
+
+/* Run the original void driver callback while DIX still owns the name and
+ * client. Its native fault contract is checked before references can fall.
+ * A completed child stays marked if its final context fails afterwards. */
+static Bool native_destroy(ScreenPtr screen, pointer value, enum native_resource_kind kind)
+{
+    struct native_resource *r = native_record(screen, value);
+    XvMCScreenPtr priv = XVMC_GET_PRIVATE(screen);
+    if (!r || r->kind != kind || !priv) return FALSE;
+    if (r->destroyed) return TRUE;
+    if (!native_retire_ready(screen)) return FALSE;
+    r->retiring = true;
+    if (kind == NATIVE_CONTEXT) {
+        XvMCContextPtr p = value;
+        if (p->refcnt != 1) return FALSE;
+        /* The upstream callback observes the final-reference count. Restore
+         * it until the original resource destructor commits that decrement. */
+        p->refcnt = 0;
+        priv->adaptors[p->adapt_num].DestroyContext(p);
+        p->refcnt = 1;
+    } else if (kind == NATIVE_SURFACE) {
+        XvMCSurfacePtr p = value;
+        priv->adaptors[p->context->adapt_num].DestroySurface(p);
+    } else {
+        XvMCSubpicturePtr p = value;
+        priv->adaptors[p->context->adapt_num].DestroySubpicture(p);
+    }
+    if (xddx_current->fault || xddx_current->fault_hold) return FALSE;
+    r->destroyed = true;
+    /* A lease may change after successful destruction. Retain the name,
+     * but remember completion before checking that postcondition. */
+    return native_retire_ready(screen);
+}
 
 /* The actual service exists, but an owner must bind before ScreenInit. */
 XvMCScreenInitProcPtr XvMCScreenInitProc = XvMCScreenInit;

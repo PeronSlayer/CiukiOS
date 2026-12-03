@@ -313,9 +313,10 @@
       "src/xvmc.c",
       "reference/xvdix.h"
     ],
-    "views": "complete units via xddx/generate.py and xvmc_generate.py, MC1-MC3 in PATCHES.md",
-    "platform": "owner-bound native DIX resources and copied extension dispatcher; canonical VIA DRI1/client and decoder frontend still unconnected",
-    "protocol": "third_party/videoproto-2.3.2/UPSTREAM.json"
+    "views": "complete units via xddx/generate.py and xvmc_generate.py, MC1-MC4 in PATCHES.md",
+    "platform": "Owner-bound native DIX resources and copied extension dispatcher; actual VIA callbacks on the canonical existing-master DRI1/Mesa host binding; complete secure decoder frontend remains unconnected",
+    "protocol": "third_party/videoproto-2.3.2/UPSTREAM.json",
+    "retirement": "Original driver destructors run in the native pre-unlink resource guard; preallocated staged completion retains client identity/IDs/references on refusal, prevents duplicate child/final-context destruction and freezes retiring records. No decoder frontend or device recovery is provided."
   },
   "native_dri1": {
     "sources": [

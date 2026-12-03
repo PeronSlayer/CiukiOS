@@ -3889,7 +3889,16 @@ The integration uses one native server service for each upstream layer:
   separately bound actual Mesa client across live-client VT/close. Actual
   VIA XvMC context/surface/subpicture resource callbacks also run through
   the shared copied protocol in an explicit host-only binding. The secure
-  decoder frontend and failed-destructor client cleanup remain unconnected.
+  decoder frontend remains unconnected. Shared XvMC retirement now executes
+  original device destructors inside the native pre-unlink guard, retaining
+  DIX/client/reference state on refusal and remembering completed stages.
+  Actual VIA compose failure retains the closing client across generic fault
+  clear. Canonical full 640x480 Mesa draw/swap and live-client VT pass at
+  16/32 bpp. A further canonical WGL fixture binds the actual frontend,
+  copied DRM dispatcher, module and kernel Mesa presenter to that same
+  owner at both depths, with fullscreen/window pixels, native 2D and live
+  VT. Its qualification/authority inputs are modeled; real DOS broker
+  handback/restore remains outside that composition.
   No extra DRM master or raw client MMIO mapping is created.
 
 - `xddx/gc_copy.c` serves every port's `GetScratchGC`/`ValidateGC`/`CopyArea`.

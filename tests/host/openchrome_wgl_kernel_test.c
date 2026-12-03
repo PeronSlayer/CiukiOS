@@ -1,0 +1,158 @@
+/* Same canonical DDX/master as the DRI fixture, now with actual WGL and
+ * the production kernel Mesa driver/presenter. No 3D raster model is claimed.
+ * SPDX-License-Identifier: MIT */
+#include CHROME_DRI_MODEL_SOURCE
+#include "src/kernel/drivers/video/unichrome/unichrome3d.h"
+#include "src/kernel/drivers/video/drm/drm.h"
+#include "drm_transport_model.h"
+
+bool uc3d_precision_gate=true; /* Precision-policy input for already qualified-device calls. */
+
+void chrome_wgl_begin(unsigned,unsigned,int);
+void chrome_wgl_draw(void);
+void chrome_wgl_end(void);
+int chrome_wgl_baseline(struct uc3d_device *);
+static struct render3d_service *wgl_service;
+static const struct fb_device *wgl_frame;
+static struct ciuki_drm_info wgl_layout;
+static bool wgl_entered,wgl_mapped;
+static unsigned full_presents,window_presents,wgl_commands;
+static uint32_t mem_read(void *ctx,uint32_t at,unsigned bytes)
+{ (void)ctx;assert(bytes<=4 && at+bytes<=8u<<20);uint32_t v=0;memcpy(&v,pixels+at,bytes);return v; }
+static void mem_write(void *ctx,uint32_t at,uint32_t value,unsigned bytes)
+{ (void)ctx;assert(bytes<=4 && at+bytes<=8u<<20);memcpy(pixels+at,&value,bytes); }
+static bool mem_valid(void *ctx) { return generation_valid(ctx,((struct uc_engine *)ctx)->generation); }
+static int mem_enter(void *ctx,uint32_t generation)
+{ if(!generation_valid(ctx,generation))return -ESTALE;assert(!wgl_entered);wgl_entered=true;return 0; }
+static void mem_leave(void *ctx) { assert(ctx==bound_engine && wgl_entered);wgl_entered=false; }
+static void engine_write(void *ctx,unsigned reg,uint32_t value)
+{
+    (void)ctx;assert(!uc_test_physical_write(0xd0000000+reg,32,value));
+    /* Literal 2D foreground fill, also used by the real owner's one-pixel
+     * restoration check. Copy execution is already in the shared fixture. */
+    if(reg || value!=0xf0002001u)return;
+    unsigned cpp=(registers[1]&0x300)==0x300?4:2;
+    unsigned pitch=((registers[0x38/4]>>16)&0x7fff)*8;
+    unsigned w=(registers[0x10/4]&65535)+1,h=(registers[0x10/4]>>16)+1;
+    for(unsigned y=0;y<h;y++)for(unsigned x=0;x<w;x++)
+        mem_write(NULL,(registers[0x34/4]<<3)+y*pitch+x*cpp,registers[0x18/4],cpp);
+}
+static void *sarea_create(void *p) { assert(p==uc_via_sarea(bound_engine->drm));return p; }
+static int sarea_control(void *p,uint32_t pid,uint32_t op,void *data,uint32_t bytes)
+{
+    assert(pid==10 && p==uc_via_sarea(bound_engine->drm));
+    if(op==CIUKI_DRM_IOCTL_MAP) {
+        assert(bytes==sizeof(struct ciuki_drm_map) && !wgl_mapped);
+        struct ciuki_drm_map *m=data;assert(!m->offset && m->bytes==8192 && m->prot==3);
+        m->address=(uintptr_t)p;wgl_mapped=true;
+    } else {
+        assert(op==CIUKI_DRM_IOCTL_UNMAP && bytes==sizeof(struct ciuki_drm_unmap) && wgl_mapped);
+        assert(((struct ciuki_drm_unmap *)data)->address==(uintptr_t)p);wgl_mapped=false;
+    }
+    return 0;
+}
+static int sarea_close(void *p) { assert(p==uc_via_sarea(bound_engine->drm) && !wgl_mapped);return 0; }
+static void *host_allocate(void *ctx,size_t n) { (void)ctx;return calloc(1,n); }
+static void host_free(void *ctx,void *p) { (void)ctx;free(p); }
+static bool model_qualified(void *ctx,uint32_t generation)
+{
+    struct uc3d_device *d=ctx;
+    return d->qualified && d->fullsize_qualified && d->perspective_qualified && !d->lost &&
+        generation_valid(d->engine,generation);
+}
+/* Known plane pixels exercise the real presenter separately from command
+ * acceptance. The regulator does not model triangle rasterization. */
+static uint32_t pattern(unsigned x,unsigned y)
+{ return wgl_frame->bpp==16?(uint16_t)(x*17+y*31+1):0xff000000u|(x*17+y*31+1); }
+static void present_pixels(unsigned plane)
+{
+    unsigned cpp=wgl_frame->bpp/8;
+    assert(plane==CIUKI_DRM_FRONT || plane==CIUKI_DRM_BACK);
+    uint32_t first=plane==CIUKI_DRM_BACK?wgl_layout.back:wgl_layout.front;
+    memset(pixels,0xa5,wgl_frame->size);
+    for(unsigned y=0;y<wgl_layout.height;y++)for(unsigned x=0;x<wgl_layout.width;x++)
+        mem_write(NULL,first+y*wgl_layout.color_pitch+x*cpp,pattern(x,y),cpp);
+}
+static void check_pixels(bool window)
+{
+    unsigned cpp=wgl_frame->bpp/8;
+    for(unsigned y=0;y<wgl_frame->height;y++)for(unsigned x=0;x<wgl_frame->width;x++) {
+        bool visible=!window || x<320 || y<240;
+        uint32_t expected=visible?pattern(x,y):cpp==2?0xa5a5u:0xa5a5a5a5u;
+        assert(mem_read(NULL,y*wgl_frame->pitch+x*cpp,cpp)==expected);
+    }
+}
+int chrome_wgl_exchange(struct ciuki_w32_render3d_args *a,void *data)
+{
+    bool window=a->token==21 && a->generation==wgl_frame->generation;
+    bool lease=(a->token==11 && a->generation==wgl_frame->generation) || window;
+    if(a->kind==CIUKI_DRM_PRESENT_WINDOW && window) {
+        struct render3d_window w={.x=0,.y=0,.count=2,.flags=R3D_WINDOW_RELEASE,
+            .box={{0,0,320,480},{320,0,640,240}}};
+        present_pixels(a->resource);int e=drm_present_window(wgl_service,10,a,wgl_frame,&w);
+        assert(!e);check_pixels(true);window_presents++;return e;
+    }
+    if(window && (a->kind==CIUKI_DRM_PRESENT || a->kind==CIUKI_DRM_PRESENT_PLANE))return -EACCES;
+    bool presenting=a->kind==CIUKI_DRM_PRESENT || a->kind==CIUKI_DRM_PRESENT_PLANE;
+    if(presenting)present_pixels(a->kind==CIUKI_DRM_PRESENT?CIUKI_DRM_FRONT:a->resource);
+    int e=drm_model_dispatch(wgl_service,10,a,data,wgl_frame,lease);
+    if(!e && a->kind==CIUKI_DRM_OPEN)memcpy(&wgl_layout,data,sizeof(wgl_layout));
+    if(!e && (a->kind==CIUKI_DRM_CONTROL || a->kind==CIUKI_DRM_CONTROL_REF))wgl_commands++;
+    if(!e && presenting){check_pixels(false);full_presents++;}
+    return e;
+}
+int main(int argc,char **argv)
+{
+    unsigned bpp=argc==2 && !strcmp(argv[1],"desktop16")?16:32,cpp=bpp/8;
+    g_boot.display.vram_bytes=8u<<20;
+    struct fb_device fb={.present=true,.phys=0xe0000000,.mapped=uc_replay_native_vram(),
+        .size=640*480*cpp,.pitch=640*cpp,.width=640,.height=480,.bpp=bpp,
+        .red_pos=16,.red_size=8,.green_pos=8,.green_size=8,.blue_size=8};
+    if(bpp==16){fb.red_pos=11;fb.red_size=5;fb.green_pos=5;fb.green_size=6;fb.blue_size=5;}
+    fb.handle=registry_claim(RES_MMIO,fb.phys,fb.phys+fb.size,"fbdev",false);
+    fb.generation=claims[fb.handle].generation;assert(!registry_activate(fb.handle,fb.generation));
+    struct uc_io io={NULL,io_read,engine_write,indexed,now,drain,valid,indexed_write};
+    struct uc_engine e={0};wgl_frame=&fb;
+    for(unsigned cycle=0;cycle<3;cycle++) {
+        assert(!uc_ddx_start(&e,&functions[3],&fb,&io,(uint8_t *)registers,8u<<20));
+        assert(!uc_ddx_probe(&e));
+        e.drm_map_create=sarea_create;e.drm_map_control=sarea_control;e.drm_map_close=sarea_close;
+        unsigned end=fb.size;
+        for(unsigned i=0;i<claim_count;i++)if(claims[i].state==RS_ACTIVE && claims[i].type==RES_MMIO &&
+            claims[i].start>=fb.phys && claims[i].end<=fb.phys+(8u<<20) && end<claims[i].end-fb.phys)
+            end=claims[i].end-fb.phys;
+        end=(end+4095u)&~4095u;
+        int heap=registry_claim(RES_MMIO,fb.phys+end,fb.phys+(8u<<20),"unichrome-3d",false);
+        assert(heap>=0 && !registry_activate(heap,claims[heap].generation));
+        struct uc3d_device d={.engine=&e,.generation=e.generation,.mode_width=640,.mode_height=480,
+            .heap={end,(8u<<20)-end},.mesa_chipset=0x3108,
+            .qualified=true,.fullsize_qualified=true,.perspective_qualified=true,
+            .memory={&e,mem_read,mem_write,mem_enter,mem_leave,mem_valid}};
+        assert(!chrome_wgl_baseline(&d));
+        const struct render3d_backend backend={.drm=&unichrome_mesa_drm_driver,.qualified=model_qualified};
+        wgl_service=calloc(1,sizeof(*wgl_service));assert(wgl_service);
+        wgl_service->backend=&backend;wgl_service->device=&d;wgl_service->admission=true;
+        wgl_service->generation=e.generation;wgl_service->heap_first=end;wgl_service->heap_end=8u<<20;
+        wgl_service->host=(struct render3d_host){.alloc=host_allocate,.free=host_free};
+        for(unsigned window=0;window<2;window++) {
+            chrome_wgl_begin(bpp,e.generation,window);chrome_wgl_draw();
+            unsigned held=active_claims(),aliases=live_aliases;
+            assert(uc_ddx_stop(&e)==-EBUSY && active_claims()==held && live_aliases==aliases && !e.quarantined);
+            struct fb_rect rect={0,0,8,8};assert(!e.ops.copy_rect(&e,&rect,16,16));
+            for(unsigned y=0;y<8;y++)for(unsigned x=0;x<8;x++)
+                assert(mem_read(NULL,(y+16)*fb.pitch+(x+16)*cpp,cpp)==pattern(x,y));
+            ScrnInfoPtr s=xddx_current->current->scrn;
+            s->LeaveVT(s->scrnIndex,0);assert(!s->vtSema && !uc_via_ring_ready(e.drm));
+            assert(s->EnterVT(s->scrnIndex,0));s->vtSema=TRUE;
+            chrome_wgl_draw();chrome_wgl_end();
+            assert(!wgl_service->drm && !wgl_mapped && !wgl_entered && !d.lost && !e.quarantined);
+        }
+        assert(wgl_commands && full_presents==2*(cycle+1) && window_presents==2*(cycle+1));
+        free(wgl_service);wgl_service=NULL;
+        claims[heap].state=RS_QUIESCING;assert(!registry_release(heap,claims[heap].generation));
+        assert(!uc_ddx_stop(&e));uc_ddx_module_release();
+        assert(active_claims()==1 && !live_aliases && !reserved_windows);
+    }
+    claims[fb.handle].state=RS_QUIESCING;assert(!registry_release(fb.handle,fb.generation));
+    printf("Canonical OpenChrome WGL %u bpp: real frontend/Mesa/copied DRM/module/presenter, full/window pixels, HC/2D restore, native Copy, live-client VT, busy close and three generations PASS\n",bpp);
+}

@@ -258,7 +258,7 @@
       ]
     }
   ],
-  "native_xvmc_server": "The shared xorg-server 1.7.7 Xext/xvmc.c and xf86xvmc.c now have complete generated views and owner-bound native resource/dispatch host evidence; the canonical VIA DRI1/client and decoder frontend remain unconnected. See shared UPSTREAM.json, PATCHES MC1-MC3 and openchrome-ddx-port.md.",
+  "native_xvmc_server": "The shared xorg-server 1.7.7 Xext/xvmc.c and xf86xvmc.c have complete generated views and owner-bound native resource/dispatch host evidence, including actual VIA callbacks and transactional retained-client retirement on the canonical existing-master binding. The secure libchromeXvMC/libchromeXvMCPro decoder frontend remains unconnected. See shared UPSTREAM.json, PATCHES MC1-MC4 and openchrome-ddx-port.md.",
   "native_dri1_screen": {
     "version": "0.6.0",
     "source": "upstream/src/via_dri.c",
@@ -298,6 +298,24 @@
     "tests": [
       "tests/host/openchrome_dri_kernel_test.c"
     ],
-    "qualification": "Actual server resource callbacks only on a host-only explicit owner binding. Complete secure chromeXvMC/chromeXvMCPro decoder client remains unconnected; canonical XvMC is not enabled."
+    "qualification": "Actual server resource callbacks only on a host-only explicit owner binding. Complete secure chromeXvMC/chromeXvMCPro decoder client remains unconnected; canonical XvMC is not enabled.",
+    "retirement": "Shared pinned X.Org 1.7.7 MC4 guard retains actual VIA DIX children and closing client on compose timeout across transport-fault clearing; independent module stop in fixture permits ordinary original-callback cleanup, without manual private frees. Secure decoder transport and production owner recovery remain open."
+  },
+  "chromeops_canonical_fullsize_continuation": {
+    "sources": [
+      "src/via_dri.c: complete borrowed DRI screen and VT callbacks",
+      "Mesa 7.11.2 unichrome: actual drawing and swap"
+    ],
+    "evidence": "Canonical K8M800 adapter with exact visible front, full 640x480 Mesa layouts at RGB565/Z16 and XRGB8888/Z24, remaining-heap texture plan, live-client VT/ring/SAREA, repeated reverse teardown. WGL/DOS combined validation and board evidence remain separate.",
+    "wgl": {
+      "tests": [
+        "tests/host/openchrome_wgl_client.c",
+        "tests/host/openchrome_wgl_backend.c",
+        "tests/host/openchrome_wgl_kernel_test.c"
+      ],
+      "path": "Production WGL/Mesa client -> copied kernel DRM dispatcher -> unichrome_mesa_drm_driver/native presenter -> canonical same DDX/master/module, at 640x480 16/32 bpp across three generations; original baseline encoder/restore and one-pixel check; full/window copies, native Copy, live-client VT and busy close",
+      "scope": "Prequalified-device and authority inputs are modeled, private-plane patterns qualify copy/presentation rather than triangle rasterization, no real DOS broker or board evidence",
+      "composition": "Client inputs, included whole backend and main object inspected with nm before collection/localization; TinyGL already owns renderer.c; assertions restored after its NDEBUG header"
+    }
   }
 }

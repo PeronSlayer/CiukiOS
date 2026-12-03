@@ -167,31 +167,43 @@ static void xvmc_resources(ScrnInfoPtr scrn,bool timeout)
         xvmc_compose_busy=true;
         xvmcDestroySubpictureReq d={.reqType=c.reqType,.length=sizeof(d)/4,
             .xvmcReqType=xvmc_DestroySubpicture,.subpicture_id=subpicture};
-        (void)xddx_extension_dispatch(&client,&d,sizeof(d),reply,sizeof(reply),&used);
+        assert(xddx_extension_dispatch(&client,&d,sizeof(d),reply,sizeof(reply),&used)==BadAccess);
         assert(xddx_current->fault && via->native_vt_failed && via->xvmc.sPrivs[index]==private &&
             private->memory_ref==bo && active_claims()==held);
         xddx_fault_clear(xddx_current);
         assert(!viaNativeScreenReady(scrn) && via->native_vt_failed && active_claims()==held);
+        FreeClientResources(&client);
+        assert(xddx_client_closing(&client) && !InitClientResources(&client) &&
+            xddx_xvmc_busy(screen) && via->xvmc.nContexts==1 && via->xvmc.nSurfaces==2);
+        ClientRec replacement={.index=client.index};
+        assert(!InitClientResources(&replacement));
         /* Explicit fixture disposal follows an independent actual module
          * stop. There is no production recovery or client retry claim. */
         xvmc_compose_busy=false;assert(!module_quiesce(bound_engine));
         xddx_fault_clear(xddx_current);via->native_vt_failed=FALSE;
         xddx_current->engine_timeouts=0;
-        drm_bo_free(scrn,bo);assert(!xddx_current->fault && active_claims()==held-1);
-        xfree(private);via->xvmc.sPrivs[index]=NULL;via->xvmc.surfaces[index]=0;
-        via->xvmc.nSurfaces--;
+        /* The retained DIX children now retry the original callbacks. No
+         * manual private-record free substitutes for client cleanup. */
+        FreeClientResources(&client);
+        assert(!xddx_client_closing(&client) && !xddx_client_active(&client) &&
+            !xddx_current->fault && !via->xvmc.nContexts && !via->xvmc.nSurfaces);
     }
     FreeClientResources(&client);FreeClientResources(&foreign);
     assert(!via->xvmc.nContexts && !via->xvmc.nSurfaces && !xddx_xvmc_busy(screen));
     puts("Actual VIA XvMC resource callbacks: context/surface/subpicture, multi-port wrappers, allocator/map refusal, foreign owner, raw hardware maps refused, child retention and client cleanup PASS (decoder frontend unconnected)");
     assert(!xddx_dri1_pause(xddx_current));
 }
-int main(void)
+int main(int argc,char **argv)
 {
+    unsigned bpp=argc==2 && !strcmp(argv[1],"desktop16")?16:32;
+    unsigned cpp=bpp/8;
     g_boot.display.vram_bytes=8u<<20;
     struct fb_device fb={.present=true,.phys=0xe0000000,.mapped=uc_replay_native_vram(),
-        .size=640*480*4,.pitch=640*4,.width=640,.height=480,.bpp=32,
+        .size=640*480*cpp,.pitch=640*cpp,.width=640,.height=480,.bpp=bpp,
         .red_pos=16,.red_size=8,.green_pos=8,.green_size=8,.blue_size=8};
+    if(bpp==16) {
+        fb.red_pos=11;fb.red_size=5;fb.green_pos=5;fb.green_size=6;fb.blue_size=5;
+    }
     fb.handle=registry_claim(RES_MMIO,fb.phys,fb.phys+fb.size,"fbdev",false);
     fb.generation=claims[fb.handle].generation;assert(!registry_activate(fb.handle,fb.generation));
     struct uc_io io={NULL,io_read,io_write,indexed,now,drain,valid,indexed_write};
@@ -228,11 +240,17 @@ int main(void)
             claims[i].start>=fb.phys && claims[i].end<=fb.phys+(8u<<20) && end<claims[i].end-fb.phys)
             end=claims[i].end-fb.phys;
         end=(end+4095u)&~4095u;
-        struct uc_mesa_config client={.chipset=0x3108,.width=64,.height=64,.color_bits=32,.depth_bits=24,
-            .heap_first=end,.heap_bytes=(8u<<20)-end,.color_pitch=256,.depth_pitch=256,
-            .front=end+12288,.back=end+12288+16384+8192,.depth=end+12288+2*(16384+8192),
-            .texture=end+12288+3*(16384+8192),.texture_bytes=1u<<20};
-        assert(client.texture+client.texture_bytes<(8u<<20));
+        unsigned colour=(fb.pitch*fb.height+4095u)&~4095u;
+        struct uc_mesa_config client={.chipset=0x3108,.width=fb.width,.height=fb.height,
+            .color_bits=bpp,.depth_bits=bpp==16?16:24,
+            .heap_first=end,.heap_bytes=(8u<<20)-end,.color_pitch=fb.pitch,.depth_pitch=fb.pitch,
+            .front=end+12288,.back=end+12288+colour+8192,.depth=end+12288+2*(colour+8192),
+            .texture=end+12288+3*(colour+8192)};
+        /* Use the production owner's remaining-heap plan, including its
+         * final guard page, rather than a fixed texture allocation. */
+        assert(client.texture+4096<(8u<<20));
+        client.texture_bytes=((8u<<20)-client.texture-4096)&~4095u;
+        assert(client.texture_bytes>=(256u<<10));
         int heap=registry_claim(RES_MMIO,fb.phys+end,fb.phys+(8u<<20),"unichrome-3d",false);
         assert(heap>=0 && !registry_activate(heap,claims[heap].generation));
         chrome_mesa_begin(e.drm,&client);chrome_mesa_draw();
@@ -259,6 +277,6 @@ int main(void)
         e.quarantined=false;
     }
     claims[fb.handle].state=RS_QUIESCING;assert(!registry_release(fb.handle,fb.generation));
-    puts("Canonical OpenChrome DRI1: visible front lease, disjoint actual Mesa client, busy-close retention, live-client VT/ring/SAREA, repeated reverse teardown PASS");
+    printf("Canonical OpenChrome DRI1: 640x480x%u visible front lease, disjoint fullsize actual Mesa client/swap, busy-close retention, live-client VT/ring/SAREA, repeated reverse teardown PASS\n",bpp);
     return 0;
 }

@@ -9,8 +9,8 @@ def configure(sources, select, patches, headers):
     sources['xvmc.c'] = (headers / 'src/xvmc.c', 'xorg-server-1.7.7/Xext/xvmc.c')
     sources['xvdix.h'] = (headers / 'reference/xvdix.h', 'xorg-server-1.7.7/Xext/xvdix.h')
 
-    def patch(file, old, new, count=1):
-        ident = {'xvdix.h': 'MC1', 'xf86xvmc.c': 'MC2', 'xvmc.c': 'MC3'}[file]
+    def patch(file, old, new, count=1, ident=None):
+        ident = ident or {'xvdix.h': 'MC1', 'xf86xvmc.c': 'MC2', 'xvmc.c': 'MC3'}[file]
         patches.append((ident, file, old, new, count))
 
     # Give the native forward declarations the exact complete upstream records.
@@ -160,9 +160,19 @@ def configure(sources, select, patches, headers):
     patch('xvmc.c', '\txfree(data);\n\n    return Success;',
           '\txfree(data);\n\n    return delivered ? Success : BadAlloc;')
     patch('xvmc.c', '\txfree(pContext);\n   }',
-          '         native_retired(pContext->pScreen);\n\txfree(pContext);\n   }')
-    patch('xvmc.c', '   xfree(pSurface);', '   native_retired(pContext->pScreen);\n   xfree(pSurface);')
-    patch('xvmc.c', '   xfree(pSubpict);', '   native_retired(pContext->pScreen);\n   xfree(pSubpict);')
+          '         native_retired(pContext->pScreen, pContext);\n\txfree(pContext);\n   }')
+    patch('xvmc.c', '   xfree(pSurface);', '   native_retired(pContext->pScreen, pSurface);\n   xfree(pSurface);')
+    patch('xvmc.c', '   xfree(pSubpict);', '   native_retired(pContext->pScreen, pSubpict);\n   xfree(pSubpict);')
+    # MC4: the native resource guard invokes the original void device
+    # destructor before unlinking the DIX name. Only committed reference
+    # decrements and record frees remain in these complete functions.
+    for kind, var in (('Context', 'pContext'), ('Surface', 'pSurface'), ('Subpicture', 'pSubpict')):
+        call = (f'(*pScreenPriv->adaptors[pContext->adapt_num].Destroy{kind})({var});')
+        if kind == 'Subpicture': call += ' '
+        patch('xvmc.c', call, '(void)pScreenPriv; /* Device destruction completed in native resource guard. */', ident='MC4')
+    # Allocation and reservation rollback also releases the private retirement
+    # bookkeeping. No allocation is attempted during destruction.
+    patch('xvmc.c', 'xddx_resource_cancel(ticket)', 'native_cancel(ticket)', 6, ident='MC4')
     # Reject degenerate geometry and refcount overflow before driver entry.
     patch('xvmc.c', '    if((stuff->width > surface->max_width)',
           '    if(!stuff->width || !stuff->height || (stuff->width > surface->max_width)')

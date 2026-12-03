@@ -1271,3 +1271,63 @@ whole definition through ATI's generator, as its mode-support/event wrappers
 already do; its original callers use the shared original wrapper. Nouveau's
 included mode library keeps its unused copy private. The unchanged collision
 oracle remains authoritative; no duplicate is hidden by the final linker.
+
+## Continuation: transactional XvMC retirement
+
+The pinned [X.Org 1.7.7 extension](https://github.com/freedesktop-unofficial-mirror/xorg__xserver/blob/xorg-server-1.7.7/Xext/xvmc.c)
+destroys driver backing through void callbacks, then drops the child and
+context references. The native VIA callbacks can refuse a compose wait or
+BO release. Preserve the whole upstream bridge and extension functions,
+but execute their original device destructors inside the existing native
+resource guard, before DIX unlinks anything. Reserve per-resource retirement
+bookkeeping before GPU allocation. Failed destruction retains the DIX ID,
+client identity, context reference, screen and driver backing. Remember a
+completed child destructor if the final context destructor subsequently
+fails; retry only unfinished stages. Do not retry a completed destructor or
+interpret clearing a transport fault as owner recovery. Original reference
+decrements and record frees run only after this checked transaction succeeds.
+
+The shared guard cannot mutate/reenter the resource database. Driver teardown
+may release its own allocations under the captured owner. The resource-client
+drain keeps its existing closing identity until all guarded resources retire.
+Tests must cover explicit destroy, client disconnect, a deleted context name
+with a final child, allocation failure before publication, and actual VIA
+compose/BO-release refusal. This is native lifetime glue, not a decoder,
+rotation or hung-device recovery implementation. The read-only Resource Kit
+display overview and graphics compatibility sections supply no such device
+algorithm.
+
+Full-size evidence in this continuation uses the canonical K8M800 adapter,
+the actual borrowed master/module and complete Mesa 7.11.2 at 640x480 in
+RGB565/Z16 and XRGB8888/Z24. It calls actual drawing and swap, retains a
+live client across upstream VT callbacks and runs three complete generations
+at each depth. The texture extent is the production remaining-heap plan
+after DDX leases, including its final guard page. It supersedes the earlier
+64x64-only evidence limit, while combined WGL/DOS remains untested here.
+
+For combined WGL evidence, keep the production frontend/Mesa library in its
+separate client namespace and route its copied requests through the actual
+kernel DRM dispatcher, unichrome_mesa_drm_driver and native presenter on the
+canonical DDX/master. The host supplies only display authority, memory and
+register transport. Check fullscreen and clipped window presentation, native
+2D coexistence, live-client VT and busy-close retention. Client-produced
+commands must reach the actual module. Model presentation pixels from known
+private-plane backing; do not infer 3D rasterization from stream acceptance.
+Preserve symbol-collision checking before combining/localizing either image.
+DOS broker integration and device-hang recovery remain separate evidence.
+
+`openchrome_wgl_kernel_test.c` now composes that entire path at 640x480 in
+16/32 bpp, over three DDX generations. It executes the production native HC
+baseline encoder/restoration and checked one-pixel restoration probe, WGL
+commands through the actual module, fullscreen and two-box window presents,
+pixel-checked native DDX Copy, live-client VT and busy-close retention.
+The host provides prequalified-device state and physical/lease services;
+this does not run or replace hardware bring-up or qualify triangle pixels.
+The presentation oracle seeds a known pattern in the requested private
+plane, then checks every visible/clipped screen pixel after the real kernel
+presenter. Client and kernel images remain separate namespaces, audited
+with nm before collection; TinyGL already owns renderer.c, so the client
+recipe must not compile a duplicate copy. The fixture explicitly restores
+assertions after TinyGL's NDEBUG header so setup/verification calls execute.
+The same-owner WGL portion is host-tested; the actual DOS display/BIOS broker
+transaction is still missing from this composition.
