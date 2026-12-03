@@ -28,6 +28,20 @@ SOURCES = ['sdk/pe/pe.c', 'sdk/win32/ldr/pe.c', 'tests/host/ndis/user_policy.c',
 
 
 class VxdTests(unittest.TestCase):
+    def test_owner_backends(self):
+        OUT.mkdir(parents=True, exist_ok=True)
+        for sanitizer in ('address,undefined', 'undefined'):
+            binary = OUT/('vxd-backend-'+sanitizer.replace(',', '-'))
+            subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                            '-ffunction-sections', '-fdata-sections', '-fsanitize='+sanitizer,
+                            '-fno-sanitize-recover=all', '-I.', '-Isrc/kernel/include',
+                            'src/kernel/ndis/vxd.c', 'src/kernel/ndis/vxd_provider.c',
+                            'src/kernel/ndis/vxd_backend.c', 'src/kernel/vm/dosvm_pic.c',
+                            'tests/host/ndis/vxd_backend_test.c', '-Wl,--gc-sections', '-o', str(binary)],
+                           cwd=ROOT, check=True)
+            subprocess.run([binary], cwd=ROOT, check=True, timeout=30,
+                           env=dict(os.environ, ASAN_OPTIONS='detect_leaks=1'))
+
     def test_graph_control_and_data(self):
         OUT.mkdir(parents=True, exist_ok=True)
         for sanitizer in ('address,undefined', 'undefined'):

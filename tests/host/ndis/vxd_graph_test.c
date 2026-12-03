@@ -73,7 +73,8 @@ static void setup(void)
 static void patch(void)
 { assert(ndis_flags_patch(&image.pe,&table,&workspace,image.hash));assert(ndis_flags_valid(&image));assert(live==table.import_bytes); }
 static struct trap_frame frame(uint32_t rva)
-{ return (struct trap_frame){.vector=3,.cs=0x1b,.eip=0x10001+rva,.user_esp=0x2f000,.eflags=0x202}; }
+{ return (struct trap_frame){.vector=3,.cs=0x1b,.ds=0x23,.es=0x23,.fs=0x23,.gs=0x23,
+    .user_ss=0x23,.eip=0x10001+rva,.user_esp=0x2f000,.eflags=0x202}; }
 static void data_unchanged(void)
 {
     /* Only the explicitly rooted exit RET lies in this data region. */
@@ -164,6 +165,73 @@ static void register_providers(void)
     assert(!ndis_flags_breakpoint(&host,&f,&access) && !memcmp(&f,&old,sizeof(f)));
     data_unchanged();
 }
+static void segmented_transfers(void)
+{
+    setup();
+    uint8_t *b=image.pe.image;
+    memcpy(b+0x400,(uint8_t[]){0x9a,0x20,0x04,0x01,0,0x1b,0,0xc3},8);
+    memcpy(b+0x420,(uint8_t[]){0xca,8,0},3);
+    memcpy(b+0x440,(uint8_t[]){0xea,0x20,0x02,0x01,0,0x1b,0},7);
+    memcpy(b+0x460,(uint8_t[]){0xff,0x1d,0,0x80,2,0,0xc3},7);
+    memcpy(b+0x480,(uint8_t[]){0xff,0x2d,0,0x80,2,0},6);
+    memcpy(b+0x4a0,(uint8_t[]){0x65,0xff,0x15,0,0x80,2,0,0xc3},8);
+    memcpy(b+0x4c0,(uint8_t[]){0x65,0xff,0x15,0x10,0,0,0,0xc3},8);
+    memcpy(b+0x4e0,(uint8_t[]){0x64,0xff,0x25,0xfc,0x1f,0,0},7);
+    patch();
+    uint32_t roots[]={0x400,0x440,0x460,0x480,0x4a0,0x4c0,0x4e0};
+    for(unsigned i=0;i<sizeof(roots)/sizeof(*roots);i++) assert(ndis_flags_reach(&image,image.pe.base+roots[i]));
+    pe_put32(memory+0x28000,0x10420);pe_put16(memory+0x28004,0x1b);
+    for(unsigned i=0;i<2;i++) {
+        struct trap_frame f=frame(i?0x460:0x400);
+        assert(ndis_flags_breakpoint(&host,&f,&access));
+        assert(f.eip==0x10420 && f.cs==0x1b && f.user_esp==0x2eff8);
+        assert(pe_u32(memory+f.user_esp)==(i?0x10466:0x10407) && pe_u32(memory+f.user_esp+4)==0x1b);
+        f.eip++;assert(ndis_flags_breakpoint(&host,&f,&access));
+        assert(f.eip==(i?0x10466:0x10407) && f.user_esp==0x2f008 && f.cs==0x1b);
+    }
+    pe_put32(memory+0x28000,0x10220);
+    for(unsigned i=0;i<2;i++) {
+        struct trap_frame f=frame(i?0x480:0x440);
+        assert(ndis_flags_breakpoint(&host,&f,&access) && f.eip==0x10220 && f.user_esp==0x2f000);
+    }
+    for(unsigned rpl=0;rpl<4;rpl++) {
+        pe_put16(memory+0x28004,(uint16_t)(0x18+rpl));
+        struct trap_frame f=frame(0x460);
+        assert(ndis_flags_breakpoint(&host,&f,&access) && f.cs==0x1b && f.user_esp==0x2eff8);
+        f=frame(0x480);assert(ndis_flags_breakpoint(&host,&f,&access) && f.cs==0x1b && f.eip==0x10220);
+    }
+    struct trap_frame f=frame(0x4a0);
+    assert(ndis_flags_breakpoint(&host,&f,&access) && f.eip==0x10220); /* GS = actual flat data */
+    f=frame(0x4a0);f.gs=0x20;
+    assert(ndis_flags_breakpoint(&host,&f,&access) && f.eip==0x10220); /* RPL does not change the descriptor */
+    host.tib=0x24000;pe_put32(memory+host.tib+0x10,0x10220);pe_put32(memory+host.tib+8192-4,0x10220);
+    f=frame(0x4c0);f.gs=0x4b;
+    assert(ndis_flags_breakpoint(&host,&f,&access) && f.eip==0x10220); /* same descriptor through GS */
+    f=frame(0x4c0);f.gs=0x48;
+    assert(ndis_flags_breakpoint(&host,&f,&access) && f.eip==0x10220);
+    f=frame(0x4e0);f.fs=0x4b;
+    assert(ndis_flags_breakpoint(&host,&f,&access) && f.eip==0x10220); /* last valid TIB DWORD */
+    for(unsigned i=0;i<6;i++) {
+        f=frame(i>=4?0x420:i==3?0x4c0:0x480);
+        if(i==0) pe_put16(memory+0x28004,8); /* kernel code */
+        if(i==1) pe_put16(memory+0x28004,0x1f); /* uninstalled LDT */
+        if(i==2) f.user_ss=0x4b; /* the task's stack must stay flat */
+        if(i==3) f.gs=0; /* null GS */
+        if(i==4) { pe_put32(memory+f.user_esp,0x10220);pe_put32(memory+f.user_esp+4,8); }
+        if(i==5) { pe_put32(memory+f.user_esp,0x10220);pe_put32(memory+f.user_esp+4,0x18); } /* RET to inner RPL */
+        struct trap_frame old=f;uint8_t stack[16];memcpy(stack,memory+0x2eff8,16);
+        assert(!ndis_flags_breakpoint(&host,&f,&access) && !memcmp(&old,&f,sizeof(f)));
+        assert(!memcmp(stack,memory+0x2eff8,16));
+    }
+    /* A DWORD crossing the actual TIB limit must fail before reading it. */
+    memcpy(b+0x500,(uint8_t[]){0x65,0xff,0x25,0xfd,0x1f,0,0},7);
+    assert(ndis_flags_reach(&image,0x10500));f=frame(0x500);f.gs=0x4b;
+    struct trap_frame old=f;assert(!ndis_flags_breakpoint(&host,&f,&access) && !memcmp(&old,&f,sizeof(f)));
+    memcpy(b+0x520,(uint8_t[]){0xff,0x55,0,0xc3},4);
+    assert(ndis_flags_reach(&image,0x10520));f=frame(0x520);f.ebp=0x28000;f.ds=0x4b;
+    assert(ndis_flags_breakpoint(&host,&f,&access) && f.eip==0x10220); /* EBP defaults to SS, not DS */
+    assert(ndis_flags_valid(&image));data_unchanged();
+}
 static void growing_sites(void)
 {
     setup();image.pe.size=image.pe.sections[0].span=0x3000;
@@ -201,7 +269,7 @@ static void module_callbacks(void)
 }
 int main(void)
 {
-    callbacks_and_tables();atomic_refusals();imports_and_stores();register_providers();growing_sites();module_callbacks();
+    callbacks_and_tables();atomic_refusals();imports_and_stores();register_providers();segmented_transfers();growing_sites();module_callbacks();
     ndis_flags_release(&table);assert(!live);
     puts("PASS VxD graph: callback/table destinations, flag mediation, literal data, imports/stores, atomic refusals and allocation rollback");
     return 0;

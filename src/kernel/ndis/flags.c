@@ -7,6 +7,7 @@
 #include "vxd_provider.h"
 #pragma weak ndis_vxd_provider_call
 #include <ciuki/kernel.h>
+#include <ciuki/abi.h>
 void ndis_flags_release(struct ndis_flag_table *t)
 {
     if(!t) return;
@@ -705,12 +706,8 @@ static int graph_walk(struct pe_image *p,struct ndis_flag_table *t,struct ndis_f
                 seen[at+j]=j?255:(uint8_t)length;
             }
             unsigned k=prefixes(c,length);uint8_t op=c[k];
-            if(op==0x9a || op==0xea || op==0xca || op==0xcb ||
-               (op==0xff && k+1<length && (((c[k+1]>>3)&7)==3 || ((c[k+1]>>3)&7)==5))) {
-                w->error_reason="flag-graph-far-transfer";goto done;
-            }
-            bool control=service || op==0xc2 || op==0xc3 || (op==0xff && k+1<length &&
-                (((c[k+1]>>3)&7)==2 || ((c[k+1]>>3)&7)==4));
+            bool control=service || op==0xc2 || op==0xc3 || op==0x9a || op==0xea || op==0xca || op==0xcb ||
+                (op==0xff && k+1<length && ((c[k+1]>>3)&7)>=2 && ((c[k+1]>>3)&7)<=5);
             unsigned existing=t->count;
             for(unsigned i=0;i<t->count;i++) {
                 const struct ndis_flag_site *candidate=ndis_flags_site(t,i);
@@ -743,7 +740,7 @@ static int graph_walk(struct pe_image *p,struct ndis_flag_table *t,struct ndis_f
                     if(refusal) { w->error_reason=refusal;goto done; }
                 }
             }
-            if((service && (pe_u16(c+2)&0x8000u)) || op==0xc2 || op==0xc3 || op==0xca || op==0xcb || op==0xcf || op==0xcc || op==0xf4 ||
+            if((service && (pe_u16(c+2)&0x8000u)) || op==0xea || op==0xc2 || op==0xc3 || op==0xca || op==0xcb || op==0xcf || op==0xcc || op==0xf4 ||
                (op==0xff && k+1<length && (((c[k+1]>>3)&7)==4 || ((c[k+1]>>3)&7)==5)) ||
                (op==0x0f && k+1<length && c[k+1]==0x0b)) break;
             uint32_t target;
@@ -1108,6 +1105,29 @@ int ndis_flags_resume(struct ndis_user_host *h,uint32_t address)
     }
     return 1;
 }
+/* Descriptors actually installed for this raw user task (arch/desc.c).
+ * FS and GS select descriptors, not fixed meanings assigned to prefixes.
+ * The host has no native TLS or LDT. Never resolve a kernel selector here. */
+static int control_address(const struct ndis_user_host *h,uint16_t selector,uint32_t offset,
+                           unsigned bytes,uint32_t *linear)
+{
+    uint32_t base=0,limit=UINT32_MAX;
+    unsigned descriptor=selector&~3u;
+    if(descriptor==(CIUKI_W32_FS_SELECTOR&~3u) && h->tib) { base=h->tib;limit=8191; }
+    else if(descriptor!=0x18 && descriptor!=0x20) return 0;
+    if(!bytes || offset>limit || bytes-1u>limit-offset || offset>UINT32_MAX-base) return 0;
+    uint32_t at=base+offset;
+    if(at<0x10000 || at>=0xc0000000u || bytes>0xc0000000u-at) return 0;
+    *linear=at;return 1;
+}
+static uint16_t control_data_segment(const struct trap_frame *tf,const uint8_t *c,unsigned at,bool address16)
+{
+    unsigned m=c[at],mod=m>>6,rm=m&7;bool stack=false;
+    if(address16) stack=rm==2 || rm==3 || (rm==6 && mod);
+    else if(rm==4) { unsigned base=c[at+1]&7;stack=base==4 || (base==5 && mod); }
+    else stack=rm==5 && mod;
+    return (uint16_t)(stack?tf->user_ss:tf->ds);
+}
 static int control_breakpoint(struct ndis_user_host *h,struct ntimage *d,struct trap_frame *tf,
                               const struct ndis_flag_access *a,const struct ndis_flag_site *site)
 {
@@ -1131,38 +1151,57 @@ static int control_breakpoint(struct ndis_user_host *h,struct ntimage *d,struct 
         ndis_host_retired(h,&next);*tf=next;return 1;
     }
     const uint8_t *c=s.control;unsigned k=prefixes(c,s.control_bytes),width=4;
-    bool address16=false;uint32_t segment=0;
+    bool address16=false;unsigned override=0;
     for(unsigned j=0;j<k;j++) {
         if(c[j]==0x66) width=2;if(c[j]==0x67) address16=true;
-        if(c[j]==0xf0 || c[j]==0x65) return 0; /* LOCK is invalid; no GS base provider. */
-        if(c[j]==0x64) segment=h->tib;
-        else if(c[j]==0x26 || c[j]==0x2e || c[j]==0x36 || c[j]==0x3e) segment=0;
+        if(c[j]==0xf0) return 0;
+        if(c[j]==0x26 || c[j]==0x2e || c[j]==0x36 || c[j]==0x3e || c[j]==0x64 || c[j]==0x65) override=c[j];
     }
     if(k>=s.control_bytes) return 0;
-    unsigned op=c[k++];uint32_t target=0,new_sp=tf->user_esp;bool call=false;
-    if(op==0xc2 || op==0xc3) {
-        uint8_t value[4];
-        if(new_sp<0x10000 || new_sp>=0xc0000000u || width>0xc0000000u-new_sp ||
-           !a->read(a->context,new_sp,value,width)) return 0;
-        target=width==2?pe_u16(value):pe_u32(value);new_sp+=width;
-        unsigned discard=op==0xc2?pe_u16(c+k):0;
+    unsigned op=c[k++];uint32_t target=0,new_sp=tf->user_esp;bool call=false,far=false;
+    uint16_t selector=(uint16_t)tf->cs;
+    /* Every callback stack installed by native.c uses the flat DPL3 data
+     * descriptor. A changed SS must not redirect a mediated stack access. */
+    if(tf->user_ss!=0x23 || tf->cs!=0x1b) return 0;
+    if(op==0xc2 || op==0xc3 || op==0xca || op==0xcb) {
+        uint8_t value[8];far=op==0xca || op==0xcb;unsigned bytes=width*(far?2u:1u);uint32_t address;
+        if(!control_address(h,(uint16_t)tf->user_ss,new_sp,bytes,&address) ||
+           !a->read(a->context,address,value,bytes)) return 0;
+        target=width==2?pe_u16(value):pe_u32(value);if(far) selector=pe_u16(value+width);new_sp+=bytes;
+        unsigned discard=(op==0xc2 || op==0xca)?pe_u16(c+k):0;
         if(discard>0xc0000000u-new_sp) return 0;new_sp+=discard;
+    } else if(op==0x9a || op==0xea) {
+        far=true;call=op==0x9a;
+        if(width+2u>s.control_bytes-k) return 0;
+        target=width==2?pe_u16(c+k):pe_u32(c+k);selector=pe_u16(c+k+width);
     } else if(op==0xff && k<s.control_bytes) {
         unsigned m=c[k],kind=(m>>3)&7;
-        if(kind!=2 && kind!=4) return 0;call=kind==2;
-        if((m>>6)==3) target=reg_get(tf,m&7);
+        if(kind<2 || kind>5) return 0;call=kind==2 || kind==3;far=kind==3 || kind==5;
+        if((m>>6)==3) { if(far) return 0;target=reg_get(tf,m&7); }
         else {
-            uint32_t address;unsigned reg;
+            uint32_t address;unsigned reg;uint16_t data=control_data_segment(tf,c,k,address16);
+            switch(override) {
+            case 0x26:data=(uint16_t)tf->es;break;case 0x2e:data=(uint16_t)tf->cs;break;
+            case 0x36:data=(uint16_t)tf->user_ss;break;case 0x3e:data=(uint16_t)tf->ds;break;
+            case 0x64:data=(uint16_t)tf->fs;break;case 0x65:data=(uint16_t)tf->gs;break;
+            default:break;
+            }
             if(!effective(c,s.control_bytes,&k,tf,address16,&address,&reg)) return 0;
-            uint8_t value[4];address+=segment;
-            if(address<0x10000 || address>=0xc0000000u || width>0xc0000000u-address ||
-               !a->read(a->context,address,value,width)) return 0;
-            target=width==2?pe_u16(value):pe_u32(value);
+            uint8_t value[6];unsigned bytes=width+(far?2u:0u);
+            if(!control_address(h,data,address,bytes,&address) || !a->read(a->context,address,value,bytes)) return 0;
+            target=width==2?pe_u16(value):pe_u32(value);if(far) selector=pe_u16(value+width);
         }
         if(width==2) target&=0xffff;
     } else return 0;
-    if(call && (new_sp<0x10000u+width || !a->probe_write ||
-       !a->probe_write(a->context,new_sp-width,width))) return 0;
+    /* Same-privilege nonconforming code: the only executable descriptor
+     * owned by this host is its actual flat user CS. No call gate or task
+     * switch can escape the driver process through a foreign selector. */
+    /* CALL/JMP permit RPL <= CPL and set CS.RPL = CPL. RET requires
+     * return RPL >= CPL; only the same privilege exists in this host. */
+    if((selector&~3u)!=0x18 || ((op==0xca || op==0xcb) && (selector&3u)!=3)) return 0;
+    unsigned pushed=width*(far?2u:1u);
+    if(call && (new_sp<0x10000u+pushed || !a->probe_write ||
+       !a->probe_write(a->context,new_sp-pushed,pushed))) return 0;
     uint32_t imported_return=0;
     if(!ndis_host_image_at(h,target) && target!=h->dispatcher_return) {
         imported_return=start+s.control_bytes;
@@ -1177,8 +1216,9 @@ static int control_breakpoint(struct ndis_user_host *h,struct ntimage *d,struct 
     }
     if(!control_target(h,target)) return 0;
     if(call) {
-        uint8_t value[4];pe_put32(value,start+s.control_bytes);
-        if(!a->write(a->context,new_sp-width,value,width)) return 0;new_sp-=width;
+        uint8_t value[8]={0};pe_put32(value,start+s.control_bytes);
+        if(far) pe_put16(value+width,(uint16_t)tf->cs);
+        if(!a->write(a->context,new_sp-pushed,value,pushed)) return 0;new_sp-=pushed;
     }
     if(imported_return && imported_return!=h->dispatcher_return && h->depth && h->depth<=NDIS_HOST_DEPTH)
         h->graph_return[h->depth-1]=imported_return;

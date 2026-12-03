@@ -8,6 +8,7 @@
 int ndis_vxd_provider_available(const struct ndis_vxd_provider *p,uint16_t device,uint16_t service)
 {
     if(!p || !p->generation || !p->owned || !p->owned(p->context,p->generation)) return 0;
+    if(p->available && !p->available(p->context,p->generation,device,service)) return 0;
     if(device==1 && service==3) return p->system_vm!=0;
     if(device==1 && service==0x44) return p->pm_vector!=0;
     if(device==3 && service==0x0d) return p->irq_vector!=0;

@@ -8,6 +8,7 @@
 #include "netif.h"
 #include "userhost_kernel.h"
 #include "package.h"
+#include "vxd_provider.h"
 #include <ciuki/sha256.h>
 #include <stddef.h>
 #include <ciuki/clock.h>
@@ -249,7 +250,9 @@ static bool fence(void *ctx)
 static bool interrupt(unsigned irq,const char *owner);
 static void detach(void *ctx,uint32_t old)
 {
-    (void)old;struct ndis_native *n=ctx;
+    struct ndis_native *n=ctx;
+    const struct ndis_vxd_provider *p=n->memory.vxd_provider;
+    if(p && p->generation==old && p->revoke) p->revoke(p->context,old);
     for(unsigned i=0;i<NDIS_NATIVE_ISRS;i++) n->isrs[i].live=false;
     ndis_sysdma_stop(&n->sysdma,true);          /* round 32 (agent G): DMA claims quarantined with the host's others */
     if(n->irq_attached) {
@@ -739,6 +742,8 @@ int ndis_native_stop(struct ndis_native *n,const char *why)
     uint32_t f=irq_save();
     n->host.orderly=true;n->host.state=NDIS_HOST_FENCING;
     n->host.retired_generation=n->host.generation;n->host.generation=0;
+    const struct ndis_vxd_provider *p=n->memory.vxd_provider;
+    if(p && p->generation==n->host.retired_generation && p->revoke) p->revoke(p->context,p->generation);
     n->host.port_count=0;irq_restore(f);
     n->host.idle_proved=n->hardware && n->hardware->stop(n);
     if(!n->host.idle_proved) goto failed;
@@ -808,6 +813,8 @@ int ndis_native_init_hold(struct ndis_native *n,bool acquire)
 int ndis_native_discard(struct ndis_native *n)
 {
     if(!n || n->retained || (n->host.image && (n->host.image->entered || n->host.image->quarantined))) return 0;
+    const struct ndis_vxd_provider *p=n->memory.vxd_provider;
+    if(p && p->revoke) p->revoke(p->context,p->generation);
     /* The shared \\Callback namespace slot, then the expansion pool runs,
      * while the task's address space exists. */
     if(n->nt.host) ndis_nt_namespace_leave(&n->nt);
@@ -867,6 +874,7 @@ int ndis_native_prepare(struct ndis_native *n,struct ntimage *image,const void *
        runtime_bytes>0xc0000000-runtime_base || dispatch_bytes>256 || module_count>=NDIS_HOST_MODULES ||
        (module_count && !modules) || n->module_count ||
        image_base+NDIS_MODULE_OFFSET+module_count*NDIS_MODULE_STRIDE>runtime_base) return 0;
+    if(n->memory.vxd_provider && n->memory.vxd_provider->generation!=generation) return 0;
     uint8_t source_hash[32]; sha256(file,bytes,source_hash);
     if(!ndis_package_admit(name,source_hash,0,0)) return 0;
     struct task *t=task_create_user(name,P_DEVICE,runtime_base,runtime_base+NDIS_RUNTIME_FIXED+stacks,0,0,0);
@@ -907,7 +915,7 @@ int ndis_native_prepare(struct ndis_native *n,struct ntimage *image,const void *
         m->memory=(struct ndis_user_memory){.as=&t->as,.exports=n->nt_exports,.export_count=n->memory.export_count,
             .generation=generation,.execution_base=image_base+NDIS_MODULE_OFFSET+i*NDIS_MODULE_STRIDE,
             .reserved_bytes=n->memory.reserved_bytes,.quiescent=quiescent,.context=n,
-            .flag_table=&m->flags,.flag_workspace=n->memory.flag_workspace};
+            .flag_table=&m->flags,.flag_workspace=n->memory.flag_workspace,.vxd_provider=n->memory.vxd_provider};
         struct ntimage_platform mp;ntimage_user_platform(&mp,&m->memory);mp.modules=&n->module_set;
         n->modules[n->module_count++]=m;
         if(!ntimage_load(&m->image,modules[i].file,modules[i].bytes,m->name,&mp) ||
@@ -1014,7 +1022,8 @@ int ndis_native_modules_load(struct ndis_native *n,const struct ndis_native_modu
         if(!ndis_module_name(source->name,m->name)) break;
         m->memory=(struct ndis_user_memory){.as=&n->task->as,.exports=n->nt_exports,.export_count=n->memory.export_count,
             .generation=n->memory.generation,.execution_base=image_base+NDIS_MODULE_OFFSET+(uint32_t)slot*NDIS_MODULE_STRIDE,
-            .reserved_bytes=left,.quiescent=quiescent,.context=n,.flag_table=&m->flags,.flag_workspace=n->memory.flag_workspace};
+            .reserved_bytes=left,.quiescent=quiescent,.context=n,.flag_table=&m->flags,.flag_workspace=n->memory.flag_workspace,
+            .vxd_provider=n->memory.vxd_provider};
         if((unsigned)slot==n->unload_walk.count && !ndis_unload_walk_grow(&n->unload_walk)) break;
         if((unsigned)slot<n->unload_walk.count && !ndis_unload_walk_clear(&n->unload_walk,(unsigned)slot)) break;
         struct ntimage_platform mp;ntimage_user_platform(&mp,&m->memory);mp.modules=&n->module_set;

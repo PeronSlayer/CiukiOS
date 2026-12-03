@@ -1,0 +1,106 @@
+/* Actual owner state and lease adapter; see ndis-fullmac-host.md.
+ * SPDX-License-Identifier: GPL-2.0-only */
+#include "vxd_backend.h"
+#include <ciuki/kernel.h>
+#include <ciuki/v86.h>
+static bool host_owned(void *context,uint32_t generation)
+{
+    const struct ndis_vxd_backend *b=context;
+    return b && !b->revoked && generation && generation==b->provider.generation;
+}
+static bool vm_owned(const struct ndis_vxd_backend *b)
+{ return b->vm_pinned && b->vm.owned(b->vm.context,b->vm.generation); }
+static bool card_owned(const struct ndis_vxd_backend *b)
+{ return b->card_pinned && b->card.owned(b->card.context,b->card.generation,b->provider.generation); }
+static bool available(void *context,uint32_t generation,uint16_t device,uint16_t service)
+{
+    const struct ndis_vxd_backend *b=context;(void)service;
+    return host_owned(context,generation) && (device==0x97c?card_owned(b):vm_owned(b));
+}
+static void revoke(void *context,uint32_t generation)
+{
+    struct ndis_vxd_backend *b=context;
+    if(b && b->provider.generation==generation) ndis_vxd_backend_revoke(b);
+}
+static bool system_vm(void *context,uint32_t generation,uint32_t *handle)
+{
+    const struct ndis_vxd_backend *b=context;
+    if(!handle || !host_owned(context,generation) || !vm_owned(b)) return false;
+    *handle=b->view.handle;return vm_owned(b);
+}
+static bool irq_vector(void *context,uint32_t generation,uint32_t vm,uint32_t irq,uint8_t *vector)
+{
+    const struct ndis_vxd_backend *b=context;
+    if(!vector || !host_owned(context,generation) || !vm_owned(b) || vm!=b->view.handle || irq>15) return false;
+    /* The PIC can be reprogrammed. Consult the live controller state on
+     * EVERY call; do not substitute the host's physical PIC bases. */
+    *vector=(uint8_t)(b->view.pic[irq>>3].base+(irq&7));return vm_owned(b);
+}
+static bool pm_vector(void *context,uint32_t generation,uint32_t vm,uint8_t vector,
+                       uint16_t *selector,uint32_t *offset,bool *reflection)
+{
+    const struct ndis_vxd_backend *b=context;
+    if(!selector || !offset || !reflection || !host_owned(context,generation) || !vm_owned(b) || vm!=b->view.handle) return false;
+    const struct ndis_vxd_pm_vector v=b->view.vectors[vector];
+    /* An uninitialized entry is not a reflection handler. The real VM
+     * owner must install its callable reflection code before publication. */
+    if(!(v.selector&~3u)) return false;
+    *selector=v.selector;*offset=v.offset;*reflection=v.reflection;return vm_owned(b);
+}
+static bool card_version(void *context,uint32_t generation,uint32_t *version)
+{
+    const struct ndis_vxd_backend *b=context;
+    return version && host_owned(context,generation) && card_owned(b) &&
+        b->card.version(b->card.context,b->card.generation,version) && card_owned(b);
+}
+static bool card_services(void *context,uint32_t generation,struct ndis_vxd_card_call *call)
+{
+    const struct ndis_vxd_backend *b=context;
+    return call && host_owned(context,generation) && card_owned(b) &&
+        b->card.services(b->card.context,b->card.generation,generation,call) && card_owned(b);
+}
+int ndis_vxd_backend_open(struct ndis_vxd_backend *b,uint32_t generation,
+                          const struct ndis_vxd_vm_owner *vm,const struct ndis_vxd_card_owner *card)
+{
+    if(!b || !generation || b->provider.generation || b->vm_pinned || b->card_pinned || (!vm && !card)) return 0;
+    if(vm && (!vm->generation || !vm->acquire || !vm->owned || !vm->release)) return 0;
+    if(card && (!card->generation || !card->acquire || !card->owned || !card->version ||
+       !card->services || !card->revoke || !card->drained || !card->release)) return 0;
+    memset(b,0,sizeof(*b));
+    b->provider=(struct ndis_vxd_provider){.context=b,.generation=generation,.owned=host_owned,.available=available,.revoke=revoke};
+    if(vm) {
+        b->vm=*vm;
+        if(!b->vm.acquire(b->vm.context,b->vm.generation,&b->view)) goto failed;
+        b->vm_pinned=true;
+        if(!vm_owned(b) || !b->view.handle || !b->view.pic || !b->view.vectors) goto failed;
+        b->provider.system_vm=system_vm;b->provider.irq_vector=irq_vector;b->provider.pm_vector=pm_vector;
+    }
+    if(card) {
+        b->card=*card;
+        if(!b->card.acquire(b->card.context,b->card.generation,generation)) goto failed;
+        b->card_pinned=true;
+        if(!card_owned(b)) goto failed;
+        b->provider.card_version=card_version;b->provider.card_services=card_services;
+    }
+    return 1;
+failed:
+    /* If a failing acquire nevertheless queued work, the owner's acquire
+     * contract requires it to undo that work before returning failure. A
+     * successful acquire is ours until close proves it drained. */
+    (void)ndis_vxd_backend_close(b);return 0;
+}
+void ndis_vxd_backend_revoke(struct ndis_vxd_backend *b)
+{
+    if(!b || b->revoked) return;
+    b->revoked=true;
+    if(b->card_pinned) b->card.revoke(b->card.context,b->card.generation,b->provider.generation);
+}
+int ndis_vxd_backend_close(struct ndis_vxd_backend *b)
+{
+    if(!b) return 0;
+    ndis_vxd_backend_revoke(b);
+    if(b->card_pinned && !b->card.drained(b->card.context,b->card.generation,b->provider.generation)) return 0;
+    if(b->card_pinned) b->card.release(b->card.context,b->card.generation,b->provider.generation);
+    if(b->vm_pinned) b->vm.release(b->vm.context,b->vm.generation);
+    memset(b,0,sizeof(*b));return 1;
+}

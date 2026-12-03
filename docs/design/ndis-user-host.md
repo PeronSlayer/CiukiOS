@@ -3570,3 +3570,21 @@ original runtime and timing remain separate evidence. The NT PE sweep is
 unchanged. No additional image profile, memory quota or hardware success is
 introduced. The private register adapter is implemented, while the actual
 System VM/socket owners and memory-space IOConfig conversion remain absent.
+
+Part 8 adds same-privilege far CALL/JMP/RET mediation and descriptor-aware
+computed operands, including GS selecting the actual flat data or 8 KiB
+TIB descriptor. Kernel/null/uninstalled selectors, overflowing operands and
+TIB-limit crossings fail before stack/register publication. The actual host
+has flat CS/SS and no LDT; a foreign segmented VM still needs its own real
+descriptor and execution owner. NT PE scanning is unchanged.
+
+`vxd_backend.h` supplies the state/lease binding shared with the System VM
+and PC Card owners. It reads a pinned owner's live PIC bases and PM vectors;
+socket operations use a separately pinned insertion generation. Async client
+revocation precedes release, and an undrained callback retains both owner
+leases. Prepare and hot-load propagate the provider to all module images;
+pre-entry rollback and host fencing revoke it. The caller must close the
+binding after the host is fenced. These operations are host-tested with
+owner models. They do not designate or create a System VM, implement the
+socket's Win9x Card Services packet/client engine, or supply original-driver
+execution evidence. See [the complete integration boundary](ndis-fullmac-host.md).

@@ -18,6 +18,8 @@ struct ndis_vxd_provider {
     void *context;
     uint32_t generation;
     bool (*owned)(void *,uint32_t generation);
+    bool (*available)(void *,uint32_t generation,uint16_t device,uint16_t service);
+    void (*revoke)(void *,uint32_t generation); /* optional, IRQ-safe; owner closes after fencing */
     bool (*system_vm)(void *,uint32_t generation,uint32_t *handle);
     bool (*irq_vector)(void *,uint32_t generation,uint32_t vm,uint32_t irq,uint8_t *vector);
     bool (*pm_vector)(void *,uint32_t generation,uint32_t vm,uint8_t vector,uint16_t *selector,uint32_t *offset,bool *reflection);

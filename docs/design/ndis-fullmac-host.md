@@ -486,3 +486,118 @@ Original media identities used for the register comparison (ignored inputs):
 | PCCARD.VXD | `48efd6bec99b9ec337e0f8fc3977bfa5cc0925fe7440ff43af3fbb11535f8b24` |
 | OTCETH.VXD | `cd4b34e2700b6c54efc5e26b5a5b6a8fc4e8e7fd2433c275f7a48fd6acd4ee20` |
 | SPENDIS.VXD | `622691c85d6110cda5e26232cf9b58773b6f904356d8aeba45716027694d035a` |
+
+## Part 8: segment and owner integration rules
+
+The [Intel SDM](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html),
+Volume 2 CALL/JMP/RET and Volume 3A chapters 3 and 5, requires the effective
+address segment, descriptor limit and destination code selector to be checked
+before a mediated transfer changes its stack or registers. The production
+host installs GDT 1B (flat user code), 23 (flat user data) and, when its TIB
+exists, 4B (8 KiB user data at that TIB). These same descriptors can be
+loaded into GS: a GS prefix alone is not an unsupported addressing mode.
+Far direct/indirect calls, jumps and returns between the installed flat
+user code segments must retain their actual two-slot far return frame.
+Kernel selectors, null selectors and absent LDT entries cannot authorize a
+transfer. An unowned selector still follows ordinary fault containment.
+Readable user descriptors accept their architecturally valid RPL aliases.
+Far CALL/JMP enforce RPL <= CPL and retain CS.RPL = CPL; far RET requires
+the return RPL to be CPL. An EBP-based operand defaults to SS unless an
+explicit segment prefix overrides it.
+
+The owner's Resource Kit `wrkc28_10.htm` and `wrkc25_1.htm` put native
+Windows applications and system processes in the System VM, with DOS VMs
+separate. Selecting an arbitrary existing DOS VM would violate that model.
+The original [Virtual Device Adaptation Guide](https://www.pcjs.org/documents/books/mspl13/win/w3ddkvxd/),
+Get_PM_Int_Vector and VPICD_Convert_IRQ_To_Int, additionally requires a live
+per-VM interrupt table and PIC state; default PM vectors point to executable
+reflection code. A zero vector or an assumed PIC base is insufficient.
+The native System VM owner must publish that actual state before it can
+be leased by this host. The PC Card socket implementation remains in
+`wt/cardbus`; its `pcc_dev`/`pcc_state` interface owns real tuple, window,
+configuration, IRQ and removal operations. The NDIS side must bind to those
+owners with independent owner generations and a host-generation lease,
+including callback cancellation/drain before releasing their contexts.
+
+`vxd_backend.h` is that private owner API. `ndis_vxd_backend_open` copies the
+owner interfaces and acquires their leases; its VM functions read the pinned
+live `v86_pic[2]` and 256-entry PM table, including the real reflection bit.
+Its Card Services functions call the pinned socket owner and recheck its
+insertion generation on return. A stale VM does not hide an independently
+live card owner, or vice versa. A present callback function alone no longer
+makes an import available when its actual owner has been revoked.
+
+The lead's join sequence is:
+
+1. The System VM owner publishes `ndis_vxd_vm_owner`. `acquire` returns its
+   actual guest-visible control-block handle, live programmed PIC pair and
+   callable PM-vector table. It retains all three until `release`, validates
+   its own generation in `owned`, and updates PIC/vector state under UP IRQ
+   exclusion. This does not select a DOS application VM as the System VM.
+2. The PC Card bridge publishes `ndis_vxd_card_owner` for the installed NIC's
+   specific `pcc_dev` insertion. Its context retains that device and the
+   native host's mediated guest-memory/callback transport. `services`
+   implements the original AL/DX/ESI/CX/EBX packets and client/event lifecycle
+   using `pcc_get_tuple`, configuration, window and IRQ calls on the port.
+   A global `pccard_generation()` counter or `pcc_dev_present()` check alone
+   cannot retain a removed device or prove callback drain.
+3. Before `ndis_native_prepare`, open kernel-owned `ndis_vxd_backend`
+   storage with the host generation and the actual available owners, then
+   assign `native.memory.vxd_provider = &backend.provider`. The binding
+   refuses overwrite while any lease remains pinned. Both initial module
+   preparation and subsequent module loads inherit that same provider.
+4. Pre-entry rollback, ordinary/fault host fencing and orderly ISA stop
+   revoke the binding. Card `revoke` must be idempotent and IRQ-safe: prevent
+   new callbacks and cancel queued callbacks. After the host is fenced and
+   no service is in flight, its worker calls `ndis_vxd_backend_close`.
+   `drained == false` retains **both** owner leases and requires a later
+   close; it never frees a context still reachable by a callback. Only a
+   proven drain allows card release followed by VM release. Restart opens
+   a new generation and acquires fresh owners.
+
+A failed open can also retain leases: if a successful card acquire is
+revoked before publication and its work has not drained, `open` returns zero
+with the backend revoked and pinned. The caller must retry `close` on that
+same storage before freeing it or opening another generation. A fault with
+unproved device/CPU fencing retains the backend with the host's retained
+backing. Do not clear/free owner storage merely because the user task died.
+
+No current caller designates/publishes the native System VM view, and this
+branch does not contain the port's Win9x Card Services packet/client bridge.
+The backend and native lifecycle plumbing therefore do not change the
+original-media count from 39/41. The tests use owner models and the actual
+PIC register implementation, not a real System VM or socket execution.
+
+### Original IOConfig and protocol ABI observations
+
+The original owner's `SETUPX.DLL` 4.10.2222 (SHA-256
+`62a091c4c95e9e59d581d2565118f5c53a2b33a582ff065be9808ee90ea002a9`)
+was extracted temporarily from `BASE4.CAB` for read-only inspection. Its NE
+segment 4:4BD2 selects IOConfig, and 4:4CCA–4F19 builds a resource of type
+2, a 12-byte IO header and 12-byte ranges. Allocated/header base/end are
+WORDs; the range flags remain zero. At 4:4EFB–4F01 the second colon is
+checked and the remainder is skipped; no M flag or wider address is stored
+by that path. The earlier CONFIGMG.VXD ISA/PCI builders likewise do not
+establish such an encoding. Microsoft's modern
+[LogConfig M syntax](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/inf-logconfig-directive)
+and [IO_DES](https://learn.microsoft.com/en-us/windows/win32/api/cfgmgr32/ns-cfgmgr32-io_des)
+use a different, wider representation. They cannot establish a numeric flag
+or extension for the legacy 0056 consumer. No guessed flag, truncation of
+an assigned memory address or conversion to an I/O-port grant was added.
+The memory-space 0056 conversion remains unresolved. This observation is
+about this original SetupX path, not a claim that all Windows 98 resource
+APIs behave identically or that memory-mapped hardware is unsupported.
+
+Original NDIS.VXD 4:E020–E137 implements service 0029 with four stack
+arguments (`ret 16`). It checks a version of at least 030A, uses 006A as
+its characteristic-size reference, copies the supplied table, and reads
+its Name.Buffer at **003E**. These differ from the NT protocol registration
+layout in `binding.c`, whose Name.Buffer is at 0034. Service 002B at
+4:E180 uses eleven stack arguments (`ret 44`) and accesses a packed ANSI
+name's Buffer at offset 4. Consequently a mere two-byte packing adjustment
+of the NT protocol structure would also be incorrect. The original
+[Windows 95 DDK network introduction](https://techshelps.github.io/MSDN/WIN95DDK/HTML/S2D14.HTM)
+distinguishes the full-MAC and miniport interfaces. The VxD protocol-host
+characteristics, open block, request/packet callbacks and binding to the
+full-MAC lower edge still require their own ABI implementation. Those
+unimplemented entry points have not been advertised as served imports.

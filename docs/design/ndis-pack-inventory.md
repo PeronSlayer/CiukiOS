@@ -545,3 +545,11 @@ host fixtures, not original driver execution. The two remaining import sets need
 providers. No full-MAC original or IrDA adapter is marked qualified by
 these parser, importer or modeled lifecycle results. No hardware-ledger
 success row is added.
+
+Part 8 provides the concrete owner lease/state backend and module/fencing
+plumbing, plus far/GS computed-transfer models. The System VM designation,
+real callable PM reflection state and the PC Card owner's Win9x packet/client
+bridge still need integration; the census remains **39/41**, with no new
+original-driver or hardware qualification claim. The exact owner API is
+`src/kernel/ndis/vxd_backend.h` and its obligations are in
+[the full-MAC contract](ndis-fullmac-host.md#part-8-segment-and-owner-integration-rules).
