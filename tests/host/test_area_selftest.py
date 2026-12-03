@@ -47,6 +47,13 @@ def build(name, sources, extra=()):
 
 
 class Model(unittest.TestCase):
+    def test_game_family(self):
+        binary = build("areatest_game_family", [ROOT / "tests/host/areatest/game_family_test.c"],
+                       ["-I", str(ROOT / "src/kernel/include")])
+        result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("PASS game family:", result.stdout)
+
     def test_game_quit_sequence(self):
         binary = build("areatest_game_quit", [ROOT / "tests/host/areatest/game_quit_test.c",
                                               ROOT / "apps/areatest/model.c"])
@@ -904,7 +911,7 @@ class ShotsTool(unittest.TestCase):
         kernel = (ROOT / "src/kernel/proc/syscalls_file.c").read_text()
         self.assertIn("if (!security_sshd_lineage(p)) return -EPERM;", kernel)           # the kernel check is not widened
         protocol = (ROOT / "apps/desktop/protocol.h").read_text()
-        self.assertIn("DESK_AT_INPUT, DESK_AT_MENU_SHOW, DESK_AT_END_TASK_DIALOG,\n       DESK_AT_DESKTOP, DESK_AT_POINTER, DESK_AT_TARGET, DESK_AT_OBSERVE, DESK_AT_RELOAD, DESK_AT_SCOPE, DESK_AT_LAST = DESK_AT_SCOPE", protocol)   # fx-q3stab: 9, fx-t23verify: 10 follows
+        self.assertIn("DESK_AT_INPUT, DESK_AT_MENU_SHOW, DESK_AT_END_TASK_DIALOG,\n       DESK_AT_DESKTOP, DESK_AT_POINTER, DESK_AT_TARGET, DESK_AT_OBSERVE, DESK_AT_RELOAD, DESK_AT_SCOPE,\n       DESK_AT_TERMINATE, DESK_AT_LAST = DESK_AT_TERMINATE", protocol)   # fx-q3stab: 9, fx-t23verify: 10 follows
         # fx-areafix2 item 1: the covering windows follow fx-areafix1's words; a covered window fails "overlapped"
         self.assertIn("s->have_cover = a->payload_n >= 60;", driver)
         self.assertIn('at_set_reason(c, "overlapped");', driver)

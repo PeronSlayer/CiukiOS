@@ -1148,6 +1148,18 @@ static void test_areatest_end_task_dialog(void)
     assert(at_dialog_action(w,AT_DIALOG_WORDS,family,2)==AT_DIALOG_IGNORE);
     desk_end_task_choice(d,-1);
     assert(hc_killed(17,SIGKILL)==2);
+    /* fx-hlaccel: forced cleanup does not depend on a visible game window
+     * or a hung dialog, and retains the selftest authorization gate. */
+    unsigned terms_before = hc_terms;
+    d->clients[drv].selftest=0;
+    assert(shots_ask(d,drv,DESK_AT_TERMINATE,18,0,0,&b,&n)==-EPERM && hc_terms==terms_before);
+    d->clients[drv].selftest=1;
+    assert(shots_ask(d,drv,DESK_AT_TERMINATE,1,0,0,&b,&n)==-EINVAL && hc_terms==terms_before);
+    assert(shots_ask(d,drv,DESK_AT_TERMINATE,d->self_pid,0,0,&b,&n)==-EINVAL && hc_terms==terms_before);
+    assert(shots_ask(d,drv,DESK_AT_TERMINATE,d->clients[drv].pid,0,0,&b,&n)==-EINVAL && hc_terms==terms_before);
+    assert(shots_ask(d,drv,DESK_AT_TERMINATE,18,1,0,&b,&n)==-EINVAL && hc_terms==terms_before);
+    assert(shots_ask(d,drv,DESK_AT_TERMINATE,18,0,0,&b,&n)==0 && !n && hc_killed(18,SIGKILL)==1);
+    puts("PASS fx-hlaccel self-test cleanup: authenticated termination without a window; protected pids refused");
     shutdown_cleanup();
     puts("PASS fx-q3stab areatest end task: the driver reads Not Responding (pid, window, focus, E key, button), Enter keeps the game, E terminates it, Y for the MS-DOS warning, the session's question flagged");
 }

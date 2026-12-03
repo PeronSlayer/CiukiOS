@@ -60,9 +60,8 @@ static void release_descriptor(struct u32_surface *s) {
 static DWORD current_tid(void) { return GetCurrentThreadId(); }
 static DWORD current_pid(void) { return GetCurrentProcessId(); }
 static DWORD ticks(void) { return GetTickCount(); }
-/* fx-scperf round 2: PeekMessage's yield (u32_yield, its only caller) is
- * made only while a thread of this process is ready (kernel
- * task_yield_process); otherwise the program keeps its turn. */
+/* Legacy explicit process-local yield backend. Empty message polls no
+ * longer invoke this hook (fx-hlaccel). */
 static void yield_processor(void) {
   struct ciuki_w32_system_args a = {.action = W32_S_YIELD, .value = W32_S_YIELD_PROCESS};
   a.header = (struct ciuki_w32_header){1, sizeof(a), W32_SYSTEM, 0};

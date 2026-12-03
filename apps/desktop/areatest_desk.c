@@ -294,6 +294,20 @@ void desk_areatest_request(struct desktop *d, int i, const struct desk_packet *p
     uint8_t payload[DESK_AT_PAYLOAD_MAX];
     if (!c->selftest) { reply(d, i, p->serial, p->request, -EPERM, NULL, 0); return; }
     switch (p->request) {
+    case DESK_AT_TERMINATE: {
+        uint32_t pid = p->values[0];
+        int r;
+        if (pid <= 1 || pid == d->self_pid || pid == c->pid || p->values[1] || p->values[2]) r = -EINVAL;
+        else if (!d->terminate) r = -ENOSYS;
+        else {
+            errno = 0;
+            r = d->terminate(pid, SIGKILL); /* kernel checks the target and credentials */
+            if (r < 0) r = -(errno ? errno : EIO);
+        }
+        fprintf(stderr, "[desktop] areatest cleanup pid=%u result=%d\n", pid, r);
+        reply(d, i, p->serial, p->request, r, NULL, 0);
+        return;
+    }
     case DESK_AT_STATS: {
         /* fx-endtask: totals since the desktop started (desk_stats_total),
          * not the 2 s sample window that performance_sample zeroes: the

@@ -238,27 +238,7 @@ static int process_alive(uint32_t pid)
     for (int i = 0; i < n; i++) if (r[i].pid == pid) return 1;
     return 0;
 }
-static int family_has(const struct app *a, uint32_t pid)
-{
-    for (unsigned i = 0; pid && i < a->family_count; i++) if (a->family[i] == pid) return 1;
-    return 0;
-}
-/* Adds the running descendants of the family (a member, once seen, stays:
- * a child keeps belonging to the launch after its parent exits). Returns
- * the members still running, or -1 when the process list is unavailable. */
-static int family_refresh(struct app *a)
-{
-    int n; const struct ciuki_proc_record *r = process_list(&n);
-    if (n < 0) return -1;
-    for (int added = 1; added;) {
-        added = 0;
-        for (int i = 0; i < n && a->family_count < FAMILY_MAX; i++)
-            if (!family_has(a, r[i].pid) && family_has(a, r[i].ppid)) { a->family[a->family_count++] = r[i].pid; added = 1; }
-    }
-    int live = 0;
-    for (int i = 0; i < n; i++) live += family_has(a, r[i].pid);
-    return live;
-}
+#include "game_family.inc"
 static int find_window(const struct app *a, uint32_t id)
 {
     for (unsigned i = 0; i < a->list_count; i++) if (a->rows[i].id == id) return (int)i;

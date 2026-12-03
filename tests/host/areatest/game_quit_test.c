@@ -13,19 +13,22 @@
 #define DESK_AT_HANG_DOS 2u
 #define DESK_WINDOW_HIDDEN 2u
 #define DESK_WINDOW_MINIMIZED 4u
+#define DESK_AT_TERMINATE 16u
 struct win { uint32_t id, pid, flags; const char *title; };
-struct app { int closed; unsigned family_count, list_count; uint32_t family[1]; struct win rows[5]; };
+struct app { int closed, cleaning; unsigned family_count, list_count; uint32_t family[2]; struct win rows[5]; };
 struct opened { uint32_t window, pid, launcher_window, launcher_pid; };
 struct winstate { unsigned flags; };
 static unsigned now, ended, confirmation, mode, refuse, focus, snapshots, marked, alt_at, task_at, enters, dialog_calls;
 static char keys[128];
 static unsigned reverse_order, hide_launcher, selecting;
+static unsigned cleanup_calls, cleanup_marks, cleanup_refuse, cleanup_stop, older_prompt;
+static unsigned with_child, child_ended, cleanup_stall, list_error;
 enum { CONFIRM, DIRECT, ALT_EXIT, TASK_EXIT, DIALOG_EXIT, HANG };
 static uint64_t du_now(void) { return now; }
 static unsigned elapsed_ms(uint64_t t) { return now - (unsigned)t; }
 static void sleep_ms(struct app *a, unsigned ms) { (void)a; now += ms; }
 static int game_window(struct app *a, struct opened *o) { (void)a; o->window=10; o->pid=41; return ended ? -ENOENT : 0; }
-static int window_state(struct app *a, uint32_t id, struct winstate *s) { (void)a;(void)id; s->flags=focus ? DESK_AT_WINDOW_FOCUSED : 0;return 0; }
+static int window_state(struct app *a, uint32_t id, struct winstate *s) { (void)a; s->flags=focus && (id!=14) ? DESK_AT_WINDOW_FOCUSED : 0;return 0; }
 static int family_has(struct app *a, uint32_t pid) { (void)a;return pid==41; }
 static int switch_to(struct app *a, uint32_t id) { (void)a;(void)id;return 0; }
 static int send_chords(struct app *a, const char *chord, unsigned *sent)
@@ -46,12 +49,22 @@ static int game_keys_to(struct app *a, uint32_t id, const char *chord, unsigned 
     return e;
 }
 static void take_snapshot(struct app *a) { (void)a; snapshots++; }
-static int family_refresh(struct app *a) { (void)a;return !ended; }
+static int family_refresh(struct app *a) { return a->cleaning && list_error ? -1 : !ended + !child_ended; }
+static int at_call(struct app *a,unsigned op,uint32_t pid,unsigned b,unsigned c,unsigned timeout)
+{
+    assert(a->cleaning && !a->closed && op==DESK_AT_TERMINATE && (pid==41 || (with_child && pid==42)) && !b && !c && timeout==1000);
+    cleanup_calls++;
+    if (cleanup_refuse) return -EPERM;
+    if (cleanup_stall) return 0;
+    if (pid==42) { child_ended=1;return 0; }
+    if (ended) return -ESRCH;
+    ended=1;return 0;
+}
 static int end_task(struct app *a, uint32_t window, uint32_t pid)
 { (void)a;assert(window==10 && pid==41);task_at=now;if(mode==TASK_EXIT)ended=1;return 0; }
 static int dialog_end_task(struct app *a,const uint32_t *pids,unsigned count,uint32_t *kind)
 {
-    (void)a;assert(pids[0]==41 && count==1);dialog_calls++;
+    (void)a;assert(pids[0]==41 && count==(with_child ? 2u:1u));dialog_calls++;
     if (mode!=DIALOG_EXIT || !task_at) return 0;
     *kind=1;ended=1;return 1;
 }
@@ -65,23 +78,30 @@ static int windows(struct app *a)
     a->rows[1]=reverse_order ? launcher : engine;
     a->rows[2]=reverse_order ? engine : launcher;
     a->rows[3]=(struct win){13,41,DESK_WINDOW_HIDDEN,"Half-Life"};
+    a->rows[3]=(struct win){older_prompt ? 14u:13u,41,older_prompt ? 0u:DESK_WINDOW_HIDDEN,"CD retry"};
     a->rows[4]=(struct win){11,41,0,"Quit?"};
     return ended ? 0 : (int)a->list_count;
 }
 #include "../../../apps/areatest/game_selection.inc"
-static int in_snapshot(struct app *a,uint32_t id) { (void)a;return id!=11; }
+static int in_snapshot(struct app *a,uint32_t id) { (void)a;return id!=11 && id!=14; }
 static int press_enter(struct app *a,uint32_t id)
 { (void)a;assert(id==11);enters++;if(mode==CONFIRM)ended=1;return 0; }
 static void mark(const char *verb,const char *id,const char *extra)
-{ assert(!strcmp(verb,"quit-fallback") && !strncmp(id,"games.hl",8) && !strcmp(extra,"player_quit_failed"));marked++; }
+{
+    if (!strcmp(verb,"quit-cleanup")) {
+        assert(!strcmp(extra,(cleanup_refuse || cleanup_stall || list_error) ? "failed_stop_run":"all_processes_exited"));cleanup_marks++;return;
+    }
+    assert(!strcmp(verb,"quit-fallback") && !strncmp(id,"games.hl",8) && !strcmp(extra,"player_quit_failed"));marked++;
+}
 #include "../../../apps/areatest/game_quit.inc"
 static struct at_check check;
 static int run(const char *recipe,unsigned scenario,unsigned refused,unsigned focused)
 {
-    now=ended=confirmation=snapshots=marked=alt_at=task_at=enters=dialog_calls=0;keys[0]=0;
+    now=ended=confirmation=snapshots=marked=alt_at=task_at=enters=dialog_calls=cleanup_calls=cleanup_marks=cleanup_stop=0;keys[0]=0;
+    child_ended=!with_child;
     mode=scenario;refuse=refused;focus=focused;
     memset(&check,0,sizeof(check));strcpy(check.arg,recipe);strcpy(check.id,"games.hl.newgame");
-    struct app a={.family_count=1,.family={41}};struct opened o={.window=10,.pid=41};
+    struct app a={.family_count=with_child ? 2u:1u,.family={41,42}};struct opened o={.window=10,.pid=41};
     /* The real menu title selection runs before the engine is shown.
      * Quit must preserve this identity even after enumeration reverses. */
     selecting=1; unsigned hidden=hide_launcher;hide_launcher=0;
@@ -89,7 +109,7 @@ static int run(const char *recipe,unsigned scenario,unsigned refused,unsigned fo
     o.launcher_window=o.window;o.launcher_pid=o.pid;
     selecting=0;hide_launcher=hidden;
     o.window=10; /* game_watch may choose the active engine while playing */
-    return game_quit(&a,&check,&o);
+    int result=game_quit(&a,&check,&o);cleanup_stop=a.closed;return result;
 }
 int main(void)
 {
@@ -106,11 +126,23 @@ int main(void)
     assert(run("hlnew",TASK_EXIT,16,1)==-EAGAIN && marked==1 && alt_at==1000 && ended);
     assert(run("hlnew",TASK_EXIT,1,1)==-EAGAIN && marked==1 && !strstr(keys,"28") && ended);
     assert(run("hlnew",TASK_EXIT,0,0)==-EAGAIN && marked==1 && !keys[0] && ended);
-    assert(run("hlnew",HANG,0,1)==-ETIMEDOUT && marked==1 && now==45000);
+    assert(run("hlnew",HANG,0,1)==-ETIMEDOUT && marked==1 && now==45100 && cleanup_calls==1 && cleanup_marks==1 && ended && !cleanup_stop);
+    cleanup_refuse=1;
+    assert(run("hlnew",HANG,0,1)==-ETIMEDOUT && cleanup_calls==1 && cleanup_stop && !ended);
+    assert(strstr(check.figures,"cleanup=failed"));cleanup_refuse=0;
+    cleanup_stall=1;
+    assert(run("hl",HANG,0,1)==-ETIMEDOUT && cleanup_calls==1 && cleanup_stop && !ended && now==50000);
+    cleanup_stall=0;list_error=1;
+    assert(run("hl",HANG,0,1)==-ETIMEDOUT && cleanup_calls==1 && cleanup_stop && ended);
+    list_error=0;with_child=1;
+    assert(run("hl",DIRECT,0,1)==-ETIMEDOUT && cleanup_calls==2 && ended && child_ended && !cleanup_stop);
+    with_child=0;
+    older_prompt=1;
+    assert(!run("hl",CONFIRM,0,1) && enters==1 && !cleanup_calls);older_prompt=0;
     /* Existing games still start with Alt+F4 and keep their 30-second budget. */
     assert(!run("q3menu",ALT_EXIT,0,1) && !strcmp(keys,"56+62") && !marked);
-    assert(!run("worms",TASK_EXIT,0,1) && !marked && task_at==15000);
-    assert(run("q3demo",HANG,0,1)==-ETIMEDOUT && !marked && now==30000);
+    assert(run("worms",TASK_EXIT,0,1)==-EAGAIN && !marked && task_at==15000);
+    assert(run("q3demo",HANG,0,1)==-ETIMEDOUT && !marked && now==30100 && ended && cleanup_calls==1);
     for(reverse_order=0;reverse_order<2;reverse_order++) {
         assert(!run("hlnew",CONFIRM,0,1) && !strcmp(keys,"1 28") && !marked);
         hide_launcher=DESK_WINDOW_HIDDEN;
