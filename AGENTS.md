@@ -315,6 +315,34 @@ Follow `docs/design/test-architecture.md`:
   (f5-19b–e) moves after the 1.0 Beta; the browser to port is NetSurf. The
   owner's 1.0 Beta title and site lists are private (`legacy/local/`) and
   never enter tracked files.
+- Owner directives 2026-12-03 (verification speed): verification must not
+  cost the owner hours.
+  - Integration and lane runs execute only the suites of the areas they
+    changed or merged, each with a timeout of about 15 minutes. A test that
+    hangs is a finding, not a reason to wait.
+  - Do not rerun a baseline that is already recorded.
+  - The full host sweep runs once, in parallel, on the final integrated
+    tree.
+  - The lead watches running Codex commands and stops any command idle for
+    20 minutes or more (`build/lead-scratch/stuck-check.sh` in the lead
+    watcher).
+- Owner directive 2026-12-03 (beta gate): no 1.0 Beta until hardware-
+  accelerated 2D and 3D applications run correctly and change screen state
+  seamlessly on any supported hardware, following the complete Windows
+  model. This covers launch, mode set, intro, menus and their transitions,
+  level loads, play, Alt-Tab and quit.
+  - The session lifecycle lives in the common layers: the
+    DirectDraw/Direct3D runtime, opengl32/WGL, USER/GDI and the display
+    driver interface.
+  - Family drivers implement only the driver interface.
+  - Fixes go into the common layer and are proven against every family's
+    driver model. They are then confirmed against trial-machine log
+    numbers, not a model alone.
+- Owner directive 2026-12-03 (trial machine): the area self-test drives
+  the desktop.
+  - When a deploy starts it, tell the owner not to use the machine until
+    it ends, and give the ETA.
+  - It never runs while the owner is testing.
 
 ## Code Search Policy
 
