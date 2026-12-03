@@ -20,7 +20,7 @@ UPSTREAM = ('via_3d.c', 'via_analog.c', 'via_exa.c', 'via_exa_h2.c', 'via_exa_h6
 # The release Makefile excludes via_kms without DRI, but UMS overlay code
 # needs its common CRTC selection function. The generated view guards only
 # the DRM-dependent part and explicitly refuses KMS in this profile.
-COMMON = ('via_kms.c',)
+COMMON = ('via_kms.c', 'via_cursor_mono.c')
 ADMITTED = False
 ALLOWED_UNDEFINED = XDDX['ALLOWED_UNDEFINED']
 def sources():

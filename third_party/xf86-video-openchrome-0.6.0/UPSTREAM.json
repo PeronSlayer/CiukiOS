@@ -114,12 +114,14 @@
   "operational_round_2": {
     "implementation_sources": [
       "upstream/src/via_driver.c: VIAEnterVT_internal, VIALeaveVT, VIACloseScreen, VIACreateScreenResources, viaShadowWindow, VIAScreenInit",
-      "xorg-server 1.7.7: shadow/shpacked.c, miext/damage/damage.c (existing single shared server import)"
+      "xorg-server 1.7.7: shadow/shpacked.c, miext/damage/damage.c (existing single shared server import)",
+      "supplemental/0.2.903/via_cursor.c: all functions; ciuki/mono_view.py preserves original device sequences"
     ],
     "adaptations": [
       "Scoped owned EnterVT access and checked save/restore failure propagation",
       "Packed ShadowFB front-BO pitch, fallible storage, checked bank bounds and ownership, retain shadow until VT restore",
-      "Private generation-owned chrome_port boundary; no kernel nomination or new DRM master"
+      "Private generation-owned chrome_port boundary; no kernel nomination or new DRM master",
+      "Whole mono cursor through 4 KiB BO, actual 0.6.0 flat-panel output, original old-cursor VT ordering, retained failures"
     ],
     "admitted": false,
     "research_candidates": [
@@ -156,8 +158,43 @@
         "path": "src/via_cursor.c",
         "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/5063876175292aa25b2fda2b38b494fe28a0ad32/src/via_cursor.c",
         "sha256": "4e6fa757745d4684037806a079814f023683d540ff2f953f0dd4f2ae02395508",
-        "qualification": "Complete earlier 32-pixel mono path identified; BO, per-output panel metadata and VT adapter not ported/qualified on 0.6.0"
+        "qualification": "Imported whole as supplemental source; BO, panel, register and actual UMS VT lifetime host-tested in Round 2 continuation; hardware and full DRI admission remain open"
+      },
+      {
+        "version": "0.6.403",
+        "commit": "9721ba4664902dc3a5f3cc0f142195dbab57b925",
+        "path": "src/via_exa_h6.c",
+        "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/9721ba4664902dc3a5f3cc0f142195dbab57b925/src/via_exa_h6.c",
+        "sha256": "ff7e12cbef43af9d6becbd6eb26b6ee4ef5fc5d58c85755244928bef8dcd203b",
+        "qualification": "Not imported: marker destination still comes from curMarker, not the sync BO offset"
+      },
+      {
+        "version": "0.6.403",
+        "commit": "9721ba4664902dc3a5f3cc0f142195dbab57b925",
+        "path": "src/via_ums.c",
+        "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/9721ba4664902dc3a5f3cc0f142195dbab57b925/src/via_ums.c",
+        "sha256": "c29c23917d4b4062dc716c32e9870fc66c6b9a2b5e4c4b0afa239d0aff2f6f07",
+        "qualification": "Not imported: initialization/reset register writes do not implement complete hung-engine DMA/display/client recovery"
       }
     ]
-  }
+  },
+  "supplemental_sources": [
+    {
+      "name": "xf86-video-openchrome",
+      "version": "0.2.903",
+      "tag": "release_0_2_903",
+      "commit": "5063876175292aa25b2fda2b38b494fe28a0ad32",
+      "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/5063876175292aa25b2fda2b38b494fe28a0ad32/src/via_cursor.c",
+      "path": "supplemental/0.2.903/via_cursor.c",
+      "sha256": "4e6fa757745d4684037806a079814f023683d540ff2f953f0dd4f2ae02395508",
+      "license": "MIT/X11; complete notice retained in the source",
+      "view": "ciuki/gen/via_cursor_mono.c",
+      "generator": "ciuki/mono_view.py",
+      "use": "Complete early mono cursor; namespaced exports, 4 KiB BO, typed panel records, fallible save/restore and checked VT transport",
+      "tests": [
+        "tests/host/openchrome_bo_cursor_test.c",
+        "tests/host/test_openchrome_ddx.py"
+      ]
+    }
+  ]
 }

@@ -296,3 +296,41 @@ not change the non-DRI X server profile described in items 1 and 6.
     additions `xf86Priv.h` and the two EXT GLX visual aliases resolve server
     vocabulary once in xddx. This does not activate the separate X video
     DRI/XvMC frontend; libchromeXvMC is conditional on that frontend's use.
+
+30. fx-chromeops Round 2 continuation imports the complete MIT/X11
+    `release_0_2_903` `src/via_cursor.c`, revision
+    `5063876175292aa25b2fda2b38b494fe28a0ad32`, from
+    <https://github.com/X11Libre/xf86-video-openchrome/blob/5063876175292aa25b2fda2b38b494fe28a0ad32/src/via_cursor.c>.
+    Pristine source is `supplemental/0.2.903/via_cursor.c`, SHA-256
+    `4e6fa757745d4684037806a079814f023683d540ff2f953f0dd4f2ae02395508`.
+    `ciuki/mono_view.py` authenticates it and generates the complete
+    `via_cursor_mono.c` with private names and records. Replace the old
+    untracked top-of-VRAM reservation with one 4 KiB BO; preserve all
+    original register sequences and image formats. The 256-byte upload
+    and 4 KiB VT snapshot have distinct extents. Check ownership, mappings,
+    allocation and every register access. Failed operations retain BO,
+    record and saved image under the existing private VT quarantine.
+    `via_cursor.c` supplies lifetime glue and typed panel metadata;
+    `via_fp.c` derives it only from its actual active LVDS output and mode.
+    The position/scaling arithmetic remains the old source's algorithm.
+    The complete 0.6.0 VT callbacks save the mono cursor after video save
+    and restore it before video restore, matching the same 0.2.903
+    revision's `via_driver.c`. No cursor code includes another `.c` file;
+    the target all-object link/nm audit checks its exports before collection.
+31. Cast the H2/H6 MarkSync fixed-colour ROP to CARD32 before shifting
+    by 24, preserving `0xf0000000` without signed-shift undefined
+    behaviour. The register-model fixture now invokes the actual marker
+    routines at ordinary and wrapping counters. H2 emits markerOffset;
+    H6 emits curMarker rounded to eight bytes, outside that marker BO at
+    the checked counters.
+    This is explicit negative qualification. No local correction or AGP
+    completion claim is introduced; complete H6 AGP admission stays open.
+    The immutable 0.6.403 candidate
+    `9721ba4664902dc3a5f3cc0f142195dbab57b925/src/via_exa_h6.c`
+    (<https://github.com/X11Libre/xf86-video-openchrome/blob/9721ba4664902dc3a5f3cc0f142195dbab57b925/src/via_exa_h6.c>),
+    SHA-256 `ff7e12cbef43af9d6becbd6eb26b6ee4ef5fc5d58c85755244928bef8dcd203b`,
+    retains that destination. The same revision's `src/via_ums.c`
+    (<https://github.com/X11Libre/xf86-video-openchrome/blob/9721ba4664902dc3a5f3cc0f142195dbab57b925/src/via_ums.c>),
+    SHA-256 `c29c23917d4b4062dc716c32e9870fc66c6b9a2b5e4c4b0afa239d0aff2f6f07`,
+    contains initialization but no complete hang/DMA/display/client restore
+    transaction. Neither research candidate is imported into runtime code.

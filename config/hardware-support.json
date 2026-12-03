@@ -3803,7 +3803,7 @@
    "functions": {
     "2d": {
      "tier": "partial",
-     "basis": "native 2D; OpenChrome 0.6.0 source-boundary lease/mapping rollback, packed ShadowFB and UMS VT fixtures host-tested, operational DDX ownership pending (docs/design/openchrome-ddx-port.md)"
+     "basis": "native 2D; OpenChrome 0.6.0 source-boundary lease/mapping rollback, packed ShadowFB and UMS VT plus complete 0.2.903 mono cursor fixtures host-tested, operational DDX ownership pending (docs/design/openchrome-ddx-port.md)"
     },
     "opengl": {
      "tier": "partial",
@@ -3841,7 +3841,7 @@
     }
    ],
    "upstream": "M7 unichrome/, Linux v6.1.100 drivers/gpu/drm/via, xf86-video-openchrome 0.6.0",
-   "notes": "Host evidence only: actual Mesa ring replay, native WGL fullscreen/window present, OpenChrome source/EXA/UMA/cursor/overlay fixtures and shared desired-mode/I2C services. The operational OpenChrome DDX owner, complete DDX DRI/VT/DOS restoration, rotation shadow/early mono cursor paths and GPU-hang recovery without a mode change remain open. No VIA board qualification is claimed. fx-gpugates: implemented paths attempt functional bring-up on this machine; live faults are contained for this boot, attempts recorded, raster comparisons and tester/board history diagnostic. Absent/incomplete paths are not enabled by this policy."
+   "notes": "Host evidence only: actual Mesa ring replay, native WGL fullscreen/window present, OpenChrome source/EXA/UMA/cursor/overlay fixtures and shared desired-mode/I2C services. Complete 0.2.903 CLE266/KM400 mono cursor with BO, panel and actual UMS VT retention is host-tested. The operational OpenChrome DDX owner, complete DDX DRI/VT/DOS restoration, rotation shadow, H6 AGP marker destination qualification and GPU-hang recovery without a mode change remain open. No VIA board qualification is claimed. fx-gpugates: implemented paths attempt functional bring-up on this machine; live faults are contained for this boot, attempts recorded, raster comparisons and tester/board history diagnostic. Absent/incomplete paths are not enabled by this policy."
   },
   {
    "id": "display.cirrus.gd54xx",

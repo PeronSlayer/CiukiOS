@@ -3,8 +3,10 @@
 from pathlib import Path
 import hashlib, json, sys
 import re
+import runpy
 HERE = Path(__file__).resolve().parent
 TREE = HERE.parent
+generate_mono = runpy.run_path(str(HERE / 'mono_view.py'))['generate']
 PATCHES = {
     'via_xv.c': [
         ('#include "via_driver.h"', '#include "via_driver.h"\n#include "via_screen.h"\n#include <stddef.h>'),
@@ -530,9 +532,11 @@ viaExitAccel(ScreenPtr pScreen)'''),
          '#define VIASETREG(addr, data)   MMIO_OUT32(pVia->MapBase, (addr), (data))'),
         ('#define VIAGETREG(addr)         *(volatile unsigned int *)(pVia->MapBase + (addr))',
          '#define VIAGETREG(addr)         MMIO_IN32(pVia->MapBase, (addr))')],
-    'via_exa_h2.c': [('CARD32 modeMask = (1 << ((1 << tdc->bytesPPShift) << 3)) - 1;',
+    'via_exa_h2.c': [('(0xF0 << 24)', '((CARD32)0xF0 << 24)'),
+                     ('CARD32 modeMask = (1 << ((1 << tdc->bytesPPShift) << 3)) - 1;',
                       'CARD32 modeMask = (CARD32)((1ULL << ((1u << tdc->bytesPPShift) << 3)) - 1u);')],
-    'via_exa_h6.c': [('CARD32 modeMask = (1 << ((1 << tdc->bytesPPShift) << 3)) - 1;',
+    'via_exa_h6.c': [('(0xF0 << 24)', '((CARD32)0xF0 << 24)'),
+                     ('CARD32 modeMask = (1 << ((1 << tdc->bytesPPShift) << 3)) - 1;',
                       'CARD32 modeMask = (CARD32)((1ULL << ((1u << tdc->bytesPPShift) << 3)) - 1u);')],
     'via_sii164.h': [('const xf86OutputFuncsRec via_sii164_funcs;', 'extern const xf86OutputFuncsRec via_sii164_funcs;')],
     'via_driver.h': [('const xf86CrtcFuncsRec iga1_crtc_funcs;', 'extern const xf86CrtcFuncsRec iga1_crtc_funcs;'), ('const xf86CrtcFuncsRec iga2_crtc_funcs;', 'extern const xf86CrtcFuncsRec iga2_crtc_funcs;'),
@@ -555,7 +559,15 @@ def main():
     for name, digest in record['files'].items():
         if hashlib.sha256((TREE / name).read_bytes()).hexdigest() != digest:
             raise SystemExit('upstream integrity failure: ' + name)
+    mono = generate_mono(TREE)
+    mono_path = HERE / 'gen/via_cursor_mono.c'
+    if '--check' in sys.argv:
+        if not mono_path.exists() or mono_path.read_text() != mono:
+            raise SystemExit('mono cursor compilation view changed')
+    else:
+        mono_path.write_text(mono)
     generated = {p.name for p in (TREE / 'upstream/src').glob('*') if p.suffix in ('.c', '.h')}
+    generated.add('via_cursor_mono.c')
     if '--check' in sys.argv and {p.name for p in (HERE / 'gen').iterdir()} != generated:
         raise SystemExit('compilation view inventory changed')
     for path in sorted((TREE / 'upstream/src').glob('*')):
@@ -568,6 +580,32 @@ def main():
             if text.count(old) != expected:
                 raise SystemExit('compilation view anchor changed: ' + name)
             text = text.replace(old, new)
+        if name == 'via_driver.h':
+            text = text.replace('    struct buffer_object *resize_retained_bo;',
+                '    struct via_mono_cursor *native_mono;\n    struct buffer_object *resize_retained_bo;')
+        if name == 'via_fp.c':
+            text += '''
+/* Typed adaptation of the old driver's single panel record. No register
+ * sequence here: mode/scale programming remains in via_lvds_mode_set. */
+Bool viaCursorPanel(ScrnInfoPtr scrn, int *height, int *source)
+{
+    xf86CrtcConfigPtr config = XF86_CRTC_CONFIG_PTR(scrn);
+    if (!config || !height || !source) return FALSE;
+    *height = *source = 0;
+    for (int i = 0; i < config->num_output; i++) {
+        xf86OutputPtr output = config->output[i];
+        if (output->funcs != &via_lvds_funcs || !output->crtc || !output->crtc->enabled)
+            continue;
+        ViaPanelInfoPtr panel = output->driver_private;
+        if (!panel) return FALSE;
+        if (!panel->Scale) continue;
+        int h = panel->NativeHeight, s = output->crtc->mode.VDisplay;
+        if (*height && (*height != h || *source != s)) return FALSE;
+        *height = h; *source = s;
+    }
+    return TRUE;
+}
+'''
         if name == 'via_exa.c':
             # The entire release file was authenticated above. Replace only
             # these completion loops, keeping the release's public callbacks.
@@ -604,6 +642,12 @@ viaAccelWaitMarker(ScreenPtr pScreen, int marker)
                 body = body.replace(callback, callback + '\n        if (!viaNativeScreenReady(pScrn)) return FALSE;')
             body = body.replace('            viaRestoreVideo(pScrn);',
                 '            viaRestoreVideo(pScrn);\n        if (!viaNativeScreenReady(pScrn)) return FALSE;')
+            body = body.replace('        /* Restore video status. */', '''        /* 0.2.903 ordering: cursor before video restore. */
+        if (pVia->native_mono) {
+            viaMonoCursorRestore(pScrn);
+            if (!viaNativeScreenReady(pScrn)) return FALSE;
+        }
+        /* Restore video status. */''')
             text = text[:start] + body + '''
 static Bool
 VIAEnterVT_internal(ScrnInfoPtr pScrn, int flags)
@@ -629,6 +673,12 @@ VIAEnterVT_internal(ScrnInfoPtr pScrn, int flags)
             for callback in ('viaSaveVideo(pScrn);', 'output->funcs->restore(output);', 'crtc->funcs->restore(crtc);'):
                 assert body.count(callback) == 1
                 body = body.replace(callback, callback + '\n        if (!viaNativeScreenReady(pScrn)) return;')
+            body = body.replace('    for (i = 0; i < xf86_config->num_output; i++) {', '''    /* 0.2.903 ordering: cursor after video save. */
+    if (pVia->native_mono) {
+        viaMonoCursorStore(pScrn);
+        if (!viaNativeScreenReady(pScrn)) return;
+    }
+    for (i = 0; i < xf86_config->num_output; i++) {''')
             text = text[:start] + body + '''
 static void
 VIALeaveVT(VT_FUNC_ARGS_DECL)

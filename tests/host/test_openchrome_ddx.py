@@ -153,6 +153,11 @@ class OpenChromeDdxTests(unittest.TestCase):
         archive = DDX / 'xf86-video-openchrome-0.6.0.tar.bz2'
         self.assertEqual(hashlib.sha256(archive.read_bytes()).hexdigest(), SHA256)
         self.assertEqual(record['archive_sha256'], SHA256)
+        supplemental = record['supplemental_sources']
+        self.assertEqual(len(supplemental), 1)
+        self.assertEqual(supplemental[0]['commit'], '5063876175292aa25b2fda2b38b494fe28a0ad32')
+        self.assertEqual(hashlib.sha256((DDX / supplemental[0]['path']).read_bytes()).hexdigest(),
+                         supplemental[0]['sha256'])
         # Compare each extracted byte with the actual release, not just a
         # checksum list written from the same extraction.
         extracted = set()
@@ -355,7 +360,7 @@ class OpenChromeDdxTests(unittest.TestCase):
                     units.append(obj)
                 ports.append(recipe['combine'](run, units, out / (family + '.o')))
             run(['ld.lld', '-m', 'elf_i386', '-r', *ports, '-o', out / 'all-ports.o'])
-            print('OpenChrome: 24 UMS/common upstream units + cursor/screen lifetime glue, one unified server, no FPU/SIMD, six stacks linked; admission REFUSED')
+            print(f'OpenChrome: {len(RECIPE["UPSTREAM"])} release units + UMS common and complete supplemental mono cursor + cursor/screen lifetime glue, one unified server, no FPU/SIMD, six stacks linked; admission REFUSED')
 
 
 if __name__ == '__main__':

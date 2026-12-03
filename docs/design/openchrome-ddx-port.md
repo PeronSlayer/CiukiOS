@@ -702,3 +702,70 @@ the changes are lifetime, bounds and failure propagation only.
 An unsuccessful owned VT callback also latches private quarantine, surviving
 transport-fault clearing. Screen, video, acceleration and resource retirement
 all refuse it until a future owner recovery implementation supplies proof.
+
+## Round 2 continuation: whole upstream mono cursor
+
+The immutable OpenChrome `release_0_2_903` revision
+[`5063876175292aa25b2fda2b38b494fe28a0ad32/src/via_cursor.c`](https://github.com/X11Libre/xf86-video-openchrome/blob/5063876175292aa25b2fda2b38b494fe28a0ad32/src/via_cursor.c)
+was retrieved through the GitHub connector (shell DNS and web raw endpoints
+were unavailable). SHA-256 is
+`4e6fa757745d4684037806a079814f023683d540ff2f953f0dd4f2ae02395508`.
+Its complete mono registration, upload, colour, position, hide/show and
+image store/restore functions are the source for CLE266/KM400. Keep pristine
+bytes separately from the 0.6.0 archive and generate checked views. Namespace
+the old exports, replace the old top-of-VRAM reservation with one 4 KiB BO,
+and hold its saved image until a successful restore. Preserve all original
+register offsets, values and ordering. The old panel scale metadata belongs
+to the actual 0.6.0 flat-panel output, not the unrelated BIOS-info record;
+adapt that record at the output callback boundary. Check allocations, mapped
+extent, current ownership and I/O faults before proceeding. Failed save,
+restore or upload retains the BO and latches the existing VT quarantine.
+
+The same upstream revision's `via_driver.c` calls `ViaCursorStore` after
+`viaSaveVideo` on LeaveVT and `ViaCursorRestore` before `viaRestoreVideo` on
+EnterVT. Preserve that order in the complete 0.6.0 callbacks. Test real
+registration, negative offsets, scaled positions, repeated generations,
+allocation cuts, upload guard bytes, VT image/colour/mode restoration and
+failed-save/restore retention. This does not qualify missing DRI/XvMC,
+rotation scanout, H6 AGP destination or hang reset; those continue to block
+kernel nomination.
+
+H6 destination qualification now invokes the release's actual
+`viaAccelMarkSync_H2/H6` functions at counters 0, 7, `0x7ffffffe` and
+`0x7fffffff`, rather than having the fixture clock update markerBuf. The
+literal header-1 register stream proves H2 emits `markerOffset >> 3` and
+H6 emits `curMarker >> 3`; none of those counters names the disjoint BO at
+`0x180000`. The pinned original H6 sequence therefore remains unqualified.
+Only unsigned-shift UB is corrected in the compilation view; no local
+destination correction or actual AGP execution/IRQ proof is claimed.
+
+Additional immutable upstream sources were retrieved through the connector:
+
+| Source / revision | SHA-256 | Finding |
+| --- | --- | --- |
+| [0.6.403 `via_exa_h6.c`](https://github.com/X11Libre/xf86-video-openchrome/blob/9721ba4664902dc3a5f3cc0f142195dbab57b925/src/via_exa_h6.c) | `ff7e12cbef43af9d6becbd6eb26b6ee4ef5fc5d58c85755244928bef8dcd203b` | Still programs the counter as DSTBASE. No corrected upstream implementation in this candidate. |
+| [0.6.403 `via_ums.c`](https://github.com/X11Libre/xf86-video-openchrome/blob/9721ba4664902dc3a5f3cc0f142195dbab57b925/src/via_ums.c) | `c29c23917d4b4062dc716c32e9870fc66c6b9a2b5e4c4b0afa239d0aff2f6f07` | `viaInitialize2DEngine` zeros engine registers and initializes transport/VQ during initialization; no complete hang/DMA/client/display recovery transaction. |
+| [0.2.904 `via_shadow.c`](https://github.com/X11Libre/xf86-video-openchrome/blob/57d0cb04a6042b4b1710fbb37fc22935ade2fa47/src/via_shadow.c) | `fce56decc5f9d718f8395c0951dd684d063712520dcb6e580f8ec776c4361fdd` | Complete legacy software refresh/pointer path; the 24-bpp rotating implementation is disabled by upstream. This does not fill the 0.6.0 CRTC BO/scanout callbacks. |
+
+The 0.6.403 `via_display.c` candidate already pinned above has no shadow
+callbacks after their deletion. Linux v6.1.100 `via_cmdbuf_reset` still only
+emits STOP and waits idle. These findings do not establish that no possible
+upstream implementation exists; they identify exactly which checked candidates
+cannot supply the required paths. No reset algorithm is inferred from a
+function name. The read-only Resource Kit sections cited above were rechecked;
+they do not provide VIA device recovery. Native DRI1 remains blocked at
+`xddx/dri.c:DRIScreenInit` and `xddx/xvmc.c:xf86XvMCScreenInit`, which refuse
+because no screen/client resource provider is installed. Actual HAVE_DRI
+EnterVT/LeaveVT/CloseScreen must be tested with a real provider and the existing
+master, never by replacing those refusals with successful fixture callbacks.
+
+Host evidence for this continuation: the OpenChrome suite passes all 16
+tests; its final source/target/BO subset passes after the last changes.
+The actual mono fixtures also cover invalid mapped extent, a duplicate
+retained snapshot and invalid active-panel height before register traffic.
+The unified target audit finds no unapproved undefined/duplicate symbols
+or FPU/SIMD instructions, and the isolated port links with five existing
+ports. Native VIA DRM/Mesa/WGL and shared xddx regression pass. The report
+records exact sequential commands, sandbox LSan/H1 exclusions, the unchanged
+parallel SiS presenter failure and the outstanding owner/DRI/rotation/H6/
+recovery obligations. The canonical OpenChrome admission guard stays false.

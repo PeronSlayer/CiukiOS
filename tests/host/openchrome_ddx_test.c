@@ -172,6 +172,35 @@ static void portable_copy(void)
     f(dst, src, 8, 8, 4, 0);
     assert(memcmp(dst, src, 48) == 0);
 }
+static void marker_destination(void)
+{
+    PixmapRec pix;
+    reset(32,&pix);
+    via.markerOffset=0x180000;
+    via.agpDMA=TRUE;
+    const CARD32 old[]={0,7,0x7ffffffe,0x7fffffff};
+    for(unsigned n=0;n<sizeof(old)/sizeof(*old);n++) {
+        via.curMarker=old[n];writes=reads=0;
+        CARD32 want=(old[n]+1)&0x7fffffffu;
+        int marker=h6?viaAccelMarkSync_H6(&screen):viaAccelMarkSync_H2(&screen);
+        assert((CARD32)marker==want && writes==8 && reads);
+        eq(0,h6?0x48:0x2c,0);eq(1,0x04,0x300);
+        eq(2,h6?0x14:0x34,(h6?want:via.markerOffset)>>3);
+        eq(3,h6?0x08:0x38,h6?0:0x80000000u);
+        eq(4,h6?0x10:0x0c,0);eq(5,h6?0x0c:0x10,0);
+        eq(6,h6?0x58:0x18,want);eq(7,0x00,0xf0002001u);
+        /* Qualify the actual destination, rather than writing markerBuf
+         * from the fixture's clock. H6 addresses curMarker rounded down
+         * to eight bytes, never this BO. This is negative evidence; no
+         * AGP completion or corrected hardware sequence is claimed. */
+        if(h6)assert((trace[2].value<<3)!=via.markerOffset);
+        else assert((trace[2].value<<3)==via.markerOffset);
+        assert(!port.fault);
+    }
+    via.agpDMA=FALSE;writes=0;
+    if(h6)(void)viaAccelMarkSync_H6(&screen);else(void)viaAccelMarkSync_H2(&screen);
+    assert(!writes && !via.cb.pos);
+}
 int main(void)
 {
     for (h6 = 0; h6 < 2; h6++) {
@@ -180,8 +209,10 @@ int main(void)
             copy_sequence(bpp, 0); copy_sequence(bpp, 1);
         }
         refusals();
+        marker_destination();
     }
     portable_copy();
     puts("OpenChrome upstream EXA H2/H6 register sequences and portable copy: PASS");
+    puts("OpenChrome original AGP marker stream: H2 targets marker BO; H6 targets rounded marker value across wrap -- H6 AGP qualification REFUSED");
     return 0;
 }

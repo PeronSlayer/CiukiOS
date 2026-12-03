@@ -256,9 +256,6 @@ static void cursor_lifetime(void)
         assert(!iga[0].cursor_bo && !iga[1].cursor_bo && !port.screens[0].cursor);
         assert(live==baseline);
     }
-    for (int chip=VIA_CLE266;chip<=VIA_KM400;chip++) {
-        via.Chipset=chip;assert(!viaCursorInit(&scrn));assert(live==baseline);
-    }
     via.Chipset=VIA_CX700;
     via.videoRambytes=1;assert(!viaCursorInit(&scrn));via.videoRambytes=sizeof(fb);
     assert(!iga[0].cursor_bo && !iga[1].cursor_bo && live==baseline);
@@ -308,6 +305,97 @@ static void cursor_lifetime(void)
     }
     viaExitAccel(scrn.pScreen);drm_bo_free(&scrn,front);cleanup();
 }
+static CARD32 cursor_register(unsigned offset)
+{ CARD32 v;memcpy(&v,registers+offset,4);return v; }
+static void mono_cursor_lifetime(void)
+{
+    for (int chip=VIA_CLE266;chip<=VIA_KM400;chip++) {
+        setup(32);via.Chipset=chip;via.NoAccel=TRUE;
+        unsigned baseline=live;
+        for(unsigned cut=1;cut<=4;cut++) {
+            fail_at=allocations+cut;assert(!viaCursorInit(&scrn));fail_at=0;
+            assert(!port.fault && !via.native_mono && live==baseline && !port.screens[0].cursor);
+        }
+        for(unsigned gen=0;gen<3;gen++) {
+            assert(viaCursorInit(&scrn));assert(!viaCursorInit(&scrn));
+            struct via_mono_cursor *mono=via.native_mono;
+            assert(mono && mono->bo && mono->bo->size>=4096 && mono->CursorStart==mono->bo->offset);
+            xf86CursorInfoPtr info=port.screens[0].cursor;
+            assert(info==mono->CursorInfoRec && info->MaxWidth==32 && info->MaxHeight==32);
+            unsigned char *image=malloc(256);assert(image);memset(image,0x6a,256);
+            memset(fb+mono->CursorStart+256,0xa7,4096-256);
+            info->LoadCursorImage(&scrn,image);free(image);
+            for(unsigned n=0;n<4096;n++)assert(fb[mono->CursorStart+n]==(n<256?0x6a:0xa7));
+            unsigned char source[512],mask[512];memset(source,0x55,512);memset(mask,0xff,512);
+            assert(!xddx_cursor_image(&port,source,mask));
+            for(unsigned n=0;n<256;n++)assert(fb[mono->CursorStart+n]==(n%8<4?0xaa:0));
+            for(unsigned n=256;n<4096;n++)assert(fb[mono->CursorStart+n]==0xa7);
+            info->SetCursorColors(&scrn,0x123456,0xabcdef);
+            assert(cursor_register(VIA_REG_CURSOR_FG)==0xabcdef && cursor_register(VIA_REG_CURSOR_BG)==0x123456);
+            info->ShowCursor(&scrn);assert(cursor_register(VIA_REG_CURSOR_MODE)==(mono->CursorStart|3u));
+            info->SetCursorPosition(&scrn,-7,-5);
+            assert(cursor_register(VIA_REG_CURSOR_ORG)==0x00060004 && !cursor_register(VIA_REG_CURSOR_POS));
+            info->SetCursorPosition(&scrn,23,45);
+            assert(!cursor_register(VIA_REG_CURSOR_ORG) && cursor_register(VIA_REG_CURSOR_POS)==0x0017002d);
+            info->HideCursor(&scrn);assert(cursor_register(VIA_REG_CURSOR_MODE)==(mono->CursorStart|2u));
+            unsigned before=reads+writes;
+            port.state=XDDX_BORROWED_3D;info->ShowCursor(&scrn);info->SetCursorPosition(&scrn,1,1);
+            assert(reads+writes==before);port.state=XDDX_AWAY;info->HideCursor(&scrn);assert(reads+writes==before);
+            port.state=XDDX_ACTIVE;
+            viaCursorExit(&scrn);viaCursorExit(&scrn);
+            xddx_free(port.screens[0].cursor_bits);port.screens[0].cursor_bits=NULL;
+            assert(!via.native_mono && !port.screens[0].cursor && live==baseline);
+        }
+        cleanup();
+    }
+    puts("OpenChrome 0.2.903 whole mono cursor: CLE266/KM400 registration, OOM, BO guards, literal positions/colours, foreign owner refusal, repeated cleanup PASS");
+}
+static void mono_failed_upload(void)
+{
+    for(unsigned cut=1;cut<=3;cut++) {
+        setup(32);via.Chipset=VIA_CLE266;via.NoAccel=TRUE;
+        if(cut==1)fail_write_at=writes+1;
+        if(cut==1) {
+            assert(!viaCursorInit(&scrn) && port.fault && via.native_mono && via.native_vt_failed);
+        } else {
+            assert(viaCursorInit(&scrn));
+            unsigned char image[256];memset(image,0x6c,256);
+            fail_write_at=writes+cut-1;
+            port.screens[0].cursor->LoadCursorImage(&scrn,image);
+            assert(port.fault && via.native_vt_failed && via.native_mono);
+        }
+        unsigned retained=live,before=reads+writes;
+        struct via_mono_cursor *mono=via.native_mono;
+        xddx_fault_clear(&port);viaCursorExit(&scrn);
+        assert(live==retained && reads+writes==before && via.native_mono==mono);
+        port.fault=NULL;via.native_vt_failed=FALSE;fail_write_at=0;
+        cleanup();
+    }
+    puts("OpenChrome mono initialization and both upload-write failures retain all backing across fault clearing PASS");
+}
+static void mono_failed_storage(void)
+{
+    for(unsigned duplicate=0;duplicate<2;duplicate++) {
+        setup(32);via.Chipset=VIA_CLE266;via.NoAccel=TRUE;
+        if(!duplicate) {
+            unsigned before=reads+writes;
+            via.videoRambytes=1;
+            assert(!viaCursorInit(&scrn) && reads+writes==before);
+        } else {
+            assert(viaCursorInit(&scrn));viaMonoCursorStore(&scrn);
+            assert(!port.fault && via.native_mono->CursorImage && via.native_mono->image_valid);
+            void *image=via.native_mono->CursorImage;unsigned held=live;
+            viaMonoCursorStore(&scrn);
+            assert(via.native_mono->CursorImage==image && live==held);
+        }
+        assert(port.fault && via.native_vt_failed && via.native_mono && via.native_mono->bo);
+        unsigned retained=live,before=reads+writes;
+        xddx_fault_clear(&port);viaCursorExit(&scrn);
+        assert(live==retained && reads+writes==before && via.native_mono);
+        port.fault=NULL;via.native_vt_failed=FALSE;via.videoRambytes=sizeof(fb);cleanup();
+    }
+    puts("OpenChrome mono invalid mapped extent and duplicate VT snapshot retain original storage without register traffic PASS");
+}
 static CARD8 panel_strap;
 static CARD8 panel_crtc(vgaHWPtr hwp,CARD8 index)
 { (void)hwp;return index==0x3b?panel_strap:0; }
@@ -335,6 +423,25 @@ static void record_and_panel_lifetime(void)
         assert(!c->num_output && live==baseline);
     }
     via_lvds_init(&scrn);assert(c->num_output==1 && via.numberFP==1);
+    unsigned panel_live=live;
+    via.Chipset=VIA_CLE266;via.NoAccel=TRUE;
+    assert(viaCursorInit(&scrn));
+    c->output[0]->crtc=c->crtc[1];c->crtc[1]->mode.VDisplay=480;
+    ViaPanelInfoPtr panel=c->output[0]->driver_private;panel->Scale=TRUE;panel->NativeHeight=1024;
+    port.screens[0].cursor->SetCursorPosition(&scrn,23,123);
+    assert(cursor_register(VIA_REG_CURSOR_POS)==((23u<<16)|262u));
+    panel->Scale=FALSE;
+    port.screens[0].cursor->SetCursorPosition(&scrn,23,123);
+    assert(cursor_register(VIA_REG_CURSOR_POS)==((23u<<16)|123u));
+    panel->Scale=TRUE;c->crtc[1]->mode.VDisplay=0;
+    unsigned reads_before=reads+writes,held=live;
+    port.screens[0].cursor->SetCursorPosition(&scrn,23,123);
+    assert(port.fault && via.native_vt_failed && reads+writes==reads_before);
+    xddx_fault_clear(&port);viaCursorExit(&scrn);
+    assert(via.native_mono && live==held && reads+writes==reads_before);
+    port.fault=NULL;via.native_vt_failed=FALSE;
+    c->output[0]->crtc=NULL;
+    viaCursorExit(&scrn);assert(live==panel_live);
     xf86OutputDestroy(c->output[0]);assert(live==baseline+1);
     /* The shared configuration retains its compact output list until dispose. */
     xddx_free(c->output);c->output=NULL;assert(live==baseline);
@@ -1077,6 +1184,75 @@ static void vt_entry_transaction(void)
     vgaHWFreeHWRec(&scrn);cleanup();
     puts("OpenChrome actual UMS EnterVT/LeaveVT: original IGA firmware registers, owned AWAY video restore, closed scope, foreign lease and failed-save VT retention PASS");
 }
+static void mono_vt_transaction(void)
+{
+    for(unsigned failure=0;failure<8;failure++) {
+        setup(32);via.NoAccel=TRUE;via.Chipset=VIA_CLE266;
+        DisplayModeRec mode={.HDisplay=640,.VDisplay=480};scrn.currentMode=&mode;
+        video_via_regs video;via.VideoRegs=&video;
+        assert(vgaHWGetHWRec(&scrn));vgaHWPtr hw=VGAHWPTR(&scrn);hw->IOBase=0x3d0;
+        static unsigned char vga_memory[65536];hw->Base=vga_memory;
+        xf86CrtcConfigPtr config=XF86_CRTC_CONFIG_PTR(&scrn);
+        for(int i=0;i<config->num_crtc;i++)config->crtc[i]->enabled=FALSE;
+        assert(VIAEnterVT_internal(&scrn,1));assert(viaCursorInit(&scrn));
+        struct via_mono_cursor *mono=via.native_mono;
+        memset(fb+mono->CursorStart,0x39,4096);
+        mono->CursorInfoRec->SetCursorColors(&scrn,0x123456,0xabcdef);
+        mono->CursorInfoRec->ShowCursor(&scrn);
+        unsigned baseline=live;
+        if(failure==1)fail_at=allocations+1; /* saved-image allocation */
+        if(failure>=2 && failure<=4)fail_read_at=reads+sizeof(video_via_regs)/4+failure+1;
+        VIALeaveVT(0,0);
+        if(failure>=1 && failure<=4) {
+            assert(port.fault && via.native_vt_failed && scrn.vtSema && via.native_mono==mono);
+            assert(!mono->image_valid && live==baseline+(failure>=2));
+        } else {
+            assert(!port.fault && !scrn.vtSema && mono->CursorImage && mono->image_valid);
+            memset(fb+mono->CursorStart,0x71,4096);
+            memset(registers+VIA_REG_CURSOR_MODE,0,20);
+            port.state=XDDX_AWAY;
+            if(failure>=5)fail_write_at=writes+failure-4;
+            Bool ok=VIAEnterVT(0,0);
+            if(failure>=5)assert(!ok && via.native_vt_failed && mono->CursorImage && live==baseline+1);
+            else {
+                assert(ok && !port.fault && !mono->CursorImage && live==baseline);
+                for(unsigned n=0;n<4096;n++)assert(fb[mono->CursorStart+n]==0x39);
+                assert(cursor_register(VIA_REG_CURSOR_FG)==0xabcdef);
+                assert(cursor_register(VIA_REG_CURSOR_BG)==0x123456);
+                assert(cursor_register(VIA_REG_CURSOR_MODE)==(mono->CursorStart|3u));
+            }
+        }
+        if(failure) {
+            unsigned retained=live,before=reads+writes;
+            xddx_fault_clear(&port);viaCursorExit(&scrn);
+            assert(live==retained && reads+writes==before && via.native_mono==mono);
+        }
+        /* Only the stopped register model can dispose retained resources. */
+        port.fault=NULL;port.state=XDDX_ACTIVE;via.native_vt_failed=FALSE;
+        fail_at=fail_read_at=fail_write_at=0;via.VideoRegs=NULL;
+        vgaHWFreeHWRec(&scrn);cleanup();
+    }
+    puts("OpenChrome actual mono EnterVT/LeaveVT: full 4 KiB image/colour/mode restore; save OOM/read and restore-write failures retain storage and quarantine PASS");
+}
+static void mono_close_transaction(void)
+{
+    setup(32);via.NoAccel=TRUE;via.Chipset=VIA_CLE266;video_commands_complete=TRUE;
+    DisplayModeRec mode={.HDisplay=640,.VDisplay=480};scrn.currentMode=&mode;
+    video_via_regs video;via.VideoRegs=&video;
+    assert(vgaHWGetHWRec(&scrn));vgaHWPtr hw=VGAHWPTR(&scrn);hw->IOBase=0x3d0;
+    static unsigned char vga_memory[65536];hw->Base=vga_memory;
+    xf86CrtcConfigPtr config=XF86_CRTC_CONFIG_PTR(&scrn);
+    for(int i=0;i<config->num_crtc;i++)config->crtc[i]->enabled=FALSE;
+    assert(VIAEnterVT_internal(&scrn,1));
+    unsigned baseline=live;
+    via.drmmode.front_bo=drm_bo_alloc_surface(&scrn,640,200,DRM_FORMAT_XRGB8888,16,TTM_PL_FLAG_VRAM);
+    assert(via.drmmode.front_bo && viaCursorInit(&scrn));
+    via.CloseScreen=shadow_close;
+    assert(VIACloseScreen(0,scrn.pScreen));
+    assert(!port.fault && !via.native_mono && !via.drmmode.front_bo && !scrn.vtSema && live==baseline);
+    via.VideoRegs=NULL;vgaHWFreeHWRec(&scrn);cleanup();
+    puts("OpenChrome actual UMS CloseScreen retires mono record/image/BO and front BO after original LeaveVT PASS");
+}
 static int put_image(viaPortPrivPtr priv, int format, unsigned char *data,
                      RegionPtr clip, DrawablePtr draw, short width, short height)
 {
@@ -1145,7 +1321,7 @@ int main(void)
     shadow_frontend(8);shadow_frontend(16);shadow_frontend(24);shadow_frontend(32);
     xv_surface_lifetime();
     xv_waits_and_register_buffer();xv_adaptor_and_vt_lifetime();
-    vt_entry_transaction();
+    vt_entry_transaction();mono_cursor_lifetime();mono_failed_upload();mono_failed_storage();mono_vt_transaction();mono_close_transaction();
     xv_copy_flip_and_update();
     puts("OpenChrome release BO/engine/cursor: formats/alignment/overflow/OOM, disjoint front/VQ/sync/cursor storage, repeated cleanup and real IGA uploads PASS");
     puts("OpenChrome native screen resources: chained failure/retry, RGB888 whole-pixel pitch, two-CRTC resize rollback and failed-restore retention PASS");

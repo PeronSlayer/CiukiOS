@@ -332,6 +332,11 @@ VIAEnterVT_core(ScrnInfoPtr pScrn, int flags)
         return FALSE;
 
     if (!flags) {
+        /* 0.2.903 ordering: cursor before video restore. */
+        if (pVia->native_mono) {
+            viaMonoCursorRestore(pScrn);
+            if (!viaNativeScreenReady(pScrn)) return FALSE;
+        }
         /* Restore video status. */
         if (!pVia->IsSecondary)
             viaRestoreVideo(pScrn);
@@ -404,6 +409,11 @@ VIALeaveVT_core(VT_FUNC_ARGS_DECL)
         viaSaveVideo(pScrn);
         if (!viaNativeScreenReady(pScrn)) return;
 
+    /* 0.2.903 ordering: cursor after video save. */
+    if (pVia->native_mono) {
+        viaMonoCursorStore(pScrn);
+        if (!viaNativeScreenReady(pScrn)) return;
+    }
     for (i = 0; i < xf86_config->num_output; i++) {
         xf86OutputPtr output = xf86_config->output[i];
 

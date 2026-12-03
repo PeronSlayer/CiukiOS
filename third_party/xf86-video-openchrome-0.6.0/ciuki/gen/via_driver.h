@@ -305,6 +305,7 @@ typedef struct _VIA {
     Bool                SAMM;
 
     drmmode_rec         drmmode;
+    struct via_mono_cursor *native_mono;
     struct buffer_object *resize_retained_bo; /* failed native scanout restore */
     Bool xv_surface_quarantined;
     Bool accel_quarantined;
