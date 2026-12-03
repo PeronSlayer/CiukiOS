@@ -180,30 +180,19 @@ struct desk_vram_entry {
  * hold (compositor.c hold_fit) before the rest is composed at once. */
 #define DESK_ANIM_EXTEND_NS 250000000ull
 #define DESK_ANIM_TRAIL 2
-/* fx-animfluid round 2 (docs/design/window-animations.md section 12): the
- * window image's cost a drawn pixel on the CPU path, before the frames of this
- * machine are measured: nearest sampling into the RAM frame (about 10 ns on the
- * T23's Pentium III-M at PC133) plus the kernel's row present (6.33 ns a byte
- * measured on the T23, fx-deskmotion: 25.3 ns a pixel at 32 bpp), rounded up.
- * DESK_SPRITE_FRAME_NS: the part of a refresh the image may take; a larger
- * image is capped (its full-size end is not drawn: desk_sprite_cap). */
-#define DESK_SPRITE_RATE_PS 40000ull
+/* Image scaling, blending and row present (ps/pixel). upd13c's live path
+ * costs about 78-93 ns/pixel; the earlier traffic-only estimate omitted
+ * scalar work. See fx-animhw2 validation. Keep the 90 ns floor even after
+ * a cheap opaque or small cached frame; learn slower paths at run time. */
+#define DESK_SPRITE_RATE_PS 90000ull
 #define DESK_SPRITE_FRAME_NS (DESK_FRAME_NS*15u/16u)
-/* fx-animsmooth: what the CPU path's image may take of a refresh when its
- * motion's whole path does not fit (the cap, compositor.c desk_sprite_cap_px,
- * desk_ring_first_px): 13/16, so 3.1 ms stay for what no frame plan sees on
- * the trial machine (device-level work such as a starting program's PIO
- * reads, SMIs of about 2 ms, interrupts): a capped Files open planned to
- * 15/16 was 17.1 ms in the trial-condition model (deskaccel_test.c
- * animsmooth). The completion-aware replay also needs the margin at the
- * 32-bit CPU fade handoff. Paths that fit whole at DESK_SPRITE_FRAME_NS
- * and the 3D path's engine-bound frames (anim3d.c) keep 15/16. */
-#define DESK_SPRITE_CPU_FRAME_NS (DESK_FRAME_NS*13u/16u)
-/* fx-animfluid round 3: an image drawn larger than its snapshot is bilinear
- * (compositor.c sprite_paint_bilinear): about 40 ns more a pixel than nearest
- * sampling on the T23 (two blends a pixel, three loads, plus the vertical
- * pass), measured like the plain rate once drawn (its own smoothed value). */
-#define DESK_SPRITE_FILTER_RATE_PS 72000ull
+/* Every CPU path reserves a quarter refresh for native turn work, poll
+ * rounding and device bursts. A nominally uncapped path needs that margin
+ * too. GPU openings keep 15/16; 32-bit closes also reserve uncovered rows. */
+#define DESK_SPRITE_CPU_FRAME_NS (DESK_FRAME_NS*12u/16u)
+/* Bilinear upscaling keeps the former 32 ns/pixel surcharge over the new
+ * plain seed, and its own live learner. This surcharge is an estimate. */
+#define DESK_SPRITE_FILTER_RATE_PS 122000ull
 /* fx-animfluid round 4: in a ring hold (compositor.c present_ring), a pixel the image
  * uncovers costs the CPU its RAM copy from the staged scene (8 bytes at 1.67 ns on the
  * T23) plus a share of the engine copy's request; the engine copies it from the
@@ -885,6 +874,7 @@ struct desktop {
     unsigned mailbox_retry; /* UI-only debt: retry a contended mailbox next turn */
     unsigned pointer_reload_pending;
     uint64_t drain_ns;  /* direct protocol fixtures only; live receive turns track each transport */
+    unsigned receive_next; /* resume a frame-limited IPC pass fairly */
     unsigned games_removed;
     int (*install_program)(struct desktop *,const char *);
     int (*cancel_link)(struct desktop *);
@@ -1057,6 +1047,7 @@ struct desktop {
                   * over the record, 0 without CLOCK_PROCESS_CPUTIME_ID),
                   * extend_ns (the zoom held at its end for the last slices). */
                  uint64_t hold_ns, gap_max_ns, cpu_ns, cpu_start_ns, extend_ns;
+                 uint64_t interval_max_ns; /* completed redraw interval, includes work and turn gaps */
                  /* fx-animfluid round 2: the planned duration, the largest image drawn in
                   * one frame (pixels), the scale cap (permille of the full-size end, 1000:
                   * none) and the refreshes the image waited for its staging. */
@@ -2127,6 +2118,7 @@ void desk_animate_open(struct desktop *, int index);    /* zoom from the centre,
 void desk_animate_close(struct desktop *, int index);
 int64_t desk_animation_ease(int64_t t);   /* smoothstep in 1/4096 units */
 void desk_animation_tick(struct desktop *);
+uint64_t desk_animation_wake(struct desktop *, uint64_t now);
 void desk_animation_boost(struct desktop *);   /* fx-animsmooth: the compositor's frame boost while a motion runs */
 /* fx-followups1: tooltip fades (client.c; the blend is compositor.c). desk_tip_in: a tooltip window
  * appeared; desk_tip_out: it is going (hidden or closed), keeping its pixels to fade out;
@@ -2157,6 +2149,7 @@ int desk_sprite_take_screen(struct desktop *, struct desk_box);
 void desk_sprite_damage_clear(struct desktop *);
 void desk_damage_cut_box(struct desktop *, struct desk_box);
 void desk_sprite_drop(struct desktop *);
+void desk_sprite_prepare(struct desktop *);
 void desk_sprite_damage(struct desktop *);
 int desk_sprite_active(const struct desktop *);
 int desk_sprite_cover(const struct desktop *, struct desk_box *);

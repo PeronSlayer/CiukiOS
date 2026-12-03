@@ -168,8 +168,9 @@ class DeskAccelTests(unittest.TestCase):
     def test_anim3d(self):
         """fx-anim3d: maximised and 800x600 closes and minimises through the 3D
         engine (apps/desktop/anim3d.c over a T23-priced model of the Mesa
-        backend), every frame against the software scene; faults, yields and
-        refusals. The real Mesa stream is tests/host/mesa_anim3d_test.c."""
+        backend at RGB565), every frame against the software scene; faults,
+        yields and refusals. test_animhw2 gates the actual 32-bit format.
+        The real Mesa stream is tests/host/mesa_anim3d_test.c."""
         parent = ROOT / "build/host"
         parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="deskaccel-anim3d-", dir=parent) as folder:
@@ -255,6 +256,22 @@ class DeskAccelTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout[-8000:] + result.stderr[-4000:])
             self.assertIn("PASS fx-u13anim RGB565 animation replay", result.stdout)
             self.assertRegex(result.stdout, r"PASS fx-u13leak allocations: half=[1-9][0-9]*/[1-9][0-9]* state=[1-9][0-9]*/[1-9][0-9]* live_bytes=0")
+
+    def test_animhw2(self):
+        """Hardware-calibrated CPU image work and the native post-redraw wake."""
+        binary = self.build(None, "deskaccel_test.c", ("-fno-builtin-memcmp", "-Wl,--wrap=memcmp"))
+        env = {**os.environ, "DESKACCEL_ONLY": "animhw2", "DESKACCEL_BPP": "32"}
+        result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=1800, env=env)
+        print(result.stdout, end="")
+        self.assertEqual(result.returncode, 0, result.stdout[-8000:] + result.stderr[-4000:])
+        self.assertIn("u13anim missed=0", result.stdout)
+        self.assertIn("PASS fx-animhw2 XRGB8888 hardware-calibrated animation replay", result.stdout)
+        self.assertRegex(result.stdout, r"overdue=[1-9][0-9]*")
+        bad = subprocess.run([str(binary)], capture_output=True, text=True, timeout=1800,
+                             env={**env, "ANIMHW2_OLD_WAKE": "1"})
+        print(bad.stdout, end="")
+        self.assertNotEqual(bad.returncode, 0, "former wake policy must miss hardware-calibrated cadence")
+        self.assertIn("target=missed", bad.stdout)
 
     def test_u13anim_reveal(self):
         """The reveal budget is checked even when window cadence fails."""

@@ -159,6 +159,7 @@ __attribute__((weak)) const char *desk_anim3d_reason_name(unsigned r) { (void)r;
  * host builds) refuses such a check; each default returns what an absent
  * hook meant. */
 __attribute__((weak)) uint64_t desk_anim3d_fence(struct desktop *d) { (void)d; return 0; }
+__attribute__((weak)) uint64_t desk_anim3d_ready_ns(const struct desktop *d) { (void)d; return 0; }
 __attribute__((weak)) int desk_anim3d_async(const struct desktop *d) { (void)d; return 0; }
 __attribute__((weak)) int desk_anim3d_candidate(const struct desktop *d) { (void)d; return -1; }
 /* fx-animsmooth: the backend's cumulative retrace, beam and flip waits
@@ -2312,16 +2313,16 @@ int desk_animation_outline(const struct desktop *d, unsigned k, struct desk_box 
 static int hold_staging;
 /* fx-animfluid round 2: the window image's measured cost a drawn pixel
  * (scaling and row present, smoothed over frames of at least 65,536 pixels);
- * DESK_SPRITE_RATE_PS until measured, never under a quarter of it. */
+ * DESK_SPRITE_RATE_PS is also the measured hardware floor. */
 static uint64_t sprite_learned_ps;
 static uint64_t sprite_rate_ps(void)
-{ return sprite_learned_ps>DESK_SPRITE_RATE_PS/4u ? sprite_learned_ps : DESK_SPRITE_RATE_PS; }
+{ return sprite_learned_ps>DESK_SPRITE_RATE_PS ? sprite_learned_ps : DESK_SPRITE_RATE_PS; }
 /* fx-animfluid round 3: the filtered (upscaled) image's rate, learned apart:
  * a maximise must not teach the plain rate a dearer pixel, nor the reverse. */
 static uint64_t sprite_filter_learned_ps;
 static int sprite_frame_filtered;   /* this frame's image was drawn filtered */
 static uint64_t sprite_filter_rate_ps(void)
-{ return sprite_filter_learned_ps>DESK_SPRITE_FILTER_RATE_PS/4u ? sprite_filter_learned_ps : DESK_SPRITE_FILTER_RATE_PS; }
+{ return sprite_filter_learned_ps>DESK_SPRITE_FILTER_RATE_PS ? sprite_filter_learned_ps : DESK_SPRITE_FILTER_RATE_PS; }
 static void scene_body(struct desktop *d, struct desk_box clip);
 /* The pixels this frame composes and presents (its damage and moves). */
 static uint64_t frame_damage_px(const struct desktop *d)
@@ -2394,6 +2395,13 @@ static void sprite_half(struct desk_sprite *s)
     }
     s->half=o; s->half_w=w; s->half_h=h;
 }
+/* Reduction reads the entire snapshot, even for a tiny first image. It
+ * belongs to preparation, never to a frame's destination-pixel budget. */
+void desk_sprite_prepare(struct desktop *d)
+{
+    if (d->animation.sprite.img && !d->animation.sprite.slide)
+        sprite_half(&d->animation.sprite);
+}
 /* Draws the sprite into d->pixels inside clip. Source column of destination
  * column x: (x-box.x)*src_w/box.w (16.16 steps); a sheet slides: its image
  * rows map one to one, its bottom row at the box's bottom. */
@@ -2463,7 +2471,6 @@ static void sprite_paint(struct desktop *d, struct desk_box clip)
     uint64_t t0=time_now(d);
     const uint32_t *src=s->img; int sw=s->img_w, sh=s->img_h;
     if (!s->slide && b.w*2<=s->img_w && b.h*2<=s->img_h) {
-        sprite_half(s);
         if (s->half) { src=s->half; sw=s->half_w; sh=s->half_h; }
     }
     unsigned alpha=(unsigned)(s->alpha>256 ? 256 : s->alpha);
@@ -6058,11 +6065,11 @@ static void interaction_frame(struct desktop *d, uint64_t begin, uint64_t end)
 static uint64_t process_cpu_ns(const struct desktop *d) { return d->cpu_ns ? d->cpu_ns() : 0; }
 /* fx-animfluid round 2: the window image's measured cost a drawn pixel (the
  * frame's work beside its staging, over the image's pixels, smoothed), and the
- * largest image that fits DESK_SPRITE_FRAME_NS (client.c caps the motion). */
+ * largest image that fits the reserved CPU budget (client.c caps the motion). */
 uint64_t desk_sprite_budget_px(const struct desktop *d)
 {
     if (!d->time_ns) return UINT64_MAX;
-    return DESK_SPRITE_FRAME_NS*1000ull/sprite_rate_ps();
+    return DESK_SPRITE_CPU_FRAME_NS*1000ull/sprite_rate_ps();
 }
 /* The rate of this frame's image: filtered when it is drawn larger than its
  * snapshot (sprite_paint), the plain rate otherwise. */
@@ -6076,8 +6083,8 @@ static uint64_t sprite_frame_rate_ps(const struct desktop *d)
 /* fx-animsmooth: the largest image of a motion whose whole path does not fit
  * (a capped path, client.c animation_cap): DESK_SPRITE_CPU_FRAME_NS, so its
  * largest frames leave room for what no plan sees; filtered: its upscaled
- * rate. A path that fits whole keeps DESK_SPRITE_FRAME_NS (the self-test's
- * windows' motions are unchanged). */
+ * rate. Whole paths use the same reserve; a small full image still needs
+ * native turn work and polling beside its draw. */
 uint64_t desk_sprite_cap_px(const struct desktop *d, int filtered)
 {
     if (!d->time_ns) return UINT64_MAX;
@@ -6086,7 +6093,7 @@ uint64_t desk_sprite_cap_px(const struct desktop *d, int filtered)
 uint64_t desk_sprite_budget_filtered_px(const struct desktop *d)
 {
     if (!d->time_ns) return UINT64_MAX;
-    return DESK_SPRITE_FRAME_NS*1000ull/sprite_filter_rate_ps();
+    return DESK_SPRITE_CPU_FRAME_NS*1000ull/sprite_filter_rate_ps();
 }
 /* fx-deskmotion: an animation's frames (desk_animation_line). */
 static void animation_frame(struct desktop *d, uint64_t begin, uint64_t end)
@@ -6096,6 +6103,7 @@ static void animation_frame(struct desktop *d, uint64_t begin, uint64_t end)
     const struct desk_frame_stats *s=&d->frame_stats;
     if (!a->frames) { a->start_ns=begin; a->cpu_start_ns=process_cpu_ns(d); }
     else if (begin>a->end_ns && begin-a->end_ns>a->gap_max_ns) a->gap_max_ns=begin-a->end_ns;   /* fx-animhw */
+    if (a->frames && end>a->end_ns && end-a->end_ns>a->interval_max_ns) a->interval_max_ns=end-a->end_ns;
     if (a->cpu_start_ns) { uint64_t c=process_cpu_ns(d); a->cpu_ns=c>a->cpu_start_ns ? c-a->cpu_start_ns : 0; }
     if (d->animation.hold.committed) a->commit_ns=end-begin;   /* fx-deskopen */
     {   /* fx-animfluid round 2: the image's pixels this frame and its cost a pixel */
@@ -6165,14 +6173,14 @@ int desk_animation_line(struct desktop *d, char *line, size_t size)
         static const char *const kinds[]={"zoom","zoom","open","close","sheet","minimise","restore","maximise"};
         int m=snprintf(animation_time,sizeof(animation_time),"[desktop] animate-time kind=%s frames=%llu busy_us=%llu stage_us=%llu "
             "stage_max_us=%llu sprite_us=%llu sprite_max_us=%llu wait_us=%llu late=%u worst_us=%llu/%llu/%llu/%llu/%llu prep_us=%llu "
-            "boost=%u clock_mhz=%u\n",
+            "boost=%u clock_mhz=%u interval_max_us=%llu\n",
             kinds[a->kind>=0 && a->kind<8 ? a->kind : 0],(unsigned long long)a->frames,(unsigned long long)(a->busy_ns/1000u),
             (unsigned long long)(a->stage_ns/1000u),(unsigned long long)(a->stage_max_ns/1000u),(unsigned long long)(a->sprite_ns/1000u),
             (unsigned long long)(a->sprite_max_ns/1000u),(unsigned long long)(a->wait_ns/1000u),a->late,
             (unsigned long long)(a->worst_composite_ns/1000u),(unsigned long long)(a->worst_present_ns/1000u),
             (unsigned long long)(a->worst_stage_ns/1000u),(unsigned long long)(a->worst_sprite_ns/1000u),
             (unsigned long long)(a->worst_wait_ns/1000u),(unsigned long long)(a->prep_ns/1000u),a->boosted,
-            desk_clock_mhz());
+            desk_clock_mhz(),(unsigned long long)(a->interval_max_ns/1000u));
         if (m<=0 || (size_t)m>=sizeof(animation_time)) animation_time[0]=0;
     }
     static const char *const names[]={"zoom","zoom","open","close","sheet","minimise","restore","maximise"};
@@ -6764,7 +6772,10 @@ uint64_t desk_ring_first_px(const struct desktop *d)
     if (rate<=ring) return UINT64_MAX;
     int in=rows<h->box.h ? rows : h->box.h;
     uint64_t vram_px=(uint64_t)h->box.w*(uint64_t)in, below=(uint64_t)h->box.w*(uint64_t)(h->box.h-in);
-    uint64_t frame=DESK_SPRITE_CPU_FRAME_NS*1000ull, fixed=vram_px*ring+below*rate;   /* fx-animsmooth */
+    /* Ring copies overlap CPU image work. Keep their existing 13/16
+     * combined budget; applying the CPU-only reserve twice leaves too
+     * little image area even for the usual small endpoint. */
+    uint64_t frame=(DESK_FRAME_NS*13u/16u)*1000ull, fixed=vram_px*ring+below*rate;
     if (fixed>=frame) return 0;
     return (frame-fixed)/(rate-ring);
 }
@@ -6776,12 +6787,12 @@ int desk_hold_begin_sprite(struct desktop *d, struct desk_box box)
 {
     if (!desk_hold_begin(d,box,0)) return 0;
     struct desk_hold *h=&d->animation.hold;
-    /* fx-animfluid round 4: a box above the image's frame budget keeps its
-     * off-screen rows when the kernel writes them with a write-combined CPU
-     * copy (its host-data upload would cost more than the rows it saves):
-     * what the image uncovers is shown from there by engine copies. */
+    /* A box above the CPU image budget keeps its existing off-screen rows:
+     * what the image uncovers is shown by engine copies. An uncached upload
+     * is slower preparation, but must not force a whole-box CPU redraw into
+     * playback. Both upload paths retain bounded preparation slices. */
     uint64_t box_px=(uint64_t)h->box.w*(uint64_t)h->box.h;
-    int ring=d->time_ns && d->accel && (d->accel_caps&1u) && (d->accel_caps&CIUKI_ACCEL_CAP_OFFSCREEN_WC) &&
+    int ring=d->time_ns && d->accel && (d->accel_caps&1u) &&
         box_px>desk_sprite_cap_px(d,0) && h->clean && h->vram_slot>0 && h->vram_slot<DESK_VRAM_ENTRIES &&
         d->vram[h->vram_slot].kind==DESK_VRAM_HOLD;
     /* fx-anim3d: a motion the 3D engine carries keeps no off-screen rows:
@@ -6860,7 +6871,10 @@ uint64_t desk_hold_adopt_prestage(struct desktop *d, int client)
         pixman_region32_init_rect(&done,h->box.x,h->box.y,(unsigned)h->box.w,(unsigned)h->box.h);
         region_load(d,&left,&h->todo); pixman_region32_subtract(&done,&done,&left); pixman_region32_fini(&left);
         int n; const pixman_box32_t *r=pixman_region32_rectangles(&done,&n);
-        for (int k=0;k<n && h->vram_slot;k++) hold_upload(d,box_region(r[k]));
+        for (int k=0;k<n && h->vram_slot;k++) {
+            if (d->accel_caps&CIUKI_ACCEL_CAP_OFFSCREEN_WC) hold_upload(d,box_region(r[k]));
+            else desk_damage_add(&h->upload,box_region(r[k]),d->width,d->height);
+        }
         pixman_region32_fini(&done);
         if (!h->vram_slot || !desk_hold_ring(d)) {
             /* the rows were lost (a refused write): no ring, the CPU path */
@@ -7360,7 +7374,10 @@ invalidate:
     /* fx-animfluid round 2: the image of the window at its new place. */
     if (d->animation.sprite.img && !d->animation.sprite.slide) {
         struct desk_box shown=d->animation.sprite.shown; int alpha=d->animation.sprite.alpha;
-        if (desk_sprite_take(d,i,0)) { d->animation.sprite.shown=shown; d->animation.sprite.alpha=alpha; }
+        if (desk_sprite_take(d,i,0)) {
+            desk_sprite_prepare(d);
+            d->animation.sprite.shown=shown; d->animation.sprite.alpha=alpha;
+        }
         else d->animation.active=0;
     }
     return 1;
@@ -8902,6 +8919,8 @@ static int redraw_frame(struct desktop *d)
         uint64_t service=frame_begin>d->now_ns ? frame_begin-d->now_ns : 0;
         uint64_t lead=estimate+service+DESK_HOLD_OTHER_NS;
         deadline=end+(lead<DESK_FRAME_NS ? DESK_FRAME_NS-lead : 0);
+        uint64_t ready=desk_anim3d_ready_ns(d);
+        if (ready>service && ready-service>deadline) deadline=ready-service;
     }
     d->next_frame_ns=deadline;
     if (complete && d->animation.hold.preparing==2) {

@@ -334,12 +334,7 @@ static uint64_t desktop_pause_ns(struct desktop *d,uint64_t now,int input_pendin
     /* u13anim: sample motion on the compositor's frame phase. Composition
      * in a held CDS mode needs the same wake even after damage drains. */
     if ((!d->v3_lease_state || d->v3_lease_composed) && d->animation.active) {
-        /* A sampled position can round to the same pixels, or an imageless
-         * close can commit before its clock ends. No redraw advances the
-         * phase then. Skip elapsed slots once, retaining the frame phase. */
-        if (!desk_frame_due(d,now) && d->next_frame_ns<=now)
-            d->next_frame_ns+=(1+(now-d->next_frame_ns)/DESK_FRAME_NS)*DESK_FRAME_NS;
-        loop_deadline(now,desk_frame_time(d,now),&wait);
+        loop_deadline(now,desk_animation_wake(d,now),&wait);
     }
     /* fx-deskmotion2: a fading tooltip, one step a refresh (shell.c). */
     if ((!d->v3_lease_state || d->v3_lease_composed) && d->shell && d->sh.tooltip && d->sh.tooltip_shown_ns) {
@@ -5764,13 +5759,26 @@ static int firstboot_turn(struct desktop *d, int *pending, int ready)
 static void desktop_receive_clients(struct desktop *d,int gate)
 {
     int quiet=!gate && (d->v3_lease_state==1 && !d->v3_lease_composed) && rx_polled_valid;
-    for (int i=0; i<DESK_CLIENTS; i++) {
+    int motion=!gate && d->animation.active && (!d->v3_lease_state || d->v3_lease_composed);
+    uint64_t until=0;
+    if (motion) {
+        uint64_t now=monotonic();
+        until=now+DESK_FRAME_NS/8u;
+        if (d->next_frame_ns<until) until=d->next_frame_ns;
+    }
+    unsigned first=motion ? d->receive_next%DESK_CLIENTS : 0;
+    for (unsigned n=0; n<DESK_CLIENTS; n++) {
+        unsigned i=(first+n)%DESK_CLIENTS;
         int open=d->clients[i].channel>=0;
         if (quiet && open && rx_polled[i] && rx_polled_fd[i]==d->clients[i].channel &&
             desk_receive_skip(d,i,rx_polled_ns)) { desk_lease_turns.skipped++; continue; }
         if (!open) continue;
         if (lease_turn_start && open) desk_lease_turns.receives++;
         desk_receive_turn(d,i,desktop_receive);
+        d->receive_next=(i+1)%DESK_CLIENTS;
+        /* Preserve progress of every channel without letting a collection
+         * of individually bounded receives consume the animation frame. */
+        if (motion && d->animation.active && monotonic()>=until) break;
     }
     rx_polled_valid=0;
 }

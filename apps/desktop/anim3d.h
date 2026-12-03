@@ -252,6 +252,7 @@ int desk_anim3d_owned(const struct desktop *, struct desk_box *);
 /* compositor.c: the measured cost of a pixel drawn by the 3D path (ps),
  * for the staging budget beside it. */
 uint64_t desk_anim3d_rate_ps(const struct desktop *);
+uint64_t desk_anim3d_ready_ns(const struct desktop *);
 /* compositor.c: the running motion is carried by the 3D engine (its record
  * says gpu=on): what it uncovers is presented as rows. */
 int desk_anim3d_carried(const struct desktop *);

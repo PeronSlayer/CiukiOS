@@ -586,6 +586,18 @@ void desk_accel_vblank(struct desktop *d, int top)
     }
     kernel_vblank(d,s);
 }
+/* Establish a first retrace anchor before playback. Without an anchor a
+ * first concurrent move can spend almost a refresh in VerticalRetraceWait
+ * and still owe its engine marker. The wait remains real click/preparation
+ * latency, rather than consuming a moving frame's work allowance. */
+void desk_accel_prepare_timing(struct desktop *d)
+{
+    if (!d->time_ns || !d->hw_cursor || !d->accel || !(d->accel_caps&1u)) return;
+    struct desk_accel_state *s=state(d);
+    if (!s || s->blank_ns || s->vblank_off || desk_accel_select(d)!=&desk_accel_engine || !desk_accel_engine.vblank) return;
+    timing_ensure(d,s);
+    kernel_vblank(d,s);
+}
 /* fx-deskaccel round 6 (accel_backend.h): the move copy's wait, scheduled
  * against the beam instead of always waiting for the next retrace. */
 void desk_accel_copy_wait(struct desktop *d, int top, int bottom, uint64_t lead_px)

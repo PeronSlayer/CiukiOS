@@ -400,6 +400,20 @@ static int prepare(struct desktop *d, struct desk_box hold, struct desk_box imag
     struct desk_box hold_on;
     uint64_t prestaged=!opening && desk_prestage_px && desk_intersect(hold,(struct desk_box){0,0,(int32_t)d->width,(int32_t)d->height},&hold_on) ?
         desk_prestage_px(d,index,hold_on) : 0;
+    /* A cold 32-bit close also presents newly uncovered CPU rows before
+     * submitting its GPU image. The GPU-only 15/16 allowance left no room
+     * for that work (fx-animhw2: an 18.811 ms publication gap). Reserve
+     * one quarter refresh cold, crediting prestaging up to a hot 7/8. */
+    if (!opening && (d->lfb_bytes_per_pixel ? d->lfb_bytes_per_pixel : 4u)>=4u) {
+        uint64_t warm=prestaged<image_px ? prestaged : image_px;
+        /* Even a hot scene must copy newly uncovered rows to scanout. */
+        uint64_t hot=DESK_FRAME_NS*7u/8u;
+        uint64_t allowance=DESK_SPRITE_CPU_FRAME_NS+
+            (hot-DESK_SPRITE_CPU_FRAME_NS)*warm/image_px;
+        if (image_px*rate_ps()/1000ull+DESK_GPU_FRAME_NS>allowance) {
+            g.reason=DESK_GPU_SLOW; return 0;
+        }
+    }
     g.start_ns=predicted_start(load_bytes,opening ? (struct desk_box){0,0,0,0} : hold,fading,!open_now,touch_px,resident_hit,prestaged);
     if (!maximised && g.start_ns>DESK_GPU_START_NS) { g.reason=DESK_GPU_START; return 0; }
     /* Round 2: a motion whose strips (and staging) would not be in within
@@ -615,6 +629,16 @@ int desk_anim3d_owned(const struct desktop *d, struct desk_box *out)
  * 3's asynchronous frames: none (the fixed part and the finish's expected
  * wait are desk_anim3d_reserve_ns). */
 uint64_t desk_anim3d_rate_ps(const struct desktop *d) { return desk_anim3d_async(d) ? 0 : rate_ps(); }
+/* Earliest predicted reuse of the one queued image. This only schedules
+ * CPU work: the next frame still executes its real completion fence.
+ * Avoid charging both the tail of the preceding GPU image and a complete
+ * new image to a single frame when service work can overlap that tail. */
+uint64_t desk_anim3d_ready_ns(const struct desktop *d)
+{
+    if (g.d!=d || !g.queued || g.lost || g.state!=G_RUNNING || !g.drawn.w) return 0;
+    uint64_t px=(uint64_t)g.drawn.w*(uint64_t)g.drawn.h;
+    return g.last_tick_ns+px*rate_ps()/1000ull+DESK_GPU_FRAME_NS;
+}
 int desk_anim3d_carried(const struct desktop *d)
 {
     if (!d->animation.active) return 0;
