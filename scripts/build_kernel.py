@@ -303,7 +303,10 @@ NOUVEAU61_OWNER_KERNEL_IMPORTS = {
     "task_current", "vmm_release_mmio", "kmalloc", "kfree", "pmm_alloc_normal_run", "pmm_free", "pmm_free_owned",
     "ledger_move", "fbdev_accel_scanout",
     "nouveau_ddx_start", "nouveau_ddx_destroy", "nouveau_ddx_sync",
-    "nouveau_ddx_fill", "nouveau_ddx_copy", "nouveau_ddx_drm_ops"}
+    "nouveau_ddx_fill", "nouveau_ddx_copy", "nouveau_ddx_drm_ops",
+    # fx-hlaccel (merged in upd13d): the resident GDI/DirectDraw primary on the NV30/NV40 owner reserves and
+    # publishes DDX rows (nv2d/ddx/nouveau_port.c) and drains framebuffer writes before a flip (fbdev.c).
+    "nouveau_ddx_reserve_rows", "nouveau_ddx_resident_rows", "nouveau_ddx_surface", "framebuffer_write_drain"}
 # Upstream data the module keeps in .data/.bss at or above the boot-statics
 # limit (tests/host/test_kernel_boot_statics.py): none so far.
 NOUVEAU61_LARGE_STATICS = set()
