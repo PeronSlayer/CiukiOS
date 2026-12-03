@@ -748,8 +748,9 @@ static void win9x(struct dp_plan *p)
     assert(!win9x_parse(p,"$Chicago$","HKR,,DeviceVxDs,0,\"rtnic.vxd\"\n",nt,reason) && !strcmp(p->manifest.install,"Card.ndi.nt"));
     assert(!win9x_parse(p,"$Windows 95$","",nt,reason) && !strcmp(p->manifest.install,"Card.ndi.nt"));
     /* Without an NT alternative the Windows 98 reason is reported. */
-    /* An NT INF never takes the Windows 98 path. */
-    assert(win9x_parse(p,"$Windows NT$",vxd,"",reason) && strstr(reason,"No explicit NT install section"));
+    /* An NT INF can use an undecorated DDInstall, but must still supply
+     * its NT .Services section; it never consumes DeviceVxDs instead. */
+    assert(win9x_parse(p,"$Windows NT$",vxd,"",reason) && !strcmp(reason,"Unresolved Needs or install section."));
     assert(win9x_parse(p,"$Chicago$","","",reason) && strstr(reason,"DevLoader"));
     assert(win9x_parse(p,"$Chicago$","HKR,,DeviceVxDs,0,\"rtnic.sys,other.sys\"\n","",reason) && strstr(reason,"exactly one"));
     assert(win9x_parse(p,"$Chicago$","HKR,,DeviceVxDs,0,\"rtnic.vxd\"\n","",reason) && strstr(reason,"LE"));

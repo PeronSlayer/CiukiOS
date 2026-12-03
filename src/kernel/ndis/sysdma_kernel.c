@@ -7,6 +7,7 @@
  * (pmm_alloc_dma_run, pinned for the device as the floppy controller's
  * bounce page is). Kernel only. SPDX-License-Identifier: GPL-2.0-only */
 #include "native.h"
+#include "ownership.h"
 #include <ciuki/kernel.h>
 #include <ciuki/cpu.h>
 #include <ciuki/mm.h>
@@ -23,7 +24,7 @@ static int claim(void *c,unsigned channel,int *handle,uint32_t *generation)
         for(unsigned i=0;i<n->isa.count;i++) if(n->isa.item[i].type==NDIS_CM_DMA && n->isa.item[i].start==channel) {
             const int h=n->isa_claims.handle[i];const gen_t g=n->isa_claims.generation[i];
             const struct resource *r=registry_get((unsigned)h);
-            if(!registry_valid(h,g) || !r || r->owner!=n->owner || r->state!=RS_ACTIVE) return -EBUSY;
+            if(!registry_valid(h,g) || !r || !ndis_owner_matches(r->owner,n->owner) || r->state!=RS_ACTIVE) return -EBUSY;
             *handle=h;*generation=g;return 0;
         }
         return -EBUSY;
@@ -78,7 +79,7 @@ static void buffer_free(void *c,void *data,uint32_t bytes,uint32_t physical,bool
         if(quarantine) return;
         if(!pin->ticket || (mm_unpin && !mm_unpin(pin,pin->generation)))
             for(uint32_t k=0;k<pin->pages;k++) mm_free(physical+k*4096u,MM_DMA);
-        else klog("[ndis] %s: DMA map buffer %x kept (unpin failed)",n->owner?n->owner:"ndis",physical);
+        else { klog("[ndis] %s: DMA map buffer %x kept (unpin failed)",n->owner?n->owner:"ndis",physical);return; }
         memset(pin,0,sizeof(*pin));return;
     }
 }

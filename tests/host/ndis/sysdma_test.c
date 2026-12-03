@@ -126,6 +126,22 @@ int main(void)
     ndis_sysdma_stop(&d,true);
     assert(quarantined==2 && kept==2 && !buffers && !claimed[1] && !claimed[3] && !d.channel[0].live && !d.channel[1].live);
     assert(!ndis_sysdma_fence(&d) && !excluded);
+    /* Full-MAC bus-master cascade has a claim and mask, with no transfer
+     * buffer. Fencing/quarantine must still visit it; slave operations do
+     * not read or reprogram its count registers. */
+    reset();m.logs=0;i=9;
+    assert(ndis_sysdma_register_master(&d,4,0x6000,&i)==NDIS_SYSDMA_RESOURCES);
+    assert(ndis_sysdma_register_master(&d,3,0x6000,&i)==NDIS_SYSDMA_SUCCESS && i==0 && !buffers);
+    assert(d.channel[0].cascade && !d.channel[0].buffer && claimed[3] && m.mode[3]==0xc3 && !m.masked[3]);
+    static const uint16_t cascade_order[]={0x0a,0x0b,0x0a};
+    assert(m.logs==3 && !memcmp(m.log,cascade_order,sizeof(cascade_order)));
+    assert(ndis_sysdma_register_master(&d,3,0x6100,&i)==NDIS_SYSDMA_RESOURCE_CONFLICT);
+    assert(ndis_sysdma_setup(&d,0,1,0,1,true)==NDIS_SYSDMA_RESOURCES && !ndis_sysdma_counter(&d,0));
+    copy=9;assert(ndis_sysdma_complete(&d,0,1,0,1,true,&copy)==NDIS_SYSDMA_RESOURCES && !copy);
+    assert(ndis_sysdma_fence(&d)==1 && m.masked[3]);
+    ndis_sysdma_stop(&d,true);assert(!d.channel[0].live && !claimed[3] && quarantined==3 && !buffers);
+    assert(ndis_sysdma_register_master(&d,5,0x6200,&i)==NDIS_SYSDMA_SUCCESS && m.mode[5]==0xc1);
+    ndis_sysdma_deregister(&d,i);assert(m.masked[5] && !claimed[5] && !buffers);
     puts("PASS round 32 system DMA: 8237A programming (8-bit, 16-bit), counter, refusals, claims, map buffers below 16 MiB, fence");
     return 0;
 }

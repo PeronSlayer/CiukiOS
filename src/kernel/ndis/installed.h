@@ -25,6 +25,9 @@ const char *ndis_installed_name(const struct pci_func *);
 int ndis_installed_service_stop(const struct pci_func *);
 /* The same service stop for a validated Configuration Manager identity. */
 int ndis_installed_nonpci_stop(const struct ndp_device *);
+/* Apply an already durable CM setting to a dynamically configurable ISA
+ * node. A refusal leaves its restart flag set; no settings are discarded. */
+int ndis_installed_isa_reconfigure(unsigned index);
 /* fx-ndis round 27: the children of the bus driver running on out's
  * function (abi.h struct ciuki_device_children; version, size and the
  * function set by the caller, the rest zero). Always 0. */

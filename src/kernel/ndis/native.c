@@ -1,10 +1,12 @@
 /* Registry, task, packet and quarantine wiring. Never calls foreign code.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include "native.h"
+#include "ownership.h"
 #include "fence.h"
 #include "execution.h"
 #include "nt_runtime.h"
 #include "netif.h"
+#include "userhost_kernel.h"
 #include "package.h"
 #include <ciuki/sha256.h>
 #include <stddef.h>
@@ -130,8 +132,26 @@ static bool isa_stop(struct ndis_native *n)
         ndis_sysdma_mask(&n->sysdma.ops,ch,true);
         if(n->sysdma.ops.restore) n->sysdma.ops.restore(n->sysdma.ops.context,f);
     }
+    if(n->isa_bus_master_used) return false;
     for(unsigned i=0;i<n->isa.count;i++)
         if(n->isa.item[i].type==NDIS_CM_DMA && (n->isa.item[i].flags&NDIS_CM_DMA_MASTER)) return false;
+    return true;
+}
+static bool isa_original_fence(struct ndis_native *n,const struct ndis_cm_assignment *a)
+{
+    if(n->isa_bus_master_used) return false;
+    for(unsigned i=0;i<a->count;i++) {
+        const struct ndis_cm_item *x=&a->item[i];
+        if(x->type==NDIS_CM_IRQ) {
+            if(!pic_mask || x->start>=16) return false;
+            pic_mask(x->start==2?9:x->start);
+        } else if(x->type==NDIS_CM_DMA) {
+            if(!n->sysdma.ops.out || x->start>7 || x->start==4 || (x->flags&NDIS_CM_DMA_MASTER)) return false;
+            uint32_t f=n->sysdma.ops.exclude?n->sysdma.ops.exclude(n->sysdma.ops.context):0;
+            ndis_sysdma_mask(&n->sysdma.ops,x->start,true);
+            if(n->sysdma.ops.restore) n->sysdma.ops.restore(n->sysdma.ops.context,f);
+        }
+    }
     return true;
 }
 bool ndis_native_isa_setup(struct ndis_native *n)
@@ -148,21 +168,21 @@ static bool owned(void *ctx,uint32_t generation)
         registry_valid(n->irq_claim,n->irq_generation) &&
         (n->nonpci?n->hardware==&n->isa_hardware:ndis_hardware_resources(n->host.image,&n->pci)==n->hardware);
     const struct resource *irq=registry_get((unsigned)n->irq_claim);
-    valid=valid && irq && irq->state==RS_ACTIVE && irq->owner==n->owner;
+    valid=valid && irq && irq->state==RS_ACTIVE && ndis_owner_matches(irq->owner,n->owner);
     for(unsigned i=0;valid && n->nonpci && i<n->isa_claims.count;i++) {
         const struct resource *r=registry_get((unsigned)n->isa_claims.handle[i]);
         valid=registry_valid(n->isa_claims.handle[i],n->isa_claims.generation[i]) && r &&
-              r->state==RS_ACTIVE && r->owner==n->owner;
+              r->state==RS_ACTIVE && ndis_owner_matches(r->owner,n->owner);
     }
     for(unsigned k=0;valid && k<n->member_count;k++) {                 /* round 32: team members */
         const struct ndis_native_member *e=&n->member[k];
         const struct resource *line=registry_get((unsigned)e->irq_claim);
-        valid=registry_valid(e->irq_claim,e->irq_generation) && line && line->state==RS_ACTIVE && line->owner==n->owner &&
+        valid=registry_valid(e->irq_claim,e->irq_generation) && line && line->state==RS_ACTIVE && ndis_owner_matches(line->owner,n->owner) &&
               ndis_hardware_resources(n->host.image,&e->pci)==e->hardware;
     }
     for(unsigned i=0;valid && i<n->host.port_count;i++) {
         const struct resource *port=registry_get((unsigned)n->port_claim[i]);
-        valid=registry_valid(n->port_claim[i],n->port_generation[i]) && port && port->state==RS_ACTIVE && port->owner==n->owner;
+        valid=registry_valid(n->port_claim[i],n->port_generation[i]) && port && port->state==RS_ACTIVE && ndis_owner_matches(port->owner,n->owner);
     }
     for(unsigned i=0;valid && i<NDIS_HOST_MAPS;i++) if(n->memory.grant[i].admitted)
         valid=ndis_user_mapping_owned(&n->memory,&n->memory.grant[i].view);
@@ -204,7 +224,11 @@ static void wake_worker(void *ctx)
 { struct ndis_native *n=ctx;if(n->wake_worker) n->wake_worker(n->worker_context); }
 static void notify(void *ctx) { wake_host(ctx);wake_worker(ctx); }
 static void complete_tx(void *ctx,uint32_t token,int status)
-{ struct ndis_native *n=ctx;ndis_netif_tx_done(n,token,status);if(n->complete_tx) n->complete_tx(n->worker_context,token,status); }
+{
+    struct ndis_native *n=ctx;
+    if(n->miniport.medium==NDIS_MEDIUM_IRDA) ndis_irda_tx_done(&n->irda,token,status);
+    ndis_netif_tx_done(n,token,status);if(n->complete_tx) n->complete_tx(n->worker_context,token,status);
+}
 static bool fence(void *ctx)
 {
     struct ndis_native *n=ctx;uint16_t before=0,after=0;
@@ -241,6 +265,7 @@ static void detach(void *ctx,uint32_t old)
     }
     if(n->nonpci) for(unsigned i=0;i<n->isa_claims.count;i++)
         (void)registry_quarantine(n->isa_claims.handle[i],n->isa_claims.generation[i]);
+    if(n->nonpci) ndis_isa_restore_quarantine(n->isa_restore_guard);
     (void)registry_quarantine(n->irq_claim,n->irq_generation);
     for(unsigned k=0;k<n->member_count;k++) {                          /* round 32: team members' lines */
         struct ndis_native_member *e=&n->member[k];
@@ -288,7 +313,7 @@ static bool interrupt(unsigned irq,const char *owner)
 {
     for(unsigned i=0;i<NDIS_HOST_MAX;i++) {
         struct ndis_native *n=adapters[i];
-        if(!n || n->owner!=owner || !ndis_host_live(&n->host)) continue;
+        if(!n || !ndis_owner_matches(n->owner,owner) || !ndis_host_live(&n->host)) continue;
         /* Round 32 (teams): a member's own line is part of the host's one
          * delivery (its INTx masked with the others); its pending
          * accounting carries its own claim. */
@@ -345,7 +370,7 @@ int ndis_native_bind(struct ndis_native *n,struct task *task,struct ntimage *ima
        stack_top<stack_bytes*NDIS_HOST_DEPTH || stack_top>=0xc0000000u) return 0;
     const struct resource *r=registry_get((unsigned)claim);
     if(!r || r->type!=RES_IRQ || r->state!=RS_ACTIVE || r->generation!=claim_gen ||
-       r->start!=p->irq_line || r->end!=p->irq_line+1u || r->owner!=owner) return 0;
+       r->start!=p->irq_line || r->end!=p->irq_line+1u || !ndis_owner_matches(r->owner,owner)) return 0;
     unsigned slot=0;while(slot<NDIS_HOST_MAX && adapters[slot]) slot++;
     if(slot==NDIS_HOST_MAX || n->host.state!=NDIS_HOST_NEW || n->memory.generation!=generation) return 0;
     /* Round 32 (teams): each member's line claim is the host owner's, its
@@ -355,7 +380,7 @@ int ndis_native_bind(struct ndis_native *n,struct task *task,struct ntimage *ima
         const struct resource *line=registry_get((unsigned)e->irq_claim);
         e->own_line=e->pci.irq_line!=p->irq_line;
         if(!e->hardware || !e->hardware->shared_mask || !e->pci.irq_pin || !pci_irq_routed(&e->pci) || !line ||
-           line->type!=RES_IRQ || line->state!=RS_ACTIVE || line->owner!=owner || line->start!=e->pci.irq_line ||
+           line->type!=RES_IRQ || line->state!=RS_ACTIVE || !ndis_owner_matches(line->owner,owner) || line->start!=e->pci.irq_line ||
            line->end!=e->pci.irq_line+1u || !registry_valid(e->irq_claim,e->irq_generation) ||
            (!e->own_line && (e->irq_claim!=claim || e->irq_generation!=claim_gen)) ||
            (e->pci.bus==p->bus && e->pci.dev==p->dev && e->pci.fn==p->fn)) return 0;
@@ -375,7 +400,7 @@ int ndis_native_bind(struct ndis_native *n,struct task *task,struct ntimage *ima
                 n->host.ports[i].first==(fp->bar[bar]&~3u) &&
                 n->host.ports[i].end-n->host.ports[i].first==fq->bar_bytes[bar]) found=true;
         }
-        if(!found || !port || port->type!=RES_PORT || port->state!=RS_ACTIVE || port->owner!=owner ||
+        if(!found || !port || port->type!=RES_PORT || port->state!=RS_ACTIVE || !ndis_owner_matches(port->owner,owner) ||
            port->generation!=n->port_generation[i] || port->start!=n->host.ports[i].first ||
            port->end!=n->host.ports[i].end || !registry_valid(n->port_claim[i],n->port_generation[i])) return 0;
     }
@@ -388,7 +413,7 @@ int ndis_native_bind(struct ndis_native *n,struct task *task,struct ntimage *ima
                 grant->view.physical==(fp->bar[bar]&~15u) && grant->view.bytes==fq->bar_bytes[bar]) found=true;
         }
         const struct resource *res=registry_get((unsigned)grant->claim);
-        if(!found || !res || res->owner!=owner || !ndis_user_mapping_owned(&n->memory,&grant->view)) return 0;
+        if(!found || !res || !ndis_owner_matches(res->owner,owner) || !ndis_user_mapping_owned(&n->memory,&grant->view)) return 0;
     }
     n->host.image=image;n->host.admitted=true;n->host.native=n;
     if(n->shared_address<0x10000 || n->shared_address>=0xc0000000 ||
@@ -429,7 +454,8 @@ int ndis_native_irq_connect(struct ndis_native *n,const struct ndis_native_isr *
 {
     if(!n || !e || !ndis_host_live(&n->host) || !n->hardware->shared_mask ||
        (!(n->nonpci && !e->service && !e->shared && !e->isr) && !ntimage_executable(n->host.image,e->isr)) ||
-       (!e->service && !ntimage_executable(n->host.image,e->dpc)) || (e->service && e->dpc)) return 0;
+       ((!e->service || (e->fullmac && e->dpc)) && !ntimage_executable(n->host.image,e->dpc)) ||
+       (e->service && !e->fullmac && e->dpc) || (e->fullmac && !e->service)) return 0;
     unsigned line=e->line?e->line:n->pci.irq_line;
     if(n->nonpci && (!line || line>=16 || !ndis_native_isa_range(n,NDIS_CM_IRQ,line,1))) return 0;
     if(!n->nonpci && line!=n->pci.irq_line) return 0;
@@ -513,7 +539,7 @@ int ndis_native_irq_unbind(struct ndis_native *n) { return ndis_native_irq_disco
 int ndis_native_enqueue(struct ndis_native *n,enum ndis_host_kind kind,uint32_t address,
                          unsigned argc,const uint32_t *args,uint64_t now,uint32_t *token)
 {
-    if(!n || !ndis_host_live(&n->host) || argc>7 || (argc && !args)) return 0;   /* round 29: seven (ProtocolReceive) */
+    if(!n || !ndis_host_live(&n->host) || argc>9 || (argc && !args)) return 0;
     uint32_t flags=irq_save();unsigned slot=0;
     while(slot<NDIS_RING_SLOTS && (n->callback_token[slot] || n->result_token[slot])) slot++;
     if(slot==NDIS_RING_SLOTS) { irq_restore(flags);return 0; }
@@ -552,7 +578,8 @@ static int isr_enqueue(struct ndis_native *n,uint64_t now)
         n->shared_address+offsetof(struct ndis_channel_shared,irq_result)+4,e->context};
     /* Round 23: a KSERVICE_ROUTINE takes (Interrupt, ServiceContext). */
     if(e->service) { args[0]=e->object;args[1]=e->context; }
-    return ndis_native_enqueue(n,NDIS_HOST_ISR,e->isr,e->service?2:3,args,now,&n->isr_callback);
+    if(e->fullmac) args[0]=e->context;
+    return ndis_native_enqueue(n,NDIS_HOST_ISR,e->isr,e->fullmac?1:e->service?2:3,args,now,&n->isr_callback);
 }
 static int dpc_next(struct ndis_native *n,uint64_t now)
 {
@@ -570,12 +597,13 @@ void ndis_native_poll(struct ndis_native *n)
 {
     if(!n) return;
     if(n->host.nt && n->miniport.power_phase != 4) ndis_nt_poll(n->host.nt);
-    if(n->ndis.miniport) ndis_mp_poll(&n->miniport);
-    if(n->upper.live && ndis_host_live(&n->host)) ndis_upper_poll(&n->upper);                /* round 30 */
+    if(n->fullmac) ndis_native_fullmac_poll(n);
+    else if(n->ndis.miniport) ndis_mp_poll(&n->miniport);
+    if(!n->fullmac && !n->system_shutdown_issued && n->upper.live && ndis_host_live(&n->host)) ndis_upper_poll(&n->upper);
     if(n->ndis.binding && ndis_host_live(&n->host)) (void)ndis_bind_poll(n->ndis.binding);   /* round 29 */
     if(n->miniport.power_phase==4) return;
     /* fx-ndis round 33 (agent C): a member driver whose DriverEntry failed joins them. */
-    if(ndis_host_live(&n->host)) ndis_native_member_drivers_poll(n);
+    if(!n->system_shutdown_issued && ndis_host_live(&n->host)) ndis_native_member_drivers_poll(n);
     /* fx-ndis round 32 (agent G): held driver images (native_ndis.c). */
     if(ndis_host_live(&n->host)) (void)ndis_native_held_poll(n,ndis_execution_now());
     if(n->detach_pending) {
@@ -611,7 +639,7 @@ int ndis_native_isr_result(struct ndis_native *n,uint32_t generation,uint32_t de
     if(!n || !ndis_host_live(&n->host) || generation!=n->host.generation ||
        delivery!=n->irq_delivery || !n->host.irq_pending || !n->isr_callback || n->isr_at>=NDIS_NATIVE_ISRS) return 0;
     const struct ndis_native_isr *e=&n->isrs[n->isr_at];
-    if(!e->live || (queue_dpc && (!recognized || e->service))) return 0;
+    if(!e->live || (queue_dpc && (!recognized || (e->service && !e->fullmac)))) return 0;
     n->isr_callback=0;
     if(recognized) n->isr_any=n->isr_pass=true;
     if(queue_dpc) n->dpc_owed|=(uint8_t)(1u<<n->isr_at);
@@ -660,7 +688,10 @@ void ndis_native_callback_result(struct ndis_native *n,const struct ndis_host_ev
         uint32_t recognized=__atomic_load_n(&n->channel.shared->irq_result[0],__ATOMIC_ACQUIRE);
         uint32_t queue=__atomic_load_n(&n->channel.shared->irq_result[1],__ATOMIC_ACQUIRE);
         /* Round 23: a KSERVICE_ROUTINE returns its BOOLEAN in AL. */
-        if(n->isr_at<NDIS_NATIVE_ISRS && n->isrs[n->isr_at].service) { recognized=(result&0xffu)!=0;queue=0; }
+        if(n->isr_at<NDIS_NATIVE_ISRS && n->isrs[n->isr_at].service) {
+            recognized=(result&0xffu)!=0;
+            queue=recognized && n->isrs[n->isr_at].fullmac && n->isrs[n->isr_at].dpc;
+        }
         if(recognized>1 || queue>1 || !ndis_native_isr_result(n,e->generation,n->irq_delivery,
               recognized!=0,queue!=0,ndis_execution_now()))
             ndis_host_stop(&n->host,"invalid-isr-result",0,e->address,ndis_execution_now());
@@ -674,6 +705,94 @@ static bool quiescent(void *ctx)
 {
     struct ndis_native *n=ctx;
     return n->task && n->task->state==T_BLOCKED && !n->host.depth && !n->retained;
+}
+static bool isa_released_idle(int handle,gen_t generation)
+{
+    for(unsigned i=0;i<NDIS_HOST_MAX;i++) {
+        const struct ndis_native *n=adapters[i];
+        if(!n || !n->nonpci || !n->host.orderly || n->host.state!=NDIS_HOST_FENCING ||
+           !n->host.idle_proved || n->host.depth || n->host.syscall_active ||
+           n->irq_attached || n->isa_irq_attached || n->retained || n->task) continue;
+        for(const struct ndis_isa_restore_guard *g=n->isa_restore_guard;g;g=g->next)
+            if(g->handle==handle && g->generation==generation) return true;
+        for(unsigned k=0;k<n->isa_claims.count;k++)
+            if(n->isa_claims.handle[k]==handle && n->isa_claims.generation[k]==generation) return true;
+    }
+    return false;
+}
+/* A successful Halt/Unload does not itself authorize reuse. Only this
+ * trusted worker path can retire entered ISA images: the PIC/8237 fence,
+ * no executing callback, no user mappings, and enumerator restoration all
+ * precede registry idle proofs. Fault stops continue to retain everything. */
+int ndis_native_stop(struct ndis_native *n,const char *why)
+{
+    if(!n) return -EINVAL;
+    if(!n->nonpci) {
+        ndis_host_stop(&n->host,why,0,0,ndis_execution_now());
+        return n->host.idle_proved?0:-EIO;
+    }
+    if(n->host.state==NDIS_HOST_STOPPED) return 0;
+    if(!ndis_host_live(&n->host) || n->retained) return -EIO;
+    if(!n->task || n->task==g_current || n->task->state!=T_BLOCKED || n->host.depth || n->host.syscall_active) return -EAGAIN;
+    for(unsigned i=0;i<NDIS_BIND_PROTOCOLS;i++) if(n->held[i].live) return -EBUSY;
+    for(unsigned i=0;i<n->unload_walk.count;i++) if(n->unload_walk.kept[i]) return -EBUSY;
+    uint32_t f=irq_save();
+    n->host.orderly=true;n->host.state=NDIS_HOST_FENCING;
+    n->host.retired_generation=n->host.generation;n->host.generation=0;
+    n->host.port_count=0;irq_restore(f);
+    n->host.idle_proved=n->hardware && n->hardware->stop(n);
+    if(!n->host.idle_proved) goto failed;
+    for(unsigned i=0;i<NDIS_NATIVE_ISRS;i++) n->isrs[i].live=false;
+    for(unsigned line=1;line<16;line++) if(n->isa_irq_attached&(1u<<line)) {
+        int e=irq_chain_remove(line,interrupt,n->owner);
+        if(e && e!=-ENOENT) goto failed;
+        n->isa_irq_attached&=(uint16_t)~(1u<<line);
+    }
+    n->irq_attached=n->detach_pending=false;n->isa_irq_detach=0;
+    for(unsigned i=0;i<NDIS_HOST_MAPS;i++) if(n->host.mappings[i].live) {
+        if(map(n,&n->host.mappings[i],false)) goto failed;
+        n->host.mappings[i].live=false;
+    }
+    n->host.count=n->host.depth=0;n->host.irq_pending=false;
+    ndis_nt_services_stop(&n->services);ndis_nt_stop(&n->nt);
+    ndis_channel_stop(&n->channel,-1);
+    /* Restoring an initially active enumerator tuple may otherwise
+     * reactivate an old IRQ/DMA channel after its pins have been freed.
+     * Restore it disabled, fence both tuples again, and only then unpin. */
+    struct ndis_cm_assignment original;
+    if(ndis_isa_restore_reserve(&n->isa_id,n->owner,&n->isa_claims,&original,&n->isa_restore_guard) ||
+       !isa_original_fence(n,&original) || ndis_isa_restore(&n->isa_id) ||
+       !isa_original_fence(n,&original) || !n->hardware->stop(n)) goto failed;
+    ndis_sysdma_stop(&n->sysdma,false);
+    for(unsigned i=0;i<NDIS_SYSDMA_CHANNELS;i++) if(n->sysdma_pin[i].pages) goto failed;
+    for(unsigned i=0;i<NDIS_NT_MAP_POOL;i++) if(n->nt.dma[i].active) {
+        if(!mm_unpin || mm_unpin(&n->nt.dma[i].pin,n->memory.generation)) goto failed;
+        n->nt.dma[i].active=false;
+    }
+    for(unsigned i=0;i<16;i++) if(n->ndis.shared[i].live) {
+        if(!mm_unpin || mm_unpin(&n->ndis.shared[i].pin,n->memory.generation)) goto failed;
+        n->ndis.shared[i].live=false;
+    }
+    ndis_native_fullmac_release(n);
+    if(n->upper.live) ndis_upper_release(&n->upper);
+    n->host.image->entered=false;
+    for(unsigned i=0;i<n->module_count;i++) if(n->modules[i]) n->modules[i]->image.entered=false;
+    /* Remove the timer's task registration before discard kills that task.
+     * It must not turn this proved orderly shutdown into a host-exit fault. */
+    ndis_user_reaped(n->task);
+    if(!ndis_native_discard(n) || n->memory.retained) goto failed;
+    if(ndis_isa_release(&n->isa_claims,isa_released_idle)) goto failed;
+    if(ndis_isa_restore_release(&n->isa_restore_guard,isa_released_idle)) goto failed;
+    ndis_isa_stopped(&n->isa_id);
+    for(unsigned i=0;i<NDIS_HOST_MAX;i++) if(adapters[i]==n) adapters[i]=NULL;
+    n->host.orderly=false;n->host.state=NDIS_HOST_STOPPED;
+    return 0;
+failed:
+    ndis_isa_restore_quarantine(n->isa_restore_guard);
+    n->host.orderly=false;n->host.state=NDIS_HOST_LIVE;
+    n->host.generation=n->host.retired_generation;
+    ndis_host_stop(&n->host,"isa-orderly-release-failed",0,0,ndis_execution_now());
+    return -EIO;
 }
 int ndis_native_init_hold(struct ndis_native *n,bool acquire)
 {
@@ -776,10 +895,8 @@ int ndis_native_prepare(struct ndis_native *n,struct ntimage *image,const void *
         n->nt_exports+n->memory.export_count,NDIS_SERVICE_COUNT,&ndis_count)) goto failed;
     n->memory.export_count+=ndis_count;
     n->memory.exports=n->nt_exports;
-    if(as_seal_borrowed(&t->as,runtime_base,n->runtime_physical) ||
-       as_seal_borrowed(&t->as,runtime_base+4096,n->runtime_physical+4096) ||
-       as_seal_borrowed(&t->as,runtime_base+8192,n->runtime_physical+8192) ||
-       as_seal_borrowed(&t->as,runtime_base+NDIS_TICK_PAGE,n->runtime_physical+NDIS_TICK_PAGE)) goto failed;
+    for(uint32_t at=0;at<NDIS_RUNTIME_FIXED;at+=4096)
+        if(as_seal_borrowed(&t->as,runtime_base+at,n->runtime_physical+at)) goto failed;
     /* fx-ndis round 24: the export drivers first, dependencies first (the
      * order the plan gives), each against the modules already loaded; the
      * driver's pages are what the modules leave of the reservation. */
@@ -1333,6 +1450,57 @@ void ndis_power_state_change(bool entering_s0)
         task_sleep_ms(1);
     }
 }
+static bool system_shutdown_miniport(struct ndis_miniport *m)
+{
+    if(!m || m->shutdown_complete) return true;
+    if(m->shutdown_issued) {
+        ndis_mp_poll(m);
+        if(m->state==NDIS_MP_STOPPED && !m->lifecycle) m->shutdown_complete=true;
+        return m->shutdown_complete;
+    }
+    if(m->state==NDIS_MP_NEW || m->state==NDIS_MP_STOPPED || m->state==NDIS_MP_FAILED) {
+        m->shutdown_complete=true;return true;
+    }
+    const bool v51=m->chars.major==5 && m->chars.minor==1;
+    if(!(v51?m->chars.shutdown:m->shutdown)) { m->shutdown_complete=true;return true; }
+    if(m->state==NDIS_MP_RUNNING && ndis_mp_shutdown(m)) m->shutdown_issued=true;
+    else ndis_mp_poll(m);
+    return false;
+}
+void ndis_native_system_shutdown(void)
+{
+    /* A callback's result does not prove DMA idle. The caller follows this
+     * notification with net_power_quiesce's actual hardware fence. Keep
+     * scheduling/interrupts available for callbacks in isolated hosts. */
+    const uint64_t end=deadline_after_ms(NDIS_UNLOAD_BOUND_US/1000u);
+    for(unsigned wait=0;;wait++) {
+        bool pending=false;
+        for(unsigned i=0;i<NDIS_HOST_MAX;i++) {
+            struct ndis_native *n=adapters[i];
+            if(!n || n->system_shutdown_complete || !ndis_host_live(&n->host)) continue;
+            if(n->fullmac) {
+                n->system_shutdown_issued=true;
+                int done=ndis_native_fullmac_shutdown(n);
+                if(done>0) { n->system_shutdown_complete=true;continue; }
+                if(done<0) { ndis_host_stop(&n->host,"system-shutdown-state",0,0,ndis_execution_now());continue; }
+            } else {
+                n->system_shutdown_issued=true;
+                bool done=system_shutdown_miniport(&n->miniport);
+                for(unsigned k=0;k<n->upper.member_count;k++)
+                    if(!system_shutdown_miniport(n->upper.member[k].miniport)) done=false;
+                for(unsigned k=0;k<NDIS_BIND_INSTANCES;k++)
+                    if(!system_shutdown_miniport(n->upper.instance[k])) done=false;
+                if(done) { n->system_shutdown_complete=true;continue; }
+            }
+            if(deadline_passed(end) || wait>NDIS_UNLOAD_BOUND_US/1000u) {
+                ndis_host_stop(&n->host,"system-shutdown-timeout",0,0,ndis_execution_now());continue;
+            }
+            ndis_native_poll(n);pending=true;
+        }
+        if(!pending) return;
+        task_sleep_ms(1);
+    }
+}
 void ndis_native_tick(struct ndis_native *n)
 {
     if(!n || !n->runtime_physical || !ndis_host_live(&n->host)) return;
@@ -1440,6 +1608,11 @@ bool ndis_native_pci_decode(struct ndis_native *n,bool master)
     if(!n || (master && (!ndis_host_live(&n->host) || !n->miniport.attributes_set || !n->nt.map_registers))) return false;
     return n->nonpci?true:function_decode(&n->pci,master);
 }
+bool ndis_native_fullmac_decode(struct ndis_native *n)
+{
+    if(!n || !n->fullmac || !ndis_host_live(&n->host)) return false;
+    return n->nonpci?true:function_decode(&n->pci,true);
+}
 int ndis_native_pci_intx_cause(struct ndis_native *n)
 { return n?(n->nonpci?isa_cause(n):function_intx_cause(&n->pci)):-1; }
 /* ---- fx-ndis round 32 (teams, round 31 lead decision 1) ------------------
@@ -1537,7 +1710,7 @@ static uint16_t e100_port(struct ndis_native *n)
     if(!base || base>65524) return 0;
     for(unsigned i=0;i<n->port_count;i++) {
         const struct resource *r=registry_get((unsigned)n->port_claim[i]);
-        if(r && r->type==RES_PORT && r->state==RS_ACTIVE && r->owner==n->owner &&
+        if(r && r->type==RES_PORT && r->state==RS_ACTIVE && ndis_owner_matches(r->owner,n->owner) &&
            r->start==base && r->end-base==n->hardware->bar_bytes[1] &&
            registry_valid(n->port_claim[i],n->port_generation[i])) return (uint16_t)base;
     }

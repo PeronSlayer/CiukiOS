@@ -104,11 +104,11 @@ int main(void)
     int32_t delta = -1;
     uint32_t status = call(base + entry, 2, (uint32_t)(uintptr_t)driver_object, 0, &delta);
     assert(status == 0 && delta == 0);
-    /* Control_Proc ran Sys_Dynamic_Device_Init: EBX the VM block, the DDB
+    /* Control_Proc ran Sys_Dynamic_Device_Init: EBX0 (no System VM provider), the DDB
      * address through entry ordinal 1, NdisFreeMemory(g100, 10h, 5678h)
      * through the VxDJmp thunk, the spin-lock "ret" (cdecl) balanced. */
     assert(r32(m + 0x2100) == 0x11223344u && r32(m + 0x2188) == base + 0x2000u);
-    assert(r32(m + 0x2180) == base + 0x5000u);
+    assert(r32(m + 0x2180) == 0);
     assert(free_calls == 1 && freed[0] == base + 0x2100u && freed[1] == 0x10 && freed[2] == 0x5678);
     assert(driver_object[0x34 / 4] == base + exit_rva);
     status = call(driver_object[0x34 / 4], 1, (uint32_t)(uintptr_t)driver_object, 0, &delta);

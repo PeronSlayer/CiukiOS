@@ -185,7 +185,7 @@ static void member_poll(struct ndis_upper *u,unsigned k)
     }
     if(m && m->state==NDIS_MP_RUNNING && !e->published) {
         unsigned slot=1;while(slot<NDIS_BIND_ADAPTERS && u->engine->adapter[slot].live) slot++;
-        if(slot==NDIS_BIND_ADAPTERS || !ndis_bind_adapter_add(u->engine,slot,e->name,MEDIUM_802_3,m->adapter,m->context)) {
+        if(slot==NDIS_BIND_ADAPTERS || !ndis_bind_adapter_add(u->engine,slot,e->name,m->medium,m->adapter,m->context)) {
             ndis_mp_fault(m,"ndis-upper-member-publish");return;
         }
         m->engine_adapter=(int)slot;e->published=true;
@@ -285,7 +285,7 @@ void ndis_upper_poll(struct ndis_upper *u)
     /* The physical adapter is offered to protocols once it runs, and taken
      * away (its protocols unbound) when it stops or fails. */
     if(!u->published && p->state==NDIS_MP_RUNNING) {
-        if(!ndis_bind_adapter_add(u->engine,0,u->name,MEDIUM_802_3,p->adapter,p->context)) {
+        if(!ndis_bind_adapter_add(u->engine,0,u->name,p->medium,p->adapter,p->context)) {
             ndis_mp_fault(p,"ndis-upper-publish");return;
         }
         p->engine_adapter=0;u->published=true;

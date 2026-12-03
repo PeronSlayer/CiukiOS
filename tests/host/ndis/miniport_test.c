@@ -29,6 +29,7 @@ static unsigned chars_bytes=sizeof(struct ndis_chars32);
 static unsigned completed,returned,records,irqs,transferred;
 static uint32_t last_isr;
 static bool deserialize,pending_oid,reset_async,inline_complete,carrier;
+static bool r34_irda_model,r34_irda_bad_speeds,r34_irda_bad_medium;
 static uint32_t send_status,rx_packet;
 static unsigned device_refusals;
 static char refused_driver[32];
@@ -116,6 +117,23 @@ static uint32_t query_oid(const uint32_t *a)
     uint32_t value=0,bytes=4;uint8_t data[256]={0};
     static const uint32_t supported[]={0x10101,0x10102,0x10103,0x10104,0x10105,0x10106,0x10107,0x10111,
         0x10113,0x10114,0x10115,0x1010e,0x1010f,0x1010c,0x1010d,0x10110,0x01010101,0x01010102,0x01010103,0x01010104};
+    if(r34_irda_model) {
+        static const uint32_t irda[]={0x10101,0x10102,0x10103,0x10104,OID_IRDA_TURNAROUND_TIME,OID_IRDA_SUPPORTED_SPEEDS,
+            OID_IRDA_LINK_SPEED,OID_IRDA_MEDIA_BUSY,OID_IRDA_EXTRA_RCV_BOFS};
+        switch(a[1]) {
+        case 0x10101:bytes=sizeof(irda);memcpy(data,irda,bytes);break;
+        case 0x10102:case 0x10103:value=r34_irda_bad_medium?0:10;break;
+        case 0x10104:break;
+        case OID_IRDA_TURNAROUND_TIME:value=1000;break;
+        case OID_IRDA_SUPPORTED_SPEEDS: {
+            uint32_t speeds[]={r34_irda_bad_speeds?19200:9600,115200,4000000};bytes=sizeof(speeds);memcpy(data,speeds,bytes);break;
+        }
+        case OID_IRDA_EXTRA_RCV_BOFS:value=12;break;
+        default:assert(!"Ethernet OID on IrDA");
+        }
+        if(bytes==4) memcpy(data,&value,4);
+        assert(bytes<=a[3] && wr(0,a[2],data,bytes) && wr(0,a[4],&bytes,4));return NDIS_SUCCESS;
+    }
     switch(a[1]) {
     case 0x10101:bytes=sizeof(supported);memcpy(data,supported,bytes);break;
     case 0x10105:case 0x10106:value=1500;break;
@@ -152,7 +170,7 @@ static bool run_callback(void)
         if(fail_initialize) { result=NDIS_FAILURE;break; }
         /* Round 32 (teams): a member's MiniportInitialize names its own block. */
         struct ndis_miniport *im=a[4]==mp.adapter?&mp:ndis_upper_member_by_adapter(&r30u,a[4]);
-        uint32_t medium;assert(im && a[3]==1 && a[4]==im->adapter && rd(0,a[2],&medium,4) && medium==0);
+        uint32_t medium;assert(im && a[3]==1 && a[4]==im->adapter && rd(0,a[2],&medium,4) && medium==(r34_irda_model?10u:0u));
         uint32_t selected=0;assert(wr(0,a[1],&selected,4));
         uint32_t context=ndis_nt_pool(&r,0,64,1);
         if(im!=&mp) { r32_member_mp=im;r32_member_context=context; }
@@ -160,7 +178,7 @@ static bool run_callback(void)
             uint32_t v[4]={im->adapter,context,0xaabbcc01,5}; /* BOOLEAN is the low byte */
             assert(!svc(NDIS_OP_NdisMSetAttributes,v,4) && im->hang_seconds==2 && im->serialized);
         } else {
-            uint32_t v[5]={im->adapter,context,3,NDIS_BUS_MASTER|(deserialize?NDIS_DESERIALIZE:0),5};
+            uint32_t v[5]={im->adapter,context,3,(r34_irda_model?0u:NDIS_BUS_MASTER)|(deserialize?NDIS_DESERIALIZE:0),r34_irda_model?14u:5u};
             assert(!svc(NDIS_OP_NdisMSetAttributesEx,v,5) && im->hang_seconds==2);
         }
         /* A miniport that treats its optional control device as optional continues initialization. */
@@ -168,7 +186,7 @@ static bool run_callback(void)
         assert(wr(0,0x20d400,&unchanged,4));
         assert(svc(NDIS_OP_NdisMRegisterDevice,dev,6)==NDIS_NOT_SUPPORTED && mp.state!=NDIS_MP_FAILED);
         assert(rd(0,0x20d400,&unchanged,4) && unchanged==0xa5a5a5a5); /* no handle was produced */
-        uint32_t irq[7]={context,im->adapter,im->raw_irq,im->raw_irq,1,1,0};assert(!svc(NDIS_OP_NdisMRegisterInterrupt,irq,7));break;
+        uint32_t irq[7]={context,im->adapter,im->raw_irq,im->raw_irq,1,r34_irda_model?0u:1u,r34_irda_model?1u:0u};assert(!svc(NDIS_OP_NdisMRegisterInterrupt,irq,7));break;
     }
     case QUERY:result=query_oid(a);break;
     case SET:assert(wr(0,a[4],a+3,4));break;
@@ -3647,8 +3665,12 @@ static void round30_containment(void)
 #include "tests/host/ndis/r32_sysdma.inc"
 /* fx-ndis round 33 (agent B): the deferred NdisIMQueueMiniportCallback path for module code. */
 #include "tests/host/ndis/r33b_deferred.inc"
+#include "tests/host/ndis/r34_irda.inc"
+#include "tests/host/ndis/r34_fullmac_services.inc"
 int main(void)
 {
+    round34_fullmac_services();
+    round34_irda();
     round30_upper_edge();round30_containment();round32_team();round32h_member_keys();round32h_first_halt();round32h_member_dma_pdo();round32h_queue_callback();round33c_mixed_team();round33c_member_service();
     round31_register_device();round31_control_containment();
     round32_pended_requests();round32_overlapped();round32_exit_and_containment();

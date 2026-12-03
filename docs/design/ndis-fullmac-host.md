@@ -1,0 +1,401 @@
+# Windows 98 NDIS 3 full-MAC host
+
+Round 34 implements a separate MAC registration, adapter and binding engine
+in `src/kernel/ndis/fullmac.c`. MAC callbacks are not miniport callbacks:
+the MAC supplies OpenAdapter, CloseAdapter, Send, TransferData, Reset,
+Request, QueryGlobalStatistics, AddAdapter, RemoveAdapter and UnloadMac.
+Its MacMacContext, MacAdapterContext and MacBindingHandle remain distinct.
+
+## Service-site instruction boundaries
+
+The original-media census exposed byte sequences resembling unsupported
+services inside ordinary instruction operands. The previous bytewise
+`CD 20` search could rewrite a ModRM byte or displacement and reject an
+otherwise usable driver. The existing instruction decoder follows
+[Intel SDM Volume 2A, chapter 2](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html)
+for instruction, ModRM, displacement and immediate lengths. `vxd.c` now
+uses it for both service-site discovery and direct-branch references.
+Loaded LE objects are 32-bit BIG objects; real VxDcall/VxDjmp pairs consume
+six bytes, including the service DWORD. Unknown bytes keep the conservative
+one-byte fallback. This is a linear boundary sweep, not a proof of reachable
+control flow or a general detector of executable-section data. No service
+ID or driver name is whitelisted. Authored operand fixtures verify that
+conversion preserves these bytes while real links remain converted.
+
+## Sources and ABI decision
+
+Research checked on 2026-12-03:
+
+* The original Microsoft Windows 95 DDK [network-driver introduction](https://techshelps.github.io/MSDN/WIN95DDK/HTML/S2D14.HTM)
+  explicitly describes both full MAC and miniport models. Its [Windows 95 /
+  Windows for Workgroups differences](https://techshelps.github.io/MSDN/WIN95DDK/HTML/S2D16.HTM)
+  specify stdcall, dynamic load/unload, CM assignment and adapter creation
+  before protocol binding. This is original Microsoft DDK text in a mirror,
+  not the unavailable Windows 98 DDK download.
+
+* Microsoft's [NDIS version table](https://learn.microsoft.com/en-us/windows-hardware/drivers/network/overview-of-ndis-versions)
+  lists Windows 98/SE and the Windows 98 DDK, and records the removal of
+  full MAC support in Windows XP. A Windows 98 adapter VxD cannot therefore
+  be treated as an NT miniport with a different executable header.
+* The original [Windows 98 DDK download](https://download.microsoft.com/download/win98se/install/gold/w98/en-us/98ddk.exe)
+  and the Windows 95/NT DDK mirrors were unavailable through the research
+  network tools. No claim is made to have read the unavailable DDK text.
+  The original owner's Windows 98 SE `NDIS.VXD` was instead checked for the
+  actual service ABI, against the independently published interfaces below.
+* The historical upstream [w32api `ndis.h`](https://chromium.googlesource.com/external/github.com/zephyrproject-rtos/picolibc/+/7cadc91d9843048a161fea8469ffc2508b226a5b/winsup/w32api/include/ddk/ndis.h)
+  defines `NDIS_MAC_CHARACTERISTICS` and its callbacks. The checked revision
+  is 7cadc91d9843048a161fea8469ffc2508b226a5b, blob
+  2e61beaa1c69e8cff8b60a400e552b6578b235c0, Public Domain. The modern
+  [ReactOS `ndis.h`](https://raw.githubusercontent.com/reactos/reactos/master/sdk/include/ddk/ndis.h)
+  was also checked for common NDIS types; it no longer defines the full-MAC
+  table. [ReactOS `40stubs.c`](https://doxygen.reactos.org/dc/d25/40stubs_8c_source.html),
+  identified there as 0.4.17-dev-966-gf06eace, declares the six-argument
+  NdisRegisterAdapter, NdisDeregisterAdapter/Mac and Open/Close completions.
+  These functions are **unimplemented** in ReactOS: no functioning full-MAC
+  engine was available to port from that file.
+* [Microsoft NdisTransferData](https://learn.microsoft.com/en-us/previous-versions/windows/hardware/network/ff554816(v=vs.85))
+  documents the opaque receive context, destination packet/buffer ownership,
+  sync versus pending completion and offset/length rules.
+  [ProtocolTransferDataComplete](https://learn.microsoft.com/en-us/previous-versions/windows/hardware/network/ff563259(v=vs.85))
+  explicitly permits completion before TransferData returns. The implementation
+  keeps the callback result and the completion indication separately.
+* Microsoft's [ProtocolReceive reference](https://learn.microsoft.com/en-us/previous-versions/ms865904(v=msdn.10))
+  says header/lookahead addresses are valid only in the receive callback,
+  packet size excludes the header, and the lookahead may contain the whole
+  packet when its length is at least PacketSize. That page describes CE 3.0;
+  it is used only for the common documented NDIS receive contract, together
+  with the desktop NdisTransferData reference above. It is not evidence for
+  Windows 98 loader or Configuration Manager behavior.
+* Microsoft's Win95-era CONFIGMG appendix in [US5748980](https://patentimages.storage.googleapis.com/1d/d5/01/7ac9be47ac0546/US5748980.pdf#page=117)
+  describes the legacy MEM (16-byte), IO (12-byte), IRQ (8-byte) and DMA (4-byte) resource payloads. Its
+  I/O alias discussion permits Alias 0 for no aliases, with Decode ignored;
+  it does not supply numeric legacy IO_DescFlags definitions. Microsoft's
+  published [cfgmgr32.h compatibility definitions](https://github.com/tpn/winsdk-10/blob/master/Include/10.0.16299.0/um/cfgmgr32.h)
+  explicitly distinguish the old 16-bit CONFIGMG IRQ polarity: bit 1 set
+  means level-triggered, whereas modern 32-bit CONFIGMG uses it for edge.
+* [Linux's x86 ISA DMA implementation](https://raw.githubusercontent.com/torvalds/linux/master/arch/x86/include/asm/dma.h)
+  documents the two controllers, reserved channel 4, 24-bit subordinate DMA
+  limit, and cascade mode 0xC0 passing DREQ/DACK arbitration. These operations
+  corroborate the original NDIS.VXD's actual ISA master-channel sequence.
+* [Microsoft's desktop shutdown-handler contract](https://learn.microsoft.com/en-us/previous-versions/windows/hardware/network/ff550533(v=vs.85))
+  calls registered handlers on terminal system shutdown at PASSIVE_LEVEL
+  for ordinary requests. Shutdown is separate from Halt and standby.
+  [NdisReadEisaSlotInformation](https://learn.microsoft.com/en-us/previous-versions/windows/hardware/network/ff554540(v=vs.85))
+  returns FAILURE on a non-EISA adapter; absent EISA/MCA buses are actual
+  failure responses on the current PCI/ISA profiles.
+
+The original media input is ignored, read-only and never redistributed.
+`build/codex/r33/f/win98se/ndis.vxd` has SHA-256
+`3b44128049834a9335b1c4fcc7a7f3c49741dda077ffe5501d2c9d3604fbced9`.
+Its DDB service 0028:0033 takes six 32-bit stack arguments and validates a
+minimum characteristic length of **54 bytes**. It reads Name.Buffer at
+offset 50. Consequently the Win9x structure uses two-byte packing:
+version bytes at 0/1, Reserved at 2, ten function pointers from 6, Name at
+46. The NT/ReactOS structure has 56 bytes with Reserved at 4 and must not
+be passed unchanged. Service 0035 also takes six arguments. IndicateReceive
+003D takes eight, including the output status pointer before the binding.
+
+The media's QueryPacket/QueryBuffer/GetNextBuffer implementations also
+establish that a Win9x packet's private prefix has head/tail at 8/12,
+total length at 4, buffer count at 20, and valid-count byte at 28. A Win9x
+buffer has next at 0, mapped data at 4 and length at 12. It is **not** an
+NT MDL. The native bridge constructs these actual packet/buffer layouts.
+The original CM2NDIS3 builds its packed callback table on the stack before
+RegisterMac at object 1 offset 1B63. Its OpenAdapter at 22A0 returns with
+`ret 36`, and RemoveAdapter at 3050 with `ret 4`. These original Win9x
+callbacks use stdcall, despite missing DDKAPI annotations on those two
+historical w32api typedefs. The isolated dispatcher follows the measured
+stdcall behavior.
+
+Every one of the 41 original NICs has dynamic module type 0x38000. Their
+DDB control procedures all dispatch Device_Init 1 and Dynamic_Device_Init 1B
+to the same real initialization wrapper. CM2NDIS3 at 1:29 targets 1:0 for
+both; ELNKII at 1:17F9 targets 1:17D0; EPRO at 1:2139 targets 1:2110. The
+dynamic loader therefore sends 1B/1C, rather than inventing the static boot
+phases. The converter now passes EBX = 0 as explicitly absent VM context,
+removing the old zeroed-memory "System VM" identity and its relocations.
+The NIC initialization wrappers call DriverEntry(NULL,NULL) without using
+that value. A VM-dependent control routine still needs a genuine provider.
+Static VxDs parse for inspection but conversion explicitly refuses with
+`vxd-static-boot-provider-required`. Microsoft's original
+[Virtual Device Adaptation Guide](https://www.pcjs.org/documents/books/mspl13/win/w3ddkvxd/)
+describes their three separate critical/device/init-complete boot phases;
+the dynamic 1B callback is not substituted for those phases.
+
+## Ownership and execution
+
+Every host has its own engine, generation, wrapper and dynamically allocated
+MAC/adapter/binding records. The bookkeeping uses the existing quota-charged
+host store, and foreign scratch/opaque handles use the host pool. There is
+no additional fixed binding/operation count. Closed handles remain tombstones
+until the fenced host is destroyed, so a late completion cannot identify a
+new binding through a reused handle within that host lifetime.
+
+Every callback is queued through the isolated host and collected by a
+kernel-owned token. Open publishes its owner before the callback can run.
+An operation either returns an immediate refusal without ownership, or
+returns PENDING and delivers exactly one completion to its upper edge,
+including when the MAC returns synchronously. A driver completion is legal
+only for the outstanding operation, its binding/adapter and packet/request.
+Wrong-owner, duplicate and unowned completions quarantine the host. A pending
+completion received before the callback returns is retained until its return
+is known. A completion alongside a non-pending return is a double result.
+
+Close first stops new submissions and drains accepted work on that binding,
+then invokes the MAC's CloseAdapter. A failed close restores the open state.
+Reset belongs to the underlying adapter, so submissions through its other
+bindings see RESET_IN_PROGRESS until completion. Adapter/MAC deregistration
+cannot discard live bindings or work. Orderly stop closes bindings, invokes
+RemoveAdapter and UnloadMac and requires the driver to deregister each;
+fenced fault cleanup releases records without calling foreign code.
+
+## Native bridge
+
+`fullmac_native.c` installs the engine before the converted VxD's DriverEntry,
+then calls AddAdapter and opens the MAC for the native network binding.
+Startup offers the Windows 98 medium enumeration and retains the MAC's
+selected index. It obtains real medium, frame/total sizes and link-state
+responses, plus the Ethernet, Token Ring or FDDI address OIDs for the
+selected LAN medium. Ethernet receives its own native packet filter and
+lookahead; the control open on other media keeps a zero filter.
+The full-MAC startup OIDs were corrected to packet filter 0001010E and
+lookahead 0001010F, matching Microsoft's [packet-filter](https://learn.microsoft.com/en-us/windows-hardware/drivers/network/oid-gen-current-packet-filter)
+and [lookahead](https://learn.microsoft.com/en-us/windows-hardware/drivers/network/oid-gen-current-lookahead)
+contracts and the existing miniport implementation. An unsupported/failed mandatory operation leaves the adapter
+failed; registration itself never counts as functional network evidence.
+The existing installed-adapter functional packet/ARP bring-up remains the
+netif's acceptance step. The miniport structure's state/address/carrier
+fields report this bridge's results to the existing installed worker; its
+miniport callback table is not used as a substitute for the MAC callbacks.
+
+Transmit copies a channel frame into a Win9x packet and buffer. The MAC owns
+it until its synchronous result or CompleteSend, then the original ring token
+completes. Receive copies full lookahead immediately. A partial lookahead
+reserves a nested TransferData while the MAC receive context is valid,
+parks the indication continuation and dispatches the callback at the nested
+host depth. Its kernel-owned result is cached until the engine consumes it.
+Synchronous and pending transfers both retain only owned packet/buffer memory;
+the header is copied before the indication returns. Oversized lookahead never
+enlarges a frame: the bridge copies exactly PacketSize bytes of payload.
+
+The protocol binding engine publishes the running MAC as a real lower
+adapter. Every protocol open calls the MAC OpenAdapter separately and retains
+its distinct MAC binding handle; it does not share the netif's open. Open and
+Close complete asynchronously through ProtocolOpenAdapterComplete and
+ProtocolCloseAdapterComplete. Send copies a protocol's NT MDLs into owned
+Win9x buffers and retires the original protocol packet only after its MAC
+completion. Request and Reset retain their binding owner. Indications target
+the receiving MAC binding, copy packet bytes before queuing ProtocolReceive,
+and keep the copy for that callback's TransferData. Status callbacks likewise
+target one binding. NDIS 3 protocols without a PnP Unbind callback still close
+their lower MAC binding during adapter removal. Failed close restores the
+open. Pending opens which finish during removal are included in unbinding.
+
+The converted VxD imports distinct `CiukiVxdNdis*` mediation names for
+0028:0031–0041. They enter `ndis_fullmac_service`. An unreferenced private
+thunk remains a trap until needed. Other implemented VxD-specific wrappers
+cover ANSI configuration, 32-bit physical allocation limits, Win9x buffer
+allocation/free, buffer chaining/unchaining, QueryPacket/QueryBuffer,
+packet copying, GetFirstBufferFromPacket, QueryBufferOffset, timers, stall,
+interrupt registration/removal/synchronization, EqualString, error logging
+and MapIoSpace. NT packet and MDL operations retain their existing layouts.
+
+Original-media service inspection also established:
+
+* 000C/000D use a 12-byte timer: handle at 0, callback at 4, context at 8.
+  The callback takes `(0, context, 0, 0)` at DPC level. SetTimer leaves an
+  already active timer alone; CancelTimer cancels queued/armed work and
+  clears the object before reporting the cancellation byte.
+* 000F takes ten arguments. The ISR returns a Boolean in AL and takes one
+  interrupt-context argument; the deferred handler takes that same argument.
+  Registration uses the existing owned IRQ provider and CM grant. Removal
+  waits for an active callback; SynchronizeWithInterrupt dispatches its
+  Boolean-returning callback at the virtual DIRQL and restores the caller's
+  IRQL and trap frame after the nested return.
+* AdapterInformation has two-byte packing: DMA channel DWORD at 0, master
+  indicator at 4, activation callback at 6, AdapterType DWORD at 10, port
+  count at 22, and 12-byte port descriptors from 26. Bytes 5 and 14–21 are
+  retained opaque in this implementation; width/speed/port labels previously
+  inferred for this structure were incorrect.
+  All port grants are checked before output publication. Activation is an
+  actual nested three-argument call `(adapter, adapterContext, firstDWORD)`;
+  its status becomes the RegisterAdapter return value. A registering
+  adapter already owns that handle for interrupt and mapping operations.
+  Original object 4:B2C0 activates first, then calls A4FE when Master is set
+  and AdapterType is Isa (1). The latter claims the real assigned channel,
+  programs cascade 0xC0 and unmasks it. The host now uses the owned sysdma
+  provider for that grant, without creating a subordinate map buffer.
+  Metadata is copied before activation, so the caller's stack pointer does
+  not become a lasting resource description. Every cascade is masked and
+  released/quarantined even without a buffer. Cascade use permanently
+  prevents orderly ISA retirement: masking alone is no independent proof
+  that a bus-master card is idle. Such backing remains quarantined.
+* 0042 at object 4 offset 0510 compares NUL-terminated ANSI Buffer fields,
+  ignoring descriptor counts, with ASCII-only a..z case folding.
+* 0045 at object 4 offset BA80 is cdecl with three fixed DWORD arguments and
+  following error-value DWORDs. Logging validates the adapter and reads
+  bounded chunks of guest varargs.
+* 0046 at object 1 offset 3680 is the five-argument full-MAC MapIoSpace
+  `(Status, VirtualAddress, Adapter, Physical32, Bytes)`, with `ret 20`.
+  Its result comes from the existing owned MMIO mapping provider. The older
+  census label C_MapPhysToLinear did not describe this entry's actual ABI.
+* 0043 at 4:B490 takes `(Adapter, Context, ShutdownHandler)` and writes the
+  two shutdown fields; 0047 at 4:B4B0 removes them. The old census labels
+  NetAddressStringToBinary/C_HeapFree were incorrect for this original.
+  Callbacks are validated and retained per adapter. The actual terminal
+  power barriers call the private native scheduler before the network
+  fence; physical team members and IM instances each receive their own
+  callback once. A shared bounded wait quarantines a hung host. Standby and
+  ordinary adapter Disable do not invoke these callbacks, and successful
+  Shutdown neither unloads the driver nor claims DMA idle.
+* 0048/0049 at 4:AE10/AEB0 each pop 20 bytes and use five arguments, with a
+  single DWORD physical address. Allocations use real pinned owned pool
+  runs and enable the actual claimed PCI function only after pinning.
+  ISA allocations retain a 24-bit address bound. A failed enable rolls
+  back the new pin/allocation; a failed unpin retains its ledger record.
+  Full-MAC ownership is validated directly, without miniport attributes.
+* 0022 at 1:2F60 returns page-sized `{Physical32, Bytes}` pairs and a count,
+  through three arguments. It now translates only owned pinned pool ranges.
+  004A at 1:3620 uses a packed 19-byte DMA description (DWORDs 3/7/11/15),
+  five arguments and the default copied AdapterInformation channel when
+  ChannelSpecified is false. Subordinate DMA uses the existing real 8237
+  provider/map buffers, with explicit Win9x buffer conversion for 004B/004C;
+  004E masks/releases that channel. The existing IrDA slave path remains
+  distinct from full-MAC cascade arbitration.
+* 0012 at 4:9F8D copies counted ANSI filename bytes and pops 20. Its wrapper
+  converts that actual string ABI and calls the existing package-owned file
+  provider. No unrestricted filesystem or DOS System VM is synthesized.
+
+Service 0056 has no verified public name. At object 4 offset 9760 it is a
+cdecl seven-argument routine `(Status, WrapperConfigurationContext, Buffer,
+CONFIGMGType, Capacity, Written, Needed)`. Its internal enumerator at 9400
+copies fixed 16-byte prefixes of Win9x CONFIGMG allocated resource records;
+the outer function clears Written and Needed to zero, including after the
+internal call. It fails on an invalid configuration context. The original
+CONFIGMG.VXD service 0033:0022 copies that stored descriptor payload; modern
+NT cfgmgr32.h descriptors have different field offsets and cannot replace it.
+The private alias `CiukiVxdNdisService0056` preserves the known stack/count
+contract and serializes source-backed assigned MEM/DMA/IRQ descriptors.
+Short IO/DMA/IRQ records are zero-padded to the original consumer's 16-byte
+copy size; the specification does not define those padding bytes. Assigned
+request masks are zero and the IRQ allocated mask selects the actual line.
+All matching records are validated before any output is written; capacity
+limits copy whole 16-byte entries, while the outer counts stay zero as in
+the measured original. No matching resource is actual success. Ordinary I/O records now serialize the original 12-byte IO_DES, padded
+only for the consumer's 16-byte copy. The owner's original CONFIGMG.VXD
+object 9:0F68–107F initializes the flags word to zero, then supplies
+alias/decode 4/3 for ten address bits, or 0/0 for sixteen. PCI.VXD
+object 3:138E–142F uses flags zero and alias FF for positive decoding.
+Microsoft's [LogConfig reference](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/inf-logconfig-directive)
+corroborates alias multipliers 4/16/0/FF for 10/12/16/positive decode;
+the twelve-bit high-address mask 0F follows from that multiplier and
+the legacy alias/decode relationship (an inference from the two sources). The serializer
+checks every matching record before copying any output. Base/end must fit
+the actual WORD fields; memory-space IOConfig records remain an explicit
+unimplemented conversion, rather than borrowing incompatible NT flags.
+
+Read-only media hashes used for this ABI comparison:
+
+| Original | SHA-256 |
+| --- | --- |
+| CONFIGMG.VXD | `3bb1d446e1e3f437708ddb5359dab4e14a5fcdf1354bd828ada2e3ca045b9736` |
+| ISAPNP.VXD | `3318ace4f1d81479699b7ac123cbc8bea5ba1e3454eae8d4e037b0a8e2930f37` |
+| PCI.VXD | `a9268f51f5a486817f5484686398215b3600c8eb3608773195ea05ecfacb303d` |
+
+## Protocols on other media
+
+NdisOpenAdapter negotiates the caller's media array, as [Microsoft documents](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ndis/nf-ndis-ndisopenadapter).
+An Ethernet bootstrap no longer blocks Token Ring, FDDI or another MAC
+from reaching its protocols. The binding advertises the actual selected
+medium. Each receive retains the MAC's exact header length, including
+source routing or a zero-length header. Both nested MAC TransferData and
+the subsequent protocol TransferData copy from the payload after that
+header. Foreign frames use pool allocations bounded by the reported
+OID_GEN_MAXIMUM_TOTAL_SIZE and available host memory; they do not pass
+through the native Ethernet ring or inherit its 1514-byte bound. The
+existing native IP stack still consumes Ethernet; no Token Ring/FDDI
+Ethernet translation is claimed.
+
+Other-media protocols load while packet admission is waiting. A copied
+actual receive followed by a final outgoing protocol Send completion
+passes that same admission; registration, OIDs and a pending send do not.
+No peer leaves the host waiting without a durable failed attempt. Disable
+first stops new protocol submissions, unbinds and closes their real MAC
+opens, and drains accepted operations. Enable republishes the same actual
+medium. This administrative pause does not release resources; device
+removal still requires Close/Remove/Unload and the independent fence.
+
+
+## Evidence and remaining work
+
+`tests/host/ndis/fullmac_test.c` exercises the packed registration, adapter
+and binding lifetimes, all callback families, synchronous/pending/early
+completion, wrong-owner/duplicate faults, close draining, reset across two
+bindings, allocation rollback and growth beyond 64 opens. The core passed
+ASan+UBSan with the session-only leak-check override required by the sandbox;
+the tracked runner retains `detect_leaks=1`.
+
+`fullmac_native_test.c` uses the real core, binding engine and packet rings.
+It covers startup OIDs and mandatory-query failure, native TX/RX, nested
+synchronous/pending TransferData, oversized lookahead, timer/stall/interrupt
+object ABI, synchronized callback return, pending IRQ removal, real adapter
+activation success/failure and activation-before-cascade ordering, raw
+MEM/DMA/IRQ 0056 serialization, shutdown registration/callback-once, and two
+distinct protocol MAC opens with
+asynchronous open/close/send/request/reset, targeted receive/status and NDIS 3
+removal. `r34_fullmac_services.inc` verifies actual service dispatch for
+Win9x packet/buffer allocation, chains and copies, ANSI configuration/string
+ABI, real shared-memory/slave-DMA/physical-unit services, no-bus responses
+and invalid cyclic chains. The sysdma model covers cascade channels with
+no buffer, and the kernel-provider fixture proves a failed unpin preserves
+the pin identity and backing. The native integration fixture covers
+physical/member/IM shutdown once and bounded hang quarantine. Session host runs use the authorized
+`detect_leaks=0` override; tracked runners keep `detect_leaks=1`.
+
+Original VxD execution, hardware IRQ/DMA and functional packet evidence are
+separate from these host models. Remaining implementation includes the
+memory-space IOConfig conversion for 0056 and the required PC Card/System
+VM providers described below. VxD protocol entry ABIs and other unimplemented
+VMM/VPICD calls remain separately identified by actual imports.
+
+The corpus now also attempts every import-served NIC through the production
+NT-image loader, including the flag scanner and code seal. The result is
+**0 of 39 prepared**, after deduplicating repeated LE relocation operands.
+All 39 fail because executable LE objects also contain data not described
+by the current scanner's metadata rules (36 invalid instruction groups,
+3 instructions outside its decode policy). For example ELNKII fails at
+RVA 2E18 on an all-ones data DWORD immediately after a function return;
+CM2NDIS3 fails at 48B0 in a data table. These are implementation gaps in
+code/data discovery, not unsupported processors or faulty original drivers.
+The scanner remains enabled. No blanket data skip or per-image exception
+was introduced to manufacture successful preparation.
+
+Repeated LE source fixups now become one PE HIGHLOW entry per absolute
+operand, as Microsoft's [PE base-relocation specification](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format#the-reloc-section-image-only)
+requires each application to add the image delta. Distinct overlapping
+operands fail conversion. An authored duplicate-source fixture loads at
+a different image base and verifies the pointer was relocated exactly once.
+This removes the relocation-table failures of MHZC92 and XPSNDIS but does
+not resolve their code/data scanning failures.
+
+The current import census has 275 LE files, 267 parsed, 41 NIC VxDs (all 41 full
+MAC), and 39 with every required import served. No required 0028 NDIS service
+remains unbound. The two remaining NIC import sets are:
+
+* OTCETH: 0001:0003, 0001:0044, 0003:000D, 097C:0000, 097C:0001.
+* SPENDIS: 097C:0001.
+
+The private VM provider needed for those actual imports is
+`system_vm(context, hostGeneration) -> ownedVMHandle`,
+`irq_to_vector(context, vmHandle, irq, &vector)`, and
+`pm_vector(context, vmHandle, vector, &selector, &offset)`, backed by actual
+System VM/PIC/protected-mode state and its lifetime. Get_Sys_VM_Handle
+returns EBX; Get_PM_Int_Vector returns CX:EDX. Their register convention
+cannot be replaced by an NT stdcall scalar alias. PCCARD 097C:0000/0001
+also require the actual PC Card provider and their verified original
+register ABI. A token or null vector is not an implemented provider.
+These are NIC-required gaps; other non-NIC VxD protocol-host imports are
+listed separately by the corpus inspection and are not prerequisites for
+the 39 NIC import bindings above. Memory-space I/O conversion, code/data
+discovery and the missing providers remain actual implementation gaps even
+when an import set is served.

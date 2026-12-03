@@ -14,6 +14,18 @@
 #include <stdlib.h>
 #include <string.h>
 #include "src/kernel/ndis/native.h"
+int ndis_isa_restore(const struct ndis_isa_identity *id) { (void)id;abort(); }
+int ndis_isa_restore_resources(const struct ndis_isa_identity *id,const char *owner,struct ndis_cm_assignment *a)
+{ (void)id;(void)owner;(void)a;abort(); }
+int ndis_isa_restore_reserve(const struct ndis_isa_identity *id,const char *owner,const struct ndis_isa_claims *c,
+                           struct ndis_cm_assignment *a,struct ndis_isa_restore_guard **g)
+{ (void)id;(void)owner;(void)c;(void)a;(void)g;abort(); }
+void ndis_isa_restore_quarantine(struct ndis_isa_restore_guard *g) { (void)g;abort(); }
+int ndis_isa_restore_release(struct ndis_isa_restore_guard **g,registry_idle_proof_fn proof)
+{ (void)g;(void)proof;abort(); }
+int ndis_isa_release(struct ndis_isa_claims *c,registry_idle_proof_fn proof) { (void)c;(void)proof;abort(); }
+void ndis_isa_stopped(const struct ndis_isa_identity *id) { (void)id;abort(); }
+void ndis_user_reaped(struct task *t) { (void)t;abort(); }
 #include <ciuki/kernel.h>
 #include <ciuki/clock.h>
 #define CIUKI_CPU_H

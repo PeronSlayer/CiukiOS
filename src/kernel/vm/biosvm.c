@@ -1097,7 +1097,8 @@ int biosvm_apm_probe(struct biosvm_regs *out)
  * and restore its bytes before releasing the broker. */
 int biosvm_pnp_call(const struct pnpbios_entry *entry,unsigned function,uint8_t *node,uint8_t *buffer,unsigned bytes,bool current)
 {
-    if(!entry || !buffer || function>2 || (!node && function) || (!function && bytes<4)) return -EINVAL;
+    if(!entry || !buffer || function>4 || (!node && (function==1 || function==2)) ||
+       (!function && bytes<4) || (function>=3 && bytes<2)) return -EINVAL;
     uint32_t address=(uint32_t)entry->segment*16u+entry->offset;
     if(address<0xc0000 || address>=0x100000 || !g_current || !(read_eflags()&V86_IF)) return -V86_EPERM;
     if(bytes>BIOSVM_VIDEO_STATE_SIZE) return -ENOMEM;
@@ -1118,9 +1119,17 @@ int biosvm_pnp_call(const struct pnpbios_entry *entry,unsigned function,uint8_t 
     } else if(function==1) {
         uint16_t init[]={1,0x600,BIOSVM_SCRATCH>>4,0,BIOSVM_VIDEO_STATE>>4,current?1u:2u,entry->data_segment};
         memcpy(args,init,sizeof(init));words=7;
-    } else {
+    } else if(function==2) {
         uint16_t init[]={2,*node,0,BIOSVM_VIDEO_STATE>>4,current?1u:2u,entry->data_segment};
         memcpy(args,init,sizeof(init));words=6;
+    } else if(function==3) {
+        uint16_t init[]={3,0x600,BIOSVM_SCRATCH>>4,entry->data_segment};
+        memcpy(args,init,sizeof(init));words=4;
+        value[0]=0xffff; /* AX may report event 4's reason while the message is valid. */
+    } else {
+        uint16_t message=(uint16_t)buffer[0]|((uint16_t)buffer[1]<<8);
+        uint16_t init[]={4,message,entry->data_segment};
+        memcpy(args,init,sizeof(init));words=3;
     }
     unsigned at=0;
     for(unsigned i=words;i--;) { pnp_stub[at++]=0x68;memcpy(pnp_stub+at,&args[i],2);at+=2; }
@@ -1130,6 +1139,7 @@ int biosvm_pnp_call(const struct pnpbios_entry *entry,unsigned function,uint8_t 
     e=submit(&regs,2000,4);
     if(!e) {
         e=(int)(regs.eax&65535u);
+        if(function==3) memcpy(buffer,value,2);
         if(!e) {
             if(!function) memcpy(buffer,value,4);
             else if(function==1) { *node=(uint8_t)value[0];memcpy(buffer,P2V(BIOSVM_VIDEO_STATE),bytes); }

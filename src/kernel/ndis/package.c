@@ -542,8 +542,12 @@ int ndp_manifest_valid(const struct ndp_manifest *m)
         memcmp(m->class_guid,NDP_NETCLIENT_CLASS_GUID,sizeof(NDP_NETCLIENT_CLASS_GUID))) &&
        (memcmp(m->class_name,NDP_NETSERVICE_CLASS,sizeof(NDP_NETSERVICE_CLASS)) ||
         memcmp(m->class_guid,NDP_NETSERVICE_CLASS_GUID,sizeof(NDP_NETSERVICE_CLASS_GUID))):
-       m->tail.kind!=NDP_KIND_BUS?memcmp(m->class_name,NDP_NET_CLASS,sizeof(NDP_NET_CLASS)) ||
-                                  memcmp(m->class_guid,NDP_NET_CLASS_GUID,sizeof(NDP_NET_CLASS_GUID)):
+       m->tail.kind!=NDP_KIND_BUS?
+       (memcmp(m->class_name,NDP_NET_CLASS,sizeof(NDP_NET_CLASS)) ||
+        memcmp(m->class_guid,NDP_NET_CLASS_GUID,sizeof(NDP_NET_CLASS_GUID))) &&
+       ((m->tail.kind!=NDP_KIND_MINIPORT && m->tail.kind!=NDP_KIND_CHILD) ||
+        memcmp(m->class_name,NDP_IRDA_CLASS,sizeof(NDP_IRDA_CLASS)) ||
+        memcmp(m->class_guid,NDP_IRDA_CLASS_GUID,sizeof(NDP_IRDA_CLASS_GUID))):
        !m->class_name[0] && m->origin.version!=9) return 0;
     if(!ndp_component(m->package) || !ndp_component(m->service) || !ndp_component(m->inf) ||
        !ndp_device_valid(&m->device)) return 0;                     /* round 33: or a non-PCI device */

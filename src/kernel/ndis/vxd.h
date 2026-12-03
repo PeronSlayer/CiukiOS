@@ -52,6 +52,9 @@ struct vxd_service {
 };
 /* The NDIS service, NULL for another device or an out-of-table number. */
 const struct vxd_service *vxd_ndis_service(uint16_t number);
+/* The actual host import for a service: a shared NT export or a private
+ * full-MAC mediation name. NULL when it needs another VxD implementation. */
+const char *vxd_ndis_host_export(uint16_t number);
 /* The device's name from Ralf Brown's VxD tables, NULL when unknown. */
 const char *vxd_device_name(uint16_t device);
 
@@ -84,7 +87,9 @@ struct vxd_allocator {
  * (census filled); 0 and *why otherwise. */
 int vxd_check(const void *file, uint32_t bytes, vxd_served served, void *ctx, const struct vxd_allocator *,
               struct vxd_census *, const char **why);
-/* The PE32 image of a VxD whose referenced links are all served. *pe is the
+/* The PE32 image of a dynamic VxD whose referenced links are all served. Static
+ * VxDs require the separate original boot/System VM provider, and refuse with
+ * vxd-static-boot-provider-required. *pe is the
  * allocator's buffer of *pe_bytes bytes (release it with vxd_release). 0 and
  * *why (vxd-links-not-provided when census->missing) otherwise. */
 int vxd_convert(const void *file, uint32_t bytes, vxd_served served, void *ctx, const struct vxd_allocator *,

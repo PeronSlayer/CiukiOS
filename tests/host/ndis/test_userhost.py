@@ -88,6 +88,13 @@ class UserHostTests(unittest.TestCase):
         sources = list(sources)
         for extra in ('src/kernel/ndis/flags.c', 'src/kernel/ndis/scan.c', 'src/kernel/ndis/isa_cm.c'):
             if extra not in sources: sources.append(extra)
+        if 'src/kernel/ndis/ndis_services.c' in sources and 'src/kernel/ndis/fullmac.c' not in sources:
+            sources.append('src/kernel/ndis/fullmac.c')
+        if 'src/kernel/ndis/native_ndis.c' in sources and 'src/kernel/ndis/fullmac_native.c' not in sources:
+            sources.append('src/kernel/ndis/fullmac_native.c')
+        if 'src/kernel/ndis/fullmac_native.c' in sources:
+            for extra in ('src/kernel/ndis/vxd.c', 'src/kernel/ndis/le.c', 'src/kernel/ndis/activation.c'):
+                if extra not in sources: sources.append(extra)
         subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
                         '-DCIUKI_NDIS_HOST_MODEL', '-fsanitize='+sanitizer,
                         '-fno-sanitize-recover=all', '-ffunction-sections', '-fdata-sections',
@@ -170,7 +177,7 @@ class UserHostTests(unittest.TestCase):
                     ["src/kernel/ndis/channel.c", "src/kernel/ndis/packet_ring.c",
                      "src/kernel/ndis/userhost.c", "src/kernel/ndis/ntimage.c",
                      "src/kernel/ndis/nt_services.c", "src/kernel/ndis/exports.c",
-                     "src/kernel/ndis/native_ndis.c", "src/kernel/ndis/miniport.c",
+                     "src/kernel/ndis/native_ndis.c", "src/kernel/ndis/miniport.c", "src/kernel/ndis/irda.c", "src/kernel/ndis/activation.c",
                      "src/kernel/ndis/ndis_services.c", "src/kernel/ndis/sysdma.c", "src/kernel/ndis/binding.c", "src/kernel/ndis/upper.c", "src/kernel/ndis/pnp_resources.c", "src/kernel/ndis/bus.c",
                      "src/kernel/ndis/netif.c",
                      "src/kernel/ndis/config_store.c", "src/kernel/lib/sha256.c",
@@ -212,7 +219,7 @@ class UserHostTests(unittest.TestCase):
                      "src/kernel/ndis/channel.c", "src/kernel/ndis/packet_ring.c",
                      "src/kernel/ndis/userhost.c", "src/kernel/ndis/ntimage.c",
                      "src/kernel/ndis/nt_services.c", "src/kernel/ndis/exports.c",
-                     "src/kernel/ndis/native_ndis.c", "src/kernel/ndis/miniport.c",
+                     "src/kernel/ndis/native_ndis.c", "src/kernel/ndis/miniport.c", "src/kernel/ndis/irda.c", "src/kernel/ndis/activation.c",
                      "src/kernel/ndis/ndis_services.c", "src/kernel/ndis/sysdma.c", "src/kernel/ndis/binding.c", "src/kernel/ndis/upper.c", "src/kernel/ndis/pnp_resources.c", "src/kernel/ndis/bus.c",
                      "src/kernel/ndis/netif.c",
                      "src/kernel/ndis/config_store.c", "src/kernel/lib/sha256.c"], sanitizer)

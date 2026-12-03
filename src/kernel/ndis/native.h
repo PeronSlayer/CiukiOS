@@ -9,6 +9,7 @@
 #include "upper.h"
 #include "sysdma.h"
 #include "isa_kernel.h"
+#include "fullmac_native.h"
 struct ndis_native;
 /* fx-ndis round 24: an export driver loaded into the host before the driver
  * that imports it (ntimage.h module set, Windows' MiResolveImageReferences):
@@ -70,10 +71,10 @@ uint32_t ndis_net_resident_pages(void);
 /* The runtime area's fixed part (native.c ndis_native_prepare): the
  * dispatcher (256 bytes) and the NT then NDIS veneers to NDIS_VENEER_END,
  * the read-only KeTickCount page, then the dispatch stacks, the shared
- * channel and the pool. fx-ndis round 21 (lead decision 4): one more veneer
- * page (three, from two) for the NT exports this round adds and the NDIS
- * intermediate/protocol entry points. */
-#define NDIS_VENEER_END 12288u
+ * channel and the pool. Size the veneer pages from the actual service
+ * tables. The same per-host reservation pays for them; adding a service
+ * never enlarges that reservation or leaves an executable page writable. */
+#define NDIS_VENEER_END ((256u+(NDIS_NT_EXPORTS+NDIS_SERVICE_COUNT)*32u+4095u)&~4095u)
 #define NDIS_TICK_PAGE NDIS_VENEER_END
 #define NDIS_RUNTIME_FIXED (NDIS_TICK_PAGE+4096u)
 /* fx-ndis round 25 (lead decision 3): one dispatch stack per callback depth
@@ -104,15 +105,19 @@ const struct ndis_hardware *ndis_hardware_resources(const struct ntimage *,const
 bool ndis_qualified_package(const uint8_t hash[32],const struct pci_func *,const uint8_t seal[32]);
 bool ndis_package_busy(const struct pci_func *);
 struct ndis_native {
+    struct ndis_fullmac_native *fullmac;
     struct ndis_user_host host;
     struct ndis_user_memory memory;
     struct ndis_channel channel;
     struct task *task;
     struct pci_func pci;
     bool nonpci;
+    bool isa_bus_master_used;       /* cascade grant used: masking alone cannot prove device idle */
+    bool system_shutdown_issued,system_shutdown_complete;
     struct ndis_isa_identity isa_id;
     struct ndis_cm_assignment isa;
     struct ndis_isa_claims isa_claims;
+    struct ndis_isa_restore_guard *isa_restore_guard;
     struct ndis_hardware isa_hardware;
     const struct ndis_hardware *hardware;
     const char *owner;
@@ -139,7 +144,7 @@ struct ndis_native {
      * latched walks every routine and passes again while one recognised
      * (isr_pass). Recognising routines that asked for a DPC (dpc_owed, bit
      * per entry) run their DPCs in order before the line is rearmed. */
-    struct ndis_native_isr { uint32_t isr,dpc,context,object;bool live,service,shared,latched;uint8_t line,dirql; } isrs[NDIS_NATIVE_ISRS];
+    struct ndis_native_isr { uint32_t isr,dpc,context,object;bool live,service,shared,latched,fullmac;uint8_t line,dirql; } isrs[NDIS_NATIVE_ISRS];
     uint8_t isr_at,dpc_owed;bool isr_any,isr_pass;
     /* fx-ndis round 32 (teams): the other adapters of the group (installed
      * before ndis_native_bind, claims and grants already in the host's
@@ -147,6 +152,8 @@ struct ndis_native {
     struct ndis_native_member member[NDIS_TEAM_MEMBERS-1];
     unsigned member_count;
     bool bringup_passed;
+    struct ndis_activation *packet_admission; /* installed worker; raw full-MAC protocol traffic */
+    struct ndis_irda irda; /* own LAP identity/connectionless receive queue */
     void *worker_context;
     void (*wake_worker)(void *);
     void (*complete_tx)(void *,uint32_t,int);
@@ -270,6 +277,7 @@ int ndis_native_irq_unbind(struct ndis_native *);
 int ndis_native_irq_connect(struct ndis_native *,const struct ndis_native_isr *);
 int ndis_native_irq_disconnect(struct ndis_native *,bool service,uint32_t key);
 int ndis_native_miniport_init(struct ndis_native *);
+int ndis_native_stop(struct ndis_native *,const char *reason);
 int ndis_native_take_result(struct ndis_native *,uint32_t generation,uint32_t token,uint32_t *result);
 /* fx-ndis round 23: the written-value store (native_ndis.c) for the NT
  * registry services, and the IoConnectInterrupt binding (native.c). */
@@ -282,11 +290,17 @@ int ndis_native_config_key(void *,const char *key,unsigned op);
  * registrations are called with (PO_CB_SYSTEM_STATE_LOCK, entering_s0) before
  * CiukiOS leaves S0 (standby, shutdown, restart) and after it re-enters S0. */
 void ndis_power_state_change(bool entering_s0);
+/* Bounded/idempotent terminal power-off/restart notification. Standby uses
+ * only PowerState; it must never invoke adapter Shutdown handlers. */
+void ndis_native_system_shutdown(void);
 unsigned ndis_native_pci_read(struct ndis_native *,unsigned offset,void *,unsigned bytes);
 unsigned ndis_native_pci_write(struct ndis_native *,unsigned offset,const void *,unsigned bytes);
 /* Function-local command/status operations with verified write readback. */
 bool ndis_native_pci_intx_mask(struct ndis_native *,bool masked);
 bool ndis_native_pci_decode(struct ndis_native *,bool master);
+/* Converted full-MAC common memory is pinned before enabling its owned
+ * PCI function. It has no miniport map-register/attribute surrogate. */
+bool ndis_native_fullmac_decode(struct ndis_native *);
 int ndis_native_pci_intx_cause(struct ndis_native *);
 bool ndis_native_no_idle_proof(struct ndis_native *);
 bool ndis_native_e100_mask(struct ndis_native *,bool masked);

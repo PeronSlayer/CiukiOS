@@ -99,6 +99,11 @@ int dp_machine_language(const char *path,uint32_t *language);
  * class_name ("NetTrans", "Net", "NetService", "NetClient") offers, as the
  * Network control panel's selection lists them (NT decoration, first ID). */
 struct dp_model { char id[96], name[128]; };
+/* Add New Hardware's manufacturer/model rows. Caller frees the complete
+ * returned list; the manufacturer's undecorated section disambiguates IDs
+ * reused by different manufacturers. Windows 4 INFs use their 9x rows. */
+struct dp_root_model { char id[96],name[128],manufacturer[96],manufacturer_name[128]; };
+int dp_root_models(const char *inf,unsigned minor,dp_fetch,void *,struct dp_root_model **,char reason[160]);
 int dp_component_models(const char *inf,const char *class_name,unsigned minor,dp_fetch,void *,
                         struct dp_model *out,unsigned cap,char reason[160]);
 /* Trusted installer participant: read only an immutable, completely staged
@@ -300,6 +305,9 @@ int dp_preview_child_media(struct dp_plan *,const char *root,const char *inf,con
  * the folder); and the models of class class_name one INF of the folder offers. */
 int dp_preview_component(struct dp_plan *,const char *root,const char *inf,const char *component,char reason[160]);
 int dp_folder_component_models(const char *root,const char *inf,const char *class_name,struct dp_model *out,unsigned cap,char reason[160]);
+int dp_folder_root_models(const char *root,const char *inf,struct dp_root_model **,char reason[160]);
+int dp_preview_root_media(struct dp_plan *,const char *root,const char *inf,unsigned instance,const struct dp_root_model *,
+                          const char *disk,unsigned flags,char reason[160]);
 /* fx-ndis round 32: an installed component package (protocol, client,
  * service) re-staged from its store folder store/<package> for a
  * reconfiguration: its INF reparsed with the installed record's language,

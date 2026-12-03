@@ -77,6 +77,7 @@ static UINT32 button(void *ctx)
 static void notify(ACPI_HANDLE h, UINT32 value, void *ctx)
 {
     (void)ctx;
+    if(fw_isa_notify(h,value)) return;
     if (value == 0x80) {
         for (unsigned i = 0; i < sleep_button_count; i++) if (sleep_buttons[i] == h) sleep_request();
         for (unsigned i = 0; i < button_count; i++) if (power_buttons[i] == h) fw_power_request();

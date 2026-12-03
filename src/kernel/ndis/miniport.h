@@ -5,6 +5,7 @@
 #include "nt_runtime.h"
 #include "channel.h"
 #include "binding.h"
+#include "irda.h"
 #define NDIS_SUCCESS 0u
 #define NDIS_PENDING 0x103u
 #define NDIS_FAILURE 0xc0000001u
@@ -98,6 +99,7 @@ struct ndis_miniport {
     uint32_t generation,wrapper,adapter,config,context,scratch,control_buffer;
     uint32_t lifecycle,hang_token,hang_seconds,attributes,interrupt_object;
     uint32_t shutdown,shutdown_context,unload;
+    bool shutdown_issued,shutdown_complete; /* terminal callback once per physical/IM adapter */
     /* fx-ndis round 25: the DRIVER_OBJECT DriverEntry received (the unload
      * handler's argument) and whether the stop came from MiniportHalt (an
      * unload follows) rather than the shutdown handler (Windows powers off
@@ -135,6 +137,12 @@ struct ndis_miniport {
     unsigned startup_oid;
     uint32_t supported[NDIS_CONTROL_BYTES/4];unsigned supported_count;
     uint32_t mtu,total,lookahead,filter,multicast_limit,link_speed,mac_options,max_sends;
+    uint32_t medium,interface_type;
+    uint32_t irda_turnaround,irda_bofs,irda_speeds[32];unsigned irda_speed_count;
+    bool irda_busy;
+    uint32_t irda_tx_bofs,irda_tx_turnaround,irda_speed_target;
+    bool irda_speed_pending;int irda_speed_error;
+    uint8_t receive_frame[NDIS_RING_FRAME]; /* copied RX, off the bounded kernel stack */
     uint8_t address[6],permanent[6];
     bool attributes_set,serialized,tx_blocked,carrier,status_pending,status_carrier;
     bool admin_disabled,admin_transition;
@@ -196,6 +204,10 @@ struct ndis_miniport {
 };
 int ndis_mp_init(struct ndis_miniport *,struct ndis_nt_runtime *,struct ndis_channel *,const struct ndis_mp_ops *);
 int ndis_mp_start(struct ndis_miniport *,uint32_t driver_object,uint32_t registry_path);
+/* Select the installed adapter's medium before DriverEntry/Initialize. */
+int ndis_mp_medium(struct ndis_miniport *,uint32_t medium);
+/* Serialized IrLAP baud change. 1 submitted, 0 busy, -1 unsupported. */
+int ndis_mp_irda_speed(struct ndis_miniport *,uint32_t speed);
 /* fx-ndis round 33 (decision 4a): DriverEntry(DriverObject, RegistryPath)
  * of another miniport driver image loaded into the host (a module), at
  * entry, on a fresh record that only holds that driver's registration

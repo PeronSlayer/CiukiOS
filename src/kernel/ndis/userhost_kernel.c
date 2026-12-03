@@ -31,7 +31,9 @@ int ndis_user_attach(struct task *t,struct ndis_user_host *h)
     if(!ndis_user_host_available() || !t || !h || !t->user || t->as.memory ||
        proc_thread_for(t) || t->state!=T_BLOCKED || t->ndis_user_host ||
        !ndis_host_live(h) || !user_resident(t,h->dispatcher,1,false) || !h->stack_bytes) return 0;
-    if(!h->native || &h->native->host!=h || h->native->hardware!=ndis_hardware_resources(h->image,&h->native->pci)) return 0;
+    if(!h->native || &h->native->host!=h ||
+       (h->native->nonpci?h->native->hardware!=&h->native->isa_hardware:
+        h->native->hardware!=ndis_hardware_resources(h->image,&h->native->pci))) return 0;
     uint32_t dispatcher_pte=0;
     if(!as_lookup(&t->as,h->dispatcher,&dispatcher_pte) || (dispatcher_pte&PTE_W)) return 0;
     for(unsigned i=0;i<NDIS_HOST_DEPTH;i++) {
@@ -105,6 +107,7 @@ void ndis_user_timer(void)
     uint64_t now=now_us();
     for(unsigned i=0;i<NDIS_HOST_MAX;i++) if(hosts[i]) {
         struct task *t=hosts[i]; struct ndis_user_host *h=t->ndis_user_host;
+        if(h->orderly) continue; /* the worker owns the stopped address space until release */
         if(h->native) ndis_native_tick(h->native);
         ndis_host_watchdog(h,now);
         if(!ndis_host_live(h) && !h->syscall_active && t!=g_current && task_alive(t))
@@ -125,10 +128,11 @@ void ndis_user_return(struct trap_frame *tf)
             ndis_host_stop(h,"flag-site-changed",tf->vector,tf->eip,now_us());
         if(!ndis_host_live(h)) { arch_io_install(0,0); task_exit(-1); }
         if(h->nt) (void)ndis_nt_wait_resume(h->nt,tf);
+        if(h->native) (void)ndis_native_fullmac_resume(h->native,tf);
         if(h->native) (void)ndis_mp_resume(&h->native->miniport,tf);
         if(ndis_host_deliver(h,tf,now_us())) break;
         if(h->depth && (!h->nt || !h->nt->wait[h->depth-1].active) &&
-           (!h->native || !h->native->miniport.call[h->depth-1].active)) break;
+           (!h->native || (!h->native->miniport.call[h->depth-1].active && !ndis_native_fullmac_inline(h->native)))) break;
         /* Completion abandons the callback stack. No unbudgeted user spin
          * while idle: notification wakes this same parked continuation. */
         g_current->state=T_BLOCKED;
@@ -196,6 +200,7 @@ static void user_call(struct ndis_user_host *h,struct trap_frame *tf)
     case NDIS_USER_NDIS:
         tf->eax=h->native?ndis_service(&h->native->ndis,tf->ebx,tf->ecx):NDIS_FAILURE;
         if(h->nt) (void)ndis_nt_wait_park(h->nt,tf);
+        if(h->native) (void)ndis_native_fullmac_park(h->native,tf);
         if(h->native) (void)ndis_mp_park(&h->native->miniport,tf);
         break;
     default: ndis_host_stop(h,"unsupported-host-syscall",0,tf->eip,now); break;

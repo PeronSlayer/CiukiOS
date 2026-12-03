@@ -114,7 +114,7 @@ msgstr "%s non è un file di impostazioni dell'Accesso facilitato guidato oppure
 msgid "OK"
 msgstr "OK"
 
-#: apps/control/access.inc apps/control/accounts.inc apps/control/app.c apps/control/certificates.inc apps/control/codecs_ui.inc apps/control/driver_pack_ui.c apps/control/fonts.c apps/control/hardware.inc apps/control/internet.inc apps/control/isa_resources.inc apps/control/midicustom.inc apps/control/midisf.inc apps/control/regional.inc apps/control/setup_ui.inc apps/control/users.inc
+#: apps/control/access.inc apps/control/accounts.inc apps/control/app.c apps/control/certificates.inc apps/control/codecs_ui.inc apps/control/driver_pack_ui.c apps/control/fonts.c apps/control/hardware.inc apps/control/internet.inc apps/control/midicustom.inc apps/control/midisf.inc apps/control/regional.inc apps/control/setup_ui.inc apps/control/users.inc
 msgid "Cancel"
 msgstr "Annulla"
 
@@ -2195,6 +2195,10 @@ msgstr "Impossibile salvare l'impostazione di avvio."
 msgid "Saved. Changes take effect at the next desktop start."
 msgstr "Salvato. Le modifiche avranno effetto al prossimo avvio del desktop."
 
+#: apps/control/app.c apps/control/driver_pack_ui.c
+msgid "The computer could not be restarted now. Restart it from the Start menu."
+msgstr "Impossibile riavviare il computer ora. Riavviarlo dal menu Start."
+
 #: apps/control/app.c
 msgid "BOOT.CFG could not be saved."
 msgstr "Impossibile salvare BOOT.CFG."
@@ -2707,6 +2711,10 @@ msgstr "Le risorse assegnate sono di sola lettura."
 #: apps/control/app.c
 msgid "No resource assignment recorded."
 msgstr "Nessuna assegnazione di risorse registrata."
+
+#: apps/control/app.c
+msgid "Device Manager needs a restart to finish changing this driver (Code 14)."
+msgstr "È necessario riavviare il computer per completare la modifica del driver in Gestione periferiche (codice 14)."
 
 #: apps/control/app.c apps/control/isa_resources.inc
 msgid "Resources"
@@ -5359,8 +5367,8 @@ msgstr "%.60s non è un driver VxD (LE) di Windows 98 leggibile da CiukiOS (%.40
 
 #: apps/control/driver_pack.c
 #, c-format
-msgid "%.40s is an NDIS 3 full MAC driver (VxD); CiukiOS runs NDIS miniports and lacks NdisRegisterMac and %u more of its services."
-msgstr "%.40s è un driver NDIS 3 full MAC (VxD); CiukiOS esegue i miniport NDIS e non fornisce NdisRegisterMac e altri %u servizi richiesti."
+msgid "%.40s is an NDIS 3 full MAC driver (VxD) and requires %u unimplemented VxD services, first %.40s."
+msgstr "%.40s è un driver NDIS 3 full MAC (VxD) e richiede %u servizi VxD non implementati, il primo è %.40s."
 
 #: apps/control/driver_pack.c
 #, c-format
@@ -5750,6 +5758,14 @@ msgid "Driver: %s\nProvider: %s\nVersion: %s\nMatching ID: %s\nService: %s\nStat
 msgstr "Driver: %s\nFornitore: %s\nVersione: %s\nID corrispondente: %s\nServizio: %s\nStato: %s\nFile:\n"
 
 #: apps/control/driver_pack_ui.c
+msgid "\nAfter installation, check the adapter's Resources settings against its jumpers or setup utility."
+msgstr "\nDopo l’installazione, verificare che le impostazioni Risorse della scheda corrispondano ai ponticelli o al programma di configurazione."
+
+#: apps/control/driver_pack_ui.c
+msgid "\nDevice Manager shows the adapter's state after installation."
+msgstr "\nDopo l’installazione, lo stato della scheda è indicato in Gestione periferiche."
+
+#: apps/control/driver_pack_ui.c
 msgid "\nNative driver remains the default."
 msgstr "\nIl driver nativo rimane quello predefinito."
 
@@ -5843,6 +5859,34 @@ msgstr "Selezione componente di rete"
 #: apps/control/driver_pack_ui.c
 msgid "Not enough memory to list the network components."
 msgstr "Memoria insufficiente per elencare i componenti di rete."
+
+#: apps/control/driver_pack_ui.c
+msgid "Select Network Adapter"
+msgstr "Seleziona scheda di rete"
+
+#: apps/control/driver_pack_ui.c
+msgid "Select the manufacturer and model of your legacy adapter:"
+msgstr "Selezionare il produttore e il modello della scheda non Plug and Play:"
+
+#: apps/control/driver_pack_ui.c
+msgid "Manufacturer / Network adapter"
+msgstr "Produttore / Scheda di rete"
+
+#: apps/control/driver_pack_ui.c apps/control/hardware.inc apps/control/midicustom.inc
+msgid "Next >"
+msgstr "Avanti >"
+
+#: apps/control/driver_pack_ui.c
+msgid "No network adapter models were found in this location. Choose Have Disk to select another folder."
+msgstr "Nessun modello di scheda di rete trovato in questo percorso. Scegliere Disco driver per selezionare un’altra cartella."
+
+#: apps/control/driver_pack_ui.c
+msgid "Install From Disk"
+msgstr "Installazione da disco"
+
+#: apps/control/driver_pack_ui.c
+msgid "Folder or mounted CD containing the adapter's INF:"
+msgstr "Cartella o CD montato contenente il file INF della scheda:"
 
 #: apps/control/driver_pack_ui.c
 msgid "Client"
@@ -5975,10 +6019,6 @@ msgid "Bindings"
 msgstr "Associazioni"
 
 #: apps/control/driver_pack_ui.c
-msgid "Install From Disk"
-msgstr "Installazione da disco"
-
-#: apps/control/driver_pack_ui.c
 msgid "Copy manufacturer's files from:"
 msgstr "Copia file del produttore da:"
 
@@ -5998,10 +6038,6 @@ msgstr "Memoria insufficiente per elencare le schede di rete."
 #, c-format
 msgid "Component: %s\n\nCannot install: %s"
 msgstr "Componente: %s\n\nImpossibile installare: %s"
-
-#: apps/control/driver_pack_ui.c
-msgid "The computer could not be restarted now. Restart it from the Start menu."
-msgstr "Impossibile riavviare il computer ora. Riavviarlo dal menu Start."
 
 #: apps/control/driver_pack_ui.c
 msgid "No installed driver package is available."
@@ -6038,6 +6074,10 @@ msgstr "Rimuovere il driver di questa periferica bus? Le periferiche da essa ril
 #: apps/control/driver_pack_ui.c
 msgid "Remove this device's driver? The device is stopped first; the bus driver keeps running and the device stays listed without a driver."
 msgstr "Rimuovere il driver di questa periferica? La periferica verrà prima arrestata; il driver di bus resta in esecuzione e la periferica resta elencata senza driver."
+
+#: apps/control/driver_pack_ui.c
+msgid "Remove this adapter's driver? The device is stopped and its installed package is removed."
+msgstr "Rimuovere il driver della scheda? La periferica verrà arrestata e il pacchetto installato verrà rimosso."
 
 #: apps/control/driver_pack_ui.c
 msgid "Remove this adapter's imported package? The native driver remains the default."
@@ -6569,10 +6609,6 @@ msgstr "Aggiorna"
 msgid "Other..."
 msgstr "Altro..."
 
-#: apps/control/hardware.inc apps/control/midicustom.inc
-msgid "Next >"
-msgstr "Avanti >"
-
 #: apps/control/hardware.inc
 msgid "This wizard helps you install a driver for hardware that is not working yet."
 msgstr "Questa procedura guidata consente di installare un driver per l'hardware che non funziona ancora."
@@ -6643,6 +6679,10 @@ msgid "No driver is available for this type of hardware. Install a driver packag
 msgstr "Nessun driver disponibile per questo tipo di hardware. Installare prima un pacchetto di driver (Gestione periferiche, Installa driver dal pacchetto)."
 
 #: apps/control/hardware.inc
+msgid "Have Disk..."
+msgstr "Disco driver..."
+
+#: apps/control/hardware.inc
 msgid "The system is ready to record the driver for your hardware."
 msgstr "Il sistema è pronto a registrare il driver per l'hardware."
 
@@ -6662,6 +6702,10 @@ msgstr "Riavviare il computer per rendere effettiva la modifica."
 #: apps/control/hardware.inc apps/control/midicustom.inc
 msgid "< Back"
 msgstr "< Indietro"
+
+#: apps/control/hardware.inc
+msgid "The legacy adapter is installed. Device Manager shows its state and resources."
+msgstr "La scheda non Plug and Play è installata. Lo stato e le risorse sono indicati in Gestione periferiche."
 
 #: apps/control/hardware.inc
 msgid "The driver could not be recorded."
@@ -7585,6 +7629,14 @@ msgid "The resource settings could not be saved."
 msgstr "Impossibile salvare le impostazioni delle risorse."
 
 #: apps/control/isa_resources.inc
+msgid "Restart the computer to use the saved resource settings."
+msgstr "Riavviare il computer per utilizzare le impostazioni delle risorse salvate."
+
+#: apps/control/isa_resources.inc
+msgid "The resource settings were applied to the device."
+msgstr "Le impostazioni delle risorse sono state applicate alla periferica."
+
+#: apps/control/isa_resources.inc
 msgid "Device Resources"
 msgstr "Risorse della periferica"
 
@@ -7626,17 +7678,96 @@ msgid "Change Setting..."
 msgstr "Cambia impostazione..."
 
 #: apps/control/isa_resources.inc
-msgid "Restart the computer to use the saved resource settings."
-msgstr "Riavviare il computer per utilizzare le impostazioni delle risorse salvate."
-
-#: apps/control/isa_resources.inc
 msgid "Manual resource settings must agree with the device's hardware configuration."
 msgstr "Le impostazioni manuali delle risorse devono corrispondere alla configurazione hardware della periferica."
 
 #: apps/control/isa_resources.inc
-#, c-format
-msgid "Setting: %08X - %08X\n%s"
-msgstr "Impostazione: %08X - %08X\n%s"
+msgid "16-bit decode"
+msgstr "Decodifica a 16 bit"
+
+#: apps/control/isa_resources.inc
+msgid "10-bit decode"
+msgstr "Decodifica a 10 bit"
+
+#: apps/control/isa_resources.inc
+msgid "12-bit decode"
+msgstr "Decodifica a 12 bit"
+
+#: apps/control/isa_resources.inc
+msgid "positive decode"
+msgstr "Decodifica positiva"
+
+#: apps/control/isa_resources.inc
+msgid "memory mapped"
+msgstr "Mappato in memoria"
+
+#: apps/control/isa_resources.inc
+msgid "I/O ports"
+msgstr "Porte I/O"
+
+#: apps/control/isa_resources.inc
+msgid "read-only"
+msgstr "Sola lettura"
+
+#: apps/control/isa_resources.inc
+msgid "write-only"
+msgstr "Sola scrittura"
+
+#: apps/control/isa_resources.inc
+msgid "read/write"
+msgstr "Lettura/scrittura"
+
+#: apps/control/isa_resources.inc
+msgid "32-bit"
+msgstr "32 bit"
+
+#: apps/control/isa_resources.inc
+msgid "24-bit"
+msgstr "24 bit"
+
+#: apps/control/isa_resources.inc
+msgid ", combined writes"
+msgstr ", scritture combinate"
+
+#: apps/control/isa_resources.inc
+msgid ", cacheable"
+msgstr ", con cache"
+
+#: apps/control/isa_resources.inc
+msgid ", prefetchable"
+msgstr ", con prelettura"
+
+#: apps/control/isa_resources.inc
+msgid "level"
+msgstr "livello"
+
+#: apps/control/isa_resources.inc
+msgid "edge"
+msgstr "fronte"
+
+#: apps/control/isa_resources.inc
+msgid "shared"
+msgstr "condiviso"
+
+#: apps/control/isa_resources.inc
+msgid "exclusive"
+msgstr "esclusivo"
+
+#: apps/control/isa_resources.inc
+msgid "16-bit"
+msgstr "16 bit"
+
+#: apps/control/isa_resources.inc
+msgid "8-bit"
+msgstr "8 bit"
+
+#: apps/control/isa_resources.inc
+msgid "bus master"
+msgstr "bus master"
+
+#: apps/control/isa_resources.inc
+msgid "DMA"
+msgstr "DMA"
 
 #: apps/control/isa_resources.inc
 msgid "* Conflicts with another device."
@@ -7647,16 +7778,16 @@ msgid "No conflicting device found."
 msgstr "Nessuna periferica in conflitto."
 
 #: apps/control/isa_resources.inc
-msgid "Use setting"
-msgstr "Usa impostazione"
-
-#: apps/control/isa_resources.inc
-msgid "Next setting"
-msgstr "Impostazione successiva"
-
-#: apps/control/isa_resources.inc
 msgid "Change Setting"
 msgstr "Cambia impostazione"
+
+#: apps/control/isa_resources.inc
+msgid "# Current setting    * Conflicting setting"
+msgstr "# Impostazione corrente    * Impostazione in conflitto"
+
+#: apps/control/isa_resources.inc
+msgid "Value (mode / width / attributes)"
+msgstr "Valore (modalità / ampiezza / attributi)"
 
 #: apps/control/joystick.inc
 msgid "The desktop joystick service is unavailable."
@@ -7791,6 +7922,10 @@ msgid "Choose a joystick and COM/LPT bindings for each game."
 msgstr "Scegliere un joystick e le associazioni COM/LPT per ciascun gioco."
 
 #: apps/control/main.c
+msgid "No legacy adapter instance is available."
+msgstr "Nessuna istanza disponibile per la scheda non Plug and Play."
+
+#: apps/control/main.c
 msgid "The settings another network component wrote cannot be recorded with it. No change was made."
 msgstr "Impossibile registrare con il relativo componente le impostazioni scritte da un altro componente di rete. Non è stata apportata alcuna modifica."
 
@@ -7841,6 +7976,14 @@ msgstr "Componente di rete installato."
 #: apps/control/main.c
 msgid "Network component removed. Its driver was unbound from the network adapters and unloaded."
 msgstr "Componente di rete rimosso. Il relativo driver è stato dissociato dalle schede di rete e scaricato."
+
+#: apps/control/main.c
+msgid "Driver package installed. Device Manager shows the adapter state and resource settings."
+msgstr "Pacchetto driver installato. Lo stato della scheda e le impostazioni delle risorse sono indicati in Gestione periferiche."
+
+#: apps/control/main.c
+msgid "Driver package removed. The adapter was stopped; Device Manager shows its current state."
+msgstr "Pacchetto driver rimosso. La scheda è stata arrestata; lo stato attuale è indicato in Gestione periferiche."
 
 #: apps/control/main.c
 msgid "Driver package installed. Restart the computer to use the new driver."

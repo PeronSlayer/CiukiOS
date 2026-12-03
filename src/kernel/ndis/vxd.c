@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only
  * fx-ndis round 33: Windows 9x network VxDs in the isolated NDIS host (vxd.h). */
 #include "vxd.h"
+#include "scan.h"
 #if __STDC_HOSTED__ || defined(__CIUKIOS__)
 #include <string.h>
 #else
@@ -84,11 +85,11 @@ static const struct vxd_service ndis_services[VXD_NDIS_SERVICES] = {
     {0x40,VXD_OWN,1,"NdisIndicateStatusComplete"},
     {0x41,VXD_SHARED,1,"NdisCompleteQueryStatistics"},
     {0x42,VXD_OWN,0,"NdisEqualString"},
-    {0x43,VXD_OWN,0,"NdisNetAddressStringToBinary"},
+    {0x43,VXD_OWN,0,"NdisRegisterAdapterShutdownHandler"},
     {0x44,VXD_SHARED,0,"NdisReadNetworkAddress"},
     {0x45,VXD_OWN,0,"NdisWriteErrorLogEntry"},
-    {0x46,VXD_OWN,0,"C_MapPhysToLinear"},
-    {0x47,VXD_OWN,0,"C_HeapFree"},
+    {0x46,VXD_OWN,0,"NdisMapIoSpace"},
+    {0x47,VXD_OWN,0,"NdisDeregisterAdapterShutdownHandler"},
     {0x48,VXD_OWN,0,"NdisAllocateSharedMemory"},
     {0x49,VXD_OWN,0,"NdisFreeSharedMemory"},
     {0x4a,VXD_OWN,0,0},
@@ -260,6 +261,61 @@ static const struct { uint16_t id; const char *name; } devices[] = {
 
 const struct vxd_service *vxd_ndis_service(uint16_t number)
 { return number < VXD_NDIS_SERVICES ? &ndis_services[number] : 0; }
+const char *vxd_ndis_host_export(uint16_t n)
+{
+    static const char *const fullmac[]={
+        "CiukiVxdNdisInitializeWrapper","CiukiVxdNdisTerminateWrapper","CiukiVxdNdisRegisterMac",
+        "CiukiVxdNdisDeregisterMac","CiukiVxdNdisRegisterAdapter","CiukiVxdNdisDeregisterAdapter",
+        "CiukiVxdNdisCompleteOpenAdapter","CiukiVxdNdisCompleteCloseAdapter","CiukiVxdNdisCompleteSend",
+        "CiukiVxdNdisCompleteTransferData","CiukiVxdNdisCompleteReset","CiukiVxdNdisCompleteRequest",
+        "CiukiVxdNdisIndicateReceive","CiukiVxdNdisIndicateReceiveComplete","CiukiVxdNdisIndicateStatus",
+        "CiukiVxdNdisIndicateStatusComplete","CiukiVxdNdisCompleteQueryStatistics"
+    };
+    if(n>=0x31 && n<=0x41) return fullmac[n-0x31];
+    switch(n) {
+    case 0x05:return "CiukiVxdNdisOpenConfiguration";
+    case 0x06:return "CiukiVxdNdisReadConfiguration";
+    case 0x0a:return "CiukiVxdNdisAllocateMemory";
+    case 0x0c:return "CiukiVxdNdisSetTimer";
+    case 0x0d:return "CiukiVxdNdisCancelTimer";
+    case 0x0e:return "CiukiVxdNdisStallExecution";
+    case 0x0f:return "CiukiVxdNdisInitializeInterrupt";
+    case 0x10:return "CiukiVxdNdisRemoveInterrupt";
+    case 0x11:return "CiukiVxdNdisSynchronizeWithInterrupt";
+    case 0x19:return "CiukiVxdNdisReinitializePacket";
+    case 0x1b:return "CiukiVxdNdisQueryPacket";
+    case 0x21:return "CiukiVxdNdisQueryBuffer";
+    case 0x27:return "CiukiVxdNdisGetNextBuffer";
+    case 0x42:return "CiukiVxdNdisEqualString";
+    case 0x45:return "CiukiVxdNdisWriteErrorLogEntry";
+    case 0x46:return "CiukiVxdNdisMapIoSpace";
+    case 0x48:return "CiukiVxdNdisAllocateSharedMemory";
+    case 0x49:return "CiukiVxdNdisFreeSharedMemory";
+    case 0x43:return "CiukiVxdNdisRegisterAdapterShutdownHandler";
+    case 0x47:return "CiukiVxdNdisDeregisterAdapterShutdownHandler";
+    case 0x22:return "CiukiVxdNdisGetBufferPhysicalAddress";
+    case 0x08:return "CiukiVxdNdisReadEisaSlotInformation";
+    case 0x09:return "CiukiVxdNdisReadMcaPosInformation";
+    case 0x12:return "CiukiVxdNdisOpenFile";
+    case 0x4a:return "CiukiVxdNdisAllocateDmaChannel";
+    case 0x4e:return "CiukiVxdNdisFreeDmaChannel";
+    case 0x4b:return "CiukiVxdNdisSetupDmaTransfer";
+    case 0x4c:return "CiukiVxdNdisCompleteDmaTransfer";
+    case 0x56:return "CiukiVxdNdisService0056";
+    case 0x1e:return "CiukiVxdNdisAllocateBuffer";
+    case 0x20:return "CiukiVxdNdisFreeBuffer";
+    case 0x23:return "CiukiVxdNdisChainBufferAtFront";
+    case 0x24:return "CiukiVxdNdisChainBufferAtBack";
+    case 0x25:return "CiukiVxdNdisUnchainBufferAtFront";
+    case 0x26:return "CiukiVxdNdisUnchainBufferAtBack";
+    case 0x28:return "CiukiVxdNdisCopyFromPacketToPacket";
+    case 0x5f:return "CiukiVxdNdisQueryBufferOffset";
+    case 0x9b:return "CiukiVxdNdisGetFirstBufferFromPacket";
+    default:break;
+    }
+    const struct vxd_service *s=vxd_ndis_service(n);
+    return s && s->kind==VXD_SHARED?s->name:0;
+}
 const char *vxd_device_name(uint16_t device)
 {
     for (size_t i = 0; i < sizeof(devices) / sizeof(devices[0]); i++) if (devices[i].id == device) return devices[i].name;
@@ -316,6 +372,7 @@ struct link {
     bool referenced;
     uint8_t how;
     uint16_t import;     /* index in the import list when HOW_IMPORT */
+    const char *import_name;
 };
 struct work {
     const struct vxd_allocator *a;
@@ -362,8 +419,19 @@ static long site_find(const struct work *w, uint32_t rva)
     while (lo < hi) { size_t mid = (lo + hi) / 2; if (w->site_rva[mid] < rva) lo = mid + 1; else hi = mid; }
     return lo < w->sites && w->site_rva[lo] == rva ? (long)lo : -1;
 }
-/* INT 20h sites of the loaded executable objects: CD 20 and a doubleword
- * none of whose bytes a fixup writes (a relocated value is never a link). */
+/* All loaded LE objects are BIG (le.c); use the shared 32-bit instruction
+ * decoder. A VxDcall is the six-byte INT20/service pair, not a two-byte INT
+ * followed by four instructions. Undecodable bytes retain the conservative
+ * one-byte sweep; decoded immediates, displacements and ModRM bytes are
+ * never treated as another instruction or rewritten as a service link. */
+static uint32_t instruction_step(const struct work *w,uint32_t at,uint32_t end)
+{
+    if(end-at>=6u && w->image[at]==0xcd && w->image[at+1]==0x20 && !fixed(w,at)) return 6u;
+    uint32_t length=0;const char *why=0;
+    return ndis_instruction_length(w->image+at,end-at,&length,&why) && length?length:1u;
+}
+/* INT20 links at instruction boundaries; no fixup may write any of the
+ * six bytes (a relocated value is never a link). */
 static uint32_t sites_scan(struct work *w, bool fill)
 {
     uint32_t n = 0;
@@ -373,8 +441,9 @@ static uint32_t sites_scan(struct work *w, bool fill)
         for (uint32_t at = o->rva; at + 6u <= o->rva + o->span;) {
             if (w->image[at] == 0xcd && w->image[at + 1] == 0x20 && !fixed(w, at)) {
                 if (fill) { w->site_rva[n] = at; w->site_word[n] = rd32(w->image + at + 2); }
-                n++; at += 6u;
-            } else at++;
+                n++;
+            }
+            at+=instruction_step(w,at,o->rva+o->span);
         }
     }
     return n;
@@ -392,14 +461,14 @@ static void sites_reach(struct work *w)
     for (unsigned i = 0; i < w->le.objects; i++) {
         const struct le_object *o = &w->le.object[i];
         if (!o->loaded || !(o->flags & LE_OBJ_EXEC) || o->span < 6u) continue;
-        for (uint32_t at = o->rva; at + 5u <= o->rva + o->span; at++) {
+        for (uint32_t at = o->rva; at + 5u <= o->rva + o->span;) {
             const uint8_t *b = w->image + at;
-            uint32_t target;
-            if (b[0] == 0xe8 || b[0] == 0xe9) target = at + 5u + rd32(b + 1);
-            else if (b[0] == 0x0f && (b[1] & 0xf0) == 0x80 && at + 6u <= o->rva + o->span) target = at + 6u + rd32(b + 2);
-            else continue;
-            long s = site_find(w, target);
-            if (s >= 0) w->site_ref[s] = 1;
+            const uint32_t length=instruction_step(w,at,o->rva+o->span);
+            uint32_t target=0;bool branch=false;
+            if (length==5u && (b[0] == 0xe8 || b[0] == 0xe9)) { target = at + 5u + rd32(b + 1);branch=true; }
+            else if (length==6u && b[0] == 0x0f && (b[1] & 0xf0) == 0x80) { target = at + 6u + rd32(b + 2);branch=true; }
+            if(branch) { long s = site_find(w, target);if (s >= 0) w->site_ref[s] = 1; }
+            at+=length;
         }
     }
     for (uint32_t i = 0; i < w->fixes; i++) {
@@ -439,14 +508,16 @@ static int links_resolve(struct work *w, vxd_served served, void *ctx, struct vx
         struct link *k = &w->link[i];
         uint16_t device = (uint16_t)(k->key >> 16), number = (uint16_t)k->key;
         const struct vxd_service *s = device == VXD_DEVICE_NDIS ? vxd_ndis_service(number) : 0;
+        const char *host_name=device==VXD_DEVICE_NDIS?vxd_ndis_host_export(number):0;
         const char *reason = 0;
         if (device != VXD_DEVICE_NDIS) reason = "vxd-device-not-provided";
         else if (!s) reason = "vxd-ndis-unknown-service";
         else if (s->kind == VXD_REGISTER) k->how = HOW_GETVER;
         else if (s->kind == VXD_TRIVIAL) k->how = s->number == 0x4f ? HOW_RET4 : HOW_RET;
-        else if (s->kind == VXD_SHARED && s->name && served && served(ctx, "NDIS.SYS", s->name)) {
+        else if (host_name && (k->referenced || number<0x31 || number>0x41) && served && served(ctx, "NDIS.SYS", host_name)) {
             k->how = HOW_IMPORT; k->import = (uint16_t)w->imports++;
-            w->import_name_bytes += align(2u + (uint32_t)strlen(s->name) + 1u, 2u);
+            k->import_name=host_name;
+            w->import_name_bytes += align(2u + (uint32_t)strlen(host_name) + 1u, 2u);
         } else reason = s->mac ? "vxd-ndis-mac-interface" : s->kind == VXD_SHARED ? "vxd-ndis-not-implemented" : "vxd-ndis-vxd-abi";
         if (k->referenced) c->referenced++;
         if (device == VXD_DEVICE_NDIS && number == 0x33 && k->referenced) c->ndis_mac = true;
@@ -508,7 +579,6 @@ static const uint8_t mark[8] = { 'C', 'I', 'U', 'K', 'I', 'V', 'X', 'D' };
 #define STUB_RET4 0x98u
 #define STUB_TRAP 0xa0u
 /* Data page offsets. */
-#define DATA_VM 0x000u         /* a zeroed system VM control block (EBX of the control messages) */
 #define DATA_SLOTS 0x100u      /* the four stub slots */
 #define DATA_IMPORTS 0x120u    /* import descriptors (one module and the terminator) */
 
@@ -519,26 +589,29 @@ static void section(uint8_t *h, const char *name, uint32_t rva, uint32_t span, u
     wr32(h + 8, span); wr32(h + 12, rva); wr32(h + 16, span); wr32(h + 20, rva); wr32(h + 36, flags);
 }
 static uint8_t *emit(uint8_t *p, const uint8_t *bytes, unsigned n) { memcpy(p, bytes, n); return p + n; }
-/* The DriverEntry routine: Sys_Dynamic_Device_Init to Control_Proc with EBX
- * the system VM block; CF clear -> STATUS_SUCCESS, set -> STATUS_UNSUCCESSFUL.
+/* The DriverEntry routine: Sys_Dynamic_Device_Init to Control_Proc. There
+ * is no System VM provider: EBX0 is an absent context, never a fake VM block.
+ * The original NIC entry wrappers call their DriverEntry(NULL,NULL) without
+ * consuming EBX. Required VMM calls remain refused by import admission.
+ * CF clear -> STATUS_SUCCESS, set -> STATUS_UNSUCCESSFUL.
  * DriverObject->DriverUnload (DRIVER_OBJECT + 34h) := the exit routine. */
-static void stub_entry(uint8_t *p, uint32_t rva, uint32_t control, uint32_t exit_va, uint32_t vm_va, uint32_t relocs[2])
+static void stub_entry(uint8_t *p, uint32_t rva, uint32_t control, uint32_t exit_va, uint32_t *reloc)
 {
     uint8_t *s = p;
     p = emit(p, (const uint8_t[]){ 0x55, 0x8b, 0xec, 0x53, 0x56, 0x57, 0x8b, 0x45, 0x08, 0x85, 0xc0, 0x74, 0x07, 0xc7, 0x40, 0x34 }, 16);
-    relocs[0] = rva + (uint32_t)(p - s); wr32(p, exit_va); p += 4;
+    *reloc = rva + (uint32_t)(p - s); wr32(p, exit_va); p += 4;
     p = emit(p, (const uint8_t[]){ 0xb8, VXD_SYS_DYNAMIC_DEVICE_INIT, 0, 0, 0, 0xbb }, 6);
-    relocs[1] = rva + (uint32_t)(p - s); wr32(p, vm_va); p += 4;
+    wr32(p, 0); p += 4;
     p = emit(p, (const uint8_t[]){ 0x33, 0xd2, 0x33, 0xf6, 0x33, 0xff, 0xe8 }, 7);
     wr32(p, control - (rva + (uint32_t)(p - s) + 4u)); p += 4;
     emit(p, (const uint8_t[]){ 0xb8, 0, 0, 0, 0, 0x73, 0x05, 0xb8, 0x01, 0, 0, 0xc0, 0x5f, 0x5e, 0x5b, 0x5d, 0xc2, 0x08, 0x00 }, 19);
 }
 /* The DriverUnload routine: Sys_Dynamic_Device_Exit to Control_Proc. */
-static void stub_exit(uint8_t *p, uint32_t rva, uint32_t control, uint32_t vm_va, uint32_t *reloc)
+static void stub_exit(uint8_t *p, uint32_t rva, uint32_t control)
 {
     uint8_t *s = p;
     p = emit(p, (const uint8_t[]){ 0x55, 0x8b, 0xec, 0x53, 0x56, 0x57, 0xb8, VXD_SYS_DYNAMIC_DEVICE_EXIT, 0, 0, 0, 0xbb }, 12);
-    *reloc = rva + (uint32_t)(p - s); wr32(p, vm_va); p += 4;
+    wr32(p, 0); p += 4;
     p = emit(p, (const uint8_t[]){ 0x33, 0xd2, 0x33, 0xf6, 0x33, 0xff, 0xe8 }, 7);
     wr32(p, control - (rva + (uint32_t)(p - s) + 4u)); p += 4;
     emit(p, (const uint8_t[]){ 0x5f, 0x5e, 0x5b, 0x5d, 0xc2, 0x04, 0x00 }, 7);
@@ -553,9 +626,12 @@ int vxd_convert(const void *file, uint32_t bytes, vxd_served served, void *ctx, 
     uint32_t *relocs = 0, reloc_cap = 0;
     int ok = 0;
     if (!build(&w, file, bytes, served, ctx, c, why)) goto done;
+    /* A static VxD requires the actual critical/device/init-complete boot
+     * phases and System VM creation, not the dynamic loader's1B message. */
+    if (!c->dynamic) { fail(why, "vxd-static-boot-provider-required"); goto done; }
     if (c->missing) { fail(why, "vxd-links-not-provided"); goto done; }
     /* Layout: headers, the LE objects (RVA 1000h on), one stub page, the
-     * data page(s) (VM block, stub slots, NDIS.SYS imports), .reloc. */
+     * data page(s) (stub slots, NDIS.SYS imports), .reloc. */
     const uint32_t stub = w.le.image_size, data = stub + 0x1000u;
     const uint32_t ilt = DATA_IMPORTS + 40u, iat = ilt + (w.imports + 1u) * 4u, names = iat + (w.imports + 1u) * 4u;
     const uint32_t module = names + w.import_name_bytes, data_end = align(module + 9u, 4u);
@@ -568,11 +644,23 @@ int vxd_convert(const void *file, uint32_t bytes, vxd_served served, void *ctx, 
     uint32_t r = 0;
     for (uint32_t i = 0; i < w.fixes; i++) if (!w.fix_relative[(uint32_t)w.fix[i]]) relocs[r++] = (uint32_t)(w.fix[i] >> 32);
     for (uint32_t i = 0; i < w.sites; i++) relocs[r++] = w.site_rva[i] + 2u;
-    uint32_t entry_relocs[2], exit_reloc;
+    uint32_t entry_reloc;
     /* The stub routines go into the image later; their relocations now. */
-    relocs[r++] = stub + STUB_ENTRY + 16u; relocs[r++] = stub + STUB_ENTRY + 26u; relocs[r++] = stub + STUB_EXIT + 12u;
+    relocs[r++] = stub + STUB_ENTRY + 16u;
     for (unsigned i = 0; i < STUBS; i++) relocs[r++] = data + DATA_SLOTS + 4u * i;
     sort32(relocs, r);
+    /* LE page fixup lists can name the same cross-page operand twice.
+     * le_load writes its final absolute value, whereas applying a PE
+     * HIGHLOW entry twice would add the image delta twice. Emit one
+     * relocation per operand; distinct overlapping operands cannot form
+     * a valid PE relocation list. */
+    uint32_t unique=0;
+    for(uint32_t i=0;i<r;i++) {
+        if(unique && relocs[i]==relocs[unique-1]) continue;
+        if(unique && relocs[i]-relocs[unique-1]<4u) { fail(why,"vxd-overlapping-relocations");goto done; }
+        relocs[unique++]=relocs[i];
+    }
+    r=unique;
     /* .reloc: one block per 4 KiB page, entries padded to a doubleword. */
     uint32_t reloc_bytes = 0;
     for (uint32_t i = 0; i < r;) {
@@ -588,10 +676,9 @@ int vxd_convert(const void *file, uint32_t bytes, vxd_served served, void *ctx, 
     /* Stub routines and the in-image services (byte for byte NDIS.VXD's). */
     uint8_t *s = out + stub;
     memset(s, 0x90, 0x1000u);  /* NOP between the routines: a linear sweep stays aligned */
-    stub_entry(s + STUB_ENTRY, stub + STUB_ENTRY, w.ddb.control_rva, VXD_PREFERRED_BASE + stub + STUB_EXIT,
-               VXD_PREFERRED_BASE + data + DATA_VM, entry_relocs);
-    stub_exit(s + STUB_EXIT, stub + STUB_EXIT, w.ddb.control_rva, VXD_PREFERRED_BASE + data + DATA_VM, &exit_reloc);
-    if (entry_relocs[0] != stub + STUB_ENTRY + 16u || entry_relocs[1] != stub + STUB_ENTRY + 26u || exit_reloc != stub + STUB_EXIT + 12u) {
+    stub_entry(s + STUB_ENTRY, stub + STUB_ENTRY, w.ddb.control_rva, VXD_PREFERRED_BASE + stub + STUB_EXIT,&entry_reloc);
+    stub_exit(s + STUB_EXIT, stub + STUB_EXIT, w.ddb.control_rva);
+    if (entry_reloc != stub + STUB_ENTRY + 16u) {
         a->release(a->context, out, size); fail(why, "vxd-stub-layout"); goto done;
     }
     emit(s + STUB_GETVER, (const uint8_t[]){ 0x0d, 0x00, 0x05, 0x00, 0x00, 0xf8, 0xc3 }, 7);
@@ -612,7 +699,7 @@ int vxd_convert(const void *file, uint32_t bytes, vxd_served served, void *ctx, 
         for (uint32_t i = 0; i < w.links; i++) {
             const struct link *k = &w.link[i];
             if (k->how != HOW_IMPORT) continue;
-            const char *name = vxd_ndis_service((uint16_t)k->key)->name;
+            const char *name = k->import_name;
             uint32_t len = (uint32_t)strlen(name);
             wr32(d + ilt + 4u * k->import, data + at); wr32(d + iat + 4u * k->import, data + at);
             memcpy(d + at + 2u, name, len);

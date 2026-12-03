@@ -660,7 +660,7 @@ static int select_model(struct parser *p,struct document *d,unsigned minor)
         if(count==1 || win98) { rank=0; if(copy(section,sizeof(section),parts[0])) return fail(p,_("Model section name too long.")); }
         for(int j=1;j<count && !win98;j++) { int r=os_rank(parts[j],minor); if(r>rank) { rank=r; if(snprintf(section,sizeof(section),"%s.%s",parts[0],parts[j])>=(int)sizeof(section)) return fail(p,_("Model section name too long.")); } }
         if(rank<0) continue;
-        if(p->models_only && !equal(parts[0],p->models_only)) continue;  /* round 33: the chosen manufacturer */
+        if(p->models_only && !equal(parts[0],p->models_only) && !equal(section,p->models_only)) continue;  /* round 33: the chosen manufacturer */
         for(unsigned j=0;j<d->count;j++) if(equal(d->rows[j].section,section)) {
             char *eq=strchr(d->rows[j].text,'=');if(!eq) return fail(p,_("Malformed model row."));
             if(oversized(d,eq+1) || ansi_text(d,eq+1,line,d->line)) return -EINVAL;
@@ -703,7 +703,11 @@ static int select_model(struct parser *p,struct document *d,unsigned minor)
     /* Already decorated rows are accepted. The NT selection needs an NT
      * install for the device (round 16 installed a Windows 4 INF without
      * one as Windows 98 does; round 17 tries that selection first). */
-    int nt_install=best_os>0;
+    /* A $Windows NT$ INF can use an undecorated DDInstall section on
+     * x86 (Microsoft INF DDInstall Section). IRDASMC.INF does exactly
+     * this, with the associated .Services section. Decorations distinguish
+     * a $Chicago$ INF's NT alternative, not every valid NT-only INF. */
+    int nt_install=best_os>0 || !p->win4;
     for(const char *at=m->install;*at;at++) if(*at=='.' && os_rank(at+1,minor)>=0) nt_install=1;
     if(!has_section(d,m->install) || !nt_install) return fail(p,_("No explicit NT install section."));
     p->nt_alternative=1;
@@ -1576,6 +1580,13 @@ static int walk(struct parser *p,struct document *d,const char *section,const ch
             /* Metadata only; it never controls the host's lifecycle. Round
              * 30: Description, the service's description string (Microsoft
              * "INF AddService Directive"; ANSP2KXP.INF). */
+        } else if(mode==0 && (equal(key,"SyssetupPnPFlags") || equal(key,"DeviceID") || equal(key,"MaxInstance"))) { /* l10n-ignore: INF keywords */
+            /* Vendor/system setup metadata, not a file/registry directive.
+             * IRDASMC.INF carries these in its undecorated DDInstall.
+             * SetupInstallFromInfSection executes the named SPINST effects;
+             * it does not dispatch arbitrary DDInstall keys as helpers
+             * (Wine 10.0 setupapi/install.c). The device ID and instance
+             * already come from the selected Configuration Manager node. */
         } else if(mode==0 && (equal(key,"Characteristics") || equal(key,"BusType"))) { /* l10n-ignore: INF keywords */
             /* Round 26 (lead decision 3): below a bus driver the adapter is its
              * child: NVIDIA's nvenetfd.inf declares NCF_VIRTUAL|NCF_HAS_UI and
@@ -1719,8 +1730,8 @@ static int win9x_vxd(struct parser *p,const char *name,int index)
     if(first->name) snprintf(service,sizeof(service),"%.40s",first->name);
     else snprintf(service,sizeof(service),"%04X:%04X",first->device,first->service);
     if(census.ndis_mac)
-        snprintf(p->reason,160,_("%.40s is an NDIS 3 full MAC driver (VxD); CiukiOS runs NDIS miniports and lacks NdisRegisterMac and %u more of its services."),
-                 name,census.missing-1u);
+        snprintf(p->reason,160,_("%.40s is an NDIS 3 full MAC driver (VxD) and requires %u unimplemented VxD services, first %.40s."),
+                 name,census.missing,service);
     else snprintf(p->reason,160,_("%.40s (VxD) needs %u VxD services CiukiOS does not provide, first %.40s."),name,census.missing,service);
     return -EINVAL;
 }
@@ -1993,6 +2004,12 @@ static int inf_class(struct parser *p,struct document *d,const char *class_name,
         return 0;
     }
     if(net) {
+        if(equal(class_name,NDP_IRDA_CLASS)) {
+            if(has_guid && (guid_text(guid,m->class_guid) || strcmp(m->class_guid,NDP_IRDA_CLASS_GUID)))
+                return fail(p,_("Invalid setup class name or GUID."));
+            memcpy(m->class_name,NDP_IRDA_CLASS,sizeof(NDP_IRDA_CLASS));
+            memcpy(m->class_guid,NDP_IRDA_CLASS_GUID,sizeof(NDP_IRDA_CLASS_GUID));return 0;
+        }
         if(has_guid && (guid_text(guid,m->class_guid) || strcmp(m->class_guid,NDP_NET_CLASS_GUID)))
             return fail(p,_("Only Net-class packages with an explicit NT installation are eligible."));
         ndp_set_net_class(m);return 0;
@@ -2008,7 +2025,7 @@ static int inf_class(struct parser *p,struct document *d,const char *class_name,
      * returns it; devguid.h fixes the system classes' GUIDs): System is
      * {4D36E97D-...}, and a network class's GUID is never a bus driver's
      * class (now that a bus INF may install on a child row). */
-    static const char *const network[]={NDP_NET_CLASS_GUID,NDP_NETTRANS_CLASS_GUID,NDP_NETCLIENT_CLASS_GUID,NDP_NETSERVICE_CLASS_GUID};
+    static const char *const network[]={NDP_NET_CLASS_GUID,NDP_NETTRANS_CLASS_GUID,NDP_NETCLIENT_CLASS_GUID,NDP_NETSERVICE_CLASS_GUID,NDP_IRDA_CLASS_GUID};
     if(equal(class_name,"System") && strcmp(m->class_guid,"{4D36E97D-E325-11CE-BFC1-08002BE10318}")) /* l10n-ignore: INF keywords */
         return fail(p,_("Invalid setup class name or GUID."));
     for(unsigned i=0;i<sizeof(network)/sizeof(network[0]);i++)
@@ -2241,14 +2258,14 @@ static int parse_once(struct dp_plan *plan,const char *inf,const struct ndp_devi
     int net=0;
     if(expanded_value(d,"Version","Class",class_name,sizeof(class_name)) || /* l10n-ignore: INF keywords */
        expanded_value(d,"Version","Signature",signature,sizeof(signature)) || (!equal(signature,"$Windows NT$") && !equal(signature,"$Chicago$") && !equal(signature,"$Windows 95$"))) { fail(p,_("Only Net-class packages with an explicit NT installation are eligible.")); goto done; } /* l10n-ignore: INF keywords */
-    net=equal(class_name,"Net"); /* l10n-ignore: INF keywords */
+    net=equal(class_name,"Net") || equal(class_name,NDP_IRDA_CLASS); /* l10n-ignore: INF keywords */
     /* Round 30 (stage (b)): a component without a device is a NetTrans
      * protocol or a virtual Net adapter, NT install only (a Windows 98
      * protocol is a VxD). Round 32: also a NetClient or NetService
      * component, as the network class installer installs all four. */
     if(component) {
         p->nettrans=equal(class_name,"NetTrans")?1:equal(class_name,"NetClient")?2:equal(class_name,"NetService")?3:0; /* l10n-ignore: INF keywords */
-        if(!net && !p->nettrans) { fail(p,_("Only network protocols, clients, services and virtual Net adapters install without a device."));goto done; }
+        if((!net && !p->nettrans) || equal(class_name,NDP_IRDA_CLASS)) { fail(p,_("Only network protocols, clients, services and virtual Net adapters install without a device."));goto done; }
         p->force_nt=1;
     } else
     /* fx-ndis round 32: a child device's bus driver INF (System class, or
@@ -2405,6 +2422,61 @@ int dp_component_models(const char *inf,const char *class_name,unsigned minor,dp
     for(unsigned i=0;i<p->count;i++) { free(p->docs[i].text);free(p->docs[i].rows); }
     free(p);free(plan);
     return result;
+}
+/* Windows 98 Resource Kit ch. 14: a manual legacy adapter install selects
+ * a manufacturer and model, rather than inventing a detected hardware ID. */
+int dp_root_models(const char *inf,unsigned minor,dp_fetch fetch,void *ctx,struct dp_root_model **out,char reason[160])
+{
+    if(!inf || !fetch || !out || !reason || minor>2) return -EINVAL;
+    *out=NULL;reason[0]=0;
+    struct dp_plan *plan=calloc(1,sizeof(*plan));struct parser *p=calloc(1,sizeof(*p));
+    struct dp_root_model *list=NULL;unsigned count=0;int result=-EINVAL;
+    if(!plan || !p) { free(plan);free(p);return -ENOMEM; }
+    p->plan=plan;p->fetch=fetch;p->ctx=ctx;p->reason=reason;p->dirid_refused=-1;plan->manifest.language=0x0409u;
+    struct document *d=load(p,inf);char cls[64],sig[64];
+    if(!d) goto done;
+    if(expanded_value(d,"Version","Class",cls,sizeof(cls)) || !equal(cls,"Net") || /* l10n-ignore: INF keywords */
+       expanded_value(d,"Version","Signature",sig,sizeof(sig))) { result=0;goto done; } /* l10n-ignore: INF keywords */
+    int win98=equal(sig,"$Chicago$") || equal(sig,"$Windows 95$");
+    if(!win98 && !equal(sig,"$Windows NT$")) { result=0;goto done; }
+    {
+        INF_SCRATCH();if(!scratch) { result=-ENOMEM;goto done; }
+        for(unsigned i=0;i<d->count;i++) if(equal(d->rows[i].section,"Manufacturer")) { /* l10n-ignore: INF keywords */
+            char *line=scratch->a,*expanded=scratch->b,*parts[16];
+            char *eq=strchr(d->rows[i].text,'=');if(!eq) goto done;
+            if(oversized(d,eq+1) || ansi_text(d,eq+1,line,d->line)) goto done;
+            int n=fields(d,line,expanded,parts,16);if(n<1) goto done;
+            char manufacturer[96],section[96],label[128];
+            if(copy(manufacturer,sizeof(manufacturer),parts[0])) goto done;
+            int rank=-1;section[0]=0;
+            if(n==1 || win98) { rank=0;copy(section,sizeof(section),manufacturer); }
+            for(int j=1;j<n && !win98;j++) { int r=os_rank(parts[j],minor);if(r>rank) { rank=r;snprintf(section,sizeof(section),"%s.%s",manufacturer,parts[j]); } }
+            if(rank<0) continue;
+            *eq=0;int bad=ansi_text(d,d->rows[i].text,line,d->line);*eq='=';
+            if(bad) goto done;
+            char *raw=trim(line);unquote(raw);if(expand(d,raw,label,sizeof(label))) goto done;
+            for(unsigned j=0;j<d->count;j++) if(equal(d->rows[j].section,section)) {
+                eq=strchr(d->rows[j].text,'=');if(!eq) goto done;
+                if(oversized(d,eq+1) || ansi_text(d,eq+1,line,d->line)) goto done;
+                n=fields(d,line,expanded,parts,16);if(n<2) goto done;
+                struct dp_root_model row={0};
+                if(copy(row.id,sizeof(row.id),parts[1])) goto done;
+                copy(row.manufacturer,sizeof(row.manufacturer),manufacturer);copy(row.manufacturer_name,sizeof(row.manufacturer_name),label);
+                *eq=0;bad=ansi_text(d,d->rows[j].text,line,d->line);*eq='=';
+                if(bad) goto done;
+                raw=trim(line);unquote(raw);if(expand(d,raw,row.name,sizeof(row.name))) goto done;
+                if(count>=INT32_MAX || (size_t)count+1>SIZE_MAX/sizeof(*list)) { result=-ENOMEM;goto done; }
+                void *memory=realloc(list,((size_t)count+1)*sizeof(*list));if(!memory) { result=-ENOMEM;goto done; }
+                list=memory;list[count++]=row;
+            }
+        }
+    }
+    result=(int)count;*out=list;list=NULL;
+ done:
+    if(p->oom) result=-ENOMEM;
+    if(result<0 && !reason[0]) snprintf(reason,160,"%s",result==-ENOMEM?_("Not enough memory for INF parser."):_("Malformed model row."));
+    for(unsigned i=0;i<p->count;i++) { free(p->docs[i].text);free(p->docs[i].rows); }
+    free(list);free(p);free(plan);return result;
 }
 /* Round 17 (lead decision 3): the Windows 98 selection of a Windows 4 INF
  * first; when it fails (an LE VxD miniport, no DevLoader *ndis, no
@@ -2799,13 +2871,19 @@ int dp_verify_staged_capture(const struct ndp_manifest *m,ndp_reader read,void *
     /* Round 26: a child package is reparsed against the child ID it matched
      * (its hardware_id, the MatchingDeviceId). */
     char child[sizeof(m->hardware_id)+1]={0};const char *hardware=NULL;
-    if(m->tail.kind==NDP_KIND_CHILD || ndp_child_bus(m->tail.kind,m->hardware_id)) { memcpy(child,m->hardware_id,sizeof(m->hardware_id));hardware=child; }
+    if(ndp_device_nonpci(&m->device) || m->tail.kind==NDP_KIND_CHILD || ndp_child_bus(m->tail.kind,m->hardware_id)) { memcpy(child,m->hardware_id,sizeof(m->hardware_id));hardware=child; }
     /* Round 30: a component package is reparsed by its component ID. */
     char component[sizeof(m->hardware_id)+1]={0};const char *id=NULL;
     if(ndp_root_kind(m->tail.kind)) { memcpy(component,m->hardware_id,sizeof(m->hardware_id));id=component; }
+    /* A non-PCI package is checked against its selected MatchingDeviceId
+     * and manufacturer/model table. Its PCI-shaped numeric key is not a
+     * PCI ID, and a legacy INF may repeat that ID under several vendors. */
+    const char *saved_models=root_models;
+    if(ndp_device_nonpci(&m->device)) root_models=m->models;
     int e=parse_any(parsed,m->inf,&m->device,2,m->language,m->media,id?DP_PARSE_NT_ONLY:0,hardware,NULL,id,fetch_staged_inf,&source,reason);
     if(!e && parsed->win98 && !all_staged(&parsed->manifest,m))
         e=parse_child(parsed,m->inf,&m->device,2,m->language,m->media,DP_PARSE_NT_ONLY,hardware,NULL,fetch_staged_inf,&source,reason);
+    root_models=saved_models;
     if(e) goto done;
     struct ndp_manifest *expected=&parsed->manifest;
     if(expected->file_count!=m->file_count) { e=-EILSEQ;goto mismatch; }

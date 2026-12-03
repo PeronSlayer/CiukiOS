@@ -3208,13 +3208,13 @@ Brown's Interrupt List release 61, INT 20h tables 01265-01294, <http://www.cs.cm
 executable objects are read/write/execute because VMM maps every VxD object writable at ring 0 and VxDs keep data
 in their code objects: writes reach them through the host's mediated writes; discardable objects, the init code,
 are `IMAGE_SCN_MEM_DISCARDABLE` and released after initialisation as the host releases INIT), `.vxdstub` (the
-routines below, NOP-filled between them), `.vxddata` (a zeroed system VM control block, the in-image routine
+routines below, NOP-filled between them), `.vxddata` (the in-image routine
 slots, the `NDIS.SYS` import directory, lookup and address tables), and `.reloc` (every 32-bit absolute LE fixup,
 every patched link operand, the routines' absolute operands, the slots). Its entry point is the DriverEntry
 routine:
 
 * **DriverEntry** (stdcall, DriverObject, RegistryPath): stores the exit routine in `DriverObject->DriverUnload`
-  (offset 34h), calls `DDB_Control_Proc` with EAX = `Sys_Dynamic_Device_Init` (1Bh), EBX = the system VM block,
+  (offset 34h), calls `DDB_Control_Proc` with EAX = `Sys_Dynamic_Device_Init` (1Bh), EBX = 0 (absent VM context),
   EDX = ESI = EDI = 0, and returns STATUS_SUCCESS when the carry is clear, STATUS_UNSUCCESSFUL when set (VxD
   control procedures report failure with CF; message numbers from the Windows 95/98 DDK `VMM.H`). This is the
   message VXDLDR sends a dynamically loaded VxD. The Windows 98 SE adapter VxDs handle `Device_Init` and
@@ -3222,6 +3222,14 @@ routine:
   `elnkii.vxd`: guard byte, `VxDCall NDIS_Get_Version`, `jc fail`, `push 0 / push 0 / call DriverEntry`).
 * **DriverUnload** (stdcall, DriverObject): `Sys_Dynamic_Device_Exit` (1Ch) through `Control_Proc`, which the
   host's unload path calls as it calls any driver's DriverUnload.
+
+Round34 removes the zeroed block previously described as a System VM: it
+was not backed by a VM provider. All41 original NIC VxDs have dynamic module
+type0x38000 and dispatch1 and1B to the same initialization wrapper, which
+does not consume EBX. Required System VM services remain refused. Static
+VxDs still parse for inspection, but conversion refuses with
+`vxd-static-boot-provider-required` until the actual boot phases/System VM
+provider exist; they are not initialized with a dynamic control message.
 
 `ntimage_load` converts an LE file before `pe_parse` (user host only; the conversion buffer comes from the flag
 workspace's allocator and is released before the load returns), then the image takes the .sys path unchanged:

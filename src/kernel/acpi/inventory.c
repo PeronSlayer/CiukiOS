@@ -54,6 +54,70 @@ static struct ciuki_firmware_record *records;
 static ACPI_HANDLE handles[FW_MAX];
 static uint32_t count, flags = CIUKI_FIRMWARE_PENDING, status, generation = 1, high_water;
 static bool complete;
+static uint64_t eject_dependents[FW_MAX];
+static bool eject_bad[FW_MAX];
+static bool eject_unhandled[FW_MAX];
+unsigned fw_isa_inventory_id(void *handle)
+{
+    for(unsigned i=0;i<count;i++) if(handles[i]==handle) return records[i].id;
+    return 0;
+}
+void *fw_isa_inventory_handle(unsigned id)
+{ return id && id<=count?handles[id-1]:NULL; }
+static uint64_t affected(unsigned source)
+{
+    if(source==FIRMWARE_ISA_ALL) return UINT64_MAX;
+    if(!source || source>count) return 0;
+    uint64_t result=UINT64_C(1)<<(source-1),previous;
+    do {
+        previous=result;
+        for(unsigned i=0;i<count;i++) {
+            if(records[i].parent && (result&(UINT64_C(1)<<(records[i].parent-1)))) result|=UINT64_C(1)<<i;
+            if(result&(UINT64_C(1)<<i)) result|=eject_dependents[i];
+        }
+    } while(previous!=result);
+    return result;
+}
+bool firmware_isa_affected(unsigned candidate,unsigned source)
+{
+    if(!fw_os || !candidate || candidate>FW_MAX) return false;
+    uint32_t f=fw_os->lock();bool result=!!(affected(source)&(UINT64_C(1)<<(candidate-1)));fw_os->unlock(f);
+    return result;
+}
+bool fw_isa_inventory_ejectable(unsigned id)
+{
+    if(!id || id>count) return false;
+    /* A malformed _EJD cannot safely be associated with an eject target. */
+    for(unsigned i=0;i<count;i++) if(eject_bad[i]) return false;
+    uint64_t set=affected(id);
+    for(unsigned i=0;i<count;i++) if((set&(UINT64_C(1)<<i)) && eject_unhandled[i]) return false;
+    return true;
+}
+void fw_isa_inventory_dependencies(void)
+{
+    uint64_t dependents[FW_MAX]={0};bool bad[FW_MAX]={0};
+    for(unsigned i=0;i<count;i++) {
+        ACPI_HANDLE h=handles[i];if(!h) continue;
+        if(fw_has(h,"_EJD")) {
+            ACPI_BUFFER b={ACPI_ALLOCATE_BUFFER,NULL};ACPI_STATUS s=fw_eval(h,"_EJD",NULL,&b);ACPI_OBJECT *o=b.Pointer;
+            ACPI_HANDLE target=NULL;unsigned id=0;
+            if(!s && o && o->Type==ACPI_TYPE_STRING && o->String.Pointer &&
+               !AcpiGetHandle(h,o->String.Pointer,&target)) id=fw_isa_inventory_id(target);
+            if(!id) bad[i]=true;else dependents[id-1]|=UINT64_C(1)<<i;
+            AcpiOsFree(b.Pointer);
+        }
+        if(fw_has(h,"_EDL")) {
+            ACPI_BUFFER b={ACPI_ALLOCATE_BUFFER,NULL};ACPI_STATUS s=fw_eval(h,"_EDL",NULL,&b);ACPI_OBJECT *o=b.Pointer;
+            if(s || !o || o->Type!=ACPI_TYPE_PACKAGE) bad[i]=true;
+            else for(unsigned j=0;j<o->Package.Count;j++) {
+                ACPI_OBJECT *r=&o->Package.Elements[j];unsigned id=r->Type==ACPI_TYPE_LOCAL_REFERENCE?fw_isa_inventory_id(r->Reference.Handle):0;
+                if(!id) bad[i]=true;else dependents[i]|=UINT64_C(1)<<(id-1);
+            }
+            AcpiOsFree(b.Pointer);
+        }
+    }
+    uint32_t f=fw_os->lock();memcpy(eject_dependents,dependents,sizeof(dependents));memcpy(eject_bad,bad,sizeof(bad));fw_os->unlock(f);
+}
 static void text(char *dst, size_t size, const char *src, struct ciuki_firmware_record *r)
 {
     size_t n = strlen(src);
@@ -101,6 +165,14 @@ static void identifier(ACPI_OBJECT *o, char *out, size_t size, struct ciuki_firm
 }
 static bool has(ACPI_HANDLE h, char *name)
 { ACPI_HANDLE child; return ACPI_SUCCESS(AcpiGetHandle(h, name, &child)); }
+static void withdraw_descendants(unsigned id)
+{
+    uint64_t set=affected(id);
+    for(unsigned i=0;i<count;i++) if(i+1!=id && (set&(UINT64_C(1)<<i))) {
+        fw_isa_withdraw(i+1);records[i].state=CIUKI_FIRMWARE_UNSUPPORTED;records[i].resource_count=0;
+        text(records[i].reason,sizeof(records[i].reason),"Parent device absent; retained identity has no active resources.",&records[i]);
+    }
+}
 static bool matches(const struct ciuki_firmware_record *r, const char *id)
 {
     if (!strcmp(r->hid,id)) return true;
@@ -200,19 +272,40 @@ static ACPI_STATUS device(ACPI_HANDLE handle, UINT32 level, void *ctx, void **re
     ACPI_OBJECT_TYPE type; if (AcpiGetType(handle, &type)) return AE_OK;
     if (type != ACPI_TYPE_DEVICE && type != ACPI_TYPE_PROCESSOR && type != ACPI_TYPE_THERMAL && type != ACPI_TYPE_POWER) return AE_OK;
     fw_budget_stage("walk", handle);
-    struct ciuki_firmware_record *r = append(); if (!r) return AE_CTRL_TERMINATE;
-    handles[count - 1] = handle; r->origin = CIUKI_FIRMWARE_ACPI;
+    unsigned existing=fw_isa_inventory_id(handle);
+    struct ciuki_firmware_record *r=existing?&records[existing-1]:append();if(!r) return AE_CTRL_TERMINATE;
+    struct ciuki_firmware_record previous;if(existing) previous=*r;
+    if(existing) { memset(r,0,sizeof(*r));r->id=existing;r->state=CIUKI_FIRMWARE_DISCOVERED; }
+    handles[r->id-1] = handle; r->origin = CIUKI_FIRMWARE_ACPI;
     ACPI_BUFFER path = {ACPI_ALLOCATE_BUFFER, NULL};
     if (!AcpiGetName(handle, ACPI_FULL_PATHNAME, &path) && path.Pointer) text(r->path, sizeof(r->path), path.Pointer, r);
     else unavailable(r, AE_NO_MEMORY);
     AcpiOsFree(path.Pointer);
     ACPI_HANDLE parent = handle;
     while (!AcpiGetParent(parent, &parent)) {
-        for (unsigned i = 0; i + 1 < count; i++) if (handles[i] == parent) { r->parent = records[i].id; break; }
+        for (unsigned i = 0; i < count; i++) if (handles[i] == parent) { r->parent = records[i].id; break; }
         if (r->parent) break;
     }
     text(r->reason, sizeof(r->reason), "Firmware description only; device and power ownership unchanged.", r);
-    ids(handle, r);
+    uint32_t identity_sta=15;
+    bool absent=existing && has(handle,"_STA") && !fw_integer(handle,"_STA",&identity_sta) && !(identity_sta&1u);
+    if(!absent) ids(handle, r);
+    if(existing && (absent || (!r->hid[0] && r->state==CIUKI_FIRMWARE_UNSUPPORTED))) {
+        memcpy(r->hid,previous.hid,sizeof(r->hid));memcpy(r->cid,previous.cid,sizeof(r->cid));r->cid_count=previous.cid_count;
+    }
+    /* A bus-enumerated child without an ACPI resource description needs
+     * that bus's driver-removal path. Never eject a live PCI/native owner
+     * merely because it was not an ISA candidate. */
+    eject_unhandled[r->id-1]=has(handle,"_ADR") && !has(handle,"_CRS");
+    if(eject_unhandled[r->id-1] && has(handle,"_STA")) {
+        uint32_t sta=15;if(!fw_integer(handle,"_STA",&sta) && !(sta&1)) eject_unhandled[r->id-1]=false;
+    }
+    /* Keep a hotplug slot's handle even while _STA says absent. The first
+     * successful resource collection remains the immutable restore state. */
+    if(r->hid[0]) {
+        int cached=fw_isa_collect(handle,r->id);
+        if(cached) unavailable(r,cached==-12?AE_NO_MEMORY:AE_BAD_DATA);
+    }
     bool serial=matches(r,"PNP0500") || matches(r,"PNP0501");
     if (serial) {
         ACPI_BUFFER sta={ACPI_ALLOCATE_BUFFER,NULL}; ACPI_STATUS error=evaluate(handle,"_STA",&sta);
@@ -228,14 +321,15 @@ static ACPI_STATUS device(ACPI_HANDLE handle, UINT32 level, void *ctx, void **re
     if(!serial && r->hid[0] && has(handle,"_CRS") && has(handle,"_STA")) {
         uint32_t sta=0;ACPI_STATUS error=fw_integer(handle,"_STA",&sta);
         if(error || !(sta&1u)) {
+            if(!error) eject_unhandled[r->id-1]=false;
             unavailable(r,error);r->state=CIUKI_FIRMWARE_UNSUPPORTED;
-            text(r->reason,sizeof(r->reason),"Device absent or status unavailable; no activation.",r);return AE_OK;
+            text(r->reason,sizeof(r->reason),"Device absent or status unavailable; no activation.",r);
+            if(!error && !(sta&8u)) { withdraw_descendants(r->id);return AE_CTRL_DEPTH; }
+            return AE_OK;
         }
         if(!(sta&2u)) {
             /* ACPI 6.2.2: inactive _CRS assignments are ignored. Its raw
              * descriptor shapes still form the _SRS template. */
-            int cached=fw_isa_collect(handle,r->id);
-            if(cached) unavailable(r,cached==-12?AE_NO_MEMORY:AE_BAD_DATA);
             text(r->reason,sizeof(r->reason),"Device disabled; current resource assignments are inactive.",r);return AE_OK;
         }
     }
@@ -252,11 +346,22 @@ static ACPI_STATUS device(ACPI_HANDLE handle, UINT32 level, void *ctx, void **re
     ACPI_STATUS s = AcpiWalkResources(handle, "_CRS", resource, r);
     if (fw_error()) s = fw_error();
     fw_budget_end(); unavailable(r, s);
-    if(r->hid[0]) {
-        int cached=fw_isa_collect(handle,r->id);
-        if(cached) unavailable(r,cached==-12?AE_NO_MEMORY:AE_BAD_DATA);
-    }
     return AE_OK;
+}
+int fw_isa_inventory_requery(unsigned source)
+{
+    if(!fw_owned || (source!=FIRMWARE_ISA_ALL && (!source || source>count || !handles[source-1]))) return -19;
+    ACPI_HANDLE h=source==FIRMWARE_ISA_ALL?ACPI_ROOT_OBJECT:handles[source-1];
+    uint32_t f=fw_os->lock();complete=false;generation++;if(!generation) generation=1;fw_os->unlock(f);
+    ACPI_STATUS s=AE_OK;
+    if(source!=FIRMWARE_ISA_ALL) s=device(h,0,NULL,NULL);
+    bool skip=s==AE_CTRL_DEPTH;if(skip) s=AE_OK;
+    if(!s && !skip) s=AcpiWalkNamespace(ACPI_TYPE_ANY,h,64,device,NULL,NULL,NULL);
+    if(!s) fw_isa_inventory_dependencies();
+    f=fw_os->lock();
+    if(s) flags|=CIUKI_FIRMWARE_INCOMPLETE;
+    complete=true;fw_os->unlock(f);
+    return !s?0:s==AE_NO_MEMORY?-12:s==AE_TIME?-110:-5;
 }
 void fw_pnp_discover(void)
 {
@@ -307,6 +412,8 @@ static void pnp_nodes(void)
 static ACPI_STATUS inventory_run(const struct fw_ops *ops, uint32_t rsdp, bool power)
 {
     complete = false; count = 0; flags = 0; status = 0; memset(handles, 0, sizeof(handles));
+    memset(eject_dependents,0,sizeof(eject_dependents));memset(eject_bad,0,sizeof(eject_bad));
+    memset(eject_unhandled,0,sizeof(eject_unhandled));
     ddc_devices=0;ddc_complete=false;
     fw_bind(ops); fw_runtime = power;
     fw_isa_reset();
@@ -340,6 +447,7 @@ static ACPI_STATUS inventory_run(const struct fw_ops *ops, uint32_t rsdp, bool p
             }
             fw_budget_stage("walk", NULL);
             status = AcpiWalkNamespace(ACPI_TYPE_ANY, ACPI_ROOT_OBJECT, 64, device, NULL, NULL, NULL);
+            if(!status) fw_isa_inventory_dependencies();
         }
         if (!status && power) {
             if (flags & CIUKI_FIRMWARE_TRUNCATED) status = AE_LIMIT;

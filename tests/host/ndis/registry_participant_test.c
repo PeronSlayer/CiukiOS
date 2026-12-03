@@ -7,11 +7,24 @@
 #include "sdk/private/system_ansi.h"
 #include "sdk/private/registry_names.h"
 #include <ciuki/sha256.h>
+#include <ciuki/abi.h>
 #include <assert.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+static const struct ciuki_isa_device *capture_isa;
+static unsigned capture_isa_queries;
+int ciuki_isa_device(struct ciuki_isa_device *row)
+{
+    capture_isa_queries++;
+    assert(row->version==CIUKI_ISA_DEVICE_VERSION && row->size==sizeof(*row));
+    if(!capture_isa) { errno=ENOSYS;return -1; }
+    unsigned index=row->index;*row=*capture_isa;row->index=index;row->total=2;
+    if(!index) row->device.function++; /* A different logical device first. */
+    return 0;
+}
 
 void *__real_malloc(size_t);void *__real_calloc(size_t,size_t);void *__real_realloc(void *,size_t);void __real_free(void *);
 static unsigned allocation,fail_allocation;static int in_publish;
@@ -1237,6 +1250,59 @@ static int find_effect(const struct ndp_capture *c,uint32_t root,uint32_t op,con
     }
     return 0;
 }
+static int has_multi(unsigned slot,uint32_t key,const char *name,const char *ids,size_t bytes)
+{
+    struct w32_answer a;if(w32(slot,W32R_QUERY,key,0,0,0,"",name,NULL,0,&a)) return 0;
+    if(a.r.type!=NDP_MULTI_STRING || a.r.data_bytes!=2*bytes) return 0;
+    for(size_t i=0;i<bytes;i++) if(a.tail[2*i]!=(uint8_t)ids[i] || a.tail[2*i+1]) return 0;
+    return 1;
+}
+static void nonpci_capture(const struct ndp_manifest *source)
+{
+    const char hardware[]="SMCF010\0*SMCF010\0",compatible[]="*PNP0510\0";
+    const char *location[]={"ISA Plug and Play, instance 7","ACPI firmware, instance 7",
+                            "Plug and Play BIOS, instance 7","Root enumerator, instance 7"};
+    struct ndp_manifest *m=ndp_manifest_clone(source);assert(m);
+    strcpy(m->class_name,NDP_IRDA_CLASS);strcpy(m->class_guid,NDP_IRDA_CLASS_GUID);
+    memset(m->hardware_id,0,sizeof(m->hardware_id));strcpy(m->hardware_id,"*SMCF010");
+    struct rb_ndp_store binding={NULL,wire_store,fixed_entropy};
+    for(unsigned origin=1;origin<=5;origin++) {
+        /* Last pass reconstructs a removed ROOT device from its sealed ID. */
+        unsigned kind=origin==5?4:origin;
+        m->device=(struct ndp_device){.bus=NDP_DEVICE_NONPCI,.slot=kind,.function=7,
+                                    .vendor=(19u<<10)|(13u<<5)|3u,.device=0xf010};
+        ndp_seal(m);assert(ndp_manifest_valid(m));
+        struct ciuki_isa_device row={.version=CIUKI_ISA_DEVICE_VERSION,.size=sizeof(row),.origin=kind};
+        row.device.bus=m->device.bus;row.device.slot=kind;row.device.function=7;
+        row.device.vendor=m->device.vendor;row.device.device=m->device.device;
+        memcpy(row.hardware_ids,hardware,sizeof(hardware));memcpy(row.compatible_ids,compatible,sizeof(compatible));
+        capture_isa=origin==5?NULL:&row;capture_isa_queries=0;
+        start();unsigned helper;assert(!rb_connect(&broker,3,&helper));broker.ndp=&binding;
+        struct rb_ndp_participant p;assert(!rb_ndp_open(&broker,slots[0],0,&p));
+        struct ndp_reg_plan *plan=empty_plan(100,owner);uint8_t out[64];
+        if(origin==2) {
+            memset(row.hardware_ids,'X',sizeof(row.hardware_ids));
+            assert(rb_ndp_capture_build(&broker,slots[0],&p,m,plan,0,out)==-EILSEQ && !broker.ndp_capture);
+            memcpy(row.hardware_ids,hardware,sizeof(hardware));capture_isa_queries=0;
+        }
+        assert(!rb_ndp_capture_build(&broker,slots[0],&p,m,plan,0,out));
+        assert(capture_isa_queries==(origin==5?1u:2u)); /* One shared identity snapshot. */
+        rb_ndp_close(&p);free(plan);
+        struct w32_answer a;
+        assert(!w32(helper,W32R_DRIVER_CAPTURE,0,W32R_CAPTURE_JOIN,0,0,"","",out+16,16,&a));
+        char instance[96],key[160];dp_instance_id(&m->device,instance);
+        snprintf(key,sizeof(key),"System\\CurrentControlSet\\Enum\\%s",instance);
+        uint32_t device=open_key(helper,W32R_HKLM,key,0);assert(device);
+        assert(has_text(helper,device,"Class",NDP_IRDA_CLASS) && has_text(helper,device,"ClassGUID",NDP_IRDA_CLASS_GUID));
+        assert(has_text(helper,device,"LocationInformation",location[kind-1]));
+        assert(has_multi(helper,device,"HardwareID",origin==5?"*SMCF010\0":hardware,origin==5?10:sizeof(hardware)));
+        assert(has_multi(helper,device,"CompatibleIDs",origin==5?"\0":compatible,origin==5?2:sizeof(compatible)));
+        assert(!wr_walk(&server,0,key));
+        rb_ndp_capture_abort(&broker,slots[0]);broker.ndp=NULL;rb_disconnect(&broker,helper);stop();
+    }
+    capture_isa=NULL;free(m);
+    puts("PASS fx-ndis round 34 non-PCI helper identity: CM hardware/compatible lists, Infrared class, ISA/ACPI/BIOS/ROOT locations, removed ROOT ID, detached views");
+}
 static void coinstaller_capture(void)
 {
     staged_capture=1;
@@ -1397,7 +1463,7 @@ static void coinstaller_capture(void)
         broker.ndp=NULL;rb_disconnect(&broker,helper);stop();wire_old=NULL;wire_next=s;
         memcpy(&s->manifest,base,base->size);
     }
-    free(base);
+    nonpci_capture(base);free(base);
     /* The session dies with its owner's link, and with the broker. */
     start();assert(!rb_connect(&broker,3,&helper));broker.ndp=&binding;
     assert(!wire_op(slots[0],RB_NDP_CAPTURE,input,n,out) && broker.ndp_capture);

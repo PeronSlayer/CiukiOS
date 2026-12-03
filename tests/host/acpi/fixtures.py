@@ -123,7 +123,9 @@ def generate(out):
                      'init-failure', 'pts-failure', 'storm', 'thermal-change', 'global-lock',
                      'gpe-loop', 'shared-power', 'critical-battery', 'lid-open', 'battery-limit', 'eisa-button', 'cid-button', 'already-enabled',
                      'provider-busy', 't23-legacy', 'video', 'video-index', 'video-none', 'tzp-poll', 'tzp-zero', 'tzp-ec', 'sleep-button', 's1', 's1-timeout', 's1-pts-failure', 's3', 's3-timeout', 's3-vector-failure', 's4', 's4-timeout', 's4-no-bios', 's4-legacy', 's4-enable-timeout',
-                     'isa-srs', 'isa-disabled', 'isa-readback', 'isa-shape', 'isa-timeout', 'isa-ports', 'isa-conflict')
+                     'isa-srs', 'isa-disabled', 'isa-readback', 'isa-shape', 'isa-timeout', 'isa-ports', 'isa-conflict',
+                     'isa-check', 'isa-bus', 'isa-remove', 'isa-eject', 'isa-eject-veto', 'isa-eject-native', 'isa-eject-addressed', 'isa-eject-readback', 'isa-eject-dock', 'isa-arrival',
+                     'isa-inactive', 'isa-no-disable')
     for case in runtime_cases:
         battery_info = [integer(2 if case == 'unit' else 0), integer(6000), integer(5000), integer(1), integer(11000),
                         integer(500), integer(100), integer(1), integer(1)] + [string('fixture')] * 4
@@ -163,10 +165,31 @@ def generate(out):
             if case in ('isa-ports','isa-conflict'):
                 sio=b'\x5b\x80SIO_\x01'+integer(0x2e)+integer(2)+pkg(b'\x5b\x81',b'SIO_\x01INDX\x08DATA\x08')
                 srs=b'\x70'+integer(0x55)+b'INDX\x70'+integer(0xa5)+b'DATA'+srs
-            sb+=device('IRDA',name('_HID',string('SMCF010'))+name('_CID',string('PNP0510'))+
-                       name('STAV',integer(13 if case=='isa-disabled' else 15))+method('_STA',b'\xa4STAV')+
+            eject_body=b'\x70\x00STAV'
+            if case=='isa-eject-readback': eject_body=b'\xa3'  # firmware swallowed the request
+            if case=='isa-eject-dock': eject_body=b'\x70DCKVSTAV'  # succeeds only after _DCK(0)
+            events=(method('NCHK',b'\x86IRDA\x01')+method('NBUS',b'\x86\\_SB_\x00')+
+                    method('GONE',b'\x70\x00STAV\x86IRDA\x01')+
+                    method('BACK',b'\x70'+integer(15)+b'STAV\x86\\_SB_\x00')+
+                    method('NEJT',b'\x86IRDA\x0a\x03')+
+                    pkg(b'\x14',b'_EJ0\x01'+eject_body)+
+                    name('LCKV',integer(1))+pkg(b'\x14',b'_LCK\x01\x70\x68LCKV')+
+                    name('OSTV',integer(99))+pkg(b'\x14',b'_OST\x03\x70\x69OSTV'))
+            if case.startswith('isa-eject'):
+                events+=name('_EDL',package([b'\\\x2e_SB_DEP0']))
+            if case=='isa-eject-dock': events+=name('DCKV',integer(1))+pkg(b'\x14',b'_DCK\x01\x70\x68DCKV\xa4\x00')
+            disable=b'' if case=='isa-no-disable' else method('_DIS',b'\x70'+integer(13)+b'STAV')
+            hid=name('_HID',string('SMCF010'))
+            if case=='isa-remove': hid=method('_HID',pkg(b'\xa0',b'STAV\xa4'+string('SMCF010'))+b'\xa4'+buffer(b'\x00'))
+            sb+=device('IRDA',hid+name('_CID',string('PNP0510'))+
+                       name('STAV',integer(0 if case=='isa-arrival' else 13 if case=='isa-disabled' else 15))+method('_STA',b'\xa4STAV')+
                        name('_CRS',buffer(crs))+name('_PRS',buffer(prs))+sio+pkg(b'\x14',b'_SRS\x01'+srs)+
-                       method('_DIS',b'\x70'+integer(13)+b'STAV'))
+                       disable+events)
+            if case.startswith('isa-eject'):
+                # Sibling removal dependency, outside the ejected subtree.
+                sb+=device('DEP0',name('_HID',string('ACME0002'))+name('_EJD',string('\\_SB.IRDA'))+
+                           (name('_ADR',integer(0)) if case=='isa-eject-addressed' else b'')+
+                           method('_STA',b'\xa4\\\x2f\x03_SB_IRDASTAV'))
         if case.startswith('video'):
             # fx-powerdisp: ACPI Appendix B display adapter with _DOS and an
             # LCD output (_ADR 0110h) with _BCL/_BCM/_BQC, shaped like the

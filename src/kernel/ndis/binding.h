@@ -103,7 +103,7 @@ struct ndis_request32 {
 #define NDIS_BIND_CALL_US 5000000u   /* a handler that does not return in 5 s hangs */
 #define NDIS_BIND_PENDING_US 30000000u /* a pended bind/unbind/close must complete in 30 s */
 enum ndis_bind_call_kind {
-    NDIS_BC_NONE,NDIS_BC_BIND,NDIS_BC_UNBIND,NDIS_BC_PNP,NDIS_BC_CLOSE_COMPLETE,
+    NDIS_BC_NONE,NDIS_BC_BIND,NDIS_BC_UNBIND,NDIS_BC_PNP,NDIS_BC_OPEN_COMPLETE,NDIS_BC_CLOSE_COMPLETE,
     NDIS_BC_REQUEST_COMPLETE,NDIS_BC_SEND_COMPLETE,NDIS_BC_RECEIVE_PACKET,NDIS_BC_RECEIVE,
     NDIS_BC_RECEIVE_COMPLETE,NDIS_BC_STATUS,NDIS_BC_STATUS_COMPLETE,NDIS_BC_RESET_COMPLETE
 };
@@ -162,13 +162,25 @@ struct ndis_bind_adapter {
     uint32_t medium,block,context,name_string; /* name_string: host UNICODE_STRING */
     int instance;                         /* the IM instance it is, -1 */
 };
-enum ndis_open_state { NDIS_OPEN_FREE,NDIS_OPEN_OPEN,NDIS_OPEN_CLOSING,NDIS_OPEN_CLOSED };
+/* Optional independent lower edge, used by a full MAC. All accepted
+ * asynchronous operations complete through the binding engine; a protocol
+ * open gets a separate MAC binding instead of sharing the native netif. */
+struct ndis_bind_lower_ops {
+    bool (*applies)(void *,unsigned adapter);
+    uint32_t (*open)(void *,uint32_t binding,unsigned adapter,const uint32_t *media,unsigned count,uint32_t options,uint32_t addressing);
+    uint32_t (*close)(void *,uint32_t binding);
+    uint32_t (*send)(void *,uint32_t binding,uint32_t packet);
+    uint32_t (*request)(void *,uint32_t binding,uint32_t request);
+    uint32_t (*reset)(void *,uint32_t binding);
+};
+enum ndis_open_state { NDIS_OPEN_FREE,NDIS_OPEN_OPENING,NDIS_OPEN_OPEN,NDIS_OPEN_CLOSING,NDIS_OPEN_CLOSED };
 struct ndis_bind_open {
     enum ndis_open_state state;
     unsigned protocol,adapter;
     uint32_t block,protocol_context;
     unsigned sends,requests,calls;        /* outstanding work the close waits for */
-    bool unbinding,reset;
+    bool unbinding,reset,lower_closing,silent_close,lower;
+    uint32_t error_out,selected_out;
 };
 enum ndis_bind_work_state { NDIS_BW_FREE,NDIS_BW_QUEUED,NDIS_BW_CALLED,NDIS_BW_PENDED };
 struct ndis_bind_work {                  /* one ProtocolBindAdapter / ProtocolUnbindAdapter */
@@ -204,7 +216,7 @@ struct ndis_bind_request {
 struct ndis_bind_packet {                /* an indicated receive packet held by protocols */
     bool live;
     unsigned adapter,references,calls;
-    uint32_t packet,data,bytes;          /* data: its frame copied for ReceiveHandler/TransferData */
+    uint32_t packet,data,bytes,header;   /* copied frame and actual MAC header for TransferData */
     bool returned;                       /* status RESOURCES: back to the miniport at once */
 };
 struct ndis_bind_sent { bool live;unsigned open;uint32_t packet;bool complete_always; };
@@ -221,6 +233,7 @@ struct ndis_bind_instance {              /* a virtual miniport the configuration
 };
 struct ndis_binding {
     struct ndis_bind_ops ops;
+    struct ndis_bind_lower_ops lower;
     bool live;
     struct ndis_bind_protocol protocol[NDIS_BIND_PROTOCOLS];
     struct ndis_bind_adapter adapter[NDIS_BIND_ADAPTERS];
@@ -269,6 +282,14 @@ uint32_t ndis_bind_register_protocol(struct ndis_binding *,uint32_t status_out,u
 uint32_t ndis_bind_deregister_protocol(struct ndis_binding *,uint32_t status_out,uint32_t handle);
 uint32_t ndis_bind_open_adapter(struct ndis_binding *,const uint32_t a[11]);
 uint32_t ndis_bind_close_adapter(struct ndis_binding *,uint32_t status_out,uint32_t binding);
+int ndis_bind_lower_open_complete(struct ndis_binding *,uint32_t binding,uint32_t status,uint32_t open_error,uint32_t selected);
+int ndis_bind_lower_close_complete(struct ndis_binding *,uint32_t binding,uint32_t status);
+/* Full-MAC indications are addressed to the receiving binding. frame is a
+ * host-pool copy; this function copies it before returning. TransferData in
+ * ProtocolReceive reads that retained copy, never stale MAC lookahead. */
+int ndis_bind_receive_frame(struct ndis_binding *,uint32_t binding,uint32_t frame,uint32_t bytes,uint32_t header_bytes);
+int ndis_bind_receive_complete(struct ndis_binding *,uint32_t binding);
+int ndis_bind_status_binding(struct ndis_binding *,uint32_t binding,uint32_t status,uint32_t buffer,uint32_t bytes,bool complete);
 uint32_t ndis_bind_complete_bind(struct ndis_binding *,uint32_t context,uint32_t status,uint32_t open_status);
 uint32_t ndis_bind_complete_unbind(struct ndis_binding *,uint32_t context,uint32_t status);
 /* NdisRequest/NdisReset write *Status (status_out 0: none, the open

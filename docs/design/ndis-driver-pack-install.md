@@ -4396,3 +4396,47 @@ would skip legal configurations. The firmware encoder also rejects a
 tuple whose immutable decode/width attributes cannot be represented by
 the retained template before invoking a method; a later readback mismatch
 must not be used to discover a predictable encoding failure.
+
+
+### Round 34 continuation: ISA Resources and manual adapter installation (2026-12-03)
+
+The application follows the Windows 98 Resource Kit, chapter 24, “Configuring
+Device Settings” (`wrkc24_3.htm`, the owner's read-only extracted media): select
+a resource, clear Use automatic settings, choose Change Setting, inspect conflict
+information and choose a value. Chapter 14, “Installing Network Components”
+(`wrkc14_3.htm`), routes legacy adapters through Add New Hardware and describes
+manufacturer/model selection. The
+[Microsoft LogConfig reference](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/inf-logconfig-directive)
+defines alternative configurations and the distinct DMA widths, IRQ modes,
+I/O decode and memory attributes; these are part of a setting, not just its base.
+
+`apps/control/isa_resources.inc` now presents the complete VALUE enumeration in
+a scrollable value list. `#` marks an exact match to the live CURRENT tuple,
+including flags; `*` marks a conflict. IRQ sharing/trigger, DMA width/master, I/O decode and memory access/cache
+attributes are named, with every alternative’s complete attributes retained. Cancel changes no assignment. Save/Apply reports a required
+restart only when the kernel returns RESTART; a successful live change reports
+that it applied, and CURRENT is read again for later value selections. A
+non-PCI device with a pending resource restart has Code 14 and a Restart
+Computer action on its General view, while Resources remains accessible.
+
+Add New Hardware's manual Network adapters page offers Have Disk. Each INF's
+manufacturer/model rows are read with the same Windows 98 section preference
+as installation, without a model-count cap. Identical IDs under different
+manufacturers remain separate choices. `dp_parse_root_media` prepares the chosen
+model on a free ROOT\NET instance, `dp_preview_root_media` uses the ordinary
+file hashing and Insert Disk path, and the ordinary SYSTEM package transaction
+installs it. The root instance is checked against the sealed package store and
+the boot's devnodes. Non-PCI packages' trusted staged reparse uses their
+MatchingDeviceId and chosen model table; a numeric ISA key is never treated as
+a PCI ID. Device Manager Update Driver, transactional Remove and live
+Disable/Enable use the same paths for non-PCI adapters as their PCI counterparts.
+
+Host verification: `DeviceTests.test_applets_and_renders` passed under ASan and
+UBSan with all 60 existing render pins unchanged, including new Resources
+selection/cancellation/attribute and live-versus-restart assertions and a manual
+Have Disk install selecting the last of twelve model rows. The native main.c
+fixture `DeviceTests.test_native_readonly_log_io` passed. The importer fixture
+passed ASan and UBSan on a synthetic root package and the owner's read-only
+Windows 98 SE `netnovel.inf`: all manufacturer rows, duplicate `*PNP80D6` IDs,
+the Novell selection and the trusted staged reparse. These are host observations;
+no QEMU, image or hardware run was performed for this application change.

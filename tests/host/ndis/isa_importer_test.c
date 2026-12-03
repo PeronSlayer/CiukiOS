@@ -15,6 +15,7 @@
 #include <string.h>
 #include "apps/control/driver_pack.h"
 #include "src/kernel/ndis/isa_cm.h"
+#include <ciuki/sha256.h>
 static const char *inf_text;static const char *folder;
 static int fetch(void *ctx,const char *name,uint8_t **out,size_t *n)
 {
@@ -64,6 +65,67 @@ static int strcasecmp_like(const char *a,const char *b)
 }
 static void key_of(const struct ndis_isa_identity *d,struct ndp_device *out)
 { uint32_t k[8];assert(ndis_isa_device_key(d,k));memcpy(out,k,sizeof(*out)); }
+/* Trusted SYSTEM reparse uses the selected non-PCI ID and manufacturer's
+ * table, including an INF that repeats an ID under another manufacturer. */
+static int staged_read(void *ctx,const char *name,uint32_t offset,void *out,size_t cap,size_t *got)
+{
+    const struct ndp_manifest *m=ctx;*got=0;
+    if(!strcmp(name,"registry.ndp")) {
+        size_t bytes=ndp_registry_bytes(m);if(offset>=bytes) return 0;
+        size_t n=bytes-offset;if(n>cap) n=cap;assert(ndp_registry_copy(m,offset,out,n));*got=n;return 0;
+    }
+    const char *ext=strrchr(name,'.');uint8_t *data=NULL;size_t bytes=1;
+    if(ext && !strcasecmp_like(ext,".inf")) { int e=fetch(NULL,name,&data,&bytes);if(e) return e; }
+    if(offset<bytes) { size_t n=bytes-offset;if(n>cap) n=cap;if(data) memcpy(out,data+offset,n);else memset(out,'S',n);*got=n; }
+    free(data);return 0;
+}
+static void staged_check(struct ndp_manifest *m)
+{
+    for(unsigned i=0;i<m->file_count;i++) {
+        const char *name=m->files[i].name,*ext=strrchr(name,'.');uint8_t *data=NULL;size_t bytes=1;
+        if(ext && !strcasecmp_like(ext,".inf")) assert(!fetch(NULL,name,&data,&bytes));
+        m->files[i].bytes=(uint32_t)bytes;sha256(data?data:(const uint8_t *)"S",bytes,m->files[i].hash);free(data);
+    }
+    ndp_seal(m);char reason[160];int e=dp_verify_staged(m,staged_read,m,reason);
+    if(e) fprintf(stderr,"staged non-PCI: %s (%d)\n",reason,e);
+    assert(!e);
+}
+static void irda_class(struct dp_plan *plan,const char *pack)
+{
+    static const char infrared[]=
+        "[Version]\nSignature=\"$Windows NT$\"\nClass=Infrared\nClassGUID=" NDP_IRDA_CLASS_GUID "\n"
+        "Provider=Fixture\nDriverVer=12/12/2001,5.1.2500.0\n"
+        "[Manufacturer]\nSMC=SMC\n[SMC]\n\"Fast Infrared\"=Install,*SMCF010\n"
+        "[Install]\nBusType=14\nCharacteristics=4\nAddReg=Settings\nCopyFiles=Files\n"
+        "[Settings]\nHKR,Ndi,Service,,smcirda\nHKR,Ndi\\Interfaces,UpperRange,,ndisirda\nHKR,Ndi,RequiredAll,,MS_IrDA\n"
+        "[Install.Services]\nAddService=smcirda,2,Service\n"
+        "[Service]\nServiceType=1\nStartType=3\nErrorControl=1\nServiceBinary=%12%\\smcirda.sys\nLoadOrderGroup=NDIS\n"
+        "[Files]\nsmcirda.sys\n[DestinationDirs]\nDefaultDestDir=12\n"
+        "[SourceDisksNames]\n1=Disk,,,\n[SourceDisksFiles]\nsmcirda.sys=1\n";
+    struct ndis_isa_identity id;struct ndp_device device;char reason[160];
+    assert(ndis_isa_root_identity(&id,"*SMCF010",2));key_of(&id,&device);inf_text=infrared;
+    int e=dp_parse_nonpci_media(plan,"legacy.inf",&device,id.hardware_ids,0,2,0x409,0,0,fetch,0,reason);
+    if(e) fprintf(stderr,"IrDA fixture: %s\n",reason);
+    assert(!e && !strcmp(plan->manifest.class_name,NDP_IRDA_CLASS) && !strcmp(plan->manifest.class_guid,NDP_IRDA_CLASS_GUID) &&
+           plan->manifest.tail.kind==NDP_KIND_MINIPORT && !strcmp(plan->manifest.service,"smcirda"));
+    struct ndp_manifest *m=&plan->manifest;
+    for(unsigned i=0;i<m->file_count;i++) { m->files[i].bytes=1;sha256("S",1,m->files[i].hash); }
+    ndp_seal(m);assert(ndp_manifest_valid(m));
+    m->class_guid[1]='0';ndp_seal(m);assert(!ndp_manifest_valid(m));
+    printf("PASS round 34 Infrared class importer and sealed package validation\n");
+    if(!pack) { printf("SKIP original IRDASMC.INF: owner driver pack absent\n");return; }
+    char source[1024];snprintf(source,sizeof(source),"%s/Driver/D/A0500",pack);folder=source;inf_text=0;
+    e=dp_parse_nonpci_media(plan,"IRDASMC.INF",&device,id.hardware_ids,0,2,0x409,0,0,fetch,0,reason);
+    if(e==-ENOENT) { printf("SKIP original IRDASMC.INF: owner driver pack absent\n");return; }
+    if(e) fprintf(stderr,"IRDASMC.INF: %s\n",reason);
+    assert(!e && plan->manifest.tail.kind==NDP_KIND_MINIPORT && !strcmp(plan->manifest.class_name,NDP_IRDA_CLASS) &&
+           !strcasecmp_like(plan->manifest.service,"smcirda") && !strcasecmp_like(plan->manifest.hardware_id,"*SMCF010"));
+    const struct ndp_value_view *v=value(&plan->manifest,"adapter/Ndi\\Interfaces","UpperRange");
+    assert(v && !strcmp((const char *)v->data,"ndisirda"));
+    v=value(&plan->manifest,"adapter/Ndi","RequiredAll");assert(v && !strcmp((const char *)v->data,"MS_IrDA"));
+    printf("PASS round 34 original IRDASMC.INF: Infrared GUID, SMCF010, smcirda, ndisirda, MS_IrDA\n");
+    folder=0;
+}
 int main(int argc,char **argv)
 {
     struct dp_plan *plan=calloc(1,sizeof(*plan));assert(plan);char reason[160];
@@ -71,6 +133,13 @@ int main(int argc,char **argv)
     /* Add New Hardware: the model's ID is the root device's hardware ID. */
     assert(ndis_isa_root_identity(&id,"*pnp80d6",0));key_of(&id,&dev);
     inf_text=legacy;
+    struct dp_root_model *models=NULL;
+    assert(dp_root_models("legacy.inf",2,fetch,NULL,&models,reason)==1 && models);
+    assert(!strcmp(models[0].name,"NE2000 Compatible") && !strcmp(models[0].manufacturer,"Novell") &&
+           !strcmp(models[0].manufacturer_name,"Novell/Anthem") && !strcasecmp_like(models[0].id,"*PNP80D6"));
+    assert(!dp_parse_root_media(plan,"legacy.inf",3,models[0].id,models[0].manufacturer,2,0x0409u,NULL,0,fetch,NULL,reason));
+    assert(plan->manifest.device.bus==NDP_DEVICE_NONPCI && plan->manifest.device.slot==NDIS_ISA_ROOT && plan->manifest.device.function==3);
+    free(models);models=NULL;staged_check(&plan->manifest);
     int e=dp_parse_nonpci_media(plan,"legacy.inf",&dev,id.hardware_ids,id.compatible_ids,2,0x0409u,NULL,0,fetch,0,reason);
     if(e) fprintf(stderr,"refused: %s\n",reason);
     assert(!e);
@@ -124,6 +193,11 @@ int main(int argc,char **argv)
     /* Windows 98 SE's own netnovel.inf: NE2000 Compatible installed as Windows 98 does. */
     if(argc>1) {
         folder=argv[1];inf_text=0;
+        int rows=dp_root_models("netnovel.inf",2,fetch,NULL,&models,reason);assert(rows>1 && models);
+        unsigned manufacturers=0;
+        for(int i=0;i<rows;i++) if(!strcasecmp_like(models[i].id,"*PNP80D6")) manufacturers++;
+        assert(manufacturers>=2); /* Novell and Linksys are distinct selectable rows. */
+        free(models);models=NULL;
         assert(ndis_isa_root_identity(&id,"*PNP80D6",1));key_of(&id,&dev);
         /* By ID alone the Novell and Linksys rows tie (Windows 98 shows
          * both); Add New Hardware's manufacturer choice decides. */
@@ -134,8 +208,10 @@ int main(int argc,char **argv)
         if(e) fprintf(stderr,"netnovel.inf refused: %s\n",reason);
         assert(!e && !strcmp(plan->manifest.service,"ne2000") && value(&plan->manifest,"adapter/LogConfig","0000") &&
                !memcmp(&plan->manifest.device,&dev,sizeof(dev)));
+        staged_check(&plan->manifest);
         printf("PASS round 33 Windows 98 SE netnovel.inf NE2000 Compatible (%s, service %s)\n",plan->manifest.name,plan->manifest.service);
     }
+    irda_class(plan,argc>2?argv[2]:0);
     free(plan);
     return 0;
 }

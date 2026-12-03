@@ -107,13 +107,17 @@ static void insert_disk(struct cp_app *a)
 static void media_reset(struct cp_app *a) { a->pack_disk[0]=0;a->pack_media_cancelled=0; }
 /* The folder the installation reads its sources from (round 18). */
 static const char *install_root(const struct cp_app *a) { return a->pack && a->pack->root[0]?a->pack->root:a->pack_root; }
+static void root_models_open(struct cp_app *a);
 static void preview(struct cp_app *a)
 {
     if(a->pack_index>=a->pack_count) { message(a,_("No more INF packages in this location. Select another folder or CD.")); return; }
     if(!a->pack) a->pack=calloc(1,sizeof(*a->pack));
     if(!a->pack) { message(a,_("Not enough memory to preview the package.")); return; }
     /* Round 27: a bus driver's child takes the Net INF that matches its own IDs. */
-    int r=a->pack_for_child?
+    int r=a->pack_for_root?
+        a->host.pack_preview_root(a->host.ctx,a->pack,a->pack_root,a->pack_names[a->pack_index],&a->pack_root_models[a->pack_root_selected],
+                                 a->pack_disk[0]?a->pack_disk:NULL,a->pack_media_cancelled?DP_MEDIA_CANCELLED:0,a->pack_reason):
+        a->pack_for_child?
         a->host.pack_preview_child(a->host.ctx,a->pack,a->pack_root,a->pack_names[a->pack_index],&a->pack_device,a->pack_child.hardware_ids,
                                    a->pack_child.compatible_ids[0]?a->pack_child.compatible_ids:NULL,a->pack_disk[0]?a->pack_disk:NULL,
                                    a->pack_media_cancelled?DP_MEDIA_CANCELLED:0,a->pack_reason):
@@ -134,7 +138,10 @@ static void preview(struct cp_app *a)
             n=snprintf(body+at,sizeof(body)-at,"%s%s",i?", ":"",m->files[i].name);
             if(n<0 || (size_t)n>=sizeof(body)-at) { at=sizeof(body)-1; break; } at+=(size_t)n;
         }
-        snprintf(body+at,sizeof(body)-at,_("\nNative driver remains the default."));
+        snprintf(body+at,sizeof(body)-at,"%s",a->pack_for_root?
+                 _("\nAfter installation, check the adapter's Resources settings against its jumpers or setup utility."):
+                 ndp_device_nonpci(&a->pack_device)?_("\nDevice Manager shows the adapter's state after installation."):
+                 _("\nNative driver remains the default."));
     }
     const char *const valid[]={_("Install disabled"),_("Files..."),_("Next INF"),_("Cancel")};
     const char *const qualified[]={_("Install"),_("Files..."),_("Next INF"),_("Cancel")};
@@ -161,6 +168,7 @@ static void installed(struct cp_app *a,int r)
         else snprintf(body,sizeof(body),"%s",_("The driver for this device is installed. Device Manager shows its state."));
         a->host.notify(a->host.ctx,_("Device installed"),body,"computer","device.added","devices","Device Manager"); /* l10n-ignore: notification identity */
     }
+    if(!r && a->pack_for_root) cp_legacy_installed(a);
     message(a,a->pack_reason);
 }
 /* fx-ndis round 32: a removal names the package exactly when the host can
@@ -305,6 +313,39 @@ static void netc_list(struct cp_app *a,int id,const char *title,const char *prom
     if(describe) du_property_control(a->ui,5,DU_LABEL,CP_NETC_LIST+1000,(struct du_rect){16,180,NETC_LIST_W-32,48},total?describe(0):"");
     a->ui->dialog.focus=4;
 }
+static void root_model_label(struct cp_app *a,unsigned i,char *out,size_t cap)
+{
+    const struct dp_root_model *m=&a->pack_root_models[i];char manufacturer[384],model[384];
+    ciuki_ansi_label_utf8(m->manufacturer_name,sizeof(m->manufacturer_name),manufacturer,sizeof(manufacturer));
+    ciuki_ansi_label_utf8(m->name,sizeof(m->name),model,sizeof(model));
+    snprintf(out,cap,"%.70s / %.110s",manufacturer,model);
+}
+static void root_models_open(struct cp_app *a)
+{
+    free(a->pack_root_models);a->pack_root_models=NULL;a->pack_root_count=0;
+    for(;a->pack_index<a->pack_count;a->pack_index++) {
+        int n=a->host.pack_root_models(a->host.ctx,a->pack_root,a->pack_names[a->pack_index],&a->pack_root_models,a->pack_reason);
+        if(n<0) {
+            char body[DU_DIALOG_TEXT];snprintf(body,sizeof(body),_("INF: %s\n\nCannot install: %s"),a->pack_names[a->pack_index],a->pack_reason);
+            const char *buttons[]={_("Next INF"),_("Cancel")};a->pack_valid=0;
+            du_message(a->ui,CP_PACK_PREVIEW,_("Install driver from pack"),body,DU_DLG_ICON_INFO,buttons,2,0,1);return;
+        }
+        if(!n) continue;
+        a->pack_root_count=(unsigned)n;
+        netc_list(a,CP_PACK_ROOT_MODELS,_("Select Network Adapter"),_("Select the manufacturer and model of your legacy adapter:"),
+                  _("Manufacturer / Network adapter"),_("Next >"),(unsigned)n,root_model_label,NULL);
+        du_property_control(a->ui,5,DU_BUTTON,CP_PACK_ROOT_NEXT,(struct du_rect){16,224,130,24},_("Next INF"));
+        return;
+    }
+    message(a,_("No network adapter models were found in this location. Choose Have Disk to select another folder."));
+}
+void cp_pack_add_legacy(struct cp_app *a)
+{
+    if(a->pack_busy || !a->host.pack_root_models || !a->host.pack_preview_root || !a->host.pack_scan || !a->host.pack_install) return;
+    a->pack_for_root=1;a->pack_for_child=0;a->pack_component=0;a->pack_show_installed=0;a->pack_valid=0;
+    du_input_box(a->ui,CP_PACK_LOCATION,_("Install From Disk"),_("Folder or mounted CD containing the adapter's INF:"),
+                 a->pack_root[0]?a->pack_root:"/media");
+}
 static int netc_chosen(const struct cp_app *a,int button) { return netc_pick(button,a->netc_list_choice,a->netc_list_count); }
 /* Windows 98's "Select Network Component Type": Client, Adapter, Protocol,
  * Service, each with its description (round 32: clients install like
@@ -357,7 +398,7 @@ static void netc_preview(struct cp_app *a)
     if(!a->pack) { netc_message(a,_("Not enough memory to preview the package."));return; }
     const struct cp_netc_model *n=&a->netc_models[a->netc_index];
     int r=a->host.pack_preview_component(a->host.ctx,a->pack,a->pack_root,a->pack_names[n->inf],n->model.id,a->pack_reason);
-    a->pack_valid=!r;a->pack_component=1;
+    a->pack_valid=!r;a->pack_component=1;a->pack_for_root=0;
     char body[DU_DIALOG_TEXT];size_t at=0;
     if(r) snprintf(body,sizeof(body),_("INF: %s\nComponent: %s\n\nCannot install: %s"),a->pack_names[n->inf],n->model.id,a->pack_reason);
     else {
@@ -433,7 +474,7 @@ static void configure_start(struct cp_app *a,const char *package,unsigned verb,c
 {
     snprintf(a->pack_configure_package,sizeof(a->pack_configure_package),"%s",package);
     snprintf(a->pack_configure_target,sizeof(a->pack_configure_target),"%s",target?target:"");
-    a->pack_configure_verb=verb;a->pack_reason[0]=0;a->pack_component=1;
+    a->pack_configure_verb=verb;a->pack_reason[0]=0;a->pack_component=1;a->pack_for_root=0;
     if(!install_start(a,2)) return;
     a->pack_removing=0;
     (void)a->host.pack_configure(a->host.ctx,a->pack_configure_package,verb,target,a->pack_reason);message(a,a->pack_reason);
@@ -501,7 +542,7 @@ static int netc_event(struct cp_app *a,const struct du_event *e)
         a->netc_index=(unsigned)k;netc_preview(a);
     } else if(e->id==CP_NETC_PREVIEW && a->netc_index<a->netc_count) {
         if(a->pack_valid && !e->index) {
-            a->pack_reason[0]=0;a->pack_component=1;
+            a->pack_reason[0]=0;a->pack_component=1;a->pack_for_root=0;
             if(!install_start(a,0)) return 1;
             installed(a,a->host.pack_install(a->host.ctx,a->pack,install_root(a),a->pack_reason));
         } else if((a->pack_valid && e->index==1) || (!a->pack_valid && !e->index)) models_list(a);
@@ -533,7 +574,7 @@ static int netc_event(struct cp_app *a,const struct du_event *e)
                         (unsigned)k<a->netc_adapter_count?a->netc_adapters[k].guid:NULL);
     } else if(e->id==CP_NETC_CONFIRM && !e->index && a->netc_remove<a->netc_installed_count) {
         memset(&a->pack_device,0,sizeof(a->pack_device));
-        a->pack_remove_child=(int)a->netc_installed[a->netc_remove].kind;a->pack_component=1;a->pack_reason[0]=0;
+        a->pack_remove_child=(int)a->netc_installed[a->netc_remove].kind;a->pack_component=1;a->pack_for_root=0;a->pack_reason[0]=0;
         /* Round 32: that component's package, even beside others of its kind. */
         snprintf(a->pack_remove_package,sizeof(a->pack_remove_package),"%s",a->netc_installed[a->netc_remove].package);
         a->pack_remove_row=0;
@@ -599,6 +640,16 @@ static int havedisk_event(struct cp_app *a,const struct du_event *e)
 }
 int cp_pack_event(struct cp_app *a,const struct du_event *e)
 {
+    if(e->id==CP_PACK_ROOT_HAVE_DISK && e->type==DU_EV_ACTIVATE) { cp_pack_add_legacy(a);return 1; }
+    if(e->id==CP_PACK_ROOT_NEXT && e->type==DU_EV_ACTIVATE && a->pack_for_root) {
+        a->pack_index++;media_reset(a);root_models_open(a);return 1;
+    }
+    if(e->id==CP_PACK_ROOT_MODELS && e->type==DU_EV_DIALOG) {
+        if(!e->index && a->netc_list_choice>=0 && (unsigned)a->netc_list_choice<a->pack_root_count) {
+            a->pack_root_selected=(unsigned)a->netc_list_choice;preview(a);
+        }
+        return 1;
+    }
     if(a->pack_busy && a->netc_havedisk && (e->id==CP_NETC_HAVEDISK || e->id==CP_NETC_HAVEMODELS)) return havedisk_event(a,e);
     if(a->pack_busy && e->id==CP_NETC_HAVEMODELS) return 1;   /* the refusal's message closed */
     /* Round 33: System Settings Change Yes; a code-14 device's Restart Computer. */
@@ -653,7 +704,7 @@ int cp_pack_event(struct cp_app *a,const struct du_event *e)
     }
     if((e->id==CP_PACK_INSTALL || e->id==CP_PACK_REMOVE) && e->type==DU_EV_ACTIVATE) {
         const struct ciuki_device_record *d=selected(a); if(!d || d->state==CIUKI_DEVICE_QUARANTINED) return 1;
-        a->pack_device=identity(d);a->pack_for_child=0;a->pack_remove_child=0;a->pack_component=0;
+        a->pack_device=identity(d);a->pack_for_root=0;a->pack_for_child=0;a->pack_remove_child=0;a->pack_component=0;
         a->pack_remove_package[0]=0;a->pack_remove_row=0;
         const struct ciuki_bus_child *child=a->selected_child?cp_bus_child(a,(unsigned)a->selected_child-1,NULL):NULL;
         if(child && e->id==CP_PACK_INSTALL) {
@@ -676,6 +727,8 @@ int cp_pack_event(struct cp_app *a,const struct du_event *e)
                 _("Remove this bus device's driver? The devices it found are removed with it; the parent bus driver keeps running."):
                 a->pack_remove_child?
                 _("Remove this device's driver? The device is stopped first; the bus driver keeps running and the device stays listed without a driver."):
+                ndp_device_nonpci(&a->pack_device)?
+                _("Remove this adapter's driver? The device is stopped and its installed package is removed."):
                 _("Remove this adapter's imported package? The native driver remains the default."),DU_DLG_ICON_WARNING,buttons,2,1,1);
         }
     } else if(e->id==CP_PACK_LOCATION && e->type==DU_EV_DIALOG && !e->index && e->text) {
@@ -684,6 +737,7 @@ int cp_pack_event(struct cp_app *a,const struct du_event *e)
         a->pack_count=a->host.pack_scan(a->host.ctx,a->pack_root,a->pack_names,32);
         if(a->pack_count<=0) message(a,_("No readable INF packages found, or the folder exceeds the bounded scan limit."));
         else if(a->pack_show_installed) { a->pack_show_installed=0; a->pack_valid=0; }
+        else if(a->pack_for_root) root_models_open(a);
         else preview(a);
     } else if(e->id==CP_PACK_PREVIEW && e->type==DU_EV_DIALOG) {
         if(a->pack_valid && !e->index) {
@@ -691,7 +745,7 @@ int cp_pack_event(struct cp_app *a,const struct du_event *e)
             if(!install_start(a,0)) return 1;
             installed(a,a->host.pack_install(a->host.ctx,a->pack,install_root(a),a->pack_reason));
         } else if(a->pack_valid && e->index==1) { a->pack_file_page=0; files(a); }
-        else if((a->pack_valid && e->index==2) || (!a->pack_valid && !e->index && a->pack_index<a->pack_count)) { a->pack_index++;media_reset(a);preview(a); }
+        else if((a->pack_valid && e->index==2) || (!a->pack_valid && !e->index && a->pack_index<a->pack_count)) { a->pack_index++;media_reset(a);if(a->pack_for_root) root_models_open(a);else preview(a); }
     } else if(e->id==CP_PACK_DISK && e->type==DU_EV_DIALOG) {
         /* OK with a location: read the missing files there; Cancel (or an
          * empty or oversized location): the NT install, as Windows 98's

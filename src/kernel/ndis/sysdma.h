@@ -71,7 +71,7 @@ struct ndis_sysdma_channel {
     uint8_t *buffer;uint32_t physical,bytes;
     int claim;uint32_t generation;
     uint8_t channel,mode;            /* mode: request and auto-initialize bits */
-    bool live,wide,busy,write;
+    bool live,wide,busy,write,cascade;
     uint32_t mdl,offset,length;      /* the transfer set up */
 };
 struct ndis_sysdma {
@@ -92,6 +92,11 @@ struct ndis_sysdma_description {
  * power of two, at most the channel's block. The channel is left masked. */
 uint32_t ndis_sysdma_register(struct ndis_sysdma *,const struct ndis_sysdma_description *,uint32_t maximum,uint32_t handle,
                               unsigned *index);
+/* Win9x full-MAC ISA bus-master grant: claim the assigned channel, mask it,
+ * select 8237 cascade mode, then unmask. No subordinate map buffer exists.
+ * Masking withdraws the grant; it is not proof that an independent master
+ * has stopped. The native host retains that fact across deregistration. */
+uint32_t ndis_sysdma_register_master(struct ndis_sysdma *,unsigned channel,uint32_t handle,unsigned *index);
 int ndis_sysdma_find(const struct ndis_sysdma *,uint32_t handle);
 /* Setup: NDIS_SYSDMA_RESOURCES when a transfer is in progress or length is
  * 0 or larger than the map buffer; otherwise the controller is programmed

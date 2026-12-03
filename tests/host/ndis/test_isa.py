@@ -100,10 +100,12 @@ class IsaConfigurationManagerTests(unittest.TestCase):
                         'apps/control/driver_pack.c', 'apps/control/driver_pack_io.c', 'src/kernel/ndis/package.c',
                         'src/kernel/lib/sha256.c', 'src/kernel/ndis/isa_cm.c', 'tests/host/ndis/isa_importer_test.c',
                         '-o', str(binary)], cwd=ROOT, check=True)
-        result = subprocess.run([binary, str(WIN98SE_INF)], cwd=ROOT, capture_output=True, text=True, timeout=60,
+        pack = os.environ.get('CIUKI_DRIVER_PACK')
+        result = subprocess.run([binary, str(WIN98SE_INF), *([pack] if pack else [])], cwd=ROOT, capture_output=True, text=True, timeout=60,
                                 env=dict(os.environ, ASAN_OPTIONS='detect_leaks=1'))
         self.assertEqual(result.returncode, 0, result.stdout[-4000:] + result.stderr[-4000:])
         self.assertIn('PASS round 33 non-PCI importer', result.stdout)
+        self.assertIn('PASS round 34 Infrared class importer', result.stdout)
         if (WIN98SE_INF / 'netnovel.inf').exists():
             self.assertIn('PASS round 33 Windows 98 SE netnovel.inf NE2000 Compatible', result.stdout)
         return result.stdout

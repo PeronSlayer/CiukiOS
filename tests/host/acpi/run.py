@@ -66,6 +66,7 @@ def main():
         'gpe-loop', 'shared-power', 'critical-battery', 'lid-open', 'battery-limit', 'eisa-button', 'cid-button', 'already-enabled',
         'provider-busy', 't23-legacy', 'video', 'video-index', 'video-none', 'tzp-poll', 'tzp-zero', 'tzp-ec', 'sleep-button', 's1', 's1-timeout', 's1-pts-failure', 's3', 's3-timeout', 's3-vector-failure', 's4', 's4-timeout', 's4-no-bios', 's4-legacy', 's4-enable-timeout')]
     cases += [[OUT / 'events_test', OUT, case] for case in ('isa-srs', 'isa-disabled', 'isa-readback', 'isa-shape', 'isa-timeout', 'isa-ports', 'isa-conflict')]
+    cases += [[OUT / 'events_test', OUT, case] for case in ('isa-check', 'isa-bus', 'isa-remove', 'isa-eject', 'isa-eject-veto', 'isa-eject-native', 'isa-eject-addressed', 'isa-eject-readback', 'isa-eject-dock', 'isa-arrival', 'isa-inactive', 'isa-no-disable')]
     cases += [[OUT / 'test', OUT, case] for case in ('inventory', 'ssdt', 'checksum', 'root64', 'dsdt64', 'length', 'aml', 'loop', 'sleep', 'write', 'region', 'osl', 'broker', 'pnp', 'page')]
     cases += [[OUT / 'test', OUT, case] for case in ('crs-bad', 'mem64', 'large', 'module-loop', 'rsdt', 'rsdp-checksum', 'pnp-bad', 'no-acpi', 'eisa', 'ec', 'module-write', 'start-failure')]
     cases += [[OUT / 'test', OUT, case] for case in ('serial', 'serial-disabled', 'serial-cid', 'serial-level', 'serial-low', 'serial-variable')]

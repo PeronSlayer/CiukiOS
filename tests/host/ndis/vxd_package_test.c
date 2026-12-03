@@ -49,9 +49,16 @@ int main(int argc, char **argv)
     assert(!parse(p, "", reason) || (fprintf(stderr, "%s\n", reason), 0));
     const struct ndp_manifest *m = &p->manifest;
     assert(p->win98 && !strcmp(m->service, "model") && !strcmp(m->files[m->binary].name, "model.vxd"));
-    /* A full MAC driver: refused, its kind and first missing service named. */
+    /* Full-MAC registration now resolves through its own host service.
+     * Installation is a service census, not runtime qualification. */
     vxd_bytes = vxd_model_build(vxd, VXD_MODEL_MAC);
-    assert(parse(p, "", reason) && strstr(reason, "NDIS 3 full MAC driver") && strstr(reason, "NdisRegisterMac"));
+    assert(!parse(p, "", reason) && p->win98);
+    /* A genuinely unknown VxD service is still refused. */
+    for(size_t i=0;i+6<=vxd_bytes;i++) if(vxd[i]==0xcd && vxd[i+1]==0x20 &&
+        vxd[i+2]==0x33 && vxd[i+3]==0x80 && vxd[i+4]==0x28 && !vxd[i+5]) {
+        vxd[i+2]=0xfe;vxd[i+3]=0xff;vxd[i+4]=0xff;vxd[i+5]=0x7f;
+    }
+    assert(parse(p, "", reason) && strstr(reason, "7FFF:7FFE"));
     /* ... and the NT install of the same INF is used instead. */
     const char *nt = "[Card.ndi.NT]\nCopyFiles=nt.files\n[Card.ndi.NT.Services]\nAddService=Model,2,Service\n"
                      "[Service]\nServiceType=1\nServiceBinary=%12%\\mini.sys\n[nt.files]\nmini.sys\n";
@@ -66,13 +73,13 @@ int main(int argc, char **argv)
         FILE *f = fopen(argv[1], "rb");
         if (f) {
             vxd_bytes = fread(vxd, 1, sizeof(vxd), f); fclose(f);
-            assert(parse(p, "", reason) && strstr(reason, "NDIS 3 full MAC driver"));
-            printf("original: %s\n", reason);
+            assert(!parse(p, "", reason));
+            printf("original: import ABI served; functional runtime result is separate\n");
             original = 1;
         }
     }
     free(p);
-    printf("PASS round 33 Windows 98 VxD adapter INF: served model installed, full MAC refused by name, NT fallback, "
-           "unreadable and malformed refused%s\n", original ? ", an original Windows 98 SE VxD refused by name" : "");
+    printf("PASS round 33 Windows 98 VxD adapter INF: served model and full-MAC registration installed, unknown VxD refused, NT fallback, "
+           "unreadable and malformed refused%s\n", original ? ", an original Windows 98 SE VxD import-ABI admitted, runtime unverified" : "");
     return 0;
 }

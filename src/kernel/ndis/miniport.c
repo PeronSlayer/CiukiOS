@@ -107,7 +107,7 @@ int ndis_mp_init(struct ndis_miniport *m,struct ndis_nt_runtime *nt,struct ndis_
     if(!m || !nt || !ndis_host_live(nt->host) || !channel || !channel->live || !ops ||
        !ops->enqueue || !ops->result || !ops->interrupt || !ops->link || !ops->record) return 0;
     *m=(struct ndis_miniport){.nt=nt,.channel=channel,.ops=*ops,.generation=nt->host->generation,.serialized=true,
-                              .engine_adapter=-1,.netif=true};
+                              .engine_adapter=-1,.netif=true,.interface_type=5,.irda_tx_bofs=48,.irda_tx_turnaround=10000};
     m->adapter=alloc(m,sizeof(struct ndis_block32));m->scratch=alloc(m,256);
     m->control_buffer=alloc(m,NDIS_CONTROL_BYTES+8);m->wrapper=alloc(m,8);m->config=alloc(m,8);
     if(!m->adapter || !m->scratch || !m->control_buffer || !m->wrapper || !m->config) return 0;
@@ -124,6 +124,14 @@ int ndis_mp_start(struct ndis_miniport *m,uint32_t driver,uint32_t path)
     }
     record(m,"entry-queued");return 1;
 }
+int ndis_mp_medium(struct ndis_miniport *m,uint32_t medium)
+{
+    if(!live(m) || (m->state!=NDIS_MP_NEW && m->state!=NDIS_MP_REGISTERED) ||
+       (medium!=0 && medium!=NDIS_MEDIUM_IRDA)) return 0;
+    if(medium==NDIS_MEDIUM_IRDA && !ndis_channel_irda(m->channel)) return 0;
+    m->medium=medium;
+    return wr(m,m->adapter+offsetof(struct ndis_block32,medium),&medium,4);
+}
 int ndis_mp_driver_start(struct ndis_miniport *m,uint32_t entry,uint32_t driver,uint32_t path)
 {
     if(!live(m) || m->state!=NDIS_MP_NEW || !entry || !driver || !path || !m->nt->host->image ||
@@ -136,7 +144,7 @@ int ndis_mp_driver_start(struct ndis_miniport *m,uint32_t entry,uint32_t driver,
 int ndis_mp_initialize(struct ndis_miniport *m)
 {
     if(!live(m) || m->state!=NDIS_MP_REGISTERED || !m->entry_done || m->lifecycle) return 0;
-    uint32_t init[3]={NDIS_FAILURE,UINT32_MAX,0};
+    uint32_t init[3]={NDIS_FAILURE,UINT32_MAX,m->medium};
     if(!wr(m,m->scratch,init,12)) return 0;
     uint32_t a[6]={m->scratch,m->scratch+4,m->scratch+8,1,m->adapter,m->config};
     m->state=NDIS_MP_INITIALIZING;
@@ -176,11 +184,13 @@ int ndis_mp_attributes(struct ndis_miniport *m,uint32_t context,uint32_t hang,ui
      * DDK's passthru sample does; it has no hardware, so no bus mastering. */
     const uint32_t layered=NDIS_DESERIALIZE|0x1u|0x2u|0x10u|0x40u|0x80u|0x100u|0x200u;
     if(!live(m) || m->state!=NDIS_MP_INITIALIZING || m->attributes_set || !context ||
-       (m->virtual_adapter?(bus>15 || (flags&~layered)):(bus!=5 || (flags&~allowed))) ||
+       (m->virtual_adapter?(bus>15 || (flags&~layered)):
+        ((m->isa_interrupt?(bus!=1 && bus!=14):bus!=5) || (flags&~allowed))) ||
        (m->chars.major==3 && (flags&NDIS_DESERIALIZE)) || hang>3600) return 0;
     uint8_t probe;
     if(!rd(m,context,&probe,1)) return 0;
     m->context=context;m->attributes=flags;m->serialized=!(flags&NDIS_DESERIALIZE);
+    m->interface_type=bus;
     m->hang_seconds=hang<2?2:hang&~1u;m->attributes_set=true;
     return wr(m,m->adapter+offsetof(struct ndis_block32,adapter_context),&context,4);
 }
@@ -260,6 +270,16 @@ int ndis_mp_oid_complete(struct ndis_miniport *m,bool set,uint32_t status)
     if(!live(m) || !m->control.live || m->control.set!=set || m->control.completed || status==NDIS_PENDING) return 0;
     m->control.status=status;m->control.completed=true;return 1;
 }
+int ndis_mp_irda_speed(struct ndis_miniport *m,uint32_t speed)
+{
+    if(!live(m) || m->medium!=NDIS_MEDIUM_IRDA || m->state!=NDIS_MP_RUNNING) return -1;
+    bool supported=false;for(unsigned i=0;i<m->irda_speed_count;i++) if(m->irda_speeds[i]==speed) supported=true;
+    if(!supported) return -1;
+    if(m->control.live || m->irda_speed_pending || m->power_phase || m->lifecycle) return 0;
+    m->irda_speed_target=speed;m->irda_speed_error=0;
+    if(!ndis_mp_oid(m,true,OID_IRDA_LINK_SPEED,&speed,4)) return -1;
+    m->irda_speed_pending=true;return 1;
+}
 static int control_result(struct ndis_miniport *m)
 {
     if(!m->control.live) return 0;
@@ -290,6 +310,9 @@ static const uint32_t startup[]={0x00010101,0x00010102,0x00010103,0x00010104,
     0x00010106,0x00010111,0x00010105,0x01010101,0x01010102,0x01010104,
     0x00010107,0x00010114,0x00010113,0x0001010c,0x0001010d,0x00010115,
     0x00010116,0x0001010f,0x0001010e,0x00010110,0x01010103};
+static const uint32_t irda_startup[]={0x10101,0x10102,0x10103,0x10104,
+    OID_IRDA_TURNAROUND_TIME,OID_IRDA_SUPPORTED_SPEEDS,OID_IRDA_LINK_SPEED,
+    OID_IRDA_MEDIA_BUSY,OID_IRDA_EXTRA_RCV_BOFS};
 static bool has_oid(struct ndis_miniport *m,uint32_t oid)
 { for(unsigned i=0;i<m->supported_count;i++) if(m->supported[i]==oid) return true;return false; }
 /* NDIS5 PnP OIDs (ntddndis.h). Never Halt on a reversible transition. */
@@ -351,6 +374,25 @@ static int startup_result(struct ndis_miniport *m)
         if(!bytes || (bytes&3) || bytes>sizeof(m->supported) || !rd(m,m->control_buffer,m->supported,bytes)) return 0;
         m->supported_count=bytes/4;return 1;
     }
+    if(m->medium==NDIS_MEDIUM_IRDA) {
+        if(oid==OID_IRDA_SUPPORTED_SPEEDS) {
+            if(!bytes || (bytes&3) || bytes>sizeof(m->irda_speeds) || !rd(m,m->control_buffer,m->irda_speeds,bytes)) return 0;
+            m->irda_speed_count=bytes/4;bool initial=false;
+            for(unsigned i=0;i<m->irda_speed_count;i++) {
+                if(!m->irda_speeds[i]) return 0;
+                if(m->irda_speeds[i]==9600) initial=true;
+            }
+            return initial;
+        }
+        if(bytes!=4 || !rd(m,m->control_buffer,&value,4)) return 0;
+        switch(oid) {
+        case 0x10102:case 0x10103:return value==NDIS_MEDIUM_IRDA;
+        case 0x10104:return value==0;
+        case OID_IRDA_TURNAROUND_TIME:m->irda_turnaround=value;return value<=10000;
+        case OID_IRDA_EXTRA_RCV_BOFS:m->irda_bofs=value;return value<=48;
+        default:return 1;
+        }
+    }
     if(oid==0x01010101 || oid==0x01010102) {
         uint8_t mac[6];if(bytes!=6 || !rd(m,m->control_buffer,mac,6) || (mac[0]&1)) return 0;
         unsigned any=0;for(unsigned i=0;i<6;i++) any|=mac[i];if(!any) return 0;
@@ -395,10 +437,10 @@ static int packet_chain(struct ndis_miniport *m,uint32_t address,uint8_t *out,un
         if(!owned) return 0;
         total+=b.bytes;next=b.next;
     }
-    if(total<14 || total>NDIS_RING_FRAME || !count || seen[count-1]!=p.tail ||
+    if(total<(m->medium==NDIS_MEDIUM_IRDA?2u:14u) || total>(m->medium==NDIS_MEDIUM_IRDA?NDIS_RING_FRAME:NDIS_ETH_FRAME) || !count || seen[count-1]!=p.tail ||
        (p.valid && (p.total!=total || p.count!=count))) return 0;
     /* Reject 802.1Q tags; offloads/jumbos are never enabled. */
-    if((out[12]==0x81 && out[13]==0) || (out[12]==0x88 && out[13]==0xa8)) return 0;
+    if(m->medium!=NDIS_MEDIUM_IRDA && ((out[12]==0x81 && out[13]==0) || (out[12]==0x88 && out[13]==0xa8))) return 0;
     *length=total;return 1;
 }
 static int publish_rx(struct ndis_miniport *m,const uint8_t *frame,unsigned length)
@@ -447,7 +489,7 @@ static int deliver(struct ndis_miniport *m,const uint8_t *frame,unsigned length)
 int ndis_mp_receive(struct ndis_miniport *m,const uint32_t *packets,unsigned count)
 {
     if(!live(m) || m->state!=NDIS_MP_RUNNING || !packets || !count || count>NDIS_RING_SLOTS) return 0;
-    uint8_t frame[NDIS_RING_FRAME];
+    uint8_t *frame=m->receive_frame;
     /* Round 30: with protocols bound, the packets are indicated to them as
      * NDIS does (ReactOS 0.4.15 miniport.c MiniIndicateReceivePacket): a
      * SUCCESS packet of a miniport with MiniportReturnPacket is held until
@@ -526,11 +568,19 @@ static int make_tx(struct ndis_miniport *m,unsigned slot,const struct ndis_ring_
 {
     struct ndis_mp_tx *t=&m->tx[slot];
     *t=(struct ndis_mp_tx){.slot=slot,.token=d->token,.deadline=after(m,1000000)};
+    if(m->medium==NDIS_MEDIUM_IRDA) t->deadline=after(m,1000000u+(uint64_t)d->length*10000000u/9600u);
     t->packet=ndis_mp_packet_alloc(m,0,16);t->buffer=alloc(m,d->length);
     if(!t->packet || !t->buffer || !wr(m,t->buffer,m->channel->shared->tx.frames[slot],d->length)) return 0;
     t->mdl=ndis_nt_mdl(m->nt,t->buffer,d->length);if(!t->mdl) return 0;
     struct ndis_packet32 p={.head=t->mdl,.tail=t->mdl,.count=1,.physical_count=1,.total=d->length,
         .valid=1,.packet_flags=0xc0,.oob=72,.status=NDIS_PENDING};
+    if(m->medium==NDIS_MEDIUM_IRDA) {
+        /* Packet-private bytes 152..171 precede the SendPackets array at
+         * 176. Metadata lives until final SendComplete, as the packet does. */
+        struct ndis_irda_packet_info info={0,2,8,m->irda_tx_bofs,m->irda_tx_turnaround};
+        p.header_size=2;p.media=t->packet+152;p.media_size=sizeof(info);p.packet_flags|=0x40;
+        if(!wr(m,p.media,&info,sizeof(info))) return 0;
+    }
     if(m->sg) {
         struct ndis_nt_segment segment;unsigned count=1;
         if(slot>=m->map_count ||
@@ -540,7 +590,9 @@ static int make_tx(struct ndis_miniport *m,unsigned slot,const struct ndis_ring_
         if(!t->sg || !wr(m,t->sg,list,sizeof(list))) return 0;
         p.extension[5]=t->sg;
     }
-    if(!wr(m,t->packet,&p,sizeof(p))) return 0;
+    /* Metadata shares the unused extension tail: do not zero it after
+         * writing it. */
+    if(!wr(m,t->packet,&p,m->medium==NDIS_MEDIUM_IRDA?152u:sizeof(p))) return 0;
     t->live=true;return 1;
 }
 static void send_poll(struct ndis_miniport *m)
@@ -575,7 +627,8 @@ static void send_poll(struct ndis_miniport *m)
         unsigned slot=m->tx_consumed%NDIS_RING_SLOTS;
         if(m->tx[slot].live) return;
         struct ndis_ring_descriptor d=s->descriptor[slot];
-        if(d.generation!=m->generation || d.slot!=slot || !d.token || d.length<60 || d.length>NDIS_RING_FRAME ||
+        if(d.generation!=m->generation || d.slot!=slot || !d.token ||
+           d.length<(m->medium==NDIS_MEDIUM_IRDA?2u:60u) || d.length>(m->medium==NDIS_MEDIUM_IRDA?NDIS_RING_FRAME:NDIS_ETH_FRAME) ||
            d.offset!=offsetof(struct ndis_ring_shared,frames)+slot*NDIS_RING_STRIDE) { ndis_mp_fault(m,"ndis-tx-descriptor");return; }
         if(!make_tx(m,slot,&d)) { ndis_mp_fault(m,"ndis-tx-allocation");return; }
         t=&m->tx[slot];m->tx_consumed++;
@@ -595,9 +648,9 @@ static void send_poll(struct ndis_miniport *m)
 int ndis_mp_lookahead(struct ndis_miniport *m,uint32_t context,uint32_t header,unsigned header_bytes,
                        uint32_t lookahead,unsigned lookahead_bytes,unsigned packet_bytes)
 {
-    if(!live(m) || m->state!=NDIS_MP_RUNNING || header_bytes!=14 || packet_bytes>1500 ||
+    if(!live(m) || m->medium==NDIS_MEDIUM_IRDA || m->state!=NDIS_MP_RUNNING || header_bytes!=14 || packet_bytes>1500 ||
        lookahead_bytes>packet_bytes || m->transfer.live) return 0;
-    uint8_t frame[NDIS_RING_FRAME];
+    uint8_t frame[NDIS_ETH_FRAME];
     if(!rd(m,header,frame,14) || (lookahead_bytes && !rd(m,lookahead,frame+14,lookahead_bytes))) return 0;
     if(lookahead_bytes==packet_bytes) return deliver(m,frame,packet_bytes+14);
     if(!m->chars.transfer || !packet_bytes) return 0;
@@ -626,7 +679,7 @@ static void transfer_poll(struct ndis_miniport *m)
     if(!m->transfer.live || !m->transfer.completed || m->transfer.context) return;
     if(m->transfer.transferred>m->transfer.bytes) { ndis_mp_fault(m,"ndis-transfer-overrun");return; }
     if(m->transfer.status==NDIS_SUCCESS && m->transfer.transferred==m->transfer.bytes) {
-        uint8_t frame[NDIS_RING_FRAME];memcpy(frame,m->transfer.header,14);
+        uint8_t frame[NDIS_ETH_FRAME];memcpy(frame,m->transfer.header,14);
         if(!rd(m,m->transfer.buffer,frame+14,m->transfer.bytes)) return;
         if(!deliver(m,frame,m->transfer.bytes+14)) return;
     }
@@ -697,6 +750,14 @@ int ndis_mp_shutdown(struct ndis_miniport *m)
 }
 void ndis_mp_status_buffer(struct ndis_miniport *m,uint32_t status,uint32_t buffer,uint32_t bytes,bool complete)
 {
+    if(live(m) && m->medium==NDIS_MEDIUM_IRDA && !complete) {
+        /* DDK NDIS_STATUS_MEDIA_BUSY and NDIS_STATUS_LINK_SPEED_CHANGE.
+         * Physical activity is not a connected Ethernet carrier. */
+        if(status==0x40010011u) m->irda_busy=true;
+        if(status==0x40010013u && bytes==4) {
+            uint32_t speed;if(!rd(m,buffer,&speed,4)) return;m->link_speed=speed;
+        }
+    }
     ndis_mp_status(m,status,complete);
     if(live(m)) engine_status(m,status,buffer,bytes,complete);
 }
@@ -770,7 +831,7 @@ void ndis_mp_poll(struct ndis_miniport *m)
         if(m->reset_completed) {
             if(m->reset_result!=NDIS_SUCCESS) { ndis_mp_fault(m,"ndis-reset-failed");return; }
             m->state=m->addressing_reset?NDIS_MP_CONFIGURING:NDIS_MP_RUNNING;
-            m->startup_oid=m->addressing_reset?16:0;record(m,"reset-complete");
+            m->startup_oid=m->addressing_reset && m->medium!=NDIS_MEDIUM_IRDA?16:0;record(m,"reset-complete");
             /* Round 30: RESET_END, then the requesting protocol's
              * ResetComplete (ReactOS 0.4.15 miniport.c MiniResetComplete). */
             engine_status(m,NDIS_STATUS_RESET_END,0,0,false);engine_status(m,0,0,0,true);
@@ -785,6 +846,12 @@ void ndis_mp_poll(struct ndis_miniport *m)
     bool had_control=m->control.live;
     int done=control_result(m);
     if(!live(m)) return;
+    if(done>0 && m->irda_speed_pending) {
+        m->irda_speed_pending=false;
+        m->irda_speed_error=m->control.status==NDIS_SUCCESS?0:-EIO;
+        if(!m->irda_speed_error) m->link_speed=m->irda_speed_target;
+        done=0;had_control=false;
+    }
     /* Round 30: a protocol's request completes to the engine
      * (ProtocolRequestComplete with BytesWritten/BytesNeeded). */
     if(done>0 && m->control_protocol) {
@@ -796,7 +863,18 @@ void ndis_mp_poll(struct ndis_miniport *m)
     if(m->state==NDIS_MP_CONFIGURING) {
         if(had_control && !done) return;
         if(done && !startup_result(m)) { ndis_mp_fault(m,"ndis-mandatory-oid");return; }
-        while(m->startup_oid<sizeof(startup)/sizeof(startup[0])) {
+        if(m->medium==NDIS_MEDIUM_IRDA) while(m->startup_oid<sizeof(irda_startup)/sizeof(irda_startup[0])) {
+            unsigned i=m->startup_oid++;uint32_t oid=irda_startup[i];
+            if(i==8 && !has_oid(m,oid)) continue;
+            /* IrLAP starts at 9600 bps and rearms media-busy detection.
+             * No Ethernet address/filter/lookahead OID is sent. */
+            bool set=i==6 || i==7;uint32_t value=i==6?9600:0;
+            unsigned bytes=i==0?NDIS_CONTROL_BYTES:i==5?sizeof(m->irda_speeds):4;
+            if(i==6) m->link_speed=9600;
+            if(!ndis_mp_oid(m,set,oid,set?&value:0,bytes)) ndis_mp_fault(m,"ndis-irda-startup-queue");
+            return;
+        }
+        while(m->medium!=NDIS_MEDIUM_IRDA && m->startup_oid<sizeof(startup)/sizeof(startup[0])) {
             unsigned i=m->startup_oid++;uint32_t oid=startup[i],value=0;bool set=i==17 || i==18 || i==20;
             if(i>=13 && !has_oid(m,oid) && !set) continue;
             if(i==17) value=m->lookahead;
@@ -879,6 +957,11 @@ static void ptx_submit(struct ndis_miniport *m,unsigned i)
     if(!at || !wr(m,at,&pending,4)) return;
     t->submitted=true;t->callback=0;
     t->deadline=after(m,m->virtual_adapter?NDIS_MP_VIRTUAL_BOUND_US:1000000);
+    if(m->medium==NDIS_MEDIUM_IRDA) {
+        struct ndis_packet32 p;if(!rd(m,t->packet,&p,56)) return;
+        if(p.total>NDIS_RING_FRAME) { ndis_mp_fault(m,"ndis-irda-send-length");return; }
+        t->deadline=after(m,1000000u+(uint64_t)p.total*10000000u/9600u);
+    }
     uint32_t a[3]={m->context,t->packet,0};
     if(m->chars.send_packets) {
         if(!wr(m,t->array,&t->packet,4)) return;
@@ -1048,6 +1131,8 @@ int ndis_mp_readapt(struct ndis_miniport *m)
     const uint32_t generation=m->generation,wrapper=m->wrapper,adapter=m->adapter,config=m->config,scratch=m->scratch,
                    control=m->control_buffer,driver=m->driver_object,unload=m->unload;
     const unsigned raw_irq=m->raw_irq;struct ndis_binding *engine=m->engine;const bool netif=m->netif;
+    const uint32_t medium=m->medium,interface_type=m->interface_type;
+    const bool isa_interrupt=m->isa_interrupt,isa_latched=m->isa_latched;
     /* The channel's cursors (the netif's frames continue where they are)
      * and the protocol-send arrays already in host pool are not the
      * adapter's instance state. */
@@ -1063,8 +1148,10 @@ int ndis_mp_readapt(struct ndis_miniport *m)
     m->nt=nt;m->channel=channel;m->ops=ops;m->chars=chars;m->generation=generation;m->wrapper=wrapper;m->adapter=adapter;
     m->config=config;m->scratch=scratch;m->control_buffer=control;m->driver_object=driver;m->unload=unload;m->raw_irq=raw_irq;
     m->engine=engine;m->engine_adapter=-1;m->netif=netif;m->serialized=true;
+    m->medium=medium;m->interface_type=interface_type;m->isa_interrupt=isa_interrupt;m->isa_latched=isa_latched;
+    m->irda_tx_bofs=48;m->irda_tx_turnaround=10000;
     m->hold_initialize=true;m->entry_done=true;m->state=NDIS_MP_REGISTERED;
-    struct ndis_block32 block={0};block.filter[0]=adapter;
+    struct ndis_block32 block={0};block.filter[0]=adapter;block.medium=medium;
     if(!wr(m,adapter,&block,sizeof(block))) { ndis_mp_fault(m,"ndis-readapt-block");return 0; }
     record(m,"adapter-restarting");
     return ndis_mp_initialize(m);

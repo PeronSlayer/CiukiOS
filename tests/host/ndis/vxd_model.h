@@ -15,7 +15,7 @@
  * Fixups: 32-bit absolute with 16- and 32-bit target offsets, additive, a
  * source list, a target through entry ordinal 1, self-relative calls across
  * objects. Globals (object 2): 100h written 11223344h then passed as the
- * pointer; 180h the VM handle (EBX) of Sys_Dynamic_Device_Init; 184h counts
+ * pointer; 180h the absent VM context (EBX0) of Sys_Dynamic_Device_Init; 184h counts
  * Sys_Dynamic_Device_Exit; 188h the DDB address. */
 #ifndef CIUKI_TEST_VXD_MODEL_H
 #define CIUKI_TEST_VXD_MODEL_H
@@ -24,6 +24,7 @@
 
 #define VXD_MODEL_MAC 1u   /* the entry calls NdisRegisterMac instead of the spin lock */
 #define VXD_MODEL_FAIL 2u  /* the entry returns 1: Sys_Dynamic_Device_Init fails */
+#define VXD_MODEL_DUPLICATE 4u /* two LE sources name the same absolute operand */
 #define VXD_MODEL_PAGE 512u
 #define VXD_MODEL_T0 0x50u /* thunk offsets in object 1 */
 #define VXD_MODEL_T1 0x56u
@@ -90,7 +91,9 @@ static uint32_t vxd_model_build(uint8_t *out, unsigned options)
     memcpy(r, p1, sizeof(p1)); page_end[0] = sizeof(p1);
     /* Page 2 (object 2): DDB_Control_Proc. */
     static const uint8_t p2[] = { 0x07, 0x10, 0x18, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00 };
-    memcpy(r + page_end[0], p2, sizeof(p2)); page_end[1] = page_end[0] + sizeof(p2);
+    static const uint8_t p2_duplicate[]={0x27,0x10,2,1,0,0,0,0,0x18,0,0x18,0};
+    uint32_t p2_size=(options&VXD_MODEL_DUPLICATE)?sizeof(p2_duplicate):sizeof(p2);
+    memcpy(r + page_end[0],(options&VXD_MODEL_DUPLICATE)?p2_duplicate:p2,p2_size);page_end[1]=page_end[0]+p2_size;
     /* Page 3 (object 3, 16-bit): a selector fixup, parsed, never applied. */
     static const uint8_t p3[] = { 0x02, 0x00, 0x02, 0x00, 0x03 };
     memcpy(r + page_end[1], p3, sizeof(p3)); page_end[2] = page_end[1] + sizeof(p3);

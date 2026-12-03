@@ -2121,7 +2121,11 @@ static void event_dispatch(struct du_ui *u, const struct du_event *e, void *user
             }
         }
         break;
-    case D_PROPERTIES: if (e->type == DU_EV_DIALOG && e->index < 2) properties(a, e->index == 1); break;
+    case D_PROPERTIES:
+        if(e->type==DU_EV_DIALOG && e->index<2) properties(a,e->index==1);
+        else if(e->type==DU_EV_DIALOG && e->index==2 && a->properties_restart && a->host.restart && a->host.restart(a->host.ctx))
+            hw_message(a,_("Device Manager"),_("The computer could not be restarted now. Restart it from the Start menu."),DU_DLG_ICON_ERROR);
+        break;
     case C_FIRMWARE:
         if (e->type == DU_EV_ACTIVATE) { memset(&a->firmware, 0, sizeof(a->firmware)); firmware_show(a, 0); }
         break;
@@ -2979,6 +2983,7 @@ static void properties(struct cp_app *a, int resources)
     if (!a->devices_ok || a->properties_device < 0 || (unsigned)a->properties_device >= a->devices.count) return;
     const struct ciuki_device_record *d = &a->devices.devices[a->properties_device];
     char body[DU_DIALOG_TEXT], title[128]; size_t at = 0;
+    a->properties_restart=0;
     char resolved_title[65];
     hw_ready(a);
     enum dc_status ds = dc_status_of(hw_devices(a), d->id);
@@ -3024,8 +3029,15 @@ static void properties(struct cp_app *a, int resources)
     if (!strcmp(d->driver,"gameport") || (d->bus_type==CIUKI_BUS_USB && !strcmp(d->name,"USB HID game controller"))) {
         cp_open(a,CP_JOYSTICK); return;
     }
+    if(!resources && d->bus==NDP_DEVICE_NONPCI && isa_resources_pending(a,d)) {
+        a->properties_restart=1;size_t used=strlen(body);
+        snprintf(body+used,sizeof(body)-used,"\n\n%s",_("Device Manager needs a restart to finish changing this driver (Code 14)."));
+    }
     const char *const buttons[] = {_("General"), _("Resources"), _("Close")};
-    du_message(a->ui, D_PROPERTIES, title, body, DU_DLG_ICON_INFO, buttons, 3, resources ? 1 : 0, 2);
+    const char *const pending[] = {_("General"), _("Resources"), _("Restart Computer"), _("Close")};
+    du_message(a->ui,D_PROPERTIES,title,body,DU_DLG_ICON_INFO,a->properties_restart?pending:buttons,
+               a->properties_restart?4:3,resources?1:0,a->properties_restart?3:2);
+    if(a->properties_restart) a->ui->dialog.items[2].disabled=!a->host.restart;
     du_dialog_icon(a->ui, du_icon_argb(du_icon_name(class_icon(d->class_id)), 32));
 }
 static void details(struct cp_app *a)
@@ -4117,7 +4129,7 @@ int cp_attach(struct cp_app *a, struct du_ui *u, int page)
 #undef ATTACH_STEP
     return 0;
 }
-void cp_detach(struct cp_app *a) { accounts_wipe(a); certificates_secret_clear(a); ratings_close(a); cp_job_finish(&a->pointer_job); preferences_discard(a); du_timer_stop(a->ui,CP_T_SAVER); free(a->startup); a->startup=NULL; cp_preview_cancel(a); free(a->pack); a->pack=NULL; du_ta_free(&a->log); cp_fonts_close(a); if (a->display_session) cp_display_leave(a); cp_display_cancel(a); du_timer_stop(a->ui, CP_MODE_TIMER); desk_image_free(&a->image); }
+void cp_detach(struct cp_app *a) { accounts_wipe(a); certificates_secret_clear(a); ratings_close(a); cp_job_finish(&a->pointer_job); preferences_discard(a); du_timer_stop(a->ui,CP_T_SAVER); free(a->startup); a->startup=NULL; cp_preview_cancel(a); free(a->pack); a->pack=NULL; free(a->pack_root_models);a->pack_root_models=NULL; free(a->isa_choices); a->isa_choices=NULL; free(a->isa_choice_items); a->isa_choice_items=NULL; du_ta_free(&a->log); cp_fonts_close(a); if (a->display_session) cp_display_leave(a); cp_display_cancel(a); du_timer_stop(a->ui, CP_MODE_TIMER); desk_image_free(&a->image); }
 
 /* WM_SETTINGCHANGE equivalent: one pending refresh, adopted only when the
  * sheet is safe to rebuild. A broadcast must never discard a local draft. */

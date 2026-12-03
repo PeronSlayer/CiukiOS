@@ -14,6 +14,8 @@
 #include "certificates.h"
 #include "default_programs.h"
 #include "voodoo_settings.h"   /* fx-voodoo12 round 3 */
+/* Private Resources dialog state; values retain every kernel attribute. */
+struct cp_isa_choice;
 struct cp_setup_result {
     struct cp_component rows[CP_COMPONENT_MAX];
     int count, error, action;
@@ -56,6 +58,9 @@ enum { CP_SETUP_TABS=8100, CP_SETUP_APPLY, CP_SETUP_REFRESH, CP_SETUP_PREV, CP_S
  * (network.inc ends at 1424). */
 #define CP_PACK_NEED_RESTART 1448
 #define CP_PACK_RESTART 1449
+#define CP_PACK_ROOT_MODELS 9860
+#define CP_PACK_ROOT_NEXT 9861
+#define CP_PACK_ROOT_HAVE_DISK 9862
 #define CP_PACK_INSTALL 1450
 #define CP_PACK_REMOVE 1451
 #define CP_PACK_LOCATION 1452
@@ -250,6 +255,10 @@ struct cp_host {
      * compatible are the child's ID lists (multi-sz). */
     int (*pack_preview_child)(void *, struct dp_plan *, const char *, const char *, const struct ndp_device *,
                               const char *hardware, const char *compatible, const char *disk, unsigned flags, char reason[160]);
+    /* Manual legacy ISA installation (private UI callbacks; no syscall ABI). */
+    int (*pack_root_models)(void *,const char *root,const char *inf,struct dp_root_model **,char reason[160]);
+    int (*pack_preview_root)(void *,struct dp_plan *,const char *root,const char *inf,const struct dp_root_model *,
+                             const char *disk,unsigned flags,char reason[160]);
     int (*pack_install)(void *, const struct dp_plan *, const char *, char reason[160]);
     /* fx-ndis round 14 (lead decision 2): optional. When set, Device
      * Manager runs pack_install on a worker behind a progress dialog whose
@@ -635,7 +644,9 @@ struct cp_app {
     /* fx-ndis round 27: Install from a bus driver's child row: the child's
      * IDs (copied at the click) select its Net INF (pack_preview_child). */
     struct ciuki_bus_child pack_child;
-    int pack_for_child;
+    int pack_for_child,pack_for_root;
+    struct dp_root_model *pack_root_models;
+    unsigned pack_root_count,pack_root_selected;
     /* fx-ndis round 31 (lead decision 3): the Network panel's component
      * selection (Add > type > Have Disk: the folder's models of that class)
      * and the installed components offered for removal. */
@@ -800,12 +811,13 @@ struct cp_app {
     struct du_item isa_items[CIUKI_ISA_DEVICE_RESOURCES];
     struct du_item isa_configs[16];
     char isa_values[CIUKI_ISA_DEVICE_RESOURCES][64],isa_config_names[16][32];
-    unsigned isa_entry,isa_cursor,isa_next;
-    struct ciuki_isa_resource_item isa_candidate;
+    unsigned isa_entry,isa_choice_count,isa_choice_selected;
+    struct cp_isa_choice *isa_choices;
+    struct du_item *isa_choice_items;
     struct ciuki_isa_resource_item isa_current[CIUKI_ISA_DEVICE_RESOURCES];
     unsigned isa_current_count;
     int isa_automatic;
-    int devices_ok, system_tab, properties_device, detail_list;
+    int devices_ok, system_tab, properties_device, properties_restart, detail_list;
     int settings_refresh_pending;
     unsigned detail_index;
     uint64_t snapshot_time;
@@ -993,6 +1005,8 @@ void cp_fonts_poll(struct cp_app *);
 void cp_fonts_close(struct cp_app *);
 int cp_pack_event(struct cp_app *, const struct du_event *);
 void cp_pack_buttons(struct cp_app *);
+void cp_pack_add_legacy(struct cp_app *);
+void cp_legacy_installed(struct cp_app *);
 /* fx-ndis round 14: adopt a finished installation worker (cp_jobs_poll). */
 void cp_pack_poll(struct cp_app *);
 /* fx-ndis round 33 (agent A): the "System Settings Change" restart prompt (CP_PACK_RESTART). */

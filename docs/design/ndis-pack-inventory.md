@@ -522,3 +522,24 @@ and complete multi-range ISA PnP register programming including both memory
 banks. These host-tested mechanisms do not add an IrDA medium or a full-MAC
 engine; the original-runtime gaps above remain. No hardware-family ledger
 row changes from this continuation.
+
+
+## Round 34 continuation: ISA lifetime, Infrared and full MAC
+
+The private CM/NDIS bridge now connects ISA PnP, ACPI, PnP BIOS and ROOT
+instances to install/update/removal, resource edits and orderly restart.
+The original ignored IRDASMC.INF imports as Infrared; medium 10, IrDA OIDs,
+packet metadata, system DMA and the IrLAP host data path have host fixtures.
+These facts supersede the earlier mechanism-absent notes above, while
+original smcirda.sys execution on a physical SMC node remains unverified.
+
+A separate full-MAC registration/binding engine and native mediation are
+implemented; [the full-MAC contract](ndis-fullmac-host.md) records the source
+ABIs, protocol media negotiation and actual remaining gaps. The original
+Windows 98 SE corpus still measures 275 LE files / 267 parsed / 41 NIC full
+MACs / 39 import-served. A new complete production-loader pass prepares
+**0 of those 39**: executable-object data is not yet classified by the
+flag scanner. The two remaining import sets need the PC Card/System VM
+providers. No full-MAC original or IrDA adapter is marked qualified by
+these parser, importer or modeled lifecycle results. No hardware-ledger
+success row is added.

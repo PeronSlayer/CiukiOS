@@ -9,6 +9,7 @@ void *fw_inventory_storage(size_t bytes) { return calloc(1, bytes); }
 #include <string.h>
 #include "runtime.h"
 #include "device.h"
+#include "../ndis/firmware_resources.h"
 #include <ciuki/registry.h>
 #include <ciuki/apm_ports.h>
 #include <ciuki/backlight.h>
@@ -25,6 +26,14 @@ static unsigned vectors,vector_finishes,checkpoints;
 static unsigned sleep_state=1;
 static bool driving_isa,isa_driven;
 static unsigned isa_id;
+static unsigned firmware_notices,firmware_origin,firmware_source,firmware_event;
+bool ndis_installed_firmware_notify(unsigned origin,unsigned source,unsigned event)
+{
+    /* Production callbacks only enqueue CM work. They must not synchronously
+     * stop a driver or wait for firmware_isa_apply on this ACPI worker. */
+    assert(!fw_interrupt);firmware_notices++;firmware_origin=origin;firmware_source=source;firmware_event=event;
+    return strcmp(scenario,"isa-eject-veto")!=0;
+}
 static bool repeat_more = true;
 static unsigned ec_step;
 static uint8_t ec_address, ec_value = 1, ec_command, ec_reply;
@@ -56,6 +65,7 @@ int registry_release(int h,gen_t gen)
 int registry_quarantine(int h,gen_t gen)
 { assert(leases[h].generation==gen);leases[h].state=RS_QUARANTINED;return 0; }
 unsigned pci_count(void) { return 0; }
+unsigned registry_count(void) { return lease_count; }
 const struct pci_func *pci_get(unsigned n) { (void)n; return NULL; }
 static void *allocate(size_t n)
 { size_t *p = calloc(1,n+16); if (!p) return NULL; *p=n; live+=n; allocation_count++; return p+2; }
@@ -194,6 +204,80 @@ static void fire(void)
 { assert(irq_fn); fw_interrupt=true; (void)irq_fn(irq_context); fw_interrupt=false; }
 static void repeat(void *arg)
 { (void)arg; callbacks++; if (repeat_more) assert(!AcpiOsExecute(OSL_NOTIFY_HANDLER,repeat,NULL)); }
+static int isa_request(unsigned operation)
+{
+    driving_isa=true;isa_driven=false;
+    int result=operation==1?firmware_isa_requery(isa_id):operation==2?firmware_isa_eject(isa_id):
+        operation==3?firmware_isa_eject_failed(isa_id):operation==4?firmware_isa_requery(FIRMWARE_ISA_ALL):
+        firmware_isa_restore_inactive(isa_id);
+    driving_isa=false;return result;
+}
+static bool isa_lifecycle(void)
+{
+    bool arrival=!strcmp(scenario,"isa-arrival"),check=!strcmp(scenario,"isa-check"),bus=!strcmp(scenario,"isa-bus"),
+        remove=!strcmp(scenario,"isa-remove"),native=!strcmp(scenario,"isa-eject-native"),addressed=!strcmp(scenario,"isa-eject-addressed"),
+        swallowed=!strcmp(scenario,"isa-eject-readback"),dock=!strcmp(scenario,"isa-eject-dock"),
+        eject=!strcmp(scenario,"isa-eject") || native || addressed || swallowed || dock,veto=!strcmp(scenario,"isa-eject-veto"),
+        inactive=!strcmp(scenario,"isa-inactive"),nodis=!strcmp(scenario,"isa-no-disable");
+    if(!arrival && !check && !bus && !remove && !eject && !veto && !inactive && !nodis) return false;
+    ACPI_HANDLE h;assert(!AcpiGetHandle(ACPI_ROOT_OBJECT,"\\_SB.IRDA",&h));
+    struct ndis_cm_requirements q;struct ndis_cm_assignment original,a,current;
+    uint32_t sta;
+    if(arrival) {
+        assert(firmware_isa_resources(isa_id,&q,&current)==-19);
+        assert(!fw_eval(h,"BACK",NULL,NULL));fw_power_poll();
+        assert(firmware_notices==1 && firmware_origin==NDIS_ISA_ACPI && firmware_source==FIRMWARE_ISA_ALL && firmware_event==FIRMWARE_ISA_CHECK);
+        assert(!isa_request(4));assert(!firmware_isa_resources(isa_id,&q,&current) && current.count==4);
+        assert(!firmware_isa_original_resources(isa_id,&original) && ndis_fw_same(&original,&current));
+    } else {
+        assert(!firmware_isa_resources(isa_id,&q,&original) && original.count==4);
+        a=original;a.item[0].start=0x3f8;a.item[1].start=5;
+        driving_isa=true;isa_driven=false;assert(!firmware_isa_apply(isa_id,&a));driving_isa=false;
+        if(inactive || nodis) {
+            int result=isa_request(0);assert(result==(nodis?-95:0));
+            assert(!fw_integer(h,"_STA",&sta) && sta==(nodis?15u:13u));
+            assert(!firmware_isa_resources(isa_id,&q,&current) && current.count==(nodis?4u:0u));
+        } else {
+            assert(!fw_eval(h,remove?"GONE":eject || veto?"NEJT":bus?"NBUS":"NCHK",NULL,NULL));
+            fw_power_poll();
+            assert(firmware_notices==1 && firmware_origin==NDIS_ISA_ACPI && firmware_source==(bus?FIRMWARE_ISA_ALL:isa_id));
+            assert(firmware_event==(eject || veto?FIRMWARE_ISA_EJECT:FIRMWARE_ISA_CHECK));
+            if(eject || veto) {
+                ACPI_HANDLE dep;assert(!AcpiGetHandle(ACPI_ROOT_OBJECT,"\\_SB.DEP0",&dep));
+                assert(firmware_isa_affected(fw_isa_inventory_id(dep),isa_id));
+                assert(!fw_integer(h,"_STA",&sta) && sta==15); /* callback never ejects inline */
+                if(veto) {
+                    assert(!fw_integer(h,"OSTV",&sta) && sta==1);
+                    assert(!isa_request(3));assert(!fw_integer(h,"_STA",&sta) && sta==15);
+                } else {
+                    assert(!isa_request(0));
+                    if(native) { unsigned i=lease_count++;assert(i<16);leases[i]=(struct resource){RES_PORT,0x130,0x138,"native-owner",i+1,RS_ACTIVE,false}; }
+                    assert(isa_request(2)==(native || addressed?-95:swallowed?-5:0));
+                    assert(!fw_integer(h,"OSTV",&sta) && sta==(native || addressed?0x83u:swallowed?1u:0u));
+                    if(native || addressed || swallowed) assert(!fw_integer(h,"_STA",&sta) && sta==13); /* no false physical-eject success */
+                    else {
+                        assert(!fw_integer(h,"LCKV",&sta) && !sta);
+                        if(dock) assert(!fw_integer(h,"DCKV",&sta) && !sta);
+                        assert(firmware_isa_resources(isa_id,&q,&current)==-19);
+                    }
+                }
+            } else {
+                assert(!isa_request(bus?4:1));
+                if(remove) {
+                    assert(firmware_isa_resources(isa_id,&q,&current)==-19);
+                    assert(!isa_request(0)); /* _STA confirms no decoding; no missing device write */
+                } else {
+                    assert(!firmware_isa_resources(isa_id,&q,&current) && ndis_fw_same(&current,&a));
+                    driving_isa=true;isa_driven=false;assert(!firmware_isa_apply(isa_id,NULL));driving_isa=false;
+                    assert(!firmware_isa_resources(isa_id,&q,&current) && ndis_fw_same(&current,&original));
+                }
+            }
+        }
+        assert(!firmware_isa_original_resources(isa_id,&current) && ndis_fw_same(&original,&current));
+    }
+    printf("PASS ACPI ISA %s: real Notify delivery, deferred CM event, retained identity/restore facts, requery/eject/inactive verification\n",scenario);
+    return true;
+}
 static void isa_resources(void)
 {
     struct ciuki_firmware_page page={.version=CIUKI_FIRMWARE_VERSION,.size=sizeof(page)};
@@ -206,6 +290,7 @@ static void isa_resources(void)
         page.cursor=page.next;
     } while(page.cursor);
     assert(isa_id);
+    if(isa_lifecycle()) return;
     struct ndis_cm_requirements q;struct ndis_cm_assignment boot,a;
     assert(!firmware_isa_resources(isa_id,&q,&boot) && q.configs==1);
     assert(boot.count==(!strcmp(scenario,"isa-disabled")?0:4));

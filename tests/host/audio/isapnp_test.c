@@ -6,6 +6,7 @@
 #include <string.h>
 #include "../../../src/kernel/drivers/audiomore/pnp.h"
 #include <ciuki/isapnp_inventory.h>
+int audiomore_pnp_inventory_restore_inactive(unsigned);
 #define CHECK(x) do{if(!(x)){fprintf(stderr,"ISA PnP FAIL %d: %s\n",__LINE__,#x);exit(1);}}while(0)
 static struct {
  struct {u8 serial[9],stream[160],cfg[2][256];unsigned size,csn;} cards[2];
@@ -288,6 +289,19 @@ int main(int argc,char **argv)
   CHECK(audiomore_pnp_inventory_activate(&a,ph,pg,ih,ig,dh,dg)==-EBUSY);
   CHECK(!audiomore_pnp_inventory_restore(a.index));CHECK(!memcmp(saved,f.cards[1].cfg[1],256));
   CHECK(f.cards[1].cfg[0][0x30]==1 && f.cards[1].cfg[0][0x61]==0xf8);
+  if(!f.network_swallow) {
+   /* A card active before the NDIS lease must not reactivate on orderly
+    * Stop after the host has proved IRQ/DMA idle and detached its callback. */
+   f.cards[1].cfg[1][0x30]=1;memcpy(saved,f.cards[1].cfg[1],256);
+   CHECK(!audiomore_pnp_inventory_activate(&a,ph,pg,ih,ig,dh,dg));
+   unsigned activations=f.activations;saved[0x30]=0;
+   CHECK(!audiomore_pnp_inventory_restore_inactive(a.index));
+   CHECK(f.activations==activations && !memcmp(saved,f.cards[1].cfg[1],256));
+   struct ciuki_isapnp_logical stopped;
+   CHECK(!audiomore_pnp_inventory_describe(a.index,&stopped) && !stopped.active && !stopped.leased);
+   CHECK(f.cards[1].cfg[0][0x30]==1 && f.cards[1].cfg[0][0x61]==0xf8);
+   puts("ISA PnP orderly inactive restoration preserves tuple without reactivation PASS");
+  }
  }
  puts(f.swallow ? "ISA PnP configuration readback failure/rollback PASS" : "ISA PnP isolation, AWE card/logical IDs, claimed configuration, unrelated card preservation and rollback PASS");return 0;
 }

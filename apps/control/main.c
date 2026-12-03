@@ -648,6 +648,41 @@ static int pack_preview_child(void *ctx,struct dp_plan *plan,const char *root,co
     if(pack_query(d,m,&q) || !q.qualified) { m->enabled=0; snprintf(m->reason,sizeof(m->reason),"%s",NDP_DISABLED); ndp_seal(m); }
     snprintf(reason,160,"%s",m->reason); return 0;
 }
+static int pack_root_models(void *ctx,const char *root,const char *inf,struct dp_root_model **out,char reason[160])
+{ (void)ctx;return dp_folder_root_models(root,inf,out,reason); }
+static int pack_preview_root(void *ctx,struct dp_plan *plan,const char *root,const char *inf,const struct dp_root_model *model,
+                             const char *disk,unsigned flags,char reason[160])
+{
+    (void)ctx;
+    /* Reserve the first unused ROOT\NET instance against both the sealed
+     * store and this boot's devnodes (including a removed but pinned node). */
+    unsigned char *used=calloc(10000,1);if(!used) return -ENOMEM;
+    struct ndp_manifest **all=NULL;int n=dp_installed_all(NDP_ROOT,&all);
+    if(n<0) { free(used);return n; }
+    for(int i=0;i<n;i++) {
+        const struct ndp_device *d=&all[i]->device;
+        if(ndp_device_nonpci(d) && d->slot==CIUKI_ISA_ORIGIN_ROOT && d->function<10000) used[d->function]=1;
+        free(all[i]);
+    }
+    free(all);
+    struct ciuki_isa_device *row=calloc(1,sizeof(*row));if(!row) { free(used);return -ENOMEM; }
+    int result=0;
+    for(unsigned i=0;;i++) {
+        *row=(struct ciuki_isa_device){.version=CIUKI_ISA_DEVICE_VERSION,.size=sizeof(*row),.index=i};
+        if(ciuki_isa_device(row)) { result=-errno;break; }
+        if(i>=row->total) break;
+        if(row->origin==CIUKI_ISA_ORIGIN_ROOT && row->device.function<10000) used[row->device.function]=1;
+    }
+    free(row);unsigned instance=0;while(instance<10000 && used[instance]) instance++;free(used);
+    if(result) return result;
+    if(instance==10000) { snprintf(reason,160,"%s",_("No legacy adapter instance is available."));return -ENOSPC; }
+    result=dp_preview_root_media(plan,root,inf,instance,model,disk,flags,reason);
+    if(result) return result;
+    struct ndp_manifest *m=&plan->manifest;struct ciuki_driver_pack_query q;
+    m->enabled=1;snprintf(m->reason,sizeof(m->reason),"%s",NDP_QUALIFIED);ndp_seal(m);
+    if(pack_query(&m->device,m,&q) || !q.qualified) { m->enabled=0;snprintf(m->reason,sizeof(m->reason),"%s",NDP_DISABLED);ndp_seal(m); }
+    snprintf(reason,160,"%s",m->reason);return 0;
+}
 static int device_children(void *ctx,struct ciuki_device_children *q) { (void)ctx; return ciuki_device_children(q)?-errno:0; }
 static int device_children_page(void *ctx,struct ciuki_device_children_page *q) { (void)ctx; return ciuki_device_children_page(q)?-errno:0; }
 static int pack_present(const struct ndp_device *d)
@@ -974,6 +1009,8 @@ static int pack_transaction_mode(const struct dp_plan *plan,const char *root,con
         binds && plan?_("Network component installed. Its driver is bound to the running network adapters."):
         component && plan?_("Network component installed."):
         component?_("Network component removed. Its driver was unbound from the network adapters and unloaded."):
+        ndp_device_nonpci(device)?(plan?_("Driver package installed. Device Manager shows the adapter state and resource settings."):
+                                      _("Driver package removed. The adapter was stopped; Device Manager shows its current state.")):
         plan?_("Driver package installed. Restart the computer to use the new driver."):_("Driver package removed. Native driver remains the default."));
     return e;
 }
@@ -981,7 +1018,7 @@ static int pack_install(void *ctx,const struct dp_plan *plan,const char *root,ch
 {
     /* fx-ndis round 31: a network component has no device to observe. */
     const int component=ndp_root_kind(plan->manifest.tail.kind);
-    if(!component && !pack_present(&plan->manifest.device)) { snprintf(reason,160,_("Device changed or is quarantined. Refresh the inventory.")); return -EBUSY; }
+    if(!component && !(ndp_device_nonpci(&plan->manifest.device) && plan->manifest.device.slot==CIUKI_ISA_ORIGIN_ROOT) && !pack_present(&plan->manifest.device)) { snprintf(reason,160,_("Device changed or is quarantined. Refresh the inventory.")); return -EBUSY; }
     if(plan->manifest.enabled && !component) {
         struct ciuki_driver_pack_query q;
         if(pack_query(&plan->manifest.device,&plan->manifest,&q) || !q.qualified || q.busy) {
@@ -1006,7 +1043,7 @@ static int device_record_id(const struct ndp_device *d,uint32_t *id)
     if(!ciuki_devices(info) && cp_snapshot_valid(info)) for(unsigned i=0;i<info->count;i++) {
         const struct ciuki_device_record *r=&info->devices[i];
         struct ndp_device actual={r->bus,r->slot,r->function,r->vendor,r->device,r->sub_vendor,r->sub_device,r->revision};
-        if(r->bus_type==CIUKI_BUS_PCI && !memcmp(&actual,d,sizeof(*d))) { *id=r->id;e=0;break; }
+        if((r->bus_type==CIUKI_BUS_PCI || ndp_device_nonpci(&actual)) && !memcmp(&actual,d,sizeof(*d))) { *id=r->id;e=0;break; }
     }
     free(info); return e;
 }
@@ -2670,7 +2707,7 @@ static int control_init(struct cp_main *m,int channel,int page,unsigned game,con
     if (profile_root_path()) { h->power_machine_load=power_machine_load; h->power_machine_save=power_machine_save; } /* sec-k08 */
 #endif
     h->menu_begin=menu_begin_io;h->menu_poll=menu_poll_io;h->menu_explore=menu_explore;
-    h->pack_scan=pack_scan; h->pack_preview=pack_preview; h->pack_preview_child=pack_preview_child; h->device_children=device_children; h->device_children_page=device_children_page;
+    h->pack_scan=pack_scan; h->pack_root_models=pack_root_models; h->pack_preview_root=pack_preview_root; h->pack_preview=pack_preview; h->pack_preview_child=pack_preview_child; h->device_children=device_children; h->device_children_page=device_children_page;
     h->pack_restart=pack_restart; h->restart=restart_computer; /* fx-ndis round 33 */ h->pack_install=pack_install; h->pack_cancel=pack_cancel; h->pack_remove=pack_remove; h->pack_remove_exact=pack_remove_exact; h->pack_details=pack_details; h->pack_service_deleted=pack_service_deleted; h->network_adapter_name=network_adapter_name; h->pack_control=pack_control;
     h->pack_component_models=pack_component_models; h->pack_preview_component=pack_preview_component; h->pack_components=pack_components; h->pack_virtual_adapters=pack_virtual_adapters; /* fx-ndis round 31 */
     h->pack_configure=pack_configure; h->pack_adapters=pack_adapters; /* fx-ndis round 32 */

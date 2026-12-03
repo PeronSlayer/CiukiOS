@@ -31,7 +31,7 @@ struct ndis_isa_device {
     struct ndis_cm_requirements requirements;
     struct ndis_cm_assignment boot,assignment;
     bool has_boot,allocated,pinned;
-    bool settings_loaded,forced,restart;
+    bool settings_loaded,forced,restart,retired,missing;
     struct ndis_cm_assignment saved;
     uint32_t problem;
     const char *why;
@@ -40,6 +40,9 @@ struct ndis_isa_device {
 /* Rebuild the candidate table (task context; the firmware inventory must
  * have completed). 0, -ENOMEM, or -EAGAIN while the firmware walk runs. */
 int ndis_isa_enumerate(void);
+/* Refresh stopped firmware candidates without changing their CM indices.
+ * source UINT32_MAX means the whole origin; claims must already be gone. */
+int ndis_isa_requery_cached(unsigned origin,unsigned source);
 unsigned ndis_isa_count(void);
 void ndis_isa_pin(unsigned);
 const struct ndis_isa_device *ndis_isa_get(unsigned);
@@ -63,12 +66,29 @@ int ndis_isa_registry_busy(void *owner,unsigned type,uint32_t start,uint32_t len
  * any failure nothing stays claimed (claims not yet active are released,
  * active ones quarantined, as the PCI path's claim rollback). */
 struct ndis_isa_claims { int handle[NDIS_CM_ASSIGNED];gen_t generation[NDIS_CM_ASSIGNED];unsigned count; };
+struct ndis_isa_restore_guard { struct ndis_isa_restore_guard *next;int handle;gen_t generation; };
 int ndis_isa_claim(const struct ndis_cm_assignment *,const char *owner,struct ndis_isa_claims *);
 /* The host's fault fence: every claim quarantined (the host's I/O ports,
  * IRQ line, DMA channel and memory window stay unusable until restart). */
 void ndis_isa_quarantine(struct ndis_isa_claims *);
 /* Activate the allocated ISA PnP tuple after all claims are active. */
 int ndis_isa_activate(unsigned,const struct ndis_cm_assignment *,const struct ndis_isa_claims *);
+/* Restore the enumerator's original state while the host still owns its
+ * claims. Clear the live CM assignment only after every release succeeds. */
+int ndis_isa_restore(const struct ndis_isa_identity *);
+int ndis_isa_restore_resources(const struct ndis_isa_identity *,const char *owner,struct ndis_cm_assignment *original);
+/* Reserve every part of the original tuple outside current claims across
+ * sleeping firmware calls. Records grow with the tuple, charged to MM_NET. */
+int ndis_isa_restore_reserve(const struct ndis_isa_identity *,const char *owner,const struct ndis_isa_claims *,
+                           struct ndis_cm_assignment *,struct ndis_isa_restore_guard **);
+void ndis_isa_restore_quarantine(struct ndis_isa_restore_guard *);
+int ndis_isa_restore_release(struct ndis_isa_restore_guard **,registry_idle_proof_fn);
+void ndis_isa_stopped(const struct ndis_isa_identity *);
+int ndis_isa_release(struct ndis_isa_claims *,registry_idle_proof_fn);
+bool ndis_isa_configurable(unsigned);
+/* Package removal retires ForcedConfig. Firmware devices remain present
+ * without a driver; a legacy root devnode disappears until reinstalled. */
+int ndis_isa_retire(unsigned);
 /* --- Packages on non-PCI devices (package_kernel.c) --- */
 struct ndp_manifest;
 struct ndis_nonpci_package { struct ndp_manifest *package;char path[240]; };

@@ -19,6 +19,14 @@ loading, its VMM service ABI and install semantics remain unimplemented; they
 are required continuation work under fx-ndis, not an owner scope exclusion.
 Original drivers remain unexecuted by the host fixtures.
 
+Round 34 amendment: [the ISA lifetime](ndis-isa-lifecycle.md),
+[Infrared path](ndis-host-netif.md) and [separate full-MAC contract](ndis-fullmac-host.md)
+describe the current private implementation. Historical exclusions below
+do not supersede the owner's approved ISA/IrDA/full-MAC scope. The original
+VxD corpus remains blocked at production code/data scanning (0 of 39
+import-served NICs prepare); full-MAC callbacks passing in a host fixture
+do not establish original-driver execution.
+
 ## Research and repository comparison
 
 Research date: 2026-10-13. Microsoft's [PE specification](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format)

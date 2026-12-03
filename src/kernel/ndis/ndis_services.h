@@ -6,6 +6,7 @@
 #include "configuration.h"
 #include "binding.h"
 #include "isa_cm.h"
+#include "fullmac.h"
 struct ndis_upper;
 struct ndis_sysdma;
 enum ndis_service_operation {
@@ -81,6 +82,9 @@ struct ndis_service_ops {
 #define NDIS_ERROR_READING_FILE 0xc001001cu
 #define NDIS_ALREADY_MAPPED 0xc001001du
 struct ndis_services {
+    /* A converted NDIS3 VxD uses its own full-MAC registration and binding
+     * engine. NULL until the isolated host installed that engine. */
+    struct ndis_fullmac *fullmac;
     const struct ndis_cm_assignment *isa;
     bool isa_pnp;
     uint8_t isa_value[4];
@@ -88,8 +92,9 @@ struct ndis_services {
     struct ndis_service_ops ops;
     uint32_t veneer_base;
     struct { uint32_t handle,maximum,protocol,used;bool live,packet; } pool[16];
-    struct { uint32_t address,pool;bool live,packet; } object[64];
-    struct { struct mm_pin pin;uint32_t address,bytes,physical;bool live,cached; } shared[16];
+    struct { uint32_t address,pool,base,bytes;bool live,packet,vxd; } object[64];
+    bool vxd_call; /* scoped to a converted VxD packet/buffer service */
+    struct { struct mm_pin pin;uint32_t address,bytes,physical,owner;bool live,cached; } shared[16];
     /* Retained immutable package, owned for at least the host's lifetime.
      * Handles reference a bounded prefix of an adapter/ key in this snapshot.
      * A zero length is the implicit adapter root, including an empty package. */

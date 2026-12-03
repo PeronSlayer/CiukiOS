@@ -25,6 +25,14 @@ static uint8_t memory[512];
 int ksnprintf(char *out,size_t capacity,const char *format,...)
 { va_list args;va_start(args,format);int n=vsnprintf(out,capacity,format,args);va_end(args);return n; }
 bool ndis_host_live(const struct ndis_user_host *h) { return h && h->state==NDIS_HOST_LIVE; }
+int ndis_mp_medium(struct ndis_miniport *m,uint32_t medium)
+{ assert(m==&card.native.miniport && medium==NDIS_MEDIUM_IRDA);m->medium=medium;return 1; }
+int ndis_native_stop(struct ndis_native *n,const char *why)
+{ ndis_host_stop(&n->host,why,0,0,ndis_execution_now());if(n->nonpci && n->host.idle_proved) n->host.state=NDIS_HOST_STOPPED;return n->host.idle_proved?0:-EIO; }
+int ndis_native_fullmac_halt(struct ndis_native *n) { return ndis_mp_halt(&n->miniport); }
+int ndis_native_fullmac_oid(struct ndis_native *n,bool set,uint32_t oid,const void *data,uint32_t bytes)
+{ return ndis_mp_oid(&n->miniport,set,oid,data,bytes); }
+int ndis_native_fullmac_admin(struct ndis_native *n,bool enabled) { (void)n;(void)enabled;return 1; }
 uint64_t ndis_execution_now(void) { return clock_us; }
 /* fx-ndis round 33 (agent A): the worker's turn while a transaction's thread sleeps (r33a_release.inc). */
 static void (*test_sleep_hook)(void);
@@ -1027,6 +1035,20 @@ static void round34_isa_inventory(void)
     memcpy(installed,was,sizeof(was));r34_isa_nodes=0;
     puts("PASS round 34 ISA Device Manager identity, missing-driver row, kmod worker key and DelService stop");
 }
+#include "tests/host/ndis/r34_isa_lifecycle.inc"
+static void raw_protocol_ready(void)
+{
+    static struct installed s;
+    memset(&s,0,sizeof(s));s.native.fullmac=(struct ndis_fullmac_native *)(uintptr_t)1;s.native.miniport.medium=1;
+    s.activation.state=NDIS_ACT_TESTING;assert(protocol_work_ready(&s));
+    s.activation.state=NDIS_ACT_READY;assert(protocol_work_ready(&s));
+    s.activation.state=NDIS_ACT_DISABLED;assert(!protocol_work_ready(&s));
+    s.activation.state=NDIS_ACT_STARTING;assert(!protocol_work_ready(&s));
+    s.activation.state=NDIS_ACT_TESTING;s.native.miniport.medium=0;assert(!protocol_work_ready(&s));
+    s.native.fullmac=0;s.native.miniport.medium=NDIS_MEDIUM_IRDA;assert(!protocol_work_ready(&s));
+    s.activation.state=NDIS_ACT_READY;assert(protocol_work_ready(&s));
+    puts("PASS raw full-MAC protocols bind before packet admission; stopped and Ethernet adapters retain their admission rules");
+}
 int main(void)
 {
     /* fx-ndis round 14/15: the host's package is a v9 record of its own
@@ -1036,6 +1058,8 @@ int main(void)
     names();persistence();devices();controls();service_stop();dll_initialize();round27_children();round32_children_tree();round28_child_removed();round28_config();round30_protocol();round31_protocols();round32_hot_binding();round32_teams();round33c_teams();round33c_prepare();round33_release();
     round34_release_snapshot();
     round34_isa_inventory();
+    round34_firmware_lifecycle();
+    raw_protocol_ready();
     round33b_installed();round33b_installed_net();                       /* fx-ndis round 33 (agent B) */
     struct ndp_manifest *own=card.package;round26_bus();card.package=own;free(card.package);
     puts("PASS installed NDIS: INF friendly name, durable fault retry, skipped Device Manager state, update ownership, completed Disable/Enable and timeout, "

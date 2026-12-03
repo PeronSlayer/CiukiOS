@@ -1,7 +1,7 @@
 ; Position independent ring-3 dispatcher, copied into a pinned read-only page.
 ; Kernel supplies EAX=callback, EBX=address of trusted-published argument vector,
-; ECX=token, EDX=generation. All callbacks are stdcall, at most seven arguments
-; (fx-ndis round 29: NDIS ProtocolReceive takes seven).
+; ECX=token, EDX=generation. All callbacks are stdcall, at most nine arguments
+; (NDIS 3 full-MAC OpenAdapter).
 ; SPDX-License-Identifier: GPL-2.0-only
 BITS 32
 SECTION .rodata
@@ -13,7 +13,7 @@ ndis_dispatch_start:
     mov edi, eax
     mov esi, ebx
     mov ecx, [esi]                    ; bounded argument count
-    cmp ecx, 7
+    cmp ecx, 9
     ja .fault
     test ecx, ecx
     jz .call

@@ -268,3 +268,105 @@ history/table workspace is installer scratch allocated off the stack and freed
 on every exit; it is neither resident miniport state nor a new F6 allowance.
 No NT service, callback ABI or runtime qualification changes with that input
 format support.
+
+## Round 34: Infrared adapters and IrLAP (2026-12-03)
+
+Sources and resulting decisions:
+
+* Microsoft's [network INF classes](https://learn.microsoft.com/en-us/windows-hardware/drivers/network/version-section-in-a-network-inf-file)
+  explicitly assign IrDA devices to `Infrared`, although the network class
+  installer installs them. The original, ignored `Driver/D/A0500/IRDASMC.INF`
+  names class GUID `{6BDD1FC5-810F-11D0-BEC7-08002BE2092F}`, `*SMCF010`,
+  `smcirda`, `ndisirda`, and `RequiredAll=MS_IrDA`. Import and sealed-package
+  validation accept that exact class/GUID pair for physical/child miniports;
+  a virtual Net adapter or bus package cannot masquerade as Infrared.
+  The owner's extracted Windows 98 SE `inf/infrared.inf` independently
+  names the same Infrared class/GUID and lists `*SMCF010` among known
+  infrared devices. Resource Kit `wrkc19_10.htm`, "Using Infrared", separates
+  the Infrared 3.0/IrDA 1.0 and 1.1 driver support from its transfer/DCC
+  applications. Both local primary inputs were read in place; none is
+  copied into tracked files.
+* Microsoft's [DDInstall section reference](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/inf-ddinstall-section)
+  permits an undecorated install section on x86. An NT-only INF such as
+  IRDASMC.INF therefore need not invent an `.NT` section. Its associated
+  `.Services` section still supplies the associated kernel driver. The
+  `SyssetupPnPFlags`, `DeviceID`, and `MaxInstance` entries are setup metadata,
+  not executable helpers. [Wine 10.0 SetupInstallFromInfSection](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/setupapi/install.c)
+  processes the explicitly named SPINST effects; the CM node supplies the
+  device identity and instance here.
+* Microsoft's [hardware IDs](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/hardware-ids)
+  and [device instance IDs](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/device-instance-ids)
+  belong to the bus enumerator. A detached co-installer capture snapshots the
+  read-only CM hardware/compatible ID lists once for both views and keeps the
+  package's Infrared class. ISA/ACPI/PnP BIOS/ROOT locations name that
+  enumerator; the non-PCI package-key sentinel never becomes a PCI bus or
+  VEN/DEV ID. For an absent device, the sealed selected ID is the known
+  fallback, with an empty compatible list.
+* [IrDA hardware drivers](https://learn.microsoft.com/en-us/previous-versions/windows/desktop/irda/irda-hardware-drivers)
+  specify an NDIS miniport and a separate IrLAP instance for each FIR
+  transceiver. `miniport.c` offers `NdisMediumIrda` (10) for Infrared, queries
+  its medium/hardware state and IrDA turnaround/supported speeds/optional
+  receive BOFs, sets link speed to 9600 bps and rearms media-busy detection.
+  It issues no Ethernet address, lookahead, filter or multicast OID.
+  [OID_IRDA_LINK_SPEED](https://learn.microsoft.com/en-us/previous-versions/windows/hardware/network/ff560270(v=vs.85))
+  requires the initial 9600 bps and a speed previously advertised by the
+  driver. Later IrLAP changes use the same serialized, bounded OID machinery.
+* The public-domain [ReactOS DDK ndis.h](https://github.com/reactos/reactos/blob/master/sdk/include/ddk/ndis.h)
+  fixes `NdisClassIrdaPacketInfo=2`, the `MEDIA_SPECIFIC_INFORMATION` header,
+  NDIS packet OOB offsets and its media-info flag (0x40).
+  The transmit packet carries the class record, `ExtraBOFs` and
+  `MinTurnAroundTime`; it and its buffers live until final completion.
+  Discovery uses the conservative 48 BOFs/10000 microseconds. A connected
+  link uses the peer's negotiated requirements. The driver owns physical
+  BOF/EOF/escaping/FCS and the existing 8237 system-DMA path.
+* The GPL Linux IrDA [frame implementation](https://android.googlesource.com/kernel/common/+/a9e94ec3504ead4b87a929bc57f5aa99a6590437/net/irda/irlap_frame.c),
+  [frame definitions](https://kernel.googlesource.com/pub/scm/linux/kernel/git/ralf/linux/+/9c1c01ead627bdda9211c9abd5b758d6c687d8ac/include/net/irda/irlap_frame.h),
+  and [QoS tables](https://android.googlesource.com/kernel/tegra/+/1da177e4c3f41524e886b7f1b8a0c1fc7321cac2/net/irda/qos.c)
+  define the XID discovery slots, little-endian device addresses,
+  SNRM/UA negotiation, information sequence numbers, RR/RNR/REJ/SREJ,
+  poll/final turns, UI and DISC/RD. `irda.c` implements these upper
+  primitives on copied NDIS packets. Baud uses the common advertised set;
+  receiver data size, BOFs and turnaround are independent directions.
+  Capacity is reduced according to baud and the negotiated maximum turn.
+  One advertised receive-window slot and one outstanding outgoing
+  information frame provide backpressure;
+  sequence numbers still wrap modulo eight. A full copied receive slot
+  answers RNR, preserves unread data, and does not acknowledge lost data.
+  A local secondary queues RD until the primary's poll; a primary receiving
+  RD performs DISC/UA before restoring discovery speed.
+  Peer timeout closes the link and returns to discovery speed; it is not
+  a NIC fault. A failed or hung miniport operation still uses containment.
+  Linux's [discovery state machine](https://kernel.googlesource.com/pub/scm/linux/kernel/git/ralf/linux/+/9c1c01ead627bdda9211c9abd5b758d6c687d8ac/net/irda/irlap_event.c)
+  chooses a fresh remaining reply slot per discovery sequence. The host
+  does likewise; a fixed device-address modulo would preserve collisions.
+  The local protocol address uses the existing entropy provider when
+  available, with boot timing/identity diversity otherwise, and changes on
+  observing an address collision. It is not a hardware MAC address or a
+  cryptographic identity.
+* Linux's [ISA PnP disable operation](https://kernel.googlesource.com/pub/scm/linux/kernel/git/jic23/iio/+/1da177e4c3f41524e886b7f1b8a0c1fc7321cac2/drivers/pnp/isapnp/core.c)
+  deactivates the logical device independently of its retained resource
+  tuple. The private NDIS orderly-stop restore therefore restores the saved
+  ISA PnP tuple with activation zero and verifies every used register,
+  retaining the snapshot on any failure. Restoring a saved activation of one
+  after the IRQ/DMA idle check would invalidate that proof. The existing
+  audio rollback operation retains its saved-activation behavior.
+
+The private shared ring now accommodates IrLAP's 2048-byte information field
+and two address/control octets. Its layout is rebuilt with the user host;
+no public syscall or package manifest version changes. Ethernet retains its
+14-byte minimum, 60-byte TX padding and 1514-byte maximum. IrDA keeps exact
+lengths from 2 through 2050, never enters the Ethernet netif, and is exposed
+to foreign protocols at medium 10 with a zero-length lookahead header.
+The two rings add 17,408 bytes of frame storage per host. The IrLAP scratch,
+retry and receive buffers, and the miniport's copied RX buffer, reside in
+the existing accounted native/member allocations; no frame-sized temporary
+is placed on the small kernel stack and no memory quota is increased.
+
+Functional admission requires a real, validated incoming discovery/connect
+request and the final completion of its outgoing response. No peer is an
+idle observation, with no attempt marker or fault. Ethernet ARP and a
+software copy are not IrDA evidence. Host fixtures cover authored IrLAP
+frames and the production miniport/ring/OOB/admission path; the original
+SMC INF is an ignored-input importer test, not execution of its binary on
+hardware. IrLMP/IAS/TinyTP/IrCOMM and file-transfer applications are separate
+upper layers and are not claimed by this IrLAP implementation.

@@ -44,6 +44,8 @@
 #define NDP_CLASS_GUID 40u
 #define NDP_NET_CLASS "Net"
 #define NDP_NET_CLASS_GUID "{4D36E972-E325-11CE-BFC1-08002BE10318}"
+#define NDP_IRDA_CLASS "Infrared"
+#define NDP_IRDA_CLASS_GUID "{6BDD1FC5-810F-11D0-BEC7-08002BE2092F}"
 #define NDP_DISABLED "Installed disabled. Enable in Device Manager to start."
 #define NDP_QUALIFIED "INF selected; functional bring-up required. Native driver keeps priority."
 struct ndp_device {

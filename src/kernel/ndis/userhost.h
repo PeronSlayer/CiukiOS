@@ -12,7 +12,7 @@
 #define NDIS_HOST_DEPTH 8u
 #define NDIS_HOST_TIMER_US 1000u
 enum ndis_host_state { NDIS_HOST_NEW, NDIS_HOST_LIVE, NDIS_HOST_FENCING,
-                       NDIS_HOST_QUARANTINED };
+                       NDIS_HOST_QUARANTINED, NDIS_HOST_STOPPED };
 enum ndis_host_kind { NDIS_HOST_ISR, NDIS_HOST_DPC, NDIS_HOST_PASSIVE,
                       NDIS_HOST_LIFECYCLE, NDIS_HOST_INLINE };
 enum ndis_host_memory { NDIS_HOST_BAR, NDIS_HOST_DMA };
@@ -49,6 +49,7 @@ struct ndis_host_ops {
     void (*record)(void *,const char *,uint32_t vector,uint32_t offset);
 };
 struct ndis_user_host {
+    bool orderly; /* trusted worker teardown; timer must not reap its address space */
     bool init_retiring; /* kernel-only: no foreign resume during INIT release */
     struct ntimage *image;
     struct ndis_host_ops ops;

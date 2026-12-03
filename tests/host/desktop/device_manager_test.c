@@ -224,18 +224,19 @@ static void netc_lists(const char *renders)
     app.host=saved;
     printf("PASS fx-ndis round 33 network component list boxes: type with description, folder models, Back, remove, properties and every binding\n");
 }
-static unsigned isa_saved;static int isa_save_error;
+static unsigned isa_saved;static int isa_save_error,isa_restart=1,isa_pending;
 static int isa_resource_fake(void *ctx,struct ciuki_isa_resources *r)
 {
     (void)ctx;assert(r->version==1 && r->size==sizeof(*r) && !r->index && r->key[0]==0x100 && r->key[1]==4);
     if(r->action==CIUKI_ISA_RES_SAVE || r->action==CIUKI_ISA_RES_AUTOMATIC) {
         if(isa_save_error) return isa_save_error;
-        isa_saved++;r->flags|=CIUKI_ISA_RES_RESTART;return 0;
+        isa_saved++;if(isa_restart) r->flags|=CIUKI_ISA_RES_RESTART;else r->flags&=~CIUKI_ISA_RES_RESTART;return 0;
     }
     if(r->action==CIUKI_ISA_RES_VALUE) {
-        assert(!r->entry);r->item[0]=(struct ciuki_isa_resource_item){CIUKI_ISA_RES_IO,0,0x320+0x20*r->cursor,32};
-        r->start=r->item[0].start;r->length=32;r->next=r->cursor<2?r->cursor+1:0;r->conflict=!!r->cursor;return 0;
+        assert(!r->entry);r->item[0]=(struct ciuki_isa_resource_item){CIUKI_ISA_RES_IO,r->cursor==2?1u:0u,r->cursor==1?0x340:0x320,32};
+        r->start=r->item[0].start;r->length=32;r->next=r->cursor<3?r->cursor+1:0;r->conflict=!!r->cursor;return 0;
     }
+    if(isa_pending && r->action==CIUKI_ISA_RES_STATE) r->flags|=CIUKI_ISA_RES_RESTART;
     r->config=0;r->configs=1;r->count=r->entries=2;
     r->item[0]=(struct ciuki_isa_resource_item){CIUKI_ISA_RES_IO,0,0x300,32};
     if(r->action==CIUKI_ISA_RES_CURRENT) r->item[0].start=0x320;
@@ -257,15 +258,77 @@ static void isa_resource_page(void)
     click("Properties...");netc_press(1);assert(du_dialog_id(&ui)==9850 && app.isa_automatic);
     isa_press(9851);assert(!app.isa_automatic); /* Use automatic settings */
     isa_press(9854);assert(du_dialog_id(&ui)==9855); /* Change Setting */
-    assert(!strncmp(ui.dialog.text,"# ",2)); /* actual hardware, independent of the edit buffer */
-    netc_press(1);assert(strstr(ui.dialog.text,"Conflicts") && strncmp(ui.dialog.text,"# ",2)); /* next, conflicting candidate */
-    netc_press(2);assert(app.isa_resources.item[0].start==0x300); /* Cancel discards candidates */
+    struct du_widget *values=&ui.dialog.items[5];assert(values->id==9857 && values->count==3);
+    assert(!strncmp(values->items[0].text[0],"# ",2)); /* exact live hardware tuple */
+    assert(!strncmp(values->items[1].text[0],"* ",2) && !strncmp(values->items[2].text[0],"* ",2));
+    assert(strstr(values->items[2].text[0],"10-bit decode") && strncmp(values->items[2].text[0],"# ",2)); /* same address, different decode */
+    struct du_rect rowbox=du_list_row(values,1);at_click(&ui,rowbox.x+8,rowbox.y+8);
+    assert(app.isa_choice_selected==1 && strstr(ui.dialog.items[6].text,"Conflicts"));
+    netc_press(1);assert(app.isa_resources.item[0].start==0x300); /* Cancel discards candidates */
     isa_press(9854);netc_press(0);assert(app.isa_resources.item[0].start==0x320);
     isa_save_error=-EPERM;netc_press(0);assert(!isa_saved && strstr(ui.dialog.text,"Administrator rights"));
     netc_press(0);assert(du_dialog_id(&ui)==9850);
     isa_save_error=0;netc_press(2);assert(isa_saved==1 && du_dialog_id(&ui)==9850 && strstr(ui.dialog.items[9].text,"Restart")); /* Apply retains sheet */
-    netc_press(1);assert(!du_dialog_id(&ui) && isa_saved==1); /* Cancel */
+    isa_restart=0;netc_press(2);assert(isa_saved==2 && strstr(ui.dialog.items[9].text,"applied") && !strstr(ui.dialog.items[9].text,"Restart"));
+    netc_press(1);assert(!du_dialog_id(&ui) && isa_saved==2); /* Cancel */
     puts("PASS round 34 ISA Resources page: automatic/manual, candidate conflicts, cancel, admin refusal and Apply");
+}
+static int root_models_fake(void *ctx,const char *root,const char *inf,struct dp_root_model **out,char reason[160])
+{
+    (void)ctx;(void)reason;assert(!strcmp(root,"/media"));*out=NULL;
+    if(strcmp(inf,"synthetic.inf")) return 0;
+    *out=calloc(12,sizeof(**out));assert(*out);
+    for(unsigned i=0;i<12;i++) {
+        snprintf((*out)[i].id,sizeof((*out)[i].id),"*PNP80%02u",i);
+        snprintf((*out)[i].name,sizeof((*out)[i].name),"Legacy Adapter %u",i);
+        snprintf((*out)[i].manufacturer,sizeof((*out)[i].manufacturer),"Vendor%u",i);
+        snprintf((*out)[i].manufacturer_name,sizeof((*out)[i].manufacturer_name),"Legacy Vendor %u",i);
+    }
+    return 12;
+}
+static int root_preview_fake(void *ctx,struct dp_plan *plan,const char *root,const char *inf,const struct dp_root_model *model,
+                             const char *disk,unsigned flags,char reason[160])
+{
+    (void)ctx;(void)disk;(void)flags;assert(!strcmp(root,"/media") && !strcmp(inf,"synthetic.inf") && !strcmp(model->manufacturer,"Vendor11"));
+    memset(plan,0,sizeof(*plan));strcpy(plan->manifest.name,model->name);strcpy(plan->manifest.service,"legacy");
+    strcpy(plan->manifest.hardware_id,model->id);plan->manifest.device=(struct ndp_device){.bus=NDP_DEVICE_NONPCI,.slot=CIUKI_ISA_ORIGIN_ROOT,.function=3};
+    strcpy(reason,"Legacy adapter installed.");return 0;
+}
+static void legacy_wizard(void)
+{
+    app.host.pack_root_models=root_models_fake;app.host.pack_preview_root=root_preview_fake;
+    app.host.pack_cancel=NULL;app.aw_active=0;cp_open(&app,CP_ADDHW);
+    click("Next >");struct du_widget *manual=find(DU_RADIO,"&No, I want to select the hardware from a list");assert(manual);at_click_widget(&ui,manual->id);click("Next >");
+    assert(app.aw.page==AW_CLASS);struct du_widget *list=kind(DU_LISTVIEW);
+    du_post(&ui,DU_EV_SELECT,list->id,CIUKI_DEVICE_NETWORK);click("Next >");assert(app.aw.page==AW_MODEL);
+    click("Have Disk...");assert(du_dialog_id(&ui)==CP_PACK_LOCATION);at_tap(&ui,DU_KEY_ENTER);
+    assert(du_dialog_id(&ui)==CP_PACK_ROOT_MODELS && app.pack_root_count==12 && app.netc_list_count==12);
+    /* Scroll to the last row: no cycling message, every model stays selectable. */
+    list=&ui.dialog.items[4];du_list_ensure(list,11);netc_row(11);netc_press(0);
+    assert(du_dialog_id(&ui)==CP_PACK_PREVIEW && strstr(ui.dialog.text,"Legacy Adapter 11"));
+    unsigned before=(unsigned)pack_installs;netc_press(0);assert((unsigned)pack_installs==before+1 && app.aw.page==AW_DONE);
+    at_tap(&ui,DU_KEY_ESC);
+    puts("PASS round 34 Add New Hardware: manual network class, Have Disk, all manufacturer/model rows and real package install");
+}
+static unsigned isa_live[2],isa_restart_calls;
+static int isa_control_fake(void *ctx,const struct ciuki_device_record *d,int enabled)
+{ (void)ctx;assert(d->bus==NDP_DEVICE_NONPCI && d->id==CIUKI_ISA_DEVICE_BASE);isa_live[!!enabled]++;return -EINPROGRESS; }
+static int isa_profile_save(void *ctx,const char *text,size_t bytes)
+{ (void)ctx;assert(bytes && strstr(text,"version="));return 0; }
+static int isa_restart_fake(void *ctx) { (void)ctx;isa_restart_calls++;return 0; }
+static void isa_lifecycle(void)
+{
+    app.host.hw_save=isa_profile_save;app.host.pack_control=isa_control_fake;app.host.restart=isa_restart_fake;
+    cp_open(&app,CP_DEVICES);struct du_widget *tree=kind(DU_TREE);unsigned row=tree_row(7);
+    tree->active=row;du_post(&ui,DU_EV_SELECT,tree->id,(int)row);
+    click("Disable");netc_press(0);assert(isa_live[0]==1 && strstr(ui.dialog.text,"Driver change requested"));at_tap(&ui,DU_KEY_ESC);
+    click("Enable");assert(isa_live[1]==1 && strstr(ui.dialog.text,"Driver change requested"));at_tap(&ui,DU_KEY_ESC);
+    click("Update Driver...");assert(du_dialog_id(&ui)==CP_PACK_LOCATION);at_tap(&ui,DU_KEY_ESC);
+    int removed=pack_removes;click("Remove");assert(du_dialog_id(&ui)==CP_PACK_CONFIRM_REMOVE && strstr(ui.dialog.text,"device is stopped"));
+    netc_press(1);assert(pack_removes==removed);click("Remove");netc_press(0);assert(pack_removes==removed+1);at_tap(&ui,DU_KEY_ESC);
+    isa_pending=1;click("Properties...");assert(app.properties_restart && strstr(ui.dialog.text,"Code 14") && ui.dialog.buttons==4);
+    netc_press(2);assert(isa_restart_calls==1);isa_pending=0;
+    puts("PASS round 34 non-PCI Device Manager: live Disable/Enable, Update Driver, transactional Remove/Cancel, Code 14 Restart Computer");
 }
 int main(int argc, char **argv)
 {
@@ -507,6 +570,9 @@ int main(int argc, char **argv)
     assert(!strcmp(app.engine_line,"2D acceleration: enabled") && app.retry_available);
     assert(strstr(app.render3d_line,"the previous startup test did not finish"));
     isa_resource_page();
+    legacy_wizard();
+    isa_lifecycle();
+    cp_detach(&app);
     puts("PASS device manager: nine categorized applets, keyboard navigation, bounded class tree, refresh, Properties, drivers/leases, system and preserving BOOT.CFG edits");
     return 0;
 }

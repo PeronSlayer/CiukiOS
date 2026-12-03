@@ -13,6 +13,10 @@ static int stop(struct netif *d)
     struct ndis_native *n=native(d);
     ndis_native_poll(n);
     if(!ndis_host_live(&n->host)) return -5;
+    if(n->fullmac) {
+        int halted=ndis_native_fullmac_halt(n);
+        if(halted<=0) return halted<0?-EIO:-EAGAIN;
+    } else
     if(n->miniport.state==NDIS_MP_RUNNING) {
         /* fx-ndis round 32 (teams): the members' adapters halt first; the
          * driver unloads after its last adapter. */
@@ -28,8 +32,7 @@ static int stop(struct netif *d)
     if(unloaded) return -5;
     /* Halt alone is no idle proof. The independent stop and PCI fence run
      * before user mappings or tasks can be reaped. Pins remain boot-owned. */
-    ndis_host_stop(&n->host,"miniport-halted",0,0,ndis_execution_now());
-    return n->host.idle_proved?0:-5;
+    return ndis_native_stop(n,"miniport-halted");
 }
 /* fx-ndis round 32 (agent H): the miniport feeding the channel (the first
  * adapter, or the IM's virtual miniport above a team, which keeps running
@@ -92,7 +95,7 @@ static int power_suspend(struct netif *d) { return power_change(d, true); }
 static int power_resume(struct netif *d) { return power_change(d, false); }
 int ndis_netif_publish(struct ndis_native *n)
 {
-    if(!n || !n->bringup_passed || !ndis_host_live(&n->host) || n->netif || n->miniport.state!=NDIS_MP_RUNNING ||
+    if(!n || n->miniport.medium || !n->bringup_passed || !ndis_host_live(&n->host) || n->netif || n->miniport.state!=NDIS_MP_RUNNING ||
        !n->hardware || (n->nonpci?n->hardware!=&n->isa_hardware:n->hardware!=ndis_hardware_resources(n->host.image,&n->pci))) return 0;
     if(n->nonpci) {
         char instance[96];ksnprintf(instance,sizeof(instance),"%s\\%s",n->isa_id.device_id,n->isa_id.instance);

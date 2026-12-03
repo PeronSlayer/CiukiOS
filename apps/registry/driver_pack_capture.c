@@ -21,11 +21,15 @@
 #include "driver_pack.h"
 #include "../control/driver_pack.h"
 #include <ciuki/sha256.h>
+#include <ciuki/abi.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 extern struct wr_key *rb_user_branch(struct rb_broker *,const struct rb_identity *);
+/* Production's existing read-only CM query. A host broker fixture without
+ * native syscalls can still reconstruct a removed device from its package. */
+extern int ciuki_isa_device(struct ciuki_isa_device *) __attribute__((weak));
 /* fx-ndis round 27 (lead decision 5): the device's setup class is the
  * package's (v10 class_name/class_guid: Net for a miniport or child
  * package, the bus INF's own class for a bus package; a converted v9 bus
@@ -57,6 +61,9 @@ struct rb_ndp_capture {
     struct ndp_reg_io view_io,reference_io;
     char instance[96],device[128],service[128],eventlog[128];
     char class_key[96],driver_key[104],driver_value[48];
+    uint8_t hardware_ids[NDP_DATA],compatible_ids[NDP_DATA];
+    uint32_t hardware_bytes,compatible_bytes;
+    char location[64];
     /* fx-ndis round 31 (lead decision 3): a protocol package's session. Its
      * HKR is the network component key (Control\\Network\\{NetTrans}\\
      * {instance}; see names()), it has no devnode (device empty); binding is its
@@ -202,6 +209,49 @@ static int pci_ids(const struct ndp_device *d,uint8_t hw[NDP_DATA],uint32_t *hw_
     *hw_bytes=multi_into(hw,NDP_DATA,hwl,4);*cp_bytes=multi_into(cp,NDP_DATA,cpl,7);
     return *hw_bytes && *cp_bytes?0:-E2BIG;
 }
+static uint32_t id_bytes(const char *ids,size_t cap)
+{
+    for(size_t i=0;i+1<cap;i++) if(!ids[i] && !ids[i+1]) return (uint32_t)i+2;
+    return 0;
+}
+/* Hardware/compatible IDs belong to the bus enumerator, not the setup class
+ * or selected INF. Snapshot the CM lists once so both detached views receive
+ * the same identity. When a removed device has no inventory row, the sealed
+ * selected ID is the only known ID; never manufacture a PCI VEN/DEV tuple
+ * from the non-PCI package-key sentinel. */
+static int device_identity(struct rb_ndp_capture *s)
+{
+    if(s->component) return 0;
+    const struct ndp_device *d=&s->base->device;
+    if(!ndp_device_nonpci(d)) {
+        snprintf(s->location,sizeof(s->location),"PCI bus %u, device %u, function %u",d->bus,d->slot,d->function);
+        return pci_ids(d,s->hardware_ids,&s->hardware_bytes,s->compatible_ids,&s->compatible_bytes);
+    }
+    const char *selected[]={s->base->hardware_id};
+    s->hardware_bytes=multi_into(s->hardware_ids,sizeof(s->hardware_ids),selected,1);
+    s->compatible_bytes=2;
+    const char *origin=d->slot==1?"ISA Plug and Play":d->slot==2?"ACPI firmware":d->slot==3?"Plug and Play BIOS":"Root enumerator";
+    snprintf(s->location,sizeof(s->location),"%s, instance %u",origin,d->function);
+    if(!s->hardware_bytes || !s->base->hardware_id[0]) return -EINVAL;
+    if(!ciuki_isa_device) return 0;
+    struct ciuki_isa_device *row=calloc(1,sizeof(*row));if(!row) return -ENOMEM;
+    int e=0;
+    for(unsigned i=0;i<256;i++) {
+        *row=(struct ciuki_isa_device){.version=CIUKI_ISA_DEVICE_VERSION,.size=sizeof(*row),.index=i};
+        if(ciuki_isa_device(row)) { e=errno==ENOSYS || errno==ENOTSUP?0:-errno;break; }
+        if(i>=row->total) break;
+        if(row->total>256) { e=-E2BIG;break; }
+        const struct ciuki_device_record *v=&row->device;
+        const struct ndp_device key={v->bus,v->slot,v->function,v->vendor,v->device,v->sub_vendor,v->sub_device,v->revision};
+        if(memcmp(d,&key,sizeof(key))) continue;
+        uint32_t hn=id_bytes(row->hardware_ids,sizeof(row->hardware_ids)),cn=id_bytes(row->compatible_ids,sizeof(row->compatible_ids));
+        if(!hn || !cn || !row->hardware_ids[0]) { e=-EILSEQ;break; }
+        memcpy(s->hardware_ids,row->hardware_ids,hn);s->hardware_bytes=hn;
+        memcpy(s->compatible_ids,row->compatible_ids,cn);s->compatible_bytes=cn;
+        break;
+    }
+    free(row);return e;
+}
 static void names(struct rb_ndp_capture *s)
 {
     dp_instance_id(&s->base->device,s->instance);
@@ -233,20 +283,17 @@ static void names(struct rb_ndp_capture *s)
 static int synth_device(const struct rb_ndp_capture *s,const struct ndp_reg_io *io)
 {
     if(s->component) return 0;      /* round 31: a network component has no devnode */
-    const struct ndp_manifest *m=s->base;const struct ndp_device *d=&m->device;
-    uint8_t hw[NDP_DATA],cp[NDP_DATA];uint32_t hn,cn;char location[64];
-    int e=pci_ids(d,hw,&hn,cp,&cn);
+    const struct ndp_manifest *m=s->base;int e=0;
     const int net=!m->class_name[0] || !strcmp(m->class_name,NDP_NET_CLASS);
     if(!e) e=put_absent(io,CONTROL_CLASS,"Class",net?"Net":m->class_name);
     if(!e && net) e=put_absent(io,CONTROL_CLASS,"","Network adapters");
-    if(!e) e=put(io,s->device,"HardwareID",NDP_MULTI_STRING,hw,hn);
-    if(!e) e=put(io,s->device,"CompatibleIDs",NDP_MULTI_STRING,cp,cn);
+    if(!e) e=put(io,s->device,"HardwareID",NDP_MULTI_STRING,s->hardware_ids,s->hardware_bytes);
+    if(!e) e=put(io,s->device,"CompatibleIDs",NDP_MULTI_STRING,s->compatible_ids,s->compatible_bytes);
     if(!e) e=put_string(io,s->device,"ClassGUID",net?NET_GUID:m->class_guid);
     if(!e) e=put_string(io,s->device,"Class",net?"Net":m->class_name);
     if(!e) e=put_string(io,s->device,"DeviceDesc",m->name);
     if(!e) e=put_string(io,s->device,"Mfg",m->provider);
-    snprintf(location,sizeof(location),"PCI bus %u, device %u, function %u",d->bus,d->slot,d->function);
-    if(!e) e=put_string(io,s->device,"LocationInformation",location);
+    if(!e) e=put_string(io,s->device,"LocationInformation",s->location);
     if(!e) e=put_dword(io,s->device,"ConfigFlags",0);
     return e;
 }
@@ -464,6 +511,7 @@ int rb_ndp_capture_build_from(struct rb_broker *b,unsigned slot,struct rb_ndp_pa
     if(!s->base || !s->plan) { e=-ENOMEM;goto fail; }
     if(installed && !(s->installed=ndp_manifest_clone(installed))) { e=-ENOMEM;goto fail; }
     names(s);
+    e=device_identity(s);if(e) goto fail;
     e=wr_ndp_stage(&p->view,&s->view,&s->view_io);
     if(!e) e=wr_ndp_stage(&p->view,&s->reference,&s->reference_io);
     /* Both copies outlive this request: no pointer into the live tree. */

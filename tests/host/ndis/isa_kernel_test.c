@@ -17,10 +17,16 @@
 #include "src/kernel/ndis/isa_kernel.c"
 /* --- model registry --- */
 static struct resource regs[32];static unsigned reg_count;static unsigned quarantined,released,activated;static bool fail_activate_at2;
+static bool original_claim_race;
 unsigned registry_count(void) { return reg_count; }
 const struct resource *registry_get(unsigned i) { return i<reg_count?&regs[i]:0; }
+bool registry_valid(int h,gen_t g)
+{ return h>=0 && (unsigned)h<reg_count && regs[h].generation==g && regs[h].state!=RS_RELEASED && regs[h].state!=RS_QUARANTINED; }
 int registry_claim(enum res_type type,uint32_t start,uint32_t end,const char *owner,bool share)
 {
+    if(original_claim_race && start==0x2fe && !strcmp(owner,"orderly")) {
+        original_claim_race=false;regs[reg_count++]=(struct resource){type,start,end,"racing-owner",1,RS_ACTIVE,false};
+    }
     for(unsigned i=0;i<reg_count;i++) {
         const struct resource *r=&regs[i];
         if(r->type==type && r->state!=RS_RELEASED && start<r->end && r->start<end && !(share && r->shareable)) return -16;
@@ -34,7 +40,16 @@ int registry_activate(int h,gen_t g)
     if(fail_activate_at2 && activated==2) return -5;
     regs[h].state=RS_ACTIVE;activated++;return 0;
 }
-int registry_release(int h,gen_t g) { assert(regs[h].generation==g && regs[h].state==RS_CLAIMED);regs[h].state=RS_RELEASED;released++;return 0; }
+int registry_release(int h,gen_t g) { assert(regs[h].generation==g && (regs[h].state==RS_CLAIMED || regs[h].state==RS_QUIESCING));regs[h].state=RS_RELEASED;released++;return 0; }
+int registry_quiesce(int h,gen_t g,registry_idle_proof_fn proof)
+{
+    assert(regs[h].generation==g && regs[h].state==RS_ACTIVE);regs[h].state=RS_QUIESCING;
+    if(proof(h,g)) return 0;
+    regs[h].state=RS_QUARANTINED;return -EIO;
+}
+static unsigned idle_calls;static unsigned fail_idle_at;
+static bool idle_proof(int h,gen_t g)
+{ assert(regs[h].generation==g && regs[h].state==RS_QUIESCING);return ++idle_calls!=fail_idle_at; }
 int registry_quarantine(int h,gen_t g) { assert(regs[h].generation==g);regs[h].state=RS_QUARANTINED;quarantined++;return 0; }
 static void other(enum res_type type,uint32_t start,uint32_t end,bool shareable)
 { regs[reg_count++]=(struct resource){type,start,end,"other",1,RS_ACTIVE,shareable}; }
@@ -133,6 +148,18 @@ int audiomore_pnp_inventory_describe(unsigned index,struct ciuki_isapnp_logical 
 }
 /* --- model firmware inventory: SMC IrCC (ACPI\SMCF010) and a COM port --- */
 static bool firmware_pending;
+static bool refresh_model,refresh_missing,original_irq2;
+int firmware_isa_resources(unsigned source,struct ndis_cm_requirements *q,struct ndis_cm_assignment *boot)
+{
+    if(!refresh_model || source!=7) return -ENOENT;
+    if(refresh_missing) return -ENODEV;
+    ndis_cm_requirements_init(q);assert(ndis_cm_config_begin(q));const char *why=NULL;
+    assert(ndis_cm_config_line(q,"IOConfig","8@140-147",&why));
+    *boot=(struct ndis_cm_assignment){.count=1,.item={{.type=NDIS_CM_IO,.start=0x140,.length=8}}};return 0;
+}
+int firmware_isa_original_resources(unsigned source,struct ndis_cm_assignment *a)
+{ assert(source==7);*a=(struct ndis_cm_assignment){.count=1,.item={{.type=NDIS_CM_IO,.start=0x2f8,.length=8}}};
+  if(original_irq2) a->item[0]=(struct ndis_cm_item){.type=NDIS_CM_IRQ,.start=2,.length=1};return 0; }
 int firmware_inventory_page(struct ciuki_firmware_page *p)
 {
     if(firmware_pending) { p->flags=CIUKI_FIRMWARE_PENDING;return 0; }
@@ -216,6 +243,11 @@ static void round34_resources(void)
     assert(ndis_isa_allocate_exclusive(at,NULL)==-EILSEQ && d->problem==27);
     r.action=CIUKI_ISA_RES_STATE;assert(!ndis_isa_resources(&r) && r.problem==27);
     r.action=CIUKI_ISA_RES_AUTOMATIC;assert(!ndis_isa_resources(&r) && !d->problem && !load_error);
+    ndis_isa_stopped(&d->id);unsigned total=ndis_isa_count();
+    save_error=-EIO;assert(ndis_isa_retire(at)==-EIO && ndis_isa_get(at)==d);
+    save_error=0;assert(!ndis_isa_retire(at) && !saved_forced && !ndis_isa_get(at));
+    assert(ndis_isa_resources(&r)==-ENODEV && ndis_isa_allocate_exclusive(at,NULL)==-ENODEV);
+    assert(!ndis_isa_add_root("*XYZ0002",13,&q) && ndis_isa_get(at)==d && ndis_isa_count()==total);
     puts("PASS round 34 editable Resources, stale keys, conflicts, failed persistence, forced boot and automatic settings");
 }
 int main(void)
@@ -292,5 +324,50 @@ int main(void)
     packages_and_attempts();
     round34_exclusive_irq();
     round34_resources();
+    /* Whole-device release: an idle failure on the last resource cannot
+     * expose an earlier range to another driver. Quarantine is terminal. */
+    reg_count=0;fail_activate_at2=false;idle_calls=0;fail_idle_at=0;
+    assert(!ndis_isa_claim(&a,"orderly-isa",&c));unsigned before=released;
+    assert(!ndis_isa_release(&c,idle_proof) && !c.count && idle_calls==2 && released==before+2);
+    reg_count=0;idle_calls=0;fail_idle_at=2;
+    assert(!ndis_isa_claim(&a,"failed-isa",&c));before=released;
+    assert(ndis_isa_release(&c,idle_proof)==-EIO && c.count==2 && released==before);
+    assert(regs[c.handle[0]].state==RS_QUARANTINED && regs[c.handle[1]].state==RS_QUARANTINED);
+    const struct ndis_isa_device *root=ndis_isa_find("ROOT\\NET\\0007");assert(root);
+    assert(!ndis_isa_restore(&root->id));ndis_isa_stopped(&root->id);assert(!root->allocated && !root->assignment.count);
+    puts("PASS round 34 whole-device orderly ISA release and failed-proof quarantine");
+    reg_count=0;assert(!ndis_isa_enumerate());
+    ir=ndis_isa_find("ACPI\\SMCF010");assert(ir);
+    unsigned stable=0;while(ndis_isa_get(stable)!=ir) stable++;
+    ndis_isa_pin(stable);assert(ndis_isa_get(pinned)==card);
+    refresh_model=true;
+    assert(!ndis_isa_requery_cached(NDIS_ISA_ACPI,7) && ndis_isa_get(stable)==ir && !ir->missing && ir->boot.item[0].start==0x140);
+    assert(!ndis_isa_allocate(stable,NULL) && ir->allocated);
+    assert(ndis_isa_requery_cached(NDIS_ISA_ACPI,7)==-EBUSY); /* live assignment is immutable */
+    ndis_isa_stopped(&ir->id);refresh_missing=true;
+    assert(!ndis_isa_requery_cached(NDIS_ISA_ACPI,7) && ir->missing && !ir->has_boot && ir->problem==24);
+    assert(ndis_isa_allocate(stable,NULL)==-ENODEV);
+    refresh_missing=false;
+    assert(!ndis_isa_requery_cached(NDIS_ISA_ACPI,UINT32_MAX) && !ir->missing && !ir->problem && ndis_isa_get(stable)==ir);
+    struct ndis_cm_assignment original;
+    assert(!ndis_isa_restore_resources(&ir->id,"orderly",&original) && original.item[0].start==0x2f8);
+    other(RES_PORT,0x2f8,0x300,false);
+    assert(ndis_isa_restore_resources(&ir->id,"orderly",&original)==-EBUSY);
+    assert(!ndis_isa_enumerate() && ndis_isa_get(stable)==ir && ndis_isa_get(pinned)==card);
+    /* A firmware request sleeps: old tuple gaps must be real registry
+     * reservations until both original/current IRQ and DMA are fenced. */
+    reg_count=0;fail_idle_at=0;idle_calls=0;
+    struct ndis_cm_assignment middle={.count=1,.item={{.type=NDIS_CM_IO,.start=0x2fc,.length=2}}};
+    assert(!ndis_isa_claim(&middle,"orderly",&c));
+    struct ndis_isa_restore_guard *guards=NULL;
+    assert(!ndis_isa_restore_reserve(&ir->id,"orderly",&c,&original,&guards) && guards && guards->next && !guards->next->next);
+    assert(registry_claim(RES_PORT,0x2f8,0x2f9,"other",false)==-EBUSY);
+    assert(!ndis_isa_release(&c,idle_proof) && !ndis_isa_restore_release(&guards,idle_proof) && !guards);
+    reg_count=0;assert(!ndis_isa_claim(&middle,"orderly",&c));original_claim_race=true;
+    assert(ndis_isa_restore_reserve(&ir->id,"orderly",&c,&original,&guards)==-EBUSY && !guards && regs[c.handle[0]].state==RS_ACTIVE);
+    assert(regs[1].state==RS_RELEASED && regs[2].state==RS_ACTIVE && !strcmp(regs[2].owner,"racing-owner"));
+    original_irq2=true;other(RES_IRQ,9,10,false);
+    assert(ndis_isa_restore_resources(&ir->id,"orderly",&original)==-EBUSY && original.item[0].start==9);
+    puts("PASS round 34 stable CM indices, live-resource exclusion, missing/reappeared firmware resources and original-owner guard");
     return 0;
 }

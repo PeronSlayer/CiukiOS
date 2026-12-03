@@ -15,7 +15,7 @@ _Static_assert(sizeof(struct ndis_open32)==108,"NDIS_OPEN_BLOCK public prefix");
 _Static_assert(offsetof(struct ndis_request32,oid)==20 && sizeof(struct ndis_request32)==100,"NDIS_REQUEST");
 #define PROTOCOL_TAG 0x50444e43u /* "CNDP" in the protocol block's first word */
 #define IM_TAG 0x4d494e43u       /* "CNIM" */
-#define FRAME_MAX 2048u          /* the largest Ethernet frame a lower miniport indicates (1514 + slack) */
+#define FRAME_MAX 2050u          /* IrLAP's 2048-byte information field and address/control */
 #define MEDIUM_802_3 0u
 #define ETH_HEADER 14u
 #define STRING_MAX 256u          /* the longest UNICODE_STRING the engine builds (a registry path) */
@@ -142,6 +142,13 @@ static void close_check(struct ndis_binding *e,unsigned i)
     if(o->sends || o->requests || o->calls) return;
     if(o->state==NDIS_OPEN_CLOSED) { free_open(e,i);return; }   /* torn down without NdisCloseAdapter (NDIS 3.0) */
     if(o->state!=NDIS_OPEN_CLOSING) return;
+    if(o->lower && !o->lower_closing) {
+        o->lower_closing=true;
+        uint32_t status=e->lower.close(e->ops.context,o->block);
+        if(status!=NDIS_BIND_PENDING) (void)ndis_bind_lower_close_complete(e,o->block,status);
+        return;
+    }
+    if(o->lower) return;
     struct ndis_bind_protocol *p=&e->protocol[o->protocol];
     o->state=NDIS_OPEN_CLOSED;
     uint32_t a[2]={o->protocol_context,NDIS_BIND_SUCCESS};
@@ -397,6 +404,11 @@ static void work_start(struct ndis_binding *e,unsigned i)
     if(w->unbind) {
         struct ndis_bind_open *o=&e->open[w->open];
         if(!q->chars.unbind) {                 /* NDIS 3.0: no PnP unbind; the binding goes with the adapter */
+            if(o->lower) {
+                o->silent_close=true;o->unbinding=true;o->state=NDIS_OPEN_CLOSING;w->open_block=o->block;
+                w->state=NDIS_BW_PENDED;w->close_wait=true;w->due=now(e)+NDIS_BIND_PENDING_US;
+                close_check(e,w->open);return;
+            }
             if(o->sends || o->requests || o->calls) { o->state=NDIS_OPEN_CLOSED;w->open_block=o->block;
                 w->state=NDIS_BW_PENDED;w->close_wait=true;w->due=now(e)+NDIS_BIND_PENDING_US;return; }
             free_open(e,w->open);work_release(e,w);return;
@@ -466,7 +478,7 @@ int ndis_bind_adapter_running(struct ndis_binding *e,unsigned index,bool running
 {
     if(!e || !e->live || index>=NDIS_BIND_ADAPTERS || !e->adapter[index].live) return 0;
     struct ndis_bind_adapter *d=&e->adapter[index];
-    if(d->running==running) return 1;
+    if(d->running==running && running) return 1;
     d->running=running;
     if(running) {
         /* Round 32: a new adapter binds every registered protocol
@@ -532,6 +544,16 @@ uint32_t ndis_bind_open_adapter(struct ndis_binding *e,const uint32_t a[11])
     e->open[slot]=(struct ndis_bind_open){.state=NDIS_OPEN_OPEN,.protocol=(unsigned)p,.adapter=(unsigned)d,
         .block=block,.protocol_context=a[7]};
     if(!put(e,a[2],block) || !put(e,a[3],selected)) return 0;
+    if(e->lower.open && (!e->lower.applies || e->lower.applies(e->ops.context,(unsigned)d))) {
+        e->open[slot].lower=true;
+        e->open[slot].state=NDIS_OPEN_OPENING;e->open[slot].error_out=a[1];e->open[slot].selected_out=a[3];
+        uint32_t status=e->lower.open(e->ops.context,block,(unsigned)d,media,count,a[9],a[10]);
+        if(status!=NDIS_BIND_PENDING) {
+            e->open[slot].state=NDIS_OPEN_OPEN;
+            if(status) { free_open(e,slot);put(e,a[2],0); }
+        }
+        return put(e,a[0],status),0;
+    }
     record(e,"adapter-opened");
     return put(e,a[0],NDIS_BIND_SUCCESS),0;
 }
@@ -542,13 +564,38 @@ uint32_t ndis_bind_close_adapter(struct ndis_binding *e,uint32_t status_out,uint
     if(i<0 || e->open[i].state!=NDIS_OPEN_OPEN) return put(e,status_out,NDIS_BIND_FAILURE),0;
     struct ndis_bind_open *o=&e->open[i];
     o->state=NDIS_OPEN_CLOSING;
-    if(o->sends || o->requests || o->calls) {
+    if(o->lower || o->sends || o->requests || o->calls) {
+        close_check(e,(unsigned)i);
         record(e,"adapter-close-pended");
         return put(e,status_out,NDIS_BIND_PENDING),0;
     }
     free_open(e,(unsigned)i);record(e,"adapter-closed");
     /* A pended unbind waiting for this close completes on the next poll. */
     return put(e,status_out,NDIS_BIND_SUCCESS),0;
+}
+int ndis_bind_lower_open_complete(struct ndis_binding *e,uint32_t binding,uint32_t status,uint32_t error,uint32_t selected)
+{
+    int i=e && e->live?open_of(e,binding):-1;
+    if(i<0 || e->open[i].state!=NDIS_OPEN_OPENING || status==NDIS_BIND_PENDING) return 0;
+    struct ndis_bind_open *o=&e->open[i];
+    if(!put(e,o->error_out,error) || !put(e,o->selected_out,selected)) return 0;
+    o->error_out=o->selected_out=0;o->state=status?NDIS_OPEN_CLOSED:NDIS_OPEN_OPEN;
+    uint32_t a[3]={o->protocol_context,status,error};
+    if(start_call(e,NDIS_BC_OPEN_COMPLETE,NDIS_HOST_PASSIVE,e->protocol[o->protocol].chars.open_complete,3,a,(unsigned)i,status)) o->calls++;
+    else if(status) free_open(e,(unsigned)i);
+    return e->live;
+}
+int ndis_bind_lower_close_complete(struct ndis_binding *e,uint32_t binding,uint32_t status)
+{
+    int i=e && e->live?open_of(e,binding):-1;
+    if(i<0 || e->open[i].state!=NDIS_OPEN_CLOSING || !e->open[i].lower_closing || status==NDIS_BIND_PENDING) return 0;
+    struct ndis_bind_open *o=&e->open[i];o->lower_closing=false;
+    o->state=status?NDIS_OPEN_OPEN:NDIS_OPEN_CLOSED;
+    if(o->silent_close) { if(status) return fail(e,"ndis-fullmac-forced-close");free_open(e,(unsigned)i);return 1; }
+    uint32_t a[2]={o->protocol_context,status};
+    if(start_call(e,NDIS_BC_CLOSE_COMPLETE,NDIS_HOST_PASSIVE,e->protocol[o->protocol].chars.close_complete,2,a,(unsigned)i,status)) o->calls++;
+    else if(!status) free_open(e,(unsigned)i);
+    return e->live;
 }
 /* ---- requests ---- */
 static void request_submit(struct ndis_binding *e,unsigned adapter);
@@ -573,7 +620,7 @@ static void request_submit(struct ndis_binding *e,unsigned adapter)
         struct ndis_bind_request *q=&e->request[i];
         if(!q->live || q->submitted || e->open[q->open].adapter!=adapter) continue;
         q->submitted=true;uint32_t done=0,needed=0;
-        uint32_t status=e->ops.request(e->ops.context,adapter,q->set,q->oid,q->buffer,q->length,&done,&needed);
+        uint32_t status=e->open[q->open].lower?e->lower.request(e->ops.context,e->open[q->open].block,q->request):e->ops.request(e->ops.context,adapter,q->set,q->oid,q->buffer,q->length,&done,&needed);
         if(status==NDIS_BIND_PENDING) return;
         request_done(e,i,status,done,needed,true);return;
     }
@@ -603,7 +650,7 @@ uint32_t ndis_bind_request_service(struct ndis_binding *e,uint32_t status_out,ui
         e->open[e->request[k].open].adapter==e->open[i].adapter) busy=true;
     if(!busy) {
         e->request[slot].submitted=true;uint32_t done=0,needed=0;
-        uint32_t status=e->ops.request(e->ops.context,e->open[i].adapter,r.type==1,r.oid,r.buffer,r.length,&done,&needed);
+        uint32_t status=e->open[i].lower?e->lower.request(e->ops.context,binding,request):e->ops.request(e->ops.context,e->open[i].adapter,r.type==1,r.oid,r.buffer,r.length,&done,&needed);
         if(status!=NDIS_BIND_PENDING) {
             request_done(e,slot,status,done,needed,false);
             return put(e,status_out,status),status;
@@ -627,7 +674,7 @@ uint32_t ndis_bind_reset_service(struct ndis_binding *e,uint32_t status_out,uint
     if(!open_usable(e,(unsigned)i)) return put(e,status_out,NDIS_BIND_CLOSING),NDIS_BIND_CLOSING;
     unsigned d=e->open[i].adapter;
     if(e->reset_live[d]) return put(e,status_out,NDIS_BIND_RESET_IN_PROGRESS),NDIS_BIND_RESET_IN_PROGRESS;
-    uint32_t status=e->ops.reset(e->ops.context,d);
+    uint32_t status=e->open[i].lower?e->lower.reset(e->ops.context,binding):e->ops.reset(e->ops.context,d);
     if(status==NDIS_BIND_PENDING) { e->reset_live[d]=true;e->open[i].reset=true;e->open[i].requests++; }
     return put(e,status_out,status),status;
 }
@@ -673,7 +720,7 @@ uint32_t ndis_bind_send(struct ndis_binding *e,uint32_t binding,uint32_t packet)
     int s=sent_add(e,(unsigned)i,packet,false);
     if(s==-2) return NDIS_BIND_RESOURCES;
     if(s<0) return NDIS_BIND_FAILURE;
-    uint32_t status=e->ops.send(e->ops.context,e->open[i].adapter,packet);
+    uint32_t status=e->open[i].lower?e->lower.send(e->ops.context,binding,packet):e->ops.send(e->ops.context,e->open[i].adapter,packet);
     /* A status other than PENDING is the send's result: no SendComplete. */
     if(status!=NDIS_BIND_PENDING && e->live) sent_done(e,(unsigned)s,status,false);
     return status;
@@ -693,7 +740,7 @@ uint32_t ndis_bind_send_packets(struct ndis_binding *e,uint32_t binding,uint32_t
         else if((s=sent_add(e,(unsigned)i,packets[k],true))==-1) return 0;
         else if(s==-2) status=NDIS_BIND_RESOURCES;
         else {
-            status=e->ops.send(e->ops.context,o->adapter,packets[k]);
+            status=o->lower?e->lower.send(e->ops.context,binding,packets[k]):e->ops.send(e->ops.context,o->adapter,packets[k]);
             if(status==NDIS_BIND_PENDING || !e->live) continue;
             sent_done(e,(unsigned)s,status,true);continue;
         }
@@ -777,7 +824,8 @@ int ndis_bind_indicate_packets_ex(struct ndis_binding *e,unsigned adapter,const 
          * back at once (status RESOURCES descriptors always do). */
         if(slot==NDIS_BIND_PACKETS || !opens) { e->ops.returned(e->ops.context,adapter,packets[n]);continue; }
         struct ndis_bind_packet *k=&e->packet[slot];
-        *k=(struct ndis_bind_packet){.live=true,.adapter=adapter,.packet=packets[n],.bytes=length};
+        *k=(struct ndis_bind_packet){.live=true,.adapter=adapter,.packet=packets[n],.bytes=length,
+            .header=e->adapter[adapter].medium==10u?0u:ETH_HEADER};
         /* A RESOURCES descriptor is the miniport's again when its
          * indication returns: the protocols see the copy only, through
          * ReceiveHandler, and NdisGetReceivedPacket gives them no packet. */
@@ -794,14 +842,15 @@ int ndis_bind_indicate_packets_ex(struct ndis_binding *e,unsigned adapter,const 
             /* ReceiveHandler: the header and the whole rest as lookahead
              * (MiniIndicateReceivePacket), in one host copy that lives until
              * the handlers return; MacReceiveContext is the packet. */
-            if(length<ETH_HEADER || e->adapter[adapter].medium!=MEDIUM_802_3) continue;
+            uint32_t header=e->adapter[adapter].medium==10u?0u:ETH_HEADER;
+            if(length<header || (e->adapter[adapter].medium!=MEDIUM_802_3 && e->adapter[adapter].medium!=10u)) continue;
             if(!k->data) {
                 unsigned copied=0;uint32_t again=0;
                 k->data=e->ops.alloc(e->ops.context,length);
                 if(!k->data) continue;                       /* the protocol misses it: dropped as on pool exhaustion */
                 if(!packet_frame(e,packets[n],k->data,&copied,&again) || copied!=length) return e->live?fail(e,"ndis-indicate-packet"):0;
             }
-            uint32_t a[7]={b->protocol_context,packets[n],k->data,ETH_HEADER,k->data+ETH_HEADER,length-ETH_HEADER,length-ETH_HEADER};
+            uint32_t a[7]={b->protocol_context,packets[n],k->data,header,k->data+header,length-header,length-header};
             if(start_call(e,NDIS_BC_RECEIVE,NDIS_HOST_DPC,q->chars.receive,7,a,o,slot)) { k->calls++;b->calls++; }
         }
         if(!e->live) return 0;
@@ -812,6 +861,33 @@ int ndis_bind_indicate_packets_ex(struct ndis_binding *e,unsigned adapter,const 
         uint32_t fn=e->protocol[e->open[o].protocol].chars.receive_complete;uint32_t a[1]={e->open[o].protocol_context};
         if(fn && start_call(e,NDIS_BC_RECEIVE_COMPLETE,NDIS_HOST_DPC,fn,1,a,o,0)) e->open[o].calls++;
     }
+    return e->live;
+}
+/* A MAC's indication is private to the MAC binding on which it arrived.
+ * Retain a copy for ProtocolReceive and its synchronous TransferData calls.
+ * A full MAC supplies no NDIS4 receive-packet descriptor. */
+int ndis_bind_receive_frame(struct ndis_binding *e,uint32_t binding,uint32_t frame,uint32_t bytes,uint32_t header)
+{
+    int o=e && e->live?open_of(e,binding):-1;
+    if(o<0 || !open_usable(e,(unsigned)o) || !bytes || bytes>UINT32_MAX-frame) return 0;
+    struct ndis_bind_open *b=&e->open[o];
+    const struct ndis_bind_protocol *q=&e->protocol[b->protocol];
+    if(bytes<header || !q->chars.receive) return 0;
+    unsigned slot=0;while(slot<NDIS_BIND_PACKETS && e->packet[slot].live) slot++;
+    if(slot==NDIS_BIND_PACKETS) return 0;
+    uint32_t data=e->ops.alloc(e->ops.context,bytes);if(!data) return 0;
+    if(!copy_host(e,data,frame,bytes)) { release(e,&data);return 0; }
+    struct ndis_bind_packet *k=&e->packet[slot];
+    *k=(struct ndis_bind_packet){.live=true,.returned=true,.adapter=b->adapter,.packet=data,.data=data,.bytes=bytes,.header=header};
+    uint32_t a[7]={b->protocol_context,data,data,header,data+header,bytes-header,bytes-header};
+    if(start_call(e,NDIS_BC_RECEIVE,NDIS_HOST_DPC,q->chars.receive,7,a,(unsigned)o,slot)) { k->calls++;b->calls++; }
+    packet_check(e,slot);return e->live;
+}
+int ndis_bind_receive_complete(struct ndis_binding *e,uint32_t binding)
+{
+    int o=e && e->live?open_of(e,binding):-1;if(o<0 || !open_usable(e,(unsigned)o)) return 0;
+    struct ndis_bind_open *b=&e->open[o];uint32_t fn=e->protocol[b->protocol].chars.receive_complete,a[1]={b->protocol_context};
+    if(fn && start_call(e,NDIS_BC_RECEIVE_COMPLETE,NDIS_HOST_DPC,fn,1,a,(unsigned)o,0)) b->calls++;
     return e->live;
 }
 uint32_t ndis_bind_return_packets(struct ndis_binding *e,uint32_t array,uint32_t count)
@@ -846,11 +922,14 @@ uint32_t ndis_bind_transfer(struct ndis_binding *e,const uint32_t a[6])
     if(!put(e,a[5],0)) return NDIS_BIND_FAILURE;
     unsigned i=0;while(i<NDIS_BIND_PACKETS && !(e->packet[i].live && e->packet[i].packet==a[1] && e->packet[i].data)) i++;
     if(i==NDIS_BIND_PACKETS) return NDIS_BIND_FAILURE;
+    bool receiving=false;
+    for(unsigned c=0;c<NDIS_BIND_CALLS;c++) if(e->call[c].kind==NDIS_BC_RECEIVE && e->call[c].index==(unsigned)o && e->call[c].argument==i) receiving=true;
+    if(!receiving) return NDIS_BIND_FAILURE;
     /* ByteOffset counts from the end of the header (TransferData copies
      * what follows the lookahead's start). */
     struct ndis_bind_packet *k=&e->packet[i];
-    uint32_t from=ETH_HEADER+a[2];
-    if(a[2]>k->bytes || from>k->bytes) return NDIS_BIND_FAILURE;
+    if(k->header>k->bytes || a[2]>k->bytes-k->header) return NDIS_BIND_FAILURE;
+    uint32_t from=k->header+a[2];
     uint32_t want=a[3]<k->bytes-from?a[3]:k->bytes-from,done=0;
     struct { uint32_t physical,total,head,tail; } p;
     if(!rd(e,a[4],&p,16)) return NDIS_BIND_FAILURE;
@@ -880,6 +959,20 @@ int ndis_bind_status(struct ndis_binding *e,unsigned adapter,uint32_t status,uin
         uint32_t a[4]={e->open[o].protocol_context,status,copy,bytes};
         if(start_call(e,NDIS_BC_STATUS,NDIS_HOST_DPC,c->status,4,a,o,copy)) e->open[o].calls++;
         else release(e,&copy);
+    }
+    return e->live;
+}
+int ndis_bind_status_binding(struct ndis_binding *e,uint32_t binding,uint32_t status,uint32_t buffer,uint32_t bytes,bool complete)
+{
+    int o=e && e->live?open_of(e,binding):-1;if(o<0 || !open_usable(e,(unsigned)o)) return 0;
+    struct ndis_bind_open *b=&e->open[o];const struct ndis_proto_chars32 *c=&e->protocol[b->protocol].chars;
+    if(complete) {
+        uint32_t a[1]={b->protocol_context};
+        if(c->status_complete && start_call(e,NDIS_BC_STATUS_COMPLETE,NDIS_HOST_DPC,c->status_complete,1,a,(unsigned)o,0)) b->calls++;
+    } else if(c->status) {
+        uint32_t copy=0;if(bytes) { copy=e->ops.alloc(e->ops.context,bytes);if(!copy) return 0;if(!copy_host(e,copy,buffer,bytes)) { release(e,&copy);return 0; } }
+        uint32_t a[4]={b->protocol_context,status,copy,bytes};
+        if(start_call(e,NDIS_BC_STATUS,NDIS_HOST_DPC,c->status,4,a,(unsigned)o,copy)) b->calls++;else release(e,&copy);
     }
     return e->live;
 }
@@ -1108,7 +1201,11 @@ static void call_done(struct ndis_binding *e,struct ndis_bind_call *c,uint32_t v
         if(v->completed) { fail(e,"ndis-pnp-complete-unpended");return; }
         v->status=value;pnp_finish(e,index);return;
     }
-    case NDIS_BC_CLOSE_COMPLETE:e->open[index].calls--;free_open(e,index);return;   /* CLOSED with this call its last */
+    case NDIS_BC_OPEN_COMPLETE:case NDIS_BC_CLOSE_COMPLETE:
+        e->open[index].calls--;
+        if(e->open[index].state==NDIS_OPEN_CLOSED) free_open(e,index);
+        else close_check(e,index);
+        return;   /* CLOSED with this call its last */
     case NDIS_BC_RECEIVE_PACKET: {
         struct ndis_bind_packet *k=&e->packet[argument];
         /* ProtocolReceivePacket's INT: how many times it will call
@@ -1153,6 +1250,7 @@ int ndis_bind_poll(struct ndis_binding *e)
             work_start(e,i);busy=true;break;
         }
     }
+    for(unsigned i=0;i<NDIS_BIND_OPENS && e->live;i++) close_check(e,i);
     for(unsigned i=0;i<NDIS_BIND_INSTANCES && e->live;i++) {
         halt_try(e,i);
         if(e->instance[i].state==NDIS_IM_STARTING || e->instance[i].state==NDIS_IM_HALTING) busy=true;
@@ -1167,6 +1265,7 @@ bool ndis_bind_idle(const struct ndis_binding *e)
     for(unsigned i=0;i<NDIS_BIND_CALLS;i++) if(e->call[i].kind!=NDIS_BC_NONE) return false;
     for(unsigned i=0;i<NDIS_BIND_CALLS;i++) if(e->pnp[i].live) return false;
     for(unsigned i=0;i<NDIS_BIND_OPENS;i++) if(e->work[i].state!=NDIS_BW_FREE) return false;
+    for(unsigned i=0;i<NDIS_BIND_OPENS;i++) if(e->open[i].state==NDIS_OPEN_OPENING || e->open[i].state==NDIS_OPEN_CLOSING) return false;
     for(unsigned i=0;i<NDIS_BIND_REQUESTS;i++) if(e->request[i].live) return false;
     for(unsigned i=0;i<NDIS_BIND_PACKETS;i++) if(e->packet[i].live || e->sent[i].live) return false;
     return true;

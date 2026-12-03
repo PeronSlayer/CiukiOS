@@ -2896,7 +2896,8 @@ static uint64_t io_device_property(struct ndis_nt_services *s,const uint32_t *a)
             return fault(s,"nt-isa-resource-list");
         __typeof__(s->child) c={.device_id=s->isa->device_id,.hardware=s->isa->hardware_ids,
             .compatible=s->isa->compatible_ids,.name=s->parameters?s->parameters->name:NULL,
-            .class_name="Net",.class_guid="{4D36E972-E325-11CE-BFC1-08002BE10318}",
+            .class_name=s->parameters && s->parameters->class_name[0]?s->parameters->class_name:"Net",
+            .class_guid=s->parameters && s->parameters->class_guid[0]?s->parameters->class_guid:"{4D36E972-E325-11CE-BFC1-08002BE10318}",
             .boot=boot,.boot_bytes=bytes,.bus_info=true,.legacy_bus=s->isa->origin==NDIS_ISA_ACPI?13u:1u,
             .bus_guid=s->isa->origin==NDIS_ISA_PNP?isapnp:s->isa->origin==NDIS_ISA_ACPI?acpi:internal};
         if(bytes && s->isa->origin==NDIS_ISA_ACPI) pe_put32(boot+4,0); /* ACPI boot resources: Internal */

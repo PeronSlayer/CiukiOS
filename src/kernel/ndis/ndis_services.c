@@ -18,6 +18,7 @@ static bool dma_enable(struct ndis_services *s)
 {
     struct ndis_native *n=s->miniport->nt->host->native;
     if(!n) return false;
+    if(s->fullmac) return ndis_native_fullmac_decode(n);
     /* fx-ndis round 32 (teams): a member's own function gets bus mastering. */
     struct ndis_miniport *m=ndis_services_adapter(s);
     return m->team_member?ndis_native_member_decode(n,m):ndis_native_pci_decode(n,true);
@@ -137,6 +138,10 @@ static uint32_t object_create(struct ndis_services *s,const uint32_t *a,bool pac
  * as the NdisQueryBuffer family does. */
 static int buffer_view(struct ndis_services *s,uint32_t address,struct ndis_nt_mdl32 *b)
 {
+    if(s->vxd_call) {
+        uint32_t raw[4];if(!rd(s,address,raw,16) || raw[3]>UINT32_MAX-raw[1]) return fault(s,"ndis-vxd-buffer-range"),0;
+        memset(b,0,sizeof(*b));b->next=raw[0];b->mapped=raw[1];b->bytes=raw[3];b->offset=raw[1]&4095u;return 1;
+    }
     struct ndis_nt_runtime *r=s->miniport->nt;
     unsigned i=0;while(i<NDIS_NT_OBJECTS && (!r->mdl[i].live || r->mdl[i].address!=address)) i++;
     if(i==NDIS_NT_OBJECTS || !rd(s,address,b,sizeof(*b))) { fault(s,"ndis-buffer-owned");return 0; }
@@ -149,7 +154,7 @@ static int buffer_view(struct ndis_services *s,uint32_t address,struct ndis_nt_m
 static uint32_t first_buffer(struct ndis_services *s,const uint32_t *a)
 {
     struct ndis_packet32 p;struct ndis_nt_mdl32 b;
-    if(!rd(s,a[0],&p,56)) return NDIS_FAILURE;
+    if(!rd(s,a[0],&p,s->vxd_call?32u:56u)) return NDIS_FAILURE;
     uint32_t first=p.head,va=0,length=0,total=0,next=p.head;
     for(unsigned n=0;next;n++) {
         if(n>NDIS_NT_OBJECTS) return fault(s,"ndis-buffer-chain");
@@ -167,7 +172,7 @@ static uint32_t first_buffer(struct ndis_services *s,const uint32_t *a)
 static uint32_t packet_copy(struct ndis_services *s,const uint32_t *a)
 {
     struct ndis_packet32 dp,sp;struct ndis_nt_mdl32 db,sb;
-    if(output(s,a[5],0) || !rd(s,a[0],&dp,56) || !rd(s,a[3],&sp,56)) return NDIS_FAILURE;
+    if(output(s,a[5],0) || !rd(s,a[0],&dp,s->vxd_call?32u:56u) || !rd(s,a[3],&sp,s->vxd_call?32u:56u)) return NDIS_FAILURE;
     uint32_t dbuf=dp.head,sbuf=sp.head,doff=a[1],soff=a[4],left=a[2],total=0;
     unsigned steps=0;
     for(;;) { /* skip to the destination offset */
@@ -614,23 +619,32 @@ static uint32_t write_configuration(struct ndis_services *s,const uint32_t *a)
  * direct map is what the Intel SDM (Vol. 3A 11.12.4, "Programming the PAT")
  * warns against; so no UC mapping is created. *at 0 when nothing was
  * allocated; 0 return: the host faulted. */
-static int shared_allocate(struct ndis_services *s,uint32_t bytes,uint32_t cached,uint32_t *at,uint32_t physical[2])
+static int shared_allocate(struct ndis_services *s,uint32_t bytes,uint32_t cached,uint32_t *at,uint32_t physical[2],uint32_t fullmac_adapter)
 {
     struct ndis_miniport *m=ndis_services_adapter(s);struct ndis_nt_runtime *r=m->nt;
     unsigned i=0;while(i<16 && s->shared[i].live) i++;
     *at=0;physical[0]=physical[1]=0;
-    if(m->attributes_set && (m->attributes&NDIS_BUS_MASTER) && i<16 && bytes) {
+    if((fullmac_adapter || (m->attributes_set && (m->attributes&NDIS_BUS_MASTER))) && i<16 && bytes) {
         *at=pool_alloc(s,bytes);
         if(*at && !ndis_nt_pool_physical(r,*at,bytes,&physical[0],NULL)) { ndis_nt_free(r,*at);*at=0; }
         if(*at) {
             struct mm_pin p={.generation=m->generation,.first_pfn=physical[0]/4096,
-                .pages=((physical[0]&4095)+bytes+4095)/4096,.direction=MM_PIN_BIDIRECTIONAL,.alignment=1,.address_mask=UINT32_MAX};
+                .pages=((physical[0]&4095)+bytes+4095)/4096,.direction=MM_PIN_BIDIRECTIONAL,.alignment=1,
+                .address_mask=fullmac_adapter && s->isa?0xffffffu:UINT32_MAX};
             if(!mm_pin || mm_pin(&p)) { ndis_nt_free(r,*at);*at=0;physical[0]=0; }
             else { s->shared[i].address=*at;s->shared[i].bytes=bytes;s->shared[i].physical=physical[0];
-                s->shared[i].cached=(cached&255)!=0;s->shared[i].pin=p;s->shared[i].live=true; }
+                s->shared[i].cached=(cached&255)!=0;s->shared[i].pin=p;s->shared[i].live=true;
+                s->shared[i].owner=fullmac_adapter?fullmac_adapter:m->adapter; }
         }
     }
-    if(*at && !dma_enable(s)) { fault(s,"ndis-bus-master-enable");return 0; }
+    if(*at && !dma_enable(s)) {
+        /* Preserve the pin record on an unpin failure; quarantine must
+         * retain the allocation rather than losing its ledger ownership. */
+        if(mm_unpin && !mm_unpin(&s->shared[i].pin,m->generation)) {
+            s->shared[i].live=false;(void)ndis_nt_free(r,*at);
+        }
+        *at=0;physical[0]=physical[1]=0;fault(s,"ndis-bus-master-enable");return 0;
+    }
     return 1;
 }
 /* NdisMGetDeviceProperty (ReactOS 0.4.15 drivers/network/ndis/ndis/
@@ -997,6 +1011,273 @@ static uint32_t binding_service(struct ndis_services *s,uint32_t op,const uint32
     }
 }
 static uint32_t service_call(struct ndis_services *s,uint32_t op,uint32_t arguments);
+static uint32_t system_dma(struct ndis_services *,uint32_t,const uint32_t *);
+/* Windows 9x primitives retain their own packet/buffer and ANSI layouts.
+ * NT services are reused only after explicit conversion of their inputs. */
+static uint32_t vxd_basic(struct ndis_services *s,uint32_t op,const uint32_t *a,uint32_t arguments)
+{
+    struct ndis_nt_runtime *r=s->miniport->nt;
+    if(!s->fullmac) return fault(s,"ndis-fullmac-host-absent");
+    switch(op) {
+    case NDIS_OP_CiukiVxdNdisAllocateDmaChannel: {
+        /* Original1:3620: status, handle, adapter, packed19-byte DMA
+         * description, maximum length. DWORDs begin at3,7,11,15. */
+        uint8_t raw[19];uint32_t status=NDIS_RESOURCES,handle=0;
+        if(r->host->irql || !a[0] || !a[1] || !ndis_fullmac_has_adapter(s->fullmac,a[2])) return fault(s,"ndis-vxd-dma-adapter");
+        if(!rd(s,a[3],raw,sizeof(raw)) || output(s,a[1],0)) return NDIS_FAILURE;
+        struct ndis_sysdma_description q={.demand=raw[0],.auto_initialize=raw[1],.channel_specified=raw[2],
+            .width=pe_u32(raw+3),.speed=pe_u32(raw+7),.port=pe_u32(raw+11),.channel=pe_u32(raw+15)};
+        if(!q.channel_specified) q.channel=s->fullmac->ops.service?s->fullmac->ops.service(s->fullmac->ops.context,0x4a,a+2,1):UINT32_MAX;
+        if(s->sysdma) {
+            handle=ndis_nt_host_pool(r,16,0x616d444eu);
+            if(handle) {
+                unsigned index;status=ndis_sysdma_register(s->sysdma,&q,a[4],handle,&index);
+                if(status) { ndis_nt_host_free(r,handle);handle=0; }
+                else { uint32_t block[4]={q.channel,0x616d444eu,a[2],0};
+                    if(!wr(s,handle,block,16)) return NDIS_FAILURE; }
+            }
+        }
+        if(output(s,a[1],handle)) return NDIS_FAILURE;return output(s,a[0],status);
+    }
+    case NDIS_OP_CiukiVxdNdisFreeDmaChannel:return system_dma(s,NDIS_OP_NdisMDeregisterDmaChannel,a);
+    case NDIS_OP_CiukiVxdNdisSetupDmaTransfer:case NDIS_OP_CiukiVxdNdisCompleteDmaTransfer: {
+        s->vxd_call=true;uint32_t status=system_dma(s,op==NDIS_OP_CiukiVxdNdisSetupDmaTransfer?NDIS_OP_NdisSetupDmaTransfer:NDIS_OP_NdisCompleteDmaTransfer,a);
+        s->vxd_call=false;return status;
+    }
+    case NDIS_OP_CiukiVxdNdisOpenFile: {
+        /* Original 4:9F8D copies Length ANSI bytes from the counted name;
+         * its five args carry a 32-bit physical limit. The existing file
+         * provider is package-owned; convert only the actual string ABI. */
+        struct ndis_nt_string text;uint8_t ansi[200];uint16_t wide[200];
+        if(!rd(s,a[3],&text,8) || text.length>text.maximum || text.length>sizeof(ansi) ||
+            (text.length && !rd(s,text.buffer,ansi,text.length))) return fault(s,"ndis-vxd-file-name");
+        for(unsigned i=0;i<text.length;i++) wide[i]=ansi[i]<128?ansi[i]:ciuki_ansi_1252[ansi[i]-128];
+        uint32_t scratch=pool_alloc(s,8u+2u*text.length);if(!scratch) return output(s,a[0],NDIS_RESOURCES);
+        struct ndis_nt_string name={(uint16_t)(2u*text.length),(uint16_t)(2u*text.length),scratch+8};
+        uint32_t args[6]={a[0],a[1],a[2],scratch,a[4],0};
+        if(!wr(s,scratch,&name,8) || (text.length && !wr(s,scratch+8,wide,2u*text.length))) return NDIS_FAILURE;
+        uint32_t status=open_file(s,args);if(!ndis_nt_free(r,scratch)) return fault(s,"ndis-vxd-file-scratch");return status;
+    }
+    case NDIS_OP_CiukiVxdNdisReadEisaSlotInformation:case NDIS_OP_CiukiVxdNdisReadMcaPosInformation:
+        /* Original A900/A9C0: four args, ret16. There is no EISA or MCA
+         * bus provider in the assigned PCI/ISA profiles. Microsoft specifies
+         * FAILURE for non-EISA AdapterType, not a synthetic empty slot. */
+        return output(s,a[0],NDIS_FAILURE);
+    case NDIS_OP_CiukiVxdNdisRegisterAdapterShutdownHandler:case NDIS_OP_CiukiVxdNdisDeregisterAdapterShutdownHandler: {
+        uint16_t number=op==NDIS_OP_CiukiVxdNdisRegisterAdapterShutdownHandler?0x43:0x47;
+        return s->fullmac->ops.service?s->fullmac->ops.service(s->fullmac->ops.context,number,a,number==0x43?3:1):NDIS_FAILURE;
+    }
+    case NDIS_OP_CiukiVxdNdisGetBufferPhysicalAddress: {
+        /* Original object1:2F60 returns page-sized {physical32,bytes}
+         * units, not NT's 64-bit PHYSICAL_ADDRESS_UNIT. Every exposed byte
+         * must lie in an owned pinned pool allocation. Validate the entire
+         * input before publishing a segment or count. */
+        uint32_t b[4],pages=0;
+        if(!a[2]) return fault(s,"ndis-vxd-physical-count");
+        if(!a[0]) return output(s,a[2],0);
+        if(!rd(s,a[0],b,16) || b[3]>UINT32_MAX-b[1]) return fault(s,"ndis-vxd-physical-buffer");
+        if(b[3]) pages=((b[1]&4095u)+(uint64_t)b[3]+4095u)/4096u;
+        if(pages && (!a[1] || pages>(UINT32_MAX-a[1])/8u)) return fault(s,"ndis-vxd-physical-array");
+        for(unsigned pass=0;pass<2;pass++) {
+            uint32_t at=b[1],left=b[3];
+            for(uint32_t i=0;i<pages;i++) {
+                uint32_t bytes=4096u-(at&4095u),physical;
+                if(bytes>left) bytes=left;
+                if(!ndis_nt_pool_physical(r,at,bytes,&physical,0)) return fault(s,"ndis-vxd-physical-owner");
+                if(pass) { uint32_t unit[2]={physical,bytes};if(!wr(s,a[1]+i*8u,unit,8)) return NDIS_FAILURE; }
+                at+=bytes;left-=bytes;
+            }
+        }
+        return output(s,a[2],pages);
+    }
+    case NDIS_OP_CiukiVxdNdisAllocateSharedMemory: {
+        uint32_t at=0,physical[2]={0,0};
+        if(!a[3] || !a[4]) return fault(s,"ndis-vxd-shared-output");
+        if(ndis_fullmac_has_adapter(s->fullmac,a[0]) && !shared_allocate(s,a[1],a[2],&at,physical,a[0])) return NDIS_FAILURE;
+        return output(s,a[3],at) || output(s,a[4],physical[0])?NDIS_FAILURE:0;
+    }
+    case NDIS_OP_CiukiVxdNdisFreeSharedMemory:
+        for(unsigned i=0;i<16;i++) if(s->shared[i].live && s->shared[i].address==a[3]) {
+            if(!ndis_fullmac_has_adapter(s->fullmac,a[0]) || a[0]!=s->shared[i].owner || a[1]!=s->shared[i].bytes ||
+                ((a[2]&255)!=0)!=s->shared[i].cached || a[4]!=s->shared[i].physical || !mm_unpin ||
+                mm_unpin(&s->shared[i].pin,s->miniport->generation) || !ndis_nt_free(r,a[3])) return fault(s,"ndis-vxd-shared-free");
+            s->shared[i].live=false;return 0;
+        }
+        return fault(s,"ndis-vxd-shared-foreign");
+    case NDIS_OP_CiukiVxdNdisAllocateBuffer: {
+        int p=pool_index(s,a[2],false);unsigned i=0;while(i<64 && s->object[i].live) i++;
+        uint32_t at=0;
+        if(p>=0 && i<64 && s->pool[p].used<s->pool[p].maximum && a[4]<=UINT32_MAX-a[3]) at=pool_alloc(s,16);
+        if(at) {
+            uint32_t raw[4]={0,a[3],a[2],a[4]};if(!wr(s,at,raw,16)) { (void)ndis_nt_free(r,at);return NDIS_FAILURE; }
+            s->object[i].address=at;s->object[i].pool=a[2];s->object[i].base=a[3];s->object[i].bytes=a[4];
+            s->object[i].packet=false;s->object[i].vxd=true;s->object[i].live=true;s->pool[p].used++;
+        }
+        if(output(s,a[1],at)) return NDIS_FAILURE;return output(s,a[0],at?NDIS_SUCCESS:NDIS_RESOURCES);
+    }
+    case NDIS_OP_CiukiVxdNdisFreeBuffer: {
+        int i=object_index(s,a[0],false);if(i<0 || !s->object[i].vxd) return fault(s,"ndis-vxd-buffer-owned");
+        int p=pool_index(s,s->object[i].pool,false);
+        if(p<0 || !s->pool[p].used || !ndis_nt_free(r,a[0])) return fault(s,"ndis-vxd-buffer-free");
+        s->object[i].live=false;s->pool[p].used--;return 0;
+    }
+    case NDIS_OP_CiukiVxdNdisCopyFromPacketToPacket:case NDIS_OP_CiukiVxdNdisGetFirstBufferFromPacket: {
+        s->vxd_call=true;uint32_t answer=op==NDIS_OP_CiukiVxdNdisCopyFromPacketToPacket?packet_copy(s,a):first_buffer(s,a);s->vxd_call=false;return answer;
+    }
+    case NDIS_OP_CiukiVxdNdisQueryBufferOffset: {
+        uint32_t raw[4];if(!rd(s,a[0],raw,16)) return NDIS_FAILURE;
+        if(output(s,a[1],raw[1]&4095u)) return NDIS_FAILURE;return output(s,a[2],raw[3]);
+    }
+    case NDIS_OP_CiukiVxdNdisChainBufferAtFront:case NDIS_OP_CiukiVxdNdisChainBufferAtBack:
+    case NDIS_OP_CiukiVxdNdisUnchainBufferAtFront:case NDIS_OP_CiukiVxdNdisUnchainBufferAtBack: {
+        uint32_t packet[8];if(!rd(s,a[0],packet,32)) return NDIS_FAILURE;
+        bool chain=op==NDIS_OP_CiukiVxdNdisChainBufferAtFront || op==NDIS_OP_CiukiVxdNdisChainBufferAtBack;
+        bool front=op==NDIS_OP_CiukiVxdNdisChainBufferAtFront || op==NDIS_OP_CiukiVxdNdisUnchainBufferAtFront;
+        uint32_t current=chain?a[1]:packet[2],previous=0,last=0,slow=current,fast=current;
+        while(current) {
+            uint32_t next;if(!rd(s,current,&next,4)) return NDIS_FAILURE;
+            previous=last;last=current;current=next;
+            if(slow && !rd(s,slow,&slow,4)) return NDIS_FAILURE;
+            for(unsigned k=0;k<2 && fast;k++) if(!rd(s,fast,&fast,4)) return NDIS_FAILURE;
+            if(slow && slow==fast) return fault(s,"ndis-vxd-buffer-cycle");
+        }
+        uint32_t detached=0,zero=0;
+        if(chain && last) {
+            if(front) { if(!wr(s,last,&packet[2],4)) return NDIS_FAILURE;if(!packet[2]) packet[3]=last;packet[2]=a[1]; }
+            else { if(packet[3] && !wr(s,packet[3],&a[1],4)) return NDIS_FAILURE;if(!packet[2]) packet[2]=a[1];packet[3]=last; }
+        } else if(!chain && last) {
+            if(front) { detached=packet[2];if(!rd(s,detached,&packet[2],4) || !wr(s,detached,&zero,4)) return NDIS_FAILURE;if(!packet[2]) packet[3]=0; }
+            else { detached=last;if(previous) { if(!wr(s,previous,&zero,4)) return NDIS_FAILURE;packet[3]=previous; }else packet[2]=packet[3]=0; }
+        }
+        uint8_t invalid=0;
+        if(!wr(s,a[0]+8,packet+2,8) || !wr(s,a[0]+28,&invalid,1)) return NDIS_FAILURE;
+        return chain?0:output(s,a[1],detached);
+    }
+    case NDIS_OP_CiukiVxdNdisService0056: {
+        /* Original NDIS.VXD 004:9760, cdecl7: status, configuration,
+         * buffer, CONFIGMG type, capacity, written, needed. Both counts are
+         * zero even after its internal enumeration. Raw Win9x CONFIGMG
+         * blobs are not NT CM_RESOURCE_LISTs: do not fabricate their
+         * unverified count/type/flag bytes from the NT representation. */
+        if(output(s,a[5],0) || output(s,a[6],0)) return NDIS_FAILURE;
+        if(a[1]!=s->miniport->config) return output(s,a[0],NDIS_FAILURE);
+        uint32_t status=ndis_fullmac_platform_service(s->fullmac,0x56,a,7);
+        return output(s,a[0],status);
+    }
+    case NDIS_OP_CiukiVxdNdisEqualString: {
+        struct ndis_nt_string x,y;
+        if(!rd(s,a[0],&x,8) || !rd(s,a[1],&y,8)) return NDIS_FAILURE;
+        /* Original NDIS.VXD 004:0510 compares NUL-terminated ANSI buffers;
+         * it ignores the descriptor counts and folds ASCII a..z only. */
+        for(uint32_t i=0;;i++) {
+            uint8_t u,v;
+            if(i>UINT32_MAX-x.buffer || i>UINT32_MAX-y.buffer || !rd(s,x.buffer+i,&u,1) || !rd(s,y.buffer+i,&v,1)) return 0;
+            if(a[2]&255u) { if(u>='a' && u<='z') u-=32;if(v>='a' && v<='z') v-=32; }
+            if(u!=v) return 0;if(!u) return 1;
+        }
+    }
+    case NDIS_OP_CiukiVxdNdisWriteErrorLogEntry: {
+        /* The Win9x entry is cdecl, with DWORD varargs after NumberOfValues.
+         * Validate and log in chunks; no driver-controlled kernel VLA. */
+        if(arguments>UINT32_MAX-12u || a[2]>(UINT32_MAX-arguments-12u)/4u) return fault(s,"ndis-vxd-log-range");
+        if(!s->fullmac || !ndis_fullmac_has_adapter(s->fullmac,a[0])) return fault(s,"ndis-vxd-log-adapter");
+        uint32_t values[16];
+        if(!a[2]) s->ops.log(s->ops.context,a[1],values,0);
+        for(uint32_t done=0;done<a[2];) {
+            unsigned count=a[2]-done>16u?16u:a[2]-done;
+            if(!rd(s,arguments+12u+4u*done,values,4u*count)) return NDIS_FAILURE;
+            s->ops.log(s->ops.context,a[1],values,count);done+=count;
+        }
+        return 0;
+    }
+    case NDIS_OP_CiukiVxdNdisMapIoSpace: {
+        if(!s->fullmac || !ndis_fullmac_has_adapter(s->fullmac,a[2])) return fault(s,"ndis-vxd-map-adapter");
+        uint32_t va=a[4] && a[4]-1u<=UINT32_MAX-a[3]?s->ops.mmio(s->ops.context,a[3],a[4],false):0;
+        if(output(s,a[1],va)) return NDIS_FAILURE;
+        return output(s,a[0],va?NDIS_SUCCESS:NDIS_FAILURE);
+    }
+    case NDIS_OP_CiukiVxdNdisOpenConfiguration: {
+        uint32_t h=a[2]==s->miniport->config?config_open(s,0,0,"","",0):0;
+        output(s,a[1],h);return output(s,a[0],h?NDIS_SUCCESS:NDIS_FAILURE);
+    }
+    case NDIS_OP_CiukiVxdNdisReadConfiguration: {
+        struct ndis_nt_string text;if(!rd(s,a[3],&text,8) || text.length>text.maximum) return fault(s,"ndis-vxd-config-string");
+        if(text.length>32766) return output(s,a[0],NDIS_FAILURE);
+        uint32_t copy=pool_alloc(s,8u+2u*text.length+2u);if(!copy) return output(s,a[0],NDIS_RESOURCES);
+        struct ndis_nt_string unicode={text.length*2u,text.length*2u+2u,copy+8u};
+        if(!wr(s,copy,&unicode,8)) { (void)ndis_nt_free(r,copy);return NDIS_FAILURE; }
+        for(unsigned i=0;i<text.length;i++) {
+            uint8_t c;if(!rd(s,text.buffer+i,&c,1)) { (void)ndis_nt_free(r,copy);return NDIS_FAILURE; }
+            uint16_t u=c<128?c:ciuki_ansi_1252[c-128];
+            if(!wr(s,copy+8u+2u*i,&u,2)) { (void)ndis_nt_free(r,copy);return NDIS_FAILURE; }
+        }
+        uint32_t args[5]={a[0],a[1],a[2],copy,a[4]};uint32_t answer=read_configuration(s,args);
+        (void)ndis_nt_free(r,copy);
+        uint32_t result_status,parameter,header[3];
+        if(answer || !rd(s,a[0],&result_status,4) || result_status) return answer;
+        if(!rd(s,a[1],&parameter,4) || !rd(s,parameter,header,12)) return NDIS_FAILURE;
+        if(header[0]==2 || header[0]==3) {
+            unsigned bytes=header[1]&65535u;if(bytes&1) return fault(s,"ndis-vxd-config-value");
+            for(unsigned i=0;i<bytes/2;i++) {
+                uint16_t u;if(!rd(s,header[2]+2u*i,&u,2)) return NDIS_FAILURE;
+                int c=ciuki_ansi_byte(ciuki_system_ansi_page(),u);
+                if(c<0) return output(s,a[0],NDIS_FAILURE);
+                uint8_t b=(uint8_t)c;if(!wr(s,header[2]+i,&b,1)) return NDIS_FAILURE;
+            }
+            unsigned ansi=bytes/2;header[1]=ansi|(ansi<<16);
+            if(!wr(s,parameter,header,12)) return NDIS_FAILURE;
+        }
+        return answer;
+    }
+    case NDIS_OP_CiukiVxdNdisAllocateMemory: {
+        if(!a[1] || (a[2]&~3u)) { output(s,a[0],0);return NDIS_FAILURE; }
+        uint32_t p=pool_alloc(s,a[1]),physical=0;
+        if(p && (!ndis_nt_pool_physical(r,p,a[1],&physical,0) || (uint64_t)physical+a[1]-1u>a[3])) {
+            (void)ndis_nt_free(r,p);p=0;
+        }
+        output(s,a[0],p);return p?NDIS_SUCCESS:NDIS_RESOURCES;
+    }
+    case NDIS_OP_CiukiVxdNdisReinitializePacket: {
+        uint32_t zero=0;uint8_t invalid=0;
+        return wr(s,a[0]+8,&zero,4) && wr(s,a[0]+28,&invalid,1)?0:NDIS_FAILURE;
+    }
+    case NDIS_OP_CiukiVxdNdisQueryPacket: {
+        uint32_t p[8];if(!rd(s,a[0],p,sizeof(p))) return NDIS_FAILURE;
+        uint32_t at=p[2],slow=at,fast=at,total=0,count=0,pages=0;
+        while(at) {
+            uint32_t b[4];if(!rd(s,at,b,sizeof(b)) || b[3]>UINT32_MAX-total || b[3]>UINT32_MAX-b[1]) return fault(s,"ndis-vxd-buffer-range");
+            uint64_t span=b[3]?((uint64_t)(b[1]&4095u)+b[3]+4095u)/4096u:1u;
+            if(span>UINT32_MAX-pages || count==UINT32_MAX) return fault(s,"ndis-vxd-packet-counts");
+            total+=b[3];pages+=(uint32_t)span;count++;at=b[0];
+            if(slow && !rd(s,slow,&slow,4)) return NDIS_FAILURE;
+            for(unsigned k=0;k<2 && fast;k++) if(!rd(s,fast,&fast,4)) return NDIS_FAILURE;
+            if(slow && slow==fast) return fault(s,"ndis-vxd-buffer-cycle");
+        }
+        p[0]=pages;p[1]=total;p[5]=count;
+        uint8_t valid=1;
+        if(!wr(s,a[0],p,24) || !wr(s,a[0]+28,&valid,1)) return NDIS_FAILURE;
+        if(a[1] && output(s,a[1],pages)) return NDIS_FAILURE;
+        if(a[2] && output(s,a[2],count)) return NDIS_FAILURE;
+        if(a[3] && output(s,a[3],p[2])) return NDIS_FAILURE;
+        return a[4]?output(s,a[4],total):0;
+    }
+    case NDIS_OP_CiukiVxdNdisQueryBuffer: {
+        uint32_t b[4];if(!rd(s,a[0],b,sizeof(b))) return NDIS_FAILURE;
+        if(a[1] && output(s,a[1],b[1])) return NDIS_FAILURE;
+        return output(s,a[2],b[3]);
+    }
+    case NDIS_OP_CiukiVxdNdisGetNextBuffer: {
+        uint32_t next=0;if(a[0] && !rd(s,a[0],&next,4)) return NDIS_FAILURE;
+        return output(s,a[1],next);
+    }
+    default: {
+        uint16_t number=op==NDIS_OP_CiukiVxdNdisSetTimer?0x0c:op==NDIS_OP_CiukiVxdNdisCancelTimer?0x0d:
+            op==NDIS_OP_CiukiVxdNdisStallExecution?0x0e:op==NDIS_OP_CiukiVxdNdisInitializeInterrupt?0x0f:
+            op==NDIS_OP_CiukiVxdNdisRemoveInterrupt?0x10:0x11;
+        return ndis_fullmac_platform_service(s->fullmac,number,a,specs[op].argc);
+    }
+    }
+}
 /* fx-ndis round 32 (teams): the adapter a call names is the hardware
  * context of that call only (a later operation outside a service call, such
  * as the bus driver's resource query, addresses the host's first adapter). */
@@ -1015,6 +1296,13 @@ static struct ndis_miniport *named_adapter(struct ndis_services *s,uint32_t hand
 static int dma_buffer(struct ndis_services *s,uint32_t mdl,uint32_t offset,uint32_t length,uint32_t *va)
 {
     struct ndis_nt_runtime *r=s->miniport->nt;
+    if(s->vxd_call) {
+        uint32_t b[4],physical;
+        if(!rd(s,mdl,b,16) || b[3]>UINT32_MAX-b[1] ||
+            (b[3] && !ndis_nt_pool_physical(r,b[1],b[3],&physical,0))) { fault(s,"ndis-vxd-dma-buffer");return 0; }
+        if(offset>b[3] || length>b[3]-offset) return -1;
+        *va=b[1]+offset;return 1;
+    }
     unsigned i=0;while(i<NDIS_NT_OBJECTS && (!r->mdl[i].live || r->mdl[i].address!=mdl)) i++;
     struct ndis_nt_mdl32 b;
     if(i==NDIS_NT_OBJECTS || !rd(s,mdl,&b,sizeof(b)) || b.bytes>r->mdl[i].bytes || b.mapped!=r->mdl[i].buffer) {
@@ -1160,6 +1448,14 @@ static uint32_t service_call(struct ndis_services *s,uint32_t op,uint32_t argume
     _Static_assert(sizeof(a)/4>=11,"NdisOpenAdapter takes eleven arguments");
     if(specs[op].argc>sizeof(a)/4) return fault(s,"ndis-service-arguments");
     if(specs[op].argc && !rd(s,arguments,a,specs[op].argc*4)) return NDIS_FAILURE;
+    if(op>=NDIS_OP_CiukiVxdNdisOpenConfiguration && op<=NDIS_OP_CiukiVxdNdisCompleteDmaTransfer) return vxd_basic(s,op,a,arguments);
+    if(op>=NDIS_OP_CiukiVxdNdisInitializeWrapper && op<=NDIS_OP_CiukiVxdNdisCompleteQueryStatistics) {
+        /* Service numbers are fixed by the Windows 98 NDIS.VXD table;
+         * aliases above are contiguous in exactly that table's order. */
+        uint16_t number=(uint16_t)(0x31u+op-NDIS_OP_CiukiVxdNdisInitializeWrapper);
+        if(!s->fullmac) return fault(s,"ndis-fullmac-host-absent");
+        return ndis_fullmac_service(s->fullmac,number,a,specs[op].argc);
+    }
     if((op>=NDIS_OP_NdisRegisterProtocol && op<=NDIS_OP_CiukiOpenRequest) || op==NDIS_OP_NdisCompletePnPEvent)
         return binding_service(s,op,a);
     if(op>=NDIS_OP_NdisMRegisterDmaChannel && op<=NDIS_OP_NdisMReadDmaCounter) return system_dma(s,op,a);   /* round 32 (agent G) */
@@ -1575,7 +1871,7 @@ static uint32_t service_call(struct ndis_services *s,uint32_t op,uint32_t argume
             ndis_nt_dma_complete(r,m->map_base+a[2],m->generation,r->dma[m->map_base+a[2]].pin.ticket)?0:fault(s,"ndis-dma-complete");
     case NDIS_OP_NdisMAllocateSharedMemory: {
         uint32_t at=0,physical[2]={0};
-        if(a[0]==m->adapter && !shared_allocate(s,a[1],a[2],&at,physical)) return NDIS_FAILURE;
+        if(a[0]==m->adapter && !shared_allocate(s,a[1],a[2],&at,physical,0)) return NDIS_FAILURE;
         output(s,a[3],at);return wr(s,a[4],physical,8)?0:NDIS_FAILURE;
     }
     case NDIS_OP_NdisMAllocateSharedMemoryAsync: {
@@ -1590,7 +1886,7 @@ static uint32_t service_call(struct ndis_services *s,uint32_t op,uint32_t argume
         if(!m->chars.allocate_complete) return NDIS_FAILURE;
         uint32_t at=0,physical[2]={0},record=pool_alloc(s,8);
         if(!record) return NDIS_FAILURE;
-        if(!shared_allocate(s,a[1],a[2],&at,physical) || !wr(s,record,physical,8)) return NDIS_FAILURE;
+        if(!shared_allocate(s,a[1],a[2],&at,physical,0) || !wr(s,record,physical,8)) return NDIS_FAILURE;
         if(!ndis_mp_allocate_complete(m,at,record,a[1],a[3])) {
             for(unsigned i=0;at && i<16;i++) if(s->shared[i].live && s->shared[i].address==at) {
                 if(mm_unpin) (void)mm_unpin(&s->shared[i].pin,m->generation);

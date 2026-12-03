@@ -82,7 +82,7 @@ class VxdTests(unittest.TestCase):
                         '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
                         '-I.', '-Isrc/kernel/include', 'apps/control/driver_pack.c', *extra,
                         'src/kernel/ndis/package.c', 'src/kernel/lib/sha256.c', 'src/kernel/ndis/le.c',
-                        'src/kernel/ndis/vxd.c', 'src/kernel/ndis/exports.c',
+                        'src/kernel/ndis/vxd.c', 'src/kernel/ndis/scan.c', 'src/kernel/ndis/exports.c',
                         'tests/host/ndis/vxd_package_test.c', '-o', str(binary)], cwd=ROOT, check=True)
         args = [str(binary)]
         original = WIN98SE/'elnkii.vxd'
@@ -102,7 +102,7 @@ class VxdTests(unittest.TestCase):
         subprocess.run(['clang', '-m32', '-march=pentiumpro', '-std=c17', '-O1', '-g',
                         '-DCIUKI_NDIS_HOST_MODEL', '-fno-pie', '-no-pie',
                         '-mno-sse', '-mno-sse2', '-mno-mmx', '-Wall', '-Wextra', '-Werror',
-                        '-I.', '-Isrc/kernel/include', 'src/kernel/ndis/le.c', 'src/kernel/ndis/vxd.c',
+                        '-I.', '-Isrc/kernel/include', 'src/kernel/ndis/le.c', 'src/kernel/ndis/vxd.c', 'src/kernel/ndis/scan.c',
                         'tests/host/ndis/vxd_exec_test.c', '-o', str(OUT/'vxd-exec-i386')], cwd=ROOT, check=True)
         result = subprocess.run([OUT/'vxd-exec-i386'], cwd=ROOT, text=True, capture_output=True, timeout=30)
         if result.returncode == -signal.SIGSYS:

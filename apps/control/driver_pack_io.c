@@ -259,17 +259,25 @@ int dp_preview(struct dp_plan *plan,const char *root,const char *inf,const struc
 /* fx-ndis round 27: with child IDs (hardware non-NULL), the INF is
  * previewed for a bus driver's child device (dp_parse_child_media). */
 static int preview_media(struct dp_plan *plan,const char *root,const char *inf,const struct ndp_device *dev,
-                         const char *hardware,const char *compatible,const char *component,const char *disk,unsigned media_flags,char reason[160]);
+                         const char *hardware,const char *compatible,const char *component,const struct dp_root_model *root_model,unsigned instance,
+                         const char *disk,unsigned media_flags,char reason[160]);
 int dp_preview_media(struct dp_plan *plan,const char *root,const char *inf,const struct ndp_device *dev,const char *disk,
                      unsigned media_flags,char reason[160])
-{ return preview_media(plan,root,inf,dev,NULL,NULL,NULL,disk,media_flags,reason); }
+{ return preview_media(plan,root,inf,dev,NULL,NULL,NULL,NULL,0,disk,media_flags,reason); }
+int dp_preview_root_media(struct dp_plan *plan,const char *root,const char *inf,unsigned instance,const struct dp_root_model *model,
+                          const char *disk,unsigned flags,char reason[160])
+{
+    static const struct ndp_device none;
+    if(!model || !model->id[0] || !model->manufacturer[0]) return -EINVAL;
+    return preview_media(plan,root,inf,&none,NULL,NULL,NULL,model,instance,disk,flags,reason);
+}
 /* fx-ndis round 31 (lead decision 3): a component INF's model by its
  * component ID (Network control panel, Add > Have Disk). */
 int dp_preview_component(struct dp_plan *plan,const char *root,const char *inf,const char *component,char reason[160])
 {
     static const struct ndp_device none;
     if(!component || !*component) { snprintf(reason,160,"%s",_("No model of the INF has that component ID."));return -EINVAL; }
-    return preview_media(plan,root,inf,&none,NULL,NULL,component,NULL,0,reason);
+    return preview_media(plan,root,inf,&none,NULL,NULL,component,NULL,0,NULL,0,reason);
 }
 /* fx-ndis round 32: driver_pack.h. */
 int dp_preview_installed(struct dp_plan *plan,const char *store,const struct ndp_manifest *installed,char reason[160])
@@ -309,10 +317,11 @@ int dp_preview_child_media(struct dp_plan *plan,const char *root,const char *inf
                            const char *hardware,const char *compatible,const char *disk,unsigned media_flags,char reason[160])
 {
     if(!hardware) { snprintf(reason,160,"%s",_("No model matches the child device's IDs."));return -EINVAL; }
-    return preview_media(plan,root,inf,dev,hardware,compatible,NULL,disk,media_flags,reason);
+    return preview_media(plan,root,inf,dev,hardware,compatible,NULL,NULL,0,disk,media_flags,reason);
 }
 static int preview_media(struct dp_plan *plan,const char *root,const char *inf,const struct ndp_device *dev,
-                         const char *hardware,const char *compatible,const char *component,const char *disk,unsigned media_flags,char reason[160])
+                         const char *hardware,const char *compatible,const char *component,const struct dp_root_model *root_model,unsigned instance,
+                         const char *disk,unsigned media_flags,char reason[160])
 {
     if(root_ok(root) || !ndp_source_relative(inf)) { snprintf(reason,160,_("Select a local folder or mounted CD with safe INF paths.")); return -EINVAL; }
     char folder[DP_PATH]; if(strlen(root)>=sizeof(folder)) return -ENAMETOOLONG; strcpy(folder,root);
@@ -336,7 +345,8 @@ static int preview_media(struct dp_plan *plan,const char *root,const char *inf,c
     int disk_ok=disk && *disk && !root_ok(disk);
     char missing[160]="";uint8_t from_disk[NDP_FILES];
     for(unsigned flags=0;;flags=DP_PARSE_NT_ONLY) {
-        r=component?dp_parse_component_media(plan,name,component,2,language,media,flags,fetch,folder,reason):
+        r=root_model?dp_parse_root_media(plan,name,instance,root_model->id,root_model->manufacturer,2,language,media,flags,fetch,folder,reason):
+          component?dp_parse_component_media(plan,name,component,2,language,media,flags,fetch,folder,reason):
           hardware?(ndp_device_nonpci(dev)?dp_parse_nonpci_media(plan,name,dev,hardware,compatible,2,language,media,flags,fetch,folder,reason):
                     dp_parse_child_media(plan,name,dev,hardware,compatible,2,language,media,flags,fetch,folder,reason)):
                    dp_parse_media(plan,name,dev,2,language,media,flags,fetch,folder,reason);
@@ -585,6 +595,17 @@ int dp_folder_component_models(const char *root,const char *inf,const char *clas
     if(name) { size_t n=(size_t)(name-inf);if(n>=sizeof(prefix)) return -ENAMETOOLONG;memcpy(prefix,inf,n);prefix[n]=0;if(join(folder,root,prefix)) return -errno;name++; }
     else name=inf;
     return dp_component_models(name,class_name,2,fetch,folder,out,cap,reason);
+}
+int dp_folder_root_models(const char *root,const char *inf,struct dp_root_model **out,char reason[160])
+{
+    if(!out) return -EINVAL;
+    *out=NULL;
+    if(root_ok(root) || !ndp_source_relative(inf)) { snprintf(reason,160,_("Select a local folder or mounted CD with safe INF paths."));return -EINVAL; }
+    char folder[DP_PATH];if(strlen(root)>=sizeof(folder)) return -ENAMETOOLONG;strcpy(folder,root);
+    const char *name=strrchr(inf,'/');char prefix[192]="";
+    if(name) { size_t n=(size_t)(name-inf);if(n>=sizeof(prefix)) return -ENAMETOOLONG;memcpy(prefix,inf,n);prefix[n]=0;if(join(folder,root,prefix)) return -errno;name++; }
+    else name=inf;
+    return dp_root_models(name,2,fetch,folder,out,reason);
 }
 /* fx-ndis round 31: driver_pack.h. Bounded by the store's own entries. */
 int dp_installed_all(const char *store,struct ndp_manifest ***out)

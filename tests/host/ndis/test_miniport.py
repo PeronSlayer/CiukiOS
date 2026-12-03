@@ -12,9 +12,9 @@ class MiniportTests(unittest.TestCase):
         OUT.mkdir(parents=True, exist_ok=True)
         binary = OUT / ('model-' + sanitizers.replace(',', '-'))
         sources = ['userhost', 'ntimage', 'nt_runtime', 'nt_services', 'exports',
-                   'miniport', 'ndis_services', 'binding', 'upper', 'channel', 'packet_ring', 'activation', 'bus', 'pnp_resources',
+                   'miniport', 'ndis_services', 'binding', 'upper', 'channel', 'packet_ring', 'activation', 'irda', 'bus', 'pnp_resources',
                    'control_device',   # fx-ndis round 31: call 108's request sequence
-                   'sysdma', 'isa_cm']           # fx-ndis round 32 (agent G): system DMA
+                   'sysdma', 'isa_cm', 'fullmac']           # NDIS full-MAC services share the dispatcher
         subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
                         '-DCIUKI_NDIS_HOST_MODEL', '-fsanitize=' + sanitizers,
                         '-fno-sanitize-recover=all', '-ffunction-sections', '-fdata-sections',
@@ -25,6 +25,8 @@ class MiniportTests(unittest.TestCase):
                                 timeout=30, env=dict(os.environ, ASAN_OPTIONS='detect_leaks=1'))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('PASS synthetic NDIS', result.stdout)
+        self.assertIn('PASS NDIS round 34 IrDA:', result.stdout)
+        self.assertIn('PASS NDIS round 34 connected IrLAP:', result.stdout)
         self.assertIn('PASS NT round 26 bus-driver host', result.stdout)
         self.assertIn('PASS round 32 key objects', result.stdout)   # fx-ndis round 32 (agent G)
         self.assertIn('PASS NDIS round 32 system DMA and IM context switch', result.stdout)   # fx-ndis round 32 (agent G)
@@ -92,6 +94,20 @@ class MiniportTests(unittest.TestCase):
 
     def test_sysdma_undefined(self): self.sysdma('undefined')
     def test_sysdma_sanitizers(self): self.sysdma('address,undefined')
+
+    def test_sysdma_kernel_unpin(self):
+        OUT.mkdir(parents=True, exist_ok=True)
+        binary = OUT / 'sysdma-kernel-asan'
+        subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                        '-ffunction-sections', '-fdata-sections', '-DCIUKI_NDIS_HOST_MODEL',
+                        '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                        '-I.', '-Isrc/kernel/include', '-Isdk/win32/include',
+                        'tests/host/ndis/sysdma_kernel_test.c', '-Wl,--gc-sections', '-o', str(binary)],
+                       cwd=ROOT, check=True)
+        result = subprocess.run([binary], cwd=ROOT, capture_output=True, text=True, timeout=30,
+                                env=dict(os.environ, ASAN_OPTIONS='detect_leaks=1'))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('PASS system DMA provider', result.stdout)
 
     # fx-ndis round 29 (lead decision 1): the protocol / intermediate-driver binding engine.
     def binding(self, sanitizers):

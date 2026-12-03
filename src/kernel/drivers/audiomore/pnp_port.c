@@ -460,7 +460,7 @@ int audiomore_pnp_inventory_configure(const struct ciuki_isapnp_assignment *a)
     }
     d->active=1;return 0;
 }
-int audiomore_pnp_inventory_restore(unsigned index)
+static int inventory_restore(unsigned index,bool inactive)
 {
     for(unsigned slot=0;slot<ARRAY_SIZE(network_leases);slot++) {
         __typeof__(network_leases[0]) *lease=&network_leases[slot];
@@ -469,10 +469,11 @@ int audiomore_pnp_inventory_restore(unsigned index)
         int e=isapnp_cfg_begin(d->card->number,d->number);if(e)return e;
         isapnp_write_byte(0x30,0);
         for(unsigned i=1;i<ARRAY_SIZE(network_registers);i++)if(network_register_used(slot,i))isapnp_write_byte(network_registers[i],lease->saved[i]);
-        isapnp_write_byte(0x30,lease->saved[0]);bool good=true;
-        for(unsigned i=0;i<ARRAY_SIZE(network_registers);i++)if(network_register_used(slot,i) && isapnp_read_byte(network_registers[i])!=lease->saved[i])good=false;
+        u8 active=inactive?0:lease->saved[0];
+        isapnp_write_byte(0x30,active);bool good=true;
+        for(unsigned i=0;i<ARRAY_SIZE(network_registers);i++)if(network_register_used(slot,i) && isapnp_read_byte(network_registers[i])!=(i?lease->saved[i]:active))good=false;
         isapnp_cfg_end();if(!good || audiomore_pnp_failed())return -EIO;
-        d->active=lease->saved[0];
+        d->active=active;
         if(lease->resources) {
             struct network_saved_resources *saved=lease->resources;
             memcpy(d->io,saved->io,sizeof(d->io));memcpy(d->mem,saved->mem,sizeof(d->mem));
@@ -483,6 +484,15 @@ int audiomore_pnp_inventory_restore(unsigned index)
     }
     return 0; /* no successful cfg_begin, no mutation to restore */
 }
+int audiomore_pnp_inventory_restore(unsigned index)
+{ return inventory_restore(index,false); }
+/* NDIS orderly Stop restores the saved assignment while the logical device
+ * remains deactivated. Restoring a saved activation bit here would invalidate
+ * the caller's DMA/IRQ idle proof. As Linux isapnp_disable_resources does,
+ * keep activation zero independently of the retained resource tuple. This is
+ * a private kernel interface; audio rollback retains its original behavior. */
+int audiomore_pnp_inventory_restore_inactive(unsigned index)
+{ return inventory_restore(index,true); }
 
 /* fx-ndis round 33 (agent E, lead decision 6): the NDIS non-PCI path's
  * read-only view of one logical device (isapnp_inventory.h). */

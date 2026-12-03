@@ -71,9 +71,10 @@ static void model_layout(void)
            !strcmp(c.first[0].name, "NdisFreeMemory") && !strcmp(c.first[0].reason, "vxd-ndis-not-implemented"));
     n = vxd_model_build(file, VXD_MODEL_MAC);
     assert(vxd_check(file, n, host_served, 0, &heap, &c, &why));
-    assert(c.ndis_mac && c.missing == 1 && c.first[0].service == 0x33 && !strcmp(c.first[0].reason, "vxd-ndis-mac-interface"));
+    assert(c.ndis_mac && !c.missing && c.imported==2);
     uint8_t *pe; uint32_t pe_bytes;
-    assert(!vxd_convert(file, n, host_served, 0, &heap, &pe, &pe_bytes, &c, &why) && !strcmp(why, "vxd-links-not-provided") && !pe);
+    assert(vxd_convert(file, n, host_served, 0, &heap, &pe, &pe_bytes, &c, &why));
+    vxd_release(&heap,pe,pe_bytes);
     assert(!live);
     /* The tables the census names come from. */
     assert(!strcmp(vxd_ndis_service(0x00)->name, "NdisGetVersion") && vxd_ndis_service(0x00)->kind == VXD_REGISTER);
@@ -84,6 +85,36 @@ static void model_layout(void)
     for (unsigned i = 0; i < VXD_NDIS_SERVICES; i++) { assert(vxd_ndis_service((uint16_t)i)->number == i); shared += vxd_ndis_service((uint16_t)i)->kind == VXD_SHARED; }
     assert(shared == 98);
     printf("PASS round 33 LE model layout, fixups, DDB and link census\n");
+}
+
+/* INT20-looking bytes in a decoded operand are ordinary driver bytes.
+ * These patterns model ModRM overlap, a displacement, an immediate and
+ * an operand-size prefix without including proprietary driver code. */
+static void model_instruction_boundaries(void)
+{
+    static const uint8_t patterns[][11]={
+        {0x31,0xcd,0x20,0xc5,0x0a,0x07,0x00,0xc0,0x90,0x90,0x90},
+        {0x00,0xa0,0x06,0x9a,0xcd,0x20,0xe0,0x06,0xe0,0x43,0x90},
+        {0xb8,0xcd,0x20,0xc5,0x0a,0x90,0x90,0x90,0x90,0x90,0x90},
+        {0x66,0xb8,0xcd,0x20,0x90,0x90,0x90,0x90,0x90,0x90,0x90},
+    };
+    static uint8_t file[8192];
+    for(unsigned i=0;i<sizeof(patterns)/sizeof(patterns[0]);i++) {
+        const uint32_t n=vxd_model_build(file,0);struct le_info l;const char *why=0;
+        assert(le_parse(&l,file,n,0x1000,&why));
+        memcpy(file+l.data_pages+3u*VXD_MODEL_PAGE,patterns[i],sizeof(patterns[i]));
+        struct vxd_census c;
+        assert(vxd_check(file,n,host_served,0,&heap,&c,&why));
+        assert(c.sites==4 && c.links==4 && !c.missing);
+        uint8_t *pe=0;uint32_t bytes=0;
+        assert(vxd_convert(file,n,host_served,0,&heap,&pe,&bytes,&c,&why));
+        bool unchanged=false;
+        for(uint32_t at=0;at+sizeof(patterns[i])<=bytes;at++)
+            if(!memcmp(pe+at,patterns[i],sizeof(patterns[i]))) { unchanged=true;break; }
+        assert(unchanged);
+        vxd_release(&heap,pe,bytes);assert(!live);
+    }
+    puts("PASS round 34 VxD instruction boundaries: operand bytes preserved, real links retained");
 }
 
 /* Malformed files: every refusal is clean (sanitizers), nothing leaks. */
@@ -112,6 +143,13 @@ static void model_refusals(void)
     why = 0; assert(!le_parse(&l, file, n - 1, 0x1000, &why) && !strcmp(why, "le-page-truncated"));
     memcpy(bad, file, n); bad[frt + 2] = 0xfe; bad[frt + 3] = 0xff; why = 0;  /* source offset -2: before the object */
     assert(!le_parse(&l, bad, n, 0x1000, &why) && !strcmp(why, "le-fixup-source-offset"));
+    /* A static image parses for inspection but cannot enter the dynamic
+     * loader's control path without the real boot/System VM provider. */
+    memcpy(bad,file,n);vm_w32(bad+0x80+0x10,LE_MODULE_STATIC_VXD);
+    struct vxd_census c;uint8_t *pe=0;uint32_t pe_bytes=0;
+    assert(le_parse(&l,bad,n,0x1000,&why));
+    assert(!vxd_convert(bad,n,host_served,0,&heap,&pe,&pe_bytes,&c,&why) && !pe && !pe_bytes &&
+        !strcmp(why,"vxd-static-boot-provider-required") && !live);
     memcpy(bad, file, n); bad[frt + 2] = 0xfe; bad[frt + 3] = 0x0f; why = 0;  /* FFEh: the doubleword ends past the 4 KiB span */
     assert(!le_parse(&l, bad, n, 0x1000, &why) && !strcmp(why, "le-fixup-source-offset"));
     printf("PASS round 33 LE refusals\n");
@@ -178,6 +216,8 @@ static void production_loader(void)
     uint32_t entry, exit_rva;
     /* The image keeps the converted header (its file bytes are released). */
     assert(vxd_routines(d.pe.image, d.pe.size, &entry, &exit_rva) && entry == d.pe.entry);
+    /* No relocation may turn the absent VM context0 into a fake identity. */
+    assert(r32(d.pe.image+entry+26)==0 && r32(d.pe.image+exit_rva+12)==0);
     /* Relocated: DDB_Control_Proc and the imported NdisFreeMemory slot. */
     assert(r32(d.pe.image + 0x2018) == 0x00401000u);
     uint32_t iat = d.pe.dirs[12].rva;
@@ -186,12 +226,19 @@ static void production_loader(void)
     assert(d.pe.image[0x1050] == 0xff && d.pe.image[0x1051] == 0x25 && r32(d.pe.image + 0x1052) == 0x00400000u + iat);
     assert(d.pe.image[0x100c] == 0xff && d.pe.image[0x100d] == 0x15);
     assert(ntimage_unload(&d));
+    n=vxd_model_build(file,VXD_MODEL_DUPLICATE);memset(&d,0,sizeof(d));flag_table=(struct ndis_flag_table){0};
+    assert(ntimage_load(&d,file,n,"duplicate.vxd",&p));
+    assert(r32(d.pe.image+0x2018)==0x00401000u); /* relocated exactly once at a different image base */
+    assert(ntimage_unload(&d));
     /* A VxD whose referenced link is not served: refused, the link recorded. */
     records = 0; memset(&d, 0, sizeof(d)); flag_table = (struct ndis_flag_table){0};
     n = vxd_model_build(file, VXD_MODEL_MAC);
+    /* A link for an unknown VxD remains a real, named dependency failure. */
+    for(uint32_t i=0;i+6<=n;i++) if(file[i]==0xcd && file[i+1]==0x20 &&
+        r32(file+i+2)==0x00288033u) { file[i+2]=0xfe;file[i+3]=0xff;file[i+4]=0xff;file[i+5]=0x7f; }
     assert(!ntimage_load(&d, file, n, "mac.vxd", &p));
     assert(!strcmp(d.error.reason, "vxd-links-not-provided") && records >= 1);
-    assert(!strcmp(recorded[0], "NDIS|NdisRegisterMac|51|vxd-ndis-mac-interface"));
+    assert(!strcmp(recorded[0], "VxD 7FFF|service 7FFE|32766|vxd-device-not-provided"));
     /* Dependencies: none (links name host services). */
     assert(ntimage_dependencies(file, n, no_dependency, 0));
     printf("PASS round 33 converted VxD through the production NT-image loader\n");
@@ -210,7 +257,7 @@ static void windows98(const char *folder, const char *list, const char *logname)
     fclose(lf);
     FILE *log = fopen(logname, "w"); assert(log);
     DIR *dir = opendir(folder); assert(dir);
-    struct dirent *e; unsigned files = 0, parsed = 0, nic_seen = 0, nic_mac = 0, nic_served = 0, lines = 0;
+    struct dirent *e; unsigned files = 0, parsed = 0, nic_seen = 0, nic_mac = 0, nic_served = 0, nic_loaded = 0, lines = 0;
     unsigned miss_count[VXD_NDIS_SERVICES] = {0};
     while ((e = readdir(dir)) && files < 4096) {
         const char *x = strrchr(e->d_name, '.');
@@ -242,19 +289,37 @@ static void windows98(const char *folder, const char *list, const char *logname)
                 }
                 for (unsigned i = 0; i < c.missing && i < VXD_MISSING_MAX; i++)
                     if (c.first[i].device == 0x28 && c.first[i].service < VXD_NDIS_SERVICES) miss_count[c.first[i].service]++;
+                if(!c.missing) {
+                    /* Import resolution alone does not establish that the
+                     * converted image survives the real flag/sealing loader.
+                     * Prepare every eligible original without executing it. */
+                    flag_table=(struct ndis_flag_table){0};records=0;
+                    struct ntimage_platform p={.memory={.allocate=allocate,.release=release},.resident=resident,.record=record,
+                        .image_budget=NDIS_IMAGE_LIMIT,.user_host=true,.user_import=user_import,.flag_table=&flag_table,
+                        .flag_workspace=&flag_workspace,.seal_code=seal_code};
+                    struct ntimage image={0};
+                    if(ntimage_load(&image,b,(uint32_t)size,e->d_name,&p)) {
+                        uint32_t entry,exit;
+                        assert(vxd_routines(image.pe.image,image.pe.size,&entry,&exit) && entry==image.pe.entry);
+                        nic_loaded++;assert(ntimage_unload(&image));
+                        fprintf(log,"PREPARED %s\n",e->d_name);
+                    } else fprintf(log,"PREPARE-REFUSED %s %s rva=%08x\n",e->d_name,image.error.reason,image.scan_rva);
+                }
             }
         } else if (lines++ < 4096) fprintf(log, "LE %s %s%s\n", e->d_name, ok ? "parsed " : "refused ", ok ? l.module : why);
         free(b);
         assert(!live);
     }
     closedir(dir);
-    fprintf(log, "TOTAL files %u parsed %u nic %u mac %u served %u\n", files, parsed, nic_seen, nic_mac, nic_served);
+    fprintf(log, "TOTAL files %u parsed %u nic %u mac %u served %u prepared %u\n", files, parsed, nic_seen, nic_mac, nic_served,nic_loaded);
     fclose(log);
     assert(files >= 200 && parsed + 8 >= files && nic_seen >= 30);
-    /* Every Windows 98 SE NIC VxD is an NDIS 3 full MAC driver: none is served yet. */
-    assert(nic_mac == nic_seen && !nic_served);
+    /* Every adapter retains its actual full-MAC classification. Newly
+     * served links affect the measured count, not the expected answer. */
+    assert(nic_mac == nic_seen);
     printf("PASS round 33 Windows 98 SE VxDs: %u LE files, %u parsed, %u NIC VxDs, %u NDIS 3 full MAC drivers, %u served\n",
            files, parsed, nic_seen, nic_mac, nic_served);
+    printf("Windows 98 SE original NICs prepared through the production loader: %u of %u import-served (no execution)\n",nic_loaded,nic_served);
 }
 
 /* The owner's driver pack (read-only, CIUKI_DRIVER_PACK): every .vxd/.386
@@ -300,6 +365,7 @@ static void driver_pack(const char *root, const char *logname)
 int main(int argc, char **argv)
 {
     model_layout();
+    model_instruction_boundaries();
     model_refusals();
     static uint8_t model[8192];
     uint32_t n = vxd_model_build(model, 0);

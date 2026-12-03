@@ -90,11 +90,32 @@ uint32_t ndis_sysdma_register(struct ndis_sysdma *d,const struct ndis_sysdma_des
     d->ops.restore(d->ops.context,flags);
     *index=slot;return NDIS_SYSDMA_SUCCESS;
 }
+uint32_t ndis_sysdma_register_master(struct ndis_sysdma *d,unsigned c,uint32_t handle,unsigned *index)
+{
+    if(!d || !index || !handle || !d->ops.out || !d->ops.claim || !d->ops.exclude || !d->ops.restore || c>7 || c==4)
+        return NDIS_SYSDMA_RESOURCES;
+    unsigned slot=NDIS_SYSDMA_CHANNELS;
+    for(unsigned i=0;i<NDIS_SYSDMA_CHANNELS;i++) {
+        if(d->channel[i].live && (d->channel[i].channel==c || d->channel[i].handle==handle)) return NDIS_SYSDMA_RESOURCE_CONFLICT;
+        if(!d->channel[i].live && slot==NDIS_SYSDMA_CHANNELS) slot=i;
+    }
+    if(slot==NDIS_SYSDMA_CHANNELS) return NDIS_SYSDMA_RESOURCES;
+    int claim=-1;uint32_t generation=0;
+    if(d->ops.claim(d->ops.context,c,&claim,&generation)) return NDIS_SYSDMA_RESOURCE_CONFLICT;
+    d->channel[slot]=(struct ndis_sysdma_channel){.handle=handle,.claim=claim,.generation=generation,
+        .channel=(uint8_t)c,.mode=0xc0,.live=true,.wide=c>=4,.cascade=true};
+    const uint32_t flags=d->ops.exclude(d->ops.context);
+    ndis_sysdma_mask(&d->ops,c,true);
+    d->ops.out(d->ops.context,mode_port(c),(uint8_t)(0xc0u|(c&3u)));
+    ndis_sysdma_mask(&d->ops,c,false);
+    d->ops.restore(d->ops.context,flags);
+    *index=slot;return NDIS_SYSDMA_SUCCESS;
+}
 uint32_t ndis_sysdma_setup(struct ndis_sysdma *d,unsigned i,uint32_t mdl,uint32_t offset,uint32_t length,bool write)
 {
     if(!d || i>=NDIS_SYSDMA_CHANNELS || !d->channel[i].live) return NDIS_SYSDMA_RESOURCES;
     struct ndis_sysdma_channel *k=&d->channel[i];
-    if(k->busy || !length || length>k->bytes || (k->wide && (length&1u))) return NDIS_SYSDMA_RESOURCES;
+    if(k->cascade || k->busy || !length || length>k->bytes || (k->wide && (length&1u))) return NDIS_SYSDMA_RESOURCES;
     /* WRITE_TRANSFER (memory to device) 2, READ_TRANSFER 1, in bits 2-3. */
     const uint8_t mode=(uint8_t)(k->mode|(write?0x08u:0x04u));
     const uint32_t flags=d->ops.exclude(d->ops.context);
@@ -109,6 +130,7 @@ uint32_t ndis_sysdma_complete(struct ndis_sysdma *d,unsigned i,uint32_t mdl,uint
     if(copy) *copy=0;
     if(!d || i>=NDIS_SYSDMA_CHANNELS || !d->channel[i].live) return NDIS_SYSDMA_RESOURCES;
     struct ndis_sysdma_channel *k=&d->channel[i];
+    if(k->cascade) return NDIS_SYSDMA_RESOURCES;
     const uint32_t flags=d->ops.exclude(d->ops.context);
     ndis_sysdma_mask(&d->ops,k->channel,true);
     d->ops.restore(d->ops.context,flags);
@@ -120,7 +142,7 @@ uint32_t ndis_sysdma_complete(struct ndis_sysdma *d,unsigned i,uint32_t mdl,uint
 }
 uint32_t ndis_sysdma_counter(struct ndis_sysdma *d,unsigned i)
 {
-    if(!d || i>=NDIS_SYSDMA_CHANNELS || !d->channel[i].live) return 0;
+    if(!d || i>=NDIS_SYSDMA_CHANNELS || !d->channel[i].live || d->channel[i].cascade) return 0;
     const uint32_t flags=d->ops.exclude(d->ops.context);
     uint32_t count=ndis_sysdma_read_count(&d->ops,d->channel[i].channel);
     d->ops.restore(d->ops.context,flags);
@@ -132,7 +154,7 @@ static void channel_release(struct ndis_sysdma *d,unsigned i,bool quarantine)
     const uint32_t flags=d->ops.exclude(d->ops.context);
     ndis_sysdma_mask(&d->ops,k->channel,true);
     d->ops.restore(d->ops.context,flags);
-    d->ops.buffer_free(d->ops.context,k->buffer,k->bytes,k->physical,quarantine);
+    if(k->buffer) d->ops.buffer_free(d->ops.context,k->buffer,k->bytes,k->physical,quarantine);
     d->ops.release(d->ops.context,k->channel,k->claim,k->generation,quarantine);
     *k=(struct ndis_sysdma_channel){.claim=-1};
 }

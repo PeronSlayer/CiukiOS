@@ -11,6 +11,7 @@
 #include <ciuki/net.h>
 #include <ciuki/desktop.h>
 #include "../../../sdk/private/ndis_names.h"
+extern int entropy_get(void *,size_t) __attribute__((weak));
 static int queue(void *ctx,enum ndis_host_kind kind,uint32_t fn,unsigned argc,const uint32_t *args,uint32_t *token)
 { return ndis_native_enqueue(ctx,kind,fn,argc,args,ndis_execution_now(),token); }
 /* The driver's INIT sections stay until the last adapter's
@@ -614,6 +615,22 @@ int ndis_native_miniport_init(struct ndis_native *n)
                                       register_device,deregister_device,member_bus,member_instance,member_pdo,
                                       member_package};                   /* round 33 (decision 4b) */
     if(!ndis_mp_init(&n->miniport,&n->nt,&n->channel,&ops)) return 0;
+    /* The package parameters become available after prepare on the initial
+     * install; installed.c selects the class then as well. A restart may
+     * already have the package here. Each transceiver has one IrLAP ID. */
+    uint32_t irda_id=2166136261u;
+    if(n->nonpci) {
+        for(const char *p=n->isa_id.device_id;*p;p++) irda_id=(irda_id^(uint8_t)*p)*16777619u;
+        for(const char *p=n->isa_id.instance;*p;p++) irda_id=(irda_id^(uint8_t)*p)*16777619u;
+    }
+    else irda_id^=(uint32_t)n->pci.bus<<16|(uint32_t)n->pci.dev<<8|n->pci.fn;
+    uint32_t random_id=0;uint64_t boot_time=ndis_execution_now();
+    if(entropy_get && !entropy_get(&random_id,sizeof(random_id))) irda_id=random_id;
+    else irda_id^=(uint32_t)boot_time^(uint32_t)(boot_time>>32);
+    ndis_irda_init(&n->irda,irda_id);
+    n->irda.miniport=&n->miniport;
+    if(n->services.parameters && !strncmp(n->services.parameters->class_name,NDP_IRDA_CLASS,sizeof(NDP_IRDA_CLASS)) &&
+       !ndis_mp_medium(&n->miniport,NDIS_MEDIUM_IRDA)) return 0;
     n->miniport.raw_irq=n->pci.irq_line;
     n->miniport.isa_interrupt=n->nonpci;
     if(n->nonpci) for(unsigned i=0;i<n->isa.count;i++)
@@ -648,10 +665,13 @@ int ndis_native_miniport_init(struct ndis_native *n)
     uint32_t at=ndis_nt_pool(&n->nt,0,8+sizeof(name),0x7369644e);
     struct ndis_nt_string str={sizeof(name)-2,sizeof(name),at+8};
     if(!at || !n->nt.ops.write(n,at,&str,8) || !n->nt.ops.write(n,at+8,name,sizeof(name))) return 0;
-    n->ndis.instance_string=at;return 1;
+    n->ndis.instance_string=at;return ndis_native_fullmac_init(n);
 }
 int ndis_native_miniport_start(struct ndis_native *n,uint32_t driver,uint32_t path)
-{ return n && ndis_host_live(&n->host) && n->ndis.miniport && ndis_mp_start(&n->miniport,driver,path); }
+{
+    if(!n || !ndis_host_live(&n->host) || !n->ndis.miniport) return 0;
+    return n->fullmac?ndis_native_fullmac_start(n,driver,path):ndis_mp_start(&n->miniport,driver,path);
+}
 /* fx-ndis round 25: the orderly unload (native.h). */
 enum { UNLOAD_IDLE,UNLOAD_HANDLER,UNLOAD_WALK,UNLOAD_DLL,UNLOAD_DONE,UNLOAD_BUS,UNLOAD_COMPONENTS,UNLOAD_COMPONENT,UNLOAD_PROTOCOL,UNLOAD_DRIVER };
 /* fx-ndis round 32: the routine the I/O manager calls to unload component
