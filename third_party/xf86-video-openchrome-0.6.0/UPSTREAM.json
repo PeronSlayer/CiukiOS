@@ -115,13 +115,18 @@
     "implementation_sources": [
       "upstream/src/via_driver.c: VIAEnterVT_internal, VIALeaveVT, VIACloseScreen, VIACreateScreenResources, viaShadowWindow, VIAScreenInit",
       "xorg-server 1.7.7: shadow/shpacked.c, miext/damage/damage.c (existing single shared server import)",
-      "supplemental/0.2.903/via_cursor.c: all functions; ciuki/mono_view.py preserves original device sequences"
+      "supplemental/0.2.903/via_cursor.c: all functions; ciuki/mono_view.py preserves original device sequences",
+      "xorg-server 1.7.7: whole xf86ProbeOutputModes and mode validation/configuration helpers; parser Monitor.c xf86findModes",
+      "upstream/src/via_driver.c: native abort invokes complete VIACloseScreen after proven owner stop; complete snapshot tracked before modes"
     ],
     "adaptations": [
       "Scoped owned EnterVT access and checked save/restore failure propagation",
       "Packed ShadowFB front-BO pitch, fallible storage, checked bank bounds and ownership, retain shadow until VT restore",
       "Private generation-owned chrome_port boundary; no kernel nomination or new DRM master",
-      "Whole mono cursor through 4 KiB BO, actual 0.6.0 flat-panel output, original old-cursor VT ordering, retained failures"
+      "Whole mono cursor through 4 KiB BO, actual 0.6.0 flat-panel output, original old-cursor VT ordering, retained failures",
+      "Requested H6 marker destination correction in generated via_exa_h6.c: markerOffset >> 3, following pinned H2 marker and H6 copy destination addressing; pristine bytes unchanged",
+      "Actual complete UMS generation fixture with active CRTC, EXA, ARGB cursor, VT round trips and early ScreenInit allocation cuts; no kernel nomination",
+      "Shared BO/EXA framebuffer proof from retained multi-aperture ledger; cursor registration independent of hardware dispatch VT precondition"
     ],
     "admitted": false,
     "research_candidates": [
@@ -175,6 +180,14 @@
         "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/9721ba4664902dc3a5f3cc0f142195dbab57b925/src/via_ums.c",
         "sha256": "c29c23917d4b4062dc716c32e9870fc66c6b9a2b5e4c4b0afa239d0aff2f6f07",
         "qualification": "Not imported: initialization/reset register writes do not implement complete hung-engine DMA/display/client recovery"
+      },
+      {
+        "version": "git 4e4592d992a38778855f11e0f5f75f8211920873",
+        "commit": "4e4592d992a38778855f11e0f5f75f8211920873",
+        "path": "src/via_exa_h6.c",
+        "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/4e4592d992a38778855f11e0f5f75f8211920873/src/via_exa_h6.c",
+        "sha256": "b501a1b5b6da57e7065f392acabcfc52f3fc26ceefddaa56f89146be8db8f151",
+        "qualification": "Not imported: original marker counter destination persists; requested local operand correction documented separately"
       }
     ]
   },

@@ -34,6 +34,19 @@
 #include "picturestr.h"
 #include "xddx_objects.h"
 #include <string.h>
+#include "xddx_edid.h"
+
+/* OutputOpts and direction[] from xf86Crtc.c 1.7.7, used by its complete
+ * output probe and rotation-option parser in the generated view below. */
+typedef enum {
+    OPTION_PREFERRED_MODE, OPTION_POSITION, OPTION_BELOW, OPTION_RIGHT_OF,
+    OPTION_ABOVE, OPTION_LEFT_OF, OPTION_ENABLE, OPTION_DISABLE,
+    OPTION_MIN_CLOCK, OPTION_MAX_CLOCK, OPTION_IGNORE, OPTION_ROTATE,
+    OPTION_PANNING, OPTION_PRIMARY
+} OutputOpts;
+static char *direction[4] = {"normal", "left", "inverted", "right"};
+void xddx_modes_begin(void);
+Bool xddx_modes_failed(void);
 
 #define LIMIT 32
 int xf86CrtcConfigPrivateIndex = -1;
@@ -395,12 +408,21 @@ Bool xf86InitialConfiguration(ScrnInfoPtr s, Bool canGrow)
 {
     xf86CrtcConfigPtr c=config_for(s);
     if (!c || !c->num_crtc || !c->num_output) return FALSE;
+    bool (*probe)(void)=XDDX_HOOK(driver_probe_modes);
+    Bool probed=probe && probe();
+    if (probed) {
+        xddx_modes_begin();
+        xf86ProbeOutputModes(s,c->maxWidth,c->maxHeight);
+        if (xddx_modes_failed() && !xddx_current->fault)
+            xddx_current->fault="output_probe_allocation_failed";
+        if (xddx_current->fault) return FALSE;
+    }
     DisplayModePtr modes=NULL;
     for (int i=0;i<c->num_output;i++) {
         xf86OutputPtr o=c->output[i];
-        o->status=o->funcs->detect(o);
+        if (!probed) o->status=o->funcs->detect(o);
         if (o->status != XF86OutputStatusConnected) continue;
-        o->probed_modes=o->funcs->get_modes(o);
+        if (!probed) o->probed_modes=o->funcs->get_modes(o);
         if (!o->probed_modes) continue;
         for (int j=0;j<c->num_crtc;j++) if (o->possible_crtcs & (1u<<j)) {
             o->crtc=c->crtc[j]; o->crtc->enabled=TRUE; break;
@@ -507,6 +529,22 @@ Bool PictureSetSubpixelOrder(ScreenPtr screen, int order)
     return TRUE;
 }
 #include "gen/xf86Crtc.c.inc"
+
+void xf86ProbeOutputModes(ScrnInfoPtr scrn,int maxX,int maxY)
+{
+    xf86CrtcConfigPtr config=config_for(scrn);
+    if (!xddx_current || !config || !scrn->display || xddx_current->fault ||
+        xddx_current->fault_hold) return;
+    for (int i=0;i<config->num_output;i++) {
+        XF86ConfMonitorPtr mon=config->output[i]->conf_monitor;
+        if (mon && (mon->mon_n_hsync<0 || mon->mon_n_hsync>CONF_MAX_HSYNC ||
+            mon->mon_n_vrefresh<0 || mon->mon_n_vrefresh>CONF_MAX_VREFRESH)) {
+            xddx_current->fault="output_probe_ranges_invalid";
+            return;
+        }
+    }
+    xddx_ProbeOutputModes_core(scrn,maxX,maxY);
+}
 
 /* The native mode transaction above supplies checked callbacks and keeps
  * firmware-owned scanout intact. RRTransformCopy is the pinned server's

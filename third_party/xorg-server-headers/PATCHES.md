@@ -1192,6 +1192,28 @@ Native xorgGetVersion returns the pinned server version.
 | C6 | xf86Crtc.c | Select the complete 1.7.7 xf86PrepareOutputs, xf86PrepareCrtcs and xf86SetDesiredModes definitions. Name the latter's body xddx_SetDesiredModes_core behind native record/callback checks; guard the optional compatibility-output index. The transform call uses the common checked native mode transaction and pinned RRTransformCopy. |
 | C7 | xf86Crtc.c | Stop preparatory DPMS callbacks at the first platform fault and check the fault after unused-output shutdown; a void callback cannot prove a successful restore. |
 | C8 | xf86Crtc.c | Declare the CRTC outside RANDR_GET_CRTC_INTERFACE so the release's non-interface branch compiles; use unsigned output masks so output 31 has defined C shift semantics. |
+| C9 | xf86Crtc.c | Use the existing native xf86NameCmp at the initial-rotation boundary. Retain the output probe, sort, preferred-mode and range inference bodies whole from 1.7.7. |
+| C10 | xf86Crtc.c | Name the whole output-probe body xddx_ProbeOutputModes_core behind checked screen/configuration/range validation. Stop after checked detect/get_modes/mode_valid faults; retain mode-list ownership. OpenChrome opts in through its descriptor; previously qualified ports retain their mode policy. |
+| C11 | Monitor.c | Import the complete pinned parser file and select its whole xf86findModes lookup. Use the existing native xf86NameCmp at that parser boundary. |
+
+Output probing continuation: E1's helper selection now also includes the
+complete Flags/Size/Clocks/ReducedBlanking validators and
+xf86GetConfigModes/xf86GetMonitorModes. These supersede the earlier E1 note
+that those paths were unimported. Native configuration has no text-file Modes
+section registry; explicit monitor records can carry already resolved links.
+The E1 compilation view strips trailing whitespace, retaining line locations.
+Mode duplication remains fallible, and the qualified initial-configuration
+caller rejects any allocation failure observed by the mode allocator.
+The upstream OutputOpts enumeration and direction table are retained in the
+shared CRTC module. No protocol parser or new device algorithm is introduced.
+
+Two checked platform services also use the existing multiple-aperture mapping
+ledger: EXA validates its exact framebuffer base/extent there; the linear BO
+manager validates the bound framebuffer BAR before the root pixmap exists.
+Register, unrelated, short or ambiguous mappings cannot prove BO storage.
+The cursor service permits registration before EnterVT, as upstream does;
+its dispatch functions still require vtSema. The whole OpenChrome fixture
+now exercises all these services with real active CRTC callbacks.
 
 The server role's ARGB cursor dispatch now stops before ShowCursor when an
 upload latches a new recoverable fault, as the mono upload already does.

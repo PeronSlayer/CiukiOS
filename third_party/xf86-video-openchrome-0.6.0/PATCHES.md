@@ -1,5 +1,29 @@
 # OpenChrome 0.6.0 compilation adaptations
 
+## Round 2 destination correction
+
+The requested H6 defect fix changes exactly one operand in the generated
+`viaAccelMarkSync_H6`: DSTBASE_M1 receives `markerOffset >> 3`, the sync BO
+address, instead of `curMarker >> 3`. The counter still supplies the solid
+colour. This follows the pinned release's H2 marker path and H6 Copy's
+destination encoding; it is a documented bug correction, not a claim that
+a newer upstream revision fixed it. The complete original H6 function and
+the pristine release stay retained. Counter zero, seven, sign-boundary and
+wrap tests execute the emitted 1x1 BLT into guarded modeled BO storage.
+This register test alone does not establish a DRM ring or IRQ transaction.
+
+The complete generated VIA VT callbacks now track a fully saved firmware
+snapshot before desired-mode programming. `viaNativeAbortStart` requires
+the same owner's stop proof and invokes the complete original
+VIACloseScreen, with vtSema reflecting that actual snapshot. It skips only
+the absent lower-screen callback for a failure before fbScreenInit. Faults
+and private quarantine still retain all resources. The private source
+descriptor installs that abort and the qualified shared upstream output
+probe; this does not enable kernel admission or DRI1/XvMC. The full UMS
+fixture covers active CRTC VT, EXA/ARGB cursor, repeated generations,
+twelve early ScreenInit allocation cuts, refused stop, balanced abort and
+successful re-entry. No hardware reset or recovery recipe is substituted.
+
 ## Operational Round 2
 
 The original `src/via_driver.c` remains pristine. The exact-match generator

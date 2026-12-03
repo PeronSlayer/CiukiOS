@@ -149,7 +149,7 @@ viaAccelMarkSync_H6(ScreenPtr pScreen)
 
         OUT_RING_H1(VIA_REG_KEYCONTROL_M1, 0x00);
         OUT_RING_H1(VIA_REG_GEMODE_M1, VIA_GEM_32bpp);
-        OUT_RING_H1(VIA_REG_DSTBASE_M1, pVia->curMarker >> 3);
+        OUT_RING_H1(VIA_REG_DSTBASE_M1, pVia->markerOffset >> 3);
         OUT_RING_H1(VIA_REG_PITCH_M1, 0);
         OUT_RING_H1(VIA_REG_DSTPOS_M1, 0);
         OUT_RING_H1(VIA_REG_DIMENSION_M1, 0);

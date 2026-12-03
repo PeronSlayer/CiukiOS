@@ -4,6 +4,7 @@
 Bool viaNativeResize(ScrnInfoPtr, int width, int height, int format);
 Bool viaNativeScreenReady(ScrnInfoPtr);
 int viaNativeHandoffIdle(ScrnInfoPtr);
+int viaNativeAbortStart(ScrnInfoPtr);
 Bool viaNativeVideoReady(VIAPtr);
 Bool viaNativeVideoFail(VIAPtr, const char *reason);
 Bool viaNativeVideoWait(VIAPtr, CARD32 offset, CARD32 mask, CARD32 done,

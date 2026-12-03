@@ -820,12 +820,40 @@ SOURCES['xf86RandR12.c'] = (HEADERS / 'src' / 'xf86RandR12.c', 'xorg-server-1.7.
 SELECT['xf86RandR12.c'] = ('static Bool\nxf86RandR12CrtcSetGamma',)
 SOURCES['xf86Crtc.c'] = (HEADERS / 'src/xf86Crtc.c', 'xorg-server-1.7.7/hw/xfree86/modes/xf86Crtc.c')
 SELECT['xf86Crtc.c'] = ('void\nxf86CrtcSetScreenSubpixelOrder',
+                      'static Rotation\nxf86OutputInitialRotation',
+                      'static int\nxf86ModeCompare', 'static DisplayModePtr\nxf86SortModes',
+                      'static char *\npreferredMode', 'static void\nGuessRangeFromModes',
+                      'void\nxf86ProbeOutputModes',
                       'static void\nxf86PrepareOutputs', 'static void\nxf86PrepareCrtcs',
                       'Bool\nxf86SetDesiredModes',
                       'DisplayModePtr\nxf86OutputFindClosestMode',
                       'static void\nx86_crtc_box_intersect', 'static void\nx86_crtc_box',
                       'static int\nxf86_crtc_box_area', 'static xf86CrtcPtr\nxf86_covering_crtc',
                       'Bool\nxf86_crtc_clip_video_helper')
+SOURCES['Monitor.c'] = (HEADERS / 'src/Monitor.c', 'xorg-server-1.7.7/hw/xfree86/parser/Monitor.c')
+SELECT['Monitor.c'] = ('XF86ConfModesPtr\nxf86findModes',)
+PATCHES += [('C11', 'Monitor.c', 'xf86nameCompare', 'xf86NameCmp'),
+            ('C9', 'xf86Crtc.c', 'xf86nameCompare (direction[i]', 'xf86NameCmp (direction[i]'),
+            ('C10', 'xf86Crtc.c', '    /* Probe the list of modes for each output. */',
+             '''    if (!scrn || !config_for(scrn) || !scrn->display) return;
+    /* Probe the list of modes for each output. */'''),
+            ('C10', 'xf86Crtc.c', '\toutput->status = (*output->funcs->detect)(output);',
+             '''        if (!output->funcs || !output->funcs->detect || !output->funcs->get_modes ||
+            !output->funcs->mode_valid) {
+            xddx_current->fault = "output_probe_callbacks_missing";
+            return;
+        }
+\toutput->status = (*output->funcs->detect)(output);
+        if (xddx_current->fault) return;'''),
+            ('C10', 'xf86Crtc.c', '\toutput_modes = (*output->funcs->get_modes) (output);',
+             '\toutput_modes = (*output->funcs->get_modes) (output);\n        if (xddx_current->fault) { xddx_edid_modes_free(config_modes); xddx_edid_modes_free(output_modes); return; }'),
+            ('C10', 'xf86Crtc.c', '\t\tmode->status = (*output->funcs->mode_valid)(output, mode);',
+             '''            {
+\t\tmode->status = (*output->funcs->mode_valid)(output, mode);
+                if (xddx_current->fault) return;
+            }'''),
+            ('C10', 'xf86Crtc.c', 'void\nxf86ProbeOutputModes (ScrnInfoPtr scrn, int maxX, int maxY)',
+             'static void\nxddx_ProbeOutputModes_core (ScrnInfoPtr scrn, int maxX, int maxY)')]
 PATCHES += [('C1', 'xf86Crtc.c', '    for (scan = output->probed_modes;',
              '    if (!output || !desired || !config_for(output->scrn)) return NULL;\n    for (scan = output->probed_modes;'),
             ('C2', 'xf86Crtc.c', '    Bool\tret;\n    RegionRec',
@@ -1238,7 +1266,10 @@ def render(sources, patches):
 MODE_HELPERS = ('xf86ModeHSync', 'xf86ModeVRefresh', 'xf86DuplicateMode',
                 'xf86ModesEqual', 'xf86ModeIsReduced', 'xf86ModesAdd',
                 'xf86PruneDuplicateModes', 'xf86ValidateModesSync',
-                'xf86ModeWidth', 'xf86ModeHeight', 'xf86ModeBandwidth')
+                'xf86ModeWidth', 'xf86ModeHeight', 'xf86ModeBandwidth',
+                'xf86ValidateModesFlags', 'xf86ValidateModesSize',
+                'xf86ValidateModesClocks', 'xf86ValidateModesReducedBlanking',
+                'xf86GetConfigModes', 'xf86GetMonitorModes')
 
 
 def mode_helpers():
@@ -1251,7 +1282,7 @@ def mode_helpers():
         parts.append('/* Generated helper selection E1 from %s sha256 %s. See PATCHES.md. */\n' % (label, digest(path)))
         parts.append(text[:text.index('*/') + 2] + '\n')
         for name in names:
-            matches = list(re.finditer(r'(?m)^(?:DisplayModePtr|Bool|double|void|int|unsigned int|const char \*)\n' + name + r' ?\(.*?^}', text, re.S))
+            matches = list(re.finditer(r'(?m)^(?:static )?(?:DisplayModePtr|Bool|double|void|int|unsigned int|const char \*)\n' + name + r' ?\(.*?^}', text, re.S))
             if len(matches) != 1:
                 raise ValueError('helper selection does not match once: ' + name)
             match = matches[0]
@@ -1271,6 +1302,7 @@ def mode_helpers():
                 if body.count(old) != 1:
                     raise ValueError('helper E6 does not match exactly once')
                 body = body.replace(old, '    xddx_free_tracked(mode->name); /* CiukiOS E6 */\n    xddx_free_tracked(mode);')
+            body='\n'.join(line.rstrip() for line in body.split('\n'))
             parts.append('#line %d "%s"\n%s\n' % (text.count('\n', 0, match.start()) + 1, label, body))
     return ''.join(parts).encode('latin-1')
 

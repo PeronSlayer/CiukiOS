@@ -328,6 +328,7 @@ VIAEnterVT_core(ScrnInfoPtr pScrn, int flags)
         if (!viaNativeScreenReady(pScrn)) return FALSE;
     }
 
+    pVia->native_vt_saved = TRUE; /* complete upstream snapshot */
     if (!xf86SetDesiredModes(pScrn))
         return FALSE;
 
@@ -440,6 +441,7 @@ VIALeaveVT(VT_FUNC_ARGS_DECL)
     if (!via || !viaNativeScreenReady(pScrn)) return;
     VIALeaveVT_core(VT_FUNC_ARGS(0));
     if (xddx_current->fault) via->native_vt_failed = TRUE;
+    else via->native_vt_saved = FALSE;
 }
 
 static void
@@ -1844,6 +1846,8 @@ VIACloseScreen(CLOSE_SCREEN_ARGS_DECL)
 
     pScrn->vtSema = FALSE;
     pScreen->CloseScreen = pVia->CloseScreen;
+    /* A failed start before fbScreenInit has no lower screen to close. */
+    if (pVia->native_aborting && !pScreen->CloseScreen) return TRUE;
     return (*pScreen->CloseScreen) (CLOSE_SCREEN_ARGS);
 }
 
@@ -2047,4 +2051,23 @@ VIAScreenInit(SCREEN_INIT_ARGS_DECL)
 
     DEBUG(xf86DrvMsg(pScrn->scrnIndex, X_INFO, "- Done\n"));
     return TRUE;
+}
+
+/* Abort only after the existing owner proves all engines stopped. Keep the
+ * release CloseScreen body, including every resource and checked VT step.
+ * vtSema is not evidence that ScreenInit reached its firmware snapshot. */
+int viaNativeAbortStart(ScrnInfoPtr scrn)
+{
+    VIAPtr via = scrn ? VIAPTR(scrn) : NULL;
+    ScreenPtr screen = scrn ? scrn->pScreen : NULL;
+    if (!via || !screen || !viaNativeScreenReady(scrn) ||
+        !xddx_current->sv->gpu_quiesce ||
+        xddx_current->sv->gpu_quiesce(xddx_current->sv->ctx)) return -16;
+    if (screen->CloseScreen != VIACloseScreen)
+        via->CloseScreen = screen->CloseScreen;
+    scrn->vtSema = via->native_vt_saved;
+    via->native_aborting = TRUE;
+    Bool ok = VIACloseScreen(scrn->scrnIndex, screen);
+    via->native_aborting = FALSE;
+    return ok && !xddx_current->fault ? 0 : -5;
 }

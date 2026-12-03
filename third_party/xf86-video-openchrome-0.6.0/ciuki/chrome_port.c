@@ -98,6 +98,8 @@ static const struct xddx_hooks hooks = {
     .driver_i2c=yes, .driver_ddc=yes, .driver_halt_on_fault=yes,
     .driver_timeout_proof=yes, .mapping_kind=mapping_kind,
     .physical_wait=physical_wait, .release_ready=release_ready,
+    .driver_probe_modes=yes,
+    .driver_abort_start=viaNativeAbortStart,
     .screen_dispose=dispose
 };
 static const struct xddx_driver driver = {

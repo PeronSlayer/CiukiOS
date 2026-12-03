@@ -19,6 +19,10 @@ static CARD32 command[256];
 static struct { uint32_t reg, value; } trace[256];
 static unsigned writes, reads;
 static int h6;
+static struct {
+    CARD32 before[8], word, after[8];
+} sync_bo;
+static Bool execute_marker;
 static const unsigned char aperture[4096];
 static struct xddx port;
 struct xddx *xddx_current=&port;
@@ -50,6 +54,16 @@ void xddx_mmio_write(void *base, unsigned long offset, unsigned width, CARD32 va
     assert(writes < sizeof(trace) / sizeof(trace[0]));
     trace[writes].reg = (uint32_t)offset;
     trace[writes++].value = value;
+    if (execute_marker && offset == 0) {
+        /* Execute the emitted fixed-colour 1x1 BLT. The destination comes
+         * only from the register stream, never from the fixture's clock
+         * or curMarker. Literal offsets independently check both engines. */
+        assert(writes == 8 && value == 0xf0002001u);
+        assert(trace[1].value == 0x300 && trace[4].value == 0 && trace[5].value == 0);
+        assert(trace[2].reg == (h6 ? 0x14u : 0x34u));
+        assert((trace[2].value << 3) == via.markerOffset);
+        sync_bo.word = trace[6].value;
+    }
 }
 static void reset(unsigned bpp, PixmapPtr pix)
 {
@@ -71,6 +85,7 @@ static void reset(unsigned bpp, PixmapPtr pix)
     pix->drawable.depth = (unsigned char)(bpp == 32 ? 24 : bpp);
     pix->devKind = 640 * (int)bpp / 8;
     writes = reads = 0;
+    execute_marker = FALSE;
 }
 static void eq(unsigned i, uint32_t reg, uint32_t value)
 {
@@ -178,6 +193,8 @@ static void marker_destination(void)
     reset(32,&pix);
     via.markerOffset=0x180000;
     via.agpDMA=TRUE;
+    memset(&sync_bo, 0xa5, sizeof(sync_bo));
+    execute_marker=TRUE;
     const CARD32 old[]={0,7,0x7ffffffe,0x7fffffff};
     for(unsigned n=0;n<sizeof(old)/sizeof(*old);n++) {
         via.curMarker=old[n];writes=reads=0;
@@ -185,16 +202,15 @@ static void marker_destination(void)
         int marker=h6?viaAccelMarkSync_H6(&screen):viaAccelMarkSync_H2(&screen);
         assert((CARD32)marker==want && writes==8 && reads);
         eq(0,h6?0x48:0x2c,0);eq(1,0x04,0x300);
-        eq(2,h6?0x14:0x34,(h6?want:via.markerOffset)>>3);
+        eq(2,h6?0x14:0x34,via.markerOffset>>3);
         eq(3,h6?0x08:0x38,h6?0:0x80000000u);
         eq(4,h6?0x10:0x0c,0);eq(5,h6?0x0c:0x10,0);
         eq(6,h6?0x58:0x18,want);eq(7,0x00,0xf0002001u);
-        /* Qualify the actual destination, rather than writing markerBuf
-         * from the fixture's clock. H6 addresses curMarker rounded down
-         * to eight bytes, never this BO. This is negative evidence; no
-         * AGP completion or corrected hardware sequence is claimed. */
-        if(h6)assert((trace[2].value<<3)!=via.markerOffset);
-        else assert((trace[2].value<<3)==via.markerOffset);
+        assert(sync_bo.word==want);
+        for(unsigned j=0;j<8;j++) {
+            assert(sync_bo.before[j]==0xa5a5a5a5u);
+            assert(sync_bo.after[j]==0xa5a5a5a5u);
+        }
         assert(!port.fault);
     }
     via.agpDMA=FALSE;writes=0;
@@ -213,6 +229,6 @@ int main(void)
     }
     portable_copy();
     puts("OpenChrome upstream EXA H2/H6 register sequences and portable copy: PASS");
-    puts("OpenChrome original AGP marker stream: H2 targets marker BO; H6 targets rounded marker value across wrap -- H6 AGP qualification REFUSED");
+    puts("OpenChrome H2/H6 emitted marker BLT targets guarded sync BO across counter wrap: PASS (register model, not DRM ring/IRQ evidence)");
     return 0;
 }

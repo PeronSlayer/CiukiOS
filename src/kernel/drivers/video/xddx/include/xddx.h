@@ -214,6 +214,8 @@ struct xddx_hooks {
      * configured mode (xf86DefaultScreenLimits) and the driver aligns
      * displayWidth itself (xddx_virtual_from_mode), false. */
     bool (*virtual_from_mode)(void);
+    /* Whole pinned output probe/validation policy, qualified per port. */
+    bool (*driver_probe_modes)(void);
 };
 /* The running port's hook `member`, or NULL (no server run, no hooks, or
  * the default). */

@@ -591,7 +591,7 @@ FAMILIES = [
             "A 315PRO/650/661/741 (class 0x400) or "
             "330/660/760 (class 0x800) board is needed for the first hardware run."),
     F("display.via.unichrome", "display", "VIA/S3 UniChrome / UniChrome Pro", "unichrome",
-      gpu("partial", "native 2D; OpenChrome 0.6.0 source-boundary lease/mapping rollback, packed ShadowFB and UMS VT plus complete 0.2.903 mono cursor fixtures host-tested, operational DDX ownership pending (docs/design/openchrome-ddx-port.md)",
+      gpu("partial", "native 2D; OpenChrome 0.6.0 complete UMS generations, active CRTC VT, EXA/ARGB cursor, early ScreenInit abort, packed ShadowFB and complete 0.2.903 mono cursor fixtures host-tested; operational DDX ownership pending (docs/design/openchrome-ddx-port.md)",
           "partial", "complete Mesa 7.11.2 unichrome + Linux v6.1.100 VIA DRM module; verifier/PIO, AGP ring, IRQ/vblank and video DMA host-tested (docs/design/via-drm-complete.md)",
           "partial", D3D_SHARED),
       source=T(V + "unichrome/driver.c", "matches"),
@@ -601,8 +601,10 @@ FAMILIES = [
       notes="Host evidence only: actual Mesa ring replay, native WGL fullscreen/window present, "
             "OpenChrome source/EXA/UMA/cursor/overlay fixtures and shared desired-mode/I2C services. "
             "Complete 0.2.903 CLE266/KM400 mono cursor with BO, panel and actual UMS VT retention is host-tested. "
+            "Repeated complete UMS generations, non-DDC output probing, active CRTC VT, early ScreenInit allocation cuts and proven-stop abort are host-tested. "
+            "The H6 marker destination operand is corrected and its emitted BLT is register-model tested. "
             "The operational OpenChrome DDX owner, complete DDX DRI/VT/DOS restoration, "
-            "rotation shadow, H6 AGP marker destination qualification and GPU-hang recovery without a mode change remain open. "
+            "rotation shadow, H6 AGP regulator/IRQ qualification and GPU-hang recovery without a mode change remain open. "
             "No VIA board qualification is claimed."),
     F("display.cirrus.gd54xx", "display", "Cirrus Logic GD5430 / GD5434 / GD5436 / GD5446 / GD5480 (Alpine)", "cirrus",
       gpu("implemented", "whole xf86-video-cirrus 1.5.3 Alpine DDX on shared xddx (docs/design/cirrus-ddx-port.md)",

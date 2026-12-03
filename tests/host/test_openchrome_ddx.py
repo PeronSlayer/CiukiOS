@@ -28,6 +28,19 @@ def run(args, **kwargs):
 
 
 class OpenChromeDdxTests(unittest.TestCase):
+    def test_upstream_output_modes(self):
+        folder = ROOT / 'build/host'
+        folder.mkdir(parents=True, exist_ok=True)
+        shared = RECIPE['XDDX']
+        with tempfile.TemporaryDirectory(prefix='chrome-output-modes-', dir=folder) as tmp:
+            binary = Path(tmp) / 'model'
+            run(['clang', '-std=gnu99', '-O1', '-g', '-ffunction-sections', '-fdata-sections',
+                 '-Wno-everything', '-Werror=implicit-function-declaration', *SANITIZE,
+                 *shared['SERVER_DEFINES'], *shared['server_includes'](False),
+                 ROOT / 'tests/host/xddx_output_modes_test.c', *shared['server_sources'](),
+                 '-Wl,--gc-sections', '-lm', '-o', binary])
+            run([binary], timeout=30)
+
     def test_owner_boundary(self):
         folder = ROOT / 'build/host'
         folder.mkdir(parents=True, exist_ok=True)

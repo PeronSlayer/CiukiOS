@@ -22,9 +22,9 @@ static struct xddx_native_cursor *find_cursor(ScrnInfoPtr scrn)
     while (p && p->scrn != scrn) p = p->next;
     return p;
 }
-static Bool cursor_ready(ScrnInfoPtr scrn, Bool argb)
+static Bool cursor_records(ScrnInfoPtr scrn, Bool argb)
 {
-    if (!xddx_current || xddx_current->fault || !scrn || !scrn->vtSema ||
+    if (!xddx_current || xddx_current->fault || !scrn ||
         !scrn->privates || xf86CrtcConfigPrivateIndex < 0 ||
         xf86CrtcConfigPrivateIndex >= XDDX_SCRN_PRIVATES) return FALSE;
     xf86CrtcConfigPtr cfg = XF86_CRTC_CONFIG_PTR(scrn);
@@ -44,6 +44,8 @@ static Bool cursor_ready(ScrnInfoPtr scrn, Bool argb)
     }
     return TRUE;
 }
+static Bool cursor_ready(ScrnInfoPtr scrn, Bool argb)
+{ return scrn && scrn->vtSema && cursor_records(scrn,argb); }
 static CARD8 *xddx_saved_cursor_mono(ScrnInfoPtr scrn)
 {
     struct xddx_native_cursor *s = find_cursor(scrn);
@@ -253,7 +255,9 @@ Bool xf86_cursors_init(ScreenPtr screen, int width, int height, int flags)
 {
     if (!screen || screen->myNum < 0 || screen->myNum >= MAXSCREENS || (width != 32 && width != 64) || height != width) return FALSE;
     ScrnInfoPtr scrn = xf86Screens[screen->myNum];
-    if (!cursor_ready(scrn, !!(flags & HARDWARE_CURSOR_ARGB)) || find_cursor(scrn)) return FALSE;
+    /* Upstream registers the cursor before EnterVT. Registration validates
+     * records and allocates storage; hardware dispatch still requires VT. */
+    if (!cursor_records(scrn, !!(flags & HARDWARE_CURSOR_ARGB)) || find_cursor(scrn)) return FALSE;
     xf86CrtcConfigPtr cfg = XF86_CRTC_CONFIG_PTR(scrn);
     if (cfg->cursor_info || cfg->cursor_image) return FALSE;
     struct xddx_native_cursor *s = xcalloc(1, sizeof(*s));

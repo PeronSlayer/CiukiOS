@@ -769,3 +769,72 @@ ports. Native VIA DRM/Mesa/WGL and shared xddx regression pass. The report
 records exact sequential commands, sandbox LSan/H1 exclusions, the unchanged
 parallel SiS presenter failure and the outstanding owner/DRI/rotation/H6/
 recovery obligations. The canonical OpenChrome admission guard stays false.
+
+## Round 2 continuation: destination correction and owner lifecycle
+
+The implementer's continuation explicitly requests correction of the reproduced
+H6 destination defect. In the complete generated 0.6.0 H6 function, change
+only DSTBASE_M1's operand to `markerOffset >> 3`. This supersedes the earlier
+keep-unchanged note for that operand; admission stays refused. The pinned H2 marker uses
+the sync BO offset and H6 Copy uses the same eight-byte address encoding.
+The marker counter remains the fixed pattern colour. Both pristine files
+and their release hashes remain intact. This is a local defect correction
+authorized by that request, not a purported upstream fix. Upstream
+[`4e4592d992a38778855f11e0f5f75f8211920873/src/via_exa_h6.c`](https://github.com/X11Libre/xf86-video-openchrome/blob/4e4592d992a38778855f11e0f5f75f8211920873/src/via_exa_h6.c)
+was checked through the GitHub connector and still contains the bad operand.
+The actual emitted stream now executes a modeled one-pixel marker write,
+with independent literal register offsets and guarded storage across counter
+wrap. No register-model clock writes the BO. DRM ring/IRQ evidence remains
+a separate requirement.
+
+The [X.Org DDX lifecycle](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt)
+was checked online; the retained 1.7.7 code controls exact call signatures.
+Owner admission still needs failed ScreenInit rollback and repeated complete
+generations, the actual HAVE_DRI SAREA/lock/ring/offscreen/XvMC transaction,
+upstream rotation scanout and full recovery. Their absence cannot be hidden
+by nominating this source-only boundary or setting a ledger tier to complete.
+
+The checked current H6 file above has SHA-256
+`b501a1b5b6da57e7065f392acabcfc52f3fc26ceefddaa56f89146be8db8f151`
+(raw bytes retrieved with the connector's base64 encoding). It is a research
+candidate, not a runtime import. The local operand correction is explicit
+in the exact-match generator and PATCHES record.
+
+Complete UMS generation evidence exposed three server dependencies that the
+earlier isolated fixtures did not exercise together:
+
+| Source | Complete path / platform adaptation | Evidence |
+| --- | --- | --- |
+| Pinned 1.7.7 `xf86Crtc.c:1382–1752`, `xf86Modes.c:338–450,531–537,601–678`, `parser/Monitor.c:858–870` | Whole output probe, default timing/range policy, sorting, preferred modes, Flags/Size/Clocks/ReducedBlanking validators and configuration-mode construction. Import the whole pristine parser file (SHA-256 `ba4e8a6643fe053d028d557f7dc4194857dfe040d5a039e62038febc7ef2b203`); generate its whole lookup definition. Shared native name comparison, callback/fault/range guards and allocation-failure reporting are the only adaptations. OpenChrome opts in; other qualified ports retain their policy. | Non-DDC analog defaults, filtering, preferred-mode deduplication, reprobe/disconnect, transport faults and all default-mode allocation cuts; actual VIA PreInit now completes with no EDID slave. |
+| Shared framebuffer/EXA services | Validate the actual retained framebuffer mapping before a root pixmap exists. The linear manager checks the bound framebuffer BAR and exact byte extent; EXA checks its actual memoryBase. Keep the existing validated legacy slot supported too. Neither a register window, unrelated BAR, short extent nor ambiguous mapping proves BO backing. | Negative/positive multiple-aperture EXA/linear fixtures; full VIA BO manager/EXA initialization. |
+| Pinned 1.7.7 `xf86Cursors.c:xf86_cursors_init` | Registration precedes EnterVT in the release. Separate shared cursor-record validation from the vtSema requirement for hardware dispatch. No cursor register sequence changes. | Full VIA ScreenInit registers the real ARGB cursor; away-VT cursor dispatch remains refused by existing fixtures. |
+
+The 0.6.0 generated VT body records completion of **all** original firmware
+save callbacks before mode programming. A native failed-start adapter requires
+the existing owner's stop proof, uses that snapshot flag rather than an early
+vtSema assignment, and invokes the complete original VIACloseScreen body.
+Before fbScreenInit there is no lower screen to close; after it, the actual
+chained callback runs. Checked fault/private quarantine still prevents abort
+or resource release. No callback fabricates successful DRM/DRI recovery.
+
+`openchrome_port_test.c` now runs actual Probe/PreInit/ScreenInit on the K8M800
+1106:3108 model, active IGA mode/VT callbacks, EXA Copy/Sync, ARGB registration, LeaveVT/EnterVT and
+CloseScreen for three complete generations. Twelve early ScreenInit
+allocation cuts test stop-refusal retention, proven-stop abort and a new
+successful generation on the same boundary. Mapping and arena allocations
+balance. This is UMS register-model evidence, not kernel nomination, DRI1,
+hardware DMA or physical-board evidence.
+
+Additional upstream history was checked through the connector:
+[`01206115e5689395a8f07cfc92b4c965594776e2`](https://github.com/X11Libre/xf86-video-openchrome/commit/01206115e5689395a8f07cfc92b4c965594776e2)
+removes the legacy rotating ShadowFB module in favour of Shadow/RandR, while
+[`750496298599ea4156e5c64520f35f69244ac260`](https://github.com/X11Libre/xf86-video-openchrome/commit/750496298599ea4156e5c64520f35f69244ac260)
+explicitly calls hardware RandR rotation unimplemented. Neither implements
+the later VIA CRTC BO/scanout hooks. The checked
+[`b46ecae0f365716ad98618effad793b2802d49f1`](https://github.com/X11Libre/xf86-video-openchrome/commit/b46ecae0f365716ad98618effad793b2802d49f1)
+reinitializes 3D after a mode switch, with an explicit idle/lock FIXME;
+it is not complete no-mode-change hung-engine recovery. The retained Linux
+6.1.100 STOP/idle path and the Resource Kit sections cited above supply no
+missing device algorithm. These checked candidates cannot close the open
+rotation/recovery obligations; absence from them is not a claim about all
+possible upstream sources.

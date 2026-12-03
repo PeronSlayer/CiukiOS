@@ -536,6 +536,8 @@ viaExitAccel(ScreenPtr pScreen)'''),
                      ('CARD32 modeMask = (1 << ((1 << tdc->bytesPPShift) << 3)) - 1;',
                       'CARD32 modeMask = (CARD32)((1ULL << ((1u << tdc->bytesPPShift) << 3)) - 1u);')],
     'via_exa_h6.c': [('(0xF0 << 24)', '((CARD32)0xF0 << 24)'),
+                     ('OUT_RING_H1(VIA_REG_DSTBASE_M1, pVia->curMarker >> 3);',
+                      'OUT_RING_H1(VIA_REG_DSTBASE_M1, pVia->markerOffset >> 3);'),
                      ('CARD32 modeMask = (1 << ((1 << tdc->bytesPPShift) << 3)) - 1;',
                       'CARD32 modeMask = (CARD32)((1ULL << ((1u << tdc->bytesPPShift) << 3)) - 1u);')],
     'via_sii164.h': [('const xf86OutputFuncsRec via_sii164_funcs;', 'extern const xf86OutputFuncsRec via_sii164_funcs;')],
@@ -582,7 +584,7 @@ def main():
             text = text.replace(old, new)
         if name == 'via_driver.h':
             text = text.replace('    struct buffer_object *resize_retained_bo;',
-                '    struct via_mono_cursor *native_mono;\n    struct buffer_object *resize_retained_bo;')
+                '    struct via_mono_cursor *native_mono;\n    Bool native_vt_saved;\n    Bool native_aborting;\n    struct buffer_object *resize_retained_bo;')
         if name == 'via_fp.c':
             text += '''
 /* Typed adaptation of the old driver's single panel record. No register
@@ -642,6 +644,8 @@ viaAccelWaitMarker(ScreenPtr pScreen, int marker)
                 body = body.replace(callback, callback + '\n        if (!viaNativeScreenReady(pScrn)) return FALSE;')
             body = body.replace('            viaRestoreVideo(pScrn);',
                 '            viaRestoreVideo(pScrn);\n        if (!viaNativeScreenReady(pScrn)) return FALSE;')
+            body = body.replace('    if (!xf86SetDesiredModes(pScrn))',
+                '    pVia->native_vt_saved = TRUE; /* complete upstream snapshot */\n    if (!xf86SetDesiredModes(pScrn))')
             body = body.replace('        /* Restore video status. */', '''        /* 0.2.903 ordering: cursor before video restore. */
         if (pVia->native_mono) {
             viaMonoCursorRestore(pScrn);
@@ -688,6 +692,7 @@ VIALeaveVT(VT_FUNC_ARGS_DECL)
     if (!via || !viaNativeScreenReady(pScrn)) return;
     VIALeaveVT_core(VT_FUNC_ARGS(0));
     if (xddx_current->fault) via->native_vt_failed = TRUE;
+    else via->native_vt_saved = FALSE;
 }
 ''' + text[end:]
             start = text.index('    if (pVia->drmmode.hwcursor) {', text.index('VIAScreenInit(SCREEN_INIT_ARGS_DECL)\n{'))
@@ -702,6 +707,31 @@ VIALeaveVT(VT_FUNC_ARGS_DECL)
                    "Hardware cursor unavailable; using software cursor.\\n");
     }
 ''' + text[end:]
+            old = '    return (*pScreen->CloseScreen) (CLOSE_SCREEN_ARGS);'
+            assert text.count(old) == 1
+            text = text.replace(old, '''    /* A failed start before fbScreenInit has no lower screen to close. */
+    if (pVia->native_aborting && !pScreen->CloseScreen) return TRUE;
+    return (*pScreen->CloseScreen) (CLOSE_SCREEN_ARGS);''')
+            text += '''
+/* Abort only after the existing owner proves all engines stopped. Keep the
+ * release CloseScreen body, including every resource and checked VT step.
+ * vtSema is not evidence that ScreenInit reached its firmware snapshot. */
+int viaNativeAbortStart(ScrnInfoPtr scrn)
+{
+    VIAPtr via = scrn ? VIAPTR(scrn) : NULL;
+    ScreenPtr screen = scrn ? scrn->pScreen : NULL;
+    if (!via || !screen || !viaNativeScreenReady(scrn) ||
+        !xddx_current->sv->gpu_quiesce ||
+        xddx_current->sv->gpu_quiesce(xddx_current->sv->ctx)) return -16;
+    if (screen->CloseScreen != VIACloseScreen)
+        via->CloseScreen = screen->CloseScreen;
+    scrn->vtSema = via->native_vt_saved;
+    via->native_aborting = TRUE;
+    Bool ok = VIACloseScreen(scrn->scrnIndex, screen);
+    via->native_aborting = FALSE;
+    return ok && !xddx_current->fault ? 0 : -5;
+}
+'''
         if name == 'via_kms.c':
             text += '\n#else /* Native UMS: no DRM modesetting provider. */\nBool KMSCrtcInit(ScrnInfoPtr scrn, drmmode_ptr drmmode)\n{ return FALSE; }\n#endif /* HAVE_DRI */\n'
         if name == 'via_xv.c':

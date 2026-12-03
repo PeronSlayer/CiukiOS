@@ -126,7 +126,8 @@
     "src/mipict.c": "render/mipict.c",
     "src/fbpict.c": "fb/fbpict.c",
     "src/exa_render.c": "exa/exa_render.c",
-    "src/xf86Rotate.c": "hw/xfree86/modes/xf86Rotate.c"
+    "src/xf86Rotate.c": "hw/xfree86/modes/xf86Rotate.c",
+    "src/Monitor.c": "hw/xfree86/parser/Monitor.c"
   },
   "users": [
     "third_party/xf86-video-vesa-2.3.0 (fx-vesaddx)",
@@ -265,19 +266,26 @@
     "src/mipict.c": "ef08f5daacbf5913d46b741d201e84f831e95e4bab892d9f8f8c1feba524284a",
     "src/fbpict.c": "bca14de7f4eb342a50bf6a9b4617876a5db42c18109535c075015dc55caf87a2",
     "src/exa_render.c": "f400d2ae2440ab43de7e9ad0f3d6e88d4c146abe5c83cfa48e84fac05922c3bb",
-    "src/xf86Rotate.c": "5051fa6a165ff82d9b36641124748b5ff8efdad939c0bd7af9ca7245717ea7e2"
+    "src/xf86Rotate.c": "5051fa6a165ff82d9b36641124748b5ff8efdad939c0bd7af9ca7245717ea7e2",
+    "src/Monitor.c": "ba4e8a6643fe053d028d557f7dc4194857dfe040d5a039e62038febc7ef2b203"
   },
   "archive": "xorg-server-1.7.7.tar.bz2",
   "chromeops_native_paths": {
     "source_version": "xorg-server 1.7.7",
     "sources": [
       "hw/xfree86/modes/xf86Crtc.c: xf86PrepareOutputs, xf86PrepareCrtcs, xf86SetDesiredModes",
-      "hw/xfree86/i2c/xf86i2c.c: complete protocol provider"
+      "hw/xfree86/i2c/xf86i2c.c: complete protocol provider",
+      "hw/xfree86/modes/xf86Crtc.c: whole xf86ProbeOutputModes, sorting, preferred-mode and range helpers",
+      "hw/xfree86/modes/xf86Modes.c: whole Flags/Size/Clocks/ReducedBlanking validators and configuration-mode construction",
+      "hw/xfree86/parser/Monitor.c: whole xf86findModes"
     ],
-    "adaptations": "xddx/generate.py C6-C8 (desired-mode restore), I7-I8 (platform fault and delay checks); PATCHES.md",
+    "adaptations": "xddx/generate.py C6-C11 (desired-mode restore and complete output probe), I7-I8 (platform fault and delay checks); PATCHES.md",
     "tests": [
       "tests/host/xddx_desired_modes_test.c",
-      "tests/host/openchrome_i2c_test.c"
+      "tests/host/openchrome_i2c_test.c",
+      "tests/host/xddx_output_modes_test.c",
+      "tests/host/openchrome_port_test.c",
+      "tests/host/xddx_exa_test.c"
     ]
   }
 }
