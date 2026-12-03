@@ -550,9 +550,10 @@ void *pcp_ata_add(unsigned cmd, unsigned ctl, unsigned irq, bool bits8, struct p
 {
     *error = 0;
     if (!cmd || cmd > 0xfff8 || !ctl || ctl > 0xffff || !irq || irq >= 16) { *error = -EINVAL; return 0; }
-    int slot = ata_hotplug_slot();
-    if (slot < 0) { klog("[pccard] ata: no free channel"); *error = -EBUSY; return 0; }
     struct pck_ata *a = kpages_alloc(sizeof(*a));
+    if (!a) { *error = -ENOMEM; return 0; }
+    int slot = ata_hotplug_slot();
+    if (slot < 0) { kpages_free(a, sizeof(*a)); klog("[pccard] ata: no free channel"); *error = -EBUSY; return 0; }
     struct ata_channel *c = ata_hotplug_channel((unsigned)slot);
     if (!a || !c) { if (a) kpages_free(a, sizeof(*a)); *error = -ENOMEM; return 0; }
     memset(a, 0, sizeof(*a));
@@ -603,6 +604,14 @@ void pcp_ata_remove(void *channel, bool surprise)
         if (a->published[u] && s) { (void)storage_remove_removable(s, &a->c->devices[u].block, surprise); a->published[u] = false; }
     ata_hotplug_remove(a->c, surprise);
     if (a->member) pcp_irq_detach(a->irq, a);
+    a->member = false;
+    /* ata_hotplug_remove retains a channel whose request queue did not
+     * drain. Its port_ctx still points at this object (including the
+     * 8-bit data accessors); keep both alive until the next boot. */
+    if (!a->c->hotplug_free) {
+        klog("[pccard] ata%u: busy removal retains platform context", a->c->index);
+        return;
+    }
     kpages_free(a, sizeof(*a));
 }
 int pcp_ata_suspend(void *channel) { return ata_hotplug_suspend(((struct pck_ata *)channel)->c); }

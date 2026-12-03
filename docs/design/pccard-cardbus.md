@@ -349,6 +349,11 @@ v6.12 client drivers, each compiled whole and unchanged:
   behind the unconfigured bridge (BARs inside its windows, the bridge's
   line, the hotplug record, the CiukiOS driver told to stop on Stop and on
   surprise removal).
+  The default is the required i386 runtime gate. `--native-model` is an
+  explicit supplemental execution mode for a sandbox that prohibits i386
+  syscalls; it does not supply target runtime evidence. Sanitizer options
+  come from the caller. `test_kernel_ata.py` also checks the production
+  platform add/remove bodies at the allocation and queue-lifetime boundaries.
 * `tests/host/registry_hotplug_test.c`: the production registry's hot-plug
   inventory (subscribers' order, tombstones, reuse, bus renumbering,
   duplicates, a full inventory).
@@ -480,3 +485,33 @@ added again: "We can't be sure the CardBus card is the same") runs after
 the network layer resumed so the hot-plug events reach it.
 `arch/sleep.c` leaves the card buses to the port. The network layer masks a
 PC Card interface and leaves its resume to the card's own driver.
+
+## 14. Continuation audit
+
+Primary sources checked again against the saved round-2 implementation:
+[Linux v6.12 Card Services](https://raw.githubusercontent.com/torvalds/linux/v6.12/drivers/pcmcia/cs.c),
+[yenta_socket](https://raw.githubusercontent.com/torvalds/linux/v6.12/drivers/pcmcia/yenta_socket.c),
+[CardBus enumeration](https://raw.githubusercontent.com/torvalds/linux/v6.12/drivers/pcmcia/cardbus.c),
+[PCI probing](https://raw.githubusercontent.com/torvalds/linux/v6.12/drivers/pci/probe.c),
+[bridge resource assignment](https://github.com/torvalds/linux/blob/v6.12/drivers/pci/setup-bus.c),
+[PCI removal](https://raw.githubusercontent.com/torvalds/linux/v6.12/drivers/pci/remove.c),
+[PM device ordering](https://raw.githubusercontent.com/torvalds/linux/v6.12/drivers/base/power/main.c),
+[ISA autoprobe](https://raw.githubusercontent.com/torvalds/linux/v6.12/kernel/irq/autoprobe.c),
+and [libata lifetime](https://raw.githubusercontent.com/torvalds/linux/v6.12/drivers/ata/libata-core.c).
+The owner's Resource Kit text (`wrkc24_2.htm`, `wrkc24_4.htm`,
+`wrkc15_7.htm`) confirms automatic driver configuration, the configured-card
+beep, the memory-window setting taking effect after restart, and orderly
+network shutdown on Stop. The existing upstream driver wrappers, PM phase
+order and UI follow these sources; donor bytes remain unchanged.
+
+Two lifetime corrections follow from the audit. Closing a UART whose card
+has already left must free its software queues without accessing its old
+I/O range, which may now belong to another card. An ATA channel whose queue
+cannot drain within the removal deadline retains its platform context with
+its channel slot; the IRQ member is detached, but the context must not be
+freed while a request can still reference it. Allocate that context before
+reserving the slot so allocation failure cannot consume a channel.
+The upstream `pcmcia_dev_resume` returns its client's error to the PM core;
+the native PM adapter must propagate that error to the standby transaction
+as well, while still resuming the other functions. A resume callback failure
+must not be reported as a successful system resume.

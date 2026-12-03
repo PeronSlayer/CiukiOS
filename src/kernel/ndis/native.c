@@ -143,7 +143,9 @@ void ndis_native_pci_hotplug(const struct pci_func *p,bool added)
 {
     if(!p) return;
     if(added) {
-        if(p->class_code==2 && !p->subclass && ndis_installed_schedule) ndis_installed_schedule();
+        /* Network controllers also include wireless/other subclasses;
+         * the installed-package scan decides whether a driver matches. */
+        if(p->class_code==2 && ndis_installed_schedule) ndis_installed_schedule();
         return;
     }
     for(unsigned i=0;i<NDIS_HOST_MAX;i++) {

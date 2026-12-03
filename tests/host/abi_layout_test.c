@@ -8576,7 +8576,7 @@ _Static_assert(__builtin_types_compatible_p(__typeof__(&ciukizip_extract_stream)
                "ZIP streaming extraction signature");
 /* fx-extractprogress adds a function only (the extra-field modification time); no records or constants. */
 _Static_assert(__builtin_types_compatible_p(__typeof__(&ciukizip_entry_mtime),
-               int (*)(ciukizip *, int64_t *, int *)),
+               int (*)(ciukizip *, int64_t *, int *, uint32_t *)),
                "ZIP entry modification time signature");
 _Static_assert(CIUKIZIP_NAME_MAX==1024,"ZIP name bound");
 _Static_assert(CIUKIZIP_OK==0,"ZIP OK");

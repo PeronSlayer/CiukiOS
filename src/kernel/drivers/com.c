@@ -764,19 +764,27 @@ void com_close(unsigned i, uint32_t generation)
     struct com_port *p=&ports[i]; uint32_t f=irq_save();
     if (!p->queues || p->status.generation!=generation) { irq_restore(f); return; }
     mouse_release(p);
-    wr(p,1,0); p->ier=0; wr(p,3,p->lcr&~0x40u); wr(p,4,0);
+    /* A removed PC Card's old ports may already decode another card. */
+    if (!p->removed) { wr(p,1,0); wr(p,3,p->lcr&~0x40u); wr(p,4,0); }
+    p->ier=0;
     uint8_t *queues=p->queues; p->queues=0; p->status.flags&=~CIUKI_COM_OPEN;
     p->closing=true;
     p->status.generation=0; p->status.rx_queued=p->status.tx_queued=0;
     /* FIFO reset discards holding bytes, not the shift register. Wait in
      * thread context for that last character, never with IRQs excluded. */
-    wr(p,3,0x80); wr(p,2,p->fcr|6); wr(p,2,0); wr(p,3,p->lcr&~0x40u);
-    uint8_t lsr=rd(p,5);
-    bool idle=lsr!=0xff && (lsr&0x40);
+    bool idle=p->removed;
+    uint8_t lsr=0;
+    if (!p->removed) {
+        wr(p,3,0x80); wr(p,2,p->fcr|6); wr(p,2,0); wr(p,3,p->lcr&~0x40u);
+        lsr=rd(p,5); idle=lsr!=0xff && (lsr&0x40);
+    }
     irq_restore(f);
     for (unsigned n=0;!idle && n<20 && (f&0x200);n++) {
         p->io.pause(p->io.context);
-        uint32_t saved=irq_save(); lsr=rd(p,5); idle=lsr!=0xff && (lsr&0x40); irq_restore(saved);
+        uint32_t saved=irq_save();
+        if (p->removed) idle=true;
+        else { lsr=rd(p,5); idle=lsr!=0xff && (lsr&0x40); }
+        irq_restore(saved);
     }
     f=irq_save();
     if (!idle) quarantine(p,"Close idle timeout; resources retained.");

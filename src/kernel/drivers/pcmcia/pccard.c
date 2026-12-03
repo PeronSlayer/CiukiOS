@@ -381,7 +381,7 @@ static int suspend_functions(struct pcmcia_socket *s)
     }
     return e;
 }
-static void resume_functions(struct pcmcia_socket *s)
+static int resume_functions(struct pcmcia_socket *s)
 {
     struct pcmcia_device *p;
     mutex_lock(&s->ops_mutex);
@@ -389,10 +389,15 @@ static void resume_functions(struct pcmcia_socket *s)
     unsigned n = 0;
     list_for_each_entry(p, &s->devices_list, socket_device_list) if (n < ARRAY_SIZE(list)) list[n++] = p;
     mutex_unlock(&s->ops_mutex);
+    int first = 0;
     for (unsigned i = 0; i < n; i++) {
         const struct dev_pm_ops *pm = list[i]->dev.bus ? list[i]->dev.bus->pm : 0;
-        if (pm && pm->resume) pm->resume(&list[i]->dev);
+        if (pm && pm->resume) {
+            int e = pm->resume(&list[i]->dev);
+            if (e && !first) first = e;
+        }
     }
+    return first;
 }
 static unsigned socket_list(struct pcmcia_socket **out, unsigned max)
 {
@@ -465,7 +470,8 @@ int pccard_resume_early(void)
     for (unsigned i = 0; i < n; i++) {
         const struct dev_pm_ops *pm = sk[i]->dev.class ? sk[i]->dev.class->pm : 0;
         if (pm && pm->resume) { int e = pm->resume(&sk[i]->dev); if (e && !first) first = e; }
-        resume_functions(sk[i]);
+        int e = resume_functions(sk[i]);
+        if (e && !first) first = e;
     }
     /* then the ATA ports below them, on configured cards */
     if (pcl_ata_resume_all) pcl_ata_resume_all();

@@ -13,6 +13,19 @@ src="$root/src/kernel/drivers/pcmcia"
 python3 -B -c "import runpy,sys; runpy.run_path('$src/build.py')['prepare'](sys.argv[1])" "$out/gen"
 cflags=(-m32 -std=gnu11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
         -Wall -Wextra -Werror -Wno-unused-parameter)
+# Supplemental model execution for sandboxes that block i386 syscalls.
+# The default remains the required i386 gate; this cannot replace it.
+if [[ ${1:-} == --native-model ]]; then
+    out="$root/build/host/pcmcia-native"
+    mkdir -p "$out/obj"
+    python3 -B -c "import runpy,sys; runpy.run_path('$src/build.py')['prepare'](sys.argv[1])" "$out/gen"
+    cflags=("${cflags[@]:1}" -Wno-constant-conversion)
+    # rsrc_nonstatic.c passes ~0UL to the i386 resource_size_t limit;
+    # native long is wider but that conversion still gives the same limit.
+elif [[ $# != 0 ]]; then
+    echo "usage: $0 [--native-model]" >&2
+    exit 2
+fi
 port_includes=(-ffreestanding -fno-builtin -I "$src/compat" -I "$root/third_party/linux-pcmcia-6.12/include"
                -I "$out/gen" -I "$root/src/kernel/include")
 units=(up_cs up_cardbus up_socket_sysfs up_rsrc_nonstatic up_rsrc_mgr up_pcmcia_resource up_cistpl up_ds
@@ -41,10 +54,10 @@ nice -n 19 clang "${cflags[@]}" "${objs[@]}" "${dobjs[@]}" "$out/obj/cis_firmwar
     "$out/obj/drivers_test.o" -o "$out/drivers_test"
 cd "$root"
 status=0
-ASAN_OPTIONS=detect_leaks=0 timeout 300 nice -n 19 "$out/pcmcia_test" >"$out/pcmcia_test.log" 2>&1 || status=$?
+timeout 300 nice -n 19 "$out/pcmcia_test" >"$out/pcmcia_test.log" 2>&1 || status=$?
 tail -c 20000 "$out/pcmcia_test.log"
 [ "$status" = 0 ] || exit "$status"
-ASAN_OPTIONS=detect_leaks=0 timeout 300 nice -n 19 "$out/drivers_test" >"$out/drivers_test.log" 2>&1 || status=$?
+timeout 300 nice -n 19 "$out/drivers_test" >"$out/drivers_test.log" 2>&1 || status=$?
 tail -c 20000 "$out/drivers_test.log"
 [ "$status" = 0 ] || exit "$status"
 # round 2: call 107's caller rules (kernel_syscall.c) on the production
@@ -55,4 +68,6 @@ nice -n 19 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefi
     "$root/tests/host/security/subject_fixture.c" -o "$out/syscall_test"
 timeout 300 nice -n 19 "$out/syscall_test" >"$out/syscall_test.log" 2>&1 || status=$?
 tail -c 2000 "$out/syscall_test.log"
+[ "$status" = 0 ] || exit "$status"
+nice -n 19 python3 -B "$root/tests/host/pcmcia/test_kernel_ata.py"
 exit "$status"

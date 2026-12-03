@@ -1205,7 +1205,8 @@ static void pccard_uart(void)
     assert(ports[0].present && ports[0].removed && !(ports[0].status.flags&CIUKI_COM_READY) && !handlers[5] && pic_masks==masks+1);
     assert(com_transfer(0,g,&byte,1,false)==-ENODEV && claims[l0].state==RS_ACTIVE);
     for (unsigned i=0;i<claim_count;i++) if (claims[i].type==RES_IRQ && claims[i].start==5) assert(claims[i].state==RS_RELEASED);
-    com_close(0,g); assert(!ports[0].present);
+    unsigned gone_io=reads+writes;
+    com_close(0,g); assert(!ports[0].present && reads+writes==gone_io);
     /* the socket's PCI line: a shared claim and a chain member */
     make_model(0,0x2e8,CIUKI_COM_16550A);
     a=com_pccard_add(0x2e8,11,true,1843200,l0,g0);

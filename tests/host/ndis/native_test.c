@@ -149,9 +149,11 @@ int main(void)
     assert(task2.state==T_ZOMBIE && !task2.ndis_user_host && adapters[1]==&n2);
     /* fx-cardbus round 2: a hot-inserted network function schedules the
      * installed-package scan; another class does not; a removal retires it */
-    struct pci_func nic={.bus=1,.dev=0,.fn=0,.class_code=2,.subclass=0},modem={.bus=1,.class_code=7,.subclass=3};
-    ndis_native_pci_hotplug(&nic,true);ndis_native_pci_hotplug(&modem,true);ndis_native_pci_hotplug(NULL,true);
-    assert(schedules==1 && !retired);
-    ndis_native_pci_hotplug(&nic,false);assert(retired==1 && schedules==1);
+    struct pci_func nic={.bus=1,.dev=0,.fn=0,.class_code=2,.subclass=0},
+        wireless={.bus=1,.class_code=2,.subclass=0x80},modem={.bus=1,.class_code=7,.subclass=3};
+    ndis_native_pci_hotplug(&nic,true);ndis_native_pci_hotplug(&wireless,true);
+    ndis_native_pci_hotplug(&modem,true);ndis_native_pci_hotplug(NULL,true);
+    assert(schedules==2 && !retired);
+    ndis_native_pci_hotplug(&nic,false);assert(retired==1 && schedules==2);
     puts("PASS native admission gate, registry IRQ->ISR->DPC->rearm, fence, TX cancellation and quarantine; hot-insert schedules the package scan, removal retires");fflush(stdout);return 0;
 }

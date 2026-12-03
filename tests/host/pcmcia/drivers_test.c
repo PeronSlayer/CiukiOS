@@ -181,7 +181,7 @@ static struct {
     struct pcc_state probe, state;
     unsigned probes, removes, suspends, resumes, checks, irq_hits;
     bool present_at_remove, detect_at_remove, configured;
-    int irq_result, window_result;
+    int irq_result, window_result, suspend_error, resume_error;
     uint32_t cis0, attr_phys;
     uint8_t manfid[8];
     size_t manfid_len;
@@ -239,8 +239,8 @@ static void client_remove(struct pcc_dev *d)
     pcc_disable_device(d, &cl.state);
     cl.dev = 0;
 }
-static int client_suspend(struct pcc_dev *d) { (void)d; cl.suspends++; return 0; }
-static int client_resume(struct pcc_dev *d) { (void)d; cl.resumes++; return 0; }
+static int client_suspend(struct pcc_dev *d) { (void)d; cl.suspends++; return cl.suspend_error; }
+static int client_resume(struct pcc_dev *d) { (void)d; cl.resumes++; return cl.resume_error; }
 static struct pcc_driver client_driver = { .name = "test_cs", .id_table = client_ids, .probe = client_probe,
     .remove = client_remove, .suspend = client_suspend, .resume = client_resume };
 static void client_card(struct mbridge *b, unsigned sock, unsigned irq)
@@ -279,13 +279,23 @@ static void test_client_bridge(void)
     CHECK(pcc_driver_register(&client_driver) == 0 && client_driver.port);
     /* the Ricoh: an ISA line from the autoprobe; surprise removal */
     client_card(ricoh, ricoh_sock, 5);
+    cl.suspend_error = -EBUSY;
+    CHECK(pccard_suspend() == -EBUSY && !pccard_suspended() && card16.vcc == 50 && !cl.resumes);
+    cl.suspend_error = 0;
     CHECK(pccard_suspend() == 0);
-    CHECK(cl.suspends == 1 && card16.vcc == 0);
+    CHECK(cl.suspends == 2 && card16.vcc == 0);
     sim_power_cycle();
     CHECK(pccard_resume_early() == 0);
     pccard_resume_complete();
     CHECKF(cl.resumes == 1 && card16.vcc == 50 && (card16.cor[0] & 0x3f) == 1 && cl.removes == 0,
            "resume %u vcc %u cor %x removes %u", cl.resumes, card16.vcc, card16.cor[0], cl.removes);
+    /* A client resume refusal reaches the system's standby result. */
+    CHECK(pccard_suspend() == 0);
+    sim_power_cycle();
+    cl.resume_error = -EIO;
+    CHECK(pccard_resume_early() == -EIO && !pccard_suspended() && cl.resumes == 2);
+    pccard_resume_complete();
+    cl.resume_error = 0;
     sim_remove(ricoh);
     CHECK(wait_state(ricoh_sock, T_SOCKET_PRESENT | T_SOCKET_INUSE, 0, 4000));
     CHECKF(cl.removes == 1 && !cl.detect_at_remove, "surprise removal: removes %u detect %d", cl.removes, cl.detect_at_remove);

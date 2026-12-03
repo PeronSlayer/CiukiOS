@@ -1666,6 +1666,18 @@ static void test_pccard_hotplug(void)
     commands = f.commands;
     ata_hotplug_remove(&f.channel, true);
     CHECK(f.commands == commands && f.channel.hotplug_free);
+    /* A caller still holds a completed request. Removal retains the
+     * channel (and hence its platform context) until that reference ends. */
+    fresh(&f, false);
+    CHECK(ata_hotplug_init(&f.channel, 0, &fake_ops, &f, 0x300, 0x30e, 11) == 0);
+    CHECK(ata_hotplug_discover(&f.channel) == 1 && ata_hotplug_start(&f.channel, keep) == 0);
+    f.channel.requests.requests = 1;
+    commands = f.commands;
+    ata_hotplug_remove(&f.channel, true);
+    CHECK(f.commands == commands && f.channel.stopped && !f.channel.hotplug_free && f.channel.port_ctx == &f);
+    f.channel.requests.requests = 0;
+    ata_hotplug_remove(&f.channel, true);
+    CHECK(f.channel.hotplug_free && f.commands == commands);
     /* a CompactFlash adapter without slave decode: the same card answers as
      * master and slave; pata_pcmcia's set_mode drops the slave */
     fresh(&f, false);
