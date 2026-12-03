@@ -924,6 +924,15 @@ static void gdi_compose(RECT area, BOOL black) {
     if (!IntersectRect(&cut, &r, &area))
       continue;
     LONG count = cut.right - cut.left;
+    if (w->pixel_format) {
+      /* Its ICD owns the pixels, not the GDI allocation. Before the first
+       * renderer frame it occludes lower windows with the neutral picture;
+       * higher GDI dialogs still paint normally. Never copy its backing. */
+      if (black)
+        for (LONG y=cut.top;y<cut.bottom;y++)
+          __builtin_memset(gdi.pixels+y*gdi.pitch+cut.left*bytes,0,(size_t)count*bytes);
+      continue;
+    }
     for (LONG y = cut.top; y < cut.bottom; y++) {
       const uint8_t *src = (const uint8_t *)w->surface.pixels + (y - o.y) * w->surface.pitch + (cut.left - o.x) * 4;
       uint8_t *dst = gdi.pixels + y * gdi.pitch + cut.left * bytes;

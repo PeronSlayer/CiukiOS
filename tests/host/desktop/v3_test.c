@@ -5854,6 +5854,12 @@ int main(int argc,char **argv)
     gaps_access();
     t23logs_access_listeners();
     setvbuf(stdout,NULL,_IONBF,0);
+    if(argc==2 && !strcmp(argv[1],"--fslife-only")) {
+        input_and_lease(); hl_application_lease(); q3tab_hidden_console();
+        glerror_hidden_and_replaced(); alt_tab_leaves_lease_holder(); alttab_minimises_full_screen();
+        puts("PASS fx-fslife desktop: exclusive redraw suppression, retained application dialogs, hidden console, Alt-Tab/regrant and quit");
+        return 0;
+    }
     if(argc==2 && !strcmp(argv[1],"--stfiles-only")){stfiles_first_paints();return 0;}
     lease_event_native8();
     if(argc==2 && !strcmp(argv[1],"--hlmode-only")){input_and_lease();return 0;}

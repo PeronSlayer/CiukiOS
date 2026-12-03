@@ -33,6 +33,7 @@ struct w32_file_totals {
     uint64_t bytes, requested, seek_bytes, wall_us, kernel_ms, blocked_ms;
     uint64_t hits, chain_steps, fat_reads, lookups, barriers, wait_us;
     uint64_t reported_calls;
+    uint64_t idle_reported_calls;
     uint32_t first_ms, last_ms, report_ms, sequence, in_flight;
 };
 struct w32_account {

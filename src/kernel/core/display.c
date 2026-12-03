@@ -835,6 +835,11 @@ static int display_set_impl(struct process *p, uint16_t id, bool delegated)
                 .mode_id=fbdev_get()->mode_id};
             if (!display_refresh_query(&rate)) current_refresh=rate.current_millihz;
             changed();
+            /* KMS may keep the existing framebuffer and generation. Mode
+             * success alone is not a neutral handoff to the next owner. */
+            e=fbdev_present_black();
+            klog("[display] transition mode=%u path=kms neutral=black result=%d ms=%llu",
+                 id,e,(unsigned long long)g_ticks);
         }
         switching=false;
         return refuse(id,e);
@@ -860,7 +865,8 @@ static int display_set_impl(struct process *p, uint16_t id, bool delegated)
     if (returning && id!=present_previous.mode_id) return refuse(id,-EBUSY);
     if (!returning && delegated && !requested_refresh) {
         int binding=display_driver_mode_bind(f,&provider);
-        if (binding) return refuse(id,same_layout ? 0 : binding);
+        if (binding && !same_layout) return refuse(id,binding);
+        if (binding) provider=0; /* reuse software scanout, through the clear below */
         /* fx-ddraw8b: an 8-bpp lease goes to a provider only through its own
          * lease_prepare (separately qualified, DAC loads during the lease);
          * every other provider leaves it to the video BIOS (fx-ddraw8). */

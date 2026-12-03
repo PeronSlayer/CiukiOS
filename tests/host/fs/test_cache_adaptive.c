@@ -445,15 +445,47 @@ static void vfs_eof(const char *path) {
     vfs_lock(&v,1u<<2); CHECK(!VFS_IO(&v,fat_enable_write(&vol))); vfs_unlock(&v);
     h=vfs_open(&table,"C:/SHORT.BIN",VFS_READ,VFS_DENY_NONE,0); CHECK(h>=0);
     int writer=vfs_open(&table,"C:/SHORT.BIN",VFS_WRITE,VFS_DENY_NONE,0); CHECK(writer>=0);
+    uint8_t expected[12345],actual[12345],replacement[512];
+    CHECK(!vfs_read(&table,h,expected,sizeof(expected),&done) && done==sizeof(expected));
+    uint64_t position2;
+    /* Warm every sector, then build planning advice without speculative
+     * tags. Each mutation starts with an active warm plan. */
+    /* Open-file rename uses the native/Win32 contract, tested by q3io. */
+    for (unsigned mutation=0;mutation<2;mutation++) {
+        CHECK(!vfs_seek(&table,h,0,VFS_SEEK_SET,&position2));
+        CHECK(!vfs_read(&table,h,buf,512,&done) && done==512);
+        CHECK(!vfs_read(&table,h,buf,512,&done) && done==512);
+        s=&table.handles[h]->stream;
+        CHECK(s->planned_end>1024 && !s->pending);
+        if (!mutation) {
+            memset(replacement,0xa6,sizeof(replacement)); memcpy(expected+1024,replacement,512);
+            CHECK(!vfs_seek(&table,writer,1024,VFS_SEEK_SET,&position2));
+            CHECK(!vfs_write(&table,writer,replacement,512,&done) && done==512);
+        } else {
+            CHECK(!vfs_truncate(&table,writer,1537));
+        }
+        size_t remain=mutation ? 513 : sizeof(actual)-1024;
+        memset(actual,0xcc,sizeof(actual));
+        CHECK(!vfs_read(&table,h,actual,sizeof(actual),&done) && done==remain);
+        CHECK(!memcmp(actual,expected+1024,done) && actual[done]==0xcc);
+        CHECK(!vfs_read(&table,h,actual,512,&done) && !done);
+    }
+    /* Restore size for the existing cancellation assertion. */
+    CHECK(!vfs_truncate(&table,writer,12345));
+    CHECK(!vfs_seek(&table,h,1537,VFS_SEEK_SET,&position2));
+    CHECK(!vfs_read(&table,h,actual,sizeof(actual),&done) && done==12345-1537);
+    for (size_t i=0;i<done;i++) CHECK(!actual[i]);
+    CHECK(!vfs_seek(&table,h,0,VFS_SEEK_SET,&position2));
     CHECK(!vfs_read(&table,h,buf,512,&done) && !vfs_read(&table,h,buf,512,&done));
-    s=&table.handles[h]->stream; CHECK(s->pending); generation=s->generation;
+    s=&table.handles[h]->stream; CHECK(s->pending || s->planned_end>1024); generation=s->generation;
     CHECK(!vfs_truncate(&table,writer,1024));
-    CHECK(s->generation!=generation && !s->pending && !cache_prefetch_tick(&c));
+    CHECK(s->generation!=generation && !s->pending && !s->planned_end && !cache_prefetch_tick(&c));
     CHECK(!vfs_close(&table,writer) && !vfs_close(&table,h));
     vfs_table_destroy(&table); CHECK(!vfs_detach(&v,2)); vfs_destroy(&v); cache_destroy(&c);
     fake_reset(&disk); fake_close(&disk);
     CHECK(!blk_request_pool_host_cleanup());
     puts("PASS C4 VFS/FAT: dup shares sequential state; EOF excludes partial tail; truncate cancels other opens; final close retires tags");
+    puts("PASS fx-fslife warm-plan coherence: active advice before write/truncate; exact bytes through open handles, partial EOF and zero extension");
 }
 static _Atomic(bool) held_read, held_entered;
 static int (*original_read)(struct blkdev *,uint64_t,uint32_t,void *);

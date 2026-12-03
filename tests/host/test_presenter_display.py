@@ -154,6 +154,88 @@ class PresenterTests(unittest.TestCase):
         result=subprocess.run([program],capture_output=True,text=True,env=env)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         print(result.stdout,end='')
+    def test_fullscreen_lifecycle_families(self):
+        # Execute policy assertions on each registered driver's interface
+        # model, including VESA. Hardware callbacks model native, firmware
+        # and persistent KMS scanout; family register/DRM suites retain their
+        # separate authority. Inventory alone is never lifecycle evidence.
+        import re
+        from tests.host.win32.user32.test_user32 import build_fixture as build_user
+        from tests.host.desktop.test_v3 import build_fixture as build_desktop
+        source=(ROOT/'src/kernel/drivers/video/registry.c').read_text()
+        order=source.split('static const struct',1)[1].split('};',1)[0]
+        families=re.findall(r'\{"([a-z0-9]+)"\}',order)
+        self.assertIn('intel2d',families)
+        self.assertIn('s3savage',families)
+        # Existing production driver models, not copied capability constants.
+        # A shared model (SiS 300/315, legacy S3, Intel legacy) runs once;
+        # the policy assertions below still run separately for each provider.
+        models={
+            'mach64':'mach64_ddx.Mach64Ddx.test_model_and_digests',
+            'rage128':'r128_ddx.R128Ddx.test_model',
+            'radeon2d':'radeon_ddx.RadeonDdxTests.test_native_source_model',
+            'cirrus':'cirrus_ddx.CirrusDdx.test_model',
+            'trident':'trident_ddx.TridentDdx.test_model',
+            'matrox':'mga_ddx.MgaDdx.test_model',
+            'chipshiqv':'chipshiqv.HiQVTests.test_registers_pixels_and_lifecycle',
+            'sis300':'sis_ddx.SisDdx.test_model','sis315':'sis_ddx.SisDdx.test_model',
+            'neomagic':'neomagic.NeoMagicTests.test_registers_pixels_and_lifecycle',
+            'nv2d':'nouveau_ddx.NouveauDdxTests.test_ddx_engine_effects',
+            'unichrome':'unichrome.UniChromeTests.test_registers_and_lifecycle',
+            'tdfx':'tdfx_ddx.TdfxDdx.test_model_and_digests',
+            'riva128':'riva128.Riva128.test_adapter',
+            'vmwaresvga':'vmwaresvga.SvgaTests.test_registry_lifecycle',
+            's3savage':None,
+            's3trio64':'s3legacy.S3Tests.test_registers_and_goldens',
+            's3virge':'s3legacy.S3Tests.test_registers_and_goldens',
+            'i740':'intel_legacy_video.IntelLegacyTests.test_registers_pixels_and_lifecycle',
+            'i810':'intel_legacy_video.IntelLegacyTests.test_registers_pixels_and_lifecycle',
+            'intel2d':'intel_ddx.IntelDdx.test_model',
+        }
+        self.assertEqual(set(families),set(models))
+        program,env=self.build('tests/host/fullscreen_lifecycle_test.c',[
+            '-fsanitize=address,undefined',str(ROOT/'src/kernel/core/display_present.c')])
+        env['ASAN_OPTIONS']=os.environ.get('ASAN_OPTIONS',env['ASAN_OPTIONS'])
+        env['PYTHONPATH']=str(ROOT/'tests/host')+os.pathsep+os.environ.get('PYTHONPATH','')
+        out=ROOT/'build/host/presenter/fslife';out.mkdir(parents=True,exist_ok=True)
+        user=build_user(out/'user',gl=True)
+        desktop=build_desktop(out/'desktop',env)
+        import sys
+        checked=set()
+        for family in [*families,'vesa']:
+            with self.subTest(family=family):
+                if family!='vesa' and models[family] not in checked:
+                    case=models[family]
+                    command=([sys.executable,'-B','tests/host/test_savage_ddx.py'] if case is None else
+                             [sys.executable,'-B','-m','unittest','tests.host.test_'+case])
+                    result=subprocess.run(command,cwd=ROOT,capture_output=True,text=True,env=env)
+                    (out/(family+'-driver.log')).write_text(result.stdout+result.stderr)
+                    self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+                    checked.add(case)
+                path='kms' if family=='intel2d' else 'firmware' if family=='vesa' else 'native'
+                result=subprocess.run([program,family,path],capture_output=True,text=True,env=env,timeout=60)
+                self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+                self.assertIn('PASS fx-fslife reused handoffs:',result.stdout)
+                self.assertIn('32 retained frames, stale-token refusal',result.stdout)
+                # The same USER/DD/WGL and desktop stimuli execute for every
+                # family model: dialogs over unrendered GL, Worms, installer
+                # pages, activation loss/restore, no exclusive desktop frames.
+                for binary,args,markers in (
+                    (user,[],('PASS fx-fslife GL dialog:', 'PASS fx-fslife DirectDraw installer model:',
+                              'PASS fx-alttab DirectDraw (StarCraft, Worms):', 'PASS fx-alttab GL (Quake III)')),
+                    (desktop,['--fslife-only'],('PASS fx-fslife desktop:',)),
+                ):
+                    # USER's repository runner uses a low 32-bit ucontext
+                    # stack. Its ASan fake-stack setting is required here
+                    # too; preserve the caller's leak-detection selection.
+                    run_env=dict(env)
+                    if binary==user:
+                        run_env['ASAN_OPTIONS']=os.environ.get('ASAN_OPTIONS','')+':detect_stack_use_after_return=0'
+                    result=subprocess.run([str(binary),*args],capture_output=True,text=True,env=run_env,timeout=60)
+                    (out/'last-run.log').write_text(result.stdout+result.stderr)
+                    self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+                    for marker in markers: self.assertIn(marker,result.stdout)
+                print(f'PASS fx-fslife family={family}: kernel/{path}+fallback, USER/DD/WGL/dialogs, desktop/Alt-Tab/quit',flush=True)
     def test_copy_frames(self):
         # fx-swpresent: production frame() through production fbdev/swdib;
         # pixels against cvp_surface_blit, damage, per-frame lock/read bounds.

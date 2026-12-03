@@ -93,3 +93,26 @@ under interrupt exclusion, then format/log with interrupts restored and no VFS
 lock. Difference consecutive snapshots to measure a phase; an idle snapshot is
 an I/O boundary, not a game-engine map-ready or first-play marker. Correlate with
 engine output, loader records, activity CPU/waits and actual presentation.
+
+## Round 3: every successful handoff and idle boundary
+
+[Linux 6.1 i915 fbdev](https://raw.githubusercontent.com/torvalds/linux/v6.1/drivers/gpu/drm/i915/display/intel_fbdev.c)
+can keep its existing framebuffer; CiukiOS's `ciuki_i915_fbdev.inc` and
+`fbdev_kms_publish` similarly preserve a reused mapping. The common display
+service must neutralize a successful KMS handoff too, including a reused
+generation. A failed provider bind on an unchanged firmware layout is a
+usable software handoff only after the same synchronous black clear. A clear
+failure is a refused grant, never success with stale contents.
+
+Startup dialogs may be composed above a GL target. The compositor must omit
+pixel-format window backing stores even when another top-level window overlaps
+them; untouched screen pixels remain black until a renderer frame. Keep the
+existing no-popup wait and retry rules, with no change to the exclusive VRAM
+primary implementation owned by fx-hlaccel.
+
+Busy-window and idle publications track completion independently. An idle
+boundary after the final busy snapshot still publishes once and drains open
+archives even if no subsequent file call completes. Repeated idle polls do
+not publish again. Warm read-ahead advice is tested against exact returned
+bytes after write, rename, truncate and zero extension through production VFS,
+FAT and demand cache; advice never substitutes for those authoritative reads.

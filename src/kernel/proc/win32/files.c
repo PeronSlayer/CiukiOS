@@ -1896,8 +1896,13 @@ static void process_load_publish(uint32_t pid, const struct w32_file_totals *v, 
 }
 /* Caller holds IRQ exclusion and copies the record before logging. */
 static bool process_load_take(struct w32_file_totals *v, struct w32_file_totals *out, uint32_t now, bool final) {
-  if (!v->calls || (!final && v->reported_calls==v->calls)) return false;
-  if (!final && (v->in_flight || now-v->last_ms<1000) && now-v->report_ms<4000) return false;
+  bool idle=!v->in_flight && now-v->last_ms>=1000;
+  if (!v->calls) return false;
+  if (!final) {
+    if (idle ? v->idle_reported_calls==v->calls : v->reported_calls==v->calls) return false;
+    if (!idle && now-v->report_ms<4000) return false;
+  }
+  if (idle) v->idle_reported_calls=v->calls;
   v->sequence++; v->report_ms=now; v->reported_calls=v->calls; *out=*v;
   return true;
 }

@@ -4708,6 +4708,27 @@ static void test_demoshield_screen_dc(void) {
   u32_set_gdi(&test_gdi);
   puts("PASS fx-u13demoshield USER GetDC(NULL): device type, logical bounds, bitmap rejection, RGB555/RGB565 format");
 }
+static void test_startup_console_cost(void) {
+  struct timespec begin,end;
+  timespec_get(&begin,TIME_UTC);
+  UINT before=outgoing_count,leases=sent_count(DESK_V3_LEASE),updates=sent_count(DESK_DAMAGE);
+  HWND console=CreateWindowExA(0,"USER fixture","startup console model",WS_CAPTION,
+                                 0,0,320,200,0,0,0,0);
+  CHECK(console && !IsWindowVisible(console));
+  HWND output=CreateWindowExA(0,"Static","",WS_CHILD|WS_VISIBLE,4,4,300,160,console,0,0,0);
+  CHECK(output);
+  for (unsigned i=0;i<64;i++) CHECK(SetWindowTextA(output,"Loading archive / binding module"));
+  u32_flush_now();
+  CHECK(!IsWindowVisible(console) && sent_count(DESK_DAMAGE)==updates);
+  ShowWindow(console,5); CHECK(IsWindowVisible(console));
+  CHECK(UpdateWindow(console));
+  ShowWindow(console,0); CHECK(!IsWindowVisible(console));
+  CHECK(DestroyWindow(console) && sent_count(DESK_V3_LEASE)==leases);
+  timespec_get(&end,TIME_UTC);
+  uint64_t ns=(uint64_t)(end.tv_sec-begin.tv_sec)*1000000000u+end.tv_nsec-begin.tv_nsec;
+  printf("PASS fx-fslife console startup model: 64 hidden text updates, hidden_frames=0 mode_requests=0 packets=%u host_us=%llu explicit_show_hide=1\n",
+         outgoing_count-before,(unsigned long long)(ns/1000));
+}
 static void test_quake3(void) {
   BOOL saved = host_modules;
   host_modules = 1;
@@ -5327,6 +5348,24 @@ static void test_gdi_lease_presenter(void) {
   u32_flush_now(); ui_kernel_pause(600); u32_flush_now();
   CHECK(frames_seen==startup_frames && !u32_display_primary(w));
   CHECK(u32_display_gdi_due()==UINT32_MAX);
+  /* A real popup must not expose the GL window's patterned, unrendered
+   * backing allocation. Check every screen pixel, including outside damage. */
+  memset(w->surface.pixels,0x5a,w->surface.pitch*w->surface.height);
+  HWND warning=CreateWindowExA(0,"USER fixture","GL warning",WS_VISIBLE|WS_POPUP,
+                                80,70,60,40,g,0,0,0);
+  CHECK(warning);
+  struct u32_window *popup=u32_window(warning);
+  lease_fill(popup,(RECT){0,0,60,40},0xff0000);
+  u32_flush_now(); ui_kernel_pause(600); u32_flush_now();
+  CHECK(frames_seen>startup_frames && !u32_display_primary(w));
+  const uint8_t *startup=(const uint8_t *)(uintptr_t)frame_address;
+  for (unsigned y=0;y<480;y++) for (unsigned x=0;x<640;x++)
+    CHECK(w32_u16(startup+y*l.pitch+x*2)==(x>=80 && x<140 && y>=70 && y<110 ? 0xf800 : 0));
+  CHECK(DestroyWindow(warning)); u32_flush_now();
+  startup=(const uint8_t *)(uintptr_t)frame_address;
+  for (unsigned y=0;y<480;y++) for (unsigned x=0;x<640;x++) CHECK(!w32_u16(startup+y*l.pitch+x*2));
+  puts("PASS fx-fslife GL dialog: patterned GL backing excluded, painted popup over black, black after dismiss");
+  memset(w->surface.pixels,0,w->surface.pitch*w->surface.height);
   w->pixel_format=0;
   w32_user_display_release((uintptr_t)g); u32_flush_now();
   CHECK(w32_user_display_lease((uintptr_t)g,640,480,16,&l)==0 && l.active);
@@ -6836,6 +6875,7 @@ HOST_WEAK void host_ddraw_native555(uintptr_t, const struct seam_hooks *, DWORD 
 HOST_WEAK void *host_ddraw_keep_exclusive(uintptr_t);
 HOST_WEAK void host_ddraw_replace_destroyed(void *,uintptr_t);
 HOST_WEAK void host_ddraw_alttab(uintptr_t, const struct seam_hooks *, int);
+HOST_WEAK void host_ddraw_installer(uintptr_t,const struct seam_hooks *,DWORD (*)(void));
 HOST_WEAK void host_ddraw_alttab_worms(uintptr_t, const struct seam_hooks *, RECT[3]);
 #include "wormsplay_test.inc" /* fx-wormsplay */
 #include "wormsmatch_test.inc" /* fx-wormsmatch */
@@ -7428,6 +7468,18 @@ static void test_production_gdi(void) {
                                    seam_alttab_leave, seam_alttab_back};
   host_ddraw_seam((uintptr_t)dd_window, &hooks);
   CHECK(!lease_retry_count && !lease_hold_ms);
+  alttab_dd=CreateWindowExA(0,"USER fixture","DirectDraw installer model",WS_POPUP|WS_VISIBLE,0,0,640,480,0,0,0,0);
+  CHECK(alttab_dd && host_ddraw_installer);
+  ValidateRect(alttab_dd,0);
+  alttab_client=(RECT){0,0,640,480};
+  alttab_mode[0]=640; alttab_mode[1]=480; alttab_mode[2]=16;
+  alttab_active(alttab_dd); /* the fixture desktop's activation notification */
+  host_ddraw_installer((uintptr_t)alttab_dd,&hooks,seam_frame_address);
+  CHECK(DestroyWindow(alttab_dd)); discard();
+  alttab_active(dd_window);
+  CHECK(ClipCursor(0));
+  alttab_client=(RECT){0,0,320,200};
+  alttab_mode[0]=320; alttab_mode[1]=200; alttab_mode[2]=8;
   {
     static const DWORD hl_modes[3][3] = {{640, 480, 16}, {800, 600, 16}, {800, 600, 32}};
     for (UINT i = 0; i < 3; i++) {
@@ -9002,6 +9054,7 @@ static void run(void) {
   test_hl_presenter(800, 600, 32);
   test_hl_primary_surface();
   test_glerror();
+  test_startup_console_cost();
   test_quake3();
   test_demoshield_screen_dc();
   test_production_gdi();

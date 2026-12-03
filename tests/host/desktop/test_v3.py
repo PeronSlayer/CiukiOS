@@ -9,6 +9,21 @@ from .test_desktop import ROOT, SHELL_SOURCES, load, CONTROL_INCLUDES
 from .frame_review import capture
 
 
+def build_fixture(work, env):
+    work.mkdir(parents=True, exist_ok=True)
+    binary = work / 'v3-test'
+    sources = [ROOT / 'apps/desktop' / n for n in ('protocol.c', 'client.c', 'input.c', 'compositor.c', 'theme.c')]
+    sources += SHELL_SOURCES
+    sources += [ROOT / 'apps/libdeskui' / n for n in ('icons.c', 'icon_map.c', 'iconx.c', 'fileicon.c', 'v3.c')]
+    sources += [ROOT / 'tests/host/desktop' / n for n in ('fake.c', 'v3_test.c')]
+    subprocess.run(['cc', '-std=c17', '-D_POSIX_C_SOURCE=200809L', '-include',
+                    str(ROOT / 'tests/host/desktop/replay_base.h'), '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                    '-fsanitize=address,undefined', '-fno-omit-frame-pointer',
+                    '-I', str(ROOT / 'apps/desktop'), '-I', str(ROOT / 'src/kernel/include'),
+                    *(str(s) for s in sources), '-o', str(binary)], check=True, env=env)
+    return binary
+
+
 class DesktopV3Tests(unittest.TestCase):
     def test_protocol_lifecycle_input_shell_and_frames(self):
         out = ROOT / 'build/codex/f5-09-frames'
@@ -19,16 +34,7 @@ class DesktopV3Tests(unittest.TestCase):
         converter = load('v3_portrait', ROOT / 'apps/desktop/convert_portrait.py')
         portrait.write_bytes(converter.convert(ROOT / 'assets/brand/ciuki-logo.png'))
         env = dict(os.environ, ASAN_OPTIONS='detect_leaks=0')
-        binary = work / 'v3-test'
-        sources = [ROOT / 'apps/desktop' / n for n in ('protocol.c', 'client.c', 'input.c', 'compositor.c', 'theme.c')]
-        sources += SHELL_SOURCES
-        sources += [ROOT / 'apps/libdeskui' / n for n in ('icons.c', 'icon_map.c', 'iconx.c', 'fileicon.c', 'v3.c')]
-        sources += [ROOT / 'tests/host/desktop' / n for n in ('fake.c', 'v3_test.c')]
-        subprocess.run(['cc', '-std=c17', '-D_POSIX_C_SOURCE=200809L', '-include',
-                        str(ROOT / 'tests/host/desktop/replay_base.h'), '-O1', '-g', '-Wall', '-Wextra', '-Werror',
-                        '-fsanitize=address,undefined', '-fno-omit-frame-pointer',
-                        '-I', str(ROOT / 'apps/desktop'), '-I', str(ROOT / 'src/kernel/include'),
-                        *(str(s) for s in sources), '-o', str(binary)], check=True, env=env)
+        binary = build_fixture(work, env)
         result = subprocess.run([str(binary), str(portrait), str(out)], env=env, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('PASS fx-ddraw8 LEASE_EVENT', result.stdout)
