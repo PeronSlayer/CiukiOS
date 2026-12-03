@@ -43,6 +43,8 @@ static uint8_t ram[8u*1024u*1024u] __attribute__((aligned(4096)));
 #define P2V(p) ((void *)(ram+(p)))
 #define V2P(p) ((uint32_t)((uint8_t *)(p)-ram))
 static uint32_t tables_next,frame_next,frames_live,claims;
+void ledger_snapshot(struct mm_ledger *out)
+{ memset(out,0,sizeof(*out));out->zone[1].resident[MM_NET]=frames_live; }
 static uint32_t kpd[1024],kpd_phys;
 uint32_t g_user_mappings;
 static uint32_t read_cr3(void) { return 0; }
@@ -138,6 +140,24 @@ int irq_chain_remove(unsigned i,irq_chain_handler_t fn,const char *o) { (void)i;
 __asm__(".section .rodata.ndis_dispatch,\"a\"\n.globl ndis_dispatch_start\nndis_dispatch_start: .fill 64,1,0xcc\n"
         ".globl ndis_dispatch_return\nndis_dispatch_return:\n.globl ndis_dispatch_end\nndis_dispatch_end:\n.previous");
 #include "src/kernel/ndis/native.c"
+#ifdef CIUKI_NDIS_PREPARE_SYSTEM_VM
+static void sti(void) { }
+static void cli(void) { }
+static void *vm_record_alloc(size_t bytes,enum mm_owner owner)
+{
+    uint32_t pages=PAGE_ALIGN_UP(bytes)/4096u,physical=pmm_alloc_contig(pages);
+    mm_claim(physical,pages,owner);memset(P2V(physical),0,pages*4096u);return P2V(physical);
+}
+static void vm_record_free(void *record,size_t bytes,enum mm_owner owner)
+{ uint32_t physical=V2P(record);for(uint32_t at=0;at<PAGE_ALIGN_UP(bytes);at+=4096) mm_free(physical+at,owner); }
+#undef kpages_alloc_owner
+#undef kpages_free_owner
+#define kpages_alloc_owner vm_record_alloc
+#define kpages_free_owner vm_record_free
+#include "src/kernel/ndis/system_vm_native.c"
+#include "src/kernel/ndis/vxd.h"
+#include "vxd_model.h"
+#endif
 
 /* ---- synthetic PE images (loader_test.c's layout) ---- */
 #define O 0x98u
@@ -367,6 +387,20 @@ int main(void)
     /* An image the package does not admit never creates the task. */
     fresh();admitted=false;
     assert(!ndis_native_prepare(&n,&driver,d,FILE_BYTES,"DRIVER.SYS",9,reserved,IMAGE_BASE,RUNTIME_BASE,sources,2) && !tasks_killed && !n.task);
+#ifdef CIUKI_NDIS_PREPARE_SYSTEM_VM
+    fresh();static uint8_t le_file[8192];uint32_t le_bytes=vxd_model_build(le_file,0);
+    assert(ndis_native_prepare(&n,&driver,le_file,le_bytes,"MODEL.VXD",9,reserved,IMAGE_BASE,RUNTIME_BASE,NULL,0));
+    assert(n.system_vm && n.system_vm->lease.pinned && n.memory.vxd_provider && n.memory.vxd_provider->vm_client);
+    assert(ndis_vxd_provider_available(n.memory.vxd_provider,1,0x44));
+    assert(user_word(VM_HANDLE+4)==VM_LOW && user_word(VM_HANDLE+8)==VM_CLIENT);
+    uint32_t entry=0,exit=0;assert(vxd_routines(driver.pe.image,driver.pe.size,&entry,&exit));
+    uint32_t seeded;memcpy(&seeded,driver.pe.image+entry+26,4);assert(seeded==VM_HANDLE);
+    memcpy(&seeded,driver.pe.image+entry+31,4);assert(seeded==VM_CLIENT);
+    assert(n.memory.reserved_bytes==reserved-runtime-metadata-VM_BYTES-PAGE_ALIGN_UP(sizeof(*n.system_vm)));
+    assert(ndis_native_discard(&n) && !n.task && !n.system_vm && !n.memory.vxd_provider && !host_task.as.pages);
+    assert(frames_live==VM_BYTES/4096u && pin_count==1); /* System VM is the permanent boot owner */
+    puts("PASS round 34 native_prepare LE/System VM join: actual AS aliases and owner lease, seeded init/exit, reservation charged, host aliases drained; only boot VM backing retained");
+#endif
     free(a);free(b);free(d);free(bad);
     puts("PASS round 25 ndis_native_prepare in the production address space: two export drivers and the driver at their bases, "
          "imports bound across them, per-image flag tables and lookup, 12 KiB dispatch stacks, the unload graph and DllUnload routines, "

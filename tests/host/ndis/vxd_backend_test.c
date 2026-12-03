@@ -75,6 +75,11 @@ int main(void)
     assert(!ndis_vxd_backend_open(&b,7,&incomplete,NULL) && !vm_refs);
     incomplete=vm;incomplete.drained=NULL;
     assert(!ndis_vxd_backend_open(&b,7,&incomplete,NULL) && !vm_refs);
+    assert(ndis_vxd_backend_open(&b,7,NULL,&card) && card_refs==1 && !vm_refs);
+    assert(ndis_vxd_backend_add_vm(&b,&vm) && card_refs==1 && vm_refs==1);
+    assert(!ndis_vxd_backend_add_vm(&b,&vm) && card_refs==1 && vm_refs==1);
+    assert(ndis_vxd_backend_close(&b) && !card_refs && !vm_refs);
+    assert(revocations==1 && vm_revocations==1);revocations=vm_revocations=0;
     assert(ndis_vxd_backend_open(&b,7,&vm,&card) && vm_refs==1 && card_refs==1);
     assert(ndis_vxd_provider_available(&b.provider,1,3) && !ndis_vxd_provider_available(&b.provider,1,0x44));
     assert(!ndis_vxd_backend_open(&b,7,&vm,&card) && vm_refs==1 && card_refs==1);

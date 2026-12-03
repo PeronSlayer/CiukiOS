@@ -5,6 +5,10 @@
 #include "scan.h"
 #include "userhost.h"
 #include "vxd_provider.h"
+#include "system_vm_native.h"
+#pragma weak ndis_system_vm_native_target
+#pragma weak ndis_system_vm_native_transfer
+#pragma weak ndis_system_vm_native_transfer_abort
 #pragma weak ndis_vxd_provider_call
 #pragma weak ndis_vxd_provider_native_call
 #include <ciuki/kernel.h>
@@ -1204,12 +1208,13 @@ static int control_breakpoint(struct ndis_user_host *h,struct ntimage *d,struct 
      * switch can escape the driver process through a foreign selector. */
     /* CALL/JMP permit RPL <= CPL and set CS.RPL = CPL. RET requires
      * return RPL >= CPL; only the same privilege exists in this host. */
-    if((selector&~3u)!=0x18 || ((op==0xca || op==0xcb) && (selector&3u)!=3)) return 0;
+    bool client=far && ndis_system_vm_native_target && ndis_system_vm_native_target(h,selector,target);
+    if((!client && (selector&~3u)!=0x18) || ((op==0xca || op==0xcb) && (selector&3u)!=3)) return 0;
     unsigned pushed=width*(far?2u:1u);
     if(call && (new_sp<0x10000u+pushed || !a->probe_write ||
        !a->probe_write(a->context,new_sp-pushed,pushed))) return 0;
     uint32_t imported_return=0;
-    if(!ndis_host_image_at(h,target) && target!=h->dispatcher_return) {
+    if(!client && !ndis_host_image_at(h,target) && target!=h->dispatcher_return) {
         imported_return=start+s.control_bytes;
         if(!call) {
             uint8_t value[4];
@@ -1220,15 +1225,20 @@ static int control_breakpoint(struct ndis_user_host *h,struct ntimage *d,struct 
         struct ntimage *back=ndis_host_image_at(h,imported_return);
         if(imported_return!=h->dispatcher_return && (!back || !ndis_flags_reach(back,imported_return))) return 0;
     }
-    if(!control_target(h,target)) return 0;
+    if(!client && !control_target(h,target)) return 0;
+    if(client && (!ndis_system_vm_native_transfer || !ndis_system_vm_native_transfer_abort ||
+                  !ndis_system_vm_native_transfer(h,selector,target,width))) return 0;
     if(call) {
         uint8_t value[8]={0};pe_put32(value,start+s.control_bytes);
         if(far) pe_put16(value+width,(uint16_t)tf->cs);
-        if(!a->write(a->context,new_sp-pushed,value,pushed)) return 0;new_sp-=pushed;
+        if(!a->write(a->context,new_sp-pushed,value,pushed)) {
+            if(client) ndis_system_vm_native_transfer_abort(h);return 0;
+        }
+        new_sp-=pushed;
     }
     if(imported_return && imported_return!=h->dispatcher_return && h->depth && h->depth<=NDIS_HOST_DEPTH)
         h->graph_return[h->depth-1]=imported_return;
-    tf->eip=target;tf->user_esp=new_sp;ndis_host_retired(h,tf);return 1;
+    tf->eip=target;tf->cs=selector|3u;tf->user_esp=new_sp;ndis_host_retired(h,tf);return 1;
 }
 static uint32_t alu(struct trap_frame *tf,unsigned op,uint32_t x,uint32_t y,unsigned width)
 {

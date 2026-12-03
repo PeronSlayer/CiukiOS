@@ -594,11 +594,11 @@ int vxd_check(const void *file, uint32_t bytes, vxd_served served, void *ctx, co
 static const uint8_t mark[8] = { 'C', 'I', 'U', 'K', 'I', 'V', 'X', 'D' };
 /* Stub page offsets. */
 #define STUB_ENTRY 0x00u
-#define STUB_EXIT 0x40u
-#define STUB_GETVER 0x80u
-#define STUB_RET 0x90u
-#define STUB_RET4 0x98u
-#define STUB_TRAP 0xa0u
+#define STUB_EXIT 0x50u
+#define STUB_GETVER 0x90u
+#define STUB_RET 0xa0u
+#define STUB_RET4 0xa8u
+#define STUB_TRAP 0xb0u
 /* Data page offsets. */
 #define DATA_SLOTS 0x100u      /* the four stub slots */
 #define DATA_IMPORTS 0x120u    /* import descriptors (one module and the terminator) */
@@ -610,10 +610,9 @@ static void section(uint8_t *h, const char *name, uint32_t rva, uint32_t span, u
     wr32(h + 8, span); wr32(h + 12, rva); wr32(h + 16, span); wr32(h + 20, rva); wr32(h + 36, flags);
 }
 static uint8_t *emit(uint8_t *p, const uint8_t *bytes, unsigned n) { memcpy(p, bytes, n); return p + n; }
-/* The DriverEntry routine: Sys_Dynamic_Device_Init to Control_Proc. There
- * is no System VM provider: EBX0 is an absent context, never a fake VM block.
- * The original NIC entry wrappers call their DriverEntry(NULL,NULL) without
- * consuming EBX. Required VMM calls remain refused by import admission.
+/* The DriverEntry routine: Sys_Dynamic_Device_Init to Control_Proc. Without
+ * a provider, EBX/EBP are zero. The native loader seeds both immediates only
+ * from a real leased System VM, before relocation and code sealing.
  * CF clear -> STATUS_SUCCESS, set -> STATUS_UNSUCCESSFUL.
  * DriverObject->DriverUnload (DRIVER_OBJECT + 34h) := the exit routine. */
 static void stub_entry(uint8_t *p, uint32_t rva, uint32_t control, uint32_t exit_va, uint32_t *reloc)
@@ -623,6 +622,7 @@ static void stub_entry(uint8_t *p, uint32_t rva, uint32_t control, uint32_t exit
     *reloc = rva + (uint32_t)(p - s); wr32(p, exit_va); p += 4;
     p = emit(p, (const uint8_t[]){ 0xb8, VXD_SYS_DYNAMIC_DEVICE_INIT, 0, 0, 0, 0xbb }, 6);
     wr32(p, 0); p += 4;
+    *p++=0xbd;wr32(p,0);p+=4;
     p = emit(p, (const uint8_t[]){ 0x33, 0xd2, 0x33, 0xf6, 0x33, 0xff, 0xe8 }, 7);
     wr32(p, control - (rva + (uint32_t)(p - s) + 4u)); p += 4;
     emit(p, (const uint8_t[]){ 0xb8, 0, 0, 0, 0, 0x73, 0x05, 0xb8, 0x01, 0, 0, 0xc0, 0x5f, 0x5e, 0x5b, 0x5d, 0xc2, 0x08, 0x00 }, 19);
@@ -633,6 +633,7 @@ static void stub_exit(uint8_t *p, uint32_t rva, uint32_t control)
     uint8_t *s = p;
     p = emit(p, (const uint8_t[]){ 0x55, 0x8b, 0xec, 0x53, 0x56, 0x57, 0xb8, VXD_SYS_DYNAMIC_DEVICE_EXIT, 0, 0, 0, 0xbb }, 12);
     wr32(p, 0); p += 4;
+    *p++=0xbd;wr32(p,0);p+=4;
     p = emit(p, (const uint8_t[]){ 0x33, 0xd2, 0x33, 0xf6, 0x33, 0xff, 0xe8 }, 7);
     wr32(p, control - (rva + (uint32_t)(p - s) + 4u)); p += 4;
     emit(p, (const uint8_t[]){ 0x5f, 0x5e, 0x5b, 0x5d, 0xc2, 0x04, 0x00 }, 7);
@@ -806,4 +807,13 @@ int vxd_routines(const uint8_t *pe, uint32_t pe_bytes, uint32_t *entry_rva, uint
     if (entry_rva) *entry_rva = e;
     if (exit_rva) *exit_rva = x;
     return 1;
+}
+int vxd_client_context(uint8_t *pe,uint32_t bytes,uint32_t handle,uint32_t client)
+{
+    uint32_t entry,exit;
+    if(handle<0x10000 || handle>=0xc0000000u || client<0x10000 || client>=0xc0000000u ||
+       !vxd_routines(pe,bytes,&entry,&exit) || bytes-entry<65u || bytes-exit<37u ||
+       pe[entry+25]!=0xbb || pe[entry+30]!=0xbd || pe[exit+11]!=0xbb || pe[exit+16]!=0xbd) return 0;
+    wr32(pe+entry+26,handle);wr32(pe+entry+31,client);
+    wr32(pe+exit+12,handle);wr32(pe+exit+17,client);return 1;
 }

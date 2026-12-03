@@ -1250,3 +1250,90 @@ Device Manager decodes the socket/function for the common package key,
 reports the actual insertion generation and keeps its resource page read-only;
 that PC Card row must not enter the ISA forced-resource editor. The Control
 Panel model checks both the physical location and the absence of ISA requests.
+
+## Part 16: native System VM reflection and PC Card attribute memory
+
+Research and comparison (2026-12-03, clock checked with `date`): the owner's
+read-only Resource Kit `wrkc28_10.htm` and `wrkc25_1.htm` distinguish the
+native System VM from DOS application VMs and from individual Win32 address
+spaces. Microsoft's [Virtual Device Adaptation Guide](https://www.pcjs.org/documents/books/mspl13/win/w3ddkvxd/),
+chapters 16, 19, 21, 22 and 29, specifies a control-block address as the VM
+handle, a high alias for legacy memory, client registers, and executable
+breakpoints for unhooked PM vectors. [Intel SDM](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html)
+volume 3A chapters 3 and 6 and volume 3B chapter 23 define descriptor access,
+stack widths and the longer V86 IRET frame. Existing native NDIS tasks had
+none of that state. DOS-client DPMI records and the firmware worker remain
+separate owners.
+
+The implementation adds kernel-private System VM state, pinned legacy
+memory, sealed PM/real-mode entry code, a control block and saved client,
+live virtual PICs, per-host generation leases and a client LDT. Actual V86
+entry uses the existing CPL3 trampoline with a separate extended frame and
+TSS continuation; it never grows a PM trap frame in place. The enclosing
+NDIS callback supplies the deadline. The common trap dispatcher accounts
+physical IRQs before dispatching this owner. Native IF stays enabled and
+the V86 continuation has a deny-all physical I/O bitmap. Revoke prevents
+new entries; an outstanding call keeps its lease until unwind completes.
+Only a checked sentinel IRET commits results to a validated PM return.
+The legacy region is deliberately shared System VM state; native driver
+images, runtime pools and kernel metadata are not mapped through it.
+
+This is a minimal native legacy execution environment, not a booted DOS
+application VM or a copy of the physical BIOS. Unhooked real-mode software
+vectors execute IRET and IRQ defaults issue virtual EOIs. Boot-time VxD
+phases, the native legacy DOS/BIOS service environment and additional VMM
+client/nested-execution services still need implementation before claiming
+Windows 98's complete System VM. Host tests model instruction execution and
+the privileged trampoline; original VxD execution remains separate evidence.
+
+For the next carried PC Card item, Microsoft's
+[NdisReadPcmciaAttributeMemory](https://learn.microsoft.com/en-us/previous-versions/windows/hardware/network/ff554560(v=vs.85))
+and [NdisWritePcmciaAttributeMemory](https://learn.microsoft.com/en-us/previous-versions/windows/hardware/network/ff554876(v=vs.85))
+use compacted byte offsets (physical offset divided by two), return the
+transferred count, and permit IRQL through DISPATCH_LEVEL. The native
+attribute hook was null. The pinned Linux v6.12
+[cistpl.c](https://github.com/torvalds/linux/blob/v6.12/drivers/pcmcia/cistpl.c)
+implements the same stride and window boundary logic under `ops_mutex`.
+Its CIS reader additionally rejects starting offsets above 512; that tuple
+parser limit cannot constrain NDIS attribute memory (Microsoft's MAC
+example starts at compacted offset 0x7f8). Keep the donor unchanged; add
+small raw attribute-window glue alongside it, reuse `set_cis_map`, and
+retain the insertion's in-flight operation across the socket mutex. Native
+entry opens physical IF only while its protected kernel continuation is
+active, and rechecks the host generation after the transfer. No arbitrary
+CIS-size restriction is added to the NDIS API.
+
+Microsoft's [VxD writer article](https://techshelps.github.io/MSDN/TECHART/html/msdn_chicvxd.htm)
+also states that the System VM remains a 16-bit PM client when Win32
+processes run. Its default vectors therefore select the owned 16-bit
+breakpoint segment. A mediated far transfer records its operand width and
+callback identity before entering that segment: CS.D, interrupt-frame
+operand width and SS.B are independent. The native entry consumes that
+record once; a raw or stale selector transfer cannot supply a guessed
+frame width. The dynamic VxD init/exit wrappers receive the real mapped VM
+handle and client-register address before relocation/sealing. Static VxD
+boot phases remain refused until implemented; this part does not convert
+static drivers to dynamic initialization.
+
+Target-layout measurement with the canonical i686 compiler flags: the
+System VM state is 2,872 bytes of kernel metadata, its saved client is 108
+bytes, and one native lease/continuation record is 384 bytes (one allocated
+4 KiB MM_NET page). The shared legacy/code/control/client backing is 275
+pages, 1,126,400 bytes. A host borrows 547 aliases and normally needs two
+additional user page tables (8 KiB, MM_TABLE). The first prepare deducts the
+newly charged MM_NET backing from its existing reservation; subsequent
+hosts share it. The existing 4 MiB network ceiling and hardware baseline
+are unchanged; this is a target-layout/allocation measurement, not a
+measurement of free memory on a physical 64/128 MiB machine. The boot owner
+keeps the common backing after the last miniport stops. An uncertain alias
+withdrawal retains that host's metadata and task, without invalidating the
+healthy shared VM or another host's lease.
+
+The remaining native-client work includes real DOS/BIOS services, joining
+native application client state, nested/client-mode VMM services, non-flat
+PM returns and interrupt-event preemption during nontrivial legacy client
+execution. Late LE protocol/export-driver modules also need the owner
+attached when their physical miniport started without a legacy backend.
+These are implementation items; host-model success does not close them.
+The NDIS attribute entry now rejects wrapped/out-of-user-space buffer spans
+before accessing the socket, with read/write/short-transfer and fault tests.

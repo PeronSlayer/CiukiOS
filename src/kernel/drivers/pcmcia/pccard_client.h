@@ -136,6 +136,10 @@ int pcc_map_mem_page_owned(struct pcc_dev *,uint32_t,struct pcc_state *,unsigned
 int pcc_modify_window_owned(struct pcc_dev *,uint32_t,struct pcc_state *,unsigned resource,unsigned flags,unsigned speed);
 int pcc_read_config_byte(struct pcc_dev *, struct pcc_state *, unsigned where, uint8_t *);
 int pcc_write_config_byte(struct pcc_dev *, struct pcc_state *, unsigned where, uint8_t);
+/* Compacted attribute-memory bytes (physical offset/2), including memory
+ * beyond the CIS tuple area. No cache; exact insertion, ops_mutex held. */
+unsigned pcc_attribute_transfer(struct pcc_dev *,uint32_t generation,bool write,
+                                 uint32_t offset,void *buffer,unsigned bytes);
 /* The first tuple of `code` copied into out (at most `max` bytes): its
  * length, 0 when there is none. */
 size_t pcc_get_tuple(struct pcc_dev *, uint8_t code, uint8_t *out, size_t max);

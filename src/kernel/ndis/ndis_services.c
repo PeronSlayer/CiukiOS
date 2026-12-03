@@ -862,6 +862,8 @@ static uint32_t attribute_memory(struct ndis_services *s,const uint32_t *a,bool 
 {
     if(a[0]!=ndis_services_adapter(s)->adapter || s->miniport->nt->host->irql>2) return fault(s,"ndis-attribute-memory");
     if(!s->ops.attribute || !a[3]) return 0;
+    if(a[2]<0x10000 || a[2]>=0xc0000000u || a[3]>0xc0000000u-a[2])
+        return fault(s,"ndis-attribute-memory-buffer");
     uint32_t done=0;uint8_t chunk[256];
     while(done<a[3]) {
         unsigned n=a[3]-done>sizeof(chunk)?(unsigned)sizeof(chunk):a[3]-done;

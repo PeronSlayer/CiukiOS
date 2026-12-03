@@ -95,11 +95,17 @@ class UserHostTests(unittest.TestCase):
         if 'src/kernel/ndis/fullmac_native.c' in sources:
             for extra in ('src/kernel/ndis/vxd.c', 'src/kernel/ndis/le.c', 'src/kernel/ndis/activation.c'):
                 if extra not in sources: sources.append(extra)
+        vm_flags = []
+        if 'tests/host/ndis/native_prepare_test.c' in sources:
+            sources.extend(['src/kernel/ndis/system_vm.c', 'src/kernel/ndis/vxd_backend.c',
+                            'src/kernel/ndis/vxd_provider.c', 'src/kernel/vm/v86.c',
+                            'src/kernel/vm/dosvm_pic.c'])
+            vm_flags = ['-DCIUKI_NDIS_PREPARE_SYSTEM_VM']
         subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
                         '-DCIUKI_NDIS_HOST_MODEL', '-fsanitize='+sanitizer,
                         '-fno-sanitize-recover=all', '-ffunction-sections', '-fdata-sections',
                         '-Wl,--gc-sections', '-I.', '-Isrc/kernel/include', '-I'+str(OUT),
-                        *sources, 'sdk/pe/pe.c', 'src/kernel/ndis/nt_runtime.c', '-o', str(OUT/name)], cwd=ROOT, check=True)
+                        *vm_flags, *sources, 'sdk/pe/pe.c', 'src/kernel/ndis/nt_runtime.c', '-o', str(OUT/name)], cwd=ROOT, check=True)
         result = subprocess.run([OUT/name], cwd=ROOT, text=True, capture_output=True, timeout=30,
                                 env=dict(os.environ, ASAN_OPTIONS='detect_leaks=1'))
         self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
@@ -226,6 +232,7 @@ class UserHostTests(unittest.TestCase):
 
         # fx-ndis round 32 (hot binding): images into and out of the running host.
         self.assertIn('PASS round 32 hot images', out)
+        self.assertIn('PASS round 34 native_prepare LE/System VM join', out)
 
     def test_prepare_undefined(self): self.prepare("undefined")
     def test_prepare_sanitizers(self): self.prepare("address,undefined")

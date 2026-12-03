@@ -23,6 +23,7 @@ struct ndis_vxd_provider {
     void (*revoke)(void *,uint32_t generation); /* optional, IRQ-safe; owner closes after fencing */
     bool (*drained)(void *,uint32_t generation); /* after revoke, before host storage can be freed */
     bool (*system_vm)(void *,uint32_t generation,uint32_t *handle);
+    bool (*vm_client)(void *,uint32_t generation,uint32_t *handle,uint32_t *client);
     bool (*irq_vector)(void *,uint32_t generation,uint32_t vm,uint32_t irq,uint8_t *vector);
     bool (*pm_vector)(void *,uint32_t generation,uint32_t vm,uint8_t vector,uint16_t *selector,uint32_t *offset,bool *reflection);
     bool (*card_version)(void *,uint32_t generation,uint32_t *version);

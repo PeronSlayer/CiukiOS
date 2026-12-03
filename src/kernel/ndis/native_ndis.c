@@ -6,6 +6,8 @@
 #include "config_store.h"
 #include "bus.h"
 #include "upper.h"
+#include "pccard.h"
+#pragma weak ndis_pccard_attribute
 #include <ciuki/sha256.h>
 #include <ciuki/kernel.h>
 #include <ciuki/net.h>
@@ -615,7 +617,7 @@ extern void ndis_sysdma_kernel_ops(struct ndis_native *) __attribute__((weak));
 int ndis_native_miniport_init(struct ndis_native *n)
 {
     struct ndis_mp_ops ops={n,queue,result,interrupt,link,record};
-    struct ndis_service_ops services={n,pci,ports,mmio,resources,log_event,refuse_device,driver_file,config_write,config_value,0,
+    struct ndis_service_ops services={n,pci,ports,mmio,resources,log_event,refuse_device,driver_file,config_write,config_value,ndis_pccard_attribute,
                                       register_device,deregister_device,member_bus,member_instance,member_pdo,
                                       member_package};                   /* round 33 (decision 4b) */
     if(!ndis_mp_init(&n->miniport,&n->nt,&n->channel,&ops)) return 0;

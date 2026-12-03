@@ -3604,3 +3604,29 @@ Memory-space IOConfig allocations project to Win9x
 ResType_Mem/MEM_DES, matching their existing native conflict/grant space;
 no guessed IO_DES flag or truncated address is used. See the
 [part-10 decision and CardBus interface](ndis-fullmac-host.md#part-10-system-vm-boundary-and-memory-space-resources).
+
+## Round 34, part 16: native legacy client and PC Card attribute transfers
+
+The native host now maps the designated System VM's control block, saved
+client, legacy high/low aliases and sealed reflection entries before loading
+an LE miniport. Dynamic init/exit receive the actual handle/client; an
+already pinned PC Card backend acquires the VM without reacquiring its
+socket. Retirement drains reflection before either owner is released.
+The real V86 transition uses its own extended frame/TSS continuation, with
+physical IRQ accounting shared with the existing trap dispatcher.
+
+Default System VM vectors use 16-bit PM entry code. A trusted far-transfer
+record preserves frame operand width independently of CS.D and SS.B;
+16/32-bit frames, descriptor limits, revocation and timeout are covered by
+host models. The complete native DOS/BIOS service environment, additional
+client/nested-execution services and static VxD boot phases remain work.
+No original-driver execution is implied. See
+[the part-16 contract and sources](ndis-fullmac-host.md#part-16-native-system-vm-reflection-and-pc-card-attribute-memory).
+
+The native NDIS PC Card attribute hook is now present. It transfers even
+physical bytes as compacted offsets through the exact socket insertion and
+its operations mutex, including bytes beyond the CIS tuple parser's 512-byte
+region and transfers spanning memory windows. Non-PC-Card adapters still
+return zero bytes. Physical IF is opened only inside the protected kernel
+continuation, with the host generation rechecked on return. No donor byte
+or sanitizer policy is changed.

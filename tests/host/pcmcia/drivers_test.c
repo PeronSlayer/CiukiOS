@@ -318,6 +318,20 @@ static void test_client_bridge(void)
     struct pcc_state snapshot;
     CHECK(pcc_snapshot(old, generation, &snapshot) == 0 && snapshot.socket == ricoh_sock &&
           snapshot.func == cl.state.func && snapshot.config_base == cl.state.config_base);
+    uint8_t attribute[12]={0};
+    CHECK(pcc_attribute_transfer(old,generation,false,0,attribute,sizeof(attribute))==sizeof(attribute));
+    CHECK(!memcmp(attribute,cis_buf,sizeof(attribute))); /* odd bytes omitted */
+    CHECK(!pcc_attribute_transfer(old,generation+1,false,0,attribute,sizeof(attribute)));
+    CHECK(!pcc_attribute_transfer(old,generation,false,UINT32_MAX,attribute,1));
+    CHECK(pcc_attribute_transfer(old,generation,false,0x7fc,attribute,sizeof(attribute))==sizeof(attribute));
+    for(unsigned i=0;i<sizeof(attribute);i++) CHECK(attribute[i]==0xff); /* cross a window, beyond CIS */
+    /* Configuration memory is outside the donor's 512-byte CIS guard. */
+    uint8_t original=card16.cor[0],written=(uint8_t)(original^0x40u),readback=0;
+    CHECK(card16.function_base[0]/2u>512);
+    CHECK(pcc_attribute_transfer(old,generation,true,card16.function_base[0]/2u,&written,1)==1);
+    CHECK(card16.cor[0]==written);
+    CHECK(pcc_attribute_transfer(old,generation,false,card16.function_base[0]/2u,&readback,1)==1 && readback==written);
+    CHECK(pcc_attribute_transfer(old,generation,true,card16.function_base[0]/2u,&original,1)==1);
     snapshot.resource[2]=(struct pcc_resource){.flags=0x21};
     CHECK(tprobe_mem_fail(ricoh_sock,true,false));
     int window_error=pcc_request_window_owned(old,generation,&snapshot,2,250);

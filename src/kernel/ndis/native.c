@@ -9,6 +9,12 @@
 #include "userhost_kernel.h"
 #include "package.h"
 #include "vxd_provider.h"
+#include "system_vm_native.h"
+#include "le.h"
+/* Small host harnesses omit the native V86 adapter. An LE image never
+ * enters without it; the canonical kernel links all ndis translation units. */
+#pragma weak ndis_system_vm_native_prepare
+#pragma weak ndis_system_vm_native_release
 #include "pccard.h"
 #include <ciuki/sha256.h>
 #include <stddef.h>
@@ -1045,6 +1051,14 @@ int ndis_native_discard(struct ndis_native *n)
     n->module_set=(struct ndis_module_set){0};
     memset(n->module_unload,0,sizeof(n->module_unload));(void)ndis_unload_walk_init(&n->unload_walk,0);n->unload_phase=0;
     memset(n->held,0,sizeof(n->held));memset(&n->held_release,0,sizeof(n->held_release));   /* round 32 (agent G) */
+    /* A revoked/drained VM lease is released after every image/runtime
+     * borrower, while its AS still exists for exact alias withdrawal. */
+    if(n->system_vm) {
+        if(p && p->release && !p->release(p->context,p->generation)) return 0;
+        n->memory.vxd_provider=NULL;
+        if(!ndis_system_vm_native_release || !ndis_system_vm_native_release(n)) { n->retained=true;return 0; }
+        p=NULL;
+    }
     if(n->task) { task_kill(n->task,-1);n->task=0; }
     if(p && p->release && !p->release(p->context,p->generation)) return 0;
     n->memory.vxd_provider=NULL;
@@ -1089,6 +1103,13 @@ int ndis_native_prepare(struct ndis_native *n,struct ntimage *image,const void *
     n->task=t;n->host.image=image;
     n->memory.as=&t->as;n->memory.generation=generation;n->memory.execution_base=image_base;
     n->memory.reserved_bytes=reserved_bytes-runtime_bytes-metadata_bytes;n->memory.context=n;n->memory.quiescent=quiescent;
+    if(le_is(file,bytes)) {
+        uint32_t before=ndis_net_resident_pages();
+        if(!ndis_system_vm_native_prepare || !ndis_system_vm_native_prepare(n)) goto failed;
+        uint32_t after=ndis_net_resident_pages(),charged=after>before?(after-before)*4096u:0;
+        if(charged>n->memory.reserved_bytes) goto failed;
+        n->memory.reserved_bytes-=charged;
+    }
     n->runtime_base=runtime_base;n->runtime_physical=pmm_alloc_contig(runtime_bytes/4096);
     if(!n->runtime_physical) goto failed;
     n->runtime_bytes=runtime_bytes;mm_claim(n->runtime_physical,runtime_bytes/4096,MM_NET);

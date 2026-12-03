@@ -226,6 +226,8 @@ static void preserved(const void *file,uint32_t bytes,const struct ntimage *imag
     for(uint32_t at=0;at<reference.size;at++) if(!changed[at]) assert(reference.image[at]==image->pe.image[at]);
     free(changed);release(0,reference.image,reference.size);vxd_release(&heap,converted,size);
 }
+static bool seed_vm(void *ctx,uint32_t generation,uint32_t *handle,uint32_t *client)
+{ (void)ctx;assert(generation==7);*handle=0x71000000;*client=0x71002000;return true; }
 static void production_loader(void)
 {
     static uint8_t file[8192];
@@ -250,6 +252,13 @@ static void production_loader(void)
     assert(d.pe.image[0x1050] == 0xcc && d.pe.image[0x1051] == 0x25 && r32(d.pe.image + 0x1052) == 0x00400000u + iat);
     assert(d.pe.image[0x100c] == 0xcc && d.pe.image[0x100d] == 0x15);
     assert(ntimage_unload(&d));
+    const struct ndis_vxd_provider vm_provider={.generation=7,.vm_client=seed_vm};
+    p.vxd_provider=&vm_provider;memset(&d,0,sizeof(d));flag_table=(struct ndis_flag_table){0};
+    assert(ntimage_load(&d,file,n,"system-vm.vxd",&p));
+    assert(vxd_routines(d.pe.image,d.pe.size,&entry,&exit_rva));
+    assert(r32(d.pe.image+entry+26)==0x71000000 && r32(d.pe.image+entry+31)==0x71002000);
+    assert(r32(d.pe.image+exit_rva+12)==0x71000000 && r32(d.pe.image+exit_rva+17)==0x71002000);
+    assert(ntimage_unload(&d));p.vxd_provider=NULL;
     n=vxd_model_build(file,VXD_MODEL_DUPLICATE);memset(&d,0,sizeof(d));flag_table=(struct ndis_flag_table){0};
     assert(ntimage_load(&d,file,n,"duplicate.vxd",&p));
     assert(r32(d.pe.image+0x2018)==0x00401000u); /* relocated exactly once at a different image base */

@@ -11,6 +11,7 @@
 #include "isa_kernel.h"
 #include "fullmac_native.h"
 struct ndis_native;
+struct ndis_system_vm_native;
 /* fx-ndis round 24: an export driver loaded into the host before the driver
  * that imports it (ntimage.h module set, Windows' MiResolveImageReferences):
  * its image, its own user-memory record (the host's address space, its own
@@ -108,6 +109,7 @@ bool ndis_qualified_package(const uint8_t hash[32],const struct pci_func *,const
 bool ndis_package_busy(const struct pci_func *);
 struct ndis_pccard;
 struct ndis_native {
+    struct ndis_system_vm_native *system_vm;
     struct ndis_pccard *pccard; /* exact socket insertion; nonpci is a bus distinction, never an ISA enumerator substitute */
     struct ndis_fullmac_native *fullmac;
     struct ndis_user_host host;

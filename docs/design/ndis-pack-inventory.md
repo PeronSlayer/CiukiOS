@@ -578,3 +578,11 @@ the actual native System VM/reflection is also absent. The original NIC
 census remains **39/41**; these host-model changes add no original runtime
 or hardware qualification claim. See the current part-12 section of
 [the full-MAC contract](ndis-fullmac-host.md#part-12-orderly-installed-host-retirement).
+
+Part 16 adds the native System VM control-block/legacy-memory owner, live
+virtual PIC, client LDT and checked PM/V86 reflection continuation, together
+with native socket attribute-memory transfers. The full-MAC contract's
+part-16 section records the remaining legacy-service/client and static-boot
+work. The original-media census is still **39/41** import-served, with all
+39 structurally loaded and no original execution or hardware qualification
+claimed. No hardware-ledger success row is inferred from host-model tests.

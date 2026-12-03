@@ -1301,9 +1301,10 @@ static void irp_services(void)
 }
 /* fx-ndis round 20: PC Card attribute memory through the fx-cardbus hook. */
 static uint8_t card_attribute[64];
+static unsigned card_access_calls;
 static unsigned card_access(void *ctx,bool write,uint32_t offset,void *data,unsigned bytes)
 {
-    (void)ctx;if(offset>=sizeof(card_attribute)) return 0;
+    (void)ctx;card_access_calls++;if(offset>=sizeof(card_attribute)) return 0;
     unsigned n=bytes>sizeof(card_attribute)-offset?(unsigned)sizeof(card_attribute)-offset:bytes;
     if(write) memcpy(card_attribute+offset,data,n);else memcpy(data,card_attribute+offset,n);
     return n;
@@ -1323,9 +1324,13 @@ static void attribute_services(void)
     a[3]=0;assert(svc(NDIS_OP_NdisReadPcmciaAttributeMemory,a,4)==0);
     assert(ndis_host_live(&h));
     a[0]=mp.adapter+4;a[3]=4;(void)svc(NDIS_OP_NdisReadPcmciaAttributeMemory,a,4);assert(!ndis_host_live(&h)); /* foreign handle */
-    mp_setup(false);ns.ops.attribute=card_access;uint32_t b[4]={mp.adapter,0,0xbffffff0,64};
-    (void)svc(NDIS_OP_NdisReadPcmciaAttributeMemory,b,4);assert(!ndis_host_live(&h));                     /* unwritable buffer */
-    puts("PASS NDIS round 20 PC Card attribute memory: no socket transfers nothing, socket reads/writes with short ends, two contained faults");
+    const uint32_t bad[3]={0xbffffff0u,0xfffffff0u,0x1000u};
+    for(unsigned i=0;i<3;i++) {
+        mp_setup(false);ns.ops.attribute=card_access;uint32_t b[4]={mp.adapter,0,bad[i],64};
+        card_access_calls=0;(void)svc(NDIS_OP_NdisReadPcmciaAttributeMemory,b,4);
+        assert(!ndis_host_live(&h) && !card_access_calls); /* invalid/wrapped span before bus access */
+    }
+    puts("PASS NDIS round 20 PC Card attribute memory: no socket transfers nothing, socket reads/writes with short ends, four contained faults before bus access");
 }
 /* fx-ndis round 20: ZwOpenKey/ZwQueryValueKey on the service view. */
 #define OP_ZW_CLOSE 16u

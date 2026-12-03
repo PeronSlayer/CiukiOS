@@ -67,6 +67,12 @@ static bool irq_vector(void *context,uint32_t generation,uint32_t vm,uint32_t ir
      * EVERY call; do not substitute the host's physical PIC bases. */
     *vector=(uint8_t)(b->view.pic[irq>>3].base+(irq&7));return vm_owned(b);
 }
+static bool vm_client(void *context,uint32_t generation,uint32_t *handle,uint32_t *client)
+{
+    const struct ndis_vxd_backend *b=context;
+    if(!handle || !client || !host_owned(context,generation) || !vm_owned(b) || !b->view.client) return false;
+    *handle=b->view.handle;*client=b->view.client;return vm_owned(b);
+}
 static bool pm_vector(void *context,uint32_t generation,uint32_t vm,uint8_t vector,
                        uint16_t *selector,uint32_t *offset,bool *reflection)
 {
@@ -122,6 +128,19 @@ static int remove_card(void *context,uint32_t generation)
     if(!host_owned(b,generation) || !card_owned(b)) return -ENODEV;
     return b->card.remove?b->card.remove(b->card.context,b->card.generation,generation):0;
 }
+int ndis_vxd_backend_add_vm(struct ndis_vxd_backend *b,const struct ndis_vxd_vm_owner *vm)
+{
+    if(!b || !vm || !host_owned(b,b->provider.generation) || b->vm_pinned ||
+       !vm->generation || !vm->acquire || !vm->owned || !vm->callable || !vm->revoke || !vm->drained || !vm->release) return 0;
+    struct ndis_vxd_vm_view view={0};
+    if(!vm->acquire(vm->context,vm->generation,b->provider.generation,&view)) return 0;
+    /* A successful acquire belongs to this backend even when its view is
+     * invalid. Retain the lease for close's normal revoke/drain proof. */
+    b->vm=*vm;b->view=view;b->vm_pinned=true;
+    if(!vm_owned(b) || !view.handle || !view.pic || !view.vectors) return 0;
+    b->provider.system_vm=system_vm;b->provider.irq_vector=irq_vector;b->provider.pm_vector=pm_vector;
+    if(view.client) b->provider.vm_client=vm_client;return 1;
+}
 int ndis_vxd_backend_open(struct ndis_vxd_backend *b,uint32_t generation,
                           const struct ndis_vxd_vm_owner *vm,const struct ndis_vxd_card_owner *card)
 {
@@ -140,6 +159,7 @@ int ndis_vxd_backend_open(struct ndis_vxd_backend *b,uint32_t generation,
         b->vm_pinned=true;
         if(!vm_owned(b) || !b->view.handle || !b->view.pic || !b->view.vectors) goto failed;
         b->provider.system_vm=system_vm;b->provider.irq_vector=irq_vector;b->provider.pm_vector=pm_vector;
+        if(b->view.client) b->provider.vm_client=vm_client;
     }
     if(card) {
         b->card=*card;

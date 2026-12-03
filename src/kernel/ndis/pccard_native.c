@@ -3,6 +3,25 @@
 #include "native.h"
 #include <ciuki/kernel.h>
 #include <ciuki/abi.h>
+#include <ciuki/cpu.h>
+/* Standalone host fixtures can omit the socket port. Production always
+ * links the unchanged donor and its client adapter. */
+#pragma weak pcc_attribute_transfer
+unsigned ndis_pccard_attribute(void *context,bool write,uint32_t offset,void *buffer,unsigned bytes)
+{
+    struct ndis_native *n=context;
+    if(!n || !n->pccard || !n->task || g_current!=n->task || !n->host.syscall_active ||
+       !ndis_host_live(&n->host) || n->host.generation!=n->memory.generation || !pcc_attribute_transfer ||
+       !buffer || !bytes || !pcc_owned(n->pccard->device,n->pccard->generation)) return 0;
+    uint32_t generation=n->host.generation,flags=irq_save();
+    /* The socket's ops_mutex can sleep; the watchdog must retain this
+     * kernel continuation instead of reaping its stack. Virtual IRQL/IF
+     * remain the driver's values; physical interrupts stay serviceable. */
+    irq_restore(flags|0x200u);
+    unsigned done=pcc_attribute_transfer(n->pccard->device,n->pccard->generation,write,offset,buffer,bytes);
+    irq_restore(flags);
+    return ndis_host_live(&n->host) && n->host.generation==generation && done<=bytes?done:0;
+}
 bool ndis_pccard_claim(struct ndis_native *n,int claim,uint32_t generation)
 {
     if(!n || !n->pccard) return false;

@@ -102,4 +102,7 @@ void vxd_release(const struct vxd_allocator *, uint8_t *pe, uint32_t pe_bytes);
  * DriverUnload routine (Sys_Dynamic_Device_Exit) it stores in the
  * DRIVER_OBJECT. 0 when pe is not a converted VxD. */
 int vxd_routines(const uint8_t *pe, uint32_t pe_bytes, uint32_t *entry_rva, uint32_t *exit_rva);
+/* Before relocation/sealing only: dynamic Control_Proc receives the actual
+ * System VM handle and its saved client, supplied by a live native owner. */
+int vxd_client_context(uint8_t *pe,uint32_t bytes,uint32_t handle,uint32_t client);
 #endif

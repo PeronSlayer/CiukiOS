@@ -32,6 +32,7 @@ int ndis_pccard_cleanup(struct ndis_pccard *);
 struct ndis_native;
 int ndis_pccard_provider(struct ndis_pccard *,struct ndis_native *,uint32_t);
 int ndis_pccard_grants(struct ndis_native *);
+unsigned ndis_pccard_attribute(void *,bool write,uint32_t offset,void *,unsigned bytes);
 bool ndis_pccard_claim(struct ndis_native *,int,uint32_t);
 /* Called synchronously inside the socket driver's bound remove interval. */
 int ndis_installed_pccard_remove(struct ndis_pccard *);

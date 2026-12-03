@@ -1160,6 +1160,12 @@ void ndis_installed_removed(const struct pci_func *p) { assert(p); retired++; }
 struct pcc_dev { uint32_t generation;bool live,detected,removing,masked; };
 static bool (*r15_irq)(unsigned,void *);static void *r15_irq_context;
 static unsigned r15_socket_masks,r15_socket_releases;
+static unsigned r16_attribute_calls;
+unsigned pcc_attribute_transfer(struct pcc_dev *d,uint32_t g,bool write,uint32_t offset,void *buffer,unsigned bytes)
+{
+    assert(d && d->generation==g && g==51 && offset==0x7f8 && bytes==6 && buffer);
+    r16_attribute_calls++;if(!write) memset(buffer,0x5a,bytes);return bytes;
+}
 bool pcc_owned(struct pcc_dev *d,uint32_t g) { return d && d->generation==g && d->live && d->detected; }
 int pcc_cleanup_snapshot(struct pcc_dev *d,uint32_t g,struct pcc_state *s)
 { if(!d || d->generation!=g || (!d->live && !d->removing)) return -ENODEV;memset(s,0,sizeof(*s));return 0; }
@@ -1191,6 +1197,13 @@ static void round34_pccard_native(const struct ntimage *base)
     assert(r15_irq(11,r15_irq_context) && d.masked && n.host.irq_pending && n.irq_accounted);
     assert(!r15_irq(10,r15_irq_context));
     assert(owned(&n,7));r15_port.generation++;assert(!owned(&n,7));r15_port.generation--;
+    uint8_t attributes[6]={0};
+    assert(!ndis_pccard_attribute(&n,false,0x7f8,attributes,6));
+    g_current=&task;n.host.syscall_active=true;
+    assert(ndis_pccard_attribute(&n,false,0x7f8,attributes,6)==6 && attributes[0]==0x5a);
+    assert(ndis_pccard_attribute(&n,true,0x7f8,attributes,6)==6 && r16_attribute_calls==2);
+    n.host.generation=8;assert(!ndis_pccard_attribute(&n,false,0x7f8,attributes,6));n.host.generation=7;
+    n.host.syscall_active=false;g_current=NULL;
     assert(!ndis_pccard_claim(&n,19,50) && !ndis_pccard_claim(&n,2,3));
     d.detected=false;assert(!pcc_owned(&d,51) && owned(&n,7) && ndis_host_live(&n.host));
     unsigned socket_masks=r15_socket_masks;

@@ -18,6 +18,7 @@ struct ndis_vxd_vm_view {
     uint32_t handle;
     const struct v86_pic *pic; /* master, slave; the live programmed bases */
     const struct ndis_vxd_pm_vector *vectors; /* 256 live entries */
+    uint32_t client; /* actual mapped VMM Client_Reg_Struc, or absent */
 };
 struct ndis_vxd_vm_owner {
     void *context;
@@ -76,6 +77,9 @@ struct ndis_vxd_backend {
  * No VM/socket is created or silently selected by this operation. */
 int ndis_vxd_backend_open(struct ndis_vxd_backend *,uint32_t host_generation,
                           const struct ndis_vxd_vm_owner *,const struct ndis_vxd_card_owner *);
+/* Before native image loading, join the actual mapped System VM to an
+ * already acquired socket backend without acquiring the card twice. */
+int ndis_vxd_backend_add_vm(struct ndis_vxd_backend *,const struct ndis_vxd_vm_owner *);
 void ndis_vxd_backend_revoke(struct ndis_vxd_backend *);
 /* Passive context, host already fenced and no service in flight. Idempotent.
  * Returns zero and retains storage/leases if callbacks have not drained. */

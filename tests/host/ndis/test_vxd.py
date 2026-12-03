@@ -28,6 +28,36 @@ SOURCES = ['sdk/pe/pe.c', 'sdk/win32/ldr/pe.c', 'tests/host/ndis/user_policy.c',
 
 
 class VxdTests(unittest.TestCase):
+    def test_native_system_vm(self):
+        OUT.mkdir(parents=True, exist_ok=True)
+        for sanitizer in ('address,undefined', 'undefined'):
+            binary = OUT/('system-vm-native-'+sanitizer.replace(',', '-'))
+            subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                            '-ffunction-sections', '-fdata-sections', '-fsanitize='+sanitizer,
+                            '-fno-sanitize-recover=all', '-I.', '-Isrc/kernel/include',
+                            'src/kernel/ndis/system_vm.c', 'src/kernel/ndis/vxd_backend.c',
+                            'src/kernel/ndis/vxd_provider.c', 'src/kernel/ndis/vxd.c',
+                            'src/kernel/vm/v86.c', 'src/kernel/vm/dosvm_pic.c',
+                            'tests/host/ndis/system_vm_native_test.c', '-Wl,--gc-sections', '-o', str(binary)],
+                           cwd=ROOT, check=True)
+            subprocess.run([binary], cwd=ROOT, check=True, timeout=30,
+                           env=dict(os.environ, ASAN_OPTIONS='detect_leaks=1'))
+
+    def test_system_vm(self):
+        OUT.mkdir(parents=True, exist_ok=True)
+        for sanitizer in ('address,undefined', 'undefined'):
+            binary = OUT/('system-vm-'+sanitizer.replace(',', '-'))
+            subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                            '-ffunction-sections', '-fdata-sections', '-fsanitize='+sanitizer,
+                            '-fno-sanitize-recover=all', '-I.', '-Isrc/kernel/include',
+                            'src/kernel/ndis/system_vm.c', 'src/kernel/ndis/vxd_backend.c',
+                            'src/kernel/ndis/vxd_provider.c', 'src/kernel/ndis/vxd.c',
+                            'src/kernel/vm/v86.c', 'src/kernel/vm/dosvm_pic.c',
+                            'tests/host/ndis/system_vm_test.c', '-Wl,--gc-sections', '-o', str(binary)],
+                           cwd=ROOT, check=True)
+            subprocess.run([binary], cwd=ROOT, check=True, timeout=30,
+                           env=dict(os.environ, ASAN_OPTIONS='detect_leaks=1'))
+
     def test_native_register_service_boundary(self):
         OUT.mkdir(parents=True, exist_ok=True)
         binary = OUT/'vxd-provider-kernel'

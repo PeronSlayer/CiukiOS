@@ -3,6 +3,10 @@
 #include "userhost_kernel.h"
 #include "native.h"
 #include "x87.h"
+#include "system_vm_native.h"
+#pragma weak ndis_system_vm_native_switch
+#pragma weak ndis_system_vm_native_target
+#pragma weak ndis_system_vm_native_pm
 #include <ciuki/cpu.h>
 #include <ciuki/kernel.h>
 #include <ciuki/timing.h>
@@ -84,6 +88,7 @@ void ndis_user_switch(const struct task *t)
     struct ndis_user_host *h=t->ndis_user_host;
     if(ndis_host_live(h)) arch_io_install(h->ports,h->port_count);
     else arch_io_install(0,0);
+    if(ndis_system_vm_native_switch) ndis_system_vm_native_switch(t);
 }
 void ndis_user_task_stopping(struct task *t,int code)
 {
@@ -127,6 +132,7 @@ void ndis_user_return(struct trap_frame *tf)
         if(ndis_host_live(h) && !ndis_host_flags_valid(h))
             ndis_host_stop(h,"flag-site-changed",tf->vector,tf->eip,now_us());
         if(!ndis_host_live(h)) { arch_io_install(0,0); task_exit(-1); }
+        if(ndis_system_vm_native_target && ndis_system_vm_native_target(h,(uint16_t)tf->cs,tf->eip)) break;
         if(h->nt) (void)ndis_nt_wait_resume(h->nt,tf);
         if(h->native) (void)ndis_native_fullmac_resume(h->native,tf);
         if(h->native) (void)ndis_mp_resume(&h->native->miniport,tf);
@@ -293,6 +299,9 @@ bool ndis_user_trap(struct trap_frame *tf)
     if(!g_current || !g_current->ndis_user_host || (tf->cs&3)!=3 ||
        (tf->eflags&0x20000) || (tf->vector>=0x20 && tf->vector<0x30) || tf->vector==7) return false;
     struct ndis_user_host *h=g_current->ndis_user_host;
+    if(ndis_system_vm_native_pm && ndis_system_vm_native_pm(h,tf)) {
+        ndis_user_return(tf);if(g_need_resched) schedule();return true;
+    }
     if(tf->vector==0x80 && ndis_host_live(h)) { ndis_host_retired(h,tf);user_call(h,tf); }
     else {
         uint8_t opcode=0,bytes[2]={0,0};uint32_t cr2=tf->vector==14?read_cr2():0;

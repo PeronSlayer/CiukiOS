@@ -11,6 +11,7 @@
 #pragma weak vxd_release
 #pragma weak vxd_device_name
 #pragma weak vxd_routines
+#pragma weak vxd_client_context
 #pragma weak ndis_vxd_provider_available_name
 #include <ciuki/sha256.h>
 #if __STDC_HOSTED__ || defined(__CIUKIOS__)
@@ -187,6 +188,14 @@ int ntimage_load(struct ntimage *d,const void *file,uint32_t n,const char *name,
         vxd_memory=(struct vxd_allocator){w->context,w->allocate,w->release};
         if(!vxd_convert(file,n,vxd_export_served,d,&vxd_memory,&converted,&converted_bytes,&census,&why)) {
             vxd_record(d,&census);d->error.reason=why?why:"vxd-refused";goto failed;
+        }
+        const struct ndis_vxd_provider *provider=d->platform.vxd_provider;
+        if(provider && provider->vm_client) {
+            uint32_t handle=0,client=0;
+            if(!provider->vm_client(provider->context,provider->generation,&handle,&client) ||
+               !vxd_client_context || !vxd_client_context(converted,converted_bytes,handle,client)) {
+                d->error.reason="vxd-system-vm-context";goto failed;
+            }
         }
         image_file=converted;image_bytes=converted_bytes;
     }

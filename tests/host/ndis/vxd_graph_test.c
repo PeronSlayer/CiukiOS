@@ -14,6 +14,12 @@ static struct ndis_user_host host;
 static unsigned allocated,fail_allocation;
 static bool provider_live,provider_fail,provider_revoke;
 static uint32_t provider_status;
+static bool system_target;
+bool ndis_system_vm_native_target(const struct ndis_user_host *h,uint16_t selector,uint32_t offset)
+{ return h==&host && system_target && selector==0x0f && offset==0x200; }
+bool ndis_system_vm_native_transfer(struct ndis_user_host *h,uint16_t selector,uint32_t offset,unsigned width)
+{ return ndis_system_vm_native_target(h,selector,offset) && width==4; }
+void ndis_system_vm_native_transfer_abort(struct ndis_user_host *h) { assert(h==&host); }
 static size_t live;
 static void *take(void *ctx,uint32_t n)
 { (void)ctx;if(++allocated==fail_allocation)return NULL;void *p=malloc(n);if(p)live+=n;return p; }
@@ -224,6 +230,11 @@ static void segmented_transfers(void)
         assert(!memcmp(stack,memory+0x2eff8,16));
     }
     /* A DWORD crossing the actual TIB limit must fail before reading it. */
+    system_target=true;pe_put16(memory+0x28004,0x0f);pe_put32(memory+0x28000,0x200);
+    f=frame(0x480);assert(ndis_flags_breakpoint(&host,&f,&access) && f.cs==0x0f && f.eip==0x200);
+    system_target=false;f=frame(0x480);struct trap_frame client_old=f;
+    assert(!ndis_flags_breakpoint(&host,&f,&access) && !memcmp(&client_old,&f,sizeof(f)));
+    pe_put32(memory+0x28000,0x10220);pe_put16(memory+0x28004,0x1b);
     memcpy(b+0x500,(uint8_t[]){0x65,0xff,0x25,0xfd,0x1f,0,0},7);
     assert(ndis_flags_reach(&image,0x10500));f=frame(0x500);f.gs=0x4b;
     struct trap_frame old=f;assert(!ndis_flags_breakpoint(&host,&f,&access) && !memcmp(&old,&f,sizeof(f)));

@@ -254,6 +254,17 @@ static bool call_begin(struct pcc_dev *d,uint32_t generation,bool cleanup)
 }
 static void call_end(struct pcc_dev *d)
 { unsigned long flags;local_irq_save(flags);d->calls--;local_irq_restore(flags); }
+extern unsigned pcc_attribute_window(struct pcmcia_socket *,bool,u_int,void *,u_int);
+unsigned pcc_attribute_transfer(struct pcc_dev *d,uint32_t generation,bool write,
+                                 uint32_t offset,void *buffer,unsigned bytes)
+{
+    if(!buffer || !bytes || !call_begin(d,generation,false)) return 0;
+    struct pcmcia_socket *socket=d->p->socket;
+    mutex_lock(&socket->ops_mutex);
+    unsigned done=pcc_owned(d,generation)?pcc_attribute_window(socket,write,offset,buffer,bytes):0;
+    mutex_unlock(&socket->ops_mutex);
+    call_end(d);return done;
+}
 int pcc_tuple_open(struct pcc_dev *d, uint32_t generation, uint8_t code,
                    unsigned attributes, struct pcc_tuple **out)
 {
