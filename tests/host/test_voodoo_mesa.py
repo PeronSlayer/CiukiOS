@@ -135,7 +135,20 @@ class VoodooMesa(unittest.TestCase):
         folder = OUT / 'pe'
         archives = recipe['build'](folder, 'pe', ('sst1', 'cvg'), False, 4, True)
         for chip, (name, device, _) in recipe['CHIPS'].items():
-            dll = recipe['link_pe'](folder, chip, archives, [recipe['glide_archive'](folder, 'pe', chip)])
+            glide = recipe['glide_archive'](folder, 'pe', chip)
+            # ini.c includes its reusable original-source implementation.
+            # Check every external it defines against all companion libraries;
+            # archive extraction must not conceal a duplicate definition.
+            members = [archives['core'], archives['fx-' + chip], archives['glue-' + chip], glide]
+            symbols = run(['llvm-nm', '--defined-only', '--extern-only', '--format=posix', *members]).stdout
+            names = re.findall(r'^_?(cg_ini_\w+|cm_voodoo_ini_\w+|cm_voodoo_sst1_getenv)\s+[A-Z]\s', symbols, re.M)
+            want_ini = ('cg_ini_parse', 'cg_ini_destroy', 'cg_ini_get', 'cg_ini_detect', 'cg_ini_run',
+                        'cg_ini_has_dac', 'cg_ini_manufacturer', 'cg_ini_device',
+                        'cm_voodoo_ini_get', 'cm_voodoo_ini_reset')
+            self.assertEqual(sorted(names), sorted(want_ini + (('cm_voodoo_sst1_getenv',) if chip == 'sst1' else ())),
+                             (chip, names))
+            print(f'{chip}: nm original INI external symbols each defined once across Mesa core/fx/glue/Glide archives', flush=True)
+            dll = recipe['link_pe'](folder, chip, archives, [glide])
             self.assertEqual(dll.name, name + '.dll')
             exports = run(['llvm-readobj', '--coff-exports', dll]).stdout
             names = sorted(re.findall(r'Name: (\S+)', exports))

@@ -36,6 +36,11 @@
 #include "fxglide.h"
 #include "glue_internal.h"
 
+/* Upstream units keep their getenv calls; recipe.py redirects only those
+ * units to this environment + original INI fallback, preserving the real
+ * CRT reader inside the glue and file-discovery implementation. */
+char *cm_voodoo_sst1_getenv(const char *name) { return (char *)cm_voodoo_glide_getenv(name); }
+
 /* fx-voodoo12 round 5 (point 4): glue.h cm_voodoo_glide_glideenv. The file
  * 3DFXPS.DLL writes as ExpandEnvironmentStrings("%WINDIR%\\glideenv.bat");
  * without windir, kernel32 GetWindowsDirectoryA's C:\\WINDOWS. The text is
@@ -125,18 +130,18 @@ static void sst1_timing_overrides(uint32_t *w, uint32_t *h, uint32_t *hz)
     static const struct { int code; uint16_t w, h; } rez[] = {
         {640, 640, 480}, {640400, 640, 400}, {800, 800, 600}, {512256, 512, 256}, {512, 512, 384}, {856, 856, 480},
         {960, 960, 720}};
-    const char *e = getenv("SST_SCREENREZ");
+    const char *e = cm_voodoo_glide_getenv("SST_SCREENREZ");
     if (e) {
         int v = atoi(e);
         *w = 640u; *h = 480u;
         for (unsigned i = 0; i < sizeof(rez) / sizeof(rez[0]); i++)
             if (rez[i].code == v) { *w = rez[i].w; *h = rez[i].h; }
     }
-    if ((e = getenv("SST_SCREENREFRESH"))) {
+    if ((e = cm_voodoo_glide_getenv("SST_SCREENREFRESH"))) {
         int v = atoi(e);
         *hz = v == 72 || v == 75 || v == 85 || v == 120 ? (uint32_t)v : 60u;
     }
-    if (*w == 512u && *h == 384u && *hz == 60u && !getenv("SST_ARCADE")) *hz = 72u;
+    if (*w == 512u && *h == 384u && *hz == 60u && !cm_voodoo_glide_getenv("SST_ARCADE")) *hz = 72u;
 }
 FxBool initSetVideo(FxU32 hWnd, GrScreenResolution_t res, GrScreenRefresh_t refresh, InitColorFormat_t format,
                     InitOriginLocation_t origin, int ncol, int naux, int *xres, int *yres, int *stride,
@@ -194,10 +199,10 @@ void initGamma(double gamma)
     if (!called) {
         const char *e;
         called = 1;
-        if ((e = getenv("SST_RGAMMA"))) { over_r = 1; gr = atof(e); }
-        if ((e = getenv("SST_GGAMMA"))) { over_g = 1; gg = atof(e); }
-        if ((e = getenv("SST_BGAMMA"))) { over_b = 1; gb = atof(e); }
-        if ((e = getenv("SST_GAMMA"))) { over_r = over_g = over_b = 1; gr = gg = gb = atof(e); }
+        if ((e = cm_voodoo_glide_getenv("SST_RGAMMA"))) { over_r = 1; gr = atof(e); }
+        if ((e = cm_voodoo_glide_getenv("SST_GGAMMA"))) { over_g = 1; gg = atof(e); }
+        if ((e = cm_voodoo_glide_getenv("SST_BGAMMA"))) { over_b = 1; gb = atof(e); }
+        if ((e = cm_voodoo_glide_getenv("SST_GAMMA"))) { over_r = over_g = over_b = 1; gr = gg = gb = atof(e); }
     }
     (void)cm_voodoo_glide_gamma_rgb(gr, gg, gb);
 }

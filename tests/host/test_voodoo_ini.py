@@ -1,0 +1,94 @@
+#!/usr/bin/env python3
+"""Original non-Linux INI parser, six DAC operations and actual client loader.
+No device or i386 execution. Default ASan leak policy is inherited unchanged;
+the sandbox invocation may explicitly select detect_leaks=0. Sequential tests.
+"""
+from pathlib import Path
+import os
+import importlib.util
+import runpy
+import shutil
+import subprocess
+import sys
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+OUT = ROOT / 'build/host/voodoo-ini'
+PORT = ROOT / 'third_party/glide3x/ciuki'
+
+
+def run(command, **kwargs):
+    return subprocess.run(list(map(str, command)), check=True, **kwargs)
+
+
+class VoodooIni(unittest.TestCase):
+    @classmethod
+    def tearDownClass(cls):
+        if os.environ.get('CIUKI_KEEP_VOODOO_INI') is None:
+            shutil.rmtree(OUT, ignore_errors=True)
+
+    def test_actual_client_precedence(self):
+        OUT.mkdir(parents=True, exist_ok=True)
+        spec = importlib.util.spec_from_file_location('voodoo_ini_recipe', ROOT / 'sdk/voodoo/glide/recipe.py')
+        recipe = importlib.util.module_from_spec(spec); spec.loader.exec_module(recipe)
+        for chip in ('sst1', 'cvg'):
+            binary = OUT / (chip + '-glue')
+            glue = ROOT / 'sdk/voodoo/glide/glue.c'
+            # Only actual bind/getenv is live in this native fixture. The
+            # unexecuted board paths assume i386 and are collected by the
+            # linker; full i386 sessions remain external lead verification.
+            run(['clang', '-std=gnu17', '-O1', '-g', '-fsanitize=address,undefined',
+                 '-fno-sanitize-recover=undefined', '-ffunction-sections', '-fdata-sections',
+                 '-Wno-pointer-to-int-cast', '-Wno-int-to-pointer-cast', '-Wl,--gc-sections', '-I', ROOT,
+                 *recipe.flags(ROOT, chip, glue), ROOT / 'tests/host/voodoo_ini_glue_test.c',
+                 glue, ROOT / 'sdk/voodoo/glide/ini.c', '-lm', '-o', binary])
+            run([binary])
+
+    def test_source_and_generated_views(self):
+        run([sys.executable, '-B', PORT / 'generate_ini.py', '--check'])
+
+    def test_original_parsers_and_client_loader(self):
+        OUT.mkdir(parents=True, exist_ok=True)
+        for chip in ('sst1', 'cvg'):
+            flags = ['-DCIUKI_GLIDE_SST1'] if chip == 'sst1' else []
+            base = ['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                    '-fsanitize=address,undefined', '-fno-sanitize-recover=undefined', '-I', ROOT, *flags]
+            obj = OUT / (chip + '.o')
+            run([*base, '-c', PORT / 'ini.c', '-o', obj])
+            binary = OUT / (chip + '-test')
+            run([*base, ROOT / 'tests/host/voodoo_ini_test.c', obj, '-pthread', '-o', binary])
+            run([binary, ROOT / 'third_party/glide3x/glide3x/cvg/init/voodoo2.ini'])
+            loader = OUT / (chip + '-loader')
+            # ini.c includes the reusable source once: the linked namespace
+            # must contain only one copy of each cg_ini_* entry point.
+            run([*base, '-I', ROOT / 'src/kernel/drivers/video/voodoo',
+                 ROOT / 'tests/host/voodoo_ini_loader_test.c', ROOT / 'sdk/voodoo/glide/ini.c', '-pthread', '-o', loader])
+            run([loader])
+            symbols = subprocess.check_output(['nm', '-g', '--defined-only', loader], text=True)
+            names = [row.split()[-1] for row in symbols.splitlines() if row.split()]
+            expected = ('cg_ini_parse', 'cg_ini_destroy', 'cg_ini_get', 'cg_ini_detect', 'cg_ini_run',
+                        'cg_ini_has_dac', 'cg_ini_manufacturer', 'cg_ini_device',
+                        'cm_voodoo_ini_get', 'cm_voodoo_ini_reset')
+            for name in expected:
+                self.assertEqual(names.count(name), 1, (chip, name))
+            self.assertFalse(any(name.startswith('sst1Init') for name in names))
+            print(chip + ': nm one definition per private entry; original symbols static PASS', flush=True)
+
+    def test_kernel_arithmetic_profile(self):
+        OUT.mkdir(parents=True, exist_ok=True)
+        flags = runpy.run_path(str(ROOT / 'scripts/build_kernel.py'))['CFLAGS']
+        # Kernel-safe reusable parser, independent of the client CRT loader.
+        for chip in ('sst1', 'cvg'):
+            obj = OUT / (chip + '-kernel.o')
+            run(['clang', *flags, '-DCIUKI_INI_KERNEL', '-I', ROOT / 'src/kernel/include',
+                 *(['-DCIUKI_GLIDE_SST1'] if chip == 'sst1' else []), '-c', PORT / 'ini.c', '-o', obj])
+            dis = subprocess.check_output(['objdump', '-d', obj], text=True)
+            import re
+            self.assertIsNone(re.search(r'\b(?:xmm\d|mm\d|st\([0-7]\)|fld\w*|fst\w*|fild\w*|fist\w*)\b', dis))
+            undefined = subprocess.check_output(['nm', '-u', obj], text=True)
+            self.assertFalse(any(name in undefined for name in ('malloc', 'free', 'strtok', 'sscanf')))
+        print('both original parsers: canonical i686 arithmetic profile, no FPU/SIMD/CRT allocation PASS', flush=True)
+
+
+if __name__ == '__main__':
+    unittest.main()

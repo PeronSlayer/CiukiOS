@@ -18,7 +18,10 @@ setup gxdraw.c and the C texture download xtexdl.c), with three changes:
    board's PCI configuration, clocks, DAC, video timing and relay belong to
    the kernel owner (src/kernel/drivers/video/voodoo), reached through the
    private CM_VOODOO_* requests (voodoo_wire.h). init/gdebug.c (debug
-   printing, no hardware access) stays upstream.
+   printing, no hardware access) stays upstream. Continuation 11 compiles
+   the complete original non-Linux INI parser helpers and DAC interpreter/
+   search through third_party/glide3x/ciuki's checked views, included by
+   ini.c. The hardware initialization units still need replacement.
 3. Glide's generated headers are static files (generated/<chip>/fxinline.h:
    the same offsetof/sizeof expressions fxgasm.c -inline prints).
 
@@ -137,8 +140,8 @@ REPLACED = {
                 'swlibs/newpci/pcilib/sst1_pci', 'swlibs/newpci/pcilib/fxmsr', 'swlibs/newpci/pcilib/fxpci',
                 'swlibs/newpci/pcilib/fxlinux'),
 }
-GLUE = {'cvg': ('glue.c', 'init_cvg.c', 'transport.c'), 'sst1': ('glue.c', 'init_sst1.c', 'transport.c'),
-        'g2-cvg': ('glue.c', 'init_cvg.c', 'transport.c'), 'g2-sst1': ('glue.c', 'init_sst1.c', 'transport.c')}
+GLUE = {'cvg': ('glue.c', 'init_cvg.c', 'transport.c', 'ini.c'), 'sst1': ('glue.c', 'init_sst1.c', 'transport.c', 'ini.c'),
+        'g2-cvg': ('glue.c', 'init_cvg.c', 'transport.c', 'ini.c'), 'g2-sst1': ('glue.c', 'init_sst1.c', 'transport.c', 'ini.c')}
 
 # Makefile.linux CDEFS plus CFLAGS' -DGLIDE_USE_C_TRISETUP (USE_X86 unset).
 # __linux__ selects Glide's Linux paths on the PE target too (as the h5
@@ -293,4 +296,6 @@ def flags(root, chip, source):
     name = Path(source).name
     if Path(source).parent == root / HERE and name in GLUE[chip]:
         return base
+    if TREES[chip][2] == 'sst1':
+        base += ['-include', str(root / HERE / 'environment_sst1.h')]
     return base + GLIDE_WARNINGS

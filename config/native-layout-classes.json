@@ -18214,7 +18214,7 @@
     "config/hardware-support.json": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["59828c3f8fbeb2d4c05c03cafc5a074fc6b3f7a59043c3cccd8e08ad7202030e", [3141]],
+         ["3d2d121fba35516f1778e31ecaa4d94b56b47e09f598de6338c09e9c9fff9d09", [3141]],
          ["a57b35e078679b1d3028f16f079c5c3ac54c7e94f7ef5d065024eb6a882cd722", [4160]],
          ["3f8d48e96f2965a6d74a24f932d50d0e5f2f289ec2d860d3f35def2f45daa2a9", [2455]]
        ]},

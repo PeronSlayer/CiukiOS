@@ -1,5 +1,67 @@
 # Kernel compilation views of pinned Glide h5
 
+## Continuation 11: original SST-1/CVG non-Linux INI parser
+
+`generate_ini.py` verifies original inputs against `SHA256SUMS`, then retains
+these **complete functions** from both `glide3x/sst1/init/initvg/parse.c`
+and `glide3x/cvg/init/parse.c`: `sst1_isspace`, `sst1InitFgetc`,
+`sst1InitFgets`, `sst1InitToLower`, `sst1InitParseFieldCfg`,
+`sst1InitParseFieldDac`, `sst1InitParseDacRdWr`,
+`sst1InitParseDacRdWrString`, `sst1InitParseSetVideoString`,
+`sst1InitParseSetMemClkString`, `sst1InitParseSetVideoModeString`.
+It also retains the **complete** `sst1InitExecuteDacRdWr` and
+`sst1InitDacDetectINI` from the respective `dac.c`, and the original INI
+record/type constants from CVG `sst1init.h`. Original copyright/license
+notices and a dated modification notice are in each generated view.
+Original vendored bytes and `SHA256SUMS` do not change.
+
+Listed adaptations, with no new register or clock algorithm:
+
+- Every routine receives an explicit private context. Original globals,
+  static parser cursors, selected DAC, `strtok` cursor and interpreter
+  stack belong to it. Separate contexts may run concurrently.
+- All original routines have internal linkage. The eight `cg_ini_*`
+  entries are the private platform API, not SDK exports. The SDK wrapper
+  includes `ini.c` once; `test_voodoo_mesa.py` uses `llvm-nm` across the
+  Mesa core/fx/glue/Glide archives to prove one definition of every new
+  external. The four game DLLs also link through their actual recipes.
+- File input is caller-owned immutable text. The original section loop
+  is retained in `ini.c`; file discovery is in the SDK platform wrapper.
+  SST-1 uses `[CFG]` and uppercase keys, CVG `[VOODOO2]` and lowercase
+  keys. Values retain the original lowercase conversion and the first
+  duplicate wins. A new `[DAC]` requires its own manufacturer.
+- Allocations are zeroed, tracked and freed on all failures/destruction.
+  The original fixed scratch/line arrays become allocated, length-checked
+  storage. File/aggregate allocation bounds are 1/16 MiB, rejected without
+  truncation; the documented 256-command sequences are tested beyond the
+  original 1024/2048-byte arrays. EOF retains a final unterminated line;
+  DOS text EOF is honored. Fixed environment/manufacturer/device fields
+  reject overflow. Input text is never modified.
+- `%i` uses checked 32-bit conversion and consumes the complete token.
+  One-argument command closing parentheses are stripped before conversion;
+  short names are length-checked before lookahead. DAC addresses reject
+  values outside 0..3 before the original byte field can truncate them.
+- The pop bound precedes the original decrement/read. Push checks precede
+  access and all 16 declared entries are usable. Successful sequences retain
+  original cross-call stack behavior; failed sequences restore their incoming
+  stack before a possible detect retry. Callback failures stop later
+  accesses, retain the exact error and clear selection on failed detect.
+  Debug-printing/environment access is left to the platform; the pure
+  interpreter has no process environment or logger of its own.
+
+`sdk/voodoo/glide/ini.c` supplies explicit `VOODOO{,2}_FILE`, semicolon
+`VOODOO{,2}_PATH`, current-directory and PATH discovery. CVG searches the
+original non-Linux `voodoo2.var` name first, then the documented/example
+`voodoo2.ini` alias. Missing explicit overrides do not select another
+file. Environment (and CVG registry) precedes file settings. Concurrent
+lookups publish one immutable cache with a pointer compare/exchange and
+free losing candidates, without a lock or spin wait. Bind/unbind retires
+the cache after callers retire. `environment_sst1.h` is force-included only into the
+original SST-1 units, after the CRT declaration, so the hook is a local
+function rather than a renamed PE import. The actual original initialization
+units and the kernel DAC/clock/video caller are still missing; executable
+parser/interpreter fixtures do not establish that production integration.
+
 ## FSAA configuration and independent-aperture gather continuation
 
 Pinned commit and original inputs remain unchanged. `generate_napalm.py`

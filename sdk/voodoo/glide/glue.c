@@ -53,7 +53,8 @@
  *    time on another buffer or origin (ciuki_glide_lfb_allowed).
  * 4. Environment (round 3): Glide3x/Glide2x cvg's sst1InitGetenv order,
  *    environment then the Voodoo2 control panel's registry keys
- *    (cm_voodoo_glide_getenv, io.registry).
+ *    (cm_voodoo_glide_getenv, io.registry). Continuation 11 adds the
+ *    original file/CFG fallback; SST-1 uses environment then its own file.
  * 5. Relay state (round 4): the session's wish (the OPEN's flags, then each
  *    cm_voodoo_glide_relay) and the kernel's current answer
  *    (cm_voodoo_glide_relay_state, also after every cm_voodoo_glide_flush),
@@ -1008,22 +1009,27 @@ const char *cm_voodoo_glide_getenv(const char *name)
     /* parse.c:31-36 REGSTR_PATH_3DFXSW and REGSTR_PATH_GLIDE, checked in
      * regPathList's order (:1107-1110), after the real environment
      * (myGetenv, :1100). kRegKeyBufSize 256 (:1120). */
+#ifndef CIUKI_GLIDE_SST1
     static const char *const paths[] = {"Software\\3Dfx Interactive\\Voodoo2\\Glide",
                                         "Software\\3Dfx Interactive\\Voodoo2"};
     static char value[256];
+#endif
     if (!name) return NULL;
     const char *e = getenv(name);
     if (e) return e;
+#ifndef CIUKI_GLIDE_SST1
     for (unsigned i = 0; io.registry && i < sizeof(paths) / sizeof(paths[0]); i++) {
         value[0] = 0;
         if (io.registry(paths[i], name, value, sizeof(value)) && value[0]) return value;
     }
-    return NULL;
+#endif
+    return cm_voodoo_ini_get(name);
 }
 
 /* ---- glue.h ---------------------------------------------------------------- */
 void cm_voodoo_glide_bind(const struct cm_voodoo_glide_io *p)
 {
+    cm_voodoo_ini_reset();
     if (p) io = *p;
     else memset(&io, 0, sizeof(io));
     failed = 0;

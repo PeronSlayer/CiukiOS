@@ -434,7 +434,10 @@ FAMILIES = [
           "colours on the host model, the Display page's settings for OpenGL too, the two modules and glide2x/glide3x.dll (with a "
           "window copy without the relay) in C:\\WINDOWS\\SYSTEM of the image; round 5: the board shut down into pass-through "
           "after each program as Glide and the 3dfx Windows 9x driver do (nothing at APM standby), the Voodoo Graphics page "
-          "through GLIDEENV.BAT as 3DFXPS.DLL, fog/trilinear/LFB pipeline; admission uses live Glide bring-up and fault containment, board reports diagnostic",
+          "through GLIDEENV.BAT as 3DFXPS.DLL, fog/trilinear/LFB pipeline; admission uses live Glide bring-up and fault containment, board reports diagnostic; "
+          "fx-tdfxops continuation 11: complete original non-Linux INI parser helpers and six-operation DAC interpreter/search, "
+          "actual four-client file/CFG fallback, native callback/fault/allocation/concurrency tests and PE link/nm evidence; "
+          "whole original initialization, production custom DAC transactions and exact arbitrary LFB store events remain incomplete",
           "partial", "fx-voodoo12 round 3: WineD3D over the board's Mesa 6.2.1 fxMesa as Direct3D's second adapter (DirectDraw "
           "non-display device, D3D8/9 adapter 1), feature level 6 (Voodoo2) / 5 (Voodoo Graphics) from the measured GL strings, "
           "legacy texture environment, backbuffer offscreen, full screen only; round 4: the 3dfx kits' DirectDraw driver GUIDs and "

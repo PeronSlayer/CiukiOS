@@ -262,6 +262,7 @@ nice -n 19 python3 -B "$root/tests/host/test_tdfx_mesa_platform.py"
 nice -n 19 python3 -B "$root/tests/host/test_tdfx_napalm.py"
 python3 -B "$root/tests/host/test_tdfx3d.py"
 # fx-voodoo12: kernel owner of the Voodoo Graphics / Voodoo2 add-in boards (chip model).
+nice -n 19 python3 -B "$root/tests/host/test_voodoo_ini.py"
 python3 -B "$root/tests/host/test_voodoo.py"
 # fx-voodoo12 round 2: Glide3x sst1/cvg client builds (store seam, glue) in real sessions on the chip model;
 # round 4: the Glide game DLLs' window copy.

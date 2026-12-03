@@ -1,5 +1,15 @@
 # Glide3x and Glide2x sst1/cvg — changes to upstream (fx-voodoo12 rounds 2-4)
 
+Continuation 11 compiles both complete original non-Linux parser variants
+and the complete DAC interpreter/search through
+[`third_party/glide3x/ciuki/PATCHES.md`](../../../third_party/glide3x/ciuki/PATCHES.md).
+The recipe adds `ini.c` to all four clients; it supplies the file setting
+fallback after the process environment/CVG registry. For original SST-1
+units only, `environment_sst1.h` redirects `getenv` after the CRT's real
+declaration, preserving PE import/calling conventions. The source seam
+patches below and all original bytes remain unchanged. Production custom
+DAC bring-up remains an explicit integration gap, not a successful stub.
+
 Source: sezero/glide commit `2f226f0f9225ce8ee83e6a4a7042981e719d19ee`, vendored byte for byte in
 `third_party/glide3x` (hashes in `third_party/glide3x/SHA256SUMS`, provenance in
 `third_party/glide3x/UPSTREAM.json`). No vendored byte differs from upstream.

@@ -8,6 +8,8 @@ Explicit multisample visuals, original-init/INI/LFB Voodoo1/2 gaps and inherited
 active SLI/AA adoption remain open. Earlier sections are historical.
 Continuation 10 adds all original custom jitter settings and corrects the
 four-chip legacy-AA contributor/table mismatch; its current evidence is below.
+Continuation 11 adds the original INI parsers/interpreter and actual client
+CFG fallback. Production custom DAC initialization remains incomplete.
 Design and primary-source links: [tdfx-ddx-port.md](../design/tdfx-ddx-port.md),
 section fx-tdfxops. Complete historical obligation audit, exact commands,
 sandbox exclusions and lead reruns: `build/codex/tdfxops-report.md`.
@@ -579,3 +581,60 @@ visuals and arbitrary jitter overrides; original whole Voodoo1/2 init units;
 original custom INI parser/executor connected to DAC detection/clocks/video;
 exact arbitrary returned-LFB-pointer store events; inherited active firmware
 SLI/AA adoption. The lane and the ledger's VSA-100 OpenGL tier remain partial.
+
+## Continuation 11: original INI parser, executor and client CFG fallback
+
+The original non-Linux SST-1 and CVG parser helpers, complete six-operation
+DAC interpreter and complete 100-attempt detection search now compile from
+the pinned original source through hash-checked generated views. Source
+files, primary links, every safety/platform adaptation and license notices
+are recorded in [the design continuation](../design/tdfx-ddx-port.md#fx-tdfxops-continuation-11-original-ini-parser-and-executor)
+and `third_party/glide3x/ciuki/PATCHES.md`/`UPSTREAM.json`.
+
+Actual Glide clients use the file/CFG fallback after the process environment
+and CVG registry; SST-1 keeps its separate `[CFG]` casing and no Voodoo2
+registry lookup. File discovery accepts explicit overrides and semicolon
+search paths; CVG preserves the original `.var` priority and accepts the
+documented `.ini` alias. Bind/unbind owns and retires the cache. Every new
+compilation-view input participates in the DLL payload cache hash.
+
+Host evidence for this continuation:
+
+- Four native ASan/UBSan tests cover both complete original parser variants,
+  actual binding/environment/registry/file precedence, file discovery and
+  cache retirement, exact six-operation DAC traces, matching-key retries,
+  callback faults, every allocation failure, malformed fields/integers,
+  NUL/oversize input, all 16 stack entries, underflow/overflow before access,
+  256-command lines, 2,000 hostile inputs per variant and concurrent instances.
+- Both reusable parsers compile with canonical kernel i686 flags and have
+  no FPU/SIMD or CRT allocation/tokenization/scanning import. This is a
+  compile check, not a production kernel caller.
+- Four Glide client PE profiles, four game DLLs/two front DLLs, and both
+  Mesa modules compile/link. `llvm-nm` checks every new external against
+  all companion Mesa core/fx/glue/Glide archives. The included `.c` file
+  does not add a duplicate external symbol. Module exports/imports stay
+  within their established contracts.
+- Focused DLL payload import, reproducibility and cache tests pass without
+  building a disk image. Target/native ABI checks pass; its unavailable
+  i386 probe remains a lead rerun. Selected module groups pass.
+
+API reference generation and the schema/filter checks pass. Schema
+regeneration adds seven code literals; record tags, patterns, keys and
+enums do not change. The ledger basis is regenerated through `hwledger.py`,
+with every admission tier unchanged. Its edited prose required refreshing
+one existing native-layout reference fingerprint; action/folders/reason
+are unchanged. The final inventory has zero unclassified or stale entries.
+
+The sandbox invocations explicitly use `ASAN_OPTIONS=detect_leaks=0`.
+Repository scripts that force leak detection were not weakened or run with
+it disabled. Full i386 Glide/Mesa execution, default LeakSanitizer and H1
+remain external verification, with exact commands in the report. Earlier
+tdfx/SLI/presenter/renderer baselines were not repeated.
+
+**Lane incomplete.** The kernel still uses `voodoo_hw.c` initialization
+transcriptions. Custom DAC scripts currently execute on checked native
+callbacks only: their original remap/reset/idle, detection, graphics/video
+clock and video-mode transactions have no production caller. Explicit
+GL/WGL multisample semantics, exact arbitrary LFB returned-pointer store
+events and inherited active SLI/AA adoption remain unchanged implementation
+gaps. No new admission tier, physical raster/timing or handback evidence.

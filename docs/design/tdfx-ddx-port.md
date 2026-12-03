@@ -536,3 +536,41 @@ one when old AA was requested. This preserves the complete original register
 routine and both original jitter families, while matching its declared
 four-way/two-sample allocation. Verify unique row ownership, exactly two
 contributors per row, sample-preserving swap and resolve in both Y origins.
+
+## fx-tdfxops continuation 11: original INI parser and executor
+
+Primary inputs remain Glide commit
+`2f226f0f9225ce8ee83e6a4a7042981e719d19ee`:
+[CVG parse.c](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/cvg/init/parse.c),
+[CVG dac.c](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/cvg/init/dac.c),
+[SST-1 parse.c](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/sst1/init/initvg/parse.c)
+and its adjacent `dac.c`; records/constants come from CVG `sst1init.h`.
+The web endpoint did not return these files in this continuation; source
+comparison uses the pinned local bytes, verified by the generator against
+`SHA256SUMS`. The complete parser helpers, six-operation interpreter and
+100-attempt DAC search are generated whole for both sources. Every
+adaptation, license notice, namespace and exact source file is listed in
+`third_party/glide3x/ciuki/PATCHES.md` and `UPSTREAM.json`.
+
+Decision: use the original file parser for the actual four Glide clients'
+setting fallback, after the existing environment/CVG-registry precedence.
+Own parsed records through binding retirement, isolate each parser's
+tokenization/stack and check all field, allocation and callback boundaries.
+Long command lines use allocated scratch, including the documented
+256-command case. A malformed file/failed allocation publishes no parser;
+a DAC callback error prevents later hardware callbacks. The original
+non-Linux CVG file-discovery branch uses `.var`, while the shipped example
+and contract use `.ini`; platform discovery accepts both, `.var` first.
+The payload input hash now includes every new original-source compilation
+view, rather than relying on unchanged upstream `SHA256SUMS`.
+
+The [ARB multisample specification](https://registry.khronos.org/OpenGL/extensions/ARB/ARB_multisample.txt)
+was checked against the pinned Mesa tdfx implementation: `tdfx_screen.c`
+offers only a zero-sample visual; `tdfx_context.c` has no multisample
+extension and `tdfx_render.c:735-739` controls ordered line AA. Explicit
+visuals additionally require sample-state and per-sample behavior. They
+are still incomplete. Parser/interpreter callbacks also do not replace
+the whole kernel initialization units or establish production custom
+DAC detection/clock/video transactions. Exact returned-pointer LFB store
+events and inherited active SLI/AA adoption remain incomplete. No family
+admission tier is promoted by this continuation.

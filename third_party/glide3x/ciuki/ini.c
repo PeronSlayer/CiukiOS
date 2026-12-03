@@ -1,0 +1,173 @@
+/*
+** THIS SOFTWARE IS SUBJECT TO COPYRIGHT PROTECTION AND IS OFFERED ONLY
+** PURSUANT TO THE 3DFX GLIDE GENERAL PUBLIC LICENSE. THERE IS NO RIGHT
+** TO USE THE GLIDE TRADEMARK WITHOUT PRIOR WRITTEN PERMISSION OF 3DFX
+** INTERACTIVE, INC. A COPY OF THIS LICENSE MAY BE OBTAINED FROM THE
+** DISTRIBUTOR OR BY CONTACTING 3DFX INTERACTIVE INC(info@3dfx.com).
+** THIS PROGRAM IS PROVIDED "AS IS" WITHOUT WARRANTY OF ANY KIND, EITHER
+** EXPRESSED OR IMPLIED. SEE THE 3DFX GLIDE GENERAL PUBLIC LICENSE FOR A
+** FULL TEXT OF THE NON-WARRANTY PROVISIONS.
+**
+** USE, DUPLICATION OR DISCLOSURE BY THE GOVERNMENT IS SUBJECT TO
+** RESTRICTIONS AS SET FORTH IN SUBDIVISION (C)(1)(II) OF THE RIGHTS IN
+** TECHNICAL DATA AND COMPUTER SOFTWARE CLAUSE AT DFARS 252.227-7013,
+** AND/OR IN SIMILAR OR SUCCESSOR CLAUSES IN THE FAR, DOD OR NASA FAR
+** SUPPLEMENT. UNPUBLISHED RIGHTS RESERVED UNDER THE COPYRIGHT LAWS OF
+** THE UNITED STATES.
+**
+** COPYRIGHT 3DFX INTERACTIVE, INC. 1999, ALL RIGHTS RESERVED
+**
+** Parsing code for grabbing information from "voodoo2.ini" initialization file
+**
+*/
+/* MODIFIED by CiukiOS on 2026-12-03, license section 3.2(d).
+ * Memory-input, lifetime and checked platform glue for the complete original
+ * non-Linux INI parser/interpreter, including the original section dispatch
+ * and key-selection loops. Not installed or exported in the SDK.
+ * See ciuki/PATCHES.md for every adaptation. */
+#include "ini.h"
+#ifdef CIUKI_INI_KERNEL
+#include <ciuki/kernel.h>
+/* Kernel modules import the kernel's bounded string primitives. These
+ * local CRT spellings are private to the original compilation view. */
+static const char *ini_strchr(const char *text, int ch)
+{
+    do { if (*text == ch) return text; } while (*text++);
+    return NULL;
+}
+static int ini_strcmp(const char *a, const char *b)
+{
+    while (*a && *a == *b) { a++; b++; }
+    return (unsigned char)*a - (unsigned char)*b;
+}
+static char *ini_strcpy(char *to, const char *from)
+{
+    memcpy(to, from, strlen(from) + 1);
+    return to;
+}
+#define strchr ini_strchr
+#define strcmp ini_strcmp
+#define strcpy ini_strcpy
+#else
+#include <string.h>
+#endif
+typedef uint32_t FxU32;
+typedef int FxBool;
+/* The SST-1 parser's only semantic differences are its [CFG] name and
+ * uppercase setting keys; both complete original variants are compiled
+ * by the respective Glide recipe. The kernel can select either variant. */
+#ifdef CIUKI_GLIDE_SST1
+#include "gen/ini_sst1_upstream.h"
+#else
+#include "gen/ini_cvg_upstream.h"
+#endif
+
+void cg_ini_destroy(struct cg_ini *c)
+{
+    if (!c) return;
+    struct cg_ini_memory m = c->memory;
+    while (c->allocations) ini_free(c, c->allocations + 1);
+    m.free(m.ctx, c);
+}
+int cg_ini_parse(const struct cg_ini_memory *memory, int sst1, const char *text, size_t bytes, struct cg_ini **out)
+{
+    if (!out) return -22;
+    *out = NULL;
+    if (!memory || !memory->alloc || !memory->free || !text || bytes > CG_INI_MAX_TEXT) return -22;
+    size_t longest = 0, line = 0;
+    for (size_t i = 0; i < bytes; i++) {
+        if (!text[i]) return -22;
+        if (text[i] == '\n') { if (line > longest) longest = line; line = 0; }
+        else line++;
+    }
+    if (line > longest) longest = line;
+    struct cg_ini *c = memory->alloc(memory->ctx, sizeof(*c));
+    if (!c) return -12;
+    memset(c, 0, sizeof(*c)); c->memory = *memory; c->used = sizeof(*c); c->sst1 = !!sst1;
+    c->line_bytes = (int)longest + 3;
+    char *buffer = ini_alloc(c, (size_t)c->line_bytes);
+    struct ini_file file = {(const unsigned char *)text, bytes, 0};
+    int inCfg = 0, inDac = 0, ok = buffer != NULL;
+    /* Complete original sst1InitVoodooFile section-dispatch loop. Platform
+     * file discovery belongs to the caller; partial last lines are retained. */
+    while (ok && sst1InitFgets(c, buffer, &file)) {
+        buffer[strlen(buffer)-1] = 0;
+        if (!strcmp(buffer, sst1 ? "[CFG]" : "[VOODOO2]")) {
+            inCfg = 1; inDac = 0; continue;
+        } else if (!strcmp(buffer, "[DAC]")) {
+            c->parse_dac = NULL;
+            inCfg = 0; inDac = 1; continue;
+        } else if (buffer[0] == '[') {
+            inCfg = 0; inDac = 0; continue;
+        }
+        if (inCfg) ok = sst1InitParseFieldCfg(c, buffer);
+        else if (inDac) ok = sst1InitParseFieldDac(c, buffer);
+    }
+    if (!ok || c->error) {
+        int error = c->error ? c->error : -22;
+        cg_ini_destroy(c); return error;
+    }
+    ini_free(c, buffer);
+    *out = c;
+    return 0;
+}
+const char *cg_ini_get(const struct cg_ini *c, const char *name)
+{
+    if (!c || !name || strlen(name) >= kMaxEnvVarLen) return NULL;
+    char key[kMaxEnvVarLen];
+    strcpy(key, name);
+    for (char *p = key; *p; p++) {
+        if (c->sst1 && *p >= 'a' && *p <= 'z') *p -= 'a' - 'A';
+        if (!c->sst1 && *p >= 'A' && *p <= 'Z') *p += 'a' - 'A';
+    }
+    for (sst1InitEnvVarStruct *v = c->envVarsBase; v; v = v->nextVar)
+        if (!strcmp(key, v->envVariable)) return v->envValue;
+    return NULL;
+}
+int cg_ini_has_dac(const struct cg_ini *c) { return c && c->dacStructBase != NULL; }
+static int dac_bind(struct cg_ini *c, const struct cg_ini_dac *dac)
+{
+    if (!c || !dac || !dac->read || !dac->write) return -22;
+    c->dac = *dac; c->error = 0;
+    return 0;
+}
+int cg_ini_detect(struct cg_ini *c, const struct cg_ini_dac *dac)
+{
+    int e = dac_bind(c, dac);
+    if (e) return e;
+    int ok = sst1InitDacDetectINI(c, NULL);
+    c->dac = (struct cg_ini_dac){0};
+    return c->error ? c->error : ok ? 0 : -19;
+}
+int cg_ini_run(struct cg_ini *c, const struct cg_ini_dac *dac, enum cg_ini_program kind,
+               unsigned width, unsigned height, unsigned refresh, unsigned video16)
+{
+    int e = dac_bind(c, dac);
+    if (e) return e;
+    int ok = 0;
+    if (c->iniDac) {
+        if (kind == CG_INI_VIDEO) {
+            for (sst1InitDacSetVideoStruct *p = c->iniDac->setVideo; p; p = p->nextSetVideo)
+                if (p->width == width && p->height == height && p->refresh == refresh && p->video16BPP == video16) {
+                    ok = sst1InitExecuteDacRdWr(c, NULL, p->setVideoRdWr);
+                    if (ok || c->error) break;
+                }
+        } else if (kind == CG_INI_MEMCLOCK) {
+            for (sst1InitDacSetMemClkStruct *p = c->iniDac->setMemClk; p; p = p->nextSetMemClk)
+                if (p->frequency == width) {
+                    ok = sst1InitExecuteDacRdWr(c, NULL, p->setMemClkRdWr);
+                    if (ok || c->error) break;
+                }
+        } else if (kind == CG_INI_VIDEOMODE) {
+            for (sst1InitDacSetVideoModeStruct *p = c->iniDac->setVideoMode; p; p = p->nextSetVideoMode)
+                if (p->video16BPP == width) {
+                    ok = sst1InitExecuteDacRdWr(c, NULL, p->setVideoModeRdWr);
+                    if (ok || c->error) break;
+                }
+        }
+    }
+    c->dac = (struct cg_ini_dac){0};
+    return c->error ? c->error : ok ? 0 : -19;
+}
+const char *cg_ini_manufacturer(const struct cg_ini *c) { return c && c->iniDac ? c->iniDac->dacManufacturer : NULL; }
+const char *cg_ini_device(const struct cg_ini *c) { return c && c->iniDac ? c->iniDac->dacDevice : NULL; }
