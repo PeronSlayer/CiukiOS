@@ -189,3 +189,9 @@ unsigned tprobe_state(unsigned n)
     struct pcmcia_socket *s = socket_nr(n);
     return s ? s->state : 0;
 }
+bool tprobe_shutdown_waiting(unsigned n)
+{
+    struct pcmcia_socket *s = socket_nr(n);
+    return s && mutex_is_locked(&s->skt_mutex) && mutex_is_locked(&s->ops_mutex) &&
+        (s->state & SOCKET_PRESENT) && !(s->state & SOCKET_CARDBUS);
+}

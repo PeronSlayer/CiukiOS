@@ -386,6 +386,9 @@ bool fat_trust_clean(struct fat_volume *v); /* fx-t23logs D3: a clean lazy FAT32
  * free so far plus every cluster not yet counted (*known=false). */
 uint32_t fat_free_estimate(const struct fat_volume *v, bool *known);
 int fat_unmount(struct fat_volume *);
+/* Exclusive reservation, no live references. All fallible unmount I/O,
+ * retaining the mounted volume until a multi-device removal commits. */
+int fat_prepare_unmount(struct fat_volume *);
 /* fx-usbstick round 2 (fat.c clean-bit code): the quick-removal clean of a
  * removable writable FAT session, with the drive's writer turn and
  * reservation held. 1: FAT[1] marked clean, 0: nothing to mark (FAT12,

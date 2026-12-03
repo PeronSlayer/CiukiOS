@@ -601,8 +601,20 @@ int pcp_ata_prepare_stop(void *const *channels, unsigned count)
     if (!s) return 0;                  /* no published devices without storage */
     vfs_lock(&s->vfs, 0);
     int e = 0;
-    /* Reserve/check every unit before detaching ANY unit. In particular a
-     * slave's open file cannot leave its master's mounted drive withdrawn. */
+    uint32_t mask = 0;
+    /* VFS cannot wait for an additional drive after retaining an earlier
+     * reservation. Collect ALL units/channels before acquiring any drive. */
+    for (unsigned d = 0; d < 26; d++) if (s->volumes[d].removable)
+        for (unsigned i = 0; i < count; i++) {
+            struct pck_ata *a = channels[i];
+            for (unsigned u = 0; u < ATA_DEVICES; u++)
+                if (a->published[u] && s->volumes[d].part.parent == &a->c->devices[u].block) mask |= 1u << d;
+        }
+    vfs_tag_locked(&s->vfs, "mount"); vfs_site_locked(&s->vfs, "mount");
+    vfs_reserve_locked(&s->vfs, mask);
+    /* Every reference check, then every flush/clean flag, before the first
+     * withdrawal. The full reservation set excludes new readers/mutations
+     * through the unlocked I/O phases and the no-refusal commit. */
     for (unsigned i = 0; i < count && !e; i++) {
         struct pck_ata *a = channels[i];
         for (unsigned u = 0; u < ATA_DEVICES && !e; u++)
@@ -611,8 +623,14 @@ int pcp_ata_prepare_stop(void *const *channels, unsigned count)
     for (unsigned i = 0; i < count && !e; i++) {
         struct pck_ata *a = channels[i];
         for (unsigned u = 0; u < ATA_DEVICES && !e; u++) if (a->published[u]) {
-            e = storage_remove_removable_locked(s, &a->c->devices[u].block, false);
-            if (!e) a->published[u] = false;
+            e = storage_prepare_removable_locked(s, &a->c->devices[u].block);
+        }
+    }
+    if (!e) for (unsigned i = 0; i < count; i++) {
+        struct pck_ata *a = channels[i];
+        for (unsigned u = 0; u < ATA_DEVICES; u++) if (a->published[u]) {
+            storage_commit_removable_locked(s, &a->c->devices[u].block);
+            a->published[u] = false;
         }
     }
     vfs_unlock(&s->vfs);
@@ -622,17 +640,20 @@ void pcp_ata_remove(void *channel, bool surprise)
 {
     struct pck_ata *a = channel;
     if (!a) return;
-    if (!surprise) {
-        int e = pcp_ata_prepare_stop(&channel, 1);
-        if (e) { klog("[pccard] ata%u: storage removal refused: %d", a->c->index, e); return; }
-    }
+    /* The void libata remove callback has committed to freeing its host.
+     * Only pccard_stop may veto, before reaching this point. A published
+     * device here was not prepared: expire it even when SS_DETECT belongs
+     * to a newly inserted replacement. Never issue old-media writes. */
+    (void)surprise;
     struct storage *s = storage_get();
-    for (unsigned u = 0; u < ATA_DEVICES; u++) if (a->published[u] && s) {
-        int e = storage_remove_removable(s, &a->c->devices[u].block, surprise);
-        if (e) { klog("[pccard] ata%u: storage removal refused: %d", a->c->index, e); return; }
+    for (unsigned u = 0; u < ATA_DEVICES; u++) if (a->published[u]) {
+        if (s) (void)storage_remove_removable(s, &a->c->devices[u].block, true);
         a->published[u] = false;
     }
-    ata_hotplug_remove(a->c, surprise);
+    /* Stop preparation already flushed every device. The low-level true
+     * mode cancels/drains without another command, for orderly teardown
+     * as well as loss. It does not generate a user-visible removal reason. */
+    ata_hotplug_remove(a->c, true);
     if (a->member) pcp_irq_detach(a->irq, a);
     a->member = false;
     /* ata_hotplug_remove retains a channel whose request queue did not

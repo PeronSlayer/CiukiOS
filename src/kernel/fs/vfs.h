@@ -602,6 +602,9 @@ static inline bool vfs_letter_taken(struct vfs *v, unsigned d) { return vfs_driv
 int vfs_ro_check_locked(struct vfs *, unsigned drive);
 void vfs_ro_expire_locked(struct vfs *, unsigned drive);
 int vfs_detach(struct vfs *, unsigned drive); /* durable unmount, refuses opens */
+/* Namespace and full removal-set reservations held continuously since
+ * reference preflight and durable preparation. Publication only, no veto. */
+void vfs_detach_prepared_locked(struct vfs *, unsigned drive);
 CKM_EXPORT int vfs_table_init(struct vfs *, struct vfs_table *, unsigned default_drive);
 CKM_EXPORT void vfs_table_destroy(struct vfs_table *);
 /* ---- sec-k03: legacy-table subjects (one block) ----------------------

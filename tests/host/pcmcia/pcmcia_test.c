@@ -667,6 +667,29 @@ static void test_standby(void)
     sim_sleep_ms(200);
 }
 
+/* pccardd holds skt_mutex while socket_shutdown sleeps, before cb_free.
+ * Complete must wait without suppressing that real surprise removal. */
+static void test_resume_during_removal(void)
+{
+    make_cardbus();
+    sim_insert(ti, &cardbus);
+    CHECK(wait_state(ti_sock, T_SOCKET_PRESENT | T_SOCKET_CARDBUS,
+                     T_SOCKET_PRESENT | T_SOCKET_CARDBUS, 4000));
+    sim_sleep_ms(200);
+    struct ciuki_pccard_socket *q = query_socket(ti_sock);
+    unsigned surprises = q ? q->surprises : 0, stops = sim_driver_stops;
+    sim_remove(ti);
+    sim_sleep_ms(1);                    /* shutdown's 30 ms delay, mutex held */
+    CHECK(tprobe_shutdown_waiting(ti_sock));
+    CHECK(sim_driver_stops == stops);   /* cb_free has not run yet */
+    pccard_resume_complete();           /* blocks behind the real removal */
+    CHECK(wait_state(ti_sock, T_SOCKET_PRESENT | T_SOCKET_INUSE, 0, 4000));
+    q = query_socket(ti_sock);
+    CHECK(q && q->surprises == surprises + 1 && (q->flags & CIUKI_PCCARD_SURPRISE));
+    CHECK(sim_driver_stops == stops + 1);
+    sim_sleep_ms(200);
+}
+
 static void test_resource_oom(void)
 {
     /* Independent layout of Linux v6.12 pci_dev_resource, plus the port's
@@ -709,6 +732,7 @@ static void body(void)
     test_cardbus(ricoh, ricoh_sock);
     test_dock(ti, ti_sock);          /* round 2: a PCI-PCI bridge on the card */
     test_standby();                  /* round 2: suspend/resume */
+    test_resume_during_removal();
     test_resource_oom();
     CHECKF(sim_unhandled[11] == 0 && sim_unhandled[10] == 0, "unhandled interrupts %u/%u", sim_unhandled[11], sim_unhandled[10]);
 }

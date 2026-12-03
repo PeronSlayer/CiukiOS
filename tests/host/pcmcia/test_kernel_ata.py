@@ -89,6 +89,21 @@ int main(void)
 
 class KernelAtaTests(unittest.TestCase):
     def test_storage_refusal(self):
+        self.storage_case('refusal')
+
+    def test_storage_reservation(self):
+        self.storage_case('reservation')
+
+    def test_storage_mutation(self):
+        self.storage_case('mutation')
+
+    def test_irreversible_replacement(self):
+        self.storage_case('replacement')
+
+    def test_storage_flush_refusal(self):
+        self.storage_case('flush')
+
+    def storage_case(self, case):
         OUT.mkdir(parents=True, exist_ok=True)
         source = (ROOT / 'src/kernel/drivers/pcmcia/kernel_platform.c').read_text()
         def definition(start):
@@ -100,16 +115,24 @@ class KernelAtaTests(unittest.TestCase):
             'int pcp_ata_prepare_stop(', 'void pcp_ata_remove(')))
         recipe = __import__('runpy').run_path(str(ROOT / 'tests/host/fs/storage_transitions.py'))
         binary = OUT / 'kernel_ata_storage_test'
+        detach = OUT / 'kernel_ata_detach.o'
+        subprocess.run(['clang', '-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                        '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                        '-ffreestanding', '-fno-builtin', '-ffunction-sections', '-fdata-sections',
+                        '-Isrc/kernel/drivers/pcmcia/compat', '-Ithird_party/linux-pcmcia-6.12/include',
+                        '-c', 'tests/host/pcmcia/kernel_ata_detach_test.c', '-o', str(detach)],
+                       cwd=ROOT, check=True)
         subprocess.run(['clang', *recipe['COMMON'], '-fno-sanitize-recover=all',
                         '-I', str(OUT), *recipe['FS'], *recipe['EXTRA'],
-                        'tests/host/pcmcia/kernel_ata_storage_test.c', '-o', str(binary)],
+                        'tests/host/pcmcia/kernel_ata_storage_test.c', str(detach), '-o', str(binary)],
                        cwd=ROOT, check=True)
         fixtures = OUT / 'fixtures'
         subprocess.run(['python3', '-B', 'tests/host/fs/fixtures.py', '--out', str(fixtures)],
                        cwd=ROOT, check=True, capture_output=True)
         try:
-            result = subprocess.run([binary, *(fixtures / f'fat{n}.img' for n in (32, 12, 16))],
-                                    cwd=ROOT, check=True, capture_output=True, text=True, timeout=60)
+            result = subprocess.run([binary, *(fixtures / f'fat{n}.img' for n in (32, 12, 16)), case],
+                                    cwd=ROOT, capture_output=True, text=True, timeout=60)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn('PASS PC Card ATA storage:', result.stdout)
             print(result.stdout, end='')
         finally:

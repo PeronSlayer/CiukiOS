@@ -1302,12 +1302,35 @@ int storage_preflight_removable_locked(struct storage *s, struct blkdev *dev)
     }
     return 0;
 }
+/* Complete every fallible step while mounts remain published. The caller
+ * of a multi-device Stop retains the entire union of drive reservations,
+ * with the non-reader-compatible mount tag, until all devices commit. */
+int storage_prepare_removable_locked(struct storage *s, struct blkdev *dev)
+{
+    int e=storage_preflight_removable_locked(s,dev); if (e) return e;
+    vfs_tag_locked(&s->vfs,"mount"); vfs_site_locked(&s->vfs,"mount");
+    for (unsigned d=0;d<26;d++) {
+        struct storage_volume *v=&s->volumes[d];
+        if (!v->present || !v->removable || v->part.parent!=dev) continue;
+        if (v->rofs && v->rofs->ro.mounted && v->rofs->ro.writable) {
+            e=VFS_IO(&s->vfs,fs_ro_sync(&v->rofs->ro)); if (e) return e;
+            e=VFS_IO(&s->vfs,cache_barrier(&s->cache,&v->rofs->io)); if (e) return e;
+        } else if (!v->rofs && v->fat.mounted) {
+            e=VFS_IO(&s->vfs,fat_prepare_unmount(&v->fat)); if (e) return e;
+        }
+    }
+    if (dev->flush && dev->capacity) {
+        struct vfs_io_state io=vfs_io_begin_locked(&s->vfs);
+        e=dev->flush(dev); vfs_io_end_locked(&s->vfs,io); if (e) return e;
+    }
+    return 0;
+}
 /* keep_letter (fx-usbstick round 2, media change): the device stays bound,
  * only its medium is gone. Its volumes are lost exactly as by surprise
  * removal (cached blocks dropped, identities and handles expired, letters
  * withdrawn), but the device is neither quarantined nor its queue cancelled
  * (the reader serves the next card), and its card-reader letter is kept. */
-static int remove_locked(struct storage *s, struct blkdev *dev, bool surprise, bool keep_letter)
+static int remove_locked(struct storage *s, struct blkdev *dev, bool surprise, bool keep_letter, bool prepared)
 {
     if (!s || !s->ready || !dev) return -FS_EINVAL;
     if (surprise && !keep_letter) {
@@ -1341,28 +1364,14 @@ static int remove_locked(struct storage *s, struct blkdev *dev, bool surprise, b
     uint32_t mask=0;
     for (unsigned d=0;d<26;d++) if (s->volumes[d].removable && s->volumes[d].part.parent==dev) mask|=1u<<d;
     vfs_reserve_locked(&s->vfs,mask); vfs_tag_locked(&s->vfs,"mount"); vfs_site_locked(&s->vfs,"mount");
-    if (!surprise) { int e=storage_preflight_removable_locked(s,dev); if (e) return e; }
-    if (!surprise) for (unsigned d=0;d<26;d++) {
-        struct storage_volume *v=&s->volumes[d];
-        if (v->present && v->removable && v->part.parent==dev && v->rofs && v->rofs->ro.mounted && v->rofs->ro.writable) {
-            int e=VFS_IO(&s->vfs,fs_ro_sync(&v->rofs->ro)); if (e) return e; /* clears exFAT VolumeDirty */
-            e=VFS_IO(&s->vfs,cache_barrier(&s->cache,&v->rofs->io)); if (e) return e;
-        }
-        if (v->present && v->removable && v->part.parent==dev && !v->rofs && v->fat.mounted) {
-            int e=VFS_IO(&s->vfs,fat_commit(&v->fat)); if (e) return e;
-        }
-    }
-    if (!surprise && dev->flush && dev->capacity) { /* fx-usbstick round 2: an empty reader has nothing to flush */
-        struct vfs_io_state io=vfs_io_begin_locked(&s->vfs);
-        int e=dev->flush(dev); vfs_io_end_locked(&s->vfs,io); if (e) return e;
-    }
+    if (!surprise && !prepared) { int e=storage_prepare_removable_locked(s,dev); if (e) return e; }
     for (unsigned d=0;d<26;d++) {
         struct storage_volume *v=&s->volumes[d];
         if (!v->present || !v->removable || v->part.parent!=dev) continue;
         if (v->rofs) {
             if (s->vfs.ro_volumes[d]==&v->rofs->ro) {
                 if (surprise) vfs_ro_expire_locked(&s->vfs,d);
-                else { int e=vfs_detach_locked(&s->vfs,d); if (e) return e; }
+                else vfs_detach_prepared_locked(&s->vfs,d);
             } else if (v->rofs->ro.mounted) VFS_IO_VOID(&s->vfs,fs_ro_unmount(&v->rofs->ro));
             s->vfs.drive_flags[d]=0;
             if (!surprise) cache_invalidate(&s->cache,&v->rofs->io,true);
@@ -1378,7 +1387,7 @@ static int remove_locked(struct storage *s, struct blkdev *dev, bool surprise, b
                 for (unsigned i=0;i<VFS_TABLES;i++) if (s->vfs.tables[i]) {
                     memcpy(s->vfs.tables[i]->cwd[d],"/",2); s->vfs.tables[i]->cwd_cluster[d]=0;
                 }
-            } else { int e=vfs_detach_locked(&s->vfs,d); if (e) return e; }
+            } else vfs_detach_prepared_locked(&s->vfs,d);
         }
         if (!surprise) cache_invalidate(&s->cache,&v->io,true);
         s->vfs.drive_flags[d]=0;
@@ -1399,7 +1408,13 @@ static int remove_locked(struct storage *s, struct blkdev *dev, bool surprise, b
     return 0;
 }
 int storage_remove_removable_locked(struct storage *s, struct blkdev *dev, bool surprise)
-{ return remove_locked(s,dev,surprise,false); }
+{ return remove_locked(s,dev,surprise,false,false); }
+void storage_commit_removable_locked(struct storage *s, struct blkdev *dev)
+{
+    /* Validated inputs and the complete reservation set are retained from
+     * preparation. The prepared path has no fallible checks or FAT I/O. */
+    (void)remove_locked(s,dev,false,false,true);
+}
 /* fx-usbstick round 2 (I2), storage.h. The driver revalidated the reader
  * (Linux sd_check_events/sd_revalidate_disk) and set capacity and a new
  * media_generation. The old card's volumes are lost exactly as by surprise
@@ -1424,7 +1439,7 @@ int storage_removable_media_changed(struct storage *s, struct blkdev *dev,
         while (s->next_drive<26 && vfs_letter_taken(&s->vfs,s->next_drive)) s->next_drive++;
         d=s->next_drive; if (d<26) s->next_drive++; else e=-FS_ENOSPC;
     }
-    if (!e) e=remove_locked(s,dev,true,true);
+    if (!e) e=remove_locked(s,dev,true,true,false);
     if (!e) removable_empty_locked(s,dev,d);
     vfs_unlock(&s->vfs);
     if (!e && dev->capacity) {

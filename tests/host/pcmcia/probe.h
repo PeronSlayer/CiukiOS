@@ -28,6 +28,7 @@ int tprobe_sysfs(unsigned n, const char *name, char *buf, size_t size);
 int tprobe_register_driver(void);
 unsigned tprobe_crc32(const char *s);
 unsigned tprobe_state(unsigned n);
+bool tprobe_shutdown_waiting(unsigned n);
 /* cs_internal.h socket state bits */
 #define T_SOCKET_PRESENT 0x0008
 #define T_SOCKET_INUSE 0x0010

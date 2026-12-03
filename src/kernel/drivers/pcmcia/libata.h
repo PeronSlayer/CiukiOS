@@ -83,6 +83,7 @@ struct ata_host {
     struct ata_port *ports[2];
     struct ata_port pcl_ports[2];
     struct list_head pcl_node;          /* the facade's hosts (standby) */
+    bool pcl_stop_prepared;             /* all socket units passed the fallible Stop transaction */
 };
 struct scsi_host_template { const char *name; };
 #define ATA_BASE_SHT(drv_name) .name = (drv_name)

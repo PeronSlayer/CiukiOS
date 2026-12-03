@@ -45,7 +45,7 @@ struct socket_record {
     struct pcmcia_socket *socket;
     unsigned functions;                 /* functions present (16-bit devices or CardBus PCI functions) */
     unsigned insertions, surprises;
-    bool stop_requested, stopped, surprise, unsupported, started, rebinding;
+    bool stop_requested, stopped, surprise, unsupported, started;
 };
 static struct socket_record records[CIUKI_PCCARD_SOCKETS];
 static volatile uint32_t generation = 1;
@@ -117,7 +117,7 @@ static struct class_interface startup_interface = {
 };
 
 /* ------------------------------------------------------------- events */
-static void card_counted(struct pcmcia_socket *s, bool added)
+static void card_counted(struct pcmcia_socket *s, bool added, bool resume_rebind)
 {
     struct socket_record *r = record_of(s);
     if (!r) return;
@@ -126,7 +126,7 @@ static void card_counted(struct pcmcia_socket *s, bool added)
     } else if (r->functions) {
         if (!--r->functions) {
             if (r->stop_requested) { r->stopped = true; r->stop_requested = false; }
-            else if (!r->rebinding) { r->surprise = true; r->surprises++; }
+            else if (!resume_rebind) { r->surprise = true; r->surprises++; }
         }
     }
     bump();
@@ -137,7 +137,7 @@ void pccard_device_event(struct device *dev, bool added)
 {
     if (dev->bus != &pcmcia_bus_type) return;
     struct pcmcia_device *p = container_of(dev, struct pcmcia_device, dev);
-    card_counted(p->socket, added);
+    card_counted(p->socket, added, false);
     if (added) {
         /* pcmciautils udev/rules-base: "the weak matching by func_id is
          * only allowed _after_ modprobe returns" -> ATTR{allow_func_id_match}
@@ -155,7 +155,7 @@ void pccard_pci_event(struct pci_dev *dev, bool added)
     struct pcmcia_socket *s;
     down_read(&pcmcia_socket_list_rwsem);
     list_for_each_entry(s, &pcmcia_socket_list, socket_list)
-        if (s->cb_dev && s->cb_dev->subordinate == dev->bus) { card_counted(s, added); break; }
+        if (s->cb_dev && s->cb_dev->subordinate == dev->bus) { card_counted(s, added, dev->pcl_resume_rebind); break; }
     up_read(&pcmcia_socket_list_rwsem);
 }
 
@@ -513,13 +513,9 @@ void pccard_resume_complete(void)
     unsigned n = socket_list(sk, ARRAY_SIZE(sk));
     for (unsigned i = n; i--;) {
         const struct dev_pm_ops *pm = sk[i]->dev.class ? sk[i]->dev.class->pm : 0;
-        struct socket_record *r = record_of(sk[i]);
-        /* cs.c socket_complete_resume deliberately removes/re-adds
-         * CardBus functions. Suppress only that synchronous PM rebind;
-         * real removals before/after it still count as unsafe removal. */
-        if (r) r->rebinding = true;
-        if (pm && pm->complete) pm->complete(&sk[i]->dev);
-        if (r) r->rebinding = false;
+        /* up_cs.c selects the old functions inside __pcmcia_pm_op's
+         * skt_mutex, then runs the unchanged complete callback body. */
+        if (pm && pm->complete) pcl_socket_resume_complete(&sk[i]->dev);
     }
     bump();
 }

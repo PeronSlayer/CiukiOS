@@ -1,5 +1,57 @@
 # PC Card (PCMCIA) and CardBus: the Linux v6.12 socket and Card Services port
 
+## Third-review corrections (2026-12-03)
+
+Rechecked [Linux v6.12 cs.c](https://raw.githubusercontent.com/torvalds/linux/v6.12/drivers/pcmcia/cs.c),
+[cardbus.c](https://raw.githubusercontent.com/torvalds/linux/v6.12/drivers/pcmcia/cardbus.c),
+[yenta_socket.c](https://raw.githubusercontent.com/torvalds/linux/v6.12/drivers/pcmcia/yenta_socket.c),
+and [PCI remove.c](https://raw.githubusercontent.com/torvalds/linux/v6.12/drivers/pci/remove.c).
+The socket PM callback acquires `skt_mutex` through `__pcmcia_pm_op`;
+`socket_complete_resume` removes the old PCI functions and scans fresh ones.
+Surprise shutdown holds the same mutex across its sleep, power-down and
+`cb_free`. Suppression before acquiring that mutex can hide a real removal.
+The glue therefore selects the old functions inside the locked callback
+and attach the reason to those PCI objects, which are destroyed by the
+rebind. Newly scanned functions and concurrent shutdowns inherit no marker.
+Donor `cs.c` and `cardbus.c` remain unchanged; `up_cs.c` invokes their static
+PM helpers through a glue callback with the same locking and warning policy.
+
+The owner's Resource Kit, `wrkc15_7.htm` (PC Card tray removal) and
+`wrkc10_6.htm` (ejection and open resources), still requires orderly driver
+shutdown and refusal before removal when files remain open. Native VFS
+reservations must cover the union of every affected drive before any
+per-device check: expanding a retained set behind a second drive's reader,
+reservation or mutation violates `reserve_file_request`'s lock ordering.
+All reference checks and durable preparation, including clean flags and
+device flushes, finish for all units under that union before any mount
+is withdrawn. A preparation error leaves every unit published and mounted;
+the commit phase only withdraws prepared mounts and cannot refuse.
+`fat_prepare_unmount` factors the existing FAT clean/flush work out of
+`fat_unmount` without withdrawing the mount. `vfs_detach_prepared_locked`
+retains the original identity/watch/namespace notifications but has no
+reference check or FAT I/O; other filesystem destructors keep their void
+cleanup semantics. Ordinary `vfs_detach_locked` still preflights and runs
+the durable unmount before this publication step.
+
+An upstream `ata_host_detach` is already irreversible. Detection status
+cannot identify the old card after standby replacement. Published units
+reaching this callback without successful Stop preparation must be expired
+as lost media, their requests cancelled and IRQ membership detached; they
+must never veto teardown or write cached old data to the replacement.
+libata records successful Stop preparation on the old host instead of
+guessing from `SS_DETECT`. The platform always uses ATA's cancel/drain
+mode without commands: an orderly Stop has already flushed all units, and
+unprepared removal must not access the replacement's registers. This mode
+does not determine the tray's user-visible surprise-removal reason.
+
+Targeted host regressions cover a second unit with a concurrent reservation
+or mutation, a second-unit flush error, an old open writable handle through the actual
+`ata_host_detach`/`port_end` caller with `SS_DETECT` still set, and complete
+waiting behind pccardd's real surprise shutdown. A separate client-model
+case executes actual standby CIS-mismatch replacement through ds.c,
+pata_pcmcia and libata. The existing ordinary
+resume and powered-at-driver-stop assertions remain required.
+
 ## Second-review corrections (2026-12-03)
 
 Primary-source checks before implementation:
@@ -46,8 +98,9 @@ Implemented boundaries and regression coverage:
   orderly `cb_free`, then queues the unchanged upstream eject. Storage
   reserves and checks all published ATA units before detaching any of them;
   an open file, current directory or active transaction refuses Stop while
-  preserving publication and mounts. The teardown boundary also checks the
-  refusal. The tray distinguishes busy from timeout in English and Italian.
+  preserving publication and mounts. Third review supersedes the former
+  teardown refusal with unconditional retirement of unprepared old media.
+  The tray distinguishes busy from timeout in English and Italian.
   The new production-function fixture links the real FAT/storage/VFS stack
   and exercises an open writable file and cwd on the second unit.
 * Generated resource sorting returns `-ENOMEM`, frees the temporary list
@@ -67,8 +120,8 @@ Implemented boundaries and regression coverage:
   removed before resume cancels its retry. The full pcnet_cs model exercises
   discovery/requery/removal/replacement while asleep, then packet traffic
   after network resume, without an extra insertion event.
-* Only the synchronous `socket_complete_resume` rebind suppresses the
-  unsafe-removal counter. Ordinary CardBus resume preserves the counter;
+* Only functions selected by the locked `socket_complete_resume` rebind
+  suppress the unsafe-removal counter. Ordinary CardBus resume preserves the counter;
   subsequent real removal increments it. Orderly Stop tests assert the
   socket is still powered at driver removal, including a bridge-on-card.
 

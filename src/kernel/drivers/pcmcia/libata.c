@@ -154,7 +154,7 @@ int ata_host_activate(struct ata_host *host, int irq, irq_handler_t handler, uns
     if (e) {
         /* the driver's error path never touches the host again; libata's
          * devres would free it with the device */
-        for (unsigned p = 0; p < host->n_ports; p++) port_end(host->ports[p], false);
+        for (unsigned p = 0; p < host->n_ports; p++) port_end(host->ports[p], true);
         kfree(host);
         return e;
     }
@@ -163,16 +163,12 @@ int ata_host_activate(struct ata_host *host, int irq, irq_handler_t handler, uns
     mutex_unlock(&hosts_lock);
     return 0;
 }
-/* ata_host_detach: Stop with the card in (the cache is flushed), or a
- * removal (the card's registers are gone: nothing is issued). */
+/* ata_host_detach is irreversible. Only successful Stop preparation proves
+ * an orderly removal; SS_DETECT may describe a replacement card. */
 void ata_host_detach(struct ata_host *host)
 {
     if (!host) return;
-    struct pcmcia_device *p = host->dev ? to_pcmcia_dev(host->dev) : 0;
-    unsigned int status = SS_DETECT;
-    struct pcmcia_socket *s = p ? p->socket : 0;
-    if (s && s->ops && s->ops->get_status) (void)s->ops->get_status(s, &status);
-    bool surprise = !(status & SS_DETECT);
+    bool surprise = !host->pcl_stop_prepared;
     mutex_lock(&hosts_lock);
     if (!list_empty(&host->pcl_node)) list_del_init(&host->pcl_node);
     mutex_unlock(&hosts_lock);
@@ -225,6 +221,10 @@ int pcl_ata_prepare_stop(struct pcmcia_socket *s)
         }
     }
     if (n) e = pcp_ata_prepare_stop(channels, n);
+    if (!e) list_for_each_entry(h, &hosts, pcl_node) {
+        struct pcmcia_device *p = h->dev ? to_pcmcia_dev(h->dev) : 0;
+        if (p && p->socket == s) h->pcl_stop_prepared = true;
+    }
 out:
     mutex_unlock(&hosts_lock);
     return e;

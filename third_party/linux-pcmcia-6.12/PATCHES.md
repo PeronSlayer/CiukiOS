@@ -19,8 +19,12 @@ The donor files remain byte-identical to `UPSTREAM.json`. The generated
 
 No `cs.c`, `cardbus.c` or yenta donor changes: orderly Stop calls the existing
 `cb_free` path in CiukiOS glue before queuing the upstream eject; surprise
-removal retains the donor's order. PM's deliberate CardBus rebind suppresses
-the unsafe-removal counter only around its synchronous complete callback.
+removal retains the donor's order. Third review: `up_cs.c` adds a glue PM
+callback using the donor's `__pcmcia_pm_op` and `socket_complete_resume`.
+It marks the old PCI functions inside `skt_mutex`; removal notifications
+suppress the unsafe-removal counter only for those functions. This replaces
+the former socket-wide flag around the complete callback. No donor bytes
+or generated cs.c expressions change.
 
 The earlier "None" statement below refers to donor bytes, not this generated
 adaptation.

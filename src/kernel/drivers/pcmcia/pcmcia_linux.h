@@ -1013,6 +1013,7 @@ struct pci_dev {
     u64 dma_mask;
     bool is_added, is_busmaster;
     bool pcl_unconfigured;            /* resource assignment failed: report, never activate */
+    bool pcl_resume_rebind;           /* this old function was selected by locked PM complete */
     unsigned int transparent:1, multifunction:1;
     /* probe.c pci_read_bridge_windows (round 2: bridges on a card) */
     unsigned int io_window:1, pref_window:1, pref_64_window:1, io_window_1k:1, is_hotplug_bridge:1;
@@ -1234,5 +1235,6 @@ void pcl_resume_device_irqs(void);
 struct pci_dev *pcl_pci_bridge_add(unsigned bus, unsigned devfn);
 int pcl_pci_driver_bind(struct pci_driver *, struct pci_dev *);
 void pcl_dev_init_name(struct device *);
+void pcl_socket_resume_complete(struct device *);
 
 #endif

@@ -403,6 +403,26 @@ static void test_pata(void)
     CHECK(wait_state(ti_sock, T_SOCKET_PRESENT | T_SOCKET_INUSE, 0, 4000));
     CHECK(sim_ata.removes == 3 && sim_ata.surprise && !sim_ata.active);
     sim_sleep_ms(200);
+    /* A replacement is detected during standby. ds.c must retire the old
+     * host on CIS mismatch as lost media, even though SS_DETECT is set. */
+    cf_card(ti, ti_sock, 11);
+    unsigned adds = sim_ata.adds;
+    CHECK(pccard_suspend() == 0);
+    sim_remove(ti);
+    uint8_t replacement[sizeof(cf_cis)];
+    memcpy(replacement, cf_cis, sizeof(replacement)); replacement[9] ^= 1;
+    card16.cis = replacement;
+    sim_insert(ti, &card16);
+    sim_power_cycle();
+    CHECK(pccard_resume_early() == 0);
+    pccard_resume_complete();
+    sim_sleep_ms(500);
+    CHECK(sim_ata.removes == 4 && sim_ata.surprise && sim_ata.active && sim_ata.adds == adds + 1);
+    struct tprobe_device replacement_dev;
+    CHECK(tprobe_device(ti_sock, 0, &replacement_dev) && replacement_dev.card_id == 0x0400 && replacement_dev.locked);
+    CHECK(pccard_stop(ti_sock) == 0);
+    sim_remove(ti);
+    sim_sleep_ms(200);
     sim_ata.card = 0;
 }
 
