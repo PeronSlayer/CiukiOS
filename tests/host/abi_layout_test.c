@@ -79,7 +79,9 @@ _Static_assert(__builtin_offsetof(struct du_emoji_entry,sequence)==8,"emoji sequ
 _Static_assert(__builtin_offsetof(struct du_emoji_entry,name)==8+sizeof(void *),"emoji name offset");
 _Static_assert(__builtin_offsetof(struct du_emoji_entry,keywords)==8+2*sizeof(void *),"emoji keywords offset");
 _Static_assert(DESK_V3_DESKTOP==32u,"Web desktop style ABI");
-_Static_assert(DESK_V3_STYLES==523839u,"desktop style mask ABI including caption icon suppression");
+_Static_assert(DESK_V3_STYLES==1048127u,"desktop style mask ABI including system-modal errors");
+_Static_assert(DESK_V3_SYSTEM_MODAL==524288u,"retained-lease system-modal error ABI");
+_Static_assert((DESK_V3_SYSTEM_MODAL&(DESK_V3_POPUP_BITS|DESK_V3_NOICON|DESK_OWNED_NOACTIVATE|DESK_V3_TIP|DESK_V3_MODAL))==0u,"system-modal bit is independent");
 _Static_assert(DESK_V3_BORDER==512u,"fx-bc-w32q round 6 WS_BORDER captionless frame");
 _Static_assert(DESK_V3_DLGFRAME==1024u,"fx-bc-w32q round 6 WS_DLGFRAME captionless frame");
 _Static_assert(DESK_V3_NOTASK==2048u,"fx-bc-w32q round 6 tool pop-up off the taskbar");
@@ -1247,7 +1249,7 @@ _Static_assert(CTRL_BREAK_EVENT==1u,"fx-w32console CTRL_BREAK_EVENT");
 _Static_assert(CTRL_CLOSE_EVENT==2u,"fx-w32console CTRL_CLOSE_EVENT");
 #include "../../apps/desktop/protocol.h"
 _Static_assert(DESK_V3_DESKTOP==32u,"Web desktop style ABI");
-_Static_assert(DESK_V3_STYLES==523839u,"desktop style mask ABI including caption icon suppression");
+_Static_assert(DESK_V3_STYLES==1048127u,"desktop style mask ABI including system-modal errors");
 _Static_assert(DESK_V3_BORDER==512u,"fx-bc-w32q round 6 WS_BORDER captionless frame");
 _Static_assert(DESK_V3_DLGFRAME==1024u,"fx-bc-w32q round 6 WS_DLGFRAME captionless frame");
 _Static_assert(DESK_V3_NOTASK==2048u,"fx-bc-w32q round 6 tool pop-up off the taskbar");
@@ -1788,6 +1790,8 @@ _Static_assert(DESK_CURSOR_HELP==21 && DESK_CURSOR_DRAG_MOVE==22 && DESK_CURSOR_
                DESK_CURSOR_COUNT==25,"drag-and-drop cursor IDs");
 _Static_assert(DESK_DRAG_ITEMS==4096u,"drag data object item bound");
 _Static_assert(DESK_V3_TRAY_ICON==85 && DESK_V3_TRAY_BALLOON==86 && DESK_V3_TRAY_EVENT==90 && DESK_V3_FLASH==91,"G18 desktop opcodes");
+_Static_assert(DESK_FLASH_STOP==0 && DESK_FLASH_CAPTION==1 && DESK_FLASH_TRAY==2 && DESK_FLASH_ALL==3 &&
+               DESK_FLASH_TIMER==4 && DESK_FLASH_TIMERNOFG==12 && DESK_FLASH_MASK==15,"fx-fglock FLASHWINFO flags");
 _Static_assert(sizeof(((struct desk_packet *)0)->tooltip)==128,"G18 UTF-8 tray tooltip bound");
 _Static_assert(__builtin_offsetof(struct ciuki_dosvm_command,launch.reserved[1])==88,"launch joystick device");
 _Static_assert(__builtin_offsetof(struct ciuki_dosvm_command,launch.reserved[2])==92,"launch joystick generation");

@@ -611,7 +611,20 @@ static int v3_parse(const struct ciuki_message *m, int client,
         fd=p->index!=0;
         if (fd && (!desk_surface_valid(s) || s->width!=(p->index&~DESK_V3_ICON_ABOUT) || s->height!=(p->index&~DESK_V3_ICON_ABOUT))) return 0;
         expected=4; break;
-    case DESK_V3_FLASH: case DESK_ACCEPT_FILES:
+    case DESK_V3_FLASH:
+        if (!client || (n!=4 && n!=8 && n!=12)) return 0;
+        p->flags=desk_get32(b);
+        if (n<=8) {
+            if (p->flags>1 || (n==8 && desk_get32(b+4))) return 0;
+            p->index=n==8 ? 2 : 0;
+        }
+        else {
+            if ((p->flags&~DESK_FLASH_MASK) ||
+                ((p->flags&8u) && !(p->flags&DESK_FLASH_TIMER))) return 0;
+            p->index=1; p->count=desk_get32(b+4); p->values[0]=desk_get32(b+8);
+        }
+        expected=n; break;
+    case DESK_ACCEPT_FILES:
         if (!client || n!=4 || (p->flags=desk_get32(b))>1) return 0;
         expected=4; break;
     case DESK_DROP_FILES:
@@ -846,7 +859,8 @@ static int v3_parse(const struct ciuki_message *m, int client,
         p->index=desk_get32(b); p->result=(int32_t)desk_get32(b+4);
         if ((!p->window_id && p->index!=DESK_INPUT_SETTINGS && p->index!=DESK_REGIONAL && p->index!=DESK_HOTKEY && p->index!=DESK_LAUNCH && p->index!=DESK_ACCESS_SUBSCRIBE &&
              p->index!=DESK_SETTING_CHANGED && p->index!=DESK_SYSCOLORS && p->index!=DESK_V3_THREAD_INPUT && p->index!=DESK_V3_FOREGROUND &&
-             p->index!=DESK_V3_WINDOW_AT && p->index!=DESK_APPEARANCE_SPI) || !p->request || p->result>0 || p->result < -4095) return 0;
+             p->index!=DESK_V3_WINDOW_AT && p->index!=DESK_APPEARANCE_SPI) || !p->request ||
+            p->result>(p->index==DESK_V3_FLASH ? 1 : 0) || p->result < -4095) return 0;
         expected=8; break;
     case DESK_V3_ACTIVATE:
         if (n!=8 && (!client && n!=12)) return 0;
@@ -878,6 +892,9 @@ static int v3_parse(const struct ciuki_message *m, int client,
          p->x < -8192 || p->y < -8192 || p->x>8192 || p->y>8192)) return 0;
     if ((p->opcode==DESK_CREATE_WINDOW || p->opcode==DESK_V3_RESIZE) &&
         (!desk_surface_valid(s) || s->width!=p->width || s->height!=p->height)) return 0;
+    if ((p->opcode==DESK_CREATE_WINDOW || p->opcode==DESK_V3_PLACE || p->opcode==DESK_CONFIGURE) &&
+        (p->style&DESK_V3_SYSTEM_MODAL) && ((p->style&3u)==DESK_V3_TOOL ||
+        (p->style&(DESK_V3_DESKTOP|DESK_V3_TIP|DESK_OWNED_NOACTIVATE)))) return 0;
     return n==expected && m->fd_count==fd;
 }
 /* fx-owned-dialogs: header byte 3 names an owned window of a v2 client

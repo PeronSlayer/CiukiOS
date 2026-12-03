@@ -1440,7 +1440,7 @@ static struct desk_frame_style frame_style(struct desktop *d, int i)
     return (struct desk_frame_style){
         .title=c->closing ? _("Closing...") : c->unresponsive ? _("Not responding") : c->title,
         .icon=desk_shell_window_icon && !c->owned_sub && !(c->v3_style&DESK_V3_NOICON) ? desk_shell_window_icon(d,i,16) : NULL,
-        .active=((i==d->focus) != !!c->flash) && !c->unresponsive, .alert=c->unresponsive, .collapsed=c->collapsed, .maximized=c->zoomed,
+        .active=((i==d->focus) != !!(c->flash || c->flash_caption)) && !c->unresponsive, .alert=c->unresponsive, .collapsed=c->collapsed, .maximized=c->zoomed,
         .buttons=(c->v3_style&DESK_V3_CONTEXTHELP) && (c->v3_style&3)==DESK_V3_OVERLAPPED ? DESK_TB_CLOSE|DESK_TB_HELP :
             d->shell && !c->owner_id && (c->v3_style&3)!=DESK_V3_TOOL && !desk_dialog_window(c) ? DESK_TB_CLOSE|DESK_TB_MINIMIZE|(desk_can_zoom(c) ? DESK_TB_COLLAPSE : 0) : DESK_TB_CLOSE,
         .hot=hot, .pressed=hot && code==d->title_down && (d->buttons&1u) ? hot : 0};

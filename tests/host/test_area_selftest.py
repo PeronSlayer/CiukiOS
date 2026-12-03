@@ -47,6 +47,16 @@ def build(name, sources, extra=()):
 
 
 class Model(unittest.TestCase):
+    def test_foreground_deferral(self):
+        binary = build("foreground_deferral_test", [ROOT / "tests/host/desktop/foreground_deferral_test.c",
+            ROOT / "apps/desktop/areatest_desk.c"], ["-D_POSIX_C_SOURCE=200809L",
+            "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections",
+            "-include", str(ROOT / "tests/host/desktop/replay_base.h"),
+            "-I" + str(ROOT / "src/kernel/include"), "-I" + str(ROOT / "apps/desktop")])
+        result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("PASS fx-fglock deferral:", result.stdout)
+
     def test_game_quit_sequence(self):
         binary = build("areatest_game_quit", [ROOT / "tests/host/areatest/game_quit_test.c",
                                               ROOT / "apps/areatest/model.c"])

@@ -85,9 +85,12 @@
  * goes: Win32 tooltips_class32 without TTS_NOFADE, libdeskui tooltip pop-ups; window-animations.md
  * section 8). POPUP only, never with DESKTOP or MODAL. It is no frame bit: the frame code ignores it. */
 #define DESK_V3_TIP 262144u
+/* DS_SYSMODAL/MB_SYSTEMMODAL: an error composed over a retained exclusive
+ * drawable. Distinct from ordinary WS_EX_TOPMOST notifications. */
+#define DESK_V3_SYSTEM_MODAL 524288u
 #define DESK_V3_ICON_ABOUT 256u /* DESK_V3_WINDOW_ICON: the icon is for the next About window (size field 32|256) */
 #define DESK_V3_POPUP_BITS (DESK_V3_BORDER|DESK_V3_DLGFRAME|DESK_V3_NOTASK|DESK_V3_FRAME_EXACT|DESK_V3_FRAME_MASK|DESK_V3_SIZING)
-#define DESK_V3_STYLES (3647u|DESK_V3_FRAME_EXACT|DESK_V3_FRAME_MASK|DESK_V3_SIZING|DESK_V3_NOICON|DESK_V3_TIP)
+#define DESK_V3_STYLES (3647u|DESK_V3_FRAME_EXACT|DESK_V3_FRAME_MASK|DESK_V3_SIZING|DESK_V3_NOICON|DESK_V3_TIP|DESK_V3_SYSTEM_MODAL)
 /* The width of a POPUP's captionless frame on each side. */
 static inline int desk_popup_border(uint32_t style)
 {
@@ -109,6 +112,14 @@ static inline int desk_popup_border(uint32_t style)
  * the activation of ShowWindow/SetWindowPos (ReactOS co_WinPosSetWindowPos
  * activates through co_IntSetForegroundWindow) do not. */
 #define DESK_V3_ACTIVATE_QUIET 2u
+/* Extended DESK_V3_FLASH uses the Win32 FLASHWINFO flag values. */
+#define DESK_FLASH_STOP 0u
+#define DESK_FLASH_CAPTION 1u
+#define DESK_FLASH_TRAY 2u
+#define DESK_FLASH_ALL 3u
+#define DESK_FLASH_TIMER 4u
+#define DESK_FLASH_TIMERNOFG 12u
+#define DESK_FLASH_MASK 15u
 #define DESK_V3_CREATE_STATE_VERSION 1u
 #define DESK_V3_CAPTURE 1u
 #define DESK_V3_CLIP 2u
@@ -198,7 +209,10 @@ enum desk_v3_opcode {
      * optional 16x16 ARGB surface iff NIF_ICON. BALLOON: id,title-length,
      * text-length,timeout-ms(low16)|NIIF-kind(high16),title,text.
      * EVENT: id,callback,mouse-message,screen-x,screen-y.
-     * FLASH: invert (0/1). All use the authenticated window tuple. */
+     * FLASH: 4 bytes invert (0/1), 8 bytes invert/zero with a caption-state
+     * reply, or 12 bytes FLASHW flags/count/timeout-ms. Extended RESULTs
+     * carry the previous caption active state (0/1).
+     * All use the authenticated window tuple. */
     DESK_V3_TRAY_ICON = 85, DESK_V3_TRAY_BALLOON = 86, DESK_V3_TRAY_EVENT = 90, DESK_V3_FLASH = 91,
     DESK_V3_HELP = 89, /* G15: server to client, empty payload */
     /* G16 SOUND (MessageBeep): client to desktop, 4 bytes: the toolkit sound

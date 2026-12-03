@@ -216,6 +216,11 @@ int at_run_adopt(struct at_run *, uint64_t now);
 enum at_watch_action { AT_WATCH_IDLE = 0, AT_WATCH_LAUNCH, AT_WATCH_REFUSE, AT_WATCH_CANCEL };
 int at_watch_decide(const struct at_run *, int running, const char *trial, size_t trial_length, const char *request,
                     size_t request_length, const char *cancel_id, uint64_t now, struct at_request *out);
+/* A request accepted while fresh may wait for a user session longer than
+ * the freshness window. A replacement discards that pending acceptance. */
+int at_watch_decide_pending(struct at_request *pending, const struct at_run *, int running,
+    const char *trial, size_t trial_length, const char *request, size_t request_length,
+    const char *cancel_id, uint64_t now, struct at_request *out);
 
 /* Kernel-log slice evaluation. Feed BOOT.LOG lines in order; the evaluator
  * follows "[areatest] begin <id> run=<run>", "[areatest] pid <id> <pid>" and

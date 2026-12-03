@@ -11,6 +11,48 @@
  * SPDX-License-Identifier: MIT */
 #include "../../../apps/areatest/model.h"
 #include "console_program.h"   /* fx-areafix-life2 */
+static void test_selftest_shell_open(void)
+{
+    static struct desktop d;
+    fake_reset(); desk_init(&d,&fake_ops,1024,768); desk_shell_enable(&d);
+    struct links_worker *previous=links_worker,*w=calloc(1,sizeof(*w)); assert(w);
+    assert(!pthread_mutex_init(&w->mutex,NULL) && !pthread_cond_init(&w->changed,NULL));
+    links_worker=w; w->desktop=&d; d.open_path=shell_open_path;
+    fake_channel(90); int driver=desk_add_client(&d,90); assert(driver>=0);
+    d.clients[driver].pid=77; d.clients[driver].hello=1;
+    d.clients[driver].version=DESK_SHELL_VERSION; d.clients[driver].selftest=1;
+    const char *paths[]={"/Documents/fixture.exe","/Documents/recipe.lnk","/Documents/game.bat"};
+    for (unsigned k=0;k<3;k++) {
+        struct ciuki_message request; unsigned len=(unsigned)strlen(paths[k]);
+        desk_message(&request,DESK_LAUNCH,26+len);
+        desk_put32(request.data+4,200+k); desk_put32(request.data+8,10);
+        memcpy(request.data+12,"shell-open",10); desk_put32(request.data+22,len);
+        memcpy(request.data+26,paths[k],len);
+        drain(&d,driver); v2(&d,driver,77,&request);
+        assert(w->launch_requested==4 && w->requested_origin==DESK_LAUNCH_SELFTEST);
+        assert(w->open_requested && w->open_request.origin==DESK_LAUNCH_SELFTEST &&
+               !queued(&d,driver,DESK_TASK_RESULT,NULL));
+        /* Complete the worker mailbox, then control and clean up its child.
+         * The adapter suite separately checks this origin through the broker. */
+        w->launch_requested=0; w->completed_origin=w->requested_origin; w->requested_origin=0;
+        w->completed=1; w->result=k==2 ? -ENOENT : 800+(int)k; w->open_missing=k==2;
+        unsigned origin=w->completed_origin;
+        links_service(&d);
+        struct desk_packet replies[DESK_TX_MAX];
+        assert(queued(&d,driver,DESK_TASK_RESULT,replies)==1 && replies[0].serial==200+k &&
+               replies[0].request==DESK_LAUNCH && replies[0].result==(k==2 ? -ENOENT : 800+(int)k));
+        if (k!=2) {
+            int fixture=driver+1; struct desk_client *c=&d.clients[fixture];
+            c->channel=91; c->pid=800+k; c->w32_client=1; c->launch_origin=origin;
+            assert(!desk_areatest_interrupted(&d));
+            memset(c,0,sizeof(*c)); c->channel=c->surface=-1;
+        }
+        assert(!w->open_requested && !w->completed);
+    }
+    drop_all(&d); desk_render_release(&d); fake_reset(); links_worker=previous;
+    pthread_cond_destroy(&w->changed); pthread_mutex_destroy(&w->mutex); free(w);
+    puts("PASS fx-fglock shell-open self-test: deferred reply, absolute EXE/recipe/DOS provenance, controls and cleanup");
+}
 static void test_areatest_launch(void)
 {
     static struct desktop d;
@@ -20,8 +62,36 @@ static void test_areatest_launch(void)
     desk_program_add(&d,"areatest",elf,sizeof(elf));
     struct at_request q={.id="0aef82bf",.time=1795125960ull,.only="menu.start,gfx.gl",.standby=1};
     pid_source=700;
+    uint32_t busy_pid=0;
+    assert(!desk_areatest_busy(&d,&busy_pid) && !busy_pid);
+    d.v3_lease_state=1; d.v3_lease_pid=999;
+    assert(!strcmp(desk_areatest_busy(&d,&busy_pid),"display-lease") && busy_pid==999);
+    assert(desk_areatest_start(&d,&q)==-EBUSY && !areatest_spawns && !desk_areatest_claim("areatest"));
+    assert(desk_areatest_launch(&d,"files",NULL)==-EBUSY);
+    d.v3_lease_state=d.v3_lease_pid=0;
+    d.sh.lowres.memory.fullscreen=1;
+    assert(!strcmp(desk_areatest_busy(&d,&busy_pid),"dos-fullscreen"));
+    assert(desk_areatest_start(&d,&q)==-EBUSY && !areatest_spawns);
+    d.sh.lowres.memory.fullscreen=0;
+    struct desk_client *game=&d.clients[DESK_CLIENTS-1];
+    game->channel=99; game->pid=999; game->launch_origin=DESK_LAUNCH_GAME;
+    assert(!strcmp(desk_areatest_busy(&d,&busy_pid),"user-session") && busy_pid==999);
+    assert(desk_areatest_start(&d,&q)==-EBUSY && !areatest_spawns);
+    game->launch_origin=DESK_LAUNCH_RUN; game->fg_grant_ns=1; game->w32_client=1; game->minimized=1;
+    assert(desk_areatest_start(&d,&q)==-EBUSY);   /* Alt+Tab does not end a game */
+    game->launch_origin=DESK_LAUNCH_SELFTEST;
+    assert(!desk_areatest_busy(&d,&busy_pid));   /* the test's own child is not a user's session */
+    d.v3_lease_state=1; d.v3_lease_pid=999;
+    assert(!desk_areatest_interrupted(&d));   /* the battery may switch its own fixture */
+    game->launch_origin=DESK_LAUNCH_RUN;
+    assert(desk_areatest_interrupted(&d));
+    d.v3_lease_state=d.v3_lease_pid=0;
+    game->launch_origin=DESK_LAUNCH_SCHEDULE;
+    assert(!desk_areatest_busy(&d,&busy_pid));
+    memset(game,0,sizeof(*game)); game->channel=game->surface=-1;
     int pid=desk_areatest_start(&d,&q);
     assert(pid==700 && areatest_spawns==1);
+    puts("PASS fx-fglock self-test deferral: exclusive lease, DOS fullscreen, live/minimized user game, retry after exit, test and scheduled children excluded");
     /* the child's argv, parsed the way areatest main() parses it */
     char *child[9]; assert(areatest_argc>=5);
     for (int i=0;i<areatest_argc;i++) child[i]=areatest_argv[i];

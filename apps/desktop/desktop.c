@@ -391,6 +391,9 @@ static uint64_t desktop_pause_ns(struct desktop *d,uint64_t now,int input_pendin
         else if (c->ping_pending && !c->ping_queued && !c->unresponsive) loop_deadline(now,c->ping_sent_ns+5000000000ull,&wait);
     }
     if (desk_modal_alert_deadline(d)!=UINT64_MAX) { reason=PAUSE_TIMER; loop_deadline(now,desk_modal_alert_deadline(d),&wait); }
+    if (!d->v3_lease_state || d->v3_lease_composed)
+        for (int i=0;i<DESK_CLIENTS;i++) if (d->clients[i].window && d->clients[i].flash_next_ns)
+            loop_deadline(now,d->clients[i].flash_next_ns,&wait);
     if (d->v3_lease_state==2 || (d->v3_lease_state==3 && d->v3_lease_poll)) {
         reason=PAUSE_TIMER; loop_deadline(now,d->v3_revoke_after,&wait);
     }
@@ -4997,7 +5000,7 @@ static void *links_thread(void *arg)
         else if (history) { w->history_requested=0; w->history_busy=1; }
         else if (browse) { w->browse_requested=0; w->browse_busy=1; }
         else if (launch) { memcpy(path,w->source,sizeof(path)); w->launch_requested=0; w->launch_busy=1;
-            w->completed_origin=launch==3 ? w->requested_origin : 0; w->requested_origin=0;
+            w->completed_origin=w->requested_origin; w->requested_origin=0;
             w->completed_fg=w->requested_fg; w->requested_fg=1; }
         else { w->scan_requested=0; games=w->games_requested; w->games_requested=0; w->scanning=1; }
         pthread_mutex_unlock(&w->mutex);
@@ -5375,7 +5378,7 @@ static int link_launch_async(struct desktop *d,const struct desk_launch_record *
     const char *source=NULL;
     for (unsigned k=0;k<d->v3_link_count;k++) if (!memcmp(record,&d->v3_links[k].launch,sizeof(*record))) source=d->v3_links[k].source;
     if (!desk_launch_valid(record)) { pthread_mutex_unlock(&w->mutex); return -EINVAL; }
-    if (source) { snprintf(w->source,sizeof(w->source),"%s",source); w->launch_requested=1;__atomic_store_n(&w->cancel_launch,0,__ATOMIC_RELEASE); w->requested_origin=0; }
+    if (source) { snprintf(w->source,sizeof(w->source),"%s",source); w->launch_requested=1;__atomic_store_n(&w->cancel_launch,0,__ATOMIC_RELEASE); w->requested_origin=d->launch_request.origin; }
     else { w->requested_record=*record; w->launch_requested=3;__atomic_store_n(&w->cancel_launch,0,__ATOMIC_RELEASE); w->requested_origin=d->launch_request.origin; }
     w->requested_fg=desk_fg_request_grants(d);   /* fx-xprocwin round 3 */
     d->launch_link_until=d->now_ns+5000000000ull;
@@ -5419,7 +5422,9 @@ static int shell_open_path(struct desktop *d,const char *path)
     else {
         d->launch_link_until=d->now_ns+5000000000ull; desk_cursor_update(d); strcpy(w->source,path); w->launch_requested=4;__atomic_store_n(&w->cancel_launch,0,__ATOMIC_RELEASE);
         w->requested_fg=desk_fg_request_grants(d);   /* fx-xprocwin round 3: the requester's right, kept by the queue */
-        w->open_requested=(d->launch_request.origin==DESK_LAUNCH_CLIENT && d->launch_request.opcode==DESK_LAUNCH) ||
+        w->requested_origin=d->launch_request.origin;
+        w->open_requested=((d->launch_request.origin==DESK_LAUNCH_CLIENT ||
+                            d->launch_request.origin==DESK_LAUNCH_SELFTEST) && d->launch_request.opcode==DESK_LAUNCH) ||
                           d->launch_request.origin==DESK_LAUNCH_BRIDGE;   /* fx-sshfix L6: the bridge's reply waits */
         if (w->open_requested) { w->open_request=d->launch_request; d->launch_deferred=1; }   /* filesperf3: TASK_RESULT at completion */
         w->open_missing=0;

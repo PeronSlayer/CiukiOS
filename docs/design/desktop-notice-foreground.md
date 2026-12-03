@@ -1,5 +1,99 @@
 # Desktop service notices (fx-lowdisk)
 
+## Foreground-lock second review
+
+SELFTEST launch provenance must retain the CLIENT reply contract: native
+and Terminal launches reply on worker completion to the same PID/channel,
+and shell-open carries both the provenance and the deferred reply through
+the links worker. Fixture provenance must survive even without a foreground
+grant, so the self-test does not mistake its own child for a user session.
+During destruction, remove a system-modal dialog's modal eligibility before
+restoring its retained drawable; otherwise owner redirection selects the
+closing dialog again and the fallback deactivation revokes the lease.
+
+[Microsoft FLASHWINFO](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-flashwinfo)
+defines separate caption/taskbar flags, a finite count, a millisecond period,
+STOP restoration, TIMER until STOP, and TIMERNOFG until foreground activation.
+Use the desktop's clock and wake deadlines, independent of the application's
+message pump. Keep explicit flashing separate from foreground-refusal
+attention, so another refused activation cannot cancel TIMER or mask its
+off phase with a second highlight. The explicit request owns that cadence.
+Zero timeout uses the current caret blink interval (including its disabled value). Preserve
+the original four-byte FlashWindow inversion request; extend DESK_V3_FLASH
+with a twelve-byte flags/count/timeout request and a previous-caption-state
+result. USER's FlashWindow uses an eight-byte invert/zero request with the
+same state reply, so a preceding Ex timer cannot leave its return value
+dependent on a stale client cache. Four-byte clients retain their original
+zero-status reply. A finite count is a count of complete on/off cycles;
+TIMER ignores that count, and TIMERNOFG cancels on activation (including a request for an
+already foreground window). STOP clears pending attention and restores the
+actual active/inactive presentation. Caption-only flashing must not flash
+the taskbar, and tray-only flashing must not change the caption or focus.
+
+The researched upstream [Wine NtUserFlashWindowEx](https://github.com/wine-mirror/wine/blob/master/dlls/win32u/window.c)
+is explicitly a semi-stub: it forwards the full FLASHWINFO to its driver,
+but its USER portion does not implement the complete timer/count contract.
+Its [USER tests](https://github.com/wine-mirror/wine/blob/master/dlls/user32/tests/win.c)
+cover validation and caption state. Microsoft supplies the timer semantics;
+do not describe Wine's partial implementation as full conformance evidence.
+No Wine code is copied or vendored.
+
+## Fullscreen foreground protection (fx-fglock)
+
+Research and implementation decision, 2026-12-03. The existing desktop
+foreground arbiter already implements the conditions in
+[SetForegroundWindow](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setforegroundwindow),
+[AllowSetForegroundWindow](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-allowsetforegroundwindow)
+and [LockSetForegroundWindow](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-locksetforegroundwindow).
+Keep its process ancestry, input, menus, launch grants and explicit Alt/click
+unlock rules. Keep the 200000 ms default and the registry mirror;
+[SystemParametersInfo](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-systemparametersinfoa)
+defines the timeout relative to user input and permits zero to disable that
+timeout. [Microsoft Q97925](https://ftp.zx.net.nz/pub/Patches/ftp.microsoft.com/MISC/KB/en-us/97/925.HTM)
+explicitly documents the Windows 98 restriction and zero-timeout setting.
+[FlashWindowEx](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-flashwindowex)
+requests attention without activation. Wine 10.0's
+[USER window implementation](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/user32/win.c)
+still stubs Allow/Lock; its behavior is not an oracle for these restrictions.
+
+The read-only Windows 98 Resource Kit extraction, `wrkc25_3.htm`
+(Configuring MS-DOS-based Applications), documents application-specific PIF
+settings and foreground/background priorities. `wrkappg_2.htm` (General
+Keyboard Shortcuts) documents Alt+Tab switching and Ctrl+Esc opening Start.
+Neither supplies the Win32 foreground-lock algorithm; use Microsoft's API
+and historical KB documentation for that algorithm, rather than NTVDM rules.
+
+The owner's stronger fullscreen requirement applies before the ordinary
+timeout and launch-grant exceptions: another process's programmatic request
+cannot displace an active display lease or DOS fullscreen owner, even after
+idle timeout or with the timeout set to zero. User shell actions still use
+the existing direct focus path; the owner can release its own lease or
+explicitly hand focus to another process through SetForegroundWindow or
+AllowSetForegroundWindow (including ASFW_ANY, with its normal input expiry).
+The kernel's creation ancestry also preserves the owning launcher's handoff
+to a game process it starts; unrelated launch grants do not establish that
+relationship.
+Keep
+unrelated topmost windows, popups and notifications below the exclusive
+application, including windows that existed before its lease was granted.
+Reconcile stacking at grant/regrant and when an overlay is destroyed, so
+direct presentation resumes even when focus already belongs to the drawable.
+System-modal dialogs are the exception: carry DS_SYSMODAL
+explicitly, display them through retained-lease composition, and return to
+the drawable when they close. Microsoft
+[MessageBox](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-messageboxa)
+distinguishes MB_SYSTEMMODAL from an ordinary notification or MB_TOPMOST.
+
+Area-test requests remain pending, without consuming their durable run ID,
+while an exclusive owner or a user-started game/session is live. Use launch
+identity and graphics/session state, never private game names or titles.
+External Win32/DOS launches are conservatively considered interactive
+sessions, since their executable identity alone cannot establish whether
+they are a game. Log the blocking PID/reason only when it changes. Check
+again before starting the driver and before each driver-requested launch;
+its privileged test controls never grant foreground over an exclusive owner.
+
+
 Research and implementation decision, 2026-10-30. Read with
 [low-resource-warnings.md](low-resource-warnings.md).
 

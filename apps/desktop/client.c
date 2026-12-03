@@ -327,8 +327,11 @@ int desk_add_client_tier(struct desktop *d, int fd, int tier)
     return -1;
 }
 int desk_add_client(struct desktop *d, int fd) { return desk_add_client_tier(d,fd,DESK_SLOT_PROGRAM); }
+static int fg_exclusive_delegated(const struct desktop *, uint32_t pid);
 int desk_autoplay_present_blocked(const struct desktop *d, const struct desk_client *c)
 {
+    uint32_t exclusive=desk_fg_exclusive_pid(d);
+    if (exclusive && exclusive!=c->pid && !fg_exclusive_delegated(d,c->pid) && !(c->v3_style&DESK_V3_SYSTEM_MODAL)) return 1;
     /* fx-welcomefocus: the logon Welcome window is shown behind a program or
      * dialog that already holds the foreground (Windows 98 foreground lock:
      * a process started at logon does not take the activation from the
@@ -342,6 +345,7 @@ int desk_autoplay_present_blocked(const struct desktop *d, const struct desk_cli
           (d->focus<0 || d->clients[d->focus].pid!=c->pid)));
 }
 /* A late AutoPlay window must not release foreground input or a lease. */
+static int fg_task_slot(const struct desktop *, int);
 void desk_background(struct desktop *d, int i)
 {
     struct desk_client *c=&d->clients[i];
@@ -351,7 +355,7 @@ void desk_background(struct desktop *d, int i)
         d->clients[k].order++;
     if (d->sh.bar_order>=order) d->sh.bar_order++;
     d->order++; c->order=order;
-    desk_notice_attention(d,i);
+    desk_notice_attention(d,fg_task_slot(d,i));
     desk_v3_restack(d);
     desk_damage_add(&d->damage,desk_taskbar(d),d->width,d->height);
 }
@@ -368,6 +372,9 @@ void desk_notice_attention(struct desktop *d, int i)
 {
     if (i<0 || i>=DESK_CLIENTS) return;
     struct desk_client *c=&d->clients[i];
+    /* Explicit tray flashing already owns its visual cadence. A refused
+     * activation must not mask its off phases with a second highlight. */
+    if (c->flash_flags&DESK_FLASH_TRAY) return;
     /* fx-xprocwin round 2: SPI_SETFOREGROUNDFLASHCOUNT (0: highlighted, no flashing). */
     unsigned count=d->fg.flash_count;
     c->tray_flash=1; c->notice_flashes=count ? 2*count-2 : 0;
@@ -383,6 +390,62 @@ void desk_notice_attention_tick(struct desktop *d, int i)
     if (!c->notice_flashes) { c->tray_flash=1; c->notice_flash_ns=UINT64_MAX; }
     else c->notice_flash_ns=d->now_ns+DESK_NOTICE_FLASH_NS;
     desk_damage_add(&d->damage,desk_task_button(d,i),d->width,d->height);
+}
+static void flash_damage(struct desktop *d, int i)
+{
+    desk_damage_add(&d->damage,desk_outer(&d->clients[i]),d->width,d->height);
+    if (d->shell) desk_damage_add(&d->damage,desk_task_button(d,i),d->width,d->height);
+}
+static void flash_clear(struct desktop *d, int i)
+{
+    struct desk_client *c=&d->clients[i];
+    int changed=c->flash_caption || c->flash_tray;
+    c->flash_flags=0; c->flash_next_ns=c->flash_period_ns=c->flash_toggles=0;
+    c->flash_caption=c->flash_tray=0;
+    if (changed) flash_damage(d,i);
+}
+void desk_flash_stop(struct desktop *d, int i)
+{
+    struct desk_client *c=&d->clients[i];
+    flash_clear(d,i);
+    int changed=c->flash || c->tray_flash;
+    c->flash=c->tray_flash=0; c->notice_flash_ns=0; c->notice_flashes=0;
+    if (changed) flash_damage(d,i);
+}
+static int flash_start(struct desktop *d, int i, const struct desk_packet *p)
+{
+    struct desk_client *c=&d->clients[i];
+    int previous=(d->focus==i)!=!!(c->flash || c->flash_caption);
+    desk_flash_stop(d,i);
+    unsigned flags=p->flags;
+    if (!(flags&DESK_FLASH_ALL) || (!(flags&DESK_FLASH_TIMER) && !p->count) ||
+        ((flags&DESK_FLASH_TIMERNOFG)==DESK_FLASH_TIMERNOFG && d->focus==i)) return previous;
+    uint32_t ms=p->values[0];
+    if (!ms) ms=!d->shell ? 500u : d->sh.cfg.cursor_blink_ms>0 ? (uint32_t)d->sh.cfg.cursor_blink_ms : UINT32_MAX;
+    c->flash_flags=flags; c->flash_period_ns=(uint64_t)ms*1000000ull;
+    c->flash_next_ns=d->now_ns+c->flash_period_ns;
+    c->flash_toggles=flags&DESK_FLASH_TIMER ? 0 : (uint64_t)p->count*2u-1u;
+    c->flash_caption=!!(flags&DESK_FLASH_CAPTION); c->flash_tray=!!(flags&DESK_FLASH_TRAY);
+    flash_damage(d,i);
+    return previous;
+}
+static void flash_tick(struct desktop *d, int i)
+{
+    struct desk_client *c=&d->clients[i];
+    if (!c->window || !c->flash_next_ns || d->now_ns<c->flash_next_ns) return;
+    /* Catch up arithmetically after a covered/idle turn; never loop over an
+     * untrusted count or allocate one application timer per transition. */
+    uint64_t steps=1+(d->now_ns-c->flash_next_ns)/c->flash_period_ns;
+    if (!(c->flash_flags&DESK_FLASH_TIMER)) {
+        if (steps>=c->flash_toggles) { flash_clear(d,i); return; }
+        c->flash_toggles-=steps;
+    }
+    if (steps&1u) {
+        if (c->flash_flags&DESK_FLASH_CAPTION) c->flash_caption^=1;
+        if (c->flash_flags&DESK_FLASH_TRAY) c->flash_tray^=1;
+        flash_damage(d,i);
+    }
+    c->flash_next_ns+=steps*c->flash_period_ns;
 }
 /* Review P2-6: a program being closed, asked to end the session or caught by
  * the power sequence may show one modal prompt ("Save changes?") from the
@@ -431,6 +494,24 @@ static int fg_process_connected(const struct desktop *d, uint32_t pid)
 static int fg_still_valid(const struct desktop *d, uint32_t pid, uint64_t ns)
 {
     return !d->fg.input_ns || ns>=d->fg.input_ns || d->fg.input_pid==pid;
+}
+static int fg_exclusive_delegated(const struct desktop *d, uint32_t pid)
+{
+    const struct desk_fg *f=&d->fg;
+    uint32_t owner=desk_fg_exclusive_pid(d);
+    if (!owner) return 0;
+    if (f->allow_from_pid && f->allow_from_pid==owner &&
+        (f->allow_pid==pid || f->allow_pid==DESK_FG_ANY) &&
+        (f->allow_pid==DESK_FG_ANY ? !f->input_ns || f->allow_ns>=f->input_ns : fg_still_valid(d,pid,f->allow_ns))) return 1;
+    /* A launcher that owns the mode may start the game's process: this is
+     * the owner's own handoff, Windows' "started by the foreground process",
+     * rather than an unrelated program's old launch grant. */
+    if (d->process_chain) {
+        struct desk_fg_chain chain={.orphan_age_ns=UINT64_MAX};
+        if (d->process_chain((struct desktop *)d,pid,0,&chain)>=0)
+            for (unsigned k=0;k<chain.count && k<DESK_FG_ANCESTORS;k++) if (chain.up[k]==owner) return 1;
+    }
+    return 0;
 }
 static int fg_granted(struct desktop *d, uint32_t pid)
 {
@@ -482,11 +563,23 @@ static int fg_shell_started(struct desktop *d, uint32_t pid, uint64_t slot_ns)
     for (unsigned k=0;k<DESK_FG_GRANTS;k++) if (d->fg.grants[k].pid==pid) return 1;
     return d->launch_pid_granted && d->launch_pid_granted(d,pid)!=0;
 }
+uint32_t desk_fg_exclusive_pid(const struct desktop *d)
+{
+    if (d->v3_lease_state) return d->v3_lease_pid;
+    int i=d->focus;
+    if (d->sh.lowres.memory.fullscreen && i>=0 && i<DESK_CLIENTS && d->clients[i].window)
+        return d->clients[i].pid;
+    return 0;
+}
 /* SLOT_NS: the launch grant the client slot itself carries (launch_bind). */
 static int fg_allowed(struct desktop *d, uint32_t pid, uint64_t slot_ns)
 {
     struct desk_fg *f=&d->fg;
     if (!pid) return 1;   /* the desktop itself */
+    /* Direct input may bypass this desktop. An expired input clock or an
+     * old launch grant is not a user switch away from a fullscreen owner. */
+    uint32_t exclusive=desk_fg_exclusive_pid(d);
+    if (exclusive && exclusive!=pid && !fg_exclusive_delegated(d,pid)) return 0;
     if (f->lock_pid && f->lock_pid!=pid && fg_process_connected(d,f->lock_pid)) return 0;
     int launched=(slot_ns && fg_still_valid(d,pid,slot_ns)) || fg_granted(d,pid);
     /* "No menus are active": the shell's menus and, since round 3, a
@@ -613,6 +706,7 @@ int desk_fg_client_may(struct desktop *d, int i)
 {
     if (i<0 || i>=DESK_CLIENTS) return 0;
     const struct desk_client *c=&d->clients[i];
+    if (desk_fg_exclusive_pid(d)) return desk_fg_allowed(d,c->pid);
     return c->selftest || c->taskman || desk_fg_allowed(d,c->pid);
 }
 int desk_fg_request(struct desktop *d, int peer, uint32_t action, uint32_t value, uint32_t flags, uint32_t hwnd)
@@ -621,8 +715,9 @@ int desk_fg_request(struct desktop *d, int peer, uint32_t action, uint32_t value
     uint32_t pid=d->clients[peer].pid;
     switch (action) {
     case DESK_FG_LOCK:
-        /* ReactOS win32ss/user/ntuser/focus.c IntLockSetForegroundWindow:
-         * the caller must be able to set the foreground; one holder. */
+        /* Microsoft LockSetForegroundWindow: only the foreground process
+         * holds this lock, even if a background process's timeout expired. */
+        { int none; if (fg_foreground(d,&none)!=pid) return -EACCES; }
         if (f->lock_pid && f->lock_pid!=pid && fg_process_connected(d,f->lock_pid)) return -EACCES;
         if (!desk_fg_allowed(d,pid)) return -EACCES;
         f->lock_pid=pid; return 0;
@@ -638,7 +733,11 @@ int desk_fg_request(struct desktop *d, int peer, uint32_t action, uint32_t value
             struct desk_fg_chain chain={.orphan_age_ns=UINT64_MAX};
             if (d->process_chain(d,value,0,&chain)<0) return -EINVAL;
         }
-        f->allow_pid=value; f->allow_ns=d->now_ns; return 0;
+        f->allow_pid=value;
+        /* An already-authorized delegate may delegate again, as the API
+         * permits. Preserve the exclusive owner's authority for that chain. */
+        f->allow_from_pid=desk_fg_exclusive_pid(d) ? desk_fg_exclusive_pid(d) : pid;
+        f->allow_ns=d->now_ns; return 0;
     }
     case DESK_FG_SET_TIMEOUT:
         /* Wine 10.0 sysparams.c: "this should check that the calling thread
@@ -673,6 +772,12 @@ int desk_fg_request(struct desktop *d, int peer, uint32_t action, uint32_t value
             f->refused++;
             fprintf(stderr,"[desktop] foreground refused pid=%u for=%u hwnd=%08x\n",(unsigned)pid,(unsigned)value,(unsigned)hwnd);
             return -EACCES;
+        }
+        /* SetForegroundWindow of another application's window by the
+         * exclusive owner is the application's own explicit release. */
+        if (desk_fg_exclusive_pid(d)) {
+            if (target<0 || d->clients[target].minimized) return -EINVAL;
+            desk_focus(d,target);
         }
         desk_fg_grant(d,value);
         return 0;
@@ -860,6 +965,16 @@ void desk_drop_client(struct desktop *d, int i)
     uint32_t pid=c->pid, owner=c->owner_id, id=c->window_id;
     if (id) desk_shell_program_remove(d,id);
     char application[sizeof(c->application)]; memcpy(application,c->application,sizeof(application));
+    /* Closing a composed system-modal box returns input to the retained
+     * drawable without an intermediate focus(-1), which would revoke it. */
+    int system_modal=!!(c->v3_style&DESK_V3_SYSTEM_MODAL);
+    if (d->focus==i && system_modal && d->v3_lease_state==1) {
+        /* Remove this closing dialog from modal selection before restoring
+         * its owner. UI-thread teardown need not have sent HIDE first. */
+        c->minimized=2;
+        int back=desk_window_slot(d,d->v3_lease_drawable);
+        if (back>=0 && back!=i) desk_focus(d,back);
+    }
     int was_focused=d->focus==i, background_notice=c->notice_flash_ns!=0, popup=desk_noactivate(c);
     if (d->focus == i) desk_focus(d, -1);
     if(d->drag==i && d->geometry_outline) desk_geometry_end(d,1);
@@ -905,9 +1020,9 @@ void desk_drop_client(struct desktop *d, int i)
     int subscriber=c->access_events && !c->v3_peer;   /* fx-t23logs X1 */
     memset(c, 0, sizeof(*c));
     c->channel = c->surface = -1;
-    /* A background borrower's destruction need not change focus. Retire
-     * its presentation identity now, before another frame or restack. */
-    if (d->v3_lease_cds && d->v3_lease_drawable==id) desk_v3_restack(d);
+    /* A removed overlay must resume direct presentation even if focus is
+     * already on the drawable (and thus no focus change will restack it). */
+    if ((d->v3_lease_state==1 && id) || system_modal) desk_v3_restack(d);
     if (subscriber) desk_access_listeners(d);
     if (d->animation.client==i) { d->animation.client=-1; d->animation.launch=0; }   /* fx-deskopen */
     for (int j=0;j<DESK_CLIENTS;j++) if (d->clients[j].owner_id==id) d->clients[j].owner_id=0;
@@ -3207,7 +3322,8 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
         /* fx-t31-ui: a new top-level window is activated, as a Win32 one
          * is (DESK_V3 path); the activation closes an open Start menu
          * (desk_focus) instead of leaving the menu above the new window. */
-        if (desk_noactivate(c)) {
+        if (desk_autoplay_present_blocked(d,c)) desk_background(d,i);
+        else if (desk_noactivate(c)) {
             /* fx-owned-dialogs-2: a menu, list or tooltip shows above its
              * owner without taking the activation (SWP_NOACTIVATE). */
             c->order=++d->order; desk_v3_restack(d);
@@ -3589,12 +3705,13 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
             r->recent = files_open;r->embedded_media=wordpad_media;
             snprintf(r->argument, sizeof(r->argument), "%s", p.argument);
         }
-        int32_t result = terminal_win ? (desk_recovery_win ? desk_recovery_win(d) : -ENOSYS) :
+        int32_t result = selftest_request && desk_areatest_interrupted && desk_areatest_interrupted(d) ? -EBUSY :
+            terminal_win ? (desk_recovery_win ? desk_recovery_win(d) : -ENOSYS) :
             !c->taskman && !files_open && !files_system && !shell_open && !dos_settings && !share_settings && !network_open && !note_wordpad && !wordpad_media && !mail_send && !mail_link && !music_midi && !quickview_edit && !ide_run && !ide_guide && !terminal_launch && !terminal_end && !install && !panel_launch && !help_open && !about_open && !sysapp_launch && !scheduled_run && !browser_wallpaper && !welcome_launch && !update_restart && !selftest_request && !collect_logs ? -EPERM :
             update_restart ? (d->shell && !d->sh.gate && !d->power.state ? (d->sh.want_power = 1, 0) : -EBUSY) :
             about_open ? (d->shell && !d->sh.gate && !d->power.state ? desk_about_program(d, i, p.argument) : -EBUSY) :
             p.opcode == DESK_END_TASK ? (terminal_end && p.pid == 1 ? -EPERM : desk_task_end(d, p.window_id, p.pid)) :
-            p.opcode == DESK_SWITCH_TO ? desk_task_switch(d, p.window_id) :
+            p.opcode == DESK_SWITCH_TO ? (!selftest_request && desk_fg_exclusive_pid(d) && !desk_fg_client_may(d,i) ? -EACCES : desk_task_switch(d, p.window_id)) :
             selftest_request && p.opcode == DESK_LAUNCH ? (desk_areatest_launch ? desk_areatest_launch(d, p.title, p.argument) : -ENOSYS) :
             shell_open ? (d->power.state ? -EBUSY : d->open_path ? d->open_path(d,p.argument) : -ENOSYS) :
             install ? (d->power.state ? -EBUSY : d->install_program ? d->install_program(d,p.argument) : -ENOSYS) :
@@ -4108,6 +4225,7 @@ void desk_heartbeat(struct desktop *d, uint64_t now)
     desk_sizemove_sweep(d);   /* fx-w32resize */
     desk_saver_tick(d);
     desk_modal_alert_tick(d);   /* fx-owned-dialogs */
+    for (int i=0;i<DESK_CLIENTS;i++) flash_tick(d,i);
     desk_display_recovery_poll(d);
     desk_v3_present_update(d);
     if (d->v3_lease_poll) d->v3_lease_poll(d);
@@ -5381,7 +5499,8 @@ void desk_launch_completed(struct desktop *d, const struct desk_launch_request *
     }
     char text[200];
     switch (r->origin) {
-    case DESK_LAUNCH_CLIENT: {
+    case DESK_LAUNCH_CLIENT:
+    case DESK_LAUNCH_SELFTEST: {
         if (r->client<0 || r->client>=DESK_CLIENTS) return;
         struct desk_client *c=&d->clients[r->client];
         if (c->channel!=r->channel || c->channel<0 || c->pid!=r->pid || c->spawn_pending) return;
@@ -6613,6 +6732,19 @@ static int system_dialog(const struct desk_client *c)
 }
 static unsigned stack_band(const struct desktop *d, int i, int full)
 {
+    /* Ordinary topmost windows cannot cover an exclusive drawable. A
+     * system-modal error uses retained-mode composition above it. */
+    if (d->v3_lease_state==1) {
+        if (i==DESK_CLIENTS) return 0;
+        const struct desk_client *q=&d->clients[i];
+        if ((q->v3_style&DESK_V3_SYSTEM_MODAL) || system_dialog(q)) return 4;
+        if (desk_lease_same_app(d,i,d->v3_lease_pid)) {
+            int drawable=desk_window_slot(d,d->v3_lease_drawable);
+            if (i==d->focus && drawable>=0 && (d->clients[drawable].v3_style&DESK_V3_TOPMOST)) return 3;
+            return 2u+!!(q->v3_style&DESK_V3_TOPMOST);
+        }
+        return 0;
+    }
     if (i==DESK_CLIENTS) return full>=0 && !d->sh.bar_raised ? 0u :
         d->sh.cfg.taskbar_top && !d->sh.cfg.taskbar_autohide;
     const struct desk_client *c=&d->clients[i];
@@ -6907,7 +7039,8 @@ static int lease_request(struct desktop *d, int i, const struct desk_packet *p)
             d->v3_lease_composed=0;
             d->v3_lease_w=p->width; d->v3_lease_h=p->height; d->v3_lease_bpp=p->bpp; c->v3_lease_mode=d->v3_lease_tuple.mode; v3_lease_event(d,i,1);
             desk_lease_pointer_confine(d);   /* q3vid: the pointer is on the leased screen */
-            desk_v3_lease_restore(d,c->pid); }   /* fx-alttab: the program took its mode back itself */
+            desk_v3_lease_restore(d,c->pid);   /* fx-alttab: the program took its mode back itself */
+            desk_v3_restack(d); }   /* protect the mode from windows already present at grant */
     }
     if (error) fprintf(stderr,"[win32] display request=refused pid=%u window=%u flags=%u size=%ux%ux%u error=%d style=%u owner=%u focus=%d requester=%d power=%d gate=%d menus=%d lease=%u holder=%u\n",
         c->pid,c->window_id,p->flags,p->width,p->height,p->bpp,error,c->v3_style,c->owner_id,d->focus,i,
@@ -8184,6 +8317,7 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
                     c->channel=anchor->channel; c->surface=adopt_surface(d,c,m->fds[0]); c->pixels=pixels; c->info=info;
                     c->hello=1; c->version=DESK_V3_VERSION; c->minor=anchor->minor; c->window=1; c->pid=anchor->pid;
                     c->launch_origin=anchor->launch_origin;
+                    c->fg_grant_ns=anchor->fg_grant_ns;
                     /* Every V3 window has its own first-paint observation,
                      * even after another window consumed launch feedback. */
                     c->launched_ns=anchor->launched_ns ? anchor->launched_ns : client_clock(d);
@@ -8209,7 +8343,8 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
                          * foreground one, its taskbar button flashing. */
                         else if (c->launch_origin!=DESK_LAUNCH_AUTOPLAY && c->launch_origin!=DESK_LAUNCH_STARTUP &&
                                  !desk_noactivate(c) && !desk_fg_admit(d,i,"create")) desk_background(d,i);
-                        else desk_focus(d,i);
+                        else if (!desk_noactivate(c)) desk_focus(d,i);
+                        else desk_v3_restack(d);
                     }
                     /* fx-2: its task button, as for a native window. */
                     if (d->shell) desk_damage_add(&d->damage,desk_taskbar(d),d->width,d->height);
@@ -8271,7 +8406,11 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
     case DESK_ACCEPT_FILES:
         c->accept_files=(int)p.flags; break;
     case DESK_V3_FLASH:
-        c->flash=p.flags ? !c->flash : 0;
+        if (p.index==1) { v3_reply(d,peer,&p,flash_start(d,i,&p)); return 0; }
+        { int previous=(d->focus==i)!=!!(c->flash || c->flash_caption);
+          int inverted=p.flags ? !(c->flash || c->flash_caption) : 0;
+          desk_flash_stop(d,i); c->flash=inverted;
+          if (p.index==2) { flash_damage(d,i); v3_reply(d,peer,&p,previous); return 0; } }
         desk_damage_add(&d->damage,desk_outer(c),d->width,d->height);
         desk_damage_add(&d->damage,desk_task_button(d,i),d->width,d->height); break;
     case DESK_POWER_REPLY:
@@ -8434,7 +8573,7 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
         /* fx-t23logs: a program End Task is terminating cannot take the focus back. */
         if (p.focused && d->end_task_ending && c->pid==d->end_task_ending) { error=-ESRCH; break; }
         if (p.focused) {
-            if (desk_autoplay_present_blocked(d,c)) desk_background(d,i);
+            if (desk_autoplay_present_blocked(d,c)) { desk_background(d,i); error=-EACCES; }
             /* fx-xprocwin round 2: the foreground lock; an AutoPlay or
              * Startup program keeps its own rule above. A window that already
              * has the focus, or a minimized one of the foreground process, is
@@ -8662,6 +8801,7 @@ void desk_v3_reactivate(struct desktop *d, int i)
     v3_lease_event(d,j,1);
     desk_lease_pointer_confine(d);   /* q3vid */
     desk_v3_lease_restore(d,c->pid);  /* fx-alttab */
+    desk_v3_restack(d);
 }
 /* fx-alttab: a full-screen program's windows when activation leaves it.
  *
