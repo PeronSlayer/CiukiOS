@@ -7,6 +7,24 @@
 struct pcc_dev;
 struct ndis_native;
 struct ndis_card_cursor;
+struct ndis_card_client;
+struct ndis_card_window;
+struct ndis_card_event {
+    uint8_t function;
+    uint16_t socket,info,client_word;
+    uint32_t client_data;
+};
+/* No foreign call here. enqueue enters the ordinary isolated callback
+ * transport; cancel/idle are IRQ-safe and prove that its token cannot run.
+ * A failed cancellation keeps the client and both backend leases alive. */
+struct ndis_card_transport {
+    void *context;
+    bool (*callable)(void *,uint32_t);
+    bool (*enqueue)(void *,uint32_t,const struct ndis_card_event *,uint32_t *);
+    bool (*complete)(void *,uint32_t,uint32_t *);
+    bool (*cancel)(void *,uint32_t);
+    bool (*idle)(void *,uint32_t);
+};
 struct ndis_card_memory {
     void *context;
     bool (*access)(void *,uint32_t address,uint32_t bytes,bool write);
@@ -14,6 +32,9 @@ struct ndis_card_memory {
     bool (*write)(void *,uint32_t address,const void *,uint32_t bytes);
     void *(*allocate)(void *,size_t);
     void (*free)(void *,void *,size_t);
+    /* Native passive entry can wait for the worker's publication guard.
+     * False on cancellation; absent for nonblocking model callers. */
+    bool (*pause)(void *);
 };
 struct ndis_card_services {
     struct pcc_dev *device;
@@ -21,17 +42,31 @@ struct ndis_card_services {
     uint32_t generation,host_generation,next_cursor;
     struct ndis_card_memory memory;
     struct ndis_card_cursor *cursors;
+    struct ndis_card_client *clients;
+    struct ndis_card_client *io_client,*irq_client,*configuration_client;
+    struct ndis_card_window *windows;
+    struct ndis_card_transport transport;
+    uint16_t next_handle;
+    uint16_t socket;
     unsigned in_service;
     bool pinned,revoked;
 };
 /* Initializes kernel-owned zero storage; does not acquire until backend_open.
- * Packet functions: GetCardServicesInfo, GetFirst/NextTuple, GetTupleData.
- * Other functions return the specified UNSUPPORTED_FUNCTION, never success.
- * Registration/configuration/IRQ/window/event operations are still required. */
+ * Set transport before opening to enable asynchronous client registration.
+ * Passive worker poll is separate from packet service execution. */
 int ndis_card_services_owner(struct ndis_card_services *,struct pcc_dev *,
                              const struct ndis_card_memory *,struct ndis_vxd_card_owner *);
 /* Before native_prepare: publish into a backend with that host generation.
  * Reads/writes execute later through the prepared host's checked memory. */
 int ndis_card_services_native(struct ndis_card_services *,struct ndis_native *,
                               struct pcc_dev *,struct ndis_vxd_card_owner *);
+void ndis_card_services_poll(struct ndis_card_services *);
+/* Queue an actual socket event for this insertion, atomically for all
+ * interested clients. False on allocation failure, stale owner or bad event.
+ * The socket caller must handle failure; it must not silently drop removal. */
+bool ndis_card_services_event(struct ndis_card_services *,uint8_t function,uint16_t info);
+/* Passive, after revoke and transport drain, before backend_close. Releases
+ * leftovers only while the exact bound insertion still permits cleanup.
+ * False retains storage/leases; never touches a replacement socket. */
+bool ndis_card_services_cleanup(struct ndis_card_services *);
 #endif

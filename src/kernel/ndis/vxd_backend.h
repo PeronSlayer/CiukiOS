@@ -57,6 +57,7 @@ struct ndis_vxd_card_owner {
     void (*revoke)(void *,uint32_t,uint32_t host_generation);
     bool (*drained)(void *,uint32_t,uint32_t host_generation);
     void (*release)(void *,uint32_t,uint32_t host_generation);
+    void (*poll)(void *,uint32_t,uint32_t host_generation);
 };
 struct ndis_vxd_backend {
     struct ndis_vxd_provider provider;

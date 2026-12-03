@@ -930,3 +930,111 @@ remains live. A timeout/revoke during a sleeping call retains the task and
 backing until the kernel call has unwound; it cannot return to foreign code.
 This supplies the protected dispatch boundary, not the still-missing full
 Card Services or installed 16-bit client.
+
+## Part 13: client registration and resource packet ownership
+
+Research before implementation, `date -Is`: `2026-12-03T13:07:58+01:00`.
+The [original SBS A429 manual, appendix A](https://www.scribd.com/document/240650059/A429-Users-Manual)
+provides packed RegisterClient, I/O, window, page and configuration layouts.
+These are decoded by byte offset, never cast to Linux C structures.
+[Intel's VxD binding](https://patents.google.com/patent/US5696970A/en)
+defines the callback registers; the native adapter must queue those through
+the existing isolated register transport. Registration returns before its
+completion callback. The [original Linux PCMCIA guide](https://pcmcia-cs.sourceforge.net/ftp/doc/PCMCIA-PROG-3.html)
+defines resource release before deregistration and subscription masks. Its
+mask bits select notifications (the SBS manual's polarity wording conflicts
+with that implementation); no inverse mask is applied. SCO's original
+[SetEventMask description](https://uw714doc.sco.com/en/man/html.D3pccard/SetEventMask.D3pccard.html)
+distinguishes global and socket masks. Source retrieval of the complete
+[PCMCIA standard](https://ptacts.uspto.gov/ptacts/public-informations/petitions/1461889/download-documents?artifactId=rMuK27S4nqHZ-Qf_x00JehvvGaLpcZ4-7INqyssJmYvo2liIaJp2pfg)
+failed; only its indexed callback descriptions were accessible. Unverified
+packet layouts must remain explicit remaining work.
+
+Repository comparison: part 12 had four tuple/information requests and no
+client lifetime. Add kernel-owned client identities, queues, callback
+cancellation and a drain proof before releasing either backend lease.
+Allocation failures must leave registration/event publication atomic.
+Deregistration invalidates its handle at once; an executing callback keeps
+its closing record until return. No callback may run on a kernel stack.
+The socket lease remains tied to its exact insertion. The Resource Kit
+`wrkc15_7.htm` requires the network stack to unload in order before safe
+PC Card removal; a packet engine alone does not establish that installed
+lifecycle or supply a System VM.
+
+Implemented packet operations now include Register/DeregisterClient,
+Get/SetEventMask, Request/ReleaseSocketMask, Request/ReleaseIO,
+Request/ReleaseIRQ, Request/ReleaseConfiguration, Request/ReleaseWindow,
+MapMemPage and ModifyWindow, alongside the four earlier requests.
+[SCO's original mask record](https://uw714doc.sco.com/en/man/html.D4pccard/GetSetEventMask.D4pccard.html)
+is Attributes/EventMask/Socket (six bytes); its
+[socket-mask record](https://uw714doc.sco.com/en/man/html.D4pccard/RelReqSocketMask.D4pccard.html)
+is Socket/EventMask (four bytes). Global and socket subscriptions remain
+independent and can each notify a client. The
+[IRQ record](https://uw714doc.sco.com/en/man/html.D4pccard/RelReqIRQ.D4pccard.html)
+uses the socket's actual assigned line. Shared client reservations retain
+one real allocation until the last interest leaves. These operations do not
+install a foreign ISR; that is the isolated host's separate IRQ path.
+
+[SCO's MapMemPage](https://uw714doc.sco.com/en/man/html.D4pccard/MapMemPage.D4pccard.html)
+places Page after the four-byte offset; the vendor manual's printed offset
+of one for Page is inconsistent with that packed field.
+[ModifyWindow](https://uw714doc.sco.com/en/man/html.D4pccard/ModifyWindow.D4pccard.html)
+uses a three-byte record and bit 3 validates the speed, while the original
+RequestWindow data-width bit is retained. Speed codes are converted to
+nanoseconds before Linux's API, with upward rounding for fractional ns.
+Window-unit offsets use the assigned window size with overflow checks.
+Only hardware window capacity and the established network memory budget
+limit allocation; client/window handles never contain a kernel pointer.
+
+The Linux v6.12 donors remain byte-identical. Their
+[resource implementation](https://github.com/torvalds/linux/blob/v6.12/drivers/pcmcia/pcmcia_resource.c)
+keeps release_io static and ignores the controller's error when releasing a
+window. The existing include wrapper exposes the former and preflights a
+window disable before calling the latter. An unsuccessful request can have
+already set `_win` and allocated `win->res`; the wrapper recovers that exact
+slot and either releases it after accepted disable or reports its retained
+reservation to the owner. An output fault likewise returns or retains the
+actual resource. No failed disable is reported as a successful release.
+The target `nm` check must cover these new wrapper exports.
+
+The retained client lease survives physical card loss to allow removal
+notifications and release calls. Hardware/CIS operations still require the
+live insertion. Resource calls increment an insertion-local in-flight count;
+`client_remove` closes new calls and waits without holding the socket mutex,
+then permits cleanup during the driver's remove callback. It closes cleanup
+again and drains before returning to ds.c, so an old reference cannot alter
+a replacement's resource state. A failed cleanup retains the owner's
+storage and both backend leases.
+
+The caller must attach the native owner and backend before prepare, poll it
+through native_poll, dispatch actual socket events, fence/drain callbacks,
+call `ndis_card_services_cleanup` while that insertion still permits cleanup,
+and only then close both leases. A driver that returns every resource itself
+needs no leftover cleanup. This sequence is not yet attached to an installed
+16-bit NIC. The port's authored native models exercise it; original NIC
+execution, installed identity/import/start/Stop/reinsert, memory-window
+mapping grants in the NDIS address space, additional CS status/configuration/
+reset services, standby restoration and the actual System VM remain open.
+The current RequestConfiguration accepts the socket's existing Vcc (zero
+keeps it); changing its actual supply is not implemented. It must not be
+reported as a complete voltage/configuration implementation.
+
+Native packet entry waits on its protected syscall continuation if the
+worker is still publishing callback metadata. Thus a callback that preempts
+poll and calls Card Services does not fail merely because of scheduling.
+Revocation cancels the wait; nonblocking model callers can still observe
+BUSY. MapMemPage checks arithmetic overflow, then delegates the supported
+card-address width to the actual controller (yenta's donor checks 26 bits),
+without imposing the older guide's 16 MiB address limit on newer hardware.
+
+The controller-failure regression exposed a second port issue: the donor
+can leave its `parent` cookie after window release when the optional view
+was never linked into the resource tree. `from_state` previously treated
+that stale cookie as a live allocation and ignored a subsequent request's
+attributes. It now uses WIN_FLAGS_REQ as the authoritative assignment
+state, clears released cookies without dereferencing them, and also protects
+a failed-but-retained assignment whose parent is null. The real donor model
+now checks failure unwind, retained failure, refused disable, cleanup retry
+and reuse. Initial insertion notifications masked at registration remain
+pending until a later mask enables them; allocation failure preserves both
+the old mask and the pending notification for retry.

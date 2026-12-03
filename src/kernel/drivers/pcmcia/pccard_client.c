@@ -7,6 +7,7 @@
 #include "pcmcia_linux.h"
 #include <pcmcia/ss.h>
 #include <pcmcia/cistpl.h>
+#include <pcmcia/cisreg.h>
 #include <pcmcia/ds.h>
 #include "../../../../third_party/linux-pcmcia-6.12/drivers/pcmcia/cs_internal.h"
 #include "pccard_client.h"
@@ -22,8 +23,8 @@ struct pcc_dev {
     struct pcmcia_device *p;
     struct client_driver *driver;
     void *client;
-    uint32_t generation, references;
-    bool live;
+    uint32_t generation, references, calls;
+    bool live,removing;
 };
 static uint32_t insertion_generation;
 struct pcc_tuple {
@@ -45,6 +46,7 @@ static void to_state(const struct pcmcia_device *p, struct pcc_state *s)
                            : (struct pcc_resource){ 0, 0, 0 };
     }
     s->card_addr = (uint32_t)p->card_addr; s->irq = p->irq; s->vpp = p->vpp;
+    s->vcc = p->socket->socket.Vcc;
     s->config_flags = p->config_flags; s->config_base = p->config_base; s->config_index = p->config_index;
     s->config_regs = p->config_regs; s->io_lines = p->io_lines;
     s->func_id = p->func_id; s->manf_id = p->manf_id; s->card_id = p->card_id;
@@ -64,8 +66,15 @@ static void from_state(struct pcmcia_device *p, const struct pcc_state *s)
     for (unsigned i = 0; i < PCC_RESOURCES; i++) {
         struct resource *r = p->resource[i];
         const struct pcc_resource *c = &s->resource[i];
+        /* request_window stores win->res in parent even when its optional
+         * request_resource cannot link this view under the root. The
+         * donor's release can then leave that cookie after freeing it.
+         * Assignment is authoritative in WIN_FLAGS_REQ, not that pointer.
+         * Never dereference a released cookie or block reconfiguration on
+         * it; conversely a failed-but-retained window may have NO parent. */
+        if(r && i>=2 && !(r->flags&WIN_FLAGS_REQ)) r->parent=0;
         if (!r || (r->start == c->start && r->end == c->end && r->flags == c->flags)) continue;
-        if (r->parent) { dev_warn(&p->dev, "pccard client: resource %u changed while assigned\n", i); continue; }
+        if (r->parent || (i>=2 && (r->flags&WIN_FLAGS_REQ))) { dev_warn(&p->dev, "pccard client: resource %u changed while assigned\n", i); continue; }
         r->start = c->start; r->end = c->end; r->flags = c->flags;
     }
     p->card_addr = s->card_addr;
@@ -103,8 +112,14 @@ static void client_remove(struct pcmcia_device *p)
 {
     struct pcc_dev *d = p->priv;
     if (!d) return;
+    unsigned long flags;local_irq_save(flags);
     d->live = false; /* queued work can no longer acquire this insertion */
+    d->removing = true;
+    local_irq_restore(flags);
+    while(d->calls) msleep(1); /* no socket mutex is held by ds.c here */
     d->driver->client->remove(d);
+    d->removing = false; /* close cleanup before waiting for its last call */
+    while(d->calls) msleep(1);
     p->priv = 0;
     d->driver = 0;
     d->client = 0;
@@ -201,6 +216,22 @@ int pcc_snapshot(struct pcc_dev *d, uint32_t generation, struct pcc_state *out)
     *out = state;
     return 0;
 }
+int pcc_cleanup_snapshot(struct pcc_dev *d,uint32_t generation,struct pcc_state *out)
+{
+    if(!out) return -EINVAL;
+    if(!d || !generation || d->generation!=generation || !d->driver || (!d->live && !d->removing)) return -ENODEV;
+    to_state(d->p,out);return 0;
+}
+static bool call_begin(struct pcc_dev *d,uint32_t generation,bool cleanup)
+{
+    unsigned long flags;local_irq_save(flags);
+    bool ok=d && d->generation==generation && generation && d->driver && d->calls!=UINT32_MAX &&
+        (cleanup?(d->live || d->removing):pcc_owned(d,generation));
+    if(ok) d->calls++;
+    local_irq_restore(flags);return ok;
+}
+static void call_end(struct pcc_dev *d)
+{ unsigned long flags;local_irq_save(flags);d->calls--;local_irq_restore(flags); }
 int pcc_tuple_open(struct pcc_dev *d, uint32_t generation, uint8_t code,
                    unsigned attributes, struct pcc_tuple **out)
 {
@@ -293,6 +324,52 @@ int pcc_loop_config(struct pcc_dev *d, struct pcc_state *s, int (*check)(struct 
 }
 #define CALL(expr) do { from_state(d->p, s); int e_ = (expr); to_state(d->p, s); return e_; } while (0)
 int pcc_request_io(struct pcc_dev *d, struct pcc_state *s) { CALL(pcmcia_request_io(d->p)); }
+/* The donor keeps release_io static. Its wrapper exposes precisely that
+ * function, without duplicating or modifying the donor implementation. */
+extern void pcl_client_release_io(struct pcmcia_device *);
+int pcc_release_io(struct pcc_dev *d,uint32_t generation,struct pcc_state *s)
+{
+    if(!s) return -EINVAL;
+    if(!call_begin(d,generation,true)) return -ENODEV;
+    int e=d->p->_locked?-EBUSY:0;
+    if(!e) pcl_client_release_io(d->p);
+    to_state(d->p,s);call_end(d);return e;
+}
+int pcc_release_configuration(struct pcc_dev *d,uint32_t generation,struct pcc_state *s)
+{
+    if(!s) return -EINVAL;
+    if(!call_begin(d,generation,true)) return -ENODEV;
+    int e=pcmcia_release_configuration(d->p);to_state(d->p,s);call_end(d);return e;
+}
+int pcc_request_io_owned(struct pcc_dev *d,uint32_t generation,struct pcc_state *s)
+{
+    if(!s) return -EINVAL;
+    if(!call_begin(d,generation,false)) return -ENODEV;
+    int e=pcc_request_io(d,s);call_end(d);return e;
+}
+int pcc_enable_device_owned(struct pcc_dev *d,uint32_t generation,struct pcc_state *s)
+{
+    if(!s) return -EINVAL;
+    if(!call_begin(d,generation,false)) return -ENODEV;
+    int e=pcc_enable_device(d,s);call_end(d);return e;
+}
+int pcc_configure_owned(struct pcc_dev *d,uint32_t generation,struct pcc_state *s,const uint8_t values[4])
+{
+    if(!s || !values) return -EINVAL;
+    if(!call_begin(d,generation,false)) return -ENODEV;
+    int e=pcc_enable_device(d,s);
+    bool enabled=!e;
+    /* enable_device supplies socket power, routes and I/O maps. Preserve
+     * the original client's complete requested register bytes; the Linux
+     * NIC defaults (zero CCSR/PRR/SCR, computed COR) are not this ABI. */
+    static const unsigned offsets[4]={CISREG_COR,CISREG_CCSR,CISREG_PRR,CISREG_SCR};
+    if(!e) for(unsigned i=0;i<4;i++) if(s->config_regs&(1u<<i)) {
+        e=pcmcia_write_config_byte(d->p,(off_t)offsets[i],values[i]);
+        if(e) break;
+    }
+    if(e && enabled) (void)pcmcia_release_configuration(d->p);
+    to_state(d->p,s);call_end(d);return e;
+}
 int pcc_enable_device(struct pcc_dev *d, struct pcc_state *s) { CALL(pcmcia_enable_device(d->p)); }
 void pcc_disable_device(struct pcc_dev *d, struct pcc_state *s)
 {
@@ -314,6 +391,46 @@ int pcc_release_window(struct pcc_dev *d, struct pcc_state *s, unsigned resource
 {
     if (resource >= PCC_RESOURCES) return -EINVAL;
     CALL(pcmcia_release_window(d->p, d->p->resource[resource]));
+}
+extern int pcl_client_request_window(struct pcmcia_device *,struct resource *,unsigned);
+extern int pcl_client_release_window(struct pcmcia_device *,struct resource *);
+int pcc_request_window_owned(struct pcc_dev *d,uint32_t generation,struct pcc_state *s,unsigned resource,unsigned speed)
+{
+    if(!s || resource<2 || resource>=PCC_RESOURCES) return -EINVAL;
+    if(!call_begin(d,generation,false)) return -ENODEV;
+    from_state(d->p,s);
+    int e=pcl_client_request_window(d->p,d->p->resource[resource],speed);
+    to_state(d->p,s);call_end(d);return e;
+}
+int pcc_release_window_owned(struct pcc_dev *d,uint32_t generation,struct pcc_state *s,unsigned resource)
+{
+    if(!s || resource<2 || resource>=PCC_RESOURCES) return -EINVAL;
+    if(!call_begin(d,generation,true)) return -ENODEV;
+    int e=pcl_client_release_window(d->p,d->p->resource[resource]);
+    to_state(d->p,s);call_end(d);return e;
+}
+int pcc_map_mem_page_owned(struct pcc_dev *d,uint32_t generation,struct pcc_state *s,unsigned resource,unsigned offset)
+{
+    if(!s || resource<2 || resource>=PCC_RESOURCES) return -EINVAL;
+    if(!call_begin(d,generation,false)) return -ENODEV;
+    int e=pcmcia_map_mem_page(d->p,d->p->resource[resource],offset);
+    to_state(d->p,s);call_end(d);return e;
+}
+int pcc_modify_window_owned(struct pcc_dev *d,uint32_t generation,struct pcc_state *s,unsigned resource,unsigned flags,unsigned speed)
+{
+    if(!s || resource<2 || resource>=PCC_RESOURCES || (flags&~WIN_FLAGS_MAP)) return -EINVAL;
+    if(!call_begin(d,generation,false)) return -ENODEV;
+    struct pcmcia_socket *socket=d->p->socket;
+    struct resource *r=d->p->resource[resource];
+    unsigned w=((r->flags&WIN_FLAGS_REQ)>>2)-1;int e=-EINVAL;
+    mutex_lock(&socket->ops_mutex);
+    if(w<MAX_WIN && (d->p->_win&CLIENT_WIN_REQ(w))) {
+        pccard_mem_map next=socket->win[w];next.flags=flags;next.speed=speed;
+        e=socket->ops->set_mem_map(socket,&next);
+        if(!e) { socket->win[w]=next;r->flags=(r->flags&~WIN_FLAGS_MAP)|flags; }
+    }
+    mutex_unlock(&socket->ops_mutex);
+    to_state(d->p,s);call_end(d);return e;
 }
 int pcc_read_config_byte(struct pcc_dev *d, struct pcc_state *s, unsigned where, uint8_t *v)
 { CALL(pcmcia_read_config_byte(d->p, (off_t)where, v)); }

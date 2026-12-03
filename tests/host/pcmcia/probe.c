@@ -21,6 +21,25 @@ void tprobe_pci(struct pci_dev *d, unsigned *bus, unsigned *devfn, unsigned *ven
     *class_code = d->class;
 }
 static struct pcmcia_socket *socket_nr(unsigned n) { return pcmcia_get_socket_by_nr(n); }
+static struct pcmcia_socket *fault_socket;
+static struct pccard_operations *original_ops,fault_ops;
+static bool fault_active,fault_disabled;
+static int fail_mem_map(struct pcmcia_socket *s,struct pccard_mem_map *map)
+{
+    if(map->map && ((map->flags&MAP_ACTIVE)?fault_active:fault_disabled)) return -EIO;
+    return original_ops->set_mem_map(s,map);
+}
+bool tprobe_mem_fail(unsigned n,bool active,bool disabled)
+{
+    struct pcmcia_socket *s=socket_nr(n);
+    if(!s || (fault_socket && fault_socket!=s)) return false;
+    if(!active && !disabled) {
+        if(fault_socket) s->ops=original_ops;
+        fault_socket=0;return true;
+    }
+    if(!fault_socket) { fault_socket=s;original_ops=s->ops;fault_ops=*s->ops;fault_ops.set_mem_map=fail_mem_map;s->ops=&fault_ops; }
+    fault_active=active;fault_disabled=disabled;return true;
+}
 unsigned tprobe_socket_count(void)
 {
     unsigned n = 0;

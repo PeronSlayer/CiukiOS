@@ -27,6 +27,7 @@ struct ndis_vxd_provider {
     bool (*pm_vector)(void *,uint32_t generation,uint32_t vm,uint8_t vector,uint16_t *selector,uint32_t *offset,bool *reflection);
     bool (*card_version)(void *,uint32_t generation,uint32_t *version);
     bool (*card_services)(void *,uint32_t generation,struct ndis_vxd_card_call *);
+    void (*poll)(void *,uint32_t generation); /* passive worker, no foreign call */
 };
 int ndis_vxd_provider_available(const struct ndis_vxd_provider *,uint16_t device,uint16_t service);
 int ndis_vxd_provider_available_name(const struct ndis_vxd_provider *,const char *name);

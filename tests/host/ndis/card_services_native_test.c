@@ -8,10 +8,33 @@
 #define CIUKI_KPAGES_H
 static void *kpages_alloc_owner(size_t,enum mm_owner);
 static void kpages_free_owner(void *,size_t,enum mm_owner);
+#define CIUKI_CPU_H
+static uint32_t irq_save(void) { return 0; }
+static void irq_restore(uint32_t f) { (void)f; }
 #include "src/kernel/ndis/card_services_native.c"
 static struct ndis_native host;
 static struct task task;
 static struct ntimage image;
+struct task *g_current;
+static uint32_t enqueued;
+uint64_t ndis_execution_now(void) { return 42; }
+static unsigned sleeps;
+void task_sleep_ms(uint32_t ms) { assert(ms==1 && host.host.syscall_active);sleeps++; }
+bool ntimage_executable(const struct ntimage *i,uint32_t at) { return i==&image && at==0x10000; }
+int ndis_native_enqueue_registers(struct ndis_native *n,uint32_t at,const struct ndis_register_callback *r,uint64_t now,uint32_t *token)
+{
+    assert(n==&host && at==0x10000 && now==42 && r->eax==0x82 && r->ecx==0x102 && r->edx==9 &&
+           r->edi==0x1234 && r->esi==0x89abcdef && !r->ebx && !r->ebp);
+    *token=++enqueued;n->callback_token[0]=*token;n->register_callback[0]=true;return 1;
+}
+int ndis_native_take_result(struct ndis_native *n,uint32_t gen,uint32_t token,uint32_t *out)
+{
+    assert(n==&host);if(gen!=7 || n->result_token[0]!=token)return 0;
+    *out=n->result[0];n->result_token[0]=0;return 1;
+}
+bool ndis_host_cancel_queued(struct ndis_user_host *h,uint32_t gen,uint32_t token)
+{ assert(h==&host.host);return gen==7 && h->generation==gen && !h->depth && host.callback_token[0]==token; }
+
 static unsigned reads,writes,allocated;
 static uint32_t resident;
 static bool live=true;
@@ -59,5 +82,26 @@ int main(void)
     void *p=card.memory.allocate(&card,16);assert(p && allocated==1);
     card.memory.free(&card,p,16);assert(!allocated);
     assert(!card.memory.allocate(&card,(size_t)UINT32_MAX));
+    struct ndis_card_event event={.function=0x82,.socket=0x102,.info=9,.client_word=0x1234,.client_data=0x89abcdef};
+    uint32_t token=0,status=0;
+    assert(card.transport.enqueue(&card,0x10000,&event,&token) && token==1);
+    host.host.depth=1;assert(!card.transport.cancel(&card,token) && !card.transport.idle(&card,token));
+    host.host.depth=0;assert(card.transport.cancel(&card,token) && !host.callback_token[0] && !host.register_callback[0]);
+    assert(card.transport.idle(&card,token));
+    host.result_token[0]=token;host.result[0]=0x1234;
+    assert(card.transport.complete(&card,token,&status) && status==0x1234 && !host.result_token[0]);
+    assert(!card.transport.enqueue(&card,0x10001,&event,&token));
+    assert(card.transport.enqueue(&card,0x10000,&event,&token));
+    host.host.state=NDIS_HOST_FENCING;host.host.generation=0;host.host.syscall_active=true;
+    task.state=T_BLOCKED;assert(!card.transport.idle(&card,token));
+    host.host.syscall_active=false;g_current=&task;assert(!card.transport.idle(&card,token));
+    g_current=NULL;assert(card.transport.idle(&card,token) && !host.callback_token[0]);
+    host.host.state=NDIS_HOST_LIVE;host.host.generation=7;
+    host.host.syscall_active=true;g_current=&task;
+    assert(card.memory.pause(&card) && sleeps==1);
+    card.revoked=true;assert(!card.memory.pause(&card) && sleeps==1);card.revoked=false;
+    g_current=NULL;assert(!card.memory.pause(&card));
+
+
     puts("PASS native Card Services memory: exact host generation, checked guest extents, mediated image writes and existing MM_NET budget");
 }

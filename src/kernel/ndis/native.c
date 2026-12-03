@@ -658,6 +658,9 @@ static int dpc_next(struct ndis_native *n,uint64_t now)
 void ndis_native_poll(struct ndis_native *n)
 {
     if(!n) return;
+    const struct ndis_vxd_provider *provider=n->memory.vxd_provider;
+    if(provider && provider->poll && provider->generation==n->host.generation && ndis_host_live(&n->host))
+        provider->poll(provider->context,provider->generation);
     if(n->host.nt && n->miniport.power_phase != 4) ndis_nt_poll(n->host.nt);
     if(n->fullmac) ndis_native_fullmac_poll(n);
     else if(n->ndis.miniport) ndis_mp_poll(&n->miniport);

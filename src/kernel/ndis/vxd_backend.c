@@ -78,6 +78,12 @@ static bool card_services(void *context,uint32_t generation,struct ndis_vxd_card
     return call && host_owned(context,generation) && card_owned(b) &&
         b->card.services(b->card.context,b->card.generation,generation,call) && card_owned(b);
 }
+static void poll(void *context,uint32_t generation)
+{
+    struct ndis_vxd_backend *b=context;
+    if(host_owned(b,generation) && card_owned(b) && b->card.poll)
+        b->card.poll(b->card.context,b->card.generation,generation);
+}
 int ndis_vxd_backend_open(struct ndis_vxd_backend *b,uint32_t generation,
                           const struct ndis_vxd_vm_owner *vm,const struct ndis_vxd_card_owner *card)
 {
@@ -87,7 +93,7 @@ int ndis_vxd_backend_open(struct ndis_vxd_backend *b,uint32_t generation,
     if(card && (!card->generation || !card->acquire || !card->owned || !card->version ||
        !card->services || !card->revoke || !card->drained || !card->release)) return 0;
     memset(b,0,sizeof(*b));
-    b->provider=(struct ndis_vxd_provider){.context=b,.generation=generation,.owned=host_owned,.available=available,.revoke=revoke,.drained=drained};
+    b->provider=(struct ndis_vxd_provider){.context=b,.generation=generation,.owned=host_owned,.available=available,.revoke=revoke,.drained=drained,.poll=poll};
     if(vm) {
         b->vm=*vm;
         if(!b->vm.acquire(b->vm.context,b->vm.generation,generation,&b->view)) goto failed;

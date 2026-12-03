@@ -226,14 +226,15 @@ static int client_probe(struct pcc_dev *d, const struct pcc_state *s)
     /* get_hwinfo's attribute window */
     st.resource[2].flags |= 0x20 | 0x01; /* WIN_MEMORY_TYPE_AM | WIN_ENABLE */
     st.resource[2].start = st.resource[2].end = 0;
-    cl.window_result = pcc_request_window(d, &st, 2, 0);
+    cl.window_result = pcc_request_window_owned(d, pcc_generation(d), &st, 2, 0);
     if (!cl.window_result) {
         void *v = pcc_ioremap(st.resource[2].start, st.resource[2].end - st.resource[2].start + 1);
         cl.attr_phys = st.resource[2].start;
-        (void)pcc_map_mem_page(d, &st, 2, 0);
+        CHECK(pcc_modify_window_owned(d, pcc_generation(d), &st, 2, 0x21, 250) == 0);
+        CHECK(pcc_map_mem_page_owned(d, pcc_generation(d), &st, 2, 0) == 0);
         cl.cis0 = pcp_mmio_read(v, 1);
         pcc_iounmap(v);
-        (void)pcc_release_window(d, &st, 2);
+        CHECK(pcc_release_window_owned(d, pcc_generation(d), &st, 2) == 0);
     }
     cl.manfid_len = pcc_get_tuple(d, 0x20, cl.manfid, sizeof(cl.manfid));   /* CISTPL_MANFID */
     cl.irq_result = pcc_irq_attach(d, client_irq, &cl, "client");
@@ -245,6 +246,10 @@ static void client_remove(struct pcc_dev *d)
     cl.removes++;
     cl.present_at_remove = pcc_dev_present(d);
     cl.detect_at_remove = pcc_card_detect(d);
+    struct pcc_state cleanup;
+    CHECK(pcc_cleanup_snapshot(d, pcc_generation(d), &cleanup) == 0);
+    CHECK(pcc_release_configuration(d, pcc_generation(d), &cl.state) == 0);
+    CHECK(pcc_release_io(d, pcc_generation(d), &cl.state) == 0);
     if (!cl.irq_result) pcc_irq_detach(d, &cl);
     pcc_disable_device(d, &cl.state);
     cl.dev = 0;
@@ -305,6 +310,27 @@ static void test_client_bridge(void)
     struct pcc_state snapshot;
     CHECK(pcc_snapshot(old, generation, &snapshot) == 0 && snapshot.socket == ricoh_sock &&
           snapshot.func == cl.state.func && snapshot.config_base == cl.state.config_base);
+    snapshot.resource[2]=(struct pcc_resource){.flags=0x21};
+    CHECK(tprobe_mem_fail(ricoh_sock,true,false));
+    int window_error=pcc_request_window_owned(old,generation,&snapshot,2,250);
+    CHECKF(window_error == -EIO && !(snapshot.resource[2].flags&0x1c), "request error %d flags %x",window_error,snapshot.resource[2].flags);
+    CHECK(tprobe_mem_fail(ricoh_sock,true,true));
+    snapshot.resource[2]=(struct pcc_resource){.flags=0x21};
+    window_error=pcc_request_window_owned(old,generation,&snapshot,2,250);
+    CHECKF(window_error == -EIO && (snapshot.resource[2].flags&0x1c), "request error %d flags %x",window_error,snapshot.resource[2].flags);
+    CHECK(pcc_release_window_owned(old,generation,&snapshot,2) == -EIO && (snapshot.resource[2].flags&0x1c));
+    CHECK(tprobe_mem_fail(ricoh_sock,false,false));
+    CHECK(pcc_release_window_owned(old,generation,&snapshot,2) == 0 && !(snapshot.resource[2].flags&0x1c));
+    CHECK(pcc_release_io(old, generation, &snapshot) == -EBUSY);
+    CHECK(pcc_release_configuration(old, generation, &snapshot) == 0);
+    CHECK(pcc_release_io(old, generation, &snapshot) == 0);
+    snapshot.resource[0].end = 32;
+    CHECK(pcc_request_io_owned(old, generation + 1, &snapshot) == -ENODEV);
+    CHECK(pcc_request_io_owned(old, generation, &snapshot) == 0);
+    snapshot.config_regs = 15;
+    const uint8_t values[4] = { 0x41, 0x12, 0x34, 0x56 };
+    CHECK(pcc_configure_owned(old, generation, &snapshot, values) == 0 && card16.cor[0] == 0x41);
+    cl.state = snapshot;
     CHECK(pcc_retain(old, generation));
     struct pcc_tuple *cursor = 0;
     CHECK(pcc_tuple_open(old, generation + 1, 0x1b, 0, &cursor) == -ENODEV && !cursor);
@@ -365,6 +391,9 @@ static void test_client_bridge(void)
     CHECK(pcc_tuple_read(cursor, 0, second, sizeof(second), &copied, &total) == -ENODEV && !copied && !total);
     for (unsigned i = 0; i < sizeof(second); i++) CHECK(second[i] == 0xa5);
     CHECK(!pcc_driver_of(old) && !pcc_client(old));
+    CHECK(pcc_cleanup_snapshot(old, generation, &snapshot) == -ENODEV);
+    CHECK(pcc_release_configuration(old, generation, &snapshot) == -ENODEV);
+    CHECK(pcc_release_io(old, generation, &snapshot) == -ENODEV);
     pcc_tuple_close(cursor);
     sim_sleep_ms(100);
     /* the TI: its PCI line; Stop with the card in */

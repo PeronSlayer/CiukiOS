@@ -37,6 +37,7 @@ struct pcc_resource { uint32_t start, end, flags; };  /* struct resource on i386
 struct pcc_state {
     struct pcc_resource resource[PCC_RESOURCES];
     uint32_t card_addr, irq, vpp, config_flags, config_base, config_index, config_regs, io_lines;
+    uint32_t vcc; /* the socket's actual supply, in 0.1 volt units */
     uint32_t func_id, manf_id, card_id, func, device_no;
     uint32_t socket;
     bool has_manf_id, has_card_id, has_func_id, suspended;
@@ -82,6 +83,10 @@ bool pcc_retain(struct pcc_dev *, uint32_t generation);
 bool pcc_owned(struct pcc_dev *, uint32_t generation);
 void pcc_release(struct pcc_dev *);
 int pcc_snapshot(struct pcc_dev *, uint32_t generation, struct pcc_state *);
+/* Resource cleanup is allowed during the bound driver's remove callback,
+ * including surprise loss, but never after that callback returns and a
+ * replacement insertion could have reused the socket's windows. */
+int pcc_cleanup_snapshot(struct pcc_dev *,uint32_t generation,struct pcc_state *);
 
 /* Stateful CIS iteration: repeated tuples and multifunction/link chains use
  * Linux's real tuple walker, rather than repeatedly fetching the first tuple.
@@ -101,11 +106,24 @@ void pcc_tuple_close(struct pcc_tuple *);
 
 int pcc_loop_config(struct pcc_dev *, struct pcc_state *, int (*check)(struct pcc_state *, void *), void *);
 int pcc_request_io(struct pcc_dev *, struct pcc_state *);
+int pcc_release_io(struct pcc_dev *,uint32_t generation,struct pcc_state *);
+int pcc_release_configuration(struct pcc_dev *,uint32_t generation,struct pcc_state *);
+/* Foreign service callers pass their insertion generation. Removal closes
+ * new requests and waits for these sleeping operations before remove(). */
+int pcc_request_io_owned(struct pcc_dev *,uint32_t generation,struct pcc_state *);
+int pcc_enable_device_owned(struct pcc_dev *,uint32_t generation,struct pcc_state *);
+/* Explicit Windows configuration-register initial values: COR, CCSR,
+ * PRR, SCR. One removal-protected operation, including the donor's wait. */
+int pcc_configure_owned(struct pcc_dev *,uint32_t generation,struct pcc_state *,const uint8_t values[4]);
 int pcc_enable_device(struct pcc_dev *, struct pcc_state *);
 void pcc_disable_device(struct pcc_dev *, struct pcc_state *);
 int pcc_request_window(struct pcc_dev *, struct pcc_state *, unsigned resource, unsigned speed);
 int pcc_map_mem_page(struct pcc_dev *, struct pcc_state *, unsigned resource, unsigned offset);
 int pcc_release_window(struct pcc_dev *, struct pcc_state *, unsigned resource);
+int pcc_request_window_owned(struct pcc_dev *,uint32_t,struct pcc_state *,unsigned resource,unsigned speed);
+int pcc_release_window_owned(struct pcc_dev *,uint32_t,struct pcc_state *,unsigned resource);
+int pcc_map_mem_page_owned(struct pcc_dev *,uint32_t,struct pcc_state *,unsigned resource,unsigned offset);
+int pcc_modify_window_owned(struct pcc_dev *,uint32_t,struct pcc_state *,unsigned resource,unsigned flags,unsigned speed);
 int pcc_read_config_byte(struct pcc_dev *, struct pcc_state *, unsigned where, uint8_t *);
 int pcc_write_config_byte(struct pcc_dev *, struct pcc_state *, unsigned where, uint8_t);
 /* The first tuple of `code` copied into out (at most `max` bytes): its
