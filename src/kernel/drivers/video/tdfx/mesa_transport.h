@@ -18,6 +18,7 @@ struct tdfx_fifo_io {
     void (*barrier)(void *);                        /* stores reach the chip before MMIO */
 };
 #define TDFX_FIFO_TIMEOUT_US 2000000u /* TDFXSyncFifo resets after 3 s; never reset here */
+#define TDFX_FIFO_POLL_LIMIT 1000000u /* finite even with a stopped clock */
 struct tdfx_fifo_stats { uint64_t chunks, words, waits; uint32_t last_read_pointer, last_status; };
 /* Saves and restores what the client's stream changes outside its own
  * private state: the Y origin of miscInit0 and the 2D owner's registers. */

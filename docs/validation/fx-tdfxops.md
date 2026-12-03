@@ -1,0 +1,101 @@
+# fx-tdfxops: FIFO containment and Mesa OPEN ownership
+
+The lane is incomplete. This change fixes two platform defects; it does not
+implement Voodoo5 second-chip SLI or recovery through an engine reset.
+Design and primary-source links: [tdfx-ddx-port.md](../design/tdfx-ddx-port.md),
+section fx-tdfxops. Complete historical obligation audit, exact commands,
+sandbox exclusions and lead reruns: `build/codex/tdfxops-report.md`.
+
+## Source identity
+
+The primary copies read for this change are already vendored; no source is
+newly imported and no upstream file is modified.
+
+| File | Version | SHA-256 |
+| --- | --- | --- |
+| `src/tdfx_priv.c` | xf86-video-tdfx 1.5.0 | `5a3a60ef1028ee9b00788989a258a6b41fd36e6340ca9891b227e374176d3bbc` |
+| `src/tdfx_driver.c` | xf86-video-tdfx 1.5.0 | `b4f63b0c079a08f39461fe9624ef4cfecf710e263151226c7d674d1be3f551f2` |
+| `src/tdfx_sli.c` | xf86-video-tdfx 1.5.0 | `68464f24b0de6e6de3b461e5d14e9cc7de0eb25ce84a93613f0120f3f8d3094d` |
+| `glide3x/h5/minihwc/linhwc.c` | Glide `2f226f0f9225ce8ee83e6a4a7042981e719d19ee` | `7fc7d0bcd5f01b4bb29e8d1afaaa7ec78feddf14c6ff177a6fa510596029c1fe` |
+| `glide3x/h5/minihwc/lin_mode.c` | same | `0d9d395f4300392dfc2088af816bc6fa562b6ea10f883a2d8545269f79c7fe9b` |
+| `glide3x/h5/minihwc/minihwc.c` | same | `97c9da18ab31a6e5e7b496c06c84a9feca30d47489940b001ba416c37a9c3622` |
+| `tdfx_drv.c` | Linux v6.2 | `d0d1d3b8ee9efac98f2abf4e6a6cb888797c93dcf599377556f4a5eb6f3eb498` |
+
+Web research reached the official Mesa archive and Mesa 8.0 release notes
+(which record removal of tdfx/DRI1). The pinned GitHub/Linux and X.Org fetches
+returned tool access errors. Register and lifecycle decisions use the exact
+local primary-source bytes above, not search snippets or a newer driver.
+
+## New coverage
+
+`test_tdfx_mesa_platform.py` runs the production platform and FIFO transport
+under ASan/UBSan. Its register-model fixture `tdfx_fifo_bounds_test.c` covers
+PCI FIFO room and command completion with advancing, frozen and reversed
+clocks; dead MMIO; no MMIO or VRAM write after detected failure; retention
+of the enabled command FIFO after an unproved drain; and refusal of a second
+submission to that retained FIFO. Successful submissions retain their original
+DDX install/NOP/shutdown protocol.
+
+The platform fixture no longer supplies a pretend presenter owner around OPEN.
+OPEN itself must acquire it; refused/stale acquisition touches no registers,
+and an unreadable scanout preserves the previous owner snapshot and unlocks.
+The existing concurrent desktop/two-submitter test still checks 2,400 balanced
+FIFO lends/returns with no unlocked register access or overlap.
+
+## Verification
+
+Commands ran with `nice -n 19`, `ASAN_OPTIONS=detect_leaks=0`,
+`CIUKI_SKIP_H1=1`, `CIUKI_SKIP_I386=1` and `CIUKI_DDX_NATIVE_ONLY=1`.
+Scripts that explicitly enable LeakSanitizer were left unchanged. Exact
+commands and per-command logs are in the report.
+
+| Check | Result |
+| --- | --- |
+| Final `test_tdfx_mesa_platform.py` | 2 tests pass: FIFO fault fixtures and concurrent/refused/fault/transport cases |
+| Final `test_tdfx.py` | 3 tests pass, including lifecycle scenarios and target objects |
+| `test_tdfx_ddx.py` | 3 tests pass; 45 native golden digests, 45,801 model checks; target i686 objects without FP/SIMD; i386 execution excluded |
+| `CIUKI_DISPLAY_ASAN=1 test_tdfx3d.py` | 4 tests pass under ASan/UBSan, leak inspection excluded by invocation |
+| `test_mesa_tdfx.py`, independent `--ubsan`, final `--compile-only` | Pass; complete client sessions and kernel/Linux export and duplicate-symbol checks |
+| `test_xddx.py`, `test_presenter_display.py` | 11 and 16 tests pass |
+| Focused `test_render3d.py` | 9 tests pass: service, worker, atomic admission, scheduling, shared transport, deadlines, encoder capabilities, registry and target objects |
+| `test_display_driver_model.py`, `test_display_driver_names.py` | 18 and 4 tests pass |
+| `host_kmod_tests.sh --skip-h1` with relevant group selectors | 12 groups pass: tdfx/tdfx3d, native entries, render3d/lease epoch, probe worker, handback, attempt adoption, xddx, links, kernel compiles and add-in lifecycle |
+| `host_kernel_tests.sh --abi` | 5,225 contract checks pass; 126 devctl commands and 130 desktop opcodes checked; i386 runtime probe unavailable, target/native oracle used |
+| API reference generation and `--check`; log schema `--check`; `test_testerlogs.py` | Pass; 14 log-collector tests; no generated API/schema change |
+| Ledger generate/check, current-family check, `test_hwledger.py` | Pass; 114 families, 874 ID entries, 16 tests |
+| Regression sensitivity against pristine HEAD | Both new fixtures detect the original ownership defects (expected assertion failures) |
+
+Voodoo kernel, page and DLL staging suites pass with their documented i386
+exclusions. The Glide model and Mesa selection suites fail at their forced
+LeakSanitizer teardown in the sandbox. Voodoo Direct3D's ASan run additionally
+hits that restriction; its independent UBSan run has only the pre-existing
+patch-pin failure below. The front-DLL runtime is entirely skipped. These are
+not complete Voodoo runtime results.
+
+The broad shared renderer run and broad kmod run were interrupted when they
+entered long unrelated Savage/Radeon raster replays; neither has a full-suite
+pass. The focused shared and module groups above completed separately. H1
+and i386/LeakSanitizer rerun commands remain explicit in the report.
+
+## Outstanding implementation
+
+- VSA-100 slave resource claims, decode/BAR relocation, complete original
+  non-DRI Glide slave/SLI/AA execution and verified rollback, connected to Mesa
+  tdfx and its WGL present path. Current production still renders on the master.
+- Original DDX reset recovery with retained 3D context/resource invalidation,
+  bounded reset timing, register restore and idle proof, without changing mode.
+- Verifier support for upstream tiled/compressed/multibase textures; the current
+  grammar still refuses them. Full upstream feature completeness is unproved.
+- Full Voodoo1/2 Glide/fxMesa runtime, WGL/H1 and LeakSanitizer reruns outside the
+  sandbox; sandbox exclusions are verification work, not implementation decisions.
+- The pre-existing Wine graphics patch/payload pin mismatch: HEAD's
+  `ciuki-platform.patch` hashes to `9d007e1c6b1e530d481c01e2868be2480a1226b190897a47d82c9b24681aa19c`,
+  while HEAD's `config/wine9-d3d.json` records
+  `a81da83c42f53e912e9d87d12e0f7c54735994669796ff13bc2ad855d3a9610c`.
+  The independent UBSan Voodoo Direct3D suite reproduces that mismatch;
+  the pin needs reproducible payload builds, not a hash-only edit.
+
+No QEMU, systemd scope, image build, commit, merge or diary edit is part of
+this lane. No public ABI/SDK header changed, and no new panic path was added.
+Hardware-support tiers are not promoted; the generator records the new platform
+containment evidence and preserves VSA-100's partial status.

@@ -41,15 +41,32 @@ bool tdfx_fifo_busy(const struct tdfx_fifo_io *io)
     uint32_t size = io->read(io->ctx, FIFO_BASESIZE0), depth = io->read(io->ctx, FIFO_DEPTH0);
     return size == UINT32_MAX || depth == UINT32_MAX || (size & SST_EN_CMDFIFO) || depth;
 }
+/* A clock deadline alone cannot contain a stopped timer. Keep the upstream
+ * FIFO protocol, but bound both polling paths even if time stops or reverses.
+ * This is a platform failure, never an idle proof. */
+struct fifo_wait { uint64_t start, previous; unsigned polls; };
+static struct fifo_wait wait_begin(const struct tdfx_fifo_io *io)
+{
+    uint64_t now = io->now(io->ctx);
+    return (struct fifo_wait){.start = now, .previous = now};
+}
+static bool wait_expired(const struct tdfx_fifo_io *io, struct fifo_wait *w)
+{
+    uint64_t now = io->now(io->ctx);
+    bool expired = now < w->previous || now - w->start > TDFX_FIFO_TIMEOUT_US ||
+        ++w->polls >= TDFX_FIFO_POLL_LIMIT;
+    w->previous = now;
+    return expired;
+}
 /* Direct register writes wait for a free PCI FIFO entry (STATUS[4:0]). */
 static int put(const struct tdfx_fifo_io *io, uint32_t reg, uint32_t value)
 {
-    uint64_t start = io->now(io->ctx);
+    struct fifo_wait wait = wait_begin(io);
     for (;;) {
         uint32_t s = io->read(io->ctx, STATUS);
         if (s == UINT32_MAX) return -5;
         if (s & 31u) break;
-        if (io->now(io->ctx) - start > TDFX_FIFO_TIMEOUT_US) return -110;
+        if (wait_expired(io, &wait)) return -110;
     }
     io->write(io->ctx, reg, value);
     return 0;
@@ -82,7 +99,7 @@ static uint32_t read_pointer(const struct tdfx_fifo_io *io)
  * passed them, the FIFO is empty, then three consecutive idle STATUS reads. */
 static int drain(const struct tdfx_fifo_io *io, uint32_t end, struct tdfx_fifo_stats *st)
 {
-    uint64_t start = io->now(io->ctx);
+    struct fifo_wait wait = wait_begin(io);
     unsigned idle = 0;
     for (;;) {
         uint32_t pointer = read_pointer(io), depth = io->read(io->ctx, FIFO_DEPTH0), status = io->read(io->ctx, STATUS);
@@ -90,7 +107,7 @@ static int drain(const struct tdfx_fifo_io *io, uint32_t end, struct tdfx_fifo_s
         if (pointer == UINT32_MAX || depth == UINT32_MAX || status == UINT32_MAX) return -5;
         if (pointer == end && !depth && !(status & SST_BUSY)) { if (++idle == 3u) return 0; }
         else idle = 0;
-        if (io->now(io->ctx) - start > TDFX_FIFO_TIMEOUT_US) return -110;
+        if (wait_expired(io, &wait)) return -110;
     }
 }
 int tdfx_fifo_submit(const struct tdfx_fifo_io *io, const struct tdfx_mesa_config *c, const uint32_t *w, uint32_t n,
@@ -118,8 +135,12 @@ int tdfx_fifo_submit(const struct tdfx_fifo_io *io, const struct tdfx_mesa_confi
         for (uint32_t i = 0; i < NOP_WORDS; i++) io->vram_write(io->ctx, c->fifo + 4u * (count + i), nops[i]);
         io->barrier(io->ctx);
         e = drain(io, c->fifo + 4u * (count + NOP_WORDS), st);
-        io->write(io->ctx, FIFO_BASESIZE0, 0);   /* TDFXShutdownFifo */
         if (st) { st->chunks++; st->words += count; }
+        /* An unproved writer keeps the ring and its state. In particular,
+         * do not shut down/reinstall its FIFO or restore the desktop's
+         * registers after a timeout or inaccessible MMIO. */
+        if (e) return e;
+        io->write(io->ctx, FIFO_BASESIZE0, 0);   /* TDFXShutdownFifo after idle */
         at += count;
     }
     if (e == -110 || e == -5) return e;      /* the chip still owns the ring: the caller quarantines */

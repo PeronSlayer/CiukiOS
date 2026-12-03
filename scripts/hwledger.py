@@ -416,7 +416,8 @@ FAMILIES = [
       gpu("implemented", "whole xf86-video-tdfx 1.5.0 DDX (docs/validation/fx-gap61-tdfxddx.md)",
           "implemented", "complete Mesa 7.11.2 tdfx + Glide3x h5 + Linux tdfx module through the tdfx 3D owner lifecycle (fx-tdfxold): "
           "0003 Banshee as a one-TMU H3 chip (no TMU1 page), 0004 as Glide's two-TMU SST_DEVICE_ID_H4 with identity-only "
-          "Glide/Mesa hunks (docs/validation/fx-tdfxold.md)",
+          "Glide/Mesa hunks (docs/validation/fx-tdfxold.md); presenter-serialized OPEN and finite FIFO waits with retained "
+          "ownership on timeout/dead MMIO (docs/validation/fx-tdfxops.md)",
           "partial", D3D_SHARED),
       source=TDFX, ids=[I("121a", "0003", "Voodoo Banshee"), I("121a", "0004", "Velocity 100/200")],
       upstream="M7 tdfx/, Glide3x h5, Linux v6.2 drivers/gpu/drm/tdfx",
@@ -444,12 +445,17 @@ FAMILIES = [
       upstream="Mesa 6.2.1 src/mesa/drivers/glide, Glide3x/Glide2x sst1/cvg, Linux v6.1 sstfb.c (fx-voodoo12)"),
     F("display.3dfx.voodoo3", "display", "3dfx Voodoo3", "tdfx",
       gpu("implemented", "whole xf86-video-tdfx 1.5.0 DDX",
-          "implemented", "complete Mesa 7.11.2 tdfx + Glide3x h5 + Linux tdfx module with the copied CMDFIFO verifier (docs/validation/fx-mesatdfx.md)",
+          "implemented", "complete Mesa 7.11.2 tdfx + Glide3x h5 + Linux tdfx module with the copied CMDFIFO verifier "
+          "(docs/validation/fx-mesatdfx.md); presenter-serialized OPEN and finite FIFO waits with retained ownership on "
+          "timeout/dead MMIO (docs/validation/fx-tdfxops.md)",
           "partial", D3D_SHARED),
       source=TDFX, ids=[I("121a", "0005", "Voodoo3")], upstream="M7 tdfx/, Glide3x h5, Linux v6.2 drivers/gpu/drm/tdfx"),
     F("display.3dfx.vsa100", "display", "3dfx Voodoo4 / Voodoo5 (VSA-100)", "tdfx",
       gpu("implemented", "whole xf86-video-tdfx 1.5.0 DDX; slave dies hidden from the display selector",
-          "partial", "Voodoo4 0007 admitted (fx-tdfxall); multichip Voodoo5 driven master-die-only as Glide3x h5/the DDX do, boards left in SLI/AA refuse to VESA (docs/validation/fx-tdfxall.md)",
+          "partial", "Voodoo4 0007 admitted (fx-tdfxall); multichip Voodoo5 driven master-die-only as Glide3x h5/the DDX do, "
+          "boards left in SLI/AA refuse to VESA (docs/validation/fx-tdfxall.md); presenter-serialized OPEN and finite FIFO "
+          "waits with retained ownership on timeout/dead MMIO; second-chip SLI and reset recovery remain unimplemented "
+          "(docs/validation/fx-tdfxops.md)",
           "partial", D3D_SHARED),
       source=TDFX, ids=[I("121a", "0007", "Voodoo4 (VSA-100)"), I("121a", "0009", "Voodoo5 (VSA-100)")],
       upstream="M7 tdfx/, Glide3x h5, Linux v6.2 drivers/gpu/drm/tdfx"),

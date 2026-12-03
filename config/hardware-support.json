@@ -3094,7 +3094,7 @@
     },
     "opengl": {
      "tier": "implemented",
-     "basis": "complete Mesa 7.11.2 tdfx + Glide3x h5 + Linux tdfx module through the tdfx 3D owner lifecycle (fx-tdfxold): 0003 Banshee as a one-TMU H3 chip (no TMU1 page), 0004 as Glide's two-TMU SST_DEVICE_ID_H4 with identity-only Glide/Mesa hunks (docs/validation/fx-tdfxold.md)"
+     "basis": "complete Mesa 7.11.2 tdfx + Glide3x h5 + Linux tdfx module through the tdfx 3D owner lifecycle (fx-tdfxold): 0003 Banshee as a one-TMU H3 chip (no TMU1 page), 0004 as Glide's two-TMU SST_DEVICE_ID_H4 with identity-only Glide/Mesa hunks (docs/validation/fx-tdfxold.md); presenter-serialized OPEN and finite FIFO waits with retained ownership on timeout/dead MMIO (docs/validation/fx-tdfxops.md)"
     },
     "direct3d": {
      "tier": "partial",
@@ -3182,7 +3182,7 @@
     },
     "opengl": {
      "tier": "implemented",
-     "basis": "complete Mesa 7.11.2 tdfx + Glide3x h5 + Linux tdfx module with the copied CMDFIFO verifier (docs/validation/fx-mesatdfx.md)"
+     "basis": "complete Mesa 7.11.2 tdfx + Glide3x h5 + Linux tdfx module with the copied CMDFIFO verifier (docs/validation/fx-mesatdfx.md); presenter-serialized OPEN and finite FIFO waits with retained ownership on timeout/dead MMIO (docs/validation/fx-tdfxops.md)"
     },
     "direct3d": {
      "tier": "partial",
@@ -3220,7 +3220,7 @@
     },
     "opengl": {
      "tier": "partial",
-     "basis": "Voodoo4 0007 admitted (fx-tdfxall); multichip Voodoo5 driven master-die-only as Glide3x h5/the DDX do, boards left in SLI/AA refuse to VESA (docs/validation/fx-tdfxall.md)"
+     "basis": "Voodoo4 0007 admitted (fx-tdfxall); multichip Voodoo5 driven master-die-only as Glide3x h5/the DDX do, boards left in SLI/AA refuse to VESA (docs/validation/fx-tdfxall.md); presenter-serialized OPEN and finite FIFO waits with retained ownership on timeout/dead MMIO; second-chip SLI and reset recovery remain unimplemented (docs/validation/fx-tdfxops.md)"
     },
     "direct3d": {
      "tier": "partial",

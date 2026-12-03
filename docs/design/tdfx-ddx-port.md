@@ -109,3 +109,41 @@ activation, refusals, failures, FIFO hand-over, stop, mode provider),
 `test_vesa_ddx.py`, `test_savage_ddx.py`, `test_tdfx3d*.py`,
 `test_mesa_tdfx*.py`, `test_display_driver_model.py`. Model evidence only;
 hardware qualification is the lead's (`docs/validation/fx-gap61-tdfxddx.md`).
+
+## fx-tdfxops: ownership audit and finite Mesa FIFO waits
+
+The operational single-chip DDX is already selected by `tdfx_driver` on the
+unified xddx server. This audit does not establish completion of fx-tdfxops:
+second-chip SLI, complete upstream texture admission and reset recovery are
+still missing. The older evidence requirements above do not reinstate the
+tester gate superseded by fx-gpugates.
+
+The retained upstream versions are xf86-video-tdfx 1.5.0, Mesa 7.11.2 tdfx,
+Linux v6.2 tdfx and Glide commit
+`2f226f0f9225ce8ee83e6a4a7042981e719d19ee`. This change imports no upstream
+unit and changes no upstream bytes or generated compilation view. Their
+PATCHES/UPSTREAM records continue to describe the existing ports.
+
+Primary source comparison:
+
+| Source | Finding and platform decision |
+| --- | --- |
+| [DDX 1.5.0 `src/tdfx_priv.c`](https://www.x.org/releases/individual/driver/xf86-video-tdfx-1.5.0.tar.bz2), `InstallFifo`, `TDFXSyncFifo`, `TDFXShutdownFifo` | Keep the existing install, NOP, completion and shutdown protocol. The platform's `mesa_transport.c` needs a finite read bound in addition to its clock deadline. Both PCI-room and drain polls now terminate on clock reversal or one million unsuccessful polls, retaining the existing two-second deadline. A failed drain returns before FIFO shutdown or register restoration; its owner retains the ring and quarantines. This is containment, not reset recovery. |
+| [Glide h5 `minihwc/linhwc.c`](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h5/minihwc/linhwc.c), `hwcInit`, `hwcInitRegisters` | DRI sets `h3nwaySli=1`, `numChips=1`; it does not operate a Voodoo5 slave. |
+| [Glide h5 `minihwc/lin_mode.c`](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h5/minihwc/lin_mode.c), `mapSlavePhysical`, `initSlave`, `hwcSetSLIAAMode` | Non-DRI code relocates decode/BARs, initializes slave timing/DRAM, and configures SLI/AA and the video mux. Those paths are not connected to the port's DRI client, verifier, resource authority or restore transaction. The new directive requires that implementation; the old master-only policy does not discharge it. |
+| [Linux v6.2 `tdfx_drv.c`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/gpu/drm/tdfx/tdfx_drv.c?h=v6.2) | The complete module registers legacy DRM and PCI IDs, with no reset, command or SLI ioctl to port. Its completeness does not supply the missing multi-chip owner. |
+| Mesa 7.11.2 `tdfx_context.c` `tdfxInitGlide`, from the [release archive](https://archive.mesa3d.org/older-versions/7.x/7.11.2/) | Mesa requires `grDRIOpen/Position/ImportFifo/InvalidateAll/ResetSAREA/BufferSwap`; compiling non-DRI Glide alone cannot replace that interface. |
+
+`mesa_platform.c` now samples the owner's heap, scanout and pitch inside
+`fbdev_render3d_enter/leave`, as submissions and transfers already do. The
+previous unlocked `vidDesktopStartAddr` read could race LeaveVT, DOS handback
+or mapping revocation. A refused/stale section or unreadable scanout returns
+no owner, without overwriting a live owner snapshot. This closes the unlocked
+OPEN access recorded in fx-gap61-tdfxddx, decision 5.
+
+The Windows 98 Resource Kit `wrkc24_3.htm:203-214` was read from the owner's
+read-only copy: DIB fallback and generic display fallback provide context;
+they do not specify SLI, FIFO reset or device ownership. No book text is copied.
+Source hashes, obligation dispositions and host evidence are in
+[fx-tdfxops validation](../validation/fx-tdfxops.md) and
+`build/codex/tdfxops-report.md`.

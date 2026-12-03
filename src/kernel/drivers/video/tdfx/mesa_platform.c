@@ -139,11 +139,17 @@ static int memory(void *ctx, uint32_t at, void *data, uint32_t bytes, int write)
 struct tdfx_mesa_owner *tdfx3d_mesa_owner(void *device)
 {
     const struct tdfx3d_experiment *d = device;
+    /* OPEN samples the same scanout and heap that PRESENT will use. A
+     * side-effect-free read still needs the presenter: LeaveVT or a DOS
+     * mode transaction may revoke its mapping or change that address. */
+    if (!d || fbdev_render3d_enter(d->generation)) return 0;
     const struct pci_func *pci = display_driver_owner();
     struct tdfx_engine *e = 0;
     uint32_t first = 0, bytes = 0;
     volatile uint8_t *linear = d && pci ? tdfx3d_owner_linear(d, d->generation, &first, &bytes, &e) : 0;
-    if (!linear || !e || pci->vendor != 0x121a) return 0;
+    if (!linear || !e || pci->vendor != 0x121a) { fbdev_render3d_leave(); return 0; }
+    uint32_t start = e->io.read(e->io.ctx, VIDEO_DESKTOP_START_ADDR);
+    if (start == UINT32_MAX) { fbdev_render3d_leave(); return 0; }
     if (platform.owner.generation != d->generation || platform.engine != e) {
         platform.lost = false;
         platform.stats = (struct tdfx_fifo_stats){0};
@@ -154,10 +160,10 @@ struct tdfx_mesa_owner *tdfx3d_mesa_owner(void *device)
     platform.bytes = bytes;
     /* The leased desktop: vidDesktopStartAddr (h3regs.h SstIORegs) and the
      * owner's pitch. */
-    uint32_t start = e->io.read(e->io.ctx, VIDEO_DESKTOP_START_ADDR);
     platform.owner = (struct tdfx_mesa_owner){.ready = !platform.lost, .generation = d->generation,
-        .device = pci->device, .scanout = start == UINT32_MAX ? 0 : start & 0xffffffu,
-        .scanout_pitch = start == UINT32_MAX ? 0 : e->fb.pitch, .ctx = &platform, .submit = submit,
+        .device = pci->device, .scanout = start & 0xffffffu,
+        .scanout_pitch = e->fb.pitch, .ctx = &platform, .submit = submit,
         .memory = memory, .lost = lost};
+    fbdev_render3d_leave();
     return &platform.owner;
 }

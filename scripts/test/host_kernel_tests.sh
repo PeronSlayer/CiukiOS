@@ -256,6 +256,8 @@ python3 -B "$root/tests/host/test_rage3d.py"
 python3 -B "$root/tests/host/test_cirrus_ddx.py"
 python3 -B "$root/tests/host/test_cirrus.py"
 python3 -B "$root/tests/host/test_tdfx.py"
+# FIFO ownership at OPEN/submit and bounded polling on a stalled clock/bus.
+nice -n 19 python3 -B "$root/tests/host/test_tdfx_mesa_platform.py"
 python3 -B "$root/tests/host/test_tdfx3d.py"
 # fx-voodoo12: kernel owner of the Voodoo Graphics / Voodoo2 add-in boards (chip model).
 python3 -B "$root/tests/host/test_voodoo.py"
