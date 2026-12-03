@@ -1126,7 +1126,7 @@ unsigned xddx_references(uint32_t lo, uint32_t hi)
          * in a family module. Inspect the independent retained roots too. */
         if (p->sv && !xddx_in(p->sv, lo, hi))
             n += xddx_in(p->sv->drm, lo, hi) + xddx_in(p->sv->drm_ctx, lo, hi);
-        n += xddx_in(p->framebuffer_owner, lo, hi);
+        n += xddx_in(p->framebuffer_owner, lo, hi) + xddx_in(p->scanout_owner, lo, hi);
     }
     for (unsigned i = 0; i < MAXSCREENS; i++)
         n += xddx_in(screens[i], lo, hi) + xddx_in(screenInfo.screens[i], lo, hi);

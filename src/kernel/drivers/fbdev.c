@@ -2601,7 +2601,7 @@ int fbdev_native_publish(const struct fbdev_aperture_lease *lease, const struct 
                          fbdev_native_provider_fn provider, void *ctx, gen_t *publication)
 {
     if (!lease || !frame || !provider || !publication || !layout_valid(frame) || frame->mapped ||
-        frame->windowed || (frame->bpp != 16 && frame->bpp != 32) || !frame->size ||
+        frame->windowed || !frame->size ||
         (uint64_t)frame->pitch * frame->height != frame->size ||
         (uint64_t)frame->phys + frame->size + PAGE_SIZE - 1u > UINT32_MAX) return -EINVAL;
     if (native_front.busy || (presenter.owner && presenter.owner == g_current)) return -EBUSY;

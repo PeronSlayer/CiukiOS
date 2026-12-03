@@ -151,3 +151,89 @@ int intel_ddx_cursor_move(struct xddx *p, int x, int y) { return xddx_cursor_mov
 int intel_ddx_cursor_show(struct xddx *p, bool show) { return xddx_cursor_show(p, show); }
 int intel_ddx_dpms(struct xddx *p, int mode) { return xddx_dpms(p, mode); }
 int intel_ddx_palette(struct xddx *p, unsigned first, unsigned count, const uint8_t *rgb) { return xddx_palette(p, first, count, rgb); }
+unsigned intel_ddx_capabilities(const struct xddx *p)
+{
+    if (!p || p != xddx_current || p->driver != &driver || p->fault || p->engine_timeouts ||
+        p->state != XDDX_ACTIVE || !p->current || !p->current->scrn->vtSema) return 0;
+    const struct xddx_screen *s = p->current;
+    const I810Rec *i = I810PTR(s->scrn);
+    unsigned caps = s->xaa && s->xaa->SetupForSolidFill && s->xaa->SubsequentSolidFillRect &&
+        s->xaa->SetupForScreenToScreenCopy && s->xaa->SubsequentScreenToScreenCopy ? 1u : 0u;
+    if (s->cursor && i->CursorPhysical) caps |= 2u;
+    return caps;
+}
+
+/* The server has one running driver instance. The original DDX owns this
+ * non-evictable front within its normal AGP allocation; no new BO or GTT
+ * allocation is made by the display-platform reference. */
+static struct intel_ddx_front retained_front;
+static int front_descriptor(struct xddx *p, struct intel_ddx_front *out)
+{
+    if (!p || p != xddx_current || p->driver != &driver || !out) return -22;
+    if (p->mapping_callbacks || p->framebuffer_owner || p->allocator_callbacks || p->event_dispatch) return -16;
+    struct xddx_screen *s = p->current;
+    if (p->state != XDDX_ACTIVE || p->fault || p->engine_timeouts || !s ||
+        !s->open || !s->scrn || !s->scrn->vtSema) return -5;
+    ScrnInfoPtr scrn = s->scrn;
+    I810Ptr i = I810PTR(scrn);
+    DisplayModePtr m = scrn->currentMode;
+    if (!i || !i->GttBound || !i->DoneFrontAlloc || !m || scrn->frameX0 || scrn->frameY0 ||
+        scrn->displayWidth <= 0 || m->HDisplay <= 0 || m->VDisplay <= 0 ||
+        m->HDisplay > scrn->displayWidth || m->VDisplay > scrn->virtualY ||
+        (scrn->bitsPerPixel != 8 && scrn->bitsPerPixel != 16 && scrn->bitsPerPixel != 24) ||
+        i->cpp != scrn->bitsPerPixel / 8 || i->FrontBuffer.Start < 0 ||
+        i->FrontBuffer.End < i->FrontBuffer.Start || !p->fb_map || i->FbBase != p->fb_map) return -5;
+    uint64_t pitch = (uint64_t)(unsigned)scrn->displayWidth * (unsigned)i->cpp;
+    uint64_t bytes = pitch * (unsigned)m->VDisplay, offset = i->FrontBuffer.Start;
+    if (!bytes || pitch > UINT32_MAX || bytes > UINT32_MAX || offset > UINT32_MAX ||
+        offset + bytes > p->fb_bytes || bytes > i->FrontBuffer.Size ||
+        offset + bytes > i->FrontBuffer.End) return -5;
+    bool bound = false;
+    for (unsigned n = 0; n < XDDX_AGP_ALLOCATIONS; n++) {
+        const struct xddx_agp_allocation *a = &s->agp[n];
+        if (a->live && a->bound && a->key == i->VramKey && a->offset <= offset &&
+            offset + bytes <= (uint64_t)a->offset + a->bytes) bound = true;
+    }
+    if (!bound || p->agp_owner != (unsigned)scrn->scrnIndex + 1) return -5;
+    *out = (struct intel_ddx_front){.offset = (uint32_t)offset, .bytes = (uint32_t)bytes,
+        .pitch = (uint32_t)pitch, .width = (uint32_t)m->HDisplay, .height = (uint32_t)m->VDisplay,
+        .bpp = (unsigned)scrn->bitsPerPixel, .depth = (unsigned)scrn->depth};
+    return 0;
+}
+int intel_ddx_front_retain(struct xddx *p, const void *identity, struct intel_ddx_front *out)
+{
+    if (!identity || !out) return -22;
+    struct intel_ddx_front front;
+    int e = front_descriptor(p, &front);
+    if (!e && p->scanout_owner) e = -16;
+    if (!e) e = xddx_sync(p);
+    if (!e) e = xddx_scanout_hold(p, identity);
+    if (e) return e;
+    retained_front = front;
+    *out = front;
+    return 0;
+}
+int intel_ddx_front_access(struct xddx *p, const void *identity, intel_ddx_front_fn fn, void *ctx)
+{
+    if (!p || p != xddx_current || !identity || !fn) return -22;
+    if (p->scanout_owner != identity) return -13;
+    struct intel_ddx_front front;
+    int e = front_descriptor(p, &front);
+    if (!e && (front.offset != retained_front.offset || front.bytes != retained_front.bytes ||
+        front.pitch != retained_front.pitch || front.width != retained_front.width ||
+        front.height != retained_front.height || front.bpp != retained_front.bpp ||
+        front.depth != retained_front.depth)) e = -5;
+    if (!e) e = xddx_sync(p);
+    if (e) return e;
+    p->mapping_callbacks++;
+    e = fn(ctx, &front);
+    p->mapping_callbacks--;
+    if (p->fault || p->engine_timeouts) return -5;
+    return e > 0 ? -5 : e;
+}
+int intel_ddx_front_release(struct xddx *p, const void *identity)
+{
+    int e = xddx_scanout_release(p, identity);
+    if (!e) memset(&retained_front, 0, sizeof(retained_front));
+    return e;
+}

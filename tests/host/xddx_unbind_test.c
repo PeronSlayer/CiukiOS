@@ -88,6 +88,17 @@ int main(void)
     assert(xddx_fbman_release(p, module.data + 1) == -13);
     assert(!xddx_fbman_release(p, module.data));
     assert(xddx_references(lo, hi) == open_refs);
+    /* A native scanout also retains its module identity until fbdev has
+     * withdrawn every CPU view. It permits drawing, but pins topology. */
+    p->scanout_owner = module.data;
+    assert(xddx_references(lo, hi) == open_refs + 1);
+    assert(xddx_unbind(lo, hi) == -16 && xddx_current == p && live);
+    assert(xddx_scanout_release(p, module.data + 1) == -13);
+    p->mapping_callbacks = 1;
+    assert(xddx_scanout_release(p, module.data) == -16 && p->scanout_owner == module.data);
+    p->mapping_callbacks = 0;
+    assert(!xddx_scanout_release(p, module.data));
+    assert(xddx_references(lo, hi) == open_refs);
     puts("PASS xddx unbind: an open run retains the port's descriptor and services (and an input pointer a driver stored)");
 
     /* ScrnInfo private slots: the server's own module keeps one for the

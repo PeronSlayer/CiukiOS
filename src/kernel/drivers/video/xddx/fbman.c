@@ -21,7 +21,7 @@ static int aligned(int offset,int granularity)
 int xddx_fbman_hold(struct xddx *p, const void *identity)
 {
     if (!p || p != xddx_current || !identity) return -22;
-    if (p->framebuffer_owner || p->allocator_callbacks || p->mapping_callbacks) return -16;
+    if (p->framebuffer_owner || p->scanout_owner || p->allocator_callbacks || p->mapping_callbacks) return -16;
     bool found = false;
     for (unsigned i = 0; i < XDDX_MAX_SCREENS; ++i)
         if (p->current == &p->screens[i]) found = true;
@@ -44,6 +44,27 @@ int xddx_fbman_release(struct xddx *p, const void *identity)
     /* Cleanup authority survives admission/generation loss. The physical
      * caller has already proved completion and detached every native user. */
     p->framebuffer_owner = NULL;
+    return 0;
+}
+int xddx_scanout_hold(struct xddx *p, const void *identity)
+{
+    if (!p || p != xddx_current || !identity) return -22;
+    if (p->framebuffer_owner || p->scanout_owner || p->allocator_callbacks ||
+        p->mapping_callbacks || p->event_dispatch) return -16;
+    if (p->state != XDDX_ACTIVE || p->fault || p->engine_timeouts ||
+        !p->current || !p->current->open || !p->current->scrn ||
+        !p->current->scrn->vtSema) return -13;
+    p->scanout_owner = identity;
+    return 0;
+}
+int xddx_scanout_release(struct xddx *p, const void *identity)
+{
+    if (!p || p != xddx_current || !identity) return -22;
+    if (p->mapping_callbacks || p->event_dispatch) return -16;
+    if (p->scanout_owner != identity) return -13;
+    /* Caller has withdrawn every CPU publication. A fault is not a veto
+     * on dropping this reference; normal close still needs its idle proof. */
+    p->scanout_owner = NULL;
     return 0;
 }
 Bool xf86InitFBManagerLinear(ScreenPtr pScreen,int offset,int size)

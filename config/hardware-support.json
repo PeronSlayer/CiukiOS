@@ -3399,7 +3399,7 @@
    "functions": {
     "2d": {
      "tier": "partial",
-     "basis": "native 2D owner; complete xf86-video-intel 2.21.15 non-DRI legacy/i810 candidate host-tested on the unified xddx server; typed kernel AGP and whole-aperture GTT handover with the original DDX host-tested on shared physical pages; fbdev aperture transaction glue host-tested on all four chips, including failure retention and firmware handback; not installed as operational DDX: full DRI1/Mesa/native-front/firmware composition incomplete (docs/design/intel-ddx-port.md)"
+     "basis": "native 2D owner; complete xf86-video-intel 2.21.15 non-DRI legacy/i810 candidate host-tested on the unified xddx server; typed kernel AGP and whole-aperture GTT handover with the original DDX host-tested on shared physical pages; fbdev aperture and retained native-front publication/attachment with original 2D/cursor/DPMS, indexed/RGB555/RGB565/packed24 layouts and palette restoration host-tested on all four chips at 32/64 MiB, including attached loss/hang retention and firmware handback; not installed as operational DDX: full DRI1/Mesa/firmware composition and module/registry installation incomplete (docs/design/intel-ddx-port.md)"
     },
     "opengl": {
      "tier": "partial",

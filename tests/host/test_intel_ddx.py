@@ -225,7 +225,8 @@ class IntelDdx(unittest.TestCase):
                  VIDEO / 'intelddx/owner.c', '-o', owner])
             owner_names = {l.split()[-1] for l in run(['nm', '-g', '--defined-only', owner],
                            capture_output=True, text=True).stdout.splitlines() if len(l.split()) == 3}
-            self.assertEqual(owner_names, {'intel_ddx_owner_begin', 'intel_ddx_owner_end', 'intel_ddx_owner_port'})
+            self.assertEqual(owner_names, {'intel_ddx_owner_begin', 'intel_ddx_owner_end', 'intel_ddx_owner_port',
+                                           'intel_ddx_owner_publish'})
             self.assertFalse(owner_names & names)
             run(['ld.lld', '-m', 'elf_i386', '-r', '-o', out / 'owned.o', port, owner])
             dis = run(['llvm-objdump', '-d', '--no-show-raw-insn', owner], capture_output=True, text=True).stdout

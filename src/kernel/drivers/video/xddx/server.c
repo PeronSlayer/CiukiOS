@@ -386,7 +386,7 @@ int xddx_open(const struct xddx_driver *driver, const struct xddx_pci *pci, cons
 enum xddx_state xddx_state(const struct xddx *p) { return p ? p->state : XDDX_CLOSED; }
 int xddx_destroy(struct xddx *p)
 {
-    if (p && (p->framebuffer_owner || p->mapping_callbacks)) return -EBUSY_;
+    if (p && (p->framebuffer_owner || p->scanout_owner || p->mapping_callbacks)) return -EBUSY_;
     if (!p) return 0;
     if (p != xddx_current) return -EINVAL_;
     if (p->event_dispatch) return -EBUSY_;
@@ -427,7 +427,7 @@ void xddx_subsystem(struct xddx *p, uint16_t subvendor, uint16_t subdevice)
 }
 int xddx_close(struct xddx *p)
 {
-    if (p && (p->framebuffer_owner || p->mapping_callbacks)) return -EBUSY_;
+    if (p && (p->framebuffer_owner || p->scanout_owner || p->mapping_callbacks)) return -EBUSY_;
     if (!p || p != xddx_current) return -EINVAL_;
     if (p->event_dispatch) return -EBUSY_;
     if (xddx_resources_busy() || xddx_legacy_busy() || xddx_extensions_busy()) return -EBUSY_;
@@ -443,7 +443,7 @@ int xddx_close(struct xddx *p)
 int xddx_enter(struct xddx *p, const struct xddx_layout *l, const struct xddx_mode *want)
 {
     if (!p || p != xddx_current || !l || !want) return -EINVAL_;
-    if (p->event_dispatch || p->framebuffer_owner || p->mapping_callbacks || p->vt_switch_disabled) return -EBUSY_;
+    if (p->event_dispatch || p->framebuffer_owner || p->scanout_owner || p->mapping_callbacks || p->vt_switch_disabled) return -EBUSY_;
     if (p->state == XDDX_BORROWED_3D) return -EBUSY_;
     if (p->driver->mode_valid(p->pci.device, l, want, 0)) return -EINVAL_;
     xddx_wait_begin();
@@ -586,7 +586,7 @@ int xddx_enter(struct xddx *p, const struct xddx_layout *l, const struct xddx_mo
 }
 int xddx_leave(struct xddx *p)
 {
-    if (p && (p->framebuffer_owner || p->mapping_callbacks)) return -EBUSY_;
+    if (p && (p->framebuffer_owner || p->scanout_owner || p->mapping_callbacks)) return -EBUSY_;
     if (!p || p != xddx_current) return -EINVAL_;
     if (p->event_dispatch) return -EBUSY_;
     if (p->vt_switch_disabled) return -EBUSY_;
@@ -665,7 +665,7 @@ int xddx_sync(struct xddx *p)
 }
 int xddx_handoff_3d(struct xddx *p)
 {
-    if (p && (p->framebuffer_owner || p->mapping_callbacks)) return -EBUSY_;
+    if (p && (p->framebuffer_owner || p->scanout_owner || p->mapping_callbacks)) return -EBUSY_;
     if (!p || p != xddx_current || !p->current) return -EINVAL_;
     if (p->event_dispatch) return -EBUSY_;
     if (p->state != XDDX_ACTIVE) return -EBUSY_;

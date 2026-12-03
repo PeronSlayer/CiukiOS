@@ -370,6 +370,9 @@ struct xddx {
     /* Exclusive native framebuffer lifetime, before DRI attach and after
      * detach too. Kernel identity, never a client/XID or a resource pin. */
     const void *framebuffer_owner;
+    /* A retained native scanout pins mode, VT and the driver's original
+     * storage, while synchronous 2D/cursor drawing remains available. */
+    const void *scanout_owner;
     unsigned allocator_callbacks; /* no framebuffer hold during allocator reentry */
     unsigned mapping_callbacks; /* no hold, map mutation or teardown during provider reentry */
 };
@@ -405,6 +408,8 @@ void xddx_fbman_fini(struct xddx_screen *);
  * identity/port live until release after the physical transaction closes. */
 int xddx_fbman_hold(struct xddx *, const void *identity);
 int xddx_fbman_release(struct xddx *, const void *identity);
+int xddx_scanout_hold(struct xddx *, const void *identity);
+int xddx_scanout_release(struct xddx *, const void *identity);
 bool xddx_driver_offscreen(void);
 bool xddx_driver_render(void); /* render.c, fx-r300 continuation 20 */
 /* fx-r300 c25: true when the running port has no Display Virtual line

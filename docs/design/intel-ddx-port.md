@@ -1037,3 +1037,56 @@ A failed platform-authority check also latches drawing refusal for this
 transaction. Later successful PCI/lease reads do not re-admit a port borrow.
 Cleanup separately rechecks current authority and may retry once retirement
 is proved; the fixture covers loss before the first end attempt as well.
+
+## Round 3 continuation: retained i810 native front
+
+The next platform boundary is the existing `fbdev_native_publish/attach`
+service, over the original DDX's normal AGP front allocation. Intel 2.21.15
+`i810_memory.c:75–108` binds that allocation at zero;
+`i810_driver.c:1446–1535` divides it into front/cache, ring and scratch.
+Only the visible rows belong in the published descriptor. The original
+`I810Sync` must precede CPU access. A retained scanout reference in the one
+XDDX server prevents mode/VT/close/3D ownership changes until withdrawal,
+while ordinary 2D and cursor requests remain available. Scoped provider
+callbacks additionally exclude reentry while pixels are borrowed.
+
+The owner supplies a temporary aperture alias through `vmm_ioremap`, with
+its actual applied UC/WC type, and drops it on every callback exit. fbdev
+retains its own matching alias only while attached. On return, begin a
+stopped change, withdraw publication, release the DDX scanout reference,
+then run the existing original close/GTT restoration transaction. Failed
+withdrawal retains the reference, original AGP pages and all leases.
+
+Primary sources rechecked before implementation:
+[Intel 2.21.15](https://www.x.org/releases/individual/driver/xf86-video-intel-2.21.15.tar.bz2),
+[Linux 6.1 DRM ownership](https://docs.kernel.org/6.1/gpu/drm-uapi.html#primary-nodes-drm-master-and-authentication),
+[PAT alias rules](https://docs.kernel.org/6.1/x86/pat.html#advanced-apis-for-drivers).
+The archive and raw i810 Linux endpoints were unavailable in the browser;
+exact driver code is the retained, hash-verified release. This boundary
+adds no allocator, register algorithm or DRM device. Complete DRI1, kernel
+lazy VM, UXA, DMI/OpRegion and operational registry admission remain required.
+
+The provider uses all original legacy framebuffer formats: RGB332 indexed
+8-bit, RGB555/RGB565 and packed 24-bit. fbdev's existing layout and pixel
+converters already support each; native publication now accepts those same
+validated layouts. For indexed desktop drawing the owner loads the existing
+`ciuki_indexed_palette` RGB332 policy through the original DDX palette API
+and `I810LoadPalette24`, which serves 8-bit screens too. Its six-bit table
+is converted to that API's eight-bit RGB convention. The original DDX
+saved-state restore owns firmware palette restoration. No color algorithm,
+palette register recipe, or format conversion is added to the driver.
+
+`intel_ddx_owner_publish` retains the actual front, publishes it and attaches
+it with the original synchronous fill/copy/pattern/cursor/DPMS callbacks.
+It closes unrestricted port borrowing before publication. A failed attach
+can retry on its retained publication; a failed publish or withdrawal can
+finish through checked end. `scanout_owner` is included in the unified
+server's module-reference scanner. Attached stop closes further drawing,
+drains GPU access, and leaves original VT/GTT teardown until after fbdev has
+revoked its own alias and withdrawn the retained publication. A timeout,
+lost lease or failed withdrawal retains every dependent object for retry.
+
+This is the host-tested native-front transaction, still outside operational
+registration and INTEL.CKM. The missing full DRI1 server/DRM/Mesa lifetime,
+firmware DDC/monitor callbacks and repeated real firmware/DOS composition
+must be supplied before installation. It is not production admission.

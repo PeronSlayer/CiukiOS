@@ -498,7 +498,7 @@ FAMILIES = [
             "convention the HAL passes through: integer pixel centres, top-left rule, register 13 as LOD bias); (8) register 13 "
             "values other than 0x70/0x78 and 8-bit index formats with fewer than 256 palette entries."),
     F("display.intel.i810", "display", "Intel i810 / i810-DC100 / i810E / i815", "i810",
-      gpu("partial", "native 2D owner; complete xf86-video-intel 2.21.15 non-DRI legacy/i810 candidate host-tested on the unified xddx server; typed kernel AGP and whole-aperture GTT handover with the original DDX host-tested on shared physical pages; fbdev aperture transaction glue host-tested on all four chips, including failure retention and firmware handback; not installed as operational DDX: full DRI1/Mesa/native-front/firmware composition incomplete (docs/design/intel-ddx-port.md)",
+      gpu("partial", "native 2D owner; complete xf86-video-intel 2.21.15 non-DRI legacy/i810 candidate host-tested on the unified xddx server; typed kernel AGP and whole-aperture GTT handover with the original DDX host-tested on shared physical pages; fbdev aperture and retained native-front publication/attachment with original 2D/cursor/DPMS, indexed/RGB555/RGB565/packed24 layouts and palette restoration host-tested on all four chips at 32/64 MiB, including attached loss/hang retention and firmware handback; not installed as operational DDX: full DRI1/Mesa/firmware composition and module/registry installation incomplete (docs/design/intel-ddx-port.md)",
           "partial", "complete Mesa 7.11.2 i810 + Linux verifier/emitters; hardware DMA, AGP/mmap lifecycle, overlay/pageflip excluded (docs/validation/fx-mesai810.md)",
           "partial", D3D_SHARED),
       source=T(V + "i810/driver.c", "matches"),

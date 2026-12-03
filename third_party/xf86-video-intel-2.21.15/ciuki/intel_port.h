@@ -22,4 +22,16 @@ int intel_ddx_cursor_move(struct xddx *p, int x, int y);
 int intel_ddx_cursor_show(struct xddx *p, bool show);
 int intel_ddx_dpms(struct xddx *p, int mode);
 int intel_ddx_palette(struct xddx *p, unsigned first, unsigned count, const uint8_t *rgb);
+unsigned intel_ddx_capabilities(const struct xddx *);
+/* Original AGP front, visible rows only. A successful retain pins the
+ * current screen/VT/storage until release, including through GPU faults.
+ * Identity is kernel-owned, unique and retained; callbacks borrow no token. */
+struct intel_ddx_front {
+    uint32_t offset, bytes, pitch, width, height;
+    unsigned bpp, depth;
+};
+typedef int (*intel_ddx_front_fn)(void *, const struct intel_ddx_front *);
+int intel_ddx_front_retain(struct xddx *, const void *identity, struct intel_ddx_front *);
+int intel_ddx_front_access(struct xddx *, const void *identity, intel_ddx_front_fn, void *);
+int intel_ddx_front_release(struct xddx *, const void *identity);
 #endif

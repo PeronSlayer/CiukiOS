@@ -6,6 +6,8 @@
 #include "../../src/kernel/drivers/video/intelddx/owner.h"
 #include <ciuki/timing.h>
 #include <ciuki/hw_delay.h>
+#include <ciuki/fbdev_native.h>
+extern unsigned xddx_references(uint32_t, uint32_t);
 
 static struct resource resources[32];
 static unsigned resource_count, change_begins, change_ends, commits, windows, host_allocs;
@@ -15,6 +17,18 @@ static bool changing, taken, stopped, fail_stop, fail_restore, lose_config;
 static struct fb_device firmware, current;
 static struct pci_func gpu, bridge;
 static struct fn *igd;
+static fbdev_native_provider_fn provider;
+static void *provider_ctx;
+static gen_t publication_serial;
+static bool attached, fail_publish, retain_publish, fail_attach, fail_withdraw, fail_front_map;
+static unsigned front_maps, front_unmaps, front_callbacks;
+static int front_applied = VMM_CACHE_WC;
+static const struct accel_ops *native_ops;
+static struct fb_device native_frame;
+static bool callback_reentry;
+static int callback_error;
+static int refused_front(void *ctx, const struct intel_ddx_front *front)
+{ (void)ctx; (void)front; CHECK(false); return -5; }
 
 const struct fb_device *fbdev_get(void) { return &current; }
 const struct pci_func *display_driver_owner(void) { return &gpu; }
@@ -32,11 +46,11 @@ int intel_owner_config(const struct pci_func *p, unsigned at, uint32_t *v)
 }
 uint64_t intel_owner_now(void) { return ++chip.now * 100; }
 uint32_t intel_owner_read(volatile uint8_t *p, unsigned width)
-{ CHECK(changing); return reg_read(&chip, (uint32_t)(p - chip.regs), width); }
+{ CHECK(changing || attached); return reg_read(&chip, (uint32_t)(p - chip.regs), width); }
 void intel_owner_write(volatile uint8_t *p, unsigned width, uint32_t v)
-{ CHECK(changing); reg_write(&chip, (uint32_t)(p - chip.regs), width, v); }
-uint8_t intel_owner_in(uint16_t port) { CHECK(changing); return vga_in(&chip, port); }
-void intel_owner_out(uint16_t port, uint8_t v) { CHECK(changing); vga_out(&chip, port, v); }
+{ CHECK(changing || attached); reg_write(&chip, (uint32_t)(p - chip.regs), width, v); }
+uint8_t intel_owner_in(uint16_t port) { CHECK(changing || attached); return vga_in(&chip, port); }
+void intel_owner_out(uint16_t port, uint8_t v) { CHECK(changing || attached); vga_out(&chip, port, v); }
 void intel_owner_delay(unsigned us) { chip.now += us; }
 void *intel_owner_alloc(size_t bytes)
 { if (++owner_alloc_calls == fail_owner_alloc) return NULL; void *p = calloc(1, bytes); if (p) host_allocs++; return p; }
@@ -93,9 +107,78 @@ void vmm_revoke_mmio(void *p, uint32_t bytes)
 { CHECK(p == chip.fb && bytes == APERTURE && changing); }
 void vmm_release_mmio(void *p, uint32_t bytes)
 { CHECK(p && windows && bytes); windows--; free(p); }
+void *vmm_ioremap(uint32_t phys, uint32_t bytes, int mode, int *applied)
+{
+    CHECK((changing || attached) && taken && !front_maps && mode == VMM_CACHE_WC && phys >= FB_PHYS &&
+        phys - FB_PHYS < APERTURE && bytes <= APERTURE - (phys - FB_PHYS));
+    if (fail_front_map) return NULL;
+    *applied = front_applied; front_maps++;
+    return chip.fb + phys - FB_PHYS;
+}
+void vmm_iounmap(void *p, uint32_t bytes)
+{ CHECK(front_maps == 1 && p >= (void *)chip.fb && bytes); front_maps--; front_unmaps++; }
+static int native_mapped(void *ctx, const struct fb_device *fb, int applied)
+{
+    CHECK(ctx == provider_ctx && front_maps == 1 && fb->mapped == chip.fb && fb->present &&
+        fb->width == native_frame.width && fb->height == native_frame.height &&
+        fb->size == native_frame.size && fb->pitch == native_frame.pitch && fb->bpp == native_frame.bpp &&
+        applied == front_applied);
+    front_callbacks++;
+    if (callback_reentry) {
+        struct intel_ddx_owner *o = provider_ctx;
+        CHECK(intel_ddx_owner_end(o) == -16 && !o->closing);
+        CHECK(intel_ddx_front_release(o->ddx, o) == -16);
+        CHECK(intel_ddx_leave(o->ddx) == -16 && intel_ddx_destroy(o->ddx) == -16);
+        CHECK(intel_ddx_fill(o->ddx, 0, 0, 1, 1, 0xffff) == -16);
+    }
+    return callback_error;
+}
+int fbdev_native_publish(const struct fbdev_aperture_lease *lease, const struct fb_device *fb,
+                         fbdev_native_provider_fn fn, void *ctx, gen_t *out)
+{
+    CHECK(changing && taken && !provider && !attached && lease->generation == 5 && !fb->mapped);
+    native_frame = *fb;
+    if (fail_publish && !retain_publish) return -12;
+    provider = fn; provider_ctx = ctx;
+    int e = fn(ctx, native_mapped, ctx);
+    if (e) { provider = NULL; provider_ctx = NULL; return e; }
+    if (fail_publish) return -12; /* failed view close: token remains zero */
+    *out = ++publication_serial;
+    return 0;
+}
+int fbdev_native_attach(const struct fbdev_aperture_lease *lease, gen_t token, unsigned flags,
+                        const struct accel_ops *ops)
+{
+    CHECK(changing && taken && !attached && provider && lease->generation == 5 && token && !flags && ops);
+    int e = provider(provider_ctx, native_mapped, provider_ctx);
+    if (e) return e;
+    if (fail_attach) return -12;
+    current = native_frame; current.mapped = chip.fb; current.present = true;
+    current.handle = lease->handle; current.generation = lease->generation;
+    attached = true; changing = false; native_ops = ops;
+    return 0;
+}
+bool fbdev_native_attached(void) { return attached; }
+int fbdev_native_withdraw(const struct fbdev_aperture_lease *lease, gen_t token)
+{
+    CHECK(changing && !attached && lease->generation == 5 && !front_maps);
+    (void)token;
+    if (!provider) return -22;
+    if (fail_withdraw) return -16;
+    provider = NULL; provider_ctx = NULL;
+    return 0;
+}
 int fbdev_change_begin(void)
 {
-    CHECK(!changing); changing = true; change_begins++;
+    CHECK(!changing);
+    if (attached) {
+        int e = native_ops->stop(native_ops->ctx);
+        if (e) return e;
+        native_ops = NULL; attached = false;
+        /* Native attach consumed the first change without ending aperture
+         * ownership. This change only withdraws its display mapping. */
+    } else change_begins++;
+    changing = true;
     /* fbdev stops the incumbent and revokes its scanout before returning. */
     current.present = false; current.mapped = NULL;
     return 0;
@@ -164,7 +247,8 @@ static void initialize(uint16_t device)
 }
 static void empty(void)
 {
-    CHECK(!changing && !taken && !stopped && !host_allocs && !windows && !live_pages && !live_allocs && !pinned_total);
+    CHECK(!changing && !taken && !stopped && !host_allocs && !windows && !live_pages && !live_allocs && !pinned_total &&
+        !provider && !provider_ctx && !attached && !front_maps && !native_ops);
     for (unsigned i = 0; i < resource_count; i++) CHECK(resources[i].state == RS_RELEASED);
     resource_count = claim_calls = mapping_calls = 0;
     CHECK(current.present && current.phys == firmware.phys && current.pitch == firmware.pitch);
@@ -255,9 +339,128 @@ int main(int argc, char **argv)
     CHECK(!intel_ddx_owner_end(&owner)); empty();
     CHECK(!intel_ddx_owner_begin(&owner, &gpu, &layout, &mode));
     CHECK(!intel_ddx_owner_end(&owner)); empty();
+    /* Production native-front provider over the actual upstream allocation.
+     * The same PTEs and physical-page aliases back GPU and CPU drawing. */
+    CHECK(!intel_ddx_owner_begin(&owner, &gpu, &layout, &mode));
+    ddx = intel_ddx_owner_port(&owner); CHECK(ddx);
+    callback_reentry = true;
+    CHECK(!intel_ddx_owner_publish(&owner)); callback_reentry = false;
+    CHECK(attached && !changing && current.present && owner.front_reference && provider && front_callbacks == 2);
+    CHECK(!intel_ddx_owner_port(&owner));
+    CHECK(current.width == 640 && current.height == 480 && current.pitch == 1280 && current.size == 1280 * 480 &&
+        current.bpp == 16 && current.red_size == 5 && current.green_size == 6 && current.red_pos == 11);
+    CHECK(intel_ddx_leave(ddx) == -16 && intel_ddx_close(ddx) == -16 && intel_ddx_destroy(ddx) == -16 &&
+        intel_ddx_enter(ddx, &layout, &mode) == -16 && intel_ddx_handoff_3d(ddx) == -16);
+    CHECK(intel_ddx_front_release(ddx, &second) == -13);
+    struct intel_ddx_front unchanged = {.bytes = 77};
+    CHECK(intel_ddx_front_retain(ddx, &second, &unchanged) == -16 && unchanged.bytes == 77);
+    CHECK(intel_ddx_front_retain(ddx, NULL, &unchanged) == -22 && unchanged.bytes == 77);
+    CHECK(intel_ddx_front_access(ddx, &second, refused_front, NULL) == -13);
+    CHECK(intel_ddx_front_access(ddx, &owner, NULL, NULL) == -22);
+    CHECK(xddx_references((uint32_t)(uintptr_t)&owner, (uint32_t)(uintptr_t)&owner + 1) >= 1);
+    CHECK(native_ops->capabilities(&owner) == 3 && native_ops->cpu_ready(&owner));
+    const struct fb_rect rectangle = {13, 17, 29, 11};
+    CHECK(!native_ops->fill_rect(&owner, &rectangle, 0x5678));
+    CHECK(rd(chip.fb + (17 * 640 + 13) * 2, 2) == 0x5678 && native_ops->cpu_ready(&owner));
+    CHECK(!native_ops->copy_rect(&owner, &rectangle, 16, 19));
+    CHECK(rd(chip.fb + (19 * 640 + 16) * 2, 2) == 0x5678);
+    uint8_t pattern[8]; memset(pattern, 0x55, sizeof(pattern));
+    CHECK(!native_ops->pattern_rect(&owner, &rectangle, pattern, 0x1234, 0xffff));
+    for (unsigned y = 17; y < 28; y++) for (unsigned x = 13; x < 42; x++)
+        CHECK(rd(chip.fb + (y * 640 + x) * 2, 2) == (x & 1 ? 0x1234u : 0xffffu));
+    struct accel_cursor cursor = {.mask = {0xffffffff}, .image = {0x80000000},
+        .foreground = 0xf800, .background = 0x07e0};
+    CHECK(!native_ops->cursor_set(&owner, &cursor));
+    CHECK(chip.pal[12] == 0 && chip.pal[13] == 255 && chip.pal[14] == 0 &&
+        chip.pal[15] == 255 && chip.pal[16] == 0 && chip.pal[17] == 0);
+    cursor.exact_rgb = true; cursor.foreground_rgb = 0x123456; cursor.background_rgb = 0xabcdef;
+    CHECK(!native_ops->cursor_set(&owner, &cursor));
+    CHECK(chip.pal[12] == 0xab && chip.pal[13] == 0xcd && chip.pal[14] == 0xef &&
+        chip.pal[15] == 0x12 && chip.pal[16] == 0x34 && chip.pal[17] == 0x56);
+    CHECK(!native_ops->cursor_move(&owner, 12, 24) && !native_ops->cursor_show(&owner, true));
+    uint32_t cursor_phys = rd(chip.regs + 0x70084, 4);
+    CHECK(cursor_phys >= RAM_BASE && cursor_phys <= RAM_BASE + RAM_PAGES * 4096u - 1024);
+    const uint8_t *cursor_pixels = cpu_ram + cursor_phys - RAM_BASE;
+    for (unsigned y = 0; y < 64; y++) for (unsigned x = 0; x < 16; x++) {
+        uint8_t expected = x < 8 ? (!y && x < 4 ? 0 : 255) : (!y && x == 8 ? 128 : 0);
+        CHECK(cursor_pixels[y * 16 + x] == expected);
+    }
+    CHECK(!native_ops->dpms(&owner, 3) && !native_ops->dpms(&owner, 0));
+    CHECK(provider(provider_ctx, native_mapped, provider_ctx) == 0 && !front_maps);
+    callback_error = -11;
+    CHECK(provider(provider_ctx, native_mapped, provider_ctx) == -11 && !front_maps);
+    callback_error = 0; fail_front_map = true;
+    CHECK(provider(provider_ctx, native_mapped, provider_ctx) == -12 && !front_maps);
+    fail_front_map = false; front_applied = VMM_CACHE_UC;
+    CHECK(!provider(provider_ctx, native_mapped, provider_ctx) && !front_maps);
+    front_applied = VMM_CACHE_WC;
+    fail_withdraw = true; live_before = live_pages;
+    CHECK(intel_ddx_owner_end(&owner) == -16 && changing && !attached && provider &&
+        owner.front_reference && owner.ddx && live_pages == live_before);
+    CHECK(!intel_ddx_owner_port(&owner));
+    fail_withdraw = false;
+    CHECK(!intel_ddx_owner_end(&owner)); empty(); CHECK(!memcmp(saved, &I810_PTE(0), sizeof(saved)));
+    /* Failed publish before/after view retention and failed attach all keep
+     * the original allocation until checked withdrawal/close. */
+    for (unsigned retain = 0; retain < 2; retain++) {
+        CHECK(!intel_ddx_owner_begin(&owner, &gpu, &layout, &mode));
+        fail_publish = true; retain_publish = retain;
+        CHECK(intel_ddx_owner_publish(&owner) == -12 && owner.front_reference && changing);
+        fail_publish = retain_publish = false;
+        CHECK(!intel_ddx_owner_end(&owner)); empty(); CHECK(!memcmp(saved, &I810_PTE(0), sizeof(saved)));
+    }
+    CHECK(!intel_ddx_owner_begin(&owner, &gpu, &layout, &mode));
+    fail_attach = true;
+    CHECK(intel_ddx_owner_publish(&owner) == -12 && owner.publication && changing && owner.front_reference);
+    fail_attach = false;
+    CHECK(!intel_ddx_owner_publish(&owner) && attached && !changing);
+    CHECK(!intel_ddx_owner_end(&owner)); empty();
+    /* Packed 24-bit native front uses its original pitch and RGB masks. */
+    const struct xddx_layout packed = {24, 24, 640};
+    chip.cpp = 3;
+    CHECK(!intel_ddx_owner_begin(&owner, &gpu, &packed, &mode));
+    CHECK(!intel_ddx_owner_publish(&owner) && current.bpp == 24 && current.pitch == 1920 &&
+        current.size == 1920 * 480 && current.red_size == 8 && current.red_pos == 16 && current.green_pos == 8);
+    CHECK(!native_ops->fill_rect(&owner, &rectangle, 0x123456));
+    CHECK(chip.fb[(17 * 640 + 13) * 3] == 0x56 && chip.fb[(17 * 640 + 13) * 3 + 2] == 0x12);
+    CHECK(!intel_ddx_owner_end(&owner)); empty(); chip.cpp = 2;
+    const struct xddx_layout padded = {16, 15, 832};
+    const struct xddx_mode wide = {800, 600, 60};
+    CHECK(!intel_ddx_owner_begin(&owner, &gpu, &padded, &wide));
+    CHECK(!intel_ddx_owner_publish(&owner) && current.width == 800 && current.height == 600 &&
+        current.pitch == 1664 && current.size == 1664 * 600 && current.red_pos == 10 && current.rsvd_size == 1);
+    CHECK(!intel_ddx_owner_end(&owner)); empty();
+    CHECK(!intel_ddx_owner_begin(&owner, &gpu, &layout, &mode));
+    CHECK(!intel_ddx_owner_publish(&owner)); live_before = live_pages;
+    lose_config = true;
+    CHECK(provider(provider_ctx, native_mapped, provider_ctx) < 0 && !front_maps && owner.faulted);
+    CHECK(intel_ddx_owner_end(&owner) < 0 && attached && owner.front_reference && live_pages == live_before);
+    lose_config = false;
+    CHECK(!intel_ddx_owner_end(&owner)); empty();
+    CHECK(!intel_ddx_owner_begin(&owner, &gpu, &layout, &mode));
+    CHECK(!intel_ddx_owner_publish(&owner)); live_before = live_pages; chip.hang = true;
+    CHECK(native_ops->fill_rect(&owner, &rectangle, 0) < 0 && !native_ops->cpu_ready(&owner));
+    CHECK(intel_ddx_owner_end(&owner) < 0 && attached && provider && owner.front_reference && live_pages == live_before);
+    chip.hang = false; run_ring(&chip);
+    CHECK(!intel_ddx_owner_end(&owner)); empty(); CHECK(!memcmp(saved, &I810_PTE(0), sizeof(saved)));
+    /* Indexed publication uses the existing desktop palette policy through
+     * the original DDX DAC loader, with the original palette restored. */
+    const struct xddx_layout indexed = {8, 8, 640}; chip.cpp = 1;
+    uint8_t saved_palette[768]; memcpy(saved_palette, chip.pal, sizeof(saved_palette));
+    CHECK(!intel_ddx_owner_begin(&owner, &gpu, &indexed, &mode));
+    CHECK(!intel_ddx_owner_publish(&owner) && attached && current.bpp == 8 && current.red_size == 3 && current.blue_size == 2);
+    for (unsigned i = 0; i < 256; i++) {
+        CHECK(chip.pal[i * 3] == (i >> 5) * 9 * 255u / 63u);
+        CHECK(chip.pal[i * 3 + 1] == ((i >> 2) & 7) * 9 * 255u / 63u);
+        CHECK(chip.pal[i * 3 + 2] == (i & 3) * 21 * 255u / 63u);
+    }
+    CHECK(!native_ops->fill_rect(&owner, &rectangle, 0xe7) && chip.fb[17 * 640 + 13] == 0xe7);
+    CHECK(!intel_ddx_owner_end(&owner)); empty(); chip.cpp = 2;
+    CHECK(!memcmp(saved_palette, chip.pal, sizeof(saved_palette)));
     CHECK(change_begins == change_ends && commits == change_ends);
     CHECK(!munmap(chip.fb, APERTURE) && !munmap(cpu_ram, (size_t)RAM_PAGES * 4096u));
     free(dev_ram); CHECK(!close(ram_fd));
     printf("PASS %04x %u MiB i810 candidate display transaction + original DDX/agpgart: exclusive aperture, real pixels, lost-authority/writer retention, every claim/map/%u allocation failure, checked stop/restore retry and fresh session\n", gpu.device, APERTURE >> 20, allocations);
+    printf("PASS retained native front: original 8/15/16/24-bit layouts/palette/padded pitch, scoped CPU maps (%u unmapped), 2D/cursor/DPMS, topology pin, callback exclusion, UC/WC, publication/attach/withdraw failures, attached loss/hang retention and retry\n", front_unmaps);
     return 0;
 }

@@ -11,6 +11,8 @@
 #include <ciuki/hw_delay.h>
 #include <ciuki/timing.h>
 #include <ciuki/vga_ports.h>
+#include <ciuki/fbdev_native.h>
+#include <ciuki/indexed_palette.h>
 #include "../../../../../third_party/xf86-video-intel-2.21.15/ciuki/intel_port.h"
 
 #define REGISTER_BYTES 0x80000u
@@ -226,14 +228,224 @@ static bool aperture_stopped(int handle, gen_t generation)
         active->registers.handle < 0 && active->table.handle < 0 && active->font.handle < 0 &&
         active->mono.handle < 0 && active->color.handle < 0;
 }
+static int front_geometry(struct intel_ddx_owner *o, const struct intel_ddx_front *front, struct fb_device *fb)
+{
+    if ((front->bpp != 8 && front->bpp != 16 && front->bpp != 24) ||
+        (front->depth != 8 && front->depth != 15 && front->depth != 16 && front->depth != 24)) return -EOPNOTSUPP;
+    if (front->offset >= o->aperture_bytes || front->bytes > o->aperture_bytes - front->offset) return -EIO;
+    *fb = (struct fb_device){.width = front->width, .height = front->height, .pitch = front->pitch,
+        .size = front->bytes, .phys = o->pci.bar0 + front->offset, .bpp = (uint8_t)front->bpp,
+        .red_size = front->depth == 24 ? 8 : 5, .green_size = front->depth == 24 ? 8 : front->depth == 16 ? 6 : 5,
+        .blue_size = front->depth == 24 ? 8 : 5, .red_pos = front->depth == 24 ? 16 : front->depth == 16 ? 11 : 10,
+        .green_pos = front->depth == 24 ? 8 : 5, .rsvd_size = front->depth == 15 ? 1 : 0,
+        .rsvd_pos = front->depth == 15 ? 15 : 0};
+    if (front->bpp == 8) {
+        fb->red_size = 3; fb->red_pos = 5; fb->green_size = 3; fb->green_pos = 2;
+        fb->blue_size = 2; fb->blue_pos = 0;
+    }
+    return 0;
+}
+struct front_access { struct intel_ddx_owner *owner; fbdev_native_map_fn fn; void *ctx; };
+static int front_mapped(void *ctx, const struct intel_ddx_front *front)
+{
+    struct front_access *q = ctx;
+    struct intel_ddx_owner *o = q->owner;
+    struct fb_device fb;
+    int e = front_geometry(o, front, &fb);
+    if (!e) e = ddx_quiesce(o);
+    if (e) return e;
+    int applied = -1;
+    fb.mapped = vmm_ioremap(fb.phys, fb.size, VMM_CACHE_WC, &applied);
+    if (!fb.mapped) return -ENOMEM;
+    if (applied != VMM_CACHE_WC && applied != VMM_CACHE_UC) e = -EIO;
+    else {
+        fb.present = true;
+        e = q->fn(q->ctx, &fb, applied);
+        /* fbdev drains the writes before this alias is removed. Recheck
+         * authority even on callback failure; release no backing here. */
+        int current = access(o);
+        if (current) e = current;
+    }
+    vmm_iounmap(fb.mapped, fb.size);
+    return e;
+}
+static int front_access(void *ctx, fbdev_native_map_fn fn, void *map_ctx)
+{
+    struct intel_ddx_owner *o = ctx;
+    if (!o || !fn || active != o || !o->front_reference || o->closing || o->faulted) return -EIO;
+    if (o->callback_busy) return -EBUSY;
+    int e = access(o);
+    if (e) return e;
+    o->callback_busy = true;
+    struct front_access q = {.owner = o, .fn = fn, .ctx = map_ctx};
+    e = intel_ddx_front_access(o->ddx, o, front_mapped, &q);
+    o->callback_busy = false;
+    return e;
+}
+static bool draw_ready(struct intel_ddx_owner *o)
+{ return o && active == o && o->ddx && o->lent && !o->closing && !o->faulted && !o->callback_busy; }
+static int draw_begin(struct intel_ddx_owner *o)
+{
+    if (!draw_ready(o)) return -EIO;
+    o->cpu_safe = false;
+    return access(o);
+}
+static int draw_end(struct intel_ddx_owner *o, int e)
+{
+    if (!e) e = stopped_engine(o, false);
+    o->cpu_safe = !e;
+    return e;
+}
+static int native_sync(void *ctx)
+{ struct intel_ddx_owner *o = ctx; int e = draw_begin(o); return e ? e : draw_end(o, intel_ddx_sync(o->ddx)); }
+static int native_fill(void *ctx, const struct fb_rect *r, uint32_t color)
+{
+    struct intel_ddx_owner *o = ctx;
+    if (!r) return -EINVAL;
+    int e = draw_begin(o);
+    return e ? e : draw_end(o, intel_ddx_fill(o->ddx, r->x, r->y, r->width, r->height, color));
+}
+static int native_copy(void *ctx, const struct fb_rect *r, int32_t x, int32_t y)
+{
+    struct intel_ddx_owner *o = ctx;
+    if (!r) return -EINVAL;
+    int e = draw_begin(o);
+    return e ? e : draw_end(o, intel_ddx_copy(o->ddx, r->x, r->y, x, y, r->width, r->height));
+}
+static int native_pattern(void *ctx, const struct fb_rect *r, const uint8_t bits[8], uint32_t fg, uint32_t bg)
+{
+    struct intel_ddx_owner *o = ctx;
+    if (!r || !bits) return -EINVAL;
+    int e = draw_begin(o);
+    if (e) return e;
+    uint32_t mask = o->front.bpp == 8 ? 255u : o->front.bpp == 16 ? 65535u : 0xffffffu;
+    return draw_end(o, intel_ddx_pattern(o->ddx, r->x, r->y, r->width, r->height, bits, fg & mask, bg & mask));
+}
+static uint32_t cursor_rgb(const struct fb_device *fb, uint32_t color)
+{
+    return (((color >> fb->red_pos) & ((1u << fb->red_size) - 1u)) * 255 / ((1u << fb->red_size) - 1u) << 16) |
+        (((color >> fb->green_pos) & ((1u << fb->green_size) - 1u)) * 255 / ((1u << fb->green_size) - 1u) << 8) |
+        (((color >> fb->blue_pos) & ((1u << fb->blue_size) - 1u)) * 255 / ((1u << fb->blue_size) - 1u));
+}
+static int native_cursor_set(void *ctx, const struct accel_cursor *c)
+{
+    struct intel_ddx_owner *o = ctx;
+    if (!c) return -EINVAL;
+    int e = draw_begin(o);
+    if (e) return e;
+    uint8_t source[512] = {0}, mask[512] = {0};
+    for (unsigned y = 0; y < 32; y++) for (unsigned x = 0; x < 32; x++) {
+        /* accel_cursor has bit 31 at the left; X's native bitmap input has
+         * bit 0 at the left of each byte. Shared RealizeCursor applies the
+         * original driver's MSBFIRST, plane-swap and invert flags. */
+        if (c->mask[y] & (1u << (31 - x))) mask[y * 8 + x / 8] |= (uint8_t)(1u << (x & 7));
+        if (c->image[y] & (1u << (31 - x))) source[y * 8 + x / 8] |= (uint8_t)(1u << (x & 7));
+    }
+    e = intel_ddx_cursor_image(o->ddx, source, mask);
+    if (!e) e = intel_ddx_cursor_colors(o->ddx, c->exact_rgb ? c->background_rgb : cursor_rgb(&o->front, c->background),
+        c->exact_rgb ? c->foreground_rgb : cursor_rgb(&o->front, c->foreground));
+    return draw_end(o, e);
+}
+static int native_cursor_move(void *ctx, int32_t x, int32_t y)
+{ struct intel_ddx_owner *o = ctx; int e = draw_begin(o); return e ? e : draw_end(o, intel_ddx_cursor_move(o->ddx, x, y)); }
+static int native_cursor_show(void *ctx, bool show)
+{ struct intel_ddx_owner *o = ctx; int e = draw_begin(o); return e ? e : draw_end(o, intel_ddx_cursor_show(o->ddx, show)); }
+static unsigned native_caps(void *ctx)
+{ struct intel_ddx_owner *o = ctx; return draw_ready(o) ? intel_ddx_capabilities(o->ddx) : 0; }
+static bool native_cpu_ready(void *ctx)
+{ struct intel_ddx_owner *o = ctx; return draw_ready(o) && o->cpu_safe && !intel_ddx_fault(o->ddx); }
+static int native_dpms(void *ctx, int mode)
+{ struct intel_ddx_owner *o = ctx; int e = draw_begin(o); return e ? e : draw_end(o, intel_ddx_dpms(o->ddx, mode)); }
+static int native_stop(void *ctx)
+{
+    struct intel_ddx_owner *o = ctx;
+    if (!o || active != o || o->callback_busy) return -EBUSY;
+    o->closing = true; o->cpu_safe = false;
+    int e = access(o);
+    if (e) return e;
+    int sync = intel_ddx_sync(o->ddx);
+    e = stopped_engine(o, false);
+    if (e) return sync ? sync : e;
+    /* With a latched engine timeout, original checked close uses the same
+     * independently observed retirement proof after publication is gone. */
+    if (!sync && (intel_ddx_capabilities(o->ddx) & 2)) e = intel_ddx_cursor_show(o->ddx, false);
+    return e;
+}
+int intel_ddx_owner_publish(struct intel_ddx_owner *o)
+{
+    if (!draw_ready(o) || !o->changing) return -EIO;
+    if (o->attached || (o->native_pending && !o->publication)) return -EBUSY;
+    int e = access(o);
+    if (e) return e;
+    if (o->native_pending) goto attach;
+    if (!o->front_reference) {
+        struct intel_ddx_front front;
+        e = intel_ddx_front_retain(o->ddx, o, &front);
+        if (e) return e;
+        o->front_reference = true;
+        e = front_geometry(o, &front, &o->front);
+        if (e) {
+            int release = intel_ddx_front_release(o->ddx, o);
+            if (!release) o->front_reference = false;
+            return release ? release : e;
+        }
+    }
+    o->ops = (struct accel_ops){.ctx = o, .sync = native_sync, .fill_rect = native_fill, .copy_rect = native_copy,
+        .pattern_rect = native_pattern, .cursor_set = native_cursor_set, .cursor_move = native_cursor_move,
+        .cursor_show = native_cursor_show, .stop = native_stop, .capabilities = native_caps,
+        .cpu_ready = native_cpu_ready, .dpms = native_dpms};
+    if (o->front.bpp == 8) {
+        /* Reuse the desktop's RGB332 palette policy. That table is BGR0
+         * at six-bit precision; the DDX's palette API accepts eight-bit RGB
+         * and its original loader programs the actual DAC. Pack in place. */
+        uint8_t palette[1024];
+        ciuki_indexed_palette(palette);
+        for (unsigned i = 0; i < 256; i++) {
+            uint8_t r = (uint8_t)(palette[i * 4 + 2] * 255u / 63u);
+            uint8_t g = (uint8_t)(palette[i * 4 + 1] * 255u / 63u);
+            uint8_t b = (uint8_t)(palette[i * 4] * 255u / 63u);
+            palette[i * 3] = r; palette[i * 3 + 1] = g; palette[i * 3 + 2] = b;
+        }
+        e = intel_ddx_palette(o->ddx, 0, 256, palette);
+        if (e) return e;
+    }
+    o->native_pending = true;
+    e = fbdev_native_publish(&o->aperture, &o->front, front_access, o, &o->publication);
+    if (e) return e; /* end handles a retained failed-publication view too */
+attach:
+    e = fbdev_native_attach(&o->aperture, o->publication, 0, &o->ops);
+    if (!e) { o->attached = true; o->cpu_safe = true; }
+    return e;
+}
 int intel_ddx_owner_end(struct intel_ddx_owner *o)
 {
     if (!o || active != o) return -EINVAL;
+    if (o->callback_busy) return -EBUSY;
     o->closing = true;
     int e;
+    if (o->attached) {
+        if (fbdev_native_attached()) {
+            e = fbdev_change_begin();
+            if (e) return e;
+        }
+        o->attached = false;
+    }
     /* Upstream may dereference its ring mapping before its next MMIO read.
      * Refuse before entering it when authority was lost, retaining all RAM. */
     if ((o->ddx || o->lent) && (e = access(o))) return e;
+    if (o->native_pending) {
+        e = fbdev_native_withdraw(&o->aperture, o->publication);
+        /* Token zero and EINVAL with valid immutable aperture authority:
+         * publish failed before retaining any view. A retained failed view
+         * has token zero too and withdraw must close it successfully. */
+        if (e && !(e == -EINVAL && !o->publication)) return e;
+        o->native_pending = false; o->publication = 0;
+    }
+    if (o->front_reference) {
+        e = intel_ddx_front_release(o->ddx, o);
+        if (e) return e;
+        o->front_reference = false;
+    }
     if (o->ddx) {
         if (xddx_state(o->ddx) == XDDX_ACTIVE) {
             int sync = intel_ddx_sync(o->ddx);
@@ -358,4 +570,4 @@ fail: {
     }
 }
 struct xddx *intel_ddx_owner_port(struct intel_ddx_owner *o)
-{ return o && active == o && !o->closing && !o->faulted && o->ddx && o->lent && !access(o) && !intel_ddx_fault(o->ddx) ? o->ddx : NULL; }
+{ return o && active == o && !o->front_reference && !o->closing && !o->faulted && o->ddx && o->lent && !access(o) && !intel_ddx_fault(o->ddx) ? o->ddx : NULL; }

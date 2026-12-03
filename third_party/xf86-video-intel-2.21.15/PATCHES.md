@@ -95,3 +95,20 @@ handback retries. The owner is not installed in the canonical module/registry:
 full DRI1, desktop publication, firmware/monitor and Mesa composition remain
 required. Kernel native VM, complete UXA, DMI/OpRegion and admission also remain
 open. There is no new source include of a C implementation or source pin.
+
+## fx-intelops retained native front
+
+No upstream or generated-view change, and no new compiled upstream unit.
+`ciuki/intel_port.c` validates the original `FrontBuffer` within the live,
+bound normal-AGP ledger, returns visible rows at the original stride and
+calls the original `I810Sync` through shared XAA synchronization before
+CPU access. The retained shared scanout reference pins mode/VT/storage;
+the callback scope excludes reentry without replacing the original drawing,
+cursor or DPMS routines. `intelddx/owner.c` supplies actual UC/WC aliases
+through `vmm_ioremap`, the existing fbdev native publication/attachment and
+acceleration callbacks, and checked withdrawal before the existing original
+close/GTT restoration. There is no second allocator or DRM device. Sources:
+Intel 2.21.15 `i810_memory.c:75–108`, `i810_driver.c:1446–1535,1851–1960`,
+the original XAA `I810Sync`, Linux 6.1 DRM ownership/PAT contracts linked in
+`docs/design/intel-ddx-port.md`. Full DRI1 and operational owner installation
+remain incomplete; no tier is promoted on this platform boundary alone.
