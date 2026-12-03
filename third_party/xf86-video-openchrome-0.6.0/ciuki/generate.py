@@ -198,6 +198,7 @@ PATCHES = {
     memcpy(dst, image, 64 * 64 * sizeof(CARD32));'''),
     ],
     'via_memmgr.c': [
+        ('#include "via_driver.h"', '#include "via_driver.h"\n#include "via_screen.h"'),
         ('#include <sys/mman.h>', '#include <sys/mman.h>\n#include <limits.h>'),
         ('                   unsigned long size)', '                   unsigned long size, unsigned int alignment)'),
         ('    int depth = pScrn->bitsPerPixel >> 3;\n    FBLinearPtr linear;',
@@ -247,6 +248,18 @@ PATCHES = {
 #endif
     obj = xnfcalloc(1, sizeof(*obj));'''),
         ('viaOffScreenLinear(obj, pScrn, size)', 'viaOffScreenLinear(obj, pScrn, size, alignment)'),
+        ('    }\n    return obj;\n}\n\nvoid*', '''    }
+    if (obj && pVia->directRenderingType == DRI_NONE && !viaNativeBoClaim(pScrn, obj)) {
+        /* Unpublished UMS allocation: no GPU can yet reference it. */
+        if (pVia->directRenderingType == DRI_NONE)
+            xf86FreeOffscreenLinear((FBLinearPtr)obj->handle);
+        free(obj);
+        obj = NULL;
+    }
+    return obj;
+}
+
+void*'''),
         ('    if (pVia->directRenderingType == DRI_2) {\n        obj->ptr = mmap',
          '''#ifndef HAVE_DRI
     if (pVia->directRenderingType != DRI_NONE) return NULL;
@@ -263,7 +276,7 @@ PATCHES = {
         ('    if (pVia->directRenderingType == DRI_2) {\n        munmap(obj->ptr, obj->size);',
          '    if (!obj || !obj->ptr) return;\n    if (pVia->directRenderingType == DRI_2) {\n        munmap(obj->ptr, obj->size);'),
         ('    if (obj) {\n        DEBUG(ErrorF("Freed',
-         '    if (obj) {\n        drm_bo_unmap(pScrn, obj);\n        DEBUG(ErrorF("Freed'),
+         '    if (obj) {\n        if (pVia->directRenderingType == DRI_NONE && !viaNativeBoRelease(pScrn, obj)) return;\n        drm_bo_unmap(pScrn, obj);\n        DEBUG(ErrorF("Freed'),
         ('    Bool ret = TRUE;\n\n    if (pVia->directRenderingType == DRI_2)',
          '''    Bool ret = TRUE;
 

@@ -1,9 +1,7 @@
-"""OpenChrome 0.6.0 UMS source compilation on the shared xddx profile.
+"""OpenChrome 0.6.0 operational 2D port on the single native X server.
 
-Not admitted to scripts/build_kernel.py: complete DRI and the platform
-ownership boundary are still required. combine() enforces the normal undefined-symbol bound
-before an object can be handed to a kernel builder. No unresolved X server
-service is added to ALLOWED_UNDEFINED.
+DRI1/XvMC, rotation and recovery have separate qualification obligations.
+No unresolved X server service is added to ALLOWED_UNDEFINED.
 """
 from pathlib import Path
 import runpy
@@ -21,7 +19,8 @@ UPSTREAM = ('via_3d.c', 'via_analog.c', 'via_exa.c', 'via_exa_h2.c', 'via_exa_h6
 # needs its common CRTC selection function. The generated view guards only
 # the DRM-dependent part and explicitly refuses KMS in this profile.
 COMMON = ('via_kms.c', 'via_cursor_mono.c')
-ADMITTED = False
+ADMITTED = True
+EXPORTS = 'chrome_port_*'
 ALLOWED_UNDEFINED = XDDX['ALLOWED_UNDEFINED']
 def sources():
     return XDDX['sources']([*[DDX / 'ciuki/gen' / n for n in (*UPSTREAM, *COMMON)],

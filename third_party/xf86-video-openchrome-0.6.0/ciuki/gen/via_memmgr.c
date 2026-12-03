@@ -37,6 +37,7 @@
 
 #include "drm_fourcc.h"
 #include "via_driver.h"
+#include "via_screen.h"
 #ifdef HAVE_DRI
 #include "via_drm.h"
 #else
@@ -210,6 +211,13 @@ drm_bo_alloc(ScrnInfoPtr pScrn, unsigned int size, unsigned int alignment, int d
             obj = NULL;
         };
     }
+    if (obj && pVia->directRenderingType == DRI_NONE && !viaNativeBoClaim(pScrn, obj)) {
+        /* Unpublished UMS allocation: no GPU can yet reference it. */
+        if (pVia->directRenderingType == DRI_NONE)
+            xf86FreeOffscreenLinear((FBLinearPtr)obj->handle);
+        free(obj);
+        obj = NULL;
+    }
     return obj;
 }
 
@@ -270,6 +278,7 @@ drm_bo_free(ScrnInfoPtr pScrn, struct buffer_object *obj)
     VIAPtr pVia = VIAPTR(pScrn);
 
     if (obj) {
+        if (pVia->directRenderingType == DRI_NONE && !viaNativeBoRelease(pScrn, obj)) return;
         drm_bo_unmap(pScrn, obj);
         DEBUG(ErrorF("Freed %lu (pool %d)\n", obj->offset, obj->domain));
         switch (obj->domain) {

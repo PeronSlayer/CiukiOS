@@ -358,3 +358,22 @@ not change the non-DRI X server profile described in items 1 and 6.
     SHA-256 `c29c23917d4b4062dc716c32e9870fc66c6b9a2b5e4c4b0afa239d0aff2f6f07`,
     contains initialization but no complete hang/DMA/display/client restore
     transaction. Neither research candidate is imported into runtime code.
+32. `via_memmgr.c` retains the complete 0.6.0 allocation/map/free paths.
+    Paired private `xddx_services.vram_claim/vram_release` callbacks authorize
+    the exact selected VRAM interval before publication/retirement. A refused
+    unpublished UMS claim frees its original linear record; a refused live
+    release retains the BO and latches the checked fault. This prevents a
+    later Xv BO from overlapping the existing 3D heap. Ports without either
+    callback retain their prior allocator behavior; a half provider refuses.
+    `via_screen.c` supplies only this authorization, with no device sequence.
+    The kernel `unichrome/ddx.c` adapter supplies registry/VMM/VGA/PCI/clock
+    services under the existing owner's generation and presenter. The normal
+    UNICHROM.CKM recipe now imports `chrome_port_*` from the DDX on the one
+    kernel server. Drawing/cursor/DPMS dispatch uses original callbacks.
+    The native Copy activation probe restores saved pixels after completion;
+    depth-24 Solid still refuses as upstream and uses common software fallback.
+    This is operational 2D nomination. Full DRI1/XvMC, rotation, hang recovery
+    and complete same-owner WGL/DOS qualification are separate open obligations.
+    Repeated vgaHW font-window mappings borrow the exact retained live VGA
+    lease; they never create a second claim. The actual kernel fixture checks
+    alias reuse, required VMM-map failure rollback and upstream VGA fallback.

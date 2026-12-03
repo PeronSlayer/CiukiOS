@@ -18,6 +18,7 @@
 #include "regs.h"
 #include "unichrome3d.h"
 #include "via_platform.h"
+#include "ddx.h"
 
 #include "../render3d.h"
 #include "../accel_recovery.h"
@@ -268,27 +269,12 @@ static const struct accel_ops *start(const struct fb_device *fb, struct vfs *vfs
     if (!register_window) register_window=vmm_reserve_mmio(UC_MMIO_BYTES);
     registers=register_window ? vmm_replace_mmio(register_window,UC_MMIO_BYTES,base,UC_MMIO_BYTES) : 0;
     if (!registers) { release_resources(); decision="register_map_failed"; return 0; }
-    uint32_t size=uma_size(p), offset=0;
+    uint32_t size=uma_size(p);
     measured_vram=size;
-    if (fb->size<=UINT32_MAX-4095u) offset=(fb->size+4095u)&~4095u;
-    uint64_t scratch_phys=(uint64_t)fb->phys+offset;
-    if (offset && size && bootinfo_get()->display.vram_bytes &&
-        offset<=size && UC_SCRATCH_BYTES<=size-offset &&
-        offset<=bootinfo_get()->display.vram_bytes && UC_SCRATCH_BYTES<=bootinfo_get()->display.vram_bytes-offset &&
-        scratch_phys<=UINT32_MAX && physical((uint32_t)scratch_phys,UC_SCRATCH_BYTES,fb) &&
-        !((uint32_t)scratch_phys<base+UC_MMIO_BYTES && scratch_phys+UC_SCRATCH_BYTES>base)) {
-        scratch_claim=claim((uint32_t)scratch_phys,UC_SCRATCH_BYTES,"unichrome-upload",&scratch_gen);
-        if (scratch_claim>=0) {
-            if (!scratch_window) scratch_window=vmm_reserve_mmio(UC_SCRATCH_BYTES);
-            scratch_mapping=scratch_window ? vmm_replace_mmio(scratch_window,UC_SCRATCH_BYTES,
-                (uint32_t)scratch_phys,UC_SCRATCH_BYTES) : 0;
-            if (!scratch_mapping) release_claim(&scratch_claim,scratch_gen);
-        }
-    }
-    int err=uc_engine_init(&engine,fb,&native_io,scratch_mapping,offset);
+    int err=uc_ddx_start(&engine,p,fb,&native_io,registers,size);
     engine_stop=engine.ops.stop;
     if (engine_stop) engine.ops.stop=stop_adapter;
-    if (!err) err=fbdev_accel_probe(fb,uc_engine_probe,&engine);
+    if (!err) err=fbdev_accel_probe(fb,uc_ddx_probe,&engine);
     if (err) {
         blocked=true; decision=engine.reason ? engine.reason : "start_failed";
         /* A clean scanout refusal changed only access configuration. Use
@@ -418,7 +404,7 @@ static void snapshot(struct ciuki_accel_info *out)
     memset(out,0,sizeof(*out));
     out->driver=CIUKI_ACCEL_DRIVER_LEGACY_NATIVE;
     out->quarantined=engine.quarantined;
-    out->capabilities=engine.active && !engine.quarantined ? 1u : 0u;
+    out->capabilities=engine.ops.capabilities ? engine.ops.capabilities(&engine) : 0;
     out->generation=engine.generation;
     out->operations=engine.operations;
 }
@@ -470,6 +456,7 @@ void unichrome_module_exit(void)
         register_window=scratch_window=0;
     }
     unichrome3d_module_release();
+    uc_ddx_module_release();
 }
 const struct display_driver unichrome_driver={
     .render3d=&render_family,

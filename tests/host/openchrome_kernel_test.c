@@ -1,0 +1,187 @@
+/* Real kernel resource adapter + actual complete DDX. The underlying device
+ * model is shared with the source-boundary fixture. SPDX-License-Identifier: MIT */
+#define main source_boundary_main
+#include "openchrome_port_test.c"
+#undef main
+#include <ciuki/kernel.h>
+#include <ciuki/mm.h>
+#include "../../src/kernel/drivers/video/unichrome/ddx.h"
+#include "../../src/kernel/drivers/video/unichrome/regs.h"
+
+struct ciuki_boot_info g_boot;
+static struct resource claims[64];
+static unsigned claim_count,claim_epoch=100,claim_calls,fail_claim;
+static uint8_t *pixels;
+static unsigned reserved_windows,live_aliases;
+static unsigned map_calls,fail_mapping;
+static bool stale,busy;
+static const struct pci_func functions[]={
+    {.vendor=0x1106,.device=0x3188,.class_code=6},
+    {.fn=3,.vendor=0x1106,.device=0x3205,.class_code=6},
+    {.dev=1,.vendor=0x1106,.device=0xb188,.class_code=6,.subclass=4},
+    {.bus=1,.vendor=0x1106,.device=0x3108,.class_code=3,.command=3,
+        .bar={0xe0000000,0xd0000000}}
+};
+unsigned pci_count(void){return ARRAY_SIZE(functions);}
+const struct pci_func *pci_get(unsigned i){return i<pci_count()?&functions[i]:NULL;}
+uint32_t pci_bar_bytes(const struct pci_func *p,unsigned bar)
+{ return p==&functions[3]?(bar==0?8u*1024*1024:bar==1?4u*1024*1024:0):0; }
+uint32_t uc_test_cfg(const struct pci_func *p,unsigned offset)
+{ uint32_t v=0;assert(!pci_read(NULL,p->bus,p->dev,p->fn,offset,&v));return v; }
+int registry_claim(enum res_type type,uint32_t first,uint32_t end,const char *name,bool share)
+{
+    if(++claim_calls==fail_claim)return -ENOMEM;
+    assert(first<end);
+    for(unsigned i=0;i<claim_count;i++)if(claims[i].state!=RS_RELEASED &&
+        claims[i].type==type && first<claims[i].end && claims[i].start<end)return -EBUSY;
+    unsigned n=0;while(n<claim_count && claims[n].state!=RS_RELEASED)n++;
+    assert(n<ARRAY_SIZE(claims));if(n==claim_count)claim_count++;
+    claims[n]=(struct resource){.type=type,.start=first,.end=end,.owner=name,
+        .shareable=share,.generation=++claim_epoch,.state=RS_CLAIMED};return n;
+}
+const struct resource *registry_get(unsigned i){return i<claim_count?&claims[i]:NULL;}
+bool registry_valid(int h,gen_t g)
+{ return h>=0 && (unsigned)h<claim_count && claims[h].generation==g && claims[h].state==RS_ACTIVE; }
+int registry_activate(int h,gen_t g)
+{ assert(claims[h].generation==g && claims[h].state==RS_CLAIMED);claims[h].state=RS_ACTIVE;return 0; }
+int registry_quiesce(int h,gen_t g,registry_idle_proof_fn proof)
+{ if(!registry_valid(h,g) || !proof(h,g))return -EIO;claims[h].state=RS_QUIESCING;return 0; }
+int registry_release(int h,gen_t g)
+{ assert(claims[h].generation==g && (claims[h].state==RS_QUIESCING || claims[h].state==RS_CLAIMED));claims[h].state=RS_RELEASED;return 0; }
+int registry_quarantine(int h,gen_t g)
+{ assert(claims[h].generation==g);claims[h].state=RS_QUARANTINED;return 0; }
+void *vmm_reserve_mmio(uint32_t n){reserved_windows++;return malloc(n);}
+void vmm_release_mmio(void *p,uint32_t n){(void)n;assert(reserved_windows);reserved_windows--;free(p);}
+void *vmm_replace_mmio(void *p,uint32_t capacity,uint32_t at,uint32_t n)
+{ (void)at;assert(p && n<=capacity);if(++map_calls==fail_mapping)return NULL;live_aliases++;return p; }
+void *vmm_replace_framebuffer(void *p,uint32_t capacity,uint32_t at,uint32_t n)
+{ assert(p && capacity>=n && at==0xe0000000 && n==8u*1024*1024);if(++map_calls==fail_mapping)return NULL;live_aliases++;return pixels; }
+void vmm_revoke_mmio(void *p,uint32_t n){(void)p;(void)n;assert(live_aliases);live_aliases--;}
+uint8_t uc_test_port_in(uint16_t p){return port_in(NULL,p);}
+void uc_test_port_out(uint16_t p,uint8_t v){port_out(NULL,p,v);}
+int uc_test_physical_read(uint64_t a,unsigned w,uint32_t *v){return physical_read(NULL,a,w,v);}
+int uc_test_physical_write(uint64_t a,unsigned w,uint32_t v)
+{
+    int error=physical_write(NULL,a,w,v);
+    if(!error && a==0xd0000000 && w==32 && (v&0xff000001u)==0xcc000001u) {
+        /* Literal H2 register grammar, independent of the DDX's macros. */
+        unsigned cpp=(registers[1]&0x300)==0x300?4:2;
+        unsigned sp=(registers[0x38/4]&0x7fff)*8,dp=((registers[0x38/4]>>16)&0x7fff)*8;
+        unsigned sx=registers[0x08/4]&0xffff,sy=registers[0x08/4]>>16;
+        unsigned dx=registers[0x0c/4]&0xffff,dy=registers[0x0c/4]>>16;
+        unsigned width=(registers[0x10/4]&0xffff)+1,height=(registers[0x10/4]>>16)+1;
+        int step_x=v&0x8000?-1:1,step_y=v&0x4000?-1:1;
+        for(unsigned y=0;y<height;y++)for(unsigned x=0;x<width;x++) {
+            uint32_t src=(registers[0x30/4]<<3)+(sy+y*step_y)*sp+(sx+x*step_x)*cpp;
+            uint32_t dst=(registers[0x34/4]<<3)+(dy+y*step_y)*dp+(dx+x*step_x)*cpp;
+            assert(src+cpp<=8u*1024*1024 && dst+cpp<=8u*1024*1024);
+            memmove(pixels+dst,pixels+src,cpp);
+        }
+    }
+    return error;
+}
+int udelay(uint32_t us){clock_us+=us;return 0;}
+void kpreempt_point(void){}
+static uint32_t io_read(void *ctx,unsigned r)
+{ (void)ctx;uint32_t v;assert(!physical_read(NULL,0xd0000000+r,32,&v));return r==UC_STATUS && busy?0:v; }
+static void io_write(void *ctx,unsigned r,uint32_t v)
+{ (void)ctx;assert(!physical_write(NULL,0xd0000000+r,32,v)); }
+static uint8_t indexed(void *ctx,bool sr,uint8_t i){(void)ctx;return sr?seq[i]:crtc[i];}
+static void indexed_write(void *ctx,bool sr,uint8_t i,uint8_t v){(void)ctx;if(sr)seq[i]=v;else crtc[i]=v;}
+static bool valid(void *ctx){(void)ctx;return !stale;}
+static void drain(void *ctx){(void)ctx;}
+static unsigned active_claims(void)
+{ unsigned n=0;for(unsigned i=0;i<claim_count;i++)n+=claims[i].state!=RS_RELEASED;return n; }
+int main(void)
+{
+    pixels=calloc(1,8u*1024*1024);assert(pixels);
+    g_boot.display.vram_bytes=8u*1024*1024;
+    struct fb_device fb={.present=true,.phys=0xe0000000,.mapped=pixels,
+        .size=640*480*4,.pitch=640*4,.width=640,.height=480,.bpp=32,
+        .red_pos=16,.red_size=8,.green_pos=8,.green_size=8,.blue_size=8};
+    fb.handle=registry_claim(RES_MMIO,fb.phys,fb.phys+fb.size,"fbdev",false);
+    fb.generation=claims[fb.handle].generation;assert(!registry_activate(fb.handle,fb.generation));
+    struct uc_io io={NULL,io_read,io_write,indexed,now,drain,valid,indexed_write};
+    struct uc_engine e={0};
+    struct fb_device invalid=fb;invalid.bpp=0;
+    assert(uc_ddx_start(&e,&functions[3],&invalid,&io,(uint8_t *)registers,8u*1024*1024)==-EINVAL);
+    assert(e.cpu_safe && active_claims()==1 && !live_aliases && !reserved_windows);
+    for(unsigned cycle=0;cycle<3;cycle++) {
+        assert(!uc_ddx_start(&e,&functions[3],&fb,&io,(uint8_t *)registers,8u*1024*1024));
+        assert(e.active && e.cpu_safe && e.ops.copy_rect && e.ops.fill_rect);
+        assert((e.ops.capabilities(&e)&3)==3);
+        assert(active_claims()>4); /* front borrows fbdev; VQ/sync/cursor have their own leases */
+        /* This UMS mode saves VGA registers without requesting font memory.
+         * Exercise its kernel VGA-window capability and failure separately. */
+        void *vga=NULL;
+        int vga_error=xddx_current->sv->map(NULL,XDDX_MAP_VGA,0xa0000,65536,&vga);
+        assert(!vga_error && vga);
+        xddx_current->sv->unmap(NULL,XDDX_MAP_VGA,vga,65536);
+        void *again=NULL;
+        assert(!xddx_current->sv->map(NULL,XDDX_MAP_VGA,0xa0000,65536,&again) && again==vga);
+        xddx_current->sv->unmap(NULL,XDDX_MAP_VGA,again,65536);
+        assert(e.ops.fill_rect(&e,&(struct fb_rect){0,0,4,4},0)==-EOPNOTSUPP);
+        for(unsigned y=0;y<4;y++)for(unsigned x=0;x<4;x++)
+            ((uint32_t *)pixels)[y*640+x]=0x12340000+y*4+x;
+        assert(!e.ops.copy_rect(&e,&(struct fb_rect){0,0,4,4},8,8));
+        for(unsigned y=0;y<4;y++)for(unsigned x=0;x<4;x++)
+            assert(((uint32_t *)pixels)[(y+8)*640+x+8]==0x12340000+y*4+x);
+        assert(!e.ops.sync(&e) && e.operations==1);
+        uint8_t before[8*8*4];
+        for(unsigned y=0;y<8;y++)memcpy(before+y*32,pixels+y*fb.pitch,32);
+        assert(!uc_ddx_probe(&e));
+        for(unsigned y=0;y<8;y++)assert(!memcmp(before+y*32,pixels+y*fb.pitch,32));
+        ScrnInfoPtr scrn=xddx_current->current->scrn;
+        unsigned end=xddx_fbman_end(xddx_current);
+        unsigned collision=(end+4095)&~4095u;
+        int other=registry_claim(RES_MMIO,fb.phys+collision,fb.phys+8u*1024*1024,"unichrome-3d",false);
+        assert(other>=0 && !registry_activate(other,claims[other].generation));
+        /* Later Xv/EXA BOs must fail before publication, preserving every
+         * pre-existing BO and the other engine's live heap reservation. */
+        struct buffer_object *bo=drm_bo_alloc(scrn,8192,4096,TTM_PL_FLAG_VRAM);
+        assert(!bo && !xddx_current->fault);
+        claims[other].state=RS_QUIESCING;assert(!registry_release(other,claims[other].generation));
+        bo=drm_bo_alloc(scrn,8192,4096,TTM_PL_FLAG_VRAM);assert(bo);
+        drm_bo_free(scrn,bo);assert(!xddx_current->fault);
+        stale=true;assert(e.ops.copy_rect(&e,&(struct fb_rect){0,0,1,1},2,2)<0);
+        assert(active_claims()>4 && live_aliases);stale=false;
+        /* Lease loss did not establish a hardware hang. The kernel's owner
+         * still performs proven-stop teardown; never revokes live aliases. */
+        assert(!uc_ddx_stop(&e));assert(active_claims()==1 && !live_aliases);
+        e.quarantined=false;
+        uc_ddx_module_release();assert(!reserved_windows);
+    }
+    assert(!uc_ddx_start(&e,&functions[3],&fb,&io,(uint8_t *)registers,8u*1024*1024));
+    unsigned held=active_claims(),aliases=live_aliases;
+    busy=true;assert(uc_ddx_stop(&e)<0);
+    assert(active_claims()==held && live_aliases==aliases && e.quarantined && !e.cpu_safe);
+    busy=false;assert(!uc_ddx_stop(&e));uc_ddx_module_release();
+    assert(active_claims()==1 && !live_aliases && !reserved_windows);
+    e.quarantined=false;
+    for(unsigned cut=1;cut<=3;cut++) {
+        fail_mapping=map_calls+cut;
+        int error=uc_ddx_start(&e,&functions[3],&fb,&io,(uint8_t *)registers,8u*1024*1024);
+        if(cut<=2)assert(error<0);
+        else if(!error)assert(e.active); /* upstream VGA-save fallback */
+        assert(map_calls>=fail_mapping);
+        fail_mapping=0;
+        assert(!uc_ddx_stop(&e));uc_ddx_module_release();
+        assert(active_claims()==1 && !live_aliases && !reserved_windows);
+        e.quarantined=false;
+    }
+    for(unsigned cut=1;cut<=7;cut++) {
+        fail_claim=claim_calls+cut;
+        int error=uc_ddx_start(&e,&functions[3],&fb,&io,(uint8_t *)registers,8u*1024*1024);
+        fail_claim=0;
+        /* Optional cursor allocation may fall back successfully. */
+        if(!error)assert(e.active);
+        assert(!uc_ddx_stop(&e));uc_ddx_module_release();
+        assert(active_claims()==1 && !live_aliases && !reserved_windows);
+        e.quarantined=false;
+    }
+    claims[fb.handle].state=RS_QUIESCING;
+    assert(!registry_release(fb.handle,fb.generation));
+    free(pixels);
+    puts("OpenChrome kernel nomination: actual DDX Copy pixels, BO/VGA leases, live 3D heap exclusion, generation refusal, repeated teardown, busy-stop retention and allocation cuts PASS");
+    return 0;
+}

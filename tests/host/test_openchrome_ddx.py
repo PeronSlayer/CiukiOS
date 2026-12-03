@@ -1,8 +1,8 @@
-"""OpenChrome source integrity, target compilation and native/upstream models.
+"""OpenChrome source/target checks and actual upstream/kernel-owner models.
 
-This is not an admission/board qualification suite. The source recipe refuses
-runtime admission until the shared service and platform-boundary gaps close.
-No image build, H1 adapter, emulator or leak-detection override is used here.
+Operational UMS 2D nomination is tested separately from still-open complete
+DRI1/XvMC, rotation, recovery and board qualification. No image, H1 adapter,
+emulator or repository leak-detection override is used here.
 """
 from pathlib import Path
 import hashlib
@@ -41,7 +41,7 @@ class OpenChromeDdxTests(unittest.TestCase):
                  '-Wl,--gc-sections', '-lm', '-o', binary])
             run([binary], timeout=30)
 
-    def test_owner_boundary(self):
+    def build_owner_model(self, kernel=False):
         folder = ROOT / 'build/host'
         folder.mkdir(parents=True, exist_ok=True)
         shared = RECIPE['XDDX']
@@ -58,9 +58,29 @@ class OpenChromeDdxTests(unittest.TestCase):
                          *flags, *includes, '-c', source, '-o', obj])
                     objects.append(obj)
             binary = Path(tmp) / 'model'
+            if kernel:
+                build = runpy.run_path(str(ROOT / 'scripts/build_kernel.py'))
+                for source in ('ddx.c', 'engine.c'):
+                    obj = Path(tmp) / ('kernel-' + source + '.o')
+                    run(['clang', '-std=gnu99', '-O1', '-g', '-ffunction-sections', '-fdata-sections',
+                         '-Wall', '-Wextra', '-Werror', '-DUC_HOST_TEST', *SANITIZE,
+                         '-I', ROOT / 'src/kernel/include', '-c', VIDEO / 'unichrome' / source, '-o', obj])
+                    objects.append(obj)
+                obj = Path(tmp) / 'resources.o'
+                run(['clang', '-std=gnu99', '-O1', '-g', '-ffunction-sections', '-fdata-sections',
+                     *SANITIZE, '-I', ROOT / 'src/kernel/include', '-c', VIDEO / 'xddx/resources.c', '-o', obj])
+                objects.append(obj)
             run(['clang', '-std=gnu99', '-O1', '-g', *SANITIZE, *RECIPE['includes'](False),
-                 ROOT / 'tests/host/openchrome_port_test.c', *objects, '-Wl,--gc-sections', '-lm', '-o', binary])
+                 '-I', ROOT / 'src/kernel/include',
+                 ROOT / ('tests/host/openchrome_kernel_test.c' if kernel else 'tests/host/openchrome_port_test.c'),
+                 *objects, '-Wl,--gc-sections', '-lm', '-o', binary])
             run([binary], timeout=30)
+
+    def test_owner_boundary(self):
+        self.build_owner_model()
+
+    def test_kernel_owner(self):
+        self.build_owner_model(kernel=True)
 
     def test_upstream_i2c_registers(self):
         folder = ROOT / 'build/host'
@@ -195,7 +215,9 @@ class OpenChromeDdxTests(unittest.TestCase):
         for path in (DDX / 'upstream/src').glob('*'):
             if path.suffix in ('.c', '.h') and path.name not in patches:
                 self.assertEqual(path.read_bytes(), (DDX / 'ciuki/gen' / path.name).read_bytes(), path.name)
-        self.assertNotIn('unichrome/build.py', (ROOT / 'scripts/build_kernel.py').read_text())
+        build=runpy.run_path(str(ROOT / 'scripts/build_kernel.py'))
+        module=next(m for m in build['MODULES'] if m['name']=='UNICHROM.CKM')
+        self.assertIn('drivers/video/unichrome/build.py',module['recipes'])
 
     def test_upstream_exa_model(self):
         folder = ROOT / 'build/host'
@@ -308,7 +330,7 @@ class OpenChromeDdxTests(unittest.TestCase):
                  VIDEO / 'xddx/softfloat.c', rint, '-lm', '-o', binary])
             run([binary], timeout=120)
 
-    def test_target_objects_and_admission_refusal(self):
+    def test_target_objects_and_admission(self):
         build = runpy.run_path(str(ROOT / 'scripts/build_kernel.py'))
         folder = ROOT / 'build/host'
         folder.mkdir(parents=True, exist_ok=True)
@@ -347,11 +369,8 @@ class OpenChromeDdxTests(unittest.TestCase):
                 print(f'{name}: text={totals[0]} data={totals[1]} bss={totals[2]} bytes; object file={measured.stat().st_size} bytes (before collection)')
             dis = run(['llvm-objdump', '-d', '--no-show-raw-insn', combined], capture_output=True, text=True).stdout
             self.assertEqual(build['audit_disassembly'](dis, {}), [])
-            # The incomplete source stack cannot accidentally be published
-            # as a kernel port through the normal recipe API.
-            with self.assertRaisesRegex(RuntimeError, 'OpenChrome not admitted'):
-                RECIPE['combine'](run, objects, out / 'openchrome_ddxport.o')
-            self.assertFalse((out / 'openchrome_ddxport.o').exists())
+            RECIPE['combine'](run, objects, out / 'openchrome_ddxport.o')
+            self.assertTrue((out / 'openchrome_ddxport.o').exists())
             self.assertFalse((out / 'openchrome_ddxport.audit.o').exists())
             # Localize the research object, then link it with all existing
             # ports. nm and the actual link catch external collisions, including
@@ -373,7 +392,13 @@ class OpenChromeDdxTests(unittest.TestCase):
                     units.append(obj)
                 ports.append(recipe['combine'](run, units, out / (family + '.o')))
             run(['ld.lld', '-m', 'elf_i386', '-r', *ports, '-o', out / 'all-ports.o'])
-            print(f'OpenChrome: {len(RECIPE["UPSTREAM"])} release units + UMS common and complete supplemental mono cursor + cursor/screen lifetime glue, one unified server, no FPU/SIMD, six stacks linked; admission REFUSED')
+            spec=next(s for s in build['MODULES'] if s['name']=='UNICHROM.CKM')
+            self.assertIn('drivers/video/unichrome/build.py',spec['recipes'])
+            self.assertIn('drivers/video/unichrome/ddx.c',spec['sources'])
+            for name in ('ddx','driver'):
+                run(['clang', *build['CFLAGS'], '-I', ROOT/'src/kernel/include', '-c',
+                     VIDEO/'unichrome'/f'{name}.c','-o',out/f'kernel-{name}.o'])
+            print(f'OpenChrome: {len(RECIPE["UPSTREAM"])} release units + UMS common and complete supplemental mono cursor + cursor/screen lifetime glue, one unified server, no FPU/SIMD, six stacks linked; operational 2D recipe admitted')
 
 
 if __name__ == '__main__':

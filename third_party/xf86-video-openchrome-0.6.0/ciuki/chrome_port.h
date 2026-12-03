@@ -12,6 +12,12 @@ struct chrome_platform {
     bool (*lease_valid)(void *ctx, uint64_t generation);
 };
 struct chrome_port;
+struct chrome_info {
+    unsigned width, height, pitch, bpp, depth, offset;
+    bool accel, cursor;
+    enum xddx_state state;
+};
+int chrome_port_info(struct chrome_port *, struct chrome_info *);
 int chrome_port_open(const struct xddx_pci *, const struct chrome_platform *,
                      const struct xddx_option *, unsigned, struct chrome_port **);
 int chrome_port_enter(struct chrome_port *, const struct xddx_layout *, const struct xddx_mode *);
@@ -22,4 +28,9 @@ int chrome_port_sync(struct chrome_port *);
 int chrome_port_fill(struct chrome_port *, int, int, int, int, uint32_t);
 int chrome_port_copy(struct chrome_port *, int, int, int, int, int, int);
 const char *chrome_port_fault(const struct chrome_port *);
+int chrome_port_cursor_image(struct chrome_port *, const uint8_t *, const uint8_t *);
+int chrome_port_cursor_colors(struct chrome_port *, uint32_t, uint32_t);
+int chrome_port_cursor_move(struct chrome_port *, int, int);
+int chrome_port_cursor_show(struct chrome_port *, bool);
+int chrome_port_dpms(struct chrome_port *, int);
 #endif

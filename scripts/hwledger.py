@@ -591,7 +591,7 @@ FAMILIES = [
             "A 315PRO/650/661/741 (class 0x400) or "
             "330/660/760 (class 0x800) board is needed for the first hardware run."),
     F("display.via.unichrome", "display", "VIA/S3 UniChrome / UniChrome Pro", "unichrome",
-      gpu("partial", "native 2D; OpenChrome 0.6.0 complete UMS generations, active CRTC VT, EXA/ARGB cursor, early ScreenInit abort, packed ShadowFB and complete 0.2.903 mono cursor fixtures host-tested; operational DDX ownership pending (docs/design/openchrome-ddx-port.md)",
+      gpu("partial", "kernel-nominated OpenChrome 0.6.0 operational 2D on the unified server; actual DDX Copy activation, VRAM/VGA leases, 3D heap exclusion, repeated UMS generations, active CRTC VT, EXA/ARGB and 0.2.903 mono cursor host-tested; full DRI1/XvMC, rotation and hang recovery pending (docs/design/openchrome-ddx-port.md)",
           "partial", "complete Mesa 7.11.2 unichrome + Linux v6.1.100 VIA DRM module; verifier/PIO, AGP ring, IRQ/vblank and video DMA host-tested (docs/design/via-drm-complete.md)",
           "partial", D3D_SHARED),
       source=T(V + "unichrome/driver.c", "matches"),
@@ -603,7 +603,8 @@ FAMILIES = [
             "Complete 0.2.903 CLE266/KM400 mono cursor with BO, panel and actual UMS VT retention is host-tested. "
             "Repeated complete UMS generations, non-DDC output probing, active CRTC VT, early ScreenInit allocation cuts and proven-stop abort are host-tested. "
             "The H6 marker destination operand is corrected and its emitted BLT is register-model tested. "
-            "The operational OpenChrome DDX owner, complete DDX DRI/VT/DOS restoration, "
+            "Kernel 2D nomination and the canonical UNICHROM.CKM importer are connected; exact BO leases exclude the existing 3D heap. "
+            "Complete DDX DRI/VT/DOS restoration, "
             "rotation shadow, H6 AGP regulator/IRQ qualification and GPU-hang recovery without a mode change remain open. "
             "No VIA board qualification is claimed."),
     F("display.cirrus.gd54xx", "display", "Cirrus Logic GD5430 / GD5434 / GD5436 / GD5446 / GD5480 (Alpine)", "cirrus",

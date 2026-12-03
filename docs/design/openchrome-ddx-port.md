@@ -838,3 +838,83 @@ it is not complete no-mode-change hung-engine recovery. The retained Linux
 missing device algorithm. These checked candidates cannot close the open
 rotation/recovery obligations; absence from them is not a claim about all
 possible upstream sources.
+
+## Kernel nomination continuation
+
+The continuation directive requires kernel nomination first. Follow the
+existing Rage128 `driver.c:setup` / `r128_ddx_start`, MGA
+`driver.c:activate` / `matrox_ddx_start` and Savage
+`savage_engine_ddx_start` path: the bound display driver retains presenter,
+resource and generation authority; its accel_ops dispatch the actual DDX.
+Link the port into UNICHROM.CKM using the ordinary native-server recipe.
+This changes operational 2D ownership, not the qualification of the separate
+DRI1/XvMC, rotation or hang-recovery obligations.
+
+Research: the [X.Org DDX lifecycle](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt)
+and [Linux 6.1 aperture ownership](https://docs.kernel.org/6.1/gpu/drm-internals.html#managing-ownership-of-the-framebuffer-aperture)
+require serialized hardware access and restoration before resources retire.
+Compare the retained OpenChrome 0.6.0 `via_memmgr.c`, `via_ums.c`,
+`via_driver.c` and 1.7.7 server lifecycle against those references. The
+read-only Resource Kit Display Driver Overview and graphics compatibility
+options support software drawing after a contained refusal.
+
+Provide checked kernel maps for MMIO, BLT, VRAM and VGA, actual read-only
+PCI enumeration, VGA port leases, NORMAL-page allocation and bounded delay.
+Every BO allocation must obtain its exact VRAM lease before publication;
+the front BO borrows the active framebuffer lease. The existing 3D planner
+already excludes registry reservations, so EXA/VQ/cursor/video storage and
+the 3D heap remain disjoint, including later video allocations. Failed
+acquisition unwinds unpublished records. Failed stop/restore retains maps,
+BOs and the boundary. Never authorize retirement from a void callback alone.
+Validate the actual front offset, pitch and dimensions before publishing
+acceleration, and exercise the real kernel nomination adapter with the real
+DDX in a host register model. No local device algorithm is introduced.
+
+The actual kernel adapter fixture executes H2 Copy commands into guarded
+framebuffer storage, including the saved-pixel activation probe. It exercises
+three complete kernel/DDX generations, VGA and BO claims, a conflicting live
+3D heap, allocation cuts, stale generation and a busy stop retaining every
+alias/claim. The canonical module importer compiles this port separately
+from the one server and links it with the existing whole VIA DRM/master;
+its pre-collection nm audit checks all external definitions. The host model
+uses K8M800 1106:3108; no board qualification follows from it. The hardware
+ledger retains `partial` tiers for the family's full obligations.
+The final mapping fixture also exposed repeated vgaHW font-window requests.
+The kernel retains that alias until stop, so repeated requests now borrow
+the same exact live VGA lease instead of trying to claim it again. Required
+BLT/VRAM mapping failures unwind; the original optional VGA-save fallback
+and explicit font-window capability are tested separately.
+
+The remaining paths were examined next, in the directive's order:
+
+1. DRI1/XvMC: pinned 1.7.7 `dri.c:314–639,2192–2245` needs the actual
+   primary file/SAREA/context/lock and screen-wrapper transaction.
+   `xf86xvmc.c:158–218` needs the Xv screen private and extension resource
+   provider before calling the DDX's context/surface/subpicture callbacks.
+   The native `dri.c` and `xvmc.c` still refuse these missing providers.
+   The historical DRI backend binds a different server/device contract;
+   it is not the VIA 6.1 module's actual master file. No successful callback
+   or second master is substituted. Complete HAVE_DRI compilation and VT,
+   offscreen, ctxOwner and client-resource lifecycle remain unimplemented.
+2. Rotation: 0.6.0 `via_display.c:3918–3932,4324–4338` still has empty
+   shadow hooks. The already recorded 0.6.403 deletion and 0.2.904 software
+   refresh candidates do not provide the required later CRTC BO/scanout
+   implementation. The shared `xf86Rotate` service requires those hooks
+   and a Render-enabled screen. No unsupported rotate is reported working.
+3. Hang recovery: retained Linux 6.1.100 `via_dri1.c:3334–3346,3529–3533`
+   performs bounded queue/engine idle polling and STOP followed by idle.
+   It does not reset a stuck device, restore retained clients/display/BOs
+   or prove safe reuse. The kernel fixture qualifies busy-stop retention,
+   not recovery; successful later stop does not re-admit a quarantined owner.
+4. Same-owner WGL/DOS: native-owner WGL, full/window presentation and
+   DRM/Mesa replay regressions are separate from a complete replacement-DDX
+   DRI/DOS transaction. Kernel 2D start/stop now reaches the original
+   firmware restore through real DDX CloseScreen, but full WGL and the DOS
+   broker still lack a combined fixture with this replacement owner.
+
+Online research rechecked the X.Org lifecycle, OpenChrome/server release
+indexes, Mesa 7.11.2 archive index and Linux 6.1 DRM ownership documentation.
+Individual source/archive/history endpoints failed to open; exact functions
+above were checked in authenticated retained sources. No new upstream source
+version is claimed or invented. The report retains the numbered obligation
+audit, current statuses, exact tests and default-setting lead reruns.

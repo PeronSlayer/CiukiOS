@@ -117,18 +117,20 @@
       "xorg-server 1.7.7: shadow/shpacked.c, miext/damage/damage.c (existing single shared server import)",
       "supplemental/0.2.903/via_cursor.c: all functions; ciuki/mono_view.py preserves original device sequences",
       "xorg-server 1.7.7: whole xf86ProbeOutputModes and mode validation/configuration helpers; parser Monitor.c xf86findModes",
-      "upstream/src/via_driver.c: native abort invokes complete VIACloseScreen after proven owner stop; complete snapshot tracked before modes"
+      "upstream/src/via_driver.c: native abort invokes complete VIACloseScreen after proven owner stop; complete snapshot tracked before modes",
+      "upstream/src/via_memmgr.c: complete allocator/map/free paths with paired platform VRAM authorization before BO publication/retirement"
     ],
     "adaptations": [
       "Scoped owned EnterVT access and checked save/restore failure propagation",
       "Packed ShadowFB front-BO pitch, fallible storage, checked bank bounds and ownership, retain shadow until VT restore",
-      "Private generation-owned chrome_port boundary; no kernel nomination or new DRM master",
+      "Private generation-owned chrome_port boundary; kernel 2D nomination added by continuation, no new DRM master",
       "Whole mono cursor through 4 KiB BO, actual 0.6.0 flat-panel output, original old-cursor VT ordering, retained failures",
       "Requested H6 marker destination correction in generated via_exa_h6.c: markerOffset >> 3, following pinned H2 marker and H6 copy destination addressing; pristine bytes unchanged",
-      "Actual complete UMS generation fixture with active CRTC, EXA, ARGB cursor, VT round trips and early ScreenInit allocation cuts; no kernel nomination",
-      "Shared BO/EXA framebuffer proof from retained multi-aperture ledger; cursor registration independent of hardware dispatch VT precondition"
+      "Actual complete UMS generation fixture with active CRTC, EXA, ARGB cursor, VT round trips and early ScreenInit allocation cuts; kernel nomination added by continuation",
+      "Shared BO/EXA framebuffer proof from retained multi-aperture ledger; cursor registration independent of hardware dispatch VT precondition",
+      "Kernel driver.c nominates uc_ddx_start; checked MMIO/BLT/VRAM/VGA, PCI catalogue, generation validation and exact BO registry leases; actual Copy activation probe. No second DRM master."
     ],
-    "admitted": false,
+    "admitted": true,
     "research_candidates": [
       {
         "version": "0.6.403",
@@ -189,7 +191,8 @@
         "sha256": "b501a1b5b6da57e7065f392acabcfc52f3fc26ceefddaa56f89146be8db8f151",
         "qualification": "Not imported: original marker counter destination persists; requested local operand correction documented separately"
       }
-    ]
+    ],
+    "admission_scope": "Operational UMS 2D under the bound kernel display owner. DRI1/XvMC, rotation, hang recovery and complete same-owner WGL/DOS qualification remain open."
   },
   "supplemental_sources": [
     {

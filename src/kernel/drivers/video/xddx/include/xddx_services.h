@@ -180,5 +180,11 @@ struct xddx_services {
      * forced hardware cursor). Called on the display worker inside the
      * server entry that changed it; must not reenter the server. */
     void (*sprite)(void *, bool software);
+    /* Optional paired VRAM allocation leases. Device BOs borrow the same
+     * display generation; offsets are bytes from the framebuffer BAR.
+     * Claim runs before publication, release before freeing backing. A
+     * refusal must retain the live allocation and latch the server fault. */
+    int (*vram_claim)(void *, uint32_t offset, uint32_t bytes);
+    int (*vram_release)(void *, uint32_t offset, uint32_t bytes);
 };
 #endif

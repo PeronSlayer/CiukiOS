@@ -899,7 +899,7 @@ class KernelBuildWiring(unittest.TestCase):
                           "drivers/video/s3virge/build.py", "drivers/video/s3savage/build.py", "drivers/video/matrox/build.py",
                           "drivers/video/mach64/build.py", "drivers/video/rage128/build.py", "drivers/video/sis/build.py",
                           "drivers/video/tdfx/build.py", "drivers/video/i740/build.py", "drivers/video/vmwaresvga/ddx/build.py",
-                          "drivers/video/nv2d/ddx/build.py",
+                          "drivers/video/nv2d/ddx/build.py", "drivers/video/unichrome/build.py",
                           "drivers/video/radeon2d/build.py"})   # fx-r300 continuation 18: the ATI 6.14.6 KMS composition
         # The combined DRI1/Linux objects and the staged whole modules join their family's module.
         self.assertEqual({k for m in BK["MODULES"] for k in m.get("prebuilt", ())},
@@ -907,6 +907,8 @@ class KernelBuildWiring(unittest.TestCase):
                           "via_drm", "via_ddx", "historical_s3v", "historical_trident"})
         via = next(m for m in BK["MODULES"] if m["name"] == "UNICHROM.CKM")
         self.assertEqual(via["prebuilt"], ["via_drm", "via_ddx"])
+        self.assertEqual(via["recipes"], ["drivers/video/unichrome/build.py"])
+        self.assertIn("drivers/video/unichrome/ddx.c", via["sources"])
         text = (ROOT / "scripts/build_kernel.py").read_text()
         self.assertIn("if xddx_ports:", text)                     # a native port built in fails the build
         self.assertIn('kmod["libraries"].get("xserver", [])', text)   # the one X server, exported

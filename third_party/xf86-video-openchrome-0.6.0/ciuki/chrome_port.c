@@ -1,6 +1,6 @@
 /* OpenChrome on the single native X server. No device algorithm here.
- * This research boundary is not nominated by the kernel builder: complete
- * DRI/owner/recovery evidence remains required. SPDX-License-Identifier: MIT */
+ * The existing kernel display owner supplies leases and presenter exclusion.
+ * SPDX-License-Identifier: MIT */
 #include "config.h"
 #undef malloc
 #undef calloc
@@ -136,6 +136,31 @@ int chrome_port_fill(struct chrome_port *p,int x,int y,int w,int h,uint32_t colo
 { int e=live(p); return e ? e : xddx_fill(p->server,x,y,w,h,color); }
 int chrome_port_copy(struct chrome_port *p,int sx,int sy,int dx,int dy,int w,int h)
 { int e=live(p); return e ? e : xddx_copy(p->server,sx,sy,dx,dy,w,h); }
+int chrome_port_cursor_image(struct chrome_port *p,const uint8_t *s,const uint8_t *m)
+{ int e=live(p); return e ? e : xddx_cursor_image(p->server,s,m); }
+int chrome_port_cursor_colors(struct chrome_port *p,uint32_t bg,uint32_t fg)
+{ int e=live(p); return e ? e : xddx_cursor_colors(p->server,bg,fg); }
+int chrome_port_cursor_move(struct chrome_port *p,int x,int y)
+{ int e=live(p); return e ? e : xddx_cursor_move(p->server,x,y); }
+int chrome_port_cursor_show(struct chrome_port *p,bool show)
+{ int e=live(p); return e ? e : xddx_cursor_show(p->server,show); }
+int chrome_port_dpms(struct chrome_port *p,int mode)
+{ int e=live(p); return e ? e : xddx_dpms(p->server,mode); }
+int chrome_port_info(struct chrome_port *p,struct chrome_info *out)
+{
+    if (!out) return -22;
+    *out=(struct chrome_info){0};
+    int e=live(p); if(e)return e;
+    struct xddx_screen *s=p->server->current;
+    if(!s || !s->scrn || !s->scrn->driverPrivate)return -19;
+    VIAPtr via=VIAPTR(s->scrn);
+    if(!via->drmmode.front_bo)return -19;
+    *out=(struct chrome_info){.width=s->scrn->virtualX,.height=s->scrn->virtualY,
+        .pitch=via->drmmode.front_bo->pitch,.offset=via->drmmode.front_bo->offset,
+        .bpp=s->scrn->bitsPerPixel,.depth=s->scrn->depth,.state=p->server->state,
+        .accel=s->exa && !via->NoAccel,.cursor=s->cursor!=NULL};
+    return 0;
+}
 const char *chrome_port_fault(const struct chrome_port *p)
 { return p ? xddx_fault(p->server) : NULL; }
 int chrome_port_destroy(struct chrome_port *p)

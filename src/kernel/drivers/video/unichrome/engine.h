@@ -43,6 +43,7 @@ int uc_engine_init(struct uc_engine *, const struct fb_device *, const struct uc
                    uint8_t *, uint32_t);
 void uc_engine_quarantine(struct uc_engine *, const char *);
 int uc_engine_probe(void *);
+int uc_engine_quiesce(struct uc_engine *);
 bool uc_pci_supported(const struct pci_func *);
 extern const struct display_driver unichrome_driver;
 #endif

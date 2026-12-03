@@ -3,6 +3,8 @@
 #define CIUKI_VIA_SCREEN_H
 Bool viaNativeResize(ScrnInfoPtr, int width, int height, int format);
 Bool viaNativeScreenReady(ScrnInfoPtr);
+Bool viaNativeBoClaim(ScrnInfoPtr, struct buffer_object *);
+Bool viaNativeBoRelease(ScrnInfoPtr, struct buffer_object *);
 int viaNativeHandoffIdle(ScrnInfoPtr);
 int viaNativeAbortStart(ScrnInfoPtr);
 Bool viaNativeVideoReady(VIAPtr);

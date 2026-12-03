@@ -109,6 +109,7 @@ static int sync_engine(void *ctx)
     return err;
 }
 static bool cpu_ready(void *ctx) { return ((struct uc_engine *)ctx)->cpu_safe; }
+int uc_engine_quiesce(struct uc_engine *e) { return sync_engine(e); }
 static unsigned caps(void *ctx)
 {
     struct uc_engine *e=ctx;

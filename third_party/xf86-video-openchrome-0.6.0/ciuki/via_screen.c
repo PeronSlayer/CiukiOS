@@ -12,6 +12,31 @@ static Bool healthy(void)
     return xddx_current && !xddx_current->fault;
 }
 
+/* Resource authorization only. The complete upstream allocator still chooses
+ * offset/alignment/domain; the kernel prevents overlap with its 3D heap. */
+Bool viaNativeBoClaim(ScrnInfoPtr scrn, struct buffer_object *bo)
+{
+    (void)scrn;
+    const struct xddx_services *sv=xddx_current ? xddx_current->sv : NULL;
+    if(!sv || !bo)return FALSE;
+    if(!sv->vram_claim && !sv->vram_release)return TRUE;
+    return sv->vram_claim && sv->vram_release && bo->domain==TTM_PL_FLAG_VRAM &&
+        bo->offset<=UINT32_MAX && bo->size<=UINT32_MAX &&
+        !sv->vram_claim(sv->ctx,bo->offset,bo->size);
+}
+Bool viaNativeBoRelease(ScrnInfoPtr scrn, struct buffer_object *bo)
+{
+    (void)scrn;
+    const struct xddx_services *sv=xddx_current ? xddx_current->sv : NULL;
+    if(!sv || !bo)return FALSE;
+    if(!sv->vram_claim && !sv->vram_release)return TRUE;
+    if(!sv->vram_release || sv->vram_release(sv->ctx,bo->offset,bo->size)) {
+        if(!xddx_current->fault)xddx_current->fault="openchrome_bo_release_failed";
+        return FALSE;
+    }
+    return TRUE;
+}
+
 Bool viaNativeVideoFail(VIAPtr via, const char *reason)
 {
     if (via && (via->swov.SWfbMem || via->swov.HQVMem || via->swov.SWVideo_ON))
