@@ -4,7 +4,7 @@
  * r100_get_vtx_size; register fields: Mesa 7.11.2 server/radeon_reg.h and
  * r200_reg.h. Ordinary barycentric triangle coverage is independent of
  * Mesa's producer. Unlit colour, nearest copy textures and the integer
- * fragment tests are modeled. Blend rounding is a deterministic GL oracle,
+ * fragment tests and register-selected fixed-grid coverage are modeled. Blend rounding is a deterministic GL oracle,
  * not a prediction of undocumented ASIC intermediate precision.
  * Unsupported draws fail explicitly. Raw BO colour/texture addresses use
  * complete pinned Mesa span helpers, with independent golden offsets in
@@ -22,7 +22,7 @@ struct r1d {
     struct { unsigned size, stride, address; } arrays[16];
     unsigned count;
 };
-struct vertex { double x, y, z, w, s, t; uint32_t color; };
+struct vertex { double x, y, z, w, s, t; int64_t rx, ry; uint32_t color; };
 #define R(m, a) ((m)->reg[(a) / 4])
 struct r1d *r1d_create(void) { return calloc(1, sizeof(struct r1d)); }
 void r1d_destroy(struct r1d *m) { free(m); }
@@ -49,10 +49,37 @@ static void *memory(struct r1d *m, const struct r3d_mem *mem, uint64_t address, 
     if (!p) fail(m, "unmapped vertex/colour/texture address");
     return p;
 }
+/* Explicit nearest-even integer conversion, independent of host fenv.
+ * This is the GL reference rule used by this model, not an undocumented
+ * silicon tie-breaking claim. All callers supply finite bounded values. */
+static int64_t nearest_even(double x)
+{
+    double low = floor(x), fraction = x - low;
+    int64_t i = (int64_t)low;
+    return i + (fraction > .5 || (fraction == .5 && (i & 1)));
+}
+static int64_t raster_coordinate(double x, unsigned control)
+{
+    unsigned step = 1u << (control >> 30); /* 1/16, 1/8, 1/4, 1/2 */
+    double v = x * (16u / step);
+    int64_t result;
+    switch ((control >> 28) & 3) {
+    case 0: result = (int64_t)v; break;
+    case 1: result = (int64_t)round(v); break;
+    case 2: result = nearest_even(v); break;
+    default: { /* nearest odd at an exact half */
+        double low = floor(v), fraction = v - low;
+        int64_t i = (int64_t)low;
+        result = i + (fraction > .5 || (fraction == .5 && !(i & 1)));
+        break;
+    }
+    }
+    return result * step;
+}
 static uint32_t rgba(const uint32_t *p, unsigned components)
 {
     unsigned c[4] = {0, 0, 0, 255};
-    for (unsigned i = 0; i < components; i++) c[i] = (unsigned)lrint(fmin(1, fmax(0, fp(p[i]))) * 255);
+    for (unsigned i = 0; i < components; i++) c[i] = (unsigned)nearest_even(fmin(1, fmax(0, fp(p[i]))) * 255);
     return c[3] << 24 | c[0] << 16 | c[1] << 8 | c[2];
 }
 static unsigned size_of(struct r1d *m, unsigned fmt, unsigned tex)
@@ -104,12 +131,16 @@ static int vertex(struct r1d *m, const uint32_t *p, unsigned size, unsigned fmt,
         !isfinite(v->z) || fabs(v->z) > 1e10 ||
         !isfinite(v->s) || !isfinite(v->t) || fabs(v->s) > 2048 || fabs(v->t) > 2048)
         return fail(m, "vertex coordinate range");
+    v->rx = raster_coordinate(v->x, R(m, 0x1c4c));
+    v->ry = raster_coordinate(v->y, R(m, 0x1c4c));
     return 0;
 }
-static double edge(const struct vertex *a, const struct vertex *b, double x, double y)
-{ return (b->x - a->x) * (y - a->y) - (b->y - a->y) * (x - a->x); }
+/* Coordinates are in sixteenths. The validated input range bounds every
+ * signed product below 2^54, including off-screen and negative vertices. */
+static int64_t edge(const struct vertex *a, const struct vertex *b, int64_t x, int64_t y)
+{ return (b->rx - a->rx) * (y - a->ry) - (b->ry - a->ry) * (x - a->rx); }
 static int inclusive(const struct vertex *a, const struct vertex *b)
-{ return b->y < a->y || (b->y == a->y && b->x > a->x); }
+{ return b->ry < a->ry || (b->ry == a->ry && b->rx > a->rx); }
 /* Register compare order is shared by alpha, stencil and depth (not GL's
  * enum order). Inputs are quantized integers before comparison. */
 static int compare(unsigned function, unsigned a, unsigned b)
@@ -230,7 +261,7 @@ static int fragment(struct r1d *m, const struct r3d_mem *mem, unsigned x, unsign
         void *dst = memory(m, mem, (uint64_t)R(m, 0x1c24) + (uint64_t)at, zcpp);
         if (!dst) return -1;
         uint32_t old = 0; memcpy(&old, dst, zcpp);
-        unsigned value = (unsigned)lrint(fmin(1, fmax(0, z)) * max);
+        unsigned value = (unsigned)nearest_even(fmin(1, fmax(0, z)) * max);
         unsigned refmask = R(m, 0x1d7c), ref = refmask & 255, stencil = old >> 24;
         int spass = !(control & 0x80) || compare((zs >> 12) & 7, ref & (refmask >> 16), stencil & (refmask >> 16));
         int zpass = !(control & 0x100) || compare((zs >> 4) & 7, value, old & max);
@@ -267,8 +298,15 @@ static int fragment(struct r1d *m, const struct r3d_mem *mem, unsigned x, unsign
 static int triangle(struct r1d *m, const struct vertex *a, const struct vertex *b, const struct vertex *c,
                     const struct r3d_mem *mem)
 {
-    double area = edge(a, b, c->x, c->y);
+    int64_t area = edge(a, b, c->rx, c->ry);
     if (!area) return 0;
+    unsigned setup = R(m, 0x1c4c);
+    int front = (area < 0) == !!(setup & 1); /* register coordinates grow down */
+    unsigned face = (setup >> (front ? 3 : 1)) & 3;
+    m->states |= R1D_RASTER;
+    if (!face) return 0;
+    if (face != 3) return fail(m, "unmodeled point/line polygon mode");
+    const struct vertex *provoking = ((setup >> 6) & 3) == 0 ? a : ((setup >> 6) & 3) == 1 ? b : c;
     if (area < 0) { const struct vertex *t = b; b = c; c = t; area = -area; }
     unsigned texture = !!(R(m, 0x1c38) & 0x10);
     unsigned control = R(m, 0x1c3c), format = (control >> 10) & 15, zs = R(m, 0x1c2c);
@@ -280,23 +318,36 @@ static int triangle(struct r1d *m, const struct vertex *a, const struct vertex *
             if (!blend_valid(m, R(m, 0x321c)) || !blend_valid(m, R(m, 0x3220))) return fail(m, "blend factors");
         } else if (!blend_valid(m, R(m, 0x1c20))) return fail(m, "blend factors");
     }
-    unsigned width = (R(m, 0x1c44) & 0xffff) + 1, height = (R(m, 0x1c44) >> 16) + 1;
-    if (width > 2049 || height > 2049) return fail(m, "render extent");
-    int x0 = (int)fmax(0, floor(fmin(a->x, fmin(b->x, c->x))));
-    int y0 = (int)fmax(0, floor(fmin(a->y, fmin(b->y, c->y))));
-    int x1 = (int)fmin(width, ceil(fmax(a->x, fmax(b->x, c->x))));
-    int y1 = (int)fmin(height, ceil(fmax(a->y, fmax(b->y, c->y))));
+    unsigned scissor = R(m, m->r200 ? 0x1c50 : 0x1c38) & 2;
+    unsigned width = scissor ? (R(m, 0x1c44) & 0xffff) + 1 : R(m, 0x1c48) & 0x3ffe;
+    unsigned height = scissor ? (R(m, 0x1c44) >> 16) + 1 : 2048;
+    if (!width || width > 8192 || height > 2049) return fail(m, "render extent");
+    int x0 = (int)fmax(0, floor(fmin(a->rx, fmin(b->rx, c->rx)) / 16));
+    int y0 = (int)fmax(0, floor(fmin(a->ry, fmin(b->ry, c->ry)) / 16));
+    int x1 = (int)fmin(width, floor(fmax(a->rx, fmax(b->rx, c->rx)) / 16) + 1);
+    int y1 = (int)fmin(height, floor(fmax(a->ry, fmax(b->ry, c->ry)) / 16) + 1);
+    if (scissor) {
+        unsigned tl = R(m, 0x26c0);
+        if (x0 < (int)(tl & 0x1fff)) x0 = tl & 0x1fff;
+        if (y0 < (int)((tl >> 16) & 0x1fff)) y0 = (tl >> 16) & 0x1fff;
+        m->states |= R1D_SCISSOR;
+    }
+    int center = (setup & (1u << 27)) ? 8 : 0;
     for (int y = y0; y < y1; y++) for (int x = x0; x < x1; x++) {
-        double eu = edge(b, c, x + .5, y + .5), ev = edge(c, a, x + .5, y + .5);
-        double ew = edge(a, b, x + .5, y + .5);
+        int64_t eu = edge(b, c, x * 16 + center, y * 16 + center);
+        int64_t ev = edge(c, a, x * 16 + center, y * 16 + center);
+        int64_t ew = edge(a, b, x * 16 + center, y * 16 + center);
         if (eu < 0 || (!eu && !inclusive(b, c)) || ev < 0 || (!ev && !inclusive(c, a)) ||
             ew < 0 || (!ew && !inclusive(a, b))) continue;
-        double u = eu / area, v = ev / area, w = ew / area;
+        double u = (double)eu / area, v = (double)ev / area, w = (double)ew / area;
         uint32_t color = 0;
         for (unsigned channel = 0; channel < 4; channel++) {
             unsigned shift = channel * 8;
-            double value = u * ((a->color >> shift) & 255) + v * ((b->color >> shift) & 255) + w * ((c->color >> shift) & 255);
-            color |= (unsigned)lrint(fmin(255, fmax(0, value))) << shift;
+            unsigned shade = (setup >> (shift == 24 ? 10 : 8)) & 3;
+            if (shade == 3) return fail(m, "reserved colour interpolation");
+            double value = shade == 1 ? ((provoking->color >> shift) & 255) :
+                u * ((a->color >> shift) & 255) + v * ((b->color >> shift) & 255) + w * ((c->color >> shift) & 255);
+            color |= (unsigned)nearest_even(fmin(255, fmax(0, value))) << shift;
         }
         if (texture) {
             unsigned fmt = R(m, m->r200 ? 0x2c04 : 0x1c58);
@@ -346,6 +397,8 @@ static int draw(struct r1d *m, unsigned ctl, unsigned fmt, unsigned tex, const u
         fourth.y = vertices[0].y + vertices[2].y - vertices[1].y;
         fourth.s = vertices[0].s + vertices[2].s - vertices[1].s;
         fourth.t = vertices[0].t + vertices[2].t - vertices[1].t;
+        fourth.rx = vertices[0].rx + vertices[2].rx - vertices[1].rx;
+        fourth.ry = vertices[0].ry + vertices[2].ry - vertices[1].ry;
         return triangle(m, &vertices[0], &vertices[1], &vertices[2], mem) || triangle(m, &vertices[0], &vertices[2], &fourth, mem) ? -1 : 0;
     }
     for (unsigned i = 2; i < n; i++) {

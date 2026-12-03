@@ -554,3 +554,65 @@ the complete r300_init rejects ATOM on RV380, so that group's fixtures
 use COMBIOS. Native nomination, source/target/nm, actual module/DDX/Mesa
 and retained-context display tests are in the continuation report. IGP
 stolen-memory admission and output-class/OEM evidence remain separate.
+
+
+## fx-radeonops: frozen display graph retirement (2026-12-03)
+
+Linux stable v6.1.100 pinned bytes and hashes remain unchanged. Listed
+`radeon_kms/patches/0005-suspended-display-pins.patch` adapts generated
+views of the complete `radeon_device.c`, `radeon_legacy_crtc.c` and
+`radeon_cursor.c`. Their suspend unpins, successful repins and final
+primary/cursor unpins call private platform ownership helpers in
+`radeon_kms/device.c`. Each CRTC and role records its exact suspended BO;
+final retirement consumes that record instead of another owner's pin on
+a cloned BO. Successful thaw clears only the corresponding record.
+
+The legacy primary pin call also reuses the CRTC's existing pin when
+force-mode recovery/EnterVT reprograms the same retained BO. Upstream
+`radeon_gpu_reset` calls `drm_helper_resume_force_mode` without the PM
+unpin; adding a fresh pin on that path left an extra pin after reset.
+The original reservation, address, modeset, DPMS and BO destruction paths
+still run. No BO pin-count guard, warning suppression, register recipe,
+new panic, or restart of a frozen device is introduced.
+
+The recipe now composes all listed patches for a unit in declaration
+order with fuzz=0, including both 0004 and 0005 on the legacy CRTC unit.
+The generated-view digest covers original bytes and every patch part.
+No extra C translation unit is included or linked; existing raw `nm`
+audits continue to cover the full layer/module/DDX composition.
+
+Host fixtures count pins independently of logs and test one-head R100,
+two-head shared-BO ownership, a foreign pin, primary/cursor suspend,
+repin/retirement and reservation refusal. Connected tests cover final
+frozen close/retry without thaw, reset/EnterVT pin balance, repeated
+reload and actual ATI/Mesa presentation. They are register-model evidence,
+not physical-output or whole-family admission.
+
+
+The same listed patch also binds `radeon_display.c:597-598`'s successful
+page-flip graph update to the ownership transfer helper. The new BO is
+already pinned by the original flip path; its queued old-BO unpin remains
+unchanged. A pin-identity fixture uses two real BOs and a foreign old-BO
+pin to verify that subsequent force-mode/freeze/retirement uses the new
+owner. This is ownership accounting, not complete page-flip/event evidence.
+The recipe composes this patch after existing modeset-error patch 0002.
+
+
+## fx-radeonops: PCIe GART map/pin retirement (2026-12-03)
+
+Listed `0006-gart-map-lifetime.patch` adapts the complete Linux 6.1.100
+`radeon_gart.c` compilation view. `radeon_gart_table_vram_pin` acquires
+its pin and kmap together; failed kmap releases the pin. Successful unpin
+clears gart.ptr only after reservation/unmap/unpin. Repeated PCIe GART
+disable/fini during frozen final teardown must therefore consume that
+map/pin ownership only once. The existing non-NULL gart.ptr records it;
+a failed reservation retains it for retry. The new guard checks that
+ownership, never bo->pin_count. The ASIC's original off-register writes,
+TTM release and every original page-table update remain intact.
+
+The full 52-board warning counter exposed 528 double-unpin warnings over
+33 PCIe-board lifecycles after the front correction; bounded text logging
+had hidden them. A host-only linker observer keeps actual WARN sites
+visible beyond that text budget. Frozen pin checks now include the PCIe
+page-table BO and mapping, and the complete matrix must add no WARNs.
+No pristine source byte, library copy, public ABI or support tier changes.

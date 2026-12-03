@@ -179,6 +179,59 @@ int ciuki_radeon_kms_gpu_reset(struct radeon_device *rdev)
     return radeon_gpu_reset(rdev);
 }
 
+/* Suspend retains the DRM graph but relinquishes its scanout/cursor pins.
+ * Native final retirement may follow without a thaw. These borrowed BOs
+ * identify each CRTC's released pin; a clone's other pin is independent. */
+static struct { struct radeon_bo *primary, *cursor, *scanout; } display_pins[RADEON_MAX_CRTCS];
+static struct radeon_bo **suspended_pin(struct drm_crtc *crtc, bool cursor)
+{
+    unsigned int id = (unsigned int)to_radeon_crtc(crtc)->crtc_id;
+    if (id >= RADEON_MAX_CRTCS) {
+        quarantine("invalid display pin owner");
+        return NULL;
+    }
+    return cursor ? &display_pins[id].cursor : &display_pins[id].primary;
+}
+int ciuki_radeon_kms_display_pin(struct drm_crtc *crtc, struct radeon_bo *bo, u64 max_offset, u64 *address)
+{
+    struct radeon_bo **released = suspended_pin(crtc, false);
+    if (!released) return -EINVAL;
+    unsigned int id = (unsigned int)to_radeon_crtc(crtc)->crtc_id;
+    /* Force-mode after reset/EnterVT reprograms the same retained graph.
+     * It must reuse this CRTC's existing pin, not acquire a second one. */
+    if (display_pins[id].scanout == bo) {
+        if (address) *address = radeon_bo_gpu_offset(bo);
+        return 0;
+    }
+    int r = radeon_bo_pin_restricted(bo, RADEON_GEM_DOMAIN_VRAM, max_offset, address);
+    if (!r) display_pins[id].scanout = bo;
+    return r;
+}
+void ciuki_radeon_kms_suspend_unpin(struct drm_crtc *crtc, struct radeon_bo *bo, bool cursor)
+{
+    struct radeon_bo **released = suspended_pin(crtc, cursor);
+    if (!released) return;
+    if (*released) { quarantine("display pin already suspended"); return; }
+    radeon_bo_unpin(bo);
+    *released = bo;
+    if (!cursor) display_pins[to_radeon_crtc(crtc)->crtc_id].scanout = NULL;
+}
+void ciuki_radeon_kms_display_unpin(struct drm_crtc *crtc, struct radeon_bo *bo, bool cursor)
+{
+    struct radeon_bo **released = suspended_pin(crtc, cursor);
+    if (!released) return;
+    if (*released == bo) *released = NULL; /* suspend already consumed this pin */
+    else radeon_bo_unpin(bo);
+    if (!cursor && display_pins[to_radeon_crtc(crtc)->crtc_id].scanout == bo)
+        display_pins[to_radeon_crtc(crtc)->crtc_id].scanout = NULL;
+}
+void ciuki_radeon_kms_display_repin(struct drm_crtc *crtc, struct radeon_bo *bo, bool cursor)
+{
+    struct radeon_bo **released = suspended_pin(crtc, cursor);
+    if (released && *released == bo) *released = NULL;
+    if (released && !cursor) display_pins[to_radeon_crtc(crtc)->crtc_id].scanout = bo;
+}
+
 /* ---- the driver record (copies of radeon_drv.c's, see header) ------------ */
 static void write_bios_scratch(void)
 {
@@ -198,6 +251,7 @@ static void ciuki_radeon_driver_unload_kms(struct drm_device *ddev)
     struct radeon_device *rdev = ddev->dev_private;
     if (!rdev) return;
     if (dev.params.kms_provider) radeon_modeset_fini(rdev);
+    memset(display_pins, 0, sizeof(display_pins));
     if (rdev->rmmio) {
         radeon_device_fini(rdev);
         if (rdev->agp) arch_phys_wc_del(rdev->agp->agp_mtrr);

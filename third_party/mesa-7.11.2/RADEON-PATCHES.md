@@ -187,3 +187,24 @@ vendored bytes and hashes remain unchanged. Raw ASIC-quirk vectors and
 connected ideal GL endpoint/mask checks are separate oracles; the latter
 must pass on R100 too. Primary evidence and the decision precede the change
 in `docs/design/mesa-drm-port.md`.
+
+
+## fx-radeonops: R100 GEM state-space accounting (2026-12-03)
+
+Listed `0006-r100-state-size.patch` adapts generated views of the complete
+Mesa 7.11.2 `radeon_state_init.c` and `radeon_swtcl.c`. The original context
+checker omits the four-word screen-scissor batch emitted after ctx_emit_cs's
+first batch. Count both batches while reserving exactly the first batch's
+size in that emitter. R100's pre_emit_state forces ZBS dirty on every
+EmitState; SW TCL flush and its VbufPrim each call EmitState. Run that same
+pre-emit hook before prediction and account for the repeated ZBS atom using
+its original check callback, in both reservation and prediction.
+
+This corrects the underestimation exposed by connected RV100 scissor/depth
+boundary draws. It retains the WARN_ONCE check, all original state/command
+emitters and the complete SW TCL path. It adds no arbitrary padding, feature
+fallback or duplicated implementation. The connected host gate prints the
+original output and fails any command-size-underprediction warning. The
+recipe selects each file's hunks from the multi-file patch with fuzz=0;
+pristine release bytes and hashes remain unchanged. Raw native and PE nm
+checks still cover the complete linked library, including included C units.

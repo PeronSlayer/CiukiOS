@@ -28,6 +28,8 @@
 #include <drm/drm_auth.h>
 #include <drm/drm_framebuffer.h>
 
+struct radeon_device *ciuki_radeon_kms_rdev(void);
+
 int rk_worker_frozen_master(int fd)
 {
     /* LeaveVT already dropped this primary's master. A repeated release
@@ -36,6 +38,114 @@ int rk_worker_frozen_master(int fd)
     if (radeon_kms_ddx_ioctl(fd, DRM_IOCTL_DROP_MASTER, NULL) != -EINVAL) return -2;
     return 0;
 }
+
+/* Independent ownership accounting: the chip's one or two actual CRTCs
+ * share one BO with primary/cursor pins and an unrelated owner's pin. The latter must never
+ * be consumed by retirement of an already suspended head or cursor. */
+static int display_pin_accounting(void *unused)
+{
+    (void)unused;
+    struct radeon_device *rdev = ciuki_radeon_kms_rdev();
+    struct drm_crtc *crtc[2], *c;
+    unsigned n = 0;
+    list_for_each_entry(c, &rdev->ddev->mode_config.crtc_list, head)
+        if (n < 2) crtc[n++] = c;
+    if (!n) return -EINVAL;
+    struct radeon_bo *bo = NULL;
+    int e = radeon_bo_create(rdev, PAGE_SIZE, PAGE_SIZE, false, RADEON_GEM_DOMAIN_VRAM, 0, NULL, NULL, &bo);
+    if (e) return e;
+    e = radeon_bo_reserve(bo, false);
+    if (e) { radeon_bo_unref(&bo); return e; }
+#define PIN_CHECK(condition) do { if (!(condition)) { e = __LINE__; goto out; } } while (0)
+    PIN_CHECK(!radeon_bo_pin(bo, RADEON_GEM_DOMAIN_VRAM, NULL)); /* unrelated */
+    for (unsigned i = 0; i < n; i++) {
+        PIN_CHECK(!ciuki_radeon_kms_display_pin(crtc[i], bo, 1 << 27, NULL));
+        PIN_CHECK(!ciuki_radeon_kms_display_pin(crtc[i], bo, 1 << 27, NULL)); /* force-mode */
+        PIN_CHECK(!radeon_bo_pin(bo, RADEON_GEM_DOMAIN_VRAM, NULL)); /* cursor */
+        PIN_CHECK(bo->tbo.pin_count == 3 + 2 * i);
+    }
+    for (unsigned i = 0; i < n; i++) {
+        ciuki_radeon_kms_suspend_unpin(crtc[i], bo, false);
+        ciuki_radeon_kms_suspend_unpin(crtc[i], bo, true);
+        PIN_CHECK(bo->tbo.pin_count == 1 + 2 * (n - i - 1));
+    }
+    /* A partial close consumes just head zero's primary. A refused BO
+     * reservation cannot advance a pin transition (no callback runs). */
+    ciuki_radeon_kms_display_unpin(crtc[0], bo, false);
+    PIN_CHECK(bo->tbo.pin_count == 1);
+    PIN_CHECK(ttm_bo_reserve(&bo->tbo, false, true, NULL) == -EBUSY);
+    /* Resume head zero's cursor and head one's primary, then retire them.
+     * Head one's cursor remains suspended throughout those operations. */
+    PIN_CHECK(!radeon_bo_pin(bo, RADEON_GEM_DOMAIN_VRAM, NULL));
+    ciuki_radeon_kms_display_repin(crtc[0], bo, true);
+    if (n == 2) {
+        PIN_CHECK(!ciuki_radeon_kms_display_pin(crtc[1], bo, 1 << 27, NULL));
+        ciuki_radeon_kms_display_repin(crtc[1], bo, false);
+    }
+    PIN_CHECK(bo->tbo.pin_count == n + 1);
+    ciuki_radeon_kms_display_unpin(crtc[0], bo, true);
+    if (n == 2) {
+        ciuki_radeon_kms_display_unpin(crtc[1], bo, false);
+        ciuki_radeon_kms_display_unpin(crtc[1], bo, true);
+    }
+    PIN_CHECK(bo->tbo.pin_count == 1);
+    /* Every role can be pinned/suspended/retired anew after the prior
+     * partial close; no stale suspended identity may survive a retry. */
+    for (unsigned i = 0; i < n; i++) for (unsigned cursor = 0; cursor < 2; cursor++) {
+        PIN_CHECK(!radeon_bo_pin(bo, RADEON_GEM_DOMAIN_VRAM, NULL));
+        ciuki_radeon_kms_suspend_unpin(crtc[i], bo, cursor);
+        ciuki_radeon_kms_display_unpin(crtc[i], bo, cursor);
+        PIN_CHECK(bo->tbo.pin_count == 1);
+    }
+    /* The upstream page-flip graph commit transfers ownership to a new
+     * already-pinned BO before deferred unpin of the old one. Force-mode
+     * must then reuse the new pin; the old object's unrelated pin stays. */
+    struct radeon_bo *next = NULL;
+    PIN_CHECK(!ciuki_radeon_kms_display_pin(crtc[0], bo, 1 << 27, NULL));
+    PIN_CHECK(!radeon_bo_create(rdev, PAGE_SIZE, PAGE_SIZE, false, RADEON_GEM_DOMAIN_VRAM, 0, NULL, NULL, &next));
+    PIN_CHECK(!radeon_bo_reserve(next, false));
+    PIN_CHECK(!radeon_bo_pin(next, RADEON_GEM_DOMAIN_VRAM, NULL));
+    ciuki_radeon_kms_display_repin(crtc[0], next, false);
+    radeon_bo_unpin(bo); /* upstream deferred release of old scanout */
+    PIN_CHECK(bo->tbo.pin_count == 1 && next->tbo.pin_count == 1);
+    PIN_CHECK(!ciuki_radeon_kms_display_pin(crtc[0], next, 1 << 27, NULL));
+    PIN_CHECK(next->tbo.pin_count == 1);
+    ciuki_radeon_kms_suspend_unpin(crtc[0], next, false);
+    ciuki_radeon_kms_display_unpin(crtc[0], next, false);
+    PIN_CHECK(!next->tbo.pin_count && bo->tbo.pin_count == 1);
+    radeon_bo_unreserve(next);
+    radeon_bo_unref(&next);
+    radeon_bo_unpin(bo); /* unrelated owner */
+    PIN_CHECK(!bo->tbo.pin_count);
+out:
+    radeon_bo_unreserve(bo);
+    radeon_bo_unref(&bo);
+#undef PIN_CHECK
+    return e;
+}
+int rk_display_pin_accounting(void) { return linuxdrm_call(display_pin_accounting, NULL); }
+/* Count real graph pins while frozen, independent of WARN logging. */
+static int frozen_pin_check(void *unused)
+{
+    (void)unused;
+    struct radeon_device *rdev = ciuki_radeon_kms_rdev();
+    struct drm_crtc *crtc;
+    if (!radeon_kms_frozen()) return -EINVAL;
+    if (rdev->gart.robj && (rdev->gart.robj->tbo.pin_count || rdev->gart.ptr)) return -EBUSY;
+    list_for_each_entry(crtc, &rdev->ddev->mode_config.crtc_list, head) {
+        struct radeon_crtc *rc = to_radeon_crtc(crtc);
+        if (crtc->primary->fb && gem_to_radeon_bo(crtc->primary->fb->obj[0])->tbo.pin_count) {
+            pr_err("frozen primary crtc %d pins %u\n", rc->crtc_id, gem_to_radeon_bo(crtc->primary->fb->obj[0])->tbo.pin_count);
+            return 100 + gem_to_radeon_bo(crtc->primary->fb->obj[0])->tbo.pin_count;
+        }
+        if (rc->cursor_bo && gem_to_radeon_bo(rc->cursor_bo)->tbo.pin_count) {
+            pr_err("frozen cursor crtc %d pins %u\n", rc->crtc_id, gem_to_radeon_bo(rc->cursor_bo)->tbo.pin_count);
+            return 200 + gem_to_radeon_bo(rc->cursor_bo)->tbo.pin_count;
+        }
+    }
+    return 0;
+}
+int rk_frozen_pin_check(void) { return linuxdrm_call(frozen_pin_check, NULL); }
 
 struct front_probe_fence { struct dma_fence base; spinlock_t lock; };
 int rk_front_mapping_query(const void *address, unsigned long long bytes,
@@ -274,7 +384,6 @@ int rk_ddx_transport(void)
 #undef DDX_CHECK
 }
 
-struct radeon_device *ciuki_radeon_kms_rdev(void);
 
 int rk_identify(unsigned int device, unsigned int *family, unsigned int *flags)
 {

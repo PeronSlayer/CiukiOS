@@ -143,6 +143,11 @@ int rk_classic_render_fragments(int fd, unsigned name, unsigned pitch, unsigned 
     GL(void, glDisable, (unsigned));
     GL(void, glDepthFunc, (unsigned));
     GL(void, glDepthMask, (unsigned char));
+    GL(void, glDepthRange, (double, double));
+    GL(void, glScissor, (int, int, int, int));
+    GL(void, glCullFace, (unsigned));
+    GL(void, glFrontFace, (unsigned));
+    GL(void, glShadeModel, (unsigned));
     GL(void, glClearStencil, (int));
     GL(void, glStencilFunc, (unsigned, int, unsigned));
     GL(void, glStencilOp, (unsigned, unsigned, unsigned));
@@ -219,7 +224,50 @@ int rk_classic_render_fragments(int fd, unsigned name, unsigned pitch, unsigned 
         }
         glDisable(0x0b90); glStencilMask(255);
     }
-    glDisable(0x0b71); glClear(0x4000); TRI(0, 0,0,1,1);
+    /* Quantization and state boundaries use a tiny GPU triangle and a
+     * one-pixel scissor. This bounds test cost independently of resolution;
+     * it does not switch the renderer or cap production features. */
+    glDisable(0x0b71); glClear(0x4000);
+    glEnable(0x0c11); glScissor((int)width/2, (int)height/2, 1, 1);
+    float dx = 4.0f / width, dy = 4.0f / height;
+#define SMALL(z,r,g,b,a) do { glColor4f(r,g,b,a); glBegin(4); \
+    glVertex3f(-dx,-dy,z); glVertex3f(dx,-dy,z); glVertex3f(0,dy,z); glEnd(); } while(0)
+    static const unsigned samples[] = {0,1,7,8,15,16,23,24,31,32,63,64,95,96,127,128,159,160,191,192,223,224,247,248,254,255};
+    for (unsigned i=0;i<sizeof(samples)/sizeof(samples[0]);i++) {
+        unsigned v=samples[i]; SMALL(0,v/255.0f,v/255.0f,v/255.0f,1);
+        if (color_bits==16) RGB((v>>3)*255/31,(v>>2)*255/63,(v>>3)*255/31);
+        else RGB(v,v,v);
+    }
+    unsigned char guard[4]={0};
+    glReadPixels((int)width/2+1,(int)height/2,1,1,0x1908,0x1401,guard);
+    REQUIRE(!guard[0] && !guard[1] && !guard[2] && !glGetError());
+    glEnable(0x0b71); glDepthFunc(0x207); glDepthMask(1);
+    static const float zsamples[]={-1,-.99999f,-.75f,-.5f,-.00001f,0,.00001f,.5f,.75f,.99999f,1};
+    for (unsigned range=0;range<3;range++) {
+        double near=range==1?.25:range==2?1:0, far=range==1?.75:range==2?0:1;
+        glDepthRange(near,far);
+        for (unsigned i=0;i<sizeof(zsamples)/sizeof(zsamples[0]);i++) {
+            float z=zsamples[i], got=0; glClear(0x4100); SMALL(z,1,0,0,1);
+            RGB(255,0,0);
+            glReadPixels((int)width/2,(int)height/2,1,1,0x1902,0x1406,&got);
+            double want=(near+far)/2+(far-near)*z/2;
+            double tolerance=.5/(depth_bits==16?65535.0:16777215.0)+0x1p-22;
+            if (!(got>=want-tolerance && got<=want+tolerance))
+                fprintf(stderr,"depth boundary range=%u z=%g got=%.9g want=%.9g\n",range,z,got,want);
+            REQUIRE(got>=want-tolerance && got<=want+tolerance && !glGetError());
+        }
+    }
+    glDepthRange(0,1); glDisable(0x0b71);
+    glEnable(0x0b44); glFrontFace(0x901); glCullFace(0x405);
+    SMALL(0,0,1,0,1); RGB(0,255,0);
+    glCullFace(0x404); SMALL(0,1,0,0,1); RGB(0,255,0);
+    glFrontFace(0x900); SMALL(0,0,0,1,1); RGB(0,0,255);
+    glDisable(0x0b44); glFrontFace(0x901); glShadeModel(0x1d00);
+    glBegin(4); glColor4f(1,0,0,1);glVertex3f(-dx,-dy,0);
+    glColor4f(0,1,0,1);glVertex3f(dx,-dy,0);glColor4f(0,0,1,1);glVertex3f(0,dy,0);glEnd(); RGB(0,0,255);
+    glShadeModel(0x1d01); glDisable(0x0c11);
+#undef SMALL
+    glClear(0x4000); TRI(0, 0,0,1,1);
     glEnable(0x0be2); glBlendFunc(0x302, 0x303); TRI(0, 1,0,0,.5f);
     /* RGB565 truncates to 5 bits; original spantmp2.h reads floor(n*255/31). */
     if (color_bits == 16) RGB(131,0,123); else RGB(128,0,127);
@@ -233,7 +281,7 @@ int rk_classic_render_fragments(int fd, unsigned name, unsigned pitch, unsigned 
     REQUIRE(cm_make_current(NULL)); cm_destroy(c);
     REQUIRE(b.cs && b.presents == 1 && !b.fallback && b.maps == b.unmaps);
     REQUIRE(!pthread_mutex_destroy(&b.lock)); REQUIRE(!dlclose(module));
-    printf("classic fragments: %04x RGB%u Z%u all 24 depth compares, no-write depth, %salpha and blend via real GEM/CS/DDX PASS\n",
+    printf("classic fragments: %04x RGB%u Z%u all 24 depth compares, no-write depth, %s26 colour boundaries, 33 depth/range samples, scissor/cull/flat shading, alpha and blend via real GEM/CS/DDX PASS\n",
            chipset, color_bits, depth_bits, depth_bits == 24 ? "24 stencil compares/48 masked S8 endpoint ops, " : "");
     return 0;
 #undef RGB

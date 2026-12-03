@@ -1,0 +1,92 @@
+--- a/drivers/gpu/drm/radeon/radeon_device.c
++++ b/drivers/gpu/drm/radeon/radeon_device.c
+@@ -1578,7 +1578,7 @@
+ 			struct radeon_bo *robj = gem_to_radeon_bo(radeon_crtc->cursor_bo);
+ 			r = radeon_bo_reserve(robj, false);
+ 			if (r == 0) {
+-				radeon_bo_unpin(robj);
++				ciuki_radeon_kms_suspend_unpin(crtc, robj, true);
+ 				radeon_bo_unreserve(robj);
+ 			}
+ 		}
+@@ -1591,7 +1591,7 @@
+ 		if (!radeon_fbdev_robj_is_fb(rdev, robj)) {
+ 			r = radeon_bo_reserve(robj, false);
+ 			if (r == 0) {
+-				radeon_bo_unpin(robj);
++				ciuki_radeon_kms_suspend_unpin(crtc, robj, false);
+ 				radeon_bo_unreserve(robj);
+ 			}
+ 		}
+@@ -1709,6 +1709,8 @@
+ 							     &radeon_crtc->cursor_addr);
+ 				if (r != 0)
+ 					DRM_ERROR("Failed to pin cursor BO (%d)\n", r);
++				else
++					ciuki_radeon_kms_display_repin(crtc, robj, true);
+ 				radeon_bo_unreserve(robj);
+ 			}
+ 		}
+--- a/drivers/gpu/drm/radeon/radeon_legacy_crtc.c
++++ b/drivers/gpu/drm/radeon/radeon_legacy_crtc.c
+@@ -429,7 +429,7 @@
+ 	if (unlikely(r != 0))
+ 		return r;
+ 	/* Only 27 bit offset for legacy CRTC */
+-	r = radeon_bo_pin_restricted(rbo, RADEON_GEM_DOMAIN_VRAM, 1 << 27,
++	r = ciuki_radeon_kms_display_pin(crtc, rbo, 1 << 27,
+ 				     &base);
+ 	if (unlikely(r != 0)) {
+ 		radeon_bo_unreserve(rbo);
+@@ -454,7 +454,7 @@
+ 			osize = radeon_bo_size(old_rbo);
+ 			nsize = radeon_bo_size(rbo);
+ 			if (nsize <= osize && !radeon_bo_reserve(old_rbo, false)) {
+-				radeon_bo_unpin(old_rbo);
++				ciuki_radeon_kms_display_unpin(crtc, old_rbo, false);
+ 				radeon_bo_unreserve(old_rbo);
+ 				fb = NULL;
+ 				goto retry;
+@@ -561,9 +561,11 @@
+ 		r = radeon_bo_reserve(rbo, false);
+ 		if (unlikely(r != 0))
+ 			return r;
+-		radeon_bo_unpin(rbo);
++		ciuki_radeon_kms_display_unpin(crtc, rbo, false);
+ 		radeon_bo_unreserve(rbo);
+ 	}
++
++	ciuki_radeon_kms_display_repin(crtc, gem_to_radeon_bo(target_fb->obj[0]), false);
+ 
+ 	/* Bytes per pixel may have changed */
+ 	radeon_bandwidth_update(rdev);
+@@ -1098,7 +1100,7 @@
+ 		if (unlikely(r))
+ 			DRM_ERROR("failed to reserve rbo before unpin\n");
+ 		else {
+-			radeon_bo_unpin(rbo);
++			ciuki_radeon_kms_display_unpin(crtc, rbo, false);
+ 			radeon_bo_unreserve(rbo);
+ 		}
+ 	}
+--- a/drivers/gpu/drm/radeon/radeon_cursor.c
++++ b/drivers/gpu/drm/radeon/radeon_cursor.c
+@@ -351,7 +351,7 @@
+ 		struct radeon_bo *robj = gem_to_radeon_bo(radeon_crtc->cursor_bo);
+ 		ret = radeon_bo_reserve(robj, false);
+ 		if (likely(ret == 0)) {
+-			radeon_bo_unpin(robj);
++			ciuki_radeon_kms_display_unpin(crtc, robj, true);
+ 			radeon_bo_unreserve(robj);
+ 		}
+ 		drm_gem_object_put(radeon_crtc->cursor_bo);
+--- a/drivers/gpu/drm/radeon/radeon_display.c
++++ b/drivers/gpu/drm/radeon/radeon_display.c
+@@ -596,6 +596,7 @@
+ 
+ 	/* update crtc fb */
+ 	crtc->primary->fb = fb;
++	ciuki_radeon_kms_display_repin(crtc, new_rbo, false);
+ 
+ 	spin_unlock_irqrestore(&crtc->dev->event_lock, flags);
+ 

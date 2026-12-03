@@ -47,7 +47,7 @@ static void fragments(struct r1d *m, int r200)
     static const unsigned accepts[][3] = {{0,0,0},{1,0,0},{1,1,0},{0,1,0},
                                           {0,1,1},{0,0,1},{1,0,1},{1,1,1}};
     for (unsigned zcpp = 2; zcpp <= 4; zcpp += 2) {
-        unsigned pitch = 128, offset = r200 ? (unsigned)r1d_surface_offset(zcpp, pitch, 0, 1, 1, 1, 1) : pitch + zcpp;
+        unsigned pitch = 256, offset = (unsigned)r1d_surface_offset(zcpp, pitch, 0, 1, r200, 1, 1);
         unsigned old = zcpp == 2 ? 0x8000 : 0x5a800000;
         for (unsigned function = 0; function < 8; function++) for (unsigned relation = 0; relation < 3; relation++) {
             configure(m, r200); memset(depthbuffer, 0xcd, sizeof(depthbuffer));
@@ -82,10 +82,10 @@ static void fragments(struct r1d *m, int r200)
        for (unsigned op = 0; op < 8; op++) for (unsigned branch = 0; branch < 3; branch++) {
         configure(m, r200); memset(depthbuffer, 0, sizeof(depthbuffer));
         r1d_broken_stencil(m, broken);
-        unsigned offset = (unsigned)r1d_surface_offset(4, 128, 0, 1, r200, 1, 1);
+        unsigned offset = (unsigned)r1d_surface_offset(4, 256, 0, 1, r200, 1, 1);
         unsigned old = zero ? 0x00800000 : 0xff800000; memcpy((unsigned char *)depthbuffer + offset, &old, 4);
         r1d_write(m, 0x1c3c, (6 << 10) | 0x180);
-        r1d_write(m, 0x1c24, 0x300000); r1d_write(m, 0x1c28, 32);
+        r1d_write(m, 0x1c24, 0x300000); r1d_write(m, 0x1c28, 64);
         r1d_write(m, 0x1d7c, 0x0fff003c); /* partial write mask, full compare mask */
         r1d_write(m, 0x1c2c, 2 | ((branch == 1 ? 0u : 7u) << 4) |
             ((branch == 0 ? 0u : 7u) << 12) | (op << (branch == 0 ? 16 : branch == 1 ? 24 : 20)));
@@ -146,7 +146,80 @@ static void configure(struct r1d *m, int r200)
     r1d_reset(m, r200); memset(framebuffer, 0x7a, sizeof(framebuffer));
     r1d_write(m, 0x1c3c, 6 << 10); r1d_write(m, 0x1c40, 0x100000);
     r1d_write(m, 0x1c48, 8); r1d_write(m, 0x1c44, 0x00070007);
-    r1d_write(m, 0x1d84, 0xffffffff); r1d_write(m, 0x1c4c, 0x8000021e);
+    r1d_write(m, 0x1d84, 0xffffffff); r1d_write(m, 0x1c4c, 0x48000a1e);
+}
+static uint32_t float_bits(float x) { uint32_t bits; memcpy(&bits, &x, 4); return bits; }
+static void raster_precision(struct r1d *m, int r200)
+{
+    const struct r3d_mem mem = {NULL, gpu};
+    /* Raw vertices straddle the eighth-pixel truncation boundary. Literal
+     * row masks are hand derived from pixel centers and the open diagonal,
+     * independent of the model's edge or coordinate conversion routines. */
+    static const unsigned masks[][8] = {
+        {0x7f,0x3f,0x1f,0x0f,0x07,0x03,0x01,0},
+        {0,0x7e,0x3e,0x1e,0x0e,0x06,0x02,0}
+    };
+    for (unsigned side = 0; side < 2; side++) for (unsigned reverse = 0; reverse < 2; reverse++) {
+        configure(m, r200);
+        float origin = side ? .6875f : .5625f;
+        uint32_t p[] = {8, 0x00030034,
+            float_bits(origin),float_bits(origin),0xffabcdef,
+            float_bits(origin+7),float_bits(origin),0xffabcdef,
+            float_bits(origin),float_bits(origin+7),0xffabcdef};
+        if (reverse) for (unsigned k = 0; k < 3; k++) { uint32_t t=p[5+k]; p[5+k]=p[8+k]; p[8+k]=t; }
+        if (r200) { r1d_write(m,0x2088,1u<<11); assert(!r1d_packet(m,0x35,p+1,10,&mem)); }
+        else assert(!r1d_packet(m,0x29,p,11,&mem));
+        for (unsigned y=0;y<8;y++) for (unsigned x=0;x<8;x++)
+            assert(framebuffer[y*8+x] == ((masks[side][y] & (1u<<x)) ? 0xffabcdef : 0x7a7a7a7a));
+        assert(r1d_states(m) & R1D_RASTER);
+    }
+    /* Every named setup precision and rounding selector, exactly halfway
+     * between two representable X values. Independently known parity at
+     * x=1.5 determines whether the left-edge pixel is included. */
+    for (unsigned precision=0;precision<4;precision++) for(unsigned rounding=0;rounding<4;rounding++) {
+        configure(m,r200);
+        r1d_write(m,0x1c4c,0x08000a1e|(precision<<30)|(rounding<<28));
+        float x=1.5f+(float)(1u<<precision)/32;
+        uint32_t p[]={8,0x00030034,float_bits(x),0,0xff123456,0x40e00000,0,0xff123456,
+                      float_bits(x),0x40e00000,0xff123456};
+        if(r200){r1d_write(m,0x2088,1u<<11);assert(!r1d_packet(m,0x35,p+1,10,&mem));}
+        else assert(!r1d_packet(m,0x29,p,11,&mem));
+        int included=rounding==0 || (rounding==2 && precision!=3) || (rounding==3 && precision==3);
+        assert(framebuffer[9]==(included?0xff123456:0x7a7a7a7a));
+    }
+    /* Culling, flat last-vertex colour and inclusive scissor endpoints.
+     * Reverse winding must choose the opposite cull result. */
+    for (unsigned reverse=0;reverse<2;reverse++) for (unsigned face=0;face<2;face++) {
+        configure(m,r200);
+        unsigned setup=0x480005de; /* no cull, flat RGB/alpha, last vertex */
+        setup &= ~(3u << (face ? 3 : 1));
+        r1d_write(m,0x1c4c,setup);
+        uint32_t p[]={8,0x00030034,0,0,0xffff0000,0x41000000,0,0xff00ff00,0,0x41000000,0xff0000ff};
+        if(reverse) for(unsigned k=0;k<3;k++){uint32_t t=p[5+k];p[5+k]=p[8+k];p[8+k]=t;}
+        if(r200){r1d_write(m,0x2088,1u<<11);assert(!r1d_packet(m,0x35,p+1,10,&mem));}
+        else assert(!r1d_packet(m,0x29,p,11,&mem));
+        assert(framebuffer[9] == (reverse!=face ? 0x7a7a7a7a : reverse ? 0xff00ff00 : 0xff0000ff));
+    }
+    configure(m,r200);
+    r1d_write(m,r200?0x1c50:0x1c38,2);
+    r1d_write(m,0x26c0,0x00020002);r1d_write(m,0x1c44,0x00040004);
+    solid(m,r200,0xff112233,0);
+    for(unsigned y=0;y<8;y++)for(unsigned x=0;x<8;x++)
+        assert(framebuffer[y*8+x] == (x>=2 && y>=2 && x<=4 && y<=4 && x+y<7 ? 0xff112233:0x7a7a7a7a));
+    assert(r1d_states(m)&R1D_SCISSOR);
+    /* Exact tie and its adjacent binary32 values around half depth. The
+     * stored low integer, not a normalized float tolerance, is the oracle. */
+    static const uint32_t z[]={0x3effffff,0x3f000000,0x3f000001};
+    static const unsigned values[][3]={{32767,32768,32768},{8388607,8388608,8388608}};
+    for(unsigned zcpp=2;zcpp<=4;zcpp+=2)for(unsigned i=0;i<3;i++){
+        configure(m,r200);memset(depthbuffer,0,sizeof(depthbuffer));
+        r1d_write(m,0x1c3c,(6<<10)|0x100);r1d_write(m,0x1c24,0x300000);r1d_write(m,0x1c28,256/zcpp);
+        r1d_write(m,0x1c2c,(zcpp==2?0:2)|(7<<4)|(1u<<30));
+        solid(m,r200,0xffabcdef,z[i]);
+        unsigned at=(unsigned)r1d_surface_offset(zcpp,256,0,1,r200,1,1),got=0;
+        memcpy(&got,(unsigned char*)depthbuffer+at,zcpp);
+        assert(got==values[zcpp==4][i]);
+    }
 }
 static void surface_addresses(void)
 {
@@ -234,6 +307,7 @@ int main(void)
     const struct r3d_mem mem = {NULL, gpu};
     for (int r200 = 0; r200 < 2; r200++) {
         fragments(m, r200);
+        raster_precision(m, r200);
         configure(m, r200);
         uint32_t p[] = {8, 0x00030034,
             0, 0, 0xffff0000, 0x41000000, 0, 0xff00ff00, 0, 0x41000000, 0xff0000ff};
@@ -256,7 +330,7 @@ int main(void)
         if (!r200) {
             configure(m, 0); p[1] &= ~0x40u;
             p[2] = p[3] = p[6] = p[8] = 0xbf800000; p[5] = p[9] = 0x3f800000;
-            r1d_write(m, 0x1c4c, 0x8100021e);
+            r1d_write(m, 0x1c4c, 0x49000a1e);
             r1d_write(m, 0x1d98, 0x40800000); r1d_write(m, 0x1d9c, 0x40800000);
             r1d_write(m, 0x1da0, 0x40800000); r1d_write(m, 0x1da4, 0x40800000);
             assert(!r1d_packet(m, 0x29, p, 11, &mem) && framebuffer[1 * 8 + 1] == 0xff9f3030);
@@ -311,10 +385,15 @@ int main(void)
         assert(r1d_packet(m, 0x99, p, 1, &mem) < 0);
         r1d_stats(m, &pixels, &errors); assert(errors == 1);
         configure(m, r200);
+        r1d_write(m, 0x1c48, 0);
+        uint32_t bad_pitch[] = {8, 0x00030034, 0,0,0xffffffff,0x41000000,0,0xffffffff,0,0x41000000,0xffffffff};
+        if (r200) { r1d_write(m,0x2088,1u<<11); assert(r1d_packet(m,0x35,bad_pitch+1,10,&mem)<0); }
+        else assert(r1d_packet(m,0x29,bad_pitch,11,&mem)<0);
+        configure(m,r200);
         uint32_t short_array = 2;
         assert(r1d_packet(m, 0x2f, &short_array, 1, &mem) < 0);
     }
     r1d_destroy(m);
-    puts("classic model: RGB565/1555/4444/8888, Z16/Z24 compare/write mask, S8 fail/zfail/zpass ops, alpha compare, blend/logic masks; raw tiling, texture, shared edges and bad packets PASS");
+    puts("classic model: RGB565/1555/4444/8888, Z16/Z24 compare/write mask, S8 fail/zfail/zpass ops, alpha compare, blend/logic masks; fixed-grid coverage/rounding, cull/flat/scissor and exact depth ties; raw tiling, texture, shared edges and bad packets PASS");
     return 0;
 }

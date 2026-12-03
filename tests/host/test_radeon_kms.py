@@ -26,6 +26,7 @@
 5. The R300 3D engine model alone (tests/host/radeon_kms_r300_model_test.c):
    the three recorded r300 streams relocated as r300_cs_parse does and
    rendered, pixels checked against the GL scenes and the decoded clear.
+--model-only runs only the independent R300/classic CP packet/raster fixtures.
 --ubsan selects the UBSan-only tier; --compile-only stops after step 2;
 --skip-h1 runs every tier except the i386 host adapter (step 3).
 --host-compile-only compiles and links that adapter without executing it.
@@ -687,7 +688,7 @@ def host_tier(common=None):
     exports = ["-Wl,--no-export-dynamic"] if "-m32" in common else []
     run(["clang", *link_flags(common), "-Wno-incompatible-library-redeclaration", "-fno-builtin", test, model, classic_model, stubs,
          *objects, *backend_objects, *lobjs, gallium_bridge, "-Wl,--gc-sections", *exports, "-lm", "-ldl", "-pthread",
-         "-o", binary])
+         "-Wl,--wrap=ldrm_warn", "-o", binary])
     if "--host-compile-only" in sys.argv:
         print("Radeon i386 host adapter: compile/link and raw nm audits PASS; execution omitted", flush=True)
         return
@@ -715,7 +716,12 @@ def host_tier(common=None):
         suppression = hdir / "gallium-r300-lsan.supp"
         suppression.write_text("leak:r300_plug_in_stencil_ref_fallback\n")
         runtime_env["LSAN_OPTIONS"] = "suppressions=" + str(suppression) + ":print_suppressions=1"
-    run([binary, *[a for a in sys.argv[1:] if a.startswith("-t")]], cwd=ROOT, env=runtime_env)
+    execution = subprocess.run([str(binary), *[a for a in sys.argv[1:] if a.startswith("-t")]], cwd=ROOT,
+                               env=runtime_env, capture_output=True, text=True)
+    print(execution.stdout, end="", flush=True)
+    sys.stderr.write(execution.stderr)
+    execution.check_returncode()
+    assert "commands larger than predicted size" not in execution.stderr, "Mesa command-space prediction underflow"
     bits = "LP64 Gallium/DDX" if connected else "-m32"
     print(f"host tier ({bits}, {san}): layer {len(lobjs)} + radeon {len(objects)} objects, {len(traps)} symbols bound "
           f"to the two traps PASS", flush=True)
@@ -765,6 +771,11 @@ def display3d_tier():
          ROOT / "sdk/sysroot-overlay/include", ROOT / "tests/host/radeon_kms_display3d_test.c", "-o", binary])
     run([binary], cwd=ROOT, env=ENV)
 
+
+if "--model-only" in sys.argv:
+    model_tier()
+    print("test_radeon_kms: independent CP/raster models PASS")
+    sys.exit(0)
 
 pins()
 r4xx_ids()

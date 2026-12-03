@@ -172,8 +172,11 @@ def trap_symbols(undefined, shared=()):
 PATCHES = {"0001-userptr-pin-error.patch": ("radeon_ttm.c",),
            "0002-modeset-errors.patch": ("radeon_display.c",),
            "0003-coherent-encoder-kind.patch": ("atombios_encoders.c", "radeon_connectors.c"),
-           "0004-pll-update-deadline.patch": ("radeon_legacy_crtc.c",)}
-PATCHED_UNITS = {unit: name for name, units in PATCHES.items() for unit in units}
+           "0004-pll-update-deadline.patch": ("radeon_legacy_crtc.c",),
+           "0005-suspended-display-pins.patch": ("radeon_device.c", "radeon_legacy_crtc.c", "radeon_cursor.c", "radeon_display.c"),
+           "0006-gart-map-lifetime.patch": ("radeon_gart.c",)}
+PATCHED_UNITS = {unit: tuple(name for name, units in PATCHES.items() if unit in units)
+                 for units in PATCHES.values() for unit in units}
 
 
 def patch_part(patch_text, rel):
@@ -189,18 +192,19 @@ def patched(source):
     """Listed source patches; pinned source bytes stay intact."""
     import hashlib
     import shutil
-    patch = HERE / "patches" / PATCHED_UNITS[Path(source).name]
+    patches = [HERE / "patches" / name for name in PATCHED_UNITS[Path(source).name]]
     rel = Path(source).relative_to(LINUX)
     base = ROOT / "build/external/linux-radeon-6.1.100-ciuki"
     dest = base / rel
-    part = patch_part(patch.read_text(), rel.as_posix())
-    digest = hashlib.sha256(Path(source).read_bytes() + part.encode()).hexdigest()
+    parts = [patch_part(patch.read_text(), rel.as_posix()) for patch in patches]
+    digest = hashlib.sha256(Path(source).read_bytes() + "".join(parts).encode()).hexdigest()
     stamp = dest.with_suffix('.stamp')
     if not dest.exists() or not stamp.exists() or stamp.read_text() != digest:
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, dest)
-        subprocess.run(["patch", "--batch", "--fuzz=0", "-p1"], input=part.encode(),
-                       cwd=base, check=True, capture_output=True)
+        for part in parts:
+            subprocess.run(["patch", "--batch", "--fuzz=0", "-p1"], input=part.encode(),
+                           cwd=base, check=True, capture_output=True)
         stamp.write_text(digest)
     return dest
 

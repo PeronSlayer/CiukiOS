@@ -822,3 +822,17 @@ No public SDK/kernel ABI or ATI source byte changes. The connected model
 remains limited in raster state/precision and the whole-family/output
 admission rows remain open. Source records, exact host commands and lead
 reruns are in `mesa-drm-port.md` and the continuation report.
+
+
+### fx-radeonops continuation: frozen graph and raster boundary checks
+
+The native Linux provider now tracks each CRTC's retained primary pin and
+its suspended primary/cursor releases. Frozen CloseScreen retirement and
+retry consume the recorded release without thawing the chip; force-mode
+recovery/EnterVT reuse that CRTC's existing pin. The complete Linux source
+views, listed patch and independent lifetime checks are recorded in
+`f7-family-radeon-r300.md` and the Linux PATCHES/UPSTREAM ledger. Connected
+classic fixtures also cover numeric raster/depth boundaries, scissor,
+culling and flat shading through the original Mesa and ATI paths, as
+specified in `mesa-drm-port.md`. Full precision and the later admission
+rows remain open; this continuation raises no hardware-support tier.

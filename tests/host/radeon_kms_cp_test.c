@@ -924,6 +924,19 @@ static unsigned long p_from_user(void *ctx, void *to, unsigned long long from, u
 static unsigned long p_to_user(void *ctx, unsigned long long to, const void *from, unsigned long n)
 { (void)ctx; if (!n) return 0; if (!to) return n; memcpy((void *)(uintptr_t)to, from, n); return 0; }
 static bool verbose, classic_only;
+void rk_warn_observe(const char *file, int line, const char *what);
+void rk_warn_observe(const char *file, int line, const char *what)
+{
+    fprintf(stderr, "[linux-host] WARN device=%04x %s:%d %s\n", *(unsigned short *)(m.config+2), file, line, what);
+}
+int __real_ldrm_warn(const char *, int, const char *);
+void rk_warn_observe(const char *, int, const char *);
+int __wrap_ldrm_warn(const char *file, int line, const char *what)
+{
+    rk_warn_observe(file, line, what);
+    return __real_ldrm_warn(file, line, what);
+}
+
 static void p_log(void *ctx, const char *line)
 {
     (void)ctx;
@@ -4722,6 +4735,12 @@ static void test_provider_owner(void)
         if (e) fprintf(stderr, "provider %04x: load %d reason=%s\n", board->device, e, radeon_kms_provider_reason());
         CHECK(!e && radeon_kms_provider_state() == RADEON_KMS_PROVIDER_LOADED);
         if (e) continue;
+        struct linuxdrm_stats display_stats;
+        linuxdrm_get_stats(radeon_kms_layer_device(), &display_stats);
+        const unsigned warnings_before = display_stats.warns;
+        int accounting = rk_display_pin_accounting();
+        if (accounting) fprintf(stderr, "pin accounting failed at harness line %d\n", accounting);
+        CHECK(!accounting);
         struct radeon_kms_status st;
         radeon_kms_status(&st);
         CHECK(st.loaded && st.accel_working && st.heap_first == 0 && st.heap_end == VRAM_BYTES);
@@ -4758,6 +4777,8 @@ static void test_provider_owner(void)
         if (worker) fprintf(stderr, "provider %04x: worker failed at fixture line %d\n", board->device, worker);
         CHECK(!worker && radeon_kms_provider_state() == RADEON_KMS_PROVIDER_IDLE);
         CHECK(m.reg[CONFIG_MEMSIZE / 4] == VRAM_BYTES);
+        linuxdrm_get_stats(NULL, &display_stats);
+        CHECK(display_stats.warns == warnings_before);
         CHECK(scratch_back() && !(m.config[4] & 4) && !pvh.quarantines && !m.faults);
         for (unsigned j = 0; j < 64; j++) CHECK(!pvh.live[j].at);
     }

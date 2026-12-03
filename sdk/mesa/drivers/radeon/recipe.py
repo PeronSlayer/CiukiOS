@@ -17,7 +17,9 @@ PATCHES = {'radeon_common_context.c': '0001-dri2-no-sarea.patch',
            'radeon_fbo.c': '0002-single-buffer-resize.patch',
            'radeon_common.c': '0003-no-depth-renderbuffer.patch',
            'radeon_span.c': '0004-16bit-span-address.patch',
-           'radeon_state.c': '0005-r100-stencil-fallback.patch'}
+           'radeon_state.c': '0005-r100-stencil-fallback.patch',
+           'radeon_state_init.c': '0006-r100-state-size.patch',
+           'radeon_swtcl.c': '0006-r100-state-size.patch'}
 
 
 def patched(root, source):
@@ -29,8 +31,13 @@ def patched(root, source):
     stamp = out.with_suffix('.stamp')
     if not out.is_file() or not stamp.is_file() or stamp.read_text() != key:
         out.parent.mkdir(parents=True, exist_ok=True)
-        subprocess.run(['patch', '--batch', '--fuzz=0', '--no-backup-if-mismatch', '-o', str(out),
-                        str(source), str(patch)], check=True, stdout=subprocess.DEVNULL)
+        text = patch.read_text()
+        lines = text.splitlines(keepends=True)
+        start = next(i for i, line in enumerate(lines)
+                     if line.startswith('--- a/') and line.rstrip().split('/')[-1] == source.name)
+        end = next((i for i in range(start + 2, len(lines)) if lines[i].startswith('--- a/')), len(lines))
+        subprocess.run(['patch', '--batch', '--fuzz=0', '--no-backup-if-mismatch', '-o', str(out), str(source)],
+                       input=''.join(lines[start:end]), text=True, check=True, stdout=subprocess.DEVNULL)
         stamp.write_text(key)
     return out
 

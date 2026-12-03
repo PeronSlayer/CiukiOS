@@ -76,6 +76,14 @@ unsigned rk_ddx_model_3d_pixels(void);
 unsigned rk_ddx_model_3d_errors(void);
 unsigned rk_ddx_model_classic_states(void);
 int rk_worker_frozen_master(int fd);
+int rk_frozen_pin_check(void);
+static int frozen_pins(void)
+{
+    int e = rk_frozen_pin_check();
+    if (e) fprintf(stderr, "frozen display pin check: %d\n", e);
+    return e;
+}
+int rk_front_probe(unsigned framebuffer, int operation);
 unsigned rk_scanout_width(void);   /* c23 (radeon_kms_cp_test.c) */
 void rk_ddc_monitor(int wide);     /* c25 (radeon_kms_cp_test.c): the four-width monitor */
 int rkb_provider_attach(unsigned generation, unsigned width, unsigned height, unsigned bpp, unsigned device);
@@ -516,6 +524,7 @@ static int handover_ok(struct radeon_kms_worker *w, const struct fb_device *fw, 
     int e = s->handover(s->ctx, fw, &owed);
     if (e) fprintf(stderr, "worker (%04x): handover %d reason=%s\n", wdevice, e, w->reason);
     WCHECK(!e && !owed);
+    WCHECK(rk_front_probe(w->front.bo.framebuffer, 0) == 2); /* CRTC + native front */
     return 0;
 }
 /* c22: the hand-back keeps the module (frozen), the server (off its VT)
@@ -529,6 +538,7 @@ static int handback_kept(struct radeon_kms_worker *w, const struct fb_device *fw
     int e = s->handback(s->ctx);
     if (e) fprintf(stderr, "worker (%04x): handback %d reason=%s\n", wdevice, e, w->reason);
     WCHECK(!e && w->stage == RADEON_KMS_WORKER_QUIESCED && w->frozen && f.quiesced && !f.published);
+    WCHECK(!frozen_pins());
     WCHECK(f.quiesces == quiesces0 + 1 && w->server == server && xddx_state(server) == XDDX_AWAY);
     WCHECK(radeon_kms_provider_state() == RADEON_KMS_PROVIDER_FROZEN && !radeon_kms_front_live() &&
            !radeon_kms_provider_maps());
@@ -564,8 +574,10 @@ static int classic_between(void *opaque)
     WCHECK(shows(c->scanout, c->scanout_ctx, 320, 240, c->phase ? 0x000000ffu : 0x00ff0000u) &&
            shows(c->scanout, c->scanout_ctx, 10, 10, c->phase ? 0x0000ff00u : 0x000000ffu));
     if (c->phase++ == 0) {
+        WCHECK(rk_front_probe(w->front.bo.framebuffer, 0) == 2);
         rk_worker_gpu_hang();
         WCHECK(!f.ops->fill_rect(f.ops->ctx, &box, 0x00bada55u));
+        WCHECK(rk_front_probe(w->front.bo.framebuffer, 0) == 2);
         WCHECK(rk_worker_gpu_resets() == resets + 1 && w->server == server && w->epoch == epoch &&
                w->publication == publication && f.takes == takes && f.restores == restores &&
                w->handbacks == handbacks && !memcmp(&w->frame, &frame, sizeof(frame)));
@@ -612,7 +624,7 @@ static int cycle(struct radeon_kms_worker *w, const struct fb_device *fw, rk_wor
     WCHECK(!e && w->stage == RADEON_KMS_WORKER_QUIESCED && f.quiesced && !f.published);
     /* c22: the module and the server kept; the release (a present lease's
      * transaction) then drops them before the restore: the c19 end state. */
-    WCHECK(w->frozen && w->server && w->provider.away);
+    WCHECK(w->frozen && w->server && w->provider.away && !frozen_pins());
     WCHECK(!rk_worker_frozen_master(w->front.fd));
     WCHECK(s->release(s->ctx) == 0 && !w->frozen && !w->server && w->stage == RADEON_KMS_WORKER_QUIESCED);
     struct rkb_provider_stats ps;
@@ -755,7 +767,7 @@ int rk_ddx_activation_worker(unsigned device, const struct radeon_kms_provider_h
         if (c) return c;
         WCHECK(w.server == server && w.epoch == epoch && w.resumes == resumes + 1 && !w.restarts);
         const struct display_kms_provider *s = f.registered;
-        WCHECK(!change_begin() && !s->handback(&w) && !s->release(&w) && !s->restore(&w, &fw));
+        WCHECK(!change_begin() && !s->handback(&w) && !frozen_pins() && !s->release(&w) && !s->restore(&w, &fw));
         if (rk_classic_render_fragments && getenv("CIUKI_RADEON_CLASSIC_DDX_MODULE")) {
             struct fb_device rgb565 = fw;
             rgb565.bpp = 16; rgb565.pitch = 640 * 2; rgb565.size = rgb565.pitch * rgb565.height;
@@ -784,9 +796,24 @@ int rk_ddx_activation_worker(unsigned device, const struct radeon_kms_provider_h
             const unsigned states = R1D_RGB565 | R1D_Z16 | R1D_Z24 | R1D_ALPHA | R1D_BLEND | R1D_STENCIL;
             WCHECK((rk_ddx_model_classic_states() & states) == states);
             WCHECK(!drmClose(fd)); rkb_unreserve();
-            WCHECK(!change_begin() && !s->handback(&w) && !s->release(&w) && !s->restore(&w, &rgb565));
+            WCHECK(!change_begin() && !s->handback(&w) && !frozen_pins() && !s->release(&w) && !s->restore(&w, &rgb565));
             printf("worker %04x: RGB565 GEM/CS colour + Z16/Z24 tests and actual ATI PRESENT scanout PASS\n", device);
         }
+        /* Retire a frozen graph in stages. A refused server close and then
+         * a refused module unload retain exactly that stage, without thaw
+         * or another hardware reset just to restore pin counts. */
+        WCHECK(!handover_ok(&w, &fw, 0x00336699u));
+        WCHECK(!change_begin() && !s->handback(&w) && w.frozen && !frozen_pins());
+        const unsigned resumes_before = w.resumes, resets_before = rk_worker_gpu_resets();
+        struct xddx *frozen_server = w.server;
+        deactivate_error = -EBUSY;
+        WCHECK(s->release(&w) == -EBUSY && w.server == frozen_server && w.frozen && !frozen_pins());
+        unload_error = -EBUSY;
+        WCHECK(s->release(&w) == -EBUSY && !w.server && w.frozen && !frozen_pins());
+        WCHECK(!s->release(&w) && !w.frozen && !w.server && !s->release(&w));
+        WCHECK(w.resumes == resumes_before && rk_worker_gpu_resets() == resets_before);
+        WCHECK(!s->restore(&w, &fw) && w.stage == RADEON_KMS_WORKER_IDLE);
+        printf("worker %04x: frozen graph final close, retained server/module retries, no repin/reset PASS\n", device);
         WCHECK(!radeon_kms_worker_unregister(&w) && !f.registered && !w.server && !w.provided);
         WCHECK(radeon_kms_provider_state() == RADEON_KMS_PROVIDER_IDLE && live_allocations == baseline);
         WCHECK(host_builds == host_releases && !forbidden);

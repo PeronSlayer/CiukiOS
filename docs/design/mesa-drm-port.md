@@ -1906,3 +1906,77 @@ the documented ASIC opcode aliases separately; connected GL tests must
 still require the correct GL result, including both endpoint values and
 partial write masks. This correction is required before counting the S8
 boundary checks as successful client behavior.
+
+
+## fx-radeonops continuation: fixed-grid and quantization boundary fixtures
+
+Recorded 2026-12-03. Pinned Mesa 7.11.2 `radeon/server/radeon_reg.h:1695-1740`
+and `r200/r200_reg.h:219-265` define the same setup precision, rounding,
+pixel-center, face and shade fields. Both original state initializers
+select truncation to eighth-pixel positions and the OpenGL pixel center.
+The host CP reference now snaps coordinates to the selected grid and
+uses signed integer edge determinants for coverage, retaining floating
+barycentric interpolation only after coverage. It consumes face culling,
+last-vertex flat colour and inclusive top-left/bottom-right scissor state.
+The R100 disabled-scissor path ignores stale rectangle registers, as its
+original `radeonEmitScissor` only clears PP_CNTL.SCISSOR_ENABLE.
+
+Raw literal packets cover all four precision and four rounding selectors,
+half-grid ties, both windings, independently enumerated full 8x8 coverage
+masks across an eighth-pixel boundary, cull sides, flat colour, scissor
+endpoints and the binary32 neighbours of the Z16/Z24 half-depth tie.
+Nearest-even reference conversion is explicit and does not inherit the
+host floating-point rounding environment. These rounding tie rules are
+host reference choices where the register names do not specify silicon
+behaviour; they are not a silicon-accuracy claim.
+
+The connected seven-board/four-visual fixture additionally uses the
+original Mesa GL entry points for 26 colour quantization boundary values,
+33 depth samples over ordinary/fractional/reversed depth ranges, scissor
+isolation with an unchanged neighbour, front/back culling and flat shading.
+Tiny triangles and a one-pixel scissor bound their work without changing
+any production renderer or feature. CPU span depth readback tolerates half
+a depth integer step plus 2^-22 for the original binary32 viewport/readback
+arithmetic; raw integer half-depth cases separately require exact words.
+Existing GEM/CS, GPU state counters and actual ATI PRESENT remain gates.
+
+Primary sources researched online:
+[OpenGL 1.3](https://registry.khronos.org/OpenGL/specs/gl/glspec13.pdf)
+(sections 2.10.1, 2.13.7, 3.5.1 and 4.1),
+[Mesa 7.11.2](https://archive.mesa3d.org/older-versions/7.x/7.11.2/MesaLib-7.11.2.tar.bz2),
+[AMD R3xx register reference](https://www.x.org/docs/AMD/old/R3xx_3D_Registers.pdf),
+[AMD acceleration specification](https://www.x.org/docs/AMD/old/R5xx_Acceleration_v1.5.pdf).
+OpenGL was readable; the archive/manual endpoints refused access. Exact
+R100/R200 fields and emitted states were checked in the retained source;
+R3xx documentation cannot establish pre-R300 silicon rounding. Full
+texture/combiners/filtering/mipmap, lighting/fog, clipping, other primitive,
+dither/multisample and hardware interpolation/precision coverage remains
+an admission obligation. No production feature or support tier changes.
+
+
+The one-pixel CPU depth readback additionally exposed the reference's
+incorrect linear R100 depth addressing. Its original attachments carry
+macro+micro flags (`kms.c:110-125`), and the complete original
+`radeon_span.c:773-814` uses those tiled helpers for depth too; the emitted
+R100 DEPTHPITCH contains only the pitch (`radeon_state_init.c:456-480`).
+The host surface selector now supplies that implicit depth tiling while
+retaining R200's separate always-tiled depth functions. Raw integer depth
+fixtures use valid 256-byte tiled pitches. A large uniformly drawn region
+had hidden this address mismatch; a scissored single-pixel GL depth read
+must now observe the exact addressed sample. No production span, loader,
+shader or DRM source is changed by this reference correction.
+
+
+The expanded RV100 state transitions exposed an original SW TCL command
+prediction undercount. `radeon_state_init.c:398-416,499-513` counts the
+first ctx batch but omits its separate four-word screen-scissor batch.
+`radeon_context.c:164-171` forces ZBS dirty on every EmitState; SW TCL
+flush (`radeon_swtcl.c:304-328`) and VbufPrim (`radeon_ioctl.c:127-140`)
+each emit it. Listed generated-view `0006-r100-state-size.patch` counts
+the scissor batch, preserves the first batch's exact reservation, invokes
+the existing pre-emit hook before prediction and includes the repeated
+ZBS atom's actual checker size in reservation and prediction. It retains
+WARN_ONCE and every original emitter. The connected gate must reject a
+command-size-underprediction warning, including successful pixel draws.
+Complete-source native/PE compilation and raw nm remain gates; neither
+this correction nor the precision fixtures close the later admission rows.

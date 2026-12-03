@@ -50,6 +50,9 @@ static unsigned char address_space[32u * 1024u * 1024u];
 int64_t r1d_surface_offset(unsigned cpp, unsigned pitch, unsigned flags,
                            int depth, int r200, unsigned x, unsigned y)
 {
+    /* Pre-R200 depth is implicitly macro+micro tiled; its DEPTHPITCH
+     * contains only pitch, unlike explicit colour tile bits. */
+    if (depth && !r200) flags = 3;
     if ((cpp != 2 && cpp != 4) || !pitch || pitch > 8192 || pitch % cpp ||
         x >= pitch / cpp || y >= 2048 || flags > 3 ||
         (depth && r200 ? pitch % 128 : ((flags & 1) && pitch % 256)) ||

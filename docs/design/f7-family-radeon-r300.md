@@ -5611,3 +5611,77 @@ that path. Keep the warning visible. Do not add a pin-count guard to hide
 an ownership error or restart hardware after firmware handback merely to
 balance a reference. This is separate from the corrected Mesa R100 stencil
 selection and from the still-open multi-head rollback contract.
+
+
+### fx-radeonops continuation: frozen display pin ownership
+
+Recorded 2026-12-03 after reading `date`. The frozen-final-close defect
+above is a CRTC pin ownership defect. Linux 6.1.100 `radeon_device.c`
+releases each primary/cursor pin at suspend but retains the graph for
+resume; `radeon_legacy_crtc.c` and `radeon_cursor.c` normally release those
+pins again at disable/replacement. CiukiOS may retire that retained graph
+without resuming the device. Track the exact suspended BO separately for
+each CRTC and role in private platform glue. Record only the successful
+suspend unpin, consume that recorded release at final disable/replacement,
+and clear it only after successful repin on thaw. Never infer ownership
+from a shared BO's aggregate pin count. The complete original suspend,
+resume, modeset, cursor and DRM framebuffer destruction algorithms stay
+in place; a listed generated-view patch binds their pin transitions to
+this glue. Legacy CRTCs serve all R100-R4xx chips, including ATOM encoder
+boards; AVIVO/DCE families remain outside this lane.
+
+Required evidence includes independent per-CRTC primary/cursor pin counts,
+shared-BO clone accounting, partial retirement and repeated release,
+reservation refusal, thaw/repin, and connected final close with and without
+live GL modules. WARN records must stay visible and fail clean-display
+checks, including runs where no log callback was initially bound.
+
+Primary sources attempted online:
+[Linux stable 6.1.100 Radeon](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/drivers/gpu/drm/radeon?h=v6.1.100),
+[Linux KMS lifetime model](https://docs.kernel.org/6.1/gpu/drm-kms.html),
+[ATI 6.14.6](https://www.x.org/releases/individual/driver/xf86-video-ati-6.14.6.tar.bz2).
+The stable/source/archive endpoints refused access; KMS documentation was
+readable. Exact retained hash-pinned source controls all call sites.
+This changes no public ABI, hardware support tier or memory limit.
+
+
+The pin audit also measures force-mode recovery: `radeon_gpu_reset` calls
+`drm_helper_resume_force_mode` (`radeon_device.c:1851`) without first
+releasing primary pins. Reprogramming the retained same-CRTC BO must reuse
+that CRTC's pin; acquiring it anew adds a pin on every recovery/EnterVT.
+The same ownership glue records the active scanout and resolves its real
+GPU address under the original BO reservation. Replacement BOs and other
+CRTCs still acquire their own original restricted pins. Connected fixtures
+require CRTC + native-front pin count two before/after reset and after
+thaw, zero graph pins after freeze, and unchanged reset/resume counters
+through staged frozen retirement. The global DRM WARN counter also gates
+each clean display lifecycle independently of the bounded log capacity
+(`linuxdrm/port.c:169` drops later text records; it does not stop counting
+WARNs). This explains why absence of a warning in the larger suite was
+insufficient evidence in the preceding continuation.
+
+
+Successful `radeon_display.c:597-598` page-flip graph replacement must also
+transfer the active CRTC pin identity to the already pinned new BO; the
+original deferred old-BO release stays unchanged. The private ownership
+fixture checks two real BOs, a foreign old-BO pin and force-mode followed
+by frozen final retirement. It does not replace full page-flip/event or
+whole-screen rollback evidence. The fourth complete Linux source view is
+listed in patch 0005 and PATCHES/UPSTREAM; patch 0002 still applies first.
+
+
+The full matrix's global WARN audit exposed another pin owner: the PCIe
+GART page-table BO. Thirty-three PCIe-board lifecycles produced 528
+`ttm_bo_unpin` warnings after freeze followed by disable/fini. Exact Linux
+6.1.100 `radeon_gart.c:153-183,196-212` pairs successful pin with kmap;
+failed kmap unpins, and successful unpin clears gart.ptr. Listed generated
+patch `0006-gart-map-lifetime.patch` uses that existing map ownership to
+make repeated retirement idempotent, retaining it if reservation refuses.
+It does not inspect pin_count or suppress the warning and preserves the
+ASIC's original off writes. Frozen checks also require zero page-table
+pins and no GART mapping. A host-only linker observer prints actual WARN
+sites even when the shared text log budget is exhausted. The complete
+52-board lifecycle must add zero WARNs before this class is qualified.
+The original [pinned Radeon source](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/drivers/gpu/drm/radeon/radeon_gart.c?h=v6.1.100)
+and [KMS lifetime model](https://docs.kernel.org/6.1/gpu/drm-kms.html) govern
+the correction; source-browser access remained unavailable.
