@@ -10,6 +10,14 @@ extern int display_present_drm_control(void *,uint32_t,struct ciuki_w32_render3d
     int (*)(void *,uint32_t,struct ciuki_w32_render3d_args *,void *,uint32_t,const struct fb_device *));
 static struct fslife_model *model;
 static unsigned model_sets;
+static uint8_t *padding;
+static unsigned padding_bytes;
+static void padding_unchanged(void)
+{
+    unsigned row=model->width*(model->bpp/8);
+    for (unsigned y=0;y<model->height && padding_bytes;y++)
+        assert(!memcmp(model->pixels+y*model->pitch+row,padding+y*padding_bytes,padding_bytes));
+}
 static void *model_mapping(void *p,uint32_t cap,uint32_t phys,uint32_t bytes)
 { (void)p;(void)cap;(void)phys;assert(bytes<=model->pitch*model->height);return model->pixels; }
 static bool model_supported(const struct fb_device *fb,uint16_t id)
@@ -48,6 +56,7 @@ static void pixels(uint32_t expected)
         uint32_t have=0;memcpy(&have,model->pixels+y*model->pitch+x*bytes,bytes);
         assert(have==expected);
     }
+    padding_unchanged();
 }
 static int model_present(void *opaque,uint32_t pid,struct ciuki_w32_render3d_args *r,
                          void *data,uint32_t bytes,const struct fb_device *fb)
@@ -76,7 +85,11 @@ static void family_cycle(bool reuse)
     desktop.state=other.state=PROC_LIVE;other.personality=PROC_WIN32;
     struct proc_thread t={.process=&desktop};
     for (unsigned activation=0;activation<2;activation++) {
-        memset(model->pixels,0x5a,device.size);
+        /* Seed the old visible picture without touching each model's
+         * scanline guards (Savage initializes its padding to 0xa5). */
+        for (unsigned y=0;y<model->height;y++)
+            memset(model->pixels+y*model->pitch,0x5a,model->width*(model->bpp/8));
+        padding_unchanged();
         struct ciuki_w32_display_args a={.action=W32_DISPLAY_GRANT,.pid=other.pid,.mode=0x111,
             .scale=1,.surface={device.width,device.height,device.pitch,device.size,
                 model->bpp==16?CIUKI_PRESENT_RGB565:CIUKI_PRESENT_XRGB8888}};
@@ -104,12 +117,25 @@ static void family_cycle(bool reuse)
 int main(int argc,char **argv)
 {
     assert(argc==3);
-    void *lib=dlopen(argv[2],RTLD_NOW|RTLD_LOCAL);
+    /* RTLD_NODELETE: the family model keeps driver state in its statics across
+     * sessions, as the resident kernel driver does; unloading the library at
+     * exit would turn that reachable state into LeakSanitizer reports. */
+    void *lib=dlopen(argv[2],RTLD_NOW|RTLD_LOCAL|RTLD_NODELETE);
     if(!lib){fprintf(stderr,"%s\n",dlerror());return 1;}
     fslife_open_fn open=(fslife_open_fn)dlsym(lib,"fslife_backend_open");assert(open);
     model=open(argv[1]);assert(model && !strcmp(model->family,argv[1]));
     assert(model->pixels && model->mode && model->fill && model->close);
+    unsigned row=model->width*(model->bpp/8);
+    assert(row<=model->pitch);
+    padding_bytes=model->pitch-row;
+    if (padding_bytes) {
+        padding=malloc((size_t)padding_bytes*model->height);assert(padding);
+        for (unsigned y=0;y<model->height;y++)
+            memcpy(padding+y*padding_bytes,model->pixels+y*model->pitch+row,padding_bytes);
+    }
     family_cycle(false);family_cycle(true);
+    printf("PASS fx-fslife padding family=%s: %u guarded bytes per row\n",model->family,padding_bytes);
+    free(padding);padding=NULL;
     model->close();model=NULL;
     fixture();free(aperture);aperture=NULL;free(window);window=NULL;
     assert(!dlclose(lib));return 0;
