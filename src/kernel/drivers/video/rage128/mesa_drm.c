@@ -415,6 +415,97 @@ int r128_mesa_present(struct r128_mesa *m,uint32_t scanout,uint32_t pitch) {
     m->stats.submissions++;m->stats.words+=dev_priv->ring.tail;
     return 0;
 }
+/* fx-gpuhist round 24 (lead decision 4): PRESENT_WINDOW, the windowed swap.
+ * Linux v6.1 drivers/gpu/drm/r128/r128_state.c r128_cce_dispatch_swap
+ * (third_party/linux-dri1-drm/r128/r128_state.c 467-531) copies every SAREA
+ * cliprect from back to front with one CCE_PACKET3(R128_CNTL_BITBLT_MULTI, 5):
+ * the GMC word below, the source and destination pitch/offset, source x<<16|y,
+ * destination x<<16|y, w<<16|h. Upstream's back and front share coordinates;
+ * here the source is the client's private plane at `plane` (its front or
+ * back) and the destination the leased scanout (card offset, pitch in bytes,
+ * from the owner after the lease check), so each rectangle rect[i] = {sx, sy,
+ * dx, dy, w, h} gives the packet its own source and destination corner. The
+ * same packet, flags and pitch/offset encoding as the original swap that
+ * r128_mesa_present runs; no LAST_FRAME_REG write (a presentation is not a
+ * client frame; the client's own SWAP counted it). count 0 submits nothing.
+ * -EINVAL before any emission for a plane, scanout or rectangle the packet
+ * cannot address or that leaves the plane. */
+/* The upstream ring macros compare the int ring space with sizeof (as in the included r128_state.c above). */
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wsign-compare"
+int r128_mesa_present_rects(struct r128_mesa *m,uint32_t scanout,uint32_t pitch,uint32_t plane,const uint32_t (*rect)[6],unsigned count) {
+    if(!m || m->scanout_owed || (!rect && count) || count>R128_MESA_WINDOW_RECTS) return -EINVAL;
+    const struct r128_mesa_config *c=&m->config;
+    unsigned bpp=c->color_bits/8;
+    if(!pitch || pitch%(8u*bpp) || pitch/bpp/8u>0x3ffu || (scanout&31u) || scanout>=(1u<<26) ||
+       (plane!=c->front && plane!=c->back)) return -EINVAL;
+    for(unsigned i=0;i<count;i++) {
+        const uint32_t *r=rect[i];
+        if(!r[4] || !r[5] || r[0]>c->width || r[4]>c->width-r[0] || r[1]>c->height || r[5]>c->height-r[1] ||
+           r[2]>pitch/bpp || r[4]>pitch/bpp-r[2] || r[3]>0x1fffu || r[5]>0x1fffu-r[3] ||
+           (uint64_t)scanout+(uint64_t)(r[3]+r[5])*pitch>(1u<<26)) return -EINVAL;
+    }
+    if(!count) return 0;
+    drm_r128_private_t *dev_priv=&m->upstream;
+    uint32_t source=pitch_offset(plane,c->color_pitch,c->color_bits),dest=pitch_offset(scanout,pitch,c->color_bits);
+    RING_LOCALS;
+    m->error=0;m->temp_used=0;
+    dev_priv->ring.tail=0;dev_priv->ring.space=RING_WORDS*4;
+    for(unsigned i=0;i<count;i++) {
+        const uint32_t *r=rect[i];
+        BEGIN_RING(7);
+        OUT_RING(CCE_PACKET3(R128_CNTL_BITBLT_MULTI, 5));
+        OUT_RING(R128_GMC_SRC_PITCH_OFFSET_CNTL |
+                 R128_GMC_DST_PITCH_OFFSET_CNTL |
+                 R128_GMC_BRUSH_NONE |
+                 (dev_priv->color_fmt << 8) |
+                 R128_GMC_SRC_DATATYPE_COLOR |
+                 R128_ROP3_S |
+                 R128_DP_SRC_SOURCE_MEMORY |
+                 R128_GMC_CLR_CMP_CNTL_DIS |
+                 R128_GMC_AUX_CLIP_DIS | R128_GMC_WR_MSK_DIS);
+        OUT_RING(source);
+        OUT_RING(dest);
+        OUT_RING((r[0] << 16) | r[1]);
+        OUT_RING((r[2] << 16) | r[3]);
+        OUT_RING((r[4] << 16) | r[5]);
+        ADVANCE_RING();
+    }
+    COMMIT_RING();
+    int e=m->error;
+    if(!e) e=submit_words(m,NULL,0);
+    if(e) { m->stats.rejected++;return e; }
+    m->stats.submissions++;m->stats.words+=dev_priv->ring.tail;
+    return 0;
+}
+/* fx-gpuhist round 27 (lead decision 3): the tail of the original swap for the converting PRESENT, whose copy the CPU makes
+ * (round 26). Linux v6.1 r128_state.c r128_cce_dispatch_swap ends every swap (third_party/linux-dri1-drm/r128/r128_state.c
+ * 519-530): "Increment the frame counter. The client-side 3D driver must throttle the framerate by waiting for this value
+ * before performing the swapbuffer ioctl", one CCE_PACKET0(R128_LAST_FRAME_REG, 0) with the incremented SAREA last_frame.
+ * The same two ring words and the same value r128_mesa_present's swap writes (the SAREA counter set from the client's last
+ * frame, incremented by the swap, then the client's counter left as its last SWAP set it: a presentation is not a client
+ * frame), submitted after the copy, so a client that waits on LAST_FRAME_REG sees the presentation as on the BLIT path. */
+int r128_mesa_present_frame(struct r128_mesa *m) {
+    if(!m || m->scanout_owed) return -EINVAL;
+    drm_r128_private_t *dev_priv=&m->upstream;
+    RING_LOCALS;
+    m->error=0;m->temp_used=0;
+    dev_priv->ring.tail=0;dev_priv->ring.space=RING_WORDS*4;
+    m->state.last_frame=m->last_frame;
+    dev_priv->sarea_priv->last_frame++;
+    BEGIN_RING(2);
+    OUT_RING(CCE_PACKET0(R128_LAST_FRAME_REG, 0));
+    OUT_RING(dev_priv->sarea_priv->last_frame);
+    ADVANCE_RING();
+    COMMIT_RING();
+    m->state.last_frame=m->last_frame;
+    int e=m->error;
+    if(!e) e=submit_words(m,NULL,0);
+    if(e) { m->stats.rejected++;return e; }
+    m->stats.submissions++;m->stats.words+=dev_priv->ring.tail;
+    return 0;
+}
+#pragma clang diagnostic pop
 bool r128_mesa_flipping(const struct r128_mesa *m) { return m && m->scanout_owed; }
 bool r128_mesa_shown(const struct r128_mesa *m,uint32_t *offset,uint32_t *frame) {
     if(!m || !offset || !frame || !m->scanout_owed || !m->upstream.page_flipping) return false;

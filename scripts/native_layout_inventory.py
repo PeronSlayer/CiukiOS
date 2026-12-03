@@ -112,7 +112,11 @@ def source_paths(root, include_docs=False):
     result = subprocess.run(["git", "-C", str(root), "ls-files", "--cached", "--others",
                              "--exclude-standard", "-z", "--", *scopes],
                             check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    return sorted(set(item.decode("utf-8", errors="strict") for item in result.stdout.split(b"\0") if item))
+    deleted = subprocess.run(["git", "-C", str(root), "ls-files", "--deleted", "-z", "--", *scopes],
+                             check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    removed = set(deleted.stdout.split(b"\0"))
+    return sorted(set(item.decode("utf-8", errors="strict") for item in result.stdout.split(b"\0")
+                      if item and item not in removed))
 
 
 def inventory(root, paths):

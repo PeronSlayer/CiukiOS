@@ -24,13 +24,21 @@ static int open_client(struct render3d_service *s,const struct ciuki_w32_render3
     if(!d || !s->backend->qualified(d,s->generation) || !a->width || !a->height ||
        a->width>d->mode_width || a->height>d->mode_height || a->format!=d->engine->fb.bpp ||
        (a->levels!=16 && a->levels!=24)) return -EOPNOTSUPP;
-    /* This owner nominates a 32-bit scanout. Reject differing color formats
-     * before WGL selects this provider; no unqualified conversion at PRESENT. */
+    /* The client renders at the desktop's own depth, as upstream: Mesa 7.11.2
+     * sis_screen.c sisFillInModes builds the visuals of the screen's
+     * bytesPerPixel only (16: RGB565, 32: ARGB8888; fx-gpuhist round 25, lead
+     * decision 3). Reject differing color formats before WGL selects this
+     * provider; no unqualified conversion at PRESENT. */
     uint32_t end=s->heap_end<CM_SIS_SHADOW_END?s->heap_end:CM_SIS_SHADOW_END;
     if(s->heap_first>=end) return -ENOMEM;
     struct sis_mesa_config cfg={.width=a->width,.height=a->height,.color_bits=a->format,.depth_bits=a->levels,
         .heap_first=s->heap_first,.heap_bytes=end-s->heap_first};
-    cfg.color_pitch=cfg.width*(cfg.color_bits/8);cfg.depth_pitch=(cfg.width*(cfg.depth_bits==16?2:4)+3)&~3u;
+    /* Mesa 7.11.2 sis_alloc.c sisAllocBackbuffer / sisAllocZStencilBuffer:
+     * pitch = ALIGNMENT(width * cpp, 4) for the back and the depth buffer;
+     * the front plane takes the same pitch (sis_context.c front.pitch =
+     * fbStride, which the loader sets to color_pitch). At cpp 4 this is
+     * width * 4; at cpp 2 an odd width gets two padding bytes. */
+    cfg.color_pitch=(cfg.width*(cfg.color_bits/8)+3)&~3u;cfg.depth_pitch=(cfg.width*(cfg.depth_bits==16?2:4)+3)&~3u;
     uint32_t color=(cfg.color_pitch*cfg.height+20+4095)&~4095u;
     uint32_t depth=(cfg.depth_pitch*cfg.height+20+4095)&~4095u;
     cfg.front=cfg.heap_first+4096;cfg.back=cfg.front+color+8192;cfg.depth=cfg.back+color+8192;
@@ -70,7 +78,49 @@ static int control(void *ctx,struct ciuki_w32_render3d_args *a,void *data,uint32
 static int transfer(void *ctx,uint32_t region,uint32_t at,void *p,uint32_t bytes,bool write) {
     struct client *c=ctx;return sis3d_mesa_transfer(c->device,&c->config,region,at,p,bytes,write);
 }
-static int present(void *ctx,const struct fb_device *fb) {
-    struct client *c=ctx;return sis3d_mesa_present(c->device,&c->config,fb);
+/* fx-gpuhist round 26 (lead decision 2): a 16-bit frame on a desktop of the other 16-bit layout is converted by the
+ * copy itself: the plane is read by the CPU after the engine's wait and drm_convert_copy writes the screen
+ * (sis3d.c sis3d_mesa_present_cpu); the 2D engine's blit, which cannot convert, is not issued. */
+struct convert { const struct fb_device *fb; unsigned mode; const uint32_t (*rect)[6]; unsigned count; };
+static int convert_copy(void *ctx,const volatile void *plane,uint32_t pitch,uint64_t bytes) {
+    const struct convert *v=ctx;return drm_convert_copy(v->fb,plane,pitch,bytes,v->rect,v->count,v->mode);
 }
-const struct drm_driver sis_mesa_drm_driver={CM_SIS_DRIVER,open_client,close_client,control,transfer,present,NULL,NULL,NULL /* fx-glwindow present_window */,NULL /* fx-q3cpu control_ref */,NULL /* fx-q3cpu round 5 control_out */,NULL /* fx-legacydrm wait_vblank */, NULL /* fx-legacydrm round 5 ages */};
+static int present(void *ctx,const struct fb_device *fb) {
+    struct client *c=ctx;
+    unsigned mode=c->config.color_bits==16 ? drm_frame_conversion(fb,false) : DRM_CONVERT_NONE;
+    if(mode) {
+        if(!fb || fb->generation!=c->device->generation || fb->width<c->config.width || fb->height<c->config.height)
+            return -EINVAL;
+        const uint32_t rect[1][6]={{0,0,0,0,c->config.width,c->config.height}};
+        struct convert v={fb,mode,rect,1};
+        return sis3d_mesa_present_cpu(c->device,&c->config,fb,c->config.front,rect,1,convert_copy,&v);
+    }
+    return sis3d_mesa_present(c->device,&c->config,fb);
+}
+/* fx-gpuhist round 24 (lead decision 4): PRESENT_WINDOW of a window
+ * drawable's client (drm.c drm_present_window, boxes placed and clipped by
+ * core/display_drawable.c): the named private plane copied by the 2D engine
+ * into the window's visible boxes, Mesa 7.11.2 sis_screen.c sisCopyBuffer's
+ * per-cliprect blit, under the same owner section, guard proof and
+ * save/restore as present (sis3d.c sis3d_mesa_submit). No box: the idle and
+ * guard proof alone. The copy is synchronous, so R3D_WINDOW_RELEASE and
+ * R3D_WINDOW_ASYNC are complete when it returns, and FRONT stays intact for
+ * R3D_WINDOW_REPAINT. A refused box set touches nothing; an engine fault is
+ * the owner's (sis3d.c quarantine), as for present. */
+static int present_window(void *ctx,const struct fb_device *fb,uint32_t plane,const struct render3d_window *w) {
+    struct client *c=ctx;
+    if(plane!=CIUKI_DRM_FRONT && plane!=CIUKI_DRM_BACK) return -EINVAL;
+    if(!fb || drm_window_boxes_check(w,fb,c->config.width,c->config.height)) return -EINVAL;
+    uint32_t rect[R3D_WINDOW_BOXES][6];
+    unsigned count=drm_window_rects(w,rect);
+    unsigned mode=c->config.color_bits==16 ? drm_frame_conversion(fb,false) : DRM_CONVERT_NONE;
+    if(mode && count) {   /* no box: the idle and guard proof alone, below */
+        struct convert v={fb,mode,rect,count};
+        return sis3d_mesa_present_cpu(c->device,&c->config,fb,plane==CIUKI_DRM_BACK?c->config.back:c->config.front,
+            rect,count,convert_copy,&v);
+    }
+    return sis3d_mesa_present_rects(c->device,&c->config,fb,plane==CIUKI_DRM_BACK?c->config.back:c->config.front,
+        rect,count);
+}
+const struct drm_driver sis_mesa_drm_driver={.id = CM_SIS_DRIVER, .open = open_client, .close = close_client,
+    .control = control, .transfer = transfer, .present = present, .present_window = present_window};

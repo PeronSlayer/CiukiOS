@@ -622,6 +622,118 @@ int ciuki_r3_ttm_limits(void *arg)
     return 0;
 }
 
+/* Actual I/O-map metadata, separate from TTM's requested bus.caching. */
+static unsigned char query_area[256];
+static struct { linuxdrm_u64 bus; unsigned bytes; int type, fault, live, unmaps; } query_owner;
+static void *query_map(void *ctx, u32 bar, u32 offset, u32 bytes, int caching)
+{
+    (void)ctx;
+    if (bar != 1 || query_owner.live || bytes > sizeof(query_area)) return NULL;
+    query_owner.bus = ldrm.bound->owner.bar[bar] + (linuxdrm_u64)offset;
+    query_owner.bytes = bytes;
+    query_owner.type = caching == LINUXDRM_CACHING_WC ? LINUXDRM_CACHING_UC : caching;
+    query_owner.live = 1;
+    return query_area;
+}
+static void query_unmap(void *ctx, void *address, u32 bytes)
+{
+    (void)ctx;
+    if (address != query_area || !query_owner.live || bytes != query_owner.bytes)
+        ciuki_r3_fail("query owner unmap mismatch", __LINE__);
+    query_owner.live = 0;
+    query_owner.unmaps++;
+}
+static int query_metadata(void *ctx, const void *address, u32 bytes, linuxdrm_u64 *physical, int *applied)
+{
+    (void)ctx;
+    uintptr_t at = (uintptr_t)address, first = (uintptr_t)query_area;
+    if (query_owner.live && at >= first && at - first < query_owner.bytes &&
+        bytes <= query_owner.bytes - (at - first)) {
+        *physical = query_owner.bus + (at - first);
+        *applied = query_owner.type;
+    } else {
+        first = (uintptr_t)ldrm.bound->owner.bar_map[0];
+        if (at < first || at - first >= ldrm.bound->owner.bar_bytes[0] ||
+            bytes > ldrm.bound->owner.bar_bytes[0] - (at - first)) return -ENOENT;
+        *physical = ldrm.bound->owner.bar[0] + (at - first);
+        *applied = LINUXDRM_CACHING_UC;
+    }
+    switch (query_owner.fault) {
+    case 1: (*physical)++; break;
+    case 2: *applied = LINUXDRM_CACHING_CACHED; break;
+    case 3: return -EACCES; /* outputs deliberately written before error */
+    case 4: return 1;
+    case 5: ldrm.bound->owner_lost = 1; break;
+    case 6: *applied = 99; break;
+    case 7: *applied = LINUXDRM_CACHING_WC; break;
+    }
+    return 0;
+}
+int ciuki_r3_iomap_queries(void *arg)
+{
+    (void)arg;
+    linuxdrm_u64 bus = 99;
+    int type = 99;
+    struct linuxdrm_device *d = ldrm.bound;
+    T(d);
+    /* Whole-BAR aliases require their actual owner's metadata. */
+    void *io = ioremap(d->owner.bar[0] + PAGE_SIZE, 64);
+    T(io && linuxdrm_iomap_query(io, 64, &bus, &type) == -EOPNOTSUPP && bus == 99 && type == 99);
+    d->owner.io_query = query_metadata;
+    TE(linuxdrm_iomap_query((char *)io + 3, 61, &bus, &type));
+    T(bus == d->owner.bar[0] + PAGE_SIZE + 3 && type == LINUXDRM_CACHING_UC);
+    bus = 99; type = 99;
+    T(linuxdrm_iomap_query((char *)io + 63, 2, &bus, &type) == -ENOENT && bus == 99 && type == 99);
+    for (unsigned fault = 1; fault <= 7; fault++) {
+        const int errors[] = {0, -EIO, -EOPNOTSUPP, -EACCES, -EIO, -EIO, -EOPNOTSUPP, -EIO};
+        query_owner.fault = fault;
+        T(linuxdrm_iomap_query(io, 64, &bus, &type) == errors[fault] && bus == 99 && type == 99);
+        d->owner_lost = 0;
+    }
+    query_owner.fault = 0;
+    d->quarantined = 1;
+    T(linuxdrm_iomap_query(io, 64, &bus, &type) == -EIO && bus == 99 && type == 99);
+    d->quarantined = 0;
+    iounmap(io);
+    T(linuxdrm_iomap_query(io, 1, &bus, &type) == -ENOENT && bus == 99 && type == 99);
+    d->owner.io_query = NULL;
+    /* Platform WC, UC, WC strengthened to UC, WB and unknown result. */
+    for (unsigned n = 1; n <= 5; n++) {
+        io = ioremap_wc(d->owner.bar[1] + n * PAGE_SIZE + 16, 64);
+        T(io);
+        int e = linuxdrm_iomap_query((char *)io + 1, 63, &bus, &type);
+        if (n < 4) {
+            T(!e && bus == d->owner.bar[1] + n * PAGE_SIZE + 17 &&
+              type == (n == 3 ? LINUXDRM_CACHING_UC : LINUXDRM_CACHING_WC));
+        } else T(e == -EOPNOTSUPP && bus == 99 && type == 99);
+        iounmap(io);
+        bus = 99; type = 99;
+        T(linuxdrm_iomap_query(io, 1, &bus, &type) == -ENOENT && bus == 99 && type == 99);
+    }
+    d->owner.io_map = query_map;
+    d->owner.io_unmap = query_unmap;
+    io = ioremap_wc(d->owner.bar[1] + PAGE_SIZE + 11, 64);
+    T(io && linuxdrm_iomap_query(io, 64, &bus, &type) == -EOPNOTSUPP && bus == 99 && type == 99);
+    d->owner.io_query = query_metadata;
+    TE(linuxdrm_iomap_query((char *)io + 1, 63, &bus, &type));
+    T(bus == d->owner.bar[1] + PAGE_SIZE + 12 && type == LINUXDRM_CACHING_UC);
+    bus = 99; type = 99;
+    T(linuxdrm_iomap_query(io, 0, &bus, &type) == -EINVAL && bus == 99 && type == 99);
+    T(linuxdrm_iomap_query(NULL, 1, &bus, &type) == -EINVAL && bus == 99 && type == 99);
+    T(linuxdrm_iomap_query(io, 1, NULL, &type) == -EINVAL && type == 99);
+    T(linuxdrm_iomap_query(io, 1, &bus, NULL) == -EINVAL && bus == 99);
+    T(linuxdrm_iomap_query((void *)(UINTPTR_MAX - 1), 4, &bus, &type) == -EINVAL && bus == 99 && type == 99);
+    T(linuxdrm_iomap_query(io, ~0ull, &bus, &type) == -EINVAL && bus == 99 && type == 99);
+    T(linuxdrm_iomap_query((char *)io + 64, 1, &bus, &type) == -ENOENT && bus == 99 && type == 99);
+    iounmap(io);
+    T(!query_owner.live && query_owner.unmaps == 1);
+    T(linuxdrm_iomap_query(io, 64, &bus, &type) == -ENOENT && bus == 99 && type == 99);
+    d->owner.io_map = NULL;
+    d->owner.io_unmap = NULL;
+    d->owner.io_query = NULL;
+    return 0;
+}
+
 /* The pool's dma_alloc_attrs path (use_dma_alloc): virt_to_page of the
  * coherent allocation, the DMA addresses from it. */
 int ciuki_r3_ttm_dma_alloc(void *arg)

@@ -163,6 +163,8 @@ struct gl_context {
   uint64_t losses;
 };
 int gl_target(HDC, unsigned *, unsigned *, unsigned *);
+/* fx-gpuhist round 21 (present.c): USER's desktop mode, width/height/bpp in out[0..2]; 0 when USER has none. */
+int gl_screen_mode(DWORD *out);
 void gl_census_open(struct gl_context *);
 void gl_wgl_record(const char *, const char *, HDC, HGLRC, unsigned);
 void gl_sw_record(const struct gl_context *, int);

@@ -137,7 +137,15 @@ static inline bool system_ssh_parse(const char *input, size_t size)
  *                        X's non-DRI status area (ConfigShadowStatus,
  *                        SavageInitShadowStatus savage_driver.c 3192-3219)
  *                        for the desktop's waits (s3savage/owner.c).
- * agp defaults to auto (R300 on, legacy families keep their default off),
+ *   agp_rate=auto|1x     fx-i740 round 5: Intel's Force1XRate (vgartd.vxd
+ *                        registry value, default 0; V:301458..30169F): auto
+ *                        lets a family pick the fastest rate the bridge and
+ *                        the device share (the Intel740 2x as VGARTD), 1x
+ *                        forces 1x where a board fails at 2x. Omitted by the
+ *                        writers when auto, as shadow.
+ * agp defaults to auto: each family's own default (system_agp_family below;
+ * the R300/R4xx module and the Intel740 on, Savage and the other classic
+ * Mesa clients off),
  * present_overlap to 0, shadow to auto. An unknown key or
  * another value makes the whole file invalid: every switch keeps its
  * default. With agp/present_overlap at 0 the code path is the one before
@@ -153,9 +161,12 @@ static inline bool system_ssh_parse(const char *input, size_t size)
 #define SYSTEM_AGP_OFF 0u
 #define SYSTEM_AGP_ON 1u
 #define SYSTEM_AGP_AUTO 2u
-struct system_display3d { unsigned agp; bool present_overlap; unsigned shadow; };
+#define SYSTEM_AGP_RATE_AUTO 0u   /* zero: positional initialisers of the first three keys keep auto */
+#define SYSTEM_AGP_RATE_1X 1u
+struct system_display3d { unsigned agp; bool present_overlap; unsigned shadow; unsigned agp_rate; };
 static inline struct system_display3d system_display3d_default(void)
-{ return (struct system_display3d){SYSTEM_AGP_AUTO, false, SYSTEM_SHADOW_AUTO}; }
+{ return (struct system_display3d){SYSTEM_AGP_AUTO, false, SYSTEM_SHADOW_AUTO, SYSTEM_AGP_RATE_AUTO}; }
+static inline const char *system_agp_rate_name(unsigned rate) { return rate == SYSTEM_AGP_RATE_1X ? "1x" : "auto"; }
 static inline const char *system_agp_name(unsigned agp)
 { return agp == SYSTEM_AGP_OFF ? "0" : agp == SYSTEM_AGP_ON ? "1" : "auto"; }
 static inline const char *system_shadow_name(unsigned shadow)
@@ -212,6 +223,12 @@ static inline bool system_display3d_parse(const char *input, size_t size, struct
             else return false;
             continue;
         }
+        if (system_key(p, eq, "agp_rate")) {
+            if (system_key(v, vn, "auto")) d.agp_rate = SYSTEM_AGP_RATE_AUTO;
+            else if (system_key(v, vn, "1x")) d.agp_rate = SYSTEM_AGP_RATE_1X;
+            else return false;
+            continue;
+        }
         if (system_key(p, eq, "agp") && system_key(v, vn, "auto")) {
             d.agp = SYSTEM_AGP_AUTO;
             continue;
@@ -225,8 +242,8 @@ static inline bool system_display3d_parse(const char *input, size_t size, struct
     *out = d; return true;
 }
 /* The file text the writers produce: an optional comment line, agp and
- * present_overlap, and shadow only when it is not auto (see above). LF or
- * CRLF line ends. The length, or 0 if out is too small. */
+ * present_overlap, and shadow and agp_rate only when they are not auto (see
+ * above). LF or CRLF line ends. The length, or 0 if out is too small. */
 static inline size_t system_display3d_format(const struct system_display3d *d, const char *comment, bool crlf,
                                              char *out, size_t size)
 {
@@ -234,7 +251,9 @@ static inline size_t system_display3d_format(const struct system_display3d *d, c
     const char *parts[] = {comment ? "# " : "", comment ? comment : "", comment ? eol : "",
         "agp=", system_agp_name(d->agp), eol, "present_overlap=", d->present_overlap ? "1" : "0", eol,
         d->shadow != SYSTEM_SHADOW_AUTO ? "shadow=" : "", d->shadow != SYSTEM_SHADOW_AUTO ? system_shadow_name(d->shadow) : "",
-        d->shadow != SYSTEM_SHADOW_AUTO ? eol : ""};
+        d->shadow != SYSTEM_SHADOW_AUTO ? eol : "",
+        d->agp_rate != SYSTEM_AGP_RATE_AUTO ? "agp_rate=" : "", d->agp_rate != SYSTEM_AGP_RATE_AUTO ? system_agp_rate_name(d->agp_rate) : "",
+        d->agp_rate != SYSTEM_AGP_RATE_AUTO ? eol : ""};
     size_t at = 0;
     for (size_t i = 0; i < sizeof(parts) / sizeof(parts[0]); i++)
         for (const char *c = parts[i]; *c; c++) { if (at + 1 >= size) { if (size) out[0] = 0; return 0; } out[at++] = *c; }
@@ -330,9 +349,24 @@ CKM_EXPORT bool system_agp_enabled(void) __attribute__((weak));
 CKM_EXPORT unsigned system_agp_setting(void) __attribute__((weak));
 CKM_EXPORT bool system_present_overlap_enabled(void) __attribute__((weak));
 CKM_EXPORT unsigned system_shadow_setting(void) __attribute__((weak));
+CKM_EXPORT unsigned system_agp_rate_setting(void) __attribute__((weak));
 static inline bool system_agp_switch(void) { return system_agp_enabled && system_agp_enabled(); }
 static inline unsigned system_agp_mode(void)
 { return system_agp_setting ? system_agp_setting() : SYSTEM_AGP_AUTO; }
+/* fx-i740 round 4 (lead decision 2026-11-28, R300 design D27's tri-state):
+ * the agp switch of a family that states its default. 1 is on and 0 off for
+ * every family; auto (the default) is family_default. The Intel740 passes true
+ * (Intel's driver textures only from AGP memory); system_agp_switch() above is
+ * the same switch with the default off (Savage). */
+static inline bool system_agp_family(bool family_default)
+{
+    unsigned mode = system_agp_mode();
+    return mode == SYSTEM_AGP_ON || (mode == SYSTEM_AGP_AUTO && family_default);
+}
+/* fx-i740 round 5: agp_rate=1x (Intel's Force1XRate); auto, the default and
+ * the value of fixtures without system_settings.c, forces nothing. */
+static inline bool system_agp_force_1x(void)
+{ return system_agp_rate_setting && system_agp_rate_setting() == SYSTEM_AGP_RATE_1X; }
 static inline bool system_present_overlap_switch(void)
 { return system_present_overlap_enabled && system_present_overlap_enabled(); }
 static inline unsigned system_shadow_switch(void)

@@ -96,3 +96,105 @@ the active implementations are checked native functions in `xddx/drm.c`.
 Nothing changes in the Gallium build or the original libdrm source bytes.
 The DDX target test links all definitions before localization and runs nm
 to detect duplicate globals, including these included-C units.
+
+## fx-r300 Round 12 (2026-11-27)
+
+No upstream file is modified. Added the complete radeon/meson.build BO/CS
+input (radeon_bo.c, radeon_bo_gem.c, radeon_cs.c, radeon_cs_gem.c,
+radeon_cs_space.c, their BO/CS headers; radeon_surface.c already present)
+and xf86drmMode.h from the same verified 2.4.110 archive. The exact archive
+is now retained here as libdrm-2.4.110.tar.xz; its original SHA-256 is
+unchanged. Every selected file is checked against that archive. There is
+still one libdrm 2.4.110 tree. The DDX host composition runs the real BO/CS
+code on a modeled transport, with host pthreads/atomics and unchanged
+upstream bytes; native target transport and locking are not fabricated.
+
+## fx-r300 Round 13 continuation
+
+Added exact archive members `xf86drmMode.c`, `include/drm/drm_fourcc.h`
+and `core-symbols.txt`; archive pin and all existing upstream bytes remain
+unchanged. The ATI generator compiles a view of xf86drmMode.c which replaces
+only the sysfs device lookup and POSIX event reader with native services,
+omitting their unused dirent/unistd includes. All mode ioctl bodies are
+original. The six Radeon library units now also compile in the KMS DDX
+target composition. No second libdrm tree is introduced.
+
+The ATI platform header supplies the existing xddx allocation/log/errno
+services, native GEM mapping and 4 KiB page-size query, a nonallocating
+property-vector sort, and an atomic mutex for the CS ID bitmap under the
+existing serialized display reservation (hosted tests use host pthreads).
+It forces the modern radeon_drm.h before ATI's older bundled header.
+The generated symbol map namespaces every core and Radeon library export
+into `ciuki_ddx_libdrm_`, preventing kernel Radeon/other DDX library
+collisions before localization. Raw nm checks include the real module and
+shared DRM objects in the integrated host fixture. No upstream file is
+edited and no native display ownership is inferred from this composition.
+The KMS recipe selects `_FILE_OFFSET_BITS=64`, as required by the original
+libdrm mapping ABI/static assertion on hosted ILP32 as well as the target.
+
+The native ATI DDX additionally selects a generated
+`xf86-video-ati-6.14.6/ciuki/gen/libdrm_bo_gem.c` view of this tree's unchanged
+`radeon/radeon_bo_gem.c`. Kernel views name the current TTM placement and can become stale after a
+move, so the final BO unmap releases the view instead of retaining Linux's
+faultable mmap cache. ttm_bo_vmap does not pin placement.
+Failed ioctl/mmap/wait paths balance map_count; unmap refusal retains the
+view/count, and unmatched/overflowing nesting is refused. The exact
+adaptations and original notice are in that generated view and the ATI
+PATCHES.md; the generator checks every anchor. The native library also
+implements GET_MAGIC/AUTH_MAGIC over the real primary ioctl transport.
+No original libdrm member, inventory or SHA-256 changed. Gallium's winsys
+does not select this native view. Raw nm checks precede both the target
+localization and the real-module/library host link.
+
+The generated native BO view now records a private, monotonic kernel-view
+lease instead of selecting unmap by address alone. File/handle/offset/size
+authorize mapping; lease/address/size authorize release. This admits
+same-address TTM aliases for repeated views and authenticated-primary BO
+imports while preserving independent lifetimes. Final destruction releases
+a live lease; a refused release retains the BO and faults the native server.
+It does not pin placement or emulate process faults. The original mmap
+cache remains unchanged in the Gallium library personality.
+
+## ATI native legacy ioctl personality (Round 13 continuation)
+
+xf86drm.c is an additional unchanged member of the retained 2.4.110 archive,
+listed in UPSTREAM.json and SHA256SUMS. ATI's ciuki/generate.py selects 23
+whole legacy routines into its namespaced libdrm_legacy.c; see the ATI
+PATCHES.md for every native-page, transport and checked-allocation adaptation.
+The actual KMS module decides ioctl support. No legacy GART/DMA/IRQ state or
+map is synthesised. Both the original wire contract in a transport fixture
+and real KMS refusal/cleanup paths are tested; raw nm and actual links prove
+that the selected routines do not duplicate another library's externals.
+
+## fx-gpumerge round 3 (merge of fx-r300 into the installed line)
+
+Both lanes imported `xf86drmMode.c`, `xf86drmMode.h` and
+`include/drm/drm_fourcc.h` from the same pinned archive; the merged tree has
+one copy of each (identical bytes, one `SHA256SUMS` line, one `UPSTREAM.json`
+path). Two native compilation views of the unchanged units remain, each
+private to its DDX: the nouveau DDX's `ciuki/libdrm_*.c` include wrappers,
+whose core xf86drm entry points are the shared server's `xddx/drm.c`, and
+the ATI DDX's generated, `ciuki_ddx_libdrm_`-namespaced view over the
+RADEON.CKM transport (`ciuki/radeon_drm.c`). Neither changes an upstream
+byte; their namespaces do not meet (the ATI composition localizes every
+library name before the module link, `xddx/build.py link_ports` refuses a
+port that defines a server name).
+
+## fx-gpumerge round 6: one native libdrm core
+
+The round-3 parallel native core personalities are superseded. Both DDX
+compositions use `xddx/drm.c`, the port of this release's core over
+`xddx_drm_ops`. ATI's `radeon_drm_transport.c` binds its primary-file
+operations; it defines no libdrm core functions. Only libdrm_radeon's
+exports remain in `ciuki_ddx_libdrm_`. `radeon_drm_platform.h` binds mmap
+and munmap to the shared core, and the generated native BO view releases
+its own shared-core map record, not another same-address mapping. Original
+archive members, inventory and hashes are unchanged. The included-C mode
+and selected legacy views remain source-stage and raw-`nm` checked before
+localization; the integrated target links prove unique strong definitions.
+
+The shared core marks BO views as scoped: plain `xddx_munmap` cannot
+release one by an aliased kernel address. Process exit walks the mapping
+records directly, including scoped views, before closing files. The host
+fixture mixes plain and scoped same-address views and verifies independent
+release, refusal retention and exit cleanup.

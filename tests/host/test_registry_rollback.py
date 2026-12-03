@@ -67,7 +67,10 @@ int main(void)
 }}
 ''')
                     binary = work / 'owner'
-                    subprocess.run(['clang', *flags, '-Wl,--gc-sections', str(wrapper), str(obj),
+                    # ELF ASan metadata refers to every global operation
+                    # table; retain only metadata for sections this fixture
+                    # actually uses (lld.llvm.org/ELF/start-stop-gc.html).
+                    subprocess.run(['clang', *flags, '-Wl,--gc-sections,-z,start-stop-gc', str(wrapper), str(obj),
                         str(ROOT / 'tests/host/entropy/unavailable_stub.c'), '-o', str(binary)], check=True)
                     subprocess.run([str(binary)], check=True)
                     print('PASS production registry rollback:', source, flush=True)

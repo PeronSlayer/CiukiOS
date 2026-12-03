@@ -20,7 +20,10 @@
  *                           device back (host->end: vmsvga_ddx_reclaim) and
  *                           closes the family's admission for this start
  *   CIUKI_DRM_IOCTL_PRESENT vmw_port_present at the lease's origin (0,0),
- *                           at most the lease's width x height
+ *                           at most the lease's width x height; a window
+ *                           drawable's client: recorded by the adapter
+ *   PRESENT_WINDOW          (fx-gpuhist round 24) vmw_port_present_rects of
+ *                           the recorded object into the window's boxes
  *   last client's CLOSE     render3d unreserve: vmw_port_destroy
  *                           (linuxdrm_unbind), host->end
  *   2D owner's stop         vmsvga_gallium_stop before vmsvga_ddx_stop:
@@ -40,6 +43,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "vmwgfx/vmw_port.h"
+struct fb_device;
 
 /* CG_FAMILY_SVGA of sdk/gallium/ciuki_gallium.h (ciuki_drm_info.driver). */
 #define VMSVGA_GALLIUM_FAMILY 13u
@@ -60,6 +64,11 @@ struct vmsvga_gallium_host {
     struct vmw_port_config cfg;
     /* The scanout the owner serves (its framebuffer generation). */
     uint32_t generation, width, height, bpp;
+    /* fx-gpuhist round 26 (optional): the screen the owner serves, with its linear scanout mapping, for the CPU
+     * conversion of a lease's PRESENT on a desktop of the other 16-bit layout (vmwgfx_owner.c convert_frame). NULL
+     * (or a NULL answer): such a PRESENT is blitted by the device unconverted (a window's present never needs it:
+     * the kernel passes its screen). */
+    const struct fb_device *(*screen)(void *ctx);
 };
 
 /* After the preflight of a start: preflight is vmw_port_preflight's answer
@@ -83,6 +92,7 @@ struct vmsvga_gallium_stats {
     int preflight, last_error;
     const char *reason, *refusal;
     uint32_t attaches, creates, create_failures, destroys, presents, present_failures, layouts;
+    uint32_t window_presents;   /* fx-gpuhist round 24: PRESENT_WINDOW copies */
 };
 void vmsvga_gallium_get_stats(struct vmsvga_gallium_stats *);
 #endif

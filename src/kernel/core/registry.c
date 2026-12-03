@@ -19,6 +19,9 @@
 #ifndef ENOENT
 #define ENOENT 2   /* CiukiOS errno (abi.h): irq_chain_remove's "not a member", fx-legacydrm round 3 */
 #endif
+#ifndef EBUSY
+#define EBUSY 16  /* CiukiOS errno (abi.h): retained aperture views/conflicting replacement. */
+#endif
 
 #define MAX_RES 64
 #define MAX_PCI 32
@@ -28,6 +31,15 @@ static unsigned nres;
 static uint32_t inventory_generation;
 static bool inventory_truncated;
 static bool idle_proven[MAX_RES];
+/* Contained aliases retain one aperture owner, never overlapping claims.
+ * The generation-checked table owns no module pointer or callback. */
+enum mmio_view_state { MMIO_VIEW_FREE, MMIO_VIEW_LIVE, MMIO_VIEW_DRAINING, MMIO_VIEW_RETAINED };
+struct mmio_view_slot {
+    struct registry_mmio_view view;
+    enum mmio_view_state state;
+};
+static struct mmio_view_slot *mmio_views;
+static unsigned mmio_view_pins[MAX_RES];
 /* fx-kmod KM10.7.1 rule 1 (copy on retain): claim owners, takeover successors
  * and IRQ members keep bounded copies of the names callers supply, so a
  * module's strings are never read after the call. resource.owner points at
@@ -95,6 +107,7 @@ static int claim(enum res_type type, uint32_t start, uint32_t end, const char *o
         if (shared && retained_irq && res[i].type == type) ksync_copy_text(retained_peer,sizeof(retained_peer),res[i].owner);
         if (overlaps(&res[i], type, start, end) && state == RS_CLAIMED && !share &&
             res[i].state == RS_QUARANTINED && takeover_owner[i][0] &&
+            !mmio_view_pins[i] &&
             same_owner(owner, takeover_owner[i]) && start == res[i].start && end == res[i].end) {
             slot = i;
             takeover = true;
@@ -260,6 +273,7 @@ int registry_offer_takeover(int h, gen_t generation, const char *successor,
         irq_restore(f);
         return -EINVAL;
     }
+    if (mmio_view_pins[h]) { irq_restore(f); return -EBUSY; }
     registry_quarantine(h, generation);
     uint32_t revision = takeover_revision[h];
     irq_restore(f);
@@ -294,6 +308,10 @@ int registry_quiesce(int h, gen_t generation, registry_idle_proof_fn proof)
     if (!matches(h, generation) || res[h].state != RS_ACTIVE) {
         irq_restore(f);
         return quiesce_failure(h, generation, -EINVAL);
+    }
+    if (mmio_view_pins[h]) {
+        irq_restore(f);
+        return quiesce_failure(h, generation, -EBUSY);
     }
     res[h].state = RS_QUIESCING;
     inventory_generation++;
@@ -330,6 +348,7 @@ int registry_release(int h, uint32_t generation)
     if (!matches(h, generation) ||
         (res[h].state != RS_CLAIMED &&
          (res[h].state != RS_QUIESCING || !idle_proven[h])) ||
+        mmio_view_pins[h] ||
         irq_claim_attached(h, generation)) {
         struct resource failed = slot ? res[h] : (struct resource){ .state = RS_RELEASED };
         irq_restore(f);
@@ -343,6 +362,123 @@ int registry_release(int h, uint32_t generation)
     counters.live--;
     irq_restore(f);
     return 0;
+}
+
+int registry_replace_mmio(int h, gen_t generation, uint32_t start, uint32_t end,
+                          const char *successor, gen_t *next_generation)
+{
+    if (!successor || !*successor || !next_generation || end <= start || !(read_eflags() & 0x200))
+        return -EINVAL;
+    uint32_t f = irq_save();
+    if (!matches(h, generation) || res[h].type != RES_MMIO || res[h].shareable ||
+        res[h].state != RS_QUIESCING || !idle_proven[h]) {
+        irq_restore(f);
+        return -EINVAL;
+    }
+    if (mmio_view_pins[h]) { irq_restore(f); return -EBUSY; }
+    for (unsigned i = 0; i < nres; i++) {
+        if ((int)i != h && overlaps(&res[i], RES_MMIO, start, end)) {
+            char wanted[OWNER_BYTES], held[OWNER_BYTES];
+            ksync_copy_text(wanted, sizeof(wanted), successor);
+            ksync_copy_text(held, sizeof(held), res[i].owner);
+            counters.conflicts++;
+            irq_restore(f);
+            klog("[registry] conflict: %s wants %u:%x-%x held by %s reason=overlap",
+                 wanted, (unsigned)RES_MMIO, start, end, held);
+            return -EBUSY;
+        }
+    }
+    gen_t next = gen_alloc();
+    if (!next) { irq_restore(f); return -ENOSPC; }
+    /* The successor may be the old slot's own bounded owner string. */
+    char name[OWNER_BYTES];
+    ksync_copy_text(name, sizeof(name), successor);
+    ksync_copy_text(res_owner[h], OWNER_BYTES, name);
+    res[h] = (struct resource){ RES_MMIO, start, end, res_owner[h], next, RS_CLAIMED, false };
+    idle_proven[h] = false;
+    takeover_owner[h][0] = 0;
+    takeover_revision[h]++;
+    counters.claims++;
+    counters.releases++;
+    inventory_generation++;
+    *next_generation = next;
+    irq_restore(f);
+    return 0;
+}
+
+static bool mmio_view_matches(const struct registry_mmio_view *v)
+{
+    if (!v || !mmio_views || v->slot < 0 || (unsigned)v->slot >= MAX_RES) return false;
+    const struct mmio_view_slot *s = &mmio_views[v->slot];
+    return s->state != MMIO_VIEW_FREE && gen_matches(s->view.generation, v->generation) &&
+        s->view.parent == v->parent && s->view.parent_generation == v->parent_generation &&
+        s->view.start == v->start && s->view.end == v->end;
+}
+
+int registry_mmio_view_open(int parent, gen_t generation, uint32_t start, uint32_t end,
+                            struct registry_mmio_view *out)
+{
+    if (!out || end <= start || !(read_eflags() & 0x200)) return -EINVAL;
+    uint32_t f = irq_save();
+    if (!mmio_views || !matches(parent, generation) || res[parent].type != RES_MMIO ||
+        res[parent].shareable || res[parent].state != RS_ACTIVE ||
+        start < res[parent].start || end > res[parent].end) {
+        irq_restore(f);
+        return -EINVAL;
+    }
+    unsigned slot = 0;
+    while (slot < MAX_RES && mmio_views[slot].state != MMIO_VIEW_FREE) slot++;
+    if (slot == MAX_RES) { irq_restore(f); return -ENOSPC; }
+    gen_t next = gen_alloc();
+    if (!next) { irq_restore(f); return -ENOSPC; }
+    struct registry_mmio_view v = { (int)slot, next, parent, generation, start, end };
+    mmio_views[slot].view = v;
+    mmio_views[slot].state = MMIO_VIEW_LIVE;
+    mmio_view_pins[parent]++;
+    inventory_generation++;
+    *out = v;
+    irq_restore(f);
+    return 0;
+}
+
+bool registry_mmio_view_valid(const struct registry_mmio_view *view)
+{
+    uint32_t f = irq_save();
+    bool valid = mmio_view_matches(view) && mmio_views[view->slot].state == MMIO_VIEW_LIVE &&
+        matches(view->parent, view->parent_generation) && res[view->parent].state == RS_ACTIVE;
+    irq_restore(f);
+    return valid;
+}
+
+int registry_mmio_view_close(const struct registry_mmio_view *view,
+                             registry_mmio_view_proof_fn proof, void *ctx)
+{
+    if (!proof || !(read_eflags() & 0x200)) return -EINVAL;
+    uint32_t f = irq_save();
+    if (!mmio_view_matches(view)) { irq_restore(f); return -EINVAL; }
+    struct registry_mmio_view v = *view; /* proof may change the caller's token */
+    struct mmio_view_slot *s = &mmio_views[v.slot];
+    if (s->state == MMIO_VIEW_DRAINING) { irq_restore(f); return -EBUSY; }
+    s->state = MMIO_VIEW_DRAINING;
+    inventory_generation++;
+    irq_restore(f);
+    bool idle = proof(ctx);
+    f = irq_save();
+    /* A pin forbids parent retirement/replacement; quarantine is allowed. */
+    if (!mmio_view_matches(&v) || s->state != MMIO_VIEW_DRAINING ||
+        !matches(v.parent, v.parent_generation)) { irq_restore(f); return -EINVAL; }
+    int e = 0;
+    if (idle) {
+        s->state = MMIO_VIEW_FREE;
+        mmio_view_pins[v.parent]--;
+    } else {
+        s->state = MMIO_VIEW_RETAINED;
+        registry_quarantine(v.parent, v.parent_generation);
+        e = -EFAULT;
+    }
+    inventory_generation++;
+    irq_restore(f);
+    return e;
 }
 
 unsigned registry_check_leaks(const char *owner)
@@ -782,6 +918,8 @@ __attribute__((no_stack_protector)) void registry_init(void)
     stackprot_init();                 /* before any scheduler/task stack exists */
     dma_init();
     nres = 0;
+    memset(mmio_view_pins, 0, sizeof(mmio_view_pins));
+    if (mmio_views) memset(mmio_views, 0, sizeof(*mmio_views) * MAX_RES);
     npci = 0;
     pci_bars_sized = 0;
     pci_roms_sized = 0;
@@ -911,10 +1049,16 @@ static struct kwork_latch chain_poll_latch;
 int registry_buffers_reserve(void)
 {
     if (res) return 0;
-    struct registry_buffers {struct resource resources[MAX_RES];struct pci_func functions[MAX_PCI];struct irq_chain irq[16];};
+    struct registry_buffers {
+        struct resource resources[MAX_RES];
+        struct pci_func functions[MAX_PCI];
+        struct irq_chain irq[16];
+        struct mmio_view_slot views[MAX_RES];
+    };
     struct registry_buffers *storage=kpages_alloc(sizeof(*storage));
     if (!storage) return -ENOMEM;
     res=storage->resources;pci=storage->functions;chains=storage->irq;
+    mmio_views=storage->views;
     return 0;
 }
 

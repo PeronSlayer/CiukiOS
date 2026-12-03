@@ -898,12 +898,13 @@ class KernelBuildWiring(unittest.TestCase):
                          {"drivers/video/cirrus/build.py", "drivers/video/trident/build.py", "drivers/video/riva128/build.py",
                           "drivers/video/s3virge/build.py", "drivers/video/s3savage/build.py", "drivers/video/matrox/build.py",
                           "drivers/video/mach64/build.py", "drivers/video/rage128/build.py", "drivers/video/sis/build.py",
-                      "drivers/video/tdfx/build.py", "drivers/video/i740/build.py", "drivers/video/vmwaresvga/ddx/build.py",
-                      "drivers/video/nv2d/ddx/build.py"})
+                          "drivers/video/tdfx/build.py", "drivers/video/i740/build.py", "drivers/video/vmwaresvga/ddx/build.py",
+                          "drivers/video/nv2d/ddx/build.py",
+                          "drivers/video/radeon2d/build.py"})   # fx-r300 continuation 18: the ATI 6.14.6 KMS composition
         # The combined DRI1/Linux objects and the staged whole modules join their family's module.
         self.assertEqual({k for m in BK["MODULES"] for k in m.get("prebuilt", ())},
                          {"mach64_dri1", "radeon_dri1", "radeon_kms", "nouveau_drm", "nouveau61", "tdfx_linux", "i915", "vmwgfx",
-                          "via_drm", "via_ddx"})
+                          "via_drm", "via_ddx", "historical_s3v", "historical_trident"})
         via = next(m for m in BK["MODULES"] if m["name"] == "UNICHROM.CKM")
         self.assertEqual(via["prebuilt"], ["via_drm", "via_ddx"])
         text = (ROOT / "scripts/build_kernel.py").read_text()

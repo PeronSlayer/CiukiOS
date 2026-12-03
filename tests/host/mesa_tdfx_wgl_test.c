@@ -39,7 +39,9 @@ static struct {
 } model;
 static unsigned display_bpp = 16;
 static struct tdfx_fifo_stats fifo_stats;
-static const uint32_t heap_first = 0x200000u;
+/* fx-gpuhist round 24: above the largest desktop the test presents to (the window case's 1024x768 at 32 bpp, 3 MiB
+ * from scanout 0), as the owner's heap excludes the scanout on the target (render3d.h struct render3d_service). */
+static const uint32_t heap_first = 0x300000u;
 static const struct ciuki_w32_compat empty_compat;
 const struct ciuki_w32_compat *w32_shim_current(void) { return &empty_compat; }
 int w32_strcmp(const char *a, const char *b) { return strcmp(a, b); }
@@ -54,6 +56,7 @@ BOOL w32_user_gl_damage(DWORD dc) { if (window_model.on && dc == model.dc) windo
 BOOL w32_user_display_mode(DWORD *v) { v[0] = 640; v[1] = 480; v[2] = display_bpp; return 1; }
 extern DWORD W32API w32_gdi_gamma_presenter(BOOL);
 #include <w32/display_lease.h>
+#include "mesa_open_sequence.h" /* fx-i740 round 6 */
 int32_t w32_user_display_lease(uintptr_t window, DWORD w, DWORD h, DWORD bpp, struct dd_lease *l)
 {
     assert(window == 7);
@@ -87,11 +90,12 @@ struct tdfx_mesa_owner *tdfx3d_mesa_owner(void *device) { return device == &mode
 static bool qualified(void *ctx, uint32_t generation) { (void)ctx; return model.qualified && generation == model.generation; }
 int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a, void *data)
 {
-    int window_refused = window_model_open(a); /* fx-d3dsav round 5 */
-    if (window_refused) return window_refused;
+    open_sequence_note(a); /* fx-i740 round 6 */
     struct fb_device fb = {.width = 640, .height = 480, .bpp = display_bpp, .pitch = 640 * (display_bpp / 8),
                            .generation = model.generation};
-    int lease = a->token == model.token && a->generation == model.generation;
+    int window_result; /* fx-d3dsav round 5; fx-gpuhist round 24: the window drawable's side */
+    if (window_model_request(a, &fb, &window_result)) return window_result;
+    int lease = (a->token == model.token && a->generation == model.generation) || window_model_lease(a);
     int e = drm_dispatch(model.service, 10, a, data, a->bytes, &fb, lease);
     if (e) fprintf(stderr, "DRM kind=%u command=%#x bytes=%u error=%d\n", a->kind, a->resource, a->bytes, e);
     if (e && a->kind == CIUKI_DRM_CONTROL) model.gpu.rejected++;
@@ -147,9 +151,41 @@ static void chip_session(uint16_t device, unsigned bits, const char *name)
         .cColorBits = (unsigned char)bits, .cDepthBits = (unsigned char)depth, .cStencilBits = bits == 32 ? 8 : 0};
     int format = ChoosePixelFormat(model.dc, &pfd);
     assert(format && SetPixelFormat(model.dc, format, &pfd));
+    /* fx-gpuhist round 24: the window case runs on a 1024x768 desktop (mesa_window_refusal.h
+     * window_model_request), whose scanout pitch the owner reports. Glide's tiled back buffer of the window's
+     * client holds a pattern: the chip model executes 2D blits only (no raster), so the client's swap
+     * (grDRIBufferSwap, back -> its linear front) and then the kernel's present_window (front -> the visible
+     * boxes) must land that pattern in the window's two boxes and nowhere else. */
+    struct tdfx_mesa_config layout;
+    unsigned cpp = bits / 8u;
+    assert(!tdfx_mesa_layout(device, 640, 480, bits, depth, heap_first, model.service->heap_end, &layout));
+    for (uint32_t y = 0; y < 480; y++)
+        for (uint32_t x = 0; x < 640; x++) {
+            uint32_t v = (x * 7u + y * 13u + 1u) | 0x01000100u;
+            memcpy(model.chip->vram + tdfx_tile_address(layout.back, layout.tile_stride, x * cpp, y), &v, cpp);
+        }
+    model.owner.scanout_pitch = 1024u * cpp;
+    uint64_t blits = model.chip->blits;
     window_model_case(name, model.dc, model.service, &model.opens, bits == 16); /* fx-d3dsav round 5 */
+    for (uint32_t y = 0; y < 768; y++)
+        for (uint32_t x = 0; x < 1024; x++) {
+            int boxed = (x >= 100 && x < 420 && y >= 50 && y < 530) || (x >= 420 && x < 740 && y >= 50 && y < 290);
+            uint32_t v = 0, want = boxed ? ((x - 100u) * 7u + (y - 50u) * 13u + 1u) | 0x01000100u : 0;
+            memcpy(&v, model.chip->vram + y * 1024u * cpp + x * cpp, cpp);
+            if (cpp == 2) want &= 0xffffu;
+            assert(v == want);
+        }
+    /* Two client swaps (one blit each) and two PRESENT_WINDOW of two boxes each. */
+    assert(model.chip->blits == blits + 6 && model.opens == 1 && model.closes == 1 && !model.presents &&
+           !model.gpu.rejected && model.gpu.triangles == 2);
+    printf("%s: window frames on the desktop: the client's swap and the kernel's per-box blits put the back buffer's "
+           "pattern in the 2 visible boxes, every other pixel of the 1024x768 desktop untouched PASS\n", name);
+    model.owner.scanout_pitch = 640u * cpp;
+    model.opens = model.closes = 0; model.chip->triangles = 0; model.gpu.triangles = 0;
+    memset(model.chip->vram, 0, 1024u * 768u * cpp);
     HGLRC rc = wglCreateContext(model.dc);
     assert(rc && wglMakeCurrent(model.dc, rc));
+    open_sequence_first(name, bits == 16 ? "QQQOCO" : "QQOCO"); /* fx-gpumerge round 4: window16 QUERY on 16 bpp, window context OPEN/CLOSE */ /* fx-i740 round 6 */
     assert(gl_current()->mesa_private && model.opens == 1);
     printf("%s WGL: vendor=%s renderer=%s\n", name, w32_glGetString(GL_VENDOR), w32_glGetString(GL_RENDERER));
     GLint stencil = -1;

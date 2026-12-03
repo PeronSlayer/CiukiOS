@@ -8,26 +8,6 @@
 #include "xddx_fb.h"
 #include <limits.h>
 
-static int driver_private_key;
-struct driver_private { struct xddx *instance; pointer value; };
-Bool xddx_bind_pixmap_driver_private(PixmapPtr pixmap, pointer value)
-{
-    if (!xddx_pixmap_tracked(pixmap) || xddx_current->damage_dispatch ||
-        (value && xddx_current->fault)) return FALSE;
-    if (!dixRequestPrivate(&driver_private_key, sizeof(struct driver_private))) return FALSE;
-    struct driver_private *p = dixLookupPrivate(&pixmap->devPrivates, &driver_private_key);
-    if (!p) return FALSE;
-    p->instance = value ? xddx_current : NULL;
-    p->value = value; /* borrowed: no BO allocation or ownership grant */
-    return TRUE;
-}
-pointer exaGetPixmapDriverPrivate(PixmapPtr pixmap)
-{
-    if (!xddx_pixmap_tracked(pixmap) || xddx_current->fault || !driver_private_key) return NULL;
-    struct driver_private *p = xddx_lookup_private(&pixmap->devPrivates, &driver_private_key);
-    return p && p->instance == xddx_current ? p->value : NULL;
-}
-
 static struct xddx_screen *screen(ScreenPtr p)
 {
     if (!p || p->myNum < 0 || p->myNum >= MAXSCREENS) return NULL;
@@ -37,113 +17,20 @@ static struct xddx_screen *screen(ScreenPtr p)
 static Bool usable(struct xddx_screen *s)
 {
     struct xddx *p = xddx_current;
-    if (!s || !s->exa || !p || p->state == XDDX_AWAY || p->state == XDDX_BORROWED_3D)
+    if (!s || !s->exa || !p || p->framebuffer_owner || p->state == XDDX_AWAY || p->state == XDDX_BORROWED_3D)
         return FALSE;
     if (s->exa_sync_failed && !p->fault) p->fault = "xddx_exa_sync_failed";
     return !p->fault;
 }
-/* exa_driver.c's EXA_HANDLES_PIXMAPS contract: BO storage belongs to the
- * DDX, while DIX owns the independent header. EXA_MIXED_PIXMAPS may use
- * tracked FB storage when the driver declines a resident allocation. */
-struct xddx_exa_pixmap {
-    struct xddx_exa_pixmap *next;
-    PixmapPtr pixmap;
-};
-static void driver_detach(struct xddx_screen *s, struct xddx_exa_pixmap *n)
-{
-    /* Read the current binding: native DRI2 may exchange BO privates. */
-    struct driver_private *binding = driver_private_key ?
-        xddx_lookup_private(&n->pixmap->devPrivates, &driver_private_key) : NULL;
-    if (binding && binding->instance == xddx_current) {
-        s->exa->DestroyPixmap(&s->screen, binding->value);
-        binding->value = NULL; binding->instance = NULL;
-    }
-    n->pixmap->devPrivate.ptr = NULL;
-}
-static int driver_attach(struct xddx_screen *s, PixmapPtr pix, int w, int h, int depth, unsigned usage)
-{
-    struct xddx_exa_pixmap *n = xcalloc(1, sizeof(*n));
-    if (!n) return -12;
-    int pitch = 0, bpp = xddx_bits_per_pixel(depth);
-    void *priv = s->exa->CreatePixmap2(&s->screen, w, h, depth, usage, bpp, &pitch);
-    if (!priv) { xfree(n); return -12; }
-    if ((w && h && (pitch <= 0 || (uint64_t)w*bpp > (uint64_t)(unsigned)pitch*8 ||
-                    (uint64_t)(unsigned)pitch*h > 0x7fffffffU))) {
-        s->exa->DestroyPixmap(&s->screen, priv); xfree(n); return -22;
-    }
-    if (!xddx_bind_pixmap_driver_private(pix, priv)) {
-        s->exa->DestroyPixmap(&s->screen, priv); xfree(n); return -12;
-    }
-    pix->drawable.width = w; pix->drawable.height = h;
-    pix->drawable.depth = depth; pix->drawable.bitsPerPixel = bpp;
-    pix->devKind = pitch; pix->devPrivate.ptr = NULL;
-    n->pixmap = pix; n->next = s->exa_pixmaps; s->exa_pixmaps = n;
-    return 0;
-}
-static PixmapPtr driver_create(ScreenPtr screen_ptr, int w, int h, int depth, unsigned usage)
-{
-    struct xddx_screen *s = screen(screen_ptr);
-    if (!usable(s) || w < 0 || h < 0 || w > s->exa->maxX || h > s->exa->maxY ||
-        !xddx_bits_per_pixel(depth)) return NULL;
-    PixmapPtr pix = s->exa_create_saved(screen_ptr, 0, 0, depth, usage);
-    if (!pix) return NULL;
-    int e = driver_attach(s, pix, w, h, depth, usage);
-    if (e) {
-        s->exa_destroy_saved(pix);
-        /* EXA_MIXED_PIXMAPS: a declined GPU allocation may retain ordinary
-         * FB storage. Malformed driver pitches never select this path. */
-        return e == -12 && (s->exa->flags & EXA_MIXED_PIXMAPS) ?
-            s->exa_create_saved(screen_ptr, w, h, depth, usage) : NULL;
-    }
-    return pix;
-}
-static Bool driver_destroy(PixmapPtr pix)
-{
-    struct xddx_screen *s = pix ? screen(pix->drawable.pScreen) : NULL;
-    if (!s || !s->exa_destroy_saved || pix->refcnt <= 0) return FALSE;
-    if (pix->refcnt == 1) {
-        /* A fault keeps the BO/header alive until owner recovery. */
-        if (!usable(s)) return FALSE;
-        struct xddx_exa_pixmap **link = &s->exa_pixmaps;
-        while (*link && (*link)->pixmap != pix) link = &(*link)->next;
-        if (*link) {
-            struct xddx_exa_pixmap *n = *link;
-            driver_detach(s, n); *link = n->next; xfree(n);
-        }
-    }
-    return s->exa_destroy_saved(pix);
-}
-static Bool driver_init(struct xddx_screen *s)
-{
-    ScreenPtr screen_ptr = &s->screen;
-    if (!screen_ptr->CreatePixmap || !screen_ptr->DestroyPixmap) return FALSE;
-    /* EXA creates an empty driver record for the existing screen header;
-     * the DDX binds its scanout at CreateScreenResources, after ScreenInit. */
-    PixmapRec original = screen_ptr->pixmap;
-    if (driver_attach(s, &screen_ptr->pixmap, 0, 0, original.drawable.depth, 0)) return FALSE;
-    screen_ptr->pixmap.drawable = original.drawable;
-    screen_ptr->pixmap.devKind = original.devKind;
-    screen_ptr->pixmap.devPrivate = original.devPrivate;
-    s->exa_create_saved = screen_ptr->CreatePixmap; s->exa_destroy_saved = screen_ptr->DestroyPixmap;
-    screen_ptr->CreatePixmap = driver_create; screen_ptr->DestroyPixmap = driver_destroy;
-    return TRUE;
-}
-static void driver_fini(struct xddx_screen *s)
-{
-    while (s->exa_pixmaps) {
-        struct xddx_exa_pixmap *n = s->exa_pixmaps;
-        driver_detach(s, n); s->exa_pixmaps = n->next; xfree(n);
-    }
-    if (s->exa_create_saved) s->screen.CreatePixmap = s->exa_create_saved;
-    if (s->exa_destroy_saved) s->screen.DestroyPixmap = s->exa_destroy_saved;
-    s->exa_create_saved = NULL; s->exa_destroy_saved = NULL;
-}
+/* EXA_HANDLES_PIXMAPS / EXA_MIXED_PIXMAPS storage (exa_driver.c,
+ * exa_mixed.c): the server's one implementation is exa_pixmaps.c. */
+Bool xddx_exa_usable(ScreenPtr pScreen) { return usable(screen(pScreen)); }
 ExaDriverPtr exaDriverAlloc(void) { return xcalloc(1, sizeof(ExaDriverRec)); }
 Bool exaDriverInit(ScreenPtr pScreen, ExaDriverPtr info)
 {
     struct xddx_screen *s = screen(pScreen);
     struct xddx *p = xddx_current;
-    if (!s || !info || s->exa || s->xaa || info->exa_major != EXA_VERSION_MAJOR ||
+    if (!s || p->framebuffer_owner || !info || s->exa || s->xaa || info->exa_major != EXA_VERSION_MAJOR ||
         info->exa_minor > EXA_VERSION_MINOR || info->exa_minor < 0 ||
         (!(info->flags & EXA_HANDLES_PIXMAPS) &&
          (!info->memoryBase || info->memoryBase != p->fb_map || !info->memorySize ||
@@ -151,32 +38,53 @@ Bool exaDriverInit(ScreenPtr pScreen, ExaDriverPtr info)
         info->pixmapOffsetAlign <= 0 || info->pixmapPitchAlign <= 0 ||
         info->maxX <= 0 || info->maxY <= 0 || !info->PrepareSolid || !info->Solid ||
         !info->DoneSolid || !info->PrepareCopy || !info->Copy || !info->DoneCopy ||
-        !info->WaitMarker) return FALSE;
+        !info->WaitMarker || ((info->flags & EXA_MIXED_PIXMAPS) && !(info->flags & EXA_HANDLES_PIXMAPS))) return FALSE;
+    /* exa.c 1.7.7 exaDriverInit: a driver that handles its pixmaps names its
+     * allocator (CreatePixmap or CreatePixmap2), DestroyPixmap and
+     * PixmapIsOffscreen; CPU access goes through Prepare/FinishAccess. */
     if ((info->flags & EXA_HANDLES_PIXMAPS) &&
-        (!info->CreatePixmap2 || !info->DestroyPixmap || !info->PixmapIsOffscreen ||
+        ((!info->CreatePixmap && !info->CreatePixmap2) || !info->DestroyPixmap || !info->PixmapIsOffscreen ||
          !info->PrepareAccess || !info->FinishAccess)) return FALSE;
     /* exa.c 1.7.7: without a pitch limit, assume the maxX pixel limit. */
     if (!info->maxPitchPixels && !info->maxPitchBytes) info->maxPitchPixels = info->maxX;
     s->exa = info;
     s->exa_sync_failed = false;
+    s->exa_offscreen_counter = 0;
     info->needsSync = FALSE;
     info->lastMarker = 0;
-    if ((info->flags & EXA_HANDLES_PIXMAPS) && !driver_init(s)) { s->exa = NULL; return FALSE; }
+    if ((info->flags & EXA_HANDLES_PIXMAPS) && !xddx_exa_storage_init(pScreen)) {
+        s->exa = NULL;
+        return FALSE;
+    }
     return TRUE;
 }
 void exaDriverFini(ScreenPtr pScreen)
 {
     struct xddx_screen *s = screen(pScreen);
     if (!s || !s->exa) return;
-    if (!usable(s)) return;
-    exaWaitSync(pScreen);
-    if (!usable(s) || s->exa->needsSync) return;
+    /* fx-r300 c22 (f7-family-radeon-r300.md 21.35): a screen closed while
+     * its VT is away (a KMS server ending on a switched VT) touches no
+     * hardware, as upstream 1.7.7 there: pixmaps are destroyed through the
+     * driver's DestroyPixmap by FreeResources whatever the VT (exa_driver.c
+     * exaDestroyPixmap_driver: no sync), ExaOffscreenFini only frees the
+     * area records (exa_offscreen.c), exaDriverFini itself does nothing.
+     * Without this the DDX's CloseScreen freed its ExaDriverRec with the
+     * storage records still naming it. A latched fault, or work still
+     * pending (needsSync: nothing proved the engine idle before the VT
+     * went), still stops here; xddx_leave's quiesce synced it otherwise. */
+    struct xddx *p = xddx_current;
+    const Bool away = p && p->state == XDDX_AWAY && !p->fault && !s->exa->needsSync;
+    if (!away) {
+        if (!usable(s)) return;
+        exaWaitSync(pScreen);
+        if (!usable(s) || s->exa->needsSync) return;
+    }
+    if (!xddx_exa_storage_fini(pScreen)) return;
     while (s->exa->offScreenAreas) {
         ExaOffscreenArea *area = s->exa->offScreenAreas;
-        if (area->save) area->save(pScreen, area);
+        if (area->save && !away) area->save(pScreen, area);
         exaOffscreenFree(pScreen, area);
     }
-    if (s->exa->flags & EXA_HANDLES_PIXMAPS) driver_fini(s);
     s->exa = NULL; /* the DDX owns and frees ExaDriverRec */
 }
 /* exa_offscreen.c's byte/alignment and save/free contracts for native,
@@ -185,7 +93,7 @@ ExaOffscreenArea *exaOffscreenAlloc(ScreenPtr pScreen, int size, int align,
                                    Bool locked, ExaOffscreenSaveProc save, pointer privData)
 {
     struct xddx_screen *s = screen(pScreen);
-    if (!s || !s->exa || !locked || size <= 0 || align < 0 ||
+    if (!s || xddx_current->framebuffer_owner || !s->exa || !locked || size <= 0 || align < 0 ||
         s->exa->memorySize > INT_MAX || s->exa->offScreenBase > s->exa->memorySize) return NULL;
     if (!align) align = 1;
     int offset = (int)s->exa->offScreenBase;
@@ -212,7 +120,7 @@ ExaOffscreenArea *exaOffscreenAlloc(ScreenPtr pScreen, int size, int align,
 ExaOffscreenArea *exaOffscreenFree(ScreenPtr pScreen, ExaOffscreenArea *area)
 {
     struct xddx_screen *s = screen(pScreen);
-    if (!s || !s->exa || !area) return NULL;
+    if (!s || xddx_current->framebuffer_owner || !s->exa || !area) return NULL;
     for (ExaOffscreenArea *n=s->exa->offScreenAreas; n; n=n->next) if (n==area) {
         if (n->prev) n->prev->next=n->next; else s->exa->offScreenAreas=n->next;
         if (n->next) n->next->prev=n->prev;
@@ -220,16 +128,39 @@ ExaOffscreenArea *exaOffscreenFree(ScreenPtr pScreen, ExaOffscreenArea *area)
     }
     return NULL;
 }
+void ExaOffscreenMarkUsed(PixmapPtr pixmap)
+{
+    struct xddx_screen *s = pixmap ? screen(pixmap->drawable.pScreen) : NULL;
+    /* Upstream driver pixmaps have no ExaPixmapPriv.area. Their BO
+     * migration/usage belongs to the DDX, not EXA's resident allocator. */
+    if (!usable(s) || (s->exa->flags & EXA_HANDLES_PIXMAPS) || !xddx_exa_pixmap_valid(pixmap)) return;
+    unsigned long offset = exaGetPixmapOffset(pixmap);
+    uint64_t span = (uint64_t)(pixmap->drawable.height - 1) * (unsigned)pixmap->devKind +
+                   ((uint64_t)pixmap->drawable.width * pixmap->drawable.bitsPerPixel + 7) / 8;
+    for (ExaOffscreenArea *area = s->exa->offScreenAreas; area; area = area->next) {
+        /* Native areas are locked allocations, with base_offset=offset.
+         * Use the usable offset explicitly, as upstream ExaPixmapPriv.area. */
+        if (area->state == ExaOffscreenAvail || area->offset < 0 || area->size <= 0 ||
+            offset < (unsigned)area->offset) continue;
+        uint64_t end = (uint64_t)(unsigned)area->base_offset + (unsigned)area->size;
+        if (offset <= end && span <= end - offset) {
+            area->last_use = s->exa_offscreen_counter++;
+            return;
+        }
+    }
+}
 Bool xddx_exa_pixmap_valid(PixmapPtr pixmap)
 {
     struct xddx_screen *s = pixmap ? screen(pixmap->drawable.pScreen) : NULL;
     if (!s || !s->exa || pixmap->devKind <= 0 || !pixmap->drawable.width || !pixmap->drawable.height ||
         !pixmap->drawable.bitsPerPixel || pixmap->drawable.bitsPerPixel > 32) return FALSE;
     if (s->exa->flags & EXA_HANDLES_PIXMAPS)
-        return xddx_pixmap_tracked(pixmap) && !xddx_current->fault &&
-            pixmap->drawable.width <= s->exa->maxX && pixmap->drawable.height <= s->exa->maxY &&
-            (uint64_t)pixmap->drawable.width * pixmap->drawable.bitsPerPixel <= (uint64_t)(unsigned)pixmap->devKind*8 &&
-            s->exa->PixmapIsOffscreen(pixmap);
+        return xddx_exa_gpu_ready(pixmap) && exaPixmapIsOffscreen(pixmap) && pixmap->drawable.width <= s->exa->maxX &&
+            pixmap->drawable.height <= s->exa->maxY &&
+            (uint64_t)pixmap->drawable.width * pixmap->drawable.bitsPerPixel <= (uint64_t)(unsigned)pixmap->devKind * 8 &&
+            (!s->exa->maxPitchBytes || pixmap->devKind <= s->exa->maxPitchBytes) &&
+            (!s->exa->maxPitchPixels ||
+             (uint64_t)pixmap->devKind * 8 <= (uint64_t)s->exa->maxPitchPixels * pixmap->drawable.bitsPerPixel);
     uintptr_t base = (uintptr_t)s->exa->memoryBase, address = (uintptr_t)pixmap->devPrivate.ptr;
     unsigned long bytes = s->exa->memorySize;
     uint64_t row = ((uint64_t)pixmap->drawable.width * pixmap->drawable.bitsPerPixel + 7) / 8;
@@ -275,34 +206,7 @@ void exaWaitSync(ScreenPtr pScreen)
     }
 }
 
-void exaMoveInPixmap(PixmapPtr pixmap)
-{
-    if (xddx_exa_pixmap_valid(pixmap)) return;
-    struct xddx_screen *s = pixmap ? screen(pixmap->drawable.pScreen) : NULL;
-    if (!usable(s) || !xddx_pixmap_tracked(pixmap) || xddx_fb_validate(pixmap) ||
-        !(s->exa->flags & EXA_HANDLES_PIXMAPS)) return;
-    void *cpu = pixmap->devPrivate.ptr;
-    int pitch = pixmap->devKind;
-    if (driver_attach(s, pixmap, pixmap->drawable.width, pixmap->drawable.height,
-                       pixmap->drawable.depth, pixmap->usage_hint)) return;
-    /* The CPU allocation remains part of this header's FB backing. Copy
-     * its contents into the new resident object through driver CPU access. */
-    if (s->exa->PrepareAccess(pixmap, EXA_PREPARE_DEST)) {
-        if (!xddx_fb_validate(pixmap)) {
-            unsigned row = ((unsigned)pixmap->drawable.width * pixmap->drawable.bitsPerPixel + 7) / 8;
-            for (unsigned y = 0; y < pixmap->drawable.height; y++)
-                memcpy((char *)pixmap->devPrivate.ptr + y * pixmap->devKind, (char *)cpu + y * pitch, row);
-            s->exa->FinishAccess(pixmap, EXA_PREPARE_DEST);
-            pixmap->devPrivate.ptr = NULL;
-            return;
-        }
-        s->exa->FinishAccess(pixmap, EXA_PREPARE_DEST);
-    }
-    if (xddx_current->fault) return; /* retained until owner recovery */
-    struct xddx_exa_pixmap *n = s->exa_pixmaps;
-    driver_detach(s, n); s->exa_pixmaps = n->next; xfree(n);
-    pixmap->devPrivate.ptr = cpu; pixmap->devKind = pitch;
-}
+/* exaMoveInPixmap/exaMoveOutPixmap: exa_pixmaps.c (exa_mixed.c). */
 
 static int complete(PixmapPtr dst)
 {
@@ -318,17 +222,21 @@ int xddx_exa_sync_pixmap(PixmapPtr dst)
     if (!s || !usable(s) || !xddx_exa_pixmap_valid(dst)) return -22;
     return complete(dst);
 }
+/* A CPU view of a pixmap for a software fallback (exa_unaccel.c's
+ * ExaCheck* wrappers: exaPrepareAccess, fb, exaFinishAccess): a managed
+ * (EXA_HANDLES_PIXMAPS) pixmap through exa_pixmaps.c's balanced access, an
+ * ordinary FB pixmap as it is. saved restores the header's pointer. */
 int xddx_exa_prepare_cpu(PixmapPtr p, int index, void **saved)
 {
     struct xddx_screen *s = p ? screen(p->drawable.pScreen) : NULL;
     if (!s || !saved || !xddx_pixmap_tracked(p) || xddx_current->fault ||
         xddx_current->state != XDDX_ACTIVE) return -16;
     *saved = p->devPrivate.ptr;
-    if (!s->exa || !(s->exa->flags & EXA_HANDLES_PIXMAPS) || !s->exa->PixmapIsOffscreen(p))
+    if (!s->exa || !(s->exa->flags & EXA_HANDLES_PIXMAPS) || !xddx_exa_managed_pixmap(p))
         return p->devPrivate.ptr ? 0 : -22;
-    if (!s->exa->PrepareAccess(p, index)) { p->devPrivate.ptr = *saved; return -5; }
+    if (!xddx_exa_prepare_access(p, index)) { p->devPrivate.ptr = *saved; return xddx_current->fault ? -5 : -16; }
     if (xddx_fb_validate(p)) {
-        s->exa->FinishAccess(p, index); p->devPrivate.ptr = *saved; return -22;
+        exaFinishAccess(&p->drawable, index); p->devPrivate.ptr = *saved; return -22;
     }
     return 0;
 }
@@ -336,41 +244,116 @@ void xddx_exa_finish_cpu(PixmapPtr p, int index, void *saved)
 {
     struct xddx_screen *s = p ? screen(p->drawable.pScreen) : NULL;
     if (!s) return;
-    if (s->exa && (s->exa->flags & EXA_HANDLES_PIXMAPS) && s->exa->PixmapIsOffscreen(p))
-        s->exa->FinishAccess(p, index);
+    if (s->exa && (s->exa->flags & EXA_HANDLES_PIXMAPS) && xddx_exa_managed_pixmap(p))
+        exaFinishAccess(&p->drawable, index);
     p->devPrivate.ptr = saved;
 }
-int xddx_exa_copy_pixmaps(PixmapPtr src, PixmapPtr dst, int sx, int sy, int dx, int dy,
-                          int w, int h, int alu, uint32_t mask)
+/* fx-gpumerge round 6: the server's one CopyArea path (gc_copy.c) and the
+ * native single-rectangle helper below both end here, a port of
+ * exaCopyNtoN (exa_accel.c 1.7.7, 559-589): exaHWCopyNtoN (364-556), else
+ * ExaCheckCopyNtoN (exa_unaccel.c 122-140) on CPU views. box[] are
+ * destination rectangles in miCopyRegion's order; the source of a box is the
+ * box moved by (dx, dy); reverse/upsidedown are miCopyRegion's.
+ * Completion is upstream's exaMarkSync. A port that registers sync_pixmap
+ * (a KMS DDX whose WaitMarker does not fence: nouveau) also waits for the
+ * destination before returning, as every other synchronous service of
+ * this server does (complete()). */
+static int copy_done(PixmapPtr dst)
+{
+    if (xddx_current->fault) return -5;
+    exaMarkSync(dst->drawable.pScreen);
+    if (!xddx_current->fault && XDDX_HOOK(sync_pixmap)) return complete(dst);
+    return xddx_current->fault ? -5 : 0;
+}
+/* exaCopyNtoNTwoDir (exa_accel.c 242-361) for drivers with
+ * EXA_TWO_BITBLT_DIRECTIONS when reverse != upsidedown. Pixmaps only, so
+ * every drawable offset is 0. */
+static Bool copy_two_dir(ExaDriverPtr e, PixmapPtr src, PixmapPtr dst, const BoxRec *box, int n,
+                         int dx, int dy, int alu, uint32_t mask)
+{
+    int dir = 0;
+    for (; n && !xddx_current->fault; box++, n--) {
+        int want = dx >= 0 && dy ? -1 : dx < 0 && dy ? 1 : dx >= 0 ? 1 : -1;
+        if (dir != want) {
+            if (dir) e->DoneCopy(dst);
+            dir = want;
+            if (!e->PrepareCopy(src, dst, want, want, alu, mask)) return FALSE;
+        }
+        int w = box->x2 - box->x1, h = box->y2 - box->y1;
+        if (dy) e->Copy(dst, box->x1 + dx, box->y1 + dy, box->x1, box->y1, w, h);
+        else if (dx >= 0) /* xdir 1, ydir -1: line by line, going up */
+            for (int i = h - 1; i >= 0 && !xddx_current->fault; i--) e->Copy(dst, box->x1 + dx, box->y1 + i, box->x1, box->y1 + i, w, 1);
+        else /* xdir -1, ydir 1: line by line, going down */
+            for (int i = 0; i < h && !xddx_current->fault; i++) e->Copy(dst, box->x1 + dx, box->y1 + i, box->x1, box->y1 + i, w, 1);
+    }
+    if (dir) e->DoneCopy(dst);
+    return TRUE;
+}
+int xddx_exa_copy_boxes(PixmapPtr src, PixmapPtr dst, const BoxRec *box, int n, int dx, int dy,
+                        Bool reverse, Bool upsidedown, int alu, uint32_t mask)
 {
     struct xddx_screen *s = dst ? screen(dst->drawable.pScreen) : NULL;
-    if (!s || !src || src->drawable.pScreen != dst->drawable.pScreen ||
-        !xddx_pixmap_tracked(src) || !xddx_pixmap_tracked(dst) || w <= 0 || h <= 0 ||
-        sx < 0 || sy < 0 || dx < 0 || dy < 0 || sx > (int)src->drawable.width - w ||
-        sy > (int)src->drawable.height - h || dx > (int)dst->drawable.width - w ||
-        dy > (int)dst->drawable.height - h || !xddx_fb_copy_storage(&src->drawable, &dst->drawable) ||
+    if (!s || !src || src->drawable.pScreen != dst->drawable.pScreen || n < 0 || (n && !box) ||
+        !xddx_pixmap_tracked(src) || !xddx_pixmap_tracked(dst) ||
+        !xddx_fb_copy_storage(&src->drawable, &dst->drawable) ||
         src->drawable.bitsPerPixel != dst->drawable.bitsPerPixel || alu < GXclear || alu > GXset) return -22;
+    for (int i = 0; i < n; i++)
+        if (box[i].x1 < 0 || box[i].y1 < 0 || box[i].x1 >= box[i].x2 || box[i].y1 >= box[i].y2 ||
+            box[i].x2 > (int)dst->drawable.width || box[i].y2 > (int)dst->drawable.height ||
+            dx < -box[i].x1 || dy < -box[i].y1 || dx > (int)src->drawable.width - box[i].x2 ||
+            dy > (int)src->drawable.height - box[i].y2) return -22;
     if (xddx_current->fault || xddx_current->state != XDDX_ACTIVE) return -16;
-    if (usable(s) && xddx_exa_pixmap_valid(src) && xddx_exa_pixmap_valid(dst)) {
-        int xd = src == dst && sx < dx ? -1 : 1, yd = src == dst && sy < dy ? -1 : 1;
-        if (s->exa->flags & EXA_TWO_BITBLT_DIRECTIONS) xd = yd = sy < dy || (sy == dy && sx < dx) ? -1 : 1;
-        if (s->exa->PrepareCopy(src, dst, xd, yd, alu, mask)) {
-            s->exa->Copy(dst, sx, sy, dx, dy, w, h); s->exa->DoneCopy(dst);
-            return complete(dst);
-        }
+    if (!n) return 0; /* exaHWCopyNtoN: no copy operations without boxes */
+    if (usable(s)) {
+        /* exaDoMigration_mixed with can_accel: both pixmaps to the GPU. */
+        exaMoveInPixmap(dst);
+        if (src != dst) exaMoveInPixmap(src);
         if (xddx_current->fault) return -5;
+        if (xddx_exa_pixmap_valid(src) && xddx_exa_pixmap_valid(dst)) {
+            ExaDriverPtr e = s->exa;
+            if ((e->flags & EXA_TWO_BITBLT_DIRECTIONS) && reverse != upsidedown) {
+                if (copy_two_dir(e, src, dst, box, n, dx, dy, alu, mask)) return copy_done(dst);
+            } else if (e->PrepareCopy(src, dst, reverse ? -1 : 1, upsidedown ? -1 : 1, alu, mask)) {
+                for (int i = 0; i < n && !xddx_current->fault; i++)
+                    e->Copy(dst, box[i].x1 + dx, box[i].y1 + dy, box[i].x1, box[i].y1,
+                            box[i].x2 - box[i].x1, box[i].y2 - box[i].y1);
+                e->DoneCopy(dst);
+                return copy_done(dst);
+            }
+            if (xddx_current->fault) return -5;
+        }
     }
+    /* ExaCheckCopyNtoN: CPU access to both (one view for a self copy), the
+     * FB copy of each box in order, then FinishAccess. A system-memory
+     * source is copied here rather than by UploadToScreen (exaHWCopyNtoN's
+     * sys_ptr branch): the same pixels through the driver's access hooks. */
     void *sp, *dp;
-    int e = xddx_exa_prepare_cpu(src, src == dst ? EXA_PREPARE_DEST : EXA_PREPARE_SRC, &sp);
+    int e = xddx_exa_prepare_cpu(dst, EXA_PREPARE_DEST, &dp);
     if (e) return e;
     if (src != dst) {
-        e = xddx_exa_prepare_cpu(dst, EXA_PREPARE_DEST, &dp);
-        if (e) { xddx_exa_finish_cpu(src, EXA_PREPARE_SRC, sp); return e; }
-    } else dp = sp;
-    e = xddx_fb_copy(src, dst, sx, sy, dx, dy, w, h, alu, mask);
+        e = xddx_exa_prepare_cpu(src, EXA_PREPARE_SRC, &sp);
+        if (e) { xddx_exa_finish_cpu(dst, EXA_PREPARE_DEST, dp); return e; }
+    } else sp = dp;
+    for (int i = 0; i < n && !e; i++)
+        e = xddx_fb_copy(src, dst, box[i].x1 + dx, box[i].y1 + dy, box[i].x1, box[i].y1,
+                         box[i].x2 - box[i].x1, box[i].y2 - box[i].y1, alu, mask);
     if (src != dst) xddx_exa_finish_cpu(src, EXA_PREPARE_SRC, sp);
     xddx_exa_finish_cpu(dst, EXA_PREPARE_DEST, dp);
     return e;
+}
+/* One rectangle through the same path, ordered as miCopyRegion orders a
+ * single box (careful only for a self copy). */
+int xddx_exa_copy_pixmaps(PixmapPtr src, PixmapPtr dst, int sx, int sy, int dx, int dy,
+                          int w, int h, int alu, uint32_t mask)
+{
+    if (!src || !dst || w <= 0 || h <= 0 || sx < 0 || sy < 0 || dx < 0 || dy < 0 ||
+        dx > INT_MAX - w || dy > INT_MAX - h) return -22;
+    BoxRec box = {(short)dx, (short)dy, (short)(dx + w), (short)(dy + h)};
+    if (box.x1 != dx || box.y1 != dy || box.x2 != dx + w || box.y2 != dy + h) return -22;
+    int ddx = sx - dx, ddy = sy - dy;
+    Bool careful = src == dst;
+    return xddx_exa_copy_boxes(src, dst, &box, 1, ddx, ddy, careful && ddx < 0 && ddy <= 0,
+                               careful && ddy < 0, alu, mask);
 }
 int xddx_exa_composite(int op, PicturePtr source, PicturePtr mask, PicturePtr dest,
                        int sx, int sy, int mx, int my, int dx, int dy, int w, int h)

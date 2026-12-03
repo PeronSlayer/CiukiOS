@@ -346,6 +346,15 @@ int nv_mesa_control_ref(struct nv_mesa *m,uint32_t command,void *argument,uint32
 uint32_t nv_mesa_reply_bytes(uint32_t command,const void *record,uint32_t bytes) { (void)command;(void)record;(void)bytes;return 0; }
 int nv_mesa_swap(struct nv_mesa *m) { return fail_swap ? fail_swap : submit(m,0xa); }
 int nv_mesa_present(struct nv_mesa *m) { return submit(m,0xb); }
+/* fx-gpuhist round 24: the window present (nv2d/mesa_owner.c present_window) reaches the same model. */
+int nv_mesa_present_window(struct nv_mesa *m,uint32_t back,const uint32_t (*rect)[6],unsigned count) {
+    (void)back;(void)rect;(void)count;return submit(m,0xc);
+}
+/* fx-gpuhist round 26: the CPU copy of a 16-bit frame of the other layout (nv2d/mesa_owner.c convert_present); the model has
+ * no 5:5:5 desktop, so only the link is needed. */
+int nv_mesa_present_cpu(struct nv_mesa *m,uint32_t back,const uint32_t (*rect)[6],unsigned count,nv_mesa_cpu_copy copy,void *ctx) {
+    (void)back;(void)rect;(void)count;(void)copy;(void)ctx;return submit(m,0xd);
+}
 int nv_mesa_poll(struct nv_mesa *m) { return m->io->read(m->io->ctx,0x100u)==UINT32_MAX?-EIO:0; /* NV03_PMC_INTR_0 */ }
 void nv_mesa_get_stats(const struct nv_mesa *m,struct nv_mesa_stats *s) {
     (void)m;memset(s,0,sizeof(*s));s->kms_connectors=1;s->kms_hotplug_generation=native_generation;

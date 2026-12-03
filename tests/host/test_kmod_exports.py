@@ -378,6 +378,13 @@ class RealTree(unittest.TestCase):
         # audited scheduling boundary, without importing mutable CPU data.
         self.assertEqual(self.res["exports"]["fbdev_hw_wait_point"]["kind"], "code")
         self.assertNotIn("g_tsc_per_ms", self.res["exports"])
+    def test_registry_aperture_services_are_exported_without_retained_callbacks(self):
+        for name in ("registry_replace_mmio", "registry_mmio_view_open",
+                     "registry_mmio_view_valid", "registry_mmio_view_close",
+                     "fbdev_change_take_aperture", "fbdev_aperture_quiesce", "fbdev_aperture_restore"):
+            entry = self.res["exports"][name]
+            self.assertEqual(entry["kind"], "code", name)
+            self.assertIsNone(entry["retains"], name)
 
     def test_retains_registrations_are_paired(self):
         ex = self.res["exports"]
@@ -385,7 +392,7 @@ class RealTree(unittest.TestCase):
             self.assertIn(f"{table}_references", self.res["scanners"], name)
             self.assertTrue(release == "none" or release in ex, name)
         for name in ("irq_chain_add", "ktimer_arm", "task_create_kernel", "kwork_queue", "hangdiag_display_reporter",
-                     "gameport_admit_borrowed", "kwork_latch_raise"):
+                     "gameport_admit_borrowed", "kwork_latch_raise", "fbdev_native_publish"):
             self.assertIsNotNone(ex[name]["retains"], name)
         # fx-irqchain round 2: a module's work latch is retained by the kwork table and released by
         # the cancel-and-wait; the cancel and the flush are plain exports.
@@ -393,6 +400,12 @@ class RealTree(unittest.TestCase):
         for name in ("kwork_latch_cancel", "kwork_latch_flush", "kwork_latch_cancel_sync"):
             self.assertIn(name, ex)
             self.assertIsNone(ex[name]["retains"], name)
+        self.assertEqual(ex["fbdev_native_publish"]["retains"], ("fbdev_native", "fbdev_native_withdraw"))
+        # One retained KMS ownership record for every Linux DRM provider.
+        self.assertEqual(ex["fbdev_native_attach"]["retains"], ("fbdev_native", "fbdev_native_withdraw"))
+        self.assertNotIn("display_kms_scanout_register", ex)
+        self.assertNotIn("display_kms_scanout_unregister", ex)
+        self.assertEqual(ex["display_kms_register"]["retains"], ("display_slot", "display_kms_unregister"))
 
     def test_addin_schema_matches_the_loader_contract(self):
         root = self.res["schemas"][self.res["classes"][K.CLASS_VALUES["CKM_ADDIN"]]]

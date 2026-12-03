@@ -40,6 +40,7 @@ BOOL w32_user_display_mode(DWORD *v) { v[0]=640;v[1]=480;v[2]=32;return 1; }
 extern DWORD W32API w32_gdi_gamma_presenter(BOOL);
 /* q3gl16: USER's real lease tuple (8 words, surface format last). */
 #include <w32/display_lease.h>
+#include "mesa_open_sequence.h" /* fx-i740 round 6 */
 int32_t w32_user_display_lease(uintptr_t window,DWORD w,DWORD h,DWORD bpp,struct dd_lease *l) {
     assert(window==7); *l=(struct dd_lease){!model.no_lease,model.token,model.generation,w,h,bpp,w*(bpp/8),bpp==32?1u:bpp==16?2u:4u /* CIUKI_PRESENT_* */};return 0;
 }
@@ -58,6 +59,12 @@ static int transfer(void *ctx,const struct r128_mesa_config *c,uint32_t plane,ui
 static int present(void *ctx,const struct r128_mesa_config *c,const struct fb_device *fb) {
     (void)ctx;(void)c;assert(fb->generation==model.generation);model.presents++;return 0;
 }
+/* fx-gpuhist round 24: the window case's leased scanout (mesa_platform.c scanout): card offset 0 and the screen's
+ * pitch; the verifier's r128_mesa_present_rects then copies each visible box (the mock decodes the packets). */
+static int scanout(void *ctx,const struct r128_mesa_config *c,const struct fb_device *fb,uint32_t *at,uint32_t *pitch) {
+    (void)ctx;assert(fb->generation==model.generation && fb->bpp==c->color_bits && fb->width==1024 && fb->height==768);
+    *at=0;*pitch=fb->pitch;return 0;
+}
 /* fx-legacydrm round 5: the r128 transport's drm_wait_vblank_ioctl (the
  * shared DRI1 core) as a counter; a target ahead is reached at once. */
 static struct { uint32_t count; unsigned queries,waits,calls; int fail; } vbl;
@@ -75,12 +82,13 @@ static int model_vblank(void *ctx,struct dri1_wait_vblank *w) {
  * flip_layout) is the production test's; here every plan is showable. */
 static int model_flip_layout(void *ctx,const struct r128_mesa_config *c) { (void)ctx;return c->color_pitch==2560u?0:-22; }
 int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
-    int window_refused = window_model_open(a); /* fx-d3dsav round 5 */
-    if (window_refused) return window_refused;
+    open_sequence_note(a); /* fx-i740 round 6 */
     /* fx-legacydrm round 5: the leased mode as fbdev reports it (a flip
      * lease needs its format and pitch; owners without flip_layout ignore). */
     struct fb_device fb={.width=640,.height=480,.bpp=32,.pitch=2560,.generation=model.generation};
-    int lease=a->token==model.token && a->generation==model.generation;
+    int window_result; /* fx-d3dsav round 5; fx-gpuhist round 24: the window drawable's side */
+    if (window_model_request(a,&fb,&window_result)) return window_result;
+    int lease=(a->token==model.token && a->generation==model.generation) || window_model_lease(a);
     /* fx-q3cpu round 5: through the production transport's copies. */
     int e=drm_model_dispatch(model.service,10,a,data,&fb,lease);
     if(e) fprintf(stderr,"DRM kind=%u command=%u bytes=%u error=%d\n",a->kind,a->resource,a->bytes,e);
@@ -113,8 +121,14 @@ int main(int argc,char **argv) {
     PIXELFORMATDESCRIPTOR pfd={.nSize=40,.nVersion=1,.dwFlags=PFD_DRAW_TO_WINDOW|PFD_SUPPORT_OPENGL|PFD_DOUBLEBUFFER,
         .iPixelType=PFD_TYPE_RGBA,.cColorBits=32,.cDepthBits=24,.cStencilBits=8};
     int format=ChoosePixelFormat(model.dc,&pfd); assert(format && SetPixelFormat(model.dc,format,&pfd));
+    /* fx-gpuhist round 24: the window case runs the production present path (the owner's scanout hook, the verifier's
+     * per-box swap packets); the full-screen cases below keep the owner's present. */
+    owner.scanout=scanout;model.gpu.windowing=1;model.gpu.present_at=0;model.gpu.present_pitch=4096;
     window_model_case("Rage 128", model.dc, model.service, &model.opens, 0); /* fx-d3dsav round 5 */
+    assert(model.gpu.window_blits==4 && model.opens==1 && !model.presents && model.gpu.draws==2);
+    owner.scanout=NULL;model.gpu.windowing=0;model.opens=0;model.gpu.draws=model.gpu.depth_clears=0;
     HGLRC rc=wglCreateContext(model.dc);assert(rc && wglMakeCurrent(model.dc,rc));
+    open_sequence_first("Rage 128", "QQOCO"); /* fx-gpumerge round 4: the window context OPEN/CLOSE */ /* fx-i740 round 6 */
     assert(gl_current()->mesa_private && model.opens==1);
     /* fx-cxwglswap, fx-legacydrm round 5: the device has the kernel's wait
      * hook, but this owner installed no interrupt (IRQ_NR 0): procedure

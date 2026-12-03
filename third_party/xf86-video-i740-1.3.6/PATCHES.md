@@ -130,3 +130,8 @@ xserver}.c`; their contract is in `docs/design/i740-ddx-port.md` and
 This source selection is preparatory. The production donor owner remains
 registered until lifecycle, ownership, drawing and failure tests qualify its
 whole replacement.
+
+fx-i740 round 3: `ciuki/i740_port.c` adds `i740_port_offscreen_end`, the first VRAM byte the DDX
+does not use (the scanout, the cursor/overlay page of `I740CursorInit`, and every framebuffer
+manager allocation through the shared `xddx_fbman_end`); the kernel's 3D session places its planes
+above it. Glue only; no upstream file or generated source view changes.

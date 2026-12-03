@@ -153,7 +153,8 @@ static int wait_op(void *p,struct ciuki_drm_wait_vblank *w) {
 }
 static void wait_vblank_tests(void) {
     struct model m={.qualified=true};
-    struct drm_driver d={1,open_device,close_device,control,transfer,present,NULL,NULL,NULL,NULL,NULL,NULL,NULL};
+    struct drm_driver d={.id = 1, .open = open_device, .close = close_device, .control = control,
+        .transfer = transfer, .present = present};
     const struct render3d_backend b={.drm=&d,.qualified=qualified,.reserve=reserve,.unreserve=unreserve};
     struct render3d_service *s=calloc(1,sizeof(*s)); assert(s);
     s->backend=&b; s->device=&m; s->generation=7; s->admission=true;
@@ -205,7 +206,8 @@ static int ages_op(void *p,struct ciuki_drm_ages *g) {
 }
 static void ages_tests(void) {
     struct model m={.qualified=true};
-    struct drm_driver d={1,open_device,close_device,control,transfer,present,NULL,NULL,NULL,NULL,NULL,NULL,NULL};
+    struct drm_driver d={.id = 1, .open = open_device, .close = close_device, .control = control,
+        .transfer = transfer, .present = present};
     const struct render3d_backend b={.drm=&d,.qualified=qualified,.reserve=reserve,.unreserve=unreserve};
     struct render3d_service *s=calloc(1,sizeof(*s)); assert(s);
     s->backend=&b; s->device=&m; s->generation=7; s->admission=true;
@@ -242,11 +244,75 @@ static void ages_tests(void) {
          "count bounded, EOPNOTSUPP without the family's ages, one record on the wire PASS");
 }
 
+/* fx-gpuhist round 19 (decision 1): the window clip hand-over and the window_open marker of an OPEN. */
+static unsigned clip_hook_calls, clip_hook_count;
+static bool open_saw_window;
+static int clip_hook_result;
+static int window_open_device(struct render3d_service *s,const struct ciuki_w32_render3d_args *a,struct ciuki_drm_info *i,void **p) {
+    open_saw_window=s->window_open;
+    return open_device(s,a,i,p);
+}
+static int clip_hook(void *p,const struct render3d_window *w) {
+    assert(p);
+    clip_hook_calls++; clip_hook_count=w->count; return clip_hook_result;
+}
+static void window_clip_tests(void) {
+    struct model m={.qualified=true};
+    struct drm_driver d={.id = 1, .open = window_open_device, .close = close_device, .control = control,
+        .transfer = transfer, .present = present};
+    struct render3d_backend b={.drm=&d,.qualified=qualified,.reserve=reserve,.unreserve=unreserve};
+    struct render3d_service *s=calloc(1,sizeof(*s)); assert(s);
+    s->backend=&b; s->device=&m; s->generation=7; s->admission=true;
+    s->host=(struct render3d_host){.alloc=allocate,.free=deallocate};
+    struct fb_device fb={.width=640,.height=480,.generation=7}; struct ciuki_drm_info info;
+    struct ciuki_w32_render3d_args a={.action=CIUKI_R3D_DRM,.kind=CIUKI_DRM_OPEN,.token=4,
+        .generation=7,.width=320,.height=240,.bytes=sizeof(info)};
+    struct render3d_window w={.x=40,.y=30,.count=1,.box={{40,30,360,270}}};
+    assert(!drm_window_clip_wanted(s) && !drm_window_clip_wanted(NULL));
+    /* a window drawable's OPEN (not the lease, not the desktop's token) marks itself; the lease's and the desktop's do not */
+    open_saw_window=false;
+    assert(!drm_dispatch(s,10,&a,&info,sizeof(info),&fb,true) && open_saw_window && !s->window_open);
+    assert(drm_window_clip(s,10,&a,&w)==-EOPNOTSUPP && !clip_hook_calls);             /* no hook */
+    b.drm_window_clip=clip_hook;
+    assert(drm_window_clip_wanted(s));
+    assert(!drm_window_clip(s,10,&a,&w) && clip_hook_calls==1 && clip_hook_count==1);
+    w.count=0; assert(!drm_window_clip(s,10,&a,&w) && clip_hook_count==0); w.count=1;
+    assert(drm_window_clip(s,11,&a,&w)==-EACCES);                                      /* another process */
+    a.token=5; assert(drm_window_clip(s,10,&a,&w)==-EACCES); a.token=4;                /* another drawable */
+    a.context++; assert(drm_window_clip(s,10,&a,&w)==-EACCES); a.context--;           /* another client */
+    a.generation=8; assert(drm_window_clip(s,10,&a,&w)==-EACCES); a.generation=7;
+    a.token=CIUKI_DRM_DESKTOP_TOKEN; assert(drm_window_clip(s,10,&a,&w)==-EACCES); a.token=4;
+    assert(drm_window_clip(s,0,&a,&w)==-EACCES && drm_window_clip(s,10,&a,NULL)==-EACCES && drm_window_clip(NULL,10,&a,&w)==-EACCES);
+    s->quarantined=true; assert(drm_window_clip(s,10,&a,&w)==-EACCES); s->quarantined=false;
+    m.qualified=false; assert(drm_window_clip(s,10,&a,&w)==-EACCES); m.qualified=true;
+    assert(clip_hook_calls==2);                                                        /* none of the refusals reached the family */
+    clip_hook_result=-EINVAL; assert(drm_window_clip(s,10,&a,&w)==-EINVAL); clip_hook_result=0;   /* the family's refusal */
+    struct ciuki_w32_render3d_args c=a; c.kind=CIUKI_DRM_CLOSE; c.bytes=0;
+    assert(!drm_dispatch(s,10,&c,NULL,0,&fb,true) && !s->drm);
+    assert(drm_window_clip(s,10,&a,&w)==-EACCES);                                      /* no client */
+    /* the lease's OPEN (drm_dispatch_lease) is not a window's */
+    open_saw_window=true;
+    assert(!drm_dispatch_lease(s,10,&a,&info,sizeof(info),&fb) && !open_saw_window);
+    assert(a.context && !drm_window_clip(s,10,&a,&w));
+    c=a; c.kind=CIUKI_DRM_CLOSE; c.bytes=0; assert(!drm_dispatch(s,10,&c,NULL,0,&fb,true));
+    /* the desktop's own client is never a window: no hand-over */
+    struct ciuki_w32_render3d_args dk=a; dk.token=CIUKI_DRM_DESKTOP_TOKEN; dk.width=640; dk.height=480; dk.kind=CIUKI_DRM_OPEN;
+    open_saw_window=true;
+    assert(!drm_dispatch(s,2,&dk,&info,sizeof(info),&fb,true) && !open_saw_window && drm_client_desktop(s));
+    assert(dk.context && drm_window_clip(s,2,&dk,&w)==-EACCES);
+    assert(!drm_close_service(s));
+    free(s);
+    puts("fx-gpuhist round 19 DRM framework: window clip hand-over for the caller's own window client only, the "
+         "family's refusal propagated, window_open set for a drawable's OPEN and not for the lease's or the desktop's PASS");
+}
+
 int main(void) {
+    window_clip_tests();
     ages_tests();
     wait_vblank_tests();
     struct model m={.qualified=true};
-    struct drm_driver driver={1,open_device,close_device,control,transfer,present,NULL,NULL,NULL /* fx-glwindow present_window */,NULL /* fx-q3cpu control_ref */,NULL /* fx-q3cpu round 5 control_out */,NULL /* fx-legacydrm wait_vblank */, NULL /* fx-legacydrm round 5 ages */};
+    struct drm_driver driver={.id = 1, .open = open_device, .close = close_device, .control = control,
+        .transfer = transfer, .present = present};
     const struct render3d_backend backend={.drm=&driver,.qualified=qualified,.reserve=reserve,.unreserve=unreserve};
     struct render3d_service *s=calloc(1,sizeof(*s)); assert(s);
     s->backend=&backend; s->device=&m; s->generation=7; s->admission=true;
@@ -427,7 +493,9 @@ int main(void) {
     /* fx-q3exit round 3 (review finding 2): the OPEN transaction and the
      * service teardown share the exclusion. */
     struct owner o={0};
-    const struct render3d_backend owned={.drm=&(struct drm_driver){1,owner_open,owner_close,control,transfer,present,NULL,NULL,NULL,NULL,NULL,NULL /* fx-legacydrm wait_vblank */,NULL /* fx-legacydrm round 5 ages */},
+    const struct render3d_backend owned={.drm=&(struct drm_driver){
+        .id=1,.open=owner_open,.close=owner_close,.control=control,
+        .transfer=transfer,.present=present},
         .qualified=owner_qualified,.reserve=owner_reserve,.unreserve=owner_unreserve,.detach=owner_detach};
     struct render3d_service *t=calloc(1,sizeof(*t)); assert(t);
     t->backend=&owned; t->device=&o; t->generation=7; t->admission=true;

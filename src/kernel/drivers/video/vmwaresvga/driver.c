@@ -344,10 +344,18 @@ static int gallium_end(void *ctx)
     return r ? r : e;
 }
 static void gallium_lost(void *ctx,const char *why) { (void)ctx; owner_quarantine(why); }
+/* fx-gpuhist round 26 (lead decision 2): the screen this owner serves (fbdev's record taken at start, with its linear
+ * scanout mapping), so a lease's PRESENT of the other 16-bit layout is converted by the CPU into it
+ * (vmwgfx_owner.c present_bo); none while the owner is not serving a mapped screen. */
+static const struct fb_device *gallium_screen(void *ctx)
+{
+    (void)ctx;
+    return own.started && !own.quarantined && own.fb.mapped && !own.fb.windowed ? &own.fb : NULL;
+}
 static void gallium_configure(const struct pci_func *p,const struct fb_device *fb)
 {
     module_port=(struct vmsvga_vmwgfx_port){.ports=&ports,.bus=p->bus,.slot=p->dev,.function=p->fn};
-    const struct vmsvga_gallium_host host={.ctx=0,.begin=gallium_begin,.end=gallium_end,.lost=gallium_lost,
+    const struct vmsvga_gallium_host host={.ctx=0,.begin=gallium_begin,.end=gallium_end,.lost=gallium_lost,.screen=gallium_screen,
         .io=vmsvga_vmwgfx_io(&module_port),.cfg=vmwgfx_config(p,fb),.generation=fb->generation,
         .width=fb->width,.height=fb->height,.bpp=fb->bpp};
     vmsvga_gallium_configure(&host,preflight_result,&preflight_caps);

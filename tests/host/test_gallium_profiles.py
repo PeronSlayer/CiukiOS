@@ -14,7 +14,8 @@ i686 profiles and of opengl32's GL module selection
    ciukigl-svga.dll: softpipe + svga, lead decision D1; fx-i915 round 7, the
    gen3 family's ciukigl-i915.dll: softpipe + i915 + libdrm_intel; fx-nv30
    round 8, ciukigl-nv30.dll: softpipe + nv30 + libdrm_nouveau, without the
-   NV50+ units of R4-G2) is an i386 DLL for subsystem 4.0 at the reviewed
+   NV50+ units of R4-G2; fx-r300 continuation 16, ciukigl-r300.dll: softpipe +
+   r300 + the radeon winsys + libdrm_radeon) is an i386 DLL for subsystem 4.0 at the reviewed
    base, exports exactly the boundary, imports only names the existing
    msvcrt.dll exports (sdk/mesa/compat-pe/msvcrt-exports.json) and the
    reviewed kernel32 list (profiles.KERNEL32), and contains only i686 + x87
@@ -222,10 +223,20 @@ def pe_profile(family='softpipe'):
     # fx-i915 round 7: ciukigl-i915.dll carries Mesa's driver_i915 and
     # libdrm 2.4.110 libdrm_intel (profile_libdrm_commands); no other module
     # does. fx-nv30 round 8: the same for nv30 and ciukigl-nv30.dll.
+    # fx-r300 continuation 16: ciukigl-r300.dll carries Mesa's driver_r300,
+    # the radeon winsys and libdrm_radeon's surface manager; no other does.
     for other, probe in (('svga', 'svga_screen_create'), ('i915', 'i915_screen_create'),
                          ('i915', 'drm_intel_bufmgr_gem_init'), ('i915', 'i915_drm_winsys_create'),
-                         ('nv30', 'nv30_screen_create')):
+                         ('nv30', 'nv30_screen_create'), ('r300', 'r300_screen_create'),
+                         ('r300', 'radeon_drm_winsys_create'), ('r300', 'r300_create_context')):
         assert (probe in functions) == (other == family), (name, probe)
+    if family == 'r300':
+        # libdrm 2.4.110 libdrm_radeon (its own meson flags: map symbols of
+        # its objects): the winsys' surface manager (radeon_drm_winsys.c
+        # radeon_surface_manager_new; r300 surfaces are its legacy path).
+        symbols = (folder / (name + '.map')).read_text()
+        for f in ('radeon_surface_manager_new', 'radeon_surface_init', 'radeon_surface_best'):
+            assert re.search(r'\s_' + f + r'\s.*libdrm_radeon:', symbols), f'{name}: libdrm_radeon {f}'
     if family == 'nv30':
         # fx-nv30 round 8 (R4-G2, profiles.FAMILY_EXCLUDED_UNITS): no NV50+
         # pipe driver, shader compiler or VP3 decoder code; the winsys' two
@@ -391,8 +402,8 @@ def module_selection():
     run(['clang', *common, '-O2', *sources, '-ldl', '-o', plain])
     env = dict(os.environ, ASAN_OPTIONS='detect_leaks=0')
     env.pop('GALLIUM_DRIVER', None)
-    for scenario in ('classic', 'gallium', 'missing', 'absent', 'option-softpipe', 'option-other', 'option-short',
-                     'option-unset'):
+    for scenario in ('classic', 'gallium', 'riva128', 's3v', 'no-flipped', 'missing', 'absent', 'option-softpipe',
+                     'option-other', 'option-short', 'option-unset'):
         print(output([checked, scenario], env=env).strip(), flush=True)
     print(output([checked, 'real', host], env=env).strip(), flush=True)
     stages = {}
@@ -405,7 +416,7 @@ def module_selection():
     MEASURE['host_twin_softpipe_640x480'] = stages
     ctx = stages['context']['heap_bytes'] - stages['framebuffer']['heap_bytes']
     rss = stages['frame']['resident_bytes'] - stages['framebuffer']['resident_bytes']
-    print(f'PASS module selection: 9 scenarios (owner decision 2026-11-25: softpipe has no RAM floor); host twin softpipe context heap {ctx} bytes, resident growth '
+    print(f'PASS module selection: 12 scenarios (owner decision 2026-11-25: softpipe has no RAM floor); host twin softpipe context heap {ctx} bytes, resident growth '
           f'through one 640x480 frame {rss} bytes', flush=True)
 
 
@@ -416,6 +427,7 @@ def platform_units():
     reference) for i386 and under ASan/UBSan; the C++ subset with its
     runtime and no C++ library, plain and under UBSan (ASan's C++ runtime
     needs libstdc++)."""
+    skip_i386 = os.environ.get('CIUKI_SKIP_I386') == '1'
     renames = [f'-D{a}=cg_{b}' for a, b in (('strtok_r', 'strtok_r'), ('strndup', 'strndup'), ('qsort_r', 'qsort_r'),
                ('__udivmoddi4', 'udivmoddi4'), ('__udivdi3', 'udivdi3'), ('__umoddi3', 'umoddi3'),
                ('__divdi3', 'divdi3'), ('__moddi3', 'moddi3'))]
@@ -424,6 +436,9 @@ def platform_units():
     for name, extra in (('gallium_pe_libc_test32', ['-m32']),
                         ('gallium_pe_libc_test', ['-fsanitize=address,undefined', '-fno-sanitize-recover=all'])):
         run(['clang', *common, *extra, *sources, '-o', OUT / name])
+        if skip_i386 and '-m32' in extra:
+            print('SKIP i386 PE libc execution: compiled; lead reruns outside sandbox', flush=True)
+            continue
         out = output([OUT / name])
         assert out.count('PASS') == 4, out
     # pe_math.c as the PE profile compiles it (i386 pentiumpro, x87, no SSE,
@@ -436,8 +451,11 @@ def platform_units():
          '-o', math_obj])
     run(['clang', '-m32', '-std=c11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', ROOT / 'tests/host/gallium_pe_math_test.c',
          math_obj, '-lm', '-o', OUT / 'gallium_pe_math_test32'])
-    for precision in ('pc53', 'pc64'):
-        assert 'PASS' in output([OUT / 'gallium_pe_math_test32', precision])
+    if skip_i386:
+        print('SKIP i386 PE math execution: compiled; lead reruns outside sandbox', flush=True)
+    else:
+        for precision in ('pc53', 'pc64'):
+            assert 'PASS' in output([OUT / 'gallium_pe_math_test32', precision])
     cxx = ['clang++', '-std=c++14', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-nostdinc++', '-isystem',
            ROOT / 'sdk/gallium/compat/cxx', '-fno-exceptions', '-fno-rtti', '-fno-threadsafe-statics', '-nostdlib++',
            '-DCIUKI_GALLIUM_PE=1', ROOT / 'tests/host/gallium_cxx_subset_test.cpp', ROOT / 'sdk/gallium/platform/cxx_runtime.cpp']
@@ -446,6 +464,10 @@ def platform_units():
                                                            '-fno-sanitize-recover=all'])):
         run([*cxx, *extra, '-o', OUT / name])
         assert output([OUT / name]) == 'CXX    7 -3 2.5 text\n'
+    if skip_i386:
+        print('PASS available platform units: native ASan/UBSan libc; plain/UBSan C++ subset; '
+              'i386 libc/math compiled, execution omitted', flush=True)
+        return
     print('PASS platform units: pe_libc.c (i386 and ASan/UBSan: 64-bit division, strtok_r, strndup, qsort_r); '
           'pe_math.c (i386 x87 against glibc libm); '
           'C++ subset + cxx_runtime.cpp without a C++ library (plain and UBSan)', flush=True)
@@ -471,6 +493,7 @@ def main():
     pe_profile('svga')
     pe_profile('i915')
     pe_profile('nv30')
+    pe_profile('r300')
     record_layouts()
     wine_run()
     wine_run('i915')

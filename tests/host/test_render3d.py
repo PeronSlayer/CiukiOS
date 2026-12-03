@@ -235,7 +235,10 @@ class RenderTests(unittest.TestCase):
         transport=(ROOT/'src/kernel/core/render3d_transport.c').read_text()
         first=transport.index('static int service_open(void)')
         last=transport.index('/* ---- fx-kmod K2:',first)
-        (OUT/'u13_service_open.inc').write_text(transport[first:last])
+        # fx-upd13d: the production service can also park a kept DRM client.
+        # Extract its result constant with the code rather than duplicating it.
+        parked=re.search(r'^#define SERVICE_PARKED .*$',transport,re.M).group(0)
+        (OUT/'u13_service_open.inc').write_text(parked+'\n'+transport[first:last])
         self.build_run('connected',['tests/host/savage_connected_test.c','tests/host/savage_connected_owner.c',
             'src/kernel/drivers/video/s3savage/savage3d.c','src/kernel/drivers/video/s3savage/mesa_drm.c',
             'src/kernel/drivers/video/render3d.c','src/kernel/drivers/video/render3d_scalar.c',
@@ -454,10 +457,15 @@ class RenderTests(unittest.TestCase):
             'sis': 'R3D_UNQUALIFIED',
             'unichrome': 'R3D_UNQUALIFIED',
             'vmwaresvga': 'R3D_UNQUALIFIED',
-            'i740': 'R3D_NOT_IMPLEMENTED',
-            'riva128': 'R3D_NOT_IMPLEMENTED',
+            'i740': 'R3D_UNQUALIFIED',
+            # fx-gpuhist rounds 24-28: the Riva 128 (NV3) and ViRGE register their
+            # historical DRI owners' backends, still unqualified.
+            'riva128': 'R3D_UNQUALIFIED',
             'nv2d': 'R3D_UNQUALIFIED',
-            'trident': 'R3D_NOT_IMPLEMENTED',
+            # fx-tridentxp round 3 (merged in fx-gpumerge round 2): every Trident 3D chip reaches the one
+            # Trident owner through the DRM transport; registered, still unqualified (trident/driver.c).
+            'trident': 'R3D_UNQUALIFIED',
+            's3virge': 'R3D_UNQUALIFIED',
         }
         expected=set(status)
         # Static Mesa family registry (sdk/mesa/drivers.c): nomination requires
@@ -470,10 +478,14 @@ class RenderTests(unittest.TestCase):
             'unichrome': 'uc3d_backend',
             'rage128': 'r1283d_backend',
             'nv2d': 'family_backend',  # runtime architecture dispatch to classic or NV30 DRM
+            'trident': 'trident_3d_backend',
         }
         found=set()
         for folder in expected:
-            descriptors=[p for p in (VIDEO/folder).glob('*.c') if 'render_family =' in p.read_text()]
+            # The i740 lane installs owner.c. Its retained pre-port driver.c
+            # is not in the canonical display module and describes the old backend.
+            descriptors=([VIDEO/folder/'owner.c'] if folder=='i740' else
+                [p for p in (VIDEO/folder).glob('*.c') if 'render_family =' in p.read_text()])
             self.assertEqual(len(descriptors),1,folder)
             source=descriptors[0].read_text()
             self.assertIn(status[folder], source)
@@ -501,8 +513,8 @@ class RenderTests(unittest.TestCase):
                 self.assertIn('intel2d_gen3_driver={ADAPTER(gen3_matches,2,gen3_family)}',source)
             elif folder=='sis':
                 self.assertIn('"sis300.cfg",&render_family',source)   # fx-folderids: a leaf of the SETTINGS folder
-                self.assertIn('"sis315.cfg",&software_family',source)
-                self.assertIn('.status=R3D_SOFTWARE_ONLY',source)
+                self.assertIn('"sis315.cfg",&sis315_family',source)
+                self.assertRegex(source,r'sis315_family\s*=\s*\{\s*\.status=R3D_UNQUALIFIED')
             else:
                 self.assertRegex(source,r'render3d *= *&render_family|S3_RENDER_FAMILY \(&render_family\)')
             found.add(folder)
@@ -566,6 +578,13 @@ class RenderTests(unittest.TestCase):
             if rel.startswith(tuple('src/kernel/drivers/video/'+d for d in
                                     ('radeon2d/mesa/','nv2d/mesa/','tdfx/linux/','mach64/mesa/','intel2d/i915/'))): continue
             if rel.startswith('src/kernel/drivers/video/linuxdrm/') and rel.rsplit('/',1)[1] not in ('adapter.c','kernel.c'): continue
+            # fx-gpumerge round 3: the nouveau DDX port (nv2d/ddx/) builds only with its recipe's
+            # include paths (nv2d/ddx/build.py, the DDX's ciuki/config.h); test_nouveau_ddx.py and
+            # the NVIDIA.CKM family build (test_kmod_build.py) compile it so.
+            if rel.startswith('src/kernel/drivers/video/nv2d/ddx/'): continue
+            # fx-r300: the staged Linux radeon KMS module (radeon_kms/) includes the pinned Linux units
+            # through its recipe's paths; test_radeon_kms.py's kernel tier compiles it so.
+            if rel.startswith('src/kernel/drivers/video/radeon_kms/'): continue
             obj=OUT/(rel.removeprefix('src/kernel/').replace('/','_')+'.o')
             extra=[]
             if rel.startswith('src/kernel/drivers/video/xddx/'):

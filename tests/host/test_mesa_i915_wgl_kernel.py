@@ -18,6 +18,7 @@ tests/host/test_i915_port.py kernel_side(m32=True). UBSan (no ASan on the
 i686 host tier). Host evidence only."""
 from pathlib import Path
 import importlib.util
+import os
 import subprocess
 import sys
 ROOT = Path(__file__).resolve().parents[2]
@@ -36,6 +37,9 @@ SAN = ['-fsanitize=undefined', '-fno-sanitize-recover=undefined']
 
 
 def main():
+    if os.environ.get('CIUKI_SKIP_I386') == '1':
+        print('SKIP i386 WGL/i915 adapter: lead reruns outside sandbox', flush=True)
+        return
     port = module('i915_port_runner', 'tests/host/test_i915_port.py')
     mesa = module('mesa_build_wgl', 'sdk/mesa/build.py')
     tiny = module('tinygl_build_wgl', 'sdk/libgl/build.py')

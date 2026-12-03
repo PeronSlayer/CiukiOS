@@ -116,6 +116,42 @@ for name in order:
     for arg in args.split(',') if args != 'void' else []:
         values.append(re.search(r'(\w+)$', arg.strip())[1])
     rows.append((ret, name, args, values))
+# fx-sis315 round 12: entry points a classic family module answers through cm_get_proc outside
+# Mesa's glapi (the SiS 315/330 module: the extensions sisgl.dll advertises that Mesa 6.5.3 lacks,
+# docs/design/sis315-3d-commands.md 9.1). Shapes: GL_SGIS_multitexture as the OpenGL registry's
+# SGIS_multitexture.txt (MultiTexCoord<n><T>[v]SGIS(enum target, T coords); its revision 1.20 drops
+# MultiTexCoordPointerSGIS, which the vendor driver still exports with TexCoordPointer's parameters
+# after the target, and glMTexCoord2fSGIS, its alias of MultiTexCoord2fSGIS); GL_WIN_swap_hint as
+# Microsoft's glAddSwapHintRectWIN reference; GL_KTX_buffer_region as Kinetix's entry points (the
+# WGL_ARB_buffer_region specification's issues name them). A procedure is returned only when the
+# module resolves it and its extension is in the context's GL_EXTENSIONS (mesa_requirements).
+FAMILY = [('void', 'glSelectTextureSGIS', 'unsigned target', 'GL_SGIS_multitexture'),
+          ('void', 'glSelectTextureCoordSetSGIS', 'unsigned target', 'GL_SGIS_multitexture'),
+          ('void', 'glMultiTexCoordPointerSGIS',
+           'unsigned target, GLint size, unsigned type, GLsizei stride, const void *pointer', 'GL_SGIS_multitexture'),
+          ('void', 'glMTexCoord2fSGIS', 'unsigned target, GLfloat s, GLfloat t', 'GL_SGIS_multitexture'),
+          ('void', 'glAddSwapHintRectWIN', 'GLint x, GLint y, GLsizei width, GLsizei height', 'GL_WIN_swap_hint'),
+          ('GLuint', 'glBufferRegionEnabled', 'void', 'GL_KTX_buffer_region'),
+          ('GLuint', 'glNewBufferRegion', 'unsigned type', 'GL_KTX_buffer_region'),
+          ('void', 'glDeleteBufferRegion', 'unsigned region', 'GL_KTX_buffer_region'),
+          ('void', 'glReadBufferRegion', 'GLuint region, GLint x, GLint y, GLsizei width, GLsizei height',
+           'GL_KTX_buffer_region'),
+          ('void', 'glDrawBufferRegion',
+           'GLuint region, GLint x, GLint y, GLsizei width, GLsizei height, GLint xDest, GLint yDest',
+           'GL_KTX_buffer_region')]
+for n in '1234':
+    for t, ty in (('d', 'GLdouble'), ('f', 'GLfloat'), ('i', 'GLint'), ('s', 'GLshort')):
+        names = ['s', 't', 'r', 'q'][:int(n)]
+        FAMILY.append(('void', f'glMultiTexCoord{n}{t}SGIS', 'unsigned target, ' + ', '.join(f'{ty} {c}' for c in names),
+                       'GL_SGIS_multitexture'))
+        FAMILY.append(('void', f'glMultiTexCoord{n}{t}vSGIS', f'unsigned target, const {ty} *v', 'GL_SGIS_multitexture'))
+for ret, name, args, extension in FAMILY:
+    if name in functions or name in existing:
+        raise SystemExit('family entry point now in Mesa or the exports: ' + name)
+    values = [re.search(r'(\w+)$', a.strip())[1] for a in args.split(',')] if args != 'void' else []
+    rows.append((ret, name, args, values))
+    requirements[name] = {extension}
+    wanted.add(name)
 missing = sorted(static - existing - {n for n, _ in aliases} - {n for _, n, _, _ in rows})
 if missing:
     raise SystemExit('Mesa static entry points without a WGL procedure: ' + ', '.join(missing))

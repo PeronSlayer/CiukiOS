@@ -178,6 +178,13 @@ The fx-d3dcaps addition to the same zero-fuzz patch changes these Wine files:
   1.3 promotion); retain the queried Savage renderer identity for its blend
   restrictions. Clear unsupported blend-factor caps on these legacy drivers
   and the additional factors missing from Savage's original register handler.
+  fx-i740 round 6: the same for the Intel740 renderer (`legacy_i740`: no
+  DESTALPHA, INVDESTALPHA or SRCALPHASAT, as Intel's PV4.0 HAL reports in its
+  D3DPRIMCAPS, 0x1B3F), also refused by ValidateDevice (`wined3d/device.c`);
+  the renderer string "Intel740" maps to the new card `CARD_INTEL_I740`
+  (8086:7800, `wined3d_private.h`), described in `wined3d/directx.c` as
+  Intel's gfx.inf names it ("Intel740 Win9x PV4.0", 8 MiB) with its Win9x
+  driver `gfxdrv.drv` 4.11.01.2719 (`DRIVER_INTEL_I740`).
 - `wined3d/context_gl.c`: initialize a legacy environment with MODULATE when
   combine is unavailable, avoiding an unconditional invalid combine command.
 - `wined3d/wined3d_private.h`, `wined3d/wined3d_gl.h`: private helper declarations,
@@ -1210,3 +1217,74 @@ The recorded `wined3d.dll` before this change
 (`6e1e2beb7a0981af1186498d554cf737b97a26028aee340d926bb8f210414ef2`) was no
 longer reproduced by the requalified 23.1.5 toolchain (`03dc5516...` from the
 unchanged patch).
+## fx-i740 round 8 changes (2026-11-29): leaks the sanitized D3D tier reports
+
+The host harness's AddressSanitizer tier (`tests/host/win32/d3d9/build.py
+--sanitize`, LeakSanitizer on) reported the same leaks on every family
+(D3D7 1512 B / 14 allocations, D3D8 856 B / 8, D3D9 1208 B / 15). All three
+are in upstream Wine 9.0 and still in Wine master (checked against
+`gitlab.winehq.org/wine/wine` `master` on 2026-11-29, commit
+`6a4bd25bb98dd0a840bef4a5ee8e8f4e07f3a987`, "Release 11.23.": `wined3d/stateblock.c`
+`state_unbind_resources`, `d3d9/device.c` `d3d9_device_reset`,
+`d3d8/device.c` `d3d8_device_Reset`), so there is no upstream commit to
+backport; the same zero-fuzz patch fixes them:
+
+- `wined3d/stateblock.c` `state_unbind_resources()`: drop the context
+  state's references to the bound rasterizer and depth/stencil states, as
+  it does for the blend state. `wined3d_device_context_set_rasterizer_state`
+  and `_set_depth_stencil_state` take a reference on the bound object; the
+  device caches (`device_free_rasterizer_state`,
+  `device_free_depth_stencil_state`) drop only their own, so the bound pair
+  leaked at every Reset and device teardown (`wined3d_depth_stencil_state_create`,
+  `wined3d_rasterizer_state_create`: 120 + 96 B per device).
+- `d3d9/device.c` `d3d9_device_get_swapchains()`: `d3d9_device_reset()`
+  calls it before and after `wined3d_device_reset()`; it overwrote the
+  array without freeing it (one array per Reset). The new array now
+  replaces the previous one (kept if the allocation fails), and the
+  explicit `free()` after the reset is gone.
+- `d3d9/surface.c`, `d3d8/surface.c`: a Reset wraps each back buffer and
+  the auto depth/stencil buffer in a new surface, but
+  `wined3d_swapchain_resize_buffers()` keeps those textures when the size,
+  format and multisampling are unchanged, so the previous surface stopped
+  being the sub-resource parent and nothing freed it (104 B per surface).
+  `d3dN_surface_create()` frees a previous parent that has no reference, no
+  container texture and no render target view (a 2D sub-resource parent is
+  always a surface: the device parent leaves it NULL); a referenced one
+  (Direct3D 9Ex keeps back buffers a program holds across ResetEx, with the
+  device as container) is freed by `d3dN_surface_Release()` at its last
+  reference, unless a render target view another owner holds can still call
+  back into it (then it stays allocated, as before).
+
+Regression: `tests/host/win32/d3d9/backport.c` `r8_reset_surfaces`
+(`--backport`, D3D8 and D3D9): same-mode Resets with the back buffer and
+depth surface taken and released each time; D3D9Ex: a back buffer held
+across ResetEx stays usable (GetDesc, GetContainer gives the device) and is
+released last. The `--sanitize` tier checks the frees and every later use.
+Each fix was reverted alone and the leak came back (report
+`build/codex/i740-report.md`, round 8).
+
+Patch `4a6ebb2188791709f30637d18c91a4de1765de8ef62ffcd0694b4ee2361f60bc` ->
+`026fd3063dc7cfb7fa63b02eb399db729c4c3cc5073e122ad8471bad2d57d334` (the
+committed record `config/wine9-d3d.json` was already stale since fx-i740
+round 6; the PE rebuild and requalification are the lead's).
+
+## fx-gpumerge round 4 (2026-11-30): the patch after the merge of fx-i740
+
+The installed line (fx-d3dquery's private resource protocol, fx-gpuhist) and
+the fx-i740 lane (rounds 6-8: `CARD_INTEL_I740`/`DRIVER_INTEL_I740`, the
+sanitized-tier leak fixes above) both changed `ciuki-platform.patch`. It was
+not merged as text: each side's patch was applied with zero fuzz to the
+pristine Wine 9.0 files (the vendored bytes, plus `libs/musl/Makefile.in`,
+`libs/vkd3d/Makefile.in` and `libs/vkd3d/libs/vkd3d-shader/hlsl_constant_ops.c`
+from the pinned archive), the patched files were merged three ways against the
+common ancestor's patched tree (only `dlls/wined3d/wined3d_private.h` was
+changed by both sides; it merged without conflict), and the patch was rebuilt:
+each file's section is the side's own section where the merged file equals
+that side's, and `wined3d_private.h`'s section is regenerated with
+`diff -u` (empty context lines without the trailing space, as before). The
+result applies to the pristine files with `patch --batch --fuzz=0 -p1` and
+reproduces the merged tree exactly. Patch SHA-256 `9d007e1c…aa19c`
+(`9d007e1c6b1e530d481c01e2868be2480a1226b190897a47d82c9b24681aa19c`);
+`config/wine9-d3d.json` still pins the installed line's
+`a81da83c…3610c` until the four PEs are rebuilt twice and recorded
+(`scripts/win32/wine9_d3d.py --record`), which is the lead's step.

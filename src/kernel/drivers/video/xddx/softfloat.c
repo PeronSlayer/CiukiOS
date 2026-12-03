@@ -294,6 +294,56 @@ uint32_t ciuki_sf_to_uint(uint64_t a)
 uint32_t ciuki_sf_single_from_uint(uint32_t a)
 { return ciuki_sf_to_single(ciuki_sf_from_uint(a)); }
 
+/* 64-bit integer conversions for pixman's compositor (fx-r300 continuation
+ * 17, f7-family-radeon-r300 21.27). binary64 -> int64 truncates toward zero
+ * (C99 6.3.1.4). A NaN or a value outside the int64 range is undefined in C;
+ * it gives INT64_MIN, the "integer indefinite" value the host's own
+ * conversion stores (Intel SDM vol. 2A, FIST/FISTP and FISTTP: a NaN or
+ * out-of-range source with the invalid-operation exception masked), so the
+ * kernel profile and the host oracle agree on the undefined inputs pixman's
+ * fuzzers reach. pixman's C2 sites call it
+ * through __fixdfdi below, because clang cannot lower that conversion on
+ * i686 without x87 (the backend aborts: "Do not know how to soften this
+ * operator's operand"). */
+int64_t ciuki_sf_to_int64(uint64_t a)
+{
+    int e = exponent(a) - 0x3ff;
+    if (e < 0) return 0;              /* |a| < 1, zero and subnormals */
+    if (e >= 63) return INT64_MIN;    /* out of range, infinity, NaN; -2^63 itself is INT64_MIN */
+    uint64_t sig = (a & FRAC) | HIDDEN;
+    uint64_t magnitude = e >= 52 ? sig << (e - 52) : sig >> (52 - e);
+    return a & SIGN ? (int64_t)(0u - magnitude) : (int64_t)magnitude;
+}
+/* int64 -> binary32 and binary64, rounded to nearest, ties to even (one
+ * rounding of the exact integer; never through an intermediate format). */
+static uint64_t round_integer(uint64_t m, int bits, int *top)
+{
+    *top = 63 - clz64(m);
+    if (*top < bits) return m << (bits - 1 - *top);
+    unsigned drop = (unsigned)(*top - (bits - 1));
+    uint64_t kept = m >> drop, rest = drop ? m & ((1ull << drop) - 1u) : 0, half = drop ? 1ull << (drop - 1) : 0;
+    if (drop && (rest > half || (rest == half && (kept & 1u)))) {
+        kept++;
+        if (kept >> bits) { kept >>= 1; ++*top; }
+    }
+    return kept;
+}
+uint32_t ciuki_sf_single_from_int64(int64_t v)
+{
+    if (!v) return 0;
+    uint32_t sign = v < 0 ? 0x80000000u : 0;
+    int top;
+    uint64_t kept = round_integer(v < 0 ? 0u - (uint64_t)v : (uint64_t)v, 24, &top);
+    return sign | (uint32_t)(top + 127) << 23 | (uint32_t)(kept & 0x7fffffu);
+}
+uint64_t ciuki_sf_from_int64(int64_t v)
+{
+    if (!v) return 0;
+    int top;
+    uint64_t kept = round_integer(v < 0 ? 0u - (uint64_t)v : (uint64_t)v, 53, &top);
+    return pack(v < 0 ? SIGN : 0, 0x3ff + top, kept & FRAC);
+}
+
 #if !__STDC_HOSTED__ || defined(CIUKI_SOFTFLOAT_RUNTIME)
 /* Compiler run-time interface (libgcc soft-float names and conventions) for
  * i386 without x87: a double argument occupies the same eight stack bytes as
@@ -345,4 +395,8 @@ int __gesf2(uint32_t a, uint32_t b) { return order(ciuki_sf_from_single(a), ciuk
 int __ltsf2(uint32_t a, uint32_t b) { return order(ciuki_sf_from_single(a), ciuki_sf_from_single(b), 1); }
 int __lesf2(uint32_t a, uint32_t b) { return order(ciuki_sf_from_single(a), ciuki_sf_from_single(b), 1); }
 int __nesf2(uint32_t a, uint32_t b) { return order(ciuki_sf_from_single(a), ciuki_sf_from_single(b), 1); }
+/* fx-r300 continuation 17: 64-bit integer conversions (pixman). */
+int64_t __fixdfdi(uint64_t a) { return ciuki_sf_to_int64(a); }
+uint32_t __floatdisf(int64_t v) { return ciuki_sf_single_from_int64(v); }
+uint64_t __floatdidf(int64_t v) { return ciuki_sf_from_int64(v); }
 #endif

@@ -220,5 +220,5 @@ class MesaSdkTests(unittest.TestCase):
 
 if __name__=='__main__':
     ap=argparse.ArgumentParser(description=__doc__)
-    ap.add_argument('--sdk',type=Path,default=ROOT/'build/tools/ciuki-sdk')
+    ap.add_argument('--sdk',type=Path,default=Path(os.environ.get('CIUKI_SDK',ROOT/'build/tools/ciuki-sdk')))
     check(ap.parse_args().sdk)

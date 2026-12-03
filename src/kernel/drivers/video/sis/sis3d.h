@@ -26,6 +26,11 @@ struct sis3d_device {
     struct render3d_qualification *qualification;
     struct sis_engine *engine;
     struct sis3d_memory memory;
+    /* fx-gpuhist round 26 (lead decision 2), optional (a separate member: struct sis3d_memory is initialized positionally):
+     * the owner's CPU mapping of the claimed linear VRAM (the one memory.read/write go through), `bytes` at card
+     * offset `offset`, or NULL outside the claimed range. Valid inside memory.enter/leave. Absent: a 16-bit frame of
+     * the other layout than the desktop's is refused (-EOPNOTSUPP). */
+    const volatile void *(*view)(void *, uint32_t offset, uint32_t bytes);
     struct render3d_extent heap;
     uint32_t generation, texture_bytes, mode_width, mode_height;
     bool qualified, probing, locked, lost;

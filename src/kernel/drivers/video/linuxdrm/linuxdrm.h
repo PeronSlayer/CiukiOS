@@ -274,7 +274,21 @@ struct linuxdrm_owner {
     int (*operation_begin)(void *);
     void (*operation_end)(void *, int error);
     void *operation_ctx;
+    /* Optional authoritative query of a retained owner mapping (including
+     * bar_map). 0 with actual physical/type outputs, else -errno. Never
+     * infer applied caching from io_map's request. Runs inside the layer;
+     * must not re-enter it. Missing: iomap_query refuses this mapping. */
+    int (*io_query)(void *ctx, const void *address, uint32_t bytes,
+                    linuxdrm_u64 *physical, int *applied);
 };
+
+/* Describe a live I/O mapping, inside a serialized linuxdrm_call/module
+ * operation only. Does not acquire a reference or authorize access. The
+ * caller retains mapping/device/display exclusion through use. Contained
+ * intervals accepted; no crossing, overflow, lost/quarantined device,
+ * unknown provenance or WB type. Outputs unchanged on failure. */
+int linuxdrm_iomap_query(const void *address, linuxdrm_u64 bytes,
+                         linuxdrm_u64 *physical, int *applied);
 
 /* Services a module needs (struct linuxdrm_module.services). Round 2
  * provides GEM, files, ioctl dispatch, fences and the KUnit-tested core
@@ -356,6 +370,10 @@ struct linuxdrm_module {
      * its -errno, nothing copied back). NULL: GEM_OPEN -EOPNOTSUPP as
      * before. Called inside the ioctl's layer operation. */
     int (*name_open)(struct linuxdrm_file *, uint32_t name);
+    /* Explicit Linux DRI2 sharing for a full KMS provider. The upstream
+     * ioctl still enforces DRM_AUTH and denies render-node FLINK/OPEN.
+     * Zero keeps the existing name_open/FLINK-refusal policy. */
+    int gem_names;
 };
 
 /* Once, before the first bind: installs the platform and runs the core's
@@ -424,6 +442,12 @@ long linuxdrm_read(struct linuxdrm_file *, linuxdrm_u64 address, uint32_t bytes,
 /* The file's release (fops->release, i.e. drm_release: postclose, GEM
  * handles, master). A failure (an unwound release) keeps the file. */
 int linuxdrm_close(struct linuxdrm_file *);
+/* Native, serialized display clients: query actual current-master state
+ * and consume complete DRM events without blocking the display worker. */
+int linuxdrm_file_is_master(struct linuxdrm_file *);
+int linuxdrm_read_events(struct linuxdrm_file *, void *buffer, uint32_t bytes);
+/* Non-consuming upstream file poll; 1/0 or negative errno. */
+int linuxdrm_events_ready(struct linuxdrm_file *);
 /* One ioctl on the file through the driver's file_operations
  * (unlocked_ioctl, i.e. drm_ioctl or the driver's wrapper of it), with
  * Linux v6.1.100 semantics. argument is the kernel's copy of the caller's
@@ -435,7 +459,8 @@ int linuxdrm_close(struct linuxdrm_file *);
  * cannot hold is -EFAULT. 0 or -errno (upstream's). Ordinary clients cannot
  * create global GEM names. A trusted display master may export them;
  * authenticated files of the same master may import them (open_display).
- * Other imports require the module's name_open policy. GET_CAP answers 0 for
+ * A provider's gem_names policy admits global names for every file; other
+ * imports require the module's name_open grant. GET_CAP answers 0 for
  * PRIME and syncobj, which the layer refuses (doc 4.2, section 3). */
 int linuxdrm_ioctl(struct linuxdrm_file *, uint32_t cmd, void *argument, uint32_t argument_bytes,
                    linuxdrm_u64 argument_address, const struct linuxdrm_user *user);
@@ -554,6 +579,33 @@ int linuxdrm_bo_vunmap(struct linuxdrm_file *, struct linuxdrm_bo_view *);
  * After an unwound driver callback the view must not be retried or freed
  * without an owner stop proof: the callback may have partly run. */
 int linuxdrm_bo_vunmap_checked(struct linuxdrm_file *, struct linuxdrm_bo_view *);
+/* fx-gpuhist round 25 (lead decision 2): a reference to a file's GEM object
+ * held across requests, as a framebuffer holds its objects in Linux v6.1.100
+ * (drm_gem_framebuffer_helper.c drm_gem_fb_init_with_funcs: the handle is
+ * looked up once at creation, drm_gem_object_lookup taking the reference;
+ * drm_gem_fb_destroy: drm_gem_object_put), so a later DRM_IOCTL_GEM_CLOSE of
+ * the handle leaves the object alive until the holder drops it. The pointer
+ * is the Linux side's struct drm_gem_object (incomplete here, as struct
+ * drm_file above): the module's own code uses it inside its layer
+ * operations, the CiukiOS side only passes it on.
+ * linuxdrm_bo_hold: 0 with *object; -ENOENT for an unknown handle (the
+ * answer of drm_gem_fb_init_with_funcs), -EIO for a quarantined device or a
+ * lost owner, -EBUSY while the device is held for the firmware (as
+ * linuxdrm_bo_vmap), -EINVAL without a file. linuxdrm_bo_put drops the reference
+ * (drm_gem_object_put: the module's free when it was the last one) as one
+ * operation of the file's device, before linuxdrm_close of that file; on a
+ * quarantined device it enters nothing and the reference stays with the
+ * retained module (every object of a quarantined module stays for the
+ * boot): the caller forgets the pointer in every case. linuxdrm_bo_size is
+ * the object's size (fixed for its life). linuxdrm_bo_vmap_object is
+ * linuxdrm_bo_vmap of a held object (the view takes its own reference,
+ * released by linuxdrm_bo_vunmap). linuxdrm_stats.bo_holds_ciuki counts the
+ * references held. */
+struct drm_gem_object;
+int linuxdrm_bo_hold(struct linuxdrm_file *, uint32_t handle, struct drm_gem_object **);
+void linuxdrm_bo_put(struct linuxdrm_file *, struct drm_gem_object *);
+linuxdrm_u64 linuxdrm_bo_size(const struct drm_gem_object *);
+int linuxdrm_bo_vmap_object(struct linuxdrm_file *, struct drm_gem_object *, struct linuxdrm_bo_view *);
 
 /* ---- round 4: the mode provider's seam (doc 13.2; PROVIDER modules) -----
  * The CiukiOS owner of a PROVIDER module sets modes as Linux's fbdev
@@ -621,6 +673,8 @@ struct linuxdrm_stats {
     /* fx-i915 round 9 (appended): runs a WC/UC view changed (PAT), user
      * releases (exit) and invalidations run */
     uint32_t caching_converted_ciuki, user_releases_ciuki, user_invalidations_ciuki;
+    /* fx-gpuhist round 25 (appended): object references held (linuxdrm_bo_hold) */
+    uint32_t bo_holds_ciuki;
 };
 #define LINUXDRM_IRQ_NONE      0u      /* no handler requested */
 #define LINUXDRM_IRQ_INTERRUPT 1u      /* attached to the owner's line */

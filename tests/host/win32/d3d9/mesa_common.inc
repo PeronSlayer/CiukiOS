@@ -13,6 +13,38 @@
 #ifndef D3D_TRIANGLES
 #define D3D_TRIANGLES model.gpu.triangles
 #endif
+/* fx-i740 round 7: the cost counters of the module serving the context
+ * (opengl32 module.c: the classic core, or a GL module DLL such as
+ * ciukigl-i740.dll), not the classic core's directly. */
+void gl_module_get_cost(struct cm_context *,struct cm_cost *);
+#define cm_get_cost gl_module_get_cost
+/* fx-i740 round 7: the family's fixed-function texturing as WineD3D sees it.
+ * D3D_TEXTURE_UNITS: GL_MAX_TEXTURE_UNITS; D3D_LEGACY_TEXENV: no
+ * texture_env_combine, so WineD3D takes its legacy texture-environment path
+ * (wined3d_ffp_legacy_texenv; Savage, SiS 300, Rage 128, i740);
+ * D3D_TEXENV_ADD: GL_ARB/EXT_texture_env_add exported. */
+#ifndef D3D_TEXTURE_UNITS
+#define D3D_TEXTURE_UNITS 2u
+#endif
+#ifndef D3D_LEGACY_TEXENV
+#define D3D_LEGACY_TEXENV (D3D_DRIVER_ID==1 || D3D_DRIVER_ID==3 || D3D_DRIVER_ID==6)
+#endif
+#ifndef D3D_TEXENV_ADD
+#define D3D_TEXENV_ADD (D3D_DRIVER_ID!=3)
+#endif
+unsigned d3d_native_texture_units(void) { return D3D_TEXTURE_UNITS; }
+int d3d_native_legacy_texenv(void) { return D3D_LEGACY_TEXENV; }
+int d3d_native_texenv_add(void) { return D3D_LEGACY_TEXENV ? D3D_TEXENV_ADD : 1; }
+/* GL_ARB_multitexture exported (capability_guard). A GL 1.1 family without
+ * it (the i740, as Intel's ICD) has its one unit and no active-unit state:
+ * glGetIntegerv(GL_ACTIVE_TEXTURE_ARB) would be GL_INVALID_ENUM there. */
+static int native_multitexture=1;
+static GLint unit0_select(void) {
+    GLint saved=GL_TEXTURE0_ARB;
+    if(native_multitexture) { w32_glGetIntegerv(0x84e0 /* GL_ACTIVE_TEXTURE_ARB */,&saved);w32_glActiveTextureARB(GL_TEXTURE0_ARB); }
+    return saved;
+}
+static void unit_restore(GLint saved) { if(native_multitexture) w32_glActiveTextureARB(saved); }
 void d3d_native_lease(int available) { model.no_lease=!available; }
 unsigned d3d_native_driver(void) { return D3D_DRIVER_ID; }
 /* fx-d3dsav: a DXTn input is sampled from a texture Mesa holds in its S3TC
@@ -22,22 +54,23 @@ unsigned d3d_native_driver(void) { return D3D_DRIVER_ID; }
 int d3d_native_s3tc(void);
 void d3d_native_check_compressed(void) {
     assert(d3d_native_s3tc());
-    GLint saved=0;w32_glGetIntegerv(0x84e0 /* GL_ACTIVE_TEXTURE_ARB */,&saved);
-    w32_glActiveTextureARB(GL_TEXTURE0_ARB);
+    GLint saved=unit0_select();
     GLint compressed=0,internal=0;
     w32_glGetTexLevelParameteriv(GL_TEXTURE_2D,0,0x86a1 /* GL_TEXTURE_COMPRESSED_ARB */,&compressed);
     w32_glGetTexLevelParameteriv(GL_TEXTURE_2D,0,0x1003 /* GL_TEXTURE_INTERNAL_FORMAT */,&internal);
-    w32_glActiveTextureARB(saved);assert(!w32_glGetError());
+    unit_restore(saved);assert(!w32_glGetError());
     assert(compressed && internal>=0x83f0 && internal<=0x83f3); /* GL_COMPRESSED_RGB(A)_S3TC_DXT1/3/5_EXT */
     printf("PASS S3TC texture sampled compressed internal=%04x\n",(unsigned)internal);
 }
 void d3d_native_check_legacy(unsigned frame) {
-    if(D3D_DRIVER_ID!=1 && D3D_DRIVER_ID!=3 && D3D_DRIVER_ID!=6)return;
-    GLint saved=0;w32_glGetIntegerv(0x84e0 /* GL_ACTIVE_TEXTURE_ARB */,&saved);
+    if(!D3D_LEGACY_TEXENV)return;
+    GLint saved=unit0_select();
     unsigned enabled=frame==7?0:frame==6?2:(frame==1 || frame==2)?3:1;
+    /* fx-i740 round 7: one unit; the scene runs no frame that samples a second one */
+    if(D3D_TEXTURE_UNITS==1) { assert(frame!=1 && frame!=6);enabled&=1u; }
     unsigned mode=frame==3?GL_REPLACE:frame==4?GL_ADD:frame==5?GL_DECAL:GL_MODULATE;
-    for(unsigned unit=0;unit<2;unit++) {
-        w32_glActiveTextureARB(GL_TEXTURE0_ARB+unit);
+    for(unsigned unit=0;unit<D3D_TEXTURE_UNITS;unit++) {
+        if(native_multitexture) w32_glActiveTextureARB(GL_TEXTURE0_ARB+unit);
         if(!!w32_glIsEnabled(GL_TEXTURE_2D)!=!!(enabled&(1u<<unit)))
             fprintf(stderr,"legacy frame=%u unit=%u GL_TEXTURE_2D=%d expected=%d\n",frame,unit,
                 (int)w32_glIsEnabled(GL_TEXTURE_2D),!!(enabled&(1u<<unit)));
@@ -47,7 +80,7 @@ void d3d_native_check_legacy(unsigned frame) {
             assert((unsigned)actual==mode);
         }
     }
-    w32_glActiveTextureARB(saved);assert(!w32_glGetError());
+    unit_restore(saved);assert(!w32_glGetError());
     printf("PASS legacy GL environments frame=%u enabled=%x mode=%x\n",frame,enabled,mode);
 }
 void d3d_native_caps_only(void) { assert(!model.opens && !model.service->drm && !model.service->next_handle); }
@@ -97,8 +130,7 @@ unsigned d3d_native_unit0_texture(unsigned char *rgba,unsigned max_pixels,unsign
     GLint saved=0,name=0,w=0,h=0,pack[4]={0};
     static const GLenum pack_names[4]={0x0d02 /* GL_PACK_ROW_LENGTH */,0x0d03 /* GL_PACK_SKIP_ROWS */,
         0x0d04 /* GL_PACK_SKIP_PIXELS */,0x0d05 /* GL_PACK_ALIGNMENT */};
-    w32_glGetIntegerv(0x84e0 /* GL_ACTIVE_TEXTURE_ARB */,&saved);
-    w32_glActiveTextureARB(GL_TEXTURE0_ARB);
+    saved=unit0_select();
     w32_glGetIntegerv(0x8069 /* GL_TEXTURE_BINDING_2D */,&name);
     w32_glGetTexLevelParameteriv(GL_TEXTURE_2D,0,0x1000 /* GL_TEXTURE_WIDTH */,&w);
     w32_glGetTexLevelParameteriv(GL_TEXTURE_2D,0,0x1001 /* GL_TEXTURE_HEIGHT */,&h);
@@ -106,7 +138,7 @@ unsigned d3d_native_unit0_texture(unsigned char *rgba,unsigned max_pixels,unsign
     for(unsigned i=0;i<4;i++) { w32_glGetIntegerv(pack_names[i],&pack[i]);w32_glPixelStorei(pack_names[i],i==3?4:0); }
     w32_glGetTexImage(GL_TEXTURE_2D,0,0x1908 /* GL_RGBA */,0x1401 /* GL_UNSIGNED_BYTE */,rgba);
     for(unsigned i=0;i<4;i++) w32_glPixelStorei(pack_names[i],pack[i]);
-    w32_glActiveTextureARB(saved);assert(!w32_glGetError());
+    unit_restore(saved);assert(!w32_glGetError());
     *width=(unsigned)w;*height=(unsigned)h;
     return (unsigned)name;
 }
@@ -116,8 +148,7 @@ unsigned d3d_native_unit0_level(unsigned level,unsigned char *rgba,unsigned max_
     GLint saved=0,name=0,w=0,h=0,pack[4]={0};
     static const GLenum pack_names[4]={0x0d02 /* GL_PACK_ROW_LENGTH */,0x0d03 /* GL_PACK_SKIP_ROWS */,
         0x0d04 /* GL_PACK_SKIP_PIXELS */,0x0d05 /* GL_PACK_ALIGNMENT */};
-    w32_glGetIntegerv(0x84e0 /* GL_ACTIVE_TEXTURE_ARB */,&saved);
-    w32_glActiveTextureARB(GL_TEXTURE0_ARB);
+    saved=unit0_select();
     w32_glGetIntegerv(0x8069 /* GL_TEXTURE_BINDING_2D */,&name);
     w32_glGetTexLevelParameteriv(GL_TEXTURE_2D,(GLint)level,0x1000 /* GL_TEXTURE_WIDTH */,&w);
     w32_glGetTexLevelParameteriv(GL_TEXTURE_2D,(GLint)level,0x1001 /* GL_TEXTURE_HEIGHT */,&h);
@@ -125,7 +156,7 @@ unsigned d3d_native_unit0_level(unsigned level,unsigned char *rgba,unsigned max_
     for(unsigned i=0;i<4;i++) { w32_glGetIntegerv(pack_names[i],&pack[i]);w32_glPixelStorei(pack_names[i],i==3?4:0); }
     w32_glGetTexImage(GL_TEXTURE_2D,(GLint)level,0x1908 /* GL_RGBA */,0x1401 /* GL_UNSIGNED_BYTE */,rgba);
     for(unsigned i=0;i<4;i++) w32_glPixelStorei(pack_names[i],pack[i]);
-    w32_glActiveTextureARB(saved);assert(!w32_glGetError());
+    unit_restore(saved);assert(!w32_glGetError());
     *width=(unsigned)w;*height=(unsigned)h;
     return (unsigned)name;
 }
@@ -178,17 +209,23 @@ static void capability_guard(void) {
     int combine=has_extension(extensions,"GL_ARB_texture_env_combine") ||
         has_extension(extensions,"GL_EXT_texture_env_combine") || has_extension(extensions,"GL_NV_texture_env_combine4");
     int add=has_extension(extensions,"GL_ARB_texture_env_add") || has_extension(extensions,"GL_EXT_texture_env_add");
-    GLint units=0;w32_glGetIntegerv(0x84e2 /* GL_MAX_TEXTURE_UNITS_ARB */,&units);
+    native_multitexture=has_extension(extensions,"GL_ARB_multitexture");
+    GLint units=1; /* GL 1.1: one unit without GL_ARB_multitexture */
+    if(native_multitexture) w32_glGetIntegerv(0x84e2 /* GL_MAX_TEXTURE_UNITS_ARB */,&units);
+    assert(native_multitexture || D3D_TEXTURE_UNITS==1);
     printf("D3D_MESA renderer=%s version=%s units=%d combine=%d add=%d\n",
         w32_glGetString(GL_RENDERER),w32_glGetString(GL_VERSION),units,combine,add);
-    if(D3D_DRIVER_ID==1 || D3D_DRIVER_ID==3 || D3D_DRIVER_ID==6)
-        assert(!combine && units==2 && add==(D3D_DRIVER_ID!=3));
+    if(D3D_LEGACY_TEXENV) assert(!combine && units==(GLint)D3D_TEXTURE_UNITS && add==D3D_TEXENV_ADD);
     else assert(combine && units==2);
     native_s3tc=has_extension(extensions,"GL_EXT_texture_compression_s3tc") ||
         has_extension(extensions,"GL_S3_s3tc");
     printf("D3D_MESA native_S3TC=%d\n",native_s3tc);
     w32_glClear(GL_COLOR_BUFFER_BIT);assert(w32_glGetError()==GL_INVALID_OPERATION);
     w32_glRectf(-1,-1,1,1);assert(w32_glGetError()==GL_INVALID_OPERATION);
+    /* An extension entry point: refused like the core where the GL exports
+     * it; not returned at all where it does not (fx-i740 round 7: Mesa 6.5.3
+     * predates GL_ARB_draw_elements_base_vertex, and the classic SiS context
+     * does not export it either). */
     void (W32API *draw)(unsigned,int,unsigned,const void *,int)=wglGetProcAddress("glDrawElementsBaseVertex");
     assert(!!draw==has_extension(extensions,"GL_ARB_draw_elements_base_vertex"));
     if(draw) {
@@ -206,11 +243,16 @@ extern unsigned d3d_mode_w,d3d_mode_h; /* fx-d3dhl: platform.c --mode */
 static uint32_t *pixels;
 static unsigned selected_presents, selected_plane;
 static int fail_selected_present;
+/* fx-i740 round 7: a family whose kernel presents the back plane with its own
+ * copy (the i740 owner's 2D packet) does it here. */
+#ifndef D3D_PRESENT_PLANE
+#define D3D_PRESENT_PLANE(p,fb,plane) present(p,fb)
+#endif
 static int present_plane(void *p,const struct fb_device *fb,uint32_t plane) {
     assert(plane==CIUKI_DRM_FRONT || plane==CIUKI_DRM_BACK);
     if(fail_selected_present) return -5;
     selected_presents++;selected_plane=plane;
-    return present(p,fb);
+    return D3D_PRESENT_PLANE(p,fb,plane);
 }
 unsigned d3d_native_selected_presents(void) { return selected_presents; }
 unsigned d3d_native_present_plane(void) { return selected_plane; }
@@ -397,6 +439,9 @@ void d3d_native_surface_open(int hardware) {
     model.service->backend=&backend;model.service->admission=true;model.service->generation=12;
     model.service->host=(struct render3d_host){.ctx=&model.gpu,.alloc=allocate,.free=deallocate};
     model.texture=calloc(1,D3D_TEXTURE_BYTES);assert(model.texture);
+#ifdef D3D_SURFACE_SETUP
+    D3D_SURFACE_SETUP; /* fx-i740 round 7: the family's own memory */
+#endif
     pixels=calloc((size_t)d3d_mode_w*d3d_mode_h,4);assert(pixels);
     struct w32_dib dib=test_dib(pixels,d3d_mode_w,d3d_mode_h,D3D_COLOR_BITS,0,1);
     model.dc=w32_gdi_surface_dc(&dib,(POINT){0},0,0);assert(model.dc);

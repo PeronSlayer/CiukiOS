@@ -60,7 +60,7 @@ static int abort_start(ScrnInfoPtr scrn)
 static void dispose(ScrnInfoPtr scrn)
 {
     NVPtr n = NVPTR(scrn);
-    xddx_events_release(scrn);
+    xddx_events_release((unsigned long)scrn->scrnIndex + 1);
     struct xddx_screen *s = xddx_screen(scrn);
     if (s) s->drm_master_fd = 0;
     if (!n) return;
@@ -73,7 +73,7 @@ static void dispose(ScrnInfoPtr scrn)
 }
 static void generation_end(ScrnInfoPtr scrn, bool failed)
 {
-    xddx_events_release(scrn);
+    xddx_events_release((unsigned long)scrn->scrnIndex + 1);
     nouveau_ddx_generation_cleanup(scrn, failed);
 }
 static bool halt(void) { return true; }

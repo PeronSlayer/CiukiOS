@@ -28,12 +28,15 @@
  * What returns -1 (unsupported, named in stats.last_unsupported): lines,
  * line loops and type-2 triangles; PVS_BYPASS; relative addressing, A0,
  * alternate temporaries, predication, dual math ops, flow control in the
- * PVS; US texture instructions, W output; blending, ROPs other than copy,
+ * PVS; texture instructions other than single-level 2D point-sampled LD
+ * (8:8:8:8 or 8 texels; wrap, last-texel or border clamp since c21),
+ * W output; constant-colour blend factors and DISCARD_SRC_PIXELS (blending
+ * itself is modelled since fx-r300 c21), ROPs other than copy,
  * dithering, fog, alpha test/alpha-to-mask, multiwrite, AA; stencil, HiZ,
  * Z compression/fast fill, 13E3 Z, CMASK/ZMASK/HIZ clear packets; colour
  * formats other than ARGB8888, square microtiles, colour endian swaps;
  * user clip planes and vertices with w <= 0 that would need homogeneous
- * clipping; point sprites with per-vertex size or texture stuffing;
+ * clipping; point sprites with per-vertex size or non-ST/STR stuffing;
  * polygon offset; the legacy 3D_DRAW_VBUF/IMMD/INDX and 3D_DRAW_128
  * packets. */
 #include "radeon_kms_r300_model.h"
@@ -54,18 +57,21 @@ enum {
     VAP_CLIP_CNTL = 0x221c, VAP_PVS_CODE_CNTL_0 = 0x22d0, VAP_PVS_CONST_CNTL = 0x22d4,
     VAP_PVS_FLOW_CNTL_OPC = 0x22dc,
     GB_ENABLE = 0x4008, GB_MSPOS0 = 0x4010, GB_TILE_CONFIG = 0x4018, GB_AA_CONFIG = 0x4020,
+    GA_POINT_S0 = 0x4200, GA_POINT_T0 = 0x4204, GA_POINT_S1 = 0x4208, GA_POINT_T1 = 0x420c,
     GA_POINT_SIZE = 0x421c, GA_COLOR_CONTROL = 0x4278, GA_SOLID_RG = 0x427c, GA_SOLID_BA = 0x4280,
     GA_POLY_MODE = 0x4288, GA_ROUND_MODE = 0x428c, GA_OFFSET = 0x4290,
     SU_POLY_OFFSET_ENABLE = 0x42b4, SU_CULL_MODE = 0x42b8, SU_DEPTH_SCALE = 0x42c0, SU_DEPTH_OFFSET = 0x42c4,
     RS_COUNT = 0x4300, RS_INST_COUNT = 0x4304, RS_IP_0 = 0x4310, RS_INST_0 = 0x4330,
     SC_HYPERZ_EN = 0x43a4, SC_CLIP_0_A = 0x43b0, SC_CLIP_RULE = 0x43d0, SC_SCISSOR0 = 0x43e0, SC_SCISSOR1 = 0x43e4,
     SC_EDGERULE = 0x43a8,
-    US_CONFIG = 0x4600, US_CODE_OFFSET = 0x4608, US_CODE_ADDR_0 = 0x4610, US_OUT_FMT_0 = 0x46a4,
+    TX_ENABLE = 0x4104, TX_FILTER0 = 0x4400, TX_FORMAT0 = 0x4480, TX_FORMAT1 = 0x44c0,
+    TX_FORMAT2 = 0x4500, TX_OFFSET = 0x4540, TX_BORDER_COLOR = 0x45c0,
+    US_CONFIG = 0x4600, US_CODE_OFFSET = 0x4608, US_CODE_ADDR_0 = 0x4610, US_TEX_INST = 0x4620, US_OUT_FMT_0 = 0x46a4,
     R400_US_CODE_BANK = 0x46b8, R400_US_CODE_EXT = 0x46bc,
     US_ALU_RGB_ADDR_0 = 0x46c0, US_ALU_ALPHA_ADDR_0 = 0x47c0, US_ALU_RGB_INST_0 = 0x48c0,
     US_ALU_ALPHA_INST_0 = 0x49c0, FG_FOG_BLEND = 0x4bc0, FG_ALPHA_FUNC = 0x4bd4, FG_DEPTH_SRC = 0x4bd8,
     US_ALU_CONST_R_0 = 0x4c00,
-    RB3D_CCTL = 0x4e00, RB3D_BLENDCNTL = 0x4e04, RB3D_COLOR_CHANNEL_MASK = 0x4e0c, RB3D_ROPCNTL = 0x4e18,
+    RB3D_CCTL = 0x4e00, RB3D_BLENDCNTL = 0x4e04, RB3D_ABLENDCNTL = 0x4e08, RB3D_COLOR_CHANNEL_MASK = 0x4e0c, RB3D_ROPCNTL = 0x4e18,
     RB3D_COLOROFFSET0 = 0x4e28, RB3D_COLORPITCH0 = 0x4e38, RB3D_DITHER_CTL = 0x4e50, RB3D_AARESOLVE_CTL = 0x4e88,
     ZB_CNTL = 0x4f00, ZB_ZSTENCILCNTL = 0x4f04, ZB_FORMAT = 0x4f10, ZB_BW_CNTL = 0x4f1c, ZB_DEPTHOFFSET = 0x4f20,
     ZB_DEPTHPITCH = 0x4f24, ZB_DEPTHXY_OFFSET = 0x4f60,
@@ -272,6 +278,67 @@ int r3d_read_depth(const struct r3d *m, const struct r3d_mem *mem, unsigned x, u
     return 0;
 }
 
+/* ---- blending (fx-r300 c21) -------------------------------------------------- */
+/* [R3XX] RB3D_BLENDCNTL SRCBLEND/DESTBLEND (21:16, 29:24): the D3D codes
+ * 1-13 and the GL codes 32-42 name the same factors; the constant-colour
+ * codes 43-46 and the reserved codes are refused (-1). */
+enum { BF_ZERO, BF_ONE, BF_SRC_COLOR, BF_INV_SRC_COLOR, BF_SRC_ALPHA, BF_INV_SRC_ALPHA, BF_DST_ALPHA,
+       BF_INV_DST_ALPHA, BF_DST_COLOR, BF_INV_DST_COLOR, BF_SRC_ALPHA_SAT, BF_BOTH_SRC_ALPHA, BF_BOTH_INV_SRC_ALPHA };
+static int blend_factor_id(unsigned code)
+{
+    static const signed char d3d[14] = {-1, BF_ZERO, BF_ONE, BF_SRC_COLOR, BF_INV_SRC_COLOR, BF_SRC_ALPHA,
+        BF_INV_SRC_ALPHA, BF_DST_ALPHA, BF_INV_DST_ALPHA, BF_DST_COLOR, BF_INV_DST_COLOR, BF_SRC_ALPHA_SAT,
+        BF_BOTH_SRC_ALPHA, BF_BOTH_INV_SRC_ALPHA};
+    static const signed char gl[11] = {BF_ZERO, BF_ONE, BF_SRC_COLOR, BF_INV_SRC_COLOR, BF_DST_COLOR,
+        BF_INV_DST_COLOR, BF_SRC_ALPHA, BF_INV_SRC_ALPHA, BF_DST_ALPHA, BF_INV_DST_ALPHA, BF_SRC_ALPHA_SAT};
+    if (code < 14) return d3d[code];
+    if (code >= 32 && code <= 42) return gl[code - 32];
+    return -1;
+}
+/* The factor for channel c (0..2 colour, 3 alpha) of the source (src) or
+ * destination (dst) term. D3D_BOTHSRCALPHA: source factor As, destination
+ * factor 1-As; BOTHINVSRCALPHA the reverse (D3D9 D3DBLEND_BOTHSRCALPHA). */
+static float blend_factor(int id, int c, int dest_term, const float *src, const float *dst)
+{
+    switch (id) {
+    case BF_ZERO: return 0;
+    case BF_ONE: return 1;
+    case BF_SRC_COLOR: return src[c];
+    case BF_INV_SRC_COLOR: return 1 - src[c];
+    case BF_SRC_ALPHA: return src[3];
+    case BF_INV_SRC_ALPHA: return 1 - src[3];
+    case BF_DST_ALPHA: return dst[3];
+    case BF_INV_DST_ALPHA: return 1 - dst[3];
+    case BF_DST_COLOR: return dst[c];
+    case BF_INV_DST_COLOR: return 1 - dst[c];
+    case BF_SRC_ALPHA_SAT: { float f = src[3] < 1 - dst[3] ? src[3] : 1 - dst[3]; return c == 3 ? 1 : f; }
+    case BF_BOTH_SRC_ALPHA: return dest_term ? 1 - src[3] : src[3];
+    default: return dest_term ? src[3] : 1 - src[3];               /* BF_BOTH_INV_SRC_ALPHA */
+    }
+}
+/* src/dst: channels in pixel byte order (0 blue, 1 green, 2 red, 3 alpha)
+ * as unit floats; COMB_FCN (14:12): 0 add+clamp, 1 add, 2 src-dst+clamp,
+ * 3 src-dst, 4 min, 5 max (factors forced to one), 6 dst-src+clamp,
+ * 7 dst-src. The unclamped results are clamped to the unorm8 store. */
+static void blend(const struct r3d *m, const float *src, const float *dst, float *out)
+{
+    for (int c = 0; c < 4; c++) {
+        uint32_t b = R(m, c == 3 && (R(m, RB3D_BLENDCNTL) & 2u) ? RB3D_ABLENDCNTL : RB3D_BLENDCNTL);
+        unsigned fcn = (b >> 12) & 7;
+        float s = src[c] * blend_factor(blend_factor_id((b >> 16) & 0x3f), c, 0, src, dst);
+        float d = dst[c] * blend_factor(blend_factor_id((b >> 24) & 0x3f), c, 1, src, dst);
+        float v;
+        switch (fcn) {
+        case 0: case 1: v = s + d; break;
+        case 2: case 3: v = s - d; break;
+        case 4: v = src[c] < dst[c] ? src[c] : dst[c]; break;
+        case 5: v = src[c] > dst[c] ? src[c] : dst[c]; break;
+        default: v = d - s; break;
+        }
+        out[c] = v < 0 ? 0 : v > 1 ? 1 : v;
+    }
+}
+
 /* ---- state checks ---------------------------------------------------------- */
 /* Everything the model does not implement, checked before a draw so that a
  * refused draw writes nothing. */
@@ -282,7 +349,7 @@ static int check_state(struct r3d *m)
     if (R(m, VAP_CLIP_CNTL) & 0x3fu) unsupported(m, "user clip planes (VAP_CLIP_CNTL.UCP_ENA)");     /* [R3XX] 3718 */
     if (R(m, VAP_PVS_FLOW_CNTL_OPC)) unsupported(m, "PVS flow control (VAP_PVS_FLOW_CNTL_OPC)");
     if (R(m, GB_AA_CONFIG) & 1u) unsupported(m, "antialiasing (GB_AA_CONFIG.AA_ENABLE)");          /* [R3XX] 1224 */
-    if (R(m, GB_ENABLE) & 7u) unsupported(m, "texture stuffing (GB_ENABLE)");                       /* [R3XX] 1243 */
+    if (R(m, GB_ENABLE) & 6u) unsupported(m, "line/triangle texture stuffing (GB_ENABLE)");       /* [R3XX] 1243 */
     if (R(m, GA_POLY_MODE) & 3u) unsupported(m, "GA_POLY_MODE");
     if (R(m, SU_POLY_OFFSET_ENABLE) & 7u) unsupported(m, "polygon offset");
     if (R(m, SC_HYPERZ_EN) & 1u) unsupported(m, "SC_HYPERZ_EN.HZ_EN");
@@ -292,7 +359,19 @@ static int check_state(struct r3d *m)
     if (R(m, FG_FOG_BLEND) & 1u) unsupported(m, "fog (FG_FOG_BLEND.ENABLE)");
     if (R(m, FG_DEPTH_SRC) & 1u) unsupported(m, "depth from the shader (FG_DEPTH_SRC)");
     if (R(m, RB3D_CCTL) & (3u << 5)) unsupported(m, "RB3D_CCTL.NUM_MULTIWRITES");                  /* [R3XX] 519 */
-    if (R(m, RB3D_BLENDCNTL) & 1u) unsupported(m, "blending (RB3D_BLENDCNTL.ALPHA_BLEND_ENABLE)"); /* [R3XX] 301 */
+    /* fx-r300 c21 (design 21.33): blending, [R3XX] RB3D_BLENDCNTL (301-420)
+     * and RB3D_ABLENDCNTL (122-160). The constant-colour factors
+     * (RB3D_CONSTANT_COLOR) and DISCARD_SRC_PIXELS are not modelled. */
+    if (R(m, RB3D_BLENDCNTL) & 1u) {
+        if ((R(m, RB3D_BLENDCNTL) >> 3) & 7u)
+            unsupported(m, "RB3D_BLENDCNTL.DISCARD_SRC_PIXELS %u", (R(m, RB3D_BLENDCNTL) >> 3) & 7u);
+        for (int k = 0; k < 2; k++) {
+            uint32_t b = R(m, k && (R(m, RB3D_BLENDCNTL) & 2u) ? RB3D_ABLENDCNTL : RB3D_BLENDCNTL);
+            for (int f = 0; f < 2; f++)
+                if (blend_factor_id((b >> (16 + 8 * f)) & 0x3f) < 0)
+                    unsupported(m, "blend factor %u", (b >> (16 + 8 * f)) & 0x3f);
+        }
+    }
     if ((R(m, RB3D_ROPCNTL) & (1u << 2)) && ((R(m, RB3D_ROPCNTL) >> 8) & 0xf) != 0xc)
         unsupported(m, "RB3D_ROPCNTL ROP 0x%x", (R(m, RB3D_ROPCNTL) >> 8) & 0xf);                  /* [R3XX] 757 */
     if (R(m, RB3D_DITHER_CTL)) unsupported(m, "RB3D_DITHER_CTL");
@@ -312,7 +391,6 @@ static int check_state(struct r3d *m)
         if (r3d_depth_offset(format, R(m, ZB_DEPTHPITCH), 0, 0) < 0) unsupported(m, "depth pitch/tiling");
     }
     /* US: [R3XX] US_CONFIG (3516): NLEVEL 2:0, FIRST_TEX 3. */
-    if (R(m, US_CONFIG) & 8u) unsupported(m, "US texture instructions (US_CONFIG.FIRST_TEX)");
     if (R(m, US_CONFIG) & 7u) unsupported(m, "US indirection levels (US_CONFIG.NLEVEL %u)", R(m, US_CONFIG) & 7u);
     /* fx-r300 round 6, R4xx: the extended fragment shader registers Mesa
      * 21.3.9 writes on is_r400 chips (r300_fs.c 331-336, 347-349, 388-391;
@@ -665,6 +743,76 @@ static int us_run(struct r3d *m, float t[32][4], float color[4], int *written)
     uint32_t addr = R(m, US_CODE_ADDR_0 + 4 * 3), offset = R(m, US_CODE_OFFSET);
     unsigned start = (addr & 0x3f) + (offset & 0x3f), size = ((addr >> 6) & 0x3f) + 1;
     if ((addr >> 23) & 1) { unsupported(m, "US W output (US_CODE_ADDR.W_OUT)"); return -1; }
+    if (R(m, US_CONFIG) & 8u) {
+        /* [R3XX] 3480-3515,3625-3650: this node's texture instructions
+         * execute before its ALU pairs; all LD coordinates are read before
+         * writing that instruction's destination temporary. */
+        unsigned first = ((addr >> 12) & 31) + ((offset >> 13) & 31);
+        unsigned count = ((addr >> 17) & 31) + 1;
+        for (unsigned n = 0; n < count; n++) {
+            uint32_t ins = R(m, US_TEX_INST + 4 * ((first + n) & 31));
+            unsigned src = ins & 31, dst = (ins >> 6) & 31, unit = (ins >> 11) & 15;
+            unsigned op = (ins >> 15) & 7;
+            if (!op) continue;
+            uint32_t fmt0 = R(m, TX_FORMAT0 + 4 * unit), fmt1 = R(m, TX_FORMAT1 + 4 * unit);
+            uint32_t filter = R(m, TX_FILTER0 + 4 * unit), texoff = R(m, TX_OFFSET + 4 * unit);
+            /* fx-r300 c21 (design 21.33): [R3XX] TX_FILTER0 CLAMP_S/T
+             * (2:0, 5:3) 0 wrap, 2 clamp to last texel, 6 clamp to border
+             * colour (TX_BORDER_COLOR, "same format as the texture");
+             * TX_FORMAT1 TXFORMAT 12 (8:8:8:8) and 0 (8). */
+            unsigned cs = filter & 7, ct = (filter >> 3) & 7, tf = fmt1 & 31;
+            if (op != 1 || !(R(m, TX_ENABLE) & (1u << unit)) ||
+                (tf != 12 && tf != 0) || (fmt1 & 0x07e001e0u) || (fmt0 & 0x7fc00000u) ||
+                (texoff & 3) || ((texoff >> 3) & 3) > 1 ||
+                (cs != 0 && cs != 2 && cs != 6) || (ct != 0 && ct != 2 && ct != 6) ||
+                ((filter >> 9) & 3) != 1 || ((filter >> 11) & 3) != 1 ||
+                ((filter >> 13) & 3) > 1 || (filter & 0x001f8000u)) {
+                unsupported(m, "2D nearest/clamp LD state: op=%u fmt=%08x/%08x filter=%08x offset=%08x",
+                            op, fmt0, fmt1, filter, texoff); return -1;
+            }
+            unsigned width = (fmt0 & 2047) + 1, height = ((fmt0 >> 11) & 2047) + 1;
+            unsigned pitch = fmt0 >> 31 ? (R(m, TX_FORMAT2 + 4 * unit) & 0x3fff) + 1 : width;
+            double s = t[src][0], v = t[src][1];
+            if (!isfinite(s) || !isfinite(v) || pitch < width) {
+                unsupported(m, "invalid texture coordinate/pitch"); return -1;
+            }
+            /* Point sampling: texel floor(s * width), then the clamp mode. */
+            const unsigned bytes = tf == 12 ? 4 : 1;
+            double fx = floor(s * width), fy = floor(v * height);
+            int border = 0;
+            long long ix = 0, iy = 0;
+            for (int axis = 0; axis < 2; axis++) {
+                double f = axis ? fy : fx;
+                long long n = axis ? height : width, i;
+                unsigned mode = axis ? ct : cs;
+                if (f < -1e9 || f > 1e9) { unsupported(m, "texture coordinate out of range"); return -1; }
+                i = (long long)f;
+                if (mode == 0) i = ((i % n) + n) % n;                      /* wrap */
+                else if (mode == 2) i = i < 0 ? 0 : i >= n ? n - 1 : i;     /* last texel */
+                else if (i < 0 || i >= n) border = 1;                       /* border colour */
+                if (axis) iy = i; else ix = i;
+            }
+            uint32_t border_color = R(m, TX_BORDER_COLOR + 4 * unit);
+            const unsigned char *p = (const unsigned char *)&border_color;
+            if (!border) {
+                long long at = surface_offset(bytes, pitch, (texoff >> 2) & 1, (texoff >> 3) & 3, (unsigned)ix,
+                                              (unsigned)iy);
+                if (at < 0) { unsupported(m, "unsupported texture pitch/tiling"); return -1; }
+                p = mem_at(m, m->mem, (uint64_t)(texoff & ~31u) + (uint64_t)at, bytes);
+                if (!p) { unsupported(m, "texture storage unmapped"); return -1; }
+            }
+            /* [R3XX] TX_FORMAT1 SEL_ALPHA/RED/GREEN/BLUE select raw
+             * components 0..3 or constants 0/1 before the shader. */
+            const unsigned shift[] = {12, 15, 18, 9};
+            float result[4];
+            for (unsigned c = 0; c < 4; c++) {
+                unsigned sel = (fmt1 >> shift[c]) & 7;
+                if (sel > 5 || (sel < 4 && sel >= bytes)) { unsupported(m, "texture swizzle %u", sel); return -1; }
+                result[c] = sel < 4 ? p[sel] / 255.0f : sel == 5 ? 1.0f : 0.0f;
+            }
+            memcpy(t[dst], result, sizeof(result));
+        }
+    }
     *written = 0;
     for (unsigned n = 0; n < size; n++) {
         unsigned i = (start + n) & 63;
@@ -813,6 +961,7 @@ static int zfunc(unsigned f, uint32_t z, uint32_t old)
     }
 }
 
+static void sample_pos(const struct r3d *, int, int, long long *, long long *);
 static void fragment(struct r3d *m, const struct prim *p, int px, int py, const double b[3])
 {
     const struct r3d_mem *mem = m->mem;
@@ -858,12 +1007,30 @@ static void fragment(struct r3d *m, const struct prim *p, int px, int py, const 
     for (unsigned i = 0; i < ninst; i++) {
         uint32_t inst = R(m, RS_INST_0 + 4 * i);
         if ((inst >> 3) & 7) {                                         /* TEX_CN */
-            uint32_t ip = R(m, RS_IP_0 + 4 * (inst & 7));
+            unsigned tex = inst & 7;
+            uint32_t ip = R(m, RS_IP_0 + 4 * tex);
             unsigned ptr = ip & 0x3f, addr = (inst >> 6) & 0x1f;
+            unsigned stuff = !p->v[1] && (R(m, GB_ENABLE) & 1) ? (R(m, GB_ENABLE) >> (16 + 2 * tex)) & 3 : 0;
+            if (stuff == 3) { unsupported(m, "reserved point stuffing source"); return; }
             for (int c = 0; c < 4; c++) {
                 unsigned sel = (ip >> (13 + 3 * c)) & 7;
                 float v;
-                if (sel < 4) {
+                if (stuff && sel < 2) {
+                    long long sx, sy;
+                    sample_pos(m, px, py, &sx, &sy);
+                    uint32_t size = R(m, GA_POINT_SIZE);
+                    double half = sel ? size & 0xffff : size >> 16;
+                    if (!half) { unsupported(m, "zero point texture dimension"); return; }
+                    double pos = sel ? p->v[0]->ys - sy : sx - p->v[0]->xs;
+                    double f = (pos + half) / (2 * half);
+                    float a = F(m, sel ? GA_POINT_T0 : GA_POINT_S0);
+                    float b = F(m, sel ? GA_POINT_T1 : GA_POINT_S1);
+                    v = (float)(a + f * (b - a));
+                } else if (stuff && sel < 4) {
+                    /* STR stuffing propagates the point's R; Q remains 1.
+                     * ST stuffing's absent components are 0/1. */
+                    v = sel == 2 && stuff == 2 && ptr + 2 < 32 ? p->v[0]->tex[ptr + 2] : sel == 3 ? 1.0f : 0.0f;
+                } else if (sel < 4) {
                     unsigned k = ptr + sel;
                     v = k < it_count && k < 32
                             ? lerp_attr(p, b, p->v[0]->tex[k], p->v[1] ? p->v[1]->tex[k] : 0, p->v[2] ? p->v[2]->tex[k] : 0)
@@ -927,6 +1094,17 @@ static void fragment(struct r3d *m, const struct prim *p, int px, int py, const 
     if (!ptr) return;
     uint32_t old;
     memcpy(&old, ptr, 4);
+    if (R(m, RB3D_BLENDCNTL) & 1u) {                                   /* fx-r300 c21: [R3XX] 301 */
+        float src[4], dst[4], out[4];
+        for (int c = 0; c < 4; c++) {
+            src[c] = (float)((pixel >> (8 * c)) & 0xffu) / 255.0f;
+            dst[c] = (float)((old >> (8 * c)) & 0xffu) / 255.0f;
+        }
+        blend(m, src, dst, out);
+        pixel = 0;
+        for (int c = 0; c < 4; c++) pixel |= (uint32_t)unorm8(out[c]) << (8 * c);
+        m->st.blended++;
+    }
     pixel = (pixel & mask) | (old & ~mask);
     memcpy(ptr, &pixel, 4);
     m->st.pixels++;

@@ -257,14 +257,68 @@ static int initialize(void *ctx,const struct mach64_mesa_config *c)
         c->width,c->height,c->color_bits,c->pitch,c->front,c->back,c->depth,c->texture,c->texture_bytes,c->texture_log2_granularity);
     return e;
 }
+/* fx-gpuhist round 26 (lead decision 2): the client's colour plane is RGB565; a 16 bpp desktop that is X1R5G5B5 (user32
+ * reports it as 16 bpp, the framebuffer's bpp may read 15) takes the conversion inside the copy, as the X server's pixman
+ * composite does before the scanout is written. DRM_CONVERT_NONE for every layout the blit serves as before. */
+static unsigned convert_mode(const struct mach64_mesa_config *c,const struct fb_device *fb)
+{
+    if (!fb || c->color_bits!=16 || (fb->bpp!=16 && fb->bpp!=15)) return DRM_CONVERT_NONE;
+    if (fb->red_size!=5 || fb->green_size!=5 || fb->blue_size!=5 || fb->red_pos!=10 || fb->green_pos!=5 || fb->blue_pos) return DRM_CONVERT_NONE;
+    return drm_frame_conversion(fb,false);
+}
+/* The conversion copy. Linux v6.1 mach64_state.c mach64_dma_dispatch_swap and xf86-video-mach64 6.9.7 only blit (one format);
+ * the X server never lets the CPU touch a surface the engine may still render into: xorg-server exa/exa.c
+ * ExaDoPrepareAccess -> exaWaitSync (xorg-server 1.7.7, third_party/xorg-server-headers/src/exa.c:338) -> the driver's
+ * WaitMarker, here xf86-video-mach64 6.9.7 atimach64exa.c Mach64WaitMarker (109) = ATIMach64Sync (the engine's bounded idle wait, ops.sync). The plane is read through the heap's CPU mapping (platform.linear,
+ * the mapping the guards and transfers use), the scanout only written; the engine is not programmed, so the owner's 2D
+ * context stays as it was. A failed idle wait is the engine's own fault (m64 sync quarantines), as the blit's would be. */
+static int convert(const struct mach64_mesa_config *c,const struct fb_device *fb,uint32_t offset,const uint32_t (*rect)[6],
+                   unsigned count,unsigned mode)
+{
+    if (!valid()) return -EACCES;
+    if (!platform.linear || !fb->mapped || fb->windowed || offset<platform.heap_first) return -EOPNOTSUPP;
+    uint64_t bytes=(uint64_t)c->pitch*2u*c->height;
+    if (offset-platform.heap_first>platform.heap_bytes || bytes>platform.heap_bytes-(offset-platform.heap_first)) return -EOPNOTSUPP;
+    int e=idle(NULL);
+    if (e) return e;
+    e=drm_convert_copy(fb,platform.linear+(offset-platform.heap_first),c->pitch*2u,bytes,rect,count,mode);
+    platform.engine->io.drain(platform.engine->io.ctx);
+    return e;
+}
 static int present(void *ctx,const struct mach64_mesa_config *c,const struct fb_device *fb)
 {
     (void)ctx;
-    if (!fb || fb->generation!=platform.owner.generation || fb->bpp!=c->color_bits ||
+    unsigned mode=convert_mode(c,fb);
+    if (!fb || fb->generation!=platform.owner.generation || (fb->bpp!=c->color_bits && !mode) ||
         fb->width<c->width || fb->height<c->height || !valid()) return -EACCES;
+    if (mode) {
+        const uint32_t whole[1][6]={{0,0,0,0,c->width,c->height}};
+        return convert(c,fb,c->front,whole,1,mode);
+    }
     /* Trusted descriptors: the visible scanout is addressed only here,
      * after the shared dispatcher's lease check. */
     return m64_present_offscreen(platform.engine,c->front,c->pitch,c->width,c->height);
+}
+/* fx-gpuhist round 24 (lead decision 4): the windowed swap, the named
+ * private plane (front or back, `offset`) copied box by box into the
+ * window's visible boxes on the scanout, as Linux v6.1 mach64_state.c
+ * mach64_dma_dispatch_swap copies back to front per cliprect. The client's
+ * plane has the window's size; the boxes are admitted against it and the
+ * screen (drm_window_boxes_check). Same format rule as present; round 26: a
+ * 5:5:5 desktop gets the converting copy (convert) instead of the blits. */
+static int present_window(void *ctx,const struct mach64_mesa_config *c,const struct fb_device *fb,uint32_t offset,
+                          const struct render3d_window *w)
+{
+    (void)ctx;
+    unsigned mode=convert_mode(c,fb);
+    if (!fb || !w || fb->generation!=platform.owner.generation || (fb->bpp!=c->color_bits && !mode) || !valid()) return -EACCES;
+    if (offset!=c->front && offset!=c->back) return -EINVAL;
+    int e=drm_window_boxes_check(w,fb,c->width,c->height);
+    if (e) return e;
+    uint32_t rect[R3D_WINDOW_BOXES][6];
+    unsigned count=drm_window_rects(w,rect);
+    if (mode && count) return convert(c,fb,offset,rect,count,mode);
+    return m64_present_rects(platform.engine,offset,c->pitch,rect,count);
 }
 /* fx-legacydrm round 6 (L.12.4): pinned, physically contiguous DMA memory
  * below 4 GiB at an align-aligned bus address (the 16 KiB descriptor ring is
@@ -481,7 +535,7 @@ static int prepare(uint32_t generation)
     const struct pci_func *pci=display_driver_owner();
     platform.owner=(struct mach64_mesa_owner){.chipset=pci ? pci->device : 0,.generation=generation,.ready=1,
         .read=read_register,.write=write_register,.delay=delay_us,.memory=memory,.restore=restore,
-        .log=log_line,.idle=idle,.initialize=initialize,.guards=guards,.present=present,.lost=lost,
+        .log=log_line,.idle=idle,.initialize=initialize,.guards=guards,.present=present,.present_window=present_window,.lost=lost,
         .enter=section_enter,.leave=section_leave,.release=release_irq,.wait_vblank=wait_vblank,
         .dma_alloc=dma_alloc,.dma_free=dma_free,.master=master,.retain=retain,.drop=drop,.poll=poll};
     platform.device=(struct mach64_mesa_device){.owner=&platform.owner,.heap_first=first,.heap_bytes=end-first};

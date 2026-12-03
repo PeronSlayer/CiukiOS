@@ -38,3 +38,10 @@ const struct cm_display *t_device_context(struct cm_device *d, int double_buffer
 }
 
 void t_device_close(struct cm_device *d) { cm_device_close(d); }
+
+int t_device_window_present(const struct cm_device *d) { return cm_device_window_present(d); }
+int t_device_present_window(struct cm_device *d, unsigned plane)
+{
+    unsigned out[4];
+    return cm_device_present_window(d, plane, out);
+}

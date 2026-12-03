@@ -851,6 +851,10 @@ static void test_settings(void)
     CHECK(!setting(&admin,CIUKI_SYSTEM_SETTING_DISPLAY3D,"agp=auto\npresent_overlap=1\n",27));
     CHECK(!kernel_read("C:/System/Settings/display3d.cfg",text,sizeof(text),&n) && n==27 &&
           !memcmp(text,"agp=auto\npresent_overlap=1\n",27));
+    /* fx-i740 round 5: agp_rate=auto|1x (Intel's Force1XRate). */
+    CHECK(setting(&admin,CIUKI_SYSTEM_SETTING_DISPLAY3D,"agp=auto\nagp_rate=2x\n",21)==-EINVAL);
+    CHECK(!setting(&admin,CIUKI_SYSTEM_SETTING_DISPLAY3D,"agp=auto\npresent_overlap=1\nagp_rate=1x\n",39));
+    CHECK(!kernel_read("C:/System/Settings/display3d.cfg",text,sizeof(text),&n) && n==39 && !memcmp(text+27,"agp_rate=1x\n",12));
     CHECK(!setting(&admin,CIUKI_SYSTEM_SETTING_DISPLAY3D,"agp=1\npresent_overlap=1\n",24));
     /* fx-hangdiag2: the hang detectors' switches, administrators only,
      * validated as the boot reader parses them. */

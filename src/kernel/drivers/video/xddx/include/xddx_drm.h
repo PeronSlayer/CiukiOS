@@ -17,5 +17,10 @@ int xddx_drm_fini(struct xddx *);
 void *xddx_mmap(void *, size_t, int, int, int, int64_t);
 int xddx_munmap(void *, size_t);
 long xddx_drm_read(int, void *, size_t);
+/* A BO library's mapping of a GEM_MMAP offset, released by its record.
+ * Plain munmap cannot select these views by a possibly shared address. */
+void *xddx_drm_map_view(int fd, int64_t offset, size_t bytes, void **view);
+int xddx_drm_unmap_view(void *view, void *address, size_t bytes);
 int xddx_drm_fd_valid(int);
+void *xddx_drm_file_of(int);
 #endif

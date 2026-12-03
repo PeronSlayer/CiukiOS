@@ -39,8 +39,14 @@
 #define RAM_PAGES 8192u
 #define WINDOW_BUS 0x04000000u
 #define OWNER_PAGES INTEL_DMA_PAGES       /* the 2D owner's ring, HWS and scratch follow the window */
-#define SCAN_BUS 0x00100000u              /* the firmware scanout behind GTT entries 0..0x1ff */
-#define SCAN_BYTES (0x200u * 4096u)
+#define SCAN_BUS 0x00100000u              /* the firmware scanout behind GTT entries 0..SCAN_PAGES-1 */
+/* fx-gpuhist round 24: a test whose desktop is larger than 2 MiB (the
+ * window acceptance case's 1024x768 XRGB8888 screen) defines SCAN_PAGES
+ * before including this model. */
+#ifndef SCAN_PAGES
+#define SCAN_PAGES 0x200u
+#endif
+#define SCAN_BYTES (SCAN_PAGES * 4096u)
 #define MMIO_BUS 0xfeb80000u
 #define GMADR_BUS 0xd8000000u
 #define GTT_BUS 0xfeb00000u           /* gen3 GTTADR */
@@ -1452,7 +1458,7 @@ static void model_reset(uint16_t device, uint16_t bridge, bool gen3)
     M.gmch_ctrl = 0x0034u;                               /* I830_GMCH_ENABLED, as the 2D owner requires at its start */
     M.regs[R_HWS_PGA / 4] = OWNER_HWS;
     M.regs[R_HWSTAM / 4] = OWNER_HWSTAM;
-    for (unsigned i = 0; i < 0x200; i++) M.gtt[i] = SCAN_BUS + i * 4096u + 1u;   /* the firmware's scanout */
+    for (unsigned i = 0; i < SCAN_PAGES; i++) M.gtt[i] = SCAN_BUS + i * 4096u + 1u;   /* the firmware's scanout */
 }
 static struct i915_port_config config(uint16_t device, uint16_t bridge, bool gen3)
 {
@@ -1485,7 +1491,7 @@ static void check_handback(void)
      * backlights or deferred callbacks after a clean removal. */
     CHECK(!linuxdrm_layer_references(0, UINT32_MAX));
     for (unsigned i = 0; i < WINDOW_PAGES; i++) CHECK(M.gtt[WINDOW_FIRST + i] == 0);
-    for (unsigned i = 0; i < 0x200; i++) CHECK(M.gtt[i] == SCAN_BUS + i * 4096u + 1u);
+    for (unsigned i = 0; i < SCAN_PAGES; i++) CHECK(M.gtt[i] == SCAN_BUS + i * 4096u + 1u);
     CHECK(!(M.regs[R_CTL / 4] & 1u));
     CHECK(!(M.regs[R_HEAD / 4] & 0x1ffffcu) && !M.regs[R_TAIL / 4]);
     CHECK(M.regs[R_HWS_PGA / 4] == OWNER_HWS);

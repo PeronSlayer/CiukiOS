@@ -13,6 +13,7 @@ static inline bool render3d_wire_valid(const struct ciuki_w32_render3d_args *a)
         /* fx-legacydrm round 5: or the record of earlier SDKs, without
          * flags (abi.h CIUKI_DRM_INFO_V1_BYTES). */
         case CIUKI_DRM_QUERY: case CIUKI_DRM_OPEN:
+        case CIUKI_DRM_BUFFERS:   /* fx-r300 c24 (abi.h): the same record as OPEN's */
             return a->bytes==sizeof(struct ciuki_drm_info) || a->bytes==CIUKI_DRM_INFO_V1_BYTES;
         /* fx-q3cpu round 5: PRESENT_PLANE carries no payload either (the
          * plane is the resource); drm_dispatch checks it as PRESENT. */

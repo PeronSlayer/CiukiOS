@@ -1269,7 +1269,11 @@ and the licence documents.
 ### 5. opengl32 module selection
 
 The family number is `CM_VOODOO_FAMILY` 15 (`voodoo_wire.h`), the next free
-value after `CG_FAMILY_I915` 14 in `sdk/gallium/ciuki_gallium.h`. The board is
+value after `CG_FAMILY_I915` 14 in `sdk/gallium/ciuki_gallium.h`. (fx-gpuhist
+round 25, lead decision 4: 15 was already the classic i915 driver's
+`CM_I915_DRIVER_ID`, assigned earlier by fx-i915 round 2; the board, the newer
+of the two, is now family 22, the next free id after 21, in `voodoo_wire.h`,
+`sdk/voodoo/mesa/frontend.c` `CMV_FAMILY` and opengl32 `GL_MODULE_FAMILY_VOODOO`.) The board is
 not the display service, so the binding exposes it as a separate DRM device next
 to the primary adapter's service. QUERY reports the board without touching it.
 
@@ -1502,7 +1506,7 @@ environment, then `HKLM\Software\3Dfx Interactive\Voodoo2\Glide`, then
 `HKLM\Software\3Dfx Interactive\Voodoo2` (cvg `init/parse.c:31-36,
 1100-1125`). Mesa's own switch is `MESA_GLX_FX` (`docs/README.3DFX:192-200,
 382-425`; Win32 `fxwgl.c:313-356` full screen by default). opengl32
-(`module.c`, `mesa.c`): family 15 maps to `ciukigl-voodoo1.dll` (0001) or
+(`module.c`, `mesa.c`): family 22 (15 before fx-gpuhist round 25) maps to `ciukigl-voodoo1.dll` (0001) or
 `ciukigl-voodoo2.dll` (0002) through a `CM_VOODOO_QUERY`; the first
 rendering context of a process decides; a full-screen context (the
 program's full-screen lease) takes the board unless `MESA_GLX_FX` starts
@@ -2152,3 +2156,12 @@ Banshee/Velocity/Voodoo3/VSA-100 retain their functional boot probe and diagnost
 The Voodoo Graphics/Voodoo2 ledger OpenGL tier is now `implemented`: the
 complete staged fxMesa/Glide path no longer has a partial tier solely for
 missing board evidence. Direct3D keeps its actual reduced/full-screen limits.
+
+## fx-gpuhist round 26: conversion inside the family's copy
+
+A 16-bit R5G6B5 client on an X1R5G5B5 desktop is not blitted (`SST_2D_SCRNTOSCRNBLIT` copies pixels as stored).
+`mesa_owner.c convert_rects` first drains the engine with the existing idle proof (destination context plus the FIFO's NOPs,
+the no-box window present; `TDFXSync` of xf86-video-tdfx 1.5.0), copies the needed rows out with the owner's `memory()`
+accessor (the linear front buffer in spans, Glide's tiled back buffer one tile row at a time, untiled in RAM) and calls
+`drm_convert_copy`; the desktop is only written, a stalled engine quarantines as the blit's. The Voodoo display driver
+publishes 16 bpp as R5G6B5 only, so the path is the class closure. Record: `docs/validation/fx-gpuhist-r26-A2-convert.md`.

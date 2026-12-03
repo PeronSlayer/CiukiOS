@@ -802,7 +802,7 @@ static void triangle_on(const struct chip *chip, const char *debug, const char *
                 show ? ",\n# then SwapBuffers (cm_swap -> the family's present, sdk/gallium/r300.c)" : "", dump_env,
                 show ? "# present <handle> <offset> <pitch> <width> <height> <cpp>: the CG_DRM_IOCTL_PRESENT the family\n"
                        "# sent after its blit stream (the back buffer drawn as a textured point sprite into the linear\n"
-                       "# GTT object <handle>, the fence awaited): the kernel shows rows of <width> pixels of <cpp>\n"
+                       "# GTT object <handle>, source writers awaited by kernel): rows of <width> pixels of <cpp>\n"
                        "# bytes, <pitch> bytes apart from byte <offset>, row 0 at the top; the record ends the file.\n"
                      : "",
                 chip->id);
@@ -1009,10 +1009,9 @@ static void present_refusals(void) {
     fake_fini(&f);
 }
 
-/* Round 5 (review finding 5): the present's wait for its blit has no
- * private deadline: with an object GEM_BUSY keeps reporting busy, the wait
- * is the kernel's GEM_WAIT_IDLE (whose lockup path is the D7 reset), not a
- * 2 s GEM_BUSY poll that gives up with -ETIMEDOUT. */
+/* Round 11: the CPU fallback submits the blit and hands its handle to
+ * PRESENT without a duplicate client fence wait. The real kernel model
+ * separately proves reservation waiting and reset on a source lockup. */
 static void present_wait(void) {
     static unsigned char memory[64 * 4 * 32 + 64];
     glClear_t *Clear = proc("glClear");
@@ -1027,8 +1026,9 @@ static void present_wait(void) {
     unsigned waits = f.wait_idle;
     int e = cm_swap(c);
     f.busy_forever = 0;
-    printf("  present wait: %d, GEM_WAIT_IDLE %u, presents %u\n", e, f.wait_idle - waits, f.presents);
-    assert(e == 0 && f.presents == 1 && f.wait_idle > waits);
+    printf("  present synchronization delegated to kernel: %d, GEM_WAIT_IDLE %u, presents %u\n",
+           e, f.wait_idle - waits, f.presents);
+    assert(e == 0 && f.presents == 1 && f.wait_idle == waits && !f.present_unwritten);
     cm_destroy(c);
     assert(f.live == 0 && f.bad_close == 0);
     fake_fini(&f);

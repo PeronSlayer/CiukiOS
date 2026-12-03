@@ -46,6 +46,8 @@ static int launch(struct desktop *d, const struct desk_program *program)
     fake_channel(80); first_client=desk_add_client(d,80); assert(first_client>=0);
     struct desk_client *c=&d->clients[first_client];
     c->awaiting_frame=1; c->launched_ns=d->now_ns; c->pid=88;
+    c->launch_origin=d->launch_request.origin;
+    c->fg_grant_ns=desk_fg_request_grants(d) ? (d->now_ns ? d->now_ns : 1) : 0;
     struct ciuki_message m; desk_message(&m,DESK_HELLO,4); m.sender_pid=88;
     desk_receive(d,first_client,&m);
     fake_surface(81,400,300,0x234567);
@@ -69,10 +71,14 @@ static void apply(struct desktop *d, const struct recorded_event *r)
     d->now_ns=realtime_clock();
     uint64_t begin=ticks();
     if (!strcmp(r->action,"motion")) {
-        /* fx-integfix11: the record holds screen positions; replayed as unscaled MouseKeys motion
-         * (fx-mouseaccel scales relative hardware counts). */
-        e.type=CIUKI_INPUT_MOTION; e.source=DESK_ACCESS_SOURCE; e.value=r->a-d->mouse_x; e.value2=r->b-d->mouse_y;
-        desk_input(d,&e); frame_action=d->drag>=0 ? "drag" : "pointer";
+        /* The recording names pixels; absolute input bypasses pointer ballistics. */
+        assert(r->a>=0 && r->a<(int)d->width && r->b>=0 && r->b<(int)d->height);
+        e.type=CIUKI_INPUT_ABSOLUTE;
+        e.value=(int32_t)(((int64_t)r->a*65535+d->width-2)/(d->width-1));
+        e.value2=(int32_t)(((int64_t)r->b*65535+d->height-2)/(d->height-1));
+        desk_input(d,&e);
+        assert(d->mouse_x==r->a && d->mouse_y==r->b);
+        frame_action=d->drag>=0 ? "drag" : "pointer";
     } else if (!strcmp(r->action,"button")) {
         e.type=CIUKI_INPUT_BUTTON; e.code=r->a; e.value=r->b; desk_input(d,&e);
         if (d->menu_open) frame_action="start_open";

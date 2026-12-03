@@ -164,6 +164,12 @@ int nv_mesa_idle(struct nv_mesa *nv) { assert(nv && instances);return 0; }
 int nv_mesa_poll(struct nv_mesa *nv) { assert(nv && instances);return 0; }
 int nv_mesa_swap(struct nv_mesa *nv) { (void)nv;return 0; }
 int nv_mesa_present(struct nv_mesa *nv) { assert(nv && borrowed);return 0; }
+/* fx-gpuhist rounds 24 and 26: mesa_owner.c's window present and its 16-bit CPU conversion; this NV04-NV2x
+ * display test never presents a window, so both only check that a drawable is borrowed. */
+int nv_mesa_present_window(struct nv_mesa *nv,uint32_t back,const uint32_t (*rect)[6],unsigned count)
+{ (void)back;(void)rect;(void)count;assert(nv && borrowed);return 0; }
+int nv_mesa_present_cpu(struct nv_mesa *nv,uint32_t back,const uint32_t (*rect)[6],unsigned count,nv_mesa_cpu_copy copy,void *ctx)
+{ (void)back;(void)rect;(void)count;(void)copy;(void)ctx;assert(nv && borrowed);return 0; }
 int nv_mesa_drawable_acquire(struct nv_mesa *nv,struct nv_mesa_config *c)
 { assert(nv && !borrowed);borrowed=1;c->scanout_pitch=native.scanout.pitch;return 0; }
 int nv_mesa_drawable_release(struct nv_mesa *nv) { assert(nv && borrowed);borrowed=0;return 0; }

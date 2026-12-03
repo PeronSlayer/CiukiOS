@@ -141,6 +141,41 @@ CKM_EXPORT int registry_quarantine(int handle, gen_t generation);
  * quarantine never permits takeover; the successor name must remain pinned. */
 CKM_EXPORT int registry_offer_takeover(int handle, gen_t generation, const char *successor,
                             registry_idle_proof_fn proof);
+/* Atomic replacement of a proven QUIESCING exclusive MMIO lease. No other
+ * reservation may overlap the new half-open range. Reuses the slot, returns
+ * a fresh CLAIMED generation, and preserves the old claim/output on failure.
+ * Thread context, IF=1; all mappings/work must already be retired by proof. */
+CKM_EXPORT int registry_replace_mmio(int handle, gen_t generation, uint32_t start, uint32_t end,
+                                   const char *successor, gen_t *next_generation);
+
+/* Private kernel tokens for aliases under one exclusive aperture owner.
+ * These pin the parent resource; they do not pin a BO, map memory, validate
+ * cache attributes or arbitrate CPU/GPU access. The caller supplies those
+ * lifetimes before exposing the mapping. Treat all fields as immutable. */
+struct registry_mmio_view {
+    int slot;
+    gen_t generation;
+    int parent;
+    gen_t parent_generation;
+    uint32_t start;
+    uint32_t end;
+};
+typedef bool (*registry_mmio_view_proof_fn)(void *ctx);
+/* Thread context, IF=1. Open requires an ACTIVE exclusive MMIO parent and a
+ * nonempty contained range. Failure leaves output untouched. Parent quiesce,
+ * release, replacement and offered takeover refuse outstanding aliases. */
+CKM_EXPORT int registry_mmio_view_open(int parent, gen_t generation, uint32_t start, uint32_t end,
+                                     struct registry_mmio_view *out);
+/* Snapshot only: the owner must serialize actual access against quarantine
+ * and close, and count its readers until the close proof has drained them. */
+CKM_EXPORT bool registry_mmio_view_valid(const struct registry_mmio_view *view);
+/* Marks draining (access invalid) before proof, outside the registry lock.
+ * Proof must drain readers/writers and revoke all mappings of this view.
+ * A false proof retains its pin and quarantines the parent; retry may clean
+ * up the view but never revives the parent. No callback/context is retained.
+ * Caller keeps its token until success; repeat/recursive close is refused. */
+CKM_EXPORT int registry_mmio_view_close(const struct registry_mmio_view *view,
+                                      registry_mmio_view_proof_fn proof, void *ctx);
 void registry_snapshot(struct registry_stats *out);
 
 #define IRQ_CHAIN_MAX 8u

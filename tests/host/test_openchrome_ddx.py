@@ -175,12 +175,18 @@ class OpenChromeDdxTests(unittest.TestCase):
         folder.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix='xddx-crtc-', dir=folder) as tmp:
             binary = Path(tmp) / 'model'
+            # The production server configuration (build.py SERVER_DEFINES:
+            # RENDER and PANORAMIX as xorg-server 1.7.7's default configure)
+            # and its PictureSetSubpixelOrder unit (native_helpers.c, an
+            # EXTRA_SERVER source): without RENDER the pinned
+            # xf86CrtcSetScreenSubpixelOrder body is compiled out.
             run(['clang', '-std=gnu99', '-O1', '-g', '-ffunction-sections', '-fdata-sections',
                  '-Wno-everything', '-Werror=implicit-function-declaration', *SANITIZE,
+                 *RECIPE['XDDX']['SERVER_DEFINES'],
                  *RECIPE['XDDX']['includes']([], False), ROOT / 'tests/host/xddx_crtc_test.c',
                  # fx-xddxinteg: the production shared composition (monitor.c
                  # holds the mode/CVT/GTF/EDID-mode views, ddc.c the EDID parser).
-                 *RECIPE['XDDX']['SHARED'],
+                 *RECIPE['XDDX']['SHARED'], VIDEO / 'xddx/native_helpers.c',
                  '-Wl,--gc-sections', '-lm', '-o', binary])
             run([binary], timeout=30)
 
@@ -213,8 +219,9 @@ class OpenChromeDdxTests(unittest.TestCase):
         run([sys.executable, '-B', generator, '--check'])
         shared = runpy.run_path(str(generator))
         # U0 selects whole definitions; I1 is the include-comment pass;
-        # E1/E6 are the mode_helpers() selection.
-        applied = {row[0] for row in shared['PATCHES']} | {'U0', 'I1', 'E1', 'E6'}
+        # E1/E6 are the mode_helpers() selection; C5/R4 are the trailing-
+        # whitespace passes on the xf86Crtc.c/rrtransform.c views (render()).
+        applied = {row[0] for row in shared['PATCHES']} | {'U0', 'I1', 'E1', 'E6', 'C5', 'R4'}
         documented = set(re.findall(r'^\| ([A-Z][A-Z0-9]*[0-9]) \|',
                          (ROOT / 'third_party/xorg-server-headers/PATCHES.md').read_text(), re.M))
         self.assertEqual(applied, documented)

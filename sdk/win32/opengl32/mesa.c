@@ -24,11 +24,13 @@ int gl_mesa_share(struct gl_context *s,struct gl_context *d) { (void)s;(void)d;r
 int gl_mesa_extension(const char *name) { (void)name;return 1; }
 void gl_mesa_shutdown(void) {}
 int gl_mesa_board(struct gl_context *c) { (void)c; return 0; }
+int gl_mesa_window_16bit_family(struct gl_context *c) { (void)c; return 0; }
 BOOL W32API w32_gl_board_query(DWORD *out) { (void)out; return 0; }
 BOOL W32API w32_gl_caps_format_board(HDC dc,int format) { (void)dc;(void)format;return 0; }
 #else
 #include "../../mesa/device.h"
 #include "module.h"
+#include "drm_backoff.h"   /* fx-r300 c23 */
 #include "board.h"   /* fx-integfix6 (DM12): a 3D add-in board only through its adapter */
 struct shared_device { struct cm_device *device; unsigned refs; int lost_logged; unsigned rebinds_logged; uint32_t refused_logged; };
 struct mesa_state {
@@ -69,6 +71,9 @@ void *gl_mesa_current_proc(const char *name) {
 }
 static int open_error; /* fx-q3native: the kernel's answer to the last DRM_OPEN */
 static uint32_t reply_family; /* fx-gpuplat round 4: the family of the last DRM OPEN/QUERY reply */
+/* fx-r300 c23 (drm_backoff.h): EAGAIN repeated by libdrm pauses here. */
+static struct gl_drm_backoff drm_backoff;
+static void gate_pause(unsigned ms);
 static int exchange(void *unused,struct ciuki_w32_render3d_args *a,void *payload) {
     (void)unused;
     a->result=a->error=0;
@@ -81,22 +86,73 @@ static int exchange(void *unused,struct ciuki_w32_render3d_args *a,void *payload
     int e=(int32_t)w32r_gate(CIUKI_SYS_W32,(DWORD)(uintptr_t)a,sizeof(*a),0);
     e=e<0?e:a->error?-(int)a->error:a->result?0:-5;
 #endif
+    unsigned pause=gl_drm_backoff_ms(&drm_backoff,a,e);
+    if(pause) gate_pause(pause);
     if(a->kind==CIUKI_DRM_OPEN) open_error=e;
     if(!e && payload && (a->kind==CIUKI_DRM_OPEN || a->kind==CIUKI_DRM_QUERY) &&
        a->bytes==sizeof(struct ciuki_drm_info))
         reply_family=((const struct ciuki_drm_info *)payload)->driver;
     return e;
 }
+/* fx-gpuhist round 21: one metadata QUERY of the display at the desktop's size (never a client, never a layout that
+ * reserves anything): the kernel names the family that owns the display (ciuki_drm_info.driver, which exchange()
+ * also records for reselect()). 0 with *family set, or the kernel's negative errno. */
+static int query_family(unsigned width,unsigned height,unsigned bits,unsigned depth,uint32_t *family) {
+    struct ciuki_drm_info info={0};
+    struct ciuki_w32_render3d_args a={.header={1,sizeof(a),W32_RENDER3D,0},.action=CIUKI_R3D_DRM,
+        .kind=CIUKI_DRM_QUERY,.width=width,.height=height,.format=bits,.levels=depth,.bytes=sizeof(info)};
+    int e=exchange(0,&a,&info);
+    if(e) return e;
+    if(info.version!=CIUKI_DRM_VERSION) return -22;
+    *family=info.driver;
+    return 0;
+}
+/* fx-gpuhist round 17's gl_mesa_lease_555_family is gone in round 25: present.c gl_mesa_lease no longer refuses a 5:5:5
+ * lease (the kernel converts the frame's layout, drm.c drm_present_convert). */
+/* fx-gpuhist round 21 (lead decision 1): may a window of a 15/16-bit desktop take the GPU window region? Only a family
+ * that renders at the desktop's own depth and format (module.h gl_module_window16: the Riva 128 and the ViRGE, whose kernel
+ * sessions admit no other 16-bit mode, and, round 22, the Savage, whose 16 bpp mode is always R5G6B5). The answer of a
+ * definitive QUERY is kept per desktop size (a hardware context asks again at every present); a refusal that may be
+ * transient (EBUSY, ETIMEDOUT, EAGAIN) is not kept. */
+static int open_transient(int e);
+static struct { unsigned width,height; int answer; } window16;
+int gl_mesa_window_16bit_family(struct gl_context *c) {
+    DWORD mode[4]={0,0,0,0};
+    uint32_t family=0;
+    (void)c;
+    if(!gl_screen_mode(mode) || mode[2]!=16 || !mode[0] || !mode[1]) return 0;
+    if(window16.answer && window16.width==mode[0] && window16.height==mode[1]) return window16.answer>0;
+    int e=query_family(mode[0],mode[1],16,16,&family);
+    int ok=!e && gl_module_window16(family);
+    if(!e || !open_transient(e)) { window16.width=mode[0]; window16.height=mode[1]; window16.answer=ok?1:-1; }
+    return ok;
+}
 /* fx-integfix6 (board.h): the gate a board adapter's private requests take. */
 int gl_mesa_render3d(struct ciuki_w32_render3d_args *a,void *payload) { return exchange(0,a,payload); }
 /* fx-gpuplat round 4 (module.h, lead decision D1): the module that serves
- * the family the kernel names. The module in use tries first, so a classic
- * family (1-10) costs no request beyond today's; its DRM OPEN/QUERY reply
- * names the family (ciuki_drm_info.driver, recorded by exchange()). When
- * that is a Gallium family, the classic adapter has refused it (no
- * cm_driver for it; sdk/mesa/device.c closes the OPEN), and the attempt is
- * repeated once through the family's DLL. A successful attempt fixes the
- * module for the process. */
+ * the family the kernel names; its DRM OPEN/QUERY reply names the family
+ * (ciuki_drm_info.driver, recorded by exchange()). A successful attempt fixes
+ * the module for the process.
+ * fx-i740 round 6 (lead decision, option (a), amending D1): as Windows 98's
+ * opengl32 reads the ICD the display driver registered (the OpenGLDrivers
+ * value, e.g. Intel's i740 gfx.inf line 348) before its one DrvCreateContext,
+ * the first device of a process asks the kernel which family serves the
+ * request with one read-only DRM QUERY and selects that family's module
+ * before its one OPEN (or capability probe): no OPEN is refused and closed
+ * by a module that has no cm_driver for the family. Once a module is
+ * selected no QUERY is added. If the QUERY itself fails, the D1 attempt
+ * below still applies: the module in use tries, and when its refused reply
+ * names a module family the attempt is repeated once through that DLL. */
+static void preselect(const struct ciuki_w32_render3d_args *request) {
+    if(gl_module_selected()) return;
+    struct ciuki_drm_info info;
+    struct ciuki_w32_render3d_args a=*request;
+    a.header=(struct ciuki_w32_header){1,sizeof(a),W32_RENDER3D,0};
+    a.action=CIUKI_R3D_DRM; a.kind=CIUKI_DRM_QUERY; a.bytes=sizeof(info);
+    reply_family=0;
+    if(exchange(0,&a,&info) || !reply_family) return;
+    (void)gl_module_select(reply_family);
+}
 static int reselect(void) {
     if(gl_module_selected() || !gl_module_dll(reply_family)) return 0;
     return gl_module_select(reply_family)==1;
@@ -116,10 +172,11 @@ static void selected(void) {
 #define GL_MESA_OPEN_BOUND_MS 5000u
 static int open_transient(int e) { return e==-16 || e==-110 || e==-11; }
 static const char gl_mesa_reason[]="mesa";
-static void open_pause(void) {
+static void open_pause(void) { gate_pause(GL_MESA_OPEN_PAUSE_MS); }
+static void gate_pause(unsigned ms) {
 #ifdef W32_HOST_MODEL
     extern void gl_test_pause_ms(unsigned) __attribute__((weak));
-    if(gl_test_pause_ms) gl_test_pause_ms(GL_MESA_OPEN_PAUSE_MS);
+    if(gl_test_pause_ms) gl_test_pause_ms(ms);
 #else
     extern void *W32API GetModuleHandleA(const char *);
     extern void *W32API GetProcAddress(void *,const char *);
@@ -130,7 +187,7 @@ static void open_pause(void) {
         void *module=GetModuleHandleA("kernel32.dll");
         if(module) sleep=(void (W32API *)(DWORD))GetProcAddress(module,"Sleep");
     }
-    if(sleep) sleep(GL_MESA_OPEN_PAUSE_MS);
+    if(sleep) sleep(ms);
 #endif
 }
 static void open_record(int e,unsigned attempts,uint64_t waited) {
@@ -159,10 +216,23 @@ static struct cm_device *open_device(struct gl_context *c,struct ciuki_w32_rende
     uint64_t start=gl_now_ms();
     unsigned attempts=0;
     struct cm_device *device=0;
+    preselect(a);
     for(;;) {
         open_error=0; attempts++; reply_family=0;
         device=cm_device_open(exchange,0,a);
         if(!device && reselect()) device=cm_device_open(exchange,0,a);
+        /* fx-gpuhist round 21 (lead decision 2): a process whose first context is a window drawable. The classic
+         * adapter's plain OPEN of a family it has no driver for is refused by the kernel for want of the family's
+         * windowed request (ViRGE, Riva 128), so no reply named the family. A metadata QUERY of the display
+         * names it (the same request a lease-first process answers its selection with); the OPEN is then
+         * repeated through the family's module, which asks for the windowed session itself. */
+        if(!device && !reply_family && c->mesa_window && !gl_module_selected()) {
+            DWORD mode[4]={0,0,0,0};
+            uint32_t family=0;
+            if(gl_screen_mode(mode) && mode[0] && mode[1] && (mode[2]==16 || mode[2]==32) &&
+               !query_family(mode[0],mode[1],mode[2],c->depth_bits,&family) && reselect())
+                device=cm_device_open(exchange,0,a);
+        }
         if(device) selected();
         if(device || !open_transient(open_error)) break;
         /* Frozen or absent clock: the attempt count carries the same bound. */
@@ -202,7 +272,13 @@ BOOL W32API w32_gl_caps_gamma(HDC dc) {
  * round 5) and the window region applies, which needs a 32 bpp screen
  * (XRGB8888; fx-glwindow: 16 bpp contexts never ask for a region).
  * Answered for the current read-only capability context of DC, as
- * gl_caps_gamma. */
+ * gl_caps_gamma. fx-gpuhist round 25 (lead decision 8): on a 16 bpp desktop
+ * too, for a family whose hardware renders windows at the desktop's 16-bit
+ * depth (gl_mesa_window_16bit_family, module.h gl_module_window16: the same
+ * answer the window branch of present.c gl_mesa_lease gives a windowed
+ * context), as the Windows 98 drivers of these chips reported
+ * D3DCAPS2_CANRENDERWINDOWED at 16 bpp. 5:5:5 desktops are 16 bpp to user32;
+ * the kernel converts between the 5:6:5 and 5:5:5 layouts (drm.c, round 25). */
 BOOL W32API w32_gl_caps_window(HDC dc) {
     extern int W32API GetDeviceCaps(HDC,int);
     GL_GUARD;
@@ -212,7 +288,9 @@ BOOL W32API w32_gl_caps_window(HDC dc) {
      * module's window copy (a CPU read-back into the software provider's
      * buffer), not on the GPU: not reported (a pass-through board's own
      * Direct3D driver renders full screen through the relay). */
-    return m && !m->board && cm_device_window_present(m->shared->device) && GetDeviceCaps(dc,12 /* BITSPIXEL */)>=24;
+    if(!m || m->board || !cm_device_window_present(m->shared->device)) return 0;
+    int bits=GetDeviceCaps(dc,12 /* BITSPIXEL */);
+    return bits>=24 || (bits==16 && gl_mesa_window_16bit_family(c));
 }
 /* Private Wine capability enumeration: one bounded read-only layout query. */
 BOOL W32API w32_gl_caps_format(HDC dc,int format) {
@@ -443,6 +521,7 @@ int gl_mesa_bind(struct gl_context *c) {
         if(m) return cm_make_current(m->context)?1:-1;
         /* Query the nominated driver for this DC's color/depth configuration. */
         a.width=c->sw.width;a.height=c->sw.height;a.format=c->sw.rgb565?16:32;a.levels=c->depth_bits;
+        preselect(&a);
         reply_family=0;
         struct cm_device *device=cm_device_probe(exchange,0,&a);
         if(!device && reselect()) device=cm_device_probe(exchange,0,&a);
@@ -506,6 +585,9 @@ int gl_mesa_bind(struct gl_context *c) {
     if(!m || !m->context) {
         gl_dealloc(m);
         if(fresh) { cm_device_close(shared->device); gl_dealloc(shared); shared=0; }
+        /* fx-gpuhist round 21: a window drawable's module refused the context (a single-buffered one: the front plane of a
+         * windowed session is the screen): the window stays on the software provider, so its region goes back. */
+        if(c->mesa_window) gl_mesa_window_refused(c,-5);
         return 0;
     }
     shared->refs++; c->mesa_private=m;

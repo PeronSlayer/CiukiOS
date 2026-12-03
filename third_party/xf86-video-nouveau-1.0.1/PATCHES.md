@@ -90,3 +90,18 @@ retained-mapping list. Legacy void callers remain supported.
     model golden otherwise loses the planemask under optimization. Upstream's
     32-bpp ROP refusal and 16-bpp ROP/pattern paths are preserved. No other
     line changes, and the donor checksum remains unchanged.
+12. `ciuki/native_drmmode.c` (fx-gpumerge round 3, merge of fx-r300): the
+    server has one event loop for every KMS DDX (`xddx/events.c`
+    `xddx_dispatch`, X server 1.7.7 `os/WaitFor.c` order), which passes the
+    wakeup handlers its native descriptor-token set (`xddx_events.h`
+    `struct xddx_fd_set`; a provider's DRM file token is not a select bit
+    position). Before including the original unit the wrapper defines
+    `fd_set` as that record and `FD_ISSET` as `xddx_fd_isset`, so the
+    unchanged `drmmode_wakeup_handler` (`fd_set *read_mask = p;
+    FD_ISSET(drmmode->fd, read_mask)`) tests the token set; both macros are
+    undefined after the include. The port's DRM file is a general socket
+    (`AddGeneralSocket`, unchanged) of the server's libdrm personality
+    (`xddx/drm.c`), reported readable each pass (its reads are
+    nonblocking; EAGAIN means no event), as the earlier native dispatch did.
+    The ATI port's generated `drmmode_display.c` makes the same two
+    substitutions in its source view (xf86-video-ati `ciuki/generate.py`).

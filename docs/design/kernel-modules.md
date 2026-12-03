@@ -3315,7 +3315,7 @@ One module per family; each provider is the family's existing
 | `MATROX.CKM` | `matrox` | the mga DDX port |
 | `MACH64.CKM` | `mach64` | the mach64 DDX port, the DRI1 `mach64_dri1.o` |
 | `RAGE128.CKM` | `rage128` | the r128 DDX port |
-| `RADEON.CKM` | `radeon2d` | the DRI1 `radeon_dri1.o`, the R300/R4xx KMS staged object |
+| `RADEON.CKM` | `radeon2d` | the DRI1 `radeon_dri1.o`, the R300/R4xx KMS staged object; since fx-r300 continuation 18 the ATI 6.14.6 KMS DDX port (`radeon2d/build.py`, text 959,272 / data 37,432 / bss 1,884 bytes, its libdrm transport resolved inside the module; no size budget, lead decision 2026-11-28) |
 | `NVIDIA.CKM` | `nv2d` | the nouveau v3.3 `nouveau_drm.o`; the 6.1.100 port only with `NOUVEAU61_LINK` |
 | `SIS.CKM` | `sis300`, `sis315` | the SiS DDX port |
 | `UNICHROM.CKM` | `unichrome` | — |
@@ -3592,3 +3592,25 @@ Failed/live acquisitions cannot be unbound or reset. `pci_bar_flags` is
 an exported read-only resource query used by the family ROM borrower.
 These are kernel-private interfaces; no public SDK or syscall ABI changes.
 The source rationale and evidence are in `../validation/fx-nvvieux.md`.
+
+## 16. Amendment: historical family packaging (fx-gpuhist round 13)
+
+The family boundary in 13.1 also covers recovered historical DRI code:
+S3.CKM carries the whole original ViRGE DRI DDX/DMA adapters and narrow
+verifier; TRIDENT.CKM carries the whole original Trident DRI DDX adapter,
+colour verifier and submission adapter. The original historical DRI server
+(`dri.c`, `xf86dri.c`, `drimodule.c`), its frontend/backend and common
+`dri1_dma.c`/`dri1_server.c` services join the kernel's one X server library.
+`historical/module_build.py` builds these with canonical kernel flags, no
+section GC of historical units, and explicit nm collision checks. The family
+objects import the shared services through K2 versions; the library interface
+hash also covers the generated historical and private DRM headers. Queue wait
+services resolve to the existing kernel DRI1 IRQ core, never another copy.
+RIVA128.CKM, INTEL.CKM (i740) and SIS.CKM retain their available DDX ports;
+no unavailable NV03 or i740/315/330 renderer is represented as recovered.
+
+The host historical gate packages the actual S3/TRIDENT CKMs and runs the
+production C ELF/manifest loader over them, including malformed metadata.
+This is host module-format evidence, not an image or GPU qualification.
+Packaging does not change provider capabilities: physical owner/full D5,
+SAREA synchronization and native/PE/WGL transport still gate historical 3D.

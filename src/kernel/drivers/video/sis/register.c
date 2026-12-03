@@ -20,6 +20,7 @@
 #include "../../../fs/vfs_table_pages.h"
 #include "sis.h"
 #include "sis3d.h"
+#include "sis315_3d_gl.h"
 
 #include "../render3d.h"
 #include "../accel_recovery.h"
@@ -27,8 +28,13 @@ static const struct render3d_family render_family = {
     .status=R3D_UNQUALIFIED, .potential_units=2, .potential_texture_size=1024,
     .backend=sis3d_backend
 };
-static const struct render3d_family software_family = {
-    .status=R3D_SOFTWARE_ONLY
+/* fx-sis315 round 3 (lead decision 2026-11-28): the 315/330 3D path is admitted with the same
+ * first-use functional test and fault containment as the other admitted families
+ * (sis315_3d_gl.c); hardware evidence E1-E13 stays the ledger's qualification. Class 0x200
+ * (PCI 0310/0315, E1) has no ICD grammar: its session plan refuses it (sis315_3d_class). */
+static const struct render3d_family sis315_family = {
+    .status=R3D_UNQUALIFIED, .potential_units=2, .potential_texture_size=2048,
+    .backend=sis315_3d_backend
 };
 
 static const struct display_match matches300[] = {
@@ -231,6 +237,10 @@ static void cleanup(void)
 }
 static int runtime_stop(void *ctx)
 {
+    /* fx-sis315: a 3D session ends first:
+     * its DRM client, the idle proof, the hand-back and the release of its claim. */
+    int g=sis315_3d_stop();
+    if (g) { sis_quarantine(&engine,"sis315_3d_stop_failed"); return g; }
     int e=registers ? sis_sync(ctx) : engine.cpu_safe ? 0 : -EIO;
     bool hidden=!registers || sis_cursor_hide(ctx);
     if (e || !hidden) {
@@ -504,6 +514,7 @@ static bool map_mio(void)
 static const struct accel_ops *start(const struct fb_device *d,struct vfs *vfs)
 {
     sis3d_bind_vfs(vfs);
+    sis315_3d_bind_vfs(vfs);
     if (!authorized || !eligible(d)) return 0;
     cleanup();
     if (!map_resources()) { authorized=false; blocked=true; return 0; }
@@ -565,6 +576,11 @@ static int attempt_end(struct vfs *vfs)
 static int attempt_failed(struct vfs *vfs)
 { (void)vfs; authorized=false; blocked=true; return 0; }
 static void quarantine(const char *why) { blocked=true; sis_quarantine(&engine,why); }
+/* fx-sis315: the 3D session's view of the 315 provider (sis315_3d_gl.c). */
+struct sis_engine *sis315_3d_engine(void) { return engine.generation==SIS_315 ? &engine : 0; }
+const struct pci_func *sis315_3d_pci(void) { return engine.generation==SIS_315 ? gpu : 0; }
+bool sis315_3d_blocked(void) { return blocked; }
+void sis315_3d_quarantine(const char *why) { quarantine(why); }
 /* Only a shared-3D-owner charge earns a bounded fresh production activation.
  * fbdev calls recover only after our stop has proved idle and released access. */
 static unsigned recoveries;
@@ -638,10 +654,10 @@ static int cursor_test(const struct accel_ops *a,uint64_t deadline,bool (*cancel
     return e;
 }
 #include "modes.inc"
-#define SIS_DRIVER(id_,name_,matches_,probe_,marker_,family_,three_,mask_) { \
+#define SIS_DRIVER(id_,name_,matches_,probe_,marker_,family_,three_,mask_,...) { \
     .modes=&modes,.mode_adapter=mode_adapter,.render3d=family_,.id=id_,.claim_prefix="sis",.attempt_files={"accel.cfg",marker_,three_},.attempt_3d_mask=mask_,.name=name_,.matches=matches_,.match_count=ARRAY_SIZE(matches_),.framebuffer_bar=0, \
     .probe=probe_,.eligible=eligible,.start=start,.fallback=fallback, \
-    .attempt_begin=attempt_begin,.attempt_end=attempt_end,.attempt_failed=attempt_failed, \
+    .attempt_begin=attempt_begin,.attempt_end=attempt_end,.attempt_failed=attempt_failed,__VA_ARGS__ \
     .desktop_presented=sis3d_desktop_presented,.record=record,.quarantine=quarantine,.recoverable=recoverable,.recover=recover,.summary=summary,.snapshot=snapshot,.cursor_test=cursor_test }
 /* fx-kmod K2 (KM3, KM10.5, section 11): SIS.CKM's exit (both providers share this engine state)
  * returns the kernel MMIO windows this load reserved once and kept across stops: registers, the
@@ -663,6 +679,9 @@ void sis_module_exit(void)
         reg_window=cursor_window=vga_window=0; frame_capacity=0;
     }
     sis3d_module_release();
+    sis315_3d_module_release();
 }
-const struct display_driver sis300_driver=SIS_DRIVER("sis300","SiS 300 / 540 / 630",matches300,probe300,"sis300.cfg",&render_family,"accel-3d-sis300-1039-%04x.cfg",1u<<2);
-const struct display_driver sis315_driver=SIS_DRIVER("sis315","SiS 315 / 330",matches315,probe315,"sis315.cfg",&software_family,0,0);
+const struct display_driver sis300_driver=SIS_DRIVER("sis300","SiS 300 / 540 / 630",matches300,probe300,"sis300.cfg",&render_family,"accel-3d-sis300-1039-%04x.cfg",1u<<2,);
+/* fx-sis315 round 3: the 3D attempt file guards 3D only (attempt_3d_mask bit 2), and the session's
+ * marker of a stop under the presenter is retired outside it (attempt_retire). */
+const struct display_driver sis315_driver=SIS_DRIVER("sis315","SiS 315 / 330",matches315,probe315,"sis315.cfg",&sis315_family,"accel-3d-sis315-1039-%04x.cfg",1u<<2,.attempt_retire=sis315_3d_attempt_retire,);

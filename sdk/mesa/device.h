@@ -50,4 +50,7 @@ int cm_device_follow(struct cm_device *,const struct ciuki_w32_render3d_args *);
 struct cm_device_status { int lost,error; unsigned rebinds; uint32_t token,generation; uint64_t replayed_bytes; };
 void cm_device_state(const struct cm_device *,struct cm_device_status *);
 int cm_device_can_follow(const struct cm_device *);
+/* fx-i740 round 5: bytes of the AGP heap's RAM image backed so far (the whole
+ * heap for a family without cm_driver.agp_sparse); host tests and records. */
+uint64_t cm_device_agp_backed(const struct cm_device *);
 #endif

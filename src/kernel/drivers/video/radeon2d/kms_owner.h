@@ -29,7 +29,11 @@
  *   CIUKI_DRM_IOCTL_PRESENT the CPU fallback: present_bo releases a retained
  *                           CP, then the module's present (the writers'
  *                           fences, D7 on expiry) whose owner hook copies the
- *                           rows into the scanout at (0,0), clipped to the mode
+ *                           rows into the scanout at (0,0), clipped to the mode;
+ *                           a window drawable's client: recorded by the adapter
+ *   PRESENT_WINDOW          fx-gpuhist round 24: the same CPU fallback per box
+ *                           (radeon_kms_present_rects, h_present at the box);
+ *                           a window's OPEN never gets the scanout's name
  *   last client's CLOSE     render3d unreserve: the module unloaded, the CP
  *                           and bus mastering off, radeon2d's 2D context back
  *   2D owner's stop         radeon_kms_backend_stop before radeon2d's
@@ -66,6 +70,8 @@ struct radeon_kms_vram_grant {
     void *io_ctx;
     void *(*io_map)(void *ctx, unsigned int offset, unsigned int bytes, int caching);
     void (*io_unmap)(void *ctx, void *address, unsigned int bytes);
+    int (*io_query)(void *ctx, const void *address, unsigned int bytes,
+                     unsigned long long *physical, int *applied);
 };
 struct radeon_kms_backend_host {
     int (*firmware_restore)(void *ctx, const unsigned int scratch[8]);
@@ -135,12 +141,93 @@ struct radeon_kms_backend_stats {
     const char *reason;
     uint32_t attaches, loads, load_failures, unloads, layouts, presents;
     uint32_t scanout_offers, present_failures;   /* round 7: GPU present names given, CPU fallback failures */
+    bool provider;                               /* c21: serving clients on the KMS provider */
+    uint32_t back_offers, provider_presents, authentications;   /* c21 */
+    bool away;                                   /* c22: the provider's device is with the firmware */
+    uint32_t aways, resumes, away_refusals;      /* c22 */
+    uint32_t window_offers, window_presents;     /* c22: window backs named; window copies (c22 provider, fx-gpuhist round 24 guest) */
+    uint32_t lease_epoch, kept_stops;            /* c23: the epoch clients are kept under, guest stops that kept them */
+    uint32_t invalidates, stale_refusals;        /* c24: server invalidations seen, stale PRESENTs answered ESTALE */
     const char *marker;                          /* round 7 (D23): none, armed, ended, kept, retained, failed */
 };
 void radeon_kms_backend_get_stats(struct radeon_kms_backend_stats *);
 /* Round 7 (D23): an earlier boot's unfinished attempt keeps 3D off for this
  * boot (radeon2d's summary then reports DISPLAY_ATTEMPT_RETAINED). */
 bool radeon_kms_backend_attempt_retained(void);
+/* fx-r300 c21 (docs/design/f7-family-radeon-r300.md 21.34): production
+ * Gallium PRESENT on the KMS provider. While RADEON.CKM's worker has the
+ * activated ATI KMS server's front attached as the display's frame (the
+ * module loaded by the provider, not by this backend), it provides these
+ * operations on that server; the backend then serves 3D clients as Mesa's
+ * DRI2 loader is served by an X server: a whole-mode OPEN gets the
+ * server's VRAM back buffer by name (ciuki_drm_info.back, color_pitch) on
+ * a primary file the server authenticated, and PRESENT of that object is
+ * the server's GPU copy into the front (DRI2CopyRegion). Each operation is
+ * one server turn; the backend runs it inside the display's presenter
+ * section (fbdev_render3d_enter of `generation`, the attached frame's).
+ * NULL (radeon_kms_backend_provide): withdrawn (the worker unloads the
+ * module); the backend's clients are closed first, the back released.
+ * fx-r300 c22 (design 21.35): the worker hands the device back to the
+ * firmware with the module kept loaded and the server away from its VT
+ * (Linux keeps radeon.ko and its clients across a VT switch). It gives the
+ * same record again with `away` set: the backend keeps its clients and the
+ * back and answers every request with -EAGAIN (libdrm's drmIoctl repeats
+ * it) until the record comes again without `away`, its generation then the
+ * new frame's; `epoch` names the server's screen, a new one (the screen
+ * re-created for another layout) took the old back with it. */
+struct radeon_kms_backend_provider {
+    void *ctx;
+    uint32_t generation, width, height, bpp;
+    int (*authenticate)(void *ctx, unsigned int magic);
+    int (*acquire)(void *ctx, unsigned int *token, unsigned int *name, unsigned int *pitch);
+    int (*submit)(void *ctx, unsigned int token);
+    int (*release)(void *ctx, unsigned int token);
+    bool away;                 /* c22 */
+    uint32_t epoch;            /* c22 */
+    /* c22 (design 21.36): DRI2 of a GL window on the server (DRI2GetBuffers
+     * BackLeft of a window of width x height; DRI2CopyRegion of the window
+     * at x,y through box[i] = {x1, y1, x2, y2}, its visible boxes in screen
+     * coordinates, 1..32; release). One server turn each. */
+    int (*window_acquire)(void *ctx, unsigned int width, unsigned int height, unsigned int *token,
+                          unsigned int *name, unsigned int *pitch);
+    int (*window_submit)(void *ctx, unsigned int token, int x, int y, const int (*box)[4], unsigned int count);
+    int (*window_release)(void *ctx, unsigned int token);
+    /* c24 (design 21.42): the server's DRI2 invalidations of this screen
+     * (a mode or size set through it): a change with the same epoch keeps
+     * the clients and makes the backs they held stale (ESTALE, then
+     * CIUKI_DRM_BUFFERS), as DRI2InvalidateBuffers does. */
+    uint32_t invalidations;
+};
+void radeon_kms_backend_provide(const struct radeon_kms_backend_provider *);
+/* fx-r300 c22 (design 21.36): the provider-mode halves of the adapter hooks
+ * a window drawable's client reaches (fx-gpuhist round 24, lead decision 4
+ * of 2026-11-29: drm.c marks the client's service window_open and the
+ * adapter calls present_window_bo). window_layout: the client's OPEN gets
+ * its own back of the window's size by name (info->back, color_pitch), as
+ * DRI2GetBuffers gives a window its back on X.Org; a QUERY plans without
+ * acquiring. present_window: the recorded object must be that back, whole
+ * and in its pitch; rect[i] = {source x, y, destination x, y, width,
+ * height} (drm.c drm_window_rects, already clipped to the screen); every
+ * rectangle must place the back at one window origin; the server copies
+ * the back through those boxes (DRI2CopyRegion for a window); count 0: 0.
+ * -EAGAIN while the provider is away, -ENODEV lost or a back that died with
+ * its screen, -EOPNOTSUPP without the provider or the back. */
+struct render3d_service;
+struct ciuki_w32_render3d_args;
+struct ciuki_drm_info;
+struct ciuki_drm_present;
+struct linuxdrm_file;
+struct fb_device;
+int radeon_kms_backend_window_layout(const struct render3d_service *, const struct ciuki_w32_render3d_args *,
+                                     struct ciuki_drm_info *);
+/* c24 (design 21.41): `frame` is the object the adapter holds for the
+ * record (fx-gpuhist round 25, adapter.h present_window_bo): its flink name
+ * must be the window's back; record->handle is never resolved again. */
+struct drm_gem_object;
+int radeon_kms_backend_present_window(void *ctx, struct linuxdrm_file *, struct drm_gem_object *frame,
+                                      const struct ciuki_drm_present *record, const struct ciuki_drm_info *lease,
+                                      const struct fb_device *fb, const uint32_t (*rect)[6], unsigned count);
+
 /* fx-kmod K2 (docs/design/kernel-modules.md KM2, KM14 step 4, section 5 K2
  * "radeon2d's weak radeon_kms_backend* references become provider
  * operations"): the 2D owner's side of this backend as one operation table.
@@ -160,6 +247,7 @@ struct radeon_kms_backend_operations {
     int (*stop)(void);
     void (*forget)(void);
     bool (*attempt_retained)(void);
+    void (*provide)(const struct radeon_kms_backend_provider *);   /* fx-r300 c21 */
 };
 extern const struct radeon_kms_backend_operations radeon_kms_backend_operations;
 #endif

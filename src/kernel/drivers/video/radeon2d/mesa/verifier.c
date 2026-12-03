@@ -768,6 +768,87 @@ int radeon_mesa_present(struct radeon_mesa *m, uint32_t scanout, uint32_t pitch)
     return e;
 }
 
+/* fx-gpuhist round 24 (lead decision 4): PRESENT_WINDOW, the windowed swap.
+ * Linux v4.4 radeon_state.c radeon_cp_dispatch_swap (the vendored
+ * third_party/linux-dri1-drm/radeon/radeon_state.c 1373-1449) waits for the
+ * 3D stream, then per SAREA cliprect programs DP_GUI_MASTER_CNTL,
+ * SRC_PITCH_OFFSET/DST_PITCH_OFFSET and SRC_X_Y/DST_X_Y/DST_WIDTH_HEIGHT
+ * (one PACKET0 run each), then the frame age and the 2D idle wait. Upstream's
+ * back and front share coordinates; here the source is the client's private
+ * plane at card offset `plane` (its front or back pitch/offset word, as the
+ * original init derived them) and the destination the leased scanout (card
+ * offset, pitch in bytes, as radeon_mesa_present), so each rectangle rect[i]
+ * = {sx, sy, dx, dy, w, h} gives SRC_X_Y and DST_X_Y their own corner. The
+ * same words otherwise, the frame counted as present counts it, and on the
+ * asynchronous transport PRESENT_WINDOW waits for its own frame as PRESENT
+ * does (nothing queued writes the scanout after it returns). count 0 submits
+ * nothing. -EINVAL before any staging for a plane, scanout or rectangle the
+ * packets cannot address or that leaves the plane. */
+int radeon_mesa_present_rects(struct radeon_mesa *m, uint32_t scanout, uint32_t pitch, uint32_t plane,
+                              const uint32_t (*rect)[6], unsigned count)
+{
+    if (!m || m->scanout_owed || (!rect && count) || count > RADEON_MESA_WINDOW_RECTS || (pitch & 63u) || !pitch ||
+        pitch > 16384 || (scanout & 1023u) || (plane != m->config.front && plane != m->config.back)) return -EINVAL;
+    const struct radeon_mesa_config *c = &m->config;
+    uint32_t cpp = c->color_bits / 8;
+    for (unsigned i = 0; i < count; i++) {
+        const uint32_t *r = rect[i];
+        if (!r[4] || !r[5] || r[0] > c->width || r[4] > c->width - r[0] || r[1] > c->height || r[5] > c->height - r[1] ||
+            r[2] > pitch / cpp || r[4] > pitch / cpp - r[2] || r[3] > 0x3fffu || r[5] > 0x3fffu - r[3]) return -EINVAL;
+    }
+    if (!count) return 0;
+    drm_radeon_private_t *dev_priv = m->dev.dev_private;
+    struct drm_radeon_master_private *mp = m->master.driver_priv;
+    drm_radeon_sarea_t *sarea = mp->sarea_priv;
+    uint32_t source = plane == c->back ? dev_priv->back_pitch_offset : dev_priv->front_pitch_offset;
+    uint32_t dest = ((pitch / 64u) << 22) | ((m->fb_base + scanout) >> 10);
+    uint32_t ages[RADEON_MESA_BUFFERS];
+    ages_before(m, ages);
+    reset_staging(m);
+    ciuki_radeon_enter(&m->port);
+    {
+        RING_LOCALS;
+        BEGIN_RING(2);
+        RADEON_WAIT_UNTIL_3D_IDLE();
+        ADVANCE_RING();
+        for (unsigned i = 0; i < count; i++) {
+            const uint32_t *r = rect[i];
+            BEGIN_RING(9);
+            OUT_RING(CP_PACKET0(RADEON_DP_GUI_MASTER_CNTL, 0));
+            OUT_RING(RADEON_GMC_SRC_PITCH_OFFSET_CNTL |
+                     RADEON_GMC_DST_PITCH_OFFSET_CNTL |
+                     RADEON_GMC_BRUSH_NONE |
+                     (dev_priv->color_fmt << 8) |
+                     RADEON_GMC_SRC_DATATYPE_COLOR |
+                     RADEON_ROP3_S |
+                     RADEON_DP_SRC_SOURCE_MEMORY |
+                     RADEON_GMC_CLR_CMP_CNTL_DIS | RADEON_GMC_WR_MSK_DIS);
+            OUT_RING(CP_PACKET0(RADEON_SRC_PITCH_OFFSET, 1));
+            OUT_RING(source);
+            OUT_RING(dest);
+            OUT_RING(CP_PACKET0(RADEON_SRC_X_Y, 2));
+            OUT_RING((r[0] << 16) | r[1]);
+            OUT_RING((r[2] << 16) | r[3]);
+            OUT_RING((r[4] << 16) | r[5]);
+            ADVANCE_RING();
+        }
+        sarea->last_frame++;
+        BEGIN_RING(4);
+        RADEON_FRAME_AGE(sarea->last_frame);
+        RADEON_WAIT_UNTIL_2D_IDLE();
+        ADVANCE_RING();
+        COMMIT_RING();
+    }
+    int e = m->port.wrapped ? -ENOSPC : 0;
+    ciuki_radeon_leave();
+    if (!e) e = submit_staged(m, ages);
+    if (!e && async_transport(m)) {
+        m->async_stats.frame_waits++;
+        e = snapshot(m, 0, sarea->last_frame);
+    }
+    return e;
+}
+
 int radeon_mesa_flipping(const struct radeon_mesa *m) { return m && m->scanout_owed; }
 
 int radeon_mesa_shown(const struct radeon_mesa *m, uint32_t *offset, uint32_t *frame)

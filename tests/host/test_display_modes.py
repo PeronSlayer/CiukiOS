@@ -88,6 +88,13 @@ class DisplayTests(unittest.TestCase):
     def test_kms_handback_uses_firmware_mode(self):
         self.build_run(['tests/host/display_kms_test.c'], run_args=['handback'])
 
+    def test_kms_scanout(self):
+        # fx-r300 continuation 19, P2: the KMS scanout's hand-over/hand-back in
+        # the display transaction, on the real display service and fbdev
+        # (fx-gpumerge round 3: display_kms_scanout_test.c, beside the i915
+        # KMS console provider's display_kms_test.c).
+        self.build_run(['tests/host/display_kms_scanout_test.c'])
+
     def test_failed_power_save_restores_framebuffer(self):
         self.build_run(['tests/host/display_test.c'], run_args=['power-save'])
 

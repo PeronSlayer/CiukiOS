@@ -4,6 +4,7 @@
 #include <stddef.h>   /* fx-glacc: display_attempt_panic_parse */
 #include <ciuki/accel.h>
 #include <ciuki/abi.h>
+#include <ciuki/display_kms.h>
 #include <ciuki/registry.h>
 #include <ciuki/ckm_export.h>   /* fx-kmod KM4: CKM_SCHEMA / CKM_COUNTED_BY (no-ops outside the export scan) */
 

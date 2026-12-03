@@ -282,23 +282,107 @@ static int transfer(void *ctx, uint32_t plane, uint32_t at, void *data, uint32_t
     unsection(c->owner);
     return e;
 }
+/* fx-gpuhist round 26 (lead decision 2): the conversion inside the copy. The client's colour plane is RGB565; a 16 bpp desktop
+ * that is X1R5G5B5 (user32 reports it as 16 bpp, the framebuffer's bpp may read 15) gets the frame converted by the copy, as the
+ * X server's pixman composite does before the scanout is written. Linux v4.4 radeon_state.c radeon_cp_dispatch_swap only blits
+ * (one format). The X server never lets the CPU read a surface the engine may still write: xorg-server 1.7.7 exa/exa.c
+ * ExaDoPrepareAccess -> exaWaitSync (third_party/xorg-server-headers/src/exa.c:338), and xf86-video-ati 6.14.6 src/radeon_exa_funcs.c
+ * installs RADEONSync as the EXA WaitMarker (809). The plane is read through the owner's bounded heap accessor (transport.memory,
+ * mesa_platform.c memory: it waits for the CP and the engine, wait_idle, before every access and loses the owner on a timeout,
+ * the client's memory() quarantines on any error, as a failed swap would), row by row into this staging buffer, and
+ * drm_convert_copy converts each staged run to the scanout: each plane pixel read once, the screen never read, no CP packet
+ * emitted. The presenter serialises the owner's sections, so one static buffer is enough. -EOPNOTSUPP before any access without
+ * a linear scanout mapping. */
+#define RADEON_STAGE 1024u
+static uint16_t convert_stage[RADEON_STAGE];
+static unsigned convert_mode(const struct radeon_mesa_config *k, const struct fb_device *fb)
+{
+    if (!fb || k->color_bits != 16 || (fb->bpp != 16 && fb->bpp != 15)) return DRM_CONVERT_NONE;
+    if (fb->red_size != 5 || fb->green_size != 5 || fb->blue_size != 5 || fb->red_pos != 10 || fb->green_pos != 5 || fb->blue_pos)
+        return DRM_CONVERT_NONE;
+    return drm_frame_conversion(fb, false);
+}
+static int convert_rects(struct client *c, const struct fb_device *fb, uint32_t plane, const uint32_t (*rect)[6], unsigned count,
+                         unsigned mode)
+{
+    int e = 0;
+    for (unsigned i = 0; !e && i < count; i++) {
+        const uint32_t *r = rect[i];
+        for (uint32_t y = 0; !e && y < r[5]; y++)
+            for (uint32_t x = 0; !e && x < r[4];) {
+                uint32_t n = r[4] - x;
+                if (n > RADEON_STAGE) n = RADEON_STAGE;
+                e = memory(c, plane + (r[1] + y) * c->config.color_pitch + (r[0] + x) * 2u, convert_stage, n * 2u, 0);
+                if (!e) {
+                    const uint32_t one[1][6] = {{0, 0, r[2] + x, r[3] + y, n, 1}};
+                    e = drm_convert_copy(fb, convert_stage, sizeof(convert_stage), sizeof(convert_stage), one, 1, mode);
+                }
+                x += n;
+            }
+    }
+    return e;
+}
 static int present(void *ctx, const struct fb_device *fb)
 {
     struct client *c = ctx;
     const struct radeon_mesa_config *k = &c->config;
     /* The leased scanout is VRAM offset 0 (the owner refuses a non-zero
      * CRTC_OFFSET); the original swap blits with 64-byte pitch units. */
-    if (!fb || fb->generation != c->owner->generation || fb->bpp != k->color_bits || fb->width < k->width ||
-        fb->height < k->height || (fb->pitch & 63u)) return -EACCES;
+    unsigned mode = convert_mode(k, fb);
+    if (!fb || fb->generation != c->owner->generation || (fb->bpp != k->color_bits && !mode) || fb->width < k->width ||
+        fb->height < k->height || (!mode && (fb->pitch & 63u))) return -EACCES;
     /* fx-legacydrm round 5 (L.10): a flipping client presents by flipping. */
     if (radeon_mesa_flipping(c->verifier)) return -EINVAL;
+    if (mode && (!fb->mapped || fb->windowed)) return -EOPNOTSUPP;   /* round 26: before any access */
     int e = section(c->owner);
     if (e) return e;
     e = idle(c);
     if (!e) e = c->owner->guards(c->owner->transport.ctx, k);
     if (e) { quarantine(c); unsection(c->owner); return e; }
     /* A refused geometry stays a refusal; submission faults quarantine. */
-    e = radeon_mesa_present(c->verifier, 0, fb->pitch);
+    if (mode) {
+        const uint32_t whole[1][6] = {{0, 0, 0, 0, k->width, k->height}};
+        e = convert_rects(c, fb, k->front, whole, 1, mode);   /* round 26: the converting copy, no swap */
+    } else
+        e = radeon_mesa_present(c->verifier, 0, fb->pitch);
+    unsection(c->owner);
+    return e;
+}
+/* fx-gpuhist round 24 (lead decision 4): PRESENT_WINDOW of a window
+ * drawable's client (drm.c drm_present_window; boxes placed and clipped by
+ * core/display_drawable.c): as present, the leased scanout at VRAM offset 0
+ * checked first, then inside one section the engine proven idle and the
+ * guards checked, then one original-swap blit per visible box of the named
+ * plane (radeon_mesa_present_rects, Linux v4.4 radeon_state.c
+ * radeon_cp_dispatch_swap per cliprect). On the asynchronous transport it
+ * returns once its frame has written the scanout (R3D_WINDOW_RELEASE: the
+ * desktop draws with the CPU next; ASYNC and REPAINT need nothing else,
+ * FRONT is intact). No box: the idle proof alone. A refused plane, box set,
+ * screen or geometry touched nothing and fails that request alone (round 23
+ * decision 4); an idle or guard failure quarantines as in present, and a
+ * submission fault quarantines in the transport's own submit/queue. */
+_Static_assert(RADEON_MESA_WINDOW_RECTS >= R3D_WINDOW_BOXES, "one blit per box");
+static int present_window(void *ctx, const struct fb_device *fb, uint32_t plane, const struct render3d_window *w)
+{
+    struct client *c = ctx;
+    const struct radeon_mesa_config *k = &c->config;
+    if (plane != CIUKI_DRM_FRONT && plane != CIUKI_DRM_BACK) return -EINVAL;
+    if (!fb || drm_window_boxes_check(w, fb, k->width, k->height)) return -EINVAL;
+    unsigned mode = convert_mode(k, fb);
+    if (fb->generation != c->owner->generation || (fb->bpp != k->color_bits && !mode) || (!mode && (fb->pitch & 63u))) return -EACCES;
+    if (radeon_mesa_flipping(c->verifier)) return -EINVAL;
+    if (mode && (!fb->mapped || fb->windowed)) return -EOPNOTSUPP;   /* round 26: before any access */
+    int e = section(c->owner);
+    if (e) return e;
+    e = idle(c);
+    if (!e) e = c->owner->guards(c->owner->transport.ctx, k);
+    if (e) { quarantine(c); unsection(c->owner); return e; }
+    uint32_t rect[R3D_WINDOW_BOXES][6];
+    unsigned count = drm_window_rects(w, rect);
+    if (mode)   /* round 26: the converting copy instead of the blits; no box: the idle proof above alone */
+        e = count ? convert_rects(c, fb, plane == CIUKI_DRM_BACK ? k->back : k->front, rect, count, mode) : 0;
+    else
+        e = radeon_mesa_present_rects(c->verifier, 0, fb->pitch, plane == CIUKI_DRM_BACK ? k->back : k->front, rect, count);
     unsection(c->owner);
     return e;
 }
@@ -337,7 +421,7 @@ static int ages_op(void *ctx, struct ciuki_drm_ages *g)
     for (unsigned i = 0; i < 4; i++) g->age[i] = scratch[i];
     return 0;
 }
-const struct drm_driver radeon_mesa_drm_driver = {RADEON_MESA_DRIVER_ID, open_device, close_device, control, transfer,
-                                                  present, NULL, poll,NULL /* fx-glwindow present_window */,
-                                                  control_ref, control_out,
-                                                  wait_vblank, ages_op};
+const struct drm_driver radeon_mesa_drm_driver = {.id = RADEON_MESA_DRIVER_ID, .open = open_device,
+    .close = close_device, .control = control, .transfer = transfer, .present = present, .poll = poll,
+    .present_window = present_window, .control_ref = control_ref, .control_out = control_out,
+    .wait_vblank = wait_vblank, .ages = ages_op};

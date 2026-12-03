@@ -52,7 +52,7 @@ int __wrap_i915_port_console_retire(struct i915_port *p)
 void fbdev_kms_end(bool drawable,bool firmware)
 { if (!guard) return; guard=false; can_draw=drawable; firmware_ready=firmware; }
 int display_kms_register(const struct display_kms_provider *p) { CHECK(!provider); provider=p;return 0; }
-void display_kms_unregister(const struct display_kms_provider *p) { CHECK(provider==p);provider=NULL; }
+int display_kms_unregister(const struct display_kms_provider *p) { CHECK(provider==p);provider=NULL;return 0; }
 void display_kms_changed(void) { changes_seen++; }
 int w32_render3d_locked(int (*fn)(void *),void *arg) { CHECK(!service_busy);return fn(arg); }
 int w32_render3d_try_locked(int (*fn)(void *),void *arg) { return service_busy ? -EBUSY : fn(arg); }

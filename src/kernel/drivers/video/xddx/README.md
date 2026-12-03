@@ -11,6 +11,24 @@ extends that vocabulary, using checked services, `xddx_crtc_mode` resolved
 timings, standard VGA (`vga_mode.c`, `vgahw.c`), options (`services.c`),
 resource ownership (`resources.c`) and DRI1 lifecycle (`dri1.c`).
 
+`dri.c` keeps `DRIScreenInit`'s refusal and supplies the DRI1 module's
+other entry points as xorg-server 1.7.7 behaves without a DRI1 screen
+private: context 0, no SAREA, lock/unlock/close without effect, and the
+GLX `GlxSetVisualConfigs` compatibility stub. `DRIFinishScreenInit` and
+`DRIGetDeviceInfo` dereference the private unchecked upstream. Here they
+latch the `dri1_screen_absent` fault and return FALSE without writing any
+output (deviation, f7-family-radeon-r300.md 21.21). `xf86LoaderCheckSymbol`
+still reports GLX and the DRM library absent.
+
+`server.c` keeps 1.7.7's ramdac screen record (`struct xddx_ramdac`) for
+the platform sprite: `xddx_cursor_set` is `xf86CursorSetCursor` with a
+retained CurrentCursor, `xf86ForceHWCursor` replays it as upstream, and the
+optional `sprite` service is told when the platform must draw the cursor.
+`xddx_leave` runs LeaveVT on its own fault record (`fault_hold`), so a
+LeaveVT failure after an earlier quiesce fault keeps the VT.
+`xddx_unbound_symbol` is the bounded outcome of a reference the 1.7.7
+`RTLD_LAZY` loader would leave unbound (f7-family-radeon-r300.md 21.22).
+
 `fbman.c` supplies qualified pinned offscreen areas
 and framebuffer-cached mono patterns (`driver_offscreen`, false by default);
 the i740 fixture qualifies the new path. Reservations share the linear
@@ -44,3 +62,37 @@ standalone composition for host gates. The Radeon source stage uses the same
 inventory, private descriptor hooks and one newlib import. Cursor/RandR and
 native damage/shadow records are owned by that server; source compilation
 is separate from device/DRM admission. See docs/design/radeon-ddx-port.md.
+
+`dix_resources.c` owns native client/type/resource lifetimes for historical
+DRI. `dix_legacy.c` supplies separate old private indexes, borrowed windows
+and bounded tree/block/wakeup dispatch; keyed DIX privates remain distinct.
+Stopped-screen teardown deletes resources before closing extensions, and
+callback reentry cannot close/destroy the server or free its allocator.
+The native extension registry retains its dispatch callbacks. Audited providers
+explicitly enable bounded copied requests/replies for live client identities;
+other registered extensions stay undispatchable. Native window lookup checks
+that identity and namespace. `glx.c` stages DDX templates and binds actual
+screen visuals. Borrowed windows retain a client lifetime generation, so a
+recycled client slot cannot inherit them. New resource IDs cannot collide with
+registered borrowed window IDs. The GLX binding checks unique IDs, masks,
+depths, class and generation.
+This supplies private frontend services, not an X socket or GPU lease.
+The complete pinned historical `dri.c`, `xf86dri.c` and `drimodule.c` units
+have a host/target-object port in `../historical/dri_server.py`, with these
+shared services, a generation-bound loader and a labelled host DRM model.
+Lock failure never steals a drawable lock; both wait bounds are explicit.
+The historical provider remains outside production: actual DDX/DRM owner,
+desktop window/clip/visual binding and D5/teardown remain open.
+See [the historical design](../../../../../docs/design/gpu-historical-ports.md).
+
+The optional native historical provider now has real namespaced DRM imports
+on the shared DRI1 DMA device (`historical/dri_backend.c`, `drm/dri1_server.c`),
+tested with both original family swap methods. Those units remain admission
+holds. The production shared server honors their explicit drain/detach hooks
+before extension/screen/generation/allocator teardown. GPU resource types
+may install a pre-unlink guard; refusal retains resource and client identity
+for retry. A frontend must retain its ClientRec/windows/clips while
+`xddx_client_closing` is true. Request handlers can borrow the actual active
+client from `xddx_extension_client`; only the kernel transport can translate
+it to process/file authority. Allocation scopes are restored after dispatch.
+These services do not install a family provider or grant a hardware lease.

@@ -346,7 +346,7 @@ static void test_startup_display3d_bootcfg(void)
     SINGLE("DISPLAY3D /?",0); HAS(o,"C:\\CiukiOS\\System\\Settings\\display3d.cfg"); free(o);
     SINGLE("WATCHDOG /?",0); HAS(o,"C:\\CiukiOS\\System\\Settings\\watchdog.cfg"); free(o);
     if (saved_profile) { assert(!setenv("USERPROFILE",saved_profile,1)); free(saved_profile); } else unsetenv("USERPROFILE");
-    SINGLE("DISPLAY3D", 0); HAS(o, "agp=0\npresent_overlap=0"); free(o);
+    SINGLE("DISPLAY3D", 0); HAS(o, "agp=auto\npresent_overlap=0\nshadow=auto\nagp_rate=auto\n"); free(o);   /* fx-i740 round 5: the kernel's defaults */
     SINGLE("DISPLAY3D agp=1", 0); HAS(o, "apply at the next start"); assert(!strcmp(setting_text[TERM_SETTING_DISPLAY3D], "agp=1\npresent_overlap=0\n")); free(o);
     SINGLE("DISPLAY3D PRESENT_OVERLAP=1", 0); assert(!strcmp(setting_text[TERM_SETTING_DISPLAY3D], "agp=1\npresent_overlap=1\n")); free(o);
     SINGLE("DISPLAY3D agp=2", 2); free(o);
@@ -363,6 +363,17 @@ static void test_startup_display3d_bootcfg(void)
     SINGLE("DISPLAY3D shadow=2", 2); free(o);
     SINGLE("DISPLAY3D shadow=", 2); free(o);
     assert(!strcmp(setting_text[TERM_SETTING_DISPLAY3D], "agp=0\npresent_overlap=1\n"));
+    /* fx-i740 round 5: agp=auto is kept as read (it was rewritten as 0) and
+     * agp_rate=auto|1x (Intel's Force1XRate) is written only when not auto. */
+    SINGLE("DISPLAY3D AGP=AUTO", 0); assert(!strcmp(setting_text[TERM_SETTING_DISPLAY3D], "agp=auto\npresent_overlap=1\n")); free(o);
+    SINGLE("DISPLAY3D shadow=1", 0); assert(!strcmp(setting_text[TERM_SETTING_DISPLAY3D], "agp=auto\npresent_overlap=1\nshadow=1\n")); free(o);
+    SINGLE("DISPLAY3D AGP_RATE=1X", 0); HAS(o, "agp_rate=1x\n"); HAS(o, "apply at the next start");
+    assert(!strcmp(setting_text[TERM_SETTING_DISPLAY3D], "agp=auto\npresent_overlap=1\nshadow=1\nagp_rate=1x\n")); free(o);
+    HAS(audit_log, "display3d agp=auto present_overlap=1 shadow=1 agp_rate=1x");
+    SINGLE("DISPLAY3D", 0); HAS(o, "agp=auto\npresent_overlap=1\nshadow=1\nagp_rate=1x\n"); free(o);
+    SINGLE("DISPLAY3D present_overlap=0", 0); assert(!strcmp(setting_text[TERM_SETTING_DISPLAY3D], "agp=auto\npresent_overlap=0\nshadow=1\nagp_rate=1x\n")); free(o);
+    SINGLE("DISPLAY3D agp_rate=2x", 2); free(o);
+    SINGLE("DISPLAY3D agp_rate=auto shadow=auto", 0); assert(!strcmp(setting_text[TERM_SETTING_DISPLAY3D], "agp=auto\npresent_overlap=0\n")); free(o);
 
     SINGLE("BOOTCFG", 0); HAS(o, "Startup selection: Normal startup"); HAS(o, "ScanDisk after an improper shutdown: Ask"); free(o);
     SINGLE("BOOTCFG /STARTUP SELECTIVE -NETWORK -SOUND /MENU ON", 0);

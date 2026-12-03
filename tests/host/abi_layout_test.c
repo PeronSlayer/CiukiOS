@@ -2363,6 +2363,7 @@ static const struct expectation expectations[] = {
     {"constant.CIUKI_DRM_AGES_MAX", CIUKI_DRM_AGES_MAX, 7u},
     {"sizeof.ciuki_drm_ages", (uint32_t)sizeof(struct ciuki_drm_ages), 32u},
     {"alignof.ciuki_drm_ages", (uint32_t)_Alignof(struct ciuki_drm_ages), 4u},
+    {"constant.CIUKI_DRM_BUFFERS", CIUKI_DRM_BUFFERS, 14u},   /* fx-r300 c24 */
     {"offsetof.ciuki_drm_ages.count", (uint32_t)__builtin_offsetof(struct ciuki_drm_ages, count), 0u},
     {"offsetof.ciuki_drm_ages.age", (uint32_t)__builtin_offsetof(struct ciuki_drm_ages, age), 4u},
     {"constant.CIUKI_DRM_VOODOO_TOKEN", CIUKI_DRM_VOODOO_TOKEN, 0x3DF00012u},
@@ -8637,7 +8638,8 @@ _Static_assert(__builtin_types_compatible_p(__typeof__(&ciukizip_extract_stream)
                int (*)(ciukizip *, const char *, int (*)(void *, const void *, size_t), void *, uint64_t *)),
                "ZIP streaming extraction signature");
 /* fx-extractprogress adds a function only (the extra-field modification time); no records or constants. Its round 4
- * added the local header's DOS time (uint32_t *local_dos, ciukizip.h); fx-explorerperf round 5 brings this check to it. */
+ * added the local header's DOS time (uint32_t *local_dos, ciukizip.h; UnZip 6.0 precedence);
+ * fx-explorerperf round 5 brings this check to it. */
 _Static_assert(__builtin_types_compatible_p(__typeof__(&ciukizip_entry_mtime),
                int (*)(ciukizip *, int64_t *, int *, uint32_t *)),
                "ZIP entry modification time signature");

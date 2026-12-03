@@ -377,7 +377,7 @@ int intel_i915_bind(struct vfs *vfs,const struct pci_func *pci)
     platform.qualified_generation=platform.generation;
     kms_ops=(struct display_kms_provider){.query=kms_query,.refresh=kms_refresh,.set=kms_set,.blank=kms_blank,
         .firmware_begin=kms_firmware_begin,.firmware_end=kms_firmware_end,.poll=kms_poll,
-        .firmware_mode=platform.firmware_mode,.firmware_base=platform.view.aperture_bus};
+        .id="i915-kms",.firmware_mode=platform.firmware_mode,.firmware_base=platform.view.aperture_bus};
     e=display_kms_register(&kms_ops);
     if (e) return kms_contain("provider_registration");
     (void)display_attempt_session(vfs,"kms-i915",pci,true,NULL);
@@ -395,7 +395,8 @@ static int kms_shutdown_locked(void *arg)
     platform.stopping=false;
     if (e) return e;
     platform.port=NULL;
-    display_kms_unregister(&kms_ops);
+    e=display_kms_unregister(&kms_ops);
+    if (e) return e;
     e=intel2d_i915_display_lease(false);
     if (e) return e;
     platform.view.engine->handed=false; /* module remove proved idle, ring and GTT restored */

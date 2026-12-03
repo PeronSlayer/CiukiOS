@@ -12,6 +12,7 @@ covers both. `ciuki/generate.py --check` verifies every generated view.
 | T4 | `ciuki/gen/trident_i2c.c` | Check the I2CBus allocation before dereference. |
 | T5 | `ciuki/gen/trident_driver.c` | Replace GammaBrightness's only sscanf call with `xddx_scan_gamma`, the shared bounded numeric parser. No libc scanf dependency or kernel FPU is introduced; gamma computation itself is the original routine using Newlib fdlibm pow. |
 | T6 | `ciuki/trident_port.c`, `.h` | Descriptor, exact admitted IDs, read-only mode limits, wait-register metadata, generation cleanup and prefix wrappers. No chip programming. Trident's enum chipset tokens are resolved by the shared server. Refuse EXA on BladeXP/CyberBladeXPAi1: upstream only implements XAA on those chips, but its EXA option would otherwise leave an absent EXA record for LeaveVT. |
+| T7 | `ciuki/trident_port.c`, `.h` | Private retained DRI restoration invokes the original installed `InitializeAccelerator` and XAA DisableClipping hooks on the exact 8500/9910 XAA screen. No new register sequence, fault clearing or idle claim. The physical owner requires full idle before and after, retaining resources on failure. |
 
 Every C source named by upstream `src/Makefile.am` is compiled: XAA, EXA,
 DGA, mode/PLL/panel/TV, I2C, cursor, shadow and XVideo sources. Only three

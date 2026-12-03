@@ -93,6 +93,7 @@ struct ciuki_w32_render3d_args;
 int display_drawable_present(void *service, uint32_t pid, struct ciuki_w32_render3d_args *);
 void display_drawable_repaint(void *service);
 bool display_drawable_live(uint32_t pid, uint32_t handle, uint32_t generation);
+bool display_drawable_kept(uint32_t pid, uint32_t handle);   /* fx-r300 c23 */
 struct fb_device;
 int display_drawable_drm_control(void *service, uint32_t pid, struct ciuki_w32_render3d_args *, void *, uint32_t,
     int (*)(void *, uint32_t, struct ciuki_w32_render3d_args *, void *, uint32_t, const struct fb_device *));

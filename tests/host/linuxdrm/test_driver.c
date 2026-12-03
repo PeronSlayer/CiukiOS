@@ -6,6 +6,7 @@
  * module is. Its "GPU" signals each fence after the given number of wait
  * steps (ciuki_test_gpu_step, called from the host platform's step). */
 #include <ciuki_linuxdrm.h>
+#include <linux/iosys-map.h>
 #include <linux/dma-fence.h>
 #include <linux/dma-resv.h>
 #include <drm/drm_drv.h>
@@ -19,7 +20,7 @@
 #include "linuxdrm.h"
 #include "ciukitest_drm.h"
 
-struct ciukitest_bo { struct drm_gem_object base; u64 tag; };
+struct ciukitest_bo { struct drm_gem_object base; u64 tag; u8 *mem; };
 struct ciukitest_fence { struct dma_fence base; struct list_head node; u32 due; };
 struct ciukitest_device { struct drm_device drm; int probed; };
 
@@ -46,11 +47,29 @@ static void bo_free(struct drm_gem_object *obj)
 {
     struct ciukitest_bo *bo = container_of(obj, struct ciukitest_bo, base);
     drm_gem_object_release(obj);
+    kfree(bo->mem);
     kfree(bo);
     ciuki_test_objects--;
 }
 
-static const struct drm_gem_object_funcs bo_funcs = { .free = bo_free };
+/* fx-gpuhist round 26: a kernel view of the object (a GEM .vmap as the drivers' TTM helper gives one): byte i of the
+ * object is CIUKI_TEST_PATTERN(tag, i), tests/host/linuxdrm/ciukitest_drm.h. */
+unsigned ciuki_test_vmaps, ciuki_test_vunmaps;
+static int bo_vmap(struct drm_gem_object *obj, struct iosys_map *map)
+{
+    struct ciukitest_bo *bo = container_of(obj, struct ciukitest_bo, base);
+    if (!bo->mem) {
+        bo->mem = kzalloc(obj->size, GFP_KERNEL);
+        if (!bo->mem) return -ENOMEM;
+        for (size_t i = 0; i < obj->size; i++) bo->mem[i] = CIUKI_TEST_PATTERN(bo->tag, i);
+    }
+    iosys_map_set_vaddr(map, bo->mem);
+    ciuki_test_vmaps++;
+    return 0;
+}
+static void bo_vunmap(struct drm_gem_object *obj, struct iosys_map *map) { (void)obj; (void)map; ciuki_test_vunmaps++; }
+
+static const struct drm_gem_object_funcs bo_funcs = { .free = bo_free, .vmap = bo_vmap, .vunmap = bo_vunmap };
 
 static int create_ioctl(struct drm_device *dev, void *data, struct drm_file *file)
 {

@@ -3,8 +3,9 @@
 #include <string.h>
 
 /* Assign every original common field, leaving all structure padding zero.
- * No memcpy of unrelated source revisions and no inferred dirty/primitive
- * policy: the two module-only values are explicit trusted caller inputs. */
+ * dirty/vertex_prim are explicit UNTRUSTED CLIENT inputs (Round 9), not
+ * kernel-authoritative state. Conversion grants no execution permission;
+ * the verifier must validate the copied command stream and resource state. */
 #define COPY_COMMON(dst, src) do { \
     (dst).nbox = (src)->nbox; \
     for (unsigned i = 0; i < S3V_NR_SAREA_CLIPRECTS; ++i) { \

@@ -119,9 +119,11 @@ class NativeLayoutInventoryTests(unittest.TestCase):
 
     def test_discovery_read_only_scoped_and_nul_delimited(self):
         response = subprocess.CompletedProcess([], 0, b"src/z.c\0apps/a space.c\0src/z.c\0")
-        with patch.object(audit.subprocess, "run", return_value=response) as run:
+        deleted = subprocess.CompletedProcess([], 0, b"src/removed.c\0")
+        response.stdout += b"src/removed.c\0"
+        with patch.object(audit.subprocess, "run", side_effect=[response, deleted]) as run:
             self.assertEqual(audit.source_paths(ROOT, True), ["apps/a space.c", "src/z.c"])
-        command = run.call_args.args[0]
+        command = run.call_args_list[0].args[0]
         self.assertEqual(command[:5], ["git", "-C", str(ROOT), "ls-files", "--cached"])
         self.assertIn("-z", command)
         self.assertIn("--exclude-standard", command)

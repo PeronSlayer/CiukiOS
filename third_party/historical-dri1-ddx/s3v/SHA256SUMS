@@ -1,4 +1,4 @@
-aaaf92479a231cc82e9b95e2f11655b9a78483949618aec0a79755cba37e419e  s3v-a592905214636cc30f941a0f9b921c5f4a4a5e6f.tar.gz
+a2c083fe2b46fbb1ffb9a5e94a768e881b2d0e4eb42ada55a9a353aaaa836964  s3v-a592905214636cc30f941a0f9b921c5f4a4a5e6f.tar.gz
 45f62c4c220b50f8ab72ccbd3239f094b41435271b8ec2b27c088903c4545b10  upstream/xc/programs/Xserver/hw/xfree86/drivers/s3virge/CALLMAP
 2ac69b71b785cf679076d3f1a89e3c9b6f056ed862212366c8d08bf646e83eec  upstream/xc/programs/Xserver/hw/xfree86/drivers/s3virge/Imakefile
 1118d702a121d6e897e4a0ee9f0e71ef844a32f4f6f66185399da9556769a879  upstream/xc/programs/Xserver/hw/xfree86/drivers/s3virge/README
@@ -23,3 +23,11 @@ bcf5572aa9063564c29e5659d7d646a03cd38fee735327da409ff78b671cb99b  upstream/xc/pr
 07c70a17aefebc95267883c7ba50fe16d8bbc0495fb3a9e4093a8ad28bf503ba  upstream/xc/programs/Xserver/hw/xfree86/os-support/linux/drm/xf86drmHash.c
 997be2b697162d3fa90268a9f4bb599080ededd741a5510a479029265c9667c5  upstream/xc/programs/Xserver/hw/xfree86/os-support/linux/drm/xf86drmRandom.c
 ab8430347f1f132ca8adf836451e8d43cb4aab74afaaddd5b153ab3e00e649db  upstream/xc/programs/Xserver/hw/xfree86/os-support/xf86drm.h
+9fca832f04211426607e869371fb236d64eaca0fb72f8c8d714b1f9c987ce332  upstream/xc/programs/Xserver/GL/dri/Imakefile
+78f42b803038aef531aec9dc2f5e0ba4c151ea9ba2b299ae738e93551283ba4c  upstream/xc/programs/Xserver/GL/dri/dri-def.cpp
+a48e094c23e18a736b9d4cd226ea55576d9f41cf02b2360876dc203ce46d1f03  upstream/xc/programs/Xserver/GL/dri/dri.c
+e16411a025200f2480ff7861b348de40acbe8709931a7baa23b66d6acd9e0a61  upstream/xc/programs/Xserver/GL/dri/dri.h
+de567e7b008c3936167b1eb78f8b0f5d06e2a67beaa2f53f3d7ef4ec4d143b80  upstream/xc/programs/Xserver/GL/dri/drimodule.c
+832783f9e0db9346dc06ab930e5a8609696b6aed9a68e0a69e74497ecba9c9f5  upstream/xc/programs/Xserver/GL/dri/dristruct.h
+9b7291005ddbeef78549756156e02f991d7ce151423207c7b24bd0e0427693d1  upstream/xc/programs/Xserver/GL/dri/sarea.h
+1e291d8ca6fb46095c06226b454e8840df1a389a8ca0f2e3c96b8386d82aa3e1  upstream/xc/programs/Xserver/GL/dri/xf86dri.c

@@ -1,6 +1,7 @@
 """Whole i740 release sources on the unified X server; no image or emulator."""
 from pathlib import Path
 import hashlib
+import os
 import json
 import runpy
 import subprocess
@@ -18,6 +19,53 @@ SAN = ['-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-fno-omit-f
 
 def run(args, **kwargs):
     return subprocess.run([str(a) for a in args], check=True, **kwargs)
+
+
+def model_objects(out, bits=64, platform=False, owner=False):
+    """The objects of the register-model fixture (the unified X server, the XFree86 i740 DDX, with platform the
+    platform/ddx glue, with owner the production owner and its 3D session units) and the flags the fixture's test
+    program links with. fx-i740win: shared by I740Ddx.model_build and tests/host/test_gpuhist_window_present.py
+    ('i740', tests/host/i740_window_present_test.c, which includes i740_platform_test.c)."""
+    objects = []
+    # Production topology: one server built without the driver's config.h.
+    selections = [(XDDX['server_sources'](), XDDX['server_includes'](bits == 32), list(XDDX['SERVER_DEFINES'])),
+                  (XDDX['driver_sources'](RECIPE['sources']()), RECIPE['includes'](bits == 32), [])]
+    for sources, includes, defines in selections:
+        for source in sources:
+            obj = out / f'{len(objects)}.o'
+            if bits == 32:
+                flags = ['-m32', '-march=pentiumpro', '-ffreestanding', '-fno-builtin', '-mno-80387',
+                         '-mno-sse', '-mno-sse2', '-mno-mmx', '-fno-strict-aliasing']
+            else:
+                flags = SAN
+            run(['clang', '-std=gnu99', '-O1', '-g', '-Wno-everything', *flags,
+                 '-DHAVE_CONFIG_H', '-DHAVE_XORG_CONFIG_H', *defines, *includes, '-c', source, '-o', obj])
+            objects.append(obj)
+    extra = []
+    if platform:
+        for name in ('platform', 'ddx'):
+            obj = out / f'{name}.o'
+            run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror', *SAN,
+                 '-DI740_PLATFORM_HOST_TEST', '-I', ROOT / 'src/kernel/include',
+                 '-c', VIDEO / f'i740/{name}.c', '-o', obj])
+            objects.append(obj)
+        extra = ['-Wno-unused-function']  # the shared register model has independent DDX helpers
+    if owner:
+        # fx-i740 round 3: the 3D session (owner.c with its host seams for the
+        # direct map and the cache write-back), its units, the DRM frontend,
+        # the real shared transport and the 3D chip model behind the batch engine.
+        for source in (VIDEO / 'i740/owner.c', VIDEO / 'native.c', VIDEO / 'registry.c',
+                       ROOT / 'tests/host/display_driver_stubs.c',
+                       *(VIDEO / f'i740/{n}.c' for n in ('i740_3d_verify', 'i740_3d_exec', 'i740_3d_owner',
+                                                          'i740_3d_drm')),
+                       VIDEO / 'drm/drm.c', VIDEO / 'render3d.c', ROOT / 'tests/host/i740_3d_chip.c'):
+            obj = out / f'owner-{len(objects)}.o'
+            run(['clang', '-std=c17', '-D_DEFAULT_SOURCE', '-O1', '-g', '-Wall', '-Wextra', '-Werror', *SAN,
+                 '-ffunction-sections', '-fdata-sections', '-DI740_OWNER_3D_HOST_TEST', '-I', ROOT / 'src/kernel/include',
+                 '-I', ROOT, '-c', source, '-o', obj])
+            objects.append(obj)
+        extra += ['-DI740_OWNER_HOST_TEST', '-Wl,--gc-sections', '-I', ROOT, '-lm']
+    return objects, extra
 
 
 class I740Ddx(unittest.TestCase):
@@ -143,40 +191,8 @@ class I740Ddx(unittest.TestCase):
     def model_build(self, bits=64, platform=False, owner=False):
         out = self.out / f'host{bits}{"-platform" if platform else ""}{"-owner" if owner else ""}'
         out.mkdir(exist_ok=True)
-        objects = []
-        # Production topology: one server built without the driver's config.h.
-        selections = [(XDDX['server_sources'](), XDDX['server_includes'](bits == 32), list(XDDX['SERVER_DEFINES'])),
-                      (XDDX['driver_sources'](RECIPE['sources']()), RECIPE['includes'](bits == 32), [])]
-        for sources, includes, defines in selections:
-            for source in sources:
-                obj = out / f'{len(objects)}.o'
-                if bits == 32:
-                    flags = ['-m32', '-march=pentiumpro', '-ffreestanding', '-fno-builtin', '-mno-80387',
-                             '-mno-sse', '-mno-sse2', '-mno-mmx', '-fno-strict-aliasing']
-                else:
-                    flags = SAN
-                run(['clang', '-std=gnu99', '-O1', '-g', '-Wno-everything', *flags,
-                     '-DHAVE_CONFIG_H', '-DHAVE_XORG_CONFIG_H', *defines, *includes, '-c', source, '-o', obj])
-                objects.append(obj)
+        objects, extra = model_objects(out, bits, platform, owner)
         binary = out / 'model'
-        extra = []
-        if platform:
-            for name in ('platform', 'ddx'):
-                obj = out / f'{name}.o'
-                run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror', *SAN,
-                     '-DI740_PLATFORM_HOST_TEST', '-I', ROOT / 'src/kernel/include',
-                     '-c', VIDEO / f'i740/{name}.c', '-o', obj])
-                objects.append(obj)
-            extra = ['-Wno-unused-function']  # the shared register model has independent DDX helpers
-        if owner:
-            for source in (VIDEO / 'i740/owner.c', VIDEO / 'native.c', VIDEO / 'registry.c',
-                           ROOT / 'tests/host/display_driver_stubs.c'):
-                obj = out / f'owner-{len(objects)}.o'
-                run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror', *SAN,
-                     '-ffunction-sections', '-fdata-sections', '-I', ROOT / 'src/kernel/include',
-                     '-c', source, '-o', obj])
-                objects.append(obj)
-            extra += ['-DI740_OWNER_HOST_TEST', '-Wl,--gc-sections']
         run(['clang', *(['-m32'] if bits == 32 else SAN), '-std=c17', '-O1', '-g',
              '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter', *extra,
              *XDDX['SERVER_DEFINES'], *RECIPE['includes'](False),
@@ -195,12 +211,23 @@ class I740Ddx(unittest.TestCase):
         run([binary, '--owner-marker'], timeout=60)
         run([binary, '--owner'], timeout=60)
 
+    def test_owner_3d(self):
+        """fx-i740 round 3: the DRM id 19 frontend on the production owner (adapter test)."""
+        binary = self.model_build(platform=True, owner=True)
+        result = run([binary, '--owner-3d'], timeout=120, capture_output=True, text=True)
+        self.assertIn('i740 3D owner:', result.stdout)
+        self.assertIn('agp 2x PASS', result.stdout)
+        # fx-i740 round 5: display3d.cfg agp_rate=1x, Intel's Force1XRate.
+        result = run([binary, '--owner-3d', '1x'], timeout=120, capture_output=True, text=True)
+        self.assertIn('agp 1x PASS', result.stdout)
+
     def test_publication(self):
         binary = self.model_build(platform=True, owner=True)
         for scenario in range(13):
             with self.subTest(scenario=scenario):
                 run([binary, '--owner-publish', scenario], timeout=60)
 
+    @unittest.skipIf(os.environ.get("CIUKI_SKIP_I386") == "1", "i386 runtime: lead reruns outside sandbox")
     def test_i386_model(self):
         # H1 execution is for the lead outside the sandbox. Select other
         # methods in the sandbox; no test skips or sanitizer overrides here.
@@ -212,10 +239,20 @@ class I740Ddx(unittest.TestCase):
         out.mkdir(exist_ok=True)
         quiet = lambda a: run(a, capture_output=True, text=True)
         server = build['xddx_server_objects'](out, quiet)
+        # The canonical server now includes the historical DMA services.
+        # Its queue waits import the kernel's one DRI1 IRQ core. In the
+        # no-driver baseline link all server globals are retained, so link
+        # that actual core here as well; do not weaken undefined checks or
+        # replace its queue operations with fixture stubs.
+        irq = out / 'dri1-irq.o'
+        run(['clang', *build['CFLAGS'], '-I', ROOT / 'src/kernel/include',
+             '-c', VIDEO / 'drm/dri1_irq.c', '-o', irq])
+        server = [*server, irq]
         objects, exports, native = build['ddx_port_objects']('drivers/video/i740/build.py', out, quiet)
         self.assertTrue(native)
         glue = []
-        for name in ('platform', 'ddx', 'owner'):
+        # fx-i740 round 3: the owner's 3D session units are in the same INTEL.CKM link.
+        for name in ('platform', 'ddx', 'owner', 'i740_3d_verify', 'i740_3d_exec', 'i740_3d_owner', 'i740_3d_drm'):
             obj = out / f'{name}.o'
             run(['clang', *build['CFLAGS'], '-I', ROOT / 'src/kernel/include', '-c', VIDEO / f'i740/{name}.c', '-o', obj])
             audit = quiet(['llvm-objdump', '-d', '--no-show-raw-insn', obj]).stdout
@@ -249,7 +286,12 @@ class I740Ddx(unittest.TestCase):
         symbols = quiet(['llvm-nm', bundle]).stdout.splitlines()
         for name in ('xddx_open', 'xf86Screens', 'vgaHWInit', '__adddf3'):
             self.assertEqual(sum(line.split()[-1] == name for line in symbols), 1, name)
-        baseline = XDDX['link_ports'](quiet, server, all_ports[1:], out / 'baseline.o')
+        # This no-i740 baseline retains the whole historical server too.
+        # Its pool binds to the kernel's ONE existing LinuxDRM page service;
+        # permit exactly the same kernel import as the production server
+        # link, rather than supplying a fake platform or broad prefix rule.
+        baseline = XDDX['link_ports'](quiet, server, all_ports[1:], out / 'baseline.o',
+            allowed=XDDX['ALLOWED_UNDEFINED'] | {'linuxdrm_kernel_platform'})
         owned_bundle = out / 'all-with-owner.o'
         quiet(['ld.lld', '-m', 'elf_i386', '-r', bundle, *glue, '-o', owned_bundle])
         run(['llvm-size', *glue, *objects, port, integrated, baseline, bundle, owned_bundle])

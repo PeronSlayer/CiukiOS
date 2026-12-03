@@ -330,6 +330,7 @@ static int load_section(void)
         .aperture_window = o.host.aperture_window, .vram_heap_first = o.host.heap_first,
         .vram_heap_end = o.host.heap_end, .rom = o.host.rom, .rom_release = o.host.rom_release,
         .present = o.host.present, .engine = p_engine, .io_map = o.host.io_map, .io_unmap = o.host.io_unmap,
+        .io_query = o.host.io_query,
         .scanout_width = o.host.scanout_width, .scanout_height = o.host.scanout_height,
         .scanout_pitch = o.host.scanout_pitch, .scanout_cpp = o.host.scanout_cpp,
     };

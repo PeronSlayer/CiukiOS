@@ -23,6 +23,10 @@
     "newlib/libm/math/s_ceil.c",
     "newlib/libm/math/e_fmod.c",
     "newlib/libm/math/sf_frexp.c",
-    "newlib/libm/common/s_lrint.c"
+    "newlib/libm/common/s_lrint.c",
+    "newlib/libm/math/e_atan2.c",
+    "newlib/libm/math/s_atan.c",
+    "newlib/libm/math/e_exp.c",
+    "newlib/libm/math/ef_sqrt.c"
   ]
 }

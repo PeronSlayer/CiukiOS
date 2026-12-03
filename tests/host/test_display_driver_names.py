@@ -38,6 +38,10 @@ PRIVATE_DRIVERS=(
     # and Mesa client SDK.
     'src/kernel/drivers/video/voodoo/',
     'sdk/voodoo/',
+    # fx-i740 round 3 (registered by fx-gpumerge round 4): the Intel740 GL module's renderer, DRI bootstrap and
+    # cm_* boundary over the Mesa 6.5.3 core (ciukigl-i740.dll); opengl32 reaches it only by family number and
+    # DLL name (module.c gl_module_dll).
+    'sdk/mesa-historical/i740/',
 )
 PRIVATE_DRIVER='src/kernel/drivers/video/s3savage/'
 FAMILY_FILES=(
@@ -49,9 +53,84 @@ FAMILY_FILES=(
     'apps/control/voodoo_settings.h',
     'apps/control/voodoo_settings.inc',
     'sdk/win32/opengl32/voodoo_board.c',    # the board's GL adapter and private request channel
-    # fx-gpuhist: host loaders of the historical Trident Mesa client (sdk/mesa-historical/build.py)
+    # fx-gpuhist: exact family adapters. The shared historical owner, pool,
+    # transport/backend/server and Mesa frontend remain generic and checked.
     'sdk/mesa-historical/trident_loader.c',
     'sdk/mesa-historical/trident_probe.c',
+    'sdk/mesa-historical/trident_render.c',
+    'sdk/mesa-historical/trident_render.h',
+    'sdk/mesa-historical/trident_xp.c',     # fx-tridentxp round 2: Blade XP scene records
+    'sdk/mesa-historical/trident_xp.h',
+    # fx-tridentxp round 3: the Trident GL module (client library, X-less loader, cm_* boundary, wire numbers)
+    'sdk/mesa-historical/trident_client.c',
+    'sdk/mesa-historical/trident_client.h',
+    'sdk/mesa-historical/trident_gl.c',
+    'sdk/mesa-historical/trident_gl.h',
+    'sdk/mesa-historical/trident_module.c',
+    'sdk/mesa-historical/trident_wire.h',
+    'sdk/mesa-historical/trident_span.c',
+    'sdk/mesa-historical/trident_span.h',
+    # fx-sis315 round 2: the SiS 315/330 encoder and its Mesa 6.5.3 render stage.
+    'sdk/mesa-historical/sis315_emit.c',
+    'sdk/mesa-historical/sis315_emit.h',
+    'sdk/mesa-historical/sis315_render.c',
+    'sdk/mesa-historical/sis315_render.h',
+    # fx-sis315 round 3: spans, the DRI bootstrap, the module boundary and wire of ciukigl-sis315.dll.
+    'sdk/mesa-historical/sis315_spans.c',
+    'sdk/mesa-historical/sis315_spans.h',
+    'sdk/mesa-historical/sis315_dri.c',
+    'sdk/mesa-historical/sis315_module.c',
+    'sdk/mesa-historical/sis315_module.py',
+    'sdk/mesa-historical/sis315_wire.h',
+    'sdk/mesa-historical/s3v_loader.c',
+    'sdk/mesa-historical/s3v_probe.c',
+    'sdk/mesa-historical/s3v_records.c',
+    'sdk/mesa-historical/s3v_records.h',
+    'sdk/mesa-historical/s3v_transport.c',
+    'sdk/mesa-historical/s3v_transport.h',
+    'src/kernel/drivers/video/historical/s3v_ddx.c',
+    'src/kernel/drivers/video/historical/s3v_ddx.h',
+    'src/kernel/drivers/video/historical/s3v_dma.c',
+    'src/kernel/drivers/video/historical/s3v_dma.h',
+    'src/kernel/drivers/video/historical/s3v_dma_port.h',
+    'src/kernel/drivers/video/historical/s3v_3d_owner.c',
+    'src/kernel/drivers/video/historical/s3v_3d_owner.h',
+    'src/kernel/drivers/video/historical/trident_3d_owner.c',
+    'src/kernel/drivers/video/historical/trident_3d_owner.h',
+    'src/kernel/drivers/video/s3virge/dri_session.c',
+    'src/kernel/drivers/video/trident/dri_session.c',
+    'src/kernel/drivers/video/historical/s3v_layout.c',
+    'src/kernel/drivers/video/historical/s3v_layout.h',
+    'src/kernel/drivers/video/historical/s3v_verify.c',
+    'src/kernel/drivers/video/historical/s3v_verify.h',
+    'src/kernel/drivers/video/historical/trident_ddx.c',
+    'src/kernel/drivers/video/historical/trident_ddx.h',
+    'src/kernel/drivers/video/historical/trident_layout.c',
+    'src/kernel/drivers/video/historical/trident_layout.h',
+    'src/kernel/drivers/video/historical/trident_submit.c',
+    'src/kernel/drivers/video/historical/trident_submit.h',
+    'src/kernel/drivers/video/historical/trident_verify.c',
+    'src/kernel/drivers/video/historical/trident_verify.h',
+    # fx-tridentxp round 2: the Blade XP command-DMA verifier and executor.
+    'src/kernel/drivers/video/historical/trident_xp_verify.c',
+    'src/kernel/drivers/video/historical/trident_xp_verify.h',
+    'src/kernel/drivers/video/historical/trident_xp_dma.c',
+    'src/kernel/drivers/video/historical/trident_xp_dma.h',
+    # fx-gpuhist rounds 14-17: the Riva 128 client of the Utah-GLX module (exact family adapter: the module's glue,
+    # its DRM client library, its GL half and its cm_* boundary; the generic opengl32 side is module.c, below)
+    'sdk/utah-historical/riva_bufobj.c',   # fx-gpuhist round 27: the module's buffer-object layer
+    'sdk/utah-historical/riva_bufobj.h',
+    'sdk/utah-historical/riva_capture.h',
+    'sdk/utah-historical/riva_client.c',
+    'sdk/utah-historical/riva_client.h',
+    'sdk/utah-historical/riva_drm.h',
+    'sdk/utah-historical/riva_gl.c',
+    'sdk/utah-historical/riva_gl.h',
+    'sdk/utah-historical/riva_glue.c',
+    'sdk/utah-historical/riva_glue.h',
+    'sdk/utah-historical/riva_module.c',
+    'sdk/utah-historical/riva_wire.c',
+    'sdk/utah-historical/riva_wire.h',
 )
 # Scope (lead decision, 2026-10-23): DM12 covers generic DISPLAY code only.
 # Audio (AC97 and PCI audio backends), ACPI/APM power (the Control Panel Power
@@ -78,6 +157,16 @@ EXACT={
         '{"mach64"}, {"rage128"}, {"radeon2d"}, {"cirrus"}, {"trident"}, {"matrox"}, {"chipshiqv"},',
         '{"sis300"}, {"sis315"}, {"neomagic"}, {"nv2d"}, {"unichrome"}, {"tdfx"}, {"riva128"},',
         '{"vmwaresvga"}, {"s3savage"}, {"s3trio64"}, {"s3virge"}, {"i740"}, {"i810"}, {"intel2d"},',
+    },
+    # fx-gpuhist round 17: opengl32's declarative module table names the DLL of family 16
+    'sdk/win32/opengl32/module.c': {
+        'case GL_MODULE_FAMILY_RIVA128: return "ciukigl-riva128.dll";',
+        # fx-tridentxp round 3: the Trident family's module, declarative (family number -> DLL name)
+        'case GL_MODULE_FAMILY_TRIDENT: return "ciukigl-trident.dll";',
+        # fx-i740 round 3 (fx-gpumerge round 4): the Intel740's module, declarative
+        'case GL_MODULE_FAMILY_I740: return "ciukigl-i740.dll";',
+        # fx-sis315 round 3 (fx-gpumerge round 5): the SiS 315/330 module, declarative
+        'case GL_MODULE_FAMILY_SIS315: return "ciukigl-sis315.dll";',
     },
     # fx-integfix6: the 3D add-in boards' declarative table (ciuki/display_addin.h)
     'src/kernel/drivers/video/addin.c': {
@@ -173,6 +262,12 @@ class NamesTests(unittest.TestCase):
         self.assertTrue(violations('sdk/win32/opengl32/mesa.c','static int voodoo_bind(struct gl_context *c);'))
         self.assertFalse(violations('sdk/win32/opengl32/voodoo_board.c','static const char reason[]="voodoo";'))
         self.assertFalse(violations('sdk/voodoo/mesa/frontend.c','#include "voodoo_wire.h"'))
+        self.assertFalse(violations('sdk/mesa-historical/trident_render.c','#include "trident_render.h"'))
+        self.assertFalse(violations('src/kernel/drivers/video/historical/s3v_ddx.h','#define S3VIRGE_VERSION_MAJOR 2'))
+        self.assertFalse(violations('src/kernel/drivers/video/historical/trident_submit.c','#include "trident_submit.h"'))
+        for generic in ('dri_owner.c', 'dri_backend.c', 'dri_transport.c', 'dma_pool.c', 'another_adapter.c'):
+            self.assertTrue(violations('src/kernel/drivers/video/historical/'+generic,'trident_start();'))
+        self.assertTrue(violations('sdk/mesa-historical/frontend.c','trident_start();'))
 
     def test_non_display_scope(self):
         # Lead decision 2026-10-23: only the listed non-display files are exempt

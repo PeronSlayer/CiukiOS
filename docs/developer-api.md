@@ -11697,6 +11697,25 @@ struct ciuki_drm_ages {
 };
 ```
 
+fx-r300 c24 (docs/design/f7-family-radeon-r300.md 21.42): the client's
+buffers asked again after an invalidation, as a DRI2 client calls
+DRI2GetBuffers after the X server's DRI2InvalidateBuffers event. The
+display server invalidates a kept client's buffers when it sets another
+mode or screen size (the client's file, handles and lease stay); the
+client learns it from ESTALE on the request that named an invalidated
+buffer (PRESENT of its back, PRESENT_WINDOW), the frame not shown. It then
+sends CIUKI_DRM_BUFFERS on its open client (context, token, generation as
+any request) with width/height its drawable's current size and format and
+levels as at OPEN; address/bytes name one ciuki_drm_info (or the
+CIUKI_DRM_INFO_V1_BYTES record), which the kernel fills with the new
+layout (a new back name and pitch, GEM-opened by name as after OPEN) and
+copies back. EOPNOTSUPP for a family that never invalidates; EAGAIN while
+the device is away.
+
+```c
+#define CIUKI_DRM_BUFFERS 14u
+```
+
 fx-voodoo12 round 2: the client of a 3D-only add-in board (3dfx Voodoo
 Graphics 121a:0001, Voodoo2 121a:0002; docs/design/f7-family-3dfx-
 voodoo.md "fx-voodoo12"). The board is not the display: the desktop stays

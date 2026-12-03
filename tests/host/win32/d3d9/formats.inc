@@ -111,7 +111,8 @@ static void formats(TYPE(IDirect3D) *d3d,D3DFORMAT color) {
      * hardware (Savage). */
     assert(!!(caps.Caps2&D3DCAPS2_FULLSCREENGAMMA)==(d3d_native_driver()==1));
 #if D3D_VERSION == 8
-    assert(caps.Caps2&D3DCAPS2_CANRENDERWINDOWED);
+    /* fx-d3dsav round 6 (as scene.c): only where the family renders windows */
+    assert(!!(caps.Caps2&D3DCAPS2_CANRENDERWINDOWED)==d3d_native_window_rendering());
 #endif
     puts("PASS format enumeration and exposed capability restrictions");
 }

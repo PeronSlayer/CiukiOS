@@ -10,7 +10,35 @@ nice -n 19 python3 -m tests.host.win32.d3d9.build --driver mga --ubsan
 ```
 
 `--driver` selects `savage` (default), `mga`, `i810`, `unichrome`, `sis` or
-`r128`; `--mga` remains an alias. By default the runner executes versions 7, 8 and
+`r128`; `--mga` remains an alias. fx-i740 round 7: `i740`, `riva128`,
+`sis315`, `s3v` and `trident` are GL module families (`module_family.py`):
+their GL is a separate DLL behind the cm_* boundary that the production
+opengl32 selects from the DRM QUERY's family and loads by name. The runner
+links the family's own host build of that module (its recipe's
+`build_host_module`), packaged as one relocatable object whose only globals
+are the cm_* names, renamed `<family>_host_cm_*` beside the classic core
+opengl32 always contains, and handed to opengl32 through its loader hooks
+(`module_loader.inc`: `gl_test_module_load/symbol/free`). A family needs its
+recipe, `mesa_<family>_boundary.c` (its DRM fixture over its production
+kernel units, `D3D_MODULE_DLL`, `D3D_MODULE_SYMBOL`, `D3D_TEXTURE_UNITS`,
+`D3D_LEGACY_TEXENV`, `D3D_TEXENV_ADD`) and its `gl_module_dll` entry; only
+`i740` has all three in the fx-i740 lane, the others raise an error naming
+their lane until they add them. A one-unit family (`D3D_TEXTURE_UNITS 1`:
+the i740, no `GL_ARB_multitexture`) expects one texture stage in the caps,
+runs the alpha frame on one stage, and has the multitexture frame and the
+CURRENT-only stage before a sampled second stage refused by ValidateDevice
+(D3DERR_TOOMANYOPERATIONS) instead of drawn. Wine 9 binds buffer objects
+unconditionally, so a module GL must export `GL_ARB_vertex_buffer_object`.
+
+After the lead's Wine 9 tree is prepared and requalified (the commands
+above, then `make -C build/win32/d3d9/objects -j2 include/all` and the four
+`libs/vkd3d/libs/vkd3d-shader/{hlsl,preproc}.tab.{c,h}` and `.yy.c` targets
+if only `prepare` ran), the i740 acceptance is:
+
+```sh
+nice -n 19 python3 -B -m tests.host.win32.d3d9.build --driver i740
+nice -n 19 python3 -B -m unittest tests.host.win32.d3d9.test_module_family -v
+``` By default the runner executes versions 7, 8 and
 9 sequentially and fails if any version fails. It does not turn unsupported
 families into expected-success cases. `--ubsan` is an independent tier;
 `--sanitize` still enables ASan, UBSan and default LeakSanitizer behavior.

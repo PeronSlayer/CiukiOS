@@ -30,6 +30,24 @@ struct rk_status {
 
 struct rk_reloc { unsigned int handle, read_domains, write_domain, flags; };
 
+/* Real upstream display objects and GETRESOURCES through the primary. */
+int rk_display_master(struct radeon_kms_file *f, int set);
+int rk_ddx_transport(void);
+int rk_ddx_libdrm(void);
+/* Front-BO fault/proof probes on the real object: pin count, tiling,
+ * reservation, unsignaled read/write fence, visibility and CPU flags. */
+int rk_front_probe(unsigned int framebuffer, int operation);
+void rk_iomap_fault(int fault);
+int rk_iomap_probe(unsigned long long physical, int uncached);
+int rk_front_mapping_query(const void *address, unsigned long long bytes,
+                            unsigned long long *physical, int *applied);
+int rk_ddx_queue_event(unsigned int type);
+int rk_pid_probe_alloc(void);
+int rk_display_disable(struct radeon_kms_file *f);
+int rk_display_probe_crtc_alloc(int gamma);
+int rk_display_counts(unsigned *crtcs, unsigned *encoders, unsigned *connectors);
+int rk_display_coherent(struct radeon_kms_file *f, unsigned *legacy, unsigned *atom);
+int rk_display_resources(struct radeon_kms_file *f, unsigned *crtcs, unsigned *encoders, unsigned *connectors);
 int rk_identify(unsigned int device, unsigned int *family, unsigned int *flags);
 /* The upstream device record after radeon_kms_load (0 when none). */
 int rk_status(struct rk_status *status);
@@ -51,6 +69,11 @@ int rk_gem_userptr_at(struct radeon_kms_file *, unsigned long long addr, unsigne
 int rk_gem_flink(struct radeon_kms_file *f, unsigned int handle);
 /* Round 7: DRM_IOCTL_GEM_OPEN of a flink name (the scanout object). */
 int rk_gem_open(struct radeon_kms_file *f, unsigned int name, unsigned int *handle, unsigned long long *size);
+/* fx-r300 c21: the same through linuxdrm_ioctl as the adapter issues it. */
+struct linuxdrm_file;
+int rk_layer_gem_open(struct linuxdrm_file *lf, unsigned int name, unsigned int *handle, unsigned long long *size);
+int rk_layer_gem_mmap(struct linuxdrm_file *lf, unsigned int handle, unsigned long long *offset);
+int rk_layer_gem_close(struct linuxdrm_file *lf, unsigned int handle);
 int rk_prime_export(struct radeon_kms_file *f, unsigned int handle);
 int rk_cp_init(struct radeon_kms_file *f);   /* a DRI1 DRM_ROOT_ONLY number */
 int rk_cp_idle(struct radeon_kms_file *f);   /* a DRI1 number answered by drm_invalid_op */

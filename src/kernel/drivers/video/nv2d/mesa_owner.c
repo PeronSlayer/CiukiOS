@@ -177,6 +177,21 @@ static int transfer(void *ctx, uint32_t plane, uint32_t at, void *data, uint32_t
     return -EINVAL;
 }
 
+/* fx-gpuhist round 26 (lead decision 2): the 16-bit conversion as the copy. The engine's blit cannot convert, so the
+ * DRI2 buffer is waited for and read by the CPU (nv_mesa_present_cpu) and drm_convert_copy writes the screen once. */
+struct convert { const struct fb_device *fb; unsigned mode; const uint32_t (*rect)[6]; unsigned count; };
+static int convert_copy(void *ctx, const volatile void *plane, uint32_t pitch, uint64_t bytes)
+{
+    const struct convert *v = ctx;
+    return drm_convert_copy(v->fb, plane, pitch, bytes, v->rect, v->count, v->mode);
+}
+static int convert_present(struct client *c, const struct fb_device *fb, unsigned mode, bool back,
+                           const uint32_t (*rect)[6], unsigned count)
+{
+    struct convert v = {fb, mode, rect, count};
+    return nv_mesa_present_cpu(c->nv, back, rect, count, convert_copy, &v);
+}
+
 static int present(void *ctx, const struct fb_device *fb)
 {
     struct client *c = ctx;
@@ -185,9 +200,15 @@ static int present(void *ctx, const struct fb_device *fb)
     /* The leased scanout is the owner's (offset and pitch from begin). */
     if (!fb || fb->generation != c->owner->generation || fb->bpp != k->cpp * 8u || fb->width < k->width ||
         fb->height < k->height || fb->pitch != k->scanout_pitch) return -EACCES;
+    unsigned mode = drm_frame_conversion(fb, false);
     int e = section(c->owner);
     if (e) return e;
-    e = nv_mesa_present(c->nv);
+    if (mode) {
+        /* fx-gpuhist round 26: a 5:5:5 desktop; the whole front buffer converted by the CPU (convert_present). */
+        const uint32_t rect[1][6] = {{0, 0, 0, 0, k->width, k->height}};
+        e = convert_present(c, fb, mode, false, rect, 1);
+    } else
+        e = nv_mesa_present(c->nv);
     unsection(c->owner);
     if (e == -EIO) quarantine(c);
     return e;
@@ -197,6 +218,46 @@ static int present_plane(void *ctx, const struct fb_device *fb, uint32_t plane)
 {
     /* A single-buffered context renders into the DRI2 front buffer. */
     return plane == CIUKI_DRM_FRONT ? present(ctx, fb) : -EOPNOTSUPP;
+}
+
+/* fx-gpuhist round 24 (lead decision 4): PRESENT_WINDOW of a window
+ * drawable's client (drm.c drm_present_window, boxes placed and clipped by
+ * core/display_drawable.c): the named DRI2 buffer (the client's planes have
+ * the window's size) copied into the window's visible boxes on the leased
+ * scanout by the server's 2D channel, as the X server's DRI2 copy region
+ * (nv_mesa_present_window). Same checks as present; a refusal (-EINVAL,
+ * -EACCES, -EOPNOTSUPP, or a refused section) touched nothing and fails that
+ * request alone; any other failure of the copy or its fence quarantines.
+ * fx-gpumerge round 2 (lead decision 1): like the full-screen present, the
+ * window present waits for the client's provisional check
+ * (CM_NOUVEAU_ADMISSION, fx-nvvieux); the client sends it from its device
+ * bootstrap before its first application context (sdk/mesa/device.c
+ * cm_device_context, nouveau.c bootstrap), windowed or not. */
+static int present_window(void *ctx, const struct fb_device *fb, uint32_t plane, const struct render3d_window *w)
+{
+    struct client *c = ctx;
+    const struct nv_mesa_config *k = &c->config;
+    if (!c->admitted) return -EACCES;
+    if (plane != CIUKI_DRM_FRONT && plane != CIUKI_DRM_BACK) return -EINVAL;
+    if (!fb || drm_window_boxes_check(w, fb, k->width, k->height)) return -EINVAL;
+    if (fb->generation != c->owner->generation || fb->bpp != k->cpp * 8u || fb->pitch != k->scanout_pitch) return -EACCES;
+    /* The 2D owner also runs X1R5G5B5 desktops (engine.c nv2d_format); the client's 16-bit buffers are R5G6B5
+     * (Mesa nouveau_get_configs) and IMAGE_BLIT does not convert: on a 5:5:5 screen the copy is the CPU's
+     * conversion (fx-gpuhist round 26, lead decision 2, below). */
+    unsigned mode = drm_frame_conversion(fb, false);
+    if (!mode && fb->bpp == 16 && (fb->red_size != 5 || fb->red_pos != 11 || fb->green_size != 6 ||
+                                   fb->green_pos != 5 || fb->blue_size != 5 || fb->blue_pos)) return -EACCES;
+    uint32_t rect[R3D_WINDOW_BOXES][6];
+    unsigned count = drm_window_rects(w, rect);
+    int e = section(c->owner);
+    if (e) return e;
+    if (mode && count)
+        e = convert_present(c, fb, mode, plane == CIUKI_DRM_BACK, rect, count);   /* fx-gpuhist round 26: no engine copy */
+    else
+        e = nv_mesa_present_window(c->nv, plane == CIUKI_DRM_BACK, rect, count);   /* no box: the fence wait alone */
+    unsection(c->owner);
+    if (e && e != -EINVAL && e != -EACCES && e != -EOPNOTSUPP) quarantine(c);
+    return e;
 }
 
 static int poll(void *ctx)
@@ -210,6 +271,6 @@ static int poll(void *ctx)
     return e;
 }
 
-const struct drm_driver nv_mesa_drm_driver = {NV_MESA_DRIVER_ID, open_device, close_device, control, transfer,
-                                              present, present_plane, poll,NULL /* fx-glwindow present_window */,
-                                              control_ref, nv_mesa_reply_bytes,NULL /* fx-legacydrm wait_vblank */, NULL /* fx-legacydrm round 5 ages */};
+const struct drm_driver nv_mesa_drm_driver = {.id = NV_MESA_DRIVER_ID, .open = open_device, .close = close_device,
+    .control = control, .transfer = transfer, .present = present, .present_plane = present_plane, .poll = poll,
+    .present_window = present_window, .control_ref = control_ref, .control_out = nv_mesa_reply_bytes};

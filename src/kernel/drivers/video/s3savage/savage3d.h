@@ -51,6 +51,13 @@ int savage3d_mesa_present_plane(struct savage3d_device *,const struct mesa_drm_c
 struct render3d_window;
 int savage3d_mesa_present_window(struct savage3d_device *,const struct mesa_drm_config *,const struct fb_device *,uint32_t,
                                  const struct render3d_window *);
+/* fx-gpuhist round 26 (lead decision 2): the CPU copy of a 16-bit frame of the other layout than the desktop's
+ * (savage3d.c mesa_present_cpu). `sink(ctx, line, line_bytes, rect)` receives each piece of the frame as it is read
+ * (rect = {0, 0, destination x, y on the screen, pixels, 1}, line holding those pixels) and writes it to the screen;
+ * the 2D engine's copy is not issued. The barrier before the read is savage3d_mesa_sync's. */
+typedef int (*savage3d_cpu_sink)(void *ctx,const volatile void *line,uint32_t line_bytes,const uint32_t rect[6]);
+int savage3d_mesa_present_cpu(struct savage3d_device *,const struct mesa_drm_config *,const struct fb_device *,
+                              uint32_t plane,const struct render3d_window *,savage3d_cpu_sink,void *);
 const struct render3d_backend *savage3d_backend(void);
 #define SAVAGE3D_ALIAS_BYTES (1024u * 8192u)
 #define SAVAGE3D_MESA_HOLD_US 20000u

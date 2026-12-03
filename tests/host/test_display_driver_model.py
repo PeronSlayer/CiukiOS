@@ -136,6 +136,17 @@ class DisplayDriverTests(unittest.TestCase):
         self.assertTrue({'drivers/video/i740/ddx.c', 'drivers/video/i740/owner.c',
                          'drivers/video/i740/platform.c'} <= by_name['INTEL.CKM'])
         self.assertIn('drivers/video/historical/s3v_verify.c', by_name['S3.CKM'])
+        # Round 13 packages the whole historical family objects and the
+        # shared original DRI server. Read their actual recipe inventories;
+        # generated original-source build views are outside this in-tree set.
+        historical = runpy.run_path(str(ROOT/'src/kernel/drivers/video/historical/module_build.py'))
+        view = ROOT/'build/unused-inventory-view'
+        packaged = [*historical['shared_sources'](view),
+                    *historical['family_sources'](view, 's3v'),
+                    *historical['family_sources'](view, 'trident'),
+                    *runpy.run_path(str(ROOT/'src/kernel/drivers/video/historical/build.py'))['sources']()]
+        sources.extend(p.relative_to(ROOT/'src/kernel').as_posix() for p in dict.fromkeys(packaged)
+                       if p.is_relative_to(ROOT/'src/kernel'))
         # This alternative translation unit is intentionally absent when
         # the production nouveau61/DDX operation table is linked.
         optional = {'drivers/video/nv2d/nv61_absent.c'} if build['NOUVEAU61_LINK'] else set()

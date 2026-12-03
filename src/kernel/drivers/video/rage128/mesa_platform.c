@@ -11,6 +11,7 @@
 #include "rage128.h"
 #include "rage3d.h"
 #include "mesa_cce.h"
+#include "mesa_convert.h"
 #include "../drm/drm.h"
 #include "../drm/dri1_irq_kernel.h"
 static struct {
@@ -356,7 +357,8 @@ static int transfer(void *ctx,const struct r128_mesa_config *c,uint32_t plane,ui
  * addressed only here, after the shared dispatcher's lease check: the
  * scanout at card offset 0 (the heap starts after fb.size, prepare). */
 static int scanout(void *ctx,const struct r128_mesa_config *c,const struct fb_device *fb,uint32_t *at,uint32_t *pitch) {
-    (void)ctx;if(!fb || fb->generation!=platform.owner.generation || fb->bpp!=c->color_bits ||
+    /* fx-gpuhist round 26: a 5:5:5 desktop is leased too (the copy converts it, mesa_owner.c convert_rects). */
+    (void)ctx;if(!fb || fb->generation!=platform.owner.generation || (fb->bpp!=c->color_bits && !r128_mesa_convert_mode(c,fb)) ||
         fb->width<c->width || fb->height<c->height || !valid())return -EACCES;
     *at=0;*pitch=fb->pitch;return 0;
 }

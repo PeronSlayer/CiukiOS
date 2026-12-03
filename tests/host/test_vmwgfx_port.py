@@ -36,7 +36,7 @@ from concurrent.futures import ThreadPoolExecutor
 ROOT = Path(__file__).resolve().parents[2]
 PORT = ROOT / 'src/kernel/drivers/video/vmwaresvga/vmwgfx'
 LAYER = ROOT / 'src/kernel/drivers/video/linuxdrm'
-JOBS = 8   # parallel compiles (the runner itself is one host test at a time)
+JOBS = int(os.environ.get('VMWGFX_JOBS', '8'))   # parallel compiles (the runner itself is one host test at a time)
 IMPORTS = ('third_party/linux-vmwgfx-6.1.100', 'third_party/xf86-video-vmware-13.4.0')
 # Mesa 21.3.9 svga driver and winsys live in the shared MG21 tree of
 # fx-gpuplat (third_party/mesa-21.3.9, UPSTREAM.json; fx-svga round 2).

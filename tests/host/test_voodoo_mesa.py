@@ -166,6 +166,7 @@ class VoodooMesa(unittest.TestCase):
              archives['fx-' + chip], archives['core'], glide, '-Wl,--end-group', '-lm', '-lpthread', '-o', binary])
         return binary
 
+    @unittest.skipIf(os.environ.get("CIUKI_SKIP_I386") == "1", "i386 Mesa sessions: lead reruns outside sandbox")
     def test_5_triangle(self):
         suppressions = OUT / 'lsan-mesa621.supp'
         suppressions.parent.mkdir(parents=True, exist_ok=True)
@@ -192,6 +193,7 @@ class VoodooMesa(unittest.TestCase):
                                  'GL_MAX_TEXTURE_UNITS_ARB'):
                         print(f'  {chip} {line} {strings[line]}', flush=True)
 
+    @unittest.skipIf(os.environ.get("CIUKI_SKIP_I386") == "1", "i386 PE execution: lead reruns outside sandbox")
     def test_7_pe_wine(self):
         """The PE modules under the host's Wine (tests/host/voodoo_mesa_pe_wine.c):
         loaded by name, the cm_* boundary resolved with GetProcAddress, one
@@ -292,6 +294,7 @@ class VoodooMesa(unittest.TestCase):
              archives['fx-' + chip], archives['core'], glide, '-Wl,--end-group', '-lm', '-lpthread', '-o', binary])
         return binary
 
+    @unittest.skipIf(os.environ.get("CIUKI_SKIP_I386") == "1", "i386 Mesa registry sessions: lead reruns outside sandbox")
     def test_8_registry(self):
         suppressions = OUT / 'lsan-mesa621.supp'
         suppressions.parent.mkdir(parents=True, exist_ok=True)

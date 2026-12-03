@@ -374,7 +374,10 @@ class RepositoryInventoryTests(unittest.TestCase):
 
     def test_named_new_imports(self):
         vendored = self.inventory["vendored"]
-        self.assertEqual(vendored["mesa-21.3.9"]["shipped"], "no")        # host-only Gallium oracle today
+        # fx-gpuhist round 18: the Gallium family modules and the Utah-GLX Riva 128 module are staged
+        # in the image (scripts/win32/glmodules.py), so their sources ship.
+        for name in ("mesa-21.3.9", "utah-glx-historical", "xorg-client-headers"):
+            self.assertEqual((vendored[name]["shipped"], vendored[name]["source"]), ("binary", "CIUKIOS.TXZ"), name)
         for name in ("linux-agpgart", "linux-savage-drm", "linux-dri1-drm"):
             self.assertIn("6.1.100", vendored[name]["licence"])
             self.assertEqual(vendored[name]["source"], "CIUKIOS.TXZ")
@@ -384,6 +387,20 @@ class RepositoryInventoryTests(unittest.TestCase):
                 self.assertIn("admission", vendored[name]["reason"])
                 continue
             self.assertEqual((vendored[name]["shipped"], vendored[name]["source"]), ("binary", "CIUKIOS.TXZ"))
+        for name in ("historical-dri1-ddx", "historical-dri1-drm", "mesa-6.5.3-historical"):
+            self.assertEqual((vendored[name]["shipped"], vendored[name]["source"]), ("binary", "CIUKIOS.TXZ"))
+        # Protocol headers ship; the matching Mesa client/core still does
+        # not. Do not turn kernel-family packaging into a GL client claim.
+        self.assertIn("protocol headers only", " ".join(vendored["mesa-6.5.3-historical"]["in"]))
+        # fx-tridentxp round 3: the trident client ships in its GL module like the s3v one (it was "host modules"
+        # before); both remain host-model evidence, no silicon claim.
+        reason = vendored["mesa-6.5.3-historical"]["reason"]
+        self.assertIn("ciukigl-trident.dll", reason)
+        # fx-gpumerge round 4: the i740 module (fx-i740 round 3) is the third, under the same claim
+        self.assertIn("ciukigl-i740.dll", reason)
+        # fx-gpumerge round 5: the SiS 315/330 module (fx-sis315 round 3) is the fourth, under the same claim
+        self.assertIn("ciukigl-sis315.dll", reason)
+        self.assertEqual(reason.count("host-model evidence only, no silicon run"), 4)
 
     def test_intel_sources_and_installed_notices(self):
         import build_image

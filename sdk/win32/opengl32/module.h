@@ -20,6 +20,78 @@
 #define GL_MODULE_FAMILY_SVGA 13u
 #define GL_MODULE_FAMILY_I915 14u
 #define GL_MODULE_FAMILY_SOFTPIPE 0x8001u
+/* fx-gpuhist round 17: the Riva 128 (NV03), the kernel's private DRM driver 16 (nv3_3d_drm.h
+ * RIVA128_DRM_DRIVER_ID, the next number after the 3dfx board's 15), served by the Utah-GLX NV03
+ * module ciukigl-riva128.dll (Mesa 3.2 core, sdk/utah-historical/riva_module.c). Unlike the Gallium
+ * families it is a family of the display's own DRM device (the kernel reports it as the OPEN reply's
+ * driver), so it is selected the same way: the classic adapter refuses family 16, gl_module_dll
+ * names the DLL and the OPEN is repeated through it (mesa.c reselect). */
+#define GL_MODULE_FAMILY_RIVA128 16u
+/* fx-gpuhist round 20: the S3 ViRGE/Trio3D (5631), the kernel's private DRM driver 20 (s3v_3d_drm.h
+ * S3V_DRM_DRIVER_ID; 16 Riva 128, 17 Trident, 18 SiS 315, 19 i740, 20 ViRGE: round 19 decision 3; the Trident
+ * became 21, below), served by the original Mesa 6.5.3 s3v client in ciukigl-s3v.dll (sdk/mesa-historical/
+ * s3v_module.c). Selected exactly like the Riva 128: the classic adapter refuses family 20, gl_module_dll names the DLL
+ * and the OPEN is repeated through it. */
+#define GL_MODULE_FAMILY_S3V 20u
+/* fx-tridentxp round 3: every Trident 3D chip (Blade engine 9880/8400/8420/8500/8520/8600/8620, XP engine
+ * 9910/8820), the kernel's private DRM driver 21 (trident_3d_drm.h TRIDENT_DRM_DRIVER_ID; the round-19 number 17
+ * went to the SiS 315 lane and 19 to the i740 lane, 21 is the first number free above every lane), served by the
+ * Mesa 6.5.3 trident client with the CiukiOS renderer in ciukigl-trident.dll (sdk/mesa-historical/
+ * trident_module.c). Selected exactly like the Riva 128 and the ViRGE. RGB565 or XRGB8888 (not a 555 family). */
+#define GL_MODULE_FAMILY_TRIDENT 21u
+
+/* fx-gpuhist round 17: nonzero for a family whose colour buffer is X1R5G5B5 on a 15-bit mode, so that
+ * opengl32 may use it on a lease whose format is XRGB1555 (present.c gl_mesa_lease refuses that
+ * format for every family with RGB565 16-bit buffers, q3gl16). Only the Riva 128: the XFree86 nv
+ * driver runs the NV03 at depth 15 and the kernel's 3D session admits no other 16-bit mode. Round 20: the
+ * ViRGE too (its kernel session is the XRGB1555 screen: s3v_gl.c's 5:5:5 span routines, ledger item). */
+int gl_module_family_555(uint32_t family);
+
+/* fx-gpuhist round 22 (lead decision 3): the Savage, the kernel's classic DRM driver 1 (sdk/mesa/drivers/savage/savage.c
+ * cm_savage_driver, id 1). */
+#define GL_MODULE_FAMILY_SAVAGE 1u
+/* fx-gpuhist round 22 (lead decision 3, docs/design/gpu-historical-ports.md "Round 22"): nonzero for a family whose
+ * hardware renders a window's frame at the 16-bit desktop's own depth AND format, and whose kernel presents windows
+ * (cm_driver.window_present): the window branch of present.c gl_mesa_lease then takes a 16-bit context on a 16-bit
+ * desktop for it, as Windows 98's ICDs of these chips drew windows at the desktop depth. The display's own driver sets
+ * the desktop's 16-bit format, so the family the kernel names (a QUERY at the desktop's size) is the evidence:
+ *   Riva 128, ViRGE  X1R5G5B5 (their kernel sessions admit no other 16-bit mode: gl_module_family_555);
+ *   Savage           R5G6B5: s3savage/platform.c programs every 16 bpp mode as 5:6:5 (red 5@11, green 6@5, blue 5@0),
+ *                    Mesa 7.11's savage_xmesa.c has no 5:5:5 visual, and the kernel's scanout (savage3d.c scanout_valid)
+ *                    refuses a 2-byte source on any other framebuffer layout.
+ * Round 24 (lead decision 4): every family whose kernel now presents windows and whose 16-bit colour buffer is the
+ * desktop's R5G6B5 (per-family evidence: docs/design/gpu-historical-ports.md "Round 24"): the classic DRI1 families
+ * MGA (2), i810 (4), Rage 128 (6), Radeon (7), Mach64 (8), 3dfx (9), nouveau (10), each through its owner's
+ * present_window (SiS 300 (3) and Unichrome (5) present windows too, but their 3D owners qualify on 32 bpp desktops
+ * only, so they are not listed here), and the Gallium families R300, NV30, SVGA, i915 (11-14) through the shared
+ * linuxdrm adapter's present_window. Not listed: the Voodoo board (22, full screen through its pass-through by
+ * design), softpipe, and unused family 18. The i740 and SiS 315 are included below.
+ * Round 25 (lead decision 3): SiS 300 (3) and Unichrome (5) too, now that their 3D owners qualify on 16 bpp R5G6B5
+ * desktops as upstream Mesa 7.11.2 builds 16-bit visuals for them (sis_screen.c sisFillInModes bpp 16 ->
+ * GL_UNSIGNED_SHORT_5_6_5; unichrome/via_screen.c viaFillInModes pixel_bits 16 -> GL_UNSIGNED_SHORT_5_6_5); and,
+ * with the id clash of round 24 resolved (lead decision 4), the classic Mesa 7.11.2 i915 driver of gen2 (15,
+ * GL_MODULE_FAMILY_I915_CLASSIC: i915/intel_screen.c intelCreateBuffer takes MESA_FORMAT_RGB565 for redBits 5; its
+ * windows go through the shared linuxdrm adapter's present_window, i915_platform.c present_window_bo at cpp 2).
+ * fx-tridentxp round 8: the Trident (21) too, through its owner's present_window (trident_3d_drm.c
+ * tri_present_window); its 16-bit buffers are R5G6B5. Round 9: a 5:5:5 desktop is no longer refused at its open; the
+ * kernel converts the presented boxes (drm.c drm_present_convert, fx-gpuhist round 25).
+ * fx-i740win: the Intel740 (19) too, through its owner's present_window (i740_3d_drm.c window_present; the window's
+ * private R5G6B5 planes on its R5G6B5 desktop, the only one its 3D session takes).
+ * fx-sis315win: the SiS 315/330 (17, GL_MODULE_FAMILY_SIS315 below) too, through its session's present_window
+ * (sis315_3d_gl.c); its 16-bit planes are R5G6B5, the SiS provider's only 16 bpp mode. */
+#define GL_MODULE_FAMILY_MGA 2u
+#define GL_MODULE_FAMILY_SIS 3u
+#define GL_MODULE_FAMILY_I810 4u
+#define GL_MODULE_FAMILY_UNICHROME 5u
+#define GL_MODULE_FAMILY_R128 6u
+#define GL_MODULE_FAMILY_RADEON 7u
+#define GL_MODULE_FAMILY_MACH64 8u
+#define GL_MODULE_FAMILY_TDFX 9u
+#define GL_MODULE_FAMILY_NOUVEAU 10u
+/* fx-gpuhist round 25: the classic Mesa 7.11.2 i915 driver serving gen2 (sdk/mesa/drivers/i915/wire.h
+ * CM_I915_DRIVER_ID 15, src/kernel/drivers/video/intel2d/i915/device.c CIUKI_I915_FAMILY_GEN2). */
+#define GL_MODULE_FAMILY_I915_CLASSIC 15u
+int gl_module_window16(uint32_t family);
 
 /* The DLL that serves a Gallium family ("ciukigl-r300.dll", ...), NULL for
  * the classic families and unknown numbers. */
@@ -43,11 +115,31 @@ int gl_module_software_softpipe(void);
 
 /* fx-voodoo12 round 2: the 3dfx Voodoo Graphics (121a:0001) / Voodoo2
  * (121a:0002) 3D add-in board, beside the primary adapter's family. Family
- * 15 (the next number after the Gallium families; the kernel never reports
- * it as the display's DRM family, so gl_module_dll(15) stays NULL and
- * reselect() never picks it). The board's PCI device names the module:
+ * 22 (fx-gpuhist round 25, lead decision 4: the next free id after 21; it
+ * was 15, which the older classic i915 driver already used as its DRM
+ * driver id; the kernel never reports the board as the display's DRM
+ * family, so gl_module_dll(22) stays NULL and reselect() never picks it). The board's PCI device names the module:
  * ciukigl-voodoo1.dll (Glide3x sst1), ciukigl-voodoo2.dll (Glide3x cvg). */
-#define GL_MODULE_FAMILY_VOODOO 15u
+#define GL_MODULE_FAMILY_VOODOO 22u
+/* fx-i740 round 3: the Intel740 (8086:7800), DRM family 19 (the kernel's
+ * i740_3d_drm.c I740_DRM_DRIVER_ID; 16-18 belong to the other historical
+ * ports). Its module is ciukigl-i740.dll: the Mesa 6.5.3 core with the
+ * CiukiOS i740 renderer and the shared copied device
+ * (sdk/mesa-historical/i740; staged by scripts/win32/glmodules.py since
+ * fx-gpumerge round 4), selected like a Gallium family. fx-i740 round 6:
+ * mesa.c's preselect() asks the family with one read-only QUERY before the
+ * process's first OPEN and selects the DLL first (the classic module no
+ * longer opens and closes the family; reselect() remains for a refused
+ * QUERY). */
+#define GL_MODULE_FAMILY_I740 19u
+/* fx-sis315 round 3: the SiS 315PRO/325, 650-family, 330 (Xabre) and 660/760 3D engine, DRM family
+ * 17 (the kernel's sis315_3d_gl.h SIS315_DRM_DRIVER_ID; 16 Riva 128, 19 Intel740 belong to the
+ * other historical ports). Its module is ciukigl-sis315.dll: the Mesa 6.5.3 core with the CiukiOS
+ * SiS 315/330 renderer and the shared copied device (sdk/mesa-historical/sis315_*.c,
+ * staged by scripts/win32/glmodules.py since fx-gpumerge round 5), selected like a Gallium family
+ * (fx-i740 round 6: preselect() asks the family with one QUERY before the first OPEN; reselect()
+ * remains for a refused QUERY). */
+#define GL_MODULE_FAMILY_SIS315 17u
 const char *gl_module_voodoo_dll(uint32_t device);
 /* fx-voodoo12 round 3 (docs/design/f7-family-3dfx-voodoo.md, "Direct3D:
  * the board as a secondary adapter"): one module per adapter. The board's
@@ -122,6 +214,11 @@ int gl_module_device_window_present(const struct cm_device *);
 int gl_module_device_follow(struct cm_device *, const struct ciuki_w32_render3d_args *);
 void gl_module_device_state(const struct cm_device *, struct cm_device_status *);
 int gl_module_device_can_follow(const struct cm_device *);
+/* fx-gpuhist round 17: cm_flipped (ciuki_mesa.h: the swap already showed its frame, no PRESENT
+ * follows) is an optional export of a module: 1 from a module that says so, 0 from the others. It
+ * belongs to the selected module's own context type; the classic cm_flipped read through a foreign
+ * module's context was a hazard of the previous boundary. */
+int gl_module_flipped(struct cm_context *);
 
 #ifndef GL_MODULE_IMPLEMENTATION
 #define cm_platform_initialize gl_module_platform_initialize
@@ -148,5 +245,6 @@ int gl_module_device_can_follow(const struct cm_device *);
 #define cm_device_follow gl_module_device_follow
 #define cm_device_state gl_module_device_state
 #define cm_device_can_follow gl_module_device_can_follow
+#define cm_flipped gl_module_flipped
 #endif
 #endif

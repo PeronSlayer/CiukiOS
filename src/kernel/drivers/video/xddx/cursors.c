@@ -12,6 +12,7 @@ struct xddx_native_cursor {
     Bool mono_valid, argb_valid, position_valid, colours_valid;
     int x, y, bg, fg;
     unsigned width, height;
+    unsigned hot_x, hot_y;
     CARD8 mono[1024];
     CARD32 *argb; /* allocated only when registering ARGB uploads */
 };
@@ -31,8 +32,11 @@ static Bool cursor_ready(ScrnInfoPtr scrn, Bool argb)
         scrn->frameX0 < 0 || scrn->frameX0 > 65535 || scrn->frameY0 < 0 || scrn->frameY0 > 65535) return FALSE;
     for (int c = 0; c < cfg->num_crtc; c++) {
         xf86CrtcPtr crtc = cfg->crtc[c];
-        if (!crtc || crtc->scrn != scrn || !crtc->funcs || crtc->rotation != RR_Rotate_0 ||
-            crtc->transformPresent || crtc->transform_in_use) return FALSE;
+        if (!crtc || crtc->scrn != scrn || !crtc->funcs ||
+            (crtc->rotation & ~(RR_Rotate_0 | RR_Rotate_90 | RR_Rotate_180 | RR_Rotate_270 |
+                                  RR_Reflect_X | RR_Reflect_Y))) return FALSE;
+        unsigned rotation = crtc->rotation & 15;
+        if (!rotation || (rotation & (rotation - 1))) return FALSE;
         const xf86CrtcFuncsRec *f = crtc->funcs;
         if (!f->hide_cursor || !f->show_cursor || !f->set_cursor_position ||
             (!f->load_cursor_image && !f->load_cursor_argb) ||
@@ -55,7 +59,7 @@ static unsigned long xddx_cursor_scratch_bytes(ScrnInfoPtr scrn, int width, int 
     Bool needs_argb = !!(flags & HARDWARE_CURSOR_ARGB);
     for (int c = 0; c < cfg->num_crtc; c++)
         if (!cfg->crtc[c]->funcs->load_cursor_image) needs_argb = TRUE;
-    /* The native boundary rejects rotation/transforms. Pure mono heads
+    /* Pure mono heads, including rotated heads,
      * consume two bits per pixel; conversion/ARGB heads need four bytes. */
     return needs_argb ? (unsigned long)width * height * 4 : (unsigned long)width * height / 4;
 }
@@ -68,17 +72,23 @@ static Bool xddx_crtc_use_cursor(ScreenPtr screen, CursorPtr cursor)
     ScrnInfoPtr scrn = xf86Screens[screen->myNum];
     if (!cursor_ready(scrn, FALSE)) return FALSE;
     xf86CursorInfoPtr info = XF86_CRTC_CONFIG_PTR(scrn)->cursor_info;
-    return info && cursor->bits->width && cursor->bits->height &&
-        cursor->bits->width <= info->MaxWidth && cursor->bits->height <= info->MaxHeight;
+    struct xddx_native_cursor *s = find_cursor(scrn);
+    if (!info || !s || !cursor->bits->width || !cursor->bits->height ||
+        cursor->bits->width > info->MaxWidth || cursor->bits->height > info->MaxHeight ||
+        cursor->bits->xhot >= cursor->bits->width || cursor->bits->yhot >= cursor->bits->height) return FALSE;
+    s->hot_x = cursor->bits->xhot; s->hot_y = cursor->bits->yhot;
+    return TRUE;
 }
 #ifdef ARGB_CURSOR
 static Bool xddx_crtc_use_argb(ScreenPtr screen, CursorPtr cursor)
 {
-    return xddx_crtc_use_cursor(screen, cursor) &&
-        cursor_ready(xf86Screens[screen->myNum], TRUE);
+    return screen && screen->myNum >= 0 && screen->myNum < MAXSCREENS &&
+        cursor_ready(xf86Screens[screen->myNum], TRUE) && xddx_crtc_use_cursor(screen, cursor);
 }
 #endif
 static CARD8 xddx_cursor_get_bit(CARD8 *, int, int, int, int, int, Bool);
+static void xddx_cursor_set_bit(CARD8 *, int, int, int, int, int, Bool);
+static Bool xddx_crtc_position(xf86CrtcPtr, int *, int *);
 #include "gen/xf86Cursors.c.inc"
 
 /* The native presenter also accepts two whole planes (Interleave0).
@@ -92,6 +102,39 @@ static CARD8 xddx_cursor_get_bit(CARD8 *image, int stride, int flags, int height
         if (mask != !!(flags & HARDWARE_CURSOR_SWAP_SOURCE_AND_MASK)) image += stride * height;
     }
     return get_bit(image, stride, flags, x, y, mask);
+}
+static void xddx_cursor_set_bit(CARD8 *image, int stride, int flags, int height, int x, int y, Bool mask)
+{
+    if (!(flags & (HARDWARE_CURSOR_SOURCE_MASK_INTERLEAVE_1 |
+        HARDWARE_CURSOR_SOURCE_MASK_INTERLEAVE_8 | HARDWARE_CURSOR_SOURCE_MASK_INTERLEAVE_16 |
+        HARDWARE_CURSOR_SOURCE_MASK_INTERLEAVE_32 | HARDWARE_CURSOR_SOURCE_MASK_INTERLEAVE_64))) {
+        stride /= 2;
+        if (mask != !!(flags & HARDWARE_CURSOR_SWAP_SOURCE_AND_MASK)) image += stride * height;
+    }
+    set_bit(image, stride, flags, x, y, mask);
+}
+static Bool xddx_crtc_position(xf86CrtcPtr crtc, int *x, int *y)
+{
+    struct xddx_native_cursor *s = find_cursor(crtc->scrn);
+    xf86CursorInfoPtr info = XF86_CRTC_CONFIG_PTR(crtc->scrn)->cursor_info;
+    if (!s || !info) return FALSE;
+    int64_t tx = *x, ty = *y;
+    if (crtc->transform_in_use) {
+        /* Native positions are bounded before fanout. Sum in 64 bits so a
+         * future larger viewport cannot overflow before the transform. */
+        tx += s->hot_x; ty += s->hot_y;
+        if (tx < INT32_MIN || tx > INT32_MAX || ty < INT32_MIN || ty > INT32_MAX) return FALSE;
+        int px, py, dx, dy;
+        if (!xddx_transform_position(&crtc->f_framebuffer_to_crtc, (int)tx, (int)ty, &px, &py)) return FALSE;
+        xf86_crtc_rotate_coord_back(crtc->rotation, info->MaxWidth, info->MaxHeight,
+                                   s->hot_x, s->hot_y, &dx, &dy);
+        tx = (int64_t)px - dx; ty = (int64_t)py - dy;
+    } else {
+        tx -= crtc->x; ty -= crtc->y;
+    }
+    if (tx < INT32_MIN || tx > INT32_MAX || ty < INT32_MIN || ty > INT32_MAX) return FALSE;
+    *x = (int)tx; *y = (int)ty;
+    return TRUE;
 }
 
 static void xf86_set_cursor_colors(ScrnInfoPtr scrn, int bg, int fg)
@@ -126,10 +169,12 @@ static void xf86_load_cursor_argb(ScrnInfoPtr scrn, CursorPtr cursor)
     if (!s || !s->argb || !cursor || !cursor->bits || !cursor->bits->argb || !cursor_ready(scrn, TRUE)) return;
     unsigned w = cursor->bits->width, h = cursor->bits->height;
     xf86CursorInfoPtr info = XF86_CRTC_CONFIG_PTR(scrn)->cursor_info;
-    if (!w || !h || w > (unsigned)info->MaxWidth || h > (unsigned)info->MaxHeight) return;
+    if (!w || !h || w > (unsigned)info->MaxWidth || h > (unsigned)info->MaxHeight ||
+        cursor->bits->xhot >= w || cursor->bits->yhot >= h) return;
     memmove(s->argb, cursor->bits->argb, w * h * sizeof(CARD32));
     s->width = w; s->height = h; s->argb_valid = TRUE; s->mono_valid = FALSE;
-    XddxCursorBits bits = {.width = w, .height = h, .argb = s->argb};
+    s->hot_x = cursor->bits->xhot; s->hot_y = cursor->bits->yhot;
+    XddxCursorBits bits = {.width = w, .height = h, .argb = s->argb, .xhot = s->hot_x, .yhot = s->hot_y};
     struct _CursorStub view = {.bits = &bits};
     xddx_xf86_load_cursor_argb_core(scrn, &view);
 }
@@ -163,7 +208,8 @@ void xf86_reload_cursors(ScreenPtr screen)
     s->mono_valid = mono_valid;
     if (s->mono_valid) xf86_load_cursor_image(scrn, s->mono);
     else if (s->argb_valid) {
-        XddxCursorBits bits = {.width = s->width, .height = s->height, .argb = s->argb};
+        XddxCursorBits bits = {.width = s->width, .height = s->height, .argb = s->argb,
+                              .xhot = s->hot_x, .yhot = s->hot_y};
         struct _CursorStub view = {.bits = &bits};
         xf86_load_cursor_argb(scrn, &view);
     }

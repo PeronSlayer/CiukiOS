@@ -379,6 +379,19 @@ unsigned i740_port_capabilities(const struct xddx *p)
         !(s->scrn->currentMode->Flags&V_DBLSCAN))caps|=2;
     return caps;
 }
+/* fx-i740 round 3: the first VRAM byte the DDX does not use: past the scanout
+ * and every framebuffer-manager allocation (the cursor/overlay area of
+ * I740CursorInit, the borrowed mono pattern). 0 when the port is not active. */
+uint32_t i740_port_offscreen_end(const struct xddx *p)
+{
+    if (transport_away || !p || p!=xddx_current || p->state!=XDDX_ACTIVE || p->fault || !p->current) return 0;
+    const struct xddx_screen *s=p->current;
+    uint32_t end=xddx_fbman_end(p);
+    uint64_t screen=(uint64_t)s->scrn->displayWidth*(unsigned)s->scrn->virtualY*((unsigned)s->scrn->bitsPerPixel/8u);
+    I740Ptr r=I740PTR(s->scrn);
+    if(r->CursorStart && (uint64_t)r->CursorStart+4096u>end)end=r->CursorStart+4096u; /* cursor and overlay page */
+    return screen>end?(uint32_t)screen:end;
+}
 int i740_port_fill(struct xddx *p, int x, int y, int w, int h, uint32_t c)
 { return transport_away ? -16 : xddx_fill(p, x, y, w, h, c); }
 int i740_port_copy(struct xddx *p, int x, int y, int dx, int dy, int w, int h)

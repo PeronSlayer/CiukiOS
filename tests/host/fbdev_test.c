@@ -120,6 +120,8 @@ void task_sleep_ms(uint32_t ms) { CHECK(ms==1); g_ticks+=ms; if (sleep_hook) sle
 struct task *task_create_kernel(const char *name, void (*fn)(void *), void *arg, enum task_prio prio)
 {
     if (windowed_fixture && !strcmp(name, "display-window")) { CHECK(fn && !arg && prio == P_NORMAL && !locks); return fail_window_worker ? NULL : &window_worker; }
+    /* fx-r300 continuation 19: the shadow scanout's deferred-I/O task (fbdev_native_test.c). */
+    if (!strcmp(name, "display-scanout")) { CHECK(fn && !arg && prio == P_NORMAL && !locks); return &window_worker; }
     CHECK(!strcmp(name, "display-marker") && fn && !arg && prio == P_NORMAL && !locks);
     marker_worker_creates++;
     marker_worker.prio = prio;
@@ -204,12 +206,23 @@ void rec_emit(const char *probe, const char *event, const char *fmt, ...)
 #ifndef DISPLAY_MAPPING_FIXTURE_CUSTOM
 void *vmm_reserve_mmio(uint32_t capacity) { (void)capacity; return 0; }
 #endif
+#ifndef DISPLAY_REVOKE_FIXTURE_CUSTOM
 void vmm_revoke_mmio(void *p, uint32_t bytes) { (void)p; (void)bytes; }
+#endif
 #ifndef DISPLAY_MAPPING_FIXTURE_CUSTOM
 void *vmm_replace_framebuffer(void *p, uint32_t capacity, uint32_t phys, uint32_t bytes)
 { (void)p; (void)capacity; (void)phys; (void)bytes; return 0; }
 #endif
 #ifndef DISPLAY_REGISTRY_FIXTURE_REAL
+int registry_replace_mmio(int h, gen_t g, uint32_t s, uint32_t e, const char *o, gen_t *next)
+{ (void)h; (void)g; (void)s; (void)e; (void)o; (void)next; return -EINVAL; }
+/* Scoped native fronts use the real registry in fbdev_native_test.c. */
+gen_t gen_alloc(void) { return 0; }
+int registry_mmio_view_open(int h, gen_t g, uint32_t s, uint32_t e, struct registry_mmio_view *out)
+{ (void)h; (void)g; (void)s; (void)e; (void)out; return -EINVAL; }
+bool registry_mmio_view_valid(const struct registry_mmio_view *view) { (void)view; return false; }
+int registry_mmio_view_close(const struct registry_mmio_view *view, registry_mmio_view_proof_fn fn, void *ctx)
+{ (void)view; (void)fn; (void)ctx; return -EINVAL; }
 int registry_quiesce(int h, gen_t g, registry_idle_proof_fn proof)
 {
     if (!windowed_fixture) return -EINVAL;

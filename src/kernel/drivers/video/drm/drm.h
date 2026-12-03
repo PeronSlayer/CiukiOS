@@ -72,16 +72,69 @@ struct drm_driver {
      * from the device's registers in Linux. Under the service reservation,
      * never waits, never enters the 3D section. Absent: -EOPNOTSUPP. */
     int (*ages)(void *,struct ciuki_drm_ages *);
+    /* fx-r300 c24 (abi.h CIUKI_DRM_BUFFERS; design f7-family-radeon-r300.md
+     * 21.42), optional: the open client's layout asked again after its
+     * buffers were invalidated (DRI2GetBuffers after DRI2InvalidateBuffers).
+     * args as the request (width/height the drawable's current size, inside
+     * the screen), info zeroed; fills the new layout. Under a user reference
+     * (drm_use), like CONTROL_REF. Absent: -EOPNOTSUPP. */
+    int (*buffers)(void *,const struct ciuki_w32_render3d_args *,struct ciuki_drm_info *);
 };
 /* fx-glwindow: PRESENT_WINDOW of the caller's client, boxes already placed
  * and clipped to the screen by the caller (core/display_drawable.c). */
 int drm_present_window(struct render3d_service *,uint32_t,struct ciuki_w32_render3d_args *,
                        const struct fb_device *,const struct render3d_window *);
+/* fx-gpuhist round 25 (lead decision 5, replacing round 24's refusal at OPEN) and round 26 (lead decision 2): a
+ * family's 16-bit client (render3d_backend drm_window_x1r5g5b5: x1r5g5b5 for Riva 128 and ViRGE, r5g6b5 for every
+ * other family) presented on a 16 bpp desktop of the other layout (fb green_size 5 or 6; user32 reports a 5:5:5
+ * desktop as 16 bpp, so only the kernel can tell) is converted as the X server's pixman composite does (drm.c). Round
+ * 26: the conversion is the family's copy. When drm_frame_conversion(fb, the family's layout) is not
+ * DRM_CONVERT_NONE, the family's PRESENT, PRESENT_PLANE and PRESENT_WINDOW (a repaint and an ASYNC copy too) wait for
+ * their engine to finish the frame and call drm_convert_copy instead of the engine copy: the frame's plane is read
+ * once through the family's CPU view of it and the screen is written once, so no unconverted pixel reaches the screen
+ * and the screen is never read back. drm.c does nothing after the family's copy.
+ * drm_convert_copy: rect[i] = {source x, y in the plane, destination x, y on the screen, width, height} (the layout of
+ * drm_window_rects), at most R3D_WINDOW_BOXES; every rectangle is checked first (non-empty, inside the screen, its
+ * source rows inside plane_bytes at plane_pitch) and -EINVAL writes nothing; -EOPNOTSUPP without a linear scanout
+ * mapping (fb->mapped; a RAM shadow, fb->windowed, is refused). The pure per-pixel functions are exported for the
+ * tests; drm_present_conversion is drm_frame_conversion for the service's bound family. */
+#define DRM_CONVERT_NONE 0u
+#define DRM_CONVERT_0565_TO_1555 1u
+#define DRM_CONVERT_1555_TO_0565 2u
+CKM_EXPORT uint16_t drm_pixel_0565_to_1555(uint16_t);
+CKM_EXPORT uint16_t drm_pixel_1555_to_0565(uint16_t);
+CKM_EXPORT unsigned drm_frame_conversion(const struct fb_device *,bool frame_x1r5g5b5);
+CKM_EXPORT unsigned drm_present_conversion(const struct render3d_service *,const struct fb_device *);
+CKM_EXPORT int drm_convert_copy(const struct fb_device *,const volatile void *plane,uint32_t plane_pitch,uint64_t plane_bytes,
+                                const uint32_t (*rect)[6],unsigned count,unsigned mode);
+/* fx-gpuhist round 24 (lead decision 4): the admission every window present
+ * of a family whose client planes have the window's size shares (the DRI1
+ * swap of the classic drivers, one engine copy per cliprect: Linux v6.1
+ * drivers/gpu/drm/mga/mga_state.c mga_dma_swap, r128_state.c
+ * r128_cce_dispatch_swap, radeon_state.c radeon_cp_dispatch_swap, i810_dma.c
+ * i810_dma_dispatch_swap, savage_state.c savage_dispatch_swap, via
+ * through the DDX, mach64_state.c mach64_dma_dispatch_swap). Every box is
+ * non-empty, inside the screen (fb) and inside the window, whose client
+ * area of width x height starts at w->x,w->y; at most R3D_WINDOW_BOXES.
+ * Count 0 (nothing visible, the desktop's finish) is admitted. A box's
+ * source in the plane is (x1 - w->x, y1 - w->y). -EINVAL otherwise. */
+CKM_EXPORT int drm_window_boxes_check(const struct render3d_window *w,const struct fb_device *fb,uint32_t width,uint32_t height);
+/* fx-gpuhist round 24: the copies of admitted boxes (drm_window_boxes_check
+ * returned 0): rect[i] = {source x, source y in the plane, destination x, y on
+ * the screen, width, height}, one per box; returns w->count. */
+CKM_EXPORT unsigned drm_window_rects(const struct render3d_window *w,uint32_t (*rect)[6]);
 /* fx-d3dsav round 5: true when the bound family has a DRM driver without
  * present_window, so a window drawable's OPEN must be refused (the window's
  * swaps could never reach the screen): core/display_drawable.c. False with
  * no DRM driver at all (drm_dispatch refuses that OPEN itself). */
 bool drm_window_open_refused(const struct render3d_service *);
+/* fx-gpuhist round 19 (decision 1): true when the bound family's backend takes the window's
+ * boxes before a CONTROL (render3d_backend drm_window_clip, kept out of struct drm_driver so the many
+ * positional driver tables stay valid); and the hand-over itself, with the
+ * same client checks as drm_present_window (the caller's client, the drawable
+ * token, the generation). -EACCES, -EOPNOTSUPP without the hook. */
+bool drm_window_clip_wanted(const struct render3d_service *);
+int drm_window_clip(struct render3d_service *,uint32_t,const struct ciuki_w32_render3d_args *,const struct render3d_window *);
 int drm_dispatch(struct render3d_service *,uint32_t,struct ciuki_w32_render3d_args *,void *,uint32_t,const struct fb_device *,bool);
 /* fx-legacydrm round 5 (abi.h CIUKI_DRM_INFO_PAGE_FLIP): drm_dispatch for a
  * caller whose authority is the present lease itself (display_present.c
@@ -108,6 +161,29 @@ int drm_ages(struct render3d_service *,uint32_t pid,const struct ciuki_w32_rende
  * argument) to copy back to the caller after the control (control_out). */
 uint32_t drm_control_out(const struct render3d_service *,uint32_t,const void *,uint32_t);
 void drm_reap(struct render3d_service *,bool (*)(uint32_t,uint32_t,uint32_t));
+/* fx-r300 c23 (design 21.37, the lease epoch of the shared 3D lease core).
+ * A client opened while the backend answered a nonzero lease_epoch keeps
+ * the generation it opened with (its origin: every request it sends names
+ * it) and that epoch. With the service reservation held and the display's
+ * frame at `generation`:
+ *  drm_carry: the service's client is a kept application client (not the
+ *   desktop's), the backend still answers its epoch and no render3d
+ *   context is live: DRM_CARRY_MOVED when the backend qualifies
+ *   `generation` (the service and the client move to it), DRM_CARRY_PARKED
+ *   while it does not yet (the device is away: the service keeps its own
+ *   generation and the client waits); DRM_CARRY_NONE otherwise (the
+ *   caller closes the service as at any generation change). Takes the
+ *   lifetime exclusion: -EBUSY, nothing changed, while another holder has
+ *   it (the caller asks again at its next request or poll).
+ *  drm_kept_generation: the generation the request is checked with: the
+ *   client's current one when the request names the kept client (pid,
+ *   token, handle) by its origin or current generation; 0 otherwise.
+ *  drm_client_kept: the service's client is such a kept client and the
+ *   backend still answers its epoch. */
+enum { DRM_CARRY_NONE, DRM_CARRY_PARKED, DRM_CARRY_MOVED };
+int drm_carry(struct render3d_service *,uint32_t generation);
+uint32_t drm_kept_generation(struct render3d_service *,uint32_t pid,const struct ciuki_w32_render3d_args *);
+bool drm_client_kept(struct render3d_service *);
 /* fx-q3exit: the client's close under the DRM lifetime exclusion
  * (render3d_service drm_exclusive): drm_close_service takes it (-EBUSY when
  * another holder has it); drm_close_excluded is for a holder (render3d_close).

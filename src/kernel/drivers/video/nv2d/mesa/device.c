@@ -458,20 +458,48 @@ static u32 surface_format(u32 cpp)
     return cpp == 4 ? NV04_CONTEXT_SURFACES_2D_FORMAT_A8R8G8B8 : NV04_CONTEXT_SURFACES_2D_FORMAT_R5G6B5;
 }
 
-/* NV04EXAPrepareCopy + NV04EXACopy for one full-drawable rectangle. */
+/* NV04EXAPrepareCopy + NV04EXACopy, one IMAGE_BLIT per rectangle
+ * (rect[i] = {sx, sy, dx, dy, width, height}). fx-gpuhist round 24 (lead
+ * decision 4): the X server's DRI2 copy of a window drawable
+ * (xf86-video-nouveau 1.0.1 nouveau_dri2.c nouveau_dri2_copy_region: the
+ * region becomes the GC clip of one CopyArea, which EXA splits into one
+ * NV04EXACopy per clip box, nv04_exa.c: POINT_IN = srcY << 16 | srcX,
+ * POINT_OUT = dstY << 16 | dstX, SIZE = height << 16 | width). The source
+ * is the window-sized DRI2 buffer, so a box's source is its offset in the
+ * window. The surfaces are programmed once per submission; a submission
+ * holds at most SERVER_COPY_BOXES rectangles (the server's push window).
+ * The swap and the whole-surface present are the one rectangle at 0,0.
+ * NV04EXACopy's sync-to-vblank split of large downward copies is not
+ * needed: nothing here waits for vblank. */
+#define SERVER_COPY_BOXES ((SERVER_PUSH_WORDS - 2u - 5u) / 4u)
+static int server_copy_rects(struct nv_mesa *nv, u32 src, u32 src_pitch, u32 dst, u32 dst_offset, u32 dst_pitch,
+                             const u32 (*rect)[6], unsigned count)
+{
+    u32 handles[2] = {src, dst};
+    for (unsigned at = 0; at < count;) {
+        u32 w[SERVER_PUSH_WORDS];
+        unsigned n = 0, k = count - at < SERVER_COPY_BOXES ? count - at : SERVER_COPY_BOXES;
+        struct server_reloc rel[2];
+        BEGIN(SUBC_SF2D, NV04_CONTEXT_SURFACES_2D_FORMAT, 4);
+        DATA(surface_format(nv->port.cfg.cpp));
+        DATA(dst_pitch << 16 | src_pitch);
+        rel[0] = (struct server_reloc){n, 1, 0}; DATA(0);           /* OFFSET_SOURCE */
+        rel[1] = (struct server_reloc){n, 2, dst_offset}; DATA(0);  /* OFFSET_DESTIN */
+        for (unsigned i = 0; i < k; i++) {
+            const u32 *r = rect[at + i];
+            BEGIN(SUBC_BLIT, NV01_IMAGE_BLIT_POINT_IN, 3);
+            DATA(r[1] << 16 | r[0]); DATA(r[3] << 16 | r[2]); DATA(r[5] << 16 | r[4]);
+        }
+        int ret = server_submit(nv, w, n, handles, 2, rel, 2);
+        if (ret) return ret;
+        at += k;
+    }
+    return 0;
+}
 static int server_copy(struct nv_mesa *nv, u32 src, u32 src_pitch, u32 dst, u32 dst_offset, u32 dst_pitch)
 {
-    u32 w[SERVER_PUSH_WORDS], handles[2] = {src, dst};
-    unsigned n = 0;
-    struct server_reloc rel[2];
-    BEGIN(SUBC_SF2D, NV04_CONTEXT_SURFACES_2D_FORMAT, 4);
-    DATA(surface_format(nv->port.cfg.cpp));
-    DATA(dst_pitch << 16 | src_pitch);
-    rel[0] = (struct server_reloc){n, 1, 0}; DATA(0);           /* OFFSET_SOURCE */
-    rel[1] = (struct server_reloc){n, 2, dst_offset}; DATA(0);  /* OFFSET_DESTIN */
-    BEGIN(SUBC_BLIT, NV01_IMAGE_BLIT_POINT_IN, 3);
-    DATA(0); DATA(0); DATA(nv->port.cfg.height << 16 | nv->port.cfg.width);
-    return server_submit(nv, w, n, handles, 2, rel, 2);
+    const u32 rect[1][6] = {{0, 0, 0, 0, nv->port.cfg.width, nv->port.cfg.height}};
+    return server_copy_rects(nv, src, src_pitch, dst, dst_offset, dst_pitch, rect, 1);
 }
 
 static int drawable_open(struct nv_mesa *nv)
@@ -1036,6 +1064,78 @@ int nv_mesa_present(struct nv_mesa *nv)
     ciuki_nv_wait_step();
     ciuki_nv_leave();
     return nv->port.lost ? -EIO : ret;
+}
+
+/* fx-gpuhist round 24 (lead decision 4): the window drawable's swap. Every
+ * rectangle must lie in the window-sized DRI2 buffer and, on the leased
+ * scanout (the server's name of the owner's low reservation), inside the
+ * reservation: refused (-EINVAL) before anything reaches the channel. Then
+ * the per-box copy and the original GEM_CPU_PREP on the scanout
+ * (nouveau_gem_ioctl_cpu_prep: ttm_bo_wait on the fence of the copy) so
+ * the desktop may draw on the screen with the CPU when this returns. No
+ * rectangle: that wait alone (the idle proof). */
+int nv_mesa_present_window(struct nv_mesa *nv, uint32_t back, const uint32_t (*rect)[6], unsigned count)
+{
+    const struct nv_mesa_config *c = &nv->port.cfg;
+    if (back > 1u || (count && !rect)) return -EINVAL;
+    for (unsigned i = 0; i < count; i++) {
+        const uint32_t *r = rect[i];
+        uint64_t end = (uint64_t)c->scanout_offset + (uint64_t)(r[3] + r[5] - 1u) * c->scanout_pitch +
+                       (uint64_t)(r[2] + r[4]) * c->cpp;
+        if (!r[4] || !r[5] || r[0] > c->width || r[4] > c->width - r[0] || r[1] > c->height ||
+            r[5] > c->height - r[1] || r[2] > 0xffffu || r[3] > 0xffffu ||
+            (uint64_t)(r[2] + r[4]) * c->cpp > c->scanout_pitch || end > c->heap_first) return -EINVAL;
+    }
+    ciuki_nv_enter(&nv->port);
+    int ret = nv->accel_ready ? server_copy_rects(nv, nv->dri2_handle[back], nv->dri2_pitch[back], nv->scanout_handle,
+                                                  c->scanout_offset, c->scanout_pitch, rect, count) : -ENODEV;
+    if (!ret) {
+        struct drm_nouveau_gem_cpu_prep prep = {.handle = nv->scanout_handle};
+        ret = server_ioctl(nv, DRM_NOUVEAU_GEM_CPU_PREP, &prep);
+    }
+    if (!ret && count) nv->port.stats.presents++;
+    ciuki_nv_wait_step();
+    ciuki_nv_leave();
+    return ret;
+}
+
+/* fx-gpuhist round 26 (lead decision 2): a 16-bit frame whose layout is not the desktop's is converted by the CPU as
+ * the copy itself (drm.h drm_convert_copy, passed in as copy) instead of the 2D engine's blit, which cannot convert.
+ * The CPU may touch the DRI2 buffer only after the GPU is done with it: the original GEM_CPU_PREP on the buffer
+ * (nouveau_gem_ioctl_cpu_prep -> nouveau_bo_wait -> ttm_bo_wait on the fence the client's pushbuf left on it), as
+ * xf86-video-nouveau 1.0.1 nouveau_bo_map (libdrm_nouveau) does before it hands a buffer to the CPU and as the X
+ * server's EXA does before any CPU access (xorg-server exa/exa.c ExaDoPrepareAccess -> exaWaitSync). The CPU view is
+ * the whole-buffer ttm_bo_kmap of nouveau_bo_map (nouveau_bo.c line 277). A wait that fails (a hung engine,
+ * -EBUSY) or a failed map is returned for the owner to quarantine, exactly as a failed engine copy; the rectangles
+ * are checked against the buffer first and -EINVAL touches nothing. */
+int nv_mesa_present_cpu(struct nv_mesa *nv, uint32_t back, const uint32_t (*rect)[6], unsigned count,
+                        nv_mesa_cpu_copy copy, void *ctx)
+{
+    const struct nv_mesa_config *c = &nv->port.cfg;
+    if (back > 1u || !copy || !count || !rect) return -EINVAL;
+    for (unsigned i = 0; i < count; i++) {
+        const uint32_t *r = rect[i];
+        if (!r[4] || !r[5] || r[0] > c->width || r[4] > c->width - r[0] || r[1] > c->height || r[5] > c->height - r[1])
+            return -EINVAL;
+    }
+    ciuki_nv_enter(&nv->port);
+    int ret = nv->accel_ready ? 0 : -ENODEV;
+    if (!ret) {
+        struct drm_nouveau_gem_cpu_prep prep = {.handle = nv->dri2_handle[back]};
+        ret = server_ioctl(nv, DRM_NOUVEAU_GEM_CPU_PREP, &prep);
+    }
+    if (!ret) ret = nouveau_bo_map(nv->dri2[back]);
+    if (!ret) {
+        struct nouveau_bo *bo = nv->dri2[back];
+        bool iomem;
+        const volatile void *plane = ttm_kmap_obj_virtual(&bo->kmap, &iomem);
+        ret = copy(ctx, plane, nv->dri2_pitch[back], (uint64_t)nv->dri2_pitch[back] * c->height);
+        nouveau_bo_unmap(bo);
+    }
+    if (!ret) nv->port.stats.presents++;
+    ciuki_nv_wait_step();
+    ciuki_nv_leave();
+    return ret;
 }
 
 int nv_mesa_poll(struct nv_mesa *nv)

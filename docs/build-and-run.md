@@ -335,16 +335,33 @@ scp -O -i legacy/local/ssh/lead_ed25519 CiukiUser@192.168.1.23:/Documents/shot.b
 
 #### 3D hardware-path switches
 
-Three switches in `C:\SYSTEM\SETTINGS\display3d.cfg` (the SETTINGS folder,
+Four switches in `C:\SYSTEM\SETTINGS\display3d.cfg` (the SETTINGS folder,
 `C:\CiukiOS\System\Settings` on a native layout), read at boot
-(`[settings] display3d agp= present_overlap= shadow= source=`). `agp` and
-`present_overlap` are **off** by default (off is exactly the behaviour
-before fx-agpport); `shadow` is `auto`.
+(`[settings] display3d agp= present_overlap= shadow= agp_rate= source=`). `agp` is
+`auto` by default: each family's own default, on for the R300/R4xx module
+and the Intel740, off for the Savage and the other classic Mesa clients
+(for those, off is exactly the behaviour before fx-agpport).
+`present_overlap` is off by default; `shadow` is `auto`.
 
 - `agp=1`: Linux agpgart brings up the AGP bridge at the first Mesa client.
-  Each client then gets a 16 MiB AGP texture heap. With `agp=0` the bridge
-  is never touched (`[agp] switch agp=0`, `[3d] mesa heaps ...
-  agp=switch_off`).
+  Each Savage client then gets a 16 MiB AGP texture heap. With `agp=0` the
+  bridge is never touched (`[agp] switch agp=0`, `[3d] mesa heaps ...
+  agp=switch_off`). `agp=auto` follows the family default.
+- Intel740 (fx-i740 round 4): with `agp=auto` or `agp=1` the first 3D client
+  brings up the bridge with the command Intel's VGARTD.VXD programs (2x
+  where the bridge and the card both report it, else 1x; sideband addressing
+  where both report it) and gets a texture range of Intel's budget: the
+  installed memory less 12 MB, at most the BIOS aperture size, at least
+  2 MB (`[3d] i740 agp mode= rate= ... texture_bytes=`). Pages are taken
+  1 MB at a time as textures are written and returned when the session
+  ends (`[3d] i740 agp release committed= peak=`). With `agp=0` the i740
+  draws without textures in hardware (`[3d] i740 session=... agp=switch_off`).
+- `agp_rate=auto|1x` (fx-i740 round 5): Intel's `Force1XRate`. `auto` (the
+  default, never written to the file) lets the family choose the fastest
+  rate both sides report; `1x` forces 1x on a board or bridge that fails at
+  2x (`[3d] i740 agp mode=... rate=1x agp_rate=1x`). Set it with
+  `ciuki-update display3d agp_rate=1x` or the terminal's
+  `DISPLAY3D AGP_RATE=1X`; `agp_rate=auto` removes it.
 - `present_overlap=1`: the 3D presentation keeps one frame in flight. With
   `present_overlap=0` it drains the engine every frame, as before.
 - `shadow=auto|0|1` (fx-q3cpu round 6): the Savage shadow status page,

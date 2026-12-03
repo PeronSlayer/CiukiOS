@@ -337,7 +337,11 @@ static void *p_ioremap(void *c, linuxdrm_u64 bus, uint32_t bytes, int caching, i
     (void)c;
     if (pio.live || (bus & 4095u) + bytes > sizeof(bar1_area)) return NULL;
     pio.bus = bus; pio.bytes = bytes; pio.caching = caching; pio.live = 1; pio.maps++;
-    *applied = caching;
+    /* Query tests: actual platform result may strengthen WC to UC, or
+     * lack usable metadata. Mapping still exists until its paired unmap. */
+    *applied = bus == 0xd8003010ull ? LINUXDRM_CACHING_UC :
+               bus == 0xd8004010ull ? LINUXDRM_CACHING_CACHED :
+               bus == 0xd8005010ull ? 99 : caching;
     return bar1_area + (bus & 4095u);
 }
 static void p_iounmap(void *c, void *mapping, uint32_t bytes)
@@ -424,6 +428,9 @@ static void ttm_tests(void)
     unsigned wb_before = caching_calls[0];
     uint64_t live0 = stats().allocations_live;
     CHECK(!linuxdrm_bind(&ciuki_r3_ttm_module, &o, &dev));
+    linuxdrm_u64 bus = 99;
+    int applied = 99;
+    CHECK(linuxdrm_iomap_query(vram_bar, 1, &bus, &applied) == -19 && bus == 99 && applied == 99);
     struct linuxdrm_stats s = stats();
     CHECK(s.pages_live == 1);                         /* the dummy read page */
     RUN(ciuki_r3_ttm_basic, &rep);
@@ -468,6 +475,8 @@ static void ttm_tests(void)
            "allocation at bus 0x%x; dma_map_page above the mask refused; ioremap only inside the owner's BARs (fx-r300 "
            "round 8: a BAR the owner does not map through the platform's freeable ioremap, WC/UC, cached refused) PASS\n",
            rep.budget_refusal, rep.coherent_bus);
+    RUN(ciuki_r3_iomap_queries, NULL);
+    puts("I/O mapping query: platform/owner/BAR provenance, actual UC/WC, range/stale/loss/quarantine checks and unchanged failure outputs PASS");
     RUN(ciuki_r3_ttm_kernel_bo, NULL);
     printf("kernel-owned command memory (round 5, amendment 8): a ttm_bo_type_kernel object has no mmap offset "
            "(no client MAP can name it), kmapped in TT, VRAM and SYSTEM with its contents kept PASS\n");

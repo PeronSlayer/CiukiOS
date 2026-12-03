@@ -32,4 +32,17 @@ int sis3d_mesa_submit(struct sis3d_device *,const struct cm_sis_pair *,unsigned)
 int sis3d_mesa_memory(struct sis3d_device *,const struct sis_mesa_config *,bool,bool);
 int sis3d_mesa_transfer(struct sis3d_device *,const struct sis_mesa_config *,unsigned,uint32_t,void *,uint32_t,bool);
 int sis3d_mesa_present(struct sis3d_device *,const struct sis_mesa_config *,const struct fb_device *);
+/* fx-gpuhist round 24: the windowed swap, one 2D blit per rectangle rect[i] =
+ * {sx, sy in the plane at `offset` (the config's front or back), dx, dy on
+ * the scanout, width, height} (Mesa 7.11.2 sis_screen.c sisCopyBuffer per
+ * cliprect); count 0 proves the engine idle and the guards intact. */
+int sis3d_mesa_present_rects(struct sis3d_device *,const struct sis_mesa_config *,const struct fb_device *,uint32_t,
+    const uint32_t (*)[6],unsigned);
+/* fx-gpuhist round 26 (lead decision 2): the CPU copy of a 16-bit frame of the other layout than the desktop's
+ * (sis3d.c sis3d_mesa_present_cpu): after the engine's completion wait the plane is read through the owner's linear
+ * window and `copy(ctx, plane, plane_pitch, plane_bytes)` writes it converted onto the screen for the same rectangles
+ * the engine copy takes (rect[i] = {sx, sy, dx, dy, w, h}); no 2D register is written. */
+typedef int (*sis3d_cpu_copy)(void *ctx,const volatile void *plane,uint32_t pitch,uint64_t plane_bytes);
+int sis3d_mesa_present_cpu(struct sis3d_device *,const struct sis_mesa_config *,const struct fb_device *,uint32_t,
+                           const uint32_t (*)[6],unsigned,sis3d_cpu_copy,void *);
 #endif

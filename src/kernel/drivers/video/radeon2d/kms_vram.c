@@ -173,6 +173,8 @@ void *radeon_kms_io_map(struct radeon_kms_vram_hold *h, const struct radeon_kms_
     io->maps[slot].pages = pages;
     io->maps[slot].address = v;
     io->maps[slot].bytes = bytes;
+    io->maps[slot].physical = h->phys + offset;
+    io->maps[slot].applied = *wc ? RADEON_KMS_IO_WC : RADEON_KMS_IO_UC;
     io->live++;
     io->total++;
     if (*wc) io->wc++;
@@ -180,6 +182,25 @@ void *radeon_kms_io_map(struct radeon_kms_vram_hold *h, const struct radeon_kms_
     io->pages_live += pages;
     if (io->pages_live > io->peak_pages) io->peak_pages = io->pages_live;
     return v;
+}
+
+int radeon_kms_io_query(const struct radeon_kms_vram_hold *h, const void *address,
+                        uint32_t bytes, unsigned long long *physical, int *applied)
+{
+    uintptr_t at = (uintptr_t)address;
+    if (!h || !h->held || !address || !bytes || !physical || !applied || bytes > UINTPTR_MAX - at)
+        return -KV_EINVAL;
+    for (unsigned i = 0; i < RADEON_KMS_IO_MAPS; i++) {
+        uintptr_t first = (uintptr_t)h->io.maps[i].address;
+        if (!first || at < first || at - first >= h->io.maps[i].bytes ||
+            bytes > h->io.maps[i].bytes - (at - first)) continue;
+        int type = h->io.maps[i].applied;
+        if (type != RADEON_KMS_IO_WC && type != RADEON_KMS_IO_UC) return -KV_EIO;
+        *physical = (unsigned long long)h->io.maps[i].physical + (at - first);
+        *applied = type;
+        return 0;
+    }
+    return -KV_EINVAL;
 }
 
 void radeon_kms_io_unmap(struct radeon_kms_vram_hold *h, const struct radeon_kms_vram_ops *ops, void *address,
@@ -194,6 +215,8 @@ void radeon_kms_io_unmap(struct radeon_kms_vram_hold *h, const struct radeon_kms
         io->maps[i].pages = 0;
         io->maps[i].address = 0;
         io->maps[i].bytes = 0;
+        io->maps[i].physical = 0;
+        io->maps[i].applied = -1;
         io->live--;
         return;
     }

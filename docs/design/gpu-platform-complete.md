@@ -1565,19 +1565,49 @@ Client Driver",
   `[gl] module refused dll=<name> reason=load|export [name=<function>]`;
   the context keeps the software provider); −1 once another module serves
   the process (`mesa_dispatch.inc` caches entry points).
-- The first device of the process decides, with no request beyond
-  today's for the classic families: the module in use (classic until a
-  selection) makes the attempt; `mesa.c`'s `exchange` records the family
-  of every successful DRM `OPEN`/`QUERY` reply (`ciuki_drm_info.driver`).
-  A successful attempt fixes that module for the process. When the reply
-  names a Gallium family, the classic adapter has refused it
+- The first device of the process decides. **Amended by fx-i740 round 6
+  (lead decision 2026-11-28, option (a)), superseding the text that
+  follows it:** as Windows 98's `opengl32` reads the ICD the display driver
+  registered (the `OpenGLDrivers` registry value, e.g. Intel's i740
+  `gfx.inf` line 348, `"gfxdrv"="gfxglicd"`) before its one
+  `DrvCreateContext`, `mesa.c` (`preselect`) sends one read-only DRM
+  `QUERY` when no module serves the process yet, selects the module of the
+  family its reply names (`ciuki_drm_info.driver`) and then sends the one
+  `OPEN` (or the capability context's probe `QUERY`). The first device of
+  a process therefore costs one `QUERY` more for every family, classic
+  ones included, and no module ever opens and closes a family it has no
+  `cm_driver` for. Once a module is selected no `QUERY` is added. If that
+  `QUERY` fails, the earlier rule still applies: the module in use (classic
+  until a selection) makes the attempt; `mesa.c`'s `exchange` records the
+  family of every successful DRM `OPEN`/`QUERY` reply; when the reply
+  names a module family, the classic adapter has refused it
   (`sdk/mesa/device.c` has no `cm_driver` for it and closes the `OPEN`),
-  so `opengl32` selects the family's DLL and repeats the attempt once
-  (one extra `OPEN`/`CLOSE` pair, once per process, only for Gallium
-  families). A first design asked a separate `QUERY` before every first
-  open; it was dropped because a `QUERY` runs the family driver's `open`
-  in planning mode (`drm/drm.c:222-246`), an extra kernel request that the
-  window-refusal model of the MGA WGL test counts (`mesa_window_refusal.h:115`).
+  so `opengl32` selects the family's DLL and repeats the attempt once. A
+  successful attempt fixes that module for the process. Evidence:
+  `tests/host/test_wgl_module_open.py` (production `opengl32` with fake
+  modules: first device `QUERY`, `OPEN` for a module family and for a
+  classic one, `QUERY`, probe `QUERY` for a capability context, and the
+  fallback `QUERY` refused, `OPEN`, `CLOSE`, `OPEN`) and every family's WGL
+  test (`tests/host/mesa_open_sequence.h`: the exact DRM wire until the
+  first context is current). *Superseded text (round 4):* "with no request
+  beyond today's for the classic families ... A first design asked a
+  separate `QUERY` before every first open; it was dropped because a
+  `QUERY` runs the family driver's `open` in planning mode
+  (`drm/drm.c:222-246`), an extra kernel request that the window-refusal
+  model of the MGA WGL test counts (`mesa_window_refusal.h:115`)." The
+  planning-mode `QUERY` is still an extra kernel request, once per
+  process (again only while no `QUERY` has succeeded: a family whose
+  kernel refuses it leaves the module unselected and the D1 attempt
+  decides). The window-refusal model's `OPEN` counters do not change:
+  every family's DRM model answers the `QUERY` as its kernel owner does,
+  planning the layout with no private device (`*_mesa_owner.c`
+  `CIUKI_DRM_QUERY` branches; the MGA, SiS and Unichrome WGL mocks were
+  corrected to this in fx-i740 round 6). Wire per family until the first
+  current context (window drawable first where the test has one, its
+  `OPEN` refused): Savage `QO`, MGA/SiS/Unichrome/i915/nouveau `QOO`,
+  Radeon `QOO` then `OO` for its later chip sessions, Rage 128 `QQOO`,
+  i810 and Voodoo3 `QQO` (capability context first), VSA-100 32 bpp
+  `QQOO`, Mach64 `QQQQO` (capability contexts first).
 - `opengl32.dll` imports only `GetModuleHandleA`/`GetProcAddress` from
   `kernel32` (`scripts/win32/opengl32.py`); `LoadLibraryA`, `FreeLibrary`
   and `GetEnvironmentVariableA` are looked up through them, as `census.c`
@@ -3706,3 +3736,212 @@ device with live mappings refuses the hold with `-EOPNOTSUPP`. Release only
 reopens the fault path. This follows the CPU-PTE revocation and refault
 semantics in Linux 6.1.100 `i915_gem_object_release_mmap_gtt` and its
 [GEM documentation](https://docs.kernel.org/6.1/gpu/drm-mm.html).
+
+
+Sections 26-28 were numbered 25-27 on the fx-r300 lane; they follow the
+installed line's section 25 since fx-gpumerge round 3 (merge order).
+
+## 26. fx-r300 Round 13 continuation: native DDX files and GEM names
+
+Listed shared-layer changes for integration review:
+
+- `linuxdrm_module.gem_names`, default zero, permits Linux GEM_FLINK and
+  GEM_OPEN only for an explicit KMS PROVIDER with KMS services and an actual
+  MODESET device. Both still run through the original DRM ioctl dispatcher:
+  authentication and render-node refusals are unchanged. OBJECTS/default
+  modules retain the restricted `name_open` policy and FLINK refusal.
+- `linuxdrm_file_is_master` queries the real file's current-master state.
+  `linuxdrm_read_events` invokes its original read operation with temporary
+  O_NONBLOCK and a bounded trusted kernel buffer. It restores the flags on
+  normal and unwound exits; no process copy hook is granted to the caller.
+- Referenced PID records persist across alternating file operations, as
+  Linux's `struct pid` identity must for `drm_master_check_perm`. The list
+  removes a record at its final put. Allocation failure at a new process
+  open returns ENOMEM before file creation; user-memory invalidation also
+  propagates that failure instead of running with stale credentials.
+
+The family-private transport above these services admits only a bound
+provider, checks the display generation, and uses monotonically allocated
+private descriptor tokens. It holds referenced
+BO views only for its own successful GEM_MMAP offsets; live views prevent
+file close and generation end. A closed/reused GEM handle cannot retarget
+a cached mapping. These are private kernel interfaces; no public SDK or
+userspace wire record changes.
+If two GEM views return the same kernel address, the private transport
+refuses the second with EBUSY rather than allowing fd-less munmap to
+release the wrong file's view. The EXA/mapping lifecycle must resolve any
+required aliases before runtime admission.
+
+Research: [Linux DRM userspace/master rules](https://docs.kernel.org/6.1/gpu/drm-uapi.html),
+[KMS](https://docs.kernel.org/6.1/gpu/drm-kms.html),
+[reservations and sharing](https://docs.kernel.org/6.1/driver-api/dma-buf.html),
+and the pinned `drm_auth.c:236-287`, `drm_file.c:552-630,686-743,850-869`,
+`drm_gem.c` and libdrm 2.4.110. See the family contract section 21.2 and
+the Round 13 continuation report for exact host commands and outstanding
+native display/EXA/PRESENT work. No KMS DDX admission follows from these
+transport services alone.
+
+The native event worker additionally uses `linuxdrm_events_ready(file)`:
+it enters the same serialized DRM frame, rejects lost ownership and calls
+the actual file operation `poll` with no wait registration. It returns 1/0
+from EPOLLIN/EPOLLRDNORM without consuming the upstream event list; errors
+remain negative errno. The nonblocking reader above consumes whole records
+only after readiness. This is a private K2 library service, with the normal
+header-content versioning; no public ABI or host select syscall is added.
+
+The family transport's new scoped BO-view API resolves the previously
+reported same-address aliases using monotonically allocated mapping leases.
+The unscoped interface still refuses ambiguity and cannot release a scoped
+view. Each scoped record retains its actual GEM reference and the real file;
+the reference survives handle close and blocks file/generation release.
+This does not change the shared `linuxdrm_bo_vmap` placement semantics or
+pin a buffer. See family contract section 21.5; persistent front/shadow and
+cursor mappings still need their native lifecycle before activation.
+
+The R300 continuation adds private `linuxdrm_iomap_query(address, bytes,
+physical, applied)` inside the serialized operation. It describes a contained
+interval of a retained current-device mapping, with outputs unchanged on
+failure, and rejects loss/quarantine, crossing/overflow, unknown addresses and
+unknown/WB caching. Platform maps retain the platform's actual `applied` result;
+owner and whole-BAR maps require the appended optional `linuxdrm_owner.io_query`.
+The layer validates that callback's physical result against its own interval.
+No callback means truthful refusal, with existing mapping behavior unchanged.
+This query creates no lifetime or access grant: the caller must hold the real
+mapping/module/BO and display/registry exclusion. See family contract 21.19
+and Linux [device I/O](https://docs.kernel.org/6.1/driver-api/device-io.html) /
+[PAT](https://docs.kernel.org/6.1/x86/pat.html). It never infers applied caching
+from TTM's request and changes no upstream source or public SDK ABI.
+
+## 27. fx-r300 Continuation 19: the shared KMS scanout helpers (2026-11-28)
+
+These are the display-core services that every KMS lane (radeon R300/R4xx,
+i915, nouveau61) uses to make its pinned scanout object the display's
+frame, following Linux `drm_fb_helper`. Contract and Linux references:
+`docs/design/f7-family-radeon-r300.md` 21.30.
+
+- **P1, `drivers/fbdev.c` (`ciuki/fbdev_native.h`).**
+  - `fbdev_native_attach(lease, publication, flags, accel)`: inside the
+    change that took the aperture, after `fbdev_native_publish`.
+  - **Direct case.** fbdev maps the front through its own window with the
+    provider's applied UC/WC type, so the console, the desktop and DOS
+    windows draw straight into it. This is radeonfb's / intel_fbdev's /
+    nouveau_fbcon's mapping of the pinned BO.
+  - **`FBDEV_NATIVE_SHADOW`** (a BO the CPU cannot map, Linux
+    `drm_fbdev_use_shadow_fb`): a RAM shadow whose damage union is copied
+    every 50 ms through `fbdev_native_access`.
+  - `fbdev_change_begin` detaches: the ops stop and the mapping is
+    revoked; the publication and the lease stay.
+  - `fbdev_native_attached()` and `fbdev_native_shadow_round()` complete
+    the interface.
+- **P2, `core/display.c` (`ciuki/display_driver.h`).**
+  - `display_kms_register(&struct display_kms_scanout{handover, handback,
+    restore})`. One provider at a time.
+  - The display worker hands over in the desktop mode. Every display
+    transaction that needs firmware video hands back first
+    (`change_begin_firmware`), and its commit is the provider's
+    `fbdev_aperture_restore` (`frame_commit`).
+  - Firmware-only operations that set no mode (DPMS, panel sync, power
+    state) are refused while the scanout is attached.
+  - Two failed hand-overs latch the provider off.
+  - `display_kms_unregister` refuses while the scanout is attached.
+- **Reference worker.** `src/kernel/drivers/video/radeon2d/kms_worker.c`
+  holds the sequence and its unwinding. A lane writes its own worker over
+  its DDX/module, with the same three steps.
+
+## 28. fx-r300 continuation c21: DRI2 client authentication in the adapter (listed layer change, 2026-11-29)
+
+`struct linuxdrm_ciuki_owner` gains an appended optional hook,
+`authenticate(ctx, file)` (`linuxdrm/adapter.h`).
+- `ld_open` opens a client's file on the **primary** node instead of the
+  render node when the owner has the hook and the OPEN's layout names a
+  DRI2 back buffer (`ciuki_drm_info.back`). It then calls the hook.
+- A failure closes the file and fails the OPEN. An unwound release keeps the
+  file, as `ld_close` does.
+- Owners without the hook, and layouts without `back`, keep the render node.
+
+This is Linux DRI2's model: Mesa's DRI2 loader opens `/dev/dri/cardN`, gets
+a magic (`drmGetMagic`), and the X server authenticates it
+(`DRI2Authenticate` → `drmAuthMagic`). Upstream `drm_gem_open_ioctl`
+(DRM_AUTH) then admits the server's back-buffer name. The render node
+refuses GEM_OPEN by design.
+
+The radeon provider owner (`radeon2d/kms_owner.c` provider mode, design
+f7-family-radeon-r300.md 21.34) implements the hook: upstream
+`drm_getmagic` through the module (`radeon_kms_file_magic`), then the
+activated ATI server's `DRI2Authenticate`. The i915 and nouveau61 KMS lanes
+can use the same hook with their own DDX. This is for fx-gpuplat to adopt,
+as D25/D26 were.
+
+
+## GPU integration: shared native services (fx-gpumerge round 6, 2026-12-02)
+
+The integration uses one native server service for each upstream layer:
+
+- `xddx/gc_copy.c` serves every port's `GetScratchGC`/`ValidateGC`/`CopyArea`.
+  The pixmap subset follows X.Org 1.7.7 `mi/micopy.c` (`miDoCopy`,
+  `miCopyRegion`) and `exa/exa_accel.c` (`exaCopyNtoN`, including the two
+  direction BitBLT case). `xddx/exa.c` submits the ordered boxes once, marks
+  synchronization, or uses the driver's CPU access hooks and the shared FB
+  copy when acceleration refuses. Ports with `sync_pixmap` also complete
+  the destination before this synchronous native service returns. ATI's
+  present command dump is diagnostic; wire and lifetime checks still gate.
+- `xddx/drm.c` is the shared native libdrm 2.4.110 core. ATI's former
+  `ciuki/radeon_drm.c` is removed; `radeon_drm_transport.c` supplies only
+  `xddx_drm_ops` over the real RADEON.CKM primary file. Its libdrm_radeon
+  BO/CS library retains its private namespace. The core follows upstream
+  `xf86drm.c` interface version 1.3.0, auth error conventions and master
+  query, and `xf86drmMode.c` event-context versions 1–4, including EAGAIN
+  for an empty nonblocking read. Each BO view owns a distinct map record,
+  even when two views share a kernel address. Plain munmap excludes BO
+  views; exit releases each mapping by its record. Refused unmap/close retains
+  the record; shutdown releases views, files, then the transport generation.
+- Every Linux DRM KMS console registers the same `display_kms_provider`
+  through `display_kms_register`, retaining one exclusive owner in the
+  display core. i915 supplies its native mode-inventory operations;
+  Radeon supplies firmware-inventory handover, handback, restore and
+  optional mode operations. These preserve the providers' upstream
+  sequences, with one registration, worker-start transaction, unregister
+  and module-reference scan. An adopted render console excludes this
+  owner. Failed worker startup retains nothing. Active handovers, owed
+  firmware restoration and full-screen use prevent unregister; a native
+  inventory owner may unregister during an admitted display handback.
+  The earlier separate `display_kms_scanout_*` API is removed.
+
+Primary sources checked against the pinned repository sources:
+[X.Org 1.7.7 release archive](https://www.x.org/releases/individual/xserver/xorg-server-1.7.7.tar.bz2)
+(`mi/micopy.c`, `exa/exa_accel.c`, `exa/exa_unaccel.c`),
+[DDX lifecycle design](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt),
+[libdrm 2.4.110 release archive](https://dri.freedesktop.org/libdrm/libdrm-2.4.110.tar.xz)
+(`xf86drm.c`, `xf86drmMode.c`, `radeon/radeon_bo_gem.c`),
+[Linux 6.1 KMS object model](https://docs.kernel.org/6.1/gpu/drm-kms.html) and
+[DRM primary files and master ownership](https://docs.kernel.org/6.1/gpu/drm-uapi.html#primary-nodes-drm-master-and-authentication).
+The release indexes were available online; the source browser endpoints
+refused access, so the exact source functions were read from the retained
+release archives. No upstream source bytes are changed by this round.
+
+The ledger's SiS E19 note follows the completed `fx-sis315win` lane and
+[xf86-video-sis 0.12.0](https://www.x.org/releases/individual/driver/xf86-video-sis-0.12.0.tar.bz2)
+`src/sis310_accel.c:1755–1816` (`SiSPrepareCopy`/`SiSCopy`) and the queue
+macros in `sis310_accel.h`: distinct source/destination bases and pitches,
+`DEV_HEIGHT = 0xfff`, the copy ROP and queued rectangle commands. This is
+an exact-chip verification item, not new hardware evidence. The window
+lane's merge and its SiS/i740 integration checks remain the lead's work.
+
+The native-layout snapshot keeps exact line/tag fingerprints and explicit
+folder decisions. Its discovery subtracts unstaged deletions from the
+cached/untracked list, matching the documented
+[`git ls-files --deleted`](https://git-scm.com/docs/git-ls-files) behavior.
+This lets the required read-only audit run before the lead stages the
+removed private implementations. Direct missing inputs still fail; no
+classification catch-all or runtime layout change is introduced.
+
+The host desktop replay records exact screen points. Its fixture now feeds
+`CIUKI_INPUT_ABSOLUTE` coordinates normalized to 0..65535 and checks that
+the resulting pointer position equals the recording. Raw relative counts
+pass through session pointer ballistics. The fake launcher also captures
+`desk_fg_request_grants` and the launch origin as `desktop.c:launch_bind`
+does, so its first window exercises the normal foreground admission path.
+The protocol behavior was checked against Microsoft's
+[MOUSEINPUT reference](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-mouseinput),
+[mouse_event reference](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-mouse_event) and
+[SetForegroundWindow rules](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setforegroundwindow).

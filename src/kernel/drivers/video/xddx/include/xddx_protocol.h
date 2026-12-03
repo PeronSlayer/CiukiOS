@@ -25,18 +25,11 @@
 
 /* ---- windowstr.h, picturestr.h (DrawableRec and the picture record:
  * xddx_dix.h) ---- */
-struct _WindowStub { DrawableRec drawable; };
 typedef struct _WindowStub WindowRec;
-typedef struct _PictureStub PictureRec;
-typedef void (*CompositeProcPtr)(CARD8 op, PicturePtr pSrc, PicturePtr pMask, PicturePtr pDst, INT16 xSrc, INT16 ySrc,
-                                 INT16 xMask, INT16 yMask, INT16 xDst, INT16 yDst, CARD16 width, CARD16 height);
-typedef struct _PictureScreen { CompositeProcPtr Composite; } PictureScreenRec, *PictureScreenPtr;
-/* picturestr.h GetPictureScreenIfSet: NULL while the screen has no Render
- * private. fbPictureInit is a registration only (xserver.c), so there is
- * none; drivers then skip their Composite wrapper. */
-PictureScreenPtr xddx_picture_screen(ScreenPtr);
-#define GetPictureScreenIfSet(s) xddx_picture_screen(s)
-#define GetPictureScreen(s) xddx_picture_screen(s)
+/* picturestr.h PictureScreenRec and GetPictureScreenIfSet: xddx_render.h
+ * (fx-r300 continuation 20). NULL while the port has not opted in to the
+ * Render picture layer; drivers then skip their Composite wrapper. */
+#include "xddx_render.h"
 
 /* ---- cursorstr.h: CursorBits and CursorRec live in xddx_dix.h (fx-svga
  * round 4: one definition with fx-ddxsis) ---- */
@@ -66,6 +59,21 @@ ExtensionEntry *AddExtension(char *name, int NumEvents, int NumErrors, int (*Mai
                              unsigned short (*MinorOpcodeProc)(ClientPtr));
 ExtensionEntry *CheckExtension(const char *extname);
 unsigned short StandardMinorOpcode(ClientPtr);
+/* Serialized native frontend only: request/reply buffers are kernel-owned.
+ * The request is copied/aligned before a handler may modify it. ClientPtr
+ * must be the live identity registered by the authenticated frontend.
+ * The caller establishes display ownership separately. Replies are bounded
+ * and X11-padded; no socket transport or user pointer is accepted here. */
+int xddx_extension_dispatch(ClientPtr, const void *request, unsigned bytes,
+                            void *reply, unsigned capacity, unsigned *written);
+/* Audited native providers opt in explicitly. Other historical extension
+ * registrations remain undispatchable, as before this frontend existed. */
+Bool xddx_extension_enable(const char *name);
+Bool xddx_extensions_busy(void);
+/* Borrowed authenticated ClientPtr only during native extension dispatch.
+ * The kernel transport maps it to a real process/file; its index is not
+ * a process identity. NULL for internal server work. */
+ClientPtr xddx_extension_client(void);
 
 /* randrstr.h (Rotation, RRSendConfigNotify) and damage.h
  * (DamageDamageRegion in xddx_dix.h) are the shared headers of that name. */

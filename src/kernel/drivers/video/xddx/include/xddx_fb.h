@@ -12,6 +12,15 @@ static inline Bool xddx_fb_copy_storage(DrawablePtr a, DrawablePtr b)
         (a->depth == b->depth || (a->bitsPerPixel == 32 &&
          (a->depth == 24 || a->depth == 32) && (b->depth == 24 || b->depth == 32)));
 }
+/* Every exit from a CPU fallback balances both managed-pixmap views.
+ * Nested FB/GC calls reuse EXA's per-pixmap prepare count. */
+struct xddx_cpu_views { PixmapPtr dst, src; };
+int xddx_fb_cpu_begin(struct xddx_cpu_views *, PixmapPtr dst, PixmapPtr src);
+void xddx_fb_cpu_end(struct xddx_cpu_views *);
+#define XDDX_CPU_VIEWS(dst, src) \
+    struct xddx_cpu_views cpu_views __attribute__((cleanup(xddx_fb_cpu_end))) = {0}; \
+    int cpu_error = xddx_fb_cpu_begin(&cpu_views, (dst), (src)); \
+    if (cpu_error) return cpu_error
 /* Private preflight services for batched GC dispatch. They perform no
  * damage/pixel writes; access may synchronize the current engine. */
 int xddx_fb_validate(PixmapPtr);

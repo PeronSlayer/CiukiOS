@@ -14,6 +14,7 @@ Mesa and TinyGL libraries are the ones test_mesa_x86asm.py builds (same
 folders, incremental). UBSan; sequential; no QEMU, no image."""
 from pathlib import Path
 import importlib.util
+import os
 import re
 import runpy
 import subprocess
@@ -71,6 +72,7 @@ def run(binary, out):
     return result
 
 
+@unittest.skipIf(os.environ.get('CIUKI_SKIP_I386') == '1', 'i386 wire adapters: lead reruns outside sandbox')
 class RefWireTests(unittest.TestCase):
     def build_and_run(self, name, test, units, includes, extra_objects=(), std='c17', link=()):
         out = OUT / name

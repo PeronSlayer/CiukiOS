@@ -170,12 +170,34 @@ static int setcrtc(struct linuxdrm_file *f, struct res r, uint32_t fb, const str
 }
 
 /* SET_CLIENT_CAP (drm_setclientcap): ATOMIC also sets universal planes. */
-static void set_cap(struct linuxdrm_file *f, uint64_t capability, uint64_t value)
+static int try_cap(struct linuxdrm_file *f, uint64_t capability, uint64_t value)
 {
     uint32_t a = ualloc(sizeof(struct drm_set_client_cap));
     ((struct drm_set_client_cap *)uptr(a))->capability = capability;
     ((struct drm_set_client_cap *)uptr(a))->value = value;
-    CHECK(!xioctl(f, DRM_IOCTL_SET_CLIENT_CAP, a));
+    return xioctl(f, DRM_IOCTL_SET_CLIENT_CAP, a);
+}
+static void set_cap(struct linuxdrm_file *f, uint64_t capability, uint64_t value)
+{
+    CHECK(!try_cap(f, capability, value));
+}
+
+/* fx-gpuhist round 24: Linux v6.1 drm_ioctl.c drm_setclientcap, every
+ * branch on a DRIVER_MODESET | DRIVER_ATOMIC module's primary file (the
+ * unmodified upstream function answers; nothing in the layer filters it):
+ * a value past each cap's range is -EINVAL, an unknown cap -EINVAL,
+ * WRITEBACK_CONNECTORS -EINVAL until ATOMIC is set. Stereo and aspect
+ * ratio are set back to 0 (they filter the modes GETCONNECTOR lists). */
+static void client_caps_modeset(struct linuxdrm_file *f)
+{
+    CHECK(try_cap(f, DRM_CLIENT_CAP_STEREO_3D, 2) == -EINVAL);
+    CHECK(!try_cap(f, DRM_CLIENT_CAP_STEREO_3D, 1) && !try_cap(f, DRM_CLIENT_CAP_STEREO_3D, 0));
+    CHECK(try_cap(f, DRM_CLIENT_CAP_UNIVERSAL_PLANES, 2) == -EINVAL);
+    CHECK(try_cap(f, DRM_CLIENT_CAP_ASPECT_RATIO, 2) == -EINVAL);
+    CHECK(!try_cap(f, DRM_CLIENT_CAP_ASPECT_RATIO, 1) && !try_cap(f, DRM_CLIENT_CAP_ASPECT_RATIO, 0));
+    CHECK(try_cap(f, DRM_CLIENT_CAP_WRITEBACK_CONNECTORS, 1) == -EINVAL);   /* not atomic yet */
+    CHECK(try_cap(f, DRM_CLIENT_CAP_ATOMIC, 3) == -EINVAL);
+    CHECK(try_cap(f, 0x7f, 1) == -EINVAL && try_cap(f, 0, 1) == -EINVAL);   /* default: */
 }
 
 static int atomic(struct linuxdrm_file *f, uint32_t flags)
@@ -222,8 +244,14 @@ static void provider(void)
     CHECK(m1024.type & DRM_MODE_TYPE_PREFERRED);
     /* Universal planes: one primary plane on the CRTC; atomic for the
      * TEST_ONLY commit below (drm_mode_atomic_ioctl needs the cap). */
+    client_caps_modeset(f);
     set_cap(f, DRM_CLIENT_CAP_UNIVERSAL_PLANES, 1);
     set_cap(f, DRM_CLIENT_CAP_ATOMIC, 1);
+    CHECK(try_cap(f, DRM_CLIENT_CAP_WRITEBACK_CONNECTORS, 2) == -EINVAL);
+    CHECK(!try_cap(f, DRM_CLIENT_CAP_WRITEBACK_CONNECTORS, 1) && !try_cap(f, DRM_CLIENT_CAP_WRITEBACK_CONNECTORS, 0));
+    printf("SET_CLIENT_CAP on a modeset+atomic driver (drm_setclientcap): stereo, universal planes, aspect ratio "
+           "0/1 accepted and 2 -EINVAL, atomic 3 -EINVAL, writeback -EINVAL before atomic and accepted after, "
+           "unknown caps -EINVAL PASS\n");
     uint32_t pr = ualloc(sizeof(struct drm_mode_get_plane_res));
     CHECK(!xioctl(f, DRM_IOCTL_MODE_GETPLANERESOURCES, pr) && ((struct drm_mode_get_plane_res *)uptr(pr))->count_planes == 1);
     printf("KMS objects (PROVIDER): GETRESOURCES 1 CRTC/encoder/connector, GETCONNECTOR probed %u modes (connected, "
@@ -396,6 +424,15 @@ static void legacy(void)
     memset(&ciuki_kms_hw, 0, sizeof(ciuki_kms_hw));
     ciuki_kms_hw.connected = 1;
     CHECK(!linuxdrm_bind(&ciuki_kms_legacy_provider, &owner, &dev) && stats().kms_policy == LINUXDRM_KMS_PROVIDER);
+    /* fx-gpuhist round 24: drm_setclientcap on a modeset driver without
+     * DRIVER_ATOMIC: ATOMIC is -EOPNOTSUPP, the other caps answer. */
+    struct linuxdrm_file *cf;
+    CHECK(!linuxdrm_open(dev, 7, 0, &cf));
+    CHECK(try_cap(cf, DRM_CLIENT_CAP_ATOMIC, 1) == -EOPNOTSUPP && try_cap(cf, DRM_CLIENT_CAP_ATOMIC, 3) == -EOPNOTSUPP);
+    CHECK(!try_cap(cf, DRM_CLIENT_CAP_UNIVERSAL_PLANES, 1) && try_cap(cf, DRM_CLIENT_CAP_WRITEBACK_CONNECTORS, 1) == -EINVAL);
+    CHECK(!linuxdrm_close(cf));
+    printf("SET_CLIENT_CAP on a modeset driver without DRIVER_ATOMIC: ATOMIC -EOPNOTSUPP, universal planes "
+           "accepted, writeback -EINVAL PASS\n");
     struct linuxdrm_kms *k;
     struct linuxdrm_kms_output out;
     struct linuxdrm_kms_mode modes[4];
@@ -443,6 +480,9 @@ int main(void)
     CHECK(linuxdrm_bind(&ciuki_kms_badpolicy, &owner, &d) == -EINVAL && !d &&
           strstr(last_log, "mode provider without LINUXDRM_SVC_KMS"));
     CHECK(linuxdrm_bind(&ciuki_kms_unknownpolicy, &owner, &d) == -EINVAL && !d && strstr(last_log, "mode policy 7 refused"));
+    struct linuxdrm_module bad_names = ciuki_kms_objects;
+    bad_names.gem_names = 1;
+    CHECK(linuxdrm_bind(&bad_names, &owner, &d) == -EINVAL && !d);
     CHECK(allocs == base && ciuki_kms_hw.enables == enables);     /* refused before the probe: nothing touched */
     printf("policy refusals before the probe: PROVIDER without LINUXDRM_SVC_KMS, an unknown policy PASS\n");
     provider();

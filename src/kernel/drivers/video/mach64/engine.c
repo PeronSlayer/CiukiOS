@@ -93,11 +93,21 @@ int m64_dri_restore(struct m64_engine *s,uint32_t bus_cntl)
     drain(s);
     return 0;
 }
-int m64_present_offscreen(struct m64_engine *s,uint32_t offset,uint32_t pitch,uint32_t width,uint32_t height)
+/* fx-gpuhist round 24: one source rectangle per destination rectangle, the
+ * scanout's destination context (DST_OFF_PITCH of the DDX). The register
+ * form is the one Linux v6.1 mach64_state.c mach64_dma_dispatch_swap writes
+ * per cliprect (SRC_Y_X and DST_Y_X as x << 16 | y) and X.Org
+ * xf86-video-mach64 6.9.7 atimach64exa.c Mach64Copy (SRC_Y_X SetWord(x, 1) |
+ * SetWord(y, 0)). The whole-surface present is the single rectangle at 0,0. */
+static int blit_rects(struct m64_engine *s,uint32_t offset,uint32_t pitch,const uint32_t (*rect)[6],unsigned count)
 {
     if (!s->active || s->quarantined || !s->dri_sync) return -EIO;
-    if (!width || !height || width>s->fb.width || height>s->fb.height ||
-        !pitch || (pitch&7u) || pitch<width || (offset&7u) || pitch/8u>1023) return -EOPNOTSUPP;
+    if (!pitch || (pitch&7u) || (offset&7u) || pitch/8u>1023) return -EOPNOTSUPP;
+    for (unsigned i=0;i<count;i++) {
+        const uint32_t *r=rect[i];
+        if (!r[4] || !r[5] || r[4]>pitch || r[0]>pitch-r[4] || r[2]>s->fb.width || r[4]>s->fb.width-r[2] ||
+            r[3]>s->fb.height || r[5]>s->fb.height-r[3] || r[0]>0x7fffu || r[1]>0x7fffu) return -EOPNOTSUPP;
+    }
     drain(s);
     int e=wait_ready(s,9,false);
     if (e) return fault(s,e);
@@ -105,12 +115,16 @@ int m64_present_offscreen(struct m64_engine *s,uint32_t offset,uint32_t pitch,ui
     wr(s,DP_SRC,FRGD_SRC_BLIT);
     wr(s,DP_MIX,MIX_SRC<<16);
     wr(s,DST_CNTL,DST_X_LEFT_TO_RIGHT|DST_Y_TOP_TO_BOTTOM|DST_LAST_PEL);
-    wr(s,SRC_Y_X,0);
-    wr(s,SRC_HEIGHT1_WIDTH1,(width<<16)|height);
-    wr(s,DST_Y_X,0);
-    s->cpu_safe=false;
-    wr(s,DST_HEIGHT_WIDTH,(width<<16)|height);
-    s->commands++;
+    for (unsigned i=0;i<count;i++) {
+        const uint32_t *r=rect[i];
+        if (i) { e=wait_ready(s,4,false); if (e) return fault(s,e); }
+        wr(s,SRC_Y_X,(r[0]<<16)|r[1]);
+        wr(s,SRC_HEIGHT1_WIDTH1,(r[4]<<16)|r[5]);
+        wr(s,DST_Y_X,(r[2]<<16)|r[3]);
+        s->cpu_safe=false;
+        wr(s,DST_HEIGHT_WIDTH,(r[4]<<16)|r[5]);
+        s->commands++;
+    }
     /* The blit used the scanout's destination context; the DDX restores
      * every register it caches or relies on, then proves the engine idle. */
     e=wait_ready(s,16,true);
@@ -120,6 +134,18 @@ int m64_present_offscreen(struct m64_engine *s,uint32_t offset,uint32_t pitch,ui
     s->cpu_safe=true;
     drain(s);
     return 0;
+}
+int m64_present_offscreen(struct m64_engine *s,uint32_t offset,uint32_t pitch,uint32_t width,uint32_t height)
+{
+    if (!s->active || s->quarantined || !s->dri_sync) return -EIO;
+    if (!width || !height || width>s->fb.width || height>s->fb.height || pitch<width) return -EOPNOTSUPP;
+    const uint32_t rect[1][6]={{0,0,0,0,width,height}};
+    return blit_rects(s,offset,pitch,rect,1);
+}
+int m64_present_rects(struct m64_engine *s,uint32_t offset,uint32_t pitch,const uint32_t (*rect)[6],unsigned count)
+{
+    if (!rect && count) return -EINVAL;
+    return blit_rects(s,offset,pitch,rect,count);
 }
 
 /* f7-27 3D transport. Register writes go through the same GUI FIFO as the

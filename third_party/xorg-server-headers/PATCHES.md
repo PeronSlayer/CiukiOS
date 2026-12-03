@@ -716,6 +716,18 @@ The server is compiled with the default `xorg-server.h` configuration
 
 ## Native optional services after Radeon unification
 
+fx-gpuhist Round 12 continuation adds native resource/client storage and
+historical private-index/block/wakeup glue in xddx/dix_resources.c and
+dix_legacy.c. They follow the resource-ID, unlink/delete and callback ordering
+of original dix/resource.c and dix/dixutils.c from the retained archive;
+these original files and generated selected-definition views are unchanged.
+Native Screen/Window views append separate legacy slots and tree callbacks,
+without replacing keyed DIX privates. Resource teardown runs before extension
+close after the existing owner release proof. Cleanup during callback dispatch
+is refused. Limits, borrowed window/clip lifetime, failure tests and the held
+whole historical DRI provider are documented in gpu-historical-ports.md.
+No full DRI/GLX provider is advertised by the existing modern DRIScreenInit.
+
 The incoming unified server remains authoritative. These selected original
 helpers add its absent timer, I2C media, DRI record and XvMC record services
 once; CRTC, regions, DDC, EXA and pixmap implementations are not duplicated.
@@ -748,7 +760,7 @@ remain the unified server records.
 | ID | Adaptation | Rationale |
 | --- | --- | --- |
 | H1 | xf86Cursors.c | Use the native retained mono snapshot for recolour, rather than X cursor private storage. |
-| H2 | xf86Cursors.c | Use the exact identity-coordinate branch; native preflight rejects transforms. |
+| H2 | xf86Cursors.c | Delegate the original position branches to native retained-hotspot glue: the original pixman homogeneous transform, pixel rounding and inverse cursor rotation, or the identity translation. Invalid positions hide the head without an integer conversion or MMIO position write. Continuation round 7 replaces the earlier identity-only adaptation. |
 | H3 | xf86Cursors.c | Remove unused transform-only local variables. |
 | H4 | xf86Cursors.c | Rename colour dispatch core; native wrapper retains colours. |
 | H5 | xf86Cursors.c | Rename hide dispatch core for native VT/fault preflight. |
@@ -820,7 +832,7 @@ Pixmap deletion detaches consumers before freeing private storage.
 | W5 | damage.c | Suppress each of the four report callbacks after failed region accumulation. |
 | W6 | shpacked.c | Rename the packed-copy definition to a private core; the public native entry validates registration/VT/geometry. |
 
-| H24 | Allocate packed mono scratch for exclusively mono native CRTC heads; retain the original ARGB capacity for ARGB uploads or mono-to-ARGB conversion. | The native boundary already refuses rotation/transforms. This avoids paying for two ARGB buffers in a mono-only driver without changing its arena limit or register sequences. Retained ARGB snapshots are allocated only when the ARGB callback is registered. |
+| H24 | Allocate packed mono scratch for exclusively mono native CRTC heads; retain the original ARGB capacity for ARGB uploads or mono-to-ARGB conversion. | Packed scratch also accommodates rotated mono images. This avoids paying for two ARGB buffers in a mono-only driver without changing its arena limit or register sequences. Retained ARGB snapshots are allocated only when the ARGB callback is registered. |
 
 Additional native bindings (no pristine input changes): read-only streams
 and checked integer option parsing are io.c, timers/owner cleanup are timers.c,
@@ -1037,6 +1049,9 @@ untouched. Pure mono CRTCs keep their packed scratch allocation (H24).
 | ID | Adaptation | Rationale |
 | --- | --- | --- |
 | H25 | xf86Cursors.c | Route the two mono-to-ARGB bit reads through a native helper that handles Interleave0 whole planes; all interleaved formats retain pinned get_bit decoding. |
+| H26 | xf86Cursors.c | Route both rotated-mono bit reads through that same whole-plane-aware helper; pinned interleaved decoding is unchanged. |
+| H27 | xf86Cursors.c | Route both rotated-mono bit writes through the corresponding whole-plane-aware helper; pinned interleaved packing is unchanged. |
+| H28 | xf86Cursors.c | Remove whitespace on one newly selected inverse-coordinate helper's blank line. No semantic change. |
 
 The presenter realizes format 0 as two whole planes, following pinned
 ramdac/xf86HWCurs.c:RealizeCursorInterleave0; xf86Cursors.c's conversion
@@ -1061,3 +1076,384 @@ Detach clears the previous CRTC ARGB upload type so re-registering mono
 cursors restores hardware colours. The configuration audit's ARGB predicate
 exception uses the native callback name xddx_crtc_use_argb; other incoming
 exceptions refer to the retained pinned helper names.
+
+
+## fx-r300 Round 13 continuation: native EXA/DRI2 storage (no view change)
+
+The native server's `exa_pixmaps.c` supplies driver/mixed pixmap lifecycle
+over the existing tracked FB/MI headers and DIX privates, following the
+retained 1.7.7 archive's exa_driver.c, exa_mixed.c and exa.c contracts.
+The classic framebuffer EXA path remains separate. Native migration uses
+full pixmap transfers instead of damage-region optimization; exported BOs
+keep their driver-private identity until final destruction.
+CPU pointers are hidden outside balanced access, including FB/GC failure
+returns. Native storage allocation, callback/format validation and cleanup
+use bounded failures, with no new FatalError/panic path in this server glue.
+
+The native `dri2.c` implements the unchanged version-3 header's storage API
+for tracked pixmap drawables, with copied metadata, primary master/auth
+hooks, drawable references and transactional buffer-set reuse/replacement.
+X client protocol/window resources and the later version-4 scheduling ABI
+are not advertised. `FlushCallback` is owned by the existing DIX callback
+manager and is cleared by its generation reset. All native allocations and
+included-C definitions remain in the one shared-server composition.
+No original X.Org source/header or inventory/hash changed.
+
+### Continuation round 3: retained native DRI2 attachments
+
+The private native `xddx/dri2.c` adds a retained attachment token over its
+existing storage-only drawable registry. It retains one drawable reference,
+copies export metadata, permits one presenter per drawable, and refuses
+buffer replacement while retained. Queries/copies validate dimensions,
+depth and bits per pixel; copy also checks its expected drawable, master,
+VT, live screen and EXA CPU-access exclusion. Tokens monotonically exhaust
+rather than wrapping and are never reset at screen teardown. Cancellation
+after loss remains possible once CPU access ends; it does not revoke
+independently opened GEM handles. Native mode/VT/3D handover/stopped teardown
+cancel tokens before owner callbacks. The shared crtc.c mode/origin entries
+also refuse CPU access and cancel before direct hardware callbacks, covering
+calls which bypass the server's SwitchMode wrapper. Failed preflight does
+not cancel. A refused transaction after preflight may conservatively cancel.
+No DRI2 protocol, version-4 scheduler or synthetic completion is supplied.
+No original server source/header bytes, public SDK ABI or hashes change.
+
+## fx-r300 Round 12 (2026-11-27)
+
+Imported hw/xfree86/dri2/dri2.h byte for byte from the retained, unchanged
+1.7.7 archive, recorded in UPSTREAM.json and SHA256SUMS. The shared xddx
+layer supplies private attachment-number constants (wire ABI facts), copy
+scratch-GC dispatch and wakeup-mask vocabulary. This does not claim an X
+DRI2 protocol server or complete DRI2 scheduling/event services. Those
+native provider dependencies remain unresolved in the KMS source stage.
+
+The shared declaration vocabulary also exposes the existing AddCallback,
+DeleteCallback and XNFprintf signatures, the pending FlushCallback/socket
+and block/wakeup APIs, the exact timeval** timeout callback argument, and
+all subpixel-order constants. No existing record layout is changed. No successful missing-service
+implementation, event source or public CiukiOS SDK ABI is introduced.
+
+## Native block/wakeup platform service
+
+The shared xddx events.c implements the native wait boundary in the order
+of the retained 1.7.7 dixutils.c and WaitFor.c. It owns screen-scoped
+registrations, delays deletion until callback return, snapshots additions
+for the next dispatch, queries a real nonblocking readiness hook and runs
+the existing pinned TimerCheck. ScreenRec's private vocabulary now carries
+blockData/wakeupData. A sparse integer-token mask replaces POSIX fd bit
+positions only in the native ATI view; this is no process-select ABI.
+Ownership/destruction changes refuse during dispatch; screen/generation
+cleanup removes callbacks before their closures are freed. Registrations
+and readiness sets each have a checked native bound of 128. Allocation,
+readiness and registration failures propagate; no X protocol or DRI2
+version-4 scheduler is supplied. No original source/header bytes changed.
+K2's existing xddx reference scanner includes callback/closure pointers;
+registration is marked retained through xddx_destroy. Deleted callbacks stay
+counted until dispatch returns. The intentional no-op callback uses the
+exact shared signature, avoiding an incompatible function-pointer call.
+
+## Round 13 continuation: common KMS mode helpers and cursor fault boundary
+
+xddx/generate.py selects whole closest-mode, subpixel-order, covering-CRTC
+and video-clip definitions from the already-retained xf86Crtc.c. No new
+pristine server source is imported. C1 checks native config/NULL mode at
+closest-mode entry; C2 checks video-clip pointers/config/dimensions; C3 handles
+region-allocation failure; C4 validates the owning screen before subpixel
+selection; C5 removes trailing whitespace from the new generated view.
+Timing preferences, rotation/reflection order and CRTC clipping
+remain the original algorithms. The one shared crtc.c includes this view.
+Native xorgGetVersion returns the pinned server version.
+
+| ID | Adaptation | Rationale |
+| --- | --- | --- |
+| C1 | xf86Crtc.c | xf86OutputFindClosestMode returns NULL for a NULL output/desired mode or a screen without a native CRTC configuration. |
+| C2 | xf86Crtc.c | xf86_crtc_clip_video_helper refuses a missing native configuration, NULL destination/coordinate/region pointers and non-positive dimensions. |
+| C3 | xf86Crtc.c | A failed REGION_INTERSECT (allocation failure) releases the local CRTC region and refuses the clip instead of using a broken region. |
+| C4 | xf86Crtc.c | xf86CrtcSetScreenSubpixelOrder acts only on the current server's registered native screen with a CRTC configuration. |
+| C5 | xf86Crtc.c, rrtransform.c | Remove trailing whitespace from the generated view only (a whole-file pass recorded in each view's header). No semantic change. |
+
+The server role's ARGB cursor dispatch now stops before ShowCursor when an
+upload latches a new recoverable fault, as the mono upload already does.
+A failing native TTM cursor view must never appear successful or be shown.
+No new public ABI, platform fallback policy or panic path is introduced.
+
+The LeaveVT dispatcher also retains ACTIVE/vtSema after a driver fault,
+including the native DRM transport model without physical_read. A failed
+DropMaster does not transfer hardware ownership or release mappings.
+
+The private native C errno vocabulary supplies Linux-compatible EINTR=4 for the
+DRM wakeup's transient interrupted-read handling. This is not a public SDK
+header or a syscall ABI addition.
+
+## Continuation round 2: native identity transform and scoped shadow access
+
+The shared crtc.c provides xf86CrtcRotate's identity/translation branch, based
+on the retained xorg-server 1.7.7 xf86Rotate.c. It publishes fixed/floating
+forward and inverse transforms and bounds, retires old driver shadows through
+their destroy callback and releases old filter parameters. It preserves the
+native server's existing rejection of rotations/client transforms; complete
+Render rotation composition remains an explicit shared-server dependency.
+Original imported bytes are unchanged. Tests cover translation, bounds,
+overflow, absent shadow destruction and failure-atomic unsupported requests.
+
+The shared shadow.c can register a paired begin/end access callback around
+the original packed-copy algorithm. Only a successfully begun access is
+ended; copy/end failure retains damage. Begin failure performs no upload.
+Mutation/reentrancy rules and the original packed callback ABI remain intact;
+the new callbacks live outside the pinned shadowBufRec. Clean damage performs
+no mapping. They are private server interfaces, not public SDK declarations.
+
+DRI2ScreenInit records its callbacks/metadata before EXA initialization, as
+the original Radeon KMS ScreenInit requires. Registration still verifies the
+actual DRM primary master. Drawable/buffer/auth/connect operations refuse
+until the EXA screen is ready. This changes registration order only; no new
+DRI2 version, client scheduler or X protocol endpoint is advertised.
+
+## Native EXA resident-area use accounting (fx-r300 continuation 4)
+
+`xddx/exa.c` implements `ExaOffscreenMarkUsed`'s
+`exa_offscreen.c:471-481` counter/last_use contract on the native locked-area
+allocator. It resolves the entire resident pixmap span inside the usable
+interval of one allocated area. Invalid/foreign/front-spanning pixmaps and
+inactive/faulted screens leave counters untouched. Driver-owned BOs
+(`EXA_HANDLES_PIXMAPS`) have no EXA allocator area, matching upstream's
+absent `ExaPixmapPriv.area` branch. The unsigned counter is screen-local and
+wraps as upstream. It grants no buffer identity, eviction, migration,
+memory mapping or GPU access. This is shared platform glue; the retained
+original source/header bytes and generated views are unchanged.
+
+## Shared fixed-point Render service (fx-r300 continuation 5)
+
+`xddx/transform.c` now implements the Render `PictureTransformPoint` import
+through the exact integer helper closure of pixman 0.46.4. This follows
+the retained X server 1.7.7 `render/matrix.c:76-81` delegation. The existing
+private `pixman_transform_t` declaration uses upstream's named struct tag
+and explicit int32_t fields (same layout). The wrapper copies fields to
+avoid incompatible pointer aliasing. Original server inputs are unchanged;
+the new pristine pixman source, pin and generated selection M1 are recorded
+in `third_party/pixman/{README,PATCHES}.md`. Native NDEBUG and explicit NULL
+checks introduce no panic/abort dependency. The independent rational test
+keeps assertions and ASan/UBSan enabled; failure-output semantics match
+pixman. The native server compiles the new unit once; source-stage import
+oracles narrow accordingly. Existing test-only failure aliases were removed
+so raw nm and links exercise the real shared definition.
+
+## General packed shadow rotation (fx-r300 continuation 6)
+
+Retained `src/shrotate.c` is byte-identical to
+`xorg-server-1.7.7/miext/shadow/shrotate.c` in the pinned archive and the
+online XQuartz tagged mirror. SHA-256:
+`8e57c06d7c3dbdf70ba4461c904304ef36923c421fc7bf098e8d52922352a748`.
+UPSTREAM.json/SHA256SUMS list it; its permission/copyright notice is retained.
+It is compiled once as `xddx/gen/shrotate.c.inc` inside shared `shadow.c`.
+No upstream file is modified. The deterministic view adaptations are:
+
+- I1: use the shared server's includes and private native records.
+- W7: read the zero-origin CPU shadow pixmap through its validated
+  `devPrivate.ptr`/`devKind`/bitsPerPixel, as the existing W3 packed view.
+- W8: name the implementation's internal core `xddx_shadow_rotate_core`;
+  public `shadowUpdateRotatePacked` enters the shared guarded transaction.
+- W9/W10: signed 64-bit source-word indices replace pointer traversal.
+  Negative intermediate/past-row positions never form pointers outside
+  the source; extreme padded strides cannot overflow a 32-bit temporary
+  while walking the final output word's unused pixels.
+- W11: refuse NULL, unaligned, empty/non-word bank windows and stop on a
+  platform fault before writing. Damage survives and paired access unwinds.
+- W12/W13: track the absolute output pixel in the rounded output word;
+  synthesize zero only beyond the logical output width rather than reading
+  pixels outside the source at odd-width/height reversed or quarter-turn
+  edges. Define the whole-word shift as zero for bpp=32, avoiding C's shift
+  by the type width. In-range traversal/word expansion/directions are unchanged.
+- W14: initialize the returned bank size before every callback. A callback
+  that omits this output cannot reuse a previous bank's length or expose
+  an uninitialized size; W11 refuses it and retains damage.
+
+| ID | Adaptation | Rationale |
+| --- | --- | --- |
+| W7 | shrotate.c | Read the zero-origin CPU shadow pixmap's validated devPrivate.ptr/devKind/bitsPerPixel instead of fbGetDrawable (as W3). |
+| W8 | shrotate.c | Rename the definition to the private core xddx_shadow_rotate_core; the public shadowUpdateRotatePacked enters the guarded transaction. |
+| W9 | shrotate.c | Declare the source position as signed 64-bit word indices instead of FbBits pointers. |
+| W10 | shrotate.c | Compute the first source line as an index; no pointer is formed outside the source. |
+| W11 | shrotate.c | Refuse NULL, unaligned, empty or non-whole-word bank windows and stop on a platform fault before writing; latch shadow_window_failed. |
+| W12 | shrotate.c | Track the absolute output pixel of the rounded output word. |
+| W13 | shrotate.c | Read no source pixel for the word-rounded output padding beyond the logical width; a whole-word bpp (32) shifts by zero, not by the type width. |
+| W14 | shrotate.c | Reset the returned bank size before every window callback. |
+
+The native binding accepts this routine's 1/4/8/16/32-bit inputs and the
+pinned `shadowAdd` degree-to-RandR normalization (0/90/180/270). It checks
+one rotation plus optional reflections and reuses the existing VT/instance,
+damage, reentrancy and scoped-placement-view contract. The upstream generic
+word algorithm does not implement 24-bit rotation; ordinary packed 24-bit
+uploads remain supported. This service does not register a CRTC compositor,
+Render shadow, whole-VRAM owner or successful native KMS activation.
+
+The independent scalar oracle covers 5,760 size/format/transform/bank/damage/
+pitch cases and 2,189,952 byte/guard comparisons, four extreme-stride metadata
+cases (INT_MAX rounded down to word alignment), plus access, VT, recursive
+callback, invalid-bank and teardown paths with ASan/UBSan. The source-stage
+raw nm and sibling/module links audit definitions before symbol localization.
+
+## Shared RandR transform service (fx-r300 continuation round 8)
+
+Reverified the already retained pristine `randr/rrtransform.c` and
+`randr/rrtransform.h` against the same xorg-server 1.7.7 archive. Their byte
+hashes and original paths remain in UPSTREAM.json/SHA256SUMS. No upstream
+file, archive, version or hash is changed by this continuation. The native header
+restores the full consumed RRTransformRec, including filter parameters and
+geometry, using the existing floating matrix record. It exposes the original
+lifecycle/classification API and a checked native compute entry point.
+
+- **I1** comments the source includes, as for the other views.
+- **R1** uses the existing `struct pict_f_transform` name in the selected
+  source; its matrix field layout matches the pinned pixman helpers.
+- **R2** changes integer `abs(double)` in RRTransformRescale to floating
+  `fabs(double)`. Fractional maxima must not be truncated before rescaling.
+- **R3** gives the six original exported definitions private core names and
+  static linkage, with their internal SetFilter calls adjusted. Checked
+  wrappers own the native boundary. Original composition order, arithmetic
+  and overflow rescaling otherwise remain intact.
+- **R4** removes trailing whitespace in the generated view only.
+- These four were labelled T1-T4 until fx-r300 continuation 14. T1-T8
+  already identify the `fi1236.c`/`msp3430.c`/`tda9885.c` rows above, so
+  the generator and the table now use R1-R4. No generated code byte changed;
+  only the view's `Patches applied` comment did.
+- Native wrappers check NULL/negative/overflowing parameter sizes before
+  allocation, keep deep-copy/alias-safe replacement and OOM rollback, avoid
+  zero-length memcmp on NULL parameters, initialize the whole record, and
+  reset it after finalization. Filters remain borrowed server records. A
+  malformed transform or a rank-losing fixed conversion leaves the checked
+  outputs untouched; the classification-only upstream entry latches the
+  ordinary native fault for such input. No new panic path is introduced.
+- CRTC creation initializes both transform records; destruction finalizes
+  both. The existing identity-only CRTC path now uses the checked shared
+  matrix service and keeps its prior shadow/compositor refusal.
+
+| ID | Adaptation | Rationale |
+| --- | --- | --- |
+| R1 | rrtransform.c | Use the native `struct pict_f_transform` name; its matrix layout matches the pinned pixman helpers. |
+| R2 | rrtransform.c | RRTransformRescale uses floating `fabs` instead of integer `abs` on a double maximum, so fractional maxima are not truncated. |
+| R3 | rrtransform.c | The six exported definitions become static private cores (internal SetFilter calls adjusted); checked wrappers in transform.c own the native boundary. |
+| R4 | rrtransform.c | Remove trailing whitespace from the generated view only. No semantic change. |
+
+The independent host oracle covers composition/forward/inverse geometry for
+all rotation/reflection combinations and affine/projective client matrices,
+filter ownership, aliasing, OOM, malformed input, overflow/rescale and CRTC
+cleanup. The raw-object nm, target instruction and real sibling/module link
+checks remain required before any production admission.
+
+## Render picture layer (fx-r300 continuation 20)
+
+`render.c` includes generated views of whole functions of the pinned
+`render/picture.c` (SetPictureToDefaults, CreatePicture,
+xRenderColorToCard32, createSourcePicture, CreateSolidPicture, ChangePicture,
+transformIsIdentity, SetPictureTransform, ValidateOnePicture,
+ValidatePicture, FreePicture, ReduceCompositeOp, CompositePicture,
+PictureMatchFormat), `render/filter.c` (the filter-name table, filters,
+aliases, convolution validation, SetPictureFilter, SetPicturePictFilter),
+`render/mipict.c` (miCreatePicture through miComputeCompositeRegion; the
+selection of miDestroyPictureClip runs on through miChangePictureClip,
+because upstream closes the former with `}` followed by blanks),
+`dix/dixutils.c` (ISOLatin1ToLower, CompareISOLatin1Lowered) and
+`exa/exa_render.c` (exaOpReadsDestination, exaGetPixelFromRGBA,
+exaGetRGBAFromPixel). The five sources are imported byte for byte
+(UPSTREAM.json, SHA256SUMS). Names defined outside the selected functions
+(`NEXT_VAL`/`NEXT_PTR`, `BOUND`, filter.c's name table) and the protocol
+constants are the including unit's vocabulary, each citing its pinned
+header. fbpict.c's fbComposite is split at its one hand-over between the
+X records and pixman (`render.c` / `render_pixman.c`, both citing the
+upstream lines); exaComposite's driver dispatch is ported in `render.c`
+with the upstream lines cited. Design: `docs/design/f7-family-radeon-r300.md`
+21.31.
+
+| ID | Adaptation | Rationale |
+| --- | --- | --- |
+| K1 | picture.c `CreatePicture` | A drawable other than a pixmap, or a screen without a Render private, is refused with BadMatch before any allocation. The native server has no windows; the window branch would dereference window privates the stub record does not have. |
+| K2 | picture.c `CreatePicture`, `FreePicture` | The window branches (picture chained on the window private; unchained on free) are removed; K1 makes them unreachable. |
+| K3 | picture.c `FreePicture` | Free `filter_params` with the picture. 1.7.7 leaks them (SetPicturePictFilter allocates them; FreePicture never frees them); a rotated CRTC with a convolution filter would leak per redisplay. |
+| K4 | mipict.c `miValidatePicture` | The window composite-clip branch is compiled out (`#if 0` around it and its `else`); pixmap clipping is unchanged. K1 makes it unreachable. |
+| K5 | picture.c `xRenderColorToCard32` | The 16-bit alpha is converted to CARD32 before `>> 8 << 24`: the promoted int shift into bit 31 is undefined (C99 6.5.7; UBSan reported it on an alpha of 0x8000). The value is unchanged. |
+
+
+## CRTC rotation shadow, xf86Rotate.c (fx-r300 continuation 20, pixman step 4)
+
+`rotate.c` includes a generated view of whole functions of the pinned
+`hw/xfree86/modes/xf86Rotate.c` (xf86RotateCrtcRedisplay,
+xf86CrtcDamageShadow, xf86RotatePrepare, xf86RotateRedisplay,
+xf86RotateBlockHandler, xf86RotateDestroy, xf86RotateFreeShadow,
+xf86RotateCloseScreen, xf86CrtcFitsScreen, xf86CrtcRotate), imported byte for
+byte (UPSTREAM.json, SHA256SUMS). `compGetWindowVisual`/`compWindowFormat`
+(window helpers) are not selected. `EnableLimitedSchedulingLatency`/
+`DisableLimitedSchedulingLatency` are native no-ops in `rotate.c` (no client
+scheduler); `rotate.c` silences `-Wunused-but-set-variable` around the view
+(1.7.7's unused `rotation_active`). `xf86CrtcRotate` is a checked wrapper in `rotate.c` around the
+upstream body (X4); `crtc.c` calls it from `xf86CrtcSetMode`/
+`xf86CrtcSetOrigin` as `xf86CrtcSetModeTransform` (1.7.7 :329) and
+`xf86CrtcSetOrigin` (:418-420) do, when the CRTC is or becomes transformed;
+`randr.c`'s `xf86CrtcCloseScreen` calls `xf86RotateCloseScreen` (:745).
+Design: `docs/design/f7-family-radeon-r300.md` 21.32.
+
+Continuation 20 kept two 1.7.7 rotation defects as pinned; continuation c21
+backports both upstream fixes as listed patches R5 and X8 (lead decision
+2026-11-29, see the next section).
+
+| ID | Adaptation | Rationale |
+| --- | --- | --- |
+| X1 | xf86Rotate.c `xf86RotateCrtcRedisplay` | The composite source is the screen pixmap (`GetScreenPixmap`) with the root visual's format (`xddx_root_picture_format`, PictureMatchVisual for the root visual), not the root window: the native server has no windows (K1). Without a compositing manager the root window with IncludeInferiors reads the screen pixmap's pixels. |
+| X2 | xf86Rotate.c `xf86RotateCrtcRedisplay` | Return when the CRTC has no shadow pixmap (`shadow_create` failed in `xf86RotatePrepare`, which 1.7.7 does not check) or no root format: 1.7.7 would build a picture on a NULL drawable. The next prepare retries `shadow_create` and damages the whole CRTC. |
+| X3 | xf86Rotate.c `xf86RotateCrtcRedisplay` | Free the source picture when the destination picture or `SetPictureTransform` fails (1.7.7 returns and leaks it at every redisplay). |
+| X4 | xf86Rotate.c `xf86CrtcRotate` | Renamed `xddx_xf86CrtcRotate_core` (static): `rotate.c` exports `xf86CrtcRotate` as the checked wrapper (16-bit geometry, a shadow only on a Render screen with the driver's three shadow hooks, the fault latch after the driver callbacks). |
+| X5 | xf86Rotate.c (four calls) | `pixman_f_transform_bounds`/`pixman_transform_bounds` are called as `xddx_f_transform_bounds`/`xddx_transform_bounds`: the pinned pixman bodies (pixman-matrix.c M1 selection, transform.c) behind corner range checks. The kernel also links the whole pixman library under the upstream names (render_pixman.c), so the server's copies keep private names. |
+| X7 | xf86Rotate.c `xf86RotateFreeShadow` | Renamed `xddx_xf86RotateFreeShadow_core` (static); `rotate.c` exports `xf86RotateFreeShadow`, which returns when the screen has no CRTC configuration (a driver's LeaveVT after a failed or 2D-only start; ATI's `RADEONLeaveVT_KMS` calls it with `HAVE_FREE_SHADOW`). 1.7.7 dereferences the configuration unconditionally. |
+| X6 | xf86Rotate.c `xf86RotateCloseScreen` | After destroying the shadows, unregister and destroy the rotation damage and restore the wrapped `BlockHandler`, even while a CRTC is still transformed (1.7.7's `xf86RotateDestroy` then returns early). Otherwise the next server generation would keep a damage pointer the generation's damage release freed and a stale wrap. Upstream later reached the same end differently: `61afe950e6a1` (2014, the damage is destroyed with the screen pixmap, close forgets it) and `3319e7041ff8` (2014, the block handler unwraps itself when no damage remains); the native screen pixmap is borrowed, never destroyed, so close releases it explicitly. |
+
+
+## Backported upstream rotation fixes (fx-r300 continuation c21)
+
+Lead decision (directive fx-r300 c21, 2026-11-29): the X server stays on
+1.7.7 (owner decision 2026-11-28); bug fixes from later upstream releases are
+backported as listed patches. Both commits were read from the xserver
+history (GitHub mirror `freedesktop-unofficial-mirror/xorg__xserver`,
+read-only); no upstream file, archive or hash changes. Design:
+`docs/design/f7-family-radeon-r300.md` 21.32 and 21.33.
+
+- `80d1a548d6ce` (Keith Packard's RandR code, commit 2010-06-22, "rotation:
+  fix cursor and overlap of one pixel", first in 1.9.0). `RRTransformCompute`
+  translates a quarter turn by `height` (not `height-1`), a half turn by
+  `width`/`height`, and each reflection by the whole extent, so a rotated
+  CRTC shows the frame without the one-pixel shift and the transparent edge.
+  The same commit changes `xf86_crtc_set_cursor_position`: the hotspot
+  pixel's centre `(x + HotX) + 0.5` goes through `f_framebuffer_to_crtc` and
+  the result is floored (1.7.7 transformed the corner and rounded with
+  `floor(v + 0.5)`). On this server that branch is H2's native glue
+  (`cursors.c` `xddx_crtc_position` -> `transform.c`
+  `xddx_transform_position`), so the cursor half is a native change, shared
+  by every port's cursor; `xddx_cursor_transform_test.c` (point oracle,
+  positioning, and the new hotspot-on-the-scanned-out-pixel check for all 16
+  rotations/reflections) and `xddx_randr_transform_test.c` carry the new
+  expectations.
+- `245cb8e94fd1` (2011-10-03, first in 1.12.0): only its `xf86RotateDestroy`
+  hunk. The damage cleanup returns while a CRTC still has a shadow
+  (`rotatedData`), not while one still has `transform_in_use`, which
+  `xf86CrtcRotate`'s identity branch clears only after calling
+  `xf86RotateDestroy`; the rotation damage no longer outlives an unrotation.
+  The commit's other change, the `driverIsPerformingTransform` member
+  (`XF86_CRTC_VERSION` 4) with its `xf86CrtcRotate`/cursor branches, is a
+  1.12 driver ABI addition: the pinned 1.7.7 `xf86CrtcRec` does not have the
+  member and no pinned DDX (ati 6.14.6 included) sets it, so it is not
+  carried. In 1.7.7 every transformed CRTC has a shadow, so keying on
+  `rotatedData` changes only the unrotation order defect.
+
+| ID | Adaptation | Rationale |
+| --- | --- | --- |
+| R5 | rrtransform.c `RRTransformCompute` | Backport of `80d1a548d6ce`: rotation offsets `height`, `width`/`height`, `width` and reflection offsets the whole extent instead of `-1` (ten replacements, each line as the upstream commit writes it). The cursor half of the commit is native (H2 glue, `transform.c`). |
+| X8 | xf86Rotate.c `xf86RotateDestroy` | Backport of the `xf86RotateDestroy` hunk of `245cb8e94fd1`: keep the rotation damage while any CRTC still has `rotatedData` instead of `transform_in_use`. `driverIsPerformingTransform` (1.12 ABI) not carried. |
+
+## fx-gpumerge round 6: one native pixmap CopyArea
+
+No retained upstream file changes. `xddx/gc_copy.c` is the shared pixmap
+port of `mi/micopy.c`'s clipping and band/rectangle ordering. Its one
+`xddx_exa_copy_boxes` backend follows `exa/exa_accel.c`'s `exaCopyNtoN`
+including `EXA_TWO_BITBLT_DIRECTIONS`, `exaMarkSync` and the
+`ExaCheckCopyNtoN` CPU-access fallback. The server has pixmap drawables
+only, so drawable offsets are zero. ATI's private copy-only GC is removed;
+every DDX uses these same scratch-GC entry points. Native synchronous
+providers can additionally fence through their `sync_pixmap` hook.

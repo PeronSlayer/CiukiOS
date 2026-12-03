@@ -34,6 +34,7 @@ BOOL w32_user_gl_damage(DWORD dc) { if (window_model.on && dc == model.dc) windo
 BOOL w32_user_display_mode(DWORD *v) {v[0]=640;v[1]=480;v[2]=16;return 1;}
 /* q3gl16: USER's real lease tuple (8 words, surface format last). */
 #include <w32/display_lease.h>
+#include "mesa_open_sequence.h" /* fx-i740 round 6 */
 int32_t w32_user_display_lease(uintptr_t window,DWORD w,DWORD h,DWORD bpp,struct dd_lease *l) {
     assert(window==7 && w==640 && h==480 && bpp==16);
     *l=(struct dd_lease){!model.no_lease,model.token,model.generation,w,h,bpp,w*2,bpp==32?1u:bpp==16?2u:4u /* CIUKI_PRESENT_* */};return 0;
@@ -58,17 +59,31 @@ int i8103d_mesa_present_plane(struct i8103d_device *d,const struct i810_mesa_con
     assert(d==&model.device && c->front==model.gpu.config.front && c->back==model.gpu.config.back);
     assert(fb->generation==model.generation);model.selected_plane=plane;model.presents++;return 0;
 }
+/* fx-gpuhist round 24: the owner's windowed swap (i8103d_owner.c i8103d_mesa_present_rects, one GFX_OP_BLT per box),
+ * reached through the real mesa_drm.c present_window: the client's front plane into the drawable's two boxes on the
+ * 16 bpp desktop, already admitted against the window and the screen and translated (drm_window_rects). */
+static unsigned window_copies;
+int i8103d_mesa_present_rects(struct i8103d_device *d,const struct i810_mesa_config *c,const struct fb_device *fb,
+    uint32_t offset,const uint32_t (*rect)[6],unsigned count) {
+    assert(d==&model.device && c->front==model.gpu.config.front && fb->generation==model.generation && fb->bpp==16);
+    assert(offset==c->front && count==2 && c->width==640 && c->height==480 && fb->width==1024);
+    assert(rect[0][0]==0 && rect[0][1]==0 && rect[0][2]==100 && rect[0][3]==50 && rect[0][4]==320 && rect[0][5]==480);
+    assert(rect[1][0]==320 && rect[1][1]==0 && rect[1][2]==420 && rect[1][3]==50 && rect[1][4]==320 && rect[1][5]==240);
+    window_copies+=count;return 0;
+}
 int i8103d_mesa_transfer(struct i8103d_device *d,const struct i810_mesa_config *c,uint32_t plane,uint32_t at,void *data,uint32_t bytes,bool write) {
     assert(d==&model.device && plane==CIUKI_DRM_TEXTURE && write);
     assert(at<=c->texture_bytes && bytes<=c->texture_bytes-at);
     memcpy(model.texture+at,data,bytes);model.gpu.uploads++;return 0;
 }
 int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
-    int window_refused = window_model_open(a); /* fx-d3dsav round 5 */
-    if (window_refused) return window_refused;
+    open_sequence_note(a); /* fx-i740 round 6 */
     struct fb_device fb={.width=640,.height=480,.bpp=16,.pitch=1280,.size=640*480*2,.generation=model.generation};
+    int window_result; /* fx-d3dsav round 5; fx-gpuhist round 24: the window drawable's side */
+    if (window_model_request(a,&fb,&window_result)) return window_result;
     /* fx-q3cpu round 5: through the production transport's copies. */
-    return drm_model_dispatch(model.service,10,a,data,&fb,a->token==model.token && a->generation==model.generation);
+    return drm_model_dispatch(model.service,10,a,data,&fb,
+                              (a->token==model.token && a->generation==model.generation) || window_model_lease(a));
 }
 static void triangle(void) {
     w32_glBegin(GL_TRIANGLES);w32_glColor4f(1,.5f,.25f,.5f);
@@ -104,13 +119,19 @@ int main(void) {
     model.service->heap_first=0x100000;model.service->heap_end=0x900000;
     model.service->host=(struct render3d_host){.alloc=allocate,.free=deallocate};
     model.texture=calloc(1,8*1024*1024);assert(model.texture);ownership();
+    open_sequence_reset(); /* fx-i740 round 6: ownership() sent its own requests */
     static uint16_t pixels[640*480];struct w32_dib dib=test_dib(pixels,640,480,16,0,1);
     model.dc=w32_gdi_surface_dc(&dib,(POINT){0},0,0);assert(model.dc);
     PIXELFORMATDESCRIPTOR pfd={.nSize=40,.nVersion=1,.dwFlags=PFD_DRAW_TO_WINDOW|PFD_SUPPORT_OPENGL|PFD_DOUBLEBUFFER,
         .iPixelType=PFD_TYPE_RGBA,.cColorBits=16,.cDepthBits=16};
     int format=ChoosePixelFormat(model.dc,&pfd);assert(format && SetPixelFormat(model.dc,format,&pfd));
     window_model_case("i810", model.dc, model.service, &model.initializes, 1); /* fx-d3dsav round 5 */
+    /* fx-gpuhist round 24: the 16-bit window context drew two frames on the module and its two swaps were two copies
+     * of two boxes each, no full-screen PRESENT; the counters below start after it. */
+    assert(window_copies==4 && model.initializes==2 && !model.presents && model.gpu.draws==2);
+    model.gpu.draws=model.gpu.clears=model.gpu.swaps=model.gpu.submissions=0;
     HGLRC rc=wglCreateContext(model.dc);assert(rc && wglMakeCurrent(model.dc,rc) && gl_current()->mesa_private);
+    open_sequence_first("i810", "QQQOCO"); /* fx-i740 round 6; fx-gpumerge round 4: window16 QUERY, window context OPEN/CLOSE */
     w32_glEnable(GL_DEPTH_TEST);w32_glDepthFunc(GL_LEQUAL);w32_glEnable(GL_BLEND);w32_glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
     GLuint textures[2];w32_glGenTextures(2,textures);
     for(unsigned unit=0;unit<2;unit++) {

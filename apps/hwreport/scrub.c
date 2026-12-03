@@ -605,7 +605,7 @@ static int under_roots(const char *norm,size_t n)
  * "usb-" names a USB host worker per controller ("usb-00:1d.0"), "ata" a
  * channel ("ata0"); tests/host/test_testerlogs.py checks the literals. */
 static const char *const kernel_tasks[]={"3d-probe","acpi-power","apm","ata-survivor","audio-refill","bios-input","blackbox","com-pnp",
-    "console","cpustat","d48-log","devices-heartbeat","device-work","dialup","display-marker","display-recovery",
+    "console","cpustat","d48-log","devices-heartbeat","device-work","dialup","display-marker","display-recovery","display-scanout",
     "display-watchdog","display-window","dos-image","dosvm","entropy","f3-heartbeat","f3-starve-heartbeat",
     "firmware-queue","floppy","gameport","hungtask","i915-probe","idle","input-survivor","internet-time","jitter",
     "joystick-settings","kmod","layout-request","lpt-pnp","net-control","net-input","net-sockets","optical-media","pager",

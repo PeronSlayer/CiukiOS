@@ -57,6 +57,8 @@ def reservations():
             binary = Path(tmp) / name
             run(flags + [f'-DBOOT_RESERVE={name}_reserve', f'-DEXPECTED_ALLOCS={count}',
                          *(['-DTEST_LWIP'] if name == 'lwip_buffers' else []),
+                         # 30c7eca9f (DM12): the declaration moved from
+                         # ciuki/boot_buffers.h to the binding's own header.
                          *(['-DVOODOO_BINDING_HOST', '-include', 'src/kernel/drivers/video/voodoo/voodoo_binding.h']
                            if name == 'voodoo_buffers' else []),
                          'tests/host/bootmap3_state_test.c', f'src/kernel/{unit}.c', '-o', binary])
