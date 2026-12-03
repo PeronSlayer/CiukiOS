@@ -25,8 +25,12 @@ struct pcc_dev {
     void *client;
     uint32_t generation, references, calls;
     bool live,removing;
+    bool irq_masked;
+    struct socket_gate *gate;
 };
 static uint32_t insertion_generation;
+struct socket_gate { struct socket_gate *next;struct pcmcia_socket *socket;unsigned users,masked; };
+static struct socket_gate *socket_gates;
 struct pcc_tuple {
     struct pcc_dev *dev;
     uint32_t generation;
@@ -51,7 +55,7 @@ static void to_state(const struct pcmcia_device *p, struct pcc_state *s)
     s->config_regs = p->config_regs; s->io_lines = p->io_lines;
     s->func_id = p->func_id; s->manf_id = p->manf_id; s->card_id = p->card_id;
     s->func = p->func; s->device_no = p->device_no;
-    s->socket = p->socket->sock;
+    s->socket = p->socket->sock;s->functions=p->socket->functions;
     s->has_manf_id = p->has_manf_id; s->has_card_id = p->has_card_id; s->has_func_id = p->has_func_id;
     s->suspended = p->suspended;
     for (unsigned i = 0; i < 4; i++) s->prod_id[i] = p->prod_id[i];
@@ -99,8 +103,17 @@ static int client_probe(struct pcmcia_device *p)
     d->generation = ++insertion_generation;
     d->references = 1;
     d->live = true;
+    d->p=p;
     get_device(&p->dev);
     local_irq_restore(flags);
+    struct socket_gate *gate=socket_gates;
+    while(gate && gate->socket!=p->socket) gate=gate->next;
+    if(!gate) {
+        gate=kzalloc(sizeof(*gate),GFP_KERNEL);
+        if(!gate) { d->live=false;pcc_release(d);return -ENOMEM; }
+        gate->socket=p->socket;gate->next=socket_gates;socket_gates=gate;
+    }
+    gate->users++;d->gate=gate;
     d->p = p; d->driver = c; p->priv = d;
     struct pcc_state s;
     to_state(p, &s);
@@ -118,6 +131,7 @@ static void client_remove(struct pcmcia_device *p)
     local_irq_restore(flags);
     while(d->calls) msleep(1); /* no socket mutex is held by ds.c here */
     d->driver->client->remove(d);
+    if(d->irq_masked && d->gate && d->gate->masked) { d->gate->masked--;d->irq_masked=false; }
     d->removing = false; /* close cleanup before waiting for its last call */
     while(d->calls) msleep(1);
     p->priv = 0;
@@ -204,7 +218,15 @@ void pcc_release(struct pcc_dev *d)
     local_irq_save(flags);
     bool last = d->references && !--d->references;
     local_irq_restore(flags);
-    if (last) { put_device(&d->p->dev); kfree(d); }
+    if (last) {
+        struct socket_gate *g=d->gate;
+        if(g && !--g->users) {
+            struct socket_gate **at=&socket_gates;while(*at && *at!=g) at=&(*at)->next;
+            if(*at) *at=g->next;
+            kfree(g);
+        }
+        put_device(&d->p->dev); kfree(d);
+    }
 }
 int pcc_snapshot(struct pcc_dev *d, uint32_t generation, struct pcc_state *out)
 {
@@ -314,6 +336,28 @@ static int loop_check(struct pcmcia_device *p, void *priv)
     from_state(p, l->s);
     return e;
 }
+int pcc_resource_lease(struct pcc_dev *d,uint32_t generation,unsigned index,int *claim,uint32_t *claim_generation)
+{
+    if(!d || !generation || d->generation!=generation || !d->driver ||
+       (!d->live && !d->removing) || index>=PCC_RESOURCES) return -ENODEV;
+    struct resource *r=d->p->resource[index];
+    if(!r || !r->parent) return -ENODEV;
+    while(r && !r->pcl_claimed) r=r->parent;
+    return r && pcp_space_lease(r->pcl_claim,claim,claim_generation)?0:-ENODEV;
+}
+bool pcc_irq_gate(struct pcc_dev *d,uint32_t generation,bool masked)
+{
+    if(!d || !generation || d->generation!=generation || !d->gate || (!d->live && !d->removing)) return false;
+    struct pcmcia_socket *s=d->p->socket;
+    unsigned long flags;local_irq_save(flags);
+    struct socket_gate *g=d->gate;
+    if(!masked && !pcc_owned(d,generation)) { local_irq_restore(flags);return false; }
+    unsigned count=g->masked+(masked && !d->irq_masked?1u:0u)-(!masked && d->irq_masked?1u:0u);
+    socket_state_t state=s->socket;state.io_irq=count?0:s->pcmcia_irq;
+    bool ok=s->ops && s->ops->set_socket && !s->ops->set_socket(s,&state);
+    if(ok) { g->masked=count;d->irq_masked=masked; }
+    local_irq_restore(flags);return ok;
+}
 int pcc_loop_config(struct pcc_dev *d, struct pcc_state *s, int (*check)(struct pcc_state *, void *), void *data)
 {
     struct loop l = { s, check, data };
@@ -321,6 +365,11 @@ int pcc_loop_config(struct pcc_dev *d, struct pcc_state *s, int (*check)(struct 
     int e = pcmcia_loop_config(d->p, loop_check, &l);
     to_state(d->p, s);
     return e;
+}
+int pcc_loop_config_owned(struct pcc_dev *d,uint32_t generation,struct pcc_state *s,int (*check)(struct pcc_state *,void *),void *data)
+{
+    if(!s || !check || !call_begin(d,generation,false)) return -ENODEV;
+    int e=pcc_loop_config(d,s,check,data);call_end(d);return e;
 }
 #define CALL(expr) do { from_state(d->p, s); int e_ = (expr); to_state(d->p, s); return e_; } while (0)
 int pcc_request_io(struct pcc_dev *d, struct pcc_state *s) { CALL(pcmcia_request_io(d->p)); }
@@ -339,7 +388,28 @@ int pcc_release_configuration(struct pcc_dev *d,uint32_t generation,struct pcc_s
 {
     if(!s) return -EINVAL;
     if(!call_begin(d,generation,true)) return -ENODEV;
-    int e=pcmcia_release_configuration(d->p);to_state(d->p,s);call_end(d);return e;
+    struct pcmcia_device *p=d->p;struct pcmcia_socket *socket=p->socket;
+    int e=0;
+    /* The donor ignores controller return codes in release_configuration.
+     * Program its exact disable operations before changing any allocation
+     * state; an error must retain the configuration and its claims. No wait
+     * occurs between this bracket and the donor's state update on this UP
+     * port. The repeated successful disable operations are idempotent. */
+    mutex_lock(&socket->ops_mutex);
+    if(p->_locked && socket->lock_count==1) {
+        socket_state_t next=socket->socket;
+        next.flags=SS_OUTPUT_ENA;next.Vpp=0;next.io_irq=0;
+        e=socket->ops->set_socket(socket,&next);
+    }
+    if(!e && (p->function_config->state&CONFIG_LOCKED) && (p->function_config->state&CONFIG_IO_REQ)) {
+        for(unsigned i=0;i<MAX_IO_WIN && !e;i++) if(socket->io[i].res && socket->io[i].Config==1) {
+            pccard_io_map io={0,0,0,0,1};io.map=i;
+            e=socket->ops->set_io_map(socket,&io);
+        }
+    }
+    mutex_unlock(&socket->ops_mutex);
+    if(!e) e=pcmcia_release_configuration(p);
+    to_state(p,s);call_end(d);return e;
 }
 int pcc_request_io_owned(struct pcc_dev *d,uint32_t generation,struct pcc_state *s)
 {

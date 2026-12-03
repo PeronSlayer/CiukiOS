@@ -12,6 +12,7 @@
 #include "bus.h"
 #include "execution.h"
 #include "vxd_provider.h"
+#include "pccard.h"
 #include "../acpi/device.h"
 #include "../acpi/pnpbios.h"
 #include "../../../sdk/private/system_ansi.h"
@@ -27,6 +28,7 @@
 /* The SYSTEM store is absent from small host lifecycle fixtures. */
 extern void ndis_sysdma_kernel_ops(struct ndis_native *) __attribute__((weak));
 extern int sysvc_pack_recover(char reason[160]) __attribute__((weak));
+extern void ndis_control_inventory_detach(void (*)(void *),void *) __attribute__((weak));
 /* fx-ndis round 21 (lead decision 1): NdisWriteConfiguration's record. */
 extern int sysvc_pack_config_store(const char *,const uint8_t[32],const void *,size_t) __attribute__((weak));
 extern int sysvc_pack_config_load(const char *,const uint8_t[32],void *,size_t,size_t *) __attribute__((weak));
@@ -145,6 +147,7 @@ struct installed {
     struct installed *team[NDIS_TEAM_MEMBERS-1];
     unsigned team_count;
     char team_name[NDIS_BIND_NAME];
+    unsigned users; /* passive installed operations retaining a socket row */
 };
 static struct installed *installed[NDIS_HOST_MAX];
 static struct task *worker;
@@ -152,6 +155,48 @@ static uint32_t generation=1;
 static bool release_active(void);
 static int service_stop_one(struct installed *);
 static void isa_refresh(void);
+/* UP exclusion protects admission; sleeping work holds the row until its
+ * lexical scope exits, including every early return/continue. Removal closes
+ * admission via present before waiting, without holding the IRQ bracket. */
+static struct installed *installed_use(struct installed *s)
+{
+    uint32_t f=irq_save();
+    /* A caller may have read the slot immediately before removal ran.
+     * Prove membership before dereferencing its possibly retired value. */
+    bool found=false;
+    for(unsigned i=0;s && i<NDIS_HOST_MAX;i++) if(installed[i]==s) { found=true;break; }
+    if(!found) s=NULL;
+    if(s && s->native.pccard) {
+        if(!s->native.pccard->present || s->users==UINT32_MAX) s=NULL;
+        else s->users++;
+    }
+    irq_restore(f);return s;
+}
+static void installed_unuse(struct installed **slot)
+{
+    struct installed *s=*slot;
+    if(s && s->native.pccard) { uint32_t f=irq_save();if(s->users) s->users--;irq_restore(f); }
+}
+static void installed_initial_unuse(struct installed **slot)
+{
+    struct installed *s=*slot;
+    if(s && s->native.pccard) s->native.pccard->starting=false;
+    installed_unuse(slot);
+}
+static void pccard_candidate_unuse(struct ndis_pccard **slot)
+{
+    if(*slot) (*slot)->starting=false;
+}
+static struct installed *pccard_installed_use(unsigned index)
+{
+    uint32_t flags=irq_save();struct ndis_pccard *c=ndis_pccard_get(index);
+    struct installed *s=installed_use(c?c->installed:NULL);irq_restore(flags);return s;
+}
+static unsigned nonpci_count(void)
+{
+    unsigned cards=ndis_pccard_count();
+    return cards?NDIS_ISA_DEVICES+cards:ndis_isa_count();
+}
 static bool same(const struct pci_func *a,const struct pci_func *b)
 { return a && b && a->bus==b->bus && a->dev==b->dev && a->fn==b->fn; }
 static bool same_card(const struct pci_func *a,const struct pci_func *b)
@@ -185,9 +230,21 @@ static int clear(void *ctx)
     for(unsigned k=0;k<s->team_count;k++) ok=kattempt_clear(&s->team[k]->attempt,false)==0 && ok;
     return ok;
 }
+/* A socket disappearing before bind has never run foreign code. Return
+ * its prepared backing and enabler resources instead of retaining a false
+ * driver fault. Any failed drain/release falls back to containment below. */
+static bool pccard_unentered_stop(struct installed *s)
+{
+    struct ndis_native *n=&s->native;
+    if(!n->pccard || n->host.state!=NDIS_HOST_NEW || n->retained || s->image.entered) return false;
+    if((s->prepared || n->memory.vxd_provider) && !ndis_native_discard(n)) return false;
+    if(ndis_pccard_cleanup(n->pccard)) return false;
+    s->prepared=s->claimed=false;n->host.state=NDIS_HOST_STOPPED;n->host.idle_proved=true;return true;
+}
 static void stop(void *ctx,const char *why)
 {
     struct installed *s=ctx;struct ndis_native *n=&s->native;reason(s,why);
+    if(pccard_unentered_stop(s)) return;
     if(n->host.state==NDIS_HOST_LIVE) ndis_host_stop(&n->host,why,0,0,ndis_execution_now());
     else if(s->claimed) {
         uint16_t before,after;
@@ -198,7 +255,9 @@ static void stop(void *ctx,const char *why)
         for(unsigned k=0;k<s->team_count;k++) (void)ndis_pci_disable(&s->team[k]->pci,&before,&after);   /* round 32: members */
         for(unsigned i=0;i<s->claim_count;i++) (void)registry_quarantine(s->claims[i],s->generations[i]);
         ndis_native_retain_memory(n);
-    } else if(s->prepared) (void)ndis_native_discard(n);
+    } else if(s->prepared || n->memory.vxd_provider) {
+        if(ndis_native_discard(n) && n->pccard) (void)ndis_pccard_cleanup(n->pccard);
+    } else if(n->pccard) (void)ndis_pccard_cleanup(n->pccard);
     if(n->netif) { n->netif->running=n->netif->ready=false;n->netif->quarantined=true;n->netif->reason=s->reason;net_state_changed(); }
 }
 static void wake(void *ctx) { (void)ctx; /* bounded worker polling; never starts a raw task */ }
@@ -396,7 +455,7 @@ static bool retire_netif(struct installed *s)
 {
     struct ndis_native *n=&s->native;
     if(!n->netif) return true;
-    if(n->nonpci || n->host.state!=NDIS_HOST_STOPPED || n->retained ||
+    if((n->nonpci && !n->pccard) || n->host.state!=NDIS_HOST_STOPPED || n->retained ||
        !netif_retire_external(n->netif,n,n->host.retired_generation)) return false;
     n->netif=NULL;return true;
 }
@@ -794,6 +853,12 @@ static int prepare_once(void *ctx)
 {
     struct prepare_attempt *a=ctx;struct installed *s=a->s;
     if(generation==UINT32_MAX || s->native.retained) return 0;
+    if(s->native.pccard) {
+        struct ndis_pccard *c=s->native.pccard;
+        if(!ndis_pccard_provider(c,&s->native,generation)) return 0;
+        s->native.memory.generation=generation;
+        s->native.memory.vxd_provider=&c->backend.provider;
+    }
     return modules_plan(s,a->file,a->bytes,a->files,a->sources,a->count,a->bus_file,a->bus_bytes,a->protocol_file,a->protocol_bytes) &&
            ndis_native_prepare(&s->native,&s->image,a->file,a->bytes,s->path,generation++,a->remaining,IMAGE_BASE,RUNTIME_BASE,
                                a->sources,*a->count);
@@ -824,6 +889,7 @@ static int start(void *ctx)
         const struct ndis_cm_assignment assignment=n->isa;
         const struct pci_func pci=n->pci;
         const bool nonpci=n->nonpci;
+        struct ndis_pccard *pccard=n->pccard;
         struct ndis_config_write *written=n->config_writes;
         struct ndis_config_volatile *volatile_keys=n->config_volatile;
         const uint32_t written_bytes=n->config_write_bytes;
@@ -832,7 +898,7 @@ static int start(void *ctx)
         uint32_t component_sequence[NDIS_BIND_PROTOCOLS],component_persisted[NDIS_BIND_PROTOCOLS];
         memcpy(component_sequence,n->config_component_sequence,sizeof(component_sequence));
         memcpy(component_persisted,n->config_component_persisted,sizeof(component_persisted));
-        memset(n,0,sizeof(*n));n->nonpci=nonpci;n->isa_id=id;n->isa=assignment;n->pci=pci;
+        memset(n,0,sizeof(*n));n->pccard=pccard;n->nonpci=nonpci;n->isa_id=id;n->isa=assignment;n->pci=pci;
         n->config_writes=written;n->config_volatile=volatile_keys;n->config_write_bytes=written_bytes;
         n->config_sequence=sequence;n->config_persisted=persisted;
         n->config_bus_sequence=bus_sequence;n->config_bus_persisted=bus_persisted;
@@ -840,6 +906,7 @@ static int start(void *ctx)
         memcpy(n->config_component_persisted,component_persisted,sizeof(component_persisted));
         s->prepared=s->claimed=false;s->claim_count=0;
     }
+    if(n->pccard && ndis_pccard_configure(n->pccard)) return 0;
     uint32_t bytes=s->package->files[s->package->binary].bytes;
     void *file=desktop_buffer_alloc(bytes,MM_NET);if(!file) return 0;
     uint32_t used=ndis_net_resident_pages();
@@ -910,7 +977,11 @@ static int start(void *ctx)
     /* Claims become active before any decode/port grant. Hardware is still
      * bus-master-disabled; no driver's code has executed. */
     int irq=-1;gen_t irq_generation=0;
-    if(n->nonpci) {
+    if(n->pccard) {
+        n->owner=s->owner;
+        if(!ndis_pccard_grants(n)) return 0;
+        s->claimed=true;
+    } else if(n->nonpci) {
         if(ndis_isa_claim(&n->isa,s->owner,&n->isa_claims)) return 0;
         ndis_isa_pin(s->index);s->claimed=true;n->owner=s->owner;
         if(!ndis_native_isa_setup(n)) return 0;
@@ -1749,7 +1820,7 @@ static void service(void *arg)
     for(;;) {
         firmware_pnp_poll();
         for(unsigned i=0;i<NDIS_HOST_MAX;i++) {
-            struct installed *s=installed[i];if(!s || s->isa_absent) continue;
+            struct installed *s __attribute__((cleanup(installed_unuse)))=installed_use(installed[i]);if(!s || s->isa_absent) continue;
             bool retry=!s->native.nonpci && s->native.host.state==NDIS_HOST_STOPPED &&
                 (s->pci_restart || s->pci_absent) && !config_saved(s);
             persist_fault(s,ndis_execution_now());persist_config(s,ndis_execution_now());
@@ -2219,6 +2290,35 @@ static int isa_assignment(struct installed *s)
     }
     return -ENODEV;
 }
+static void pccard_candidates_with(struct installed **fresh,unsigned *count,struct ndis_nonpci_package *list,unsigned packages)
+{
+    for(unsigned i=0;i<ndis_pccard_count() && *count<NDIS_HOST_MAX;i++) {
+        uint32_t flags=irq_save();
+        struct ndis_pccard *c=ndis_pccard_get(i);
+        if(!c || !c->present || c->retained || c->starting || c->installed || !pcc_owned(c->device,c->generation)) {
+            irq_restore(flags);continue;
+        }
+        /* Allocation and components() may sleep. Retain the insertion
+         * before either, including the interval before installed exists. */
+        struct ndis_pccard *pending __attribute__((cleanup(pccard_candidate_unuse)))=c;
+        c->starting=true;irq_restore(flags);
+        int match=ndis_pccard_package(c,list,packages);if(match<0) continue;
+        unsigned slot=0;while(slot<NDIS_HOST_MAX && installed[slot]) slot++;
+        if(slot==NDIS_HOST_MAX) break;
+        struct installed *s=kpages_alloc_owner(sizeof(*s),MM_NET);if(!s) break;
+        if(!c->present || !pcc_owned(c->device,c->generation)) { kpages_free_owner(s,sizeof(*s),MM_NET);continue; }
+        memset(s,0,sizeof(*s));s->native.nonpci=true;s->native.pccard=c;s->native.isa_id=c->identity;
+        s->index=NDIS_ISA_DEVICES+i;s->package=list[match].package;list[match].package=NULL;
+        memcpy(s->path,list[match].path,sizeof(s->path));
+        char id[16];uint16_t vendor,product;
+        if(!ndis_isa_attempt_id(&c->identity,id,&vendor,&product) || !kattempt_key_make(&s->attempt,id,KATTEMPT_ISAPNP,vendor,product)) {
+            ndis_package_release(s->package);kpages_free_owner(s,sizeof(*s),MM_NET);continue;
+        }
+        ksnprintf(s->owner,sizeof(s->owner),"%s",id);installed[slot]=s;c->installed=s;
+        if(!system_admit(CIUKI_ISA_DEVICE_BASE+s->index,s->package->service)) { s->activation.state=NDIS_ACT_SKIPPED;reason(s,"disabled");continue; }
+        s->users++;components(s);fresh[(*count)++]=s;pending=NULL; /* initial start returns this hold */
+    }
+}
 static void isa_candidates(struct installed **fresh,unsigned *count)
 {
     const unsigned cap=NDIS_HOST_MAX;
@@ -2246,6 +2346,7 @@ static void isa_candidates(struct installed **fresh,unsigned *count)
         if(isa_assignment(s)) { s->activation.state=NDIS_ACT_SKIPPED;reason(s,d->why?d->why:"resource-conflict");continue; }
         components(s);fresh[(*count)++]=s;
     }
+    pccard_candidates_with(fresh,count,list,packages);
     for(unsigned i=0;i<packages;i++) ndis_package_release(list[i].package);
     desktop_buffer_free(list,cap*sizeof(*list),MM_NET);
 }
@@ -2312,7 +2413,7 @@ void ndis_installed_start(void)
     teams_form(fresh,count);
     isa_candidates(fresh,&count);
     for(unsigned i=0;i<count;i++) {
-        struct installed *s=fresh[i];
+        struct installed *s __attribute__((cleanup(installed_initial_unuse)))=fresh[i];
         if(s->leader) continue;
         struct ndis_activation_ops ops={s,previous,begin,clear,start,initialized,admin,stop};
         if(!ndis_activation_start(&s->activation,&ops,ndis_execution_now())) reason(s,s->activation.state==NDIS_ACT_SKIPPED?"previous_attempt_or_store_unavailable":"start_failed");
@@ -2425,7 +2526,7 @@ int ndis_installed_component_release(const struct ndp_manifest *leaving,const st
     }
     int result=0;bool restart=false;
     for(unsigned i=0;i<NDIS_HOST_MAX && i<32;i++) {
-        struct installed *s=installed[i];
+        struct installed *s __attribute__((cleanup(installed_unuse)))=installed_use(installed[i]);
         if(!s) continue;
         flags=irq_save();
         uint8_t *record=s->release_record;const size_t cap=s->release_cap,bytes=s->release_bytes;
@@ -2539,30 +2640,43 @@ static struct installed *isa_installed(const struct ndis_isa_device *d)
     }
     return NULL;
 }
-int ndis_installed_isa_query(struct ciuki_isa_device *out)
+static int isa_query(struct ciuki_isa_device *out)
 {
     if(!out) return -EINVAL;
     unsigned index=out->index;
     memset(out,0,sizeof(*out));out->version=CIUKI_ISA_DEVICE_VERSION;out->size=sizeof(*out);
-    out->index=index;out->total=ndis_isa_count();
-    const struct ndis_isa_device *d=ndis_isa_get(index);if(!d) return 0;
-    memcpy(out->device_id,d->id.device_id,sizeof(out->device_id));memcpy(out->instance,d->id.instance,sizeof(out->instance));
-    memcpy(out->hardware_ids,d->id.hardware_ids,sizeof(out->hardware_ids));
-    memcpy(out->compatible_ids,d->id.compatible_ids,sizeof(out->compatible_ids));
-    out->origin=d->id.origin;out->problem=d->problem;
-    if(d->allocated) out->flags|=CIUKI_ISA_DEVICE_ALLOCATED;
-    struct installed *s=isa_installed(d);
+    out->index=index;out->total=nonpci_count();
+    const struct ndis_isa_device *d=ndis_isa_get(index);
+    struct ndis_pccard *pc=NULL;
+    if(!d && index>=NDIS_ISA_DEVICES) {
+        pc=ndis_pccard_get(index-NDIS_ISA_DEVICES);if(!pc) return 0;
+    }
+    if(!d && !pc) return 0;
+    const struct ndis_isa_identity *id=pc?&pc->identity:&d->id;
+    const bool allocated=pc?pc->configured:d->allocated;
+    const bool missing=pc?!pc->present:d->missing;
+    const uint32_t problem=pc?0:d->problem;
+    const char *why=pc?NULL:d->why;
+    memcpy(out->device_id,id->device_id,sizeof(out->device_id));memcpy(out->instance,id->instance,sizeof(out->instance));
+    memcpy(out->hardware_ids,id->hardware_ids,sizeof(out->hardware_ids));
+    memcpy(out->compatible_ids,id->compatible_ids,sizeof(out->compatible_ids));
+    out->origin=id->origin;out->problem=problem;
+    if(allocated) out->flags|=CIUKI_ISA_DEVICE_ALLOCATED;
+    struct installed *s=pc?pc->installed:isa_installed(d);
     if(s && s->isa_absent) s=NULL;
-    const struct ndis_cm_assignment *a=s && ndis_host_live(&s->native.host)?&s->native.isa:d->allocated?&d->assignment:&d->boot;
+    const struct ndis_cm_assignment empty={0};
+    const struct ndis_cm_assignment *a=s && (ndis_host_live(&s->native.host) || (pc && allocated))?&s->native.isa:
+        d?(allocated?&d->assignment:&d->boot):&empty;
     out->device=(struct ciuki_device_record){.id=CIUKI_ISA_DEVICE_BASE+index,.class_id=CIUKI_DEVICE_NETWORK,
-        .bus_type=CIUKI_BUS_LEGACY,.state=d->problem?CIUKI_DEVICE_QUARANTINED:CIUKI_DEVICE_READY};
+        .bus_type=pc?CIUKI_BUS_PCMCIA:CIUKI_BUS_LEGACY,.state=problem?CIUKI_DEVICE_QUARANTINED:CIUKI_DEVICE_READY,
+        .generation=pc?pc->generation:0};
     uint32_t key[8];
-    if(ndis_isa_device_key(&d->id,key)) {
+    if(ndis_isa_device_key(id,key)) {
         out->device.bus=key[0];out->device.slot=key[1];out->device.function=key[2];out->device.vendor=key[3];
         out->device.device=key[4];out->device.sub_vendor=key[5];out->device.sub_device=key[6];out->device.revision=key[7];
     }
-    ksnprintf(out->device.name,sizeof(out->device.name),"%s",d->id.device_id);
-    ksnprintf(out->device.reason,sizeof(out->device.reason),"%s",d->why?d->why:"driver-not-installed");
+    ksnprintf(out->device.name,sizeof(out->device.name),"%s",id->device_id);
+    ksnprintf(out->device.reason,sizeof(out->device.reason),"%s",why?why:"driver-not-installed");
     if(s) {
         ciuki_ansi_label_utf8(s->package->name,sizeof(s->package->name),out->device.name,sizeof(out->device.name));
         ksnprintf(out->device.driver,sizeof(out->device.driver),"%s",s->package->service);
@@ -2572,7 +2686,7 @@ int ndis_installed_isa_query(struct ciuki_isa_device *out)
             CIUKI_DEVICE_QUARANTINED:CIUKI_DEVICE_READY;
         if(ndis_host_live(&s->native.host)) out->flags|=CIUKI_ISA_DEVICE_RUNNING;
     }
-    if(d->missing) {
+    if(missing) {
         out->problem=24;out->device.state=CIUKI_DEVICE_QUARANTINED;
         ksnprintf(out->device.reason,sizeof(out->device.reason),"device-not-present");
     }
@@ -2585,15 +2699,20 @@ int ndis_installed_isa_query(struct ciuki_isa_device *out)
     }
     return 0;
 }
+int ndis_installed_isa_query(struct ciuki_isa_device *out)
+{
+    /* This copied snapshot allocates/sleeps nowhere. Keep both the card
+     * identity and its installed row stable until the copy is complete. */
+    uint32_t flags=irq_save();int e=isa_query(out);irq_restore(flags);return e;
+}
 int ndis_installed_isa_record(unsigned i,struct ciuki_device_record *out)
 {
-    const struct ndis_isa_device *d=ndis_isa_get(i);
-    if(!out || !d) return 0;
+    if(!out || i>=nonpci_count()) return 0;
     struct ciuki_isa_device row={.index=i};
     if(ndis_installed_isa_query(&row)) return 0;
     *out=row.device;return 1;
 }
-int ndis_installed_nonpci(const struct ndp_device *key,bool *busy)
+static int nonpci_snapshot(const struct ndp_device *key,bool *busy)
 {
     if(busy) *busy=true;
     if(!key || !ndp_device_valid(key) || !ndp_device_nonpci(key)) return 0;
@@ -2605,8 +2724,20 @@ int ndis_installed_nonpci(const struct ndp_device *key,bool *busy)
             s->activation.state!=NDIS_ACT_FAILED && s->activation.state!=NDIS_ACT_SKIPPED));
         return 1;
     }
+    if(key->slot==NDIS_ISA_PCCARD) for(unsigned i=0;i<ndis_pccard_count();i++) {
+        struct ndis_pccard *c=ndis_pccard_get(i);
+        if(c && c->present && !c->retained && !memcmp(key,&c->key,sizeof(*key))) {
+            struct installed *s=c->installed;
+            if(busy) *busy=s && ndis_host_live(&s->native.host);
+            return 1;
+        }
+    }
     if(key->slot==NDIS_ISA_ROOT) { if(busy) *busy=false;return 1; }
     return 0;
+}
+int ndis_installed_nonpci(const struct ndp_device *key,bool *busy)
+{
+    uint32_t flags=irq_save();int e=nonpci_snapshot(key,busy);irq_restore(flags);return e;
 }
 
 /* fx-ndis round 27: Device Manager's view of a bus driver's children
@@ -2838,10 +2969,38 @@ static int service_stop_one(struct installed *s)
     if(e) { ndis_activation_fault(&s->activation,e==-ETIMEDOUT?"ndis-service-stop-timeout":"ndis-service-stop-failed");return e; }
     if(s->activation.attempt) { (void)clear(s);s->activation.attempt=false; }
     s->activation.state=NDIS_ACT_SKIPPED;reason(s,"service_stopped");
-    if(!n->nonpci && n->host.state==NDIS_HOST_STOPPED) (void)retire_netif(s);
+    if((!n->nonpci || n->pccard) && n->host.state==NDIS_HOST_STOPPED) (void)retire_netif(s);
     if(n->netif) { n->netif->reason=s->reason;net_state_changed(); }
     if(s->pci_restart && !s->pci_absent) ndis_installed_schedule();
     return 0;
+}
+static void pccard_unpublish(void *context)
+{
+    struct installed *s=context;uint32_t flags=irq_save();
+    for(unsigned i=0;i<NDIS_HOST_MAX;i++) if(installed[i]==s) installed[i]=NULL;
+    s->native.pccard->installed=NULL;irq_restore(flags);
+}
+int ndis_installed_pccard_remove(struct ndis_pccard *c)
+{
+    if(!c) return 0;
+    while(c->starting) task_sleep_ms(1);
+    if(!c->installed) return 0;
+    struct installed *s=c->installed;
+    while(s->users) task_sleep_ms(1);
+    int e=service_stop_one(s);if(e<0) return e;
+    if(s->control_busy || s->native.retained) return -EIO;
+    if(s->native.host.state==NDIS_HOST_NEW && !s->prepared && !s->native.task)
+        s->native.host.state=NDIS_HOST_STOPPED;
+    if(s->native.host.state!=NDIS_HOST_STOPPED) return -EIO;
+    if(s->activation.attempt) {
+        if(!clear(s)) return -EIO;
+        s->activation.attempt=false;
+    }
+    persist_config(s,ndis_execution_now());if(!config_saved(s)) return -EAGAIN;
+    if(!retire_netif(s) || !ndis_native_config_forget(&s->native)) return -EIO;
+    if(ndis_control_inventory_detach) ndis_control_inventory_detach(pccard_unpublish,s);
+    else pccard_unpublish(s); /* small host fixtures have no call-108 table */
+    ndis_package_release(s->package);kpages_free_owner(s,sizeof(*s),MM_NET);return 0;
 }
 int ndis_installed_service_stop(const struct pci_func *p)
 {
@@ -2894,6 +3053,16 @@ void ndis_installed_arrived(const struct pci_func *p)
 }
 int ndis_installed_nonpci_stop(const struct ndp_device *key)
 {
+    if(key && key->slot==NDIS_ISA_PCCARD) for(unsigned i=0;i<ndis_pccard_count();i++) {
+        uint32_t flags=irq_save();
+        struct ndis_pccard *c=ndis_pccard_get(i);
+        if(c && !memcmp(&c->key,key,sizeof(*key))) {
+            struct installed *s __attribute__((cleanup(installed_unuse)))=installed_use(c->installed);
+            irq_restore(flags);
+            return s?service_stop_one(s):1;
+        }
+        irq_restore(flags);
+    }
     if(!key || !ndp_device_valid(key) || !ndp_device_nonpci(key)) return -EINVAL;
     for(unsigned i=0;i<ndis_isa_count();i++) {
         const struct ndis_isa_device *node=ndis_isa_get(i);uint32_t actual[8];
@@ -2902,14 +3071,31 @@ int ndis_installed_nonpci_stop(const struct ndp_device *key)
     }
     return 1;
 }
-int ndis_installed_isa_kmod_device(uint32_t id,struct kmod_device *out)
+static int isa_kmod_device(uint32_t id,struct kmod_device *out)
 {
-    if(!out || id<CIUKI_ISA_DEVICE_BASE || id-CIUKI_ISA_DEVICE_BASE>=ndis_isa_count()) return -ENODEV;
-    unsigned index=id-CIUKI_ISA_DEVICE_BASE;const struct ndis_isa_device *node=ndis_isa_get(index);uint32_t key[8];
-    if(!node || !ndis_isa_device_key(&node->id,key)) return -ENODEV;
+    if(!out || id<CIUKI_ISA_DEVICE_BASE) return -ENODEV;
+    unsigned index=id-CIUKI_ISA_DEVICE_BASE;
+    if(index>=nonpci_count() || index>255) return -ENODEV;
+    const struct ndis_isa_device *node=ndis_isa_get(index);uint32_t key[8];
+    if(!node) {
+        if(index<NDIS_ISA_DEVICES) return -ENODEV;
+        struct ndis_pccard *c=ndis_pccard_get(index-NDIS_ISA_DEVICES);
+        if(!c || !c->present || c->retained || !pcc_owned(c->device,c->generation)) return -ENODEV;
+        /* This CM origin carries the full insertion epoch. Truncating it
+         * to fn/reserved would let an old request match after 65536 inserts. */
+        *out=(struct kmod_device){.kind=KMOD_DEVICE_CM,.bus=(uint8_t)index,.dev=NDIS_ISA_PCCARD,
+            .fn=(uint8_t)c->key.function,.reserved=(uint8_t)(c->key.function>>8),
+            .vendor=(uint16_t)c->generation,.device=(uint16_t)(c->generation>>16)};
+        return 0;
+    }
+    if(!ndis_isa_device_key(&node->id,key)) return -ENODEV;
     *out=(struct kmod_device){.kind=KMOD_DEVICE_CM,.bus=(uint8_t)index,.dev=(uint8_t)node->id.origin,
         .fn=(uint8_t)node->source,.reserved=(uint8_t)(node->source>>8),.vendor=(uint16_t)key[3],.device=(uint16_t)key[4]};
     ndis_isa_pin(index);return 0;
+}
+int ndis_installed_isa_kmod_device(uint32_t id,struct kmod_device *out)
+{
+    uint32_t flags=irq_save();int e=isa_kmod_device(id,out);irq_restore(flags);return e;
 }
 static int isa_cancel_stop(struct installed *s)
 {
@@ -3047,10 +3233,11 @@ static void isa_refresh(void)
     unsigned count=ndis_package_nonpci(list,cap);
     (void)ndis_isa_roots_from_packages(list,count);
     for(unsigned i=0;i<NDIS_HOST_MAX;i++) {
-        struct installed *s=installed[i];if(!s || !s->native.nonpci) continue;
-        const struct ndis_isa_device *node=ndis_isa_get(s->index);
-        if(!node) continue; /* a retired root is revived by roots_from_packages */
-        int next=ndis_isa_package_for(node,list,count);
+        struct installed *s __attribute__((cleanup(installed_unuse)))=installed_use(installed[i]);if(!s || !s->native.nonpci) continue;
+        struct ndis_pccard *pc=s->native.pccard;
+        const struct ndis_isa_device *node=pc?NULL:ndis_isa_get(s->index);
+        if(!node && !pc) continue; /* a retired root is revived by roots_from_packages */
+        int next=pc?ndis_pccard_package(pc,list,count):ndis_isa_package_for(node,list,count);
         struct ndp_manifest *m=next>=0?list[next].package:NULL;
         if(m && !s->isa_absent && s->package && !memcmp(m->seal,s->package->seal,32)) continue;
         if(!m && s->isa_absent) continue;
@@ -3065,8 +3252,8 @@ static void isa_refresh(void)
         if(!m) {
             /* Metadata stays pinned while the stopped external netif row
              * refers to it; no old image or resource remains operational. */
-            ndis_isa_stopped(&node->id);
-            if(ndis_isa_retire(s->index)) { reason(s,"resource_record_removal_failed");continue; }
+            if(node) ndis_isa_stopped(&node->id);
+            if(node && ndis_isa_retire(s->index)) { reason(s,"resource_record_removal_failed");continue; }
             s->isa_absent=true;s->activation.state=NDIS_ACT_SKIPPED;reason(s,"driver_removed");
             continue;
         }
@@ -3074,7 +3261,7 @@ static void isa_refresh(void)
         struct ndp_manifest *old=s->package;s->package=m;list[next].package=NULL;
         memcpy(s->path,list[next].path,sizeof(s->path));ndis_package_release(old);s->isa_absent=false;
         if(!system_admit(CIUKI_ISA_DEVICE_BASE+s->index,m->service)) { reason(s,"disabled");continue; }
-        if(isa_assignment(s)) { reason(s,"resource-conflict");continue; }
+        if(!pc && isa_assignment(s)) { reason(s,"resource-conflict");continue; }
         components(s);if(regroup_start(s)) reason(s,"driver_update_start_failed");
     }
     for(unsigned i=0;i<count;i++) ndis_package_release(list[i].package);
@@ -3085,12 +3272,16 @@ int ndis_installed_kmod(const struct kmod_device *d,bool enabled)
     if(d && d->kind==KMOD_DEVICE_CM) {
         struct kmod_device current;
         if(ndis_installed_isa_kmod_device(CIUKI_ISA_DEVICE_BASE+d->bus,&current) || memcmp(d,&current,sizeof(current))) return -ENODEV;
-        struct installed *s=isa_installed(ndis_isa_get(d->bus));
+        const bool pc=d->dev==NDIS_ISA_PCCARD;
+        struct installed *s __attribute__((cleanup(installed_unuse)))=pc?pccard_installed_use(d->bus-NDIS_ISA_DEVICES):installed_use(isa_installed(ndis_isa_get(d->bus)));
         if(!s && enabled) {
-            ndis_installed_start();s=isa_installed(ndis_isa_get(d->bus));
+            ndis_installed_start();
+            if(ndis_installed_isa_kmod_device(CIUKI_ISA_DEVICE_BASE+d->bus,&current) || memcmp(d,&current,sizeof(current))) return -ENODEV;
+            s=pc?pccard_installed_use(d->bus-NDIS_ISA_DEVICES):installed_use(isa_installed(ndis_isa_get(d->bus)));
             if(s && s->activation.state==NDIS_ACT_STARTING) return 0;
         }
         if(!s) return -ENODEV;
+        if(pc && (ndis_installed_isa_kmod_device(CIUKI_ISA_DEVICE_BASE+d->bus,&current) || memcmp(d,&current,sizeof(current)))) return -ENODEV;
         if(s->isa_absent) return -ENODEV;
         if(!enabled) {
             int e=isa_query_stop(s);if(e) return e;
@@ -3099,7 +3290,7 @@ int ndis_installed_kmod(const struct kmod_device *d,bool enabled)
             return e<0?e:0;
         }
         if(enabled && s->activation.state==NDIS_ACT_SKIPPED) {
-            int e=isa_assignment(s);if(e) return e;
+            int e=pc?0:isa_assignment(s);if(e) return e;
             components(s);return regroup_start(s);
         }
         return ndis_activation_enable(&s->activation,enabled)?0:-EBUSY;
@@ -3116,3 +3307,15 @@ int ndis_installed_kmod(const struct kmod_device *d,bool enabled)
  * (control_syscall.c), NULL when no adapter is installed there. */
 struct ndis_native *ndis_installed_native(unsigned i)
 { return i<NDIS_HOST_MAX && installed[i]?&installed[i]->native:0; }
+struct ndis_native *ndis_installed_native_acquire(unsigned i)
+{
+    uint32_t flags=irq_save();
+    struct installed *s=installed_use(i<NDIS_HOST_MAX?installed[i]:NULL);
+    irq_restore(flags);return s?&s->native:NULL;
+}
+void ndis_installed_native_release(struct ndis_native **slot)
+{
+    if(!slot || !*slot) return;
+    struct installed *s=(struct installed *)((uint8_t *)*slot - offsetof(struct installed,native));
+    installed_unuse(&s);*slot=NULL;
+}

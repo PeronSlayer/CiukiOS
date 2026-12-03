@@ -7,18 +7,22 @@ static bool stopped(struct ndis_user_memory *m)
     !m->retained && m->quiescent && m->quiescent(m->context); }
 static bool span(uint32_t physical,uint32_t bytes)
 { return bytes && !(bytes&4095) && !(physical&4095) && bytes-1<=UINT32_MAX-physical; }
-int ndis_user_grant_bar(struct ndis_user_memory *m,unsigned slot,int claim,gen_t gen,
-                        uint32_t physical,uint32_t bytes)
+static int grant_aperture(struct ndis_user_memory *m,unsigned slot,int claim,gen_t gen,
+                        uint32_t physical,uint32_t bytes,bool window)
 {
     if(!stopped(m) || slot>=NDIS_HOST_MAPS || m->grant[slot].admitted ||
        !span(physical,bytes) || !registry_valid(claim,gen)) return 0;
     const struct resource *r=registry_get((unsigned)claim);
-    if(!r || r->state!=RS_ACTIVE || r->type!=RES_MMIO || r->start!=physical ||
-       r->end-r->start!=bytes || !vmm_cache_alias_ok(physical,bytes,PTE_PCD|PTE_PWT)) return 0;
+    if(!r || r->state!=RS_ACTIVE || r->type!=RES_MMIO || r->start>physical ||
+       r->end<physical || bytes>r->end-physical || (!window && (r->start!=physical || r->end-r->start!=bytes)) || !vmm_cache_alias_ok(physical,bytes,PTE_PCD|PTE_PWT)) return 0;
     m->grant[slot]=(struct ndis_user_grant){.view={.physical=physical,.bytes=bytes,
         .generation=m->generation,.kind=NDIS_HOST_BAR,.uncached=true},.claim=claim,
-        .claim_generation=gen,.admitted=true}; return 1;
+        .claim_generation=gen,.claim_start=r->start,.claim_end=r->end,.admitted=true}; return 1;
 }
+int ndis_user_grant_bar(struct ndis_user_memory *m,unsigned slot,int claim,gen_t g,uint32_t physical,uint32_t bytes)
+{ return grant_aperture(m,slot,claim,g,physical,bytes,false); }
+int ndis_user_grant_window(struct ndis_user_memory *m,unsigned slot,int claim,gen_t g,uint32_t physical,uint32_t bytes)
+{ return grant_aperture(m,slot,claim,g,physical,bytes,true); }
 int ndis_user_grant_dma(struct ndis_user_memory *m,unsigned slot,const struct mm_pin *pin)
 {
     if(!stopped(m) || slot>=NDIS_HOST_MAPS || m->grant[slot].admitted || !pin ||
@@ -45,7 +49,7 @@ bool ndis_user_mapping_owned(void *ctx,const struct ndis_host_map *view)
         if(view->kind==NDIS_HOST_BAR) {
             const struct resource *r=registry_get((unsigned)g->claim);
             return registry_valid(g->claim,g->claim_generation) && r && r->state==RS_ACTIVE &&
-                r->type==RES_MMIO && r->start==view->physical && r->end-r->start==view->bytes;
+                r->type==RES_MMIO && r->start==g->claim_start && r->end==g->claim_end && r->start<=view->physical && r->end>=view->physical && view->bytes<=r->end-view->physical;
         }
         if(!mm_pin_valid || !mm_pin_valid(&g->pin,m->generation)) return false;
         for(uint32_t p=0;p<g->pin.pages;p++)

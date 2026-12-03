@@ -450,6 +450,9 @@ static void pccard_devices(struct ciuki_devices_info *out)
                 if (d) { d->vendor = f->manf_id; d->device = f->card_id; d->generation = info->generation; }
                 continue;
             }
+            /* The NDIS enumerator supplies the same function's INF name,
+             * package key and live control row below; do not duplicate it. */
+            if(equal(f->driver,"ciuki-ndis")) continue;
             bool bound = (f->flags & CIUKI_PCCARD_FN_BOUND) != 0, ready = bound && (f->flags & CIUKI_PCCARD_FN_CONFIGURED);
             /* 0x73000 + socket/function: 0x70000-0x70007 are the COM rows (round 2:
              * round 1 shared their range, so socket 0's functions took COM1-8's IDs) */
@@ -719,9 +722,10 @@ void devices_snapshot(struct ciuki_devices_info *out)
         l->type = r->type; l->state = r->state; l->generation = r->generation;
         l->start = r->start; l->end = r->end;
     }
-    if(ndis_installed_isa_record) for(unsigned i=0;i<16;i++) {
+    if(ndis_installed_isa_record) for(unsigned i=0;;i++) {
         struct ciuki_device_record row;
-        if(!ndis_installed_isa_record(i,&row)) continue;
+        if(!ndis_installed_isa_record(i,&row)) break;
+        if(!row.id) continue; /* retired enumerator slot before later PC Cards */
         if(out->count==CIUKI_DEVICES_MAX) { out->flags|=CIUKI_DEVICES_TRUNCATED;break; }
         out->devices[out->count++]=row;
     }

@@ -87,8 +87,9 @@ bool pci_irq_routed(const struct pci_func *p) { return p==&pci || p->dev>=4; }  
 /* Round 32 (teams): a member's own line 12, claim 5 generation 6. */
 static struct resource irq12={.type=RES_IRQ,.start=12,.end=13,.generation=6,.state=RS_ACTIVE};
 static bool line12_live=true;static irq_chain_handler_t irq12_handler;static unsigned resolved12,quarantines12,member_fences;
-bool registry_valid(int h,gen_t g) { return (claim_live && h==2 && g==3) || (line12_live && h==5 && g==6); }
-const struct resource *registry_get(unsigned i) { assert(i==2 || i==5);return i==2?&irq:&irq12; }
+static struct resource r15_port={.type=RES_PORT,.state=RS_ACTIVE,.start=0x200,.end=0x400,.generation=51,.owner="pcmcia socket"};
+bool registry_valid(int h,gen_t g) { if(h==19) return g==r15_port.generation && r15_port.state==RS_ACTIVE;return (claim_live && h==2 && g==3) || (line12_live && h==5 && g==6); }
+const struct resource *registry_get(unsigned i) { if(i==19) return &r15_port;assert(i==2 || i==5);return i==2?&irq:&irq12; }
 static unsigned pci_quiesces,pci_releases;
 int registry_quiesce(int h,gen_t g,registry_idle_proof_fn proof)
 {
@@ -1155,6 +1156,68 @@ static void round34_shutdown(void)
 static unsigned schedules, retired;
 void ndis_installed_schedule(void) { schedules++; }
 void ndis_installed_removed(const struct pci_func *p) { assert(p); retired++; }
+/* The PC Card provider owns a socket source, never the shared PIC line. */
+struct pcc_dev { uint32_t generation;bool live,detected,removing,masked; };
+static bool (*r15_irq)(unsigned,void *);static void *r15_irq_context;
+static unsigned r15_socket_masks,r15_socket_releases;
+bool pcc_owned(struct pcc_dev *d,uint32_t g) { return d && d->generation==g && d->live && d->detected; }
+int pcc_cleanup_snapshot(struct pcc_dev *d,uint32_t g,struct pcc_state *s)
+{ if(!d || d->generation!=g || (!d->live && !d->removing)) return -ENODEV;memset(s,0,sizeof(*s));return 0; }
+bool pcc_irq_gate(struct pcc_dev *d,uint32_t g,bool mask)
+{ if(!d || d->generation!=g || (!d->live && !d->removing) || (!mask && !d->live)) return false;d->masked=mask;r15_socket_masks++;return true; }
+int pcc_irq_attach(struct pcc_dev *d,bool (*fn)(unsigned,void *),void *ctx,const char *o)
+{ assert(d->live && fn && ctx && o && !r15_irq);r15_irq=fn;r15_irq_context=ctx;return 0; }
+void pcc_irq_detach(struct pcc_dev *d,void *ctx) { assert(d && ctx==r15_irq_context);r15_irq=NULL;r15_irq_context=NULL; }
+int pcc_resource_lease(struct pcc_dev *d,uint32_t g,unsigned i,int *h,uint32_t *cg)
+{ if(!d || g!=d->generation || (!d->live && !d->removing) || i) return -ENODEV;*h=19;*cg=g;return 0; }
+int ndis_pccard_cleanup(struct ndis_pccard *c) { assert(c && !c->retained);c->configured=c->io=false;r15_socket_releases++;return 0; }
+#include "src/kernel/ndis/pccard_native.c"
+static void round34_pccard_native(const struct ntimage *base)
+{
+    static struct ndis_native saved;saved=n;
+    struct ndis_native *saved_adapters[NDIS_HOST_MAX];memcpy(saved_adapters,adapters,sizeof(adapters));memset(adapters,0,sizeof(adapters));
+    struct pcc_dev d={.generation=51,.live=true,.detected=true};struct ndis_pccard c={.device=&d,.generation=51,.present=true,.configured=true,.installed=&n};
+    struct ntimage image=*base;image.entered=image.quarantined=false;
+    n=(struct ndis_native){.nonpci=true,.pccard=&c,.pci={.irq_line=11},.shared_address=0x300000,.wake_worker=worker,.complete_tx=tx};
+    n.memory.generation=7;n.isa=(struct ndis_cm_assignment){.count=1,.item={{.type=NDIS_CM_IRQ,.flags=NDIS_CM_IRQ_SHARE|NDIS_CM_IRQ_LEVEL,.start=11,.length=1}}};
+    n.isa.item[n.isa.count++]=(struct ndis_cm_item){.type=NDIS_CM_IO,.start=0x300,.length=32};
+    n.host.port_count=1;n.host.ports[0]=(struct arch_io_range){0x300,0x320};n.port_claim[0]=19;n.port_generation[0]=51;
+    task.state=T_BLOCKED;task.ndis_user_host=NULL;
+    unsigned pic_masks=isa_masks,pic_unmasks=isa_unmasks,quarantine_before=quarantines;
+    assert(ndis_native_isa_setup(&n));
+    assert(ndis_native_bind(&n,&task,&image,999,-1,0,owner,7,0x200000,0x290000,4096,&shared,false));
+    assert(r15_socket_masks && d.masked && isa_masks==pic_masks && isa_unmasks==pic_unmasks);
+    assert(ndis_native_irq_bind(&n,0x101000,0x101010) && r15_irq && !d.masked);
+    assert(r15_irq(11,r15_irq_context) && d.masked && n.host.irq_pending && n.irq_accounted);
+    assert(!r15_irq(10,r15_irq_context));
+    assert(owned(&n,7));r15_port.generation++;assert(!owned(&n,7));r15_port.generation--;
+    assert(!ndis_pccard_claim(&n,19,50) && !ndis_pccard_claim(&n,2,3));
+    d.detected=false;assert(!pcc_owned(&d,51) && owned(&n,7) && ndis_host_live(&n.host));
+    unsigned socket_masks=r15_socket_masks;
+    assert(n.hardware->mask(&n,false) && d.masked && r15_socket_masks==socket_masks);
+    assert(!ndis_native_bind(&n,&task,&image,999,-1,0,owner,7,0x200000,0x290000,4096,&shared,false));
+    assert(owned(&n,7));d.live=false;c.present=false;d.removing=true;
+    assert(owned(&n,7)); /* only this insertion's bound removal */
+    d.removing=false;assert(!owned(&n,7));d.removing=true;
+    ndis_host_stop(&n.host,"socket-model-fault",13,0,0);
+    assert(!r15_irq && isa_masks==pic_masks && isa_unmasks==pic_unmasks && quarantines==quarantine_before);
+    assert(n.retained && !r15_socket_releases);
+    /* Returned Halt/Unload followed by the actual native retirement path.
+     * The socket, not the miniport, keeps its registry aperture. */
+    image=(struct ntimage){.loaded=true,.entered=true};
+    n=(struct ndis_native){.nonpci=true,.pccard=&c,.pci={.irq_line=11},.task=&task,.owner=owner,.irq_claim=-1};
+    n.memory.generation=7;n.isa=(struct ndis_cm_assignment){.count=1,.item={{.type=NDIS_CM_IRQ,.start=11,.length=1}}};
+    n.host=(struct ndis_user_host){.state=NDIS_HOST_LIVE,.generation=7,.image=&image};
+    n.host.ops=(struct ndis_host_ops){&n,owned,mapping,map,mask,cause,notify,fence,detach,retain,cancel,record};
+    n.irq_attached=true;n.isa_irq_attached=1u<<11;r15_irq=card_interrupt;r15_irq_context=&n;
+    assert(ndis_native_isa_setup(&n));adapters[0]=&n;task.state=T_BLOCKED;task.ndis_user_host=&n.host;
+    unsigned restores=isa_restores,releases=isa_releases,kills=orderly_kills;
+    assert(!ndis_native_stop(&n,"socket-stop") && n.host.state==NDIS_HOST_STOPPED && !n.retained && !n.task && !image.loaded);
+    assert(!r15_irq && !adapters[0] && r15_socket_releases==1 && orderly_kills==kills+1);
+    assert(isa_restores==restores && isa_releases==releases && isa_masks==pic_masks && r15_port.state==RS_ACTIVE);
+    n=saved;memcpy(adapters,saved_adapters,sizeof(adapters));task.ndis_user_host=NULL;
+    puts("PASS PC Card native bind, socket IRQ gate, shared PIC preservation, exact removal interval, fault containment and orderly retirement");
+}
 int main(void)
 {
     round10_glue();
@@ -1242,7 +1305,7 @@ int main(void)
     assert(n2.retained && killed==1 && wakes==before_wakes); /* no raw pre-attach wake, even for initial credits */
     assert(task2.state==T_ZOMBIE && !task2.ndis_user_host && adapters[1]==&n2);
     round32_team_hardware(&image);
-    round34_isa(&image);
+    round34_isa(&image);round34_pccard_native(&image);
     round34_shutdown();
     /* Boot and hotplug use identical ID-based admission, including bus
      * packages on a function whose class is not network. */

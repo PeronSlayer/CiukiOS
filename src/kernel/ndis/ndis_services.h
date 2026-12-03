@@ -87,6 +87,7 @@ struct ndis_services {
     struct ndis_fullmac *fullmac;
     const struct ndis_cm_assignment *isa;
     bool isa_pnp;
+    bool pcmcia;
     uint8_t isa_value[4];
     struct ndis_miniport *miniport;
     struct ndis_service_ops ops;

@@ -3010,6 +3010,7 @@ static void properties(struct cp_app *a, int resources)
 {
     if (!a->devices_ok || a->properties_device < 0 || (unsigned)a->properties_device >= a->devices.count) return;
     const struct ciuki_device_record *d = &a->devices.devices[a->properties_device];
+    const bool ndis_pccard=d->bus_type==CIUKI_BUS_PCMCIA && d->bus==NDP_DEVICE_NONPCI && d->slot==CIUKI_ISA_ORIGIN_PCCARD;
     char body[DU_DIALOG_TEXT], title[128]; size_t at = 0;
     a->properties_restart=0;
     char resolved_title[65];
@@ -3033,7 +3034,8 @@ static void properties(struct cp_app *a, int resources)
             d->bus, d->slot, d->function, d->vendor, d->device, d->sub_vendor, d->sub_device, d->revision, d->pci_class, d->subclass, d->prog_if);
         else at += (size_t)snprintf(body + at, sizeof(body) - at, _("Bus: %s   Channel/unit: %u/%u\n"),
             d->bus_type == CIUKI_BUS_LOADER ? _("Loader") : d->bus_type == CIUKI_BUS_USB ? "USB" :
-            d->bus_type == CIUKI_BUS_PCMCIA ? _("PC Card") : _("Legacy"), d->slot, d->function);
+            d->bus_type == CIUKI_BUS_PCMCIA ? _("PC Card") : _("Legacy"),
+            ndis_pccard?d->function>>8:d->slot, ndis_pccard?d->function&255u:d->function);
         at += (size_t)snprintf(body + at, sizeof(body) - at, _("Activation sequence: %u   Generation: %u\n"), d->activation_seq, d->generation);
         if (at >= sizeof(body)) at = sizeof(body) - 1;
         if (ds == DC_DISABLED) at += (size_t)snprintf(body + at, sizeof(body) - at, _("This device is disabled.\n"));
@@ -3043,7 +3045,7 @@ static void properties(struct cp_app *a, int resources)
         if (at >= sizeof(body)) at = sizeof(body) - 1;
         snprintf(body + at, sizeof(body) - at, _("Hardware profile: %s"), a->hp.p[a->hp.active].name);
     } else {
-        if(d->bus==0x100u && a->host.isa_resources && isa_resources_open(a,d)) return;
+        if(d->bus==NDP_DEVICE_NONPCI && !ndis_pccard && a->host.isa_resources && isa_resources_open(a,d)) return;
         char resolved[65]; const char *name = product(a, d, resolved, sizeof(resolved));
         at = (size_t)snprintf(body, sizeof(body), _("Resources\n\n%s\n"), name);
         for (unsigned k = 0; k < dc_resource_count(hw_devices(a), d) && at + 80 < sizeof(body); k++) {
@@ -3058,7 +3060,7 @@ static void properties(struct cp_app *a, int resources)
     if (!strcmp(d->driver,"gameport") || (d->bus_type==CIUKI_BUS_USB && !strcmp(d->name,"USB HID game controller"))) {
         cp_open(a,CP_JOYSTICK); return;
     }
-    if(!resources && d->bus==NDP_DEVICE_NONPCI && isa_resources_pending(a,d)) {
+    if(!resources && d->bus==NDP_DEVICE_NONPCI && !ndis_pccard && isa_resources_pending(a,d)) {
         a->properties_restart=1;size_t used=strlen(body);
         snprintf(body+used,sizeof(body)-used,"\n\n%s",_("Device Manager needs a restart to finish changing this driver (Code 14)."));
     }

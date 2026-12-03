@@ -1658,7 +1658,7 @@ _Static_assert(sizeof(struct ciuki_security_path_pins) == 16, "path pins ABI");
 #define CIUKI_BUS_PCI 1u
 #define CIUKI_BUS_LOADER 2u
 #define CIUKI_BUS_USB 3u
-#define CIUKI_BUS_PCMCIA 4u         /* fx-cardbus: a 16-bit PC Card function; bus = socket, function = CIS function */
+#define CIUKI_BUS_PCMCIA 4u         /* 16-bit PC Card: native bus=socket/function=CIS; NDIS rows carry the call-109 package key */
 #define CIUKI_RESOURCE_IO 0u
 #define CIUKI_RESOURCE_IRQ 1u
 #define CIUKI_RESOURCE_DMA 2u
@@ -1856,6 +1856,7 @@ _Static_assert(sizeof(struct ciuki_driver_control) == 100, "driver control ABI")
 #define CIUKI_ISA_ORIGIN_ACPI 2u
 #define CIUKI_ISA_ORIGIN_BIOS 3u
 #define CIUKI_ISA_ORIGIN_ROOT 4u
+#define CIUKI_ISA_ORIGIN_PCCARD 5u /* call 109 also enumerates installed NDIS PC Card functions */
 struct ciuki_isa_device {
     uint32_t version;
     uint32_t size;

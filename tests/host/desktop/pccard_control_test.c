@@ -23,6 +23,9 @@ static int settings_save(void *c, const char *s, size_t n)
 { (void)c; assert(n < sizeof(cfg_text)); memcpy(cfg_text, s, n); cfg_text[n] = 0; saves++; return 0; }
 static int apply(void *c, unsigned request, int value, int flag) { (void)c; (void)value; (void)flag; applies++; last_apply = request; return 0; }
 static int admin = 1;
+static unsigned isa_resource_requests;
+static int isa_resources(void *context,struct ciuki_isa_resources *r)
+{ (void)context;(void)r;isa_resource_requests++;return 0; }
 static int self_admin(void *c) { (void)c; return admin; }
 /* SYSTEM SETTING 13: the kernel's own parser decides, as system_settings.c does. */
 static char setting_text[64], config_text[64];
@@ -230,6 +233,16 @@ int main(int argc, char **argv)
         assert(!ciuki_intl_set_language("en"));
         puts("PASS pccard control italian");
     }
+    cp_open(&app,CP_DEVICES);app.devices_ok=1;app.devices.count=1;app.properties_device=0;app.host.isa_resources=isa_resources;
+    app.devices.devices[0]=(struct ciuki_device_record){.id=CIUKI_ISA_DEVICE_BASE+16,.class_id=CIUKI_DEVICE_NETWORK,
+        .state=CIUKI_DEVICE_READY,.bus_type=CIUKI_BUS_PCMCIA,.bus=NDP_DEVICE_NONPCI,.slot=CIUKI_ISA_ORIGIN_PCCARD,
+        .function=0x201,.generation=51,.resource_count=1,.resources={{.type=CIUKI_RESOURCE_IO,.start=0x300,.end=0x320}}};
+    strcpy(app.devices.devices[0].name,"Model PC Card NIC");strcpy(app.devices.devices[0].driver,"modelpc");
+    du_post(&ui,DU_EV_DIALOG,200,0);
+    assert(strstr(ui.dialog.text,"Channel/unit: 2/1") && !isa_resource_requests);
+    du_post(&ui,DU_EV_DIALOG,200,1);
+    assert(strstr(ui.dialog.text,"Resources") && !isa_resource_requests);
+    puts("PASS installed NDIS PC Card properties: physical socket/function, read-only resources, no ISA edit request");
     puts("PASS pccard control: two tabs, per-user options through desktop.cfg, memory window (automatic, manual, length, refused values, pending restart), Standard user read-only");
     return 0;
 }

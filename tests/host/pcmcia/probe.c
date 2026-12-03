@@ -40,6 +40,28 @@ bool tprobe_mem_fail(unsigned n,bool active,bool disabled)
     if(!fault_socket) { fault_socket=s;original_ops=s->ops;fault_ops=*s->ops;fault_ops.set_mem_map=fail_mem_map;s->ops=&fault_ops; }
     fault_active=active;fault_disabled=disabled;return true;
 }
+static struct pcmcia_socket *configuration_fault_socket;
+static struct pccard_operations *configuration_original_ops,configuration_fault_ops;
+static bool configuration_socket_fail,configuration_io_fail;
+static int fail_configuration_socket(struct pcmcia_socket *s,socket_state_t *state)
+{ return configuration_socket_fail?-EIO:configuration_original_ops->set_socket(s,state); }
+static int fail_configuration_io(struct pcmcia_socket *s,struct pccard_io_map *map)
+{ return configuration_io_fail && !(map->flags&MAP_ACTIVE)?-EIO:configuration_original_ops->set_io_map(s,map); }
+bool tprobe_configuration_fail(unsigned n,bool socket_fail,bool io_fail)
+{
+    struct pcmcia_socket *s=socket_nr(n);
+    if(!s || (configuration_fault_socket && configuration_fault_socket!=s)) return false;
+    if(!socket_fail && !io_fail) {
+        if(configuration_fault_socket) s->ops=configuration_original_ops;
+        configuration_fault_socket=NULL;return true;
+    }
+    if(!configuration_fault_socket) {
+        configuration_fault_socket=s;configuration_original_ops=s->ops;configuration_fault_ops=*s->ops;
+        configuration_fault_ops.set_socket=fail_configuration_socket;configuration_fault_ops.set_io_map=fail_configuration_io;
+        s->ops=&configuration_fault_ops;
+    }
+    configuration_socket_fail=socket_fail;configuration_io_fail=io_fail;return true;
+}
 unsigned tprobe_socket_count(void)
 {
     unsigned n = 0;

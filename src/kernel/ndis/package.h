@@ -63,7 +63,7 @@ static inline int ndp_device_nonpci(const struct ndp_device *d) { return d && d-
 static inline int ndp_device_valid(const struct ndp_device *d)
 {
     if(!d || d->vendor>65535 || d->device>65535 || d->sub_vendor>65535 || d->sub_device>65535) return 0;
-    if(d->bus==NDP_DEVICE_NONPCI) return d->slot>=1 && d->slot<=4 && d->function<=0xffff && !d->revision;
+    if(d->bus==NDP_DEVICE_NONPCI) return d->slot>=1 && d->slot<=5 && d->function<=0xffff && !d->revision;
     return d->bus<=255 && d->slot<=31 && d->function<=7 && d->revision<=255;
 }
 struct ndp_file {

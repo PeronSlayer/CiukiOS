@@ -178,7 +178,7 @@ int ndis_cm_record_write(const char *device_id,uint32_t flags,const struct ndis_
 int ndis_cm_record_read(const uint8_t *record,uint32_t bytes,char device_id[64],uint32_t *flags,struct ndis_cm_assignment *);
 
 /* --- Device identity (the IDs Windows' enumerators report) --- */
-enum { NDIS_ISA_PNP=1, NDIS_ISA_ACPI=2, NDIS_ISA_BIOS=3, NDIS_ISA_ROOT=4 };
+enum { NDIS_ISA_PNP=1, NDIS_ISA_ACPI=2, NDIS_ISA_BIOS=3, NDIS_ISA_ROOT=4, NDIS_ISA_PCCARD=5 };
 #define NDIS_ISA_ID_BYTES 200u
 struct ndis_isa_identity {
     uint8_t origin;

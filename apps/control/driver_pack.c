@@ -2548,7 +2548,7 @@ static int nonpci_list_valid(const char *list,int required)
     for(const char *at=list;*at;at+=strlen(at)+1,count++) {
         size_t n=strlen(at);unsigned separators=0;total+=n+1;
         if(total>4096 || n>=200 || at[0]=='\\' || at[n-1]=='\\') return 0;
-        for(size_t i=0;i<n;i++) { unsigned char c=(unsigned char)at[i];if(c<=0x20 || c>0x7e || c==',') return 0;if(c=='\\') separators++; }
+        for(size_t i=0;i<n;i++) { unsigned char c=(unsigned char)at[i];if(c<0x20 || c>0x7e || c==',') return 0;if(c=='\\') separators++; }
         if(separators>2) return 0;
     }
     return count || !required;
@@ -2641,6 +2641,7 @@ void dp_instance_id(const struct ndp_device *d,char out[96])
         if(d->vendor<=0x7fff && d->device<=0xffff) {
             id[0]=(char)('A'-1+((v>>10)&31));id[1]=(char)('A'-1+((v>>5)&31));id[2]=(char)('A'-1+(v&31));snprintf(id+3,5,"%04X",d->device);
         }
+        if(d->slot==5) { snprintf(out,96,"PCMCIA\\%04X%04X\\%04X",d->sub_vendor,d->sub_device,d->function);return; }
         if(d->slot==1) snprintf(out,96,d->function?"ISAPNP\\%s_DEV%04X\\%04X%04X":"ISAPNP\\%s%.0u\\%04X%04X",id,d->function,d->sub_vendor,d->sub_device);
         else if(d->slot==2) snprintf(out,96,"ACPI\\%s\\%u",id,d->function);
         else if(d->slot==3) snprintf(out,96,"BIOS\\*%s\\%u",id,d->function);

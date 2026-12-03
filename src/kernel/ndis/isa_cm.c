@@ -674,6 +674,15 @@ int ndis_isa_device_key(const struct ndis_isa_identity *d,uint32_t out[8])
         if(!eisa_compress(card,&out[3],&out[4])) return 0;
         out[2]=ldn;out[5]=serial>>16;out[6]=serial&0xffffu;return 1;
     }
+    if(d->origin==NDIS_ISA_PCCARD) {
+        uint32_t node,hash=2166136261u;
+        if(strncmp(d->device_id,"PCMCIA\\",7) || strlen(d->instance)!=4 || !digits(d->instance,4,16,&node)) return 0;
+        for(const unsigned char *p=(const unsigned char *)d->hardware_ids;*p;p++) hash=(hash^(uint32_t)upper(*p))*16777619u;
+        const char *id=d->hardware_ids;size_t len=strlen(id);
+        uint32_t vendor,product;
+        if(len<9 || id[len-5]!='-' || !digits(id+len-9,4,16,&vendor) || !digits(id+len-4,4,16,&product)) return 0;
+        out[2]=node;out[3]=vendor;out[4]=product;out[5]=hash>>16;out[6]=hash&65535u;return 1;
+    }
     uint32_t node;
     if(strlen(d->instance)!=4 || !digits(d->instance,4,10,&node)) return 0;
     out[2]=node;
@@ -697,7 +706,7 @@ int ndis_isa_attempt_id(const struct ndis_isa_identity *d,char out[16],uint16_t 
         out[at++]=hex[(k[2]>>4)&15];out[at++]=hex[k[2]&15];
         for(int i=7;i>=0;i--) out[at++]=hex[(serial>>(i*4))&15];
     } else {
-        out[4]=d->origin==NDIS_ISA_ACPI?'a':d->origin==NDIS_ISA_BIOS?'b':'r';
+        out[4]=d->origin==NDIS_ISA_PCCARD?'c':d->origin==NDIS_ISA_ACPI?'a':d->origin==NDIS_ISA_BIOS?'b':'r';
         for(int i=3;i>=0;i--) out[at++]=d->origin==NDIS_ISA_ROOT?(char)('0'+(k[2]/(i==3?1000u:i==2?100u:i==1?10u:1u))%10u):hex[(k[2]>>(i*4))&15];
     }
     *vendor=(uint16_t)k[3];*product=(uint16_t)k[4];

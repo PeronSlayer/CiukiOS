@@ -71,7 +71,13 @@ int main(void)
     assert(ndis_user_grant_bar(&m,0,3,5,bar.start,8192));
     assert(!ndis_user_grant_bar(&m,1,3,5,bar.start+1,8192));
     assert(!ndis_user_grant_bar(&m,1,3,6,bar.start,8192));
-    assert(!ndis_user_grant_bar(&m,1,3,5,bar.start,4096)); /* no partial claim */
+    assert(!ndis_user_grant_bar(&m,1,3,5,bar.start,4096)); /* no partial PCI claim */
+    assert(ndis_user_grant_window(&m,2,3,5,bar.start+4096,4096));
+    assert(ndis_user_mapping_owned(&m,&m.grant[2].view));
+    assert(!ndis_user_grant_window(&m,3,3,5,bar.start+4096,8192));
+    bar.end+=4096;assert(!ndis_user_mapping_owned(&m,&m.grant[2].view));bar.end-=4096;
+    assert(ndis_user_mapping_owned(&m,&m.grant[2].view));
+    memset(&m.grant[2],0,sizeof(m.grant[2]));
     struct ndis_host_map view=m.grant[0].view;view.va=0x200000;
     assert(ndis_user_mapping_owned(&m,&view));assert(!ndis_user_mapping_apply(&m,&view,true));
     uint32_t pte=0;assert(as_lookup(&as,view.va,&pte)==bar.start);

@@ -348,7 +348,7 @@ static int config_parameter(struct ndis_services *s,unsigned handle,const uint16
     if(s->isa && !path[0] && (s->configuration[handle].view==0 || s->configuration[handle].view==5)) {
         uint32_t value=0;bool supplied=false;
         if(config_equal("BusType",name,length,false) || config_equal("InterfaceType",name,length,false)) {
-            value=s->isa_pnp?14u:1u;supplied=true;
+            value=s->pcmcia?8u:s->isa_pnp?14u:1u;supplied=true;
         } else for(unsigned k=0;k<v.count && !supplied;k++) {
             const struct ndp_manifest *m=v.m[k];
             for(unsigned i=0;m && i<m->parameter_count;i++) {
@@ -695,6 +695,7 @@ static uint32_t device_property(struct ndis_services *s,const uint32_t *a)
         uint8_t partial[8+NDIS_CM_ASSIGNED*16],raw_list[20+NDIS_CM_ASSIGNED*16],translated_list[20+NDIS_CM_ASSIGNED*16];uint32_t bytes=0;
         if(s->isa) {
             if(!ndis_cm_resource_list(s->isa,raw_list,sizeof(raw_list),&bytes)) return fault(s,"ndis-resource-list");
+            if(s->pcmcia) pe_put32(raw_list+4,8);
             memcpy(translated_list,raw_list,bytes);
             for(unsigned i=0;i<s->isa->count;i++) if(translated_list[20+i*16]==2) {
                 uint8_t *d=translated_list+20+i*16;pe_put32(d+8,0x30u+pe_u32(d+4));

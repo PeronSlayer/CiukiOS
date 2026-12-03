@@ -37,24 +37,38 @@ static struct task *background;
 static volatile bool kicked;
 static struct ndis_native *native_at(unsigned h)
 {
+    /* Called under IRQ exclusion. The returned services view is borrowed
+     * under the table mutex or a kwait predicate's IRQ exclusion. An
+     * unlocked routine_wait uses it only as a presence/generation test. */
     struct ndis_native *n=ndis_installed_native(h);
     return n && ndis_host_live(&n->host)?n:0;
 }
 static struct ndis_nt_services *services(void *c,unsigned h,uint32_t *generation)
 {
-    (void)c;struct ndis_native *n=native_at(h);
-    if(!n) return 0;
-    *generation=n->host.generation;return &n->services;
+    (void)c;uint32_t flags=irq_save();struct ndis_native *n=native_at(h);
+    struct ndis_nt_services *s=NULL;
+    if(n) { *generation=n->host.generation;s=&n->services; }
+    irq_restore(flags);return s;
 }
 static int call(void *c,unsigned h,uint32_t routine,const uint32_t args[2],uint32_t *token)
-{ (void)c;struct ndis_native *n=native_at(h);return n && ndis_native_enqueue(n,NDIS_HOST_LIFECYCLE,routine,2,args,ndis_execution_now(),token); }
+{
+    (void)c;struct ndis_native *n __attribute__((cleanup(ndis_installed_native_release)))=ndis_installed_native_acquire(h);
+    return n && ndis_host_live(&n->host) && ndis_native_enqueue(n,NDIS_HOST_LIFECYCLE,routine,2,args,ndis_execution_now(),token);
+}
 static int result(void *c,unsigned h,uint32_t token,uint32_t *status)
-{ (void)c;struct ndis_native *n=native_at(h);return n && ndis_native_take_result(n,n->host.generation,token,status); }
-static void poll(void *c,unsigned h) { (void)c;struct ndis_native *n=native_at(h);if(n) ndis_native_poll(n); }
+{
+    (void)c;struct ndis_native *n __attribute__((cleanup(ndis_installed_native_release)))=ndis_installed_native_acquire(h);
+    return n && ndis_host_live(&n->host) && ndis_native_take_result(n,n->host.generation,token,status);
+}
+static void poll(void *c,unsigned h)
+{
+    (void)c;struct ndis_native *n __attribute__((cleanup(ndis_installed_native_release)))=ndis_installed_native_acquire(h);
+    if(n && ndis_host_live(&n->host)) ndis_native_poll(n);
+}
 static void stop(void *c,unsigned h,const char *why,uint32_t routine)
 {
-    (void)c;struct ndis_native *n=native_at(h);
-    if(!n) return;
+    (void)c;struct ndis_native *n __attribute__((cleanup(ndis_installed_native_release)))=ndis_installed_native_acquire(h);
+    if(!n || !ndis_host_live(&n->host)) return;
     klog("[ndis] %s: control device request stopped the host (%s)",n->owner?n->owner:"ndis",why);
     ndis_host_stop(&n->host,why,0,routine,ndis_execution_now());
 }
@@ -100,7 +114,7 @@ static void wake(void *c) { (void)c;kwait_wake_all(&changed); }
 static void kick(void *c) { (void)c;kicked=true;kwait_wake_all(&changed); }
 static void record(void *c,unsigned h,const char *what)
 {
-    (void)c;struct ndis_native *n=ndis_installed_native(h);
+    (void)c;struct ndis_native *n __attribute__((cleanup(ndis_installed_native_release)))=ndis_installed_native_acquire(h);
     /* IO_DRIVER_CANCEL_TIMEOUT: the error is logged for the device that
      * owns the IRP (Microsoft "Canceling IRPs"). */
     klog("[ndis] %s: %s: a cancelled IRP was not completed within 5 minutes; disassociated from its thread",
@@ -143,8 +157,13 @@ static void background_start(void)
 /* nt_services.h link_taken: the \\.\ name space is global across hosts. */
 bool ndis_control_link_owned(void *ctx,const char *leaf)
 {
-    for(unsigned h=0;h<NDIS_HOST_MAX;h++) if(ndis_installed_native(h)==ctx) return ndis_control_link_taken(&env,leaf,h);
-    return ndis_control_link_taken(&env,leaf,NDIS_HOST_MAX);
+    uint32_t flags=irq_save();unsigned except=NDIS_HOST_MAX;
+    for(unsigned h=0;h<NDIS_HOST_MAX;h++) if(ndis_installed_native(h)==ctx) { except=h;break; }
+    bool taken=ndis_control_link_taken(&env,leaf,except);irq_restore(flags);return taken;
+}
+void ndis_control_inventory_detach(void (*unlink)(void *),void *context)
+{
+    kmutex_lock(&lock);unlink(context);kmutex_unlock(&lock);
 }
 int32_t ndis_device_syscall(uint32_t address,uint32_t bytes)
 {

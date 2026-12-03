@@ -2371,7 +2371,7 @@ fx-cardbus: Windows 98's "PCMCIA socket" class (CardBus/PC Card controllers)
 #define CIUKI_BUS_PCMCIA 4u
 ```
 
-fx-cardbus: a 16-bit PC Card function; bus = socket, function = CIS function
+16-bit PC Card: native bus=socket/function=CIS; NDIS rows carry the call-109 package key
 
 ```c
 #define CIUKI_RESOURCE_IO 0u
@@ -2722,6 +2722,12 @@ summary slots. No firmware access or device activation during a query.
 #define CIUKI_ISA_ORIGIN_ACPI 2u
 #define CIUKI_ISA_ORIGIN_BIOS 3u
 #define CIUKI_ISA_ORIGIN_ROOT 4u
+#define CIUKI_ISA_ORIGIN_PCCARD 5u
+```
+
+call 109 also enumerates installed NDIS PC Card functions
+
+```c
 struct ciuki_isa_device {
     uint32_t version;
     uint32_t size;

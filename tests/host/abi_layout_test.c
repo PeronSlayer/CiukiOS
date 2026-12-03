@@ -6004,6 +6004,7 @@ static const struct expectation expectations[] = {
     {"constant.CIUKI_ISA_ORIGIN_ACPI", (uint32_t)(CIUKI_ISA_ORIGIN_ACPI), 2u},
     {"constant.CIUKI_ISA_ORIGIN_BIOS", (uint32_t)(CIUKI_ISA_ORIGIN_BIOS), 3u},
     {"constant.CIUKI_ISA_ORIGIN_ROOT", (uint32_t)(CIUKI_ISA_ORIGIN_ROOT), 4u},
+    {"constant.CIUKI_ISA_ORIGIN_PCCARD", (uint32_t)(CIUKI_ISA_ORIGIN_PCCARD), 5u},
     {"sizeof.ciuki_isa_device", sizeof(struct ciuki_isa_device), 1600u},
     {"alignof.ciuki_isa_device", _Alignof(struct ciuki_isa_device), 4u},
     {"offsetof.ciuki_isa_device.version", __builtin_offsetof(struct ciuki_isa_device, version), 0u},

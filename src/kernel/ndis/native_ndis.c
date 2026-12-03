@@ -642,7 +642,7 @@ int ndis_native_miniport_init(struct ndis_native *n)
             n->miniport.isa_latched=!(n->isa.item[i].flags&NDIS_CM_IRQ_LEVEL);
     if(!ndis_services_init(&n->ndis,&n->miniport,&services,n->runtime_base+256+NDIS_NT_EXPORTS*32)) return 0;
     n->ndis.bus_number=n->nonpci?0:n->pci.bus;
-    if(n->nonpci) { n->ndis.isa=&n->isa;n->ndis.isa_pnp=n->isa_id.origin==NDIS_ISA_PNP; }
+    if(n->nonpci) { n->ndis.isa=&n->isa;n->ndis.isa_pnp=n->isa_id.origin==NDIS_ISA_PNP;n->ndis.pcmcia=n->pccard!=NULL; }
     if(ndis_sysdma_kernel_ops) ndis_sysdma_kernel_ops(n);                  /* round 32 (agent G): system DMA (kernel only) */
     {
         const uint32_t veneers=n->runtime_base+256+NDIS_NT_EXPORTS*32;

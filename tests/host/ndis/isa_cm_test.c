@@ -253,7 +253,7 @@ static void identities(void)
     assert(ndis_isa_firmware_identity(&d,true,"ACPI0003",0,0,9) && ndis_isa_device_key(&d,key) && key[3]==0xffff && key[4]==0xffff);
     assert(ndis_isa_root_identity(&d,"*PNP80D6",42) && ndis_isa_device_key(&d,key) && key[1]==NDIS_ISA_ROOT && key[2]==42 && key[4]==0x80d6);
     memcpy(&nd,key,sizeof(nd));assert(ndp_device_valid(&nd));
-    nd.slot=5;assert(!ndp_device_valid(&nd));nd.slot=4;nd.revision=1;assert(!ndp_device_valid(&nd));
+    nd.slot=5;assert(ndp_device_valid(&nd));nd.slot=6;assert(!ndp_device_valid(&nd));nd.slot=4;nd.revision=1;assert(!ndp_device_valid(&nd));
     struct ndp_device pci={0,3,0,0x10ec,0x8139,0,0,0x10};assert(ndp_device_valid(&pci) && !ndp_device_nonpci(&pci));
     pci.bus=256;assert(!ndp_device_valid(&pci));
     struct ndis_isa_identity forged=d;forged.instance[0]='x';assert(!ndis_isa_device_key(&forged,key));

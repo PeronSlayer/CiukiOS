@@ -26,6 +26,9 @@ static struct proc_thread self_thread;
 static struct w32_thread self_w32;
 static uint64_t clock_us;
 static unsigned blocks,expiries;
+static unsigned inventory_locks,inventory_holds;
+static struct ndis_native inventory_native;
+static bool inventory_published,inventory_unlinked;
 /* What happens while the caller is blocked: at block number `at`. */
 enum event { E_NONE, E_TERMINATE, E_SIGNAL, E_READY, E_STOP, E_EXIT };
 static enum event script[8];
@@ -58,8 +61,8 @@ bool kwait_wait_until(struct kwait *q,kwait_cond_fn cond,void *arg,uint64_t dead
     return ok;
 }
 void kwait_wake_all(struct kwait *q) { (void)q; }
-void kmutex_lock(struct kmutex *m) { (void)m; }
-void kmutex_unlock(struct kmutex *m) { (void)m; }
+void kmutex_lock(struct kmutex *m) { assert(m==&lock && !inventory_locks);inventory_locks++; }
+void kmutex_unlock(struct kmutex *m) { assert(m==&lock && inventory_locks==1);inventory_locks--; }
 void klog(const char *f,...) { (void)f; }
 bool sysvc_admin(const struct security_subject *s) { (void)s;return true; }
 bool ua_range(const struct uaddr *u,uint32_t a,uint32_t n,uint32_t prot) { (void)u;(void)a;(void)n;(void)prot;return false; }
@@ -70,13 +73,18 @@ void desktop_buffer_free(void *p,uint32_t n,enum mm_owner kind) { (void)p;(void)
 bool kmod_worker_queue(void (*fn)(void *),void *arg) { (void)fn;(void)arg;return false; }
 struct task *task_create_kernel(const char *n,void (*fn)(void *),void *arg,enum task_prio prio) { (void)n;(void)fn;(void)arg;(void)prio;return 0; }
 void task_start(struct task *t) { (void)t; }
-struct ndis_native *ndis_installed_native(unsigned h) { (void)h;return 0; }
-bool ndis_host_live(const struct ndis_user_host *h) { (void)h;return false; }
+struct ndis_native *ndis_installed_native(unsigned h) { return !h && inventory_published?&inventory_native:NULL; }
+struct ndis_native *ndis_installed_native_acquire(unsigned h)
+{ struct ndis_native *n=ndis_installed_native(h);if(n) inventory_holds++;return n; }
+void ndis_installed_native_release(struct ndis_native **slot)
+{ if(*slot) { assert(*slot==&inventory_native && inventory_holds);inventory_holds--;*slot=NULL; } }
+bool ndis_host_live(const struct ndis_user_host *h) { return h->state==NDIS_HOST_LIVE; }
 void ndis_host_stop(struct ndis_user_host *h,const char *w,uint32_t v,uint32_t e,uint64_t n) { (void)h;(void)w;(void)v;(void)e;(void)n; }
 int ndis_native_enqueue(struct ndis_native *n,enum ndis_host_kind k,uint32_t r,unsigned c,const uint32_t *a,uint64_t now,uint32_t *t)
 { (void)n;(void)k;(void)r;(void)c;(void)a;(void)now;(void)t;return 0; }
 int ndis_native_take_result(struct ndis_native *n,uint32_t g,uint32_t t,uint32_t *s) { (void)n;(void)g;(void)t;(void)s;return 0; }
-void ndis_native_poll(struct ndis_native *n) { (void)n; }
+void ndis_native_poll(struct ndis_native *n)
+{ assert(n==&inventory_native && inventory_holds); }
 int ndis_control_execute(struct ndis_control *c,const struct ndis_control_env *e,struct ndis_control_io *io) { (void)c;(void)e;(void)io;return 0; }
 bool ndis_control_link_taken(const struct ndis_control_env *e,const char *l,unsigned h) { (void)e;(void)l;(void)h;return false; }
 unsigned ndis_control_process_exit(struct ndis_control *c,const struct ndis_control_env *e,uint32_t pid) { (void)c;(void)e;(void)pid;return 0; }
@@ -85,6 +93,11 @@ int ndis_control_service(struct ndis_control *c,const struct ndis_control_env *e
 unsigned ndis_control_thread_exit(struct ndis_control *c,const struct ndis_control_env *e,uint32_t pid,uint32_t tid) { (void)c;(void)e;(void)pid;(void)tid;return 0; }
 
 static bool ready(void *arg) { (void)arg;return ready_flag; }
+static void inventory_unlink(void *context)
+{
+    assert(context==&inventory_native && inventory_locks==1 && !inventory_holds);
+    inventory_published=false;inventory_unlinked=true;
+}
 static void reset(bool win32)
 {
     memset(&self_process,0,sizeof(self_process));memset(&self_thread,0,sizeof(self_thread));memset(&self_w32,0,sizeof(self_w32));
@@ -94,6 +107,12 @@ static void reset(bool win32)
 }
 int main(void)
 {
+    inventory_published=true;inventory_native.host.state=NDIS_HOST_LIVE;inventory_native.host.generation=17;
+    poll(NULL,0);assert(!inventory_holds);
+    uint32_t generation=0;assert(services(NULL,0,&generation)==&inventory_native.services && generation==17);
+    ndis_control_inventory_detach(inventory_unlink,&inventory_native);
+    assert(inventory_unlinked && !inventory_locks && !services(NULL,0,&generation));poll(NULL,0);
+    puts("PASS removable call-108 inventory: passive poll hold, serialized unlink, stale lookup refused");
     /* 1. TerminateThread while the caller waits for a pended IRP without a
      *    time bound: the wait ends at the wake, before any deadline. */
     reset(true);script[0]=E_TERMINATE;

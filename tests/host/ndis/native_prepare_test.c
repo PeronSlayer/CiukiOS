@@ -32,6 +32,8 @@ int ndis_isa_restore_release(struct ndis_isa_restore_guard **g,registry_idle_pro
 { (void)g;(void)proof;abort(); }
 int ndis_isa_release(struct ndis_isa_claims *c,registry_idle_proof_fn proof) { (void)c;(void)proof;abort(); }
 void ndis_isa_stopped(const struct ndis_isa_identity *id) { (void)id;abort(); }
+struct pcc_dev;
+void pcc_irq_detach(struct pcc_dev *d,void *context) { (void)d;(void)context;abort(); }
 void ndis_user_reaped(struct task *t) { (void)t;abort(); }
 #include <ciuki/kernel.h>
 #include <ciuki/clock.h>

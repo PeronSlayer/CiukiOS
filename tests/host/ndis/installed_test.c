@@ -2,6 +2,7 @@
  * No vendor inputs or privileged instructions. SPDX-License-Identifier: GPL-2.0-only */
 #include <assert.h>
 #include "ndp_views.h"
+#include "apps/control/driver_pack.h"
 #include <stdio.h>
 #include <stdarg.h>
 #include <stdlib.h>
@@ -13,7 +14,20 @@
 static unsigned irq_brackets;
 static inline uint32_t irq_save(void) { irq_brackets++;return 0; }
 static inline void irq_restore(uint32_t flags) { (void)flags; }
+#include <ciuki/kpages.h>
+static void *r15_pages_alloc(size_t,enum mm_owner);
+static void r15_pages_free(void *,size_t,enum mm_owner);
+#undef kpages_alloc_owner
+#undef kpages_free_owner
+#define kpages_alloc_owner r15_pages_alloc
+#define kpages_free_owner r15_pages_free
 #include "src/kernel/ndis/installed.c"
+static unsigned r15_schedules;
+static void r15_schedule(void) { r15_schedules++; }
+#define ndis_installed_schedule r15_schedule
+#include "src/kernel/ndis/pccard.c"
+#undef ndis_installed_schedule
+#include "src/kernel/ndis/pccard_native.c"
 
 struct task *g_current;
 static struct installed card;
@@ -23,6 +37,8 @@ static bool fail_marker,fail_pool,fail_write,pending_oid,fail_oid;
 static uint32_t filter;
 static uint8_t memory[512];
 static bool pci_clean_retirement;
+static bool r15_active;
+static unsigned r15_starts;
 int ndis_native_config_forget(struct ndis_native *n) { assert(n->host.state==NDIS_HOST_STOPPED);return 1; }
 int ksnprintf(char *out,size_t capacity,const char *format,...)
 { va_list args;va_start(args,format);int n=vsnprintf(out,capacity,format,args);va_end(args);return n; }
@@ -30,7 +46,9 @@ bool ndis_host_live(const struct ndis_user_host *h) { return h && h->state==NDIS
 int ndis_mp_medium(struct ndis_miniport *m,uint32_t medium)
 { assert(m==&card.native.miniport && medium==NDIS_MEDIUM_IRDA);m->medium=medium;return 1; }
 int ndis_native_stop(struct ndis_native *n,const char *why)
-{ ndis_host_stop(&n->host,why,0,0,ndis_execution_now());if((n->nonpci || pci_clean_retirement) && n->host.idle_proved) n->host.state=NDIS_HOST_STOPPED;return n->host.idle_proved?0:-EIO; }
+{ ndis_host_stop(&n->host,why,0,0,ndis_execution_now());if((n->nonpci || pci_clean_retirement) && n->host.idle_proved) n->host.state=NDIS_HOST_STOPPED;if(r15_active && n->pccard && n->host.idle_proved) {
+    assert(!ndis_pccard_cleanup(n->pccard));memset(&n->pccard->backend,0,sizeof(n->pccard->backend));n->memory.vxd_provider=NULL;
+}return n->host.idle_proved?0:-EIO; }
 int ndis_native_fullmac_halt(struct ndis_native *n) { return ndis_mp_halt(&n->miniport); }
 int ndis_native_fullmac_oid(struct ndis_native *n,bool set,uint32_t oid,const void *data,uint32_t bytes)
 { return ndis_mp_oid(&n->miniport,set,oid,data,bytes); }
@@ -368,7 +386,7 @@ int ndis_bus_host_child_failed(struct ndis_bus_host *b,uint32_t problem,const ch
 int ndis_mp_initialize(struct ndis_miniport *m)
 { assert(m==&card.native.miniport && m->entry_done && m->hold_initialize);r27_inits++;m->state=NDIS_MP_INITIALIZING;return 1; }
 int ndis_native_miniport_start(struct ndis_native *n,uint32_t driver,uint32_t path)
-{ assert(n==&card.native);r26_starts++;r26_start_args[0]=driver;r26_start_args[1]=path;return 1; }
+{ assert(n==&card.native);if(r15_active) { r15_starts++;n->miniport.state=NDIS_MP_RUNNING;card.activation.state=NDIS_ACT_TESTING; }r26_starts++;r26_start_args[0]=driver;r26_start_args[1]=path;return 1; }
 static void round26_bus(void)
 {
     struct installed *s=calloc(1,sizeof(*s));assert(s);
@@ -878,7 +896,7 @@ static void round31_protocols(void)
  * then loaded; busy only during a transition. */
 static bool r32_dll;static int r32_load_ok=1,r32_remove_eagain,r32_remove_result;static unsigned r32_loads,r32_removes,r32_clears,r32_unloads,r32_deps;
 int ndis_package_read_file(const struct ndp_manifest *m,unsigned index,void *out,uint32_t bytes)
-{ assert(m && !index && bytes==r32_bytes);memset(out,0x90,bytes);return 1; }
+{ assert(m && (r15_active || !index) && bytes==r32_bytes);memset(out,0x90,bytes);return 1; }
 int ndis_package_driver_file(const struct ndp_manifest *m,const char *relative,uint32_t offset,void *out,uint32_t bytes,uint32_t *size)
 { (void)m;assert(!offset);if(strcmp(relative,"DEP.SYS")) return -ENOENT;*size=64;if(out) memset(out,0xcc,bytes<64?bytes:64);return 0; }
 int ndis_module_plan(const char *root,const void *file,uint32_t bytes,int (*fetch)(void *,const char *,const void **,uint32_t *),
@@ -1138,6 +1156,7 @@ static void round34_card_notifications(void)
     card_remove_fault=false;pci_clean_retirement=false;card=saved;
     puts("PASS installed Card Services Stop: removal callbacks return before Halt/Unload, queue retries, allocation/generation/fault failures contained");
 }
+#include "tests/host/ndis/r34_pccard_installed.inc"
 int main(void)
 {
     /* fx-ndis round 14/15: the host's package is a v9 record of its own
@@ -1151,6 +1170,7 @@ int main(void)
     raw_protocol_ready();
     round34_cardbus_retirement();
     round34_card_notifications();
+    round34_pccard_installed();
     round33b_installed();round33b_installed_net();                       /* fx-ndis round 33 (agent B) */
     struct ndp_manifest *own=card.package;round26_bus();card.package=own;free(card.package);
     puts("PASS installed NDIS: INF friendly name, durable fault retry, skipped Device Manager state, update ownership, completed Disable/Enable and timeout, "

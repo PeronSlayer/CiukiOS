@@ -237,6 +237,14 @@ static int client_probe(struct pcc_dev *d, const struct pcc_state *s)
         CHECK(pcc_release_window_owned(d, pcc_generation(d), &st, 2) == 0);
     }
     cl.manfid_len = pcc_get_tuple(d, 0x20, cl.manfid, sizeof(cl.manfid));   /* CISTPL_MANFID */
+    int lease;uint32_t lease_generation;
+    CHECK(pcc_resource_lease(d,pcc_generation(d),0,&lease,&lease_generation)==0 && lease>=0 && lease_generation);
+    CHECK(pcc_resource_lease(d,pcc_generation(d)+1,0,&lease,&lease_generation)==-ENODEV);
+    CHECK(pcc_resource_lease(d,pcc_generation(d),PCC_RESOURCES,&lease,&lease_generation)==-ENODEV);
+    CHECK(pcc_irq_gate(d,pcc_generation(d),true));
+    CHECK(pcc_irq_gate(d,pcc_generation(d),true));
+    CHECK(!pcc_irq_gate(d,pcc_generation(d)+1,false));
+    CHECK(pcc_irq_gate(d,pcc_generation(d),false));
     cl.irq_result = pcc_irq_attach(d, client_irq, &cl, "client");
     cl.state = st;
     return 0;
@@ -322,6 +330,13 @@ static void test_client_bridge(void)
     CHECK(tprobe_mem_fail(ricoh_sock,false,false));
     CHECK(pcc_release_window_owned(old,generation,&snapshot,2) == 0 && !(snapshot.resource[2].flags&0x1c));
     CHECK(pcc_release_io(old, generation, &snapshot) == -EBUSY);
+    CHECK(tprobe_configuration_fail(ricoh_sock,true,false));
+    CHECK(pcc_release_configuration(old,generation,&snapshot)==-EIO);
+    CHECK(pcc_release_io(old,generation,&snapshot)==-EBUSY);
+    CHECK(tprobe_configuration_fail(ricoh_sock,false,true));
+    CHECK(pcc_release_configuration(old,generation,&snapshot)==-EIO);
+    CHECK(pcc_release_io(old,generation,&snapshot)==-EBUSY);
+    CHECK(tprobe_configuration_fail(ricoh_sock,false,false));
     CHECK(pcc_release_configuration(old, generation, &snapshot) == 0);
     CHECK(pcc_release_io(old, generation, &snapshot) == 0);
     snapshot.resource[0].end = 32;
@@ -379,8 +394,12 @@ static void test_client_bridge(void)
     sim_remove(ricoh);
     /* No cached presence can authorize work before pccardd handles CD. */
     CHECK(!pcc_owned(old, generation) && !pcc_retain(old, generation));
+    /* Existing resource lifetime is distinct from new hardware admission. */
+    int retained_claim;uint32_t retained_generation;
+    CHECK(pcc_resource_lease(old,generation,0,&retained_claim,&retained_generation)==0);
     CHECK(wait_state(ricoh_sock, T_SOCKET_PRESENT | T_SOCKET_INUSE, 0, 4000));
     CHECKF(cl.removes == 1 && !cl.detect_at_remove, "surprise removal: removes %u detect %d", cl.removes, cl.detect_at_remove);
+    CHECK(pcc_resource_lease(old,generation,0,&retained_claim,&retained_generation)==-ENODEV);
     CHECK(!pcc_owned(old, generation) && !pcc_retain(old, generation));
     memset(&snapshot, 0x5a, sizeof(snapshot));
     CHECK(pcc_snapshot(old, generation, &snapshot) == -ENODEV && snapshot.socket == 0x5a5a5a5au);

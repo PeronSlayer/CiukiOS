@@ -9,6 +9,7 @@ struct ndis_user_grant {
     struct ndis_host_map view;
     int claim;
     gen_t claim_generation;
+    uint32_t claim_start,claim_end; /* immutable bounds of a borrowed socket aperture */
     struct mm_pin pin;
     bool admitted;
 };
@@ -37,6 +38,9 @@ struct ndis_user_memory {
  * qualified aperture, exactly owned by the active claim; no page rounding. */
 int ndis_user_grant_bar(struct ndis_user_memory *,unsigned slot,int claim,gen_t,
                         uint32_t physical,uint32_t bytes);
+/* Socket-owned, page-exact subwindow of a larger active registry aperture.
+ * The native bind separately proves this insertion owns the subwindow. */
+int ndis_user_grant_window(struct ndis_user_memory *,unsigned,int,gen_t,uint32_t,uint32_t);
 /* The trusted allocating object gives its original ledger token. No syscall
  * accepts an arbitrary token/physical address from the driver. */
 int ndis_user_grant_dma(struct ndis_user_memory *,unsigned slot,const struct mm_pin *);

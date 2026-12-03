@@ -12,10 +12,12 @@
 #include <ciuki/net.h>
 #include <ciuki/sha256.h>
 #include "src/kernel/ndis/package.h"
+#include "src/kernel/ndis/pccard.h"
+#include "src/kernel/ndis/isa_kernel.h"
 #include "src/kernel/ndis/reg_effects.h"
 static int profile_enabled=1; static const char *profile_driver;
 bool system_device_allowed(uint32_t id,const char *driver)
-{ assert(id==0x10018); return profile_enabled && (!profile_driver || !driver || !strcmp(profile_driver,driver)); }
+{ assert(id==0x10018 || id==CIUKI_ISA_DEVICE_BASE+NDIS_ISA_DEVICES); return profile_enabled && (!profile_driver || !driver || !strcmp(profile_driver,driver)); }
 static struct storage storage;
 /* fx-ndis round 15: the package's v9 record (rebuilt by rebuild()) and
  * what the store serves: a v9 record's bytes and registry region, or a v7
@@ -160,7 +162,15 @@ static void rebuild(const char *value,int effect)
     ndp_seal(m);assert(ndp_manifest_valid(m));free(manifest);manifest=m;serve(m);
 }
 /* Round 34: this fixture's inventory contains PCI only. */
-#include "src/kernel/ndis/isa_kernel.h"
+static struct ndis_pccard pc_card;
+static unsigned pc_cards;
+static bool pc_owned=true;
+unsigned ndis_pccard_count(void) { return pc_cards; }
+struct ndis_pccard *ndis_pccard_get(unsigned i) { return i<pc_cards?&pc_card:NULL; }
+bool pcc_owned(struct pcc_dev *d,uint32_t g) { return d==(struct pcc_dev *)&pc_card && g==51 && pc_owned; }
+bool ndis_pccard_admit(unsigned i,const struct ndp_manifest *m)
+{ return i<pc_cards && pc_card.present && !pc_card.retained && pcc_owned(pc_card.device,pc_card.generation) &&
+    !memcmp(&pc_card.key,&m->device,sizeof(m->device)) && ndis_isa_id_rank(&pc_card.identity,m->hardware_id); }
 unsigned ndis_isa_count(void) { return 0; }
 const struct ndis_isa_device *ndis_isa_get(unsigned i) { (void)i;return NULL; }
 int main(void)
@@ -257,6 +267,16 @@ int main(void)
         serve(manifest);free(v8);
         puts("PASS NDP v9 gate: variable-length record read at its size, registry tail verified, ledger bound");
     }
+    header.device=(struct ndp_device){.bus=NDP_DEVICE_NONPCI,.slot=NDIS_ISA_PCCARD,.sub_vendor=0xabcd,.sub_device=0x1234};
+    strcpy(header.hardware_id,"PCMCIA\\MEGAHERTZ-CC10BT/2-0128-0103");
+    pc_card=(struct ndis_pccard){.key=header.device,.present=true,.device=(struct pcc_dev *)&pc_card,.generation=51};
+    strcpy(pc_card.identity.hardware_ids,header.hardware_id);pc_cards=1;
+    rebuild("one",0);assert(admit(NULL,NULL));
+    pc_owned=false;assert(!admit(NULL,NULL));pc_owned=true;
+    pc_card.present=false;assert(!admit(NULL,NULL));pc_card.present=true;
+    pc_card.retained=true;assert(!admit(NULL,NULL));pc_card.retained=false;
+    pc_card.generation++;assert(!admit(NULL,NULL));pc_card.generation--;
+    profile_enabled=0;assert(!admit(NULL,NULL));profile_enabled=1;assert(admit(NULL,NULL));
     assert(!opens && !tables && !allocations);free(manifest);
     puts("PASS installed NDIS gate: installed INF required before load/bind; no binary evidence oracle, exact present device and sealed parameters, all hashes, native owner precedence, bounded cleanup"); return 0;
 }

@@ -1111,3 +1111,142 @@ PM reflection vectors. This change only orders a supplied owner's revoke/
 drain/release; it creates no control block, virtual PIC, executable vector
 or PM/V86 continuation. The existing DOS-client DPMI paths cannot be
 published as that native environment.
+
+## Part 15: installed 16-bit PC Card NICs
+
+The socket fallback now publishes a distinct PCMCIA device, not a PCI
+function. `pccard.c` registers after the native network clients, so the
+unchanged Linux bus driver keeps an already bound native driver. It accepts
+network functions, retains their exact insertion and derives the printable
+manufacturer/product strings from the CIS. The implemented hardware ID is
+Microsoft's documented MANFID alternative,
+`PCMCIA\Manufacturer-Product[-DEVn]-mmmm-pppp`. Spaces become underscores,
+nonprintable bytes are removed, and multifunction function zero keeps its
+DEV0 suffix. The Windows tuple-CRC ID remains to be implemented; Linux's
+product-string CRC32 is a different identifier and is not substituted.
+
+The existing non-PCI package representation now has enumerator 5 for PC
+Card functions. The key carries socket/function, manufacturer/product IDs
+and a case-insensitive product identity digest. The digest is an internal
+package-instance key, never the Windows tuple CRC. Call 109 reports the
+complete hardware-ID list, INF name, service, resources, state and missing
+insertion. NDIS rows retain the common non-PCI package key in their device
+fields, documented on CIUKI_BUS_PCMCIA; native PC Card rows keep their
+socket/function fields. The generic socket row is suppressed when its
+client is ciuki-ndis, leaving one Device Manager row for the function. Its new `CIUKI_ISA_ORIGIN_PCCARD` constant has an ABI oracle row;
+there is no new syscall or record layout. The existing non-PCI importer,
+sealed-package reader, install/update transaction and Device Manager path
+use that key. Package selection keeps identifier rank, DriverVer date and
+version, then enumeration order on a full tie. An unrelated or stale
+insertion cannot admit a package.
+
+Before the first prepare, the installed worker opens the Card Services
+backend on this insertion and supplies its provider to every loaded image.
+The generic enabler selects the donor's CIS I/O configuration and enables
+it. The host borrows only the insertion's actual resource subranges from
+socket-owned registry claims; it does not acquire ISA or PCI claims. The
+native bind independently verifies each loan, its registry generation and
+range. The NDIS configuration BusType/InterfaceType and NdisMGetDeviceProperty
+resource lists report interface type 8.
+The native runtime uses the existing common Configuration Manager list
+projection with separate socket methods for access, interrupts and stop.
+
+The IRQ handler joins the socket's existing shared handler chain. Interrupt
+entry gates this card's source in the controller, queues the isolated ISR,
+and rearms it after the usual generation/token checks. It never masks the
+shared physical PIC line. Per-function mask votes compose at socket scope.
+An existing loan remains valid across raw detect loss until its bound
+remove interval closes; treating that loss as a driver ownership fault
+would race the normal socket removal. New grants and binds still require
+physical presence. A returning ISR leaves the absent source gated. Cleanup
+and final callbacks remain tied to that insertion, never a replacement.
+Installed operations pin their row across sleeps; removal closes new
+row admission and waits for existing users and the initial start to return.
+Returned Halt/Unload, revoked provider drains, unmapped host pages and
+returned socket resources precede retiring the installed record. A failed
+release retains the owner. Stop followed by Enable prepares a fresh host;
+surprise removal retires the old row and reinsertion reuses only a drained
+inventory position, with a new insertion generation.
+
+The installed host fixture compiles the production importer, enumerator,
+selection, start, ARP probe/rings and Stop/removal policy. The controller and
+foreign prepare/bind/DriverEntry transport are modeled. Separate native
+models exercise the actual native bind, socket IRQ gate, retained fault and
+shared-PIC preservation; the unchanged donor/controller model exercises
+resource loans and generation checks. This establishes host-model behavior,
+not execution of an original NIC binary or traffic on hardware.
+
+Primary sources checked for this join:
+
+* Microsoft's [PCMCIA identifiers](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/identifiers-for-pcmcia-devices)
+  defines the MANFID alternative and multifunction suffix. Its original
+  [Windows 95 PCMCIA description](https://techshelps.github.io/MSDN/BACKGRND/html/msdn_pcmciaca.htm)
+  identifies the bus enumerator, central resource allocator and generic
+  enabler roles and the string conversion. This implementation uses the
+  documented alternative; it does not invent the unspecified CRC algorithm.
+* Microsoft's [driver selection overview](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/overview-of-the-driver-selection-process)
+  specifies rank, date and version. Retain the already approved tie order;
+  the modern signature-ranking policy is not imported into Windows 98.
+* The original [pcmcia-cs client contract](https://pcmcia-cs.sourceforge.net/ftp/doc/PCMCIA-PROG-3.html)
+  requires returning resources before deregistration. The pinned Linux
+  v6.12 `ds.c`/`pcmcia_resource.c` provide the actual bus binding, CIS
+  configuration and resource release operations. Online retrieval of ds.c
+  failed; the exact local pinned donor was checked instead.
+* The owner's read-only Resource Kit `wrkc15_7.htm` describes dynamic
+  adapter/protocol removal and the orderly PC Card Stop sequence. Keep the
+  part-14 removal-notification-before-Halt ordering and post-backing lease
+  release; the new installed row does not bypass either proof.
+
+The next System VM item remains separate. Resource Kit `wrkc28_10.htm` and
+Microsoft's original [Virtual Device Adaptation Guide](https://www.pcjs.org/documents/books/mspl13/win/w3ddkvxd/),
+chapters 22 and 29, require a real native VM, virtual PIC and executable
+reflection continuation. The existing `ndis_vxd_provider_native_call`
+handles register services; it has no far-call/client-mode transition. The
+native NDIS task has no legacy client LDT or V86 address space. The DOS DPMI
+continuation belongs to its DOS application VM, and the BIOS worker belongs
+to firmware. Neither is published as the System VM. Implementing this
+native owner/reflection is still code work, not an external validation gate.
+Remaining Card Services configuration/event/power operations and CRC-only
+PCMCIA matching also remain; this section does not claim their completion.
+
+The configuration-release audit also found that the unchanged donor ignores
+set_socket/set_io_map errors in pcmcia_release_configuration. The client
+wrapper now programs those same disable operations under ops_mutex before
+allowing the donor to change allocation state. A failed operation leaves the
+configuration and claims retained; the already-disabled operations repeat
+idempotently on success. Controller models inject both failures and prove
+I/O release remains busy until configuration disable succeeds. This uses the
+pinned donor's release sequence, not a guessed card-register shutdown.
+
+Candidate construction pins the insertion under UP IRQ exclusion before
+matching or allocation can yield, including the interval before an installed
+row exists. Removal waits for that hold before inspecting the row; a new
+probe cannot recycle a held insertion. Allocation failure and removal during
+allocation return the hold without consuming the selected package. The host
+fixture covers both failures and removal waiting for an unpublished candidate.
+
+Copied inventory queries hold short UP IRQ exclusion through their snapshot.
+Passive row admission verifies table membership before dereferencing a slot
+that might already have retired. Call-108 polling, result/dispatch and stop
+work pin the removable row across their call; its services views are borrowed
+under the control table mutex or a wait predicate's IRQ exclusion. Final
+inventory unlink takes that mutex before freeing metadata. It does not hold
+the mutex across Halt or a foreign routine, nor a row hold across a pending
+IRP wait. Host tests check the passive hold, serialized unlink and stale
+lookup refusal as well as removal draining an existing installed user.
+
+PC Card call-109 indices follow the existing sixteen ISA slots, including
+empty/retired slots. They do not move when a later ISA root is enumerated;
+the fixture grows the ISA inventory while the NIC runs and checks its device
+ID and total remain stable. Package presence copies its live key/ID verdict
+under IRQ exclusion before the potentially sleeping profile/store checks.
+All borrowed card inventory pointers are inspected under that same exclusion
+or a starting/installed hold. Kmod rechecks the insertion identity after
+acquiring the installed row, before acting on a queued control request.
+That CM origin carries all 32 insertion-generation bits in its private
+vendor/device words and the socket/function in reserved/fn; it cannot alias
+an old control request after 65,536 insertions. The fixture checks that case.
+Device Manager decodes the socket/function for the common package key,
+reports the actual insertion generation and keeps its resource page read-only;
+that PC Card row must not enter the ISA forced-resource editor. The Control
+Panel model checks both the physical location and the absence of ISA requests.

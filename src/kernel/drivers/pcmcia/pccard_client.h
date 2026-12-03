@@ -39,7 +39,7 @@ struct pcc_state {
     uint32_t card_addr, irq, vpp, config_flags, config_base, config_index, config_regs, io_lines;
     uint32_t vcc; /* the socket's actual supply, in 0.1 volt units */
     uint32_t func_id, manf_id, card_id, func, device_no;
-    uint32_t socket;
+    uint32_t socket, functions;
     bool has_manf_id, has_card_id, has_func_id, suspended;
     const char *prod_id[4];             /* the port's strings, valid while bound */
     const char *devname;
@@ -104,7 +104,17 @@ int pcc_tuple_read(struct pcc_tuple *, unsigned offset, void *, size_t capacity,
                    size_t *copied, size_t *length);
 void pcc_tuple_close(struct pcc_tuple *);
 
+/* A native host borrows only a window assigned to this function. The
+ * socket retains its registry claim until the host's mappings have drained.
+ * This proves the existing loan's lifetime even after detect loss; new
+ * hardware/resource admission still requires pcc_owned(). */
+int pcc_resource_lease(struct pcc_dev *,uint32_t generation,unsigned resource,int *claim,uint32_t *claim_generation);
+/* IRQ-safe socket-source gate. It never masks the shared physical PIC line.
+ * A multi-function socket is gated as one card; each gate must be returned
+ * before any of its functions can rearm. */
+bool pcc_irq_gate(struct pcc_dev *,uint32_t generation,bool masked);
 int pcc_loop_config(struct pcc_dev *, struct pcc_state *, int (*check)(struct pcc_state *, void *), void *);
+int pcc_loop_config_owned(struct pcc_dev *,uint32_t,struct pcc_state *,int (*)(struct pcc_state *,void *),void *);
 int pcc_request_io(struct pcc_dev *, struct pcc_state *);
 int pcc_release_io(struct pcc_dev *,uint32_t generation,struct pcc_state *);
 int pcc_release_configuration(struct pcc_dev *,uint32_t generation,struct pcc_state *);

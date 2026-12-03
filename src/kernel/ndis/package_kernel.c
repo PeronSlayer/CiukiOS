@@ -4,6 +4,7 @@
 #include "package.h"
 #include "native.h"
 #include "bus.h"            /* fx-ndis round 32: ndis_package_child_buses */
+#include "pccard.h"
 #include "isa_kernel.h"     /* fx-ndis round 33 (agent E): ndis_package_nonpci */
 #include <ciuki/kernel.h>
 #include <ciuki/storage.h>
@@ -128,6 +129,10 @@ int ndis_package_admit(const char *path,const uint8_t hash[32],const struct pci_
         const struct ndis_isa_device *d=ndis_isa_get(i);uint32_t key[8];
         if(d && system_admit(CIUKI_ISA_DEVICE_BASE+i,m->service) && ndis_isa_device_key(&d->id,key) && !memcmp(key,&m->device,sizeof(m->device)) &&
            ndis_isa_id_rank(&d->id,m->hardware_id)) { present=1;break; }
+    }
+    if(!p && m->device.slot==NDIS_ISA_PCCARD) for(unsigned i=0;i<ndis_pccard_count();i++) {
+        if(ndis_pccard_admit(i,m) &&
+           system_admit(CIUKI_ISA_DEVICE_BASE+NDIS_ISA_DEVICES+i,m->service)) { present=1;break; }
     }
     if(present && ndp_verify(m,&m->device,read_package,r) && catalog_idle(r,false)) ok=1;
  close: vfs_table_destroy(&r->table);

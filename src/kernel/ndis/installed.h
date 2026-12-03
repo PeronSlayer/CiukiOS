@@ -5,6 +5,7 @@
 #include <ciuki/abi.h>
 #include <stddef.h>
 void ndis_installed_start(void);
+void ndis_installed_schedule(void);
 void ndis_installed_removed(const struct pci_func *);
 void ndis_installed_arrived(const struct pci_func *);
 int ndis_installed_isa_query(struct ciuki_isa_device *);
@@ -14,6 +15,7 @@ struct ndp_device;
 /* Installed-package service observations for enumerator-backed devices;
  * manual ROOT devices are present by the administrator's installation. */
 int ndis_installed_nonpci(const struct ndp_device *,bool *busy);
+/* 0 at end; a retired slot returns 1 with id=0 so later PC Cards remain visible. */
 int ndis_installed_isa_record(unsigned,struct ciuki_device_record *);
 /* kmod worker hook: -ENODEV means no installed NDIS owner. */
 int ndis_installed_control(const struct pci_func *,bool enabled);
@@ -69,4 +71,11 @@ bool ndis_installed_component_restart(const uint8_t image_hash[32]);
 /* fx-ndis round 31: host i's native record (i < NDIS_HOST_MAX), or NULL. */
 struct ndis_native;
 struct ndis_native *ndis_installed_native(unsigned i);
+/* Passive control work outside the call-108 table mutex pins a removable
+ * row. release accepts a NULL slot and is suitable for a cleanup guard. */
+struct ndis_native *ndis_installed_native_acquire(unsigned i);
+void ndis_installed_native_release(struct ndis_native **);
+/* Serialize inventory unlink with call-108's borrowed services views.
+ * unlink is short/nonblocking; it runs with the table mutex held. */
+void ndis_control_inventory_detach(void (*unlink)(void *),void *);
 #endif
