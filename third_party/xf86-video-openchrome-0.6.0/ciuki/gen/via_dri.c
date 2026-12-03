@@ -39,6 +39,7 @@
 #include "sarea.h"
 
 #include "via_driver.h"
+#include "via_dri_lifetime.h"
 #include "via_drm.h"
 #include "via_dri.h"
 #include "xf86drm.h"
@@ -174,6 +175,8 @@ VIADRIRingBufferCleanup(ScrnInfoPtr pScrn)
                             sizeof(ringBufInit))) {
             xf86DrvMsg(pScrn->scrnIndex, X_WARNING,
                        "[drm] Failed to clean up DMA ring-buffer: %d\n", errno);
+            viaNativeDRIFail(pVia, "openchrome_dri_ring_stop");
+            return;
         }
         pVIADRI->ringBufActive = 0;
     }
@@ -866,7 +869,11 @@ static int
 viaDRIFBMemcpy(int fd, struct buffer_object *vram, unsigned char *addr,
                Bool toFB)
 {
+    if (!vram || !addr || !vram->size || vram->size > UINT32_MAX ||
+        vram->offset > UINT32_MAX - vram->size) return -EINVAL;
     unsigned long fbOffset = vram->offset, size = vram->size, curSize;
+    struct via_dri_transfer transfer;
+    if (!viaNativeDRITransferBegin(&transfer)) return -EIO;
     drm_via_dmablit_t blit;
     int err;
 
@@ -882,18 +889,22 @@ viaDRIFBMemcpy(int fd, struct buffer_object *vram, unsigned char *addr,
         blit.to_fb = (toFB) ? 1 : 0;
 
         do {
+            if (!viaNativeDRITransferCheck(&transfer)) return -EIO;
             err = drmCommandWriteRead(fd, DRM_VIA_DMA_BLIT,
                                       &blit, sizeof(blit));
-        } while (-EAGAIN == err);
+        } while (-EAGAIN == err && viaNativeDRITransferRetry(&transfer));
         if (err)
             return err;
+        if (!viaNativeDRITransferCheck(&transfer)) return -EIO;
 
         do {
+            if (!viaNativeDRITransferCheck(&transfer)) return -EIO;
             err = drmCommandWriteRead(fd, DRM_VIA_BLIT_SYNC,
                                       &blit.sync, sizeof(blit.sync));
-        } while (-EAGAIN == err);
+        } while (-EAGAIN == err && viaNativeDRITransferRetry(&transfer));
         if (err)
             return err;
+        if (!viaNativeDRITransferCheck(&transfer)) return -EIO;
 
         fbOffset += curSize;
         addr += curSize;
@@ -907,30 +918,50 @@ void
 viaDRIOffscreenSave(ScrnInfoPtr pScrn)
 {
     VIAPtr pVia = VIAPTR(pScrn);
+    if (!viaNativeDRIOffscreenReady(pScrn)) return;
     unsigned long srcSize = pVia->driOffScreenMem->size;
     int err;
 
-    if (pVia->driOffScreenSave)
-        free(pVia->driOffScreenSave);
+    /* A retained image belongs to one BO/VT transaction. */
+    if (pVia->driOffScreenSave) {
+        viaNativeDRIFail(pVia, "openchrome_dri_snapshot_live");
+        return;
+    }
 
     pVia->driOffScreenSave = malloc(srcSize + 16);
     if (pVia->driOffScreenSave) {
         void *dst, *src = drm_bo_map(pScrn, pVia->driOffScreenMem);
 
+        if (!src) {
+            free(pVia->driOffScreenSave);
+            pVia->driOffScreenSave = NULL;
+            viaNativeDRIFail(pVia, "openchrome_dri_offscreen_map");
+            return;
+        }
+        pVia->native_dri_snapshot_bo = pVia->driOffScreenMem;
+        pVia->native_dri_snapshot_bytes = srcSize;
+        pVia->native_dri_snapshot_offset = pVia->driOffScreenMem->offset;
         dst = (void *) ALIGN_TO((unsigned long) pVia->driOffScreenSave, 16);
         if ((pVia->drmVerMajor == 2) && (pVia->drmVerMinor >= 8)) {
             err = viaDRIFBMemcpy(pVia->drmmode.fd, pVia->driOffScreenMem, dst, FALSE);
-            if (!err)
+            if (!err) {
+                drm_bo_unmap(pScrn, pVia->driOffScreenMem);
                 return;
+            }
 
             xf86DrvMsg(pScrn->scrnIndex, X_WARNING,
                        "Hardware backup of DRI offscreen memory failed: %s.\n"
-                       "\tUsing slow software backup instead.\n",
+                       "\tRetaining offscreen storage for owner recovery.\n",
                        strerror(-err));
+            /* A failed asynchronous operation may still own dst. Never
+             * CPU-copy, free or overwrite it without a device stop proof. */
+            viaNativeDRIFail(pVia, "openchrome_dri_offscreen_dma");
+            return;
         }
         memcpy(dst, src, srcSize);
         drm_bo_unmap(pScrn, pVia->driOffScreenMem);
     } else {
+        viaNativeDRIFail(pVia, "openchrome_dri_offscreen_alloc");
         xf86DrvMsg(pScrn->scrnIndex, X_ERROR,
                    "Out of memory trying to backup DRI offscreen memory.\n");
     }
@@ -942,13 +973,27 @@ viaDRIOffscreenRestore(ScrnInfoPtr pScrn)
 {
     VIAPtr pVia = VIAPTR(pScrn);
 
+    if (!viaNativeDRIOffscreenReady(pScrn)) return;
     if (pVia->driOffScreenSave) {
+        if (pVia->native_dri_snapshot_bo != pVia->driOffScreenMem ||
+            pVia->native_dri_snapshot_bytes != pVia->driOffScreenMem->size ||
+            pVia->native_dri_snapshot_offset != pVia->driOffScreenMem->offset) {
+            viaNativeDRIFail(pVia, "openchrome_dri_snapshot_changed");
+            return;
+        }
         void *src, *dst = drm_bo_map(pScrn, pVia->driOffScreenMem);
+        if (!dst) {
+            viaNativeDRIFail(pVia, "openchrome_dri_offscreen_map");
+            return;
+        }
 
-        src = pVia->driOffScreenSave;
+        src = (void *) ALIGN_TO((unsigned long) pVia->driOffScreenSave, 16);
         memcpy(dst, src, pVia->driOffScreenMem->size);
         free(pVia->driOffScreenSave);
         pVia->driOffScreenSave = NULL;
+        pVia->native_dri_snapshot_bo = NULL;
+        pVia->native_dri_snapshot_bytes = 0;
+        pVia->native_dri_snapshot_offset = 0;
 
         drm_bo_unmap(pScrn, pVia->driOffScreenMem);
     } else {

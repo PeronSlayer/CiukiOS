@@ -2,7 +2,8 @@
  * OpenChrome 0.6.0's complete DRI1 unit, with libdrm bound to the same
  * display owner's VIA module. X protocol/GLX screen registration is not
  * called here: the copied DRM service owns client admission and lifetimes.
- * The release source itself is unchanged. */
+ * The complete generated release view adds checked offscreen lifetime;
+ * pristine upstream bytes stay unchanged. */
 #include "xddx_dri.h"
 #include "config.h"
 #include "via_driver.h"
@@ -155,7 +156,8 @@ static int master_cpu_map(int fd, drm_handle_t token, drmSize bytes, drmAddressP
 #define malloc xddx_malloc
 #define calloc xddx_calloc
 #define free xddx_free
-#include "../../../../../../third_party/xf86-video-openchrome-0.6.0/upstream/src/via_dri.c"
+#define CIUKI_VIA_DRI_MASTER 1
+#include "../../../../../../third_party/xf86-video-openchrome-0.6.0/ciuki/gen/via_dri.c"
 #undef malloc
 #undef calloc
 #undef free

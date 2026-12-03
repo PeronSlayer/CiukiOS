@@ -148,3 +148,15 @@ int uc_replay_owner_stop(void)
     assert(!agp_phase && !H.allocations && !H.pages && !H.pins && !H.nregions && !H.line_attached);
     free(H.exec);H.exec=NULL;free(expected);expected=NULL;expected_cap=expected_n=0;return 0;
 }
+int uc_replay_native_command(unsigned command,void *data)
+{ return uc_via_ioctl(replay.d->master_file,command,data); }
+void *uc_replay_native_alloc(size_t bytes) { return p_alloc(&H,bytes); }
+void uc_replay_native_free(void *p) { p_free(&H,p); }
+void *uc_replay_native_vram(void) { return H.vram; }
+uint64_t uc_replay_native_now(void) { return H.now_us; }
+void uc_replay_native_drain(void)
+{
+    for(unsigned i=0;i<4;i++){tick(5000);uc_via_poll(replay.d);}
+    assert(!H.pins && !H.pages && !replay.d->staging);
+}
+int uc_replay_native_ring_ready(void) { return uc_via_ring_ready(replay.d); }

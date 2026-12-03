@@ -377,3 +377,36 @@ not change the non-DRI X server profile described in items 1 and 6.
     Repeated vgaHW font-window mappings borrow the exact retained live VGA
     lease; they never create a second claim. The actual kernel fixture checks
     alias reuse, required VMM-map failure rollback and upstream VGA fallback.
+
+33. Round 2 checked DRI offscreen continuation compiles the complete generated
+    `src/via_dri.c`, including its original `viaDRIFBMemcpy`,
+    `viaDRIOffscreenSave`, `viaDRIOffscreenRestore` and
+    `VIADRIRingBufferCleanup` bodies. It supersedes item 29's pristine-source
+    include at the master wrapper; the release archive/extraction stay intact.
+    The private master includes this same generated view and uses its generated
+    VIARec, retaining only its existing `uc_via_master_*` boundary. No second
+    master or successful DRI1/XvMC screen provider is introduced.
+
+    Correct the restore address to the same 16-byte alignment used by save.
+    Track snapshot BO identity, byte extent and offset; refuse changed backing,
+    duplicate snapshots, invalid extents and failed maps/allocations. Successful
+    DMA save now balances its BO map. A failed transfer retains the snapshot and
+    mapped BO and latches private VT quarantine instead of falling through to a
+    CPU copy while DMA can still own the memory. Retry preserves both original
+    DMA_BLIT/BLIT_SYNC loops and commands, adding a shared 500 ms transaction
+    budget and 4096-iteration bound, including frozen clocks. Check before and
+    after each command, so a late successful answer cannot hide an overrun.
+    Retain ring-active
+    metadata when STOP fails; a void return is not a stop proof. Original VT
+    callbacks check the fault after DRI stop/save/restore and before unlocking
+    or firmware restore; absent SAREA refuses before ctxOwner access.
+
+    `via_dri_lifetime.h` is checked platform lifetime glue, with no register
+    algorithm. `openchrome_dri_offscreen_test.c` runs the whole functions on
+    the actual existing VIA master/Linux module and independent DMA model:
+    16 alignment residues, CPU/DMA, guards, balanced maps, allocation/map/BO
+    cuts, both retry bounds, uncertain completion retention and ring stop
+    refusal. Fixture-only disposal follows real module drain and never lifts
+    production quarantine. Target compilation covers the full HAVE_DRI
+    via_dri/via_driver views; nm checks coexistence with the included-source
+    master. Complete DRI1/XvMC screen/VT qualification remains open.

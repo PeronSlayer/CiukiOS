@@ -347,7 +347,9 @@ VIAEnterVT_core(ScrnInfoPtr pScrn, int flags)
         if (pVia->directRenderingType == DRI_1) {
             kickVblank(pScrn);
             VIADRIRingBufferInit(pScrn);
+            if (!viaNativeScreenReady(pScrn)) return FALSE;
             viaDRIOffscreenRestore(pScrn);
+            if (!viaNativeScreenReady(pScrn)) return FALSE;
             DRIUnlock(xf86ScrnToScreen(pScrn));
         }
 #endif
@@ -393,12 +395,21 @@ VIALeaveVT_core(VT_FUNC_ARGS_DECL)
         volatile drm_via_sarea_t *saPriv = (drm_via_sarea_t *) DRIGetSAREAPrivate(pScrn->pScreen);
 
         DRILock(xf86ScrnToScreen(pScrn), 0);
+        if (!viaNativeScreenReady(pScrn)) return;
+        if (!saPriv) {
+            pVia->native_vt_failed = TRUE;
+            xddx_current->fault = "openchrome_dri_sarea_missing";
+            return;
+        }
         saPriv->ctxOwner = ~0;
 
         viaAccelSync(pScrn);
+        if (!viaNativeScreenReady(pScrn)) return;
 
         VIADRIRingBufferCleanup(pScrn);
+        if (!viaNativeScreenReady(pScrn)) return;
         viaDRIOffscreenSave(pScrn);
+        if (!viaNativeScreenReady(pScrn)) return;
 
         if (pVia->VQEnable)
             viaDisableVQ(pScrn);

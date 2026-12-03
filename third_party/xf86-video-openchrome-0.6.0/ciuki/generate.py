@@ -8,6 +8,88 @@ HERE = Path(__file__).resolve().parent
 TREE = HERE.parent
 generate_mono = runpy.run_path(str(HERE / 'mono_view.py'))['generate']
 PATCHES = {
+    'via_dri.c': [
+        ('#include "via_driver.h"', '#include "via_driver.h"\n#include "via_dri_lifetime.h"'),
+        ('                       "[drm] Failed to clean up DMA ring-buffer: %d\\n", errno);',
+         '''                       "[drm] Failed to clean up DMA ring-buffer: %d\\n", errno);
+            viaNativeDRIFail(pVia, "openchrome_dri_ring_stop");
+            return;'''),
+        ('    unsigned long fbOffset = vram->offset, size = vram->size, curSize;',
+         '''    if (!vram || !addr || !vram->size || vram->size > UINT32_MAX ||
+        vram->offset > UINT32_MAX - vram->size) return -EINVAL;
+    unsigned long fbOffset = vram->offset, size = vram->size, curSize;
+    struct via_dri_transfer transfer;
+    if (!viaNativeDRITransferBegin(&transfer)) return -EIO;'''),
+        ('        } while (-EAGAIN == err);',
+         '        } while (-EAGAIN == err && viaNativeDRITransferRetry(&transfer));'),
+        ('            err = drmCommandWriteRead(fd, DRM_VIA_DMA_BLIT,',
+         '            if (!viaNativeDRITransferCheck(&transfer)) return -EIO;\n            err = drmCommandWriteRead(fd, DRM_VIA_DMA_BLIT,'),
+        ('            err = drmCommandWriteRead(fd, DRM_VIA_BLIT_SYNC,',
+         '            if (!viaNativeDRITransferCheck(&transfer)) return -EIO;\n            err = drmCommandWriteRead(fd, DRM_VIA_BLIT_SYNC,'),
+        ('        if (err)\n            return err;',
+         '        if (err)\n            return err;\n        if (!viaNativeDRITransferCheck(&transfer)) return -EIO;'),
+        ('    unsigned long srcSize = pVia->driOffScreenMem->size;\n    int err;',
+         '''    if (!viaNativeDRIOffscreenReady(pScrn)) return;
+    unsigned long srcSize = pVia->driOffScreenMem->size;
+    int err;'''),
+        ('    if (pVia->driOffScreenSave)\n        free(pVia->driOffScreenSave);',
+         '''    /* A retained image belongs to one BO/VT transaction. */
+    if (pVia->driOffScreenSave) {
+        viaNativeDRIFail(pVia, "openchrome_dri_snapshot_live");
+        return;
+    }'''),
+        ('        dst = (void *) ALIGN_TO((unsigned long) pVia->driOffScreenSave, 16);',
+         '''        if (!src) {
+            free(pVia->driOffScreenSave);
+            pVia->driOffScreenSave = NULL;
+            viaNativeDRIFail(pVia, "openchrome_dri_offscreen_map");
+            return;
+        }
+        pVia->native_dri_snapshot_bo = pVia->driOffScreenMem;
+        pVia->native_dri_snapshot_bytes = srcSize;
+        pVia->native_dri_snapshot_offset = pVia->driOffScreenMem->offset;
+        dst = (void *) ALIGN_TO((unsigned long) pVia->driOffScreenSave, 16);'''),
+        ('            if (!err)\n                return;',
+         '''            if (!err) {
+                drm_bo_unmap(pScrn, pVia->driOffScreenMem);
+                return;
+            }'''),
+        ('                       "\\tUsing slow software backup instead.\\n",\n                       strerror(-err));',
+         '''                       "\\tRetaining offscreen storage for owner recovery.\\n",
+                       strerror(-err));
+            /* A failed asynchronous operation may still own dst. Never
+             * CPU-copy, free or overwrite it without a device stop proof. */
+            viaNativeDRIFail(pVia, "openchrome_dri_offscreen_dma");
+            return;'''),
+        ('    } else {\n        xf86DrvMsg(pScrn->scrnIndex, X_ERROR,\n                   "Out of memory trying to backup DRI offscreen memory.\\n");',
+         '''    } else {
+        viaNativeDRIFail(pVia, "openchrome_dri_offscreen_alloc");
+        xf86DrvMsg(pScrn->scrnIndex, X_ERROR,
+                   "Out of memory trying to backup DRI offscreen memory.\\n");'''),
+        ('    if (pVia->driOffScreenSave) {\n        void *src, *dst = drm_bo_map(pScrn, pVia->driOffScreenMem);',
+         '''    if (!viaNativeDRIOffscreenReady(pScrn)) return;
+    if (pVia->driOffScreenSave) {
+        if (pVia->native_dri_snapshot_bo != pVia->driOffScreenMem ||
+            pVia->native_dri_snapshot_bytes != pVia->driOffScreenMem->size ||
+            pVia->native_dri_snapshot_offset != pVia->driOffScreenMem->offset) {
+            viaNativeDRIFail(pVia, "openchrome_dri_snapshot_changed");
+            return;
+        }
+        void *src, *dst = drm_bo_map(pScrn, pVia->driOffScreenMem);
+        if (!dst) {
+            viaNativeDRIFail(pVia, "openchrome_dri_offscreen_map");
+            return;
+        }'''),
+        ('        src = pVia->driOffScreenSave;',
+         '        src = (void *) ALIGN_TO((unsigned long) pVia->driOffScreenSave, 16);'),
+        ('        pVia->driOffScreenSave = NULL;\n\n        drm_bo_unmap',
+         '''        pVia->driOffScreenSave = NULL;
+        pVia->native_dri_snapshot_bo = NULL;
+        pVia->native_dri_snapshot_bytes = 0;
+        pVia->native_dri_snapshot_offset = 0;
+
+        drm_bo_unmap'''),
+    ],
     'via_xv.c': [
         ('#include "via_driver.h"', '#include "via_driver.h"\n#include "via_screen.h"\n#include <stddef.h>'),
         ('static XF86VideoAdaptorPtr viaAdaptPtr[XV_ADAPT_NUM];\nstatic XF86VideoAdaptorPtr *allAdaptors;',
@@ -591,13 +673,14 @@ def main():
         patches = PATCHES.get(name, [])
         text = (TREE / 'upstream/src' / name).read_bytes().decode('utf-8')
         for old, new in patches:
-            expected = 2 if name == 'via_display.c' else 1
+            expected = 2 if name == 'via_display.c' or (name == 'via_dri.c' and old in (
+                '        } while (-EAGAIN == err);', '        if (err)\n            return err;')) else 1
             if text.count(old) != expected:
                 raise SystemExit('compilation view anchor changed: ' + name)
             text = text.replace(old, new)
         if name == 'via_driver.h':
             text = text.replace('    struct buffer_object *resize_retained_bo;',
-                '    struct via_mono_cursor *native_mono;\n    Bool native_vt_saved;\n    Bool native_aborting;\n    struct buffer_object *resize_retained_bo;')
+                '    struct via_mono_cursor *native_mono;\n    Bool native_vt_saved;\n    Bool native_aborting;\n    struct buffer_object *native_dri_snapshot_bo;\n    unsigned long native_dri_snapshot_bytes;\n    unsigned long native_dri_snapshot_offset;\n    struct buffer_object *resize_retained_bo;')
         if name == 'via_fp.c':
             text += '''
 /* Typed adaptation of the old driver's single panel record. No register
@@ -657,6 +740,9 @@ viaAccelWaitMarker(ScreenPtr pScreen, int marker)
                 body = body.replace(callback, callback + '\n        if (!viaNativeScreenReady(pScrn)) return FALSE;')
             body = body.replace('            viaRestoreVideo(pScrn);',
                 '            viaRestoreVideo(pScrn);\n        if (!viaNativeScreenReady(pScrn)) return FALSE;')
+            for callback in ('VIADRIRingBufferInit(pScrn);', 'viaDRIOffscreenRestore(pScrn);'):
+                assert body.count(callback) == 1
+                body = body.replace(callback, callback + '\n            if (!viaNativeScreenReady(pScrn)) return FALSE;')
             body = body.replace('    if (!xf86SetDesiredModes(pScrn))',
                 '    pVia->native_vt_saved = TRUE; /* complete upstream snapshot */\n    if (!xf86SetDesiredModes(pScrn))')
             body = body.replace('        /* Restore video status. */', '''        /* 0.2.903 ordering: cursor before video restore. */
@@ -687,9 +773,17 @@ VIAEnterVT_internal(ScrnInfoPtr pScrn, int flags)
             anchor = '    DEBUG(xf86DrvMsg(pScrn->scrnIndex, X_INFO, "VIALeaveVT\\n"));'
             assert body.count(anchor) == 1
             body = body.replace(anchor, anchor + '\n    if (!viaNativeScreenReady(pScrn)) return;')
-            for callback in ('viaSaveVideo(pScrn);', 'output->funcs->restore(output);', 'crtc->funcs->restore(crtc);'):
+            for callback in ('viaSaveVideo(pScrn);', 'output->funcs->restore(output);', 'crtc->funcs->restore(crtc);',
+                             'DRILock(xf86ScrnToScreen(pScrn), 0);', 'viaAccelSync(pScrn);',
+                             'VIADRIRingBufferCleanup(pScrn);', 'viaDRIOffscreenSave(pScrn);'):
                 assert body.count(callback) == 1
                 body = body.replace(callback, callback + '\n        if (!viaNativeScreenReady(pScrn)) return;')
+            body = body.replace('        saPriv->ctxOwner = ~0;', '''        if (!saPriv) {
+            pVia->native_vt_failed = TRUE;
+            xddx_current->fault = "openchrome_dri_sarea_missing";
+            return;
+        }
+        saPriv->ctxOwner = ~0;''')
             body = body.replace('    for (i = 0; i < xf86_config->num_output; i++) {', '''    /* 0.2.903 ordering: cursor after video save. */
     if (pVia->native_mono) {
         viaMonoCursorStore(pScrn);

@@ -308,6 +308,9 @@ typedef struct _VIA {
     struct via_mono_cursor *native_mono;
     Bool native_vt_saved;
     Bool native_aborting;
+    struct buffer_object *native_dri_snapshot_bo;
+    unsigned long native_dri_snapshot_bytes;
+    unsigned long native_dri_snapshot_offset;
     struct buffer_object *resize_retained_bo; /* failed native scanout restore */
     Bool xv_surface_quarantined;
     Bool accel_quarantined;

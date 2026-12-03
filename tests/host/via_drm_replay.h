@@ -11,4 +11,13 @@ void uc_replay_finish(int require_ring);
 struct uc_via_device;
 struct uc_via_device *uc_replay_owner_start(uint32_t first,uint32_t bytes);
 int uc_replay_owner_stop(void);
+/* In-kernel DDX requests on the actual existing master, not the client
+ * wire decoder (native pointers and asynchronous DMA sync handles). */
+int uc_replay_native_command(unsigned, void *);
+void *uc_replay_native_alloc(size_t);
+void uc_replay_native_free(void *);
+void *uc_replay_native_vram(void);
+uint64_t uc_replay_native_now(void);
+void uc_replay_native_drain(void);
+int uc_replay_native_ring_ready(void);
 #endif

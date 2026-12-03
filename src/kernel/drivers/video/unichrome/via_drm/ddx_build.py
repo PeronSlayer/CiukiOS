@@ -14,7 +14,7 @@ def sources():
     return [HERE / 'ddx.c']
 def includes(freestanding=True):
     return XDDX['includes']([ROOT / 'third_party/libdrm-2.4.110', ROOT / 'third_party/libdrm-2.4.110/include/drm',
-        DDX / 'ciuki', DDX / 'upstream/src', ROOT / 'third_party/mesa-7.11.2/include'], freestanding)
+        DDX / 'ciuki', DDX / 'ciuki/gen', DDX / 'upstream/src', ROOT / 'third_party/mesa-7.11.2/include'], freestanding)
 def flags():
     return XDDX['flags'](4096) + ['-DHAVE_DRI', '-DNDEBUG', '-DCIUKI_NO_FPU', '-ffunction-sections', '-fdata-sections',
                                  '-Werror=implicit-function-declaration']

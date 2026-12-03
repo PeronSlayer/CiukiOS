@@ -417,3 +417,30 @@ kernel mapping record. This applies the Linux 6.1
 [reference-lifetime rule](https://www.kernel.org/doc/html/v6.1/core-api/kref.html):
 an object stays alive through its last release operation, including work
 performed after the count reaches zero.
+
+## fx-chromeops Round 2 offscreen continuation
+
+The master wrapper now includes the complete generated OpenChrome 0.6.0
+`via_dri.c` view, using the same generated VIARec as the operational DDX.
+This supersedes the earlier statement that it includes the pristine unit
+directly; archive/extraction bytes stay unchanged. PATCHES item 33 documents
+the aligned offscreen restore, fallible snapshot/map lifetime, bounded
+DMA_BLIT/BLIT_SYNC retries and retention of ring-active state after a failed
+STOP. No new master/file or public ABI is introduced.
+
+`openchrome_dri_offscreen_test.c` reaches the actual existing master,
+Linux 6.1.100 VIA module and independent DMA model from the whole release
+save/restore functions. It does not replace DRIScreenInit/XvMC refusal with
+a successful fixture callback and does not establish a complete DRI1 screen
+or HAVE_DRI VT transaction. The production master/Mesa replay remains a
+separate regression. Linux's aborted-blit-as-complete behavior, documented
+in section 10a, also remains a qualification constraint: BLIT_SYNC success
+by itself is not evidence that an aborted transfer copied the bytes.
+
+Research: the [Linux v6.1.100 VIA source](https://github.com/gregkh/linux/blob/v6.1.100/drivers/gpu/drm/via/via_dri1.c)
+was checked online through the connector, including `via_wait_idle` and
+`via_cmdbuf_reset`. The latter still emits STOP and waits idle, without a
+complete hung-device/display/client restore algorithm. The
+[DRM ownership documentation](https://docs.kernel.org/6.1/gpu/drm-internals.html#managing-ownership-of-the-framebuffer-aperture)
+and the read-only Resource Kit sections cited above do not supply that
+missing device sequence. No recovery or expanded hardware tier is claimed.

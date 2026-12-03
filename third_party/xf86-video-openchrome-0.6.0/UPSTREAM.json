@@ -118,7 +118,8 @@
       "supplemental/0.2.903/via_cursor.c: all functions; ciuki/mono_view.py preserves original device sequences",
       "xorg-server 1.7.7: whole xf86ProbeOutputModes and mode validation/configuration helpers; parser Monitor.c xf86findModes",
       "upstream/src/via_driver.c: native abort invokes complete VIACloseScreen after proven owner stop; complete snapshot tracked before modes",
-      "upstream/src/via_memmgr.c: complete allocator/map/free paths with paired platform VRAM authorization before BO publication/retirement"
+      "upstream/src/via_memmgr.c: complete allocator/map/free paths with paired platform VRAM authorization before BO publication/retirement",
+      "upstream/src/via_dri.c: whole viaDRIFBMemcpy, viaDRIOffscreenSave/Restore and VIADRIRingBufferCleanup; SHA-256 3f3ddd0d6b698800049eea4739c99f3eeea1df567fb16be758ac6228f08eb70f"
     ],
     "adaptations": [
       "Scoped owned EnterVT access and checked save/restore failure propagation",
@@ -128,7 +129,8 @@
       "Requested H6 marker destination correction in generated via_exa_h6.c: markerOffset >> 3, following pinned H2 marker and H6 copy destination addressing; pristine bytes unchanged",
       "Actual complete UMS generation fixture with active CRTC, EXA, ARGB cursor, VT round trips and early ScreenInit allocation cuts; kernel nomination added by continuation",
       "Shared BO/EXA framebuffer proof from retained multi-aperture ledger; cursor registration independent of hardware dispatch VT precondition",
-      "Kernel driver.c nominates uc_ddx_start; checked MMIO/BLT/VRAM/VGA, PCI catalogue, generation validation and exact BO registry leases; actual Copy activation probe. No second DRM master."
+      "Kernel driver.c nominates uc_ddx_start; checked MMIO/BLT/VRAM/VGA, PCI catalogue, generation validation and exact BO registry leases; actual Copy activation probe. No second DRM master.",
+      "PATCHES item 33: aligned DRI offscreen restore, saved BO/extent/offset identity, bounded DMA retries, balanced maps, retained uncertain completion, checked ring stop and VT failure propagation. Master includes the same complete generated release view; no DRI1/XvMC provider is fabricated."
     ],
     "admitted": true,
     "research_candidates": [
@@ -190,9 +192,21 @@
         "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/4e4592d992a38778855f11e0f5f75f8211920873/src/via_exa_h6.c",
         "sha256": "b501a1b5b6da57e7065f392acabcfc52f3fc26ceefddaa56f89146be8db8f151",
         "qualification": "Not imported: original marker counter destination persists; requested local operand correction documented separately"
+      },
+      {
+        "version": "0.3.3",
+        "commit": "0c17f81ad43d42958ab3871c9b5c5e9cea402256",
+        "path": "src/via_display.c",
+        "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/0c17f81ad43d42958ab3871c9b5c5e9cea402256/src/via_display.c",
+        "sha256": "a2b085f74e98ff8cf786d1aaa659ec4395b58f87301be26c151869110a5915fc",
+        "qualification": "Not imported: both IGA shadow allocate/create callbacks return NULL and both destroy callbacks are empty; no complete CRTC BO/scanout rotation"
       }
     ],
-    "admission_scope": "Operational UMS 2D under the bound kernel display owner. DRI1/XvMC, rotation, hang recovery and complete same-owner WGL/DOS qualification remain open."
+    "admission_scope": "Operational UMS 2D under the bound kernel display owner. DRI1/XvMC, rotation, hang recovery and complete same-owner WGL/DOS qualification remain open.",
+    "checked_dri_offscreen_tests": [
+      "tests/host/openchrome_dri_offscreen_test.c",
+      "tests/host/test_openchrome_ddx.py OpenChromeDdxTests.test_dri_offscreen"
+    ]
   },
   "supplemental_sources": [
     {

@@ -918,3 +918,41 @@ Individual source/archive/history endpoints failed to open; exact functions
 above were checked in authenticated retained sources. No new upstream source
 version is claimed or invented. The report retains the numbered obligation
 audit, current statuses, exact tests and default-setting lead reruns.
+
+## Round 2 continuation: checked DRI offscreen transfers
+
+Research compares the retained OpenChrome 0.6.0 `via_dri.c:866–962` with
+the complete Linux 6.1.100 VIA DMA-blit module and the
+[DRM ownership rules](https://docs.kernel.org/6.1/gpu/drm-internals.html#managing-ownership-of-the-framebuffer-aperture).
+The [X.Org lifecycle](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt)
+requires saving/restoring driver state across VT transitions. The release
+saves to `ALIGN_TO(driOffScreenSave, 16)` but restores from the unaligned
+allocation base; its DMA retry loops are unbounded, and a failed asynchronous
+transfer can still own the memory used by its CPU fallback. Neither the
+read-only Resource Kit Display Driver Overview nor its graphics compatibility
+options supplies a device stop proof.
+
+Keep the complete upstream transfer/save/restore functions as generated
+views. Correct only the restore address, record the saved BO/extent, validate
+maps and allocation arithmetic, and bound retry transactions by both elapsed
+time and an independent iteration count. A submitted DMA transfer must finish
+before CPU copying or freeing its backing. An uncertain transfer retains its
+snapshot/BO and latches the existing VT quarantine; clearing a transport
+fault does not authorize reuse. A failed allocation/map must stop the actual
+VT callback before firmware restoration or ring restart. These are lifetime
+and failure-propagation adaptations, not a local replacement for DRI1 screen
+registration, rotation or device recovery. The report distinguishes this
+path's evidence from complete HAVE_DRI VT admission.
+
+Check the deadline before and after each DMA command, including a successful
+answer. The fixture injects a late successful submission as well as EAGAIN;
+neither may turn an expired transaction into a completed VT save.
+
+The source search also examined OpenChrome 0.3.3, immutable upstream revision
+[`0c17f81ad43d42958ab3871c9b5c5e9cea402256/src/via_display.c`](https://github.com/X11Libre/xf86-video-openchrome/blob/0c17f81ad43d42958ab3871c9b5c5e9cea402256/src/via_display.c).
+SHA-256: `a2b085f74e98ff8cf786d1aaa659ec4395b58f87301be26c151869110a5915fc`.
+Both IGA shadow allocation/create functions return NULL and both destroy
+functions are empty. This additional retained research pin is not a runtime
+import and cannot supply the required CRTC BO/scanout rotation. It joins the
+earlier checked 0.6.0/0.6.403 and legacy software-refresh candidates; it does
+not establish absence from every possible upstream source.

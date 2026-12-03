@@ -28,6 +28,48 @@ def run(args, **kwargs):
 
 
 class OpenChromeDdxTests(unittest.TestCase):
+    def test_dri_offscreen(self):
+        from via_drm_build import host_library
+        folder = ROOT / 'build/host'
+        folder.mkdir(parents=True, exist_ok=True)
+        recipe = runpy.run_path(str(VIDEO / 'unichrome/via_drm/ddx_build.py'))
+        with tempfile.TemporaryDirectory(prefix='chrome-dri-offscreen-', dir=folder) as tmp:
+            out = Path(tmp)
+            library = host_library(out, master=True, replay=True, owner=True)
+            flags = ['-std=gnu99', '-O1', '-g', '-ffunction-sections', '-fdata-sections',
+                     '-Wno-everything', '-Werror=implicit-function-declaration',
+                     *SANITIZE, '-DHAVE_DRI', '-DHAVE_CONFIG_H', '-DHAVE_XORG_CONFIG_H',
+                     '-I', DDX / 'ciuki/gen', *recipe['includes'](False),
+                     '-I', ROOT, '-I', ROOT / 'tests/host']
+            objects = []
+            for source in (DDX / 'ciuki/gen/via_dri.c', DDX / 'ciuki/via_screen.c'):
+                obj = out / (source.stem + '.o')
+                run(['clang', *flags, '-c', source, '-o', obj])
+                objects.append(obj)
+            # master ddx.c includes the complete generated via_dri.c. Its private
+            # symbols must not collide with the full generated DDX unit.
+            def symbols(path):
+                return {p[-1] for line in subprocess.check_output(
+                    ['nm', '-g', '--defined-only', str(path)], text=True).splitlines()
+                    if len(p := line.split()) == 3 and p[1] in 'TDBRSC'}
+            self.assertFalse(symbols(library) & symbols(objects[0]))
+            self.assertNotIn('xddx_current', subprocess.check_output(
+                ['nm', '-u', str(library)], text=True))
+            build = runpy.run_path(str(ROOT / 'scripts/build_kernel.py'))
+            for source in ('via_dri.c', 'via_driver.c'):
+                target = out / (source + '-i386.o')
+                run(['clang', *build['CFLAGS'], *recipe['flags'](),
+                     '-I', DDX / 'ciuki/gen', *recipe['includes'](),
+                     '-c', DDX / 'ciuki/gen' / source, '-o', target])
+                disassembly = subprocess.check_output(
+                    ['llvm-objdump', '-d', '--no-show-raw-insn', str(target)], text=True)
+                self.assertEqual(build['audit_disassembly'](disassembly, {}), [])
+            binary = out / 'model'
+            run(['clang', *flags, ROOT / 'tests/host/openchrome_dri_offscreen_test.c',
+                 *objects, library, VIDEO / 'unichrome/mesa_drm.c',
+                 '-I', ROOT / 'src/kernel/include', '-Wl,--gc-sections', '-lm', '-o', binary])
+            run([binary], timeout=30)
+
     def test_upstream_output_modes(self):
         folder = ROOT / 'build/host'
         folder.mkdir(parents=True, exist_ok=True)
