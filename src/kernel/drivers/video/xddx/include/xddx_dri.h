@@ -12,4 +12,8 @@ int *xddx_errno_location(void);
 int xddx_dri1_available(void);
 void xddx_dri1_reset(void);
 int xddx_dri1_busy(void);
+/* Native synchronous request passes use the whole upstream block/wakeup
+ * callbacks to lend/reacquire the server hardware lock between requests. */
+int xddx_dri1_resume(struct xddx *);
+int xddx_dri1_pause(struct xddx *);
 #endif

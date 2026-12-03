@@ -588,7 +588,7 @@ def render():
     # Keep all original mode ioctl bodies. Device lookup and event reads
     # use the native primary-file transport instead of POSIX/sysfs.
     text = (ROOT.parent / 'libdrm-2.4.110/xf86drmMode.c').read_text()
-    for name in ('drmCheckModesettingSupported', 'drmHandleEvent'):
+    for name in ('drmCheckModesettingSupported', 'drmHandleEvent', 'drmModeRmFB'):
         begin = text.index('drm_public int ' + name + '(')
         end = text.index('\ndrm_public ', begin + 1)
         text = text[:begin] + text[end:]

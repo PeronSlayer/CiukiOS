@@ -1593,3 +1593,19 @@ pointer tokens through `uintptr_t`, compares context handles in their
 unsigned DRM type, and checks a nonnegative elapsed time before comparing
 the unsigned timeout. Strict family builds retain their warning policy;
 these conversions do not change the i386 protocol or device algorithms.
+
+The private services record additionally carries a DRI1 retirement preflight
+for external client references. The port checks it before any teardown;
+busy preserves a usable screen for retry. The shared libdrm core supplies
+the complete 2.4.110 `xf86drmMode.c:318–321` drmModeRmFB wrapper, using its
+existing native errno service for the upstream DRM_IOCTL helper. A provider
+without KMS returns the real ioctl error. The source remains authenticated
+by the existing libdrm inventory; no successful KMS placeholder is added.
+
+Native synchronous DRI1 request passes call the complete upstream
+`DRIDoWakeupHandler`/`DRIDoBlockHandler`, checking the actual lock reference
+count and preserving LeaveVT's retained lock while away. OpenChrome uses
+these shared helpers around its native operations and after initial screen
+entry; closing with live clients refuses before acquiring/changing state.
+This supplies the ordinary X request/wait lock boundary on the native
+presenter. It neither steals a client lock nor reimplements context swaps.

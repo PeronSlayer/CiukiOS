@@ -8,11 +8,78 @@ HERE = Path(__file__).resolve().parent
 TREE = HERE.parent
 generate_mono = runpy.run_path(str(HERE / 'mono_view.py'))['generate']
 PATCHES = {
+    'via_memmgr.h': [
+        ('    int             domain;', '    int             domain;\n    Bool native_front;\n    Bool native_claimed;\n    Bool native_allocator_released;'),
+    ],
     'via_xvmc.c': [
         ('#include "dristruct.h"', '/* Unused DRI server internals; public DRI records are in dri.h. */'),
+        ('#include "via_xv.h"', '#include "via_xv.h"\n#include "via_screen.h"\n#include "xddx_xvmc.h"'),
+        ('initViaXvMC(ViaXvMCPtr vXvMC)\n{\n    unsigned i;',
+         'initViaXvMC(ViaXvMCPtr vXvMC)\n{\n    unsigned i;\n    vXvMC->nContexts = vXvMC->nSurfaces = vXvMC->activePorts = 0;'),
+        ('        drmRmMap(pVia->drmmode.fd, vXvMC->mmioBase);',
+         '        if (drmRmMap(pVia->drmmode.fd, vXvMC->fbBase)) {\n            viaNativeVideoFail(pVia,"openchrome_xvmc_map_retained"); return;\n        }'),
+        ('    int i, j;\n\n    if (pVia->XvMCEnabled)',
+         '    int i, j;\n\n    if (!viaNativeVideoReady(pVia)) return;\n    if (xddx_xvmc_busy(pScrn->pScreen)) {\n        viaNativeVideoFail(pVia,"openchrome_xvmc_live_resources"); return;\n    }\n\n    if (pVia->XvMCEnabled)'),
+        ('        mpegDisable(pVia, 0);',
+         '        mpegDisable(pVia, 0);\n        if (!viaNativeVideoReady(pVia)) return;'),
+        ('            if (pPriv->xvmc_priv)\n                free(pPriv->xvmc_priv);',
+         '            if (pPriv->xvmc_priv) {\n                free(pPriv->xvmc_priv);\n                pPriv->xvmc_priv = NULL;\n            }'),
+        ('    pVia->XvMCEnabled = 0;\n}\n\nstatic int\nViaXvMCCreateContext',
+         '    pVia->XvMCEnabled = 0;\n    if (xddx_xvmc_unbind(pScrn->pScreen))\n        viaNativeVideoFail(pVia,"openchrome_xvmc_retained");\n}\n\nstatic int\nViaXvMCCreateContext'),
+        ('    sAPriv = (ViaXvMCSAreaPriv *) DRIGetSAREAPrivate(pScrn->pScreen);\n\n    if (-1 == vx->xvmc_port) {\n        vx->xvmc_port = (vXvMC->activePorts++);\n        sAPriv->XvMCSubPicOn[vx->xvmc_port] = 0;\n        sAPriv->XvMCDisplaying[vx->xvmc_port] = 0;\n    }',
+         '    sAPriv = (ViaXvMCSAreaPriv *) DRIGetSAREAPrivate(pScrn->pScreen);\n    if (!sAPriv || !vx || !viaNativeVideoReady(pVia)) return BadAccess;\n    if (vx->xvmc_port < 0 && vXvMC->activePorts >=\n        sizeof(sAPriv->XvMCDisplaying)/sizeof(sAPriv->XvMCDisplaying[0])) return BadAlloc;'),
+        ('    /* Export framebuffer and mmio to non-root clients. */',
+         '    if (vx->xvmc_port < 0) {\n        vx->xvmc_port = vXvMC->activePorts++;\n        sAPriv->XvMCSubPicOn[vx->xvmc_port] = 0;\n        sAPriv->XvMCDisplaying[vx->xvmc_port] = 0;\n    }\n\n    /* Legacy map names only; the native client mapper refuses hardware. */'),
+        ('    buf = drm_bo_map(pScrn, sPriv->memory_ref);',
+         '''    buf = drm_bo_map(pScrn, sPriv->memory_ref);
+    if (!buf) {
+        drm_bo_free(pScrn, sPriv->memory_ref);
+        if (pVia->native_vt_failed || (xddx_current && xddx_current->fault)) {
+            /* The unpublished BO still has an allocator/registry lease.
+             * Keep its record reachable in this quarantined generation. */
+            vXvMC->sPrivs[srfNo] = sPriv;
+            vXvMC->surfaces[srfNo] = pSurf->surface_id;
+            vXvMC->nSurfaces++;
+            free(*priv); *priv = NULL; *num_priv = 0;
+            return BadAccess;
+        }
+        free(*priv); *priv = NULL; *num_priv = 0; free(sPriv);
+        return BadAlloc;
+    }'''),
+        ('    unsigned i, j;\n\n    for (j = 0; j < XvAdapt->nPorts;',
+         '''    unsigned i, j;
+    if (!XvAdapt || XvAdapt->nPorts <= 0 || !XvAdapt->pPortPrivates ||
+        !XvAdapt->GetPortAttribute || !XvAdapt->SetPortAttribute || !XvAdapt->PutImage)
+        return BadMatch;
+    /* Install the adaptor wrappers once, only after every port succeeds.
+     * Later ports must retain the original callbacks, never the wrapper. */
+    for (j = 0; j < XvAdapt->nPorts; j++) {
+        pPriv = XvAdapt->pPortPrivates[j].ptr;
+        if (!pPriv || pPriv->xvmc_priv) return BadMatch;
+    }
+    for (j = 0; j < XvAdapt->nPorts;'''),
+        ('        if (NULL == (pPriv->xvmc_priv = calloc(1, sizeof(ViaXvMCXVPriv))))\n            return BadAlloc;',
+         '''        if (NULL == (pPriv->xvmc_priv = calloc(1, sizeof(ViaXvMCXVPriv)))) {
+            while (j) {
+                pPriv = XvAdapt->pPortPrivates[--j].ptr;
+                free(pPriv->xvmc_priv); pPriv->xvmc_priv = NULL;
+            }
+            return BadAlloc;
+        }'''),
+        ('        XvAdapt->GetPortAttribute = viaXvMCInterceptXvGetAttribute;\n        XvAdapt->SetPortAttribute = viaXvMCInterceptXvAttribute;\n        XvAdapt->PutImage = viaXvMCInterceptPutImage;\n', ''),
+        ('    return Success;\n}\n\nstatic int\nviaXvMCInterceptXvAttribute',
+         '    XvAdapt->GetPortAttribute = viaXvMCInterceptXvGetAttribute;\n    XvAdapt->SetPortAttribute = viaXvMCInterceptXvAttribute;\n    XvAdapt->PutImage = viaXvMCInterceptPutImage;\n    return Success;\n}\n\nstatic int\nviaXvMCInterceptXvAttribute'),
+    ],
+    'via_eng_regs.h': [
+        ('#define MPGOutD(port, data)     *((volatile CARD32 *)(pVia->MpegMapBase +(port))) = (data)',
+         '#define MPGOutD(port, data)     MMIO_OUT32(pVia->MapBase, 0xc00 + (port), (data))'),
+        ('#define MPGInD(port)            *((volatile CARD32 *)(pVia->MpegMapBase +(port)))',
+         '#define MPGInD(port)            MMIO_IN32(pVia->MapBase, 0xc00 + (port))'),
     ],
     'via_dri.c': [
         ('#include "via_driver.h"', '#include "via_driver.h"\n#include "via_dri_lifetime.h"'),
+        ('    VIADRIRingBufferCleanup(pScrn);\n    if (pVia->agpSize)',
+         '    if (!viaNativeDRIRetireReady(pScrn)) return;\n    VIADRIRingBufferCleanup(pScrn);\n    if (pVia->agpSize)'),
         ('                       "[drm] Failed to clean up DMA ring-buffer: %d\\n", errno);',
          '''                       "[drm] Failed to clean up DMA ring-buffer: %d\\n", errno);
             viaNativeDRIFail(pVia, "openchrome_dri_ring_stop");
@@ -25,7 +92,7 @@ PATCHES = {
          '                   "[dri] DRIScreenInit failed.  Disabling DRI.\\n");\n'
          '        if (DRIGetSAREAPrivate(pScreen)) { viaNativeDRIFail(pVia,"openchrome_dri_init_retained"); return FALSE; }'),
         ('    if (pVia->DRIIrqEnable)\n        VIADRIIrqInit(pScrn, pVIADRI);',
-         '    if (pVia->DRIIrqEnable && !pVia->native_dri_borrowed)\n        VIADRIIrqInit(pScrn, pVIADRI);'),
+         '    if (pVia->DRIIrqEnable && (!pVia->native_dri_borrowed || !pVIADRI->irqEnabled))\n        VIADRIIrqInit(pScrn, pVIADRI);'),
         ('        if (drmCtlUninstHandler(pVia->drmmode.fd)) {',
          '        if (!drmCtlUninstHandler(pVia->drmmode.fd)) {\n            pVIADRI->irqEnabled=0;'),
         ('                       "[drm] Could not uninstall IRQ handler.\\n");',
@@ -736,6 +803,85 @@ def main():
         if name == 'via_driver.h':
             text = text.replace('    struct buffer_object *resize_retained_bo;',
                 '    struct via_mono_cursor *native_mono;\n    Bool native_vt_saved;\n    Bool native_aborting;\n    struct buffer_object *native_dri_snapshot_bo;\n    unsigned long native_dri_snapshot_bytes;\n    unsigned long native_dri_snapshot_offset;\n    Bool native_dri_snapshot_dma;\n    Bool native_dri_borrowed;\n    unsigned long native_dri_snapshot_allocation;\n    struct buffer_object *resize_retained_bo;')
+        if name == 'via_xvmc.c':
+            assert text.count('INT32 ** priv') == 6
+            text = text.replace('INT32 ** priv', 'CARD32 ** priv')
+            assert text.count('(INT32 *) calloc') == 2
+            text = text.replace('(INT32 *) calloc', '(CARD32 *) calloc')
+            for indent, result in ((20, ''), (12, ' BadAccess')):
+                old = ' ' * indent + 'while (VIAGETREG(V_COMPOSE_MODE) &\n' + \
+                    ' ' * (indent + 7) + '(V1_COMMAND_FIRE | V3_COMMAND_FIRE)) ;'
+                assert text.count(old) == 1
+                text = text.replace(old, ' ' * indent +
+                    'if (!viaNativeVideoWait(pVia, V_COMPOSE_MODE,\n' + ' ' * (indent + 8) +
+                    'V1_COMMAND_FIRE | V3_COMMAND_FIRE, 0, 0, 50000, FALSE)) {\n' +
+                    ' ' * (indent + 4) + 'pVia->native_vt_failed = TRUE; return' + result + ';\n' +
+                    ' ' * indent + '}')
+            text = text.replace('            viaXvMCSetDisplayLock(pScrn, vx);',
+                                '            if (viaXvMCSetDisplayLock(pScrn, vx)) return BadAccess;')
+            old = '            drm_bo_free(pScrn, vXvMC->sPrivs[i]->memory_ref);'
+            assert text.count(old) == 2
+            text = text.replace(old, old + '\n            if (pVia->native_vt_failed || (xddx_current && xddx_current->fault)) return;')
+        if name == 'via_memmgr.c':
+            text=text.replace('#include "via_screen.h"', '#include "via_screen.h"\n#include "xddx.h"')
+            anchor = '    obj = drm_bo_alloc(pScrn, pitch * height, alignment, domain);'
+            assert text.count(anchor) == 1
+            text = text.replace(anchor, '''    VIAPtr via=VIAPTR(pScrn);
+    const struct xddx_services *sv=xddx_current ? xddx_current->sv : NULL;
+    if (via->directRenderingType==DRI_1 && via->native_dri_borrowed &&
+        sv && sv->vram_claim && !via->drmmode.front_bo &&
+        width==(unsigned)pScrn->virtualX && height==(unsigned)pScrn->virtualY &&
+        domain==TTM_PL_FLAG_VRAM)
+        obj=viaNativeFrontBo(pScrn,pitch*height);
+    else
+        obj = drm_bo_alloc(pScrn, pitch * height, alignment, domain);''')
+            start=text.index('    if (obj && pVia->directRenderingType == DRI_NONE && !viaNativeBoClaim')
+            end=text.index('    return obj;',start)
+            text=text[:start]+'''    if (obj && obj->domain==TTM_PL_FLAG_VRAM && pVia->directRenderingType!=DRI_2) {
+        if (viaNativeBoClaim(pScrn,obj)) obj->native_claimed=TRUE;
+        else {
+            /* Unpublished allocation. Keep backing if the actual allocator
+             * refuses its release; a generic fault cannot make it reusable. */
+            drm_bo_free(pScrn,obj);
+            obj=NULL;
+        }
+    }
+'''+text[end:]
+            text=text.replace('if (pVia->directRenderingType == DRI_NONE && !viaNativeBoRelease(pScrn, obj)) return;',
+                              '''if (obj->native_claimed && (obj->native_front || pVia->directRenderingType!=DRI_1)) {
+            if (!viaNativeBoRelease(pScrn,obj)) return;
+            obj->native_claimed=FALSE;
+        } else if (obj->native_claimed && !viaNativeBoIdle(pScrn)) return;''')
+            anchor='        switch (obj->domain) {'
+            # The second occurrence is free, after drm_bo_unmap.
+            pos=text.index(anchor,text.index('void\ndrm_bo_free('))
+            text=text[:pos]+'''        if (obj->native_front) { free(obj); return; }
+'''+text[pos:]
+            anchor='                    ErrorF("DRM failed to free for handle %lu.\\n", obj->handle);'
+            assert text.count(anchor)==2
+            text=text.replace(anchor, '''                {
+                    if (xddx_current && !xddx_current->fault)
+                        xddx_current->fault="openchrome_bo_free_failed";
+                    pVia->native_vt_failed=TRUE;
+                    return;
+                }''')
+            anchor='                drm.index = obj->handle;'
+            assert text.count(anchor)==1
+            text=text.replace(anchor,'                if (!obj->native_allocator_released) {\n'+anchor)
+            anchor='            } else  if (pVia->directRenderingType == DRI_2) {'
+            assert text.count(anchor)==1
+            text=text.replace(anchor,'''                obj->native_allocator_released=TRUE;
+                }
+'''+anchor)
+            start=text.index('void\ndrm_bo_free(')
+            pos=text.index('        free(obj);',text.index('        default:',start))
+            text=text[:pos]+'''        if (obj->native_claimed) {
+            if (!viaNativeBoRelease(pScrn,obj)) return;
+            obj->native_claimed=FALSE;
+        }
+'''+text[pos:]
+            text=text.replace('    if (!obj || !obj->size) return NULL;',
+                              '    if (!obj || !obj->size || obj->native_allocator_released) return NULL;')
         if name == 'via_fp.c':
             text += '''
 /* Typed adaptation of the old driver's single panel record. No register
@@ -787,6 +933,9 @@ viaAccelWaitMarker(ScreenPtr pScreen, int marker)
 }
 ''' + text[end:]
         if name == 'via_driver.c':
+            anchor='    if (!viaNativeScreenReady(pScrn) || !viaNativeVTDRIReady(pScrn)) return FALSE;'
+            assert text.count(anchor)==1
+            text=text.replace(anchor,anchor+'\n    if (!viaNativeDRIRetireReady(pScrn)) return FALSE;')
             anchor = 'static Bool\nVIAEnterVT_internal('
             assert text.count(anchor) == 1
             text = text.replace(anchor, '''static Bool viaNativeVTDRIReady(ScrnInfoPtr scrn)
@@ -914,8 +1063,13 @@ int viaNativeAbortStart(ScrnInfoPtr scrn)
 }
 '''
         if name == 'via_kms.c':
-            text += '\n#else /* Native UMS: no DRM modesetting provider. */\nBool KMSCrtcInit(ScrnInfoPtr scrn, drmmode_ptr drmmode)\n{ return FALSE; }\n#endif /* HAVE_DRI */\n'
+            anchor='#ifdef HAVE_UDEV\nstatic void\ndrmmode_handle_uevents'
+            assert text.count(anchor)==1
+            text=text.replace(anchor,'\n#else /* Native UMS: no DRM modesetting provider. */\nBool KMSCrtcInit(ScrnInfoPtr scrn, drmmode_ptr drmmode)\n{ return FALSE; }\n#endif /* HAVE_DRI */\n\n'+anchor)
         if name == 'via_xv.c':
+            old='        viaXvMCInitXv(pScrn, viaAdaptPtr[i]);'
+            assert text.count(old)==1
+            text=text.replace(old, '        if (viaXvMCInitXv(pScrn, pVia->xv_adaptors[i]) != Success) {\n            viaFreeAdaptors(pScrn); return 0;\n        }')
             text = text.replace('viaAdaptPtr', 'pVia->xv_adaptors').replace('allAdaptors', 'pVia->xv_all_adaptors')
             text = text.replace('    vmmtr viaVidEng = (vmmtr) (pVia->MapBase + 0x200);\n', '')
             text = text.replace('    memcpy(pVia->VideoRegs, (void*)viaVidEng, sizeof(video_via_regs));', '''    if (!viaNativeVideoReady(pVia)) return;

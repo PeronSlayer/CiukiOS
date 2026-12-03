@@ -269,5 +269,35 @@
       "tests/host/openchrome_dri_vt_test.c"
     ],
     "scope": "Existing-master positive DRI1 screen and actual VT host model; full Mesa/XvMC client and kernel WGL/DOS binding not established"
+  },
+  "chromeops_canonical_dri_binding": {
+    "version": "xf86-video-openchrome 0.6.0",
+    "source_url": "https://www.x.org/releases/individual/driver/xf86-video-openchrome-0.6.0.tar.bz2",
+    "archive_sha256": "da2975c6379358de52c1257710c67eb59139a7f0a1cd28d00cc64cc3e1c02f75",
+    "whole_paths": [
+      "src/via_driver.c: Probe, PreInit, ScreenInit, EnterVT, LeaveVT, CloseScreen",
+      "src/via_dri.c: complete screen/master/VT snapshot path",
+      "src/via_memmgr.c: complete DRI1 allocator/map/free",
+      "src/via_kms.c: common CRTC and complete upstream uevent callbacks"
+    ],
+    "adaptations": "PATCHES 35: canonical existing-master binding, exact visible front lease, every DDX VRAM allocation leased, live-client retirement preflight; UMS common unit for Linux legacy VIA, full conditional KMS object still audited",
+    "tests": [
+      "tests/host/openchrome_dri_kernel_test.c",
+      "tests/host/openchrome_dri_mesa_client.c",
+      "tests/host/via_drm_platform_test.c"
+    ]
+  },
+  "chromeops_xvmc_resource_continuation": {
+    "source_version": "xf86-video-openchrome 0.6.0; original archive and extraction unchanged",
+    "sources": [
+      "src/via_xvmc.c: complete context, surface, subpicture, adaptor wrappers and cleanup",
+      "src/via_eng_regs.h: MPEG access macros; via_ums.c sets MpegMapBase = MapBase + 0xc00",
+      "src/via_xv.c: propagate per-port initialization refusal"
+    ],
+    "adaptations": "Generated CARD32 reply callback types, atomic wrapper installation, port commit after allocation, checked map rollback/retention, checked MPEG MMIO and bounded original compose predicate, exact framebuffer-map cleanup and shared binding retirement. PATCHES item 36.",
+    "tests": [
+      "tests/host/openchrome_dri_kernel_test.c"
+    ],
+    "qualification": "Actual server resource callbacks only on a host-only explicit owner binding. Complete secure chromeXvMC/chromeXvMCPro decoder client remains unconnected; canonical XvMC is not enabled."
   }
 }

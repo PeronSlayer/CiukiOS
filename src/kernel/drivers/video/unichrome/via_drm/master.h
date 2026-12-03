@@ -20,6 +20,7 @@ struct uc_via_master_config {
     uint16_t device;
     uint32_t heap_first, heap_bytes;
     unsigned irq;
+    bool defer_engine; /* complete DDX finish installs IRQ/ring after VT save */
 };
 struct uc_via_master;
 struct uc_via_master *uc_via_master_start(const struct uc_via_master_config *);
@@ -36,4 +37,5 @@ int uc_via_master_transport_bind(struct uc_via_master *, void *ctx, uint64_t gen
 int uc_via_master_transport_unbind(struct uc_via_master_transport *);
 extern const struct xddx_drm_ops uc_via_master_drm_ops;
 int uc_via_master_ddx_attach(void *transport, void *driver_private, size_t bytes);
+int uc_via_master_ddx_retire(void *transport);
 #endif

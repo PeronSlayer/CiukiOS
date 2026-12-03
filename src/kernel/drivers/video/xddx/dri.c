@@ -56,6 +56,32 @@ static WindowPtr WindowTable[MAXSCREENS];
 #undef DRIOpenDRMMaster
 #undef DRIMasterFD
 
+int xddx_dri1_resume(struct xddx *server)
+{
+    if (!server || server!=xddx_current) return -22;
+    if (!server->current) return 0;
+    ScreenPtr screen=&server->current->screen;
+    DRIScreenPrivPtr dri=DRI_SCREEN_PRIV(screen);
+    if (!dri) return 0;
+    if (!dri_native_authorized(screen) || server->fault) return -5;
+    if (!*dri->pLockRefCount) DRIDoWakeupHandler(screen->myNum,NULL,0,NULL);
+    return server->fault ? -5 : 0;
+}
+int xddx_dri1_pause(struct xddx *server)
+{
+    if (!server || server!=xddx_current) return -22;
+    if (!server->current) return 0;
+    ScreenPtr screen=&server->current->screen;
+    DRIScreenPrivPtr dri=DRI_SCREEN_PRIV(screen);
+    if (!dri) return 0;
+    if (!dri_native_authorized(screen) || server->fault) return -5;
+    /* LeaveVT deliberately retains the server lock until EnterVT restores
+     * the screen. A native request return must not undo that exclusion. */
+    if (server->current->scrn->vtSema && *dri->pLockRefCount)
+        DRIDoBlockHandler(screen->myNum,NULL,NULL,NULL);
+    return server->fault ? -5 : 0;
+}
+
 Bool DRIOpenDRMMaster(ScrnInfoPtr scrn, unsigned long size, const char *bus, const char *name)
 {
     return xddx_dri1_available() ? dri_open_master_core(scrn,size,bus,name) :

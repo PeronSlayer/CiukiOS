@@ -10,6 +10,7 @@
 #include "via_driver.h"
 #include "via_screen.h"
 #include "chrome_port.h"
+#include "xddx_dri.h"
 #include <limits.h>
 
 extern DriverRec VIA;
@@ -25,6 +26,10 @@ static int live(struct chrome_port *port)
     return 0;
 }
 static bool yes(void) { return true; }
+static int work_begin(struct chrome_port *p)
+{ int e=live(p);return e?e:xddx_dri1_resume(p->server); }
+static int work_end(struct chrome_port *p,int error)
+{ int e=xddx_dri1_pause(p->server);return error?error:e; }
 static int mapping_kind(uint64_t base, unsigned flags)
 {
     (void)flags;
@@ -125,27 +130,33 @@ int chrome_port_open(const struct xddx_pci *pci, const struct chrome_platform *p
     return error;
 }
 int chrome_port_enter(struct chrome_port *p, const struct xddx_layout *l, const struct xddx_mode *m)
-{ int e=live(p); return e ? e : xddx_enter(p->server,l,m); }
+{ int e=live(p);if(!e)e=xddx_enter(p->server,l,m);return e?e:work_end(p,0); }
 int chrome_port_leave(struct chrome_port *p)
-{ int e=live(p); return e ? e : xddx_leave(p->server); }
+{ int e=work_begin(p);return e?e:work_end(p,xddx_leave(p->server)); }
 int chrome_port_close(struct chrome_port *p)
-{ int e=live(p); return e ? e : xddx_close(p->server); }
+{
+    int e=live(p);
+    if(!e && p->platform->services.dri1_retire)
+        e=p->platform->services.dri1_retire(p->platform->services.drm_ctx);
+    if(!e)e=xddx_dri1_resume(p->server);
+    return e ? e : work_end(p,xddx_close(p->server));
+}
 int chrome_port_sync(struct chrome_port *p)
-{ int e=live(p); return e ? e : xddx_sync(p->server); }
+{ int e=work_begin(p); return e ? e : work_end(p,xddx_sync(p->server)); }
 int chrome_port_fill(struct chrome_port *p,int x,int y,int w,int h,uint32_t color)
-{ int e=live(p); return e ? e : xddx_fill(p->server,x,y,w,h,color); }
+{ int e=work_begin(p); return e ? e : work_end(p,xddx_fill(p->server,x,y,w,h,color)); }
 int chrome_port_copy(struct chrome_port *p,int sx,int sy,int dx,int dy,int w,int h)
-{ int e=live(p); return e ? e : xddx_copy(p->server,sx,sy,dx,dy,w,h); }
+{ int e=work_begin(p); return e ? e : work_end(p,xddx_copy(p->server,sx,sy,dx,dy,w,h)); }
 int chrome_port_cursor_image(struct chrome_port *p,const uint8_t *s,const uint8_t *m)
-{ int e=live(p); return e ? e : xddx_cursor_image(p->server,s,m); }
+{ int e=work_begin(p); return e ? e : work_end(p,xddx_cursor_image(p->server,s,m)); }
 int chrome_port_cursor_colors(struct chrome_port *p,uint32_t bg,uint32_t fg)
-{ int e=live(p); return e ? e : xddx_cursor_colors(p->server,bg,fg); }
+{ int e=work_begin(p); return e ? e : work_end(p,xddx_cursor_colors(p->server,bg,fg)); }
 int chrome_port_cursor_move(struct chrome_port *p,int x,int y)
-{ int e=live(p); return e ? e : xddx_cursor_move(p->server,x,y); }
+{ int e=work_begin(p); return e ? e : work_end(p,xddx_cursor_move(p->server,x,y)); }
 int chrome_port_cursor_show(struct chrome_port *p,bool show)
-{ int e=live(p); return e ? e : xddx_cursor_show(p->server,show); }
+{ int e=work_begin(p); return e ? e : work_end(p,xddx_cursor_show(p->server,show)); }
 int chrome_port_dpms(struct chrome_port *p,int mode)
-{ int e=live(p); return e ? e : xddx_dpms(p->server,mode); }
+{ int e=work_begin(p); return e ? e : work_end(p,xddx_dpms(p->server,mode)); }
 int chrome_port_info(struct chrome_port *p,struct chrome_info *out)
 {
     if (!out) return -22;
@@ -168,6 +179,12 @@ int chrome_port_destroy(struct chrome_port *p)
     if (!p) return 0;
     int e=live(p);
     if (e) return e;
+    if(p->platform->services.dri1_retire) {
+        e=p->platform->services.dri1_retire(p->platform->services.drm_ctx);
+        if(e)return e;
+    }
+    e=xddx_dri1_resume(p->server);
+    if(e)return e;
     e=xddx_destroy(p->server);
     if (!e) p->platform->services.free(p->platform->services.ctx,p,sizeof(*p));
     return e;

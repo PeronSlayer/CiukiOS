@@ -655,8 +655,8 @@
  *      Macros for Video MMIO
  */
 #ifndef V4L2
-#define MPGOutD(port, data)     *((volatile CARD32 *)(pVia->MpegMapBase +(port))) = (data)
-#define MPGInD(port)            *((volatile CARD32 *)(pVia->MpegMapBase +(port)))
+#define MPGOutD(port, data)     MMIO_OUT32(pVia->MapBase, 0xc00 + (port), (data))
+#define MPGInD(port)            MMIO_IN32(pVia->MapBase, 0xc00 + (port))
 #endif
 
 /*

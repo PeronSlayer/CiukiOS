@@ -543,3 +543,48 @@ The original Linux STOP/idle/reset functions still do not supply a complete
 hung-device/client/display restore algorithm. The secure XvMC decoder
 frontend, upstream rotation qualification and combined WGL/DOS evidence
 remain implementation work, independent of sandbox-only LSan/H1 reruns.
+
+## Canonical DRI binding continuation
+
+The kernel platform lends its original master to the canonical DDX before
+PreInit. The master defers IRQ/ring setup to the DDX's complete original
+FinishScreenInit, preserving its firmware-snapshot ordering. A live DDX
+binding retains the master after a Mesa client closes. Display teardown
+closes the DDX and returns the borrowed transport before stopping the
+module; live client files, DMA pins or staging refuse retirement first.
+Only the exact visible framebuffer allocation is borrowed for scanout.
+Other DDX BOs obtain registry claims before publication, and the existing
+Mesa heap planner excludes those claims. The copied Mesa ABI is unchanged.
+
+The combined fixture reached actual Mesa drawing and live-client VT save
+on this binding. ASan then found both forward and reverse descriptor-page
+array overreads in the retained Linux v6.1.100 `via_map_blit_for_device`
+and `via_unmap_blit_from_device` loops when the descriptor count exactly
+fills a page. Reverse cleanup also began at the next descriptor for a
+nonmultiple count. Guarded bounds/index corrections retain the whole
+upstream functions and chain/register order; PATCHES records both original
+and corrected paths. Adjacent/exact one- and two-page descriptor counts
+have explicit regression fixtures. These corrections are memory-safety
+fixes, not a VIA reset algorithm.
+
+Sources: [Linux v6.1.100 VIA module](https://github.com/gregkh/linux/blob/v6.1.100/drivers/gpu/drm/via/via_dri1.c),
+[primary-file ownership](https://docs.kernel.org/6.1/gpu/drm-uapi.html#primary-nodes-drm-master-and-authentication),
+OpenChrome 0.6.0 and the pinned X.Org 1.7.7 screen lifetime. The online
+individual-source endpoint failed; authenticated retained source controls
+the exact loops. The full XvMC client/copied decoder boundary, upstream
+rotation and whole-device hang recovery are not supplied by these fixes.
+
+The canonical DDX/master composition now also has a host-only explicit XvMC
+resource binding. It exercises the real complete VIA context/surface/
+subpicture callbacks through the shared copied protocol, including their
+allocator/map failures, foreign-client rejection and live-resource retention.
+MPEG accesses use the existing checked MMIO service; compose waits preserve
+the upstream predicate with bounded failure and retained BO/private state.
+The actual client still cannot map MMIO or the framebuffer. This does not
+port `viaXvMC.c`/`viaLowLevel.c`/`viaLowLevelPro.c`, supply transactional
+failed-destructor cleanup, or establish a usable secure decoder client.
+See the actual-resource continuation in openchrome-ddx-port.md and PATCHES
+item 36 for the complete evidence boundary. The canonical Mesa fixture's
+reverse BLT register-model arithmetic was corrected: unsigned loop indices
+must be widened before multiplying by a negative step. The driver stream is
+unchanged; its actual live-client VT/ring/SAREA composition now passes.

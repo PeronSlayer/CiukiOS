@@ -86,6 +86,8 @@ static struct model {
     long allocations, pages, pins;
     /* PIO owner */
     unsigned pio_submits, pio_words;
+    bool execute_2d;
+    uint32_t twod[0x60/4];
     /* another task holding the device lock until a model time */
     struct uc_via_device *unlock_dev;
     uint64_t unlock_at;
@@ -188,6 +190,32 @@ static void decode_qw(uint32_t a, uint32_t b)
         H.precr = false;
     }
     if (a == HC_HEADER2 && b == (HC_ParaType_NotTex << 16)) { H.pend_pad = true; H.pend[0] = a; H.pend[1] = b; return; }
+    if (H.execute_2d && (a&0xfffffc00u)==0xf0000000u) {
+        /* Literal H2 header-1 register grammar. Completion writes derive
+         * only from executed packets, never a clock or expected marker. */
+        unsigned offset=(a&0x3ffu)*4;
+        if(offset<sizeof(H.twod))H.twod[offset/4]=b;
+        if(!offset && ((b&0xff000001u)==0xf0000001u || (b&0xff000001u)==0xcc000001u)) {
+            unsigned cpp=(H.twod[1]&0x300)==0x300?4:2;
+            unsigned pitch=(H.twod[0x38/4]>>16&0x7fff)*8;
+            unsigned x=H.twod[0x0c/4]&0xffff,y=H.twod[0x0c/4]>>16;
+            unsigned width=(H.twod[0x10/4]&0xffff)+1,height=(H.twod[0x10/4]>>16)+1;
+            int step_x=b&0x8000?-1:1,step_y=b&0x4000?-1:1;
+            for(unsigned row=0;row<height;row++)for(unsigned col=0;col<width;col++) {
+                int64_t dst=((uint64_t)H.twod[0x34/4]<<3)+
+                    ((int64_t)y+(int64_t)row*step_y)*pitch+((int64_t)x+(int64_t)col*step_x)*cpp;
+                assert(dst>=0 && dst+cpp<=VRAM_BYTES);
+                if(b>>24==0xcc) {
+                    unsigned sp=(H.twod[0x38/4]&0x7fff)*8;
+                    unsigned sx=H.twod[0x08/4]&0xffff,sy=H.twod[0x08/4]>>16;
+                    int64_t src=((uint64_t)H.twod[0x30/4]<<3)+
+                        ((int64_t)sy+(int64_t)row*step_y)*sp+((int64_t)sx+(int64_t)col*step_x)*cpp;
+                    assert(src>=0 && src+cpp<=VRAM_BYTES);
+                    memmove(H.vram+dst,H.vram+src,cpp);
+                } else memcpy(H.vram+dst,&H.twod[0x18/4],cpp);
+            }
+        }
+    }
     if (a != HC_DUMMY) exec_push(a);
     if (b != HC_DUMMY) exec_push(b);
 }
@@ -928,6 +956,27 @@ static void test_dma(bool line, enum dma_mode mode)
     printf("VIA DRM module: PCI DMA blit (%s, %s completion): client staging up/down incl. negative fb stride and collapsed lines, reverse descriptor chain, refusals before the engine, master async + BLIT_SYNC, work item unpin/free PASS\n",
            line ? "IRQ line" : "poll timer", mode == DMA_IMMEDIATE ? "immediate" : "delayed");
 }
+static void test_dma_descriptor_boundaries(void)
+{
+    model_reset();H.dma_mode=DMA_IMMEDIATE;
+    struct rig r;bring_up(&r,0x3108,true);
+    const unsigned counts[]={255,256,257,511,512,513};
+    for(unsigned i=0;i<ARRAY_SIZE(counts);i++) {
+        unsigned bytes=counts[i]*4096;
+        uint8_t *memory=p_alloc(&H,bytes);assert(memory);
+        for(unsigned j=0;j<bytes;j++)memory[j]=(j*7u+i)&255;
+        memset(H.vram+0x100000,0x6a,bytes);
+        drm_via_dmablit_t b={.num_lines=1,.line_length=bytes,.fb_addr=0x100000,
+            .fb_stride=bytes,.mem_addr=memory,.mem_stride=bytes,.to_fb=1};
+        assert(!uc_via_ioctl(r.master,DRM_VIA_DMA_BLIT,&b));
+        assert(!uc_via_ioctl(r.master,DRM_VIA_BLIT_SYNC,&b.sync));
+        for(unsigned j=0;j<4;j++){tick(5000);uc_via_poll(r.d);}
+        assert(!memcmp(memory,H.vram+0x100000,bytes) && !H.pins && !H.pages);
+        p_free(&H,memory);
+    }
+    tear_down(&r);
+    puts("VIA DMA descriptors: 255/256/257 and 511/512/513 complete page boundaries, exact native blit bytes, balanced pages/pins PASS");
+}
 static void test_dma_abort(void)
 {
     model_reset();
@@ -1084,6 +1133,7 @@ int main(void)
     test_wait_irq();
     test_dma(true, DMA_IMMEDIATE);
     test_dma(false, DMA_DELAYED);
+    test_dma_descriptor_boundaries();
     test_dma_abort();
     test_dma_slots_and_wrap();
     test_futex();

@@ -498,3 +498,82 @@ The outer actual CloseScreen also checks that result before invoking its
 lower close callback. The host fixture includes an IRQ-enabled positive
 profile and a refused-uninstall retention cut; its final forced disposal
 uses an independent real module stop and is not a production recovery API.
+
+## fx-chromeops: canonical borrowed DRI master and scanout (35)
+
+Compile the complete DRI1 and XvMC server units in the canonical port.
+The kernel lends its one actual master/transport before PreInit. For this
+composition the master defers IRQ/ring initialization to the original DDX
+FinishScreenInit, after the original VT snapshot. Keep an already installed
+borrowed IRQ; install a deferred one through the original function.
+The master consults actual ring state during final cleanup.
+
+The first native DRI1 screen front BO borrows the exact active fbdev lease
+at offset zero instead of taking pixels from the offscreen DRM heap. Every
+other DDX VRAM allocation uses the complete release allocator, then claims
+its exact registry extent before publication. A claim refusal releases only
+that unpublished allocation. BO records retain the allocation/lease kind;
+free checks lease release and actual allocator failure before dropping the
+record. No address translation or hardware register sequence is invented.
+DRI BO free proves engine idle before returning its allocator storage, then
+releases its VRAM lease. A refused allocator free keeps both; a refused
+lease release records that the allocator was already freed, so retry cannot
+free its handle twice. Such retained records cannot be mapped. Failure
+latches the private VT quarantine. The canonical fixture injects both cuts;
+its forced disposal after an independent module stop is not recovery.
+
+Live native client files/pins/staging refuse screen retirement before VT,
+video, EXA or map teardown, with a retryable busy result. Generation/loss
+errors retain backing. The screen's borrowed descriptors retain the master
+after last-client close; display teardown closes DDX first, unbinds its
+transport, then stops the original master and releases platform mappings.
+The complete original uevent init/fini functions are common to UMS and DRI
+compilation. The Linux v6.1.100 VIA module has no KMS ioctl provider, so its
+runtime composition retains the existing UMS common-selector/missing-KMS
+personality in `via_kms_ums.c`. The full KMS unit is separately compiled and
+audited, without inventing KMS services.
+
+The combined host fixture keeps the real Mesa module's libdrm personality
+separate from the kernel server's personality, as production does. Its
+boundary localizes the complete Mesa library and retains ASan's common ELF
+registration guard, preventing double registration of one globals section.
+No sanitizer check is disabled by the test. The complete XvMC client and
+its secure decoder/copied-command boundary remain independent obligations.
+
+## fx-chromeops: actual XvMC resource callbacks (36)
+
+The complete original `via_xvmc.c` remains the device/server implementation.
+Use the pinned 1.7.7 callback's `CARD32 **` reply type in all declarations and
+definitions instead of calling signed-pointer functions through casts
+(UBSan function-type failure). Wire layout and original reply values do not
+change. Initialize all counters per generation and commit a port index only
+after both context allocations succeed. Bound it by the actual SAREA array.
+A refused surface map unwinds the unpublished BO and reply; a refused BO
+release retains its private record in the quarantined generation.
+
+Install adaptor wrappers after all per-port allocations complete. Every port
+captures the original adaptor functions, so the second port cannot capture
+the interceptor and recurse. Roll back earlier port allocations on failure,
+propagate the result from viaSetupAdaptors, and clear/free private pointers
+on cleanup and unpublished-adaptor rollback. Surface/subpicture destruction
+retains its BO/private record if the real allocator refuses release.
+
+`via_eng_regs.h` routes MPEG reads/writes through the same checked MMIO
+provider as the other register macros. `via_ums.c` defines MpegMapBase as
+MapBase+0xc00, so addresses, widths and order are unchanged. Both original
+compose-fire waits use the existing bounded video helper with the same
+predicate, and PutImage propagates display-lock refusal. Cleanup checks
+resource retirement and MPEG transport, removes its framebuffer-map name
+instead of the pre-existing register-map name, and returns the shared XvMC
+binding after the actual close wrappers have retired it.
+
+The canonical DDX/master/Mesa fixture explicitly binds the shared XvMC
+resource service in the host model, then calls the whole real VIA init and
+protocol callbacks. It exercises three generations, multi-port interceptors,
+each interceptor allocation cut, surface allocator/map refusal, original
+YUV black fill, subpicture compose disable, child retention, foreign-client
+refusal and raw client MMIO/framebuffer-map refusal. This is server-resource
+evidence. The full `src/xvmc/viaXvMC.c`, `viaLowLevel.c` and
+`viaLowLevelPro.c` secure decoder transport is still unconnected. Production
+XvMC is not advertised, and no decode, hang recovery or WGL/DOS qualification
+is inferred from these callbacks.

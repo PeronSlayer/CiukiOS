@@ -198,5 +198,8 @@ struct xddx_services {
     int (*dri1_authorize)(void *ctx);
     /* Bind a port's private record to this DRM transport's existing owner. */
     int (*dri1_attach)(void *drm_ctx, void *driver_private, size_t bytes);
+    /* Check external client references before any display teardown. Busy
+     * retains a usable screen for retry, rather than a transport fault. */
+    int (*dri1_retire)(void *drm_ctx);
 };
 #endif

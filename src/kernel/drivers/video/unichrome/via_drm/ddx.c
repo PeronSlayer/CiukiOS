@@ -193,7 +193,7 @@ struct uc_via_master *uc_via_master_start(const struct uc_via_master_config *c)
         m->via.frameBufferHandle = fb; m->via.registerHandle = mmio;
         current = m;
         if (!VIADRIKernelInit(&m->scrn)) e = -5;
-        if (!e) {
+        if (!e && !c->defer_engine) {
             VIADRIIrqInit(&m->scrn, &m->client);
             (void)VIADRIRingBufferInit(&m->scrn);
         }
@@ -215,6 +215,7 @@ int uc_via_master_stop(struct uc_via_master *m)
     if (e) return e;
     uc_via_engine_release(m->device);
     current = m;
+    m->client.ringBufActive=s.ring_up;
     m->error = 0; VIADRIRingBufferCleanup(&m->scrn);
     e = m->error ? -m->error : 0;
     if (!e && m->file && s.irq_installed) e = uc_via_irq_uninstall(m->file);
@@ -303,6 +304,14 @@ int uc_via_master_transport_bind(struct uc_via_master *m, void *ctx, uint64_t ge
     m->borrowers++;
     *out = t;
     return 0;
+}
+int uc_via_master_ddx_retire(void *transport)
+{
+    struct uc_via_master_transport *t=transport;
+    int e=transport_live(t);
+    if (e) return e;
+    struct uc_via_stats s; uc_via_stats_get(t->master->device,&s);
+    return s.open_files==1 && !s.pinned_pages && !s.staging_buffers ? 0 : -16;
 }
 int uc_via_master_transport_unbind(struct uc_via_master_transport *t)
 {

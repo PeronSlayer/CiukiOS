@@ -7,6 +7,8 @@
 #include "../../src/kernel/drivers/video/unichrome/via_drm/master.h"
 #include "../../src/kernel/drivers/video/drm/dri1_irq_kernel.h"
 #include "../../src/kernel/drivers/video/drm/shared_map.h"
+#include "../../src/kernel/drivers/video/xddx/include/xddx_services.h"
+#include "../../src/kernel/drivers/video/xddx/include/xddx_drm.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -36,6 +38,18 @@ int mm_unpin(struct mm_pin *p,uint32_t generation)
 { assert(p->generation==generation && p->ticket);if(unpin_error) return unpin_error;pins-=p->pages;p->ticket=0;return 0; }
 void klog(const char *fmt,...) { (void)fmt; }
 int kvsnprintf(char *s,size_t n,const char *fmt,va_list ap) { return vsnprintf(s,n,fmt,ap); }
+int ksnprintf(char *s,size_t n,const char *fmt,...) { va_list ap;va_start(ap,fmt);int result=vsnprintf(s,n,fmt,ap);va_end(ap);return result; }
+static unsigned borrowed;
+static bool (*borrow_valid)(void *,uint64_t);
+static void *borrow_ctx;
+const struct xddx_drm_ops uc_via_master_drm_ops={0};
+int uc_via_master_transport_bind(struct uc_via_master *m,void *ctx,uint64_t epoch,
+    bool (*valid)(void *,uint64_t),const char *bus,struct uc_via_master_transport **out)
+{ assert(m==(void *)1 && epoch==42 && !borrowed && valid(ctx,epoch) && !strcmp(bus,"pci:0000:01:00.0"));borrow_valid=valid;borrow_ctx=ctx;borrowed=1;*out=(void *)4;return 0; }
+int uc_via_master_transport_unbind(struct uc_via_master_transport *t)
+{ assert(t==(void *)4 && borrowed);if(!borrow_valid(borrow_ctx,42))return -ESTALE;borrowed=0;return 0; }
+int uc_via_master_ddx_attach(void *t,void *r,size_t n) { (void)t;(void)r;(void)n;return -ENODEV; }
+int uc_via_master_ddx_retire(void *t) { assert(t==(void *)4);return device_stats.open_files>1?-EBUSY:0; }
 void task_sleep_ms(uint32_t ms) { assert(ms); }
 void *vmm_reserve_mmio(uint32_t bytes) { windows++;return bytes==2u<<20 ? (void *)0xa0000000 : (void *)0xa1000000; }
 void *vmm_replace_mmio(void *window,uint32_t capacity,uint32_t physical,uint32_t bytes)
@@ -141,6 +155,19 @@ int main(void)
     stop_error=-EBUSY;assert(engine.drm_stop(&engine)==-EBUSY && engine.drm);stop_error=0;
     quiesce_error=-EBUSY;assert(engine.drm_quiesce(&engine)==-EBUSY);quiesce_error=0;assert(!engine.drm_quiesce(&engine));
     assert(!engine.drm_stop(&engine));
+    engine.quarantined=false;fb.size=640*480*4;
+    struct xddx_services services={0};
+    assert(!uc_via_kernel_ddx_bind(&engine,&services));
+    assert(borrowed && services.drm==&uc_via_master_drm_ops &&
+        services.dri1_attach && services.dri1_retire && !services.dri1_authorize(&engine));
+    assert(config.heap_first==fb.size && config.heap_bytes==(16u<<20)-fb.size);
+    stops=master_stops;
+    assert(!engine.drm_stop(&engine) && engine.drm && master_stops==stops);
+    lease_valid=false;
+    assert(services.dri1_authorize(&engine)==-ESTALE && engine.drm_stop(&engine)==-ESTALE &&
+        uc_via_kernel_ddx_unbind(&engine)==-ESTALE && borrowed);
+    lease_valid=true;
+    assert(!uc_via_kernel_ddx_unbind(&engine) && !borrowed && !engine.drm && master_stops==stops+1);
     puts("VIA kernel platform: checked MMIO lease, pinned page runs and DMA addresses, allocator rollback/retention, AGP master and aperture ranges, shared IRQ deferred detach and stop refusal PASS");
     return 0;
 }

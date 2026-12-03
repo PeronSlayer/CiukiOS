@@ -1812,6 +1812,7 @@ VIACloseScreen(CLOSE_SCREEN_ARGS_DECL)
 
     DEBUG(xf86DrvMsg(pScrn->scrnIndex, X_INFO, "VIACloseScreen\n"));
     if (!viaNativeScreenReady(pScrn) || !viaNativeVTDRIReady(pScrn)) return FALSE;
+    if (!viaNativeDRIRetireReady(pScrn)) return FALSE;
 #ifdef HAVE_DRI
     /* LeaveVT uses the live sync/VQ/offscreen storage. Stop/save before
      * retiring any of it; the later original vtSema test then skips it. */

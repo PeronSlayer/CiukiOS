@@ -11,6 +11,7 @@
 #include "via_drm/master.h"
 #include "../drm/dri1_irq_kernel.h"
 #include "../drm/shared_map.h"
+#include "../xddx/include/xddx_services.h"
 
 struct block {
     uint32_t phys, pages;
@@ -25,6 +26,7 @@ static struct {
     volatile uint8_t *mmio;
     uint32_t vram_bytes;
     struct uc_via_master *master;
+    struct uc_via_master_transport *transport;
     struct dri1_device irq;
     bool irq_claimed;
     struct block *blocks;
@@ -277,13 +279,14 @@ static int quiesce(struct uc_engine *e)
     else { e->cpu_safe=false;uc_engine_quarantine(e,"via_drm_quiesce_failed"); }
     return err;
 }
-static int start(struct uc_engine *e, uint32_t first, uint32_t bytes)
+static int start_mode(struct uc_engine *e, uint32_t first, uint32_t bytes, bool defer_engine)
 {
     if (e != kp.engine) return -EINVAL;
     if (kp.master) return e->drm ? 0 : -EBUSY;
     if (kp.blocks || kp.irq_claimed) return -EBUSY;
     if (!valid()) return -ENODEV;
     struct uc_via_master_config c = { .device = kp.pci->device, .heap_first = first, .heap_bytes = bytes,
+        .defer_engine=defer_engine,
         .irq = kp.pci->irq_line > 0 && kp.pci->irq_line < 16 ? kp.pci->irq_line : 0,
         .platform = { .mmio = kp.mmio, .mmio_bus = kp.pci->bar[1] & ~15u, .mmio_bytes = UC_MMIO_BYTES,
             .read32 = read32, .write32 = write32, .read8 = read8, .write8 = write8,
@@ -306,9 +309,14 @@ static int start(struct uc_engine *e, uint32_t first, uint32_t bytes)
      * next client runs the full install sequence again. */
     return 0;
 }
+static int start(struct uc_engine *e,uint32_t first,uint32_t bytes)
+{ return start_mode(e,first,bytes,false); }
 static int stop(struct uc_engine *e)
 {
     if (e != kp.engine) return -EINVAL;
+    /* A last-client close returns its resources but the DDX still owns
+     * the screen, SAREA and descriptors. Display retirement unbinds first. */
+    if (kp.transport) return valid() ? 0 : -ESTALE;
     for (struct block *b = kp.blocks; b; b = b->next)
         if (b->ddx) return -EBUSY;
     int err = kp.master ? uc_via_master_stop(kp.master) : 0;
@@ -331,4 +339,35 @@ void uc_via_kernel_bind(struct uc_engine *e, const struct pci_func *pci, volatil
     kp.generation = e->generation;
     e->drm_start = start; e->drm_stop = stop; e->drm_quiesce = quiesce;
     e->drm_map_create = shared_create; e->drm_map_control = shared_control; e->drm_map_close = shared_close;
+}
+static bool ddx_generation(void *ctx,uint64_t generation)
+{ return ctx==kp.engine && generation==kp.generation && valid() && !kp.engine->quarantined; }
+static int ddx_authorize(void *ctx)
+{ return ddx_generation(ctx,kp.generation) ? 0 : -ESTALE; }
+int uc_via_kernel_ddx_bind(struct uc_engine *e,struct xddx_services *services)
+{
+    if (e!=kp.engine || !services || !valid()) return -ESTALE;
+    if (kp.transport) return -EBUSY;
+    uint32_t first=(e->fb->size+4095u)&~4095u;
+    if (first<e->fb->size || first>=kp.vram_bytes) return -EINVAL;
+    int error=start_mode(e,first,kp.vram_bytes-first,true);
+    if (error || !kp.master) return error ? error : -ENODEV;
+    char bus[64];
+    ksnprintf(bus,sizeof(bus),"pci:%04x:%02x:%02x.%u",0,kp.pci->bus,kp.pci->dev,kp.pci->fn);
+    error=uc_via_master_transport_bind(kp.master,e,kp.generation,ddx_generation,bus,&kp.transport);
+    if (error) return error;
+    services->drm=&uc_via_master_drm_ops;
+    services->drm_ctx=kp.transport;
+    services->dri1_authorize=ddx_authorize;
+    services->dri1_attach=uc_via_master_ddx_attach;
+    services->dri1_retire=uc_via_master_ddx_retire;
+    return 0;
+}
+int uc_via_kernel_ddx_unbind(struct uc_engine *e)
+{
+    if (e!=kp.engine || !valid()) return -ESTALE;
+    int error=kp.transport ? uc_via_master_transport_unbind(kp.transport) : 0;
+    if (error) return error;
+    kp.transport=NULL;
+    return stop(e);
 }

@@ -25,7 +25,7 @@ static uint8_t *fb_alias;
 static uint32_t fb_capacity;
 struct bo_lease { int handle; gen_t generation; uint32_t offset,bytes; bool used,borrowed; };
 static struct bo_lease bos[64]; /* same bound as the resource registry */
-static bool stopped,transport_failed;
+static bool stopped,transport_failed,drm_bound;
 static bool lease(void *ctx,uint64_t epoch)
 {
     (void)ctx;
@@ -213,6 +213,9 @@ static void deallocate(void *ctx,void *p,size_t n){(void)ctx;kpages_free(p,n);}
  * real VIA platform; an absent provider must refuse a requested transfer. */
 extern void *uc_via_kernel_dma_alloc(struct uc_engine *,gen_t,size_t) __attribute__((weak));
 extern int uc_via_kernel_dma_free(struct uc_engine *,gen_t,void *,size_t) __attribute__((weak));
+extern void uc_via_kernel_bind(struct uc_engine *,const struct pci_func *,volatile uint8_t *,uint32_t) __attribute__((weak));
+extern int uc_via_kernel_ddx_bind(struct uc_engine *,struct xddx_services *) __attribute__((weak));
+extern int uc_via_kernel_ddx_unbind(struct uc_engine *) __attribute__((weak));
 static void *dma_allocate(void *ctx,size_t n)
 {
     (void)ctx;
@@ -384,10 +387,18 @@ int uc_ddx_probe(void *ctx)
 int uc_ddx_stop(struct uc_engine *s)
 {
     if(s!=owner)return -EINVAL;
+    if(port && platform.services.dri1_retire) {
+        int e=platform.services.dri1_retire(platform.services.drm_ctx);
+        if(e)return e==-EBUSY?e:result(s,e);
+    }
     if(port) {
         int e=quiesce(NULL);if(e)return result(s,e);
         e=chrome_port_destroy(port);if(e)return result(s,e);
         port=NULL;
+    }
+    if(drm_bound && uc_via_kernel_ddx_unbind) {
+        int e=uc_via_kernel_ddx_unbind(s);if(e)return result(s,e);
+        drm_bound=false;
     }
     for(unsigned i=0;i<ARRAY_SIZE(bos);i++)if(bos[i].used)return result(s,-EBUSY);
     s->active=false;s->cpu_safe=true;
@@ -419,7 +430,7 @@ int uc_ddx_start(struct uc_engine *s,const struct pci_func *p,const struct fb_de
         .cursor_set=cursor_set,.cursor_move=cursor_move,.cursor_show=cursor_show,
         .dpms=dpms,.cpu_ready=cpu_ready,.capabilities=capabilities,.set_pause=set_pause,.stop=stop};
     platform=(struct chrome_platform){.generation=s->generation,.lease_valid=lease,
-        .services={.map=map,.unmap=unmap,.physical_read=physical_read,.physical_write=physical_write,
+        .services={.ctx=s,.map=map,.unmap=unmap,.physical_read=physical_read,.physical_write=physical_write,
             .reg_read=read_reg,.reg_write=write_reg,.port_in=in_port,.port_out=out_port,
             .port_read=port_read,.port_write=port_write,.alloc=allocate,.free=deallocate,
             .now_us=now,.delay_us=delay_us,.checked_delay_us=delay,.pci_at=pci_at,.pci_read=pci_read,
@@ -427,6 +438,11 @@ int uc_ddx_start(struct uc_engine *s,const struct pci_func *p,const struct fb_de
             .dma_alloc=dma_allocate,.dma_free=dma_deallocate}};
     int e=acquire(MONO,RES_PORT,CIUKI_VGA_MONO_FIRST,CIUKI_VGA_MONO_END-CIUKI_VGA_MONO_FIRST);
     if(!e)e=acquire(COLOUR,RES_PORT,CIUKI_VGA_COLOR_FIRST,CIUKI_VGA_COLOR_END-CIUKI_VGA_COLOR_FIRST);
+    if(!e && uc_via_kernel_bind && uc_via_kernel_ddx_bind) {
+        uc_via_kernel_bind(s,p,mmio,bytes);
+        drm_bound=true;s->touched=true;s->cpu_safe=false;
+        e=uc_via_kernel_ddx_bind(s,&platform.services);
+    }
     struct xddx_pci pci={.vendor=p->vendor,.device=p->device,.revision=p->revision,.primary=true,
         .bus=p->bus,.dev=p->dev,.func=p->fn,.bar0=fb->phys,
         .bar={fb->phys,p->bar[1]&~15u},.bar_bytes={bytes,pci_bar_bytes(p,1)}};
@@ -438,6 +454,7 @@ int uc_ddx_start(struct uc_engine *s,const struct pci_func *p,const struct fb_de
     if(!e)e=chrome_port_info(port,&info);
     if(!e && (!info.accel || info.width!=fb->width || info.height!=fb->height ||
               info.bpp!=fb->bpp || info.depth!=l.depth || info.pitch!=fb->pitch || info.offset))e=-EIO;
+    if(!e && s->drm_quiesce)e=s->drm_quiesce(s);
     if(!e)e=chrome_port_sync(port);
     if(e) {
         /* Actual source-boundary abort requires the same stop proof and

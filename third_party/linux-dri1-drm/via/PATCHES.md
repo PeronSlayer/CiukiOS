@@ -29,6 +29,18 @@ not a client raw-pointer ABI or a DRI1/XvMC screen provider.
 
 ## `via_dri1.c`
 
+fx-chromeops canonical integration additionally corrects descriptor-page
+bounds in the complete DMA blit loop, under `CIUKI_VIA_FIXES`. Forward
+mapping does not read a nonexistent next-page pointer when its final
+descriptor exactly fills a page. Reverse unmapping starts at the last
+mapped descriptor (not the next one), selects the previous page before
+reading an exact-boundary pointer, and never forms a pointer before the
+start of a page. Descriptor contents, chain order, DMA submission and
+register programming stay upstream. ASan exposed both array overreads in
+the real DDX's multi-page offscreen snapshot; regression transfers cover
+255/256/257 and 511/512/513 descriptors with exact byte comparison and
+balanced backing. The original source remains visible in each `#else`.
+
 | New line | Guard | Change and reason |
 | --- | --- | --- |
 | 32, 48 | `#ifndef CIUKI_VIA_DRM_PORT` | Linux includes kept for the whole module; the PIO port uses its private types. |

@@ -15,6 +15,9 @@ static uint8_t *pixels;
 static unsigned reserved_windows,live_aliases;
 static unsigned map_calls,fail_mapping;
 static bool stale,busy;
+#ifdef CHROME_DRI_KERNEL
+static bool refuse_bo_release,xvmc_compose_busy;
+#endif
 static const struct pci_func functions[]={
     {.vendor=0x1106,.device=0x3188,.class_code=6},
     {.fn=3,.vendor=0x1106,.device=0x3205,.class_code=6},
@@ -45,7 +48,12 @@ bool registry_valid(int h,gen_t g)
 int registry_activate(int h,gen_t g)
 { assert(claims[h].generation==g && claims[h].state==RS_CLAIMED);claims[h].state=RS_ACTIVE;return 0; }
 int registry_quiesce(int h,gen_t g,registry_idle_proof_fn proof)
-{ if(!registry_valid(h,g) || !proof(h,g))return -EIO;claims[h].state=RS_QUIESCING;return 0; }
+{
+#ifdef CHROME_DRI_KERNEL
+    if(refuse_bo_release && claims[h].owner && !strcmp(claims[h].owner,"unichrome-ddx-bo"))return -EBUSY;
+#endif
+    if(!registry_valid(h,g) || !proof(h,g))return -EIO;claims[h].state=RS_QUIESCING;return 0;
+}
 int registry_release(int h,gen_t g)
 { assert(claims[h].generation==g && (claims[h].state==RS_QUIESCING || claims[h].state==RS_CLAIMED));claims[h].state=RS_RELEASED;return 0; }
 int registry_quarantine(int h,gen_t g)
@@ -59,7 +67,12 @@ void *vmm_replace_framebuffer(void *p,uint32_t capacity,uint32_t at,uint32_t n)
 void vmm_revoke_mmio(void *p,uint32_t n){(void)p;(void)n;assert(live_aliases);live_aliases--;}
 uint8_t uc_test_port_in(uint16_t p){return port_in(NULL,p);}
 void uc_test_port_out(uint16_t p,uint8_t v){port_out(NULL,p,v);}
-int uc_test_physical_read(uint64_t a,unsigned w,uint32_t *v){return physical_read(NULL,a,w,v);}
+int uc_test_physical_read(uint64_t a,unsigned w,uint32_t *v){
+#ifdef CHROME_DRI_KERNEL
+    if(xvmc_compose_busy && a==0xd0000298 && w==32){*v=0x80000000u;return 0;}
+#endif
+    return physical_read(NULL,a,w,v);
+}
 int uc_test_physical_write(uint64_t a,unsigned w,uint32_t v)
 {
     int error=physical_write(NULL,a,w,v);
@@ -92,7 +105,11 @@ static bool valid(void *ctx){(void)ctx;return !stale;}
 static void drain(void *ctx){(void)ctx;}
 static unsigned active_claims(void)
 { unsigned n=0;for(unsigned i=0;i<claim_count;i++)n+=claims[i].state!=RS_RELEASED;return n; }
+#ifdef CHROME_DRI_KERNEL
+int chrome_ums_kernel_main(void)
+#else
 int main(void)
+#endif
 {
     pixels=calloc(1,8u*1024*1024);assert(pixels);
     g_boot.display.vram_bytes=8u*1024*1024;

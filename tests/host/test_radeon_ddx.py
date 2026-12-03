@@ -292,7 +292,7 @@ class RadeonDdxTests(unittest.TestCase):
         # fx-gpumerge round 6: the model replaces the shared libdrm core's
         # entries ATI calls (link-time wraps, as the dri1/exa fixtures).
         self._fixture('kms-present', 'radeon_ddx_present_test.c', kms=True,
-            link=['-Wl,--wrap=drmIsMaster,--wrap=drmIoctl,--wrap=drmCloseBufferHandle,--wrap=drmCommandWrite,'
+            link=['-Wl,--wrap=drmIsMaster,--wrap=drmIoctl,--wrap=drmDMA,--wrap=drmCloseBufferHandle,--wrap=drmCommandWrite,'
                   '--wrap=drmCommandWriteRead,--wrap=drmCommandNone'],
             extra=[DDX / 'ciuki/radeon_present.c', DDX / 'ciuki/gen/radeon_kms.c',
                    DDX / 'ciuki/gen/radeon_accel.c', DDX / 'upstream/src/radeon_vbo.c', *objects],

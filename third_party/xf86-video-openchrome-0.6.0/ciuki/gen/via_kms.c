@@ -820,6 +820,12 @@ Bool KMSCrtcInit(ScrnInfoPtr pScrn, drmmode_ptr drmmode)
     return TRUE;
 }
 
+
+#else /* Native UMS: no DRM modesetting provider. */
+Bool KMSCrtcInit(ScrnInfoPtr scrn, drmmode_ptr drmmode)
+{ return FALSE; }
+#endif /* HAVE_DRI */
+
 #ifdef HAVE_UDEV
 static void
 drmmode_handle_uevents(int fd, void *closure)
@@ -880,8 +886,3 @@ void drmmode_uevent_fini(ScrnInfoPtr scrn, drmmode_ptr drmmode)
     }
 #endif
 }
-
-#else /* Native UMS: no DRM modesetting provider. */
-Bool KMSCrtcInit(ScrnInfoPtr scrn, drmmode_ptr drmmode)
-{ return FALSE; }
-#endif /* HAVE_DRI */

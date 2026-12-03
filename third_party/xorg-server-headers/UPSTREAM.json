@@ -324,6 +324,13 @@
     ],
     "version": "1.7.7",
     "view": "xddx/dri_generate.py: DRI-N1, complete screen/context/drawable/tree functions",
-    "platform": "Explicit owner authority, borrowed existing primary context/maps, checked locks and quarantine; no DRI1 protocol or decoder admission"
+    "platform": "Explicit owner authority, borrowed existing primary context/maps, checked locks/quarantine and native request passes through complete upstream DRIDoBlockHandler/DRIDoWakeupHandler; no DRI1 protocol or decoder admission"
+  },
+  "chromeops_shared_mode_wrapper": {
+    "source": "libdrm 2.4.110 xf86drmMode.c:318-321",
+    "url": "https://dri.freedesktop.org/libdrm/libdrm-2.4.110.tar.xz",
+    "wrapper": "drmModeRmFB",
+    "native_errno": "existing xddx libdrm core",
+    "scope": "actual ioctl wrapper, legacy providers refuse missing KMS"
   }
 }

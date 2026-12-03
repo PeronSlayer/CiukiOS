@@ -3884,9 +3884,13 @@ The integration uses one native server service for each upstream layer:
   lifetimes through failed screen/reply/cleanup operations. This is common
   service evidence. The fx-chromeops DRI1 screen/VT fixture also binds the
   actual VIA DDX to the existing master and whole module; it exercises
-  original IGA2 saves and real DMA snapshots. Canonical full client binding
-  and the secure decoder frontend remain unconnected. No extra DRM master
-  or raw client MMIO mapping is created.
+  original IGA2 saves and real DMA snapshots. The canonical DDX now borrows
+  that master before PreInit, with the exact visible-front lease and a
+  separately bound actual Mesa client across live-client VT/close. Actual
+  VIA XvMC context/surface/subpicture resource callbacks also run through
+  the shared copied protocol in an explicit host-only binding. The secure
+  decoder frontend and failed-destructor client cleanup remain unconnected.
+  No extra DRM master or raw client MMIO mapping is created.
 
 - `xddx/gc_copy.c` serves every port's `GetScratchGC`/`ValidateGC`/`CopyArea`.
   The pixmap subset follows X.Org 1.7.7 `mi/micopy.c` (`miDoCopy`,

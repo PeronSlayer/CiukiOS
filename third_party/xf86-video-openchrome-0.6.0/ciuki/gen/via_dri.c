@@ -657,6 +657,7 @@ VIADRICloseScreen(ScreenPtr pScreen)
     VIAPtr pVia = VIAPTR(pScrn);
     VIADRIPtr pVIADRI;
 
+    if (!viaNativeDRIRetireReady(pScrn)) return;
     VIADRIRingBufferCleanup(pScrn);
     if (pVia->agpSize && !pVia->native_dri_borrowed) {
         drmUnmap(pVia->agpMappedAddr, pVia->agpSize);
@@ -770,7 +771,7 @@ VIADRIFinishScreenInit(ScreenPtr pScreen)
     pVIADRI->scrnY = pVIADRI->height;
 
     /* Initialize IRQ. */
-    if (pVia->DRIIrqEnable && !pVia->native_dri_borrowed)
+    if (pVia->DRIIrqEnable && (!pVia->native_dri_borrowed || !pVIADRI->irqEnabled))
         VIADRIIrqInit(pScrn, pVIADRI);
 
     if (!pVia->native_dri_borrowed) pVIADRI->ringBufActive = 0;

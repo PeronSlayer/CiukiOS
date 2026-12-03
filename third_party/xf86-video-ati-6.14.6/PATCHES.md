@@ -659,3 +659,15 @@ and retained-unmap adaptations are preserved in that shared generator.
 the existing legacy-wrapper fixture calls the shared functions. The
 uncollected-object symbol audit enforces this boundary. ATI device logic,
 native DRM transport and source pins are unchanged.
+
+The fx-chromeops canonical DRI continuation adds the complete libdrm 2.4.110
+`drmModeRmFB` ioctl wrapper to the one shared core. Remove only that complete
+wrapper definition from ATI's generated mode library, alongside its already
+shared mode-support/event wrappers. ATI's callers now use the same original
+wrapper in the shared core; no Radeon device algorithm changes. The shared
+server's unchanged pre-collection collision oracle caught the duplicate.
+
+The isolated KMS-present fixture also named its deliberately forbidden DMA
+entry `drmDMA`, colliding with the now-complete shared legacy core. It now
+uses the same linker-wrap mechanism as the fixture's other modeled libdrm
+entries. DMA still aborts if reached; no missing feature returns success.

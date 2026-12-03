@@ -103,7 +103,7 @@ __attribute__((noreturn)) void forbidden(void) { abort(); }
 #define FORBID_SYMBOL(name) __asm__(".globl " #name "\n.set " #name ", forbidden\n")
 #define FORBID(name) FORBID_SYMBOL(name)
 FORBID(radeon_pick_best_crtc);
-FORBID(drmDMA);
+FORBID(__wrap_drmDMA);
 int __wrap_drmCommandNone(int fd, unsigned long request) { (void)fd; (void)request; abort(); }
 
 int main(void)

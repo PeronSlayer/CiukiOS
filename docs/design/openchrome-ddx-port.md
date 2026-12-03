@@ -1151,3 +1151,123 @@ front from the master's modeled heap. It does not prove canonical visible
 scanout ownership. The canonical `uc_ddx_start`/UMS recipe, complete secure
 Mesa/XvMC client composition, upstream rotation, whole hung-device recovery
 and combined replacement-DDX WGL/DOS validation remain incomplete.
+
+## Round 2 continuation: canonical DRI binding contract
+
+The canonical adapter must lend the same VIA master to the complete DDX
+before PreInit. Its framebuffer BO borrows the exact active fbdev extent;
+the DRM offscreen allocator starts after that extent. Every other DDX VRAM
+BO obtains its own registry claim before publication, so the existing Mesa
+heap planner excludes it. The complete upstream DRI screen and VT callbacks
+then use the existing SAREA, IRQ and command ring. A DDX attachment keeps the
+master alive after the last Mesa client closes. Closing the display first
+closes the DDX, returns its borrowed descriptors, and only then stops the
+master and releases the platform mappings. Live client files must refuse
+DDX retirement before any video/VT/resource teardown, without poisoning an
+otherwise usable screen. Stale generations and uncertain hardware retain
+all backing.
+
+Sources: [OpenChrome 0.6.0 release](https://www.x.org/releases/individual/driver/xf86-video-openchrome-0.6.0.tar.bz2)
+`via_driver.c`, `via_memmgr.c`, `via_dri.c`; the retained Linux v6.1.100 VIA
+module; [DRM primary ownership](https://docs.kernel.org/6.1/gpu/drm-uapi.html#primary-nodes-drm-master-and-authentication);
+and the [DDX lifecycle](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt).
+The latter two were checked online; individual source endpoints failed and
+the retained authenticated sources determine the actual sequences. Read-only
+Resource Kit `wrkc24_3.htm:202–212` and `wrkc26_5.htm:12–27` were rechecked.
+They supply no VIA rotation or hung-device recovery algorithm. The native
+adaptations are ownership, allocation and failure boundaries, not new device
+register programming. Complete secure XvMC client binding remains a separate
+requirement; raw client MMIO/whole-framebuffer maps stay unauthorized.
+
+
+The combined fixture uses the canonical kernel adapter and complete DDX
+with the actual module/master and a separately bound complete Mesa library.
+It models a 640x480x32 display with 8 MiB VRAM and a 64x64 Mesa client;
+full-size WGL client layouts still need the combined owner fixture.
+The platform models backing, physical transport and leases. It runs three
+generations with offset-zero visible scanout, disjoint Mesa command extents,
+busy-close retention, live-client VT/ring/SAREA preservation and reverse
+teardown. Initial request return and later operations use the complete
+upstream DRI block/wakeup functions through shared native helpers. This
+keeps the server lock reference count consistent with the lock word while
+the client renders; it does not steal a lock or replace context-swap logic.
+BO free injects both allocator and registry-release refusal: retain both
+leases/storage on the former, and remember completed allocator release on
+the latter so a retry never frees the handle twice. A retained freed record
+cannot be mapped. Forced fixture disposal is explicitly separate from a
+production recovery path.
+
+The kernel/server and userspace Mesa libdrm personalities remain separate
+images in production. The combined host fixture localizes the complete Mesa
+library behind its client boundary and checks strong external symbols with
+nm before collection; ASan's common ELF registration guard stays common.
+The regulator model executes the actual H2 marker packets into their
+encoded destination rather than changing the sync BO from a clock callback.
+This is H2 register-model evidence; H6 AGP/IRQ execution remains separate.
+
+Online research also retrieved the actual
+[X.Org 1.7.7 DRI source](https://github.com/freedesktop-unofficial-mirror/xorg__xserver/blob/xorg-server-1.7.7/hw/xfree86/dri/dri.c)
+and [Linux v6.1.100 VIA module](https://github.com/gregkh/linux/blob/v6.1.100/drivers/gpu/drm/via/via_dri1.c)
+through the GitHub connector, superseding the failed web fetch for those
+files. The current immutable upstream
+[XvMC client](https://github.com/X11Libre/xf86-video-openchrome/blob/4e4592d992a38778855f11e0f5f75f8211920873/src/xvmc/viaXvMC.c)
+still maps MMIO, the complete framebuffer and SAREA at lines 457/470/482,
+matching the retained 0.6.0 client contract. That source does not supply a
+secure native decoder request transport. The canonical host fixture records
+the real XvMC registration refusal and does not advertise a decoder client.
+
+## Continuation: actual XvMC resource callback audit
+
+Research rechecked the complete pinned 0.6.0 `via_xvmc.c` against
+[the current upstream server callbacks](https://github.com/X11Libre/xf86-video-openchrome/blob/4e4592d992a38778855f11e0f5f75f8211920873/src/via_xvmc.c)
+and the complete [X.Org 1.7.7 extension](https://github.com/freedesktop-unofficial-mirror/xorg__xserver/blob/xorg-server-1.7.7/Xext/xvmc.c).
+The upstream client still needs direct MMIO/whole-framebuffer mappings;
+its secure native decoder transport remains required. A resource-only host
+binding may exercise the actual DDX context/surface/subpicture callbacks,
+but cannot establish a working decoder client or enable canonical XvMC.
+
+The actual callbacks need fallible initialization/map rollback, atomic
+per-adaptor wrapper installation, checked MPEG MMIO and bounded original
+compose waits. Preserve the complete functions, register predicates and
+SAREA layout. Port-number assignment must commit with a successful context,
+and closing the screen must return the shared resource binding before its
+arena can retire. Failure after GPU publication still needs retained
+resource/client recovery; no successful destructor or raw hardware map may
+stand in for that missing implementation. The Resource Kit display overview
+and graphics compatibility sections were rechecked at the supplied read-only
+path and supply no VIA decoder, rotation or hang-recovery algorithm.
+
+The resource fixture now calls the whole VIA callbacks through the actual
+copied XvMC protocol and shared X.Org resource service, on the canonical
+DDX/master binding. It tests context/surface/subpicture creation, YUV black
+fill, multi-port interceptor initialization and both allocation cuts, absent
+surface backing, allocator refusal, foreign clients and child-resource close
+retention. Raw client MMIO and framebuffer maps still fail. Three generations
+return their bindings and allocations. A compose timeout retains the actual
+BO/private record and latches native VT quarantine across generic fault clear;
+fixture disposal explicitly follows an independent module quiesce. This is
+not a production recovery path. The original void destructor can retire the
+DIX child while its failed device allocation remains quarantined: a complete
+secure frontend still needs a transactional retained-resource/client cleanup
+boundary as well as decoder submission/readback and client memory views.
+
+The current immutable upstream
+[`4e4592d992a38778855f11e0f5f75f8211920873/src/via_display.c`](https://github.com/X11Libre/xf86-video-openchrome/blob/4e4592d992a38778855f11e0f5f75f8211920873/src/via_display.c)
+and [`via_ums.c`](https://github.com/X11Libre/xf86-video-openchrome/blob/4e4592d992a38778855f11e0f5f75f8211920873/src/via_ums.c)
+were also rechecked online. The former contains no rotation shadow hooks;
+the latter initializes engine registers and VQ during initialization.
+The original [Linux v6.1.100 VIA module](https://github.com/gregkh/linux/blob/v6.1.100/drivers/gpu/drm/via/via_dri1.c)
+`via_cmdbuf_reset:3464–3468` performs STOP followed by idle polling.
+None of these checked paths supplies complete no-mode-change hung-device,
+client and display restoration. They are research evidence, not new runtime
+pins, a reset implementation or a statement about every possible source.
+Rotation, complete secure XvMC and combined replacement-DDX WGL/DOS remain
+unimplemented; standalone WGL/native-owner tests do not close those items.
+
+The full shared-server composition audit also found ATI's generated libdrm
+mode library still defining `drmModeRmFB` after the canonical HAVE_DRI
+composition moved that complete 2.4.110 wrapper to xddx. Omit only the duplicate
+whole definition through ATI's generator, as its mode-support/event wrappers
+already do; its original callers use the shared original wrapper. Nouveau's
+included mode library keeps its unused copy private. The unchanged collision
+oracle remains authoritative; no duplicate is hidden by the final linker.

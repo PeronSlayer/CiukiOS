@@ -11,6 +11,23 @@ static Bool healthy(void)
 {
     return xddx_current && !xddx_current->fault;
 }
+Bool viaNativeDRIRetireReady(ScrnInfoPtr scrn)
+{
+    VIAPtr via=scrn ? VIAPTR(scrn) : NULL;
+    if (!via) return FALSE;
+    const struct xddx_services *sv=xddx_current ? xddx_current->sv : NULL;
+    return via->directRenderingType!=DRI_1 || (sv &&
+        (!sv->dri1_retire || !sv->dri1_retire(sv->drm_ctx)));
+}
+struct buffer_object *viaNativeFrontBo(ScrnInfoPtr scrn,unsigned bytes)
+{
+    struct buffer_object *bo=calloc(1,sizeof(*bo));
+    if (!bo) return NULL;
+    bo->domain=TTM_PL_FLAG_VRAM; bo->size=bytes;
+    if (!viaNativeBoClaim(scrn,bo)) { free(bo); return NULL; }
+    bo->native_front=TRUE; bo->native_claimed=TRUE;
+    return bo;
+}
 
 /* Resource authorization only. The complete upstream allocator still chooses
  * offset/alignment/domain; the kernel prevents overlap with its 3D heap. */
@@ -32,9 +49,20 @@ Bool viaNativeBoRelease(ScrnInfoPtr scrn, struct buffer_object *bo)
     if(!sv->vram_claim && !sv->vram_release)return TRUE;
     if(!sv->vram_release || sv->vram_release(sv->ctx,bo->offset,bo->size)) {
         if(!xddx_current->fault)xddx_current->fault="openchrome_bo_release_failed";
+        if (scrn && VIAPTR(scrn)) VIAPTR(scrn)->native_vt_failed=TRUE;
         return FALSE;
     }
     return TRUE;
+}
+Bool viaNativeBoIdle(ScrnInfoPtr scrn)
+{
+    (void)scrn;
+    const struct xddx_services *sv=xddx_current ? xddx_current->sv : NULL;
+    if (sv && !sv->vram_claim && !sv->vram_release) return TRUE;
+    if (sv && sv->gpu_quiesce && !sv->gpu_quiesce(sv->ctx)) return TRUE;
+    if (xddx_current && !xddx_current->fault) xddx_current->fault="openchrome_bo_idle_failed";
+    if (scrn && VIAPTR(scrn)) VIAPTR(scrn)->native_vt_failed=TRUE;
+    return FALSE;
 }
 
 Bool viaNativeVideoFail(VIAPtr via, const char *reason)

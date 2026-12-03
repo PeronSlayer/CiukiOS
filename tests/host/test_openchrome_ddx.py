@@ -123,7 +123,7 @@ class OpenChromeDdxTests(unittest.TestCase):
             # fake ScreenInit/lock/SAREA callbacks.
             for files, flags, includes in (
                     (shared['server_sources'](), shared['SERVER_DEFINES'], shared['server_includes'](False)),
-                    (shared['driver_sources'](RECIPE['sources']()),
+                    (shared['driver_sources'](RECIPE['sources'](False)),
                      ['-DHAVE_DRI', '-DHAVE_CONFIG_H', '-DHAVE_XORG_CONFIG_H', '-DNDEBUG', '-DCIUKI_NO_FPU'], RECIPE['includes'](False)),
                     ([DDX / 'ciuki/gen/via_dri.c', DDX / 'ciuki/gen/via_xvmc.c'],
                      ['-DHAVE_DRI', '-DHAVE_CONFIG_H', '-DHAVE_XORG_CONFIG_H'], RECIPE['includes'](False))):
@@ -147,16 +147,6 @@ class OpenChromeDdxTests(unittest.TestCase):
                 self.assertEqual(len(matches), 1, name)
                 functions.append(matches[0].group())
             lifecycle.write_text('\n\n'.join(functions) + '\n')
-            # UMS has no udev provider. Compile the release's whole optional
-            # init/fini bodies, without rooting its unrelated KMS tables.
-            text = (DDX / 'ciuki/gen/via_kms.c').read_text()
-            uevent = Path(tmp) / 'uevent.c'
-            functions = []
-            for name in ('drmmode_uevent_init', 'drmmode_uevent_fini'):
-                matches = list(re.finditer(r'(?m)^void ' + name + r'\([^;{]*\)\s*\{.*?^\}', text, re.S))
-                self.assertEqual(len(matches), 1, name)
-                functions.append(matches[0].group())
-            uevent.write_text('#include "config.h"\n#include "via_driver.h"\n' + '\n\n'.join(functions) + '\n')
             binary = Path(tmp) / 'model'
             run(['clang', '-std=gnu99', '-O1', '-g', '-ffunction-sections', '-fdata-sections',
                  '-Wno-everything', '-DHAVE_DRI', *SANITIZE,
@@ -164,7 +154,7 @@ class OpenChromeDdxTests(unittest.TestCase):
                  '-DCHROME_DRIVER_SOURCE="' + str(lifecycle) + '"',
                  *(['-DCHROME_DRI_MASTER=1', '-I', ROOT, '-I', ROOT / 'tests/host',
                     '-I', ROOT / 'src/kernel/include', VIDEO / 'unichrome/mesa_drm.c'] if master else []),
-                 uevent, *objects, *library, '-Wl,--gc-sections', '-Wl,--wrap=drmModeRmFB', '-lm', '-o', binary])
+                 *objects, *library, '-Wl,--gc-sections', '-Wl,--wrap=drmModeRmFB', '-lm', '-o', binary])
             run([binary], timeout=30)
 
     def test_dri_offscreen(self):
@@ -222,16 +212,36 @@ class OpenChromeDdxTests(unittest.TestCase):
                  '-Wl,--gc-sections', '-lm', '-o', binary])
             run([binary], timeout=30)
 
-    def build_owner_model(self, kernel=False):
+    def build_owner_model(self, kernel=False, dri=False):
         folder = ROOT / 'build/host'
         folder.mkdir(parents=True, exist_ok=True)
         shared = RECIPE['XDDX']
         with tempfile.TemporaryDirectory(prefix='chrome-owner-', dir=folder) as tmp:
             objects = []
+            libraries = []
+            if dri:
+                import importlib.util
+                from via_drm_build import host_library
+                libraries.append(host_library(Path(tmp), master=True, replay=True, owner=True))
+                spec=importlib.util.spec_from_file_location('chrome_mesa_build',ROOT/'sdk/mesa/build.py')
+                mesa=importlib.util.module_from_spec(spec);spec.loader.exec_module(mesa)
+                mesa_library=mesa.build(ROOT/'build/host/mesa-savage-sanitize',sanitize='address,undefined')
+                obj=Path(tmp)/'mesa-client.o'
+                run(['clang','-std=c17','-O1','-g',*SANITIZE,
+                    *[a for p in [ROOT/'sdk/mesa',ROOT/'src/kernel/include',ROOT,*mesa.includes()] for a in ('-I',p)],
+                    '-c',ROOT/'tests/host/openchrome_dri_mesa_client.c','-o',obj])
+                # The native Mesa module and kernel server have independent
+                # libdrm personalities, as in production's separate images.
+                # Keep the complete library behind this fixture boundary.
+                whole=Path(tmp)/'mesa-whole.o';private=Path(tmp)/'mesa-private.o'
+                run(['ld.lld','-r',obj,'--whole-archive',mesa_library,'--no-whole-archive','-o',whole])
+                run(['llvm-objcopy','--wildcard','--keep-global-symbol=chrome_mesa_*',
+                     '--keep-global-symbol=___asan_globals_registered',whole,private])
+                libraries.append(private)
             for files, flags, includes in (
                     (shared['server_sources'](), shared['SERVER_DEFINES'], shared['server_includes'](False)),
-                    (shared['driver_sources'](RECIPE['sources']()),
-                     ['-DHAVE_CONFIG_H', '-DHAVE_XORG_CONFIG_H', '-DNDEBUG', '-DCIUKI_NO_FPU'], RECIPE['includes'](False))):
+                    (shared['driver_sources'](RECIPE['sources'](dri)),
+                     [*(['-DHAVE_DRI'] if dri else []), '-DHAVE_CONFIG_H', '-DHAVE_XORG_CONFIG_H', '-DNDEBUG', '-DCIUKI_NO_FPU'], RECIPE['includes'](False))):
                 for source in files:
                     obj = Path(tmp) / f'{len(objects)}.o'
                     run(['clang', '-std=gnu99', '-O1', '-g', '-ffunction-sections', '-fdata-sections',
@@ -251,10 +261,24 @@ class OpenChromeDdxTests(unittest.TestCase):
                 run(['clang', '-std=gnu99', '-O1', '-g', '-ffunction-sections', '-fdata-sections',
                      *SANITIZE, '-I', ROOT / 'src/kernel/include', '-c', VIDEO / 'xddx/resources.c', '-o', obj])
                 objects.append(obj)
+            if dri:
+                obj=Path(tmp)/'pio.o'
+                run(['clang','-std=c17','-O1','-g',*SANITIZE,
+                    '-I',ROOT/'src/kernel/include','-c',VIDEO/'unichrome/mesa_drm.c','-o',obj])
+                objects.append(obj)
+                seen=set()
+                for obj in [*objects,*libraries]:
+                    exported={parts[-1] for row in subprocess.check_output(
+                        ['nm','-g','--defined-only',str(obj)],text=True).splitlines()
+                        if len(parts:=row.split())==3 and parts[1] in 'TDBRSC'
+                        and parts[-1]!='___asan_globals_registered'}
+                    self.assertFalse(seen&exported,sorted(seen&exported))
+                    seen|=exported
             run(['clang', '-std=gnu99', '-O1', '-g', *SANITIZE, *RECIPE['includes'](False),
+                 *(['-DHAVE_DRI','-DCHROME_DRI_KERNEL','-I',ROOT,'-I',ROOT/'sdk/mesa'] if dri else []),
                  '-I', ROOT / 'src/kernel/include',
-                 ROOT / ('tests/host/openchrome_kernel_test.c' if kernel else 'tests/host/openchrome_port_test.c'),
-                 *objects, '-Wl,--gc-sections', '-lm', '-o', binary])
+                 ROOT / ('tests/host/openchrome_dri_kernel_test.c' if dri else 'tests/host/openchrome_kernel_test.c' if kernel else 'tests/host/openchrome_port_test.c'),
+                 *objects, *libraries, '-Wl,--gc-sections', '-lm', '-pthread', '-o', binary])
             run([binary], timeout=30)
 
     def test_owner_boundary(self):
@@ -262,6 +286,9 @@ class OpenChromeDdxTests(unittest.TestCase):
 
     def test_kernel_owner(self):
         self.build_owner_model(kernel=True)
+
+    def test_canonical_dri_mesa_binding(self):
+        self.build_owner_model(kernel=True,dri=True)
 
     def test_upstream_i2c_registers(self):
         folder = ROOT / 'build/host'
@@ -298,7 +325,7 @@ class OpenChromeDdxTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='chrome-bo-cursor-', dir=folder) as tmp:
             objects = []
             sets = (([*shared['SHARED'], *shared['EXTRA_SERVER']], [*shared['SERVER_DEFINES']], shared['server_includes'](False)),
-                    (shared['driver_sources'](RECIPE['sources']()),
+                    (shared['driver_sources'](RECIPE['sources'](False)),
                      ['-DHAVE_CONFIG_H', '-DHAVE_XORG_CONFIG_H', '-DNDEBUG', '-DCIUKI_NO_FPU'], RECIPE['includes'](False)))
             for files, flags, includes in sets:
                 for source in files:

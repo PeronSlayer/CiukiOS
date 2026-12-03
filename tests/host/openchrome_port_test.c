@@ -73,6 +73,12 @@ static int physical_read(void *ctx,uint64_t at,unsigned width,uint32_t *v)
         *v=port_in(ctx,(uint16_t)(at-0xd0008000));return 0;
     }
     *v=0;memcpy(v,(uint8_t *)registers+(at-0xd0000000),width/8);
+#ifdef CHROME_DRI_KERNEL
+    if(width==32 && at>=0xd0000400 && at<0xd0000800) {
+        extern uint32_t uc_replay_register_read(uint32_t);
+        *v=uc_replay_register_read(at-0xd0000000);return 0;
+    }
+#endif
     if(at==0xd0000400)*v=0x20000;
     if(at==0xd0000298)*v=0;
     return 0;
@@ -83,13 +89,27 @@ static int physical_write(void *ctx,uint64_t at,unsigned width,uint32_t v)
     if(width==8 && at>=0xd0008000 && at<0xd0009000) {
         port_out(ctx,(uint16_t)(at-0xd0008000),(uint8_t)v);return 0;
     }
-    memcpy((uint8_t *)registers+(at-0xd0000000),&v,width/8);return 0;
+    memcpy((uint8_t *)registers+(at-0xd0000000),&v,width/8);
+#ifdef CHROME_DRI_KERNEL
+    if(width==32 && at>=0xd0000400 && at<0xd0000800) {
+        extern void uc_replay_register_write(uint32_t,uint32_t);
+        uc_replay_register_write(at-0xd0000000,v);
+    }
+#endif
+    return 0;
 }
 static int quiesce(void *ctx)
 { (void)ctx;stop_calls++;return stop_busy?-16:0; /* model has no pending DMA */ }
 static void message(void *ctx,const char *format,va_list args)
 { (void)ctx;vfprintf(stderr,format,args); }
-static uint64_t now(void *ctx) { (void)ctx;return ++clock_us; }
+static uint64_t now(void *ctx) {
+    (void)ctx;
+#ifdef CHROME_DRI_KERNEL
+    extern void uc_replay_progress(unsigned);
+    uc_replay_progress(1);
+#endif
+    return ++clock_us;
+}
 static void delay(void *ctx,unsigned us) { (void)ctx;clock_us+=us; }
 static int pci_at(void *ctx,unsigned i,struct xddx_pci_function *p)
 {

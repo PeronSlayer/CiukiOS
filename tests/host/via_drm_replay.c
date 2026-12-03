@@ -162,3 +162,34 @@ void uc_replay_native_drain(void)
     assert(!H.pins && !H.pages && !replay.d->staging);
 }
 int uc_replay_native_ring_ready(void) { return uc_via_ring_ready(replay.d); }
+struct uc_via_device *uc_replay_display_start(uint16_t device,uint32_t fb_bus,
+    uint32_t mmio_bus,uint32_t vram,uint32_t first,uint32_t bytes)
+{
+    assert(!owner && vram<=VRAM_BYTES);
+    model_reset();expected_n=0;use_agp=use_irq=H.line_mode=1;H.execute_2d=true;
+    struct uc_via_platform p=platform_template;
+    p.mmio=H.mmio;p.mmio_bus=mmio_bus;p.mmio_bytes=MMIO_BYTES;
+    p.fb_bus=fb_bus;p.fb_bytes=vram;
+    struct uc_via_master_config c={.platform=p,.device=device,.heap_first=first,.heap_bytes=bytes,.defer_engine=true,
+        .irq=11,.agp={NULL,acquire_agp,release_agp,agp_info,enable_agp,alloc_agp,bind_agp,unbind_agp,free_agp}};
+    owner=uc_via_master_start(&c);assert(owner);
+    memset(&replay,0,sizeof(replay));replay.d=uc_via_master_device(owner);assert(replay.d);
+    H.exec_n=0;H.vblank_on=true;H.next_vblank_us=H.now_us+16667;
+    return replay.d;
+}
+void uc_replay_client_open(const struct uc_mesa_config *c)
+{
+    assert(owner && !replay.client && !replay.pio);
+    struct uc_mesa_host host={replay.d,o_alloc,o_free,o_submit};
+    replay.pio=uc_mesa_create(&host,c);assert(replay.pio);
+    replay.client=uc_via_open(replay.d,replay.pio);assert(replay.client);
+}
+void uc_replay_client_close(void)
+{
+    assert(!mapped && replay.client);
+    assert(!uc_via_close(replay.client));replay.client=NULL;
+    uc_mesa_destroy(replay.pio);replay.pio=NULL;
+}
+uint32_t uc_replay_register_read(uint32_t reg) { return model_read(reg); }
+void uc_replay_register_write(uint32_t reg,uint32_t value) { model_write(reg,value); }
+void uc_replay_progress(unsigned microseconds) { tick(microseconds); }
