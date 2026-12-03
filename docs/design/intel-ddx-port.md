@@ -708,3 +708,69 @@ the module's `build.py`. The whole-unit source is the
 checked locally against the retained inventory when the browser endpoint
 was unavailable. The upstream Intel caller remains the
 [2.21.15 release](https://www.x.org/releases/individual/driver/xf86-video-intel-2.21.15.tar.bz2).
+
+## fx-intelops Round 3: failed reset and resident GEM backing
+
+The lead's Round 3 decision resolves the failed-reset question without an
+upstream sequence change. Linux 6.1.100 `gt/intel_reset.c:1151–1160`
+disables interrupts, calls `do_reset`, and on failure jumps to `taint`;
+`1204–1206` wedges the GT and runs `reset_finish`. The enclosing
+`1287–1313` still calls `intel_display_finish_reset`. Its original body
+(`display/intel_display.c:943–996`) reinitializes display hardware, clocks
+and hotplug and commits the saved state; it does not enable interrupts.
+Consequently this failure keeps the CPU console and all backing retained;
+no extra interrupt-enable or reset sequence is authorized or added.
+
+Before continuing the interrupted resident-file implementation, the pinned
+[Linux shmem source](https://raw.githubusercontent.com/gregkh/linux/v6.1.100/mm/shmem.c),
+[GEM documentation](https://docs.kernel.org/6.1/gpu/drm-mm.html) and
+[i915 documentation](https://docs.kernel.org/6.1/gpu/i915.html) were checked.
+The full pinned `gem/i915_gem_shmem.c` and `gem/i915_gemfs.c` replace
+`region.c`'s private system objects. The shared platform service supplies
+resident pagecache references, zeroed pages from the existing budgeted page
+allocator, address-space write operations and truncation. It has no swap
+device and refuses writeback by retaining/redirtying pages, as Linux shmem
+does with no swap. No GTT or graphics algorithm belongs in this service.
+The driver's hugepage mount is unused upstream on gen2/gen3 without an
+IOMMU; unavailable mount services must fail explicitly. The source lists,
+hash inventories and adaptation ledger must cover both complete new units.
+Physical-cursor conversion and native CPU mapping require independent
+lifetime/failure fixtures before they can be claimed complete. This work
+alone does not admit UXA or the legacy i810 DDX as the production owner.
+
+Cursor inspection also exposed a shared DMA contract gap. Linux's
+[DMA guide](https://docs.kernel.org/6.1/core-api/dma-api-howto.html#using-consistent-dma-mappings)
+guarantees order-aligned coherent allocations. The original physical-cursor
+allocator relies on that guarantee; the platform previously requested
+unaligned PMM runs. Use the existing PMM aligned-run search for normal RAM
+as well as ISA RAM and request order alignment at the shared DMA boundary.
+Keep the same zones, budget, pins and release path; test an occupied leading
+page so an accidentally aligned first allocation cannot conceal the defect.
+
+Round 3 host evidence exercises the original cursor ioctls on all ten chip
+models: physical conversion on 830M/855GM and gen3, GGTT on 845G/865G,
+image bytes, signed positions, disable, permission refusal, writes/reads and
+replacement failure. The original routines exposed two OOM ownership bugs:
+shmem SG population lost pins when allocation failed within its first
+contiguous segment, and physical conversion lost the SG allocation on a
+page-read error. Listed patches 0005/0006 fix those error exits only.
+Shared tests cover cache identity, zeroing, dirty/write operations, partial
+and whole-page truncation, references surviving final fput and allocation
+failures with cleanup/retry. The model's unfenced aperture views now alias
+the physical-memory memfds even across scattered pages; CPU and GPU writes
+are checked through the same console mapping. Fenced-view fixtures keep
+their existing tiling/swizzle transport.
+
+The legacy GEM_MMAP ioctl now reaches `vm_mmap` because its real shmem file
+exists. That platform operation still returns `-ENODEV`; no kernel pointer
+is exposed to a user process. MMAP_OFFSET CPU and GTT mappings retain their
+real fault, lifetime and revocation path. Thus the shmem prerequisite and
+module cursor path are implemented; the native libdrm-intel transport,
+complete UXA, production i810 handover/DRI1 and DDX/master composition remain
+unfinished. The ledger records host evidence with all Intel tiers partial.
+
+The resident service also follows
+[`mm/shmem.c:1362–1367`](https://github.com/gregkh/linux/blob/v6.1.100/mm/shmem.c#L1362-L1367):
+both no-swap writeback cases redirty the page; reclaim returns activation
+with the page locked, while ordinary writeback unlocks it and returns zero.
+Shared tests exercise both outcomes without discarding the cached bytes.

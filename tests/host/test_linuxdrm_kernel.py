@@ -55,7 +55,7 @@ def main():
                  Path(tmp) / (source.parent.name + '_' + source.stem + '.o')])
         undefined = subprocess.run(['llvm-nm', '-u', Path(tmp) / 'linuxdrm_kernel.o'], capture_output=True, text=True,
                                    check=True).stdout.split()
-        assert 'linuxdrm_init' in undefined and 'kmalloc' in undefined and 'pmm_alloc_contig' in undefined, undefined
+        assert 'linuxdrm_init' in undefined and 'kmalloc' in undefined and 'pmm_alloc_contig_aligned' in undefined, undefined
     print('kernel files of the first whole module (kernel.c, adapter.c, irq_kernel.c, firmware_kernel.c, agp_kernel.c, '
           'vmwgfx_owner.c, driver.c, io.c, ddx.c) build with the kernel flags PASS')
 

@@ -656,6 +656,13 @@ void i915_port_stats(const struct i915_port *p, struct i915_port_stats *out)
     out->files = ls.files_open;
     out->ioctls = (uint32_t)ls.ioctls;
     out->irq_mode = ls.irq_mode;
+    /* Resident pagecache and physical DMA objects use the common page
+     * service directly, in addition to the module's internal allocations. */
+    if (p->ldev) {
+        out->pages_used = ls.pages_live;
+        out->pages_peak = ls.pages_peak;
+        out->runs = ls.runs_live;
+    }
     out->render_wedged = p->render_wedged;
     out->display = p->i915 && !p->abandoned && drm_core_check_feature(&p->i915->drm, DRIVER_MODESET);   /* round 11 */
     if (p->i915 && p->gt_init && !p->abandoned) {

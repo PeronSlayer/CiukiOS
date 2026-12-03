@@ -193,10 +193,8 @@ static uint32_t scan_pixel(unsigned x, unsigned y) { uint32_t v; memcpy(&v, M.sc
 int main(void)
 {
     setbuf(stdout, NULL);
-    M.window = aligned_alloc(4096, (size_t)(RAM_PAGES + OWNER_PAGES) * 4096u);
-    M.scan = aligned_alloc(4096, SCAN_BYTES);
+    model_memory_alloc();
     assert(M.window && M.scan);
-    uint8_t *window_memory = M.window, *scan_memory = M.scan;
     model_platform_init();
     model_reset(0x3582, 0x3580, false);                  /* 855GM */
     model.token = 11; model.generation = 12;
@@ -394,7 +392,7 @@ int main(void)
     backend->detach(model.service, model.service->device);
     free(model.service);
     assert(!intel_engine_stop(&own.engine) && !M.runs_live && M.allocs == M.frees && !M.error && !M.warns);
-    free(window_memory); free(scan_memory);
+    model_memory_free();
     printf("WGL -> shared Mesa i915 (classic 7.11.2) -> copied DRM dispatcher -> layer adapter -> intel2d i915 platform -> "
            "Linux v6.1.100 i915 module: %u verified batches, frames, share group, windowed context, single buffer, "
            "software provider without qualification PASS\n", verified);

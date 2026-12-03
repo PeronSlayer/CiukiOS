@@ -1,5 +1,10 @@
 Linux v6.1.100 - i915 gen2/gen3 submission core and intel-gtt (CiukiOS fx-i915)
 
+fx-intelops Round 3 additionally imports complete gem/i915_gem_shmem.c
+(MIT, Copyright 2014-2016 Intel Corporation) and gem/i915_gemfs.c/.h
+(MIT, Copyright 2017 Intel Corporation). Pristine source bytes and notices
+are retained; error-unwind patches applied to build copies are listed in PATCHES.md.
+
 These files are unmodified copies from the Linux kernel source archive
 linux-6.1.100.tar.xz (https://cdn.kernel.org/pub/linux/kernel/v6.x/,
 SHA-256 b9aa6ec1a00f234d6c6f2d428fbb0a6bf459606c259263df978f86685b65a8b9).

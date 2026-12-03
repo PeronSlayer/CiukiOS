@@ -615,7 +615,8 @@ struct page *ciuki_i915_pfn_lookup(unsigned long pfn)
     }
     /* Round 8: a pinned user page of a USERPTR object (the layer's
      * pin_user_pages_fast records; i915_gem_userptr.c's sg walks). */
-    return ldrm_user_pfn_to_page(pfn);
+    struct page *page = ldrm_pfn_to_page(pfn);
+    return page ? page : ldrm_user_pfn_to_page(pfn);
 }
 struct page *ciuki_i915_pfn_to_page(unsigned long pfn)
 {

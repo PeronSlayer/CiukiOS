@@ -52,6 +52,9 @@ SCENARIOS += ('display-reset-gen2', 'display-reset-gen3')
 SCENARIOS += ('display-overlay-gen2', 'display-overlay-gen3')
 SCENARIOS += ('display-irq', 'display-irq-fallback')
 SCENARIOS += ('display-reset-failure',)
+SCENARIOS += ('display-cursor-gen2', 'display-cursor-gen3')
+SCENARIOS += ('display-reset-failure-irq', 'display-reset-failure-945')
+SCENARIOS += ('shmem-failure',)
 
 
 def load(name, path):

@@ -59,7 +59,8 @@ struct linuxdrm_platform {
     /* ---- round 3 (appended; every hook optional, NULL is a bounded
      * refusal recorded by the layer) ---------------------------------------
      * Page service (doc 4.6). dma_alloc_run gives `pages` physically
-     * contiguous, pinned, zeroed 4 KiB pages whose bus addresses all lie
+     * contiguous, pinned, zeroed 4 KiB pages, aligned to the next power of
+     * two of `pages` as alloc_pages/dma_alloc_coherent require, whose bus addresses all lie
      * below `limit` (the device's DMA mask, 0xffffffff for 32 bits) and
      * which the kernel addresses linearly from the returned pointer; NULL
      * when no such run exists (the layer then tries smaller runs, as

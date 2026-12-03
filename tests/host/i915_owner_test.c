@@ -164,8 +164,7 @@ int main(int argc,char **argv)
     no_revoke=!strcmp(scenario,"hold-no-revoke");
     bind_publish_failure=!strcmp(scenario,"bind-publish-failure");
     fail_publish=bind_publish_failure;
-    M.window=aligned_alloc(4096,(RAM_PAGES+OWNER_PAGES)*4096u);
-    M.scan=aligned_alloc(4096,SCAN_BYTES);
+    model_memory_alloc();
     bool gpu_gen2=!strcmp(scenario,"gpu-error-gen2");
     bool gpu_failure=!strcmp(scenario,"gpu-error-failure");
     model_reset(gpu_gen2 ? 0x3582 : 0x27a2,gpu_gen2 ? 0x3580 : 0x27a0,!gpu_gen2);
@@ -240,7 +239,7 @@ int main(int argc,char **argv)
         CHECK(!provider->blank(true) && !provider->blank(false) && can_draw);
         CHECK(!intel_i915_shutdown() && !provider && !lent && !linuxdrm_bound());
         CHECK(gpu_faults==1 && !revocations);
-        free(M.window);free(M.scan);
+        model_memory_free();
         printf("PASS production i915 GPU error: %s, native diagnostic, same framebuffer/mode/generation, CPU drawing and DPMS, idle-gated teardown\n",
                recovered ? "upstream reset restores rendering" : "upstream wedges rendering without losing the display");
         return 0;
@@ -308,7 +307,7 @@ int main(int argc,char **argv)
         CHECK(linuxdrm_device_hold(dev)==-EOPNOTSUPP && !linuxdrm_device_held(dev) && installed_frame);
         CHECK(!owner_unmap(NULL,client_map) && !driver->close(client));
         backend->unreserve(mapped_service->device);backend->detach(mapped_service,mapped_service->device);free(mapped_service);
-        CHECK(!intel_i915_shutdown());free(M.window);free(M.scan);
+        CHECK(!intel_i915_shutdown());model_memory_free();
         puts("PASS production i915 KMS owner: missing PTE revocation hook refuses hold reversibly");return 0;
     }
     if (!strcmp(scenario,"hold-cached-frame") || !strcmp(scenario,"hold-cached-fault")) {
@@ -364,7 +363,7 @@ int main(int argc,char **argv)
     service_busy=true;CHECK(intel_i915_shutdown()==-EBUSY && linuxdrm_bound()==dev);
     service_busy=false;
     CHECK(!intel_i915_shutdown() && !provider && !lent && !linuxdrm_bound() && !takebacks);
-    free(M.window);free(M.scan);
+    model_memory_free();
     puts("PASS production i915 KMS owner: one bind/ASD marker, provider and scaled panel modes, stable IDs, master exclusion/lastclose publication, growth then shrink without intel2d restart, DPMS, DOS VGA authority and early retry, abort return, clean stop reservation refusal");
     return 0;
 }

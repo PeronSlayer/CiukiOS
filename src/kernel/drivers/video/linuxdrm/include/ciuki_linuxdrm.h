@@ -1380,7 +1380,9 @@ static inline void *memdup_user(const void __user *src, size_t len)
 
 /* ---- files, inodes, poll, mm objects (the parts the DRM core reads) ------ */
 struct inode { dev_t i_rdev; void *i_private; struct address_space *i_mapping; };
-struct address_space { void *host; };
+struct address_space_operations;
+struct address_space { void *host; const struct address_space_operations *a_ops;
+    gfp_t gfp_mask; bool unevictable_ciuki; void *shmem_ciuki; };
 struct file_operations;
 struct file { void *private_data; unsigned int f_flags; fmode_t f_mode; loff_t f_pos;
               struct inode *f_inode; const struct file_operations *f_op; struct address_space *f_mapping;
@@ -1686,9 +1688,11 @@ static inline pgprot_t vm_get_page_prot(unsigned long vm_flags) { pgprot_t p = {
  * page is highmem. */
 struct ldrm_run;
 struct page { unsigned long flags; unsigned long private; struct list_head lru; void *virtual_ciuki;
-              dma_addr_t bus_ciuki; struct ldrm_run *run_ciuki; };
+              dma_addr_t bus_ciuki; struct ldrm_run *run_ciuki;
+              unsigned int shmem_refs_ciuki; };
 struct folio { struct page page; };
 unsigned long ldrm_page_to_pfn(const struct page *);
+struct page *ldrm_pfn_to_page(unsigned long);
 #define page_to_pfn(p) ldrm_page_to_pfn(p)
 #define page_to_phys(p) ((phys_addr_t)(p)->bus_ciuki)
 #define page_address(p) ((p)->virtual_ciuki)
@@ -1696,9 +1700,21 @@ unsigned long ldrm_page_to_pfn(const struct page *);
 #define set_page_private(p, v) ((p)->private = (unsigned long)(v))
 #define page_private(p) ((p)->private)
 #define put_page(p) ldrm_put_page(p)
-#define get_page(p) ((void)(p))
-#define set_page_dirty(p) ((void)(p))
-#define mark_page_accessed(p) ((void)(p))
+void ldrm_get_page(struct page *);
+#define get_page(p) ldrm_get_page(p)
+#define LDRM_PAGE_DIRTY (1UL << 0)
+#define LDRM_PAGE_ACCESSED (1UL << 1)
+#define LDRM_PAGE_RECLAIM (1UL << 2)
+#define set_page_dirty(p) ((p)->flags |= LDRM_PAGE_DIRTY)
+#define mark_page_accessed(p) ((p)->flags |= LDRM_PAGE_ACCESSED)
+static inline bool clear_page_dirty_for_io(struct page *p)
+{ bool dirty = !!(p->flags & LDRM_PAGE_DIRTY); p->flags &= ~LDRM_PAGE_DIRTY; return dirty; }
+#define SetPageReclaim(p) ((p)->flags |= LDRM_PAGE_RECLAIM)
+#define ClearPageReclaim(p) ((p)->flags &= ~LDRM_PAGE_RECLAIM)
+/* No swap I/O is outstanding on the resident platform. Pinned pages are
+ * conservatively in use and must not enter the no-swap writeback path. */
+#define PageWriteback(p) ((void)(p), false)
+#define page_mapped(p) ((p)->shmem_refs_ciuki > 1)
 /* fx-i915 round 8: the page lock (one operation at a time, doc 4.1: free). */
 #define trylock_page(p) ((void)(p), true)
 #define unlock_page(p) ((void)(p))
@@ -1714,16 +1730,35 @@ void ldrm_pagevec_release(struct pagevec *);
 #define __pagevec_release(pv) ldrm_pagevec_release(pv)
 #define pagevec_release(pv) ldrm_pagevec_release(pv)
 #define check_move_unevictable_pages(pv) ((void)(pv))
-#define mapping_set_unevictable(m) ((void)(m))
-#define mapping_clear_unevictable(m) ((void)(m))
-#define mapping_gfp_constraint(m, f) ((gfp_t)0 & (f))
-#define mapping_set_gfp_mask(m, f) ((void)(m))
-#define mapping_gfp_mask(m) GFP_KERNEL
+#define mapping_set_unevictable(m) ((m)->unevictable_ciuki = true)
+#define mapping_clear_unevictable(m) ((m)->unevictable_ciuki = false)
+#define mapping_gfp_constraint(m, f) (mapping_gfp_mask(m) & (f))
+#define mapping_set_gfp_mask(m, f) ((m)->gfp_mask = (f))
+#define mapping_gfp_mask(m) ((m)->gfp_mask ? (m)->gfp_mask : GFP_KERNEL)
 struct file *ldrm_shmem_file_setup(const char *name, loff_t size, unsigned long flags);
 struct page *ldrm_shmem_read_mapping_page(struct address_space *, pgoff_t);
+struct page *ldrm_shmem_read_mapping_page_gfp(struct address_space *, pgoff_t, gfp_t);
+struct page *ldrm_find_lock_page(struct address_space *, pgoff_t);
+void ldrm_shmem_truncate_range(struct inode *, loff_t, loff_t);
+void ldrm_shmem_fput(struct file *);
+struct vfsmount;
+static inline struct file *shmem_file_setup_with_mnt(struct vfsmount *mnt, const char *name, loff_t size,
+                                                   unsigned long flags)
+{ if (mnt) return (struct file *)(intptr_t)-EOPNOTSUPP; return ldrm_shmem_file_setup(name, size, flags); }
 #define shmem_file_setup(n, s, f) ldrm_shmem_file_setup((n), (s), (f))
 #define shmem_read_mapping_page(m, i) ldrm_shmem_read_mapping_page((m), (i))
-#define shmem_read_mapping_page_gfp(m, i, g) ldrm_shmem_read_mapping_page((m), (i))
+#define shmem_read_mapping_page_gfp(m, i, g) ldrm_shmem_read_mapping_page_gfp((m), (i), (g))
+#define find_lock_page(m, i) ldrm_find_lock_page((m), (i))
+#define shmem_truncate_range(n, s, e) ldrm_shmem_truncate_range((n), (s), (e))
+#define WB_SYNC_NONE 0
+#define SWAP_CLUSTER_MAX 32
+#define AOP_WRITEPAGE_ACTIVATE 0x80000
+struct writeback_control { int sync_mode; long nr_to_write; loff_t range_start, range_end; int for_reclaim; };
+struct address_space_operations {
+    int (*writepage)(struct page *, struct writeback_control *);
+    int (*write_begin)(struct file *, struct address_space *, loff_t, unsigned int, struct page **, void **);
+    int (*write_end)(struct file *, struct address_space *, loff_t, unsigned int, unsigned int, struct page *, void *);
+};
 struct notifier_block { int (*notifier_call)(struct notifier_block *, unsigned long, void *); struct notifier_block *next; int priority; };
 struct device_node;
 struct fwnode_handle;
@@ -1763,6 +1798,15 @@ struct super_block { int unused; };
 struct vfsmount { struct super_block *mnt_sb; };
 struct fs_context;
 struct file_system_type { const char *name; struct module *owner; int (*init_fs_context)(struct fs_context *); void (*kill_sb)(struct super_block *); };
+/* No mountable tmpfs/THP filesystem: shmem_file_setup uses the resident
+ * platform service. i915_gemfs_init on gen2/gen3 returns before lookup. */
+#define SB_KERNMOUNT (1UL << 22)
+static inline struct file_system_type *get_fs_type(const char *name)
+{ (void)name; return NULL; }
+static inline struct vfsmount *vfs_kern_mount(struct file_system_type *type, int flags,
+                                            const char *name, void *data)
+{ (void)type; (void)flags; (void)name; (void)data; return (struct vfsmount *)(intptr_t)-ENODEV; }
+static inline void kern_unmount(struct vfsmount *mnt) { WARN_ON(mnt); }
 struct pseudo_fs_context { int unused; };
 int ldrm_simple_pin_fs(struct file_system_type *, struct vfsmount **, int *count);
 void ldrm_simple_release_fs(struct vfsmount **, int *count);

@@ -164,8 +164,13 @@ static void *ldk_dma_alloc_run(void *ctx, uint32_t pages, uint32_t limit, uint32
     uint64_t bytes = (uint64_t)pages * PAGE_SIZE;
     struct ldk_run *r = kmalloc(sizeof(*r));
     if (!r) { ldk.stats.run_refused++; return NULL; }
+    /* alloc_pages/dma_alloc_coherent guarantee order alignment. The layer
+     * asks power-of-two runs; historical callers may ask other lengths. */
+    uint32_t alignment = 1;
+    while (alignment < pages) alignment <<= 1;
     /* ISA-DMA masks (24 bits, GFP_DMA) take the constrained zone. */
-    uint32_t p = limit < 0x1000000u ? pmm_alloc_dma_run(pages, 1) : pmm_alloc_contig(pages);
+    uint32_t p = limit < 0x1000000u ? pmm_alloc_dma_run(pages, alignment) :
+                                   pmm_alloc_contig_aligned(pages, alignment);
     if (!p) { kfree(r); ldk.stats.run_refused++; return NULL; }
     if ((uint64_t)p + bytes - 1 > limit || (uint64_t)p + bytes > LDK_LINEAR_END ||
         !vmm_cache_alias_ok(p, (uint32_t)bytes, 0))
@@ -179,7 +184,8 @@ static void *ldk_dma_alloc_run(void *ctx, uint32_t pages, uint32_t limit, uint32
 #endif
     mm_claim(p, pages, MM_DMA);
     r->pin = (struct mm_pin){ .generation = LDK_PIN_GENERATION, .first_pfn = p / PAGE_SIZE, .pages = pages,
-                              .address_mask = limit, .alignment = PAGE_SIZE, .direction = MM_PIN_BIDIRECTIONAL };
+                              .address_mask = limit, .alignment = alignment * PAGE_SIZE,
+                              .direction = MM_PIN_BIDIRECTIONAL };
     if (mm_pin(&r->pin)) { mm_release(p, pages, MM_DMA); goto fail; }
     void *virt = LDK_P2V(p);
     memset(virt, 0, (size_t)bytes);

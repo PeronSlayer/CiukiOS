@@ -55,6 +55,69 @@ void ciuki_r3_fail(const char *what, int line);
 #define T(c) do { if (!(c)) { ciuki_r3_fail(#c, __LINE__); return -EINVAL; } } while (0)
 #define TE(e) do { int __e = (e); if (__e) { ciuki_r3_fail(#e, __LINE__); return __e < 0 ? __e : -EINVAL; } } while (0)
 
+/* Fixed-size resident files: the graphics module sees the same cached
+ * page after dropping its pin. Cache removal and last fput drop only
+ * their own references, including when a reader outlives the inode. */
+int ciuki_r3_shmem(void *unused)
+{
+    (void)unused;
+    struct file *file = shmem_file_setup("gem-test", 4 * PAGE_SIZE + 17, VM_NORESERVE);
+    struct page *first = NULL, *again = NULL, *last = NULL;
+    int ret = -ENOMEM;
+    if (IS_ERR(file)) return PTR_ERR(file);
+    struct address_space *m = file->f_mapping;
+    T(PTR_ERR(shmem_read_mapping_page(NULL, 0)) == -EINVAL);
+    T(file_inode(file)->i_mapping == m && m->host == file_inode(file));
+    T(IS_ERR(shmem_read_mapping_page(m, 5)) && PTR_ERR(shmem_read_mapping_page(m, 5)) == -EINVAL);
+    T(!find_lock_page(m, 0));
+    first = shmem_read_mapping_page(m, 0);
+    if (IS_ERR(first)) { ret = PTR_ERR(first); first = NULL; goto out; }
+    T(ldrm_pfn_to_page(page_to_pfn(first)) == first);
+    for (unsigned i = 0; i < PAGE_SIZE; i++) T(!((unsigned char *)page_address(first))[i]);
+    memset(page_address(first), 0x7b, PAGE_SIZE);
+    again = shmem_read_mapping_page(m, 0);
+    if (IS_ERR(again)) { ret = PTR_ERR(again); again = NULL; goto out; }
+    T(again == first && first->shmem_refs_ciuki == 3);
+    put_page(again); again = NULL;
+    struct writeback_control wbc = {.for_reclaim = 1};
+    T(m->a_ops->writepage(first, &wbc) == AOP_WRITEPAGE_ACTIVATE);
+    T(clear_page_dirty_for_io(first) && !clear_page_dirty_for_io(first));
+    wbc.for_reclaim = 0;
+    T(!m->a_ops->writepage(first, &wbc) && clear_page_dirty_for_io(first));
+    T(m->a_ops->writepage(first, NULL) == -EINVAL);
+    mapping_set_unevictable(m); T(m->unevictable_ciuki);
+    mapping_clear_unevictable(m); T(!m->unevictable_ciuki);
+    shmem_truncate_range(file_inode(file), 7, 12);
+    T(((unsigned char *)page_address(first))[6] == 0x7b && !((unsigned char *)page_address(first))[7] &&
+      !((unsigned char *)page_address(first))[12] && ((unsigned char *)page_address(first))[13] == 0x7b);
+    shmem_truncate_range(file_inode(file), 0, PAGE_SIZE - 1);
+    T(first->shmem_refs_ciuki == 1 && !find_lock_page(m, 0));
+    again = shmem_read_mapping_page(m, 0);
+    if (IS_ERR(again)) { ret = PTR_ERR(again); again = NULL; goto out; }
+    T(again != first && !((unsigned char *)page_address(again))[6]);
+    last = shmem_read_mapping_page(m, 4);
+    if (IS_ERR(last)) { ret = PTR_ERR(last); last = NULL; goto out; }
+    struct page *written = NULL;
+    void *data = NULL;
+    T(!m->a_ops->write_begin(file, m, 4 * PAGE_SIZE + 3, 14, &written, &data));
+    T(written == last);
+    memset((char *)page_address(written) + 3, 0x9c, 14);
+    T(m->a_ops->write_end(file, m, 4 * PAGE_SIZE + 3, 14, 14, written, data) == 14);
+    T(m->a_ops->write_begin(file, m, 4 * PAGE_SIZE + 17, 1, &written, &data) == -EINVAL);
+    get_file(file); fput(file);
+    T(last->shmem_refs_ciuki == 2);
+    fput(file); file = NULL;
+    T(last->shmem_refs_ciuki == 1 && ((unsigned char *)page_address(last))[16] == 0x9c);
+    T(first->shmem_refs_ciuki == 1 && ((unsigned char *)page_address(first))[13] == 0x7b);
+    ret = 0;
+out:
+    if (file) fput(file);
+    if (first) put_page(first);
+    if (again) put_page(again);
+    if (last) put_page(last);
+    return ret;
+}
+
 /* ======================================================================
  * ciukittm
  * ==================================================================== */

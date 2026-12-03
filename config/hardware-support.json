@@ -3455,7 +3455,7 @@
    "functions": {
     "2d": {
      "tier": "partial",
-     "basis": "native intel2d and persistent Linux i915 KMS console with live ownership/publication checks; upstream overlay and gen2 render wedge host-model tested; xf86-video-intel 2.21.15 UXA/native libdrm-intel display transport incomplete (docs/design/intel-ddx-port.md)"
+     "basis": "native intel2d and persistent Linux i915 KMS console with live ownership/publication checks; upstream overlay, resident GEM backing, physical/GGTT cursor and gen2 render wedge host-model tested; xf86-video-intel 2.21.15 UXA/native libdrm-intel display transport incomplete (docs/design/intel-ddx-port.md)"
     },
     "opengl": {
      "tier": "partial",
@@ -3510,7 +3510,7 @@
    "functions": {
     "2d": {
      "tier": "partial",
-     "basis": "native intel2d and persistent Linux i915 KMS console; upstream overlay and same-mode gen3 reset host-model tested; failed-reset display recovery remains open; xf86-video-intel 2.21.15 UXA/native libdrm-intel display transport incomplete (docs/design/intel-ddx-port.md)"
+     "basis": "native intel2d and persistent Linux i915 KMS console; upstream overlay, resident GEM backing, physical cursor and same-mode gen3 reset host-model tested; failed reset follows upstream with retained CPU-console fallback; xf86-video-intel 2.21.15 UXA/native libdrm-intel display transport incomplete (docs/design/intel-ddx-port.md)"
     },
     "opengl": {
      "tier": "partial",
@@ -3554,7 +3554,7 @@
    "functions": {
     "2d": {
      "tier": "partial",
-     "basis": "native intel2d and persistent Linux i915 KMS console; upstream overlay and same-mode gen3 reset host-model tested; failed-reset display recovery remains open; xf86-video-intel 2.21.15 UXA/native libdrm-intel display transport incomplete (docs/design/intel-ddx-port.md)"
+     "basis": "native intel2d and persistent Linux i915 KMS console; upstream overlay, resident GEM backing, physical cursor and same-mode gen3 reset host-model tested; failed reset follows upstream with retained CPU-console fallback; xf86-video-intel 2.21.15 UXA/native libdrm-intel display transport incomplete (docs/design/intel-ddx-port.md)"
     },
     "opengl": {
      "tier": "partial",
@@ -3592,7 +3592,7 @@
    "functions": {
     "2d": {
      "tier": "partial",
-     "basis": "native intel2d and persistent Linux i915 KMS console; upstream overlay and same-mode gen3 reset host-model tested; failed-reset display recovery remains open; xf86-video-intel 2.21.15 UXA/native libdrm-intel display transport incomplete (docs/design/intel-ddx-port.md)"
+     "basis": "native intel2d and persistent Linux i915 KMS console; upstream overlay, resident GEM backing, physical cursor and same-mode gen3 reset host-model tested; failed reset follows upstream with retained CPU-console fallback; xf86-video-intel 2.21.15 UXA/native libdrm-intel display transport incomplete (docs/design/intel-ddx-port.md)"
     },
     "opengl": {
      "tier": "partial",
@@ -3632,7 +3632,7 @@
    "functions": {
     "2d": {
      "tier": "partial",
-     "basis": "native intel2d and persistent Linux i915 KMS console; upstream overlay and same-mode gen3 reset host-model tested; failed-reset display recovery remains open; xf86-video-intel 2.21.15 UXA/native libdrm-intel display transport incomplete (docs/design/intel-ddx-port.md)"
+     "basis": "native intel2d and persistent Linux i915 KMS console; upstream overlay, resident GEM backing, physical cursor and same-mode gen3 reset host-model tested; failed reset follows upstream with retained CPU-console fallback; xf86-video-intel 2.21.15 UXA/native libdrm-intel display transport incomplete (docs/design/intel-ddx-port.md)"
     },
     "opengl": {
      "tier": "partial",

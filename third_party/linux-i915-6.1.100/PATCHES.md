@@ -2,13 +2,46 @@
 
 Every file in this directory is byte-identical to the file of the same path
 in `linux-6.1.100.tar.xz` (SHA256SUMS; tests/host/test_i915_port.py checks
-every hash on each run). The two changes to upstream code (rounds 4 and 11)
+every hash on each run). The six listed changes to upstream code
 are patches applied exactly (`patch --fuzz=0`) to copies in
 `build/external/linux-i915-6.1.100-ciuki` by the recipe
 (`src/kernel/drivers/video/intel2d/i915/build.py`, `PATCHES`), as fx-svga's
 vmwgfx recipe does; the vendored bytes stay unchanged.
 
 ## Patches
+
+fx-intelops Round 3 compiles complete Linux 6.1.100
+`gem/i915_gem_shmem.c` and `gem/i915_gemfs.c` (plus its header), replacing
+`region.c` and the extracted shmem release/predicate substitutes. Their
+pristine bytes and MIT notices remain intact; SHA256SUMS/UPSTREAM.json
+record them. Source: gregkh/linux tag v6.1.100, verified through its GitHub
+contents endpoint. Shared platform shmem supplies resident, budgeted cached
+pages, dirty/accessed state, write operations, file/page references and
+truncation; PFN lookup covers pagecache allocations as well as direct
+module allocations. SG walkers resolve PFNs across separately allocated
+descriptors. The hugepage mount branch is unused on these generations
+without an IOMMU; unavailable mount calls fail. Legacy implicit user-VMA
+transport remains unavailable (-ENODEV); explicit mmap offsets retain the
+original fault/revocation path. The whole upstream reset/display sequence
+is preserved, including CPU-console fallback on a failed gen3 reset.
+
+- `0005-shmem-release-partial-first-segment.patch`: in
+  `shmem_sg_alloc_table`'s error path, test `st->nents`, not whether `sg`
+  advanced beyond its first entry. OOM can occur after pinning pages into
+  that first contiguous segment. The original branch loses those pins;
+  release every populated segment with the existing upstream helper.
+  Reproduced by the host `shmem-failure` case before the correction.
+- `0006-phys-free-sg-on-page-read-error.patch`: in
+  `i915_gem_object_get_pages_phys`, release the allocated SG table before
+  freeing its descriptor when a backing-page read fails during copy-in.
+  The existing coherent allocation unwind stays unchanged. Cursor models
+  refuse a replacement after one cache page and verify the old cursor
+  stays active, then verify complete cleanup and retry.
+
+Both patches change error ownership only, applied to build copies with
+`--fuzz=0`; no drawing, conversion, register or reset algorithm is replaced.
+No new included-C source is selected; target/combined nm audits still
+check that no external definition duplicates the shared Linux DRM library.
 
 fx-intelops Round 2 continuation changes platform glue only: the native
 diagnostic uses the kernel string/export boundary; scalar buffer access

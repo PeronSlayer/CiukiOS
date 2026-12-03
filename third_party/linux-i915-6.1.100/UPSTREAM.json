@@ -3,7 +3,7 @@
   "url": "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.1.100.tar.xz",
   "archive_sha256": "b9aa6ec1a00f234d6c6f2d428fbb0a6bf459606c259263df978f86685b65a8b9",
   "archive_checksum_source": "https://cdn.kernel.org/pub/linux/kernel/v6.x/sha256sums.asc (entry linux-6.1.100.tar.xz matched; the PGP signature was not verified: no kernel.org key in the local keyring)",
-  "fetched": "2026-11-25 (round 1; round 2 added units and headers from the same archive); round 8 (2026-11-25) added gem/i915_gem_mman.c, i915_mm.c, i915_mm.h and gem/i915_gem_userptr.c from the same archive; round 9 (2026-11-25) added gem/i915_gem_stolen.c from the same archive; round 11 (2026-11-26) added the display units of build.py DISPLAY (drivers/gpu/drm/i915/display: 44 units, intel_pm.c, i915_irq.c, i915_suspend.c, gem/i915_gem_phys.c, gem/i915_gem_pm.c) and the headers they include (i915 display headers, include/drm/display/{drm_dp_dual_mode_helper,drm_dsc,drm_dsc_helper,drm_hdcp,drm_hdcp_helper,drm_hdmi_helper}.h, include/drm/drm_mipi_dsi.h, include/drm/i915_mei_hdcp_interface.h, include/linux/circ_buf.h, include/video/vga.h) from the same archive: 144 files; later in round 11 the fbdev console: display/intel_fbdev.c, drivers/gpu/drm/drm_fb_helper.c with the two private headers it includes (drivers/gpu/drm/drm_internal.h, drm_crtc_helper_internal.h) and include/linux/fb.h (the layer keeps a reduced fb.h; this module compiles against upstream's): 438 files in all; fx-intelops Round 2 adds complete display/intel_overlay.c from gregkh/linux tag v6.1.100 (Git blob c12bdca8da9ba60b0ccc55ce30e49ad1e7a43102)",
+  "fetched": "2026-11-25 (round 1; round 2 added units and headers from the same archive); round 8 (2026-11-25) added gem/i915_gem_mman.c, i915_mm.c, i915_mm.h and gem/i915_gem_userptr.c from the same archive; round 9 (2026-11-25) added gem/i915_gem_stolen.c from the same archive; round 11 (2026-11-26) added the display units of build.py DISPLAY (drivers/gpu/drm/i915/display: 44 units, intel_pm.c, i915_irq.c, i915_suspend.c, gem/i915_gem_phys.c, gem/i915_gem_pm.c) and the headers they include (i915 display headers, include/drm/display/{drm_dp_dual_mode_helper,drm_dsc,drm_dsc_helper,drm_hdcp,drm_hdcp_helper,drm_hdmi_helper}.h, include/drm/drm_mipi_dsi.h, include/drm/i915_mei_hdcp_interface.h, include/linux/circ_buf.h, include/video/vga.h) from the same archive: 144 files; later in round 11 the fbdev console: display/intel_fbdev.c, drivers/gpu/drm/drm_fb_helper.c with the two private headers it includes (drivers/gpu/drm/drm_internal.h, drm_crtc_helper_internal.h) and include/linux/fb.h (the layer keeps a reduced fb.h; this module compiles against upstream's): 438 files in all; fx-intelops Round 2 adds complete display/intel_overlay.c from gregkh/linux tag v6.1.100 (Git blob c12bdca8da9ba60b0ccc55ce30e49ad1e7a43102); fx-intelops Round 3 (2026-12-03) adds complete gem/i915_gem_shmem.c and gem/i915_gemfs.c with i915_gemfs.h from gregkh/linux tag v6.1.100; bytes verified through the GitHub primary-source connector",
   "paths": "the files compiled by src/kernel/drivers/video/intel2d/i915/build.py and every header they include (clang -M closure of the units and the glue), the i915 Makefile (upstream unit lists for the port plan) and the license texts",
   "files": {
     "COPYING": "fb5a425bd3b3cd6071a3a9aff9909a859e7c1158d54d32e07658398cd67eb6a0",
@@ -183,6 +183,7 @@
     "drivers/gpu/drm/i915/gem/i915_gem_pm.h": "8dc39f11e035da2294d6c5490b88847b7040c8ee4cd42f1f9eb3ad81e38a9777",
     "drivers/gpu/drm/i915/gem/i915_gem_region.c": "5a2c2a9402947caa5694c8e2b9286e45190ac0eae3dd8a0143cbee6eddef2cbe",
     "drivers/gpu/drm/i915/gem/i915_gem_region.h": "d54bc0881e6526c93fd20ba7668383b08f5459bc8e5e3a20bca63d4c9c5aa702",
+    "drivers/gpu/drm/i915/gem/i915_gem_shmem.c": "72225ac888ff6bc837cef2ad01e60fcec81c66bf687f4d69ee90b1acb1baec51",
     "drivers/gpu/drm/i915/gem/i915_gem_shrinker.h": "a53006275bab8004cd146c781a38d279fc514c610c6db18c815e3995c4809f31",
     "drivers/gpu/drm/i915/gem/i915_gem_stolen.c": "2495276a0f6a5d444e944090f26f0b77cd2da613202aa878d2b2c221fd0d85b6",
     "drivers/gpu/drm/i915/gem/i915_gem_stolen.h": "a12e91a3ab7deb51c1f8d6db66b6d1b47f39d29614032a6c039c78d445695756",
@@ -194,6 +195,8 @@
     "drivers/gpu/drm/i915/gem/i915_gem_userptr.c": "3a2112c18ea5f2afd90a9afd8f09759e9679dc888ea44d8172bed13ee2469152",
     "drivers/gpu/drm/i915/gem/i915_gem_userptr.h": "ba0f503e61d728cba1b4a7ea5288f532b28a43eadd5516d97339b7d7328dc5fb",
     "drivers/gpu/drm/i915/gem/i915_gem_wait.c": "3638fff5587455b3a25a37be8d441ccaaeb62577f78aef86c19f32256771e883",
+    "drivers/gpu/drm/i915/gem/i915_gemfs.c": "ff68ed49f5ba746d8e8aeb5245cea359bed01af5bfef2677084c838e4d302f88",
+    "drivers/gpu/drm/i915/gem/i915_gemfs.h": "7c7ac869a85cdc856148bf54cadd1c929d131996466d166b441970ebdf0db4e1",
     "drivers/gpu/drm/i915/gt/gen2_engine_cs.c": "66b78fe894e6f4d957e197633235fee19df8a1508975cc5a29d7b574832f7241",
     "drivers/gpu/drm/i915/gt/gen2_engine_cs.h": "4087071ec26afeaac353850cf786d4465cb179f2524ba42d82725e2d17a962bb",
     "drivers/gpu/drm/i915/gt/gen6_engine_cs.h": "4fcce560ed744353856cda3bb154da2aaf9380b7b106ca43b79362a09a31eee4",
@@ -478,6 +481,8 @@
     "drivers/gpu/drm/i915/gem/i915_gem_pages.c",
     "drivers/gpu/drm/i915/gem/i915_gem_domain.c",
     "drivers/gpu/drm/i915/gem/i915_gem_region.c",
+    "drivers/gpu/drm/i915/gem/i915_gem_shmem.c",
+    "drivers/gpu/drm/i915/gem/i915_gemfs.c",
     "drivers/gpu/drm/i915/intel_memory_region.c",
     "drivers/gpu/drm/i915/gem/i915_gem_clflush.c",
     "drivers/gpu/drm/i915/i915_gem_ww.c",
@@ -562,8 +567,8 @@
     "drivers/gpu/drm/drm_fb_helper.c",
     "drivers/gpu/drm/i915/display/intel_overlay.c"
   ],
-  "not_ported_yet": "See docs/design/intel-ddx-port.md fx-intelops Round 2 and f7-family-intel-gen2-gen3.md sections 22-25. The persistent KMS owner, original overlay unit and reset/display bracket have host coverage. Complete UXA/native libdrm-intel BO/file/mapping/event transport, shmem-backed physical cursors, DMI/OpRegion integration, failed gen3 reset display-service recovery and board qualification remain open. excluded.c and excluded_display.c list the functions of units not compiled.",
-  "build": "src/kernel/drivers/video/intel2d/i915/build.py compiles the units unmodified (four of them from patched copies in build/external, PATCHES.md) against the shared layer's Linux service header with the family overlay (include/ciuki_i915_overlay.h, include/ciuki_i915_display.h) and links them with the glue (glue.c, device.c, probe.c, region.c, verifier.c, excluded.c, selftest.c, present.c, display.c, excluded_display.c, fbdev.c) into one object exporting only i915_port_*",
+  "not_ported_yet": "See docs/design/intel-ddx-port.md fx-intelops Round 3 and f7-family-intel-gen2-gen3.md sections 22-25. The persistent KMS owner, original overlay, resident shmem, physical/GGTT cursor and reset/display bracket have host coverage. Failed gen3 reset follows the pinned sequence with retained CPU-console fallback. Complete UXA/native libdrm-intel BO/file/mapping/event transport, DMI/OpRegion integration and board qualification remain open. excluded.c and excluded_display.c list the functions of units not compiled.",
+  "build": "src/kernel/drivers/video/intel2d/i915/build.py compiles the complete units (six from listed patched copies in build/external, PATCHES.md) against the shared layer's Linux service header with the family overlay (include/ciuki_i915_overlay.h, include/ciuki_i915_display.h) and links them with the glue (glue.c, device.c, probe.c, verifier.c, excluded.c, selftest.c, present.c, display.c, excluded_display.c, fbdev.c) into one object exporting only i915_port_*; Round 3 retires region.c in favor of complete gem/i915_gem_shmem.c and gem/i915_gemfs.c",
   "license": "GPL-2.0 WITH Linux-syscall-note (kernel, COPYING); the i915 and DRM files carry SPDX MIT headers; drivers/char/agp files GPL-2.0; LICENSES/preferred/{GPL-2.0,MIT}",
   "patches": {
     "drivers/char/agp/intel-gtt.c": [
@@ -577,6 +582,25 @@
     ],
     "drivers/gpu/drm/i915/display/intel_overlay.c": [
       "0004-overlay-source-offset-overflow.patch"
+    ],
+    "drivers/gpu/drm/i915/gem/i915_gem_shmem.c": [
+      "0005-shmem-release-partial-first-segment.patch"
+    ],
+    "drivers/gpu/drm/i915/gem/i915_gem_phys.c": [
+      "0006-phys-free-sg-on-page-read-error.patch"
+    ]
+  },
+  "intelops_round3": {
+    "source_tag": "https://github.com/gregkh/linux/tree/v6.1.100",
+    "upstream_added": [
+      "drivers/gpu/drm/i915/gem/i915_gem_shmem.c",
+      "drivers/gpu/drm/i915/gem/i915_gemfs.c",
+      "drivers/gpu/drm/i915/gem/i915_gemfs.h"
+    ],
+    "platform_glue": "Shared budgeted resident pagecache, file/page references, dirty/write/truncate operations and sparse PFN lookup replace region.c's private system objects and extracted shmem substitutes. Shared coherent DMA uses order-aligned PMM runs. Original physical/GGTT cursor ioctls and failed-reset CPU-console fallback are host-model tested; native implicit VMA transport and complete UXA/DDX composition remain incomplete.",
+    "error_unwind_patches": [
+      "0005-shmem-release-partial-first-segment.patch",
+      "0006-phys-free-sg-on-page-read-error.patch"
     ]
   },
   "intelops_round2": {

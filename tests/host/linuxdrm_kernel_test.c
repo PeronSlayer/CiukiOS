@@ -61,9 +61,10 @@ void *ldk_test_p2v(uint32_t p)
 uint32_t ldk_test_irq_save(void) { return irq_depth++; }
 void ldk_test_irq_restore(uint32_t f) { CHECK(irq_depth == f + 1); irq_depth = f; }
 
-static uint32_t take(bool *map, unsigned count, uint32_t base, uint32_t pages)
+static uint32_t take(bool *map, unsigned count, uint32_t base, uint32_t pages, uint32_t alignment)
 {
     for (unsigned i = 0; i + pages <= count; i++) {
+        if (((base / 4096u + i) & (alignment - 1)) != 0) continue;
         bool free_run = true;
         for (unsigned j = 0; j < pages; j++) if (map[i + j]) free_run = false;
         if (!free_run) continue;
@@ -74,16 +75,20 @@ static uint32_t take(bool *map, unsigned count, uint32_t base, uint32_t pages)
 }
 uint32_t pmm_alloc_contig(uint32_t pages)
 {
+    return pmm_alloc_contig_aligned(pages, 1);
+}
+uint32_t pmm_alloc_contig_aligned(uint32_t pages, uint32_t alignment)
+{
     if (contig_fail) return 0;
     if (high_next) { high_next = 0; CHECK(pages == 1 && !high_used); high_used = true; return HIGH_PAGE; }
-    uint32_t p = take(used, POOL_PAGES, POOL_BASE, pages);
+    uint32_t p = take(used, POOL_PAGES, POOL_BASE, pages, alignment);
     if (p) memset(ldk_test_p2v(p), 0xa5, (size_t)pages * 4096u);   /* never zeroed by the PMM */
     return p;
 }
 uint32_t pmm_alloc_dma_run(uint32_t pages, uint32_t alignment)
 {
-    CHECK(alignment == 1);
-    uint32_t p = take(isa_used, ISA_PAGES, ISA_BASE, pages);
+    CHECK(alignment && !(alignment & (alignment - 1)));
+    uint32_t p = take(isa_used, ISA_PAGES, ISA_BASE, pages, alignment);
     if (p) memset(ldk_test_p2v(p), 0x5a, (size_t)pages * 4096u);
     return p;
 }
@@ -109,7 +114,9 @@ bool vmm_cache_alias_ok(uint32_t physical, uint32_t bytes, uint32_t flags)
 uint32_t vmm_kernel_pte(uint32_t va) { (void)va; CHECK(0); return 0; }
 int mm_pin(struct mm_pin *pin)
 {
-    CHECK(pin->generation == 1 && pin->pages && pin->alignment == 4096 && pin->direction == MM_PIN_BIDIRECTIONAL);
+    CHECK(pin->generation == 1 && pin->pages && pin->alignment >= pin->pages * 4096 &&
+          !(pin->alignment & (pin->alignment - 1)) &&
+          !((pin->first_pfn * 4096) & (pin->alignment - 1)) && pin->direction == MM_PIN_BIDIRECTIONAL);
     if (pin_error) return pin_error;
     pins++; pin->ticket = pins; return 0;
 }
@@ -419,6 +426,16 @@ int main(void)
                "heap/SAREA alignment, publication and exact raw-run retirement PASS\n");
     }
     /* DMA runs: contiguous, zeroed, MM_DMA, pinned, on the run list. */
+    reset();
+    uint32_t guard_bus = 0;
+    void *guard_page = p->dma_alloc(p->ctx, &guard_bus);
+    CHECK(guard_page);
+    uint32_t aligned_bus = 0;
+    void *aligned_run = p->dma_alloc_run(p->ctx, 4, UINT32_MAX, &aligned_bus);
+    CHECK(aligned_run && !(aligned_bus & 16383u) && !((uintptr_t)aligned_run & 16383u) && aligned_bus > guard_bus);
+    p->dma_free_run(p->ctx, aligned_run, aligned_bus, 4);
+    p->dma_free(p->ctx, guard_page, guard_bus);
+    CHECK(!pool_used() && !heap_live);
     reset();
     uint32_t bus = 0;
     unsigned char *run = p->dma_alloc_run(p->ctx, 4, 0xffffffffu, &bus);

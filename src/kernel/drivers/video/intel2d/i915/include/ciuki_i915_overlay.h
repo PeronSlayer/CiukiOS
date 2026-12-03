@@ -711,8 +711,8 @@ static inline void list_del_rcu(struct list_head *e) { __list_del_entry(e); e->p
  * the module's own allocations (alloc_pages and friends below) are recorded
  * by the glue, so pfn_to_page finds the page of every frame the module
  * holds; a frame it does not hold is a BUG (Linux would hand back an
- * unrelated struct page). nth_page is pointer arithmetic inside a run, as
- * with SPARSEMEM_VMEMMAP. */
+ * unrelated struct page). Resident file pages and DMA pages also live in
+ * the shared page service; nth_page resolves their PFN across runs. */
 struct page *ciuki_i915_alloc_pages(gfp_t, unsigned int order);
 void ciuki_i915_free_pages(struct page *, unsigned int order);
 struct page *ciuki_i915_pfn_to_page(unsigned long pfn);
@@ -728,7 +728,7 @@ struct page *ciuki_i915_pfn_lookup(unsigned long pfn);   /* NULL for a frame the
 #define __free_pages(p, o) ciuki_i915_free_pages((p), (o))
 #define __free_page(p) ciuki_i915_free_pages((p), 0)
 #define pfn_to_page(pfn) ciuki_i915_pfn_to_page(pfn)
-#define nth_page(page, n) ((page) + (n))
+#define nth_page(page, n) pfn_to_page(page_to_pfn(page) + (n))
 #define vmap_pfn(pfns, n, prot) ((void *)NULL)
 #define PAGE_KERNEL_IO PAGE_KERNEL
 
@@ -875,13 +875,12 @@ static inline bool irq_work_queue(struct irq_work *w) { return ldrm_irq_work_que
 
 /* ---- round 8: gem/i915_gem_mman.c ------------------------------------------
  * i915_gem_mmap_ioctl (the legacy CPU mmap, I915_GEM_MMAP) maps the
- * object's shmem file with vm_mmap. No object of this port has a backing
- * file (region.c: drm_gem_private_object_init, as upstream's internal and
- * stolen objects), so the ioctl answers -ENXIO before it gets there
- * (i915_gem_mman.c 86-92, "prime objects have no backing filp to GEM mmap
- * pages from"); should it ever be reached, vm_mmap fails with -ENODEV and
- * nothing is mapped. The mmap offsets (I915_GEM_MMAP_GTT/MMAP_OFFSET) are
- * mapped through the layer's client mappings (linuxdrm/map.c). */
+ * object's shmem file with vm_mmap. Resident backing now supplies this
+ * file, but the platform still lacks the implicit file-to-user-VMA
+ * operation of that legacy ioctl: vm_mmap explicitly returns -ENODEV.
+ * Never return a kernel address to the calling process. Explicit mmap
+ * offsets (I915_GEM_MMAP_GTT/MMAP_OFFSET) keep using the real fault and
+ * revocation service in linuxdrm/map.c. */
 #define PROT_READ 0x1
 #define PROT_WRITE 0x2
 #define MAP_SHARED 0x01

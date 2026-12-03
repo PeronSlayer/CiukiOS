@@ -85,7 +85,7 @@ KMS_EXTRA = ("drivers/video/hdmi.c", "lib/sort.c", "lib/list_sort.c", "lib/llist
 # object moved back into TT is bound into the GATT again.
 PATCHES = {"drivers/gpu/drm/ttm/ttm_agp_backend.c": ("0001-ttm-agp-rebind-after-unbind.patch",)}
 PATCHED = ROOT / "build/external/linux-drm-6.1.100-ciuki"
-GLUE = ("port.c", "device.c", "excluded.c", "mem.c", "irq.c", "firmware.c", "agp.c", "map.c", "kms.c")
+GLUE = ("port.c", "device.c", "excluded.c", "mem.c", "irq.c", "firmware.c", "agp.c", "map.c", "kms.c", "shmem.c")
 SEAM = ("linuxdrm_*",)
 
 

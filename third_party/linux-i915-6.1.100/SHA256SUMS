@@ -175,6 +175,7 @@ eecd831033b3b15b01dab014906bbcbd0f1d0183befa1f059eedec7cc43fd318  drivers/gpu/dr
 8dc39f11e035da2294d6c5490b88847b7040c8ee4cd42f1f9eb3ad81e38a9777  drivers/gpu/drm/i915/gem/i915_gem_pm.h
 5a2c2a9402947caa5694c8e2b9286e45190ac0eae3dd8a0143cbee6eddef2cbe  drivers/gpu/drm/i915/gem/i915_gem_region.c
 d54bc0881e6526c93fd20ba7668383b08f5459bc8e5e3a20bca63d4c9c5aa702  drivers/gpu/drm/i915/gem/i915_gem_region.h
+72225ac888ff6bc837cef2ad01e60fcec81c66bf687f4d69ee90b1acb1baec51  drivers/gpu/drm/i915/gem/i915_gem_shmem.c
 a53006275bab8004cd146c781a38d279fc514c610c6db18c815e3995c4809f31  drivers/gpu/drm/i915/gem/i915_gem_shrinker.h
 2495276a0f6a5d444e944090f26f0b77cd2da613202aa878d2b2c221fd0d85b6  drivers/gpu/drm/i915/gem/i915_gem_stolen.c
 a12e91a3ab7deb51c1f8d6db66b6d1b47f39d29614032a6c039c78d445695756  drivers/gpu/drm/i915/gem/i915_gem_stolen.h
@@ -186,6 +187,8 @@ b9e80c81cae98d89858ae634c6e5e64896d295364ce0d1c53f7e77a6a91334f3  drivers/gpu/dr
 3a2112c18ea5f2afd90a9afd8f09759e9679dc888ea44d8172bed13ee2469152  drivers/gpu/drm/i915/gem/i915_gem_userptr.c
 ba0f503e61d728cba1b4a7ea5288f532b28a43eadd5516d97339b7d7328dc5fb  drivers/gpu/drm/i915/gem/i915_gem_userptr.h
 3638fff5587455b3a25a37be8d441ccaaeb62577f78aef86c19f32256771e883  drivers/gpu/drm/i915/gem/i915_gem_wait.c
+ff68ed49f5ba746d8e8aeb5245cea359bed01af5bfef2677084c838e4d302f88  drivers/gpu/drm/i915/gem/i915_gemfs.c
+7c7ac869a85cdc856148bf54cadd1c929d131996466d166b441970ebdf0db4e1  drivers/gpu/drm/i915/gem/i915_gemfs.h
 66b78fe894e6f4d957e197633235fee19df8a1508975cc5a29d7b574832f7241  drivers/gpu/drm/i915/gt/gen2_engine_cs.c
 4087071ec26afeaac353850cf786d4465cb179f2524ba42d82725e2d17a962bb  drivers/gpu/drm/i915/gt/gen2_engine_cs.h
 4fcce560ed744353856cda3bb154da2aaf9380b7b106ca43b79362a09a31eee4  drivers/gpu/drm/i915/gt/gen6_engine_cs.h

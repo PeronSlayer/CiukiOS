@@ -20,6 +20,25 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
+/* Keep host mmap constants before the kernel ABI defines its own names. */
+enum { MODEL_PROT_READ = PROT_READ, MODEL_PROT_WRITE = PROT_WRITE,
+       MODEL_PROT_NONE = PROT_NONE, MODEL_MAP_SHARED = MAP_SHARED,
+       MODEL_MAP_PRIVATE = MAP_PRIVATE, MODEL_MAP_FIXED = MAP_FIXED,
+       MODEL_MAP_ANONYMOUS = MAP_ANONYMOUS };
+#undef PROT_NONE
+#undef PROT_READ
+#undef PROT_WRITE
+#undef PROT_EXEC
+#undef MAP_SHARED
+#undef MAP_PRIVATE
+#undef MAP_FIXED
+#undef MAP_ANONYMOUS
+#undef MAP_FAILED
+extern int ftruncate(int, off_t);
+extern int close(int);
+/* Some harnesses include libc before this header, without _GNU_SOURCE. */
+extern int memfd_create(const char *, unsigned int);
 #include "../../src/kernel/drivers/video/intel2d/i915/i915_port.h"
 #include "../../src/kernel/drivers/video/intel2d/intel2d.h"   /* the owner that hands over */
 
@@ -194,6 +213,34 @@ static uint8_t *bus_ptr(uint32_t bus, uint32_t bytes)
     if (bus >= SCAN_BUS && bus + (uint64_t)bytes <= SCAN_BUS + (uint64_t)SCAN_BYTES) return M.scan + (bus - SCAN_BUS);
     if (bus < WINDOW_BUS || bus + (uint64_t)bytes > WINDOW_BUS + (uint64_t)(RAM_PAGES + OWNER_PAGES) * 4096u) return NULL;
     return M.window + (bus - WINDOW_BUS);
+}
+
+/* Real shared aliases for unfenced GGTT maps, including scattered shmem
+ * pages. A copied snapshot cannot model a persistent console CPU view. */
+static int model_ram_fd = -1, model_scan_fd = -1;
+static struct model_iomap { void *base; size_t bytes; struct model_iomap *next; } *model_iomaps;
+static void model_memory_alloc(void)
+{
+    CHECK(model_ram_fd == -1 && model_scan_fd == -1);
+    model_ram_fd = memfd_create("i915-model-ram", 0);
+    model_scan_fd = memfd_create("i915-model-stolen", 0);
+    CHECK(model_ram_fd >= 0 && model_scan_fd >= 0);
+    size_t bytes = (size_t)(RAM_PAGES + OWNER_PAGES) * 4096u;
+    CHECK(!ftruncate(model_ram_fd, (off_t)bytes) && !ftruncate(model_scan_fd, SCAN_BYTES));
+    M.window = mmap(NULL, bytes, MODEL_PROT_READ | MODEL_PROT_WRITE, MODEL_MAP_SHARED, model_ram_fd, 0);
+    M.scan = mmap(NULL, SCAN_BYTES, MODEL_PROT_READ | MODEL_PROT_WRITE, MODEL_MAP_SHARED, model_scan_fd, 0);
+    CHECK(M.window != (void *)(intptr_t)-1 && M.scan != (void *)(intptr_t)-1);
+}
+static void __attribute__((unused)) model_memory_free(void)
+{
+    /* Containment/failed-reset scenarios deliberately retain the bound
+     * module and all DMA backing for this process's modeled boot. */
+    if (linuxdrm_bound()) return;
+    CHECK(!model_iomaps);
+    CHECK(!munmap(M.window, (size_t)(RAM_PAGES + OWNER_PAGES) * 4096u) && !munmap(M.scan, SCAN_BYTES));
+    CHECK(!close(model_ram_fd) && !close(model_scan_fd));
+    model_ram_fd = model_scan_fd = -1;
+    M.window = M.scan = NULL;
 }
 static uint8_t *gpu_ptr(uint32_t gpu, uint32_t bytes)
 {
@@ -1276,6 +1323,7 @@ static void *run_alloc(void *ctx, uint32_t pages, uint32_t limit, uint32_t *bus)
     }
     if (M.run_fail_after_free == 1) M.run_fail_after_free = 2;
     for (uint32_t first = 0; pages && first + pages <= RAM_PAGES; first++) {
+        if (((WINDOW_BUS / 4096u + first) & (pages - 1)) != 0) continue;
         uint32_t n = 0;
         while (n < pages && !M.run_used[first + n]) n++;
         if (n == pages) {
@@ -1380,7 +1428,36 @@ static const void *model_aperture_map(void *ctx, uint32_t offset, uint32_t bytes
     if (!bytes || (uint64_t)offset + bytes > APERTURE) { M.error = "aperture view outside the aperture"; return NULL; }
     uint8_t *a = aperture_alias(offset, bytes);
     if (a) { aperture_views++; M.alias_views++; M.alias_live++; return a; }
-    uint8_t *v = malloc(bytes);
+    bool fenced = false;
+    struct model_fence_reg fence;
+    for (uint32_t at = offset & ~4095u; at < (uint64_t)offset + bytes; at += 4096)
+        if (model_fence_at(at, &fence)) { fenced = true; break; }
+    if (!fenced && !(offset & 4095u) && !(bytes & 4095u)) {
+        void *view = mmap(NULL, bytes, MODEL_PROT_NONE, MODEL_MAP_PRIVATE | MODEL_MAP_ANONYMOUS, -1, 0);
+        if (view == (void *)(intptr_t)-1) return NULL;
+        for (uint32_t i = 0; i < bytes / 4096u; i++) {
+            uint32_t pte = M.gtt[offset / 4096u + i], bus = pte & ~4095u;
+            int fd = -1;
+            off_t pos = 0;
+            if (bus >= WINDOW_BUS && bus - WINDOW_BUS < (RAM_PAGES + OWNER_PAGES) * 4096u) {
+                fd = model_ram_fd; pos = bus - WINDOW_BUS;
+            } else if (bus >= SCAN_BUS && bus - SCAN_BUS < SCAN_BYTES) {
+                fd = model_scan_fd; pos = bus - SCAN_BUS;
+            }
+            if (!(pte & 1u) || fd < 0 || mmap((char *)view + i * 4096u, 4096,
+                MODEL_PROT_READ | MODEL_PROT_WRITE, MODEL_MAP_FIXED | MODEL_MAP_SHARED, fd, pos) == (void *)(intptr_t)-1) {
+                munmap(view, bytes); return NULL;
+            }
+        }
+        struct model_iomap *map = malloc(sizeof(*map));
+        if (!map) { munmap(view, bytes); return NULL; }
+        *map = (struct model_iomap){view, bytes, model_iomaps}; model_iomaps = map;
+        aperture_views++; M.alias_views++; M.alias_live++;
+        return view;
+    }
+    /* io_mapping_map_wc/vmm_ioremap returns a page-aligned view. i915
+     * reserves its low PAGE_SHIFT bits for map tags, even on the host. */
+    uint8_t *v = aligned_alloc(4096, ((size_t)bytes + 4095u) & ~(size_t)4095u);
     if (!v) return NULL;
     if (aperture_rw(offset, v, bytes, false)) { free(v); M.error = "aperture view of an unmapped page"; return NULL; }
     aperture_views++;
@@ -1389,6 +1466,14 @@ static const void *model_aperture_map(void *ctx, uint32_t offset, uint32_t bytes
 static void model_aperture_unmap(void *ctx, const void *view, uint32_t bytes)
 {
     (void)ctx; (void)bytes;
+    for (struct model_iomap **at = &model_iomaps; *at; at = &(*at)->next) {
+        struct model_iomap *map = *at;
+        if (map->base != view) continue;
+        CHECK(bytes == map->bytes && M.alias_live);
+        CHECK(!munmap(map->base, map->bytes));
+        *at = map->next; free(map); M.alias_live--;
+        return;
+    }
     if (model_aliased(view)) { if (M.alias_live) M.alias_live--; else M.error = "alias view unmapped twice"; return; }
     free((void *)view);
 }
