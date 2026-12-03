@@ -5773,6 +5773,9 @@ static void desktop_receive_clients(struct desktop *d,int gate)
         if (quiet && open && rx_polled[i] && rx_polled_fd[i]==d->clients[i].channel &&
             desk_receive_skip(d,i,rx_polled_ns)) { desk_lease_turns.skipped++; continue; }
         if (!open) continue;
+        /* A ready frame runs before any new potentially blocking request.
+         * Leave the cursor and unread/PONG state intact until service resumes. */
+        if (motion && d->animation.active && monotonic()>=until) break;
         if (lease_turn_start && open) desk_lease_turns.receives++;
         desk_receive_turn(d,i,desktop_receive);
         d->receive_next=(i+1)%DESK_CLIENTS;

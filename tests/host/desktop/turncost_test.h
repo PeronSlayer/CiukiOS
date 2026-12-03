@@ -98,6 +98,8 @@ static void tc_animation_ipc(void)
     /* A slow transport consumes the time budget. Resume after it next
      * turn, including across elapsed frame deadlines; no channel starves. */
     for (unsigned turn=0;turn<6;turn++) {
+        /* Each fresh render phase leaves a service slot. */
+        d.next_frame_ns=monotonic()+DESK_FRAME_NS;
         uint64_t before=model_us;
         desktop_receive_clients(&d,0);
         if (model_us-before!=tc_receive_cost_us)
@@ -107,6 +109,15 @@ static void tc_animation_ipc(void)
         assert(model_us-before==tc_receive_cost_us);
     }
     for (unsigned fd=20;fd<23;fd++) assert(tc_receives[fd]==2);
+    /* A due frame admits zero requests, even if the first would stall.
+     * Fairness cursor and EAGAIN/PONG evidence survive the deferral. */
+    d.next_frame_ns=monotonic();
+    unsigned next=d.receive_next; uint64_t before=model_us;
+    tc_receive_cost_us=51091;
+    desktop_receive_clients(&d,0);
+    assert(model_us==before && d.receive_next==next);
+    for (unsigned fd=20;fd<23;fd++) assert(tc_receives[fd]==2);
+    tc_receive_cost_us=6000;
     d.animation.active=0;
     desktop_receive_clients(&d,0);
     for (unsigned fd=20;fd<23;fd++) assert(tc_receives[fd]==3);

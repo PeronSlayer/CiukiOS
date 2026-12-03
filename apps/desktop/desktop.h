@@ -1048,6 +1048,11 @@ struct desktop {
                   * extend_ns (the zoom held at its end for the last slices). */
                  uint64_t hold_ns, gap_max_ns, cpu_ns, cpu_start_ns, extend_ns;
                  uint64_t interval_max_ns; /* completed redraw interval, includes work and turn gaps */
+                 /* Largest individual synchronous adapter/IPC calls while a
+                  * motion/hold is active. call_op: 0=CPU present, 1+CIUKI_ACCEL_*,
+                  * 65536=command query, 65537=batch, 65538=fence release. */
+                 uint64_t call_max_ns, receive_max_ns;
+                 unsigned call_op, receive_type;
                  /* fx-animfluid round 2: the planned duration, the largest image drawn in
                   * one frame (pixels), the scale cap (permille of the full-size end, 1000:
                   * none) and the refreshes the image waited for its staging. */

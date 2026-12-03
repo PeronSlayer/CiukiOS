@@ -4134,6 +4134,7 @@ void desk_receive_turn(struct desktop *d, int i,
     if (i<0 || i>=DESK_CLIENTS || !receive) return;
     struct desk_client *c=&d->clients[i];
     if (c->channel<0 || c->v3_peer || c->spawn_pending) { desk_flush(d,i); return; }
+    if (d->animation.active && d->time_ns && client_clock(d)>=d->next_frame_ns) return;
     if (c->launch_origin_pending && d->launch_pid_origin) {
         if (d->launch_pid_origin(d,0)) return;
         c->launch_origin=d->launch_pid_origin(d,c->pid);
@@ -4148,14 +4149,23 @@ void desk_receive_turn(struct desktop *d, int i,
         if (d->next_frame_ns<until) until=d->next_frame_ns;
     }
     for (unsigned n=0;n<16 && c->channel>=0 && !c->v3_peer && !c->spawn_pending;n++) {
-        /* One request may be non-preemptible, but sixteen expensive
+        /* Do not enter even the first request after the frame is due.
+         * One request may be non-preemptible, but sixteen expensive
          * handlers must not run through a motion's deadline. A budget exit
          * is not EAGAIN and cannot prove that a PONG was absent. */
-        if (n && d->animation.active && d->time_ns && client_clock(d)>=until) break;
+        if (d->animation.active && d->time_ns && client_clock(d)>=until) break;
         struct ciuki_message m;
+        uint64_t before=d->animation.active ? client_clock(d) : 0;
         int r=receive(c->channel,&m,DONTWAIT);
+        int saved_errno=errno;
         if (r==1) desk_receive(d,i,&m);
-        else {
+        uint64_t end=before ? client_clock(d) : 0;
+        if (r!=1) errno=saved_errno;
+        if (d->animation.active && end>=before && end-before>d->animation.stats.receive_max_ns) {
+            d->animation.stats.receive_max_ns=end-before;
+            d->animation.stats.receive_type=r==1 && m.length>=2 ? m.data[1] : 0;
+        }
+        if (r!=1) {
             if (r<0 && errno==EAGAIN) c->rx_empty_ns=client_clock(d);
             else if (!r || errno!=EINTR) desk_drop_client(d,i);
             break;

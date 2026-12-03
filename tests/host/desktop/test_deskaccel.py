@@ -25,13 +25,13 @@ DESKUI = ["draw.c", "widgets.c", "list.c", "menu.c", "dialog.c", "controls.c", "
           "icon_map.c", "iconx.c", "fileicon.c"]
 
 
-def sources(test):
+def sources(test, root=ROOT):
     # Round 4: deskaccel_test.c runs batches through the kernel's validator and
     # software DIB executor (as commands_test.c does).
-    kernel = ([ROOT / "src/kernel/drivers/video/swdib.c", ROOT / "src/kernel/drivers/video/batch.c"]
+    kernel = ([root / "src/kernel/drivers/video/swdib.c", root / "src/kernel/drivers/video/batch.c"]
               if test == "deskaccel_test.c" else [])
-    return ([ROOT / "apps/desktop" / n for n in DESKTOP] + [ROOT / "apps/libdeskui" / n for n in DESKUI] +
-            [ROOT / "tests/host/desktop/fake.c", ROOT / "tests/host/desktop" / test] + kernel)
+    return ([root / "apps/desktop" / n for n in DESKTOP] + [root / "apps/libdeskui" / n for n in DESKUI] +
+            [root / "tests/host/desktop/fake.c", root / "tests/host/desktop" / test] + kernel)
 
 
 class DeskAccelTests(unittest.TestCase):
@@ -49,8 +49,8 @@ class DeskAccelTests(unittest.TestCase):
     def tearDownClass(cls):
         cls._compiled.cleanup()
 
-    def build(self, folder, test, extra=()):
-        key = (test, tuple(extra))
+    def build(self, folder, test, extra=(), root=ROOT):
+        key = (str(root), test, tuple(extra))
         if key in self._binaries:
             return self._binaries[key]
         binary = Path(self._compiled.name) / f"{len(self._binaries)}-{Path(test).stem}"
@@ -60,8 +60,8 @@ class DeskAccelTests(unittest.TestCase):
                         "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined", *extra,
                         "-include", str(ROOT / "tests/host/desktop/replay_base.h"),
                         *accounting,
-                        "-I", str(ROOT / "src/kernel/include"), "-I", str(ROOT / "apps/desktop"),
-                        *map(str, sources(test)), "-o", str(binary)], check=True)
+                        "-I", str(root / "src/kernel/include"), "-I", str(root / "apps/desktop"),
+                        *map(str, sources(test, root)), "-o", str(binary)], check=True)
         self._binaries[key] = binary
         return binary
 
@@ -168,8 +168,8 @@ class DeskAccelTests(unittest.TestCase):
     def test_anim3d(self):
         """fx-anim3d: maximised and 800x600 closes and minimises through the 3D
         engine (apps/desktop/anim3d.c over a T23-priced model of the Mesa
-        backend at RGB565), every frame against the software scene; faults,
-        yields and refusals. test_animhw2 gates the actual 32-bit format.
+        backend at XRGB8888), every frame against the software scene; faults,
+        yields and refusals.
         The real Mesa stream is tests/host/mesa_anim3d_test.c."""
         parent = ROOT / "build/host"
         parent.mkdir(parents=True, exist_ok=True)

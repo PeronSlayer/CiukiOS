@@ -3058,12 +3058,24 @@ static void engine_note(struct desktop *d, uint32_t op, uint32_t record, int e)
         op==CIUKI_ACCEL_REFRESH || op==CIUKI_ACCEL_QUERY_ENGINE) return;
     d->engine_error=-e; d->engine_op=op; d->engine_record=record;
 }
+static void animation_call(struct desktop *d, unsigned op, uint64_t before)
+{
+    if (!d->animation.active && !d->animation.hold.active) return;
+    uint64_t end=time_now(d);
+    if (end>=before && end-before>d->animation.stats.call_max_ns) {
+        d->animation.stats.call_max_ns=end-before;
+        d->animation.stats.call_op=op;
+    }
+}
 static int accel_call(struct desktop *d, struct ciuki_accel_request *q)
 {
     q->size=sizeof(*q); q->generation=d->accel_generation;
     if (q->operation==CIUKI_ACCEL_COPY || q->operation==CIUKI_ACCEL_COPY_MARK || q->operation==CIUKI_ACCEL_WRITE)
         q->background=d->vram_epoch;
+    uint64_t before=(d->animation.active || d->animation.hold.active) ? time_now(d) : 0;
     int e=d->accel ? d->accel(d->display,q) : -ENOSYS;
+    int saved_errno=errno;
+    animation_call(d,1u+q->operation,before); errno=saved_errno;
     if (e<0) engine_note(d,q->operation,0,e);
     return e;
 }
@@ -3085,7 +3097,10 @@ static void command_query(struct desktop *d)
 {
     if (!d->commands || !d->batch || !d->fence) return;
     struct ciuki_command_info info;
+    uint64_t before=(d->animation.active || d->animation.hold.active) ? time_now(d) : 0;
     int e=d->commands(d->display,d->accel_generation,&info);
+    int saved_errno=errno;
+    animation_call(d,0x10000u,before); errno=saved_errno;
     if (accel_retry(e)) return;
     d->command_caps=!e && info.version==1 && info.size==sizeof(info) ? info.capabilities : 0;
     d->command_native=!e ? info.native_commands : 0;
@@ -3166,7 +3181,10 @@ static int command_submit_targets(struct desktop *d, const struct ciuki_batch_re
         if (records[i].opcode==CIUKI_CMD_WRITE && !(d->command_native&(1u<<CIUKI_CMD_WRITE)))
             d->frame_stats.replay_bytes+=(uint64_t)records[i].dw*records[i].dh*4u;
     struct ciuki_batch_reply reply={0};
+    uint64_t before=(d->animation.active || d->animation.hold.active) ? time_now(d) : 0;
     int e=d->batch(d->display,blob,total,&reply);
+    int saved_errno=errno;
+    animation_call(d,0x10001u,before); errno=saved_errno;
     free(blob);
     /* fx-picfreeze round 3: the refused record's opcode (+1) when the
      * reply names one (an admitted batch that stopped part way; a refusal
@@ -3177,7 +3195,10 @@ static int command_submit_targets(struct desktop *d, const struct ciuki_batch_re
         if (!(reply.flags&CIUKI_FENCE_CPU_SAFE)) d->recovering_fence=reply.fence;
         else {
             struct ciuki_batch_reply released;
+            before=(d->animation.active || d->animation.hold.active) ? time_now(d) : 0;
             (void)d->fence(d->display,reply.fence,CIUKI_FENCE_RELEASE,0,&released);
+            saved_errno=errno;
+            animation_call(d,0x10002u,before); errno=saved_errno;
         }
     }
     return e;
@@ -4511,7 +4532,10 @@ static void command_capture_previous(struct desktop *d)
  * else is checked (desk_present_recover). */
 static int present_call(struct desktop *d, int surface, const struct ciuki_rect *r)
 {
+    uint64_t before=(d->animation.active || d->animation.hold.active) ? time_now(d) : 0;
     int e=d->ops.present(d->display,surface,r);
+    int saved_errno=errno;
+    animation_call(d,0,before); errno=saved_errno;
     if (e) d->present_error=e<-1 ? -e : errno ? errno : EIO;   /* -1 and errno (the SDK), or a direct -errno */
     return e;
 }
@@ -6153,7 +6177,7 @@ static void animation_frame(struct desktop *d, uint64_t begin, uint64_t end)
  * (image taken, hold begun, 3D device prepared), boost: the compositor's
  * frame boost granted (abi.h CIUKI_PRIORITY_FRAME), clock_mhz: the
  * sub-millisecond clock's calibrated counter rate (0: the 1 ms clock). */
-static char animation_time[384];
+static char animation_time[512];
 /* (desktop.c defines it; a weak default, never an undefined weak reference:
  * libdeskui programs link this file, sdk/tests/check_sdk.py) */
 __attribute__((weak)) unsigned desk_clock_mhz(void) { return 0; }
@@ -6173,14 +6197,16 @@ int desk_animation_line(struct desktop *d, char *line, size_t size)
         static const char *const kinds[]={"zoom","zoom","open","close","sheet","minimise","restore","maximise"};
         int m=snprintf(animation_time,sizeof(animation_time),"[desktop] animate-time kind=%s frames=%llu busy_us=%llu stage_us=%llu "
             "stage_max_us=%llu sprite_us=%llu sprite_max_us=%llu wait_us=%llu late=%u worst_us=%llu/%llu/%llu/%llu/%llu prep_us=%llu "
-            "boost=%u clock_mhz=%u interval_max_us=%llu\n",
+            "boost=%u clock_mhz=%u interval_max_us=%llu call_max_us=%llu call_op=%u receive_max_us=%llu receive_type=%u\n",
             kinds[a->kind>=0 && a->kind<8 ? a->kind : 0],(unsigned long long)a->frames,(unsigned long long)(a->busy_ns/1000u),
             (unsigned long long)(a->stage_ns/1000u),(unsigned long long)(a->stage_max_ns/1000u),(unsigned long long)(a->sprite_ns/1000u),
             (unsigned long long)(a->sprite_max_ns/1000u),(unsigned long long)(a->wait_ns/1000u),a->late,
             (unsigned long long)(a->worst_composite_ns/1000u),(unsigned long long)(a->worst_present_ns/1000u),
             (unsigned long long)(a->worst_stage_ns/1000u),(unsigned long long)(a->worst_sprite_ns/1000u),
             (unsigned long long)(a->worst_wait_ns/1000u),(unsigned long long)(a->prep_ns/1000u),a->boosted,
-            desk_clock_mhz(),(unsigned long long)(a->interval_max_ns/1000u));
+            desk_clock_mhz(),(unsigned long long)(a->interval_max_ns/1000u),
+            (unsigned long long)(a->call_max_ns/1000u),a->call_op,
+            (unsigned long long)(a->receive_max_ns/1000u),a->receive_type);
         if (m<=0 || (size_t)m>=sizeof(animation_time)) animation_time[0]=0;
     }
     static const char *const names[]={"zoom","zoom","open","close","sheet","minimise","restore","maximise"};

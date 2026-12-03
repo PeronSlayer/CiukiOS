@@ -732,6 +732,12 @@ static void test_ping_receive_budget(void)
     d.time_ns=drain_clock; d.animation.active=1; d.next_frame_ns=drain_clock_ns+DESK_FRAME_NS;
     desk_receive_turn(&d,target,receive_backlog);
     assert(drain_at==2 && !c->rx_empty_ns && c->ping_pending && !c->unresponsive);
+    /* Inject a 51 ms receive to test severity, not attribution: N3953
+     * measures a frame, not a handler. A due frame admits no request. */
+    d.next_frame_ns=drain_clock_ns;
+    drain_step_ns=51091000ull;
+    desk_receive_turn(&d,target,receive_backlog);
+    assert(drain_at==2 && !c->rx_empty_ns && c->ping_pending && !c->unresponsive);
     d.animation.active=0; drain_step_ns=0;
     desk_receive_turn(&d,target,receive_backlog);
     assert(drain_at==17 && !c->ping_pending && !c->unresponsive);
