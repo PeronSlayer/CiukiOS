@@ -61,3 +61,35 @@ record is therefore insufficient evidence that the window manager invented
 visibility. Preserve SW_HIDE and explicit show requests; do not special-case
 the console class. The black transition is a project presentation policy;
 the APIs do not promise an application's first-frame deadline or load time.
+
+## Round 2: startup and load accounting
+
+Keep the application's explicit console show request and the existing 10-second
+first-frame deadline. The exclusive-primary GDI/DirectDraw implementation belongs
+to fx-hlaccel round 2; this lane must not build a competing present path.
+
+The licensed Windows 98 Resource Kit, chapter 10 (File System Management, VFAT
+and VCACHE) and chapter 26 (disk performance), describes a shared, dynamically
+sized cache and filesystem read-ahead. It does not specify a map-load deadline
+or an exact FAT checkpoint algorithm. Keep the existing verified FAT runs,
+checkpoints and memory limits. [Quake III's archive reader](https://github.com/id-Software/Quake-III-Arena/blob/master/code/qcommon/unzip.c)
+performs many small reads and seeks. A warm sequential stream must not rescan
+the same resident read-ahead window on every tiny read: remember how far the
+planner examined, refill at half-window consumption, and discard that advice
+on cancellation, seek, pressure or media change. This stores advice only;
+demand reads still consult the authoritative shared cache on every access.
+Cold reads and every FAT link remain validated by the existing paths.
+
+Per-file interval records alone cannot identify the end of a load whose archive
+handles stay open. Add cumulative, process-wide file-call snapshots (all threads,
+all file handles), including failed calls and sub-millisecond work, to the
+existing once-per-second diagnostic poll. Publish changed totals at four-second
+busy windows, after one second without file calls, and at teardown. At idle,
+also flush the completed per-file intervals of handles that remain open,
+retaining one handle chunk at a time and copying under the namespace lock.
+Duplicate handles share one interval; do not drain activity newer than the
+snapshot's last completed call. Snapshot
+under interrupt exclusion, then format/log with interrupts restored and no VFS
+lock. Difference consecutive snapshots to measure a phase; an idle snapshot is
+an I/O boundary, not a game-engine map-ready or first-play marker. Correlate with
+engine output, loader records, activity CPU/waits and actual presentation.

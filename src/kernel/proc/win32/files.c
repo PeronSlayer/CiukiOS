@@ -770,7 +770,7 @@ static void w32_fail_publish(struct proc_thread *t, const struct ciuki_w32_file_
   memcpy(line + at, suffix, end + 1);
   w32_fail_emit(line);
 }
-static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) {
+static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a, uint64_t *seek_distance) {
   struct process *p = t->process;
   struct px_node *cwd = p->cwd;
   if (!cwd) {
@@ -1448,7 +1448,11 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
           if (request && request->wait && request->wait->valid) v->wait_us+=request->wait->elapsed_us;
         } else {
           v->seeks++;
-          if (!error) v->seek_bytes+=d->position>load_position ? d->position-load_position : load_position-d->position;
+          if (!error) {
+            uint64_t distance=d->position>load_position ? d->position-load_position : load_position-d->position;
+            v->seek_bytes+=distance;
+            *seek_distance=distance;
+          }
         }
         if (d->position>v->high_position) v->high_position=d->position;
         if (end-v->first_ms>=4000) load_take_locked(o,&record);
@@ -1868,6 +1872,111 @@ static void w32_cost_window_publish(struct proc_thread *t, struct w32_thread *w)
                 pid, tid, w->file_pmm_runs, w->file_pmm_words, w->file_locks, w->file_donations, w->file_scopes);
 }
 #endif
+/* Totals are cumulative, so busy and idle samples can be differenced even
+ * when archives stay open or threads use different handles. No global cache
+ * counters: all read evidence and cost belong to this synchronous call. */
+static void process_load_publish(uint32_t pid, const struct w32_file_totals *v, const char *why) {
+  char line[240];
+  ksnprintf(line,sizeof(line),"[win32] process-load pid=%u seq=%u at=%s start_ms=%u end_ms=%u last_ms=%u calls=%llu opens=%llu in_flight=%u",
+    pid,v->sequence,why,v->first_ms,v->report_ms,v->last_ms,(unsigned long long)v->calls,
+    (unsigned long long)v->opens,v->in_flight);
+  load_line(line);
+  ksnprintf(line,sizeof(line),"[win32] process-load-io pid=%u seq=%u reads=%llu seeks=%llu bytes=%llu requested=%llu errors=%llu",
+    pid,v->sequence,(unsigned long long)v->reads,(unsigned long long)v->seeks,(unsigned long long)v->bytes,
+    (unsigned long long)v->requested,(unsigned long long)v->errors);
+  load_line(line);
+  ksnprintf(line,sizeof(line),"[win32] process-load-work pid=%u seq=%u wall_us=%llu kernel_ms=%llu blocked_ms=%llu wait_us=%llu seek_bytes=%llu",
+    pid,v->sequence,(unsigned long long)v->wall_us,(unsigned long long)v->kernel_ms,(unsigned long long)v->blocked_ms,
+    (unsigned long long)v->wait_us,(unsigned long long)v->seek_bytes);
+  load_line(line);
+  ksnprintf(line,sizeof(line),"[win32] process-load-cache pid=%u seq=%u cache_hits=%llu chain_steps=%llu fat_reads=%llu lookups=%llu barriers=%llu",
+    pid,v->sequence,(unsigned long long)v->hits,(unsigned long long)v->chain_steps,(unsigned long long)v->fat_reads,
+    (unsigned long long)v->lookups,(unsigned long long)v->barriers);
+  load_line(line);
+}
+/* Caller holds IRQ exclusion and copies the record before logging. */
+static bool process_load_take(struct w32_file_totals *v, struct w32_file_totals *out, uint32_t now, bool final) {
+  if (!v->calls || (!final && v->reported_calls==v->calls)) return false;
+  if (!final && (v->in_flight || now-v->last_ms<1000) && now-v->report_ms<4000) return false;
+  v->sequence++; v->report_ms=now; v->reported_calls=v->calls; *out=*v;
+  return true;
+}
+/* Archives often stay open through play. At an I/O-idle boundary drain
+ * their outstanding file intervals as well. Retain one handle chunk at a
+ * time, so neither the process nor its handle table is borrowed across a
+ * wait/log. Duplicate handles drain the shared object only once. */
+static void process_load_files(uint32_t pid, uint32_t cutoff) {
+  for (unsigned c=0;c<64;c++) {
+    struct w32_object *files[64]; unsigned count=0;
+    uint32_t flags=irq_save();
+    struct process *p=proc_find(pid);
+    bool live=p && p->w32 && !p->w32->closing;
+    if (live && p->w32->chunks[c]) for (unsigned i=0;i<64;i++) {
+      struct w32_object *o=p->w32->chunks[c][i].object;
+      if (o && o->type==W32_OBJ_FILE) { w32_retain(o); files[count++]=o; }
+    }
+    irq_restore(flags);
+    if (!live) break;
+    for (unsigned i=0;i<count;i++) {
+      struct w32_object *o=files[i];
+      struct file_description *d=o->u.file.description;
+      if (d && d->node) {
+        struct load_record record={0};
+        struct vfs *v=d->node->space->vfs;
+        vfs_lock(v,0);
+        struct w32_file_profile *profile=&o->u.file.profile;
+        if (profile->pid==pid && (int32_t)(cutoff-profile->last_ms)>=0) load_take_locked(o,&record);
+        vfs_unlock(v);
+        load_publish(&record,"idle");
+      }
+      w32_release(o);
+    }
+  }
+}
+void w32_file_load_poll(void) {
+  for (unsigned i=0;i<CIUKI_PROCESS_MAX;i++) {
+    struct w32_file_totals snapshot;
+    uint32_t pid=0, flags=irq_save(), now=fs_now_ms();
+    struct process *p=proc_at_slot(i);
+    if (p && p->w32 && !p->w32->closing && process_load_take(&p->w32->file_totals,&snapshot,now,false)) pid=p->pid;
+    irq_restore(flags);
+    /* No borrowed process/state pointer survives an interruptible log. */
+    if (pid) {
+      bool idle=!snapshot.in_flight && now-snapshot.last_ms>=1000;
+      process_load_publish(pid,&snapshot,idle ? "idle" : "window");
+      if (idle) process_load_files(pid,snapshot.last_ms);
+    }
+  }
+}
+void w32_file_load_exit(struct process *p) {
+  struct w32_file_totals snapshot;
+  uint32_t flags=irq_save();
+  bool have=p->w32 && process_load_take(&p->w32->file_totals,&snapshot,fs_now_ms(),true);
+  irq_restore(flags);
+  if (have) process_load_publish(p->pid,&snapshot,"exit");
+}
+static void process_load_account(struct process *p, const struct ciuki_w32_file_args *a,
+    const struct fs_read_evidence *r, const struct vfs_wait_info *wait, const struct cost_probe *probe,
+    uint32_t end, uint32_t kernel_ms, uint32_t blocked_ms, uint64_t seek_distance) {
+  if (!p->w32) return;
+  uint64_t cycles=0;
+  for (unsigned i=0;i<COST_PHASES;i++) cycles+=probe->cycles[i];
+  uint32_t flags=irq_save();
+  struct w32_file_totals *v=&p->w32->file_totals;
+  v->in_flight--;
+  v->calls++; v->last_ms=end; v->wall_us+=w32_cost_us(cycles);
+  v->seek_bytes+=seek_distance;
+  v->kernel_ms+=kernel_ms; v->blocked_ms+=blocked_ms;
+  /* OPEN_ALWAYS/CREATE_ALWAYS may succeed with ERROR_ALREADY_EXISTS. */
+  if (a->action==W32_F_OPEN) { v->opens++; if (!a->result || (a->error && a->error!=183)) v->errors++; }
+  else if (a->error) v->errors++;
+  if (a->action==W32_F_SEEK) v->seeks++;
+  if (a->action==W32_F_READ) { v->reads++; v->bytes+=a->result; v->requested+=a->bytes; }
+  v->hits+=r->hits; v->chain_steps+=r->chain_steps; v->fat_reads+=r->fat_reads;
+  v->lookups+=probe->lookups; v->barriers+=probe->barriers;
+  if (wait->valid) v->wait_us+=wait->elapsed_us;
+  irq_restore(flags);
+}
 uint32_t w32_file_call(struct proc_thread *t, struct ciuki_w32_file_args *a)
 {
   struct vfs_wait_info wait={0};
@@ -1893,11 +2002,19 @@ uint32_t w32_file_call(struct proc_thread *t, struct ciuki_w32_file_args *a)
   struct fs_request_scope scope __attribute__((cleanup(fs_request_leave)));
   fs_request_enter(&scope,&request);
   uint32_t start=fs_now_ms();
+  if (t->process->w32) {
+    uint32_t flags=irq_save();
+    struct w32_file_totals *v=&t->process->w32->file_totals;
+    if (!v->calls && !v->in_flight) { v->first_ms=start; v->report_ms=start; }
+    v->in_flight++;
+    irq_restore(flags);
+  }
   probe.mark=probe.now();
 #ifndef FS_HOST
   if (g_current) __atomic_store_n(&g_current->cost,&probe,__ATOMIC_RELEASE);
 #endif
-  uint32_t result=file_call(t,a), end=fs_now_ms();
+  uint64_t seek_distance=0;
+  uint32_t result=file_call(t,a,&seek_distance), end=fs_now_ms();
   cost_switch(&probe,COST_OTHER);
 #ifndef FS_HOST
   if (g_current) __atomic_store_n(&g_current->cost,saved_cost,__ATOMIC_RELEASE);
@@ -1947,6 +2064,13 @@ uint32_t w32_file_call(struct proc_thread *t, struct ciuki_w32_file_args *a)
 #else
   if (w32_cost_observer) w32_cost_publish(t,a,&probe,end-start,0,0);
 #endif
+  process_load_account(t->process,a,&read,&wait,&probe,end,
+#ifndef FS_HOST
+    kernel_ms,blocked_ms,seek_distance
+#else
+    0,0,seek_distance
+#endif
+  );
   if (outer && outer->wait && wait.valid) *outer->wait=wait;
   if (outer && outer->flush_evidence) { outer->flush_evidence->bytes+=flush.bytes; outer->flush_evidence->ms+=flush.ms; }
   extern void w32_file_observer(uint32_t,uint32_t,uint32_t,uint32_t,uint32_t) __attribute__((weak));

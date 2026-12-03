@@ -215,6 +215,42 @@ static void fat_sequential(unsigned bytes) {
         bytes,(unsigned long long)commands[0],(unsigned long long)commands[1],(double)commands[0]/commands[1],
         (unsigned long long)data_commands[0],(unsigned long long)data_commands[1],MIB);
 }
+/* A ZIP directory uses many tiny reads. When data is warm, no speculative
+ * tags remain, but the planner must still advance a window at a time.
+ * Count actual production FAT/cache work, not a model of the new branch. */
+static void warm_archive(void) {
+    struct block_cache c; struct disk m; struct cache_stream stream={0}; init_disk(&m);
+    m.fat=calloc(32,512); CHECK(m.fat);
+    for (unsigned cluster=2;cluster<258;cluster++) fs_wr32(m.fat+cluster*4,cluster<257 ? cluster+1 : 0x0fffffff);
+    CHECK(!cache_init(&c,8*MIB) && !cache_adaptive_enable(&c,28672));
+    struct fat_volume vol={.cache=&c,.dev=&m.dev,.sectors=m.dev.capacity,
+        .reserved=1,.fat_sectors=32,.data_sector=33,.clusters=2048,
+        .type=32,.spc=8,.fats=1,.mounted=true};
+    struct fat_entry file={.first=2,.size=65536,.chain_generation=1};
+    uint8_t warm[65536], buf[4]; size_t done; struct fat_cursor cursor={0};
+    CHECK(!cache_read_run(&c,&m.dev,33,128,warm));
+    uint64_t before=c.lookups, commands=m.commands;
+    for (unsigned offset=0;offset<32768;offset+=sizeof(buf)) {
+        CHECK(!fat_read_stream(&vol,&file,offset,buf,sizeof(buf),&done,&stream,&cursor) && done==sizeof(buf));
+        for (unsigned j=0;j<sizeof(buf);j++) CHECK(buf[j]==pattern(33+(offset+j)/512));
+    }
+    uint64_t lookups=c.lookups-before;
+    printf("TRACE fx-fslife warm archive reads=8192 bytes=32768 cache_lookups=%llu device_commands=%llu\n",
+        (unsigned long long)lookups,(unsigned long long)(m.commands-commands));
+    fflush(stdout);
+    CHECK(lookups<=3u*8192u+1024u && !stream.pending && stream.planned_end>32768);
+    /* Seek/cancel and media changes discard only planning advice; demand
+     * bytes still use the shared cache. Cold command/cancellation/pressure
+     * behaviour is independently checked by the existing C4 tests. */
+    cache_stream_cancel(&stream); CHECK(!stream.planned_end);
+    CHECK(!fat_read_stream(&vol,&file,0,buf,sizeof(buf),&done,&stream,&cursor));
+    CHECK(!fat_read_stream(&vol,&file,4,buf,sizeof(buf),&done,&stream,&cursor) && stream.planned_end);
+    m.dev.media_generation++;
+    cache_stream_begin(&c,&stream,&m.dev,8); CHECK(!stream.planned_end);
+    (void)cache_stream_end(&stream,8,0,false);
+    cache_stream_close(&stream); cache_destroy(&c); free(m.fat); end_disk(&m);
+    puts("PASS fx-fslife warm archive: bounded planning per window, exact demand bytes, cancel and media reset");
+}
 static void *worker(void *arg) { CHECK(cache_prefetch_tick(arg)); return 0; }
 struct join_reader { struct block_cache *cache; struct disk *disk; struct cache_stream *stream; _Atomic(bool) begun; };
 static void *joining_reader(void *arg) {
@@ -598,8 +634,9 @@ static void prefetch_partial(void) {
     puts("PASS fx-ataerr round 2 prefetch: speculative reads are failfast; the blocks before a bad sector stay cached, the bad one is read on demand");
 }
 int main(int argc,char **argv) {
+    if (argc==2 && !strcmp(argv[1],"--warm-archive")) { warm_archive(); return 0; }
     CHECK(argc==2); setvbuf(stdout,0,_IONBF,0);
-    performance_settings(); global_reclaim_hook(); profiles(); dirty_prefetch_hit(); policy_edges(); speculative_cap(); sequential(4096); sequential(16384); fat_sequential(4096); fat_sequential(16384); same_stream_join(); cancellation(); random_reads(); prefetch_partial(); vfs_eof(argv[1]); vfs_close_retirement(argv[1]);
+    performance_settings(); global_reclaim_hook(); profiles(); dirty_prefetch_hit(); policy_edges(); speculative_cap(); sequential(4096); sequential(16384); fat_sequential(4096); fat_sequential(16384); warm_archive(); same_stream_join(); cancellation(); random_reads(); prefetch_partial(); vfs_eof(argv[1]); vfs_close_retirement(argv[1]);
     puts("PASS C4 adaptive cache and stream read-ahead");
     return 0;
 }

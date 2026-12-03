@@ -26,6 +26,15 @@ struct w32_file_profile {
     uint64_t bytes, requested, seek_bytes, high_position;
     uint64_t hits, chain_steps, fat_reads, wait_us;
 };
+/* Private cumulative file-service work across all threads and handles.
+ * IRQ exclusion protects updates/snapshots; no allocation or VFS traversal. */
+struct w32_file_totals {
+    uint64_t calls, opens, reads, seeks, errors;
+    uint64_t bytes, requested, seek_bytes, wall_us, kernel_ms, blocked_ms;
+    uint64_t hits, chain_steps, fat_reads, lookups, barriers, wait_us;
+    uint64_t reported_calls;
+    uint32_t first_ms, last_ms, report_ms, sequence, in_flight;
+};
 struct w32_account {
     uint32_t objects, handles, sections, views, pages, cow_credits, messages, apcs, endpoints;
     uint32_t metadata_bytes, private_bytes;
@@ -76,6 +85,7 @@ struct w32_process {
      * the file until ntdll binds it (W32_LDR_HEADERS of the image path). */
     void *ldr_source;
     bool start_reported;
+    struct w32_file_totals file_totals;
     /* f5-19b P6: group ledger reference (members only), the host record (the
      * group's Win16 host only) and the attached flag (a PE child the host
      * spawned with W32_SPAWN_WIN16_ATTACH: it dies with an abnormal host end). */
@@ -181,6 +191,8 @@ void w32_shared_publish(void);
 int w32_process_init(struct process *p);
 int w32_thread_objects_init(struct proc_thread *t);
 void w32_process_cleanup(struct process *p);
+void w32_file_load_poll(void); /* changed totals at busy/idle boundaries */
+void w32_file_load_exit(struct process *p); /* final snapshot before state retirement */
 void w32_thread_objects_cleanup(struct proc_thread *t);
 void w32_thread_died(struct proc_thread *t);
 void w32_thread_terminated(struct proc_thread *t, uint32_t code); /* fx-exitq3b: signalled, still draining a kernel call */

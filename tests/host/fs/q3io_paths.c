@@ -29,8 +29,15 @@ static char cost_lines[10][256]; static unsigned cost_count;
 static uint32_t barrier_calls;
 static char load_lines[20][240];
 static unsigned load_count;
+static char process_lines[16][240];
+static unsigned process_count;
 void w32_load_observer(const char *line) {
     CHECK(strlen(line)<sizeof(load_lines[0]));
+    if (strstr(line,"[win32] process-load")) {
+        if (process_count<16) snprintf(process_lines[process_count],sizeof(process_lines[0]),"%s",line);
+        process_count++;
+        return;
+    }
     if (load_count<20) snprintf(load_lines[load_count],sizeof(load_lines[0]),"%s",line);
     load_count++;
 }
@@ -218,6 +225,57 @@ static void load_profile(uint32_t user) {
     CHECK(strstr(load_lines[3],"blocked_ms=4294967295") && strstr(load_lines[4],"wait_us=18446744073709551615"));
     puts("PASS fx-fslife file profiles: small reads/seeks, exact positions and bytes, periodic snapshot, close remainder, failed seek, bounded records");
 }
+static void process_profile(uint32_t user) {
+    struct w32_file_totals *v=&client->w32->file_totals;
+    *v=(struct w32_file_totals){0}; process_count=0;
+    uint32_t first=win32_open("C:\\PAK0.PK3",0x80000000u,3,3);
+    uint32_t second=win32_open("C:\\PAK0.PK3",0x80000000u,3,3);
+    (void)w32((struct ciuki_w32_file_args){.action=W32_F_SEEK,.handle=first,.low=10});
+    (void)w32((struct ciuki_w32_file_args){.action=W32_F_READ,.handle=first,.buffer=user,.bytes=512});
+    struct proc_thread peer=*client_thread; peer.tid++;
+    struct ciuki_w32_file_args read={.action=W32_F_READ,.handle=second,.buffer=user,.bytes=7};
+    CHECK(!w32_file_call(&peer,&read) && !read.error && read.result==7);
+    struct ciuki_w32_file_args bad={.action=W32_F_SEEK,.handle=first,.low=UINT32_MAX,.high=UINT32_MAX};
+    CHECK(!w32_file_call(client_thread,&bad) && bad.error);
+    bad=(struct ciuki_w32_file_args){.action=W32_F_READ,.handle=UINT32_MAX,.bytes=13};
+    CHECK(!w32_file_call(client_thread,&bad) && bad.error);
+    bad=open_request("C:\\ABSENT.PAK",0x80000000u,3,3); CHECK(!bad.result && bad.error);
+    uint32_t always=win32_open("C:\\PAK0.PK3",0x80000000u,3,4); close_handle(always);
+    CHECK(v->calls==9 && v->opens==4 && v->reads==3 && v->seeks==2 && v->errors==3);
+    CHECK(v->bytes==519 && v->requested==532 && v->seek_bytes==10 && !v->in_flight);
+    CHECK(!process_count && v->wall_us && v->lookups && v->hits);
+    uint64_t calls=v->calls;
+    struct w32_handle_entry chunk[64]={0};
+    for (unsigned i=0;i<64;i++) chunk[i].object=handles[i];
+    chunk[63].object=handles[first/4]; /* another reference to the same file */
+    client->w32->chunks[0]=chunk;
+    load_count=0;
+    v->last_ms=fs_now_ms()-1100; v->report_ms=fs_now_ms()-2000;
+    for (unsigned i=0;i<64;i++) if (handles[i]) handles[i]->u.file.profile.last_ms=v->last_ms;
+    w32_file_load_poll();
+    CHECK(process_count==4 && strstr(process_lines[0],"at=idle"));
+    CHECK(load_count==10 && strstr(load_lines[0],"at=idle") && strstr(load_lines[5],"at=idle"));
+    CHECK(strstr(process_lines[1],"reads=3 seeks=2 bytes=519 requested=532 errors=3"));
+    CHECK(strstr(process_lines[2],"seek_bytes=10") && strstr(process_lines[3],"lookups="));
+    w32_file_load_poll(); CHECK(process_count==4 && v->calls==calls); /* no reset or duplicate idle */
+    CHECK(load_count==10); client->w32->chunks[0]=0;
+    (void)w32((struct ciuki_w32_file_args){.action=W32_F_READ,.handle=second,.buffer=user,.bytes=1});
+    v->in_flight=1; v->last_ms=fs_now_ms()-1100;
+    w32_file_load_poll(); CHECK(process_count==4); /* a running read is not a load-end */
+    v->report_ms=fs_now_ms()-4001; w32_file_load_poll();
+    CHECK(process_count==8 && strstr(process_lines[4],"at=window") && strstr(process_lines[4],"in_flight=1"));
+    CHECK(strstr(process_lines[5],"reads=4 seeks=2 bytes=520 requested=533 errors=3"));
+    v->in_flight=0;
+    close_handle(first); close_handle(second);
+    w32_file_load_exit(client);
+    CHECK(process_count==12 && strstr(process_lines[8],"at=exit") && v->calls==calls+1);
+    struct w32_file_totals maximum; memset(&maximum,0xff,sizeof(maximum));
+    process_count=0; process_load_publish(UINT32_MAX,&maximum,"window");
+    CHECK(process_count==4 && strstr(process_lines[0],"in_flight=4294967295"));
+    CHECK(strstr(process_lines[1],"errors=18446744073709551615"));
+    CHECK(strstr(process_lines[2],"seek_bytes=18446744073709551615") && strstr(process_lines[3],"barriers=18446744073709551615"));
+    puts("PASS fx-fslife process totals: multiple threads/handles, small calls, failures, OPEN_ALWAYS, exact bytes/seeks, idle/busy/exit snapshots and bounded records");
+}
 int main(int argc,char **argv) {
     setvbuf(stdout,NULL,_IONBF,0);
     CHECK(argc==5);
@@ -238,6 +296,7 @@ int main(int argc,char **argv) {
     printf("Q3IO extents=%u clusters=%u lookup_bound=%u\n",extents,clusters,lookup_bound);
     handle_pattern(user); reopen_pattern(user); append_pattern(user);
     load_profile(user);
+    process_profile(user);
     fs_request_leave(&scope);
     CHECK(!ua_munmap(client->memory,user,65536));
     forget_shares();
