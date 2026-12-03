@@ -98,5 +98,17 @@
     "upstream/tools/Makefile.in": "83913b1b0329e75553f988f16c68b01c7080885ce954a9f5a3815136946a32bd",
     "upstream/tools/registers.c": "03a3846fdb1b542eac588fe80fe42f76206f1a1e0fc3ebfc7ea4717d05462c96",
     "xf86-video-openchrome-0.6.0.tar.bz2": "da2975c6379358de52c1257710c67eb59139a7f0a1cd28d00cc64cc3e1c02f75"
+  },
+  "chromeops_native_paths": {
+    "source_version": "xf86-video-openchrome 0.6.0",
+    "sources": [
+      "configure.ac:168-171",
+      "src/via_i2c.c: whole bus initialization, pin and GPIO byte callbacks",
+      "src/via_vgahw.c: whole VGA register access helpers"
+    ],
+    "adaptations": "ciuki/config.h restores the release X_NEED_I2CSTART define; no source bytes changed; PATCHES.md",
+    "tests": [
+      "tests/host/openchrome_i2c_test.c"
+    ]
   }
 }

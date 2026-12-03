@@ -261,6 +261,74 @@ PATCHES = [
      '    if (b->HoldTime < 2) b->HoldTime = 5;\n',
      '    if (b->HoldTime < 2) b->HoldTime = 5;\n'
      '    if (b->RiseFallTime <= 0) b->RiseFallTime = RISEFALLTIME; /* CiukiOS I3 */\n'),
+    ('I7', 'xf86i2c.c',
+     '    int i, scl;\n',
+     '    if (!xddx_i2c_ready()) return FALSE;\n    int i, scl;\n'),
+    ('I7', 'xf86i2c.c',
+     '\tb->I2CGetBits(b, &scl, &sda);\n\tif (scl) break;',
+     '\tb->I2CGetBits(b, &scl, &sda);\n'
+     '\tif (!xddx_i2c_ready()) return FALSE;\n\tif (scl) break;'),
+    ('I7', 'xf86i2c.c',
+     '    int r;\n    I2CDevRec d;\n',
+     '    if (!xddx_i2c_ready() || !b || !b->I2CAddress || !b->I2CStop) return FALSE;\n'
+     '    int r;\n    I2CDevRec d;\n'),
+    ('I7', 'xf86i2c.c',
+     '    if (r) b->I2CStop(&d);\n\n    return r;',
+     '    if (r) b->I2CStop(&d);\n\n    return r && xddx_i2c_ready();'),
+    ('I7', 'xf86i2c.c',
+     '    Bool r = TRUE;\n    I2CBusPtr b = d->pI2CBus;',
+     '    if (!xddx_i2c_ready() || !d || !d->pI2CBus || nWrite < 0 || nRead < 0 ||\n'
+     '        (nWrite && !WriteBuffer) || (nRead && !ReadBuffer)) return FALSE;\n'
+     '    Bool r = TRUE;\n    I2CBusPtr b = d->pI2CBus;'),
+    ('I7', 'xf86i2c.c', 'r = b->I2CAddress(d, d->SlaveAddr & ~1);',
+     'r = b->I2CAddress(d, d->SlaveAddr & ~1) && xddx_i2c_ready();', 2),
+    ('I7', 'xf86i2c.c', 'r = b->I2CAddress(d, d->SlaveAddr | 1);',
+     'r = b->I2CAddress(d, d->SlaveAddr | 1) && xddx_i2c_ready();'),
+    ('I7', 'xf86i2c.c', 'if (!(r = b->I2CPutByte(d, *WriteBuffer))) \n',
+     'if (!(r = b->I2CPutByte(d, *WriteBuffer) && xddx_i2c_ready()))\n', 2),
+    ('I7', 'xf86i2c.c', 'if (!(r = b->I2CGetByte(d, ReadBuffer, nRead == 1))) \n',
+     'if (!(r = b->I2CGetByte(d, ReadBuffer, nRead == 1) && xddx_i2c_ready()))\n'),
+    ('I7', 'xf86i2c.c', '    if (s) b->I2CStop(d);\n\n    return r;',
+     '    if (s) b->I2CStop(d);\n\n    return r && xddx_i2c_ready();'),
+    ('I7', 'xf86i2c.c',
+     '    I2CBusPtr b = d->pI2CBus;\n    return b->I2CWriteRead(d,WriteBuffer,nWrite,ReadBuffer,nRead);',
+     '    if (!d || !d->pI2CBus || !d->pI2CBus->I2CWriteRead || nWrite < 0 || nRead < 0 ||\n'
+     '        (nWrite && !WriteBuffer) || (nRead && !ReadBuffer)) return FALSE;\n'
+     '    I2CBusPtr b = d->pI2CBus;\n    return b->I2CWriteRead(d,WriteBuffer,nWrite,ReadBuffer,nRead);'),
+    ('I7', 'xf86i2c.c',
+     '    return b->I2CWriteRead(d,WriteBuffer,nWrite,ReadBuffer,nRead);',
+     '    return xddx_i2c_ready() &&\n'
+     '        b->I2CWriteRead(d,WriteBuffer,nWrite,ReadBuffer,nRead) && xddx_i2c_ready();'),
+    ('I7', 'xf86i2c.c',
+     'xf86I2CWriteBytes(I2CDevPtr d, I2CByte subaddr, \n'
+     '\t\t  I2CByte *WriteBuffer, int nWrite)\n{\n',
+     'xf86I2CWriteBytes(I2CDevPtr d, I2CByte subaddr, \n'
+     '\t\t  I2CByte *WriteBuffer, int nWrite)\n{\n'
+     '    if (!xddx_i2c_ready() || !d || !d->pI2CBus || nWrite < 0 ||\n'
+     '        (nWrite && !WriteBuffer)) return FALSE;\n'),
+    ('I7', 'xf86i2c.c', 'if ((r = b->I2CPutByte(d, subaddr)))',
+     'if ((r = b->I2CPutByte(d, subaddr) && xddx_i2c_ready()))'),
+    ('I7', 'xf86i2c.c',
+     '    return r;\n}\n\n/* Write a word (high byte, then low byte)',
+     '    return r && xddx_i2c_ready();\n}\n\n/* Write a word (high byte, then low byte)'),
+    ('I7', 'xf86i2c.c', 'xf86I2CWriteVec(I2CDevPtr d, I2CByte *vec, int nValues)\n{\n',
+     'xf86I2CWriteVec(I2CDevPtr d, I2CByte *vec, int nValues)\n{\n'
+     '    if (!xddx_i2c_ready() || !d || !d->pI2CBus || nValues < 0 ||\n'
+     '        (nValues && !vec)) return FALSE;\n'),
+    ('I7', 'xf86i2c.c', 'if (!(r = b->I2CAddress(d, d->SlaveAddr & ~1)))',
+     'if (!(r = b->I2CAddress(d, d->SlaveAddr & ~1) && xddx_i2c_ready()))'),
+    ('I7', 'xf86i2c.c', 'if (!(r = b->I2CPutByte(d, vec[0])))',
+     'if (!(r = b->I2CPutByte(d, vec[0]) && xddx_i2c_ready()))'),
+    ('I7', 'xf86i2c.c', 'if (!(r = b->I2CPutByte(d, vec[1]))) \n',
+     'if (!(r = b->I2CPutByte(d, vec[1]) && xddx_i2c_ready()))\n'),
+    ('I7', 'xf86i2c.c',
+     '    return r;\n}\n\n/* Administrative functions.',
+     '    return r && xddx_i2c_ready();\n}\n\n/* Administrative functions.'),
+    ('I8', 'xf86i2c.c',
+     '    if (!xddx_driver_i2c() || !b) return FALSE; /* CiukiOS I5 */\n',
+     '    if (!xddx_driver_i2c() || !b) return FALSE; /* CiukiOS I5 */\n'
+     '    if (!xddx_i2c_ready() || (!b->I2CUDelay &&\n'
+     '        (!xddx_current->sv || !xddx_current->sv->delay_us))) return FALSE; /* I8 */\n'),
     ('I4', 'xf86i2c.c',
      '        *pppI2CBus = xnfrealloc(*pppI2CBus, n * sizeof(I2CBusPtr));\n'
      '\t(*pppI2CBus)[n - 1] = pI2CBus;\n',
@@ -752,6 +820,8 @@ SOURCES['xf86RandR12.c'] = (HEADERS / 'src' / 'xf86RandR12.c', 'xorg-server-1.7.
 SELECT['xf86RandR12.c'] = ('static Bool\nxf86RandR12CrtcSetGamma',)
 SOURCES['xf86Crtc.c'] = (HEADERS / 'src/xf86Crtc.c', 'xorg-server-1.7.7/hw/xfree86/modes/xf86Crtc.c')
 SELECT['xf86Crtc.c'] = ('void\nxf86CrtcSetScreenSubpixelOrder',
+                      'static void\nxf86PrepareOutputs', 'static void\nxf86PrepareCrtcs',
+                      'Bool\nxf86SetDesiredModes',
                       'DisplayModePtr\nxf86OutputFindClosestMode',
                       'static void\nx86_crtc_box_intersect', 'static void\nx86_crtc_box',
                       'static int\nxf86_crtc_box_area', 'static xf86CrtcPtr\nxf86_covering_crtc',
@@ -770,6 +840,34 @@ PATCHES += [('C1', 'xf86Crtc.c', '    for (scan = output->probed_modes;',
              '        &xddx_current->screens[pScreen->myNum].screen != pScreen ||\n'
              '        !config_for(xf86Screens[pScreen->myNum])) return;\n'
              '    int\t\t\tsubpixel_order = SubPixelUnknown;')]
+PATCHES += [
+    ('C6', 'xf86Crtc.c', 'Bool\nxf86SetDesiredModes (ScrnInfoPtr scrn)',
+     'static Bool\nxddx_SetDesiredModes_core (ScrnInfoPtr scrn)'),
+    ('C6', 'xf86Crtc.c',
+     '\tif (xf86CompatOutput(scrn) && xf86CompatCrtc(scrn) == crtc)',
+     '\tif (config->compat_output >= 0 && config->compat_output < config->num_output &&\n'
+     '\t    xf86CompatOutput(scrn) && xf86CompatCrtc(scrn) == crtc)'),
+    ('C7', 'xf86Crtc.c',
+     '\txf86PrepareOutputs(scrn);\n\txf86PrepareCrtcs(scrn);',
+     '\txf86PrepareOutputs(scrn);\n\tif (!healthy()) return FALSE;\n'
+     '\txf86PrepareCrtcs(scrn);\n\tif (!healthy()) return FALSE;'),
+    ('C7', 'xf86Crtc.c',
+     '\t    (*output->funcs->dpms)(output, DPMSModeOff);\n',
+     '\t    (*output->funcs->dpms)(output, DPMSModeOff);\n'
+     '\tif (!healthy()) return; /* stop after checked transport failure */\n'),
+    ('C7', 'xf86Crtc.c',
+     '\t(*crtc->funcs->dpms)(crtc, DPMSModeOff);\n#endif\n',
+     '\t(*crtc->funcs->dpms)(crtc, DPMSModeOff);\n#endif\n'
+     '\tif (!healthy()) return;\n'),
+    ('C7', 'xf86Crtc.c',
+     '    xf86DisableUnusedFunctions(scrn);\n    return TRUE;\n',
+     '    xf86DisableUnusedFunctions(scrn);\n    return healthy();\n'),
+    ('C8', 'xf86Crtc.c',
+     '    for (c = 0; c < config->num_crtc; c++) {\n#if RANDR_GET_CRTC_INTERFACE\n\txf86CrtcPtr\tcrtc = config->crtc[c];',
+     '    for (c = 0; c < config->num_crtc; c++) {\n'
+     '\txf86CrtcPtr\tcrtc = config->crtc[c];\n#if RANDR_GET_CRTC_INTERFACE'),
+    ('C8', 'xf86Crtc.c', '(1<<o)', '(1u<<o)', 2),
+]
 PATCHES += [('Q21',
   'randr.c',
   '    rrScrPriv(pScreen);',

@@ -28,6 +28,34 @@ def run(args, **kwargs):
 
 
 class OpenChromeDdxTests(unittest.TestCase):
+    def test_upstream_i2c_registers(self):
+        folder = ROOT / 'build/host'
+        folder.mkdir(parents=True, exist_ok=True)
+        shared = RECIPE['XDDX']
+        with tempfile.TemporaryDirectory(prefix='chrome-i2c-', dir=folder) as tmp:
+            binary = Path(tmp) / 'model'
+            run(['clang', '-std=gnu99', '-O1', '-g', '-ffunction-sections', '-fdata-sections',
+                 '-DHAVE_CONFIG_H',
+                 '-Wno-everything', '-Werror=implicit-function-declaration', *SANITIZE,
+                 *RECIPE['includes'](False), ROOT / 'tests/host/openchrome_i2c_test.c',
+                 '-DCHROME_I2C_SOURCE="' + str(DDX / 'ciuki/gen/via_i2c.c') + '"',
+                 DDX / 'ciuki/gen/via_vgahw.c', *shared['SHARED'],
+                 '-Wl,--gc-sections', '-lm', '-o', binary])
+            run([binary], timeout=30)
+
+    def test_upstream_desired_modes(self):
+        folder = ROOT / 'build/host'
+        folder.mkdir(parents=True, exist_ok=True)
+        shared = RECIPE['XDDX']
+        with tempfile.TemporaryDirectory(prefix='chrome-desired-modes-', dir=folder) as tmp:
+            binary = Path(tmp) / 'model'
+            run(['clang', '-std=gnu99', '-O1', '-g', '-ffunction-sections', '-fdata-sections',
+                 '-Wno-everything', '-Werror=implicit-function-declaration', *SANITIZE,
+                 *shared['SERVER_DEFINES'], *shared['server_includes'](False),
+                 ROOT / 'tests/host/xddx_desired_modes_test.c', *shared['server_sources'](),
+                 '-Wl,--gc-sections', '-lm', '-o', binary])
+            run([binary], timeout=30)
+
     def test_upstream_bo_engine_and_cursor_lifetime(self):
         folder = ROOT / 'build/host'
         folder.mkdir(parents=True, exist_ok=True)

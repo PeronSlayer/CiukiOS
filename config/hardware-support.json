@@ -3803,11 +3803,11 @@
    "functions": {
     "2d": {
      "tier": "partial",
-     "basis": "native 2D; no complete OpenChrome DDX"
+     "basis": "native 2D; OpenChrome 0.6.0 UMS sources and shared services host-tested, operational DDX ownership pending (docs/design/openchrome-ddx-port.md)"
     },
     "opengl": {
      "tier": "partial",
-     "basis": "complete Mesa 7.11.2 unichrome + verifier/PIO; AGP ring, IRQ/vblank, video DMA unported (docs/validation/fx-mesaunichrome.md)"
+     "basis": "complete Mesa 7.11.2 unichrome + Linux v6.1.100 VIA DRM module; verifier/PIO, AGP ring, IRQ/vblank and video DMA host-tested (docs/design/via-drm-complete.md)"
     },
     "direct3d": {
      "tier": "partial",
@@ -3840,8 +3840,8 @@
      "label": "UniChrome Pro (CN400/PM800)"
     }
    ],
-   "upstream": "M7 unichrome/, Linux v6.1.100 drivers/gpu/drm/via",
-   "notes": "fx-gpugates: implemented paths attempt functional bring-up on this machine; live faults are contained for this boot, attempts recorded, raster comparisons and tester/board history diagnostic. Absent/incomplete paths are not enabled by this policy."
+   "upstream": "M7 unichrome/, Linux v6.1.100 drivers/gpu/drm/via, xf86-video-openchrome 0.6.0",
+   "notes": "Host evidence only: actual Mesa ring replay, native WGL fullscreen/window present, OpenChrome source/EXA/UMA/cursor/overlay fixtures and shared desired-mode/I2C services. The operational OpenChrome DDX owner, complete DDX DRI/VT/DOS restoration, rotation shadow/early mono cursor paths and GPU-hang recovery without a mode change remain open. No VIA board qualification is claimed. fx-gpugates: implemented paths attempt functional bring-up on this machine; live faults are contained for this boot, attempts recorded, raster comparisons and tester/board history diagnostic. Absent/incomplete paths are not enabled by this policy."
   },
   {
    "id": "display.cirrus.gd54xx",

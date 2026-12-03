@@ -1,5 +1,18 @@
 # OpenChrome 0.6.0 compilation adaptations
 
+## Operational dependency audit
+
+`ciuki/config.h` now defines `X_NEED_I2CSTART`, as 0.6.0 `configure.ac:171`
+does unconditionally. Without it the release's custom GPIO bus omits its
+Start callback and fails the pinned 1.7.7 server's complete-callback check.
+No DDX register code changes: `via_i2c.c` and `via_vgahw.c` remain whole
+release functions. The new register fixture covers SR26, SR31, custom SR2C
+GPIO and the P4M800PRO simple SR2C bus, ACK/NACK, clock-stretch expiry,
+frozen clock, checked transport failure, allocation cuts and bus cleanup.
+The common server's I7/I8 view adaptations propagate failures rather than
+accept a synthetic pin read as success. Production owner admission remains
+open; this profile correction does not enable another family's probes.
+
 No upstream file is modified. `upstream/` is the complete release extraction;
 `xf86-video-openchrome-0.6.0.tar.bz2` is the exact release archive.
 `SHA256SUMS` and `UPSTREAM.json` cover both. `ciuki/generate.py --check`

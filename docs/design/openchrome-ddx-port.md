@@ -571,3 +571,66 @@ or caller-selectable rounding mode. Output EDID records own their raw block and
 decoded record; replacement and destruction release both. The compat monitor
 borrows that record. EDID/DDC property protocols remain unavailable, and no
 X RandR property publication is claimed.
+
+## Operational dependency continuation (fx-chromeops)
+
+The recorded service gaps above describe successive source states. The current
+unified server already provides multi-aperture and retained PreInit mappings,
+I2C/DDC, EXA pixmaps, framebuffer allocation, Render, Shadow/Damage and CRTC
+rotation. Their availability alone does not provide a VIA owner. Admission
+continues to require the complete owner/DRI/VT and recovery transaction.
+
+Primary sources were checked online at the [X.Org release index](https://xorg.freedesktop.org/archive/individual/driver/),
+[server release index](https://www.x.org/releases/individual/xserver/),
+[DDX lifecycle design](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt),
+[Mesa 7.11.2 archive index](https://archive.mesa3d.org/older-versions/7.x/7.11.2/)
+and [Linux 6.1 DRM internals](https://docs.kernel.org/6.1/gpu/drm-internals.html).
+The source-browser/archive endpoints for individual files were unavailable;
+the exact implementations were compared with the retained, hash-checked
+release files. The lifecycle publication describes 1.9.3; 1.7.7 determines
+the function signatures and sequences here. Read-only Resource Kit
+`wrkc24_3.htm` (Display Driver Overview) and `wrkc26_5.htm` (graphics
+compatibility options) support common drawing/fallback and attempting
+available acceleration. Neither supplies a VIA reset algorithm.
+
+Two operational dependencies are changed in this continuation:
+
+| Source/version | Complete upstream path and adaptation | Host evidence |
+| --- | --- | --- |
+| xorg-server 1.7.7 `hw/xfree86/modes/xf86Crtc.c:2487–2621` | Whole `xf86PrepareOutputs`, `xf86PrepareCrtcs`, `xf86SetDesiredModes`; generated C6–C8 view, native callback/record/fault checks. Replace the single-mode `(0,0)` desired-mode placeholder. Restore each enabled CRTC's desired mode/origin/rotation/transform; retain closest-mode fallback when its desired mode is absent. Transform storage uses the pinned fallible `RRTransformCopy` and allocation-free rollback around the existing checked native mode transaction. | `xddx_desired_modes_test.c`: distinct CRTC modes/origins, disabled CRTC, absent saved mode, callback failure, DPMS fault, allocation cuts, transform deep-copy/release/rollback. This is shared-service evidence, not a VIA VT trace. |
+| OpenChrome 0.6.0 `configure.ac:168–171`, `src/via_i2c.c`, `src/via_vgahw.c`; xorg-server 1.7.7 `hw/xfree86/i2c/xf86i2c.c` | Restore the release's unconditional `X_NEED_I2CSTART` configuration define. The custom GPIO bus otherwise has no Start hook and is refused by the server. Keep all release pin/byte callbacks. Shared I7/I8 view checks reject transport faults, a 3D borrow and an absent default delay; byte callbacks returning TRUE after a failed pin read cannot establish success. | `openchrome_i2c_test.c`: actual SR26/SR31/custom SR2C/P4M800PRO SR2C functions, literal byte waveforms/ACK/NACK, bounded stretch with frozen clock, checked-fault refusal, missing delay, allocation cuts and generation cleanup. Existing shared DDC fixtures supply valid/malformed EDID and retry evidence. |
+
+The source pins remain unchanged; `PATCHES.md` and `UPSTREAM.json` in both
+imports record these paths. No public SDK/ABI record or hardware register
+sequence is added. No source-only capability is promoted to runtime ownership.
+
+I2C preserves the native server's owned EnterVT ordering: `server.c` calls
+the driver's EnterVT while still AWAY and publishes ACTIVE afterwards.
+The upstream encoder/panel callbacks must be able to transact during that
+owned call. Generic I2C therefore refuses a 3D borrow and checked/held
+faults; the checked pin provider retains lease authority. The register
+fixture also exercises these owned AWAY transactions. This does not grant
+an operational VIA owner or qualify its complete VT path.
+
+Specific outstanding paths are not supplied by these changes:
+
+- `unichrome/build.py` still has no `chrome_port_*` owner boundary and
+  refuses admission; the canonical module continues to use the native owner.
+- The DDX's `HAVE_DRI` VT path is separate from the already operational
+  DRM master in `unichrome/via_drm/ddx.c`. Its DRI lock, `ctxOwner`
+  invalidation, offscreen save/restore and EXA/DRM generation handoff still
+  need one tested owner transaction. The new shared desired-mode path does
+  not establish that transaction.
+- The pinned DDX `via_display.c:3918–3932,4324–4338` has empty rotation
+  shadow callbacks. The shared rotation service cannot make those allocate
+  or program a scanout. A complete upstream implementation is still needed.
+- The source-only native ShadowFB guard, missing early-chip mono cursor,
+  XvMC frontend, actual H6 AGP marker destination qualification and
+  quarantined-resource recovery remain open as recorded above.
+- The existing native recovery entry requires a prior proven stop and
+  activation; it is not the requested DDX/DRM GPU-hang recovery without a
+  mode change. Linux's ring STOP/reset alone is not proof of such recovery.
+
+`build/codex/chromeops-report.md` contains the numbered obligation audit,
+exact host commands/results and lead reruns. This continuation does not
+claim lane completion or hardware qualification.

@@ -591,13 +591,18 @@ FAMILIES = [
             "A 315PRO/650/661/741 (class 0x400) or "
             "330/660/760 (class 0x800) board is needed for the first hardware run."),
     F("display.via.unichrome", "display", "VIA/S3 UniChrome / UniChrome Pro", "unichrome",
-      gpu("partial", "native 2D; no complete OpenChrome DDX",
-          "partial", "complete Mesa 7.11.2 unichrome + verifier/PIO; AGP ring, IRQ/vblank, video DMA unported (docs/validation/fx-mesaunichrome.md)",
+      gpu("partial", "native 2D; OpenChrome 0.6.0 UMS sources and shared services host-tested, operational DDX ownership pending (docs/design/openchrome-ddx-port.md)",
+          "partial", "complete Mesa 7.11.2 unichrome + Linux v6.1.100 VIA DRM module; verifier/PIO, AGP ring, IRQ/vblank and video DMA host-tested (docs/design/via-drm-complete.md)",
           "partial", D3D_SHARED),
       source=T(V + "unichrome/driver.c", "matches"),
       ids=[I("1106", "3122", "UniChrome (CLE266)"), I("1106", "7205", "UniChrome (KM400/KN400)"),
            I("1106", "3108", "UniChrome Pro (K8M800)"), I("1106", "3118", "UniChrome Pro (CN400/PM800)")],
-      upstream="M7 unichrome/, Linux v6.1.100 drivers/gpu/drm/via"),
+      upstream="M7 unichrome/, Linux v6.1.100 drivers/gpu/drm/via, xf86-video-openchrome 0.6.0",
+      notes="Host evidence only: actual Mesa ring replay, native WGL fullscreen/window present, "
+            "OpenChrome source/EXA/UMA/cursor/overlay fixtures and shared desired-mode/I2C services. "
+            "The operational OpenChrome DDX owner, complete DDX DRI/VT/DOS restoration, "
+            "rotation shadow/early mono cursor paths and GPU-hang recovery without a mode change remain open. "
+            "No VIA board qualification is claimed."),
     F("display.cirrus.gd54xx", "display", "Cirrus Logic GD5430 / GD5434 / GD5436 / GD5446 / GD5480 (Alpine)", "cirrus",
       gpu("implemented", "whole xf86-video-cirrus 1.5.3 Alpine DDX on shared xddx (docs/design/cirrus-ddx-port.md)",
           "not-applicable", "no 3D engine (lead decision 2026-11-25)", "not-applicable", "no 3D engine"),

@@ -267,5 +267,17 @@
     "src/exa_render.c": "f400d2ae2440ab43de7e9ad0f3d6e88d4c146abe5c83cfa48e84fac05922c3bb",
     "src/xf86Rotate.c": "5051fa6a165ff82d9b36641124748b5ff8efdad939c0bd7af9ca7245717ea7e2"
   },
-  "archive": "xorg-server-1.7.7.tar.bz2"
+  "archive": "xorg-server-1.7.7.tar.bz2",
+  "chromeops_native_paths": {
+    "source_version": "xorg-server 1.7.7",
+    "sources": [
+      "hw/xfree86/modes/xf86Crtc.c: xf86PrepareOutputs, xf86PrepareCrtcs, xf86SetDesiredModes",
+      "hw/xfree86/i2c/xf86i2c.c: complete protocol provider"
+    ],
+    "adaptations": "xddx/generate.py C6-C8 (desired-mode restore), I7-I8 (platform fault and delay checks); PATCHES.md",
+    "tests": [
+      "tests/host/xddx_desired_modes_test.c",
+      "tests/host/openchrome_i2c_test.c"
+    ]
+  }
 }

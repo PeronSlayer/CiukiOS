@@ -182,7 +182,8 @@ static Bool rotation_admitted(xf86CrtcPtr crtc, Rotation rotation)
  * so an unrotated port runs the transaction it ran before (design 21.32). */
 static Bool transformed(xf86CrtcPtr crtc)
 {
-    return crtc->rotation != RR_Rotate_0 || crtc->transform_in_use || crtc->rotatedPixmap || crtc->rotatedData;
+    return crtc->rotation != RR_Rotate_0 || crtc->transformPresent || crtc->transform_in_use ||
+        crtc->rotatedPixmap || crtc->rotatedData;
 }
 /* xf86Crtc.c 1.7.7: outputs without a CRTC and disabled CRTCs are turned off
  * (DPMS Off), the disabled CRTCs forget their mode and become inactive. No
@@ -458,7 +459,7 @@ Bool xf86SetSingleMode(ScrnInfoPtr s, DisplayModePtr mode, Rotation rotation)
     return TRUE;
 }
 void xf86ValidateModesUserConfig(ScrnInfoPtr s, DisplayModePtr modes) { (void)s; (void)modes; }
-Bool xf86SetDesiredModes(ScrnInfoPtr s) { return xf86SetSingleMode(s,s->currentMode,RR_Rotate_0); }
+/* xf86SetDesiredModes is the whole pinned server path below. */
 Bool xf86RandR12PreInit(ScrnInfoPtr s) { return config_for(s)!=NULL; }
 Bool xf86DiDGAInit(ScreenPtr s, unsigned long address) { (void)s; (void)address; return FALSE; }
 /* CRTC cursor multiplexing and retained uploads: cursors.c, one shared implementation. */
@@ -506,3 +507,52 @@ Bool PictureSetSubpixelOrder(ScreenPtr screen, int order)
     return TRUE;
 }
 #include "gen/xf86Crtc.c.inc"
+
+/* The native mode transaction above supplies checked callbacks and keeps
+ * firmware-owned scanout intact. RRTransformCopy is the pinned server's
+ * fallible, deep copy; retain the old record by value so rollback never
+ * needs an allocation after hardware has been attempted. */
+Bool xf86CrtcSetModeTransform(xf86CrtcPtr crtc, DisplayModePtr mode, Rotation rotation,
+                             RRTransformPtr transform, int x, int y)
+{
+    if (!crtc || !config_for(crtc->scrn) || !healthy() || xddx_current->fault_hold ||
+        xddx_current->state==XDDX_BORROWED_3D ||
+        xddx_exa_access_active(crtc->scrn->pScreen)) return FALSE;
+    /* Upstream handles a disabled modeset before copying any transform. */
+    if (!xf86CrtcInUse(crtc)) return xf86CrtcSetMode(crtc, mode, rotation, x, y);
+    RRTransformRec candidate;
+    RRTransformInit(&candidate);
+    if (!RRTransformCopy(&candidate, transform)) {
+        RRTransformFini(&candidate);
+        return FALSE;
+    }
+    RRTransformRec saved = crtc->transform;
+    Bool present = crtc->transformPresent;
+    crtc->transform = candidate;
+    crtc->transformPresent = transform != NULL;
+    if (!xf86CrtcSetMode(crtc, mode, rotation, x, y)) {
+        RRTransformFini(&crtc->transform);
+        crtc->transform = saved;
+        crtc->transformPresent = present;
+        return FALSE;
+    }
+    RRTransformFini(&saved);
+    return TRUE;
+}
+
+Bool xf86SetDesiredModes(ScrnInfoPtr scrn)
+{
+    xf86CrtcConfigPtr config = config_for(scrn);
+    if (!config || !config->num_crtc || !healthy() || xddx_current->fault_hold ||
+        xddx_current->state==XDDX_BORROWED_3D ||
+        xddx_exa_access_active(scrn->pScreen)) return FALSE;
+    /* Validate before the upstream preparatory DPMS pass. Registration
+     * allows incomplete records while PreInit is still building them. */
+    for (int c = 0; c < config->num_crtc; c++)
+        if (!config->crtc[c] || !config->crtc[c]->funcs ||
+            !config->crtc[c]->funcs->dpms) return FALSE;
+    for (int o = 0; o < config->num_output; o++)
+        if (!config->output[o] || !config->output[o]->funcs ||
+            !config->output[o]->funcs->dpms) return FALSE;
+    return xddx_SetDesiredModes_core(scrn);
+}

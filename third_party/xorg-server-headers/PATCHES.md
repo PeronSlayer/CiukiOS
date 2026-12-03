@@ -1,5 +1,22 @@
 # xorg-server 1.7.7 files vendored for the DDX ports: changes to upstream
 
+## OpenChrome operational dependency audit
+
+The native server selects the whole `xf86PrepareOutputs`, `xf86PrepareCrtcs`
+and `xf86SetDesiredModes` functions from the already pinned 1.7.7
+`hw/xfree86/modes/xf86Crtc.c`. C6–C8 describe the checked view adaptations.
+The old desired-mode placeholder lost per-CRTC modes and origins on EnterVT.
+The native transform bridge deep-copies through the pinned `RRTransformCopy`
+and retains the old allocation until the checked mode transaction succeeds.
+
+The whole pinned `hw/xfree86/i2c/xf86i2c.c` remains the protocol provider.
+I7 adds platform-fault and 3D-borrow refusal around its original pin/byte
+transactions, including custom OpenChrome GPIO callbacks; I8 requires a
+default delay provider before registration. No register or wire protocol
+algorithm is replaced. `tests/host/openchrome_i2c_test.c` exercises the
+release's real DDX callbacks and `xddx_desired_modes_test.c` exercises the
+shared restore path. These changes do not admit the OpenChrome owner.
+
 ## MGA continuation on the unified server
 
 No pristine server file changes. The one native vocabulary adds
@@ -160,6 +177,8 @@ pristine `xf86i2c.h` already in this inventory. No upstream file is modified.
 | I4 | `xf86I2CGetScreenBuses` | Recoverable `xrealloc`, using a temporary pointer. On failure free the partial output and return -1 with NULL output. The kernel cannot use X's fatal allocation semantics or dereference a failed allocation. |
 | I5 | `xf86I2CBusInit` | Reject NULL buses; require the private link-time `xddx_driver_i2c()` capability. Default false preserves existing reviewed ports; a new port enables it after qualifying pin resources and newly reachable probes. Mach64 registration success otherwise enables TV-addon probing and changes reviewed register sequences. The protocol fixture explicitly enables the capability. |
 | I6 | `xf86I2CBusInit` | Revalidate callbacks if `I2CWriteRead` is the generic implementation, too. Upstream sets it before validation, so a retry after failed initialization could otherwise register a bus with missing callbacks. |
+| I7 | `xf86i2c.c` | Reject a 3D borrow and checked/held transport faults at probe, clock-stretch and byte-transaction boundaries. Preserve the owned EnterVT callback, which server.c invokes while still AWAY; the pin provider owns lease authority. Validate generic transaction extents and inspect the fault after custom byte callbacks and STOP. Synthetic pin data cannot establish ACK or successful completion. Keep the upstream protocol and cleanup order. |
+| I8 | `xf86I2CBusInit` | Refuse registration without the platform delay service when the driver has no custom delay. An absent provider must not become a NULL callback on the first transaction. |
 
 The wrapper's `xddx_i2c_forget` unlinks bus/device records through
 upstream destruction with `unalloc = FALSE` before screen/server arena
@@ -1170,6 +1189,9 @@ Native xorgGetVersion returns the pinned server version.
 | C3 | xf86Crtc.c | A failed REGION_INTERSECT (allocation failure) releases the local CRTC region and refuses the clip instead of using a broken region. |
 | C4 | xf86Crtc.c | xf86CrtcSetScreenSubpixelOrder acts only on the current server's registered native screen with a CRTC configuration. |
 | C5 | xf86Crtc.c, rrtransform.c | Remove trailing whitespace from the generated view only (a whole-file pass recorded in each view's header). No semantic change. |
+| C6 | xf86Crtc.c | Select the complete 1.7.7 xf86PrepareOutputs, xf86PrepareCrtcs and xf86SetDesiredModes definitions. Name the latter's body xddx_SetDesiredModes_core behind native record/callback checks; guard the optional compatibility-output index. The transform call uses the common checked native mode transaction and pinned RRTransformCopy. |
+| C7 | xf86Crtc.c | Stop preparatory DPMS callbacks at the first platform fault and check the fault after unused-output shutdown; a void callback cannot prove a successful restore. |
+| C8 | xf86Crtc.c | Declare the CRTC outside RANDR_GET_CRTC_INTERFACE so the release's non-interface branch compiles; use unsigned output masks so output 31 has defined C shift semantics. |
 
 The server role's ARGB cursor dispatch now stops before ShowCursor when an
 upload latches a new recoverable fault, as the mono upload already does.
