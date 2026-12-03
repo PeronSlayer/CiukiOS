@@ -1513,5 +1513,26 @@
       "tests/host/test_radeon_kms.py --skip-h1 --gallium-ddx"
     ],
     "limits": "Scripted WGL is a protocol test; the LP64 wire wrapper is supplemental. Connected classic CS/DDX lifecycle has no R100/R200 raster oracle, kept-context reset/handback test or read-only capability-context implementation. No support tier raised."
+  },
+  "radeonops_round2_capability": {
+    "date": "2026-12-03",
+    "adapter": "sdk/mesa/drivers/radeon/kms.c: original InitScreen2/CreateContext/CreateBuffer with storage-free renderbuffers for read-only capability queries; only the copied PCI identity is answered locally, all BO/CS/map requests are refused",
+    "isolation": "Capability and rendering screens are distinct; capability construction, queries, sharing, flush, finish and release invoke no device callback. Vblank always uses an operational screen.",
+    "evidence": [
+      "tests/host/test_mesa_radeon_gem.py",
+      "tests/host/test_mesa_radeon_kms_wgl.py"
+    ],
+    "upstream_changes": "None; existing generated-view patches unchanged",
+    "limits": "No admission tier change. Connected classic rendering and lifetime evidence is recorded separately in the continuation report."
+  },
+  "radeonops_round2_connected_classic": {
+    "date": "2026-12-03",
+    "sources": "Existing unchanged Mesa 7.11.2 radeon/r200, libdrm 2.4.110, ATI 6.14.6 and Linux 6.1.100",
+    "host_boundary": "tests/host/radeon_classic_module.py and radeon_kms_wgl_module.c link the normal classic archive and production WGL/GDI with test-only DC/lease and LP64 pointer conversion seams",
+    "model": "tests/host/radeon_kms_classic_model.c: functional fixed-colour/matrix/viewport/triangle/nearest-copy pipeline from pinned Linux packet checker and original Mesa register fields; canonical linear surface representation, not a physical tiling or precision oracle",
+    "evidence": "Six discrete classic boards: three retained-context frames across separate reset and firmware freeze/thaw; fullscreen and clipped-window WGL, visible scanout samples, unchanged gap/outside; independent model pixel and malformed-packet units",
+    "symbol_audit": "Raw classic/TinyGL/WGL closure checked before hiding; one common software renderer from TinyGL",
+    "upstream_changes": "None; no new generated-view patch",
+    "limits": "No admission tier or ID change. Physical tiling/precision, retained-context drawable resize, IGP paths and later admission rows remain open."
   }
 }

@@ -52,7 +52,7 @@ static struct kms_screen *screens;
 
 static int wait_vblank(void *opaque, struct ciuki_drm_wait_vblank *w)
 {
-    for (struct kms_screen *s = screens; s; s = s->next) if (s->display.opaque == opaque) {
+    for (struct kms_screen *s = screens; s; s = s->next) if (s->display.opaque == opaque && !s->display.read_only) {
         drmVBlank v = {0};
         v.request.type = (drmVBlankSeqType)w->type; v.request.sequence = w->sequence;
         int e = s->display.ioctl(opaque, DRM_IOCTL_WAIT_VBLANK, &v, sizeof(v));
@@ -88,6 +88,18 @@ static int supported_chip(unsigned id)
 static int command(void *opaque, unsigned command, void *data, size_t bytes)
 {
     struct kms_screen *s = opaque;
+    if (s->display.read_only) {
+        /* QUERY supplied this identity without opening an authenticated
+         * client. No BO, CS, mapping or hardware query may escape here. */
+        if (command == DRM_RADEON_INFO && bytes == sizeof(struct drm_radeon_info) && data) {
+            struct drm_radeon_info *q = data;
+            if (q->request == RADEON_INFO_DEVICE_ID && q->value) {
+                *(uint32_t *)(uintptr_t)q->value = s->display.chipset;
+                return 0;
+            }
+        }
+        return -EACCES;
+    }
     if (command >= 0x60 || bytes > CIUKI_DRM_IOCTL_ARGUMENT_MAX) return -EINVAL;
     unsigned request = (3u << 30) | ((unsigned)bytes << 16) | ((unsigned)'d' << 8) | (0x40u + command);
     int e = s->display.ioctl(s->display.opaque, request, data, bytes);
@@ -173,7 +185,8 @@ static void release_screen(struct kms_screen *s)
 }
 static struct kms_screen *acquire_screen(const struct cm_display *d)
 {
-    for (struct kms_screen *s = screens; s; s = s->next) if (s->display.opaque == d->opaque) {
+    for (struct kms_screen *s = screens; s; s = s->next) if (s->display.opaque == d->opaque &&
+                                                          s->display.read_only == d->read_only) {
         if (s->display.width != d->width || s->display.height != d->height || s->display.chipset != d->chipset ||
             s->display.color_bits != d->color_bits || s->display.depth_bits != d->depth_bits) return NULL;
         s->refs++; return s;
@@ -197,6 +210,12 @@ static int make_current(void *opaque)
     struct kms_context *c = opaque;
     if (!c) return _mesa_make_current(NULL, NULL, NULL);
     if (_mesa_get_current_context() == radeon(c)->glCtx) return 1;
+    if (c->screen->display.read_only) {
+        /* Original renderbuffer objects, with no BO or allocated storage.
+         * The ATI MakeCurrent path would acquire DRI2 attachments. */
+        struct radeon_framebuffer *fb = c->drawable.driverPrivate;
+        return _mesa_make_current(radeon(c)->glCtx, &fb->base, &fb->base);
+    }
     c->context.driDrawablePriv = c->context.driReadablePriv = &c->drawable;
     return c->screen->api->MakeCurrent(&c->context, &c->drawable, &c->drawable);
 }
@@ -228,7 +247,7 @@ static void destroy(void *opaque)
 static void *create(const struct cm_display *d, void *sharing)
 {
     struct kms_context *share = sharing;
-    if (!d || !d->ioctl || d->read_only || !supported_chip(d->chipset) || !d->back ||
+    if (!d || !d->ioctl || !supported_chip(d->chipset) || (!d->read_only && !d->back) ||
         !d->width || !d->height || d->width > 2048 || d->height > 2048 ||
         (d->color_bits != 16 && d->color_bits != 32) ||
         (d->depth_bits && d->depth_bits != 16 && d->depth_bits != 24) ||
@@ -249,9 +268,9 @@ static void *create(const struct cm_display *d, void *sharing)
     if (!c->screen->api->CreateContext(API_OPENGL, &visual, &c->context,
                                       share ? share->context.driverPrivate : NULL)) goto fail;
     c->context_live = 1;
-    if (attachment(c, &c->front, d->color_bits / 8, 0) ||
+    if (!d->read_only && (attachment(c, &c->front, d->color_bits / 8, 0) ||
         (d->double_buffer && attachment(c, &c->back, d->color_bits / 8, 0)) ||
-        (d->depth_bits && attachment(c, &c->depth, d->depth_bits == 16 ? 2 : 4, 1))) goto fail;
+        (d->depth_bits && attachment(c, &c->depth, d->depth_bits == 16 ? 2 : 4, 1)))) goto fail;
     c->clip = (drm_clip_rect_t){0, 0, (unsigned short)d->width, (unsigned short)d->height};
     c->drawable = (__DRIdrawable){.driScreenPriv = &c->screen->screen, .driContextPriv = &c->context,
         .loaderPrivate = c, .w = (int)d->width, .h = (int)d->height, .numClipRects = 1, .pClipRects = &c->clip,
@@ -259,13 +278,14 @@ static void *create(const struct cm_display *d, void *sharing)
     if (!c->screen->api->CreateBuffer(&c->screen->screen, &c->drawable, &visual, GL_FALSE)) goto fail;
     c->drawable_live = 1;
     if (!make_current(c)) goto fail;
-    _mesa_check_init_viewport(radeon(c)->glCtx, d->width, d->height);
+    if (!d->read_only) _mesa_check_init_viewport(radeon(c)->glCtx, d->width, d->height);
     return c;
 fail:
     destroy(c); return NULL;
 }
 static int present(struct kms_context *c, int back)
 {
+    if (c->screen->display.read_only) return -EACCES;
     if (c->presenting) return 0;
     struct kms_screen *s = c->screen;
     struct cm_display *d = &s->display;
@@ -331,7 +351,7 @@ static int finish(void *opaque)
     if (!c || !make_current(c)) return -EINVAL;
     c->error = 0;
     _mesa_Finish();
-    if (!c->double_buffer) {
+    if (!c->double_buffer && !c->screen->display.read_only) {
         int e = present(c, 0);
         if (e) c->error = e;
     }

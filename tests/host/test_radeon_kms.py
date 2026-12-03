@@ -543,6 +543,8 @@ def host_tier(common=None):
     run(["clang", *plain, "-I", LAYER, "-c", ROOT / "tests/host/radeon_kms_cp_test.c", "-o", test])
     model = hdir / "radeon_kms_r300_model.o"
     run(["clang", *plain, "-c", ROOT / "tests/host/radeon_kms_r300_model.c", "-o", model])
+    classic_model = hdir / 'radeon_kms_classic_model.o'
+    run(['clang', *plain, '-c', ROOT / 'tests/host/radeon_kms_classic_model.c', '-o', classic_model])
     gallium_bridge = hdir / "radeon_kms_gallium_ddx_test.o"
     run(["clang", *plain, "-I", ROOT / "sdk/mesa", "-I", ROOT / "sdk/gallium",
          "-isystem", ROOT / "third_party/libdrm-2.4.110/include/drm", "-c",
@@ -659,7 +661,7 @@ def host_tier(common=None):
     # still exports the symbols the linked shared libraries reference (the
     # sanitizer's malloc interposition), so the ILP32 roots match LP64's.
     exports = ["-Wl,--no-export-dynamic"] if "-m32" in common else []
-    run(["clang", *link_flags(common), "-Wno-incompatible-library-redeclaration", "-fno-builtin", test, model, stubs,
+    run(["clang", *link_flags(common), "-Wno-incompatible-library-redeclaration", "-fno-builtin", test, model, classic_model, stubs,
          *objects, *backend_objects, *lobjs, gallium_bridge, "-Wl,--gc-sections", *exports, "-lm", "-ldl", "-pthread",
          "-o", binary])
     if "--host-compile-only" in sys.argv:
@@ -720,6 +722,11 @@ def model_tier():
          "-Werror", ROOT / "tests/host/radeon_kms_r300_model.c", ROOT / "tests/host/radeon_kms_r300_model_test.c", "-lm",
          "-o", binary])
     run([binary], cwd=ROOT, env=ENV)
+    classic = mdir / 'classic_model_test'
+    run(['clang', '-O1', '-g', '-fsanitize=' + san, '-fno-sanitize-recover=undefined', '-std=gnu11',
+         '-Wall', '-Wextra', '-Werror', ROOT / 'tests/host/radeon_kms_classic_model.c',
+         ROOT / 'tests/host/radeon_kms_classic_model_test.c', '-lm', '-o', classic])
+    run([classic], cwd=ROOT, env=ENV)
 
 
 def display3d_tier():

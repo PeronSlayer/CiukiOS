@@ -53,6 +53,14 @@ int rk_gallium_render_requery(int fd, unsigned name, unsigned pitch, unsigned wi
                               int (*present)(void *, unsigned, unsigned, unsigned, unsigned), void *ctx,
                               int (*buffers)(void *, unsigned, unsigned, unsigned *, unsigned *), void *buffers_ctx,
                               int (*between)(void *), void *between_ctx) __attribute__((weak));
+int rk_classic_wgl_render(int fd, unsigned name, unsigned pitch, unsigned width, unsigned height, int window,
+                          int (*present)(void *, unsigned, unsigned, unsigned, unsigned), void *ctx) __attribute__((weak));
+int rk_classic_render_lifecycle(int fd, unsigned name, unsigned pitch, unsigned width, unsigned height,
+                                int (*present)(void *, unsigned, unsigned, unsigned, unsigned), void *ctx,
+                                int (*between)(void *), void *between_ctx) __attribute__((weak));
+int rkb_provider_window_layout(int query, unsigned width, unsigned height, unsigned *back, unsigned *pitch);
+int rkb_provider_present_window(void *file, unsigned handle, unsigned pitch, unsigned width, unsigned height,
+                                unsigned back, const unsigned (*rect)[6], unsigned count, int stale_screen);
 int rkb_back_buffers(unsigned width, unsigned height, unsigned *back, unsigned *pitch);
 void rkb_service_generation(unsigned generation);
 void rkb_display_frame(unsigned generation, unsigned width, unsigned height);
@@ -60,6 +68,8 @@ void rkb_detach(void);
 void rkb_reset_boot(void);
 void rk_worker_gpu_hang(void);
 unsigned rk_worker_gpu_resets(void);
+unsigned rk_ddx_model_3d_pixels(void);
+unsigned rk_ddx_model_3d_errors(void);
 int rk_worker_frozen_master(int fd);
 unsigned rk_scanout_width(void);   /* c23 (radeon_kms_cp_test.c) */
 void rk_ddc_monitor(int wide);     /* c25 (radeon_kms_cp_test.c): the four-width monitor */
@@ -101,6 +111,14 @@ static int live_present(void *ctx, unsigned handle, unsigned pitch, unsigned wid
         fprintf(stderr, "worker (%04x): live PRESENT %u answered %d (back %u pitch %u %ux%u)\n", wdevice, l->presents, e,
                 l->back, pitch, width, height);
     return e;
+}
+static int classic_window_present(void *ctx, unsigned handle, unsigned pitch, unsigned width, unsigned height)
+{
+    struct live *l = ctx;
+    if (width != 320 || height != 240) return -EINVAL;
+    const unsigned rect[][6] = {{0, 0, 20, 30, 160, height}, {200, 0, 220, 30, 120, height}};
+    l->presents++;
+    return rkb_provider_present_window(l->lf, handle, pitch, width, height, l->back, rect, 2, 0);
 }
 static unsigned provided, withdrawn, aways;
 static void env_present(void *ctx, const struct radeon_kms_backend_provider *p)
@@ -488,6 +506,47 @@ static int handback_kept(struct radeon_kms_worker *w, const struct fb_device *fw
     WCHECK(radeon_kms_provider_resume() == -16 && radeon_kms_provider_state() == RADEON_KMS_PROVIDER_FROZEN);
     return 0;
 }
+/* A classic Mesa context and its imported attachments remain live while
+ * the original Linux module resets, then freezes/reposts for firmware.
+ * Pixel coverage belongs to the classic raster oracle, separately. */
+struct classic_cycle {
+    struct radeon_kms_worker *worker;
+    const struct fb_device *firmware;
+    rk_worker_scanout_fn scanout;
+    void *scanout_ctx;
+    unsigned phase;
+};
+static int classic_between(void *opaque)
+{
+    struct classic_cycle *c = opaque;
+    struct radeon_kms_worker *w = c->worker;
+    struct xddx *server = w->server;
+    const unsigned epoch = w->epoch, resets = rk_worker_gpu_resets();
+    const unsigned takes = f.takes, restores = f.restores, handbacks = w->handbacks;
+    const gen_t publication = w->publication;
+    const struct fb_device frame = w->frame;
+    const struct fb_rect box = {17, 19, 13, 11};
+    WCHECK(shows(c->scanout, c->scanout_ctx, 320, 240, c->phase ? 0x000000ffu : 0x00ff0000u) &&
+           shows(c->scanout, c->scanout_ctx, 10, 10, c->phase ? 0x0000ff00u : 0x000000ffu));
+    if (c->phase++ == 0) {
+        rk_worker_gpu_hang();
+        WCHECK(!f.ops->fill_rect(f.ops->ctx, &box, 0x00bada55u));
+        WCHECK(rk_worker_gpu_resets() == resets + 1 && w->server == server && w->epoch == epoch &&
+               w->publication == publication && f.takes == takes && f.restores == restores &&
+               w->handbacks == handbacks && !memcmp(&w->frame, &frame, sizeof(frame)));
+        return 0;
+    }
+    int e = handback_kept(w, c->firmware);
+    if (!e) e = handover_ok(w, c->firmware, 0x00336699u);
+    if (e) return e;
+    WCHECK(w->server == server && w->epoch == epoch && w->stage == RADEON_KMS_WORKER_ATTACHED && !w->frozen);
+    /* The real display/DRM core carries retained clients to the newly
+     * published framebuffer generation. This native bridge supplies that
+     * existing carry, just like requery_between above. */
+    rkb_display_frame(w->provider.generation, 640, 480);
+    rkb_service_generation(w->provider.generation);
+    return 0;
+}
 static int cycle(struct radeon_kms_worker *w, const struct fb_device *fw, rk_worker_scanout_fn scanout, void *ctx,
                  uint32_t colour)
 {
@@ -599,27 +658,55 @@ int rk_ddx_activation_worker(unsigned device, const struct radeon_kms_provider_h
             WCHECK(fd > 0);
             struct live l = {.lf = radeon_kms_ddx_layer_file(ciuki_radeon_drm_transport_fd(fd)), .back = back};
             WCHECK(l.lf && !rkb_authenticate(l.lf));
-            WCHECK(!rk_gallium_render_provider(ciuki_radeon_drm_transport_fd(fd), back, pitch, 640, 480, 1,
-                                               live_present, &l) && l.presents == 1);
+            struct classic_cycle cycle = {.worker = &w, .firmware = &fw, .scanout = scanout, .scanout_ctx = ctx};
+            unsigned pixels = rk_ddx_model_3d_pixels();
+            WCHECK(rk_classic_render_lifecycle &&
+                   !rk_classic_render_lifecycle(ciuki_radeon_drm_transport_fd(fd), back, pitch, 640, 480,
+                                                live_present, &l, classic_between, &cycle) && l.presents == 3 && cycle.phase == 2);
+            WCHECK(!rk_ddx_model_3d_errors() && rk_ddx_model_3d_pixels() > pixels);
+            if (!shows(scanout, ctx, 320, 240, 0x000000ffu) || !shows(scanout, ctx, 10, 10, 0x0000ff00u)) {
+                uint32_t center = 0, corner = 0;
+                (void)scanout(ctx, 320, 240, &center); (void)scanout(ctx, 10, 10, &corner);
+                fprintf(stderr, "classic %04x: center=%08x corner=%08x\n", device, center, corner);
+            }
+            WCHECK(shows(scanout, ctx, 320, 240, 0x000000ffu) && shows(scanout, ctx, 10, 10, 0x0000ff00u));
+            if (rk_classic_wgl_render) {
+                WCHECK(!rk_classic_wgl_render(ciuki_radeon_drm_transport_fd(fd), back, pitch, 640, 480, 0,
+                                               live_present, &l));
+                WCHECK(shows(scanout, ctx, 320, 240, 0x000000ffu) && shows(scanout, ctx, 10, 10, 0x0000ff00u));
+                unsigned window_back = 0, window_pitch = 0;
+                WCHECK(!rkb_provider_window_layout(0, 320, 240, &window_back, &window_pitch) && window_back);
+                struct live window = {.lf = l.lf, .back = window_back};
+                const struct fb_rect entire = {0, 0, 640, 480};
+                WCHECK(!f.ops->fill_rect(f.ops->ctx, &entire, 0x00224466u));
+                WCHECK(!rk_classic_wgl_render(ciuki_radeon_drm_transport_fd(fd), window_back, window_pitch, 320, 240, 1,
+                                               classic_window_present, &window) && window.presents == 1);
+                WCHECK(shows(scanout, ctx, 160, 150, 0x000000ffu) && shows(scanout, ctx, 30, 40, 0x0000ff00u) &&
+                       shows(scanout, ctx, 200, 150, 0x00224466u) && shows(scanout, ctx, 270, 150, 0x0000ff00u) &&
+                       shows(scanout, ctx, 5, 5, 0x00224466u) && shows(scanout, ctx, 350, 150, 0x00224466u));
+                printf("worker %04x: production WGL fullscreen and window -> classic Mesa -> actual DRM/DDX, "
+                       "canonical-surface scanout samples and untouched outside window PASS\n", device);
+            }
             WCHECK(!drmClose(fd)); rkb_unreserve();
-            printf("worker %04x: real classic GEM/DRI2 context -> upstream CS checker/CP -> ATI DDX PRESENT PASS; "
-                   "no R100/R200 raster oracle\n", device);
+            printf("worker %04x: same live classic GEM/DRI2 context across GPU reset and firmware freeze/thaw, "
+                   "upstream CS checker/CP -> ATI DDX PRESENT and canonical-surface colour samples PASS\n", device);
         }
         struct xddx *server = w.server;
         const uint32_t epoch = w.epoch;
+        const unsigned resumes = w.resumes;
         c = handback_kept(&w, &fw);
         if (c) return c;
         c = handover_ok(&w, &fw, 0x00336699u);
         if (!c) c = attached(&w, &fw, scanout, ctx, 0x00336699u);
         if (c) return c;
-        WCHECK(w.server == server && w.epoch == epoch && w.resumes == 1 && !w.restarts);
+        WCHECK(w.server == server && w.epoch == epoch && w.resumes == resumes + 1 && !w.restarts);
         const struct display_kms_provider *s = f.registered;
         WCHECK(!change_begin() && !s->handback(&w) && !s->release(&w) && !s->restore(&w, &fw));
         WCHECK(!radeon_kms_worker_unregister(&w) && !f.registered && !w.server && !w.provided);
         WCHECK(radeon_kms_provider_state() == RADEON_KMS_PROVIDER_IDLE && live_allocations == baseline);
         WCHECK(host_builds == host_releases && !forbidden);
         printf("worker %04x: R100/R200 provider, ATI KMS/EXA pixels, freeze/thaw with the same server/front, "
-               "firmware handback and complete release PASS; classic raster/reset oracle still missing\n", device);
+               "firmware handback and complete release PASS; physical tiling/precision oracle remains\n", device);
         return 0;
     }
     /* Two complete cycles ended by the release: the module, the server and

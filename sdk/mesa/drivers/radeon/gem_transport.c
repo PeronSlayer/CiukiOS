@@ -49,6 +49,7 @@ int cm_radeon_gem_ioctl(int fd, unsigned long request, void *argument)
 {
     const struct cm_display *d = cm_dri_display(fd);
     if (!d || !d->ioctl) { errno = EBADF; return -1; }
+    if (d->read_only) { errno = EACCES; return -1; }
     const unsigned bytes = CG_DRM_IOC_SIZE(request);
     if (bytes && !argument) { errno = EFAULT; return -1; }
     /* As xf86drm.c:623-632, bounded for the CiukiOS process transport. */

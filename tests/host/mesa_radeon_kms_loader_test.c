@@ -16,7 +16,7 @@
 
 static struct {
     unsigned device, next, name, server_name, pitch, presents, imports, cs, maps, unmaps, queries;
-    unsigned stale, refuse_unmap, creates, closes, vblank;
+    unsigned stale, refuse_unmap, creates, closes, vblank, ioctls;
     int present_error;
     struct { unsigned handle, name, tiling, pitch; size_t bytes; void *data; } bo[1024];
 } k;
@@ -36,6 +36,7 @@ static unsigned new_bo(size_t bytes, unsigned name)
 static int transport(void *opaque, unsigned request, void *data, size_t bytes)
 {
     assert(opaque == &k && bytes == CG_DRM_IOC_SIZE(request));
+    k.ioctls++;
     switch (request & 255u) {
     case DRM_COMMAND_BASE + DRM_RADEON_INFO: {
         struct drm_radeon_info *q = data;
@@ -132,6 +133,37 @@ static int buffers(void *opaque, uint32_t w, uint32_t h, uint32_t *front, uint32
     *front = 0; *back = k.server_name; *pitch = k.pitch; return 0;
 }
 #ifndef RADEON_KMS_LOADER_TRANSPORT_ONLY
+static int forbidden_transport(void *opaque, unsigned request, void *data, size_t bytes)
+{
+    (void)opaque; (void)request; (void)data; (void)bytes;
+    assert(!"capability context attempted a device operation"); return -EACCES;
+}
+static void capability(unsigned device, unsigned bits, int double_buffer, unsigned depth)
+{
+    struct cm_display d = {.driver = CM_RADEON_KMS_DRIVER_ID, .chipset = device, .width = 64, .height = 32,
+        .color_bits = bits, .depth_bits = depth, .double_buffer = double_buffer,
+        .read_only = 1, .ioctl = forbidden_transport};
+    struct cm_context *c = cm_create(&d, NULL); assert(c && cm_make_current(c));
+    const unsigned char *(*get_string)(unsigned) = cm_get_proc("glGetString");
+    void (*get_integer)(unsigned, int *) = cm_get_proc("glGetIntegerv");
+    void (*flush)(void) = cm_get_proc("glFlush");
+    void (*finish)(void) = cm_get_proc("glFinish");
+    unsigned (*get_error)(void) = cm_get_proc("glGetError");
+    int size = 0;
+    assert(get_string && get_integer && flush && finish && get_error);
+    assert(strstr((const char *)get_string(0x1f01), "R100") ||
+           strstr((const char *)get_string(0x1f01), "R200"));
+    assert(get_string(0x1f02) && get_string(0x1f03));
+    get_integer(0x0d33, &size); assert(size >= 1024);
+    flush(); finish(); assert(!cm_finish(c) && !get_error());
+    assert(cm_swap(c) == -EACCES && !cm_swap_control(c));
+    struct cm_context *shared = cm_create(&d, c); assert(shared && cm_share(shared, c));
+    assert(cm_make_current(c)); cm_destroy(shared);
+    assert(cm_make_current(NULL) && cm_make_current(c));
+    flush(); finish(); assert(!get_error());
+    cm_destroy(c);
+    puts("classic KMS: real capability context/query/flush/finish/share/rebind, no device operation PASS");
+}
 static void run(unsigned device, unsigned bits, int double_buffer, unsigned depth)
 {
     memset(&k, 0, sizeof(k)); k.device = device; k.name = 100; k.server_name = 99; k.pitch = 64 * bits / 8;
@@ -140,12 +172,18 @@ static void run(unsigned device, unsigned bits, int double_buffer, unsigned dept
         .color_bits = bits, .depth_bits = depth, .double_buffer = double_buffer,
         .back = k.server_name, .color_pitch = k.pitch, .opaque = &k, .ioctl = transport, .buffers = buffers};
     struct cm_context *c = cm_create(&d, NULL); assert(c && cm_make_current(c));
+    struct cm_display query = d; query.read_only = 1; query.back = 0;
+    unsigned ioctls = k.ioctls;
+    struct cm_context *probe = cm_create(&query, NULL); assert(probe && k.ioctls == ioctls);
+    assert(!cm_create(&query, c) && k.ioctls == ioctls); /* separate screen/authority */
+    assert(cm_make_current(c));
     if (double_buffer) {
         assert(cm_swap_control(c) && !cm_set_swap_interval(c, 1));
         unsigned sequence = k.vblank;
         assert(!cm_wait_swap(c) && k.vblank == sequence + 1);
         assert(!cm_set_swap_interval(c, 0));
     } else assert(!cm_swap_control(c));
+    cm_destroy(probe); /* must not unbind the live rendering context */
     void (*clear_color)(float, float, float, float) = cm_get_proc("glClearColor");
     void (*clear)(unsigned) = cm_get_proc("glClear");
     unsigned (*get_error)(void) = cm_get_proc("glGetError");
@@ -171,6 +209,8 @@ static void run(unsigned device, unsigned bits, int double_buffer, unsigned dept
 }
 int main(void)
 {
+    capability(0x5144, 32, 1, 24); capability(0x514c, 32, 1, 24);
+    capability(0x5159, 16, 0, 16); capability(0x5960, 32, 0, 0);
     run(0x5144, 32, 1, 24); run(0x514c, 32, 1, 24);
     run(0x5159, 16, 1, 16); run(0x5960, 16, 1, 16);
     run(0x5144, 32, 0, 24); run(0x514c, 32, 0, 24);

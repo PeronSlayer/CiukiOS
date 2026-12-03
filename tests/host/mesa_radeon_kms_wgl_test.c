@@ -14,6 +14,7 @@
 #include "mesa_radeon_kms_loader_test.c"
 static HDC dc;
 static unsigned windowed, opens, closes, window_presents, target_bits = 32;
+HGLRC W32API w32_gl_caps_context(HDC);
 static const struct ciuki_w32_compat compat;
 const struct ciuki_w32_compat *w32_shim_current(void) { return &compat; }
 int w32_strcmp(const char *a, const char *b) { return strcmp(a, b); }
@@ -91,6 +92,15 @@ static void session(unsigned device, int window)
         .dwFlags = PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER,
         .iPixelType = PFD_TYPE_RGBA, .cColorBits = 32, .cDepthBits = 24, .cStencilBits = 8};
     int pf = ChoosePixelFormat(dc, &pfd); assert(pf && SetPixelFormat(dc, pf, &pfd));
+    HGLRC caps = w32_gl_caps_context(dc);
+    assert(caps && wglMakeCurrent(dc, caps) && gl_current()->mesa_private);
+    assert(strstr((const char *)w32_glGetString(GL_RENDERER), "R100") ||
+           strstr((const char *)w32_glGetString(GL_RENDERER), "R200"));
+    GLint max_texture = 0;
+    w32_glGetIntegerv(GL_MAX_TEXTURE_SIZE, &max_texture); assert(max_texture >= 1024);
+    w32_glFlush(); w32_glFinish(); assert(w32_glGetError() == GL_NO_ERROR);
+    assert(wglMakeCurrent(0, 0) && wglDeleteContext(caps));
+    assert(!opens && !closes && !k.cs && !k.maps && !k.presents && k.creates == 1);
     HGLRC rc = wglCreateContext(dc); assert(rc && wglMakeCurrent(dc, rc) && gl_current()->mesa_private);
     w32_glViewport(0, 0, 64, 32);
     w32_glClearColor(1, 0, 0, 1); w32_glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);

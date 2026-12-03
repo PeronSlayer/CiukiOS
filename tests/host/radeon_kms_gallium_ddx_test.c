@@ -26,6 +26,7 @@ struct bridge {
      * PRESENT names the imported back (the kernel side, the server's copy,
      * is the fixture's radeon_ddx_present_submit). */
     int back_mode;
+    int window_mode;
     unsigned pitch, width, height, presents, present_handle;
     /* fx-r300 c22 (design 21.35): the single run through the KMS provider:
      * PRESENT goes to the kernel's provider backend (its provider_present,
@@ -81,7 +82,7 @@ static int transport(void *opaque, unsigned request, void *data, size_t bytes)
             q->height == b->height && q->cpp == 4) {
             b->presents++;
             b->present_handle = q->handle;
-            error = b->present ? b->present(b->present_ctx, q->handle, q->pitch, q->width, q->height) : 0;
+            error = !b->window_mode && b->present ? b->present(b->present_ctx, q->handle, q->pitch, q->width, q->height) : 0;
             b->present_result = error;
         } else {
             /* A refused import must never pass via the legacy CPU fallback. */
@@ -98,6 +99,37 @@ static int transport(void *opaque, unsigned request, void *data, size_t bytes)
     return error;
 }
 
+static int wgl_window_copy(void *opaque)
+{
+    struct bridge *b = opaque;
+    return b->present ? b->present(b->present_ctx, b->present_handle, b->pitch, b->width, b->height) : -EINVAL;
+}
+int rk_classic_wgl_render(int fd, unsigned name, unsigned pitch, unsigned width, unsigned height, int window,
+                          int (*present)(void *, unsigned, unsigned, unsigned, unsigned), void *ctx);
+int rk_classic_wgl_render(int fd, unsigned name, unsigned pitch, unsigned width, unsigned height, int window,
+                          int (*present)(void *, unsigned, unsigned, unsigned, unsigned), void *ctx)
+{
+    uint32_t chipset = 0;
+    struct drm_radeon_info info = {.request = RADEON_INFO_DEVICE_ID, .value = (uintptr_t)&chipset};
+    if (radeon_kms_ddx_ioctl(fd, DRM_IOCTL_RADEON_INFO, &info)) return -ENODEV;
+    const char *path = getenv("CIUKI_RADEON_CLASSIC_DDX_MODULE");
+    if (!path) return -ENODEV;
+    void *module = dlopen(path, RTLD_NOW | RTLD_LOCAL | RTLD_NODELETE);
+    if (!module) return -ENODEV;
+    int (*wgl)(const struct cm_display *, int, int (*)(void *)) =
+        (int (*)(const struct cm_display *, int, int (*)(void *)))dlsym(module, "cm_test_wgl_render");
+    if (!wgl) { dlclose(module); return -ENOSYS; }
+    struct bridge b = {.lock = PTHREAD_MUTEX_INITIALIZER, .fd = fd, .back_mode = 1, .window_mode = window,
+        .pitch = pitch, .width = width, .height = height, .present = present, .present_ctx = ctx};
+    struct cm_display d = {.driver = RADEON_KMS_CLASSIC_FAMILY, .chipset = chipset, .width = width, .height = height,
+        .color_bits = 32, .depth_bits = 24, .double_buffer = 1, .back = name, .color_pitch = pitch,
+        .opaque = &b, .ioctl = transport};
+    int e = wgl(&d, window, wgl_window_copy);
+    if (!e && (!b.cs || !b.presents || b.fallback || b.maps != b.unmaps)) e = -EPROTO;
+    pthread_mutex_destroy(&b.lock); dlclose(module);
+    return e;
+}
+
 /* back_mode 0: the layout names the buffer as front (the legacy direct
  * path: blit into it and wait); 1: as the KMS provider's DRI2 back (c21:
  * blit, flush without a wait, PRESENT of its handle). Colours follow frame
@@ -105,11 +137,11 @@ static int transport(void *opaque, unsigned request, void *data, size_t bytes)
 static int render(int fd, unsigned name, unsigned pitch, unsigned width, unsigned height, unsigned frame,
                   int back_mode, int (*present)(void *, unsigned, unsigned, unsigned, unsigned), void *present_ctx,
                   int (*buffers)(void *, unsigned, unsigned, unsigned *, unsigned *), void *buffers_ctx,
-                  int (*between)(void *), void *between_ctx);
+                  int (*between)(void *), void *between_ctx, unsigned frames);
 int rk_gallium_render_back(int fd, unsigned name, unsigned pitch, unsigned width,
                            unsigned height, unsigned frame, int back_mode)
 {
-    return render(fd, name, pitch, width, height, frame, back_mode, NULL, NULL, NULL, NULL, NULL, NULL);
+    return render(fd, name, pitch, width, height, frame, back_mode, NULL, NULL, NULL, NULL, NULL, NULL, 1);
 }
 /* fx-r300 c22: the DRI2 back mode with PRESENT given to `present` (the
  * worker test's forwarding to the kernel's provider backend). */
@@ -120,7 +152,7 @@ int rk_gallium_render_provider(int fd, unsigned name, unsigned pitch, unsigned w
                                unsigned frame, int (*present)(void *, unsigned, unsigned, unsigned, unsigned),
                                void *ctx)
 {
-    return render(fd, name, pitch, width, height, frame, 1, present, ctx, NULL, NULL, NULL, NULL);
+    return render(fd, name, pitch, width, height, frame, 1, present, ctx, NULL, NULL, NULL, NULL, 1);
 }
 /* fx-r300 c24 (design 21.42): one context, two frames. The first (colours
  * of frame + 1) is presented into the back `name` (the client imports and
@@ -137,12 +169,21 @@ int rk_gallium_render_requery(int fd, unsigned name, unsigned pitch, unsigned wi
                               int (*buffers)(void *, unsigned, unsigned, unsigned *, unsigned *), void *buffers_ctx,
                               int (*between)(void *), void *between_ctx)
 {
-    return render(fd, name, pitch, width, height, frame, 1, present, ctx, buffers, buffers_ctx, between, between_ctx);
+    return render(fd, name, pitch, width, height, frame, 1, present, ctx, buffers, buffers_ctx, between, between_ctx, 2);
+}
+int rk_classic_render_lifecycle(int fd, unsigned name, unsigned pitch, unsigned width, unsigned height,
+                                int (*present)(void *, unsigned, unsigned, unsigned, unsigned), void *ctx,
+                                int (*between)(void *), void *between_ctx);
+int rk_classic_render_lifecycle(int fd, unsigned name, unsigned pitch, unsigned width, unsigned height,
+                                int (*present)(void *, unsigned, unsigned, unsigned, unsigned), void *ctx,
+                                int (*between)(void *), void *between_ctx)
+{
+    return render(fd, name, pitch, width, height, 1, 1, present, ctx, NULL, NULL, between, between_ctx, 3);
 }
 static int render(int fd, unsigned name, unsigned pitch, unsigned width, unsigned height, unsigned frame,
                   int back_mode, int (*present)(void *, unsigned, unsigned, unsigned, unsigned), void *present_ctx,
                   int (*buffers)(void *, unsigned, unsigned, unsigned *, unsigned *), void *buffers_ctx,
-                  int (*between)(void *), void *between_ctx)
+                  int (*between)(void *), void *between_ctx, unsigned frames)
 {
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "live Mesa check line %d: %s\n", __LINE__, #c); \
     abort(); } } while (0)
@@ -201,8 +242,8 @@ static int render(int fd, unsigned name, unsigned pitch, unsigned width, unsigne
 #undef PROC
     glViewport(0, 0, (int)width, (int)height);
     /* c24: with `between`, a first frame (frame + 1's colours) before it. */
-    for (unsigned pass = between ? 0u : 1u; pass < 2u; pass++) {
-        const unsigned odd = (pass ? frame : frame + 1u) & 1u;
+    for (unsigned pass = 0; pass < frames; pass++) {
+        const unsigned odd = (pass + 1 == frames ? frame : frame + pass + 1u) & 1u;
         glClearColor(0, odd ? 1 : 0, odd ? 0 : 1, 1);
         glClear(0x4000); /* GL_COLOR_BUFFER_BIT */
         glShadeModel(0x1d00); /* GL_FLAT */
@@ -215,8 +256,8 @@ static int render(int fd, unsigned name, unsigned pitch, unsigned width, unsigne
         if (swapped) fprintf(stderr, "live Mesa: cm_swap %d (PRESENT %u, result %d, buffers queried %u, fallback %u, "
                              "imports %u)\n", swapped, b.presents, b.present_result, b.buffer_queries, b.fallback, b.imports);
         CHECK(!swapped && !glGetError());
-        if (!pass) {
-            CHECK(b.presents == 1 && !b.present_result && (classic ? b.imports > 1 : b.imports == 1) && !b.buffer_queries);
+        if (pass + 1 < frames) {
+            CHECK(b.presents == pass + 1 && !b.present_result && (classic ? b.imports > 1 : b.imports == 1) && !b.buffer_queries);
             CHECK(!between(between_ctx));
         }
     }
@@ -225,7 +266,7 @@ static int render(int fd, unsigned name, unsigned pitch, unsigned width, unsigne
     const unsigned swap_waits = b.waits;
     /* c24: after the invalidation the stale back's PRESENT answers ESTALE,
      * one query, the new back's PRESENT succeeds (3 with the first frame). */
-    const unsigned want_presents = between ? 3u : buffers ? 2u : 1u;
+    const unsigned want_presents = frames + (buffers ? 1u : 0u);
     if (back_mode) CHECK(b.presents == want_presents && b.present_handle && (classic || !swap_waits) && !b.fallback &&
                          !b.present_result && b.buffer_queries == (buffers ? 1u : 0u));
     CHECK(cm_make_current(NULL));

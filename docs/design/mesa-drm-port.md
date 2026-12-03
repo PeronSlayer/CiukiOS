@@ -1687,3 +1687,68 @@ and 5969 also lack native nomination; pinned Mesa radeon_screen.c:585–592
 explicitly refuses their context screen flags. That upstream 3D refusal
 must stay intact; their 2D nomination/coverage is a separate question.
 No ID or support tier is added by this continuation.
+
+## fx-radeonops Round 2 continuation: classic capability contexts
+
+Research decision (2026-12-03): a QUERY layout already carries the PCI
+identity. Mesa 7.11.2 `radeon_screen.c:1598-1854` needs only that identity
+for pre-R300 InitScreen2. libdrm 2.4.110's GEM BO/CS constructors allocate
+process bookkeeping; `rcommonInitCmdBuf` accepts refusal of GEM_INFO.
+Consequently the capability loader can use the original screen/context
+constructors, answer only the copied identity locally, and refuse every
+storage or command operation. CreateBuffer supplies an empty framebuffer
+for Mesa queries/flush/finish, without DRI2 attachment acquisition or a GEM
+object. Its zero-sized renderbuffers are never presentation targets.
+Capability and rendering screens must not alias, even with the same owner.
+
+References: [DRM primary/client authentication](https://docs.kernel.org/6.1/gpu/drm-uapi.html#primary-nodes-drm-master-and-authentication),
+[Mesa 7.11.2 release](https://archive.mesa3d.org/older-versions/7.x/7.11.2/MesaLib-7.11.2.tar.bz2),
+[libdrm 2.4.110](https://dri.freedesktop.org/libdrm/libdrm-2.4.110.tar.xz).
+The Linux documentation was read online; archive/source browser access was
+refused, so the exact constructors were checked in the retained pinned
+trees. This is query-only platform glue, not a successful GEM placeholder.
+
+The next connected test uses a host-only R100/R200 functional pipeline,
+`tests/host/radeon_kms_classic_model.[ch]`. Packet parsing and vertex formats
+follow pinned Linux `r100_packet3_check`/`r100_get_vtx_size` and the original
+Mesa register headers. It models fixed unlit colour, matrix/viewport,
+triangles and the nearest textured rectangles used by the original blit
+vtable. Its expected scanout samples are independently specified by the
+fixture. It deliberately represents tiled surfaces in canonical linear
+storage; this validates draw/blit/dataflow, not the physical macrotiling
+address swizzle or hardware precision. Unsupported packet/vertex/storage
+requests record an error. This test abstraction does not change or disable
+any production feature, and cannot alone close classic raster admission.
+The copied command-stream trace used during investigation is temporary.
+
+The connected native bridge now keeps one original classic context for
+three frames: before a forced hang, after the original module's reset at
+the same display publication, and after firmware freeze/thaw with the same
+server/epoch. Its supplemental display facade performs the existing
+framebuffer-generation carry on resume. It retains the render reservation
+through the cycle: dropping that reservation legitimately releases the
+server back. No reset or suspend success is synthesized by the fixture.
+
+The host classic module also links production WGL and GDI service units
+with a test-only DC/lease facade (`radeon_kms_wgl_module.c`). Actual classic
+GEM/CS and the authenticated provider serve fullscreen and window swaps.
+The window PRESENT record retains the handle until PRESENT_WINDOW copies
+two disjoint visible boxes; a gap and the outside retain their previous
+pixels. Only the LP64 CONTROL_REF pointer conversion and display/DC service
+are substituted. This is supplemental connected evidence, not the i386 H1
+process-mapping gate or a physical-board result. No CPU presentation
+fallback is accepted. Raw nm audits the classic archive, TinyGL and every
+WGL/GDI fixture object before symbol hiding. TinyGL already owns the common
+software renderer, so this composition links no second renderer.c copy.
+The installed module and public SDK ABI are unchanged by this host fixture.
+
+Exact test files are `test_mesa_radeon_gem.py`,
+`test_mesa_radeon_kms_wgl.py` and `test_radeon_kms.py --skip-h1 --gallium-ddx`.
+The independent model unit covers interpolated triangle pixels, packed
+RGBA/BGRA order, RV100's SE viewport after software TNL, nearest rectangle
+copy bytes, malformed arrays and an unsupported packet. Kernel checker
+semantics are still the pinned Linux 6.1.100 code. The connected model
+covers six discrete classic boards at 32 bpp; scripted loader/WGL tiers
+cover additional visuals. Classic physical tiling/precision, drawable
+resize with a retained context and integrated-chip admission remain open.
+The current report records exact verification results and lead reruns.

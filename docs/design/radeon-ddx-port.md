@@ -795,3 +795,16 @@ routing, invalidation and retained cleanup. Neither test is a classic
 raster oracle or a connected WGL/scanout pixel result. See the continuation
 in `mesa-drm-port.md` and the implementation report for the generated-view
 patches and exact remaining admission work; no support level rises here.
+
+### fx-radeonops continuation: classic WGL through the activated ATI server
+
+The six classic-board fixtures connect production WGL to the complete
+Mesa 7.11.2 radeon/r200 drivers, actual Linux 6.1.100 GEM/CS and ATI 6.14.6
+PRESENT/PRESENT_WINDOW. They check fullscreen colour samples, two visible
+window boxes, an untouched gap and untouched outside pixels. One classic
+context also survives separate GPU reset and firmware freeze/thaw cycles
+on the same server/epoch. Capability queries use storage-free original
+Mesa objects and issue no kernel operation. The native LP64 DC/lease/wire
+facade is supplemental; the canonical-surface model is not a physical
+macrotiling/precision oracle. The missing full admission items and exact
+commands remain in the implementation report and `mesa-drm-port.md`.

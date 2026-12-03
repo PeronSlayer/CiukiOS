@@ -5438,3 +5438,22 @@ hardware-free capability contexts remain admission work. The seven
 R300/R4xx rendering fixtures retain their existing pixel evidence.
 The detailed patches, limits and commands are in `mesa-drm-port.md`, the
 three upstream records and `build/codex/radeonops-report.md`.
+
+### fx-radeonops continuation: capability queries and classic connected pixels
+
+The new classic query adapter uses the original Mesa 7.11.2 constructors
+without BO storage or a kernel client. Device operations remain refused;
+only the copied PCI identity is supplied locally. This supersedes the
+preceding missing-capability-context statement.
+
+The six classic connected fixtures now keep a context across separate GPU
+reset and firmware freeze/thaw transitions, then drive production WGL
+fullscreen and clipped-window presentation through the actual Linux DRM
+and ATI DDX. Colour samples and unchanged regions are checked using a
+host-only R100/R200 pipeline. It uses canonical linear storage for tiled
+surfaces and therefore does not qualify the physical tiling layout or
+silicon precision. R300/R4xx retain their separate, unchanged model and
+pixel evidence. Classic retained-context resize and IGP admission remain
+open, as do the other numbered obligations. No support tier or ID is added.
+Details, source references and test boundaries: `mesa-drm-port.md`'s
+classic capability continuation and `build/codex/radeonops-report.md`.

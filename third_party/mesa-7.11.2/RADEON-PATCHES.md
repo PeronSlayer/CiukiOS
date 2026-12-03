@@ -99,3 +99,16 @@ DDX; it is protocol evidence, not an R100/R200 pixel oracle. Read-only
 capability contexts, a connected classic raster oracle and a live classic
 context across reset/firmware handback still need implementation/evidence.
 No hardware-support tier is raised by these tests.
+
+## Round 2 continuation: read-only capability contexts
+
+The private KMS loader now invokes the same original screen/context and
+renderbuffer constructors for a capability context, without acquiring any
+attachment storage. Only the PCI identity copied by QUERY is answered
+locally. GEM_INFO refusal is handled by the original context constructor;
+BO/CS/map requests remain refused. The zero-storage framebuffer supports
+queries, flush and finish without opening a kernel client. Capability
+screens never alias rendering screens or supply their vblank callback.
+Tests cover native and WGL capability queries, flush/finish, sharing and
+release; the native fixture also keeps both authorities alive together.
+No upstream source byte, build selection or generated-view patch changes.

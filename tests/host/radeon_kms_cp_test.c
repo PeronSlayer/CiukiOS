@@ -58,6 +58,7 @@
 #include "ddx_transport.h"
 #include "radeon_kms_harness.h"
 #include "radeon_kms_r300_model.h"
+#include "radeon_kms_classic_model.h"
 #include "radeon_kms_backend_glue.h"
 #include "../../src/kernel/drivers/video/radeon2d/kms_vram.h"
 
@@ -139,6 +140,8 @@ static struct {
 static int cp_async;
 static uint8_t register_window[REG_BYTES];
 static struct r3d *r3d; /* the 3D engine behind the CP (round 3) */
+static unsigned classic_family;
+static struct r1d *r1d;
 
 /* Continuation 16 (design 21.23): a DDC2B monitor for the KMS display
  * path. VESA E-DDC: an I2C slave at 0x50 (8-bit 0xa0/0xa1) whose word
@@ -401,12 +404,14 @@ void rk_ddx_model_2d_state(void)
  * fixture can prove its drawing went through the 3D pipeline. */
 unsigned rk_ddx_model_3d_pixels(void)
 {
+    if (classic_family) { unsigned pixels, errors; r1d_stats(r1d, &pixels, &errors); return pixels; }
     struct r3d_stats st;
     r3d_get_stats(r3d, &st);
     return st.pixels;
 }
 unsigned rk_ddx_model_3d_errors(void)
 {
+    if (classic_family) { unsigned pixels, errors; r1d_stats(r1d, &pixels, &errors); return errors; }
     struct r3d_stats st;
     r3d_get_stats(r3d, &st);
     if (st.unsupported) fprintf(stderr, "live Gallium model: %s\n", st.last_unsupported);
@@ -427,7 +432,8 @@ static void cp_write(uint32_t reg, uint32_t value, bool from_ib)
     if (reg == GEN_INT_STATUS) { if (value & SW_INT_FIRE) { m.reg[reg / 4] |= SW_INT_TEST; m.sw_ints++; } return; }
     m.reg[reg / 4] = value;
     if (from_ib && reg == DST_HEIGHT_WIDTH) ddx_linear_copy(value);
-    if (r3d) r3d_write(r3d, reg, value);
+    if (classic_family) r1d_write(r1d, reg, value);
+    else if (r3d) r3d_write(r3d, reg, value);
     if (reg >= SCRATCH_REG0 && reg < SCRATCH_REG0 + 32) {
         unsigned n = (reg - SCRATCH_REG0) / 4;
         if (m.reg[SCRATCH_UMSK / 4] & (1u << n)) {
@@ -502,6 +508,8 @@ static void execute(uint64_t base, uint32_t dwords, uint32_t mask, uint32_t *rpt
                     }
                     m.blits++;
                 }
+            } else if (classic_family && n == count) {
+                (void)r1d_packet(r1d, op, body, n, &r3d_mem);
             } else if (r3d && n == count) {
                 /* NOP and the 3D packets: the 3D engine model (round 3). */
                 if (r3d_packet3(r3d, op, body, n, &r3d_mem) < 0) m.r3d_unsupported++;
@@ -938,6 +946,8 @@ static void p_rom_release(void *ctx, const unsigned char *data, size_t bytes) { 
 #define APER_BASE 0xd0000000ull
 static void model_reset(unsigned device, unsigned bus, unsigned family)
 {
+    classic_family = family < CHIP_R300;
+    if (r1d) r1d_reset(r1d, family >= CHIP_R200);
     uint8_t *vram = m.vram;
     memset(&m, 0, sizeof(m));
     m.vram = vram;
@@ -4765,7 +4775,8 @@ int main(int argc, char **argv)
     if (m.vram == MAP_FAILED) m.vram = NULL;
     if (!m.vram) return 2;
     r3d = r3d_create();
-    if (!r3d) return 2;
+    r1d = r1d_create();
+    if (!r3d || !r1d) return 2;
     platform.aperture_window = m.vram;
     services.log = p_log;
     if (radeon_kms_bind(&platform)) return 2;
@@ -4832,6 +4843,7 @@ display:
     for (unsigned i = 0; i < 128; i++) CHECK(!dma_views[i].address);
     close(dma_fd);
     r3d_destroy(r3d);
+    r1d_destroy(r1d);
     if (failures) { fprintf(stderr, "radeon_kms_cp_test: %d failure(s)\n", failures); return 1; }
     printf("radeon_kms_cp_test: PASS\n");
     return 0;
