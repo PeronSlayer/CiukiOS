@@ -485,6 +485,14 @@ static bool interrupt_owned(struct ndis_native *n,uint32_t object)
  * bytes beyond a short payload are unspecified; initialize them to zero. */
 static bool config_descriptor(const struct ndis_cm_item *x,uint8_t raw[16])
 {
+    struct ndis_cm_item memory;
+    if(x->type==NDIS_CM_IO && (x->flags&NDIS_CM_IO_MEMORY)) {
+        /* IOConfig M is system memory; use Win9x's MEM_DES, since its
+         * IO_DES has neither wide addresses nor a memory-space flag. The
+         * I/O decode flags do not describe memory cache/write attributes. */
+        if(x->flags&~(NDIS_CM_IO_MEMORY|3u)) return false;
+        memory=*x;memory.type=NDIS_CM_MEM;memory.flags=NDIS_CM_MEM_32BIT;x=&memory;
+    }
     memset(raw,0,16);
     if(!x->length || x->length-1u>UINT32_MAX-x->start) return false;
     if(x->type==NDIS_CM_MEM) {
@@ -567,7 +575,9 @@ static uint32_t platform_service(void *ctx,uint16_t number,const uint32_t *a,uns
         for(unsigned pass=0;pass<2;pass++) {
             uint32_t bytes=0;
             for(unsigned i=0;i<entries;i++) {
-                struct ndis_cm_item x;uint8_t raw[16];if(!resource_item(n,i,&x) || (a[3] && x.type!=a[3])) continue;
+                struct ndis_cm_item x;uint8_t raw[16];if(!resource_item(n,i,&x)) continue;
+                unsigned type=x.type==NDIS_CM_IO && (x.flags&NDIS_CM_IO_MEMORY)?NDIS_CM_MEM:x.type;
+                if(a[3] && type!=a[3]) continue;
                 if(!config_descriptor(&x,raw)) return NDIS_FM_NOT_SUPPORTED;
                 if(pass && bytes<=a[4] && 16u<=a[4]-bytes) {
                     if(bytes>UINT32_MAX-a[2] || !write_guest(n,a[2]+bytes,raw,16)) { fault(n,"ndis-vxd-resource-buffer");return NDIS_FM_FAILURE; }

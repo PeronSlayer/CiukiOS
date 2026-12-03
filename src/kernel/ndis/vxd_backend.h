@@ -22,9 +22,19 @@ struct ndis_vxd_vm_view {
 struct ndis_vxd_vm_owner {
     void *context;
     uint32_t generation;
-    bool (*acquire)(void *,uint32_t,struct ndis_vxd_vm_view *);
-    bool (*owned)(void *,uint32_t);
-    void (*release)(void *,uint32_t);
+    bool (*acquire)(void *,uint32_t,uint32_t host_generation,struct ndis_vxd_vm_view *);
+    bool (*owned)(void *,uint32_t,uint32_t host_generation);
+    /* Prove the actual VM's descriptor, code ownership and reflection
+     * continuation, not just a non-null selector. IRQ-safe, no allocation
+     * or foreign execution. Get_PM_Int_Vector needs all 256 entries: the
+     * unhooked entries must name callable V86 reflection breakpoints. */
+    bool (*callable)(void *,uint32_t,uint32_t host_generation,uint16_t,uint32_t);
+    /* The VM can have queued reflection/client work independently of the
+     * socket. Both owners must be revoked and drained before EITHER lease
+     * is released, including when open fails after acquiring one owner. */
+    void (*revoke)(void *,uint32_t,uint32_t host_generation);
+    bool (*drained)(void *,uint32_t,uint32_t host_generation);
+    void (*release)(void *,uint32_t,uint32_t host_generation);
 };
 /* PC Card owner interface for wt/cardbus. acquire pins a particular
  * pcc_dev/socket insertion, not just the global inventory generation.

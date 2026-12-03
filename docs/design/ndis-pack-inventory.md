@@ -559,3 +559,12 @@ through the isolated binding engine, with full-MAC and NT packet conversion
 fixtures. This supplies no new original NIC import set: the two missing
 VM/socket owners still leave the census at 39/41. Original protocol
 execution, memory-space IOConfig 0056 and hardware packet evidence remain.
+
+Part 10 projects memory-space IOConfig allocations to the legacy memory
+descriptor and requires a complete callable PM table and independent
+VM/socket drain.
+The actual System VM owner, its virtual PIC/callable reflection and the
+socket implementation remain unimplemented; the original NIC census remains
+**39/41**. The precise projection decision, CardBus join and remaining
+reflection boundary are in
+[the full-MAC contract](ndis-fullmac-host.md#part-10-system-vm-boundary-and-memory-space-resources).

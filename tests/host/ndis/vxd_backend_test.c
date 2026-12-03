@@ -9,17 +9,28 @@
 volatile uint64_t g_ticks;
 static struct v86_pic pic[2];
 static struct ndis_vxd_pm_vector vectors[256];
-static bool vm_live,card_live,can_drain,fail_card,invalid_view,revoke_in_call;
-static unsigned vm_refs,card_refs,revocations;
-static bool vm_acquire(void *ctx,uint32_t generation,struct ndis_vxd_vm_view *view)
+static bool vm_live,card_live,can_drain,vm_can_drain,fail_card,invalid_view,revoke_in_call,invalid_code,fail_vm;
+static unsigned vm_refs,card_refs,revocations,vm_revocations;
+static bool remove_vm_in_callable;
+static bool vm_acquire(void *ctx,uint32_t generation,uint32_t host,struct ndis_vxd_vm_view *view)
 {
-    assert(ctx==pic && generation==13);if(!vm_live) return false;
+    assert(ctx==pic && generation==13 && host==7);if(!vm_live || fail_vm) return false;
     vm_refs++;*view=(struct ndis_vxd_vm_view){.handle=0x50000,.pic=pic,.vectors=invalid_view?NULL:vectors};return true;
 }
-static bool vm_owned(void *ctx,uint32_t generation)
-{ assert(ctx==pic);return generation==13 && vm_refs && vm_live; }
-static void vm_release(void *ctx,uint32_t generation)
-{ assert(ctx==pic && generation==13 && vm_refs==1);vm_refs--; }
+static bool vm_owned(void *ctx,uint32_t generation,uint32_t host)
+{ assert(ctx==pic);return generation==13 && host==7 && vm_refs && vm_live; }
+static bool vm_callable(void *ctx,uint32_t generation,uint32_t host,uint16_t selector,uint32_t offset)
+{
+    assert(vm_owned(ctx,generation,host));
+    if(remove_vm_in_callable) vm_live=false;
+    return !invalid_code && ((selector==0x1b && offset>=0x12000 && offset<0x12100) || (selector==0x83 && offset==0x200));
+}
+static void vm_revoke(void *ctx,uint32_t generation,uint32_t host)
+{ assert(ctx==pic && generation==13 && host==7);vm_revocations++; }
+static bool vm_drained(void *ctx,uint32_t generation,uint32_t host)
+{ assert(ctx==pic && generation==13 && host==7);return vm_can_drain; }
+static void vm_release(void *ctx,uint32_t generation,uint32_t host)
+{ assert(ctx==pic && generation==13 && host==7 && vm_refs==1 && vm_can_drain && (!card_refs || can_drain));vm_refs--; }
 static bool card_acquire(void *ctx,uint32_t generation,uint32_t host)
 { assert(ctx==&card_live && generation==19 && host==7);if(fail_card)return false;card_refs++;return true; }
 static bool card_owned(void *ctx,uint32_t generation,uint32_t host)
@@ -36,15 +47,21 @@ static void card_revoke(void *ctx,uint32_t generation,uint32_t host)
 static bool card_drained(void *ctx,uint32_t generation,uint32_t host)
 { assert(ctx==&card_live && generation==19 && host==7);return can_drain; }
 static void card_release(void *ctx,uint32_t generation,uint32_t host)
-{ assert(ctx==&card_live && generation==19 && host==7 && card_refs==1 && can_drain);card_refs--; }
-static const struct ndis_vxd_vm_owner vm={.context=pic,.generation=13,.acquire=vm_acquire,.owned=vm_owned,.release=vm_release};
+{ assert(ctx==&card_live && generation==19 && host==7 && card_refs==1 && can_drain && (!vm_refs || vm_can_drain));card_refs--; }
+static const struct ndis_vxd_vm_owner vm={.context=pic,.generation=13,.acquire=vm_acquire,.owned=vm_owned,
+    .callable=vm_callable,.revoke=vm_revoke,.drained=vm_drained,.release=vm_release};
 static const struct ndis_vxd_card_owner card={.context=&card_live,.generation=19,.acquire=card_acquire,.owned=card_owned,
     .version=card_version,.services=card_services,.revoke=card_revoke,.drained=card_drained,.release=card_release};
 int main(void)
 {
-    struct ndis_vxd_backend b={0};vm_live=card_live=can_drain=true;
+    struct ndis_vxd_backend b={0};vm_live=card_live=can_drain=vm_can_drain=true;
     assert(!ndis_vxd_backend_open(&b,7,NULL,NULL));
+    struct ndis_vxd_vm_owner incomplete=vm;incomplete.callable=NULL;
+    assert(!ndis_vxd_backend_open(&b,7,&incomplete,NULL) && !vm_refs);
+    incomplete=vm;incomplete.drained=NULL;
+    assert(!ndis_vxd_backend_open(&b,7,&incomplete,NULL) && !vm_refs);
     assert(ndis_vxd_backend_open(&b,7,&vm,&card) && vm_refs==1 && card_refs==1);
+    assert(ndis_vxd_provider_available(&b.provider,1,3) && !ndis_vxd_provider_available(&b.provider,1,0x44));
     assert(!ndis_vxd_backend_open(&b,7,&vm,&card) && vm_refs==1 && card_refs==1);
     struct trap_frame f={.eax=5,.eflags=0x202};
     assert(ndis_vxd_provider_call(&b.provider,1,3,&f) && f.ebx==0x50000);
@@ -59,7 +76,22 @@ int main(void)
     f.eax=0x35;struct trap_frame before=f;
     assert(!ndis_vxd_provider_call(&b.provider,1,0x44,&f) && !memcmp(&before,&f,sizeof(f)));
     vectors[0x35]=(struct ndis_vxd_pm_vector){.selector=0x1b,.offset=0x12000,.reflection=true};
-    assert(ndis_vxd_provider_call(&b.provider,1,0x44,&f) && f.ecx==0x1b && f.edx==0x12000 && (f.eflags&0x40));
+    /* A single entry cannot stand in for all default reflection vectors. */
+    assert(!ndis_vxd_provider_available(&b.provider,1,0x44));
+    for(unsigned i=0;i<256;i++) vectors[i]=(struct ndis_vxd_pm_vector){.selector=0x1b,.offset=0x12000+i,.reflection=true};
+    assert(ndis_vxd_provider_available(&b.provider,1,0x44));
+    assert(ndis_vxd_provider_call(&b.provider,1,0x44,&f) && f.ecx==0x1b && f.edx==0x12035 && (f.eflags&0x40));
+    f.eax=0;assert(ndis_vxd_provider_call(&b.provider,1,0x44,&f) && f.edx==0x12000);
+    f.eax=255;assert(ndis_vxd_provider_call(&b.provider,1,0x44,&f) && f.edx==0x120ff);
+    before=f;vectors[17].selector=0;
+    assert(!ndis_vxd_provider_call(&b.provider,1,0x44,&f) && !memcmp(&before,&f,sizeof(f)));
+    vectors[17].selector=0x1b;invalid_code=true;
+    assert(!ndis_vxd_provider_available(&b.provider,1,0x44));invalid_code=false;
+    vectors[17].selector=0x08;assert(!ndis_vxd_provider_available(&b.provider,1,0x44));vectors[17].selector=0x1b;
+    remove_vm_in_callable=true;before=f;
+    assert(!ndis_vxd_provider_call(&b.provider,1,0x44,&f) && !memcmp(&before,&f,sizeof(f)));
+    remove_vm_in_callable=false;vm_live=true;
+    f.eax=0x35;
     vectors[0x35]=(struct ndis_vxd_pm_vector){.selector=0x83,.offset=0x200,.reflection=false};
     assert(ndis_vxd_provider_call(&b.provider,1,0x44,&f) && f.ecx==0x83 && f.edx==0x200 && !(f.eflags&0x40));
     f.eax=0;assert(ndis_vxd_provider_call(&b.provider,0x97c,0,&f) && f.eax==0x410);
@@ -69,12 +101,24 @@ int main(void)
     card_live=true;revoke_in_call=true;f.eax=0xb;before=f;
     assert(!ndis_vxd_provider_call(&b.provider,0x97c,1,&f) && !memcmp(&before,&f,sizeof(f)));
     can_drain=false;ndis_vxd_backend_revoke(&b);ndis_vxd_backend_revoke(&b);
-    assert(revocations==1 && !ndis_vxd_provider_available(&b.provider,1,3));
+    assert(revocations==1 && vm_revocations==1 && !ndis_vxd_provider_available(&b.provider,1,3));
     assert(!ndis_vxd_backend_close(&b) && vm_refs==1 && card_refs==1);
-    can_drain=true;assert(ndis_vxd_backend_close(&b) && !vm_refs && !card_refs);
-    assert(ndis_vxd_backend_close(&b) && revocations==1);
+    can_drain=true;vm_can_drain=false;
+    assert(!ndis_vxd_backend_close(&b) && vm_refs==1 && card_refs==1);
+    vm_can_drain=true;assert(ndis_vxd_backend_close(&b) && !vm_refs && !card_refs);
+    assert(ndis_vxd_backend_close(&b) && revocations==1 && vm_revocations==1);
     invalid_view=true;assert(!ndis_vxd_backend_open(&b,7,&vm,NULL) && !vm_refs && !b.provider.generation);invalid_view=false;
     fail_card=true;assert(!ndis_vxd_backend_open(&b,7,&vm,&card) && !vm_refs && !card_refs);fail_card=false;
+    fail_vm=true;assert(!ndis_vxd_backend_open(&b,7,&vm,&card) && !vm_refs && !card_refs);fail_vm=false;
+    /* VM-only reflection work needs its own drain even with no socket. */
+    assert(ndis_vxd_backend_open(&b,7,&vm,NULL));vm_can_drain=false;
+    assert(!ndis_vxd_backend_close(&b) && vm_refs==1 && !card_refs);
+    vm_can_drain=true;can_drain=false;
+    assert(ndis_vxd_backend_close(&b) && !vm_refs);can_drain=true;
+    invalid_view=true;vm_can_drain=false;
+    assert(!ndis_vxd_backend_open(&b,7,&vm,NULL) && b.revoked && vm_refs==1);
+    assert(!ndis_vxd_backend_close(&b) && vm_refs==1);
+    invalid_view=false;vm_can_drain=true;assert(ndis_vxd_backend_close(&b) && !vm_refs);
     /* A successful acquire followed by removal can already own async
      * work. Failed open must retain both leases until that work drains. */
     card_live=false;can_drain=false;
@@ -85,6 +129,7 @@ int main(void)
     assert(!ndis_vxd_provider_available(&b.provider,1,3) && ndis_vxd_provider_available(&b.provider,0x97c,1));
     b.provider.revoke(b.provider.context,6);assert(ndis_vxd_provider_available(&b.provider,0x97c,1));
     b.provider.revoke(b.provider.context,7);assert(!ndis_vxd_provider_available(&b.provider,0x97c,1));
+    vm_can_drain=false; /* An absent VM has no drain obligation. */
     assert(ndis_vxd_backend_close(&b) && !card_refs && !vm_refs);
     puts("PASS VxD owner leases, live PIC/vector views, independent generations, revocation and callback drain");
     return 0;

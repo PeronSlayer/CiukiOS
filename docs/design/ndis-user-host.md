@@ -3596,3 +3596,11 @@ An NT lower edge receives tracked runtime MDLs with PFNs; Win9x receive
 views live through all packet returns. Both representations coexist in one
 host. These paths have authored host fixtures; the actual System VM/socket
 owners and original protocol execution remain separate integration work.
+
+Part 10 requires a complete callable PM table and independent VM/socket drain.
+The actual System VM owner, its virtual PIC and callable Win9x reflection
+remain unimplemented; the native physical PIC is not a substitute.
+Memory-space IOConfig allocations project to Win9x
+ResType_Mem/MEM_DES, matching their existing native conflict/grant space;
+no guessed IO_DES flag or truncated address is used. See the
+[part-10 decision and CardBus interface](ndis-fullmac-host.md#part-10-system-vm-boundary-and-memory-space-resources).

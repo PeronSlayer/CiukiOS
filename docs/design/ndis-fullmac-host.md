@@ -6,6 +6,11 @@ the MAC supplies OpenAdapter, CloseAdapter, Send, TransferData, Reset,
 Request, QueryGlobalStatistics, AddAdapter, RemoveAdapter and UnloadMac.
 Its MacMacContext, MacAdapterContext and MacBindingHandle remain distinct.
 
+Current continuation: [part 10](#part-10-system-vm-boundary-and-memory-space-resources)
+adds memory-space resource projection, complete callable-vector validation
+and independent VM/socket revocation and drain. The actual native System VM owner, including
+its virtual PIC and callable Win9x PM/DOS reflection, remains unimplemented.
+
 ## Service-site instruction boundaries
 
 The original-media census exposed byte sequences resembling unsupported
@@ -290,9 +295,9 @@ Microsoft's [LogConfig reference](https://learn.microsoft.com/en-us/windows-hard
 corroborates alias multipliers 4/16/0/FF for 10/12/16/positive decode;
 the twelve-bit high-address mask 0F follows from that multiplier and
 the legacy alias/decode relationship (an inference from the two sources). The serializer
-checks every matching record before copying any output. Base/end must fit
-the actual WORD fields; memory-space IOConfig records remain an explicit
-unimplemented conversion, rather than borrowing incompatible NT flags.
+checks every matching record before copying any output. Port base/end must fit
+the actual WORD fields. Part 10 projects memory-space IOConfig allocations
+to the existing legacy MEM_DES (see the compatibility decision below).
 
 Read-only media hashes used for this ABI comparison:
 
@@ -353,9 +358,9 @@ physical/member/IM shutdown once and bounded hang quarantine. Session host runs 
 `detect_leaks=0` override; tracked runners keep `detect_leaks=1`.
 
 Original VxD execution, hardware IRQ/DMA and functional packet evidence are
-separate from these host models. Remaining implementation includes the
-memory-space IOConfig conversion for 0056 and the required PC Card/System
-VM providers described below. VxD protocol entry ABIs and other unimplemented
+separate from these host models. Remaining implementation includes the required PC Card/System VM
+providers described below; part 10 adds the memory-space IOConfig
+compatibility projection for 0056. VxD protocol entry ABIs and other unimplemented
 VMM/VPICD calls remain separately identified by actual imports.
 
 The corpus attempts every import-served NIC through the production NT-image
@@ -532,8 +537,12 @@ The lead's join sequence is:
 1. The System VM owner publishes `ndis_vxd_vm_owner`. `acquire` returns its
    actual guest-visible control-block handle, live programmed PIC pair and
    callable PM-vector table. It retains all three until `release`, validates
-   its own generation in `owned`, and updates PIC/vector state under UP IRQ
-   exclusion. This does not select a DOS application VM as the System VM.
+   its own and the host generation in `owned`, and updates PIC/vector state
+   under UP IRQ exclusion. `callable` must prove the live descriptor, owned
+   executable target and actual reflection continuation. All 256 vectors
+   need such targets, including unhooked vectors. `revoke` stops VM work
+   publication; `drained` proves that its client/reflection work has finished.
+   This does not select a DOS application VM as the System VM.
 2. The PC Card bridge publishes `ndis_vxd_card_owner` for the installed NIC's
    specific `pcc_dev` insertion. Its context retains that device and the
    native host's mediated guest-memory/callback transport. `services`
@@ -547,15 +556,16 @@ The lead's join sequence is:
    refuses overwrite while any lease remains pinned. Both initial module
    preparation and subsequent module loads inherit that same provider.
 4. Pre-entry rollback, ordinary/fault host fencing and orderly ISA stop
-   revoke the binding. Card `revoke` must be idempotent and IRQ-safe: prevent
-   new callbacks and cancel queued callbacks. After the host is fenced and
-   no service is in flight, its worker calls `ndis_vxd_backend_close`.
+   revoke the binding. VM and card `revoke` must be idempotent and IRQ-safe:
+   prevent new callbacks/reflections and cancel queued work. After the host
+   is fenced and no service is in flight, its worker calls
+   `ndis_vxd_backend_close`.
    `drained == false` retains **both** owner leases and requires a later
    close; it never frees a context still reachable by a callback. Only a
-   proven drain allows card release followed by VM release. Restart opens
-   a new generation and acquires fresh owners.
+   proven drain of both owners allows card release followed by VM release.
+   Restart opens a new generation and acquires fresh owners.
 
-A failed open can also retain leases: if a successful card acquire is
+A failed open can also retain leases: if a successful VM/card acquire is
 revoked before publication and its work has not drained, `open` returns zero
 with the backend revoked and pinned. The caller must retry `close` on that
 same storage before freeing it or opening another generation. A fault with
@@ -652,3 +662,99 @@ owner contract remains `vxd_backend.h`: acquire/owned/revoke/drained/release
 for a specific insertion, plus the Win9x packet/event engine. A present
 bit cannot supply that lifetime. These remain cross-lane integration work;
 this section does not manufacture either environment.
+
+## Part 10: System VM boundary and memory-space resources
+
+The owner's Resource Kit `wrkc28_10.htm`/`wrkc25_1.htm` places native
+applications and system processes in the System VM, with separate DOS
+application VMs. The original Microsoft [Virtual Device Adaptation Guide](https://www.pcjs.org/documents/books/mspl13/win/w3ddkvxd/)
+requires a real control-block handle and executable PM interrupt targets;
+its default PM vectors reflect to real mode. Microsoft's [MSJ VMINFO.C](https://jacobfilipp.com/MSJ/1993-vol8/callvxd.pdf)
+reproduces the DDK's four-DWORD control-block prefix and the PM status bits.
+Those sources do not authorize selecting a DOS application's VM or treating
+the serialized BIOS worker as the System VM. The binding now includes a
+per-host generation in every VM lease operation. VM and socket work have
+independent revoke/drain proofs, and neither lease is released until both
+proofs succeed. Failed-open rollback follows the same rule, even for a
+VM-only backend.
+
+**The System VM owner remains unimplemented.** The native scheduler does not
+provide the legacy System VM's real-mode memory, client context and
+reflection execution. The native physical PIC's 20h/28h mapping is not
+the System VM's virtual PIC. Publishing those physical values alongside a
+control-block prefix would not implement VPICD's per-VM semantics. No such
+alias or physical-PIC substitution is retained in the implementation.
+`vxd_backend.c` now requires all 256 PM entries and an owner `callable`
+proof for each target before advertising that import. An empty/partial
+table, a non-null kernel selector or a freed descriptor cannot unlock it.
+The binding rechecks VM/host ownership between proofs. This is a trusted
+owner contract; a non-null selector alone is not an executable-code proof.
+Neither an IRET/no-op stub nor a fabricated success is a replacement for
+reflection. Joining a genuine callable reflection owner,
+including its segment and return context, remains implementation work on
+this branch. These boundary fixes do not complete that remaining item.
+This item is independent of `wt/cardbus` and is still implementation work
+on this branch, not an external dependency. The required implementation
+must publish a real control block and client/real-mode address space, own
+the System VM virtual PIC, and execute each default vector through a
+checked PM-to-V86-and-back continuation with its real stack/segment width.
+The current native NDIS task has neither a DOS client nor an LDT; the
+DPMI reflection records in `vm/dpmi_switch.c` belong to separate DOS VMs.
+A complete join must supply that missing native client/address-space
+ownership rather than aliasing those DOS-application records.
+
+Microsoft's [Windows 95 VxD writer article](https://techshelps.github.io/MSDN/TECHART/html/msdn_chicvxd.htm)
+also distinguishes scheduling System VM interrupt events into the current
+native thread from scheduling a DOS VM. It warns that the legacy System
+VM client interface can retain a 16-bit frame even with Win32 threads.
+Consequently, a future reflection join must own its actual client width,
+segments and return frame; the native scheduler's 32-bit process state does
+not establish a legacy 16-bit client context.
+
+For IOConfig, Microsoft's [LogConfig reference](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/inf-logconfig-directive)
+defines M as system memory. The original SETUPX/CONFIGMG inspections above
+establish that legacy IO_DES has WORD addresses and no verified M flag;
+the existing MEM_DES has DWORD base/end fields. The implementation decision
+is an explicit **compatibility projection**: an allocated IOConfig M entry
+is exposed as ResType_Mem/MEM_DES for service 0056. This is inferred from
+those resource semantics, not an assertion that the original SetupX wrote
+an undocumented IO_DES extension. It matches the allocator's conflict
+space, registry memory claims, native memory grants and NT translated
+resource semantics already implemented in `isa_cm.c`/`isa_kernel.c`.
+The I/O decode flags are discarded rather than reinterpreted as memory
+cache/write attributes; ordinary I/O records retain their original format.
+Memory queries and unfiltered queries include the memory descriptor; port
+queries omit it. All matching records are validated before output, including
+32-bit overflow and unknown M attributes. Addresses are never truncated.
+
+The PC Card socket implementation still waits for the reviewed `wt/cardbus`
+merge. Its join is the existing private `ndis_vxd_card_owner` in
+`vxd_backend.h`, with these concrete obligations:
+
+* The socket side supplies a specific retained `pcc_dev` insertion and
+  function through `context`/`generation`; `acquire` also binds the host
+  generation. Inventory presence is insufficient after `remove`.
+* `version`/`services` implement original PCCARD 097C:0000/0001 and the
+  AL/DX/ESI/CX/EBX packets. Guest memory access uses the native host's
+  checked copy operations. Client handles, tuple cursors (including repeated
+  tuples), configuration, windows, IRQ state and their rollback belong to
+  that insertion, not a global singleton or the first tuple of each type.
+* Foreign events use the isolated host's queued callback/result transport.
+  The port must not call foreign addresses on its worker/kernel stack.
+  `revoke` stops publication and cancels queued events without waiting;
+  `drained` proves all callbacks/clients finished before `release` frees
+  their insertion. A false drain retains both backend leases.
+* The merge joins that owner with the actual designated VM owner's
+  `ndis_vxd_vm_owner` through `ndis_vxd_backend_open` before image loading,
+  then assigns its provider to `native.memory.vxd_provider`. Retain the
+  combined backend until the host fence and callback drain.
+
+The read-only `pccard_client.h` presently supplies probe/remove, first-tuple,
+configuration/window and IRQ calls, but no insertion lease/drain or tuple
+cursor. No socket implementation is copied into this lane. The original
+NIC census remains 39/41; PM reflection and Card Services still prevent the
+other two full import sets. The tests exercise empty/partial/non-callable
+tables, complete live owner views, VM removal during callable validation,
+independent VM/socket drain,
+failed-open retention and descriptor conversion;
+they do not execute an original VxD, its PM reflection or a socket callback.

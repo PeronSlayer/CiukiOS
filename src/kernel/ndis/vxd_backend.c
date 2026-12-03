@@ -9,12 +9,24 @@ static bool host_owned(void *context,uint32_t generation)
     return b && !b->revoked && generation && generation==b->provider.generation;
 }
 static bool vm_owned(const struct ndis_vxd_backend *b)
-{ return b->vm_pinned && b->vm.owned(b->vm.context,b->vm.generation); }
+{ return b->vm_pinned && b->vm.owned(b->vm.context,b->vm.generation,b->provider.generation); }
 static bool card_owned(const struct ndis_vxd_backend *b)
 { return b->card_pinned && b->card.owned(b->card.context,b->card.generation,b->provider.generation); }
 static bool available(void *context,uint32_t generation,uint16_t device,uint16_t service)
 {
-    const struct ndis_vxd_backend *b=context;(void)service;
+    const struct ndis_vxd_backend *b=context;
+    if(device==1 && service==0x44) {
+        if(!host_owned(context,generation) || !vm_owned(b)) return false;
+        /* The DDK specifies a callable reflection breakpoint even for an
+         * unhooked vector. A partially initialized table cannot provide
+         * that service, nor can a non-null but unowned descriptor. */
+        for(unsigned i=0;i<256;i++) {
+            if(!host_owned(context,generation) || !vm_owned(b)) return false;
+            const struct ndis_vxd_pm_vector v=b->view.vectors[i];
+            if(!(v.selector&~3u) || !b->vm.callable(b->vm.context,b->vm.generation,generation,v.selector,v.offset)) return false;
+        }
+        return host_owned(context,generation) && vm_owned(b);
+    }
     return host_owned(context,generation) && (device==0x97c?card_owned(b):vm_owned(b));
 }
 static void revoke(void *context,uint32_t generation)
@@ -44,7 +56,7 @@ static bool pm_vector(void *context,uint32_t generation,uint32_t vm,uint8_t vect
     const struct ndis_vxd_pm_vector v=b->view.vectors[vector];
     /* An uninitialized entry is not a reflection handler. The real VM
      * owner must install its callable reflection code before publication. */
-    if(!(v.selector&~3u)) return false;
+    if(!(v.selector&~3u) || !b->vm.callable(b->vm.context,b->vm.generation,generation,v.selector,v.offset)) return false;
     *selector=v.selector;*offset=v.offset;*reflection=v.reflection;return vm_owned(b);
 }
 static bool card_version(void *context,uint32_t generation,uint32_t *version)
@@ -63,14 +75,15 @@ int ndis_vxd_backend_open(struct ndis_vxd_backend *b,uint32_t generation,
                           const struct ndis_vxd_vm_owner *vm,const struct ndis_vxd_card_owner *card)
 {
     if(!b || !generation || b->provider.generation || b->vm_pinned || b->card_pinned || (!vm && !card)) return 0;
-    if(vm && (!vm->generation || !vm->acquire || !vm->owned || !vm->release)) return 0;
+    if(vm && (!vm->generation || !vm->acquire || !vm->owned || !vm->callable ||
+       !vm->revoke || !vm->drained || !vm->release)) return 0;
     if(card && (!card->generation || !card->acquire || !card->owned || !card->version ||
        !card->services || !card->revoke || !card->drained || !card->release)) return 0;
     memset(b,0,sizeof(*b));
     b->provider=(struct ndis_vxd_provider){.context=b,.generation=generation,.owned=host_owned,.available=available,.revoke=revoke};
     if(vm) {
         b->vm=*vm;
-        if(!b->vm.acquire(b->vm.context,b->vm.generation,&b->view)) goto failed;
+        if(!b->vm.acquire(b->vm.context,b->vm.generation,generation,&b->view)) goto failed;
         b->vm_pinned=true;
         if(!vm_owned(b) || !b->view.handle || !b->view.pic || !b->view.vectors) goto failed;
         b->provider.system_vm=system_vm;b->provider.irq_vector=irq_vector;b->provider.pm_vector=pm_vector;
@@ -93,14 +106,16 @@ void ndis_vxd_backend_revoke(struct ndis_vxd_backend *b)
 {
     if(!b || b->revoked) return;
     b->revoked=true;
+    if(b->vm_pinned) b->vm.revoke(b->vm.context,b->vm.generation,b->provider.generation);
     if(b->card_pinned) b->card.revoke(b->card.context,b->card.generation,b->provider.generation);
 }
 int ndis_vxd_backend_close(struct ndis_vxd_backend *b)
 {
     if(!b) return 0;
     ndis_vxd_backend_revoke(b);
+    if(b->vm_pinned && !b->vm.drained(b->vm.context,b->vm.generation,b->provider.generation)) return 0;
     if(b->card_pinned && !b->card.drained(b->card.context,b->card.generation,b->provider.generation)) return 0;
     if(b->card_pinned) b->card.release(b->card.context,b->card.generation,b->provider.generation);
-    if(b->vm_pinned) b->vm.release(b->vm.context,b->vm.generation);
+    if(b->vm_pinned) b->vm.release(b->vm.context,b->vm.generation,b->provider.generation);
     memset(b,0,sizeof(*b));return 1;
 }

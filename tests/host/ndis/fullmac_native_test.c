@@ -277,7 +277,38 @@ static void platform_test(void)
     memset(raw,0xa5,sizeof(raw));assert(guest_write(0,out,raw,sizeof(raw)));
     assert(platform_service(&n,0x56,query_resources,7)==NDIS_FM_NOT_SUPPORTED && g32(out)==0xa5a5a5a5);
     n.isa.count=1;n.isa.item[0].flags=NDIS_CM_IO_MEMORY;
+    /* A memory-space I/O assignment is a native memory aperture and a
+     * legacy MEM_DES, never a truncated port or an invented IO_DES flag. */
+    n.isa.item[0].start=0xfedc0000;n.isa.item[0].length=0x1000;
+    assert(platform_service(&n,0x56,query_resources,7)==NDIS_FM_SUCCESS && g32(out)==0xa5a5a5a5); /* no IO match */
+    query_resources[3]=NDIS_CM_MEM;
+    for(unsigned decode=0;decode<4;decode++) {
+        n.isa.item[0].flags=NDIS_CM_IO_MEMORY|decode;
+        assert(platform_service(&n,0x56,query_resources,7)==NDIS_FM_SUCCESS && guest_read(0,out,raw,16));
+        assert(!pe_u16(raw) && pe_u16(raw+2)==20 && pe_u32(raw+4)==0xfedc0000 && pe_u32(raw+8)==0xfedc0fff);
+        assert(pe_u16(raw+12)==3 && !pe_u16(raw+14));
+    }
+    query_resources[3]=0;query_resources[4]=16;
+    assert(platform_service(&n,0x56,query_resources,7)==NDIS_FM_SUCCESS && g32(out+4)==0xfedc0000);
+    n.isa.count=2;n.isa.item[1]=n.isa.item[0];n.isa.item[1].start=0xfffffff0;n.isa.item[1].length=17;
+    memset(raw,0xa5,sizeof(raw));assert(guest_write(0,out,raw,sizeof(raw)));
     assert(platform_service(&n,0x56,query_resources,7)==NDIS_FM_NOT_SUPPORTED && g32(out)==0xa5a5a5a5);
+    n.isa.item[1].length=1;n.isa.item[1].flags|=0x80;
+    assert(platform_service(&n,0x56,query_resources,7)==NDIS_FM_NOT_SUPPORTED && g32(out)==0xa5a5a5a5);
+    n.isa.count=1;n.isa.item[0].start=UINT32_MAX;n.isa.item[0].length=1;
+    assert(platform_service(&n,0x56,query_resources,7)==NDIS_FM_SUCCESS && g32(out+4)==UINT32_MAX && g32(out+8)==UINT32_MAX);
+    n.isa.item[0].length=0;memset(raw,0xa5,sizeof(raw));assert(guest_write(0,out,raw,sizeof(raw)));
+    assert(platform_service(&n,0x56,query_resources,7)==NDIS_FM_NOT_SUPPORTED && g32(out)==0xa5a5a5a5);
+    /* Memory queries merge native MemConfig and memory-space IOConfig in
+     * assignment order. A short capacity copies only complete records. */
+    n.isa.count=3;
+    n.isa.item[0]=(struct ndis_cm_item){.type=NDIS_CM_IO,.start=0x300,.length=16};
+    n.isa.item[1]=(struct ndis_cm_item){.type=NDIS_CM_IO,.flags=NDIS_CM_IO_MEMORY,.start=0x10000000,.length=4096};
+    n.isa.item[2]=(struct ndis_cm_item){.type=NDIS_CM_MEM,.flags=NDIS_CM_MEM_32BIT,.start=0xf0000000,.length=4096};
+    query_resources[3]=NDIS_CM_MEM;query_resources[4]=31;
+    assert(platform_service(&n,0x56,query_resources,7)==NDIS_FM_SUCCESS && g32(out+4)==0x10000000 && g32(out+16)==0xa5a5a5a5);
+    query_resources[4]=32;
+    assert(platform_service(&n,0x56,query_resources,7)==NDIS_FM_SUCCESS && g32(out+20)==0xf0000000);
     n.nonpci=false;n.isa.count=0;
     assert(guest_write(0,t,timer,12));uint32_t set[2]={t,0};assert(!platform_service(&n,0x0c,set,2));
     ndis_native_fullmac_poll(&n);ndis_native_fullmac_poll(&n);assert(timers==1 && !g32(t));
