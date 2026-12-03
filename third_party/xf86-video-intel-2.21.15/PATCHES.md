@@ -81,3 +81,17 @@ host-tested with the original five-unit libdrm-intel 2.4.33 caller. Kernel
 lazy VM, complete legacy DRI1, full UXA and operational DDX admission
 remain incomplete; no selected upstream unit is disabled to claim them.
 See `docs/design/intel-ddx-port.md` for pinned sources and test boundaries.
+
+## fx-intelops i810 aperture transaction
+
+No upstream or generated-view change. `intelddx/owner.c` is separate kernel
+platform glue over the production fbdev aperture transaction and the existing
+Linux 6.1.100 agpgart handover. The original non-DRI eight-source candidate
+owns its modes/ring/drawing and restores its saved state; the provider restores
+the firmware GTT before aliases/claims can be released. Four-chip host fixtures
+compose those original routines with the transaction, including all claim/map/
+server-allocation ordinals, live-authority and writer refusal and retained
+handback retries. The owner is not installed in the canonical module/registry:
+full DRI1, desktop publication, firmware/monitor and Mesa composition remain
+required. Kernel native VM, complete UXA, DMI/OpRegion and admission also remain
+open. There is no new source include of a C implementation or source pin.

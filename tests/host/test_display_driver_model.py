@@ -150,7 +150,13 @@ class DisplayDriverTests(unittest.TestCase):
         # This alternative translation unit is intentionally absent when
         # the production nouveau61/DDX operation table is linked.
         optional = {'drivers/video/nv2d/nv61_absent.c'} if build['NOUVEAU61_LINK'] else set()
-        self.assertEqual(set(sources) | module_sources | retired | optional, expected)
+        # fx-intelops: this host-tested display transaction is not installed
+        # until full DRI1/native-front composition and admission are complete.
+        # Account for the exact candidate, and assert it is NOT packaged.
+        candidates = {'drivers/video/intelddx/owner.c'}
+        self.assertTrue(candidates <= expected)
+        self.assertFalse(candidates & (set(sources) | module_sources))
+        self.assertEqual(set(sources) | module_sources | retired | optional | candidates, expected)
         self.assertEqual(len(sources), len(set(sources)))
         # Recipe units are linked into their recipe's own combined object
         # (radeon_dri1.o, mach64_dri1.o, ...) under its own prefix.

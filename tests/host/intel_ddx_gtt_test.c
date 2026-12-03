@@ -8,7 +8,9 @@
 #undef main
 #define FB_PHYS 0xd0000000u
 #define REG_PHYS 0xffa80000u
+#ifndef APERTURE
 #define APERTURE (64u << 20)
+#endif
 #include "intel_ddx_model.h"
 
 static struct model chip;
@@ -49,6 +51,7 @@ static int stop_owner(void *ctx)
     CHECK(!(rd(chip.regs + 0x204c, 4) & 1u));
     return 0;
 }
+#ifndef INTEL_DDX_GTT_FIXTURE_ONLY
 int main(void)
 {
     setup();
@@ -103,3 +106,4 @@ int main(void)
     puts("PASS original i810 DDX + kernel agpgart: one GTT, actual front at zero, shared physical pixels, fill/copy/DPMS/LeaveVT and complete firmware translation restore");
     return 0;
 }
+#endif

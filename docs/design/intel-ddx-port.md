@@ -957,3 +957,83 @@ the kernel native VM adapter and freestanding original BO library,
 complete UXA/cursor/overlay dispatch, DMI/OpRegion and final DDX/Mesa/WGL
 admission remain required, in that dependency order. This is a partial
 implementation record; no operational DDX owner is admitted.
+
+## Round 3 continuation: i810 display aperture transaction
+
+`intelddx/owner.c` connects the existing original eight-source legacy DDX
+candidate to the production fbdev aperture transaction. It is platform glue,
+kept separate from the DDX/server recipe. It is not yet a registered display
+owner or an input of INTEL.CKM: the complete DRI1 composition, native-front
+publication, firmware DDC/monitor wiring and admission below are still missing.
+No support tier changes on the strength of this transaction alone.
+
+Research follows the pinned Intel **2.21.15**
+`src/legacy/i810/i810_memory.c:75–108` (normal front allocation bound at zero),
+`i810_driver.c:643–694` (MMIO/framebuffer mapping), `1851–1920`
+(EnterVT/LeaveVT) and `1922–1960` (CloseScreen). LeaveVT synchronizes, restores
+the saved mode and unbinds; CloseScreen releases the original maps. The
+existing Linux **6.1.100** `drivers/char/agp/intel-gtt.c` and
+`ciuki_agp_i81x_handover_begin/end` supply all GTT allocation/programming and
+whole-table restoration. The selected releases and original bytes are unchanged.
+Online [Intel release](https://www.x.org/releases/individual/driver/xf86-video-intel-2.21.15.tar.bz2)
+and [Linux i810 source](https://raw.githubusercontent.com/gregkh/linux/v6.1.100/drivers/gpu/drm/i810/i810_dma.c)
+retrieval failed; exact inspection uses the retained primary files and their
+hash inventories. The accessible [DRM ownership](https://docs.kernel.org/6.1/gpu/drm-uapi.html#primary-nodes-drm-master-and-authentication),
+[GEM](https://docs.kernel.org/6.1/gpu/drm-mm.html) and
+[PAT](https://docs.kernel.org/6.1/x86/pat.html#advanced-apis-for-drivers)
+documentation supports retaining references and avoiding conflicting aliases.
+The read-only Resource Kit `wrkc24_3.htm:202–214` was reread for shared CPU
+drawing and initialization-failure fallback only.
+
+Begin uses `fbdev_change_begin` to stop the incumbent and revoke CPU
+presentation, then takes and activates the containing aperture with
+`fbdev_change_take_aperture`. Register, firmware-GTT backing, VGA font and
+monochrome/color port claims stay with the same transaction. Read-only PCI
+identity/BAR/decode and every live lease are checked before DDX entry and
+before each MMIO/port/AGP operation. The original DDX's framebuffer subrange
+borrows the containing WC aperture mapping; no second AGP allocator exists.
+Only the existing provider may change PTEs.
+
+End first checks device authority before entering any upstream callback:
+I810CloseScreen can touch the mapped ring before its first MMIO read.
+Original DDX synchronization and the incumbent's bounded engine-status proof
+precede unbind/free. A lost lease or unproved writer retains the DDX, pages
+and entire transaction. After successful DDX destruction, the AGP provider
+restores and reads back every saved firmware PTE/root. Only then are aliases
+revoked and resource claims released. Checked aperture quiesce/restore
+republishes the retained firmware framebuffer and completes the change.
+Retryable stop/restore errors retain the token; failed publication stays contained.
+An initial claim/map failure unwinds through the same checked end.
+
+The composed fixture runs the original DDX and original agpgart against
+shared physical-page aliases on 7121/7123/7125/1132 (32/64 MiB). It checks fill/copy/DPMS,
+exclusive transactions, lost-device and engine-status refusal before free,
+every six claim/four mapping/32 server-allocation failure ordinals, complete
+firmware PTE restoration, checked stop/restore retry and a fresh session.
+The target gate compiles the owner with canonical flags, audits no FPU and
+raw external symbols, and links it with the original DDX relocatably.
+
+Still required in directive order: complete original i810 DRI1 LP ring,
+SAREA, AGP DMA batches/status ages/pageflip and production native-front/DDC/
+monitor/DOS/Mesa composition; recoverable kernel lazy CPU/GTT mappings and
+the freestanding original BO library; complete UXA/cursor/overlay; DMI and
+OpRegion; operational DDX/Mesa/WGL admission. A stopped exclusive transaction
+does not provide the desktop publication or any of those missing services.
+
+The final owner fixture also covers a real DDX wait timeout: no backing is
+released while the ring is busy; after independently observed retirement,
+the original checked close may clean up despite its latched timeout. This
+does not reset the GPU or reopen drawing admission. Disabled rings may have
+stale head/tail metadata; retirement still requires INSTDONE, while pointer
+equality applies to enabled rings. Intel 2.21.15 `i810_driver.c:1018–1041`
+itself disables the ring before clearing those pointers and setting its
+saved configuration; the platform adds no such programming sequence.
+
+The first end attempt closes further port borrowing, even if retirement or
+authority refuses cleanup. Retry may release the retained transaction; it
+does not authorize fresh drawing. The owner fixture checks this transition.
+
+A failed platform-authority check also latches drawing refusal for this
+transaction. Later successful PCI/lease reads do not re-admit a port borrow.
+Cleanup separately rechecks current authority and may retry once retirement
+is proved; the fixture covers loss before the first end attempt as well.

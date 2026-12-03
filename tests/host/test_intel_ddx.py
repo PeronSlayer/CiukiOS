@@ -50,6 +50,15 @@ class IntelDdx(unittest.TestCase):
                  '-I', ROOT / 'src/kernel/include', ROOT / 'tests/host/intel_ddx_gtt_test.c',
                  VIDEO / 'xddx/agp_kernel.c', *objects, combined, '-o', binary])
             run([binary])
+            for aperture in (32, 64):
+                owner_binary = out / f'intel-owner-{aperture}'
+                run(['clang', '-std=c17', '-O1', '-g', '-fsanitize=address,undefined',
+                     '-fno-sanitize-recover=all', '-DINTEL_DDX_OWNER_HOST', f'-DAPERTURE=({aperture}u<<20)',
+                     *R['includes'](False), '-I', ROOT / 'src/kernel/include',
+                     ROOT / 'tests/host/intel_ddx_owner_test.c', VIDEO / 'intelddx/owner.c',
+                     VIDEO / 'xddx/agp_kernel.c', *objects, combined, '-o', owner_binary])
+                for chip in ('7121', '7123', '7125', '1132'):
+                    run([owner_binary, chip])
 
     def test_object_layout(self):
         # Independent oracle from the pristine pinned record declarations.
@@ -210,6 +219,16 @@ class IntelDdx(unittest.TestCase):
             undefined = {l.split()[-1] for l in run(['llvm-nm', '-u', port], capture_output=True, text=True).stdout.splitlines()}
             self.assertLessEqual(undefined, R['ALLOWED_UNDEFINED'])
             dis = run(['llvm-objdump', '-d', '--no-show-raw-insn', port], capture_output=True, text=True).stdout
+            self.assertEqual(k['audit_disassembly'](dis, {}), [])
+            owner = out / 'owner.o'
+            run(['clang', *k['CFLAGS'], '-I', ROOT / 'src/kernel/include', '-c',
+                 VIDEO / 'intelddx/owner.c', '-o', owner])
+            owner_names = {l.split()[-1] for l in run(['nm', '-g', '--defined-only', owner],
+                           capture_output=True, text=True).stdout.splitlines() if len(l.split()) == 3}
+            self.assertEqual(owner_names, {'intel_ddx_owner_begin', 'intel_ddx_owner_end', 'intel_ddx_owner_port'})
+            self.assertFalse(owner_names & names)
+            run(['ld.lld', '-m', 'elf_i386', '-r', '-o', out / 'owned.o', port, owner])
+            dis = run(['llvm-objdump', '-d', '--no-show-raw-insn', owner], capture_output=True, text=True).stdout
             self.assertEqual(k['audit_disassembly'](dis, {}), [])
     def test_unified_target(self):
         """The production link machinery, with Intel beside another port;
