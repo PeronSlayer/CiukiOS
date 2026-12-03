@@ -495,9 +495,10 @@ int i915_port_selftest(struct i915_port *, uint32_t pid, uint32_t color);
  * service runs the breadcrumb signalling, due timers and work items). 0,
  * or -EIO once the device is quarantined. */
 int i915_port_poll(struct i915_port *);
-/* -EBUSY: not proven idle (or a file still open), nothing torn down (retry
- * later); 0: handed back; -EIO: quarantined (everything retained; the owner
- * stays stopped); -ENODEV: the lease is lost (use abandon). */
+/* -EBUSY: not proven idle, a file still open, or disabled display interrupt
+ * service after failed recovery; nothing torn down. Retry requires those
+ * conditions to be resolved; 0: handed back; -EIO: quarantined (everything
+ * retained; the owner stays stopped); -ENODEV: the lease is lost (use abandon). */
 int i915_port_destroy(struct i915_port *);
 /* Only after the lease was revoked (io->valid false): the gate refuses
  * every register and GTT access from now on and the device is quarantined

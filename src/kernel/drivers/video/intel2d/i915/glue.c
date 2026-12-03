@@ -307,8 +307,8 @@ void ciuki_i915_mmio_write(volatile void __iomem *a, u32 v, unsigned bytes)
     }
     /* Gen2's GTT is inside the register BAR (0x10000-0x1ffff): register
      * accesses there would bypass the window check; only the GTT map may
-     * reach it. GEN2_IER (0x20a0) is never written: polled mode, no
-     * interrupt is delivered to the CPU (probe.c). */
+     * reach it. GEN2_IER (0x20a0) may enable interrupts only after the
+     * shared service has proved the owner's route (display.c). */
     if (m->kind == CIUKI_MAP_REGS && ((!p->cfg.gtt_bus && off >= 0x10000u && off < 0x20000u) ||
         (off == 0x20a0u && v && !p->irq_routed))) {
         p->stats.refused_writes++;
@@ -381,6 +381,7 @@ void ciuki_i915_mmio_write(volatile void __iomem *a, u32 v, unsigned bytes)
 static u8 aperture_sink[PAGE_SIZE] __attribute__((aligned(PAGE_SIZE)));
 #define OWNER_VIEWS 16u
 static struct owner_view { char *view; u32 bytes; } owner_views[OWNER_VIEWS];
+static bool module_memory(uintptr_t address, unsigned bytes);
 /* readl/writel also access the overlay register BO, not only register-BAR
  * tokens. Accept only retained aperture views or the module's live page
  * runs, with the entire scalar access inside its backing. */
@@ -395,9 +396,7 @@ static bool aperture_memory(const volatile void *address, unsigned bytes)
         if (first && a >= first && a - first <= owner_views[i].bytes &&
             bytes <= owner_views[i].bytes - (a - first)) return true;
     }
-    struct page *page = virt_to_page((const void *)a);
-    return page && ciuki_i915_pfn_lookup(page_to_pfn(page)) == page &&
-        bytes <= PAGE_SIZE - offset_in_page(a);
+    return module_memory(a, bytes);
 }
 struct io_mapping *ciuki_i915_io_mapping_init_wc(struct io_mapping *m, resource_size_t base, unsigned long size)
 {
@@ -543,6 +542,20 @@ phys_addr_t ciuki_i915_virt_to_phys(const volatile void *a)
 static struct run_rec { unsigned long pfn; unsigned int count; struct page *first; } *runs;
 static unsigned int nruns, run_cap;
 static u32 held_pages;
+static bool module_memory(uintptr_t address, unsigned bytes)
+{
+    /* A ROM pointer or an invalid MMIO token is not page-service RAM.
+     * Prove membership before any page conversion: virt_to_page diagnoses
+     * an unknown address, so it cannot serve as a speculative lookup. */
+    for (unsigned i = 0; i < nruns; i++) {
+        uintptr_t first = (uintptr_t)page_address(runs[i].first);
+        size_t length = (size_t)runs[i].count << PAGE_SHIFT;
+        if (address >= first && address - first < length &&
+            bytes <= length - (address - first) &&
+            bytes <= PAGE_SIZE - offset_in_page(address)) return true;
+    }
+    return false;
+}
 static unsigned int run_find(unsigned long pfn)
 {
     unsigned int lo = 0, hi = nruns;

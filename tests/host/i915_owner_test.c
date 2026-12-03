@@ -9,6 +9,7 @@
 #include "../../src/kernel/drivers/video/drm/drm.h"
 #include <ciuki/display_kms.h>
 #include <ciuki/kernel.h>
+#include <ciuki/hangdiag.h>
 const struct render3d_backend *render3d_intel_i915_backend(void);
 
 static struct intel_engine owner_engine;
@@ -24,6 +25,21 @@ static struct linuxdrm_ciuki_map *client_map;
 static uint32_t installed_frame;
 static unsigned client_revokes;
 static bool attempt_history, attempt_storage;
+static struct i915_port *bound_port;
+static unsigned gpu_faults;
+int __real_i915_port_create(const struct i915_port_io *, const struct i915_port_config *, struct i915_port **);
+int __wrap_i915_port_create(const struct i915_port_io *io, const struct i915_port_config *cfg, struct i915_port **out)
+{
+    int error=__real_i915_port_create(io,cfg,out);
+    if (!error) bound_port=*out;
+    return error;
+}
+void hangdiag_event(enum hd_event event,const char *source,const char *reason)
+{
+    CHECK(event==HD_EVENT_GPU && !strcmp(source,"i915") && !strcmp(reason,"engine_hang"));
+    CHECK(guard && !can_draw); /* notification stays inside console exclusion */
+    gpu_faults++;
+}
 const struct fb_device *fbdev_get(void) { return &owner_fb; }
 int fbdev_accel_exclusive(const struct fb_device *fb,int (*fn)(void *),void *ctx)
 { CHECK(fb==&owner_fb); return fn(ctx); }
@@ -150,7 +166,10 @@ int main(int argc,char **argv)
     fail_publish=bind_publish_failure;
     M.window=aligned_alloc(4096,(RAM_PAGES+OWNER_PAGES)*4096u);
     M.scan=aligned_alloc(4096,SCAN_BYTES);
-    model_reset(0x27a2,0x27a0,true); M.ifpaddr=IFP_BUS|1u;
+    bool gpu_gen2=!strcmp(scenario,"gpu-error-gen2");
+    bool gpu_failure=!strcmp(scenario,"gpu-error-failure");
+    model_reset(gpu_gen2 ? 0x3582 : 0x27a2,gpu_gen2 ? 0x3580 : 0x27a0,!gpu_gen2);
+    if (!gpu_gen2) M.ifpaddr=IFP_BUS|1u;
     dm_firmware(true,2048); dm_make_rom(true,true);
     dm_make_edid(DM.edid[0],false);DM.has_edid[0]=true;DM.crt_load=true;
     dm_make_edid(DM.edid[1],true);DM.has_edid[1]=true;
@@ -172,6 +191,60 @@ int main(int argc,char **argv)
     CHECK(provider && lent && can_draw && markers==11 && !takebacks && publishes && changes_seen);
     CHECK(!intel_i915_probe(owner_fb.generation) && linuxdrm_bound() && !takebacks);
     struct linuxdrm_device *dev=linuxdrm_bound();CHECK(dev);
+    if (gpu_gen2 || gpu_failure || !strcmp(scenario,"gpu-error-gen3")) {
+        struct fb_device before=owner_fb;
+        struct linuxdrm_file *render=NULL;
+        CHECK(bound_port && !linuxdrm_open(dev,79,1,&render));
+        uint32_t target=bo_create(render,4096),batch=bo_create(render,4096);
+        M.hang=true; M.reset_clobber=true; M.reset_stuck=gpu_failure;
+        CHECK(!exec_blit(render,target,batch,0x11223344,M.gen3));
+        bool recovered=!gpu_gen2 && !gpu_failure;
+        CHECK(i915_port_gpu_error(bound_port)==(recovered ? 0 : -EIO));
+        CHECK(gpu_faults==1 && !revocations && can_draw && !guard && lent && provider);
+        CHECK(owner_fb.mapped==before.mapped && owner_fb.width==before.width && owner_fb.height==before.height &&
+              owner_fb.pitch==before.pitch && owner_fb.bpp==before.bpp && owner_fb.generation==before.generation);
+        ((uint32_t *)owner_fb.mapped)[0]=0x12345678;
+        CHECK(rd32(owner_fb.phys-GMADR_BUS)==0x12345678);
+        struct i915_port_stats stats;
+        i915_port_stats(bound_port,&stats);
+        CHECK(stats.render_wedged==!recovered && !stats.quarantined && !stats.fault);
+        if (recovered) {
+            CHECK(!exec_blit(render,target,batch,0x55667788,true) && !bo_wait(render,target,100000000));
+        } else {
+            CHECK(exec_blit(render,target,batch,0x55667788,M.gen3)==-EIO && can_draw && !revocations);
+            CHECK(intel_i915_shutdown()==-EBUSY && linuxdrm_bound()==dev && can_draw);
+            M.hang=false; M.reset_stuck=false;
+        }
+        bo_close(render,target); bo_close(render,batch); CHECK(!linuxdrm_close(render));
+        CHECK(!i915_port_poll(bound_port));
+        if (gpu_failure) {
+            /* Pinned Linux leaves display IRQs disabled on reset failure.
+             * Even with the modeled writer now retired, its incomplete
+             * display commits cannot authorize module/backing release. */
+            unsigned runs=M.runs_live;
+            CHECK(intel_i915_shutdown()==-EBUSY && linuxdrm_bound()==dev && M.runs_live==runs);
+            CHECK(provider && lent && !revocations && gpu_faults==1);
+            puts("PASS production i915 failed reset: native diagnostic and retained CPU console; module and backing retained after engine retirement while display interrupts remain disabled");
+            return 0;
+        }
+        if (gpu_gen2) {
+            CHECK(!provider->firmware_begin() && !can_draw && ports_free);
+            dos_session(&display_gen2[2]);
+            CHECK(!provider->firmware_end(true) && can_draw && !ports_free);
+            CHECK(!linuxdrm_open(dev,79,1,&render));
+            target=bo_create(render,4096); batch=bo_create(render,4096);
+            CHECK(exec_blit(render,target,batch,0x99887766,false)==-EIO && can_draw);
+            bo_close(render,target); bo_close(render,batch); CHECK(!linuxdrm_close(render));
+            CHECK(gpu_faults==1 && !revocations);
+        }
+        CHECK(!provider->blank(true) && !provider->blank(false) && can_draw);
+        CHECK(!intel_i915_shutdown() && !provider && !lent && !linuxdrm_bound());
+        CHECK(gpu_faults==1 && !revocations);
+        free(M.window);free(M.scan);
+        printf("PASS production i915 GPU error: %s, native diagnostic, same framebuffer/mode/generation, CPU drawing and DPMS, idle-gated teardown\n",
+               recovered ? "upstream reset restores rendering" : "upstream wedges rendering without losing the display");
+        return 0;
+    }
     struct ciuki_display_info info={0};CHECK(!provider->query(&info) && info.mode_count);
     uint16_t grow=0,small=0;
     for(unsigned i=0;i<info.mode_count;i++) {

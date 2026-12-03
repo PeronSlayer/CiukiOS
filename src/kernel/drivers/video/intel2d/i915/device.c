@@ -55,6 +55,7 @@
 #include "gem/i915_gem_object.h"
 #include "i915_getparam.h"
 #include "i915_driver.h"
+#include "i915_irq.h"
 #include "i915_drm_client.h"
 #include "i915_file_private.h"
 #include "display/intel_display.h"
@@ -594,6 +595,13 @@ int i915_port_destroy(struct i915_port *p)
     if (p->abandoned) return -EIO;
     if (!p->io.valid(p->io.ctx)) return -ENODEV;   /* lease lost: i915_port_abandon */
     if (linuxdrm_device_held(p->ldev)) return -EBUSY;
+    /* A failed upstream gen3 reset can leave display interrupts disabled.
+     * The saved-state commit then has outstanding flip completions: engine
+     * idle alone cannot authorize removing its framebuffer or module. */
+    if (p->display_irq && !intel_irqs_enabled(p->i915)) {
+        ciuki_i915_log("[i915] destroy refused: display interrupt service is disabled; everything is kept\n");
+        return -EBUSY;
+    }
     int e = run(p, idle_fn, p);
     if (e == -EBUSY) {
         ciuki_i915_log("[i915] destroy refused: the engine is not idle; everything is kept\n");

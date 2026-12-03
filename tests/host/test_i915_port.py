@@ -78,6 +78,7 @@ def check_hashes():
     assert vendored - set(recorded) == {'SHA256SUMS', 'UPSTREAM.json', 'NOTICE.txt', 'PATCHES.md', 'README.md'}, \
         sorted(vendored - set(recorded))
     recipe = load('i915_port', PORT / 'build.py')
+    assert up['patches'] == {rel: list(names) for rel, names in recipe.PATCHES.items()}
     for rel in recipe.upstream_rel():
         assert rel in recorded, rel
     # Round 4: the one upstream change, applied exactly to a copy.
@@ -159,7 +160,7 @@ def run(cmd, **kw):
 IMPORT_DEFINERS = ('drivers/video/intel2d/driver.c', 'drivers/video/intel2d/engine.c', 'drivers/fbdev.c',
                    'drivers/video/render3d.c', 'drivers/video/linuxdrm/adapter.c', 'drivers/video/linuxdrm/kernel.c',
                    'core/pmm.c', 'core/output.c', 'core/task.c', 'core/display.c', 'vm/biosvm.c',
-                   'drivers/video/attempt.c', 'core/render3d_transport.c')
+                   'drivers/video/attempt.c', 'core/render3d_transport.c', 'core/hangdiag.c')
 
 
 def kernel_object():

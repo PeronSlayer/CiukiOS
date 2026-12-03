@@ -562,8 +562,8 @@
     "drivers/gpu/drm/drm_fb_helper.c",
     "drivers/gpu/drm/i915/display/intel_overlay.c"
   ],
-  "not_ported_yet": "see docs/design/f7-family-intel-gen2-gen3.md: section 22 (round 11) for the display (port plan P4: P4a and upstream's fbdev console with Display Properties mode changes done on the host model; the production wiring of the display lease, the overlay and the hardware evidence open), src/kernel/drivers/video/intel2d/i915/excluded.c and excluded_display.c for the functions of units not compiled",
-  "build": "src/kernel/drivers/video/intel2d/i915/build.py compiles the units unmodified (two of them from patched copies in build/external, PATCHES.md) against the shared layer's Linux service header with the family overlay (include/ciuki_i915_overlay.h, include/ciuki_i915_display.h) and links them with the glue (glue.c, device.c, probe.c, region.c, verifier.c, excluded.c, selftest.c, present.c, display.c, excluded_display.c, fbdev.c) into one object exporting only i915_port_*",
+  "not_ported_yet": "See docs/design/intel-ddx-port.md fx-intelops Round 2 and f7-family-intel-gen2-gen3.md sections 22-25. The persistent KMS owner, original overlay unit and reset/display bracket have host coverage. Complete UXA/native libdrm-intel BO/file/mapping/event transport, shmem-backed physical cursors, DMI/OpRegion integration, failed gen3 reset display-service recovery and board qualification remain open. excluded.c and excluded_display.c list the functions of units not compiled.",
+  "build": "src/kernel/drivers/video/intel2d/i915/build.py compiles the units unmodified (four of them from patched copies in build/external, PATCHES.md) against the shared layer's Linux service header with the family overlay (include/ciuki_i915_overlay.h, include/ciuki_i915_display.h) and links them with the glue (glue.c, device.c, probe.c, region.c, verifier.c, excluded.c, selftest.c, present.c, display.c, excluded_display.c, fbdev.c) into one object exporting only i915_port_*",
   "license": "GPL-2.0 WITH Linux-syscall-note (kernel, COPYING); the i915 and DRM files carry SPDX MIT headers; drivers/char/agp files GPL-2.0; LICENSES/preferred/{GPL-2.0,MIT}",
   "patches": {
     "drivers/char/agp/intel-gtt.c": [
@@ -571,6 +571,12 @@
     ],
     "drivers/gpu/drm/i915/display/intel_display.c": [
       "0002-i830-enable-pipe-before-crtc-init.patch"
+    ],
+    "drivers/gpu/drm/i915/display/intel_fbdev.c": [
+      "0003-fbdev-transaction-seam.patch"
+    ],
+    "drivers/gpu/drm/i915/display/intel_overlay.c": [
+      "0004-overlay-source-offset-overflow.patch"
     ]
   },
   "intelops_round2": {
@@ -581,6 +587,6 @@
       }
     },
     "compilation_patch": "src/kernel/drivers/video/intel2d/i915/patches/0004-overlay-source-offset-overflow.patch",
-    "platform_glue": "Native upstream error uevents and owner error entry; boot-long render wedge after failed recovery; retained aperture BO scalar access; i830 bridge clock-gate workaround; PCI INTx and route-proven IER. Original reset/display bracket compiled unchanged."
+    "platform_glue": "Native upstream error uevents and owner error entry; boot-long render wedge after failed recovery; retained aperture BO scalar access; i830 bridge clock-gate workaround; PCI INTx and route-proven IER. Original reset/display bracket compiled unchanged. Continuation: kernel diagnostic import/string boundary; RAM membership without speculative page conversion; retain module/backing when failed upstream reset leaves display interrupts disabled."
   }
 }

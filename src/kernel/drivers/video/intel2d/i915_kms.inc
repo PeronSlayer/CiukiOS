@@ -27,7 +27,7 @@ static void kms_gpu_event(void *ctx, const char *event)
 {
     (void)ctx;
     klog("[3d] i915 gpu_event=%s", event);
-    if (!strcmp(event, "ERROR=1") && hangdiag_event)
+    if (!strncmp(event, "ERROR=1", sizeof("ERROR=1")) && hangdiag_event)
         hangdiag_event(HD_EVENT_GPU, "i915", "engine_hang");
 }
 

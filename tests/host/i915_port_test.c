@@ -3056,6 +3056,12 @@ static void display_reset_chip(const struct display_chip *chip, bool fail_reset)
     bo_close(f, batch); bo_close(f, target);
     CHECK(!linuxdrm_close(f));
     CHECK(!i915_port_poll(p));
+    if (fail_reset) {
+        unsigned runs=M.runs_live;
+        CHECK(i915_port_destroy(p)==-EBUSY && M.runs_live==runs);
+        puts("PASS i915 failed reset: rendering wedged, native events and same CPU console; disabled display interrupts retain module and backing after engine retirement");
+        return;
+    }
     if (!gen3) {
         /* Firmware/DOS is not a D3-cold power cycle: even if upstream's
          * resume sanitizes its wedge bit, new client submissions fail. */
@@ -3087,9 +3093,9 @@ static void scenario_display_reset(bool gen3)
     for (unsigned i = 0; i < n; i++) display_reset_chip(&chips[i], false);
 }
 
-static void scenario_display_overlay(bool gen3)
+static void display_overlay_chip(const struct display_chip *chip)
 {
-    const struct display_chip *chip = gen3 ? &display_gen3[0] : &display_gen2[0];
+    bool gen3=chip->gen3;
     struct i915_port_config cfg = display_config(chip, true, 2048);
     struct i915_port *p;
     CHECK(!i915_port_create(&IO_DISPLAY, &cfg, &p));
@@ -3123,7 +3129,7 @@ static void scenario_display_overlay(bool gen3)
     CHECK(M.overlay_registers[11] == (30u << 16 | 20u)); /* DWINPOS, original register BO */
     CHECK(M.overlay_registers[12] == (128u << 16 | 128u));
     CHECK(M.overlay_registers[6] == 256 && (M.overlay_registers[26] & 1u));
-    if (!gen3) CHECK(M.bridge_clock_gate == 4);
+    if (chip->device==0x3577) CHECK(M.bridge_clock_gate == 4);
     /* A second frame uses the existing overlay; malformed geometry is
      * rejected by upstream before a new command can be emitted. */
     image.dst_x = 40;
@@ -3144,6 +3150,12 @@ static void scenario_display_overlay(bool gen3)
     image.offset_U = 16384; image.offset_V = 0xffffe000u;
     CHECK(ioc(f, DRM_IOCTL_I915_OVERLAY_PUT_IMAGE, &image) == -EINVAL);
     CHECK(M.overlay_updates == updates);
+    /* A complete planar frame, including both chroma planes, ends
+     * exactly at the BO boundary. Preserve the upstream format path. */
+    image.offset_V = 24576;
+    CHECK(!ioc(f, DRM_IOCTL_I915_OVERLAY_PUT_IMAGE, &image));
+    CHECK(!i915_port_poll(p) && M.overlay_updates==updates+1);
+    CHECK((M.overlay_registers[26] & (15u<<10))==(12u<<10));
     image.flags = 0;
     CHECK(!ioc(f, DRM_IOCTL_I915_OVERLAY_PUT_IMAGE, &image));
     CHECK(M.overlay_off == 1 && !(M.overlay_registers[26] & 1u));
@@ -3153,6 +3165,12 @@ static void scenario_display_overlay(bool gen3)
     CHECK(!i915_port_destroy(p));
     CHECK(!M.error && !M.runs_live && M.allocs == M.frees + (gen3 ? 0u : 1u));
     printf("PASS i915 %s: complete upstream overlay setup, primary/master permission, attributes, flips, scale/position register BO, refusal and off/cleanup\n", chip->what);
+}
+static void scenario_display_overlay(bool gen3)
+{
+    const struct display_chip *chips=gen3 ? display_gen3 : display_gen2;
+    unsigned n=gen3 ? sizeof(display_gen3)/sizeof(*display_gen3) : sizeof(display_gen2)/sizeof(*display_gen2);
+    for (unsigned i=0;i<n;i++) display_overlay_chip(&chips[i]);
 }
 
 static int model_irq_attach(void *ctx, uint32_t irq)

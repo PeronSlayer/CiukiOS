@@ -645,3 +645,66 @@ reset bracket, current-mode restoration, subsequent submissions, gen2's
 no-reset/wedged state, display services after wedging, and failure retention.
 This does not close P4e, the missing full UXA/native BO transport, or i810
 ownership admission; those remain the directive's dependencies.
+
+### Round 2 continuation: reset failure and retained display backing
+
+The production-owner fixture must exercise the callback and console
+publication, in addition to the module-only reset tests. Successful gen3
+reset and gen2 wedging preserve the framebuffer, mode and generation;
+the native diagnostic runs while CPU console drawing is excluded. Gen2
+wedging still permits software drawing and DPMS, and never proves idle.
+
+The pinned `gt/intel_reset.c:1151–1160` disables display interrupts before
+`do_reset`, but its failure jumps to `taint` without enabling them again.
+`intel_display_finish_reset` still commits the saved state. A 945GM model
+with both pipes active then reports missing flip completions and warnings
+from `i915_irq.c:561,584`; later display operations time out. The same
+ordering is visible in the
+[upstream reset source](https://code.googlesource.com/linux/torvalds/linux/+/24a0b5e196cf70ccff97bc0add6fa7178ad50cc4/drivers/gpu/drm/i915/gt/intel_reset.c),
+cross-checked against the retained 6.1.100 file. This is an unresolved
+failed-reset display-recovery path, not evidence that successful reset
+requires another mode selection. No replacement reset or interrupt
+sequence is introduced. Platform teardown must refuse a display whose
+upstream interrupt service remains disabled, retaining the framebuffer,
+module and outstanding display state even after the render engine retires.
+The owner may continue CPU access to the retained console. Qualification
+of other display services after this failed gen3 reset remains open.
+
+The continuation also corrects the native diagnostic's kernel string call
+and its staged import audit. The overlay's scalar buffer access proves
+membership in a retained aperture view or module RAM run without calling
+`virt_to_page` speculatively on ROM pointers. The original ROM/VBT reads
+therefore no longer emit page-service warnings. These are platform glue
+changes; the upstream reset and display algorithms remain unchanged.
+
+### Round 2 overlay and interrupt transport
+
+The module now compiles the complete Linux **6.1.100**
+`drivers/gpu/drm/i915/display/intel_overlay.c` from the pinned release
+(SHA-256 `86d8e6405b71f30517736b0537c135df33337d2dc23e054346f147f4f358c141`).
+The retained file is pristine; compilation applies listed patch 0004 to
+promote source-plane extent arithmetic before its BO-size comparison.
+The existing module owns setup, attributes, scale/filter registers, flips,
+off/reset and cleanup through that original unit. Glue supplies scalar
+access to its retained register BO and the original 830M bridge clock-gate
+workaround under the display lease. The host model executes packed and
+planar frames, exact-end and invalid extents, attributes and cleanup on
+all ten gen2/gen3 display IDs. This closes the module overlay path only;
+the complete 2.21.15 UXA/XVideo caller and physical cursor objects remain
+dependencies, the latter needing the original shmem conversion path.
+
+The owner's PCI INTx line reaches the existing shared interrupt service.
+Only a successful attachment proven by that service permits upstream IER
+enables. Without a route, IER stays clear and the same upstream handler is
+polled. The 915G fixture covers both cases, GPU submission, firmware
+suspend/resume and balanced detach. This is a platform transport test;
+it provides no physical IRQ or other-board qualification claim. No second
+interrupt handler or register recipe is introduced.
+
+Provenance and compilation changes are recorded in the existing
+`third_party/linux-i915-6.1.100/{UPSTREAM.json,PATCHES.md,SHA256SUMS}` and
+the module's `build.py`. The whole-unit source is the
+[pinned Linux stable release](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/drivers/gpu/drm/i915/display/intel_overlay.c?h=v6.1.100),
+checked locally against the retained inventory when the browser endpoint
+was unavailable. The upstream Intel caller remains the
+[2.21.15 release](https://www.x.org/releases/individual/driver/xf86-video-intel-2.21.15.tar.bz2).

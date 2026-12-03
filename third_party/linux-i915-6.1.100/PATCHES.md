@@ -10,6 +10,15 @@ vmwgfx recipe does; the vendored bytes stay unchanged.
 
 ## Patches
 
+fx-intelops Round 2 continuation changes platform glue only: the native
+diagnostic uses the kernel string/export boundary; scalar buffer access
+proves live RAM membership without probing ROM through `virt_to_page`;
+teardown refuses a display whose upstream interrupt service remains
+disabled after a failed gen3 reset. The original reset/display algorithms
+are unchanged. Owner tests cover native diagnostics, framebuffer lifetime,
+gen2 wedging, successful gen3 reset and failed-reset retention. Overlay
+tests cover all ten retained gen2/gen3 display IDs and packed/planar input.
+
 - `src/kernel/drivers/video/intel2d/i915/patches/0004-overlay-source-offset-overflow.patch`
   (`display/intel_overlay.c`, `check_overlay_src`, fx-intelops Round 2):
   promote the Y/U/V source offsets to u64 before adding the bounded plane

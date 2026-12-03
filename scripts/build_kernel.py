@@ -583,7 +583,10 @@ I915_KERNEL_IMPORTS = {"intel2d_i915_view", "intel2d_i915_mmio_ok", "intel2d_i91
                        "fbdev_get", "fbdev_kms_begin", "fbdev_kms_publish", "fbdev_kms_withdraw", "fbdev_kms_end",
                        "display_kms_register", "display_kms_unregister", "display_kms_changed",
                        "biosvm_video_prepare", "biosvm_video_rom", "biosvm_video_switch", "display_attempt_session",
-                       "w32_render3d_locked", "w32_render3d_try_locked"}
+                       "w32_render3d_locked", "w32_render3d_try_locked",
+                       # fx-intelops: upstream GPU error notifications use
+                       # the existing kernel diagnostic recorder.
+                       "hangdiag_event"}
 # Names the stage defines for the family module, besides i915_port_*.
 I915_EXPORTS = {"render3d_intel_i915_backend", "intel_i915_probe", "intel_i915_stats",
                 "intel_i915_bind", "intel_i915_shutdown", "intel_i915_desktop_presented"}
