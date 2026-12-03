@@ -116,3 +116,15 @@ archives even if no subsequent file call completes. Repeated idle polls do
 not publish again. Warm read-ahead advice is tested against exact returned
 bytes after write, rename, truncate and zero extension through production VFS,
 FAT and demand cache; advice never substitutes for those authoritative reads.
+
+The upd13d integration's host fixtures bind the merged display service's `kms`
+provider pointer. Their local handoff-case selector is named `use_kms`, so it
+cannot shadow that pointer. The fixtures expose their accepted mode inventory
+through `query`, which identifies the native-inventory branch in the merged KMS
+service; their setters and black-frame assertions remain active. Both
+reused-mapping and failed same-layout-bind paths
+retain the black-frame assertions, grant/revoke checks and all 22 family models.
+The existing restore behavior is consistent with Microsoft's
+[RestoreDisplayMode](https://learn.microsoft.com/en-us/windows/win32/api/ddraw/nf-ddraw-idirectdraw7-restoredisplaymode)
+and [ChangeDisplaySettings](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-changedisplaysettingsa)
+contracts, rechecked for this integration. The rename changes only the fixtures.

@@ -5,6 +5,8 @@
 static void reserved_ref(struct proc_object *o) { (void)o; }
 static struct proc_object reserved_slot={reserved_ref,reserved_ref,false};
 int file_description_close(struct file_description *d) { (void)d; CHECK(false);return -EIO; }
+uint32_t *net_socket_flags(struct proc_object *) __attribute__((weak));
+int net_socket_close_wait_udp(struct proc_object *) __attribute__((weak));
 #include "fd_detach.inc"
 int main(void)
 {

@@ -327,11 +327,19 @@ static intptr_t hook16_native(int id,int code,uintptr_t wp,intptr_t lp) {
         while(section && length<4096 && section[length])length++;
         if(section && section[length])return 0;
         if(section)call.lparam=0;
-        if(!w || !hook16_block(c,sizeof(struct cwp16)+(section?length+1:0),&far))return 0;
+        /* fx-pointprint c35: WM_HELP's HELPINFO likewise, as the 18-byte Win16 record (records.c w16ui_helpinfo16)
+         * after the CWPSTRUCT16, the form the window procedure itself receives (callback.c). */
+        uint8_t help[W16UI_HELPINFO16];
+        int helpinfo=w && w->message==0x53 && w->lparam;
+        if(helpinfo) {
+            if(!w16ui_helpinfo16(c,(const HELPINFO *)w->lparam,help))return 0;
+            call.lparam=0;length=sizeof(help)-1;
+        }
+        if(!w || !hook16_block(c,sizeof(struct cwp16)+(section || helpinfo?length+1:0),&far))return 0;
         if(w->message>0xffffu || !w16ui_pack16(c,&call,&packed)){c->ops.free_temporary(c->opaque,far);return 0;}
-        if(section) {
+        if(section || helpinfo) {
             packed.lparam=far+sizeof(struct cwp16);
-            if(!w16ui_write(c,packed.lparam,section,length+1)){c->ops.free_temporary(c->opaque,far);return 0;}
+            if(!w16ui_write(c,packed.lparam,section?(const void *)section:help,length+1)){c->ops.free_temporary(c->opaque,far);return 0;}
         }
         struct cwp16 g={packed.lparam,packed.wparam,packed.message,packed.hwnd};
         if(!w16ui_write(c,far,&g,sizeof(g))){c->ops.free_temporary(c->opaque,far);return 0;}

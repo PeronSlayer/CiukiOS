@@ -46,6 +46,9 @@ def validate_payloads():
     registry = load("apps_registry", ROOT / "apps/registry/build_registry.py").validate_payloads()
     files[registry["image_path"]] = {"source": "build/apps/registry/registry", "sha256": registry["files"]["registry"], "elf": registry["elf"]}
     # end sec-k06
+    # fx-pointprint continuation 17: the sealed Point and Print installer broker (role CIUKI_SECURITY_ROLE_PRINT).
+    printbroker = load("apps_printbroker", ROOT / "apps/printbroker/build_printbroker.py").validate_payloads()
+    files[printbroker["image_path"]] = {"source": "build/apps/printbroker/printbroker", "sha256": printbroker["files"]["printbroker"], "elf": printbroker["elf"]}
     # sec-user-03: sealed LOGON and LOGON_UI service images.
     logon = load("apps_logon", ROOT / "apps/logon/build_logon.py").validate_payloads()
     for name, path in logon["image_paths"].items():
@@ -90,6 +93,7 @@ def main():
     # sec-k06
     load("apps_registry_build", ROOT / "apps/registry/build_registry.py").build()
     # end sec-k06
+    load("apps_printbroker_build", ROOT / "apps/printbroker/build_printbroker.py").build()   # fx-pointprint continuation 17
     load("apps_logon_build", ROOT / "apps/logon/build_logon.py").build()   # sec-user-03 (after the desktop: libdeskui)
     load("apps_sshd_build", ROOT / "apps/sshd/build_sshd.py").build()   # fx-ota ssh
     (ROOT / "build/apps/manifest.json").write_text(json.dumps(validate_payloads(), indent=2, sort_keys=True) + "\n")

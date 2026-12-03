@@ -214,7 +214,7 @@ int desk_w32_console_fd(void)
  * console change read while the end-session poll looks for its event (or
  * the reverse) is kept for its own consumer. A closed channel counts as a
  * console change (re-enumerate) and as a session event (poll once). */
-static int watch_console_pending,watch_session_pending;
+static int watch_console_pending,watch_session_pending,watch_printconn_pending;   /* c20: W32C_WATCH_PRINTCONN */
 static void watch_drain(void)
 {
     int fd=console_watch;
@@ -222,12 +222,20 @@ static void watch_drain(void)
     for(unsigned i=0;i<64;i++){
         struct ciuki_message m;int n=ciuki_channel_recv(fd,&m,DONTWAIT);
         if(n<0 && (errno==EAGAIN || errno==EINTR))break;
-        if(n<=0){close(fd);console_watch=-1;watch_console_pending=watch_session_pending=1;return;}
+        if(n<=0){close(fd);console_watch=-1;watch_console_pending=watch_session_pending=watch_printconn_pending=1;return;}
         for(unsigned j=0;j<m.fd_count;j++)close(m.fds[j]);
         uint32_t magic=0;if(m.length==4)memcpy(&magic,m.data,4);
         if(magic==W32C_WATCH_MAGIC)watch_console_pending=1;
         else if(magic==W32C_WATCH_SESSION)watch_session_pending=1;
+        else if(magic==W32C_WATCH_PRINTCONN)watch_printconn_pending=1;
     }
+}
+/* fx-pointprint c20: a Win32 program's AddPrinterConnection waits for the desktop (printconn.c takes it). One answer per event;
+ * a lost channel counts as one (look once, the worker's slow safety look covers the rest). */
+int desk_w32_printconn_event(void)
+{
+    watch_drain();
+    int event=watch_printconn_pending;watch_printconn_pending=0;return event;
 }
 int desk_w32_console_ready(void)
 {

@@ -205,7 +205,7 @@ class NetshareTests(unittest.TestCase):
         sources=[ROOT/'apps/libdeskui'/s for s in toolkit]
         sources += [ROOT/s for s in ('apps/desktop/compositor.c','apps/desktop/theme.c',
                     'apps/netshare/ui.c','apps/netshare/config.c','apps/netshare/secrets.c','apps/netshare/browser.c',
-                    'apps/libprint/print.c',
+                    'apps/libprint/print.c', 'tests/host/desktop/print_spawn_stub.c',
                     'apps/netshare/auth.c','third_party/bearssl/src/symcipher/des_ct.c',
                     'third_party/bearssl/src/symcipher/des_ct_cbcenc.c',
                     'third_party/bearssl/src/symcipher/des_support.c','tests/host/net/netshare_ui_test.c')]
@@ -215,6 +215,7 @@ class NetshareTests(unittest.TestCase):
                 '-O1','-g','-Wall','-Wextra','-Werror','-pthread','-fsanitize=address,undefined',
                 '-include',str(ROOT/'tests/host/desktop/replay_base.h'),
                 '-DCP_ROOT="'+tmp+'/spool"',
+                '-idirafter'+str(ROOT/'sdk/sysroot-overlay/include'),
                 '-I'+str(ROOT/'src/kernel/include'),'-I'+str(ROOT/'third_party/bearssl/src'),
                 '-I'+str(ROOT/'third_party/bearssl/inc'),*icons.defines(),*map(str,sources),'-o',str(binary)],check=True)
             result=subprocess.run([str(binary),tmp,str(frames)])

@@ -37,7 +37,8 @@ static int page_request(void *arg,struct paint_page *out)
             struct cp_config *config=malloc(sizeof(*config));
             if (!config) return -ENOMEM;
             if (cp_config_load(m->printing.root,config)) { int e=errno ? -errno : -EIO; free(config); return e; }
-            m->default_page=config->printers[config->default_printer<CP_PRINTERS ? config->default_printer : 0].page;
+            if (cp_config_has_default(config)) m->default_page=config->printers[config->default_printer].page;
+            else cp_page_default(&m->default_page);   /* no printer installed: the Letter default, printing itself refuses */
             m->default_loaded=1; free(config);
         }
         page=m->default_page;

@@ -3,6 +3,9 @@
 #pragma weak desk_schedsvc_run
 #pragma weak desk_schedsvc_completed
 #pragma weak desk_schedsvc_exited
+#include "printconn.h"   /* fx-pointprint c20 */
+#pragma weak desk_printconn_completed
+#pragma weak desk_printconn_exited
 /* fx-sshfix L6: console_bridge_desktop.c; host builds of client.c without it see NULL. */
 struct desktop;
 void desk_console_bridge_completed(struct desktop *, uint32_t token, int result);
@@ -5128,6 +5131,7 @@ void desk_child_exited(struct desktop *d, uint32_t pid, int status)
         k->pipe=0;
     }
     if (desk_schedsvc_exited) desk_schedsvc_exited(d, pid, status);
+    if (desk_printconn_exited) desk_printconn_exited(d, pid, status);
     if (pid && d->end_task.kind && d->end_task.pid==pid && !d->end_task.session) desk_end_task_choice(d,-1);
     for (unsigned i=0; i<d->power.count; i++)
         if (d->power.targets[i].pid==pid) d->power.targets[i].gone=1;
@@ -5534,6 +5538,9 @@ void desk_launch_completed(struct desktop *d, const struct desk_launch_request *
     case DESK_LAUNCH_SCHEDULE:
         if (desk_schedsvc_completed) desk_schedsvc_completed(d, r->serial, result);
         if (result < 0) desk_shell_notify_error(d, _("Scheduled task did not start"), -result);
+        return;
+    case DESK_LAUNCH_PRINTCONN:   /* fx-pointprint c20: the Win32 caller gets the result as AddPrinterConnection's error, not a notice */
+        if (desk_printconn_completed) desk_printconn_completed(d, result);
         return;
     case DESK_LAUNCH_AUTOPLAY:
         if (result<0) desk_shell_notice(d,_("AutoPlay"),_("The selected program could not be started."),1);

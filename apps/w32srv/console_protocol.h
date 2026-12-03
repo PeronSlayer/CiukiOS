@@ -14,6 +14,9 @@
  * inside the call; the desktop no longer polls the service every 500 ms to
  * find out. */
 #define W32C_WATCH_SESSION 0x57435353u
+/* fx-pointprint c20: a one-word message on the same channel telling the desktop that a Point and Print connection request
+ * (W32R_PRINT_CONNECT) waits for its TAKE; the desktop also takes once when it enrolls and at a slow safety interval. */
+#define W32C_WATCH_PRINTCONN 0x57435043u
 enum {
   W32C_ALLOC = 1,
   W32C_ATTACH,

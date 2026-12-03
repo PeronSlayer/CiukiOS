@@ -241,6 +241,12 @@ static void init(void) {
   stocks[20].u.bitmap.mono = 1;
 }
 static HGDIOBJ stock_handle(unsigned i) { return (1u << 12) | (i + 1); }
+/* fx-pointprint c35: the GetStockObject index of a stock object (the EMF recorder references it, metafile.c), -1 for any
+ * other object (a system-colour brush marked stock by w32_gdi_system_brush is not one). */
+int gdi_stock_index(HGDIOBJ h) {
+  struct object *o = gdi_object(h, 0);
+  return o && o >= stocks && o < stocks + 20 ? (int)(o - stocks) : -1;
+}
 struct object *gdi_object(HGDIOBJ h, unsigned type) {
   init();
   unsigned index = (h & 4095u);
@@ -1177,8 +1183,24 @@ void gdi_repaint(struct dc *d, RECT r) {
   }
 COLOR_ACCESS(BkColor, bk, 0x0201u)
 COLOR_ACCESS(TextColor, text, 0x0209u)
-COLOR_ACCESS(DCBrushColor, dcbrush, 0)
-COLOR_ACCESS(DCPenColor, dcpen, 0)
+/* fx-pointprint c36: on a metafile DC the call records (enhanced) or fails with CLR_INVALID (Windows metafile), metafile.c */
+#define DC_COLOR_ACCESS(Name, field, pen)                                    \
+  COLORREF W32API Set##Name(HDC h, COLORREF c) {                               \
+    GDI_GUARD;                                                                 \
+    struct dc *d = gdi_dc(h);                                                  \
+    if (!d || gdi_record_dc_color(d, pen, c) < 0)                              \
+      return CLR_INVALID;                                                      \
+    COLORREF old = d->s.field;                                                 \
+    d->s.field = c;                                                            \
+    return old;                                                                \
+  }                                                                            \
+  COLORREF W32API Get##Name(HDC h) {                                           \
+    GDI_GUARD;                                                                 \
+    struct dc *d = gdi_dc(h);                                                  \
+    return d ? d->s.field : CLR_INVALID;                                       \
+  }
+DC_COLOR_ACCESS(DCBrushColor, dcbrush, 0)
+DC_COLOR_ACCESS(DCPenColor, dcpen, 1)
 #define INT_ACCESS(Name, field, lo, hi, meta)                                \
   int W32API Set##Name(HDC h, int value) {                                     \
     GDI_GUARD;                                                                 \

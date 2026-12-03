@@ -22,14 +22,15 @@ int ksnprintf(char *b,size_t n,const char *f,...) {va_list a;va_start(a,f);int r
 int vfs_table_init(struct vfs *v,struct vfs_table *t,unsigned drive) {(void)v;(void)t;assert(drive==2);return 0;}
 void vfs_table_destroy(struct vfs_table *t) {(void)t;}
 int vfs_open(struct vfs_table *t,const char *p,unsigned flags,enum vfs_share share,uint8_t attr)
-{(void)t;(void)flags;(void)share;(void)attr;assert(!strcmp(p,fixture_settings("NETWORK.NEW")) || !strcmp(p,fixture_settings("NETWORK.CFG")));return p[strlen(p)-1]=='G' ? (durable.v1.magic ? 2 : -ENOENT) : 1;}
+{(void)t;(void)flags;(void)share;(void)attr;if(strstr(p,"PWL"))return -ENOENT;   /* fx-pointprint c24: the stored password list (REKEY) has no file in this model */
+ assert(!strcmp(p,fixture_settings("NETWORK.NEW")) || !strcmp(p,fixture_settings("NETWORK.CFG")));return p[strlen(p)-1]=='G' ? (durable.v1.magic ? 2 : -ENOENT) : 1;}
 int vfs_write(struct vfs_table *t,int h,const void *p,size_t n,size_t *done)
 {(void)t;assert(h==1 && n==sizeof(pending));writes++;if(fault==1)return -EIO;memcpy(&pending,p,n);*done=n;return 0;}
 int vfs_read(struct vfs_table *t,int h,void *p,size_t n,size_t *done)
 {(void)t;assert(h==2 && n==sizeof(durable));memcpy(p,&durable,durable_bytes);*done=durable_bytes;return 0;}
 int vfs_commit(struct vfs_table *t,int h) {(void)t;assert(h==1);commits++;if(revoke)revoke->live=false;return fault==2 ? -EIO : 0;}
 int vfs_close(struct vfs_table *t,int h) {(void)t;assert(h==1 || h==2);return 0;}
-int vfs_delete(struct vfs_table *t,const char *p) {(void)t;assert(strstr(p,"NETWORK.NEW"));return 0;}
+int vfs_delete(struct vfs_table *t,const char *p) {(void)t;assert(strstr(p,"NETWORK.NEW") || strstr(p,".RKY"));return 0;}   /* c25: the re-key journal of a password list */
 int files_attach(struct vfs *v,struct px_namespace **out) {(void)v;space.root=&root;*out=&space;return 0;}
 void vfs_lock(struct vfs *v,uint32_t drives) {(void)v;(void)drives;assert(!locked++);}
 void vfs_unlock(struct vfs *v) {(void)v;assert(locked--==1);}
@@ -98,6 +99,7 @@ int main(void)
     char vfs_name[64],px_name[64];
     assert(!pwl_path(1000,vfs_name,sizeof(vfs_name),false,"C:") && !strcmp(vfs_name,fixture_folder(51,"PWL1000.PWL")));
     assert(!pwl_path(1000,px_name,sizeof(px_name),true,"") && !strcmp(px_name,fixture_folder_on("",51,"PWL1000.NEW")) && !strchr(px_name,':'));
+    assert(!pwl_path(1000,px_name,sizeof(px_name),PWL_KIND_JOURNAL,"") && !strcmp(px_name,fixture_folder_on("",51,"PWL1000.RKY")) && !strchr(px_name,':'));   /* fx-pointprint c25 */
     assert(!policy_path(px_name,false,"") && !strchr(px_name,':') && !strcmp(px_name,fixture_settings_nodrive("NETWORK.CFG")));
     puts("PASS native management: Standard-user, dead/revoked-subject and NULL refusal; sessionless SYSTEM policy; WINS/scope; write/flush/rename cuts; durable reload; secret erasure; v2 bindings/Primary Network Logon/logon options/node type, NPC1 migration; drive-less rename paths");
     return 0;

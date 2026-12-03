@@ -50,13 +50,26 @@ static int lifecycle_kms_set(uint16_t id,uint32_t rate)
 }
 static int lifecycle_kms_refresh(struct ciuki_display_refresh *out)
 { out->current_millihz=60000;return 0; }
-static const struct display_kms_provider lifecycle_kms={.set=lifecycle_kms_set,.refresh=lifecycle_kms_refresh};
+/* The merged KMS service identifies inventory providers by their query.
+ * Expose the same fixture modes that the mode setter accepts. */
+static int lifecycle_kms_query(struct ciuki_display_info *out)
+{
+    out->mode_count=0;
+    for (unsigned i=0;i<g_boot.display.mode_count;i++) {
+        const struct ciuki_boot_display_mode *m=&g_boot.display.modes[i];
+        out->modes[out->mode_count++]=(struct ciuki_display_mode){m->id,m->width,m->height,
+            m->bpp,m->pitch,CIUKI_DISPLAY_MODE_LINEAR,m->id==device.mode_id};
+    }
+    return 0;
+}
+static const struct display_kms_provider lifecycle_kms={.query=lifecycle_kms_query,
+    .set=lifecycle_kms_set,.refresh=lifecycle_kms_refresh};
 static void reused_handoffs(void)
 {
-    for (unsigned kms=0;kms<2;kms++) {
+    for (unsigned use_kms=0;use_kms<2;use_kms++) {
         lifecycle_kms_sets=0;
         fixture(); desktop.state=other.state=PROC_LIVE; other.personality=PROC_WIN32;
-        if (kms) kms_provider=&lifecycle_kms;
+        if (use_kms) kms=&lifecycle_kms;
         else mode_bind_error=-EBUSY;
         memset(device.mapped,0x5a,device.size);
         uint32_t gen=device.generation;
@@ -68,8 +81,8 @@ static void reused_handoffs(void)
         a.action=W32_DISPLAY_REVOKE;
         assert(!w32_display_call(&t,&a) && !a.error && a.result && !suspended);
         assert(frame_black() && !switches);
-        assert(lifecycle_kms_sets==(kms ? 2u : 0u));
-        kms_provider=0;
+        assert(lifecycle_kms_sets==(use_kms ? 2u : 0u));
+        kms=0;
     }
     puts("PASS fx-fslife reused handoffs: KMS mapping reuse and failed same-layout bind are black on grant/return");
 }

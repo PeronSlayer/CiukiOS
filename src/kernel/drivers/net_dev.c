@@ -7,6 +7,8 @@
 #include <ciuki/setup_mode.h>
 #include "../fs/network_runtime.h"
 #pragma weak network_mapping_user
+#pragma weak network_print_user
+#pragma weak network_print_source_user
 #pragma weak network_logon_user
 #pragma weak network_admin_user
 #include "../net/netbios_runtime.h"
@@ -57,6 +59,10 @@ int net_devctl(struct process *p, int32_t fd, uint32_t op, uint32_t address, uin
         return network_logon_user ? network_logon_user(p,d->node->space->vfs,address,bytes) : -ENODEV;
     if(op==NET_PROVIDER_CONTROL)
         return network_mapping_user ? network_mapping_user(p,d->node->space->vfs,address,bytes) : -ENODEV;
+    if(op==NET_PRINT_DISCOVER)
+        return network_print_user ? network_print_user(p,d->node->space->vfs,address,bytes) : -ENODEV;
+    if(op==NET_PRINT_SOURCE)
+        return network_print_source_user ? network_print_source_user(p,d->node->space->vfs,address,bytes) : -ENODEV;
     if(op==NET_GET_COUNTERS) {
         if(bytes!=sizeof(struct ciuki_net_counters))return -EINVAL;
         struct ciuki_net_counters q;int e=copy_from_user(&q,address,sizeof(q));if(e)return e;

@@ -283,11 +283,14 @@ class StockAppsTests(unittest.TestCase):
         folder.mkdir(exist_ok=True)
         sources = [*wp.CORE, *wp.IMPORT, 'apps/wordpad/app.c', 'apps/wordpad/image.c',
                    'apps/libdeskui/metafile.c', 'apps/ciuknote/doc.c', *wp.TOOLKIT, *wp.CLIPBOARD,
-                   'apps/libprint/print.c', 'apps/libprint/render.c', 'tests/host/desktop/wordpad_test.c']
+                   'apps/libprint/print.c', 'apps/libprint/render.c', 'tests/host/desktop/wordpad_test.c',
+                   'tests/host/win32/stockapps_spawn_stub.c']
         # Reuse the production WordPad host build; run_binary's mandatory
         # LeakSanitizer gate is left for the lead's full test_wordpad rerun.
         binary = wp.WordpadTests().compile(folder, 'wordpad', sources,
-                   extra=['-DWP_UNDO_BYTES=(1u<<20)', '-include', str(ROOT / 'tests/host/desktop/replay_base.h')])
+                   extra=['-DWP_UNDO_BYTES=(1u<<20)', '-include', str(ROOT / 'tests/host/desktop/replay_base.h'),
+                          # replay_base.h selects the CiukiOS paths, print.c's spawn.h among them (fx-pointprint)
+                          '-idirafter', str(ROOT / 'sdk/sysroot-overlay/include')])
         self.assertIn('PASS stockapps WordPad opens', self.execute([binary, '--stockapps-readme']))
 
     def test_image_and_update_allowlists(self):

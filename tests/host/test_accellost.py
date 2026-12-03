@@ -66,6 +66,10 @@ class AccelLostTests(unittest.TestCase):
             extra += [str(ROOT/'src/kernel/drivers/video/drm/drm.c'),
                       *(str(ROOT/'src/kernel/drivers/video/sis'/n)
                         for n in ('sis315_3d_owner.c', 'sis315_3d_verify.c', 'sis315_3d_exec.c'))]
+        if family is not None and FAMILIES[family][1] == 'tdfx':
+            # Keep the owner's strict unexpected-yield hook, rather than
+            # also defining the framebuffer fixture's default no-op hook.
+            extra.append('-DFBDEV_FIXTURE_EXTERNAL_PREEMPT')
         subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
                 '-Wno-unused-function', '-Wno-unused-variable', '-ffunction-sections',
                 '-fdata-sections', '-Wl,--gc-sections',

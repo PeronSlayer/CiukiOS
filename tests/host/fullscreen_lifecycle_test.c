@@ -39,7 +39,8 @@ static int model_kms_set(uint16_t id,uint32_t rate)
     struct fb_device next=device;next.mode_id=id;next.mapped=model->pixels;
     e=fbdev_kms_publish(&next);fbdev_kms_end(!e,false);return e;
 }
-static const struct display_kms_provider real_kms={.set=model_kms_set,.refresh=lifecycle_kms_refresh};
+static const struct display_kms_provider real_kms={.query=lifecycle_kms_query,
+    .set=model_kms_set,.refresh=lifecycle_kms_refresh};
 static void pixels(uint32_t expected)
 {
     unsigned bytes=model->bpp/8;
@@ -70,7 +71,7 @@ static void family_cycle(bool reuse)
     g_boot.display.modes[1]=g_boot.display.modes[0];g_boot.display.modes[1].id=0x111;
     replace_hook=model_mapping;
     provider_override=reuse?NULL:&real_modes;
-    if(!reuse && !strcmp(model->family,"intel2d"))kms_provider=&real_kms;
+    if(!reuse && !strcmp(model->family,"intel2d"))kms=&real_kms;
     if (reuse) mode_bind_error=-EBUSY;
     desktop.state=other.state=PROC_LIVE;other.personality=PROC_WIN32;
     struct proc_thread t={.process=&desktop};

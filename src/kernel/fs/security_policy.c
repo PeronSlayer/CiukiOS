@@ -120,6 +120,10 @@ int policy_init(struct policy_volume *v,uint64_t id,uint64_t mount,bool system,
         {"/Windows/Profiles/All Users",POLICY_PROGRAM},
         {"/System",POLICY_PROGRAM},{"/System/Security",POLICY_SECRET},
         {"/System/Services",POLICY_SEALED},{"/System/Drivers",POLICY_SEALED},{"/System/Registry",POLICY_SECRET},
+        /* fx-pointprint: SYSTEM owns driver-generation writes. The future
+         * installer broker must also check its operation/consent. Ordinary
+         * Administrator/Standard/Guest callbacks have read access only. */
+        {"/System/PrintDrivers",POLICY_SEALED},
         {"/System/Settings",POLICY_PROGRAM},{"/System/Logs",POLICY_SECRET},
         {"/System/Settings/Hardware",POLICY_SEALED},
         {"/System/Settings/ShellLinks",POLICY_SEALED},

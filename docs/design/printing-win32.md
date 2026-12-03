@@ -1,5 +1,41 @@
 # Win32 printing (G31)
 
+## Point and Print implementation status
+
+The accepted [fx-pointprint design](printing-point-and-print.md) covers
+downloaded Windows 95/98 printer packages. Round 2 has session-bound native
+discovery and tested SMB driver-share copy/staging components. Round 3 adds
+private native source descriptors and a native staging adapter; the printer
+INF/model/media planner and native source-media/SZDD/CAB staging path now have
+component coverage. Round 6 adds typed, inert HKR AddReg records and their
+complete staging binding. Round 7 adds immutable PE/NE inspection and import-graph
+validation against an explicit host export oracle. Round 8 connects sealed
+staging to complete immutable package snapshots and manifest revalidation,
+without reopening checked files during graph inspection. The same handoff now
+accepts explicitly bound native INF/layout/media inputs, including source
+cabinets. A common user-mode preparation controller now owns discovery,
+displayed-metadata consent, native copy/media snapshots and cancellation; the
+Printers wizard uses it for actual discovery and copy confirmation. Its
+model-only path now selects an INF from local/mounted media, with source retry
+and the same immutable package outcome; no Win32 installation API is added. These
+components do not install or execute downloaded files. The printer DDI, registry installation and Win32/native dispatch
+through an installed vendor driver remain open. The native-driver boundary
+below still describes the connected runtime.
+
+The private local-source/controller interface also accepts explicit disk-ID
+roots for simultaneously mounted media. It binds the canonical root map,
+checks declared removable tags independently of per-file subdirectories, and
+separates same-named cabinets on different disks; it also decodes linked
+cabinet sets whose later cabinets are named by link and declared by the plan or
+adjacent. This is byte preparation; the wizard still collects one INF root. Interactive media swapping, disk-set
+UI collection and native removal/namespace lifetime qualification remain open.
+
+The wizard now also covers Windows 98's "Insert Disk" situation (Retry, Browse,
+Cancel) over the disk-ID map, a plan disk table that locates continuation
+cabinets on other disks, KWAJ source files and the "Enter Network Password"
+answer for a denied share (continuation 15 of printing-point-and-print.md). Native
+removal/namespace lifetime qualification and the rest of P1/P3-P8 remain open.
+
 ## fx-bc review fixes
 
 Raster and text EMFs share physical-page header generation. The selected

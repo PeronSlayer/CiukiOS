@@ -1888,6 +1888,32 @@ the last BEGIN. count: the pins held afterwards.
 #define CIUKI_SECURITY_PATH_PINS_VERSION 1u
 #define CIUKI_SECURITY_PATH_PINS_BEGIN 1u
 #define CIUKI_SECURITY_PATH_PINS_COMMIT 2u
+```
+
+fx-pointprint continuation 17: the Point and Print consent record (docs/design/printing-point-and-print.md,
+"Continuation 17"). One operation, three actions, one record in and back (256 bytes); every other argument
+field 0. GRANT: a live interactive Standard or Administrator session process (never SYSTEM, never Guest, EACCES)
+records its consent for one queue (target \\server\queue) and one manifest digest; the ticket returns in the
+record. The record is bound by the kernel to the caller's uid, session and session generation, expires
+after CIUKI_PRINT_CONSENT_TTL_MS and at the session's end, and is replaced by a later GRANT of the same target.
+REVOKE: the grantor withdraws the ticket (ENOENT when none, EACCES for another subject). CHECK: only the live SYSTEM
+process with role CIUKI_SECURITY_ROLE_PRINT (EPERM otherwise); endpoint_fd is its accepted link, whose
+kernel-retained peer is the subject the record must belong to. ENOENT: no such ticket; EACCES: another subject,
+target or digest; ESTALE: expired or the session ended. With CIUKI_PRINT_CONSENT_CONSUME the record is spent by a
+successful CHECK. A successful CHECK also returns the peer's committed profile path (profile, profile_bytes with the
+NUL): the only location the broker accepts a staged package from. The service itself is service CIUKI_SECURITY_SERVICE_PRINT (8), served by the role image
+/System/Services/printbroker.
+
+```c
+#define CIUKI_SECURITY_PRINT_CONSENT 25u
+#define CIUKI_SECURITY_PRINT_CONSENT_VERSION 1u
+#define CIUKI_PRINT_CONSENT_GRANT 1u
+#define CIUKI_PRINT_CONSENT_REVOKE 2u
+#define CIUKI_PRINT_CONSENT_CHECK 3u
+#define CIUKI_PRINT_CONSENT_CONSUME 1u
+#define CIUKI_PRINT_CONSENT_TTL_MS 600000u
+#define CIUKI_PRINT_CONSENT_MAX 16u
+#define CIUKI_PRINT_TARGET_MAX 128u
 #define CIUKI_PATH_ACCESS_READ 1u
 #define CIUKI_PATH_ACCESS_EXEC 2u
 #define CIUKI_PATH_ACCESS_TRAVERSE 4u
@@ -1927,6 +1953,13 @@ by PID 1 only when the trial configuration or the boot option enables it.
 
 ```c
 #define CIUKI_SECURITY_ROLE_SSHD 9u
+```
+
+fx-pointprint continuation 17: the Point and Print installer broker (/System/Services/printbroker), a SYSTEM role
+started by PID 1 beside the registry broker.
+
+```c
+#define CIUKI_SECURITY_ROLE_PRINT 10u
 #define CIUKI_SECURITY_SERVICE_AUTH 1u
 #define CIUKI_SECURITY_SERVICE_ACCOUNTS 2u
 #define CIUKI_SECURITY_SERVICE_OWNER 3u
@@ -1940,6 +1973,12 @@ session; admitted: a member of a REMOTE session with that session's uid.
 
 ```c
 #define CIUKI_SECURITY_SERVICE_DESKTOP 7u
+```
+
+fx-pointprint continuation 17: the Point and Print installer broker; admitted: any live process of a session.
+
+```c
+#define CIUKI_SECURITY_SERVICE_PRINT 8u
 #define CIUKI_SECURITY_SERVICE_BODY_MAX 8192u
 #define CIUKI_SECURITY_SERVICE_PENDING_MAX 8u
 #define CIUKI_SECURITY_SERVICE_FRAGMENT_MAX 192u
@@ -2274,6 +2313,79 @@ uint32_t count;
 ```
 
 12: 0 in; out: the pins held
+
+```c
+};
+```
+
+fx-pointprint continuation 17: CIUKI_SECURITY_PRINT_CONSENT (call 101 operation 25).
+
+```c
+struct ciuki_security_print_consent {
+    uint32_t version;
+```
+
+0: CIUKI_SECURITY_PRINT_CONSENT_VERSION
+
+```c
+uint32_t size;
+```
+
+4: 192
+
+```c
+uint32_t action;
+```
+
+8: CIUKI_PRINT_CONSENT_GRANT, _REVOKE or _CHECK
+
+```c
+uint32_t flags;
+```
+
+12: CHECK: CIUKI_PRINT_CONSENT_CONSUME; otherwise 0
+
+```c
+uint32_t ticket_lo;
+```
+
+16: REVOKE and CHECK in; GRANT out
+
+```c
+uint32_t ticket_hi;
+```
+
+20: as ticket_lo
+
+```c
+int32_t endpoint_fd;
+```
+
+24: CHECK: the broker's accepted link; otherwise 0
+
+```c
+uint32_t profile_bytes;
+```
+
+28: 0 in; CHECK out: the length of profile with its NUL
+
+```c
+uint8_t manifest[32];
+```
+
+32: the package manifest digest the consent covers
+
+```c
+char target[128];
+```
+
+64: the canonical \\server\queue, NUL-terminated
+
+```c
+char profile[64];
+```
+
+192: 0 in; CHECK out: the peer's committed profile path, NUL-terminated
 
 ```c
 };
@@ -3207,6 +3319,13 @@ clears the whole list. The list is unlocked at logon, wiped at logoff.
 #define CIUKI_NETWORK_CACHE_ENUM 12u
 ```
 
+fx-pointprint c22: flags bit of CACHE_SET. The entry is kept for this logon session only (never written to the stored password list, gone at logoff):
+"Save this password in your password list" unchecked. Only valid with CACHE_SET.
+
+```c
+#define CIUKI_NETWORK_CACHE_SESSION 32u
+```
+
 fx-gap61 round 3 (NW-12): Windows 9x domain logon record. target holds "\\controller", a NUL, then this
 computer's name (1-15 characters); user/domain/password are the caller's own credentials (as for MAP). The
 kernel sets up a user session on \\controller\IPC$, makes RAP NetWkstaUserLogon (level 1) and disconnects;
@@ -3216,6 +3335,15 @@ but does not answer NetWkstaUserLogon); a refused password or account is EACCES.
 
 ```c
 #define CIUKI_NETWORK_DOMAIN_LOGON 13u
+```
+
+fx-pointprint continuation 16: server security level for the Windows 98 "Enter Network Password" prompt. target
+holds an exact \\server\share, letter/flags/index/user/domain/password are zero; the kernel only negotiates with the
+server (no credential is sent, nothing is kept) and returns index 1 for a user-level server (user name and password)
+or 0 for a share-level server (password only). EOPNOTSUPP when no provider answers.
+
+```c
+#define CIUKI_NETWORK_SECURITY 14u
 #define CIUKI_NETWORK_CACHE_SHARE 6u
 #define CIUKI_NETWORK_CACHE_ANY 256u
 #define CIUKI_NETWORK_REMEMBER 1u
@@ -3244,6 +3372,82 @@ struct ciuki_network_mapping {
 };
 ```
 
+Fixed inert Point and Print discovery. Caller supplies version/size, kind
+and an exact \\server\queue; all output fields must be zero. The kernel
+uses only this live subject's server credentials, on a private IPC$ lease.
+No token, password, arbitrary RPC, installation or executable is returned.
+MODEL_ONLY has only model/environment; FILES has a bounded Win9x file set.
+Download source authorization and installation consent remain separate.
+
+```c
+#define NET_PRINT_DISCOVER 0x4309u
+#define CIUKI_PRINT_DISCOVERY_VERSION 1u
+#define CIUKI_PRINT_DISCOVERY_NT 1u
+#define CIUKI_PRINT_DISCOVERY_WIN98 2u
+#define CIUKI_PRINT_DISCOVERY_FILES 1u
+#define CIUKI_PRINT_DISCOVERY_MODEL_ONLY 2u
+struct ciuki_print_discovery {
+    uint32_t version;
+    uint32_t size;
+    uint32_t kind;
+    uint32_t result;
+    char target[512];
+    uint32_t timeout_ms;
+```
+
+0: default 20000, otherwise 1..20000
+
+```c
+uint32_t revision;
+    char model[128];
+    char environment[32];
+    char source[512];
+    char driver[64];
+    char data[64];
+    char config[64];
+    char help[64];
+    char monitor[64];
+    char datatype[32];
+    uint32_t count;
+    char files[128][64];
+};
+```
+
+Read-only driver-source operations through /dev/net. OPEN returns an
+ordinary O_RDONLY/CLOEXEC file descriptor, owned by this process; close(2)
+releases only its private connection. SNAPSHOT queries its held FID, never
+a path stat. READ is a positioned read under timeout_ms (1..20000 ms).
+fd/path/offset/bytes are input only for the corresponding operation:
+OPEN: path only; SNAPSHOT: fd only; READ: fd, offset and bytes (1..32768).
+Every other field must be zero. Outputs are fd (OPEN), file_bytes,
+last_write (opaque consistency token), attributes (OPEN/SNAPSHOT), or bytes
+and data (READ). No installation authority or signature status is returned.
+The source path is an exact print$/win40/0 or PRINTER$ root and basename.
+Descriptor and current request must retain the same live uid/session.
+
+```c
+#define NET_PRINT_SOURCE 0x430au
+#define CIUKI_PRINT_SOURCE_VERSION 1u
+#define CIUKI_PRINT_SOURCE_OPEN 1u
+#define CIUKI_PRINT_SOURCE_SNAPSHOT 2u
+#define CIUKI_PRINT_SOURCE_READ 3u
+struct ciuki_print_source {
+    uint32_t version;
+    uint32_t size;
+    uint32_t operation;
+    int32_t fd;
+    uint32_t timeout_ms;
+    uint32_t bytes;
+    uint64_t offset;
+    uint64_t file_bytes;
+    uint64_t last_write;
+    uint32_t attributes;
+    uint32_t reserved;
+    char path[576];
+    uint8_t data[32768];
+};
+```
+
 ACCOUNT prepares only after local authentication, on its worker. LOGON
 binds that attempt to the verified new session before launching programs.
 Queries/reads/finish/prompt are confined to the caller's own live session.
@@ -3262,6 +3466,31 @@ FINISH releases script bytes and the synchronous activation fence.
 #define CIUKI_NETWORK_LOGON_FINISH 5u
 #define CIUKI_NETWORK_LOGON_CANCEL 6u
 #define CIUKI_NETWORK_LOGON_PROMPT 7u
+```
+
+fx-pointprint c23: the per-session key store. ACCOUNT (the only caller, before the session exists, like PREPARE: uid, attempt_lo/hi, session 0) hands
+the kernel the 32-byte key it derived from the logon password in data[0..31] with length 32. The key lives in the logon record, is bound to the session
+by BIND and wiped with the record at logoff or CANCEL; the kernel encrypts and authenticates the user's stored password list (PWL<uid>.PWL) with it and
+never returns it.
+
+```c
+#define CIUKI_NETWORK_LOGON_KEY 8u
+#define CIUKI_NETWORK_LOGON_KEY_BYTES 32u
+```
+
+fx-pointprint c24/c25: re-key the stored password list when the user changes their own account password (Windows 98 "Change Windows Password": the old
+password opens the list, the new one seals it). ACCOUNT only; uid names the user (session 0); data[0..31] is the key of the old password and data[32..63] the
+key of the new one, length 64. The re-key is journalled in three phases chosen by `flags`, so that a crash between the password commit and the re-seal never
+leaves the list unreadable: PREPARE (before the new verifier is written) seals a copy of the list under the new key into a journal file and changes nothing
+else; COMMIT (after the verifier is committed) moves the live sessions of the user and the list to the new key and retires the journal; ABANDON (the change
+failed) removes the journal. At the next logon the key of the current password selects the list or, after a crash between the two, the journal. An
+administrator's reset has no old password and sends none (the list becomes unreadable, as after a reset in Windows 98). `flags` 0 or any other value is EINVAL.
+
+```c
+#define CIUKI_NETWORK_LOGON_REKEY 9u
+#define CIUKI_NETWORK_REKEY_PREPARE 1u
+#define CIUKI_NETWORK_REKEY_COMMIT 2u
+#define CIUKI_NETWORK_REKEY_ABANDON 3u
 #define CIUKI_NETWORK_LOGON_NONE 0u
 #define CIUKI_NETWORK_LOGON_VALIDATED 1u
 #define CIUKI_NETWORK_LOGON_PASSWORD 2u

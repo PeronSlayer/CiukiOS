@@ -1588,6 +1588,8 @@ nice -n 19 python3 -B "$root/tests/host/net/test_smb.py"
 nice -n 19 python3 -B "$root/tests/host/net/test_network_integration.py"
 # fx-netprint: spooler -> provider -> kernel router/SMB client -> nw2 server.
 nice -n 19 python3 -B "$root/tests/host/net/test_netprint.py"
+# fx-pointprint: bounded discovery and attempt-owned staging components.
+nice -n 19 python3 -B "$root/tests/host/net/test_pointprint.py"
 # fx-peerqual: CiukiOS SMB client/server, names, passwords and LPT capture
 # against Samba in an isolated namespace (skips without Samba or namespaces).
 nice -n 19 python3 -B "$root/tests/host/net/test_peerqual.py"

@@ -136,12 +136,14 @@ class MesaX86AsmTests(unittest.TestCase):
         binary = out / 'mesa_wgl_test'
         presenter = out / 'presenter.o'
         subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
-                        '-fsanitize=undefined', '-ffunction-sections', '-fdata-sections',
-                        '-DMESA_PRESENT_FIXTURE', '-Dmain=presenter_baseline_main', *I686,
-                        '-I' + str(ROOT / 'src/kernel/include'), '-c',
-                        str(ROOT / 'tests/host/display_present_test.c'), '-o', str(presenter)], check=True)
-        subprocess.run(['clang', *flags, *map(str, units), str(lib), str(small), '-lm', '-pthread',
-                        str(presenter), '-Wl,--gc-sections', '-Wl,-z,notext', '-o', str(binary)], check=True)
+                        '-fsanitize=undefined', '-fno-sanitize-recover=undefined', *I686,
+                        '-ffunction-sections', '-fdata-sections', '-fvisibility=hidden',
+                        '-DMESA_PRESENT_FIXTURE',
+                        '-Dmain=presenter_baseline_main', '-I' + str(ROOT / 'src/kernel/include'),
+                        '-c', str(ROOT / 'tests/host/display_present_test.c'), '-o', str(presenter)], check=True)
+        subprocess.run(['clang', *flags, *map(str, units), str(lib), str(small), str(presenter),
+                        '-Wl,--gc-sections', '-lm', '-pthread',
+                        '-Wl,-z,notext', '-o', str(binary)], check=True)
         for extra in ({}, {'MESA_NO_ASM': '1'}, {'MESA_NO_SSE': '1'}):
             result = subprocess.run([str(binary)], capture_output=True, text=True, cwd=out, env=dict(os.environ, **extra))
             self.assertEqual(result.returncode, 0, (extra, result.stdout[-3000:], result.stderr[-3000:]))

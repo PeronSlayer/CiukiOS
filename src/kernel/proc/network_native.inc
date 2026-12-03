@@ -8,6 +8,7 @@
 #pragma weak np_handle_check
 #pragma weak np_lock_ex
 #pragma weak np_open
+#pragma weak np_source_open
 #pragma weak np_print_request
 #pragma weak np_close
 #pragma weak np_io
@@ -137,15 +138,17 @@ static int pn_open(struct px_namespace *s,struct px_node *cwd,const char *path,u
         struct np_info info;
         /* \\server\printer opened for writing is a print job: the
          * printer root has no directory to stat (Windows 98 redirector). */
-        bool print=np_print_request && np_print_request(names+NP_PATH,flags);
-        e=print ? 0 : VFS_PROVIDER_IO(s->vfs,np_stat(s->vfs->network,id,names+NP_PATH,&info));
-        if(!print && !e && (info.attributes&16)) {
+        bool source=!!(d->network_open_flags&NP_OPEN_SOURCE);
+        bool print=!source && np_print_request && np_print_request(names+NP_PATH,flags);
+        e=source || print ? 0 : VFS_PROVIDER_IO(s->vfs,np_stat(s->vfs->network,id,names+NP_PATH,&info));
+        if(!source && !print && !e && (info.attributes&16)) {
             if((flags&O_ACCMODE)!=O_RDONLY || (flags&(O_CREAT|O_TRUNC))) e=-EISDIR;
             else { e=VFS_PROVIDER_IO(s->vfs,np_open_directory(s->vfs->network,id,names+NP_PATH,&info));
                 if(e>0) { d->network_token=e; e=0; } }
         } else if(flags&O_DIRECTORY) e=e ? e : -ENOTDIR;
         else if(!e || (e==-ENOENT && (flags&O_CREAT))) {
-            e=VFS_PROVIDER_IO(s->vfs,np_open(s->vfs->network,id,names+NP_PATH,flags|NP_OPEN_SHARE_VALID|
+            if(source)e=np_source_open ? VFS_PROVIDER_IO(s->vfs,np_source_open(s->vfs->network,id,names+NP_PATH,&info)) : -EOPNOTSUPP;
+            else e=VFS_PROVIDER_IO(s->vfs,np_open(s->vfs->network,id,names+NP_PATH,flags|NP_OPEN_SHARE_VALID|
                 ((7u&~d->deny)<<NP_OPEN_SHARE_SHIFT)|d->network_open_flags,&info));
             if(e>0) { d->network_token=e; e=0; }
         }

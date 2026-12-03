@@ -300,9 +300,9 @@ class KernelHooks(unittest.TestCase):
         security = (ROOT / "src/kernel/proc/security.c").read_text()
         self.assertIn('"/System/Services/sshd"', security)
         self.assertIn("bool security_sshd_lineage(const struct process *p)", security)
-        self.assertIn("role_generations[CIUKI_SECURITY_ROLE_SSHD+1]", security)
+        self.assertIn("role_generations[CIUKI_SECURITY_ROLE_PRINT+1]", security)   # fx-pointprint c17: PRINT follows SSHD
         supervisor = (ROOT / "src/kernel/proc/supervisor.c").read_text()
-        self.assertIn("trusted_roles[CIUKI_SECURITY_ROLE_SSHD+1]", supervisor)
+        self.assertIn("trusted_roles[CIUKI_SECURITY_ROLE_PRINT+1]", supervisor)
         self.assertIn("supervisor_spawn_security_role(CIUKI_SECURITY_ROLE_SSHD", supervisor)
         self.assertIn("system_ssh_enabled()", supervisor)
         power = (ROOT / "src/kernel/core/power.c").read_text()

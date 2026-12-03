@@ -157,7 +157,7 @@ class WordpadTests(unittest.TestCase):
             fixtures = load("wordpad_fixtures", ROOT / "tests/host/desktop/wordpad_fixtures.py")
             fixtures.generate(folder / "fx")
             binary = self.compile(folder, "wordpad", [*CORE, *IMPORT, "apps/wordpad/app.c", "apps/wordpad/image.c", "apps/libdeskui/metafile.c", "apps/ciuknote/doc.c", *TOOLKIT, *CLIPBOARD,
-                                                      "apps/libprint/print.c", "apps/libprint/render.c", "tests/host/desktop/wordpad_test.c"],
+                                                      "apps/libprint/print.c", "tests/host/desktop/print_spawn_stub.c", "apps/libprint/render.c", "tests/host/desktop/wordpad_test.c"],
                                   extra=["-DWP_UNDO_BYTES=(1u<<20)"])   # a small undo budget, to test the cap
             out = self.run_binary(folder, binary, str(folder / "wp"), WORDPAD_FIXTURES=str(folder / "fx"))
             self.assertIn("PASS wordpad", out)
@@ -177,7 +177,7 @@ class WordpadTests(unittest.TestCase):
         with self.scratch() as temp:
             folder = Path(temp)
             binary = self.compile(folder, "emf-paste", [*CORE, *IMPORT, "apps/wordpad/app.c", "apps/wordpad/image.c", "apps/libdeskui/metafile.c", "apps/ciuknote/doc.c", *TOOLKIT, *CLIPBOARD,
-                                                      "apps/libprint/print.c", "apps/libprint/render.c", "tests/host/desktop/wordpad_test.c"],
+                                                      "apps/libprint/print.c", "tests/host/desktop/print_spawn_stub.c", "apps/libprint/render.c", "tests/host/desktop/wordpad_test.c"],
                                   extra=["-DWP_UNDO_BYTES=(1u<<20)"])
             for size in ("emf-small", "emf-large"):
                 with self.subTest(size=size):

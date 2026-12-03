@@ -165,7 +165,7 @@ uint32_t desk_w32_record(void *record,uint32_t bytes)
     else if(a->action==W32_SVC_LISTEN){listens++;a->result=1;a->endpoint=62;} /* fx-acceptwake */
     /* fx-u13stockapps round 2: this lifecycle fixture accepts ordinary
      * Win32 links, with no kernel-authenticated native application identity. */
-    else if(a->action==W32_SVC_NATIVE_IDENTITY){a->error=ENOENT;}
+    else if(a->action==W32_SVC_NATIVE_IDENTITY){assert(a->pid && a->endpoint);a->error=ENOENT;}
     else {
         assert(a->action==3);accept_calls++;
         if(accept_pending){a->result=1;a->endpoint=61;a->pid=autoplay_fixture ? autoplay_pid : 701;accept_pending=0;}

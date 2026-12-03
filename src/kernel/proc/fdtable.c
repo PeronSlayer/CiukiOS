@@ -283,7 +283,7 @@ int file_fcntl(struct process *p, int32_t fd, uint32_t cmd, uint32_t arg)
     return -EINVAL;
 }
 
-int file_open(struct process *p, const char *path, uint32_t flags, uint32_t mode)
+static int file_open_internal(struct process *p, const char *path, uint32_t flags, uint32_t mode,bool source)
 {
     int err = file_open_flags(flags, mode);
     if (!err) err = px_validate(path);
@@ -295,6 +295,7 @@ int file_open(struct process *p, const char *path, uint32_t flags, uint32_t mode
     if (file_descriptions + desktop_objects.descriptions + NET_OBJECTS == CIUKI_OPEN_DESCRIPTION_MAX) return -ENFILE;
     struct file_description *d = file_description_new(flags);
     if (!d) return -ENOMEM;
+    if(source) {d->network_open_flags=NP_OPEN_SOURCE;d->deny=6;}
     p->fds[slot] = (struct proc_fd){ &reserved_slot, FD_CLOEXEC };
     px_retain(cwd);
     vfs_lock(cwd->space->vfs,0);
@@ -310,6 +311,13 @@ int file_open(struct process *p, const char *path, uint32_t flags, uint32_t mode
     vfs_unlock(cwd->space->vfs);
     if (err) file_description_close(d);
     return err ? err : slot;
+}
+int file_open(struct process *p,const char *path,uint32_t flags,uint32_t mode)
+{ return file_open_internal(p,path,flags,mode,false); }
+int file_network_source_open(struct process *p,const char *path)
+{
+    if(!path || path[0]!='\\' || path[1]!='\\')return -EINVAL;
+    return file_open_internal(p,path,O_RDONLY|O_CLOEXEC,0,true);
 }
 
 int file_seek_locked(struct file_description *d, int64_t off, uint32_t whence, int64_t *out)

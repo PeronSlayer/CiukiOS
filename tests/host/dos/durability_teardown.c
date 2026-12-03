@@ -27,7 +27,7 @@ void dosvm_perf_dump(struct dosvm *v) { (void)v; }
  * it cannot hide queued keys or held buttons. */
 void dosvm_input_audit_end(struct dosvm *v)
 {
-    assert(!v->kbd.count && !v->kbd.ahead_count && !v->mouse.buttons);
+    assert(v==durability_provider_vm() && !v->kbd.count && !v->kbd.ahead_count && !v->mouse.buttons);
     v->input_audit.ended=true;
 }
 void dosvm_input_audit_report(struct dosvm *v)

@@ -31,7 +31,9 @@ int w16ui_pack16(struct w16ui *c, const struct w16ui_call *a, struct w16ui_messa
      * into a temporary guest block for the call, as Wine 10.0 user.exe16
      * WINPROC_CallProc32ATo16 MapLS-es it; the WH_CALLWNDPROC hook does the same (inst16.c).
      * Here, with no call scope, it is still refused. */
-    if (msg == 0x1a && !a->lparam) {
+    /* fx-pointprint c35: WM_HELP (53h) with no HELPINFO likewise needs no guest copy (callback.c and the
+     * WH_CALLWNDPROC hook, inst16.c, give a HELPINFO a guest temporary). */
+    if ((msg == 0x1a || msg == 0x53) && !a->lparam) {
         if (!handle(c,W16UI_WINDOW,(uintptr_t)a->hwnd,&h)) return 0;
         *m = (struct w16ui_message){h,control,(uint16_t)a->wparam,0};
         return 1;

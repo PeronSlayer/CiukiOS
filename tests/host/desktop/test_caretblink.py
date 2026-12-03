@@ -95,7 +95,7 @@ class CaretBlinkTests(unittest.TestCase):
         parts=[]
         for name,functions in [('users',['user_paint']),('accounts',['accounts_secret_len','accounts_secret_chars','accounts_secret_paint']),
                                ('certificates',['certificates_paint']),('dialup',['dun_paint']),
-                               ('provider',['provider_paint']),('network_admin',['np_paint'])]:
+                               ('provider',['provider_paint']),('network_admin',['np_pw_field','np_paint'])]:
             source=(ROOT/f'apps/control/{name}.inc').read_text()
             if name in ('users','accounts'):parts.append(re.search(r'enum \{[^}]+\};',source).group(0))
             parts.extend(function(source,item) for item in functions)

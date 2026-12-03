@@ -796,6 +796,90 @@ Personal versus machine restart journals, v1 quarantine and authenticated replay
 are specified in main section 6.2; SYSTEM never executes queued caller commands. The main contract section 6.2 specifies the same split. Running
 the entire desktop/Win32 shell as SYSTEM to make old files writable is forbidden.
 
+### Point and Print broker exception (fx-pointprint, Round 2)
+
+The approved XP-class role rule permits a live Standard user or Administrator
+to install a server's Windows 95/98 printer package after explicit consent.
+Guest is refused. This is a narrow installer-broker operation, not permission
+for Standard clients to write protected files or arbitrary HKLM keys. The
+broker retains the authenticated channel subject and session, binds consent
+to one queue and metadata generation, revalidates installer-owned bytes and
+the signature policy, and rechecks session liveness at the commit fence.
+Neither forwarded uid bytes nor a user-writable staging manifest authorizes
+publication. A logoff, revoked subject, stale consent or generation mismatch
+aborts before publication.
+
+Only the broker writes package-owned files in the protected printer store and
+the Windows 4.0 driver registration under Control\\Print. It may not replace
+builtin DLLs, install arbitrary services/monitors, run INF commands, or grant
+device access. Printer associations, defaults and DOS captures remain scoped
+to the initiating profile. Download, driver initialization, configuration and
+rendering execute as the initiating user in the ordinary Win16/PE hosts;
+SYSTEM never executes a vendor callback or inherits a network password for it.
+Ordinary registry/file routes retain their existing administrator checks.
+
+The package root `/System/PrintDrivers` uses the kernel's SEALED policy:
+clients, including Administrator, may read but cannot mutate it or its
+descendants through native, Win32 or legacy file routes. Resolved 8.3 aliases
+carry the same policy. SYSTEM publication still requires the checked broker
+operation described above; the path policy alone grants no installation.
+
+This amendment specifies the authorized path; the Point and Print report
+must distinguish its tested private components from a connected production
+broker and from end-to-end acceptance.
+
+#### Point and Print broker channel (fx-pointprint continuation 17, 2026-11-28)
+
+The broker of the exception above is now a kernel role and a service; implementation record and tests in
+[printing-point-and-print.md](printing-point-and-print.md), "Continuation 17".
+
+- **Role and service.** `CIUKI_SECURITY_ROLE_PRINT` (10) is a sealed SYSTEM role image, `/System/Services/printbroker`,
+  started by PID 1 beside the registry broker (absent image: the boot goes on without it, `ENOENT`). Service
+  `CIUKI_SECURITY_SERVICE_PRINT` (8) is served by that role only (`SERVICE_LISTEN` from any other process is `EPERM`);
+  any process of a live console session may connect (`EACCES` without a session). The authority is not the connection:
+  the broker takes the subject from the kernel-retained peer credential (`QUERY_PEER`) and refuses Guest, SYSTEM,
+  sessionless and non-interactive peers itself.
+- **Consent record.** Call 101 operation `CIUKI_SECURITY_PRINT_CONSENT` (25), `struct ciuki_security_print_consent`
+  (256 bytes). `GRANT` by a live interactive Standard or Administrator session process (never SYSTEM, never Guest:
+  `EACCES`) records the user's confirmation for one queue and one manifest digest, bound by the kernel to the
+  caller's uid, session and session generation; it expires after ten minutes and with the session, is replaced by a
+  later GRANT of the same target and the table holds sixteen. `REVOKE` by the grantor only. `CHECK` only by the live
+  SYSTEM process with role PRINT, for the peer of one of its accepted links (`endpoint_fd`): the record must belong
+  to that peer and name the same target and digest (`EACCES`), must not be expired or of a session no longer live
+  (`ESTALE`, and the record is dropped), `ENOENT` for no such ticket; with `CIUKI_PRINT_CONSENT_CONSUME` a successful
+  CHECK spends it. A successful CHECK returns the peer's committed profile path, the only location the broker reads a
+  staged package from. The record is not a secret and not a capability: a ticket is useless to any other subject,
+  queue or digest. Windows XP's consent is policy, not an isolation boundary (a program of the same user can press
+  the same button); what the record guarantees is that the SYSTEM install can be reached only for a manifest the
+  user's session confirmed, and that nothing else of that session's authority is lent.
+- **What the broker does as SYSTEM.** Re-opens the staging directory itself, under the consenting user's own profile
+  Temp and nowhere else (canonical `pp-<32 hex>` attempt directory below the kernel-reported profile path), hashes
+  every byte into its own snapshot against the manifest chain bound to the consented digest, applies the
+  signature policy it reads from the registry, publishes into `/System/PrintDrivers/store` and writes exactly one
+  registry key, `Environments\Windows 4.0\Drivers\<model>`, through the registry broker. It writes no printer, no
+  default and no capture: the user's own process creates the printer in its own profile between the broker's two
+  replies, and the broker keeps the journal and the reference table in `/System/Security/PrintDrivers` (SYSTEM only).
+  It runs no vendor code.
+
+#### Server-less driver installation (fx-pointprint continuation 21, 2026-11-28)
+
+The same role and consent record carry the installation of a driver from the computer's own media (the Add Printer Wizard's Have Disk and `AddPrinterDriver`),
+which has no server: the target is the fixed `\\.\LOCAL` (`PP_LOCAL_TARGET`; a valid consent target because the grammar needs only a host part and a queue part,
+and never a network printer because `.` is refused as a server name everywhere else). Windows XP's own rule, which the owner's XP-class roles follow
+(user decision 2026-11-27 for Point and Print, here its complement): only Point and Print *from a server* lets a Standard user install a driver; installing one
+from local media, or creating a printer on a local port, is an administrator's act. So the service and the commit core refuse a request for `\\.\LOCAL`
+from any role but Administrator (`EACCES`, before the stage is read or anything is written; Guest has no consent at all), and a request that says
+`PPW_FLAG_DRIVER_ONLY` is accepted for that target only (`EINVAL` otherwise). A driver-only commit publishes the generation, registers
+`Environments\Windows 4.0\Drivers\<model>` and ends there: no printer, no FINISH, no reference, the consent is spent at once and the journal ends at
+`PP_PHASE_DRIVER_INSTALLED` (5), which recovery treats as complete. A local *printer* (not driver-only) still has the user's own process create it
+(machine list, which an administrator may write) after COMMIT/FINISH as for a connection; the port never crosses the wire. No new role, service, syscall
+or kernel record: the consent table already accepts the target.
+
+Continuation 22 (2026-11-28): Printers asks the role question *before* the confirmation dialog of a server-less install (the wizard's Have Disk Finish and the
+`AddPrinterDriver` relay): a Standard user or a guest is told "Only an administrator can install a printer driver from this computer's disks. Nothing was installed."
+and no broker link, consent question or file read happens (the caller of `AddPrinterDriver` gets `ERROR_ACCESS_DENIED`). The service and the commit core still refuse
+the request (defence in depth); the check in Printers is a courtesy of the same rule, read from the caller's own `ciuki_security_self` credential.
+
 ## Devices, administration and authority migration
 
 No identity gains direct port I/O, MMIO, physical memory mapping, arbitrary
@@ -2161,3 +2245,34 @@ Kernel and applet secret copies are erased on completion/page change. Native
 machine policy uses the protected C:/system/settings tree and existing FAT
 commit/rename transaction. No new account bypass, impersonation interface,
 policy opcode or privileged descriptor is created.
+
+## Password list key (fx-pointprint c23)
+
+ACCOUNT derives a 32-byte key from the logon password it has just verified (PBKDF2-HMAC-SHA-256, its own salt, independent of the verifier) and hands it to the kernel with
+`NET_LOGON_CONTROL` operation `CIUKI_NETWORK_LOGON_KEY` (8): ACCOUNT role only, `session` 0, the `uid` and `attempt` of the staged logon (the same record `PREPARE` created). The key lives in that
+logon record, is bound to the session at BIND, is never returned to any caller and is wiped with the record at logoff, CANCEL or expiry. The kernel seals the user's stored password list
+(`/System/Security/PWL<uid>.PWL`, SYSTEM-only by path policy) with it (`src/kernel/fs/pwl_crypt.[ch]`); a session without a key keeps the list in memory only. Details and evidence:
+`docs/design/printing-point-and-print.md`, "Continuation 23".
+
+### Re-key on the user's own password change (fx-pointprint c24, journalled in c25)
+
+Windows 98's "Change Windows Password" opens the password list with the old password and locks it with the new one. When a user changes their own password (the old password is proved:
+`ACCT_PASSWORD` with `self`), ACCOUNT derives the key of the old password (from the old salt) and of the new one (from the new salt, which `acct_set_password` draws) and sends `NET_LOGON_CONTROL`
+operation `CIUKI_NETWORK_LOGON_REKEY` (9): ACCOUNT role only, `session` 0, `uid`, `length` 64, the old key in `data[0..31]` and the new one in `data[32..63]`. **c25: the call is journalled in three phases,
+chosen by `flags`**, because ACCOUNT cannot make "verifier committed" and "list re-sealed" one atomic step and a crash between them left the list sealed under a key nobody holds any more:
+
+| phase (`flags`) | when | kernel (`network_pwl_rekey_prepare`, `network_pwl_rekey`, `network_pwl_rekey_abandon`; all under the router lock, which serializes the list's saves) |
+| --- | --- | --- |
+| `CIUKI_NETWORK_REKEY_PREPARE` 1 | before the new verifier is written (`mutate`, as soon as both keys exist) | opens the list with the old key and seals a copy under the new key into the **journal** `PWL<uid>.RKY` (same atomic temporary-file/commit/rename path as every list write). The list and the live sessions are untouched. No list, or one that does not open under the old key: a stale journal is removed. |
+| `CIUKI_NETWORK_REKEY_COMMIT` 2 | after the verifier is durable (`commit_mutation`) | live sessions of the uid take the new key; the list is rewritten under it **from its current content** (a save of the live session between the phases is kept), then the journal is retired. If the list no longer opens under the old key: a list that opens under the new key stays (an earlier COMMIT finished), otherwise the journal becomes the list. |
+| `CIUKI_NETWORK_REKEY_ABANDON` 3 | the change is dropped before the verifier was written (validation failure, caller gone) | the journal is removed. A failed commit sends nothing: whether the verifier reached the disk is for the next logon to say. |
+
+**Recovery** (`pwl_open_recovering`, at every logon that has a key) needs no stored key: the key of the *current* password selects the file. The list opens under it: the change did not commit (or the
+rewrite finished) and the journal is stale, removed. It does not open but the journal does: the verifier was committed and the finishing rename was lost, the journal becomes the list (one atomic
+rename, so after it the list is the journal and a second logon finds nothing to repair). Neither opens: both are unreadable and the journal is removed (the user types the network passwords again).
+Crash points covered (host test on the real FAT volume, `network_profile_test.c`, `crash_points`): after PREPARE (before the commit), after the commit and before COMMIT, after COMMIT, after the list rewrite
+and before the journal is retired, a stale temporary file, a torn and a bit-flipped journal, a lost list, a repeated PREPARE or COMMIT, ABANDON, another user's files untouched. Not covered by the journal:
+a save by the live session in the milliseconds between PREPARE and the crash is lost on recovery (the journal is the list as of PREPARE); it needs a second session of the same user changing their own
+password while saving a network password. An administrator's reset has no old password and sends none: the list becomes unreadable, as after a reset in Windows 98. A Standard user's own change goes
+through the same path. Source of the behaviour: the Windows 98 Resource Kit's account chapter on the password list and "Change Windows Password"; the journal is this lane's design (write-ahead of the
+re-sealed copy under the new key; the commit point is the account database's own).

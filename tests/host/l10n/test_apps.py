@@ -114,7 +114,7 @@ class AppsItalianRenders(unittest.TestCase):
         t = load("l10n_wordpad", ROOT / "tests/host/desktop/test_wordpad.py")
         binary = self.folder / "wordpad"
         sources = [*t.CORE, *t.IMPORT, "apps/wordpad/app.c", "apps/wordpad/image.c", "apps/libdeskui/metafile.c", "apps/ciuknote/doc.c",
-                   *t.TOOLKIT, *t.CLIPBOARD, "apps/libprint/print.c", "apps/libprint/render.c"]
+                   *t.TOOLKIT, *t.CLIPBOARD, "apps/libprint/print.c", "tests/host/desktop/print_spawn_stub.c", "apps/libprint/render.c"]
         self.cc(*t.FLAGS[1:], *t.INCLUDES, "-I", str(ROOT / "tests/host/desktop"), *ICONS.defines(), "-DWP_UNDO_BYTES=(1u<<20)",
                 *(str(ROOT / s) for s in sources), str(HERE / "wordpad_capture.c"), "-lm", "-pthread", "-o", str(binary))
         self.base["WORDPAD_FIXTURES"] = str(self.folder)

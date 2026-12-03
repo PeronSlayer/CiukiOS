@@ -54,6 +54,7 @@ int w16ui_runtime_make_stub(void *,uintptr_t,uint32_t *);
 void w16ui_runtime_revoke_stub(void *,uint32_t);
 int w16ui_runtime_emit_callback(uint8_t *,uint32_t,uint32_t,uint16_t,uint32_t);
 int w16ui_runtime_emit_abort(uint8_t *,uint32_t,uint32_t,uint16_t,uint32_t);
+int w16ui_runtime_emit_help(uint8_t *,uint32_t,uint32_t,uint16_t,uint32_t);   /* fx-pointprint c34 */
 int w16ui_runtime_callback_target(struct w16ui_binding *,uint32_t,unsigned,uint16_t,uint32_t *);
 int w16ui_runtime_invoke_callback(struct w16ui_binding *,const struct w16_callback_frame *,uint16_t,uint32_t *);
 /* Only after native windows/timers/IPC are removed and callback workers drain. */

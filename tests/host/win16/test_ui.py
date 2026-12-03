@@ -84,6 +84,20 @@ class UiTests(unittest.TestCase):
             *INCLUDES,*map(str,sources),'-o',str(binary)],check=True)
         subprocess.run(['nice','-n','19',str(binary)],check=True,env=dict(os.environ,ASAN_OPTIONS='detect_leaks=1'))
 
+    def test_help_message(self):
+        """fx-pointprint c35: WM_HELP reaches Win16 window and dialog procedures with the 18-byte Win16 HELPINFO, as
+        Windows 95/98 give it to 16-bit code, and a Win16 SendMessage/DefWindowProc of it gives USER32 a native one."""
+        OUT.mkdir(parents=True,exist_ok=True)
+        binary=OUT/'help-message'
+        sources=[HERE/'ui_help_test.c',*[ui.DIRECTORY/n for n in
+            ('dde.c','core.c','records.c','messages.c','reverse.c','callback.c','buffers.c')]]
+        subprocess.run(['nice','-n','19','clang','-std=c17','-O1','-g','-DW32_HOST_MODEL',
+            '-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-fno-sanitize-recover=all',
+            *INCLUDES,*map(str,sources),'-o',str(binary)],check=True)
+        r=subprocess.run(['nice','-n','19',str(binary)],check=True,capture_output=True,text=True,
+                         env=dict(os.environ,ASAN_OPTIONS='detect_leaks=1'))
+        self.assertIn('PASS c35 WM_HELP to and from Win16 code',r.stdout)
+
     def test_extended_api(self):
         OUT.mkdir(parents=True,exist_ok=True)
         binary=OUT/'extended-api'
@@ -156,6 +170,7 @@ class UiTests(unittest.TestCase):
         self.assertEqual(code,0,output)
         self.assertIn('PASS Win16 bridge on production USER',output)
         self.assertIn('SetSysColors/GetSysColorBrush',output)   # fx-syscolor round 2
+        self.assertIn('PASS c33 USER.827 MessageBoxIndirect',output)   # fx-pointprint c33
 
     def test_generated_tables(self):
         subprocess.run(['nice','-n','19','python3','scripts/win16/ui.py','--check'],cwd=ROOT,check=True)

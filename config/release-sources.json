@@ -130,6 +130,8 @@
                "notices": ["third_party/pixman/COPYING"]},
     "pl_mpeg": {"licence": "MIT", "shipped": "binary", "in": ["Win32 ActiveMovie"], "source": "CIUKIOS.TXZ",
                 "notices": ["third_party/pl_mpeg/LICENSE"]},
+    "pointprint-roots": {"licence": "MPL-1.1 OR GPL-2.0-or-later (NSS); Microsoft public trust-anchor certificates", "shipped": "data", "in": ["PRINTBROKER historical Authenticode trust anchors"], "source": "CIUKIOS.TXZ",
+                         "notices": ["third_party/pointprint-roots/README.md", "third_party/pointprint-roots/NOTICE.txt"]},
     "python-mako": {"licence": "MIT", "shipped": "no", "reason": "build-time generator of the host-only Gallium oracle (mesa-21.3.9)"},
     "quickjs-ng": {"licence": "MIT", "shipped": "binary", "in": ["NetSurf JavaScript"], "source": "CIUKIOS.TXZ",
                    "notices": ["third_party/quickjs-ng/LICENSE"]},

@@ -478,6 +478,12 @@ MAP['devctl'] = {
                              'tests/host/net/network_profile_test.c::network_mapping_control(&vfs,other,&q)==-ENOENT'),
     'NET_LOGON_CONTROL': ('sealed SYSTEM ACCOUNT prepares/cancels; SYSTEM LOGON binds authenticated uid/session; QUERY own live uid/session',
                           'tests/host/net/network_logon_runtime_test.c::NET_LOGON_CONTROL'),
+    # fx-pointprint: Point and Print reads act as the caller's own logon session (retained subject checked before
+    # and after; a revoked or ended subject is EACCES, no output); they grant no install or machine-write right.
+    'NET_PRINT_DISCOVER': ('own logon session (retained subject; revoked subject EACCES, malformed target EINVAL, inert metadata only)',
+                           'tests/host/net/pointprint_router_test.c::network_print_control(v,active,q)==-EACCES'),
+    'NET_PRINT_SOURCE': ('own logon session (descriptor owned by the opener; foreign or stale descriptor EINVAL, read-only snapshot reads)',
+                         'tests/host/net/pointprint_native_test.c::network_print_source_control(client,&vfs,q)==-EINVAL'),
     # fx-bc-nw3: one NCB for the caller's own NetBIOS environment (its /dev/net description);
     # another environment's commands cannot be cancelled or read.
     'NET_NETBIOS': (ANY + ' (net fd; own NetBIOS environment, copied buffers)',
@@ -648,8 +654,8 @@ def check_defaults(root):
         ('src/kernel/core/syscall.c', 'r = file_syscall(tf) ? (int32_t)tf->eax : desktop_fd_syscall(tf) ? (int32_t)tf->eax : proc_syscall(tf);',
          'native default routes file -> desktop fd -> process'),
         ('src/kernel/proc/syscalls_proc.c', 'default: return -ENOSYS;', 'proc_syscall default ENOSYS'),
-        ('src/kernel/proc/security.c', 'if (a.operation < 1 || a.operation > CIUKI_SECURITY_PATH_PINS) return -EINVAL;', 'call 101 range'),
-        ('src/kernel/proc/security.c', 'if (input.link.service<1 || input.link.service>CIUKI_SECURITY_SERVICE_DESKTOP) return -EINVAL;', 'call 101 service range'),
+        ('src/kernel/proc/security.c', 'if (a.operation < 1 || a.operation > CIUKI_SECURITY_PRINT_CONSENT) return -EINVAL;', 'call 101 range'),
+        ('src/kernel/proc/security.c', 'if (input.link.service<1 || input.link.service>CIUKI_SECURITY_SERVICE_PRINT) return -EINVAL;', 'call 101 service range'),
         ('src/kernel/proc/syscalls_sysvc.c', 'default: return 0;', 'call 99 SYSTEM services: unknown op not serviced'),
         ('src/kernel/proc/syscalls_recovery.c', 'if (op != CIUKI_RECOVERY_SET && op != CIUKI_RECOVERY_ENABLE) return -EINVAL;', 'call 99 remaining ops EINVAL'),
         ('src/kernel/fs/sysvc_jobs.c', 'default: return -EINVAL;', 'SETTING unknown'),

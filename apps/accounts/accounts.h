@@ -87,6 +87,7 @@ int acct_profile_root(unsigned layout, uint32_t uid, const char *login,
 int acct_profile_root_legacy_id(const char root[64], uint32_t *id);
 int acct_root_equal(const char *, const char *); /* ASCII case-insensitive, 64 bytes */
 int acct_derive(const char *, const uint8_t[16], uint32_t, uint8_t[32]);
+int acct_pwl_key(const char *password, const struct acct_record *, uint8_t out[32]);   /* fx-pointprint c23: the password list key */
 int acct_validate(const struct acct_db *, int seed);
 int acct_encode(const struct acct_db *, int seed, void *, size_t, size_t *);
 int acct_decode(struct acct_db *, int seed, const void *, size_t);
@@ -293,6 +294,8 @@ struct acct_service {
     int autologon_used, faulted;
     int leased, completed;
     struct acct_db *mutation; /* validated candidate; preserves successful salt/KDF */
+    /* fx-pointprint c24: the keys of the user's own password change, held until the commit (which may resume) and handed to the kernel's network_rekey hook. */
+    struct { int pending; uint32_t uid; uint8_t old_key[32], new_key[32]; } rekey;
     unsigned manage_phase, manage_retries;
     int manage_result, admission_pending, reserve_pending, finish_pending, cancel_pending;
     char manage_failure[128];

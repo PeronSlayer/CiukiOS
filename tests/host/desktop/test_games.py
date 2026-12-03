@@ -34,7 +34,7 @@ TESTS = {
                "apps/serial/serial_tapi.c", "apps/serial/serial_registry.c", "sdk/win32/tapi32/core_modem.c", "sdk/win32/tapi32/core_store.c",
                "sdk/win32/tapi32/core_text.c", "sdk/win32/tapi32/core_translate.c", "tests/host/win32/tapi/memreg.c", "tests/host/win32/tapi/modem_fixture.c",
                # fx-gap61 axr2 (AX-8): File > Print / Page Setup and Capture to Printer through the production spool; SHA-256 of received files
-               "apps/libprint/print.c", "apps/libprint/render.c", "apps/libprint/dialog.c", "src/kernel/lib/sha256.c"],
+               "apps/libprint/print.c", "tests/host/desktop/print_spawn_stub.c", "apps/libprint/render.c", "apps/libprint/dialog.c", "src/kernel/lib/sha256.c"],
     "hearts": [GAMES + "hearts_model.c", GAMES + "hearts_view.c", GAMES + "cards.c"],
     "solitaire": [GAMES + "solitaire_model.c", GAMES + "solitaire_view.c", GAMES + "cards.c"],
 }

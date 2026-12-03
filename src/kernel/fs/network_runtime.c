@@ -4,8 +4,10 @@
 #include <ciuki/files.h>
 #include <ciuki/security.h>
 #include <ciuki/system_settings.h>
+#include <ciuki/entropy.h>
 #include "network_runtime.h"
 #include "network_smb.h"
+#include "pwl_crypt.h"
 extern struct np_smb_transport network_tcp_transport;
 /* WNetAddConnection2(RESOURCETYPE_PRINT): a device-less printer connection. */
 _Static_assert(NP_PRINT==CIUKI_NETWORK_PRINT,"printer connection flag");
@@ -20,6 +22,12 @@ struct restored_session { struct np_identity id; char profile[64]; };
 static struct restored_session restored[CIUKI_SECURITY_SESSION_MAX + 2u * CIUKI_SECURITY_REMOTE_SESSION_MAX];
 #pragma weak security_session_query /* harnesses without security.c reap nothing */
 #pragma weak proc_supervisor
+#pragma weak network_print_security /* harnesses without the print runtime answer EOPNOTSUPP */
+/* fx-pointprint c23: the password list is sealed with the session key (pwl_crypt.c, src/kernel/lib/sha256.c). Harnesses that do not link it keep the
+ * list in memory only (-EOPNOTSUPP); build_kernel.py's check_weak_resolved makes the canonical kernel fail the build if they are missing. */
+#pragma weak pwl_seal
+#pragma weak pwl_open
+#pragma weak entropy_get
 /* fx-sshfix: releases the identity of every session that has ended. A
  * console session is released by PID 1's drain when it starts closing
  * (secure_console.c); a REMOTE session has no drain, so its identity (its
@@ -104,70 +112,221 @@ static int save(void *ctx,struct np_identity id,const struct np_mapping *m,unsig
     erase(f,sizeof(*f)); fs_contig_free(f,sizeof(*f)); fs_contig_free(t,sizeof(*t)); return e;
 }
 /* fx-bc-nw3: the user's password list. Windows 98 keeps USERNAME.PWL in
- * the Windows folder, encrypted with the logon password; the CiukiOS logon
- * never gives the kernel that password, so the list lives under the
- * SYSTEM-only /System/Security tree (policy SECRET: no user, administrator
+ * the Windows folder, encrypted with the logon password. fx-pointprint c23
+ * (owner decision 2026-11-28): the ACCOUNT service derives a key from the logon
+ * password at logon and hands it to the per-session key store of the router
+ * (CIUKI_NETWORK_LOGON_KEY); the list is sealed with it (pwl_crypt.h: HMAC-SHA-256
+ * counter encryption, encrypt-then-MAC), so the file is unreadable without that
+ * logon. Byte compatibility with real PWL files is not required. A session
+ * without a key (remote or restored sessions, safe mode, no logon through
+ * ACCOUNT) keeps its list in memory only: nothing is read from or written to the
+ * file. The file lives under the SYSTEM-only /System/Security tree (policy SECRET: no user, administrator
  * or program reads it), one file per account, written atomically. The
  * folder is the SECURITY folder by its folder ID (fx-folderids). */
 struct pwl_file { uint32_t magic, version, count; struct np_cached entries[NP_CACHE]; };
+/* The sealed file: PWL_SEALED_BYTES of a full list at most. */
+#define PWL_SEALED_MAX PWL_SEALED_BYTES(sizeof(((struct pwl_file *)0)->entries))
 /* drive: "C:" for the VFS table (vfs_open/vfs_delete), "" for the POSIX
  * namespace (px_rename_locked takes namespace paths: px_validate refuses a
  * DOS drive prefix with EINVAL, fx-folderids round 2). */
-static int pwl_path(uint32_t uid,char *out,unsigned size,bool temporary,const char *drive)
+/* The three files of one account: the list itself, the temporary file every atomic write goes through, and (fx-pointprint c25) the re-key journal:
+ * the list sealed under the NEW key of a password change that is not committed yet (see network_pwl_rekey_prepare). FILE/TEMP keep the old bool values. */
+enum pwl_kind { PWL_KIND_FILE=0, PWL_KIND_TEMP=1, PWL_KIND_JOURNAL=2 };
+static int pwl_path(uint32_t uid,char *out,unsigned size,enum pwl_kind kind,const char *drive)
 {
     char leaf[24];
-    int n=ksnprintf(leaf,sizeof(leaf),"PWL%u.%s",(unsigned)uid,temporary ? "NEW" : "PWL");
+    int n=ksnprintf(leaf,sizeof(leaf),"PWL%u.%s",(unsigned)uid,kind==PWL_KIND_TEMP ? "NEW" : kind==PWL_KIND_JOURNAL ? "RKY" : "PWL");
     return n<0 || (unsigned)n>=sizeof(leaf) || !folder_path(out,size,drive,FOLDER_ID_SECURITY,leaf) ? -ENAMETOOLONG : 0;
 }
-static int save_cache(void *ctx,struct np_identity id,const struct np_cached *list,unsigned count)
+/* A fresh nonce for every sealed file: the kernel pool; harnesses without it use a counter (never repeated within a run). */
+static int pwl_nonce(uint8_t nonce[PWL_NONCE_BYTES])
 {
-    struct vfs *v=ctx; if(count>NP_CACHE) return -EINVAL;
-    struct pwl_file *f=fs_contig_alloc(sizeof(*f)); struct vfs_table *t=fs_contig_alloc(sizeof(*t));
-    if(!f || !t) { fs_contig_free(f,sizeof(*f)); fs_contig_free(t,sizeof(*t)); return -ENOMEM; }
-    memset(f,0,sizeof(*f)); f->magic=0x314c5750; f->version=1; f->count=count; memcpy(f->entries,list,count*sizeof(*list));
-    for(unsigned i=0;i<count;i++) f->entries[i].session=0;
-    char target[64],temp[64],px_target[64],px_temp[64]; int e=pwl_path(id.uid,target,sizeof(target),false,"C:");
-    if(!e) e=pwl_path(id.uid,temp,sizeof(temp),true,"C:");
-    if(!e) e=pwl_path(id.uid,px_target,sizeof(px_target),false,"");
-    if(!e) e=pwl_path(id.uid,px_temp,sizeof(px_temp),true,"");
+    static uint32_t counter;
+    if(entropy_get) return entropy_get(nonce,PWL_NONCE_BYTES);
+    memset(nonce,0,PWL_NONCE_BYTES); nonce[0]=(uint8_t)++counter; nonce[1]=(uint8_t)(counter>>8); nonce[2]=(uint8_t)(counter>>16); nonce[3]=(uint8_t)(counter>>24);
+    return 0;
+}
+/* Seal list under key and replace the file `kind` (the list or the re-key journal) atomically (temporary file, commit, rename). */
+static int pwl_write_kind(struct vfs *v,struct np_identity id,enum pwl_kind kind,const uint8_t key[PWL_KEY_BYTES],const struct np_cached *list,unsigned count)
+{
+    uint8_t nonce[PWL_NONCE_BYTES];
+    if(!pwl_seal) return -EOPNOTSUPP;
+    struct np_cached *plain=fs_contig_alloc(NP_CACHE*sizeof(*plain)); uint8_t *sealed=fs_contig_alloc(PWL_SEALED_MAX);
+    struct vfs_table *t=fs_contig_alloc(sizeof(*t));
+    if(!plain || !sealed || !t) { fs_contig_free(plain,NP_CACHE*sizeof(*plain)); fs_contig_free(sealed,PWL_SEALED_MAX); fs_contig_free(t,sizeof(*t)); return -ENOMEM; }
+    memcpy(plain,list,count*sizeof(*list));
+    for(unsigned i=0;i<count;i++) plain[i].session=0;
+    size_t bytes=0; int e=pwl_nonce(nonce);
+    if(!e) e=pwl_seal(key,nonce,id.uid,count,sizeof(*plain),plain,sealed,PWL_SEALED_MAX,&bytes);
+    erase(plain,NP_CACHE*sizeof(*plain)); fs_contig_free(plain,NP_CACHE*sizeof(*plain));
+    char target[64],temp[64],px_target[64],px_temp[64];
+    if(!e) e=pwl_path(id.uid,target,sizeof(target),kind,"C:");
+    if(!e) e=pwl_path(id.uid,temp,sizeof(temp),PWL_KIND_TEMP,"C:");
+    if(!e) e=pwl_path(id.uid,px_target,sizeof(px_target),kind,"");
+    if(!e) e=pwl_path(id.uid,px_temp,sizeof(px_temp),PWL_KIND_TEMP,"");
     bool initialized=false;
     if(!e) { e=px_error(vfs_table_init(v,t,2)); initialized=!e; }
     int h=e ? e : vfs_open(t,temp,VFS_WRITE|VFS_CREATE|VFS_TRUNCATE,VFS_DENY_ALL,0);
     if(!e && h<0) e=px_error(h);
     if(h>=0) {
-        size_t done=0,bytes=12+count*sizeof(struct np_cached);
-        e=px_error(vfs_write(t,h,f,bytes,&done)); if(!e && done!=bytes) e=-EIO;
+        size_t done=0;
+        e=px_error(vfs_write(t,h,sealed,bytes,&done)); if(!e && done!=bytes) e=-EIO;
         if(!e) e=px_error(vfs_commit(t,h));
         int close=px_error(vfs_close(t,h)); if(!e) e=close;
     }
     if(!e) { struct px_namespace *s=0; e=files_attach(v,&s);
         if(!e) { vfs_lock(v,0); e=px_rename_locked(s,s->root,px_temp,px_target); vfs_unlock(v); } }
     if(initialized) { if(e) (void)vfs_delete(t,temp); vfs_table_destroy(t); }
-    erase(f,sizeof(*f)); fs_contig_free(f,sizeof(*f)); fs_contig_free(t,sizeof(*t)); return e;
+    erase(sealed,PWL_SEALED_MAX); fs_contig_free(sealed,PWL_SEALED_MAX); fs_contig_free(t,sizeof(*t)); return e;
 }
-/* Logon: unlock the list into the router for this session. A missing list
- * is empty; a damaged one is ignored (the user types passwords again). */
-static void load_cache(struct vfs *v,struct np_identity id)
+static int pwl_write(struct vfs *v,struct np_identity id,const uint8_t key[PWL_KEY_BYTES],const struct np_cached *list,unsigned count)
+{ return pwl_write_kind(v,id,PWL_KIND_FILE,key,list,count); }
+/* Called by the router with its lock held (cache_save): np_session_key_locked. */
+static int save_cache(void *ctx,struct np_identity id,const struct np_cached *list,unsigned count)
 {
-    struct pwl_file *f=fs_contig_alloc(sizeof(*f)); struct vfs_table *t=fs_contig_alloc(sizeof(*t));
-    char path[64]; int e=!f || !t ? -ENOMEM : pwl_path(id.uid,path,sizeof(path),false,"C:");
-    bool initialized=false;
+    struct vfs *v=ctx; uint8_t key[PWL_KEY_BYTES];
+    if(count>NP_CACHE) return -EINVAL;
+    /* No key, no file: the list stays in memory for this session (see above). */
+    if(np_session_key_locked(v->network,id,key)) return 0;
+    int e=pwl_write(v,id,key,list,count);
+    erase(key,sizeof(key)); return e;
+}
+/* The kernel's first password lists were plaintext (PWL1, version 1). Validate the entries every format carries. */
+static bool pwl_entries_valid(const struct np_cached *list,unsigned count,uint32_t uid)
+{
+    for(unsigned i=0;i<count;i++) {
+        const struct np_cached *c=&list[i];
+        if(c->uid!=uid || !terminated(c->resource,sizeof(c->resource)) || !terminated(c->user,sizeof(c->user)) ||
+           !terminated(c->domain,sizeof(c->domain)) || !terminated(c->password,sizeof(c->password)) || c->type>255) return false;
+    }
+    return true;
+}
+/* Read the user's stored list and open it under key. 0 with *count entries (*legacy set for a plaintext PWL1 list); -ENOENT without a file; any other error
+ * for a file that is damaged, sealed under another key or invalid. */
+static int pwl_load_kind(struct vfs *v,struct np_identity id,enum pwl_kind kind,const uint8_t key[PWL_KEY_BYTES],struct np_cached *list,unsigned *count,bool *legacy)
+{
+    uint8_t *raw=fs_contig_alloc(PWL_SEALED_MAX+sizeof(struct pwl_file)); struct vfs_table *t=fs_contig_alloc(sizeof(*t));
+    char path[64]; int e=!raw || !t ? -ENOMEM : pwl_path(id.uid,path,sizeof(path),kind,"C:");
+    bool initialized=false; *count=0; *legacy=false;
     if(!e) { e=px_error(vfs_table_init(v,t,2)); initialized=!e; }
     int h=e ? e : vfs_open(t,path,VFS_READ,VFS_DENY_WRITE,0);
-    if(!e && h>=0) {
-        memset(f,0,sizeof(*f)); size_t got=0; e=px_error(vfs_read(t,h,f,sizeof(*f),&got));
-        if(!e && (got<12 || f->magic!=0x314c5750 || f->version!=1 || f->count>NP_CACHE || got!=12+f->count*sizeof(struct np_cached))) e=-EINVAL;
-        for(unsigned i=0;!e && i<f->count;i++) {
-            struct np_cached *c=&f->entries[i];
-            if(c->uid!=id.uid || !terminated(c->resource,sizeof(c->resource)) || !terminated(c->user,sizeof(c->user)) ||
-               !terminated(c->domain,sizeof(c->domain)) || !terminated(c->password,sizeof(c->password)) || c->type>255) e=-EINVAL;
-        }
+    if(!e && h<0) e=px_error(h);
+    if(!e) {
+        size_t cap=PWL_SEALED_MAX+sizeof(struct pwl_file),got=0; memset(raw,0,cap); e=px_error(vfs_read(t,h,raw,cap,&got));
         (void)vfs_close(t,h);
-        if(!e) (void)np_cache_unlock(v->network,id,f->entries,f->count);
+        uint32_t magic=got>=4 ? (uint32_t)raw[0]|(uint32_t)raw[1]<<8|(uint32_t)raw[2]<<16|(uint32_t)raw[3]<<24 : 0;
+        if(!e && magic==PWL_MAGIC_V2) {
+            uint32_t n=0; e=pwl_open ? pwl_open(key,id.uid,sizeof(*list),NP_CACHE,raw,got,list,NP_CACHE*sizeof(*list),&n) : -EOPNOTSUPP;
+            if(!e) *count=n;
+        } else if(!e && magic==PWL_MAGIC_V1) {
+            const struct pwl_file *f=(const struct pwl_file *)raw;
+            if(got<12 || f->version!=1 || f->count>NP_CACHE || got!=12+f->count*sizeof(struct np_cached)) e=-EINVAL;
+            else { memcpy(list,f->entries,f->count*sizeof(*list)); *count=f->count; *legacy=true; }
+        } else if(!e) e=-EINVAL;
+        if(!e && !pwl_entries_valid(list,*count,id.uid)) e=-EINVAL;
     }
     if(initialized) vfs_table_destroy(t);
-    if(f) { erase(f,sizeof(*f)); fs_contig_free(f,sizeof(*f)); }
-    fs_contig_free(t,sizeof(*t));
+    if(raw) { erase(raw,PWL_SEALED_MAX+sizeof(struct pwl_file)); fs_contig_free(raw,PWL_SEALED_MAX+sizeof(struct pwl_file)); }
+    fs_contig_free(t,sizeof(*t)); return e;
+}
+static int pwl_load(struct vfs *v,struct np_identity id,const uint8_t key[PWL_KEY_BYTES],struct np_cached *list,unsigned *count,bool *legacy)
+{ return pwl_load_kind(v,id,PWL_KIND_FILE,key,list,count,legacy); }
+/* Delete one file of the account's trio; a missing file is success. */
+static int pwl_remove(struct vfs *v,uint32_t uid,enum pwl_kind kind)
+{
+    struct vfs_table *t=fs_contig_alloc(sizeof(*t)); char path[64];
+    int e=!t ? -ENOMEM : pwl_path(uid,path,sizeof(path),kind,"C:"); bool initialized=false;
+    if(!e) { e=px_error(vfs_table_init(v,t,2)); initialized=!e; }
+    if(!e) { e=px_error(vfs_delete(t,path)); if(e==-ENOENT) e=0; }
+    if(initialized) vfs_table_destroy(t);
+    fs_contig_free(t,sizeof(*t)); return e;
+}
+/* Rename `from` over `to` (the journal over the list): FAT rename-replace is one directory transaction, so the list is either the old file or the new one. */
+static int pwl_rename(struct vfs *v,uint32_t uid,enum pwl_kind from,enum pwl_kind to)
+{
+    char a[64],b[64]; int e=pwl_path(uid,a,sizeof(a),from,""); if(!e) e=pwl_path(uid,b,sizeof(b),to,"");
+    struct px_namespace *s=0; if(!e) e=files_attach(v,&s);
+    if(!e) { vfs_lock(v,0); e=px_rename_locked(s,s->root,a,b); vfs_unlock(v); }
+    return e;
+}
+/* fx-pointprint c25: open the stored list under the current key, finishing a password change that stopped half way. The re-key journal (PWL<uid>.RKY) is
+ * the list sealed under the key of a password change that had not committed yet (network_pwl_rekey_prepare). Whatever stopped the change, this logon's
+ * key tells which side of the commit it was: the list opens under the key -> the commit did not happen (or the rewrite finished): the journal is stale and
+ * removed; it does not open but the journal does -> the new password was committed and the rename that finishes the change was lost: the journal becomes
+ * the list; neither opens -> both are unreadable and the journal is removed (the user types the network passwords again; the next save replaces the list). */
+static int pwl_open_recovering(struct vfs *v,struct np_identity id,const uint8_t key[PWL_KEY_BYTES],struct np_cached *list,unsigned *count,bool *legacy)
+{
+    int e=pwl_load(v,id,key,list,count,legacy);
+    fs_lock_take(&v->network->lock);                                    /* the rekey phases and the list's saves run under this lock */
+    if(!e) (void)pwl_remove(v,id.uid,PWL_KIND_JOURNAL);
+    else {
+        bool jlegacy=false; unsigned jn=0;
+        int j=pwl_load_kind(v,id,PWL_KIND_JOURNAL,key,list,&jn,&jlegacy);
+        if(!j && !jlegacy) { (void)pwl_rename(v,id.uid,PWL_KIND_JOURNAL,PWL_KIND_FILE); *count=jn; *legacy=false; e=0; }   /* a failed rename keeps the journal for the next logon */
+        else if(j!=-ENOENT) { (void)pwl_remove(v,id.uid,PWL_KIND_JOURNAL); *count=0; }
+    }
+    fs_lock_drop(&v->network->lock); return e;
+}
+/* Logon: unlock the list into the router for this session. A missing list
+ * is empty; a damaged one, one sealed under another key (the password changed) or without a key for this session is ignored (the user types
+ * passwords again; the next save replaces it). A plaintext PWL1 list from the first kernel is read once under a key and rewritten sealed. */
+static void load_cache(struct vfs *v,struct np_identity id)
+{
+    uint8_t key[PWL_KEY_BYTES];
+    if(np_session_key(v->network,id,key)) return;                      /* no key: no persisted list */
+    struct np_cached *list=fs_contig_alloc(NP_CACHE*sizeof(*list)); unsigned count=0; bool legacy=false;
+    if(list && !pwl_open_recovering(v,id,key,list,&count,&legacy)) {
+        (void)np_cache_unlock(v->network,id,list,count);
+        if(legacy) (void)pwl_write(v,id,key,list,count);               /* rewrite sealed */
+    }
+    erase(key,sizeof(key));
+    if(list) { erase(list,NP_CACHE*sizeof(*list)); fs_contig_free(list,NP_CACHE*sizeof(*list)); }
+}
+/* fx-pointprint c25: the journalled re-key (CIUKI_NETWORK_LOGON_REKEY, flags PREPARE / COMMIT / ABANDON). The user changed their own account password
+ * (Windows 98 "Change Windows Password": the old password opens the list, the new one locks it). ACCOUNT cannot make "password committed" and "list re-sealed" one
+ * atomic step, so the list is re-sealed in two parts and the half-way state is always recoverable from the account record's own key:
+ *  PREPARE (before the new verifier is written): under the router lock the list is opened with the old key and a copy sealed with the new key is written
+ *    to the journal PWL<uid>.RKY (atomic: temporary file, commit, rename). The list and the live sessions are untouched, so an abandoned change loses nothing.
+ *  COMMIT (after the verifier is committed): live sessions of the user take the new key, the list is rewritten under it from its current content (a save of
+ *    the live session between the two phases is kept) and the journal is retired. If the list does not open under the old key any more (an earlier
+ *    commit already rewrote it), a list that opens under the new key stays, and otherwise the journal becomes the list.
+ *  ABANDON (the change failed): the journal is removed.
+ * A crash anywhere between PREPARE and the end of COMMIT leaves the list (old key) and the journal (new key); pwl_open_recovering at the next logon picks
+ * whichever the key of the current password opens. A missing list needs no journal (PREPARE removes a stale one). */
+int network_pwl_rekey_prepare(struct vfs *v,uint32_t uid,const uint8_t old[PWL_KEY_BYTES],const uint8_t next[PWL_KEY_BYTES])
+{
+    if(!v || !v->network || !uid) return -EINVAL;
+    struct np_cached *list=fs_contig_alloc(NP_CACHE*sizeof(*list)); if(!list) return -ENOMEM;
+    struct np_identity id={uid,0}; unsigned count=0; bool legacy=false;
+    fs_lock_take(&v->network->lock);
+    int e=pwl_load(v,id,old,list,&count,&legacy);
+    if(!e) e=pwl_write_kind(v,id,PWL_KIND_JOURNAL,next,list,count);
+    else e=pwl_remove(v,uid,PWL_KIND_JOURNAL);                           /* nothing to protect: no list, or one that is not under the old key */
+    fs_lock_drop(&v->network->lock);
+    erase(list,NP_CACHE*sizeof(*list)); fs_contig_free(list,NP_CACHE*sizeof(*list)); return e;
+}
+int network_pwl_rekey(struct vfs *v,uint32_t uid,const uint8_t old[PWL_KEY_BYTES],const uint8_t next[PWL_KEY_BYTES])
+{
+    if(!v || !v->network || !uid) return -EINVAL;
+    struct np_cached *list=fs_contig_alloc(NP_CACHE*sizeof(*list)); if(!list) return -ENOMEM;
+    struct np_identity id={uid,0}; unsigned count=0; bool legacy=false;
+    fs_lock_take(&v->network->lock);
+    (void)np_logon_rekey_locked(v->network,uid,old,next);
+    int e=pwl_load(v,id,old,list,&count,&legacy);
+    if(!e) { e=pwl_write(v,id,next,list,count); if(!e) e=pwl_remove(v,uid,PWL_KIND_JOURNAL); }
+    else if(!pwl_load(v,id,next,list,&count,&legacy)) e=pwl_remove(v,uid,PWL_KIND_JOURNAL);       /* an earlier commit finished the rewrite */
+    else {
+        unsigned jn=0; bool jlegacy=false;
+        if(!pwl_load_kind(v,id,PWL_KIND_JOURNAL,next,list,&jn,&jlegacy) && !jlegacy) e=pwl_rename(v,uid,PWL_KIND_JOURNAL,PWL_KIND_FILE);
+        else e=pwl_remove(v,uid,PWL_KIND_JOURNAL);
+    }
+    fs_lock_drop(&v->network->lock);
+    erase(list,NP_CACHE*sizeof(*list)); fs_contig_free(list,NP_CACHE*sizeof(*list)); return e;
+}
+int network_pwl_rekey_abandon(struct vfs *v,uint32_t uid)
+{
+    if(!v || !v->network || !uid) return -EINVAL;
+    fs_lock_take(&v->network->lock); int e=pwl_remove(v,uid,PWL_KIND_JOURNAL); fs_lock_drop(&v->network->lock); return e;
 }
 #ifndef FS_HOST
 /* fx-gap61 w32r4: changes another machine makes to a watched share are found
@@ -303,8 +462,9 @@ int network_mapping_control(struct vfs *v,const struct security_subject *s,struc
 {
     struct np_identity id; int e=network_identity(s,&id);
     if(!e && (q->version!=CIUKI_NETWORK_VERSION || q->size!=sizeof(*q) || q->connected ||
-       (q->flags&~(NP_REMEMBER|NP_FORCE|CIUKI_NETWORK_PRINT|CIUKI_NETWORK_SAVE_PASSWORD)) ||
-       ((q->flags&CIUKI_NETWORK_PRINT) && q->operation!=CIUKI_NETWORK_MAP))) e=-EINVAL;
+       (q->flags&~(NP_REMEMBER|NP_FORCE|CIUKI_NETWORK_PRINT|CIUKI_NETWORK_SAVE_PASSWORD|CIUKI_NETWORK_CACHE_SESSION)) ||
+       ((q->flags&CIUKI_NETWORK_PRINT) && q->operation!=CIUKI_NETWORK_MAP) ||
+       ((q->flags&CIUKI_NETWORK_CACHE_SESSION) && q->operation!=CIUKI_NETWORK_CACHE_SET))) e=-EINVAL;
     if(!e) e=network_session_restore(v,s);
     struct np_mapping *m=fs_contig_alloc(sizeof(*m)); if(!m && !e) e=-ENOMEM;
     if(!e) {
@@ -339,7 +499,7 @@ int network_mapping_control(struct vfs *v,const struct security_subject *s,struc
         }
         case CIUKI_NETWORK_CACHE_SET: case CIUKI_NETWORK_CACHE_GET: case CIUKI_NETWORK_CACHE_REMOVE: {
             if(!terminated(q->target,260) || q->index>(q->operation==CIUKI_NETWORK_CACHE_REMOVE ? 256u : 255u)) { e=-EINVAL; break; }
-            if(q->operation==CIUKI_NETWORK_CACHE_SET) e=np_cache_set(v->network,id,q->target,q->index,m->user,m->domain,q->password);
+            if(q->operation==CIUKI_NETWORK_CACHE_SET) e=np_cache_set(v->network,id,q->target,q->index|((q->flags&CIUKI_NETWORK_CACHE_SESSION)?NP_CACHE_SESSION_ONLY:0u),m->user,m->domain,q->password);
             else if(q->operation==CIUKI_NETWORK_CACHE_REMOVE) e=np_cache_forget(v->network,id,q->target,q->index);
             else { char secret[128]; e=np_cache_get(v->network,id,q->target,q->index,secret);
                 erase(q->password,sizeof(q->password)); if(!e) memcpy(q->password,secret,sizeof(secret)); erase(secret,sizeof(secret));
@@ -360,6 +520,14 @@ int network_mapping_control(struct vfs *v,const struct security_subject *s,struc
             if(!e) { q->letter=m->letter; q->flags=m->flags; q->connected=connected;
                 memcpy(q->target,m->target,sizeof(q->target)); memcpy(q->user,m->user,sizeof(q->user));
                 memcpy(q->domain,m->domain,sizeof(q->domain)); }
+            break;
+        }
+        case CIUKI_NETWORK_SECURITY: {
+            /* target: exact \\server\share. Output: index 1 for a user-level server, 0 for share level. */
+            unsigned user_level=0;
+            if(q->letter || q->flags || q->index || !terminated(q->target,sizeof(q->target))) { e=-EINVAL; break; }
+            e=network_print_security ? network_print_security(v,s,q->target,&user_level) : -EOPNOTSUPP;
+            if(!e) q->index=user_level;
             break;
         }
         case CIUKI_NETWORK_BROWSE: {
@@ -525,7 +693,14 @@ int network_admin_user(struct process *p,struct vfs *v,uint32_t address,uint32_t
     if(pinned)ua_unpin(p->memory,&pin);erase(x,sizeof(*x));kfree(x);return e;
 }
 uint32_t network_binding_mask(void)
-{struct vfs *v=system_vfs;return v && v->network && v->network->installed==3 ? v->network->bindings : 0;}
+{
+    /* fx-pointprint c24: a consistent snapshot of the router fields, taken under the router lock and released at once (c23 read them unlocked while a
+     * connect runs outside the lock). Callable from a provider callback, which holds no router lock. */
+    struct vfs *v=system_vfs;if(!v || !v->network)return 0;
+    struct np_router *r=v->network;fs_lock_take(&r->lock);
+    uint32_t mask=r->installed==3 ? r->bindings : 0;
+    fs_lock_drop(&r->lock);return mask;
+}
 
 /* fx-bc-nw6: Windows 98 NetBIOS node type (Resource Kit, MSTCP NodeType
  * and "Changing TCP/IP Node Types"): 1 b-node (broadcast), 2 p-node (WINS),
@@ -535,9 +710,12 @@ uint32_t network_binding_mask(void)
 unsigned network_name_policy_node(uint32_t wins[12],char scope[64],unsigned *node)
 {
     *node=1;struct vfs *v=system_vfs;if(!v || !v->network)return 0;
-    struct np_router *r=v->network;memcpy(scope,r->scope,64);
-    if(r->wins_mode==2)return 0;
-    if(r->wins_mode==1) {unsigned n=0;for(unsigned i=0;i<2;i++)if(r->wins[i])wins[n++]=r->wins[i];*node=n ? 8 : 1;return n;}
+    /* c24: scope, WINS mode and the two manual servers are one snapshot under the router lock (a configuration edit cannot be read half applied);
+     * the DHCP lookup below runs after the lock is released. */
+    struct np_router *r=v->network;uint32_t mode,manual[2];
+    fs_lock_take(&r->lock);memcpy(scope,r->scope,64);scope[63]=0;mode=r->wins_mode;manual[0]=r->wins[0];manual[1]=r->wins[1];fs_lock_drop(&r->lock);
+    if(mode==2)return 0;
+    if(mode==1) {unsigned n=0;for(unsigned i=0;i<2;i++)if(manual[i])wins[n++]=manual[i];*node=n ? 8 : 1;return n;}
     extern unsigned net_stack_netbios(uint32_t *,char *,unsigned *) __attribute__((weak));
     char acquired[64]={0};unsigned dhcp=0,count=net_stack_netbios ? net_stack_netbios(wins,acquired,&dhcp) : 0;
     if(!scope[0])memcpy(scope,acquired,64);

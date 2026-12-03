@@ -168,7 +168,7 @@ class MailNewsTests(unittest.TestCase):
             folder = Path(temp)
             binary = self.build(folder, ["tests/host/desktop/mail_test.c", "apps/mail/mail_view.c", *MAIL, *GAMES.TOOLKIT,
                                          # fx-mail round 4 (D13): plain-text printing through libprint
-                                         "apps/mail/mail_print.c", "apps/libprint/print.c", "apps/libprint/render.c", "apps/libprint/dialog.c"])
+                                         "apps/mail/mail_print.c", "apps/libprint/print.c", "tests/host/desktop/print_spawn_stub.c", "apps/libprint/render.c", "apps/libprint/dialog.c"])
             scratch = folder / "scratch"; scratch.mkdir(); renders = folder / "renders"; renders.mkdir()
             out = self.run_binary(binary, scratch, renders)
             self.assertIn("PASS mail window", out)
