@@ -233,7 +233,8 @@ static int sli_submit_client(struct client *c, const uint32_t *w, uint32_t n)
         if (c->config.samples > 1) {
             struct tdfx_napalm_aa_request r = {.chips = chips, .samples = c->config.samples,
                 .fbz_mode = reverse << 17, .force_old = c->config.force_old,
-                .legacy_offsets = c->config.legacy_offsets};
+                .legacy_offsets = c->config.legacy_offsets,
+                .ctx = &c->config.jitter, .jitter = cm_tdfx_jitter_get};
             struct tdfx_napalm_aa_plan p;
             e = c->owner->aa_plan(&r, &p);
             if (!e) { memcpy(s.masks[reverse], p.sli, sizeof p.sli); memcpy(s.aa[reverse], p.aa, sizeof p.aa); }

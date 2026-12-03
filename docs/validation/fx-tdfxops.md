@@ -6,6 +6,8 @@ dies and extends same-mode recovery to initialized slaves. Continuation 9
 connects forced FSAA on one/two/four dies to the production Mesa/WGL path.
 Explicit multisample visuals, original-init/INI/LFB Voodoo1/2 gaps and inherited
 active SLI/AA adoption remain open. Earlier sections are historical.
+Continuation 10 adds all original custom jitter settings and corrects the
+four-chip legacy-AA contributor/table mismatch; its current evidence is below.
 Design and primary-source links: [tdfx-ddx-port.md](../design/tdfx-ddx-port.md),
 section fx-tdfxops. Complete historical obligation audit, exact commands,
 sandbox exclusions and lead reruns: `build/codex/tdfxops-report.md`.
@@ -514,6 +516,61 @@ boxes, fullscreen frames, textures and shared contexts. The actual production
 platform fixture covers the same legal sample counts under presenter/FIFO
 exclusion. These fixtures deliver/count triangles but do not rasterize triangle
 coverage or establish silicon timing/CRT behavior.
+
+## Continuation 10: custom jitter and four-chip legacy AA
+
+All 28 `FX_GLIDE_AA{2,4,8}_OFFSET_{X,Y}n` settings now reach the actual
+kernel-owned configuration. The copied presence mask and seven-bit values
+are checked before the verifier/layout changes; values remain immutable
+through physical submit and resolve. Client conversion matches the original
+Glide truncation, +8 bias and mask wherever signed-char conversion is
+defined. Nonfinite/out-of-range inputs refuse without submissions or
+quarantine. Both Y origins consume the retained settings.
+
+The original four-chip `forceOldAA` path had mismatched allocation,
+render masks and jitter tables. The listed generated-view corrections now
+use its declared four SLI groups/two samples per chip and the existing
+two-sample-per-chip jitter tables. No original vendored byte changes.
+See [the source decision](../design/tdfx-ddx-port.md#fx-tdfxops-continuation-10-copied-jitter-overrides)
+and `third_party/glide3x/ciuki/PATCHES.md`/`UPSTREAM.json`.
+
+Host evidence, sequential nice 19 runs with 900-second per-suite bounds:
+
+- Original FSAA capture/gather: 132 exact format/topology/band/origin cases,
+  both legacy/default four-chip jitter tables, access faults and atomic
+  refusals. The five-test Napalm suite passes, including canonical objects.
+- Actual owner: 38 raw chip/sample/depth/height cases, copied jitter,
+  malformed masks/values, both origins, independent sample contents,
+  sample-preserving swap/read/fullscreen/window present and resource faults.
+- Complete Mesa/Glide and WGL: 16 forced-AA sessions each, including
+  two/four-chip legacy AA, custom negative fractional jitter, ten command
+  frames per session, textures, LFB and shared contexts; ASan/UBSan and
+  independent UBSan pass. Six invalid client jitter inputs refuse without
+  submissions. The production platform fixture also passes.
+- Four DDX tests (45,801 checks, 45 golden traces, 72 i686 objects,
+  42 private exports, no FPU/SIMD), 11 linked-xddx tests, three platform
+  tests, 5,225 target/native ABI checks and four selected module groups pass.
+- API reference regenerated. The log schema initially required regeneration
+  for the 28 setting-name code literals; generation/currentness and three
+  schema/filter checks then pass. Layout and 16 ledger tests pass. The
+  ledger's evidence basis changes through its generator; tiers stay partial.
+
+Leak detection is excluded only by the explicitly authorized sandbox
+invocation; repository policies are unchanged. H1/i386 runtime/default LSan
+remain exact external reruns in `build/codex/tdfxops-report.md`. Triangles
+are delivered/countable in the model; physical sample coverage, timing and
+CRT behavior are not established. Unchanged Voodoo1/2 and presenter/render3d
+baselines were not repeated under the verification-speed rule.
+
+**Lane incomplete.** Explicit multisample GL/WGL visual and sample-state
+semantics, complete original Voodoo1/2 initialization and INI integration,
+exact LFB returned-pointer store tracking, and inherited active SLI/AA
+adoption remain. The [ARB multisample specification](https://registry.khronos.org/OpenGL/extensions/ARB/ARB_multisample.txt)
+requires sample state and per-sample operations as well as visual counts;
+the current tdfx loader has no such bridge. Microsoft's
+[GetWriteWatch](https://learn.microsoft.com/en-us/windows/win32/api/memoryapi/nf-memoryapi-getwritewatch)
+reports written pages, so it cannot supply the missing ordered byte/word
+store events. These are implementation gaps, not requests for decisions.
 
 The report records final exact commands/results and unsandboxed LSan/i386/H1
 reruns. Unchanged Voodoo1/2 baselines are carried from the previous round, not

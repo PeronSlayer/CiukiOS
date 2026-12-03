@@ -2282,3 +2282,23 @@ operation from explicit multisample GL/WGL visuals, which remain unfinished.
 Original Voodoo1/2 init/INI and exact returned-pointer store tracking also remain
 unfinished; the earlier sentinel mechanism is not made exact by this change.
 No new owner decision or evidence waiver is required.
+
+## fx-tdfxops continuation 10: complete jitter transport and legacy-AA correction
+
+All 28 original per-offset jitter settings now cross the private copied
+configuration boundary and remain with the physical owner's immutable AA
+layout. The complete original table/control capture consumes them at each
+Y-origin change and during resolve. Nonfinite/out-of-range client conversion
+and malformed copied masks/values refuse before configuration or device writes.
+
+The generated original four-chip `forceOldAA` branch now consistently uses
+four SLI groups, two samples per chip and the existing per-chip two-sample
+jitter tables. This is a listed upstream bug fix; original sources retain
+their hashes. The source comparison and adaptations are recorded in
+[tdfx-ddx-port.md](tdfx-ddx-port.md#fx-tdfxops-continuation-10-copied-jitter-overrides)
+and Glide's `ciuki/PATCHES.md`/`UPSTREAM.json`.
+
+The lane is incomplete: explicit multisample GL/WGL visuals and sample-state
+semantics, whole-source Voodoo1/2 init and custom INI integration, exact
+returned-pointer LFB store events, and inherited active SLI/AA adoption remain.
+No image, QEMU, physical or default-policy sandbox-excluded evidence is claimed.

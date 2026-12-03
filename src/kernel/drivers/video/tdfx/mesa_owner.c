@@ -118,16 +118,20 @@ static int close_device(void *ctx)
 static int configure_aa(struct client *c, struct cm_tdfx_aa *a)
 {
     if (a->version != 1 || a->force_old > 1 || a->legacy_offsets > 1) return -22;
+    if (a->jitter.present >> CM_TDFX_JITTER_COUNT) return -22;
+    for (unsigned i = 0; i < CM_TDFX_JITTER_COUNT; i++)
+        if (a->jitter.value[i] > 127u || (!(a->jitter.present & (1u << i)) && a->jitter.value[i])) return -22;
     if (c->started || c->aa_configured) return -16;
     if (!tdfx_mesa_napalm(c->config.device) || !c->owner->aa_plan || !c->owner->resolve ||
         !c->owner->sli_enter || !c->owner->sli_leave || !c->owner->sli_submit || !c->owner->chip_memory) return -95;
     struct tdfx_napalm_aa_request request = {.chips = sli_chips(c), .samples = a->samples,
-        .force_old = a->force_old, .legacy_offsets = a->legacy_offsets};
+        .force_old = a->force_old, .legacy_offsets = a->legacy_offsets,
+        .ctx = &a->jitter, .jitter = cm_tdfx_jitter_get};
     struct tdfx_napalm_aa_plan plan;
     int e = c->owner->aa_plan(&request, &plan);
     if (e) return e;
-    /* Check actual original masks before changing storage, including the
-     * upstream four-chip forceOldAA discrepancy. No silent sample reduction. */
+    /* Check actual masks before changing storage. No silent sample
+     * reduction, including the corrected four-chip forceOldAA path. */
     for (unsigned y = 0; y < 256; y++) {
         unsigned samples = 0;
         for (unsigned chip = 0; chip < request.chips; chip++)
@@ -137,6 +141,7 @@ static int configure_aa(struct client *c, struct cm_tdfx_aa *a)
     struct tdfx_mesa_config k = c->config;
     k.samples = request.samples; k.sli_count = plan.sli_count; k.samples_per_chip = plan.samples_per_chip;
     k.force_old = request.force_old; k.legacy_offsets = request.legacy_offsets;
+    k.jitter = a->jitter;
     if (plan.secondary) {
         uint32_t front = page_up(k.color_pitch*k.height), tiled = k.buffer_bytes;
         uint64_t needed = (uint64_t)front + 2ull*tiled + 3u*4096u;
@@ -151,8 +156,9 @@ static int configure_aa(struct client *c, struct cm_tdfx_aa *a)
     if (!verifier) return -12;
     tdfx_mesa_destroy(c->verifier);
     c->verifier = verifier; c->config = k; c->aa_configured = true;
-    *a = (struct cm_tdfx_aa){1, k.samples, k.force_old, k.legacy_offsets,
-        k.texture_bytes, k.second_front, k.second_back, k.second_depth};
+    *a = (struct cm_tdfx_aa){.version = 1, .samples = k.samples, .force_old = k.force_old,
+        .legacy_offsets = k.legacy_offsets, .texture_bytes = k.texture_bytes,
+        .front = k.second_front, .back = k.second_back, .depth = k.second_depth, .jitter = k.jitter};
     return 0;
 }
 static int control(void *ctx, struct ciuki_w32_render3d_args *a, void *data, uint32_t bytes)

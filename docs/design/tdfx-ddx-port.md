@@ -511,3 +511,28 @@ change is needed for an offscreen resolve. Primary sources are the pinned
 and the complete [Mesa 7.11.2 archive](https://archive.mesa3d.org/older-versions/7.x/7.11.2/).
 Verification and any unconnected paths are recorded in the continuation report;
 this section alone does not establish lane completion.
+
+## fx-tdfxops continuation 10: copied jitter overrides
+
+The original pinned [Glide gpci.c:1326-1333,1461-1734](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h5/glide3/src/gpci.c)
+reads 28 distinct AA2/AA4/AA8 X/Y offset variables. Its conversion truncates
+the signed value after multiplication by 16, adds 8, then masks to seven
+bits. The existing original table capture accepts a callback but production
+did not supply it. Carry a presence mask and all 28 encoded values across
+the private copied configuration request; validate before replacing the
+verifier and retain them in its immutable configuration for both Y origins
+and resolve. The client performs floating-point conversion; the kernel
+performs none. Values outside the defined signed-char conversion range are
+refused before configuration, rather than invoking upstream C undefined
+behavior. This changes neither public ABI nor installed SDK headers.
+
+The original `gsst.c` four-chip `forceOldAA` branch selects four SLI
+groups/two samples per chip but `_grEnableSliCtrl` still divides the chip
+index by two. Its selected offset table also describes one sample per
+chip, rather than a primary/secondary pair. Correct the generated original
+bodies in precisely that branch: select the existing two-sample-per-chip
+table, extend its legacy four entries periodically to eight, and use divisor
+one when old AA was requested. This preserves the complete original register
+routine and both original jitter families, while matching its declared
+four-way/two-sample allocation. Verify unique row ownership, exactly two
+contributors per row, sample-preserving swap and resolve in both Y origins.

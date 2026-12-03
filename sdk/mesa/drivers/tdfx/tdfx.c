@@ -210,6 +210,16 @@ static struct board *board_open(const struct cm_display *d)
         const char *old = getenv("FX_GLIDE_FORCE_OLD_AA");
         struct cm_tdfx_aa aa = {.version = 1, .samples = (uint32_t)samples,
             .force_old = old && strtol(old, NULL, 0) != 0, .legacy_offsets = 1};
+        for (unsigned i = 0; i < CM_TDFX_JITTER_COUNT; i++) {
+            const char *value = getenv(cm_tdfx_jitter_name(i));
+            if (!value) continue;
+            /* Exactly gpci.c GLIDE_34GETENV on its defined input domain.
+             * No floating point crosses the kernel boundary. */
+            double scaled = atof(value)*16.0f;
+            if (!(scaled > -129.0 && scaled < 128.0)) goto fail;
+            aa.jitter.present |= 1u << i;
+            aa.jitter.value[i] = (uint32_t)((int)scaled+8)&127u;
+        }
         if (d->ioctl(d->opaque, CM_TDFX_CONFIGURE_AA, &aa, sizeof aa) || aa.version != 1 ||
             aa.samples != samples || aa.texture_bytes > d->texture_bytes || aa.texture_bytes < 1024u*1024u) goto fail;
         b->display.texture_bytes = aa.texture_bytes;

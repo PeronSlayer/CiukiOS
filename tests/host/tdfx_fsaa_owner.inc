@@ -17,22 +17,25 @@ static void fsaa_raw(unsigned chips, unsigned samples, unsigned bits, unsigned h
     assert(!tdfx_mesa_layout(9, width, height, bits, a.levels, heap_first, heap_end, &k));
     struct ciuki_w32_render3d_args config = {.resource = CM_TDFX_CONFIGURE_AA};
     struct cm_tdfx_aa aa = {.version = 1, .samples = samples, .force_old = old};
+    aa.jitter.present = (1u << CM_TDFX_JITTER_COUNT)-1u;
+    for (unsigned i = 0; i < CM_TDFX_JITTER_COUNT; i++) aa.jitter.value[i] = i*3u;
     struct cm_tdfx_aa invalid = aa; invalid.samples = 3;
     assert(tdfx_mesa_drm_driver.control(client, &config, &invalid, sizeof invalid) == -22 && !submits);
     invalid = aa; invalid.force_old = 2;
     assert(tdfx_mesa_drm_driver.control(client, &config, &invalid, sizeof invalid) == -22 && !submits);
     invalid = aa; invalid.version = 2;
     assert(tdfx_mesa_drm_driver.control(client, &config, &invalid, sizeof invalid) == -22 && !submits);
+    invalid = aa; invalid.jitter.present |= 1u << 31;
+    assert(tdfx_mesa_drm_driver.control(client, &config, &invalid, sizeof invalid) == -22 && !submits);
+    invalid = aa; invalid.jitter.value[27] = 128;
+    assert(tdfx_mesa_drm_driver.control(client, &config, &invalid, sizeof invalid) == -22 && !submits);
+    invalid = aa; invalid.jitter.present &= ~2u;
+    assert(tdfx_mesa_drm_driver.control(client, &config, &invalid, sizeof invalid) == -22 && !submits);
     assert(tdfx_mesa_drm_driver.control(client, &config, &aa, sizeof aa-1) == -22 && !submits);
-    if (chips == 4 && samples == 2 && old) {
-        assert(tdfx_mesa_drm_driver.control(client, &config, &aa, sizeof aa) == -95 && !submits);
-        assert(!tdfx_mesa_drm_driver.close(client));
-        for (unsigned die = 0; die < chips; die++) chip_free(sli_dies[die]);
-        return;
-    }
     assert(!tdfx_mesa_drm_driver.control(client, &config, &aa, sizeof aa) && !submits);
     unsigned per = old || samples > chips ? 2 : 1, groups = chips*per/samples, peers = chips/groups;
     k.samples = samples; k.sli_count = groups; k.samples_per_chip = per; k.force_old = old;
+    k.jitter = aa.jitter;
     k.texture_bytes = aa.texture_bytes; k.second_front = aa.front; k.second_back = aa.back; k.second_depth = aa.depth;
     assert((per == 2) == !!aa.front);
     if (per == 2) assert(aa.front >= k.texture+k.texture_bytes+4096u && aa.back > aa.front && aa.depth > aa.back &&
@@ -42,6 +45,15 @@ static void fsaa_raw(unsigned chips, unsigned samples, unsigned bits, unsigned h
         uint32_t words[] = {PK4(1,0x44,1), 1u | (1u << 9) | (1u << 10) | (reverse << 17),
             PK4(1,0x52,1), 0xff336699u, PK4(1,0x4c,1), 0x1234, PK4(1,0x49,1), 0};
         assert(!sli_raw_control(client, words, sizeof words/4));
+        struct tdfx_napalm_aa_request request = {.chips = chips, .samples = samples,
+            .force_old = old, .fbz_mode = reverse << 17, .ctx = &aa.jitter, .jitter = cm_tdfx_jitter_get};
+        struct tdfx_napalm_aa_plan plan;
+        assert(!tdfx_port_napalm_aa_plan(&request, &plan));
+        for (unsigned die = 0; die < chips; die++) {
+            /* The translator changes scanline ownership for reversed odd
+             * heights, but preserves all original seven-bit jitter fields. */
+            assert((sli_dies[die]->fbi[0x84] & 0x0fffffffu) == (plan.aa[die] & 0x0fffffffu));
+        }
         uint32_t colour = cpp == 4 ? 0xff336699u : 0x3333u;
         for (unsigned y = 0; y < height; y++) for (unsigned x = 0; x < width; x++)
         for (unsigned peer = 0; peer < peers; peer++) for (unsigned sample = 0; sample < per; sample++) {

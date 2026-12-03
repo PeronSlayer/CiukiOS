@@ -21,6 +21,7 @@ struct tdfx_mesa_config {
     uint32_t samples, sli_count, samples_per_chip;
     uint32_t second_front, second_back, second_depth;
     bool force_old, legacy_offsets;
+    struct cm_tdfx_jitter jitter;
 };
 struct tdfx_mesa_host {
     void *ctx;

@@ -268,7 +268,8 @@ static int resolve(void *ctx, const struct tdfx_mesa_config *k, uint32_t plane, 
         if (!platform.engine->aa_gather) e = -EINVAL;
         else {
             struct tdfx_napalm_sample_gather samples = {.aa = {.chips = platform.owner.chips, .samples = k->samples,
-                .force_old = k->force_old, .legacy_offsets = k->legacy_offsets}, .ctx = &access,
+                .force_old = k->force_old, .legacy_offsets = k->legacy_offsets,
+                .ctx = (void *)&k->jitter, .jitter = cm_tdfx_jitter_get}, .ctx = &access,
                 .read = resolve_sample_read, .format = format, .width = k->width, .height = k->height,
                 .x = x, .y = y, .read_width = width, .read_height = height};
             e = platform.engine->aa_gather(&samples, components, component_bytes, &shift);

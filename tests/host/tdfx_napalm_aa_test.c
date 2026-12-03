@@ -45,7 +45,7 @@ static void gather(void)
     for (unsigned chips=1; chips<=4; chips*=2) for (unsigned samples=1; samples<=chips*2; samples*=2)
         for (unsigned format=0; format<3; format++) for (unsigned band=0; band<=4; band+=4)
         for (unsigned reverse=0; reverse<2; reverse++)
-        for (unsigned old=0; old<(chips == 2 && samples == 2 ? 2u : 1u); old++) {
+        for (unsigned old=0; old<(chips >= 2 && samples == 2 ? 2u : 1u); old++) {
         struct memory m = {53,83,format == 2 ? 4u : 2u,format,0,0};
         struct tdfx_napalm_sample_gather g = {.aa = {.chips=chips,.samples=samples,.band_log2=band,
             .fbz_mode=reverse ? 1u << 17 : 0, .force_old=old}, .ctx=&m, .read=read_sample, .format=format,
@@ -82,9 +82,9 @@ static void gather(void)
         assert(tdfx_port_napalm_gather_samples(&g,result,sizeof result,&shift) == -5 && m.reads == 17 && shift == 99);
         cases++;
     }
-    /* No callback on an inconsistent original forceOldAA plan. */
+    /* Unsupported sample topology makes no callback. */
     struct memory m = {53,83,4,2,0,0};
-    struct tdfx_napalm_sample_gather g = {.aa={.chips=4,.samples=2,.force_old=true},
+    struct tdfx_napalm_sample_gather g = {.aa={.chips=2,.samples=8,.force_old=true},
         .ctx=&m,.read=read_sample,.format=TDFX_NAPALM_8888,.width=53,.height=83,.read_width=53,.read_height=83};
     unsigned shift=99;
     assert(tdfx_port_napalm_gather_samples(&g,result,sizeof result,&shift) == -22 && !m.reads && shift == 99);
@@ -102,10 +102,7 @@ static void check(unsigned chips, unsigned samples, bool old, unsigned groups, u
         assert(!(p.aa[chip] & (1u << 30)));
         assert(!!p.sli[chip] == (groups > 1));
         if (groups > 1) {
-            /* Upstream labels four-chip forceOldAA "doesn't work yet":
-             * its mask routine still shares two chips. Preserve and expose
-             * that discrepancy instead of inventing corrected programming. */
-            unsigned mask_groups = chips == 4 && samples == 2 ? 2 : groups;
+            unsigned mask_groups = groups;
             unsigned divisor = chips/mask_groups;
             unsigned log2 = mask_groups == 4 ? 2 : 1;
             assert(p.sli[chip] == (mask_groups-1) + ((chip/divisor) << 8) + (log2 << 24) + (1u << 26));
@@ -122,7 +119,7 @@ int main(void)
 {
     check(1,1,0,1,1,0); check(1,2,0,1,2,4);
     check(2,1,0,2,1,0); check(2,2,0,1,1,5); check(2,2,1,2,2,4); check(2,4,0,1,2,6);
-    check(4,1,0,4,1,0); check(4,2,0,2,1,10); check(4,2,1,4,2,10);
+    check(4,1,0,4,1,0); check(4,2,0,2,1,10); check(4,2,1,4,2,4);
     check(4,4,0,1,1,11); check(4,8,0,1,2,12);
     struct tdfx_napalm_aa_request r = {.chips = 2, .samples = 2};
     struct tdfx_napalm_aa_plan p;
@@ -133,6 +130,13 @@ int main(void)
     assert(!tdfx_port_napalm_aa_plan(&r, &p));
     assert(p.aa[0] == control(6,2,2,10,1));
     assert(p.aa[1] == control(10,14,14,6,1));
+    r.chips = 4; r.samples = 2; r.force_old = true;
+    assert(!tdfx_port_napalm_aa_plan(&r, &p));
+    for (unsigned i = 0; i < 4; i++) assert(p.aa[i] == control(4,4,12,12,1));
+    r.legacy_offsets = true;
+    assert(!tdfx_port_napalm_aa_plan(&r, &p));
+    for (unsigned i = 0; i < 4; i++) assert(p.aa[i] == control(124,124,4,4,1));
+    r.chips = 2; r.samples = 4; r.force_old = false; r.legacy_offsets = false;
     uint32_t override = 127;
     r.ctx = &override; r.jitter = jitter;
     assert(!tdfx_port_napalm_aa_plan(&r, &p) && calls);

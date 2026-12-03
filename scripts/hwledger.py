@@ -465,7 +465,9 @@ FAMILIES = [
           "old contexts are retired, never resumed; original whole FSAA topology/jitter/control capture and independent primary/secondary "
           "sample gathering have 120 exact host cases (fx-tdfxops continuation 8); continuation 9 connects forced FSAA on one/two/four dies, "
           "owned secondary attachments, sample-preserving swap/transfers and original resolve to complete Mesa/WGL sessions; "
-          "explicit multisample visuals and arbitrary jitter overrides remain incomplete; "
+          "continuation 10 carries all 28 original jitter overrides through the copied configuration and corrects four-chip legacy AA "
+          "to four SLI groups with two samples per chip; host original-source, actual-owner and complete Mesa/WGL fixtures cover it; "
+          "explicit multisample visuals remain incomplete; "
           "verifier uses original Glide "
           "linear/tiled/compressed/multibase layout routines "
           "(docs/validation/fx-tdfxops.md)",

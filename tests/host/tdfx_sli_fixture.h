@@ -4,6 +4,14 @@
 #include "third_party/glide3x/ciuki/napalm_pack.h"
 static struct chip *sli_dies[4];
 static unsigned sli_test_chips = 2;
+static uint32_t sli_texture_bytes;
+static void sli_jitter_environment(void)
+{
+    /* A negative fractional input distinguishes truncation toward zero,
+     * the +8 bias, and preserving seven bits from default nibble values. */
+    for (unsigned i = 0; i < CM_TDFX_JITTER_COUNT; i++)
+        assert(!setenv(cm_tdfx_jitter_name(i), "-0.46875", 1));
+}
 static bool sli_inside;
 static unsigned sli_stall_die = 4;
 static const struct tdfx_mesa_config *sli_read_config;
@@ -29,6 +37,7 @@ static int sli_group_fixture(void *ctx, const struct tdfx_mesa_config *k,
                             const uint32_t *const w[4], const uint32_t count[4])
 {
     (void)ctx; assert(sli_inside);
+    sli_texture_bytes = k->texture_bytes;
     struct tdfx_mesa_config physical = *k;
     unsigned groups = k->sli_count ? k->sli_count : owner.chips;
     physical.height = (k->height+groups-1)/groups;
@@ -93,6 +102,7 @@ static int sli_resolve_fixture(void *ctx, const struct tdfx_mesa_config *k, uint
 }
 static void sli_start_fixture(void)
 {
+    sli_texture_bytes = 0;
     sli_stall_die = 4;
     sli_dies[0] = chip;
     for (unsigned i = 1; i < sli_test_chips; i++) sli_dies[i] = chip_new();
@@ -108,7 +118,10 @@ static void sli_check_fixture(const struct tdfx_mesa_config *k)
     for (unsigned i = 1; i < owner.chips; i++) {
         assert(sli_dies[i]->triangles == chip->triangles && sli_dies[i]->triangles >= 10);
         assert(sli_dies[i]->texture_words == chip->texture_words);
-        assert(!memcmp(sli_dies[i]->vram+k->texture, chip->vram+k->texture, k->texture_bytes));
+        /* CONFIGURE_AA carves secondary attachments out of the texture
+         * extent. Those row-packed images deliberately differ by chip. */
+        assert(sli_texture_bytes && sli_texture_bytes <= k->texture_bytes);
+        assert(!memcmp(sli_dies[i]->vram+k->texture, chip->vram+k->texture, sli_texture_bytes));
         assert(sli_dies[i]->register_writes[0][0x83]);
         if (!getenv("FX_GLIDE_AA_SAMPLE")) assert(sli_dies[i]->fbi[0x83] != chip->fbi[0x83]);
         else assert(sli_dies[i]->register_writes[0][0x84]);

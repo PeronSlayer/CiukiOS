@@ -252,3 +252,41 @@ visuals and arbitrary jitter overrides remain separately recorded in the report.
 No new `.c` inclusion is introduced; canonical symbol/no-FPU checks accompany
 the production fixtures. Voodoo1/2 whole-init, custom INI and exact pointer-store
 tracking are unchanged and remain incomplete.
+
+## Continuation 10: live jitter and four-chip legacy AA correction
+
+This section supersedes the earlier missing-jitter and inconsistent-old-AA
+statements. The original source pin remains
+`2f226f0f9225ce8ee83e6a4a7042981e719d19ee`; no original vendored byte changes.
+
+The private copied `cm_tdfx_aa` request now contains a presence mask and all
+28 distinct AA2/AA4/AA8 X/Y offset values from `gpci.c`. Client conversion
+uses the original `GLIDE_34GETENV` truncation/bias/mask on its defined input
+domain. Nonfinite/out-of-range conversions fail before configuration; no
+kernel floating point is introduced. The validated immutable values feed
+the original capture for both Y origins and the production resolve caller.
+
+Listed generated-view source corrections (`generate_napalm.py`):
+
+- `gsst.c` four-chip/two-sample `forceOldAA` selects the original table 1
+  (table 4 with the normal +3 adjustment), matching two samples per chip.
+  The original table 7/10 described one sample per chip and did not match
+  this branch's secondary-buffer allocation.
+- Extend original legacy table 1's four entries periodically to eight, so
+  the original per-chip offset function receives the same two sample
+  positions on chips 2/3 as on chips 0/1. Corrected table 4 already repeats
+  those pairs across all eight entries.
+- `_grEnableSliCtrl` uses divisor one for that branch's four SLI groups,
+  rather than unconditionally grouping every two chips. Other branches
+  and every register-packing statement in the complete routine remain.
+
+The upstream "doesn't work yet" note corresponds to a real mismatch:
+otherwise four samples contribute to each row while the plan allocates
+and resolves two. Fixtures now require exactly two contributions, default
+and overridden jitter fields, all four independent scanline groups, both
+origins and sample-preserving swap/read/fullscreen/window present. Original
+table initialization, complete selection and register bodies remain in the
+generated view with the original license and dated change notice.
+
+Explicit multisample GL/WGL visual selection and sample-state semantics
+remain incomplete; this correction and custom jitter do not implement them.

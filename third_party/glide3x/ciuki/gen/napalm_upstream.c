@@ -21,7 +21,7 @@
 
 /* MODIFIED by CiukiOS on 2026-12-03: generated kernel compilation
  * view; checked platform accesses, private symbols, unsigned register
- * shifts and offscreen readback inputs/corrections. ciuki/PATCHES.md
+ * shifts, offscreen readback and four-chip legacy-AA corrections. ciuki/PATCHES.md
  * lists every adaptation; original upstream files are unchanged. */
 
 #include "../napalm_platform.h"
@@ -1421,7 +1421,7 @@ _grEnableSliCtrl(void)
   	sliChipCountDivisor = (gc->grPixelSample == 4) ? 2 : 1;
 
   else if( gc-> chipCount == 4 )
-	sliChipCountDivisor = (gc->grPixelSample == 2) ? 2 : 1;
+	sliChipCountDivisor = (gc->grPixelSample == 2 && !_GlideRoot.environment.forceOldAA) ? 2 : 1;
 
   else
 	sliChipCountDivisor = 0; /* should never happen will cause div by 0 */
@@ -1807,6 +1807,11 @@ FxU32 tdfx_napalm_up_aa_configure(void)
   _GlideRoot.environment.aaYOffset[12][6]   = GLIDE_34GETENV("FX_GLIDE_AA8_OFFSET_Y6", 14u);
   _GlideRoot.environment.aaYOffset[12][7]   = GLIDE_34GETENV("FX_GLIDE_AA8_OFFSET_Y7", 10u);
 
+
+  for (unsigned i = 4; i < 8; i++) {
+    _GlideRoot.environment.aaXOffset[1][i] = _GlideRoot.environment.aaXOffset[1][i-4];
+    _GlideRoot.environment.aaYOffset[1][i] = _GlideRoot.environment.aaYOffset[1][i-4];
+  }
 #if 0 /* Old Way */
     gc->sliCount = gc->chipCount / ((gc->grPixelSample == 4) ? 2 : 1);
 
@@ -1873,8 +1878,8 @@ FxU32 tdfx_napalm_up_aa_configure(void)
           }
         } else {
           gc->grSamplesPerChip	= 2; /* 4 way SLI, 2 samples per SLI unit */
-          gc->sliCount          = 4; /* doesn't work yet */
-          gc->sampleOffsetIndex = 7;
+          gc->sliCount          = 4; /* CiukiOS: four independent two-sample groups */
+          gc->sampleOffsetIndex = 1;
         }
         break;
 

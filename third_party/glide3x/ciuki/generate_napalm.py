@@ -53,7 +53,24 @@ def render():
         # old *_DEF_VAL constants are different and explicitly deprecated.
         return 'GLIDE_34GETENV(' + name + ', ' + str((int(scaled)+8)&127) + 'u)'
     tables = re.sub(r'GLIDE_34GETENV\(("[^"]+"),\s*(\w+)\)', jitter_default, tables)
+    # The legacy two-sample-per-chip table predates four-chip boards and
+    # contains four entries. Repeat its existing pairs for chips 2/3.
+    tables += ('\n  for (unsigned i = 4; i < 8; i++) {\n'
+               '    _GlideRoot.environment.aaXOffset[1][i] = _GlideRoot.environment.aaXOffset[1][i-4];\n'
+               '    _GlideRoot.environment.aaYOffset[1][i] = _GlideRoot.environment.aaYOffset[1][i-4];\n  }\n')
     selection = gsst[gsst.index('#if 0 /* Old Way */'):gsst.index('    /*\n    ** 2 pixel per clock')]
+    broken_old = 'gc->sliCount          = 4; /* doesn\'t work yet */\n          gc->sampleOffsetIndex = 7;'
+    if selection.count(broken_old) != 1:
+        raise ValueError('upstream four-chip old-AA selection changed')
+    selection = selection.replace(broken_old,
+        'gc->sliCount          = 4; /* CiukiOS: four independent two-sample groups */\n'
+        '          gc->sampleOffsetIndex = 1;')
+    enable = function(gsst, '_grEnableSliCtrl')
+    divisor = 'sliChipCountDivisor = (gc->grPixelSample == 2) ? 2 : 1;'
+    if enable.count(divisor) != 1:
+        raise ValueError('upstream four-chip old-AA mask selection changed')
+    enable = enable.replace(divisor,
+        'sliChipCountDivisor = (gc->grPixelSample == 2 && !_GlideRoot.environment.forceOldAA) ? 2 : 1;')
     configure = ('FxU32 tdfx_napalm_up_aa_configure(void)\n{\n'
         '  GR_BEGIN_NOFIFOCHECK("grSstWinOpen AA configuration", 85);\n'
         '  FxU32 hwPixelFormat = SST_OVERLAY_PIXEL_RGB565D;\n' + tables + selection + '\n  return 1;\n}\n')
@@ -69,11 +86,11 @@ def render():
     notice = lin[:lin.index('#include')]
     parts = [notice, '/* MODIFIED by CiukiOS on 2026-12-03: generated kernel compilation\n'
              ' * view; checked platform accesses, private symbols, unsigned register\n'
-             ' * shifts and offscreen readback inputs/corrections. ciuki/PATCHES.md\n'
+             ' * shifts, offscreen readback and four-chip legacy-AA corrections. ciuki/PATCHES.md\n'
              ' * lists every adaptation; original upstream files are unchanged. */\n',
              '#include "../napalm_platform.h"\n',
              function(init, 'h3InitVga'), function(init, 'h3InitResetAll'), board,
-             function(gsst, '_grEnableSliCtrl'), function(gsst, '_grDisableSliCtrl'),
+             enable, function(gsst, '_grDisableSliCtrl'),
              '\n'.join(line.rstrip() for line in function(gsst, '_grAAOffsetValue').splitlines()) + '\n',
              '\n'.join(line.rstrip() for line in configure.splitlines()) + '\n']
     for name in ('hwcReadRegion565', 'hwcReadRegion1555', 'hwcReadRegion8888'):

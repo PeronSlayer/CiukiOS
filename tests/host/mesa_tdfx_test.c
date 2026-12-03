@@ -298,6 +298,7 @@ static void banshee_verifier(void)
 /* Full chain. */
 static uint32_t token = 11, generation = 12;
 static unsigned bits_now;
+static int reject_jitter;
 static bool qualified(void *ctx, uint32_t g) { (void)ctx; return g == generation; }
 static int exchange(void *opaque, struct ciuki_w32_render3d_args *a, void *data)
 {
@@ -350,6 +351,17 @@ static void session(uint16_t device, unsigned bits, const char *name)
     plane_front = c.front; plane_front_end = c.front + c.color_pitch * 480u; plane_back = c.back; plane_depth = c.depth;
     moved_front = moved_back = moved_depth = 0;
     struct cm_context *ctx = cm_device_context(dev, NULL, 1, bits == 32 ? 8 : 0, bits == 32 ? 8 : 0);
+    if (reject_jitter) {
+        assert(!ctx && !submits && !service->quarantined);
+        cm_device_close(dev);
+        assert(!service->drm);
+        free(service);
+#ifdef TDFX_MESA_SLI
+        for (unsigned die = 1; die < owner.chips; die++) chip_free(sli_dies[die]);
+#endif
+        chip_free(chip);
+        return;
+    }
     assert(ctx);
     const char *renderer = (const char *)glGetString(GL_RENDERER);
     printf("%s: vendor=%s renderer=%s\n", name, glGetString(GL_VENDOR), renderer);
@@ -394,6 +406,8 @@ static void session(uint16_t device, unsigned bits, const char *name)
         assert(chip->triangles == triangles + frame + 1);
 #ifdef TDFX_MESA_SLI
         for (unsigned die = 0; die < owner.chips; die++) assert(sli_dies[die]->filled_pixels > 0);
+        if (getenv("FX_GLIDE_AA_SAMPLE")) for (unsigned die = 0; die < owner.chips; die++)
+            assert((sli_dies[die]->fbi[0x84] & 0x0fffffffu) == 0x00204081u);
 #endif
         if (!owner.chips) assert(chip->blits >= blits + 2 * (frame + 1)); /* single-die GPU copies */
         assert(chip->fbi[0x7b] == c.back && chip->fbi[0x7c] == ((1u << 15) | c.tile_stride));
@@ -590,6 +604,17 @@ int main(void)
     upstream_texture_verifier();
 #ifdef TDFX_MESA_SLI
     fsaa_tests();
+    const char *bad_jitter[] = {"8", "-8.0625", "nan", "inf", "-inf", "1e100"};
+    for (unsigned i = 0; i < sizeof bad_jitter/sizeof bad_jitter[0]; i++) {
+        int child = fork(); assert(child >= 0);
+        if (!child) {
+            sli_test_chips = 1; reject_jitter = 1;
+            assert(!setenv("FX_GLIDE_AA_SAMPLE", "2", 1));
+            assert(!setenv("FX_GLIDE_AA2_OFFSET_X0", bad_jitter[i], 1));
+            session(9, 32, "invalid jitter"); exit(0);
+        }
+        int status = 0; assert(waitpid(child, &status, 0) == child && !status);
+    }
     sli_raw_tests();
     for (unsigned chips = 2; chips <= 4; chips += 2) for (unsigned bits = 16; bits <= 32; bits += 16) {
         int child = fork(); assert(child >= 0);
@@ -597,10 +622,13 @@ int main(void)
         int status = 0; assert(waitpid(child, &status, 0) == child && status == 0);
     }
     for (unsigned chips = 1; chips <= 4; chips *= 2) for (unsigned samples = 2; samples <= 2*chips; samples *= 2)
-        for (unsigned bits = 16; bits <= 32; bits += 16) {
+        for (unsigned bits = 16; bits <= 32; bits += 16)
+        for (unsigned old = 0; old < (chips > 1 && samples == 2 ? 2u : 1u); old++) {
             int child = fork(); assert(child >= 0);
             if (!child) {
                 char text[16]; snprintf(text,sizeof text,"%u",samples); assert(!setenv("FX_GLIDE_AA_SAMPLE",text,1));
+                sli_jitter_environment();
+                assert(!setenv("FX_GLIDE_FORCE_OLD_AA", old ? "1" : "0", 1));
                 sli_test_chips = chips; session(9,bits,"VSA-100 FSAA"); exit(0);
             }
             int status = 0; assert(waitpid(child,&status,0) == child && status == 0);

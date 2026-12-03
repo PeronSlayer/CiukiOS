@@ -13,6 +13,37 @@
 #define CM_TDFX_SUBMIT 0x40u
 #define CM_TDFX_TOPOLOGY 0x41u
 #define CM_TDFX_CONFIGURE_AA 0x42u
+/* gpci.c GLIDE_34GETENV: AA2 X/Y[0..1], AA4 X/Y[0..3],
+ * AA8 X/Y[0..7], in that order. Unset variables retain upstream defaults. */
+#define CM_TDFX_JITTER_COUNT 28u
+struct cm_tdfx_jitter {
+    uint32_t present;
+    uint32_t value[CM_TDFX_JITTER_COUNT];
+};
+static inline const char *cm_tdfx_jitter_name(unsigned i)
+{
+    static const char *const names[CM_TDFX_JITTER_COUNT] = {
+        "FX_GLIDE_AA2_OFFSET_X0", "FX_GLIDE_AA2_OFFSET_X1",
+        "FX_GLIDE_AA2_OFFSET_Y0", "FX_GLIDE_AA2_OFFSET_Y1",
+        "FX_GLIDE_AA4_OFFSET_X0", "FX_GLIDE_AA4_OFFSET_X1", "FX_GLIDE_AA4_OFFSET_X2", "FX_GLIDE_AA4_OFFSET_X3",
+        "FX_GLIDE_AA4_OFFSET_Y0", "FX_GLIDE_AA4_OFFSET_Y1", "FX_GLIDE_AA4_OFFSET_Y2", "FX_GLIDE_AA4_OFFSET_Y3",
+        "FX_GLIDE_AA8_OFFSET_X0", "FX_GLIDE_AA8_OFFSET_X1", "FX_GLIDE_AA8_OFFSET_X2", "FX_GLIDE_AA8_OFFSET_X3",
+        "FX_GLIDE_AA8_OFFSET_X4", "FX_GLIDE_AA8_OFFSET_X5", "FX_GLIDE_AA8_OFFSET_X6", "FX_GLIDE_AA8_OFFSET_X7",
+        "FX_GLIDE_AA8_OFFSET_Y0", "FX_GLIDE_AA8_OFFSET_Y1", "FX_GLIDE_AA8_OFFSET_Y2", "FX_GLIDE_AA8_OFFSET_Y3",
+        "FX_GLIDE_AA8_OFFSET_Y4", "FX_GLIDE_AA8_OFFSET_Y5", "FX_GLIDE_AA8_OFFSET_Y6", "FX_GLIDE_AA8_OFFSET_Y7"
+    };
+    return i < CM_TDFX_JITTER_COUNT ? names[i] : (const char *)0;
+}
+static inline uint32_t cm_tdfx_jitter_get(void *ctx, const char *name, uint32_t fallback)
+{
+    const struct cm_tdfx_jitter *j = ctx;
+    for (unsigned i = 0; i < CM_TDFX_JITTER_COUNT; i++) if (j->present & (1u << i)) {
+        const char *a = name, *b = cm_tdfx_jitter_name(i);
+        while (*a && *a == *b) { a++; b++; }
+        if (*a == *b) return j->value[i];
+    }
+    return fallback;
+}
 /* Before the first submission only. Outputs are owned card offsets, never
  * process mappings. The layout is published only after complete validation. */
 struct cm_tdfx_aa {
@@ -24,6 +55,7 @@ struct cm_tdfx_aa {
     uint32_t front;
     uint32_t back;
     uint32_t depth;
+    struct cm_tdfx_jitter jitter;
 };
 struct cm_tdfx_topology {
     uint32_t version;

@@ -125,7 +125,7 @@ int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a, void *data)
          * Configuration completed without a submission; these are fixture
          * memory contents, not a software substitute for a GPU triangle. */
         const struct cm_tdfx_aa *aa = data;
-        unsigned samples = aa->samples, per = samples > model.owner.chips ? 2 : 1;
+        unsigned samples = aa->samples, per = aa->force_old || samples > model.owner.chips ? 2 : 1;
         unsigned groups = model.owner.chips*per/samples, peers = model.owner.chips/groups;
         struct tdfx_mesa_config layout;
         assert(!tdfx_mesa_layout(model.device,640,480,display_bpp,display_bpp == 32 ? 24 : 16,
@@ -286,6 +286,10 @@ static void chip_session(uint16_t device, unsigned bits, const char *name)
         struct cm_cost cost;
         cm_get_cost(gl_mesa_context(gl_current()), &cost);
         assert(!cost.error && !cost.fallback_mask && !cost.software_spans);
+#ifdef TDFX_MESA_SLI
+        if (getenv("FX_GLIDE_AA_SAMPLE")) for (unsigned die = 0; die < model.owner.chips; die++)
+            assert((sli_dies[die]->fbi[0x84] & 0x0fffffffu) == 0x00204081u);
+#endif
         if (!frame) texture_words = model.chip->texture_words;
         else assert(model.chip->texture_words == texture_words);   /* textures stay resident */
     }
@@ -356,10 +360,13 @@ int main(void)
     }
 #ifdef TDFX_MESA_SLI
     for (unsigned dies=1;dies<=4;dies*=2) for (unsigned samples=2;samples<=dies*2;samples*=2)
-        for (unsigned bits=16;bits<=32;bits+=16) {
+        for (unsigned bits=16;bits<=32;bits+=16)
+        for (unsigned old=0;old<(dies>1 && samples==2?2u:1u);old++) {
             int child=fork(); assert(child>=0);
             if (!child) {
                 char value[16]; snprintf(value,sizeof value,"%u",samples); assert(!setenv("FX_GLIDE_AA_SAMPLE",value,1));
+                sli_jitter_environment();
+                assert(!setenv("FX_GLIDE_FORCE_OLD_AA", old ? "1" : "0", 1));
                 sli_test_chips=dies; chip_session(9,bits,"VSA-100 FSAA WGL"); exit(0);
             }
             int status=0; assert(waitpid(child,&status,0)==child && !status);

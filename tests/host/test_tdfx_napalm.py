@@ -4,6 +4,7 @@ import runpy
 import subprocess
 import tempfile
 import unittest
+import re
 
 ROOT = Path(__file__).resolve().parents[2]
 PORT = ROOT / 'third_party/glide3x/ciuki'
@@ -11,6 +12,11 @@ PORT = ROOT / 'third_party/glide3x/ciuki'
 
 class Napalm(unittest.TestCase):
     def test_fsaa_configuration(self):
+        original = (PORT.parent / 'glide3x/h5/glide3/src/gpci.c').read_text()
+        wire = (ROOT / 'src/kernel/drivers/video/tdfx/mesa_wire.h').read_text()
+        names = r'"FX_GLIDE_AA[248]_OFFSET_[XY][0-7]"'
+        self.assertEqual(set(re.findall(names, original)), set(re.findall(names, wire)))
+        self.assertEqual(len(re.findall(names, wire)), 28)
         folder = ROOT / 'build/host'
         folder.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix='tdfx-aa-', dir=folder) as temp:
