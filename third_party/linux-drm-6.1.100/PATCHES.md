@@ -322,3 +322,22 @@ libdrm-intel 2.4.33 units and exercises their CPU map/reloc/exec/lifetime
 caller on this service. It does not replace the missing production
 native mapping callbacks. See the continuation in `intel-ddx-port.md`
 and the Linux 6.1 PAT driver API cited there.
+
+## fx-intelops native primary/file transport
+
+Platform glue only, no new upstream patch: `linuxdrm/native_ddx.c/.h`
+borrows the existing provider and original primary/display files. It
+transports original master/magic authentication, ioctls, complete event
+reads and poll; copied VM callbacks give each CPU/GTT VMA a distinct
+retained lease. `map.c:linuxdrm_map_mapped` reuses the same alias/lifetime
+operation as implicit vm_mmap. `xddx/drm.c` reserves bookkeeping before an
+ioctl can create an alias and retains it on later error, without retry.
+Explicit mappings preserve 64-bit DRM byte offsets on i686 until the
+existing layer validates their page offsets.
+Owner operation-completion errors propagate through the transport;
+consumed file/VMA cleanup tokens survive for a retry without double release.
+Binding contexts have monotonic identities too, so old services cannot
+open a later owner binding that reused the same storage.
+The kernel build links the native transport outside the Linux library.
+All upstream hashes remain unchanged. See the latest continuation in
+`docs/design/intel-ddx-port.md` for source lines and evidence boundaries.

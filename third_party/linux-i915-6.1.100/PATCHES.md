@@ -530,3 +530,18 @@ including its WC-protection adjustment. A missing caller mapping
 transport returns ENODEV, and no kernel pointer reaches an ordinary
 process ioctl. The shared adaptation and native-mmap model are recorded
 in `third_party/linux-drm-6.1.100/PATCHES.md`.
+
+## fx-intelops persistent-owner native transport
+
+No upstream hunk. `intel2d/i915_kms.inc: intel_i915_ddx_services` installs
+the shared native primary-file transport on this persistent provider,
+requiring complete caller VM callbacks. The original operation hooks
+exclude/republish the console across master changes; shutdown refuses
+retained files/maps before module removal. A binding generation survives
+scanout changes. Failed console publication reaches the native caller;
+a consumed close token retries without releasing the Linux file twice.
+Refused module removal preserves the installed service for re-entry.
+This is host-tested platform glue, not a kernel lazy-VM
+implementation or full UXA/DDX admission. Source decisions and exact
+upstream master/event/GEM_MMAP references are recorded in the latest
+continuation of `docs/design/intel-ddx-port.md`.

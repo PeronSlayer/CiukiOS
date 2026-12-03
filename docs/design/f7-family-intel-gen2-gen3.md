@@ -3270,3 +3270,25 @@ the two embedded PCI devices also retained their initialization references.
 Their final puts follow devres teardown, before the static port can be
 reinitialized. Every clean model hand-back now requires zero references in
 the shared layer's K2 scanner, covering devices and deferred callbacks.
+
+## fx-intelops native DDX transport continuation
+
+`intel_i915_ddx_services` lends the persistent provider to the one native
+XDDX core through `linuxdrm/native_ddx.c`. The caller must supply complete
+real VM callbacks and retain the existing display/DRM reservation. The
+first native primary file is the display master; authenticated clients,
+GEM CPU/GTT mappings, events and readiness use upstream DRM operations.
+The existing console hooks exclude CPU drawing under the master and
+republish the console on drop/lastclose. The native binding generation
+survives scanout changes. Shutdown refuses native references before
+module removal and preserves the transport if an unrelated render file
+refuses removal. No reset, modesetting or firmware sequence changes.
+
+Host models exercise the production transport on all ten chips with the
+original libdrm-intel 2.4.33 library, plus a separate persistent-owner
+lifecycle fixture. The shared core records aliases returned by GEM_MMAP
+before their ioctl can complete; failed cleanup retains the correct file
+and VMA. Source decisions, exact pinned file/line references and incomplete
+kernel-VM/UXA/admission obligations are in the latest continuation of
+[intel-ddx-port.md](intel-ddx-port.md). This does not close P4e or claim
+operational Intel DDX admission. No upstream source or public ABI changes.

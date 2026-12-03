@@ -71,6 +71,8 @@
 #include "../drm/drm.h"
 #include "../linuxdrm/adapter.h"
 #include "../linuxdrm/kernel.h"
+#include "../linuxdrm/native_ddx.h"
+#include "../xddx/include/xddx_services.h"
 const struct render3d_backend *render3d_intel_i915_backend(void);
 
 /* sdk/mesa/drivers/i915/wire.h CM_I915_DRIVER_ID: the classic Mesa 7.11.2
@@ -105,6 +107,9 @@ static struct {
      * (driver.c scanout_valid's contiguous stolen scanout). */
     uint32_t lease_pages, lease_pte0;
     uint32_t window_presents;   /* fx-gpuhist round 24 */
+    struct linuxdrm_native ddx;
+    char ddx_busid[24];
+    uint32_t ddx_generation;
 } platform;
 
 static struct task *probe_task;

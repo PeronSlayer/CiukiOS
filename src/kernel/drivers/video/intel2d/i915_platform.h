@@ -68,6 +68,13 @@ void intel2d_i915_port_write(uint16_t, uint8_t);
 void intel2d_i915_revoke(void);
 int intel_i915_bind(struct vfs *, const struct pci_func *) __attribute__((weak));
 int intel_i915_shutdown(void) __attribute__((weak));
+struct xddx_services;
+struct linuxdrm_file_mapper;
+/* Borrow the persistent provider for the unified DDX. The native VM mapper
+ * must implement real lazy aliases with revocation. No mapper is invented
+ * here. Calls through the returned services require the display/DRM lock;
+ * shutdown refuses while their files or mappings are retained. */
+int intel_i915_ddx_services(struct xddx_services *, const struct linuxdrm_file_mapper *);
 /* i915_platform.c: functional bring-up (ordinary desktop/first OPEN and
  * display_driver.qualify_3d). QUERY never starts a probe. */
 int intel_i915_probe(uint32_t generation) __attribute__((weak));

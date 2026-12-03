@@ -10,6 +10,8 @@
 #include <ciuki/display_kms.h>
 #include <ciuki/kernel.h>
 #include <ciuki/hangdiag.h>
+#include "../../src/kernel/drivers/video/xddx/include/xddx_services.h"
+#include "../../src/kernel/drivers/video/linuxdrm/native_ddx.h"
 const struct render3d_backend *render3d_intel_i915_backend(void);
 
 static struct intel_engine owner_engine;
@@ -121,6 +123,7 @@ int linuxdrm_kernel_init(void)
     if (no_revoke) { struct linuxdrm_platform p=PLATFORM;p.unmap=NULL;return linuxdrm_init(&p); }
     model_platform_init();return 0;
 }
+const struct linuxdrm_platform *linuxdrm_kernel_platform(void) { return &PLATFORM; }
 static int owner_map(void *ctx,struct linuxdrm_ciuki_map *m,uint32_t pages,uint32_t prot,
     uint32_t *address,void **cookie)
 {
@@ -165,6 +168,7 @@ int main(int argc,char **argv)
     bind_publish_failure=!strcmp(scenario,"bind-publish-failure");
     fail_publish=bind_publish_failure;
     model_memory_alloc();
+    if (!strncmp(scenario,"native-ddx",10)) model_platform_init();
     bool gpu_gen2=!strcmp(scenario,"gpu-error-gen2");
     bool gpu_failure=!strcmp(scenario,"gpu-error-failure");
     model_reset(gpu_gen2 ? 0x3582 : 0x27a2,gpu_gen2 ? 0x3580 : 0x27a0,!gpu_gen2);
@@ -190,6 +194,66 @@ int main(int argc,char **argv)
     CHECK(provider && lent && can_draw && markers==11 && !takebacks && publishes && changes_seen);
     CHECK(!intel_i915_probe(owner_fb.generation) && linuxdrm_bound() && !takebacks);
     struct linuxdrm_device *dev=linuxdrm_bound();CHECK(dev);
+    if (!strncmp(scenario,"native-ddx",10)) {
+        struct xddx_services services={0}, before={0};
+        CHECK(intel_i915_ddx_services(&services,NULL)==-EINVAL && !memcmp(&services,&before,sizeof(services)));
+        CHECK(!intel_i915_ddx_services(&services,&NATIVE_MAPPER));
+        CHECK(services.drm && services.drm_ctx);
+        CHECK(intel_i915_ddx_services(&services,&NATIVE_MAPPER)==-EBUSY);
+        void *file=NULL;
+        CHECK(!services.drm->open(services.drm_ctx,"i915",NULL,&file) && file);
+        CHECK(!can_draw && !guard);
+        if (strcmp(scenario,"native-ddx")) {
+            bind_publish_failure=fail_publish=true;
+            bool closing=!strcmp(scenario,"native-ddx-close-failure");
+            int error=closing ? services.drm->close(services.drm_ctx,file) :
+                services.drm->ioctl(services.drm_ctx,file,DRM_IOCTL_DROP_MASTER,NULL,0);
+            CHECK(error==-ENOSPC && publication_failures && revocations && !can_draw);
+            CHECK(intel_i915_shutdown()==-EBUSY && provider && lent);
+            if (closing) {
+                CHECK(!services.drm->close(services.drm_ctx,file));
+                CHECK(services.drm->close(services.drm_ctx,file)==-EBADF);
+            }
+            puts("PASS production i915 native DDX owner: publication error reaches drop/close, consumed close token retries without double release, failed display retained");
+            return 0;
+        }
+        CHECK(intel_i915_shutdown()==-EBUSY && provider && lent);
+        struct drm_i915_gem_create bo={.size=4096};
+        CHECK(!services.drm->ioctl(services.drm_ctx,file,DRM_IOCTL_I915_GEM_CREATE,&bo,sizeof(bo)));
+        struct drm_i915_gem_mmap request={.handle=bo.handle,.size=4096};
+        struct xddx_drm_ioctl_map alias={0};
+        CHECK(!services.drm->ioctl_mapped(services.drm_ctx,file,DRM_IOCTL_I915_GEM_MMAP,
+                                        &request,sizeof(request),&alias));
+        CHECK(alias.address && alias.lease && alias.bytes==4096);
+        CHECK(!native_fault_alias(native_alias_at((unsigned long)alias.address),LINUXDRM_CACHING_CACHED));
+        ((uint8_t*)alias.address)[4095]=0x6a;
+        CHECK(services.drm->close(services.drm_ctx,file)==-EBUSY);
+        CHECK(!services.drm->ioctl(services.drm_ctx,file,DRM_IOCTL_DROP_MASTER,NULL,0));
+        CHECK(can_draw); /* The same retained console is published again. */
+        CHECK(!services.drm->ioctl(services.drm_ctx,file,DRM_IOCTL_SET_MASTER,NULL,0));
+        CHECK(!can_draw);
+        native_release_error=-EBUSY;
+        CHECK(services.drm->unmap(services.drm_ctx,alias.lease)==-EBUSY);
+        CHECK(intel_i915_shutdown()==-EBUSY && provider && lent);
+        native_release_error=0;
+        CHECK(!services.drm->unmap(services.drm_ctx,alias.lease));
+        struct drm_gem_close close={.handle=bo.handle};
+        CHECK(!services.drm->ioctl(services.drm_ctx,file,DRM_IOCTL_GEM_CLOSE,&close,sizeof(close)));
+        CHECK(!services.drm->close(services.drm_ctx,file) && can_draw);
+        struct linuxdrm_file *render=NULL;
+        CHECK(!linuxdrm_open(dev,88,1,&render));
+        CHECK(intel_i915_shutdown()==-EBUSY && provider && lent);
+        CHECK(!services.drm->open(services.drm_ctx,"i915",NULL,&file));
+        CHECK(!services.drm->close(services.drm_ctx,file));
+        CHECK(!linuxdrm_close(render));
+        CHECK(!intel_i915_shutdown() && !provider && !lent);
+        CHECK(services.drm->open(services.drm_ctx,"i915",NULL,&file)==-ENODEV);
+        if (M.error || M.runs_live || M.allocs!=M.frees) { fprintf(stderr,"native owner cleanup: error=%s runs=%u allocs=%u frees=%u\n",M.error?M.error:"-",M.runs_live,M.allocs,M.frees); model_dump_live(); }
+        CHECK(!M.error && !M.runs_live && M.allocs==M.frees);
+        model_memory_free();
+        puts("PASS production i915 native DDX owner: one persistent device, generation/master exclusion, CPU-file alias, drop/set console publication, failed release and shutdown retention, complete teardown");
+        return 0;
+    }
     if (gpu_gen2 || gpu_failure || !strcmp(scenario,"gpu-error-gen3")) {
         struct fb_device before=owner_fb;
         struct linuxdrm_file *render=NULL;

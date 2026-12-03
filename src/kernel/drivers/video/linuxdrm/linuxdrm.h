@@ -486,6 +486,9 @@ int linuxdrm_ioctl_mapped(struct linuxdrm_file *, uint32_t cmd, void *argument, 
                           linuxdrm_u64 argument_address, const struct linuxdrm_user *,
                           const struct linuxdrm_file_mapper *);
 int linuxdrm_unmap_address(struct linuxdrm_file *, unsigned long address, linuxdrm_u64 bytes);
+/* Explicit mmap offset through the same trusted alias/lifetime service. */
+int linuxdrm_map_mapped(struct linuxdrm_file *, linuxdrm_u64 offset, linuxdrm_u64 bytes, int writable,
+                        const struct linuxdrm_file_mapper *, unsigned long *address);
 /* The bytes of the argument the last linuxdrm_ioctl of cmd wrote back:
  * upstream drm_ioctl's copy_to_user of out_size bytes of its kdata after
  * the handler (also after a handler error), which lands in the transport's

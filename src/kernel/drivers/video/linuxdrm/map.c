@@ -231,21 +231,13 @@ int linuxdrm_map(struct linuxdrm_file *file, linuxdrm_u64 offset, linuxdrm_u64 b
                  struct linuxdrm_mapping **out, const void **space)
 { return map_file(file, file ? &file->file : NULL, offset, bytes, writable, out, space); }
 
-unsigned long ldrm_vm_mmap(struct file *backing, unsigned long address, unsigned long bytes,
-                           unsigned long prot, unsigned long flags, unsigned long offset)
+static unsigned long map_alias(struct linuxdrm_file *file, struct file *backing,
+                                linuxdrm_u64 offset, linuxdrm_u64 bytes, int writable,
+                                const struct linuxdrm_file_mapper *mapper)
 {
-    struct linuxdrm_file *file = ldrm.implicit_file;
-    const struct linuxdrm_file_mapper *mapper = ldrm.file_mapper;
-    if (!file || !mapper) return (unsigned long)-ENODEV;
-    if (ldrm.in_irq) return (unsigned long)-EBUSY;
-    /* Native DDX is serialized under the existing display reservation.
-     * Only shared, non-executable shmem aliases: no process/kernel-address
-     * guessing, private COW, fixed-address replacement or register mmap. */
-    if (!backing || backing->kind_ciuki != LDRM_FILE_SHMEM || address || flags != 1 ||
-        (prot != 1 && prot != 3)) return (unsigned long)-EINVAL;
     struct linuxdrm_mapping *m = NULL;
     const void *space;
-    int e = map_file(file, backing, offset, bytes, !!(prot & 2), &m, &space);
+    int e = map_file(file, backing, offset, bytes, writable, &m, &space);
     if (e) return (unsigned long)e;
     unsigned long result = 0;
     e = mapper->map(mapper->ctx, m, space, offset, m->pages, m->writable, &result);
@@ -264,6 +256,38 @@ unsigned long ldrm_vm_mmap(struct file *backing, unsigned long address, unsigned
     m->vma.vm_start = result;
     m->vma.vm_end = result + ((unsigned long)m->pages << PAGE_SHIFT);
     return result;
+}
+
+int linuxdrm_map_mapped(struct linuxdrm_file *file, linuxdrm_u64 offset, linuxdrm_u64 bytes, int writable,
+                        const struct linuxdrm_file_mapper *mapper, unsigned long *address)
+{
+    if (!file || !address || !mapper || !mapper->map || !mapper->release || !mapper->revoke) return -EINVAL;
+    if (ldrm.in_irq) return -EBUSY;
+    if (file->device->held) return -EBUSY;
+    if (file->device->owner_lost) { ldrm.stats.owner_lost_refusals++; return -EIO; }
+    struct ldrm_frame frame;
+    int e = ldrm_enter(&frame, file->device);
+    if (e) return e;
+    if (__builtin_setjmp(frame.jmp)) return ldrm_unwound(&frame);
+    unsigned long result = map_alias(file, &file->file, offset, bytes, writable, mapper);
+    ldrm_leave(&frame);
+    if (IS_ERR_VALUE(result)) return (int)(long)result;
+    *address = result;
+    return 0;
+}
+
+unsigned long ldrm_vm_mmap(struct file *backing, unsigned long address, unsigned long bytes,
+                           unsigned long prot, unsigned long flags, unsigned long offset)
+{
+    struct linuxdrm_file *file = ldrm.implicit_file;
+    const struct linuxdrm_file_mapper *mapper = ldrm.file_mapper;
+    if (!file || !mapper) return (unsigned long)-ENODEV;
+    if (ldrm.in_irq) return (unsigned long)-EBUSY;
+    /* Only shared, non-executable shmem aliases. The native caller is
+     * serialized under the display reservation. */
+    if (!backing || backing->kind_ciuki != LDRM_FILE_SHMEM || address || flags != 1 ||
+        (prot != 1 && prot != 3)) return (unsigned long)-EINVAL;
+    return map_alias(file, backing, offset, bytes, !!(prot & 2), mapper);
 }
 
 int ldrm_mmap_write_lock_killable(struct mm_struct *mm)

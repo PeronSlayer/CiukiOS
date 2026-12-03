@@ -48,7 +48,7 @@ def main():
             run([agp, mode])
         kflags = runpy.run_path(str(ROOT / 'scripts/build_kernel.py'))['CFLAGS']
         for source in (VIDEO / 'linuxdrm/kernel.c', VIDEO / 'linuxdrm/adapter.c', VIDEO / 'linuxdrm/irq_kernel.c',
-                       VIDEO / 'linuxdrm/firmware_kernel.c', VIDEO / 'linuxdrm/agp_kernel.c',
+                       VIDEO / 'linuxdrm/firmware_kernel.c', VIDEO / 'linuxdrm/agp_kernel.c', VIDEO / 'linuxdrm/native_ddx.c',
                        VIDEO / 'vmwaresvga/vmwgfx_owner.c',
                        VIDEO / 'vmwaresvga/driver.c', VIDEO / 'vmwaresvga/io.c', VIDEO / 'vmwaresvga/ddx.c'):
             run(['clang', *kflags, '-I', ROOT / 'src/kernel/include', '-c', source, '-o',

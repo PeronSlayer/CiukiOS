@@ -3945,3 +3945,33 @@ The protocol behavior was checked against Microsoft's
 [MOUSEINPUT reference](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-mouseinput),
 [mouse_event reference](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-mouse_event) and
 [SetForegroundWindow rules](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setforegroundwindow).
+
+## fx-intelops native file transport continuation
+
+`linuxdrm/native_ddx.c` is the shared platform adapter from the unified
+`xddx/drm.c` personality to an existing Linux DRM provider. Its first
+native file uses `linuxdrm_open_display`; additional primary files retain
+upstream master/magic authentication. It transports the original ioctl,
+event read and poll operations. CPU aliases returned directly by an ioctl
+join the server's mapping ledger before dispatch can succeed or fail;
+explicit offset mappings use `linuxdrm_map_mapped`, the same file/VMA
+lifetime path. Checked unmap/close refusal retains the opaque identity
+and backing. Neither file nor mapping identities alias recycled records.
+No Linux source byte, public ABI or SDK record changes.
+
+The persistent i915 owner supplies the same device and binding generation;
+no second module or GTT publisher is created. Its console operation hooks
+still exclude CPU access under a DRM master, and shutdown refuses retained
+native files/maps. A refusal caused by another render file keeps the native
+service configured for re-entry. A complete caller mapper is mandatory:
+this continuation does not implement the missing kernel lazy-VM adapter.
+The original Intel BO library and the unified core are composed on a host
+VM model; operational UXA/DDX admission remains separate.
+
+Primary references and exact pinned source lines, the model coverage and
+remaining dependencies are in the latest continuation of
+[intel-ddx-port.md](intel-ddx-port.md). Source decisions follow
+[DRM master ownership](https://docs.kernel.org/6.1/gpu/drm-uapi.html#primary-nodes-drm-master-and-authentication),
+[GEM memory management](https://docs.kernel.org/6.1/gpu/drm-mm.html) and the
+original libdrm 2.4.33 CPU-map/munmap caller. This is display-platform glue,
+not another implementation of DRM authentication, GEM or Intel commands.

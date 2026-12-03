@@ -870,3 +870,90 @@ and initialization-failure fallback policy, not Intel register sequences.
 The source pins, upstream file bytes and existing build-time patches stay
 unchanged. This continuation changes platform glue and host fixtures only;
 its adaptation records are in the existing Linux/DDX inventories.
+
+## Round 3 continuation: native primary files on the persistent provider
+
+The shared native file personality now connects `xddx/drm.c` to the
+already bound Linux DRM provider through `linuxdrm/native_ddx.c`.
+`intel_i915_ddx_services` installs it only on the persistent i915 owner,
+with the current binding generation and complete caller VM callbacks.
+It neither probes PCI nor binds another device. The native first file
+uses `linuxdrm_open_display`; additional primary files use upstream's
+master/magic authentication. Drop/set master, GEM ioctls, complete-event
+reads and actual poll readiness remain the original DRM operations.
+The existing owner excludes and republishes its console at those calls.
+Native shutdown refuses outstanding files and mappings before removing
+the module or unregistering its console provider. Binding identity is
+independent of a later scanout generation.
+
+The original libdrm-intel 2.4.33 CPU map operation returns the address from
+GEM_MMAP directly; it does not call mmap on an offset afterwards
+(`intel_bufmgr_gem.c:1124–1160`, unmap at 913–917/1001–1006).
+The unified server therefore reserves an implicit mapping record before
+ioctl dispatch. A returned alias remains recorded even if a later ioctl
+step fails. An error with an alias is never retried. Checked unmap and
+close failures retain their records; generation teardown releases maps
+before files. Binding contexts, files and mappings have monotonic opaque
+identities; neither recycled heap storage nor a reused owner record can
+make an old service open a new binding. Explicit GTT
+mappings use the same file/VMA alias service through
+`linuxdrm_map_mapped`, preserving 64-bit byte offsets on i686 until the
+layer validates/converts them to page offsets. There is no BO shadow or address substitution.
+The added records and hooks are private; no ABI/SDK number or header
+changes. No original driver algorithm or source pin changes.
+
+The provider's outer operation hook can report console publication or
+retirement failure after its DRM operation has consumed the Linux object.
+The native transport propagates that owner result. Failed open retains
+its cleanup token in the shared server, while failed close/unmap keeps a
+token marked as already released. A retry removes that token without
+releasing a Linux file or VMA twice. A refused shutdown, including an
+unrelated render file, preserves the installed native service for re-entry.
+
+Primary references rechecked before this glue:
+[Linux 6.1 primary files/master](https://docs.kernel.org/6.1/gpu/drm-uapi.html#primary-nodes-drm-master-and-authentication),
+[GEM memory](https://docs.kernel.org/6.1/gpu/drm-mm.html),
+[PAT aliases](https://docs.kernel.org/6.1/x86/pat.html#advanced-apis-for-drivers),
+[original libdrm 2.4.33](https://dri.freedesktop.org/libdrm/libdrm-2.4.33.tar.bz2),
+[original Intel 2.21.15](https://www.x.org/releases/individual/driver/xf86-video-intel-2.21.15.tar.bz2),
+[Linux 6.1.100 shmem](https://raw.githubusercontent.com/gregkh/linux/v6.1.100/mm/shmem.c).
+Exact master/event code is the retained 6.1.100
+`drm_auth.c:165–348`, `drm_file.c:563–660`; the unchanged Intel
+GEM_MMAP implementation is `gem/i915_gem_mman.c:61–138`.
+The official DRM VMA-offset documentation and retained
+`drm_vma_manager.h:31–42` distinguish a 64-bit byte offset from an
+unsigned-long page offset. The explicit native entry preserves that
+distinction; the ten-chip model checks a GTT byte offset above 4 GiB.
+The archive/file endpoints which refused retrieval were checked against
+retained hash inventories. The local Resource Kit Display Driver Overview
+was reread for the common drawing/fallback boundary; it is not an Intel
+register or X.Org ABI source.
+
+Host coverage composes the actual unified xddx libdrm core, the production
+native file transport and all five original libdrm-intel units on all ten
+chip models: master authentication,
+wrong driver/bus ID and stale-generation refusal, CPU and explicit GTT
+VMAs, real vblank event/poll delivery, allocation/map/unmap failure and
+retry, close after handle removal, reloc/exec/wait drawing through shared
+pages, hold/revoke/refault and balanced per-session teardown. The retained
+model's known gen2 no-transmitter DVO state allocation is accounted for
+separately, as in its pre-existing display tests. No sanitizer suppression
+is added. The production-owner fixture independently covers one device,
+console/master exclusion, CPU-file mappings, drop/set publication,
+shutdown retention and teardown. Injected owner publication errors check
+the consumed-file/VMA cleanup retries and retained failed-open token.
+The stage gate checks the new exported
+owner entry and its real CKM imports, target flags and absence of FPU.
+
+This completes the native file/master/ioctl/event transport and its
+persistent-owner installation seam with a host VM model. It does not
+supply the missing kernel lazy-VM callbacks: `core/vmm.c` currently offers
+eager `vmm_vmap`/device mappings; its kernel exception path has no
+recoverable native DDX page-fault scope. Supplying an eager BO copy or
+letting an allocation/refault failure enter the kernel exception path
+would not meet the directive. No such adapter or new panic path is added.
+The production i810 display transaction and full DRI1/DMA/SAREA/pageflip,
+the kernel native VM adapter and freestanding original BO library,
+complete UXA/cursor/overlay dispatch, DMI/OpRegion and final DDX/Mesa/WGL
+admission remain required, in that dependency order. This is a partial
+implementation record; no operational DDX owner is admitted.

@@ -165,6 +165,7 @@ def run(cmd, **kw):
 # kernel flags for the dry run of the link.
 IMPORT_DEFINERS = ('drivers/video/intel2d/driver.c', 'drivers/video/intel2d/engine.c', 'drivers/fbdev.c',
                    'drivers/video/render3d.c', 'drivers/video/linuxdrm/adapter.c', 'drivers/video/linuxdrm/kernel.c',
+                   'drivers/video/linuxdrm/native_ddx.c',
                    'core/pmm.c', 'core/output.c', 'core/task.c', 'core/display.c', 'vm/biosvm.c',
                    'drivers/video/attempt.c', 'core/render3d_transport.c', 'core/hangdiag.c')
 
@@ -360,8 +361,9 @@ def main():
 
 def native_bufmgr(common, link, module, lib, out):
     """All five unchanged libdrm_intel_la_SOURCES on the original GEM_MMAP
-    handler. A real shared-page host alias, not the SDK's CPU shadow.
-    Production native owner/VM integration remains a separate obligation.
+    handler, through the unified xddx libdrm core and native file transport.
+    A real shared-page host alias, not the SDK's CPU shadow. The production
+    owner seam is tested separately; kernel lazy VM remains an obligation.
     """
     drm = ROOT / 'third_party/libdrm-intel'
     makefile = (drm / 'intel/Makefile.am').read_text()
@@ -374,10 +376,12 @@ def native_bufmgr(common, link, module, lib, out):
     for source in sources:
         obj = out / ('native-' + source + '.o')
         run(['clang', *common, '-std=gnu99', '-D_GNU_SOURCE', '-DHAVE_LIBDRM_ATOMIC_PRIMITIVES=1',
-             '-Dioctl=i915_native_ioctl', '-Dmmap=i915_native_mmap', '-Dmunmap=i915_native_munmap',
+             '-DdrmIoctl=i915_native_drm_ioctl', '-Dioctl=i915_native_ioctl',
+             '-Dmmap=i915_native_mmap', '-Dmunmap=i915_native_munmap',
              '-Wno-everything', *includes, '-c', drm / 'intel' / source, '-o', obj])
         objects.append(obj)
     for source in (ROOT / 'tests/host/i915_native_bufmgr_test.c',
+                   ROOT / 'src/kernel/drivers/video/linuxdrm/native_ddx.c',
                    ROOT / 'src/kernel/drivers/video/intel2d/engine.c',
                    ROOT / 'tests/host/display_driver_stubs.c'):
         obj = out / ('native-' + source.stem + '.o')
@@ -385,6 +389,15 @@ def native_bufmgr(common, link, module, lib, out):
              '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
              '-I', ROOT / 'src/kernel/include', '-I', LINUX / 'include/uapi',
              '-I', drm / 'intel', '-c', source, '-o', obj])
+        objects.append(obj)
+    # The same core as every DDX port, not a second drmIoctl personality.
+    xddx = load('native_xddx_build', ROOT / 'src/kernel/drivers/video/xddx/build.py')
+    for i, source in enumerate([*xddx.server_sources(), ROOT / 'tests/host/i915_native_xddx_test.c']):
+        obj = out / ('native-server-' + str(i) + '.o')
+        upstream = bool({'gen', 'upstream', 'xorg-server-headers'} & set(source.parts))
+        san = ['-fno-sanitize=undefined'] if upstream else []
+        run(['clang', *common, *san, '-std=gnu99', '-ffunction-sections', '-fdata-sections',
+             *xddx.server_flags(32768), *xddx.server_includes(False), '-c', source, '-o', obj])
         objects.append(obj)
     # Raw symbols, before the final link: no original BO library or test
     # definition may duplicate a provider/layer definition. Undefined
@@ -399,10 +412,10 @@ def native_bufmgr(common, link, module, lib, out):
             if name in definitions: raise AssertionError(f'duplicate {name}: {obj}, {definitions[name]}')
             definitions[name] = obj
     binary = out / 'i915_native_bufmgr_test'
-    run(['clang', *link, *objects, module, lib, '-pthread', '-o', binary])
+    run(['clang', *link, *objects, module, lib, '-pthread', '-Wl,--gc-sections', '-lm', '-o', binary])
     run([binary], env=ENV)
     for obj in objects: obj.unlink()
-    print('PASS native libdrm-intel original five-unit library, GEM_MMAP caller and raw nm uniqueness', flush=True)
+    print('PASS unified xddx core, native DRM transport, original five-unit libdrm-intel GEM_MMAP caller and raw nm uniqueness', flush=True)
 
 
 def aperture_host(common, out):
@@ -430,7 +443,8 @@ def mesa_end_to_end(san, ubsan, common, link, module, lib, out):
     e2e = out / 'mesa_i915_kernel_test'
     objs = []
     for src in (ROOT / 'tests/host/mesa_i915_kernel_test.c', ROOT / 'src/kernel/drivers/video/intel2d/engine.c',
-                ROOT / 'src/kernel/drivers/video/intel2d/i915_platform.c', ROOT / 'tests/host/i915_admission_stubs.c',
+                ROOT / 'src/kernel/drivers/video/intel2d/i915_platform.c',
+                ROOT / 'src/kernel/drivers/video/linuxdrm/native_ddx.c', ROOT / 'tests/host/i915_admission_stubs.c',
                 ROOT / 'src/kernel/drivers/video/linuxdrm/adapter.c', ROOT / 'tests/host/display_driver_stubs.c',
                 # fx-gpuhist rounds 24-26: the adapter's window present and frame conversion call the DRM
                 # framework's box and conversion helpers (drm.c drm_window_boxes_check, drm_window_rects,

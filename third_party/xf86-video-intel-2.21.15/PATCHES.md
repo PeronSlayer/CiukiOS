@@ -70,3 +70,14 @@ refresh or close. This is host glue for a serialized native Mesa peer, not
 an implementation of the upstream DRI1 DMA/SAREA/IRQ/pageflip service or a
 claim that a second resource owner may be created. Pristine sources and
 all prior legacy register/PLL/VT/2D sequences remain unchanged.
+
+## fx-intelops native file dependency
+
+No source-view or upstream-driver change. The shared server now records
+aliases returned directly by GEM_MMAP, including later ioctl failure,
+and uses optional real provider readiness for its event loop. The shared
+Linux DRM native file adapter and persistent-i915 installation seam are
+host-tested with the original five-unit libdrm-intel 2.4.33 caller. Kernel
+lazy VM, complete legacy DRI1, full UXA and operational DDX admission
+remain incomplete; no selected upstream unit is disabled to claim them.
+See `docs/design/intel-ddx-port.md` for pinned sources and test boundaries.

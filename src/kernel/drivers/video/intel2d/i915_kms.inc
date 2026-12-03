@@ -401,10 +401,14 @@ static int kms_shutdown_locked(void *arg)
     (void)arg;
     if (!platform.persistent || !platform.port) return 0;
     if (platform.lost || platform.firmware) return -EBUSY;
+    if (platform.ddx.files) return -EBUSY;
     platform.stopping=true;
     int e=i915_port_destroy(platform.port);
     platform.stopping=false;
     if (e) return e;
+    /* A refusal (including an unrelated render file) keeps the native
+     * service usable for VT re-entry. No file can appear under this lock. */
+    (void)linuxdrm_native_fini(&platform.ddx);
     platform.port=NULL;
     e=display_kms_unregister(&kms_ops);
     if (e) return e;
@@ -417,3 +421,44 @@ static int kms_shutdown_locked(void *arg)
 }
 
 int intel_i915_shutdown(void) { return w32_render3d_try_locked(kms_shutdown_locked,NULL); }
+
+static int ddx_access(void *ctx,struct linuxdrm_device *dev,uint32_t generation)
+{
+    (void)ctx;
+    return platform.persistent && !platform.stopping && !platform.firmware && valid(NULL) &&
+        platform.port && i915_port_device(platform.port)==dev && platform.ddx_generation==generation ? 0 : -ENODEV;
+}
+struct ddx_setup { struct xddx_services *services; const struct linuxdrm_file_mapper *mapper; };
+static int ddx_result(void *ctx,int error) { (void)ctx; return kms_result(error); }
+static int ddx_setup_locked(void *arg)
+{
+    struct ddx_setup *q=arg;
+    if (!q->services || !q->mapper) return -EINVAL;
+    if (q->services->drm || q->services->drm_ctx || platform.ddx.device) return -EBUSY;
+    if (!platform.persistent || platform.stopping || platform.firmware || !platform.port || !valid(NULL)) return -ENODEV;
+    const struct linuxdrm_platform *kernel=linuxdrm_kernel_platform();
+    if (!kernel || !kernel->alloc || !kernel->free || !platform.pci) return -ENODEV;
+    static const char hex[]="0123456789abcdef";
+    memcpy(platform.ddx_busid,"pci:0000:00:00.0",17);
+    platform.ddx_busid[9]=hex[platform.pci->bus>>4];
+    platform.ddx_busid[10]=hex[platform.pci->bus&15];
+    platform.ddx_busid[12]=hex[platform.pci->dev>>4];
+    platform.ddx_busid[13]=hex[platform.pci->dev&15];
+    platform.ddx_busid[15]=hex[platform.pci->fn&7];
+    /* This is the binding generation, not a CRTC/scanout generation: a
+     * mode commit or DropMaster must not invalidate the borrowed file. */
+    struct linuxdrm_native owner={.device=i915_port_device(platform.port),.driver="i915",
+        .busid=platform.ddx_busid,.generation=platform.generation,.ctx=kernel->ctx,
+        .access=ddx_access,.result=ddx_result,.alloc=kernel->alloc,.free=kernel->free,.mapper=*q->mapper};
+    if (!q->mapper->map || !q->mapper->revoke || !q->mapper->release) return -EINVAL;
+    platform.ddx_generation=owner.generation;
+    int e=linuxdrm_native_init(&platform.ddx,&owner);
+    if (e) { platform.ddx_generation=0; return e; }
+    q->services->drm=linuxdrm_native_ops(); q->services->drm_ctx=linuxdrm_native_context(&platform.ddx);
+    return 0;
+}
+int intel_i915_ddx_services(struct xddx_services *services,const struct linuxdrm_file_mapper *mapper)
+{
+    struct ddx_setup q={services,mapper};
+    return w32_render3d_try_locked(ddx_setup_locked,&q);
+}
