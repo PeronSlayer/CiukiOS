@@ -106,5 +106,12 @@
     "changes": "Unchanged complete libdrm_radeon source group selected by sdk/mesa/drivers/radeon/recipe.py. HAVE_LIBDRM_RADEON enables the Mesa 7.11.2 real GEM branch and replaces its bundled no-libdrm CS_SOURCES. Private GEM ioctl/map glue; no successful PRIME stub. No vendored source bytes changed.",
     "internal_headers": "radeon/radeon_bo.h, radeon_bo_int.h, radeon_cs.h and radeon_cs_int.h are forced before Mesa's copied declarations in every classic Radeon unit, so legacy allocation and modern dispatch/getters share the libdrm 2.4.110 CS id layout.",
     "pe_binding": "sdk/mesa/drivers/radeon/gem_platform.h supplies a private 64-bit off_t spelling after Wine CRT declarations; CRT _off_t/stat and public SDK types are unchanged, and libdrm's large-file static assertion is retained."
+  },
+  "radeonops_round2_continuation": {
+    "date": "2026-12-03",
+    "source_version": "libdrm 2.4.110 (all pinned source bytes unchanged)",
+    "changes": "Classic DRI2 loader uses the original GEM/CS, flink, import, tiling and blit services. Process transport retries retained UNMAPs before disposing their native/WGL device owner.",
+    "evidence": "Raw archive/PE strong-symbol audit in test_mesa_radeon_gem.py; scripted and connected classic loader fixtures.",
+    "shared_transport": "Gallium retains refused UNMAP records and cg_drm_retire protects/drains callback owners; shared BO-family wire descriptors use the private cm_device retry list. Native fixture covers descriptor reuse, refusal, retry and owner isolation. No upstream bytes change."
   }
 }

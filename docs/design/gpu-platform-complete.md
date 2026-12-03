@@ -3945,3 +3945,17 @@ The protocol behavior was checked against Microsoft's
 [MOUSEINPUT reference](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-mouseinput),
 [mouse_event reference](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-mouse_event) and
 [SetForegroundWindow rules](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setforegroundwindow).
+
+### fx-radeonops continuation: process GEM mapping retirement
+
+The shared Gallium transport now preserves an exact mapping/callback record
+when UNMAP refuses. Private cg_drm_retire first refuses an active descriptor
+owner, then retries retained mappings before cm_device disposes its
+callback owner/authenticated client. The shared R300/NV30/SVGA/i915 wire
+records select that private callback. Classic R100/R200 has the equivalent
+rule in its libdrm GEM transport; no second kernel mapping manager or public
+ABI is introduced. Descriptor reuse must not redirect an older mapping's
+release, and retiring one owner must not release another's view. The new
+native fixture in test_gallium_r300.py checks those cases. The decision
+follows [mmap/munmap descriptor and release semantics](https://www.kernel.org/doc/man-pages/online/pages/man2/munmap.2.html)
+and the retained libdrm 2.4.110 bindings. Support tiers do not change.

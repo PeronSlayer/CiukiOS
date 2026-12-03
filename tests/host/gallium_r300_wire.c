@@ -34,6 +34,9 @@ static struct {
     struct ciuki_w32_render3d_args a;
     struct ciuki_drm_ioctl_ref ref;
 } seen;
+/* This wire-only fixture owns no descriptors or mappings. Verify callback
+ * registration/refusal; the real retained-map path has a native fixture. */
+int cg_drm_retire(void *opaque) { assert(opaque == &seen); return -EBUSY; }
 
 static int exchange(void *opaque, struct ciuki_w32_render3d_args *a, void *data) {
     seen.calls++;
@@ -52,6 +55,7 @@ int main(void) {
             r300 = cm_drivers[n];
         }
     assert(r300 && r300->buffer_objects == 1 && r300->wire_control && !r300->create);
+    assert(r300->retire && r300->retire(&seen) == -EBUSY);
     struct radeon_info_arg q = {.request = 0 /* RADEON_INFO_DEVICE_ID */};
     int e = r300->wire_control(&seen, exchange, RADEON_INFO_REQUEST, &q, sizeof(q));
     assert(e == 0 && seen.calls == 1);

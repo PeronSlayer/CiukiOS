@@ -324,6 +324,10 @@ python3 -B "$root/tests/host/test_mesa_r128_wgl.py"
 python3 -B "$root/tests/host/test_mesa_radeon.py"
 python3 -B "$root/tests/host/test_mesa_radeon_wgl.py"
 python3 -B "$root/tests/host/test_mesa_radeon_gem.py"
+nice -n 19 python3 -B "$root/tests/host/test_mesa_radeon_kms_wgl.py"
+if [[ ${CIUKI_SKIP_I386:-0} != 1 ]]; then
+    nice -n 19 python3 -B "$root/tests/host/test_mesa_radeon_kms_wgl.py" --i386
+fi
 python3 -B "$root/tests/host/test_radeon_kms.py"
 python3 -B "$root/tests/host/test_gallium_r300.py"
 python3 -B "$root/tests/host/test_mesa_tdfx.py"

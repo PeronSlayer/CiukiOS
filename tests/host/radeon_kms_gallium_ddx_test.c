@@ -7,6 +7,7 @@
 #include "ciuki_gallium.h"
 #include "cg_drm.h"
 #include "ddx_transport.h"
+#include "ciuki_radeon_kms.h"
 #include <drm.h>
 #include <radeon_drm.h>
 #include <dlfcn.h>
@@ -143,11 +144,16 @@ static int render(int fd, unsigned name, unsigned pitch, unsigned width, unsigne
                   int (*buffers)(void *, unsigned, unsigned, unsigned *, unsigned *), void *buffers_ctx,
                   int (*between)(void *), void *between_ctx)
 {
-#define CHECK(c) do { if (!(c)) { fprintf(stderr, "live Gallium check line %d: %s\n", __LINE__, #c); \
+#define CHECK(c) do { if (!(c)) { fprintf(stderr, "live Mesa check line %d: %s\n", __LINE__, #c); \
     abort(); } } while (0)
-    const char *path = getenv("CIUKI_R300_GALLIUM_DDX_MODULE");
+    uint32_t chipset = 0;
+    struct drm_radeon_info info = {.request = RADEON_INFO_DEVICE_ID, .value = (uintptr_t)&chipset};
+    CHECK(!radeon_kms_ddx_ioctl(fd, DRM_IOCTL_RADEON_INFO, &info));
+    unsigned renderer = radeon_kms_renderer(0x1002, chipset);
+    const int classic = renderer == RADEON_KMS_CLASSIC_FAMILY;
+    const char *path = getenv(classic ? "CIUKI_RADEON_CLASSIC_DDX_MODULE" : "CIUKI_R300_GALLIUM_DDX_MODULE");
     CHECK(path && *path);
-    /* A process keeps its Gallium module mapped until exit, as CiukiOS's
+    /* A process keeps its Mesa driver module mapped until exit, as CiukiOS's
      * per-process loader does. NODELETE keeps that lifetime across this
      * fixture's repeated frames: dlclose would otherwise unmap the module's
      * pthread_once-initialized globals (still referenced, never freed by
@@ -167,7 +173,7 @@ static int render(int fd, unsigned name, unsigned pitch, unsigned width, unsigne
     struct bridge b = {.lock = PTHREAD_MUTEX_INITIALIZER, .fd = fd, .back_mode = back_mode, .pitch = pitch,
                        .width = width, .height = height, .present = present, .present_ctx = present_ctx,
                        .buffers = buffers, .buffers_ctx = buffers_ctx};
-    struct cm_display display = {.driver = CG_FAMILY_R300, .width = width, .height = height,
+    struct cm_display display = {.driver = renderer, .chipset = chipset, .width = width, .height = height,
         .color_bits = 32, .depth_bits = 24, .double_buffer = 1, .front = back_mode ? 0 : name,
         .back = back_mode ? name : 0, .color_pitch = pitch, .opaque = &b, .ioctl = transport,
         .buffers = buffers ? bridge_buffers : NULL};
@@ -206,11 +212,11 @@ static int render(int fd, unsigned name, unsigned pitch, unsigned width, unsigne
         glEnd();
         CHECK(!glGetError());
         int swapped = cm_swap(context);
-        if (swapped) fprintf(stderr, "live Gallium: cm_swap %d (PRESENT %u, result %d, buffers queried %u, fallback %u, "
+        if (swapped) fprintf(stderr, "live Mesa: cm_swap %d (PRESENT %u, result %d, buffers queried %u, fallback %u, "
                              "imports %u)\n", swapped, b.presents, b.present_result, b.buffer_queries, b.fallback, b.imports);
         CHECK(!swapped && !glGetError());
         if (!pass) {
-            CHECK(b.presents == 1 && !b.present_result && b.imports == 1 && !b.buffer_queries);
+            CHECK(b.presents == 1 && !b.present_result && (classic ? b.imports > 1 : b.imports == 1) && !b.buffer_queries);
             CHECK(!between(between_ctx));
         }
     }
@@ -220,13 +226,14 @@ static int render(int fd, unsigned name, unsigned pitch, unsigned width, unsigne
     /* c24: after the invalidation the stale back's PRESENT answers ESTALE,
      * one query, the new back's PRESENT succeeds (3 with the first frame). */
     const unsigned want_presents = between ? 3u : buffers ? 2u : 1u;
-    if (back_mode) CHECK(b.presents == want_presents && b.present_handle && !swap_waits && !b.fallback &&
+    if (back_mode) CHECK(b.presents == want_presents && b.present_handle && (classic || !swap_waits) && !b.fallback &&
                          !b.present_result && b.buffer_queries == (buffers ? 1u : 0u));
     CHECK(cm_make_current(NULL));
     cm_destroy(context); /* drain the real winsys submission worker before releasing b */
     cm_platform_shutdown();
-    CHECK(b.cs && b.imports == (buffers ? 2u : 1u) && (back_mode || b.waits) && !b.fallback && b.maps == b.unmaps);
-    printf("live Gallium: frame %u (%s), real CS %u/import %u/wait %u (at swap %u), views %u/%u, PRESENT %u, CPU fallback %u, "
+    CHECK(b.cs && (classic ? b.imports > 1 : b.imports == (buffers ? 2u : 1u)) &&
+          (back_mode || b.waits) && !b.fallback && b.maps == b.unmaps);
+    printf("live Mesa: frame %u (%s), real CS %u/import %u/wait %u (at swap %u), views %u/%u, PRESENT %u, CPU fallback %u, "
            "buffers queried %u\n", frame, buffers ? "DRI2 back, re-queried after ESTALE" : back_mode ? "DRI2 back" : "front",
            b.cs, b.imports, b.waits, swap_waits, b.maps, b.unmaps, b.presents, b.fallback, b.buffer_queries);
     CHECK(!pthread_mutex_destroy(&b.lock));

@@ -498,3 +498,16 @@ units supply ASIC/GART/CS/display behavior. The 13-board host suite tests
 actual ATI KMS/EXA activation and classic display freeze/thaw separately
 from the seven R300/R4xx Gallium rendering boards. IGP admission and the
 production classic DRI2/WGL migration are still missing.
+
+### Round 2 continuation: classic renderer routing
+
+No additional upstream patch. The production kms_host selector now permits
+discrete pre-R300 takeover with the same provider/ATI KMS path. The private
+renderer identity is 23 on those chips and 11 on R300/R4xx; the classic
+fallback is selected until an older chip actually publishes its KMS
+provider. Initial native BAR bounds remain group-specific; the worker
+acquires the full upstream register aperture itself. The actual module,
+CS checker, CP and ATI PRESENT are exercised with classic Mesa on six
+older synthetic boards. Pixel, kept classic context and reset evidence
+remain distinct from that protocol result. UPSTREAM.json records the
+continuation without changing any input hash.

@@ -66,6 +66,10 @@ struct cm_driver {
      * its first upload, the bytes copied in for the replay). 0: the image is
      * allocated whole and the family writes texels into it before upload. */
     uint32_t agp_sparse;
+    /* A private process BO transport may retain refused UNMAP callbacks.
+     * Drain them before freeing display.opaque; refusal retains the device
+     * and its kernel client for a later cm_device_close retry. */
+    int (*retire)(void *device);
 };
 extern const struct cm_driver *const cm_drivers[];
 int cm_option_set(void *,const char *,int);

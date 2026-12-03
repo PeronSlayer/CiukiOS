@@ -235,3 +235,21 @@ The classic PE binding selects a private 64-bit off_t spelling after the
 CRT declarations, preserving CRT _off_t/stat and libdrm's large-file
 static assertion. This follows the existing Gallium PE binding; the
 process MAP protocol already has a 64-bit offset. No public SDK type changes.
+
+### fx-radeonops Round 2 continuation
+
+No additional upstream patch. The production classic DRI2 loader now uses
+this complete source group for GEM attachments, flink/import, tiling and
+CS, alongside the retained DRI1 managers. Retained UNMAPs are drained
+before private device disposal; a refusal retains the owner and kernel
+client and a later open/close retries it. Both the raw classic archive and
+PE source composition are audited for duplicate external definitions;
+no symbols are localized to conceal a duplicate implementation.
+
+The same audit corrects the shared Gallium platform's release ordering:
+`sdk/gallium/libdrm.c` retains a mapping record until UNMAP succeeds.
+Private cg_drm_retire and the shared wire descriptors prevent disposal of
+an active/saved callback owner and drain exact releases after descriptor
+close. This is native platform glue; pinned libdrm source bytes and public
+SDK types are unchanged. The native mapping-retirement fixture runs from
+test_gallium_r300.py; its i386 wire fixture checks callback registration.

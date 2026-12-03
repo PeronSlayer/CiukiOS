@@ -680,6 +680,11 @@ def host_tier(common=None):
         print(f"live Gallium: nm dynamic boundary {len(exports)} cm_* exports, no duplicate executable definition PASS",
               flush=True)
         runtime_env["CIUKI_R300_GALLIUM_DDX_MODULE"] = str(module)
+        classic = runpy.run_path(str(ROOT / 'tests/host/radeon_classic_module.py'))['build'](ROOT, san)
+        classic_exports = {line.split()[-1] for line in nm(classic, '-D', '--defined-only') if line.split()}
+        assert classic_exports and all(s.startswith('cm_') for s in classic_exports), sorted(classic_exports)
+        assert not classic_exports & executable, sorted(classic_exports & executable)
+        runtime_env['CIUKI_RADEON_CLASSIC_DDX_MODULE'] = str(classic)
         suppression = hdir / "gallium-r300-lsan.supp"
         suppression.write_text("leak:r300_plug_in_stencil_ref_fallback\n")
         runtime_env["LSAN_OPTIONS"] = "suppressions=" + str(suppression) + ":print_suppressions=1"

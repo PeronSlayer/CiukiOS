@@ -558,7 +558,7 @@ int radeon_kms_backend_window_layout(const struct render3d_service *s, const str
     if (!a->width || !a->height || a->width > p->width || a->height > p->height) return -EINVAL;
     if ((a->format != 32 && a->format != 16) || a->format != p->bpp ||
         (a->levels != 0 && a->levels != 16 && a->levels != 24)) return -EOPNOTSUPP;
-    *info = (struct ciuki_drm_info){ .version = CIUKI_DRM_VERSION, .driver = RADEON_KMS_GALLIUM_FAMILY,
+    *info = (struct ciuki_drm_info){ .version = CIUKI_DRM_VERSION, .driver = radeon_kms_renderer(g.host.vendor, g.host.device),
                                      .chipset = g.host.device, .generation = s->generation,
                                      .width = a->width, .height = a->height, .color_bits = a->format,
                                      .depth_bits = a->levels };
@@ -643,7 +643,7 @@ static int provider_layout(const struct render3d_service *s, const struct ciuki_
         a->width > 4096 || a->height > 4096) return -EINVAL;
     if ((a->format != 32 && a->format != 16) || a->format != p->bpp ||
         (a->levels != 0 && a->levels != 16 && a->levels != 24)) return -EOPNOTSUPP;
-    *info = (struct ciuki_drm_info){ .version = CIUKI_DRM_VERSION, .driver = RADEON_KMS_GALLIUM_FAMILY,
+    *info = (struct ciuki_drm_info){ .version = CIUKI_DRM_VERSION, .driver = radeon_kms_renderer(g.host.vendor, g.host.device),
                                      .chipset = g.host.device, .generation = s->generation,
                                      .width = a->width, .height = a->height, .color_bits = a->format,
                                      .depth_bits = a->levels };
@@ -973,7 +973,13 @@ void radeon_kms_backend_forget(void)
     g.selected = false;
 }
 
-bool radeon_kms_backend_selected(void) { return g.configured && g.selected && !g.lost; }
+bool radeon_kms_backend_selected(void)
+{
+    /* Pre-R300 has a complete legacy fallback. Select its classic KMS
+     * renderer only after the actual DDX provider owns the display. */
+    return g.configured && g.selected && !g.lost &&
+        (g.prov || radeon_kms_renderer(g.host.vendor, g.host.device) == RADEON_KMS_R300_FAMILY);
+}
 
 int radeon_kms_backend_stop(void)
 {

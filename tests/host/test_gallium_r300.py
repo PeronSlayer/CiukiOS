@@ -172,6 +172,15 @@ def main():
     check_ids()
     out = ROOT / 'build/host' / ('gallium-r300-sanitize' if sanitize else 'gallium-r300')
     module = gallium.build(out, sanitize=sanitize, jobs=int(os.environ.get('GALLIUM_JOBS', '4')))
+    retained = out / 'gallium_mapping_retire_test'
+    retained_flags = ['-std=c11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-D_GNU_SOURCE',
+                      '-I', str(ROOT / 'sdk/gallium'), '-I', str(ROOT / 'sdk/mesa'),
+                      '-I', str(gallium.LIBDRM), '-I', str(gallium.LIBDRM / 'include/drm')]
+    if sanitize:
+        retained_flags += gallium.SANITIZE
+    subprocess.run(['clang', *retained_flags, str(ROOT / 'tests/host/gallium_mapping_retire_test.c'),
+                    str(ROOT / 'sdk/gallium/libdrm.c'), '-o', str(retained)], check=True)
+    subprocess.run([str(retained)], check=True)
     exported = set(subprocess.run(['nm', '-D', '--defined-only', '--format=just-symbols', str(module)],
                                   check=True, capture_output=True, text=True).stdout.split())
     boundary = core_test.BOUNDARY | core_test.DEVICE  # fx-gpuplat round 2: the device adapter is in the module

@@ -777,3 +777,21 @@ the classic Mesa DRI2 drawable/context adapter, native renderer routing
 and connected WGL fullscreen/window present; the native host selector has
 not been changed ahead of that implementation. The complete source and
 remaining-obligation inventory is build/codex/radeonops-report.md.
+
+### fx-radeonops Round 2 continuation: shared KMS renderer routing
+
+Discrete R100/R200 now enter the same production KMS worker and ATI
+6.14.6 drmmode/EXA/DRI2 provider as R300/R4xx. Its private renderer identity
+is 23 (the existing classic Mesa library's new DRI2 loader), versus 11 for
+R300 Gallium and 7 for a failed-takeover DRI1 fallback. A pre-R300 device
+selects the KMS backend only after a provider is present. The native
+initial mapping retains its chip group's bounds; the worker independently
+acquires the full upstream register BAR. No public SDK/DRM record changes.
+
+The continuation runs real Mesa 7.11.2 contexts and libdrm 2.4.110 GEM/CS
+through the actual module's CS checker/CP and ATI PRESENT on six older
+synthetic boards. Scripted WGL separately exercises fullscreen/window
+routing, invalidation and retained cleanup. Neither test is a classic
+raster oracle or a connected WGL/scanout pixel result. See the continuation
+in `mesa-drm-port.md` and the implementation report for the generated-view
+patches and exact remaining admission work; no support level rises here.

@@ -39,7 +39,8 @@ def variables(path):
 # of a cache key."): _mesa_search_program_cache compared a cached key with
 # memcmp(.., keysize) of the caller's size, reading past a shorter cached
 # key (tests/host/test_mesa_prog_cache.py).
-CORE_PATCHES = {'src/mesa/program/prog_cache.c': ('0001-mesa-dont-memcmp-off-the-end-of-a-cache-key.patch',)}
+CORE_PATCHES = {'src/mesa/program/prog_cache.c': ('0001-mesa-dont-memcmp-off-the-end-of-a-cache-key.patch',),
+                'src/mesa/swrast_setup/ss_context.c': ('0002-swsetup-defined-member-offset.patch',)}
 CORE_PATCHED = ROOT / 'build/external/mesa-7.11.2-core-ciuki'
 
 
@@ -348,6 +349,8 @@ def _build(folder, sdk, sanitize, pe, extra_flags=(), x86_asm=False):
         language = ['-std=gnu++98','-fno-exceptions','-fno-rtti','-fno-threadsafe-statics'] if src.suffix=='.cpp' else ['-std=gnu99']
         dep = obj.with_suffix('.d')
         extra = [a for f in FAMILIES for a in f['flags'](ROOT, src)]
+        if src.is_relative_to(CORE_PATCHED):
+            extra += ['-I', str((MESA / src.relative_to(CORE_PATCHED)).parent)]
         if 'mga' in src.parts: extra += ['-DdriDriverAPI=cm_mga_DriverAPI', '-D__driConfigOptions=cm_mga_ConfigOptions', '-D__driDriverExtensions=cm_mga_DriverExtensions']
         if "sis" in src.parts and src.is_relative_to(MESA):
             extra += ["-DdriDriverAPI=cm_sis_driDriverAPI", "-D__driDriverExtensions=cm_sis_driDriverExtensions",

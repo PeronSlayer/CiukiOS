@@ -109,6 +109,7 @@ int gl_module_window16(uint32_t family) {
            (family >= GL_MODULE_FAMILY_MGA && family <= GL_MODULE_FAMILY_NOUVEAU) ||
            (family >= GL_MODULE_FAMILY_R300 && family <= GL_MODULE_FAMILY_I915) ||       /* round 24: linuxdrm adapter */
            family == GL_MODULE_FAMILY_I915_CLASSIC ||                                     /* round 25: gen2, same adapter */
+           family == GL_MODULE_FAMILY_RADEON_KMS ||
            /* fx-tridentxp round 8: the Trident owner presents windows (trident_3d_drm.c tri_present_window) and its
             * 16-bit buffers are R5G6B5; round 9: on a 5:5:5 desktop too, the kernel converts the presented boxes
             * (drm.c drm_present_convert, fx-gpuhist round 25) */

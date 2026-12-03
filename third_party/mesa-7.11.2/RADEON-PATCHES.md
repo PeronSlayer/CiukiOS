@@ -61,3 +61,41 @@ the descriptor slot is reused. The PE-only O_CLOEXEC spelling imports the
 existing Linux DRM flag value from CiukiOS abi.h; it is never passed to
 msvcrt open. Reference: [upstream mmap manual](https://www.kernel.org/doc/man-pages/online/pages/man2/mmap.2.html),
 libdrm 2.4.110 xf86drm.c command helpers and radeon_bo_gem.c.
+
+## Round 2 continuation: native DRI2/WGL glue
+
+Supersedes the earlier missing-loader statement above. Private renderer 23
+now selects `sdk/mesa/drivers/radeon/kms.c` in the existing classic module.
+It calls both original drivers' InitScreen2 and context/drawable entry
+points. DRI2 callbacks provide private GEM colour/depth objects; original
+libdrm supplies names, imports, tiling, mappings and CS. The upstream blit
+vtable supplies copy-swap into the private front and copy into ATI's actual
+server back. PRESENT uses the existing copied native DRM transport; ESTALE
+asks BUFFERS once and replays the intact frame. Window clipping stays in
+ATI's server PRESENT_WINDOW path. The family-7 DRI1 adapter is retained.
+
+Generated views, applied with `patch --fuzz=0` by the recipe (both families
+compile the shared common units once):
+
+| Original Mesa 7.11.2 file | Listed patch | Reason |
+| --- | --- | --- |
+| `radeon/radeon_common_context.c` | `sdk/mesa/drivers/radeon/patches/0001-dri2-no-sarea.patch` | KMS has no SAREA; avoid null member formation. Select FRONT for a single-buffer visual and NULL for an absent depth attachment. |
+| `radeon/radeon_fbo.c` | `sdk/mesa/drivers/radeon/patches/0002-single-buffer-resize.patch` | Avoid forming a member pointer through an absent back renderbuffer. |
+| `radeon/radeon_common.c` | `sdk/mesa/drivers/radeon/patches/0003-no-depth-renderbuffer.patch` | Defined NULL depth/colour renderbuffer references for a depth-free visual. |
+| `swrast_setup/ss_context.c` | `sdk/mesa/patches/0002-swsetup-defined-member-offset.patch` | Standard offsetof in the shared TNL meta-clear path; see CORE-PATCHES.md. |
+
+No pinned source bytes or raster/register algorithms change. Private
+attachments follow ATI 6.14.6 `radeon_dri2.c` and `drmmode_get_*_align`
+(pre-R600 256-byte tiled pitch, 16-row height, 4 KiB base; macro colour,
+macro+micro depth). Refused UNMAP records retain their original callback;
+private device close retains the authenticated client and automatically
+retries on a later open/close before freeing its callback owner.
+
+Scripted native WGL tests cover fullscreen/window context dispatch, CS,
+PRESENT, invalidation and refused cleanup. The i386 build uses the real
+CONTROL_REF wire; its execution is a lead gate. The connected six-board
+fixture runs classic Mesa through the actual Linux CS checker/CP and ATI
+DDX; it is protocol evidence, not an R100/R200 pixel oracle. Read-only
+capability contexts, a connected classic raster oracle and a live classic
+context across reset/firmware handback still need implementation/evidence.
+No hardware-support tier is raised by these tests.

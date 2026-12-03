@@ -10,6 +10,8 @@
 #include <sys/mman.h>
 #endif
 struct cm_device {
+    struct cm_device *retained_next;
+    int retained;
     const struct cm_driver *driver;
     cm_exchange exchange;
     void *opaque;
@@ -39,6 +41,8 @@ struct cm_device {
     uint64_t agp_backed_bytes;
     size_t agp_prefix;
 };
+static struct cm_device *retained_devices;
+static void drain_retained(struct cm_device *except);
 /* fx-anim3d: the RAM images of a lazy device. Native: one anonymous mapping,
  * inaccessible (no backing reserved, CiukiOS execution ABI: PROT_NONE may
  * omit backing until access is enabled) except [rw_first, bytes). */
@@ -336,6 +340,7 @@ static struct cm_device *bo_device_open(struct cm_device *d,const struct ciuki_w
 }
 static struct cm_device *device_open(cm_exchange call,void *opaque,const struct ciuki_w32_render3d_args *request,int probe,int lazy) {
     if(!call || !request) return NULL;
+    drain_retained(NULL);
     struct cm_device *d=calloc(1,sizeof(*d)); if(!d) return NULL;
     d->exchange=call; d->opaque=opaque; d->request=*request; d->lazy=lazy && !probe;
     struct ciuki_w32_render3d_args a=*request;
@@ -397,8 +402,7 @@ struct cm_device *cm_device_open(cm_exchange call,void *opaque,const struct ciuk
 struct cm_device *cm_device_probe(cm_exchange call,void *opaque,const struct ciuki_w32_render3d_args *r) { return device_open(call,opaque,r,1,0); }
 struct cm_device *cm_device_open_lazy(cm_exchange call,void *opaque,const struct ciuki_w32_render3d_args *r) { return device_open(call,opaque,r,0,1); }
 const struct ciuki_drm_info *cm_device_info(const struct cm_device *d) { return d ? &d->info : NULL; }
-void cm_device_close(struct cm_device *d) {
-    if(!d) return;
+static void dispose_device(struct cm_device *d) {
     struct ciuki_w32_render3d_args a={.kind=CIUKI_DRM_CLOSE};
     if(!d->probe) (void)exchange(d,&a,NULL);
     free(d->touched[0]); free(d->touched[1]);
@@ -408,6 +412,30 @@ void cm_device_close(struct cm_device *d) {
     if(d->lazy) { image_unmap(d->display.aperture,d->aperture_map); image_unmap(d->display.framebuffer,d->framebuffer_map); }
     else { free(d->display.aperture); free(d->display.framebuffer); }
     free(d);
+}
+static void drain_retained(struct cm_device *except) {
+    for(struct cm_device **p=&retained_devices;*p;) {
+        struct cm_device *d=*p;
+        if(d==except || d->driver->retire(d)) { p=&d->retained_next; continue; }
+        *p=d->retained_next;
+        dispose_device(d);
+    }
+}
+void cm_device_close(struct cm_device *d) {
+    if(!d) return;
+    drain_retained(d);
+    if(d->driver && d->driver->retire && d->driver->retire(d)) {
+        /* WGL releases its pointer after this void boundary. Keep an
+         * internal retry owner, including the authenticated kernel client,
+         * until a later open/close can actually unmap every retained view. */
+        if(!d->retained) {
+            d->retained=1; d->retained_next=retained_devices; retained_devices=d;
+        }
+        return;
+    }
+    if(d->retained) for(struct cm_device **p=&retained_devices;*p;p=&(*p)->retained_next)
+        if(*p==d) { *p=d->retained_next; break; }
+    dispose_device(d);
 }
 struct cm_context *cm_device_context(struct cm_device *d,struct cm_context *share,int double_buffer,unsigned alpha,unsigned stencil) {
     if(!d || d->error) return NULL;

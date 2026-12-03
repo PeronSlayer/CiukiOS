@@ -85,6 +85,8 @@ int gl_module_family_555(uint32_t family);
 #define GL_MODULE_FAMILY_UNICHROME 5u
 #define GL_MODULE_FAMILY_R128 6u
 #define GL_MODULE_FAMILY_RADEON 7u
+/* Complete Mesa 7.11.2 R100/R200 GEM/DRI2 adapter in the classic library. */
+#define GL_MODULE_FAMILY_RADEON_KMS 23u
 #define GL_MODULE_FAMILY_MACH64 8u
 #define GL_MODULE_FAMILY_TDFX 9u
 #define GL_MODULE_FAMILY_NOUVEAU 10u

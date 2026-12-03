@@ -210,6 +210,10 @@ void radeon_kms_counters(struct radeon_kms_counters *out);
  * -95 (EOPNOTSUPP) for every device outside the frozen list of
  * docs/design/f7-family-radeon-r300.md section 2. */
 int radeon_kms_identify(unsigned int vendor, unsigned int device, unsigned int *family, unsigned int *flags);
+/* Private process renderer identities: classic GEM/DRI2 and Gallium. */
+#define RADEON_KMS_CLASSIC_FAMILY 23u
+#define RADEON_KMS_R300_FAMILY 11u
+unsigned int radeon_kms_renderer(unsigned int vendor, unsigned int device);
 
 /* ---- round 2: the device ---------------------------------------------------- */
 /* The owner's PCI function: BAR0 VRAM aperture, BAR1 I/O, BAR2 registers

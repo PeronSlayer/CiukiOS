@@ -59,7 +59,8 @@ static int cg_drm_wire(void *opaque, cm_exchange exchange, unsigned request, voi
  * owner copy it into the window's visible boxes, as the X server's Present
  * extension copies a DRI3 client's pixmap through the window's clip. */
 #define CG_WIRE_DRIVER(family) \
-    {.id = (family), .wire_control = cg_drm_wire, .transfer_bytes = 65536u, .window_present = 1u, .buffer_objects = 1u}
+    {.id = (family), .wire_control = cg_drm_wire, .transfer_bytes = 65536u, .window_present = 1u, \
+     .buffer_objects = 1u, .retire = cg_drm_retire}
 static const struct cm_driver r300 = CG_WIRE_DRIVER(CG_FAMILY_R300);
 static const struct cm_driver nv30 = CG_WIRE_DRIVER(CG_FAMILY_NV30);
 static const struct cm_driver svga = CG_WIRE_DRIVER(CG_FAMILY_SVGA);

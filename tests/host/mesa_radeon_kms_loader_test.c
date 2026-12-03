@@ -1,0 +1,180 @@
+/* SPDX-License-Identifier: MIT
+ * Real classic Mesa DRI2 contexts over a scripted GEM process transport.
+ * This checks the loader and BO/CS protocol, not GPU pixels. */
+#include "ciuki_mesa.h"
+#include "drivers/radeon/kms.h"
+#include "../../sdk/gallium/cg_drm.h"
+#include <xf86drm.h>
+#include <radeon_drm.h>
+#include <assert.h>
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#undef NDEBUG
+#include <assert.h>
+
+static struct {
+    unsigned device, next, name, server_name, pitch, presents, imports, cs, maps, unmaps, queries;
+    unsigned stale, refuse_unmap, creates, closes, vblank;
+    int present_error;
+    struct { unsigned handle, name, tiling, pitch; size_t bytes; void *data; } bo[1024];
+} k;
+static unsigned find(unsigned handle)
+{
+    for (unsigned i = 1; i < 1024; i++) if (k.bo[i].handle == handle) return i;
+    assert(!"unknown handle"); return 0;
+}
+static unsigned new_bo(size_t bytes, unsigned name)
+{
+    unsigned i = ++k.next;
+    assert(i < 1024 && bytes && bytes < 16u * 1024u * 1024u);
+    k.bo[i].handle = i; k.bo[i].name = name; k.bo[i].bytes = bytes;
+    k.bo[i].data = calloc(1, bytes); assert(k.bo[i].data);
+    k.creates++; return i;
+}
+static int transport(void *opaque, unsigned request, void *data, size_t bytes)
+{
+    assert(opaque == &k && bytes == CG_DRM_IOC_SIZE(request));
+    switch (request & 255u) {
+    case DRM_COMMAND_BASE + DRM_RADEON_INFO: {
+        struct drm_radeon_info *q = data;
+        assert(q->request == RADEON_INFO_DEVICE_ID);
+        *(uint32_t *)(uintptr_t)q->value = k.device; return 0;
+    }
+    case DRM_COMMAND_BASE + DRM_RADEON_GEM_INFO: {
+        struct drm_radeon_gem_info *q = data;
+        q->gart_size = q->vram_size = q->vram_visible = 64u * 1024u * 1024u; return 0;
+    }
+    case DRM_COMMAND_BASE + DRM_RADEON_GEM_CREATE: {
+        struct drm_radeon_gem_create *q = data;
+        q->handle = new_bo((size_t)q->size, 0); return 0;
+    }
+    case DRM_COMMAND_BASE + DRM_RADEON_GEM_MMAP: {
+        struct drm_radeon_gem_mmap *q = data;
+        unsigned i = find(q->handle); q->addr_ptr = (uint64_t)i << 24; return 0;
+    }
+    case DRM_COMMAND_BASE + DRM_RADEON_GEM_WAIT_IDLE:
+    case DRM_COMMAND_BASE + DRM_RADEON_GEM_SET_DOMAIN:
+    case DRM_COMMAND_BASE + DRM_RADEON_GEM_BUSY:
+    case DRM_COMMAND_BASE + DRM_RADEON_GEM_OP:
+        return 0;
+    case DRM_COMMAND_BASE + DRM_RADEON_GEM_GET_TILING: {
+        struct drm_radeon_gem_get_tiling *q = data;
+        unsigned i = find(q->handle);
+        q->tiling_flags = k.bo[i].tiling; q->pitch = k.bo[i].pitch; return 0;
+    }
+    case DRM_COMMAND_BASE + DRM_RADEON_GEM_SET_TILING: {
+        struct drm_radeon_gem_set_tiling *q = data;
+        unsigned i = find(q->handle);
+        assert(q->pitch && !(q->pitch & 255u));
+        k.bo[i].tiling = q->tiling_flags; k.bo[i].pitch = q->pitch; return 0;
+    }
+    case DRM_COMMAND_BASE + DRM_RADEON_CS: {
+        struct drm_radeon_cs *q = data;
+        assert(q->num_chunks >= 2 && q->chunks); k.cs++; return 0;
+    }
+    case DRM_IOCTL_WAIT_VBLANK & 255u: {
+        drmVBlank *q = data;
+        unsigned sequence = q->request.sequence;
+        if (q->request.type & DRM_VBLANK_RELATIVE) sequence += k.vblank;
+        if (sequence > k.vblank) k.vblank = sequence;
+        q->reply.sequence = k.vblank; q->reply.type = DRM_VBLANK_ABSOLUTE;
+        q->reply.tval_sec = 1; q->reply.tval_usec = 0; return 0;
+    }
+    case DRM_IOCTL_GEM_CLOSE & 255u: { /* GEM_CLOSE keeps the model's backing until the end,
+                   like an mmap reference after handle close. */
+        struct drm_gem_close *q = data;
+        (void)find(q->handle); k.closes++; return 0;
+    }
+    case DRM_IOCTL_GEM_FLINK & 255u: {
+        struct drm_gem_flink *q = data;
+        unsigned i = find(q->handle);
+        if (!k.bo[i].name) k.bo[i].name = ++k.name;
+        q->name = k.bo[i].name; return 0;
+    }
+    case DRM_IOCTL_GEM_OPEN & 255u: {
+        struct drm_gem_open *q = data;
+        for (unsigned i = 1; i <= k.next; i++) if (q->name == k.bo[i].name) {
+            q->handle = i; q->size = k.bo[i].bytes; k.imports++; return 0;
+        }
+        return -ENOENT;
+    }
+    default: break;
+    }
+    if (request == CG_DRM_IOCTL_MAP) {
+        struct cg_drm_map *q = data;
+        unsigned i = find((unsigned)(q->offset >> 24));
+        assert(q->bytes <= k.bo[i].bytes);
+        q->address = (uintptr_t)k.bo[i].data; k.maps++; return 0;
+    }
+    if (request == CG_DRM_IOCTL_UNMAP) {
+        if (k.refuse_unmap) return -EBUSY;
+        k.unmaps++; return 0;
+    }
+    if (request == CG_DRM_IOCTL_PRESENT) {
+        struct cg_drm_present *q = data;
+        unsigned i = find(q->handle);
+        assert(q->width == 64 && q->height == 32 && !q->offset && q->pitch == k.pitch);
+        k.presents++;
+        if (k.present_error) { int e = k.present_error; k.present_error = 0; return e; }
+        if (k.stale) { k.stale = 0; return -116; }
+        assert(k.bo[i].name == k.server_name); return 0;
+    }
+    fprintf(stderr, "unknown loader request %#x\n", request); abort();
+}
+static int buffers(void *opaque, uint32_t w, uint32_t h, uint32_t *front, uint32_t *back, uint32_t *pitch)
+{
+    assert(opaque == &k && w == 64 && h == 32);
+    k.queries++;
+    k.server_name = ++k.name;
+    (void)new_bo(k.pitch * h, k.server_name);
+    *front = 0; *back = k.server_name; *pitch = k.pitch; return 0;
+}
+#ifndef RADEON_KMS_LOADER_TRANSPORT_ONLY
+static void run(unsigned device, unsigned bits, int double_buffer, unsigned depth)
+{
+    memset(&k, 0, sizeof(k)); k.device = device; k.name = 100; k.server_name = 99; k.pitch = 64 * bits / 8;
+    (void)new_bo(k.pitch * 32, k.server_name);
+    struct cm_display d = {.driver = CM_RADEON_KMS_DRIVER_ID, .chipset = device, .width = 64, .height = 32,
+        .color_bits = bits, .depth_bits = depth, .double_buffer = double_buffer,
+        .back = k.server_name, .color_pitch = k.pitch, .opaque = &k, .ioctl = transport, .buffers = buffers};
+    struct cm_context *c = cm_create(&d, NULL); assert(c && cm_make_current(c));
+    if (double_buffer) {
+        assert(cm_swap_control(c) && !cm_set_swap_interval(c, 1));
+        unsigned sequence = k.vblank;
+        assert(!cm_wait_swap(c) && k.vblank == sequence + 1);
+        assert(!cm_set_swap_interval(c, 0));
+    } else assert(!cm_swap_control(c));
+    void (*clear_color)(float, float, float, float) = cm_get_proc("glClearColor");
+    void (*clear)(unsigned) = cm_get_proc("glClear");
+    unsigned (*get_error)(void) = cm_get_proc("glGetError");
+    assert(clear_color && clear && get_error);
+    clear_color(1, 0, 0, 1); clear(0x4000); assert(!get_error());
+    assert(!cm_swap(c) && cm_flipped(c) && k.presents && k.cs);
+    unsigned presented = k.presents;
+    k.stale = 1;
+    assert(!cm_swap(c) && k.queries == 1 && k.presents == presented + 2);
+    k.present_error = -EAGAIN;
+    assert(cm_swap(c) == -EAGAIN);
+    struct cm_cost cost;
+    cm_get_cost(c, &cost); assert(cost.error == -EAGAIN);
+    assert(!cm_swap(c));
+    cm_get_cost(c, &cost); assert(!cost.error);
+    struct cm_context *shared = cm_create(&d, c); assert(shared && cm_share(shared, c));
+    assert(cm_make_current(c)); cm_destroy(shared);
+    assert(cm_make_current(NULL)); cm_destroy(c);
+    assert(!cm_radeon_gem_retire(&k) && k.maps == k.unmaps);
+    for (unsigned i = 1; i <= k.next; i++) free(k.bo[i].data);
+    printf("classic KMS %04x %u-bit depth %u %s: real contexts/share, GEM attachments, CS/blit, DDX back PRESENT, ESTALE requery PASS\n",
+           device, bits, depth, double_buffer ? "double" : "single");
+}
+int main(void)
+{
+    run(0x5144, 32, 1, 24); run(0x514c, 32, 1, 24);
+    run(0x5159, 16, 1, 16); run(0x5960, 16, 1, 16);
+    run(0x5144, 32, 0, 24); run(0x514c, 32, 0, 24);
+    run(0x5144, 32, 1, 0); run(0x514c, 32, 0, 0);
+    return 0;
+}
+#endif

@@ -341,6 +341,13 @@ const char *radeon_kms_firmware_name(unsigned int family)
     }
 }
 
+unsigned int radeon_kms_renderer(unsigned int vendor, unsigned int device)
+{
+    unsigned int family = 0, flags = 0;
+    if (radeon_kms_identify(vendor, device, &family, &flags)) return 0;
+    return family < CHIP_R300 ? RADEON_KMS_CLASSIC_FAMILY : RADEON_KMS_R300_FAMILY;
+}
+
 int radeon_kms_identify(unsigned int vendor, unsigned int device, unsigned int *family, unsigned int *flags)
 {
     for (unsigned i = 0; i < ARRAY_SIZE(ids) && ids[i].vendor; i++) {

@@ -13,6 +13,24 @@ r200_platform.h. No translation unit is selected by glob.
 import re
 
 DRI = 'third_party/mesa-7.11.2/src/mesa/drivers/dri'
+PATCHES = {'radeon_common_context.c': '0001-dri2-no-sarea.patch',
+           'radeon_fbo.c': '0002-single-buffer-resize.patch',
+           'radeon_common.c': '0003-no-depth-renderbuffer.patch'}
+
+
+def patched(root, source):
+    import hashlib
+    import subprocess
+    patch = root / 'sdk/mesa/drivers/radeon/patches' / PATCHES[source.name]
+    out = root / 'build/external/mesa-7.11.2-radeon-ciuki/src/mesa/drivers/dri/radeon' / source.name
+    key = hashlib.sha256(source.read_bytes() + patch.read_bytes()).hexdigest()
+    stamp = out.with_suffix('.stamp')
+    if not out.is_file() or not stamp.is_file() or stamp.read_text() != key:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(['patch', '--batch', '--fuzz=0', '--no-backup-if-mismatch', '-o', str(out),
+                        str(source), str(patch)], check=True, stdout=subprocess.DEVNULL)
+        stamp.write_text(key)
+    return out
 
 
 def _make(path):
@@ -36,7 +54,7 @@ def sources(root, variables):
     # HAVE_LIBDRM_RADEON selects the upstream real GEM/CS branch as well
     # as retaining Mesa's legacy managers. The libdrm dispatchers replace
     # the three bundled no-libdrm CS_SOURCES; never link both definitions.
-    r100 = [radeon / p for p in m100('DRIVER_SOURCES')]
+    r100 = [patched(root, radeon / p) if p in PATCHES else radeon / p for p in m100('DRIVER_SOURCES')]
     # radeon_span.c is a common unit but depends on RADEON_R200.
     own = [p for p in m200('DRIVER_SOURCES') if p not in shared or p == 'radeon_span.c']
     for p in own:
@@ -49,7 +67,7 @@ def sources(root, variables):
     return (r100 + [r200 / p for p in own] +
             [libdrm / p for p in ('radeon_bo.c', 'radeon_cs.c', 'radeon_cs_space.c',
                                   'radeon_bo_gem.c', 'radeon_cs_gem.c', 'radeon_surface.c')] +
-            [glue / p for p in ('radeon.c', 'wire.c', 'r200_glue.c', 'gem_transport.c')])
+            [glue / p for p in ('radeon.c', 'wire.c', 'r200_glue.c', 'gem_transport.c', 'kms.c')])
 
 
 def includes(root):

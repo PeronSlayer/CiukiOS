@@ -18,6 +18,7 @@
 #include <string.h>
 #include <ciuki/mm.h>   /* VMM_CACHE_WC/UC */
 #include "../../src/kernel/drivers/video/radeon2d/kms_worker.h"
+#include "radeon_kms_backend_glue.h"
 
 typedef int (*rk_worker_scanout_fn)(void *ctx, unsigned x, unsigned y, uint32_t *pixel);
 int rk_ddx_activation_worker(unsigned device, const struct radeon_kms_provider_host *tmpl,
@@ -28,8 +29,6 @@ int rk_ddx_activation_worker(unsigned device, const struct radeon_kms_provider_h
  * client side in radeon_kms_cp_test.c. */
 void rkb_provide(const void *provider);
 int rk_provider_present(unsigned device, unsigned generation, unsigned frame);
-struct rkb_provider_stats { int provider; unsigned back_offers, provider_presents, authentications, closes, sections,
-                            section_open; };
 void rkb_provider_stats(struct rkb_provider_stats *out);
 /* fx-r300 c22 (design 21.35): the client kept across the hand-back (radeon_kms_cp_test.c). */
 int rk_provider_keep(unsigned device, unsigned generation, unsigned frame);
@@ -582,6 +581,30 @@ int rk_ddx_activation_worker(unsigned device, const struct radeon_kms_provider_h
         int c = handover_ok(&w, &fw, 0x00224466u);
         if (!c) c = attached(&w, &fw, scanout, ctx, 0x00224466u);
         if (c) return c;
+        /* Classic Mesa uses the same authenticated primary and retained
+         * DDX back. This checks actual CS validation/CP/fences and DDX
+         * submission; the R300 raster oracle below is not an R100 oracle. */
+        if (rk_gallium_render_provider && getenv("CIUKI_RADEON_CLASSIC_DDX_MODULE")) {
+            rkb_detach(); rkb_reset_boot();
+            WCHECK(!rkb_provider_attach(w.provider.generation, 640, 480, 32, wdevice));
+            struct rkb_info renderer;
+            /* This fixture attaches the active provider directly; it does
+             * not acquire the separate native guest's register/VRAM host. */
+            WCHECK(!rkb_layout(1, 640, 480, 32, 24, &renderer) &&
+                   renderer.driver == RADEON_KMS_CLASSIC_FAMILY && renderer.chipset == wdevice);
+            unsigned back = 0, pitch = 0;
+            WCHECK(!rkb_back_layout(0, 640, 480, &back, &pitch) && back && pitch >= 2560);
+            WCHECK(!rkb_reserve());
+            int fd = drmOpen("radeon", "pci:0000:01:00.0");
+            WCHECK(fd > 0);
+            struct live l = {.lf = radeon_kms_ddx_layer_file(ciuki_radeon_drm_transport_fd(fd)), .back = back};
+            WCHECK(l.lf && !rkb_authenticate(l.lf));
+            WCHECK(!rk_gallium_render_provider(ciuki_radeon_drm_transport_fd(fd), back, pitch, 640, 480, 1,
+                                               live_present, &l) && l.presents == 1);
+            WCHECK(!drmClose(fd)); rkb_unreserve();
+            printf("worker %04x: real classic GEM/DRI2 context -> upstream CS checker/CP -> ATI DDX PRESENT PASS; "
+                   "no R100/R200 raster oracle\n", device);
+        }
         struct xddx *server = w.server;
         const uint32_t epoch = w.epoch;
         c = handback_kept(&w, &fw);
@@ -596,7 +619,7 @@ int rk_ddx_activation_worker(unsigned device, const struct radeon_kms_provider_h
         WCHECK(radeon_kms_provider_state() == RADEON_KMS_PROVIDER_IDLE && live_allocations == baseline);
         WCHECK(host_builds == host_releases && !forbidden);
         printf("worker %04x: R100/R200 provider, ATI KMS/EXA pixels, freeze/thaw with the same server/front, "
-               "firmware handback and complete release PASS; classic GEM rendering not covered\n", device);
+               "firmware handback and complete release PASS; classic raster/reset oracle still missing\n", device);
         return 0;
     }
     /* Two complete cycles ended by the release: the module, the server and

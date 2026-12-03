@@ -5418,3 +5418,23 @@ therefore incomplete. The real classic GEM/CS source composition and its
 process transport are described in mesa-drm-port.md's Round 2 section and
 the upstream PATCHES/UPSTREAM records; neither supplies a production
 DRI2 drawable/context loader or connected classic WGL presentation yet.
+
+### fx-radeonops Round 2 continuation: pre-R300 production selection
+
+Supersedes the preceding missing-production-selector statement: the
+production worker permits the already admitted 30 discrete pre-R300 IDs,
+and provider layouts select private classic KMS renderer 23. Renderer 7
+remains the native DRI1 failed-takeover fallback; renderer 11 remains the
+R300/R4xx Gallium module. The single KMS owner/master is unchanged.
+
+The new classic DRI2 loader and WGL routing use the pinned Mesa 7.11.2 and
+libdrm 2.4.110 sources. The six older host-board fixtures now connect real
+classic contexts, GEM attachment tiling, CS validation/CP and ATI PRESENT,
+in addition to their existing EXA pixels and display freeze/thaw cycles.
+Their CP model has no R100/R200 raster oracle, and their live classic
+context is destroyed before firmware handback. Classic pixel validation,
+connected WGL pixels, a kept classic context across reset/handback and
+hardware-free capability contexts remain admission work. The seven
+R300/R4xx rendering fixtures retain their existing pixel evidence.
+The detailed patches, limits and commands are in `mesa-drm-port.md`, the
+three upstream records and `build/codex/radeonops-report.md`.

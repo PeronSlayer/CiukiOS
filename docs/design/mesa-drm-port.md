@@ -1609,3 +1609,81 @@ spelling after Wine's CRT declarations, as the existing Gallium PE module
 does. CRT _off_t/stat layouts and public SDK types remain unchanged.
 libdrm's large-file static assertion is retained; the copied kernel MAP
 request already carries a 64-bit offset.
+
+### Round 2 continuation: classic KMS loader and presentation
+
+The production loader uses the pinned drivers' InitScreen2, CreateContext,
+CreateBuffer and MakeCurrent, with DRI2 buffer callbacks. Client-private
+GEM colour/depth attachments keep application state and the last frame
+independent of a server invalidation. Presentation imports the actual DDX
+back name, uses the driver's original r100/r200 blit vtable to copy the
+selected colour attachment, flushes, then sends the existing PRESENT
+request. ESTALE requests BUFFERS once and retries that same frame against
+the replacement back. Front-buffer flush and double-buffer swap use the
+same path; window clipping remains the kernel DDX's PRESENT_WINDOW work.
+
+Private renderer identity 23 selects this adapter inside the existing
+classic Mesa/WGL library; identity 7 retains DRI1 fallback and identity 11
+retains R300 Gallium. No public SDK or ioctl record changes. A refused BO
+UNMAP retains its original callback and device owner; device close must
+drain these records before releasing that owner. The release API remains
+retryable and a refusal retains the device.
+
+The source oracles are the retained Mesa 7.11.2 radeon_screen.c,
+radeon_common_context.c and radeon_blit.c/r200_blit.c, plus libdrm
+2.4.110 radeon_bo_gem.c/radeon_cs_gem.c. Online checks of the
+[Mesa archive](https://archive.mesa3d.org/older-versions/7.x/7.11.2/MesaLib-7.11.2.tar.bz2),
+[Mesa source browser](https://cgit.freedesktop.org/mesa/mesa/tree/src/glx/dri2_glx.c?h=mesa-7.11.2),
+ATI and libdrm archives were refused; the retained pins control exact
+branches. [DRM primary/master](https://docs.kernel.org/6.1/gpu/drm-uapi.html)
+and [KMS objects](https://docs.kernel.org/6.1/gpu/drm-kms.html) were readable.
+No renderer or register algorithm is replaced by this loader glue.
+
+The continuation's four generated-view corrections are listed in
+`third_party/mesa-7.11.2/RADEON-PATCHES.md` and `CORE-PATCHES.md`:
+null-SAREA member formation, absent single-buffer/depth renderbuffers,
+and standard offsetof for SWvertex. The pinned source bytes stay intact.
+No sanitizer exemption is added. Attachments carry ATI's pre-R600 tiling
+metadata and pitch/height/base alignments; copy-swap also updates the
+private GL front before copying it into the server back.
+
+The private close boundary retains refused UNMAP callback owners and their
+kernel clients in a retry list, drained by later device open/close calls.
+The scripted WGL fixture injects that refusal after context destruction
+and verifies a later metadata query drains it without new GPU work. Its
+native LP64 wire wrapper is explicitly supplemental. `--i386` compiles the
+same loader/WGL units with the production CONTROL_REF pointer conversion;
+`--compile-only` permits building/auditing it in a sandbox without running
+H1. Host i386 builds use glibc's `_FILE_OFFSET_BITS=64`, as libdrm's
+large-file assertion requires; installed SDK and PE type layouts do not
+change. Native capability-context creation still refuses read-only layouts;
+a hardware-free classic capability adapter remains required.
+
+The connected fixture loads a hidden classic-library boundary into the
+actual Linux/ATI host model. It validates real context creation, GEM tiling,
+CS verification/CP execution and DDX PRESENT on six older boards. This
+model does not decode their classic raster commands; no classic pixel,
+kept-context reset or hardware result is inferred. Those are admission
+gaps, along with the later numbered obligations in the implementation
+report. The generated hardware-support descriptor records this protocol evidence;
+its existing partial tiers and ID set remain unchanged.
+
+The continuation's mapping audit also found Gallium's shared transport
+cleared its saved UNMAP callback before the kernel accepted the release.
+It now clears the record only on success. Its private cg_drm_retire refuses
+an owner with an active screen descriptor, then drains saved mappings by
+exact address/extent/callback after descriptor close. The shared BO-family
+wire descriptors use the same private cm_device retirement callback as
+classic Radeon. This covers Radeon r300 without creating another resource
+manager; the existing shared NV30/SVGA/i915 descriptors inherit the same
+lifetime rule. The native fixture checks refusal, retry, descriptor-slot
+reuse and isolation between owners. Source rationale: [mmap/munmap lifetime
+and return values](https://www.kernel.org/doc/man-pages/online/pages/man2/munmap.2.html)
+and libdrm 2.4.110's direct munmap binding. No upstream bytes change.
+
+An additional identity cross-check found native pre-R300 nomination omits
+RV280 5965 (present in both pinned Linux and Mesa R200 tables). RN50 515e
+and 5969 also lack native nomination; pinned Mesa radeon_screen.c:585–592
+explicitly refuses their context screen flags. That upstream 3D refusal
+must stay intact; their 2D nomination/coverage is a separate question.
+No ID or support tier is added by this continuation.

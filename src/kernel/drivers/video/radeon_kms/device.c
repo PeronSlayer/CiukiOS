@@ -1089,7 +1089,7 @@ int radeon_kms_load(const struct radeon_kms_identity *id, const struct radeon_km
      * reaches radeon_agp_head_init; without one the head is NULL and the
      * board uses the PCI GART). */
     dev.module = (struct linuxdrm_module){
-        .name = "radeon", .family = 11u /* CG_FAMILY_R300 (sdk/gallium/ciuki_gallium.h) */,
+        .name = "radeon", .family = family < CHIP_R300 ? RADEON_KMS_CLASSIC_FAMILY : RADEON_KMS_R300_FAMILY,
         .driver = &ciuki_kms_driver, .firmware = firmware,
         .services = LINUXDRM_SVC_GEM | LINUXDRM_SVC_FENCE | LINUXDRM_SVC_TTM | LINUXDRM_SVC_IRQ |
                     LINUXDRM_SVC_VBLANK | LINUXDRM_SVC_FIRMWARE |

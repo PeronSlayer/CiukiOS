@@ -1495,5 +1495,23 @@
     "build": "HAVE_LIBDRM_RADEON=1 with the complete existing libdrm 2.4.110 radeon source group and its public/internal BO/CS headers; bundled no-libdrm CS_SOURCES omitted as its original Makefile does with RADEON_LDFLAGS",
     "evidence": "test_mesa_radeon.py preserves DRI1; test_mesa_radeon_gem.py audits raw nm and exercises upstream GEM/CS over the copied process transport",
     "remaining": "The native classic screen/context adapter still creates a DRI1 screen. Its DRI2 loader/attachment and WGL/provider wiring are not implemented."
+  },
+  "radeonops_round2_continuation": {
+    "date": "2026-12-03",
+    "supersedes": "radeonops_round2.remaining (the DRI2/WGL glue is now present; admission is still incomplete)",
+    "adapter": "sdk/mesa/drivers/radeon/kms.c: real InitScreen2/CreateContext/CreateBuffer/MakeCurrent, GEM attachments, original R100/R200 blit, DDX back PRESENT and ESTALE/BUFFERS retry; private family 23 in the existing classic WGL module",
+    "generated_views": [
+      "sdk/mesa/drivers/radeon/patches/0001-dri2-no-sarea.patch",
+      "sdk/mesa/drivers/radeon/patches/0002-single-buffer-resize.patch",
+      "sdk/mesa/patches/0002-swsetup-defined-member-offset.patch",
+      "sdk/mesa/drivers/radeon/patches/0003-no-depth-renderbuffer.patch"
+    ],
+    "patch_rationale": "Defined null-SAREA, single-buffer and absent-depth member access, and offsetof; no register algorithm or sanitizer exemptions. Vendored source bytes stay pinned.",
+    "evidence": [
+      "tests/host/test_mesa_radeon_gem.py",
+      "tests/host/test_mesa_radeon_kms_wgl.py",
+      "tests/host/test_radeon_kms.py --skip-h1 --gallium-ddx"
+    ],
+    "limits": "Scripted WGL is a protocol test; the LP64 wire wrapper is supplemental. Connected classic CS/DDX lifecycle has no R100/R200 raster oracle, kept-context reset/handback test or read-only capability-context implementation. No support tier raised."
   }
 }

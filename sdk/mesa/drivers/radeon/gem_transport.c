@@ -14,6 +14,7 @@
 #include <errno.h>
 #include <stdint.h>
 #include <stddef.h>
+#include "kms.h"
 
 int cm_radeon_gem_ioctl(int, unsigned long, void *);
 int cm_radeon_gem_command(int, unsigned long, void *, unsigned long);
@@ -126,4 +127,16 @@ int cm_radeon_gem_munmap(void *address, size_t bytes)
     }
     errno = EINVAL;
     return -1;
+}
+
+int cm_radeon_gem_retire(void *opaque)
+{
+    for (unsigned i = 0; i < 256; i++) {
+        if (!views[i].address || views[i].opaque != opaque) continue;
+        struct cg_drm_unmap unmap = {.address = (uintptr_t)views[i].address, .bytes = views[i].bytes};
+        int e = views[i].ioctl(opaque, CG_DRM_IOCTL_UNMAP, &unmap, sizeof(unmap));
+        if (e) return e < 0 ? e : -EIO;
+        views[i].address = NULL; views[i].opaque = NULL; views[i].ioctl = NULL; views[i].bytes = 0;
+    }
+    return 0;
 }

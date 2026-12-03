@@ -36,6 +36,13 @@ subprocess.run(['clang', '-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Werror
     str(ROOT / 'tests/host/mesa_radeon_gem_test.c'), str(library), '-lm', '-pthread', '-o', str(binary)], check=True)
 subprocess.run([str(binary)], check=True, env=dict(os.environ,
     ASAN_OPTIONS=os.environ.get('ASAN_OPTIONS', 'detect_leaks=1'), UBSAN_OPTIONS='print_stacktrace=1'))
+loader = out / 'mesa_radeon_kms_loader_test'
+subprocess.run(['clang', '-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+    '-fsanitize=address,undefined', '-fno-sanitize-recover=undefined', '-D_GNU_SOURCE',
+    '-I', str(ROOT / 'sdk/mesa'), '-I', str(modern), '-I', str(modern / 'include/drm'),
+    str(ROOT / 'tests/host/mesa_radeon_kms_loader_test.c'), str(library), '-lm', '-pthread', '-o', str(loader)], check=True)
+subprocess.run([str(loader)], check=True, env=dict(os.environ,
+    ASAN_OPTIONS=os.environ.get('ASAN_OPTIONS', 'detect_leaks=1'), UBSAN_OPTIONS='print_stacktrace=1'))
 # Compile the same complete Radeon/libdrm source selection for the production
 # PE calling convention. This executes no i386 binary and builds no image.
 cc, flags, env = mesa.compile_flags(pe=True)
