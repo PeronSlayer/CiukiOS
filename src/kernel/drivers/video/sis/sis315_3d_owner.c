@@ -31,7 +31,38 @@ int sis315_3d_plan(unsigned chip_class, unsigned width, unsigned height, unsigne
         .bpp = bpp, .pitch = pitch, .depth_bpp = depth_bpp, .depth_pitch = (unsigned)depth_pitch,
         .front = front_offset, .back = (unsigned)back, .depth = (unsigned)depth, .texture = (unsigned)texture,
         .texture_bytes = (unsigned)(free_end - texture), .vram_bytes = vram_bytes,
-        .free_first = free_first, .free_end = free_end};
+        .free_first = free_first, .free_end = free_end, .windowed = 0, .screen = front_offset,
+        .screen_bytes = pitch * height};
+    return 0;
+}
+
+static int overlap(uint64_t a, uint64_t an, uint64_t b, uint64_t bn) { return a < b + bn && b < a + an; }
+
+int sis315_3d_plan_window(unsigned chip_class, unsigned width, unsigned height, unsigned bpp, unsigned depth_bpp,
+                          unsigned screen, unsigned screen_bytes, unsigned free_first, unsigned free_end,
+                          unsigned vram_bytes, struct sis315_3d_layout *out)
+{
+    uint64_t pitch, plane, depth, depth_pitch, texture;
+    if (!out || !vram_bytes || free_first > free_end || free_end > vram_bytes || !screen_bytes ||
+        (uint64_t)screen + screen_bytes > vram_bytes)
+        return -EINVAL;
+    if ((chip_class != SIS315_3D_CLASS_325 && chip_class != SIS315_3D_CLASS_330) ||
+        (bpp != 16 && bpp != 32) || (depth_bpp != 16 && depth_bpp != 32) || width < 64u || width > 2048u ||
+        height < 64u || height > 2048u)
+        return -EOPNOTSUPP;
+    pitch = align_up((uint64_t)width * (bpp / 8u));
+    plane = align_up(free_first);
+    depth = align_up(plane + pitch * height);
+    depth_pitch = align_up((uint64_t)width * (depth_bpp / 8u));
+    texture = align_up(depth + depth_pitch * height);
+    if (texture + SIS315_3D_MIN_TEXTURE_BYTES > free_end) return -ENOSPC;
+    /* The carved region [plane, free_end) leaves the scanout alone. */
+    if (overlap(plane, free_end - plane, screen, screen_bytes)) return -EINVAL;
+    *out = (struct sis315_3d_layout){.chip_class = chip_class, .width = width, .height = height,
+        .bpp = bpp, .pitch = (unsigned)pitch, .depth_bpp = depth_bpp, .depth_pitch = (unsigned)depth_pitch,
+        .front = (unsigned)plane, .back = (unsigned)plane, .depth = (unsigned)depth, .texture = (unsigned)texture,
+        .texture_bytes = (unsigned)(free_end - texture), .vram_bytes = vram_bytes,
+        .free_first = free_first, .free_end = free_end, .windowed = 1, .screen = screen, .screen_bytes = screen_bytes};
     return 0;
 }
 
@@ -41,7 +72,8 @@ void sis315_3d_binding_of(const struct sis315_3d_layout *l, struct sis315_3d_bin
         .vram_bytes = l->vram_bytes,
         .colour = {{l->front, l->pitch, l->bpp}, {l->back, l->pitch, l->bpp}},
         .depth = {l->depth, l->depth_pitch, l->depth_bpp}, .texture_offset = l->texture,
-        .texture_bytes = l->texture_bytes};
+        .texture_bytes = l->texture_bytes, .windowed = l->windowed ? 1u : 0u,
+        .screen_offset = l->windowed ? l->screen : 0u, .screen_bytes = l->windowed ? l->screen_bytes : 0u};
 }
 
 static void clear_session(struct sis315_3d_owner *o)
@@ -60,12 +92,15 @@ int sis315_3d_owner_open(struct sis315_3d_owner *o, const struct sis315_3d_layou
         !ops->copy_from || !ops->reset_2d || !ops->quarantine || !ops->read)
         return -EINVAL;
     if (o->state != SIS315_3D_CLOSED) return -EBUSY;
-    if (sis315_3d_plan(l->chip_class, l->width, l->height, l->bpp, l->depth_bpp, l->pitch, l->front, l->free_first,
-                       l->free_end, l->vram_bytes, &check))
+    if (l->windowed ? sis315_3d_plan_window(l->chip_class, l->width, l->height, l->bpp, l->depth_bpp, l->screen,
+                                            l->screen_bytes, l->free_first, l->free_end, l->vram_bytes, &check)
+                    : sis315_3d_plan(l->chip_class, l->width, l->height, l->bpp, l->depth_bpp, l->pitch, l->front,
+                                     l->free_first, l->free_end, l->vram_bytes, &check))
         return -EINVAL;
     if (check.back != l->back || check.depth != l->depth || check.texture != l->texture ||
         check.texture_bytes != l->texture_bytes || check.depth_pitch != l->depth_pitch ||
-        check.depth_bpp != l->depth_bpp)
+        check.depth_bpp != l->depth_bpp || check.front != l->front || check.pitch != l->pitch ||
+        check.windowed != l->windowed || check.screen != l->screen || check.screen_bytes != l->screen_bytes)
         return -EINVAL;
     if (o->last_generation == 0xffffffffu) return -EOVERFLOW;
     clear_session(o);
@@ -112,6 +147,48 @@ int sis315_3d_owner_submit(struct sis315_3d_owner *o, unsigned client, unsigned 
     }
     ++o->streams;
     o->words_accepted += words;
+    return 0;
+}
+
+/* fx-sis315win: see sis315_3d_owner.h. The checks are the per-box admission of the classic owners'
+ * present (sis3d.c present_rects, matrox3d.c, the Riva 128's nv3_3d_owner_present_window): a source inside
+ * the plane and a destination inside dst, before any access. */
+int sis315_3d_owner_present(struct sis315_3d_owner *o, unsigned client, unsigned generation,
+                            const struct sis315_3d_surface2d *dst, const uint32_t (*rect)[6], unsigned count)
+{
+    const struct sis315_3d_layout *l;
+    unsigned bytes;
+    int e;
+    if (!o) return -EINVAL;
+    if (o->state != SIS315_3D_OPEN || generation != o->generation) return -ESTALE;
+    if (client != o->client) return -EPERM;
+    if (o->quarantined) return -EIO;
+    if (o->busy) return -EBUSY;
+    l = &o->layout;
+    bytes = l->bpp / 8u;
+    if (!dst || count > SIS315_3D_PRESENT_RECTS || (count && !rect) || !dst->pitch || !dst->width || !dst->height ||
+        (uint64_t)dst->width * bytes > dst->pitch ||
+        (uint64_t)dst->offset + (uint64_t)dst->pitch * dst->height > l->vram_bytes ||
+        overlap(dst->offset, (uint64_t)dst->pitch * dst->height, l->back, (uint64_t)l->pitch * l->height))
+        return -EINVAL;
+    for (unsigned i = 0; i < count; ++i) {
+        const uint32_t *r = rect[i];
+        if (!r[4] || !r[5] || r[0] > l->width || r[4] > l->width - r[0] || r[1] > l->height || r[5] > l->height - r[1] ||
+            r[2] > dst->width || r[4] > dst->width - r[2] || r[3] > dst->height || r[5] > dst->height - r[3])
+            return -EINVAL;
+    }
+    if (count && !o->ops.blit) return -EOPNOTSUPP;
+    o->busy = 1;
+    e = count ? o->ops.blit(o->ops.ctx, l->back, l->pitch, dst->offset, dst->pitch, l->bpp, rect, count) : 0;
+    if (e == -EINVAL || e == -EOPNOTSUPP || e == -EBUSY) { o->busy = 0; return e; }   /* refused, nothing queued */
+    if (count) o->engine_touched = 1;
+    if (!e && o->engine_touched) e = o->ops.io.idle(o->ops.io.ctx);
+    o->busy = 0;
+    if (e) {
+        ++o->executions_failed;
+        quarantine(o, "sis315_3d_present_failed");
+        return -EIO;
+    }
     return 0;
 }
 
@@ -330,6 +407,35 @@ int sis315_3d_owner_selftest(struct sis315_3d_owner *o)
         outside != (l->bpp == 32 ? SELFTEST_FILL_32 : SELFTEST_FILL_16)) {
         o->selftest_failed = 1;
         return -ENODEV;
+    }
+    /* fx-sis315win: the present's 2D copy (sis315_3d_owner.h) on pixels this test just drew: the square's
+     * top-right 8x8 quarter (all fill colour) onto its bottom-left quarter (all triangle), the destination
+     * named through a second base 8 rows down as a present names the scanout. The two pixels that turn from
+     * the triangle's colour to the fill colour can only come from this copy; the column right of it keeps
+     * the triangle's (the copy's width). */
+    if (o->ops.blit) {
+        static const uint32_t quarter[1][6] = {{8, 0, 0, 0, 8, 8}};
+        uint32_t right = 0;
+        const uint32_t fill = l->bpp == 32 ? SELFTEST_FILL_32 : SELFTEST_FILL_16,
+                       draw = l->bpp == 32 ? SELFTEST_DRAW_32 : SELFTEST_DRAW_16;
+        o->busy = 1;
+        e = o->ops.blit(o->ops.ctx, l->back, l->pitch, l->back + 8u * l->pitch, l->pitch, l->bpp, quarter, 1);
+        if (e == -EINVAL || e == -EOPNOTSUPP || e == -EBUSY) { o->busy = 0; o->selftest_failed = 1; return -ENODEV; }
+        if (!e) e = o->ops.io.idle(o->ops.io.ctx);
+        o->busy = 0;
+        if (e) {
+            ++o->executions_failed;
+            quarantine(o, "sis315_3d_selftest_copy_hang");
+            return -EIO;
+        }
+        inside = outside = 0;
+        e = o->ops.read(o->ops.ctx, l->back + 12u * l->pitch + 3u * bytes, bytes, &inside);
+        if (!e) e = o->ops.read(o->ops.ctx, l->back + 15u * l->pitch + 7u * bytes, bytes, &outside);
+        if (!e) e = o->ops.read(o->ops.ctx, l->back + 12u * l->pitch + 8u * bytes, bytes, &right);
+        if (e || inside != fill || outside != fill || right != draw) {
+            o->selftest_failed = 1;
+            return -ENODEV;
+        }
     }
     return 0;
 }

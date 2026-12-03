@@ -74,6 +74,18 @@ int sis315_3d_binding_valid(const struct sis315_3d_binding *b)
         !disjoint(b->colour[1].offset, c1, b->texture_offset, b->texture_bytes) ||
         !disjoint(b->depth.offset, d, b->texture_offset, b->texture_bytes))
         return 0;
+    /* fx-sis315win: a window's session renders only into its own planes. Every address a stream can name
+     * is one of the binding's (0x8B28 a colour surface, 0x8B14 the depth surface, the fill packet's
+     * destination one of the three, texture levels inside the heap), so the scanout stays out of reach
+     * when no surface, the depth tail a one-past clip can write (pitch + 4 bytes, spec 7.2) and the heap
+     * overlap it. */
+    if (b->windowed) {
+        uint64_t s = b->screen_offset, sn = b->screen_bytes;
+        if (b->colour[0].offset != b->colour[1].offset || !sn || s + sn > b->vram_bytes ||
+            !disjoint(b->colour[1].offset, c1, s, sn) || !disjoint(b->depth.offset, d + b->depth.pitch + 4u, s, sn) ||
+            !disjoint(b->texture_offset, b->texture_bytes, s, sn))
+            return 0;
+    }
     return 1;
 }
 

@@ -49,7 +49,8 @@ int cm_make_current(struct cm_context *c)
 }
 int cm_finish(struct cm_context *c) { return c ? c->driver->finish(c->private) : -EINVAL; }
 int cm_swap(struct cm_context *c) { return c ? c->driver->swap(c->private) : -EINVAL; }
-/* The swap is the kernel's PRESENT copy (sis315_3d_gl.c present_back): no swap interval. */
+/* The swap is the kernel's PRESENT copy (sis315_3d_gl.c present_back; a window's, fx-sis315win, its
+ * PRESENT_WINDOW copy, present_window): no swap interval. */
 int cm_swap_control(struct cm_context *c) { (void)c; return 0; }
 int cm_set_swap_interval(struct cm_context *c, int interval) { (void)c; return interval < 0 ? -EINVAL : -EOPNOTSUPP; }
 int cm_wait_swap(struct cm_context *c) { (void)c; return -EOPNOTSUPP; }

@@ -311,7 +311,8 @@ static void test_owner(unsigned cls)
     static struct sis315_3d_owner owner;
     static uint8_t vram[VRAM];
     struct mock k = {vram, {0}, 0, 0, 0, 0, 0, 0};
-    struct sis315_3d_owner_ops ops = {&k, {&k, mock_queue, mock_idle}, mock_copy, mock_reset, mock_read, mock_quarantine};
+    struct sis315_3d_owner_ops ops = {&k, {&k, mock_queue, mock_idle}, mock_copy, mock_reset, mock_read, mock_quarantine,
+                                      NULL /* fx-sis315win: no 2D copy in these owner checks */};
     struct sis315_3d_layout l, bad;
     struct sis315_target t;
     unsigned gen = 0, n;
@@ -531,7 +532,8 @@ static void test_selftest(unsigned cls, unsigned bpp)
     static uint8_t vram[VRAM];
     static uint32_t enc[SIS315_3D_MAX_WORDS], kern[SIS315_3D_MAX_WORDS];
     struct mock k = {vram, {0}, 0, 0, 0, 0, 0, 0};
-    struct sis315_3d_owner_ops ops = {&k, {&k, mock_queue, mock_idle}, mock_copy, mock_reset, mock_read, mock_quarantine};
+    struct sis315_3d_owner_ops ops = {&k, {&k, mock_queue, mock_idle}, mock_copy, mock_reset, mock_read, mock_quarantine,
+                                      NULL /* fx-sis315win: no 2D copy in these owner checks */};
     struct sis315_3d_layout l;
     struct sis315_target t;
     struct sis315_state st;

@@ -18223,7 +18223,7 @@
          ["1ea08657c72a6067ac6de86192d4241b4228f656f291c6f0f1cbcecb13d3c6b7", [200]],
          ["3ff8572937b71684dbc246ecfbe02d394951ba33f6a1f2af952afbf5f929babd", [258]],
          ["74ccc9aa550bd347cf47a34a639a2c883a96c3d1a23b21a93a89e6f6cc4bfd38", [1547]],
-         ["388af2f6d274ac6ee8a7b5d20c65ead8150fb97fe5fc9f459f8aba2ba2edcc61", [3363]],
+         ["fa05179b9e0647200c6d372fe4a90159cbeedce6b09d2a5da22f5fd2b351e431", [3363]],
          ["26024c8073400c2a2caa6e6dbf47f8e627c7a45341a7bd7e23ad3a54321ee4f1", [3384]],
          ["3f46297a02a0a995b3239c6f0567e60c74405501624def845c9b4a631e1356e0", [4122]]
        ]},
@@ -19679,7 +19679,7 @@
          ["9f9a239b33f567805d16b0a31037802084414336bc85cc1979eb3f78e58626b2", [369]],
          ["70bacf2504bd737fe6096714e2f1e1e8b8013b46eb8895e3bfa180ab371d86e6", [370]],
          ["0c30e6a27368f032da963aa7c579eac4355bb8c1a1ba23cd211b4206a1e9d87d", [371]],
-         ["324432c1c09044af8bda4e0d6a6f7cf57640defe63a0cd295302a1a4f2284d9e", [474]],
+         ["270ea23174967477347272100b639037dfb9ccc01b2afdbd4f73d883090d74d7", [474]],
          ["4ecbaaf200fc928e3f3a63cec276ec45aa9b0de823d6520caa37a046f809dd30", [482]],
          ["5dcee3943c980a34ad05d49eeb7d1a740f4abfc1b74f3ea74b3fcbb70ea32c26", [641]]
        ]},
@@ -29035,7 +29035,9 @@
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
-         ["4e17e959dadb0875400b1fda706c5a4e2ccf97397af1c1df55632d441fd2df46", [209]]
+         ["4e17e959dadb0875400b1fda706c5a4e2ccf97397af1c1df55632d441fd2df46", [209]],
+         ["8df2d726342013159870117022aac38640650d20e7524cce4b1f0f0098b531c3", [77]],
+         ["211fe28c7259c2a46c4d947fdd1fc34a9af1a0e7d837b2de0985ff544123ce74", [175]]
        ]}
     ],
     "src/kernel/drivers/video/i740/platform.c": [
@@ -38317,7 +38319,8 @@
          ["a640870a3a49cec200253ad806752a91f31e6d02243fa087bb475f95a643bef7", [89]],
          ["e44322ed8f5b234f8a87ab8d646b75ad5285568d22ce4a4a8cdef565bdf0a005", [91]],
          ["c95b3e765986f18ad53098b72335a55f380d34bd590e9baa29f3aac8c122b1d0", [93]],
-         ["0532b347e12b463f54ad579e2a603dcbfe19b681e7a95ed0890d2b4e548cf5e8", [94]]
+         ["0532b347e12b463f54ad579e2a603dcbfe19b681e7a95ed0890d2b4e548cf5e8", [94]],
+         ["06985b3d11f349634d343e1edb3ce1ed82471f648db4f3c73c41f18be42b5987", [362]]
        ]}
     ],
     "sdk/mesa-historical/probe.h": [
@@ -38606,7 +38609,8 @@
     "sdk/win32/opengl32/module.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
-         ["6ac1ad6252263a7e74df40a02049e7b743391a6b4e14c30fd3f11c55055bb704", [113]]
+         ["6ac1ad6252263a7e74df40a02049e7b743391a6b4e14c30fd3f11c55055bb704", [113]],
+         ["b6127b9833c6285c9fe3c69144844dfdc36457bbd65abda72ebef758e051795e", [118]]
        ]}
     ],
     "sdk/win32/opengl32/module.h": [
@@ -38616,7 +38620,8 @@
          ["e6ec426c8366247d82cba865915747f910bb1759f46c5f6ff5d39778a9a1c633", [56]],
          ["e1a38e7711be346d74decb0929fe57edcbde9c5de0a40e5c0ff4b2b0fedfff78", [57]],
          ["491163864d9d7bbb1a6d28909691fc9df2316cd4f97bb6534c4a9e3870bde96d", [63]],
-         ["759b919f9816589c25be737f45c833656faf6927febc12d09b1b8c38274cc935", [76]]
+         ["759b919f9816589c25be737f45c833656faf6927febc12d09b1b8c38274cc935", [76]],
+         ["202b6536bae379af8b078304dfde0c3aecb8f5646efe9ae7630f8e6433aeafb3", [79]]
        ]}
     ],
     "src/kernel/drivers/video/drm/dri1_dma.c": [
@@ -38826,7 +38831,9 @@
     "src/kernel/drivers/video/i740/i740_3d_drm.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
-         ["e5f4d1d73afb1b8ab56a5fffab5700d447ad13e67932cb0aa95161e39711cd9b", [77]]
+         ["e5f4d1d73afb1b8ab56a5fffab5700d447ad13e67932cb0aa95161e39711cd9b", [77]],
+         ["215a45d0ae74c5efe899ed45efd9b1d694c4bbce5dc480eb9baf505e98c61e06", [35]],
+         ["6a54ebcbee9c700817f41136fd7a9d8c6486ddf83d0cd65ec241cf5dffdb7328", [235]]
        ]}
     ],
     "src/kernel/drivers/video/i740/i740_3d_owner.h": [
@@ -39030,7 +39037,8 @@
     "src/kernel/drivers/video/sis/sis315_3d_verify.h": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
-         ["587e5090e9f6023d44c9ea0cb86bbb3800659d0706ce90fbe02fda0cd79fbbf7", [2]]
+         ["587e5090e9f6023d44c9ea0cb86bbb3800659d0706ce90fbe02fda0cd79fbbf7", [2]],
+         ["395d39e86c00271812199d5aa64d6e34fb9cb82c6f610a308c23975e7e291de8", [38]]
        ]}
     ],
     "src/kernel/drivers/video/sis/sis3d.c": [
@@ -39130,6 +39138,21 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
          ["4494ef81df551fc94af7781fdd9c4f59c5076cf61144b2b3e885d58283c41368", [46]]
+       ]}
+    ],
+    "src/kernel/drivers/video/i740/i740_3d_owner.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["a14f095042f09a70194ee351b70524dbd1f0d134578f7567003422be74095b93", [270]]
+       ]}
+    ],
+    "src/kernel/drivers/video/sis/sis315_3d_gl.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["510570d35f47e2c26968818d67616fdc7da199036867a758fcd44178821f345d", [368]],
+         ["71f950d27c165a356bbe0ebb02cfeea7f4e288f384f4e3de4a67333cb46d5f53", [396]],
+         ["523bb59c309c7310952a7e3d09c4135cddd81ca7c2297f947971821ed6597d74", [504]],
+         ["101efc5501996e2c5a891ccfbf6bd104d9fe057b03c0dd4449498cd20a20f5fb", [513]]
        ]}
     ]
   }
