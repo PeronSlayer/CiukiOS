@@ -110,5 +110,54 @@
     "tests": [
       "tests/host/openchrome_i2c_test.c"
     ]
+  },
+  "operational_round_2": {
+    "implementation_sources": [
+      "upstream/src/via_driver.c: VIAEnterVT_internal, VIALeaveVT, VIACloseScreen, VIACreateScreenResources, viaShadowWindow, VIAScreenInit",
+      "xorg-server 1.7.7: shadow/shpacked.c, miext/damage/damage.c (existing single shared server import)"
+    ],
+    "adaptations": [
+      "Scoped owned EnterVT access and checked save/restore failure propagation",
+      "Packed ShadowFB front-BO pitch, fallible storage, checked bank bounds and ownership, retain shadow until VT restore",
+      "Private generation-owned chrome_port boundary; no kernel nomination or new DRM master"
+    ],
+    "admitted": false,
+    "research_candidates": [
+      {
+        "version": "0.6.403",
+        "commit": "9721ba4664902dc3a5f3cc0f142195dbab57b925",
+        "path": "src/via_display.c",
+        "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/9721ba4664902dc3a5f3cc0f142195dbab57b925/src/via_display.c",
+        "sha256": "65950d9c5b420703af1e04bca9b4f31b7ef6cec3c2c42529034e4c705215b059",
+        "qualification": "Not imported: upstream removed empty CRTC shadow callbacks; no mono loader"
+      },
+      {
+        "version": "0.2.906",
+        "tag": "release_0_2_906",
+        "commit": "bcc53ba404187b5a026af35a19e50b1faa60150b",
+        "path": "src/via_cursor.c",
+        "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/bcc53ba404187b5a026af35a19e50b1faa60150b/src/via_cursor.c",
+        "sha256": "dfe864722b20c8ec6a7c5b579204a3d633a0ff1f6d3617e694df53f3a369d214",
+        "qualification": "Not imported: CLE266/KM400 mono explicitly disabled as broken"
+      },
+      {
+        "version": "0.2.904",
+        "tag": "release_0_2_904",
+        "commit": "57d0cb04a6042b4b1710fbb37fc22935ade2fa47",
+        "path": "src/via_shadow.c",
+        "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/57d0cb04a6042b4b1710fbb37fc22935ade2fa47/src/via_shadow.c",
+        "sha256": "fce56decc5f9d718f8395c0951dd684d063712520dcb6e580f8ec776c4361fdd",
+        "qualification": "Not imported: legacy software refresh, not CRTC shadow BO allocation/scanout"
+      },
+      {
+        "version": "0.2.903",
+        "tag": "release_0_2_903",
+        "commit": "5063876175292aa25b2fda2b38b494fe28a0ad32",
+        "path": "src/via_cursor.c",
+        "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/5063876175292aa25b2fda2b38b494fe28a0ad32/src/via_cursor.c",
+        "sha256": "4e6fa757745d4684037806a079814f023683d540ff2f953f0dd4f2ae02395508",
+        "qualification": "Complete earlier 32-pixel mono path identified; BO, per-output panel metadata and VT adapter not ported/qualified on 0.6.0"
+      }
+    ]
   }
 }

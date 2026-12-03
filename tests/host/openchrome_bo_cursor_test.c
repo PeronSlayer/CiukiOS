@@ -66,8 +66,23 @@ static uint64_t now(void *ctx)
     return time_us;
 }
 static void sleep_us(void *ctx,unsigned n) { (void)ctx;time_us+=n; }
-static uint8_t in(void *ctx,uint16_t p) { (void)ctx;(void)p;return 0; }
-static void out(void *ctx,uint16_t p,uint8_t v) { (void)ctx;(void)p;(void)v; }
+static unsigned char seq_regs[256],crtc_regs[256],seq_index,crtc_index;
+static uint8_t in(void *ctx,uint16_t p)
+{
+    (void)ctx;
+    if(p==0x3c5)return seq_regs[seq_index];
+    if(p==0x3d5)return crtc_regs[crtc_index];
+    if(p==0x3cc)return 1;
+    return 0;
+}
+static void out(void *ctx,uint16_t p,uint8_t v)
+{
+    (void)ctx;
+    if(p==0x3c4)seq_index=v;
+    else if(p==0x3c5)seq_regs[seq_index]=v;
+    else if(p==0x3d4)crtc_index=v;
+    else if(p==0x3d5)crtc_regs[crtc_index]=v;
+}
 static int read_phys(void *ctx,uint64_t address,unsigned width,uint32_t *v)
 {
     (void)ctx;assert(width == 32 && address >= 0xd0000000 && address < 0xd0010000);
@@ -108,6 +123,7 @@ static void setup(unsigned bpp)
     assert(!live);memset(&port,0,sizeof(port));memset(&scrn,0,sizeof(scrn));
     memset(&via,0,sizeof(via));memset(privates,0,sizeof(privates));memset(iga,0,sizeof(iga));
     memset(fb,0xa5,sizeof(fb));memset(registers,0,sizeof(registers));
+    memset(seq_regs,0,sizeof(seq_regs));memset(crtc_regs,0,sizeof(crtc_regs));seq_index=crtc_index=0;
     engine_busy=FALSE;fail_write_at=0;status_reads=busy_on_read=0;
     clock_step=1;reads=fail_read_at=0;video_offset=UINT_MAX;video_busy_reads=video_reads=0;
     marker_ticks=marker_complete_at=0;marker_complete_value=0;
@@ -347,16 +363,67 @@ static Bool mode_major(xf86CrtcPtr crtc,DisplayModePtr mode,Rotation r,int x,int
 }
 static const xf86CrtcFuncsRec resize_crtc={.set_mode_major=mode_major};
 static const xf86OutputFuncsRec resize_output={0};
+static void shadow_block(int index,pointer data,pointer timeout,pointer mask)
+{ (void)index;(void)data;(void)timeout;(void)mask; }
+static Bool shadow_close(int index,ScreenPtr screen)
+{ (void)index;(void)screen;return TRUE; }
+static void shadow_frontend(unsigned bpp)
+{
+    setup(bpp);via.NoAccel=TRUE;via.shadowFB=TRUE;
+    ScreenPtr screen=scrn.pScreen;
+    scrn.virtualX=17;scrn.virtualY=9;
+    via.drmmode.front_bo=drm_bo_alloc_surface(&scrn,17,9,map_legacy_formats(bpp,scrn.depth),16,TTM_PL_FLAG_VRAM);
+    struct buffer_object *front=via.drmmode.front_bo;assert(front);
+    scrn.displayWidth=front->pitch/(bpp/8);
+    assert(drm_bo_map(&scrn,front));
+    assert(fbScreenInit(screen,NULL,17,9,96,96,scrn.displayWidth,bpp));
+    screen->BlockHandler=shadow_block;screen->CloseScreen=shadow_close;
+    screenInfo.screens[0]=screen;screenInfo.numScreens=1;
+    assert(shadowSetup(screen));
+    via.ShadowPtr=xddx_calloc(9,front->pitch);assert(via.ShadowPtr);
+    via.CreateScreenResources=resources;screen->CreateScreenResources=VIACreateScreenResources;
+    resources_fail=FALSE;assert(screen->CreateScreenResources(screen));
+    assert(screen->pixmap.devPrivate.ptr==via.ShadowPtr && screen->pixmap.devKind==(int)front->pitch);
+    for (unsigned y=0;y<9;y++) for (unsigned x=0;x<17*(bpp/8);x++)
+        ((unsigned char *)via.ShadowPtr)[y*front->pitch+x]=(unsigned char)(y*31+x*13);
+    BoxRec boxes[]={{0,0,17,1},{1,1,16,8},{0,8,17,9}};
+    RegionRec region;REGION_NULL(screen,&region);
+    for (unsigned i=0;i<3;i++) {
+        RegionRec one;REGION_INIT(screen,&one,&boxes[i],1);REGION_UNION(screen,&region,&region,&one);REGION_UNINIT(screen,&one);
+    }
+    DamageDamageRegion(&screen->pixmap.drawable,&region);
+    assert(xddx_shadow_flush(screen) && !port.fault);
+    for (unsigned y=0;y<9;y++) for (unsigned x=0;x<17*(bpp/8);x++) {
+        /* Packed shadow rounds each damaged interval out to FbBits. */
+        unsigned begin=(bpp/8)&~3u,end=((16*(bpp/8)+3)&~3u);
+        Bool copied=y==0 || y==8 || (x>=begin && x<end);
+        assert(((unsigned char *)front->ptr)[y*front->pitch+x]==
+            (copied?((unsigned char *)via.ShadowPtr)[y*front->pitch+x]:0xa5));
+    }
+    for (unsigned i=front->size;i<front->size+32;i++) assert(fb[front->offset+i]==0xa5);
+    CARD32 size=99;
+    assert(!viaShadowWindow(screen,9,0,0,&size,NULL) && !size);
+    assert(!viaShadowWindow(screen,0,front->pitch,0,&size,NULL) && !size);
+    assert(viaShadowWindow(screen,8,4,0,&size,NULL)==(unsigned char *)front->ptr+8*front->pitch+4);
+    assert(size==front->pitch-4);
+    /* A foreign 3D borrow retains damage and never copies into scanout. */
+    DamageDamageRegion(&screen->pixmap.drawable,&region);
+    unsigned char previous=((unsigned char *)front->ptr)[0];((unsigned char *)via.ShadowPtr)[0]^=0xff;
+    port.state=XDDX_BORROWED_3D;
+    assert(!xddx_shadow_flush(screen) && port.fault && ((unsigned char *)front->ptr)[0]==previous);
+    port.state=XDDX_ACTIVE;port.fault=NULL;
+    assert(xddx_shadow_flush(screen) && ((unsigned char *)front->ptr)[0]==((unsigned char *)via.ShadowPtr)[0]);
+    REGION_UNINIT(screen,&region);
+    shadowRemove(screen,&screen->pixmap);xddx_shadow_detach(screen);
+    xddx_free(via.ShadowPtr);via.ShadowPtr=NULL;
+    drm_bo_free(&scrn,front);via.drmmode.front_bo=NULL;
+    xddx_objects_screen_fini(screen);cleanup();
+}
 static void screen_resources_and_resize(unsigned bpp)
 {
     setup(bpp);via.NoAccel=TRUE;
     ScreenPtr screen=scrn.pScreen;
     unsigned baseline=live, initial_writes=writes;
-    /* An absent Shadow/Damage provider must refuse before allocations and
-     * leave the requested mode intact, rather than silently disabling it. */
-    via.shadowFB=TRUE;assert(!VIAScreenInit(0,screen,0,NULL));
-    assert(via.shadowFB && !via.ShadowPtr && live==baseline && writes==initial_writes);
-    via.shadowFB=FALSE;
     int saved_bpp=scrn.bitsPerPixel;scrn.bitsPerPixel=0;
     assert(!VIAScreenInit(0,screen,0,NULL));scrn.bitsPerPixel=saved_bpp;
     scrn.virtualY=32768;assert(!VIAScreenInit(0,screen,0,NULL));scrn.virtualY=200;
@@ -972,6 +1039,44 @@ static void xv_adaptor_and_vt_lifetime(void)
     video_poll(HQV_CONTROL,0,HQV_IDLE,0);
     viaExitVideo(&scrn);assert(!port.fault && live==baseline);via.VideoRegs=NULL;cleanup();
 }
+static void vt_entry_transaction(void)
+{
+    setup(32);via.NoAccel=TRUE;
+    video_via_regs saved;via.VideoRegs=&saved;
+    assert(vgaHWGetHWRec(&scrn));
+    vgaHWPtr hw=VGAHWPTR(&scrn);hw->IOBase=0x3d0;
+    static unsigned char vga_memory[65536];
+    hw->Base=vga_memory;
+    /* A disabled CRTC still participates in the actual firmware save and
+     * restore. No fabricated output or mode-programming callback is used. */
+    xf86CrtcConfigPtr config=XF86_CRTC_CONFIG_PTR(&scrn);
+    for(int i=0;i<config->num_crtc;i++)config->crtc[i]->enabled=FALSE;
+    seq_regs[0x15]=0x74;crtc_regs[0x34]=0xa3;
+    assert(VIAEnterVT_internal(&scrn,1) && !via.native_vt_entering && !port.fault);
+    assert(via.SavedReg.SR[0x15]==0x74 && via.SavedReg.CR[0x34]==0xa3);
+    seq_regs[0x15]=0x17;crtc_regs[0x34]=0x39;
+    scrn.vtSema=TRUE;VIALeaveVT(0,0);
+    assert(!scrn.vtSema && !port.fault && via.video_regs_valid);
+    assert(seq_regs[0x15]==0x74 && crtc_regs[0x34]==0xa3);
+    port.state=XDDX_AWAY;
+    assert(VIAEnterVT(0,0) && !via.native_vt_entering && !port.fault);
+    unsigned before=reads+writes;
+    viaRestoreVideo(&scrn);assert(reads+writes==before && !port.fault);
+    /* No exported entry may open this scope while 3D owns the device. */
+    port.state=XDDX_BORROWED_3D;
+    assert(!VIAEnterVT(0,0) && !via.native_vt_entering && reads+writes==before);
+    port.state=XDDX_ACTIVE;scrn.vtSema=TRUE;
+    fail_read_at=reads+1;VIALeaveVT(0,0);
+    assert(port.fault && scrn.vtSema && !via.video_regs_valid && via.native_vt_failed);
+    before=reads+writes;
+    assert(!VIAEnterVT(0,0) && !via.native_vt_entering && reads+writes==before);
+    xddx_fault_clear(&port);
+    assert(!VIAEnterVT(0,0) && port.fault && reads+writes==before && via.native_vt_failed);
+    /* Only the stopped register model can clear a retained failure. */
+    port.fault=NULL;fail_read_at=0;via.VideoRegs=NULL;via.native_vt_failed=FALSE;
+    vgaHWFreeHWRec(&scrn);cleanup();
+    puts("OpenChrome actual UMS EnterVT/LeaveVT: original IGA firmware registers, owned AWAY video restore, closed scope, foreign lease and failed-save VT retention PASS");
+}
 static int put_image(viaPortPrivPtr priv, int format, unsigned char *data,
                      RegionPtr clip, DrawablePtr draw, short width, short height)
 {
@@ -1037,11 +1142,13 @@ int main(void)
 {
     bo_formats();acceleration_lifetime();accel_completion();pci_batch_transport();pending_exa_teardown();close_stop_failures();cursor_lifetime();record_and_panel_lifetime();
     screen_resources_and_resize(24);screen_resources_and_resize(32);
+    shadow_frontend(8);shadow_frontend(16);shadow_frontend(24);shadow_frontend(32);
     xv_surface_lifetime();
     xv_waits_and_register_buffer();xv_adaptor_and_vt_lifetime();
+    vt_entry_transaction();
     xv_copy_flip_and_update();
     puts("OpenChrome release BO/engine/cursor: formats/alignment/overflow/OOM, disjoint front/VQ/sync/cursor storage, repeated cleanup and real IGA uploads PASS");
-    puts("OpenChrome native screen resources: chained failure/retry, early shadow refusal, RGB888 whole-pixel pitch, two-CRTC resize rollback and failed-restore retention PASS");
+    puts("OpenChrome native screen resources: chained failure/retry, RGB888 whole-pixel pitch, two-CRTC resize rollback and failed-restore retention PASS");
     puts("OpenChrome Xv surfaces: six FOURCCs, 1/2/3 HQV buffers, bounded fills/planes, OOM/map/size/format failures, rollback, idempotent destroy and publish-fault quarantine PASS");
     puts("OpenChrome checked video transport: HQV/VBI/command predicates, retries, attempt/time limits, fault/3D/VT refusal, register-buffer/atom/port/list OOM, adaptor generations, VT registers, CLE/CME six-format copy/flip/update and stop-fault quarantine PASS");
 }

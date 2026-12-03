@@ -271,7 +271,7 @@ PATCHES = {
     if (pVia->directRenderingType == DRI_2)'''),
     ],
     'via_driver.c': [
-        ('#include "via_driver.h"', '#include "via_driver.h"\n#include "via_cursor.h"\n#include "via_screen.h"'),
+        ('#include "via_driver.h"', '#include "via_driver.h"\n#include "via_cursor.h"\n#include "via_screen.h"\n#include "xddx.h"\n#include <limits.h>'),
         ('    viaExitAccel(pScreen);', '''#ifndef HAVE_DRI
     if (!viaNativeScreenReady(pScrn)) return FALSE;
 #endif
@@ -309,7 +309,27 @@ PATCHES = {
         ('                                        surface))\n        return FALSE;',
          '                                        surface)) {\n        *rootPixmap = saved_root;\n        return FALSE;\n    }'),
         ('                        viaShadowWindow, 0, NULL))\n            return FALSE;',
-         '                        viaShadowWindow, 0, NULL)) {\n            *rootPixmap = saved_root;\n            return FALSE;\n        }'),
+         '''                        viaShadowWindow, 0, NULL)) {
+            *rootPixmap = saved_root;
+            return FALSE;
+        }
+        if (!xddx_shadow_set_access(pScreen, viaShadowAccess, viaShadowAccessEnd)) {
+            shadowRemove(pScreen, rootPixmap);
+            *rootPixmap = saved_root;
+            return FALSE;
+        }'''),
+        ('static void *\nviaShadowWindow(', '''static Bool
+viaShadowAccess(ScreenPtr screen)
+{
+    ScrnInfoPtr scrn = xf86ScreenToScrn(screen);
+    VIAPtr via = scrn ? VIAPTR(scrn) : NULL;
+    return via && via->NoAccel && scrn->vtSema &&
+        viaNativeScreenReady(scrn);
+}
+static void viaShadowAccessEnd(ScreenPtr screen) { (void)screen; }
+
+static void *
+viaShadowWindow('''),
         ('    rootPixmap = pScreen->GetScreenPixmap(pScreen);',
          '''    if (!pScreen->GetScreenPixmap || !pScreen->ModifyPixmapHeader ||
         !pVia->drmmode.front_bo) return FALSE;
@@ -324,8 +344,9 @@ PATCHES = {
 #endif'''),
         ('    pScrn->pScreen = pScreen;\n    pScrn->displayWidth = pScrn->virtualX;',
          '''#ifndef HAVE_DRI
-    /* The shared native server has no Shadow/Damage update provider. */
-    if (!viaNativeScreenReady(pScrn) || pVia->shadowFB || pVia->ShadowPtr ||
+    /* Shadow/Damage is provided by the single native server. */
+    if (!viaNativeScreenReady(pScrn) || pVia->ShadowPtr ||
+        (pVia->shadowFB && !pVia->NoAccel) ||
         pVia->directRenderingType != DRI_NONE || pVia->KMS ||
         pScrn->virtualX <= 0 || pScrn->virtualY <= 0 ||
         pScrn->virtualX > 32767 || pScrn->virtualY > 32767 ||
@@ -334,6 +355,36 @@ PATCHES = {
 #endif
     pScrn->pScreen = pScreen;
     pScrn->displayWidth = pScrn->virtualX;'''),
+        ('    if (pVia->shadowFB) {\n        int pitch = BitmapBytePad(pScrn->bitsPerPixel * pScrn->virtualX);\n\n        pVia->shadowFB = FALSE;\n        pVia->ShadowPtr = malloc(pitch * pScrn->virtualY);\n        if (pVia->ShadowPtr) {\n            if (shadowSetup(pScreen))\n                pVia->shadowFB = TRUE;\n        }\n    }',
+         '''    if (pVia->shadowFB) {
+        /* The root header uses the BO pitch, including complete RGB888
+         * pixels. The shadow must cover exactly that same extent. */
+        unsigned pitch = pVia->drmmode.front_bo->pitch;
+        if (!pVia->NoAccel || !pitch || pitch > INT_MAX / pScrn->virtualY)
+            return FALSE;
+        pVia->ShadowPtr = calloc(pScrn->virtualY, pitch);
+        if (!pVia->ShadowPtr) return FALSE;
+        if (!shadowSetup(pScreen)) {
+            free(pVia->ShadowPtr);
+            pVia->ShadowPtr = NULL;
+            return FALSE;
+        }
+    }'''),
+        ('    stride = (pScrn->displayWidth * pScrn->bitsPerPixel) / 8;\n    *size = stride;\n    return ((uint8_t *) drm_bo_map(pScrn, pVia->drmmode.front_bo) + row * stride + offset);',
+         '''    if (!size) return NULL;
+    *size = 0;
+    if (!viaNativeScreenReady(pScrn) || !pScrn->vtSema ||
+        !pVia->shadowFB || !pVia->ShadowPtr || !pVia->drmmode.front_bo)
+        return NULL;
+    stride = pVia->drmmode.front_bo->pitch;
+    if (stride <= 0 || row >= (unsigned)pScrn->virtualY ||
+        offset >= (unsigned)stride ||
+        (uint64_t)row * stride + stride > pVia->drmmode.front_bo->size)
+        return NULL;
+    uint8_t *base = drm_bo_map(pScrn, pVia->drmmode.front_bo);
+    if (!base) return NULL;
+    *size = stride - offset;
+    return base + row * stride + offset;'''),
         ('    if (!pVia->drmmode.front_bo)\n        return FALSE;',
          '''    if (!pVia->drmmode.front_bo)
         return FALSE;
@@ -343,6 +394,14 @@ PATCHES = {
          '        } else {\n            free(pVia);\n        }\n    }\n    return ret;\n} /* VIAGetRec */'),
         ('    xf86_cursors_fini(pScreen);\n\n    for (i = 0; i < xf86_config->num_crtc; i++) {\n        xf86CrtcPtr crtc = xf86_config->crtc[i];\n        drmmode_crtc_private_ptr iga = crtc->driver_private;\n\n        if (iga->cursor_bo)\n            drm_bo_free(pScrn, iga->cursor_bo);\n    }',
          '    viaCursorExit(pScrn);'),
+        ('    if (pVia->ShadowPtr) {\n        shadowRemove(pScreen, pScreen->GetScreenPixmap(pScreen));\n        free(pVia->ShadowPtr);\n        pVia->ShadowPtr = NULL;\n    }\n\n    /* Is the display currently visible? */',
+         '    /* Keep shadow storage live until VT restore succeeds. */\n\n    /* Is the display currently visible? */'),
+        ('    viaCursorExit(pScrn);', '''    if (pVia->ShadowPtr) {
+        shadowRemove(pScreen, pScreen->GetScreenPixmap(pScreen));
+        free(pVia->ShadowPtr);
+        pVia->ShadowPtr = NULL;
+    }
+    viaCursorExit(pScrn);'''),
         ('        drm_bo_free(pScrn, pVia->drmmode.front_bo);\n    }',
          '        drm_bo_free(pScrn, pVia->drmmode.front_bo);\n        pVia->drmmode.front_bo = NULL;\n    }'),
     ],
@@ -477,7 +536,7 @@ viaExitAccel(ScreenPtr pScreen)'''),
                       'CARD32 modeMask = (CARD32)((1ULL << ((1u << tdc->bytesPPShift) << 3)) - 1u);')],
     'via_sii164.h': [('const xf86OutputFuncsRec via_sii164_funcs;', 'extern const xf86OutputFuncsRec via_sii164_funcs;')],
     'via_driver.h': [('const xf86CrtcFuncsRec iga1_crtc_funcs;', 'extern const xf86CrtcFuncsRec iga1_crtc_funcs;'), ('const xf86CrtcFuncsRec iga2_crtc_funcs;', 'extern const xf86CrtcFuncsRec iga2_crtc_funcs;'),
-                     ('    drmmode_rec         drmmode;', '    drmmode_rec         drmmode;\n    struct buffer_object *resize_retained_bo; /* failed native scanout restore */\n    Bool xv_surface_quarantined;\n    Bool accel_quarantined;\n    Bool video_regs_valid;\n    XF86VideoAdaptorPtr xv_adaptors[1];\n    XF86VideoAdaptorPtr *xv_all_adaptors;'),
+                     ('    drmmode_rec         drmmode;', '    drmmode_rec         drmmode;\n    struct buffer_object *resize_retained_bo; /* failed native scanout restore */\n    Bool xv_surface_quarantined;\n    Bool accel_quarantined;\n    Bool video_regs_valid;\n    Bool native_vt_entering; /* scoped to the actual owned EnterVT call */\n    Bool native_vt_failed; /* survives clearing the transport fault */\n    XF86VideoAdaptorPtr xv_adaptors[1];\n    XF86VideoAdaptorPtr *xv_all_adaptors;'),
                      ('#include "xf86Cursor.h"', '#include "xf86Cursor.h"\n#include "xf86xv.h"'),
                      ('int viaOffScreenLinear(struct buffer_object *obj, ScrnInfoPtr pScrn, unsigned long size);',
                       'int viaOffScreenLinear(struct buffer_object *obj, ScrnInfoPtr pScrn, unsigned long size, unsigned int alignment);')],
@@ -537,6 +596,50 @@ viaAccelWaitMarker(ScreenPtr pScreen, int marker)
 }
 ''' + text[end:]
         if name == 'via_driver.c':
+            start = text.index('static Bool\nVIAEnterVT_internal(')
+            end = text.index('\nstatic Bool\nVIAEnterVT(', start)
+            body = text[start:end].replace('VIAEnterVT_internal(', 'VIAEnterVT_core(', 1)
+            for callback in ('crtc->funcs->save(crtc);', 'output->funcs->save(output);'):
+                assert body.count(callback) == 1
+                body = body.replace(callback, callback + '\n        if (!viaNativeScreenReady(pScrn)) return FALSE;')
+            body = body.replace('            viaRestoreVideo(pScrn);',
+                '            viaRestoreVideo(pScrn);\n        if (!viaNativeScreenReady(pScrn)) return FALSE;')
+            text = text[:start] + body + '''
+static Bool
+VIAEnterVT_internal(ScrnInfoPtr pScrn, int flags)
+{
+    VIAPtr via = pScrn ? VIAPTR(pScrn) : NULL;
+    if (!via || !xddx_current || xddx_current->fault || via->native_vt_entering ||
+        xddx_current->state == XDDX_BORROWED_3D) return FALSE;
+    /* The server publishes ACTIVE only after EnterVT returns. Permit the
+     * original video/engine callbacks during this one owned AWAY call. */
+    via->native_vt_entering = TRUE;
+    Bool ok = viaNativeScreenReady(pScrn) && VIAEnterVT_core(pScrn, flags);
+    via->native_vt_entering = FALSE;
+    if (!ok || xddx_current->fault) via->native_vt_failed = TRUE;
+    return ok && !xddx_current->fault;
+}
+''' + text[end:]
+            start = text.index('static void\nVIALeaveVT(')
+            end = text.index('\nstatic void\nVIAFreeRec(', start)
+            body = text[start:end].replace('VIALeaveVT(', 'VIALeaveVT_core(', 1)
+            anchor = '    DEBUG(xf86DrvMsg(pScrn->scrnIndex, X_INFO, "VIALeaveVT\\n"));'
+            assert body.count(anchor) == 1
+            body = body.replace(anchor, anchor + '\n    if (!viaNativeScreenReady(pScrn)) return;')
+            for callback in ('viaSaveVideo(pScrn);', 'output->funcs->restore(output);', 'crtc->funcs->restore(crtc);'):
+                assert body.count(callback) == 1
+                body = body.replace(callback, callback + '\n        if (!viaNativeScreenReady(pScrn)) return;')
+            text = text[:start] + body + '''
+static void
+VIALeaveVT(VT_FUNC_ARGS_DECL)
+{
+    SCRN_INFO_PTR(arg);
+    VIAPtr via = pScrn ? VIAPTR(pScrn) : NULL;
+    if (!via || !viaNativeScreenReady(pScrn)) return;
+    VIALeaveVT_core(VT_FUNC_ARGS(0));
+    if (xddx_current->fault) via->native_vt_failed = TRUE;
+}
+''' + text[end:]
             start = text.index('    if (pVia->drmmode.hwcursor) {', text.index('VIAScreenInit(SCREEN_INIT_ARGS_DECL)\n{'))
             end = text.index('\n    pScrn->vtSema = TRUE;', start)
             original = (TREE / 'upstream/src/via_driver.c').read_text()

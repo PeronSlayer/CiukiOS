@@ -3803,7 +3803,7 @@
    "functions": {
     "2d": {
      "tier": "partial",
-     "basis": "native 2D; OpenChrome 0.6.0 UMS sources and shared services host-tested, operational DDX ownership pending (docs/design/openchrome-ddx-port.md)"
+     "basis": "native 2D; OpenChrome 0.6.0 source-boundary lease/mapping rollback, packed ShadowFB and UMS VT fixtures host-tested, operational DDX ownership pending (docs/design/openchrome-ddx-port.md)"
     },
     "opengl": {
      "tier": "partial",

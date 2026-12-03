@@ -28,6 +28,27 @@ def run(args, **kwargs):
 
 
 class OpenChromeDdxTests(unittest.TestCase):
+    def test_owner_boundary(self):
+        folder = ROOT / 'build/host'
+        folder.mkdir(parents=True, exist_ok=True)
+        shared = RECIPE['XDDX']
+        with tempfile.TemporaryDirectory(prefix='chrome-owner-', dir=folder) as tmp:
+            objects = []
+            for files, flags, includes in (
+                    (shared['server_sources'](), shared['SERVER_DEFINES'], shared['server_includes'](False)),
+                    (shared['driver_sources'](RECIPE['sources']()),
+                     ['-DHAVE_CONFIG_H', '-DHAVE_XORG_CONFIG_H', '-DNDEBUG', '-DCIUKI_NO_FPU'], RECIPE['includes'](False))):
+                for source in files:
+                    obj = Path(tmp) / f'{len(objects)}.o'
+                    run(['clang', '-std=gnu99', '-O1', '-g', '-ffunction-sections', '-fdata-sections',
+                         '-Wno-everything', '-Werror=implicit-function-declaration', *SANITIZE,
+                         *flags, *includes, '-c', source, '-o', obj])
+                    objects.append(obj)
+            binary = Path(tmp) / 'model'
+            run(['clang', '-std=gnu99', '-O1', '-g', *SANITIZE, *RECIPE['includes'](False),
+                 ROOT / 'tests/host/openchrome_port_test.c', *objects, '-Wl,--gc-sections', '-lm', '-o', binary])
+            run([binary], timeout=30)
+
     def test_upstream_i2c_registers(self):
         folder = ROOT / 'build/host'
         folder.mkdir(parents=True, exist_ok=True)
@@ -320,7 +341,9 @@ class OpenChromeDdxTests(unittest.TestCase):
             isolated = out / 'isolated.o'
             run(['llvm-objcopy', '--wildcard', '--keep-global-symbol=chrome_port_*', combined, isolated])
             symbols = run(['llvm-nm', '--defined-only', '--extern-only', isolated], capture_output=True, text=True).stdout
-            self.assertEqual(symbols.strip(), '')
+            exports = [line.split()[-1] for line in symbols.splitlines()]
+            self.assertIn('chrome_port_open', exports)
+            self.assertTrue(all(name.startswith('chrome_port_') for name in exports))
             ports = [isolated]
             for family in ('vesa', 's3virge', 's3savage', 'mach64', 'tdfx'):
                 recipe = runpy.run_path(str(VIDEO / family / 'build.py'))

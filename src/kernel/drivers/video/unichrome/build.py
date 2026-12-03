@@ -25,7 +25,8 @@ ADMITTED = False
 ALLOWED_UNDEFINED = XDDX['ALLOWED_UNDEFINED']
 def sources():
     return XDDX['sources']([*[DDX / 'ciuki/gen' / n for n in (*UPSTREAM, *COMMON)],
-                            DDX / 'ciuki/via_cursor.c', DDX / 'ciuki/via_screen.c'], XDDX['server_sources']())
+                            DDX / 'ciuki/via_cursor.c', DDX / 'ciuki/via_screen.c',
+                            DDX / 'ciuki/chrome_port.c'], XDDX['server_sources']())
 def includes(freestanding=True):
     return XDDX['includes']([DDX / 'ciuki', DDX / 'ciuki/gen', DDX / 'upstream/src', ROOT / 'third_party/mesa-7.11.2/include'], freestanding)
 def flags(frame_limit):

@@ -634,3 +634,71 @@ Specific outstanding paths are not supplied by these changes:
 `build/codex/chromeops-report.md` contains the numbered obligation audit,
 exact host commands/results and lead reruns. This continuation does not
 claim lane completion or hardware qualification.
+
+## Operational Round 2: source qualification and checked native lifecycle
+
+The Round 2 directive authorizes additional upstream pins for absent paths;
+it does not authorize replacing an absent device implementation locally.
+The [OpenChrome release index](https://xorg.freedesktop.org/releases/individual/driver/)
+still lists 0.6.0 as its newest release. The upstream author's
+[0.6.403 change announcement](https://mail-archive.com/openchrome-devel%40lists.freedesktop.org/msg03322.html)
+records deletion of the empty CRTC shadow hooks in commit
+`b2479a3833e87beb2c4bb6f98dbe09c3ddda2294`, rather than their implementation.
+The original git history was inspected through the X11Libre mirror at exact
+upstream revisions (the freedesktop raw endpoints were inaccessible):
+
+| Candidate | Immutable revision / source | SHA-256 / qualification |
+| --- | --- | --- |
+| OpenChrome 0.6.403 | `9721ba4664902dc3a5f3cc0f142195dbab57b925`, `src/via_display.c` | `65950d9c5b420703af1e04bca9b4f31b7ef6cec3c2c42529034e4c705215b059`; no CRTC shadow allocation/create/destroy implementation or mono loader. |
+| OpenChrome 0.2.906 | `bcc53ba404187b5a026af35a19e50b1faa60150b`, tag `release_0_2_906`, `src/via_cursor.c` | `dfe864722b20c8ec6a7c5b579204a3d633a0ff1f6d3617e694df53f3a369d214`; explicitly sets `hwcursor = FALSE` for CLE266/KM400 with a broken-mono comment. Not qualified as working mono support. |
+| OpenChrome 0.2.904 | `57d0cb04a6042b4b1710fbb37fc22935ade2fa47`, tag `release_0_2_904`, `src/via_shadow.c` | `fce56decc5f9d718f8395c0951dd684d063712520dcb6e580f8ec776c4361fdd`; complete legacy software refresh/pointer paths, not a CRTC scanout BO implementation for 0.6.0. Not substituted for the missing hooks. |
+| OpenChrome 0.2.903 | `5063876175292aa25b2fda2b38b494fe28a0ad32`, tag `release_0_2_903`, `src/via_cursor.c` | `4e6fa757745d4684037806a079814f023683d540ff2f953f0dd4f2ae02395508`; complete earlier 32-pixel mono path using registers 0x2d0–0x2e0, with image save/restore and panel-scaled position. Identified, not ported/qualified on the 0.6.0 record/lifecycle. |
+
+These are research candidates, not new runtime imports. Their immutable file
+URLs are recorded in `UPSTREAM.json`. Current upstream H6 still emits the
+marker value as its destination; no corrected upstream marker implementation
+was established. Linux 6.1.100 `via_dri1.c:3529` implements ring STOP followed
+by `via_wait_idle`, not a complete hung-engine reset/display/client restore.
+The [DDX lifecycle](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt)
+and read-only Resource Kit `wrkc24_3.htm` / `wrkc26_5.htm` were rechecked.
+Neither supplies these absent VIA device algorithms. No new source or
+sequence is admitted on the strength of a candidate containing a function name.
+The 0.2.903 cursor predates the broken ARGB-era mono path. Its corresponding
+`via_driver.c` stores it after video save and restores it before video restore.
+It requires a real BO-owned 4 KiB save extent, the old panel scale/resolution
+metadata mapped to the 0.6.0 per-output records, checked I/O/allocation failure
+retention, registration/lifetime and actual VT fixtures. Those adaptations
+are still missing; finding this source does not establish hardware support.
+
+The private `chrome_port.{c,h}` boundary registers the actual release VIA
+DriverRec on the shared server, classifies BAR0 as framebuffer and BAR1/BLT
+as registers, enables the qualified shared I2C/DDC paths and supplies the
+BAR1 status wait. Every operation checks the captured display-lease generation;
+a stale lease retains the instance. Release requires the existing owner's
+`gpu_quiesce` proof and refuses private quarantine. Checked provider callbacks
+must enforce that generation independently. The boundary creates no DRM master
+and is still excluded from the canonical kernel recipe. Failed ScreenInit
+abort/recovery, owner nomination and complete DRI1/XvMC binding remain open.
+
+The pinned 0.6.0 ShadowFB path now uses the existing 1.7.7 packed Shadow/Damage
+provider instead of its obsolete early guard. Allocate the same pitch/extent
+as the front BO (including RGB888 padding), return failure on allocation or
+registration refusal, and preserve the requested setting. Checked shadow
+windows validate rows/offsets and expose only the remaining bank bytes. Paired
+access checks refuse away/borrowed/quarantined ownership before CPU copies;
+damage is retained after refusal. Keep shadow storage until the original VT
+restore succeeds. This qualifies packed ShadowFB, not the absent CRTC rotation
+scanout or shadow-resize transaction.
+
+The complete original `VIAEnterVT_internal` body is compiled as a generated
+core inside a scoped native ownership wrapper. The server calls EnterVT while
+AWAY, so permit video/engine access only inside that actual owned callback,
+and clear the scope on every return. Reject a 3D borrow and existing faults.
+After every save/restore callback, stop on a checked fault; a failed LeaveVT
+save must not clear `vtSema` or continue restoring other resources. No DRI
+success is inferred from this UMS lifecycle evidence. Original IGA save/restore
+register functions and whole shared mode/Shadow implementations stay upstream;
+the changes are lifetime, bounds and failure propagation only.
+An unsuccessful owned VT callback also latches private quarantine, surviving
+transport-fault clearing. Screen, video, acceleration and resource retirement
+all refuse it until a future owner recovery implementation supplies proof.

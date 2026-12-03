@@ -309,6 +309,8 @@ typedef struct _VIA {
     Bool xv_surface_quarantined;
     Bool accel_quarantined;
     Bool video_regs_valid;
+    Bool native_vt_entering; /* scoped to the actual owned EnterVT call */
+    Bool native_vt_failed; /* survives clearing the transport fault */
     XF86VideoAdaptorPtr xv_adaptors[1];
     XF86VideoAdaptorPtr *xv_all_adaptors;
     enum dri_type       directRenderingType;

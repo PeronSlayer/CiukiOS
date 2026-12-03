@@ -23,11 +23,12 @@ Bool viaNativeVideoFail(VIAPtr via, const char *reason)
 Bool viaNativeVideoReady(VIAPtr via)
 {
     if (!via || !healthy()) return viaNativeVideoFail(via, "openchrome_video_fault");
-    if (via->xv_surface_quarantined || via->resize_retained_bo || via->accel_quarantined)
+    if (via->xv_surface_quarantined || via->resize_retained_bo || via->accel_quarantined || via->native_vt_failed)
         return viaNativeVideoFail(via, "openchrome_video_quarantined");
     /* No operations during a foreign owner's lease. An incomplete native
      * ScreenInit may still program the original initialization sequence. */
-    if (xddx_current->state == XDDX_BORROWED_3D || xddx_current->state == XDDX_AWAY)
+    if (xddx_current->state == XDDX_BORROWED_3D ||
+        (xddx_current->state == XDDX_AWAY && !via->native_vt_entering))
         return FALSE;
     if (!via->MapBase || !xddx_current->driver || !xddx_current->sv ||
         !xddx_current->sv->now_us || !xddx_current->sv->physical_read ||
@@ -66,8 +67,13 @@ Bool viaNativeScreenReady(ScrnInfoPtr scrn)
 {
     VIAPtr via = scrn ? VIAPTR(scrn) : NULL;
     if (!via || !healthy()) return FALSE;
-    if (xddx_current->state == XDDX_AWAY || xddx_current->state == XDDX_BORROWED_3D)
+    if ((xddx_current->state == XDDX_AWAY && !via->native_vt_entering) ||
+        xddx_current->state == XDDX_BORROWED_3D)
         return FALSE;
+    if (via->native_vt_failed) {
+        xddx_current->fault = "openchrome_vt_quarantined";
+        return FALSE;
+    }
     if (via->resize_retained_bo || via->xv_surface_quarantined || via->accel_quarantined) {
         xddx_current->fault = via->accel_quarantined ? "openchrome_accel_quarantined" :
             (via->resize_retained_bo ? "openchrome_resize_restore_failed" : "openchrome_xv_surface_quarantined");

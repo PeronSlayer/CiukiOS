@@ -1,5 +1,42 @@
 # OpenChrome 0.6.0 compilation adaptations
 
+## Operational Round 2
+
+The original `src/via_driver.c` remains pristine. The exact-match generator
+now connects its complete packed ShadowFB path to the single server's
+1.7.7 Shadow/Damage provider: front-BO pitch/extent, fallible zeroed storage,
+checked bank bounds, paired ownership checks and retention until VT restore.
+It no longer silently clears ShadowFB when setup fails. Shadow resize and
+the driver's absent CRTC rotation shadows still need implementation.
+
+Its complete `VIAEnterVT_internal` body is compiled under the private
+`VIAEnterVT_core` name and called by a scoped owned-VT wrapper. Checked
+callback failures stop EnterVT/LeaveVT; an owned AWAY restore can reach the
+original video/engine functions, and all other AWAY calls still refuse.
+`native_vt_entering` is private VIARec storage, cleared on every return.
+Failed owned VT calls latch `native_vt_failed`; clearing the server fault
+does not authorize hardware access or resource retirement.
+No DRI path or register sequence is replaced.
+
+`chrome_port.{c,h}` is a private source boundary to the existing owner:
+captured lease generation, the release's DriverRec, BAR0/BAR1/BLT mapping,
+the common I2C/DDC services and BAR1 wait supervision. It cannot nominate
+itself or manufacture GPU stop/recovery. The canonical builder and admission
+guard remain unchanged; full DRI1/XvMC/owner/recovery is outstanding.
+
+Additional upstream candidates were inspected under the Round 2 authority.
+Versions, immutable URLs and SHA-256 are in `UPSTREAM.json` under
+`operational_round_2.research_candidates` and in the family design document.
+0.6.403 removed the empty rotation hooks; 0.2.906 explicitly refuses the
+broken early mono cursor; 0.2.904's legacy refresh path does not implement
+the later CRTC scanout BO hooks. None is substituted or copied into the
+runtime import. A working adapter to the 0.6.0 records has not been established.
+The earlier 0.2.903 cursor source was subsequently identified: it contains
+the complete original 32-pixel mono path at 0x2d0–0x2e0, predating that
+broken path. Its exact pin/hash is recorded too. A BO/per-output-record/VT
+adapter and checked lifetime qualification are still missing; it is not
+silently treated as the 0.6.0 CRTC cursor implementation.
+
 ## Operational dependency audit
 
 `ciuki/config.h` now defines `X_NEED_I2CSTART`, as 0.6.0 `configure.ac:171`

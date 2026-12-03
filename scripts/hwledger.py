@@ -591,7 +591,7 @@ FAMILIES = [
             "A 315PRO/650/661/741 (class 0x400) or "
             "330/660/760 (class 0x800) board is needed for the first hardware run."),
     F("display.via.unichrome", "display", "VIA/S3 UniChrome / UniChrome Pro", "unichrome",
-      gpu("partial", "native 2D; OpenChrome 0.6.0 UMS sources and shared services host-tested, operational DDX ownership pending (docs/design/openchrome-ddx-port.md)",
+      gpu("partial", "native 2D; OpenChrome 0.6.0 source-boundary lease/mapping rollback, packed ShadowFB and UMS VT fixtures host-tested, operational DDX ownership pending (docs/design/openchrome-ddx-port.md)",
           "partial", "complete Mesa 7.11.2 unichrome + Linux v6.1.100 VIA DRM module; verifier/PIO, AGP ring, IRQ/vblank and video DMA host-tested (docs/design/via-drm-complete.md)",
           "partial", D3D_SHARED),
       source=T(V + "unichrome/driver.c", "matches"),
