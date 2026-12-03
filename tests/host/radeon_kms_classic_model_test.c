@@ -149,6 +149,169 @@ static void configure(struct r1d *m, int r200)
     r1d_write(m, 0x1d84, 0xffffffff); r1d_write(m, 0x1c4c, 0x48000a1e);
 }
 static uint32_t float_bits(float x) { uint32_t bits; memcpy(&bits, &x, 4); return bits; }
+static void clip_setup(struct r1d *m, int r200)
+{
+    configure(m, r200);
+    r1d_write(m, 0x2200, 0x10000 | (r200 ? 0x80 : 0));
+    for (unsigned row = 0; row < 4; row++) for (unsigned col = 0; col < 4; col++)
+        r1d_write(m, 0x2204, float_bits(row == col ? 1 : 0));
+    for (unsigned axis = 0; axis < 3; axis++) {
+        r1d_write(m, 0x1d98 + axis * 8, float_bits(axis == 2 ? .5f : 4));
+        r1d_write(m, 0x1d9c + axis * 8, float_bits(axis == 2 ? .5f : 4));
+    }
+}
+static void clip_draw(struct r1d *m, int r200, float xyz[3][4], unsigned kind)
+{
+    const struct r3d_mem mem = {NULL, gpu};
+    uint32_t p[17] = {0x80000009, 0x00030230 | kind};
+    for (unsigned i = 0; i < 3; i++) {
+        for (unsigned j = 0; j < 4; j++) p[2 + i * 5 + j] = float_bits(xyz[i][j]);
+        p[6 + i * 5] = 0xffabcdef;
+    }
+    if (r200) { r1d_write(m, 0x2088, (1 << 11) | 3); assert(!r1d_packet(m, 0x35, p + 1, 16, &mem)); }
+    else assert(!r1d_packet(m, 0x29, p, 17, &mem));
+}
+static void clipping_and_primitives(struct r1d *m, int r200)
+{
+    /* Each clip plane: an on-plane triangle stays, moving the entire
+     * triangle past that plane discards it. No model helpers form masks. */
+    for (unsigned plane = 0; plane < 6; plane++) {
+        clip_setup(m, r200);
+        float v[3][4] = {{-1,-1,0,1}, {1,-1,0,1}, {-1,1,0,1}};
+        unsigned axis = plane / 2;
+        if (axis == 2) for (unsigned i = 0; i < 3; i++) v[i][axis] = plane & 1 ? 1 : -1;
+        clip_draw(m, r200, v, 4);
+        for (unsigned y = 0; y < 8; y++) for (unsigned x = 0; x < 8; x++)
+            assert(framebuffer[y * 8 + x] == (x + y < 7 ? 0xffabcdef : 0x7a7a7a7a));
+        clip_setup(m, r200);
+        for (unsigned i = 0; i < 3; i++) v[i][axis] += plane & 1 ? 4 : -4;
+        clip_draw(m, r200, v, 4);
+        for (unsigned i = 0; i < 64; i++) assert(framebuffer[i] == 0x7a7a7a7a);
+        assert(r1d_states(m) & R1D_CLIP);
+    }
+    /* Extending two corners past the clip volume preserves the same
+     * analytically known window triangle, including all boundary pixels. */
+    clip_setup(m, r200);
+    float extended[3][4] = {{-3,-1,0,1}, {1,-1,0,1}, {-3,3,0,1}};
+    clip_draw(m, r200, extended, 4);
+    for (unsigned y = 0; y < 8; y++) for (unsigned x = 0; x < 8; x++)
+        assert(framebuffer[y * 8 + x] == (x + y < 7 ? 0xffabcdef : 0x7a7a7a7a));
+    /* Crossing near/far cuts off the first three diagonals. At sample
+     * centers z is -2.5+(x+y)/2 (near), or its negation (far).
+     * Thus exactly 3 <= x+y < 7 survives, not a clamped full triangle. */
+    for(unsigned far=0;far<2;far++) {
+        clip_setup(m,r200);
+        float cut[3][4]={{-1,-1,far?3:-3,1},{1,-1,far?-1:1,1},{-1,1,far?-1:1,1}};
+        clip_draw(m,r200,cut,4);
+        for(unsigned y=0;y<8;y++)for(unsigned x=0;x<8;x++)
+            assert(framebuffer[y*8+x]==(x+y>=3 && x+y<7?0xffabcdef:0x7a7a7a7a));
+    }
+    /* Smooth colour and depth must survive generated clip vertices.
+     * At (1.5,1.5), the original window triangle (-8,0),(8,0),(-8,16)
+     * has weights 10/32,19/32,3/32: red=151, green=24, depth=5/8.
+     * Expected integer words are independent of clip triangulation. */
+    for (unsigned zcpp = 2; zcpp <= 4; zcpp += 2) {
+        clip_setup(m, r200); memset(depthbuffer, 0, sizeof(depthbuffer));
+        r1d_write(m,0x1c3c,(6<<10)|0x100); r1d_write(m,0x1c24,0x300000);
+        r1d_write(m,0x1c28,256/zcpp); r1d_write(m,0x1c2c,(zcpp==2?0:2)|(7<<4)|(1u<<30));
+        const struct r3d_mem mem = {NULL, gpu};
+        uint32_t p[] = {0x80000009,0x00030234,
+            0xc0400000,0xbf800000,0,0x3f800000,0xff000000,
+            0x3f800000,0xbf800000,0x3f000000,0x3f800000,0xffff0000,
+            0xc0400000,0x40400000,0xbf000000,0x3f800000,0xff00ff00};
+        if (r200) {r1d_write(m,0x2088,(1<<11)|3);assert(!r1d_packet(m,0x35,p+1,16,&mem));}
+        else assert(!r1d_packet(m,0x29,p,17,&mem));
+        assert(framebuffer[9]==0xff971800);
+        unsigned value=0, at=(unsigned)r1d_surface_offset(zcpp,256,0,1,r200,1,1);
+        memcpy(&value,(unsigned char*)depthbuffer+at,zcpp);
+        assert(value==(zcpp==2?40959u:10485759u));
+    }
+    /* A behind-eye vertex is clipped before division; the visible result
+     * is the entire 8x8 viewport (the two far corners bound a wide wedge). */
+    clip_setup(m, r200);
+    float eye[3][4] = {{-2,-2,0,1}, {2,-2,0,1}, {0,3,0,-1}};
+    clip_draw(m, r200, eye, 4);
+    unsigned pixels, errors; r1d_stats(m, &pixels, &errors);
+    assert(pixels == 64 && !errors);
+    for (unsigned i = 0; i < 64; i++) assert(framebuffer[i] == 0xffabcdef);
+    clip_setup(m, r200);
+    float origin[3][4] = {{-1,-1,0,1}, {1,-1,0,1}, {0,0,0,0}};
+    clip_draw(m, r200, origin, 4);
+    r1d_stats(m, &pixels, &errors); assert(!pixels && !errors);
+    clip_setup(m, r200);
+    float negative[3][4] = {{-1,-1,0,-1}, {1,-1,0,-1}, {-1,1,0,-1}};
+    clip_draw(m, r200, negative, 4);
+    r1d_stats(m, &pixels, &errors); assert(!pixels && !errors);
+
+    /* Triangle strip parity: both triangles must survive a common facing
+     * selection and visit each pixel exactly once, including the seam.
+     * Flat LAST must use the original last vertex after the parity swap. */
+    const struct r3d_mem mem = {NULL, gpu};
+    for (unsigned kind = 5; kind <= 6; kind++) for (unsigned flat = 0; flat < 2; flat++) {
+        configure(m, r200);
+        r1d_write(m, 0x1c4c, flat ? 0x480005d8 : 0x48000ad8);
+        uint32_t p[] = {8, (4u << 16) | 0x30 | kind,
+            0,0,0xff0000ff, 0x41000000,0,0xff0000ff,
+            0,0x41000000,0xff0000ff, 0x41000000,0x41000000,0xff0000ff};
+        if (kind == 5) { p[8] = 0x41000000; p[11] = 0; } /* fan around rectangle */
+        if (flat) { p[4]=p[7]=0xffff0000; p[10]=0xff00ff00; }
+        if (r200) { r1d_write(m, 0x2088, 1 << 11); assert(!r1d_packet(m,0x35,p+1,13,&mem)); }
+        else assert(!r1d_packet(m,0x29,p,14,&mem));
+        r1d_stats(m, &pixels, &errors); assert(pixels == 64 && !errors);
+        for (unsigned y=0;y<8;y++) for(unsigned x=0;x<8;x++) {
+            int first = kind==5 ? y<=x : x+y<7;
+            assert(framebuffer[y*8+x] == (flat && first ? 0xff00ff00 : 0xff0000ff));
+        }
+    }
+    /* No floating-to-integer operation may see a nonfinite value, either
+     * directly in the packet, in the matrix, or in the viewport. All
+     * failures precede a write to colour/depth storage. */
+    for(unsigned tcl=0;tcl<2;tcl++) for(unsigned field=0;field<4;field++)
+      for(unsigned special=0;special<3;special++) {
+        clip_setup(m,r200);
+        const uint32_t bad[]={0x7fc00000,0x7f800000,0xff800000};
+        uint32_t p[]={0x80000009,0x00030034|(tcl?0x200:0),
+            0,0,0,0x3f800000,0xffffffff,0x3f800000,0,0,0x3f800000,0xffffffff,
+            0,0x3f800000,0,0x3f800000,0xffffffff};
+        p[2+field]=bad[special];
+        if(r200){r1d_write(m,0x2088,(1<<11)|3);assert(r1d_packet(m,0x35,p+1,16,&mem)<0);}
+        else assert(r1d_packet(m,0x29,p,17,&mem)<0);
+        r1d_stats(m,&pixels,&errors);assert(!pixels && errors==1);
+    }
+    /* Literal complete records, including inactive attributes that Mesa's
+     * general glVertex4f producer keeps. Nonzero normals/secondary colour
+     * and two different texture layouts must not move primary colour. */
+    for(unsigned truncated=0;truncated<2;truncated++) {
+        configure(m,r200);
+        unsigned stride=r200?18:15, fmt=r200?0x6843:0x800443c9;
+        uint32_t p[56]={0}; p[0]=fmt; p[1]=0x00030034;
+        for(unsigned i=0;i<3;i++) {
+            uint32_t *v=p+2+i*stride;
+            for(unsigned j=0;j<stride;j++)v[j]=0x3f800000;
+            v[0]=i==1?0x41000000:0;v[1]=i==2?0x41000000:0;v[2]=0;
+            v[7]=0xff123456; /* XYZW, N[3], packed colour */
+        }
+        int result;
+        if(r200){r1d_write(m,0x2088,fmt);r1d_write(m,0x208c,0x22);
+            result=r1d_packet(m,0x35,p+1,1+3*stride-truncated,&mem);}
+        else result=r1d_packet(m,0x29,p,2+3*stride-truncated,&mem);
+        r1d_stats(m,&pixels,&errors);
+        assert(truncated ? result<0 && !pixels && errors==1 : !result && pixels==28 && !errors);
+        assert(framebuffer[9]==(truncated?0x7a7a7a7a:0xff123456));
+    }
+    for(unsigned bad_state=0;bad_state<2;bad_state++) {
+        clip_setup(m,r200);
+        if(bad_state) r1d_write(m,0x1d98,0x7f800000); /* viewport scale */
+        else {r1d_write(m,0x2200,r200?0x80:0);r1d_write(m,0x2204,0x7fc00000);}
+        uint32_t p[]={0x80000009,0x00030234,
+            0xbf800000,0xbf800000,0,0x3f800000,0xffffffff,
+            0x3f800000,0xbf800000,0,0x3f800000,0xffffffff,
+            0xbf800000,0x3f800000,0,0x3f800000,0xffffffff};
+        if(r200){r1d_write(m,0x2088,(1<<11)|3);assert(r1d_packet(m,0x35,p+1,16,&mem)<0);}
+        else assert(r1d_packet(m,0x29,p,17,&mem)<0);
+        r1d_stats(m,&pixels,&errors);assert(!pixels && errors==1);
+    }
+}
 static void raster_precision(struct r1d *m, int r200)
 {
     const struct r3d_mem mem = {NULL, gpu};
@@ -308,6 +471,7 @@ int main(void)
     for (int r200 = 0; r200 < 2; r200++) {
         fragments(m, r200);
         raster_precision(m, r200);
+        clipping_and_primitives(m, r200);
         configure(m, r200);
         uint32_t p[] = {8, 0x00030034,
             0, 0, 0xffff0000, 0x41000000, 0, 0xff00ff00, 0, 0x41000000, 0xff0000ff};
@@ -394,6 +558,6 @@ int main(void)
         assert(r1d_packet(m, 0x2f, &short_array, 1, &mem) < 0);
     }
     r1d_destroy(m);
-    puts("classic model: RGB565/1555/4444/8888, Z16/Z24 compare/write mask, S8 fail/zfail/zpass ops, alpha compare, blend/logic masks; fixed-grid coverage/rounding, cull/flat/scissor and exact depth ties; raw tiling, texture, shared edges and bad packets PASS");
+    puts("classic model: RGB565/1555/4444/8888, Z16/Z24 compare/write mask, S8 fail/zfail/zpass ops, alpha compare, blend/logic masks; fixed-grid coverage/rounding, cull/flat/scissor and exact depth ties; six-plane/negative-W clipping, clipped varyings, fan/strip winding, nonfinite refusal; raw tiling, texture, shared edges and bad packets PASS");
     return 0;
 }

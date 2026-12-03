@@ -22,7 +22,12 @@ struct r1d {
     struct { unsigned size, stride, address; } arrays[16];
     unsigned count;
 };
-struct vertex { double x, y, z, w, s, t; int64_t rx, ry; uint32_t color; };
+struct vertex {
+    double x, y, z, w, s, t, clip[4], channel[4];
+    int64_t rx, ry;
+    uint32_t color;
+    int tcl;
+};
 #define R(m, a) ((m)->reg[(a) / 4])
 struct r1d *r1d_create(void) { return calloc(1, sizeof(struct r1d)); }
 void r1d_destroy(struct r1d *m) { free(m); }
@@ -84,20 +89,42 @@ static uint32_t rgba(const uint32_t *p, unsigned components)
 }
 static unsigned size_of(struct r1d *m, unsigned fmt, unsigned tex)
 {
-    if (m->r200) return 2 + !!(fmt & 1) + !!(fmt & 2) +
-        (((fmt >> 11) & 3) == 1 ? 1 : ((fmt >> 11) & 3) == 2 ? 3 : ((fmt >> 11) & 3) == 3 ? 4 : 0) + (tex & 7);
-    return 2 + !!(fmt >> 31) + !!(fmt & 1) + ((fmt & 2) ? 3 : 0) + !!(fmt & 4) + !!(fmt & 8) + ((fmt & 0x80) ? 2 : 0);
+    unsigned size = 2;
+    if (m->r200) {
+        size += !!(fmt & 1) + !!(fmt & 2) + ((fmt & 64) ? 3 : 0);
+        for (unsigned i=0;i<8;i++) {
+            unsigned color=(fmt>>(11+i*2))&3;
+            size += color==1?1:color==2?3:color==3?4:0;
+        }
+        for(unsigned i=0;i<6;i++) size += (tex>>(i*3))&7;
+        return size;
+    }
+    size += !!(fmt>>31) + !!(fmt&1) + ((fmt&0x40000)?3:0) +
+        ((fmt&2)?3:0) + !!(fmt&4) + !!(fmt&8) +
+        ((fmt&16)?3:0) + !!(fmt&32) + !!(fmt&64);
+    for(unsigned i=0;i<4;i++) {
+        size += (fmt & (i ? 1u<<(6+i*2) : 0x80)) ? 2 : 0;
+        size += !!(fmt & (i ? 1u<<(7+i*2) : 0x4000));
+    }
+    return size;
 }
 static int vertex(struct r1d *m, const uint32_t *p, unsigned size, unsigned fmt, unsigned tex,
                   unsigned ctl, struct vertex *v)
 {
     unsigned k = 2;
-    if ((m->r200 && ((fmt & ~0x3803u) || (tex & ~7u))) ||
-        (!m->r200 && (fmt & ~0x8000008fu))) return fail(m, "vertex format fields");
+    if ((m->r200 && ((fmt & ~0x07fff843u) || (tex & ~0x3ffffu))) ||
+        (!m->r200 && (fmt & ~0x80047fffu))) {
+        fprintf(stderr, "classic model: r200=%u fmt=%08x tex=%08x ctl=%08x\n",m->r200,fmt,tex,ctl);
+        return fail(m, "vertex format fields");
+    }
     if (size < size_of(m, fmt, tex)) return fail(m, "short vertex");
     *v = (struct vertex){.x = fp(p[0]), .y = fp(p[1]), .w = 1, .color = 0xffffffff};
     if (fmt & (m->r200 ? 1u : 0x80000000u)) v->z = fp(p[k++]);
     if (fmt & (m->r200 ? 2u : 1u)) v->w = fp(p[k++]);
+    if (fmt & (m->r200 ? 64u : 0x40000u)) {
+        if (R(m,m->r200?0x2268:0x226c)&1) return fail(m,"unmodeled lighting");
+        for(unsigned i=0;i<3;i++) if(!isfinite(fp(p[k++]))) return fail(m,"normal range");
+    }
     unsigned color = m->r200 ? (fmt >> 11) & 3 : (fmt & 8) ? 1 : (fmt & 2) ? (fmt & 4) ? 3 : 2 : 0;
     if (color == 1) {
         v->color = p[k++];
@@ -105,19 +132,40 @@ static int vertex(struct r1d *m, const uint32_t *p, unsigned size, unsigned fmt,
             ((v->color & 0xffu) << 16) | ((v->color >> 16) & 0xffu);
     }
     else if (color) { unsigned n = color == 2 ? 3 : 4; v->color = rgba(p + k, n); k += n; }
-    unsigned nt = m->r200 ? tex & 7 : (fmt & 0x80) ? 2 : 0;
-    if (nt) { v->s = fp(p[k++]); if (nt > 1) v->t = fp(p[k++]); }
-    if (k != size || nt > 2 || !isfinite(v->x) || !isfinite(v->y)) return fail(m, "unsupported vertex fields");
+    if(m->r200) {
+        for(unsigned i=1;i<8;i++) {
+            unsigned other=(fmt>>(11+i*2))&3;
+            k += other==1?1:other==2?3:other==3?4:0;
+        }
+    } else k += ((fmt&16)?3:0) + !!(fmt&32) + !!(fmt&64);
+    if(R(m,0x1c38)&0x600000) return fail(m,"unmodeled secondary colour/fog");
+    for (unsigned i = 0; i < 4; i++) v->channel[i] = (v->color >> (i * 8)) & 255;
+    for(unsigned i=0;i<(m->r200?6u:4u);i++) {
+        unsigned nt=m->r200 ? (tex>>(i*3))&7 : (fmt&(i?1u<<(6+i*2):0x80))?2:0;
+        if(nt>4) return fail(m,"texture component count");
+        for(unsigned j=0;j<nt;j++) {
+            double value=fp(p[k++]);
+            if(!isfinite(value)) return fail(m,"texture coordinate range");
+            if(!i && j==0) v->s=value;
+            if(!i && j==1) v->t=value;
+        }
+        if(!m->r200 && (fmt&(i?1u<<(7+i*2):0x4000))) k++;
+    }
+    if (k != size || !isfinite(v->x) || !isfinite(v->y) ||
+        !isfinite(v->z) || !isfinite(v->w)) return fail(m, "unsupported vertex fields");
     if (ctl & 0x200) {
         unsigned base = m->r200 ? 0x80 + (R(m, 0x2238) & 0xff) * 4 : (R(m, 0x2260) & 15) * 4;
         if (base > 1020) return fail(m, "matrix address");
         double in[4] = {v->x, v->y, v->z, v->w}, out[4] = {0};
         for (unsigned row = 0; row < 4; row++) for (unsigned col = 0; col < 4; col++)
             out[row] += fp(m->vectors[base + row][col]) * in[col];
-        if (!isfinite(out[3]) || out[3] <= 0) return fail(m, "clip W");
-        v->x = out[0] / out[3] * fp(R(m, 0x1d98)) + fp(R(m, 0x1d9c));
-        v->y = out[1] / out[3] * fp(R(m, 0x1da0)) + fp(R(m, 0x1da4));
-        v->z = out[2] / out[3] * fp(R(m, 0x1da8)) + fp(R(m, 0x1dac));
+        for (unsigned i = 0; i < 4; i++) {
+            if (!isfinite(out[i]) || fabs(out[i]) > 1e10) return fail(m, "clip coordinate range");
+            v->clip[i] = out[i];
+        }
+        /* A vertex behind the eye may belong to a visible triangle.
+         * Never divide before all six homogeneous clip planes. */
+        v->tcl = 1;
     } else if (!m->r200 && (R(m, 0x1c4c) & (1u << 24))) {
         /* RV100's software TNL supplies NDC, not screen coordinates
          * (radeon_swtcl.c radeonSetVertexFormat). The SE still applies
@@ -131,8 +179,10 @@ static int vertex(struct r1d *m, const uint32_t *p, unsigned size, unsigned fmt,
         !isfinite(v->z) || fabs(v->z) > 1e10 ||
         !isfinite(v->s) || !isfinite(v->t) || fabs(v->s) > 2048 || fabs(v->t) > 2048)
         return fail(m, "vertex coordinate range");
-    v->rx = raster_coordinate(v->x, R(m, 0x1c4c));
-    v->ry = raster_coordinate(v->y, R(m, 0x1c4c));
+    if (!v->tcl) {
+        v->rx = raster_coordinate(v->x, R(m, 0x1c4c));
+        v->ry = raster_coordinate(v->y, R(m, 0x1c4c));
+    }
     return 0;
 }
 /* Coordinates are in sixteenths. The validated input range bounds every
@@ -296,7 +346,7 @@ static int fragment(struct r1d *m, const struct r3d_mem *mem, unsigned x, unsign
     return 0;
 }
 static int triangle(struct r1d *m, const struct vertex *a, const struct vertex *b, const struct vertex *c,
-                    const struct r3d_mem *mem)
+                    const struct vertex *provoking, const struct r3d_mem *mem)
 {
     int64_t area = edge(a, b, c->rx, c->ry);
     if (!area) return 0;
@@ -306,7 +356,6 @@ static int triangle(struct r1d *m, const struct vertex *a, const struct vertex *
     m->states |= R1D_RASTER;
     if (!face) return 0;
     if (face != 3) return fail(m, "unmodeled point/line polygon mode");
-    const struct vertex *provoking = ((setup >> 6) & 3) == 0 ? a : ((setup >> 6) & 3) == 1 ? b : c;
     if (area < 0) { const struct vertex *t = b; b = c; c = t; area = -area; }
     unsigned texture = !!(R(m, 0x1c38) & 0x10);
     unsigned control = R(m, 0x1c3c), format = (control >> 10) & 15, zs = R(m, 0x1c2c);
@@ -346,7 +395,7 @@ static int triangle(struct r1d *m, const struct vertex *a, const struct vertex *
             unsigned shade = (setup >> (shift == 24 ? 10 : 8)) & 3;
             if (shade == 3) return fail(m, "reserved colour interpolation");
             double value = shade == 1 ? ((provoking->color >> shift) & 255) :
-                u * ((a->color >> shift) & 255) + v * ((b->color >> shift) & 255) + w * ((c->color >> shift) & 255);
+                u * a->channel[channel] + v * b->channel[channel] + w * c->channel[channel];
             color |= (unsigned)nearest_even(fmin(255, fmax(0, value))) << shift;
         }
         if (texture) {
@@ -370,6 +419,65 @@ static int triangle(struct r1d *m, const struct vertex *a, const struct vertex *
     }
     return 0;
 }
+static double clip_distance(const struct vertex *v, unsigned plane)
+{ return v->clip[3] + (plane & 1 ? -v->clip[plane / 2] : v->clip[plane / 2]); }
+
+static int emit_triangle(struct r1d *m, const struct vertex *a, const struct vertex *b,
+                         const struct vertex *c, const struct r3d_mem *mem)
+{
+    unsigned select = (R(m, 0x1c4c) >> 6) & 3;
+    const struct vertex *provoking = select == 0 ? a : select == 1 ? b : c;
+    if (!a->tcl) return triangle(m, a, b, c, provoking, mem);
+    /* A triangle clipped by six planes has at most nine vertices. Keep
+     * both work lists bounded; copies retain full unquantized varyings. */
+    struct vertex polygon[2][12] = {{*a, *b, *c}};
+    unsigned n = 3, current = 0;
+    for (unsigned plane = 0; plane < 6 && n; plane++) {
+        struct vertex *in = polygon[current], *out = polygon[current ^ 1];
+        unsigned count = 0;
+        for (unsigned i = 0; i < n; i++) {
+            const struct vertex *p = &in[i], *q = &in[(i + 1) % n];
+            double dp = clip_distance(p, plane), dq = clip_distance(q, plane);
+            if (dp >= 0) {
+                if (count == 12) return fail(m, "clip polygon bounds");
+                out[count++] = *p;
+            }
+            if ((dp < 0 && dq > 0) || (dp > 0 && dq < 0)) {
+                if (count == 12) return fail(m, "clip polygon bounds");
+                double t = dp / (dp - dq);
+                struct vertex v = *p;
+                for (unsigned j = 0; j < 4; j++) {
+                    v.clip[j] = p->clip[j] + t * (q->clip[j] - p->clip[j]);
+                    v.channel[j] = p->channel[j] + t * (q->channel[j] - p->channel[j]);
+                }
+                v.s = p->s + t * (q->s - p->s); v.t = p->t + t * (q->t - p->t);
+                out[count++] = v;
+            }
+        }
+        n = count; current ^= 1;
+    }
+    m->states |= R1D_CLIP;
+    struct vertex *v = polygon[current];
+    for (unsigned i = 0; i < n; i++) {
+        /* W=0 after six-plane clipping is the homogeneous origin, which
+         * has no window coordinate. It contributes no area. */
+        if (v[i].clip[3] == 0) {
+            memmove(&v[i], &v[i + 1], (n - i - 1) * sizeof(*v)); n--; i--; continue;
+        }
+        v[i].w = 1 / v[i].clip[3];
+        v[i].x = v[i].clip[0] * v[i].w * fp(R(m, 0x1d98)) + fp(R(m, 0x1d9c));
+        v[i].y = v[i].clip[1] * v[i].w * fp(R(m, 0x1da0)) + fp(R(m, 0x1da4));
+        v[i].z = v[i].clip[2] * v[i].w * fp(R(m, 0x1da8)) + fp(R(m, 0x1dac));
+        if (!isfinite(v[i].x) || !isfinite(v[i].y) || !isfinite(v[i].z) ||
+            fabs(v[i].x) > 1e6 || fabs(v[i].y) > 1e6 || fabs(v[i].z) > 1e10)
+            return fail(m, "projected coordinate range");
+        v[i].rx = raster_coordinate(v[i].x, R(m, 0x1c4c));
+        v[i].ry = raster_coordinate(v[i].y, R(m, 0x1c4c));
+    }
+    for (unsigned i = 2; i < n; i++)
+        if (triangle(m, &v[0], &v[i - 1], &v[i], provoking, mem)) return -1;
+    return 0;
+}
 static int draw(struct r1d *m, unsigned ctl, unsigned fmt, unsigned tex, const uint32_t *inline_data,
                 unsigned available, const uint16_t *indices, const struct r3d_mem *mem)
 {
@@ -377,13 +485,13 @@ static int draw(struct r1d *m, unsigned ctl, unsigned fmt, unsigned tex, const u
     struct vertex vertices[64];
     if (n > 64 || n < 3 || (kind != 4 && kind != 5 && kind != 6 && kind != 8)) return fail(m, "primitive/count");
     for (unsigned i = 0; i < n; i++) {
-        uint32_t data[32]; unsigned at = 0, index = indices ? indices[i] : i;
-        if (size > 32) return fail(m, "vertex size");
+        uint32_t data[64]; unsigned at = 0, index = indices ? indices[i] : i;
+        if (size > 64) return fail(m, "vertex size");
         if (inline_data) {
             if ((uint64_t)(i + 1) * size > available) return fail(m, "inline vertex bounds");
             memcpy(data, inline_data + i * size, size * 4);
         } else for (unsigned a = 0; a < m->count; a++) {
-            if (at + m->arrays[a].size > 32) return fail(m, "array size");
+            if (at + m->arrays[a].size > 64) return fail(m, "array size");
             void *p = memory(m, mem, (uint64_t)m->arrays[a].address + (uint64_t)index * m->arrays[a].stride * 4u, m->arrays[a].size * 4u);
             if (!p) return -1;
             memcpy(data + at, p, m->arrays[a].size * 4u); at += m->arrays[a].size;
@@ -399,12 +507,16 @@ static int draw(struct r1d *m, unsigned ctl, unsigned fmt, unsigned tex, const u
         fourth.t = vertices[0].t + vertices[2].t - vertices[1].t;
         fourth.rx = vertices[0].rx + vertices[2].rx - vertices[1].rx;
         fourth.ry = vertices[0].ry + vertices[2].ry - vertices[1].ry;
-        return triangle(m, &vertices[0], &vertices[1], &vertices[2], mem) || triangle(m, &vertices[0], &vertices[2], &fourth, mem) ? -1 : 0;
+        if (ctl & 0x200) return fail(m, "TCL rectangle");
+        return emit_triangle(m, &vertices[0], &vertices[1], &vertices[2], mem) ||
+            emit_triangle(m, &vertices[0], &vertices[2], &fourth, mem) ? -1 : 0;
     }
     for (unsigned i = 2; i < n; i++) {
         if (kind == 4 && i % 3 != 2) continue;
         unsigned a = kind == 5 ? 0 : i - 2;
-        if (triangle(m, &vertices[a], &vertices[i - 1], &vertices[i], mem)) return -1;
+        unsigned b = i - 1;
+        if (kind == 6 && (i & 1)) { unsigned t = a; a = b; b = t; }
+        if (emit_triangle(m, &vertices[a], &vertices[b], &vertices[i], mem)) return -1;
     }
     return 0;
 }

@@ -157,6 +157,7 @@ int rk_classic_render_fragments(int fd, unsigned name, unsigned pitch, unsigned 
     GL(void, glColor4f, (float, float, float, float));
     GL(void, glBegin, (unsigned));
     GL(void, glVertex3f, (float, float, float));
+    GL(void, glVertex4f, (float, float, float, float));
     GL(void, glEnd, (void));
     GL(void, glReadPixels, (int, int, int, int, unsigned, unsigned, void *));
     GL(void, glFinish, (void));
@@ -170,6 +171,11 @@ int rk_classic_render_fragments(int fd, unsigned name, unsigned pitch, unsigned 
         fprintf(stderr,"fragment RGB got %u,%u,%u expected %u,%u,%u\n",pixel[0],pixel[1],pixel[2],r,g,b); \
     REQUIRE(pixel[0] == (r) && pixel[1] == (g) && pixel[2] == (b) && !glGetError()); } while (0)
     glViewport(0, 0, (int)width, (int)height); glDisable(0x0bd0); /* GL_DITHER: exact quantization cases */
+    /* Fragment-state comparisons read one interior pixel. Bound those
+     * draws/clears at that pixel too; the final PRESENT below still draws
+     * the full triangle and is checked at the actual scanout. */
+    glClearColor(0,0,0,1); glClear(0x4000);
+    glEnable(0x0c11); glScissor((int)width/2, (int)height/2, 1, 1);
     glClearColor(0, 0, 0, 1); glClearDepth(1); glEnable(0x0b71);
     /* GL enum order differs from the hardware register compare order.
      * Exhaust all functions at less/equal/greater without sharing the
@@ -267,6 +273,53 @@ int rk_classic_render_fragments(int fd, unsigned name, unsigned pitch, unsigned 
     glColor4f(0,1,0,1);glVertex3f(dx,-dy,0);glColor4f(0,0,1,1);glVertex3f(0,dy,0);glEnd(); RGB(0,0,255);
     glShadeModel(0x1d01); glDisable(0x0c11);
 #undef SMALL
+    /* Canonical clipping through the complete original HW/SW TCL paths.
+     * Read a single protected interior pixel, including a triangle whose
+     * last input vertex is behind the eye. Division before clipping would
+     * reject it. Flat colour belongs to the original provoking vertex. */
+    glEnable(0x0c11); glScissor((int)width/2, (int)height/2, 1, 1);
+    for (unsigned plane=0;plane<6;plane++) for (unsigned outside=0;outside<2;outside++) {
+        glClearColor(0,0,1,1); glClear(0x4000); glColor4f(1,0,0,1);
+        glFinish(); unsigned before = rk_ddx_model_3d_pixels();
+        float vertices[3][4]={{-1,-1,0,1},{3,-1,0,1},{-1,3,0,1}};
+        for(unsigned i=0;i<3;i++) {
+            if(plane/2==2) vertices[i][2]=plane&1?1:-1;
+            if(outside) vertices[i][plane/2]+=plane&1?8:-8;
+        }
+        glBegin(4);
+        for(unsigned i=0;i<3;i++) glVertex4f(vertices[i][0],vertices[i][1],vertices[i][2],vertices[i][3]);
+        glEnd(); RGB(outside?0:255,0,outside?255:0);
+        unsigned after = rk_ddx_model_3d_pixels();
+        REQUIRE(outside ? after==before : after>before);
+    }
+    glClearColor(0,0,0,1); glClear(0x4000); glShadeModel(0x1d00);
+    glBegin(4); glColor4f(1,0,0,1); glVertex4f(-2,-2,0,1);
+    glColor4f(0,1,0,1); glVertex4f(2,-2,0,1);
+    glColor4f(0,0,1,1); glVertex4f(0,3,0,-1); glEnd(); RGB(0,0,255);
+    /* Cull the back side. The selected interior sample lies in the odd
+     * strip triangle; its flat colour comes from vertex four, not three. */
+    glEnable(0x0b44); glCullFace(0x405); glFrontFace(0x901); glClear(0x4000);
+    glBegin(5); glColor4f(1,0,0,1); glVertex3f(-dx,-dy,0); glVertex3f(dx,-dy,0);
+    glColor4f(0,1,0,1); glVertex3f(-dx,dy,0);
+    glColor4f(0,0,1,1); glVertex3f(dx,dy,0); glEnd(); RGB(0,0,255);
+    glDisable(0x0b44); glShadeModel(0x1d01); glDisable(0x0c11);
+    /* A clipped smooth ramp in the register model's sample convention.
+     * radeon_state.c:1392,1420 adds 1/8 to both viewport offsets; r200's
+     * r200UpdateWindow does not. At the selected sample that gives weights
+     * 35/128,37/128 for R100, and 9/32,9/32 for R200. These literals check
+     * the emitted state, not the undocumented physical sampling offset. */
+    glViewport((int)width/2-4,(int)height/2-4,8,8);
+    glEnable(0x0c11); glScissor((int)width/2,(int)height/2,1,1); glClear(0x4000);
+    glBegin(4);glColor4f(0,0,0,1);glVertex3f(-1,-1,0);
+    glColor4f(1,0,0,1);glVertex3f(3,-1,0);glColor4f(0,1,0,1);glVertex3f(-1,3,0);glEnd();
+    int r100_viewport=chipset==0x5144 || chipset==0x5159 || chipset==0x5157;
+    if(color_bits==16) {
+        if(r100_viewport) RGB(65,72,0); else RGB(74,72,0);
+    } else {
+        if(r100_viewport) RGB(70,74,0); else RGB(72,72,0);
+    }
+    glViewport(0,0,(int)width,(int)height);glDisable(0x0c11);
+    glClearColor(0,0,0,1);
     glClear(0x4000); TRI(0, 0,0,1,1);
     glEnable(0x0be2); glBlendFunc(0x302, 0x303); TRI(0, 1,0,0,.5f);
     /* RGB565 truncates to 5 bits; original spantmp2.h reads floor(n*255/31). */
@@ -281,7 +334,7 @@ int rk_classic_render_fragments(int fd, unsigned name, unsigned pitch, unsigned 
     REQUIRE(cm_make_current(NULL)); cm_destroy(c);
     REQUIRE(b.cs && b.presents == 1 && !b.fallback && b.maps == b.unmaps);
     REQUIRE(!pthread_mutex_destroy(&b.lock)); REQUIRE(!dlclose(module));
-    printf("classic fragments: %04x RGB%u Z%u all 24 depth compares, no-write depth, %s26 colour boundaries, 33 depth/range samples, scissor/cull/flat shading, alpha and blend via real GEM/CS/DDX PASS\n",
+    printf("classic fragments: %04x RGB%u Z%u all 24 depth compares, no-write depth, %s26 colour boundaries, 33 depth/range samples, scissor/cull/flat shading, six-plane/negative-W clipping and strip parity, alpha and blend via real GEM/CS/DDX PASS\n",
            chipset, color_bits, depth_bits, depth_bits == 24 ? "24 stencil compares/48 masked S8 endpoint ops, " : "");
     return 0;
 #undef RGB

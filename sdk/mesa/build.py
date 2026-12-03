@@ -40,7 +40,8 @@ def variables(path):
 # memcmp(.., keysize) of the caller's size, reading past a shorter cached
 # key (tests/host/test_mesa_prog_cache.py).
 CORE_PATCHES = {'src/mesa/program/prog_cache.c': ('0001-mesa-dont-memcmp-off-the-end-of-a-cache-key.patch',),
-                'src/mesa/swrast_setup/ss_context.c': ('0002-swsetup-defined-member-offset.patch',)}
+                'src/mesa/swrast_setup/ss_context.c': ('0002-swsetup-defined-member-offset.patch',),
+                'src/mesa/swrast/s_span.c': ('0003-swrast-clip-defined-interpolants.patch',)}
 CORE_PATCHED = ROOT / 'build/external/mesa-7.11.2-core-ciuki'
 
 

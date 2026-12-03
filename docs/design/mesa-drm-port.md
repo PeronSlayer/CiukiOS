@@ -1980,3 +1980,74 @@ WARN_ONCE and every original emitter. The connected gate must reject a
 command-size-underprediction warning, including successful pixel draws.
 Complete-source native/PE compilation and raw nm remain gates; neither
 this correction nor the precision fixtures close the later admission rows.
+
+## fx-radeonops continuation: homogeneous clipping and primitive precision
+
+Recorded 2026-12-03 after `date -Is`. The next precision fixtures follow
+[OpenGL 1.3](https://registry.khronos.org/OpenGL/specs/gl/glspec13.pdf),
+sections 2.6.1, 2.11 and 3.5.1: clip homogeneous triangles before division,
+retain the original flat provoking colour through clipping and alternate
+triangle-strip winding. Depth remains linear in window coordinates. These
+are host reference/producer checks, not undocumented silicon tie rules.
+The retained Mesa 7.11.2 `radeon_swtcl.c:259-296` and
+`r200_swtcl.c:242-277` distinguish clip W from reciprocal W and projected
+coordinates; their original complete TCL and swrast paths remain selected
+by the production driver. Pinned register headers define the primitive and
+coordinate-format selectors. Online release/manual endpoints were attempted
+but inaccessible; their local hash-pinned bytes remain authoritative.
+
+The host model must reject nonfinite input before conversion, clip all six
+canonical planes before projecting a TCL triangle, and retain smooth
+varyings at generated vertices. Independent literal packets and connected
+GL calls must exercise outside/crossing/on-plane geometry, negative/zero W,
+strip parity, fans, degenerate primitives and exact depth/interpolation
+samples. No production feature, ABI, PCI admission or memory limit changes.
+Full texture/filter/combiner, lighting/fog, dither/multisample and silicon
+intermediate precision remain explicit obligations until separately tested.
+
+The general Mesa `glVertex4f` producer uses R100 format `0x800443c9`,
+including an inactive normal, secondary colour, ST0/Q0 and ST1/Q1. The
+model now consumes those fields in original `radeon_maos_vbtmp.h` order;
+R200 colour/component counts follow `r200_get_vtx_size_0` and its register
+header. Independent complete-record packets and truncated/nonfinite input,
+matrix and viewport cases must pass before connected results count.
+Lighting and secondary colour/fog are still explicit model refusals.
+
+The original R100 `radeonUpdateWindow` adds SUBPIXEL_X/Y=0.125
+(`radeon_state.c:1392-1422`); R200's `r200UpdateWindow` does not. In this
+model's half-pixel sample convention the clipped ramp's literal weights
+are therefore 35/128 and 37/128 on the three R100-class fixtures, versus
+9/32 and 9/32 on the four R200-class fixtures. The connected test checks
+those emitted-state results in RGB8888 and RGB565, without widening a
+tolerance or treating this as physical subpixel calibration. Real ASIC
+sample locations and intermediate precision still require a distinct
+oracle. Fragment-state loops scissor draws and clears to the sampled
+interior pixel after one full black clear; final ATI PRESENT still draws
+and verifies the complete frame. This bounds host work without changing
+the installed renderer, its features or the checked states.
+
+The full normal matrix then exposed an additional shared Mesa 7.11.2
+fallback defect: `s_span.c:767` advances an uninitialized legacy colour
+index derivative even for an RGBA span. The whole `clip_span` class also
+advances inactive fixed colour/texture fields, shifts overlapping arrays
+with memcpy, and treats SPAN_* flags as fragment-attribute bits before
+the later interpolators apply leftClip again. The original producers and
+consumers (`s_tritemp.h`, `s_triangle.c`, `s_span.c:166-202,374-400,454-569`)
+define which fields are valid: fixed RGBA/Z under their masks, float
+attributes under active-attribute records, integer texture coordinates
+consumed by the triangle sampler before RGBA-span dispatch. No producer
+initializes or consumes the obsolete index derivative.
+
+Listed shared-core patch `0003-swrast-clip-defined-interpolants.patch`
+must advance only valid fixed interpolants with a wide intermediate,
+leave float starts for the existing leftClip-aware interpolators, apply
+the same offset to reciprocal W there, and use memmove for array shifts.
+It removes no rendering path or feature. Independent fixtures must cover
+inactive poisoned fields, exact fixed colour/depth progression, float
+varying/reciprocal-W progression once, overlapping precomputed arrays,
+and clip rejection/edges. Compile the complete core unit once per library,
+retain vendored hashes, list the patch in CORE-PATCHES/UPSTREAM, and keep
+ASan/UBSan and symbol audits. Primary research: the
+[Mesa release index](https://archive.mesa3d.org/older-versions/7.x/7.11.2/)
+was readable; source browser endpoints were inaccessible. The exact
+retained release supplies every inspected producer and consumer.

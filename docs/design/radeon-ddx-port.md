@@ -836,3 +836,16 @@ classic fixtures also cover numeric raster/depth boundaries, scissor,
 culling and flat shading through the original Mesa and ATI paths, as
 specified in `mesa-drm-port.md`. Full precision and the later admission
 rows remain open; this continuation raises no hardware-support tier.
+
+### fx-radeonops continuation: connected clipping and strip fixtures
+
+The classic connected gate now covers the original Mesa general vertex
+record, six canonical clip planes, a behind-eye provoking vertex, culled
+triangle-strip parity and clipped colour interpolation on all seven
+classic fixtures and four visuals. The independent packet model keeps
+homogeneous clipping before division and original flat colour across its
+generated polygon. Source decisions and exact host precision limits are
+in `mesa-drm-port.md`'s homogeneous-clipping continuation. The ATI/DDX and
+kernel provider code are unchanged; this is additional host evidence, not
+complete precision or whole-family operational admission. The later
+admission obligations retain their order in the continuation report.
