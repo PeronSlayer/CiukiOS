@@ -33,6 +33,20 @@ POINT u32_origin(struct u32_window *w) { (void)w; return (POINT){0}; }
 void u32_geometry_touch(void) {} /* fx-xprocwin (runtime.c): no window server here */
 UINT u32_geometry_lazy; /* fx-xprocwin: desktop.c's desktop-event depth */
 BOOL W32API IsWindow(HWND h) { return u32_window(h)!=0; }
+/* fx-fixa: display.c's records carry now_ms and its lease release first
+ * drops the resident VRAM surfaces of fx-hlaccel (release_window ->
+ * resident_windows_drop). This fixture binds no GDI engine, as USER before
+ * u32_set_gdi (runtime.c: u32_gdi is NULL), so the resident primary
+ * never qualifies (display.c checks u32_gdi first), no window surface is
+ * made resident and nothing reaches the surface hook or the heap. */
+static DWORD ticks;
+DWORD u32_ticks(void) { return ticks+=10; }
+const struct u32_gdi *u32_gdi;
+BOOL u32_gdi_resident_surface(const struct u32_surface *s,u32_resident_call call,void *opaque)
+{
+    (void)s;(void)call;(void)opaque; assert(!"no resident surface without a GDI engine"); return 0;
+}
+void u32_free(void *p) { assert(!p); }
 BOOL W32API IsWindowVisible(HWND h) { (void)h; return 0; /* hidden carrier */ }
 BOOL W32API IsIconic(HWND h) { (void)h; return 0; }
 BOOL W32API IsRectEmpty(const RECT *r) { return r->right<=r->left || r->bottom<=r->top; }

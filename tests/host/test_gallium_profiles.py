@@ -450,7 +450,7 @@ def platform_units():
     # pe_math.c as the PE profile compiles it (i386 pentiumpro, x87, no SSE,
     # -fno-builtin), renamed to cg_*, against glibc's libm.
     names = ('trunc truncf round roundf lroundf llround rintf lrint lrintf llrint llrintf rint fmax fmin fmaxf fminf '
-             'log2 log2f exp2f fmaf fma _dclass _fdclass _dsign _fdsign').split()
+             'log2 log2f exp2f fmaf fma _dclass _fdclass _dsign _fdsign _copysignf').split()
     math_obj = OUT / 'pe_math32.o'
     run(['clang', '-m32', '-march=pentiumpro', '-mno-sse', '-mno-sse2', '-mno-mmx', '-O2', '-fno-builtin', '-Wall',
          '-Wextra', '-Werror', *[f'-D{n}=cg_{n}' for n in names], '-c', ROOT / 'sdk/gallium/platform/pe_math.c',

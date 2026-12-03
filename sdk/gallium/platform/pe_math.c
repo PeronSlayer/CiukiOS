@@ -22,7 +22,14 @@
  *    family this module serves exposes fp64);
  *  - _dclass/_fdclass/_dsign/_fdsign are the Universal CRT classification
  *    functions Wine's <math.h> builds fpclassify/signbit on (_MSVCR_VER
- *    120): FP_* values of that header (math.h:277-281).
+ *    120): FP_* values of that header (math.h:277-281);
+ *  - _copysignf (fx-fixa): Wine's <math.h> spells copysignf() as _copysignf()
+ *    and, with _MSVCR_VER 120, declares it as a CRT import (math.h:222-225)
+ *    because msvcr120.dll exports it; the i386 msvcrt.dll the module imports
+ *    its C library from does not (Wine 10.0 dlls/msvcrt/msvcrt.spec:373,
+ *    `-arch=!i386 _copysignf`). The definition is the one Wine builds for
+ *    the other architectures, libs/musl/src/math/copysignf.c: the magnitude
+ *    of x with the sign bit of y, taken from the IEEE 754 encodings.
  * No header is included: Wine's declarations carry attributes these
  * definitions need not repeat; the symbols are plain cdecl C names. */
 #include <stdint.h>
@@ -54,6 +61,7 @@ short _fdclass(float x) {
 }
 int _dsign(double x) { return (int)(bits_d(x) >> 63); }
 int _fdsign(float x) { return (int)(bits_f(x) >> 31); }
+float _copysignf(float x, float y) { return from_f((bits_f(x) & 0x7fffffffu) | (bits_f(y) & 0x80000000u)); }
 
 double trunc(double x) {
     uint64_t u = bits_d(x);
